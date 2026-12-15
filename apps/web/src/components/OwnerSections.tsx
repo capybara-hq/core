@@ -79,9 +79,11 @@ export function OwnerSections({ orgId, device }: { orgId: string; device: Device
     retry: false,
     refetchInterval: 10000,
   });
+  const m = machine.data;
+  const enrollmentReady = owner && !!m?.ceiling && !m.pending && !m.retirement;
   const hosts = useQuery({
     ...hostDecisionsQuery(orgId, id),
-    enabled: owner,
+    enabled: enrollmentReady,
     retry: false,
     refetchInterval: 10000,
   });
@@ -96,10 +98,15 @@ export function OwnerSections({ orgId, device }: { orgId: string; device: Device
       void qc.invalidateQueries({ queryKey: keys.org(orgId).device(id) });
     },
   });
-  const m = machine.data;
+  // Device invalidation refreshes both reads in parallel. A conflict can precede the
+  // pending flag, and disabling the query retains its previous data and error.
+  const conflict = hosts.error?.status === 409;
+  const pendingHosts = enrollmentReady && !conflict ? hosts.data?.pending : undefined;
+  const hostError =
+    enrollmentReady && !(conflict && (machine.isFetching || hosts.isFetching)) ? hosts.error : null;
   const serviceName = useServiceName(
     orgId,
-    !!hosts.data?.pending.length || !!m?.consents.some((c) => c.kind === "service" && !c.revokedAt),
+    !!pendingHosts?.length || !!m?.consents.some((c) => c.kind === "service" && !c.revokedAt),
   );
   const grantName = (g: Grant) => g.targetTitle?.trim() || t(g.taskId ? "task" : "conversation");
   const serviceDetails = (service: string, digest: string | null) => (
@@ -108,7 +115,7 @@ export function OwnerSections({ orgId, device }: { orgId: string; device: Device
       <Text variant="small">{digest}</Text>
     </Disclosure>
   );
-  const failure = machine.error ?? (owner ? (grants.error ?? hosts.error) : null);
+  const failure = machine.error ?? (owner ? (grants.error ?? hostError) : null);
   if (failure && (failure.status === 403 || failure.status === 404) && !m) return null;
   const debt = m?.retirement;
   const identity = t("yourDevice", { device: device.name ?? personal });
@@ -214,7 +221,7 @@ export function OwnerSections({ orgId, device }: { orgId: string; device: Device
                   )}
                 </Subsection>
               ))}
-            {hosts.data?.pending.map((p) => (
+            {pendingHosts?.map((p) => (
               <Subsection key={p.intentId} title={serviceName(p.service)}>
                 {serviceDetails(p.service, p.digest)}
                 <Text variant="prose">{t("digest")}</Text>

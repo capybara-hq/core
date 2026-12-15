@@ -11,7 +11,7 @@ import zh from "../messages/zh.json";
 import { keys } from "../src/lib/query/keys";
 import { bodyOf, type Call, json, lastStubRoutes, noContent, stubApi } from "./support/api";
 import { resetNavigation } from "./support/navigation";
-import { ownerRoutes } from "./support/owner";
+import { machine, ownerRoutes } from "./support/owner";
 import { renderRouteWithCache } from "./support/query";
 
 vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
@@ -395,6 +395,92 @@ it("warns before lowering one local maximum and sends only that reduction", asyn
     }),
   );
 });
+it.each(["conflict", "pending"])(
+  "pauses host decisions during a ceiling reduction and resumes after acknowledgment (%s first)",
+  async (first) => {
+    let phase: "ready" | "pending" | "applied" = "ready";
+    const ceiling = { ...machine.ceiling, revision: 2, outsideSandbox: false };
+    let release!: () => void;
+    const hold = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const { client } = await render(dev(true), {
+      routes: {
+        "GET /api/v1/orgs/o1/extensions": () => json(200, { extensions: [] }),
+        [`POST ${BASE}/e1/lower-ceiling`]: () => {
+          phase = "pending";
+          return json(201, { pending: true, ceiling });
+        },
+        [`GET ${BASE}/e1/machine-consents`]: async () => {
+          if (phase === "ready") return json(200, machine);
+          if (phase === "pending" && first === "conflict") await hold;
+          return json(200, { ...machine, ceiling, pending: phase === "pending" });
+        },
+        [`GET ${BASE}/e1/host-decisions`]: async () => {
+          if (phase === "pending") {
+            if (first === "pending") await hold;
+            return json(409, { error: { code: "conflict", message: "stale" } });
+          }
+          const service = phase === "ready" ? "browser.old" : "browser.main";
+          return json(200, {
+            pending: [
+              { intentId: phase, service, digest: "sha256:abc", expiresAt: Date.now() + 60000 },
+            ],
+          });
+        },
+      },
+    });
+    const user = userEvent.setup();
+    expect(await screen.findByText("browser.old")).toBeTruthy();
+    await user.click(screen.getAllByText(en.owner.lower)[0] as HTMLElement);
+    await user.click(
+      within(await screen.findByRole("dialog")).getByRole("button", { name: en.owner.lower }),
+    );
+    try {
+      if (first === "pending") {
+        expect(await screen.findByText(en.owner.pending)).toBeTruthy();
+      } else {
+        const key = keys.org("o1").deviceOwner("e1", "host-decisions");
+        await waitFor(() => expect(client.getQueryState(key)?.status).toBe("error"));
+      }
+      await waitFor(() => expect(screen.queryByText("browser.old")).toBeNull());
+      expect(document.getElementById("permissions-error")).toBeNull();
+    } finally {
+      release();
+    }
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(await screen.findByText(en.owner.pending)).toBeTruthy();
+    expect(screen.queryByText(en.owner.unavailable)).toBeNull();
+    expect(screen.queryByText(en.errors.conflict)).toBeNull();
+    expect(screen.queryByText("browser.old")).toBeNull();
+
+    const refresh = () => client.invalidateQueries({ queryKey: keys.org("o1").device("e1") });
+    const reads = of("GET", `${BASE}/e1/host-decisions`).length;
+    await act(refresh);
+    expect(of("GET", `${BASE}/e1/host-decisions`)).toHaveLength(reads);
+
+    phase = "applied";
+    await act(refresh);
+    expect(await screen.findByText("browser.main")).toBeTruthy();
+    expect(screen.queryByText(en.owner.pending)).toBeNull();
+    expect(screen.getByText(en.owner.blocked)).toBeTruthy();
+    expect(document.getElementById("permissions-error")).toBeNull();
+  },
+);
+
+it.each([409, 500])("keeps a settled host decision error retryable (%i)", async (status) => {
+  await render(dev(true), {
+    routes: {
+      [`GET ${BASE}/e1/host-decisions`]: () =>
+        json(status, {
+          error: { code: status === 409 ? "conflict" : "internal", message: "failed" },
+        }),
+    },
+  });
+  expect(await screen.findByText(en.owner.unavailable)).toBeTruthy();
+  expect(screen.getByRole("button", { name: en.owner.retry })).toBeTruthy();
+});
+
 it("reviews the complete changed digest and decides only its pending intent", async () => {
   const digest = `sha256:${"a".repeat(64)}`;
   await render(dev(true), {
