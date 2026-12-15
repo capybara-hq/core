@@ -243,16 +243,23 @@ require("node:net").createServer().listen(process.env.${DEVICE_SERVICE_SOCKET_EN
     try {
       const launched = await serveServiceOp(supervisor, hostEnsure(source), signal());
       if (!launched.ok) throw Error(launched.error.message);
-      expect(JSON.parse(readFileSync(join(records, `${KEY}.json`), "utf8")).containment).toBe(
-        "process-group",
-      );
+      const file = join(records, `${KEY}.json`);
+      const leader = JSON.parse(readFileSync(file, "utf8"));
+      expect(leader.containment).toBe("process-group");
       if (mode !== "shutdown")
         await vi.waitFor(() => expect(Number(readFileSync(marker, "utf8"))).toBeGreaterThan(1));
+      if (process.platform === "linux" && mode === "write") {
+        // Unrelated exits can exhaust the session scan before the injected write error.
+        // Keep the real test process, leader and detached helper visible for this stop.
+        visiblePids.add(String(process.pid));
+        visiblePids.add(String(leader.pid));
+        visiblePids.add(readFileSync(marker, "utf8").trim());
+      }
       expect(await serveServiceOp(supervisor, stopHost, signal())).toMatchObject({ ok: false });
+      visiblePids.clear();
       pid = Number(readFileSync(marker, "utf8"));
       expect(readProcessTable(pid)[0]?.pgid).toBe(pid);
       expect(ledger.read(KEY)?.launch).toMatchObject({ token: expect.any(String) });
-      const file = join(records, KEY + ".json");
       const record = JSON.parse(readFileSync(file, "utf8"));
       if (failed) {
         if (mode === "shutdown") {
