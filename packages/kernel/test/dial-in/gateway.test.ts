@@ -3,6 +3,7 @@ import { connect as tcpConnect } from "node:net";
 import {
   type DebtChallenge,
   type DebtEvidence,
+  DeviceOfflineError,
   debtProofBytes,
   parseDialInKernelFrame,
 } from "@capybara-hq/plugin-sdk";
@@ -1259,6 +1260,26 @@ describe("protocol 10 admission", () => {
       f.cleanup();
     }
   });
+  it("maps a malformed network stream target to offline without sending a frame", async () => {
+    const f = await fixture();
+    try {
+      const c = await f.dial();
+      await c.frame();
+      const received = vi.fn();
+      c.ws.on("message", received);
+      await expect(
+        f.gw.openStream(
+          f.deviceId,
+          { op: "service.network", scopes: "invalid" },
+          new AbortController().signal,
+        ),
+      ).rejects.toBeInstanceOf(DeviceOfflineError);
+      expect(received).not.toHaveBeenCalled();
+    } finally {
+      f.cleanup();
+    }
+  });
+
   it("rejects a delayed stream-opened response even if the reduction notification is missed", async () => {
     const f = await fixture();
     try {

@@ -363,7 +363,13 @@ class DeviceConnection {
   private draining = true;
   private async generation(cleanup: boolean, body?: unknown) {
     if (this.state !== "holding") return undefined;
-    const target = dispatchTarget(body);
+    let target: ReturnType<typeof dispatchTarget>;
+    try {
+      target = dispatchTarget(body);
+    } catch {
+      // Malformed targets cannot authorize a request or a stream.
+      return undefined;
+    }
     const generation = await this.gw.machines.dispatchGeneration(
       this.identity,
       this.credential,
