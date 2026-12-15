@@ -29,6 +29,7 @@ import { Placements } from "../src/services/placements.js";
 import { ServiceSupervisor } from "../src/services/supervisor.js";
 import { macFixtureProcesses } from "./helpers/mac-fixture-processes.js";
 
+const freeze = vi.hoisted(() => ({ path: "", fault: "", reads: 0 }));
 const visiblePids = vi.hoisted(() => new Set<string>());
 // Simulate procfs denying one file even on runners with permission to read it.
 const denied = vi.hoisted(() => ({ path: "", code: "EACCES", vanished: 0 }));
@@ -48,6 +49,20 @@ vi.mock("node:fs", async (original) => {
     },
     readFileSync: (...args: Parameters<typeof fs.readFileSync>) => {
       if (args[0] === denied.path) throw Object.assign(Error("denied"), { code: denied.code });
+      if (args[0] === freeze.path) {
+        freeze.reads++;
+        const stat = fs.readFileSync(freeze.path, "utf8");
+        const end = stat.lastIndexOf(") ") + 2;
+        if (freeze.reads === 1 || freeze.fault === "busy")
+          return stat.slice(0, end) + "S" + stat.slice(end + 1);
+        if (freeze.fault === "drift") {
+          const fields = stat.slice(end).split(" ");
+          fields[19] = String(Number(fields[19]) + 1);
+          return stat.slice(0, end) + fields.join(" ");
+        }
+        if (freeze.fault === "late" && freeze.reads === 3) throw Error("Lost final stop check");
+        if (freeze.fault === "unreadable") throw Object.assign(Error("stat"), { code: "ESRCH" });
+      }
       return fs.readFileSync(...args);
     },
   };
@@ -55,6 +70,7 @@ vi.mock("node:fs", async (original) => {
 
 const cleanups: (() => Promise<unknown>)[] = [];
 afterEach(async () => {
+  Object.assign(freeze, { path: "", fault: "", reads: 0 });
   visiblePids.clear();
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
@@ -481,6 +497,44 @@ it("keeps an ambiguous release byte pending even after group exit", async () => 
   );
   await expect(open().stopAll({ includeHost: true })).rejects.toThrow(/unverified/);
 });
+it
+  .runIf(process.platform === "linux")
+  .each(["converges", "drift", "unreadable", "busy", "late", "expired"])(
+  "requires a complete stopped Linux thread group before recording a host observation (%s)",
+  async (fault) => {
+    const { records, ledger, supervisor } = await fixture(
+      (child) => {
+        visiblePids.add(String(process.pid));
+        visiblePids.add(String(child.pid));
+        freeze.path = `/proc/${child.pid}/task/${child.pid}/stat`;
+        freeze.fault = fault;
+      },
+      undefined,
+      new HostContainment("darwin"),
+    );
+    const source = `require("node:net").createServer().listen(process.env.${DEVICE_SERVICE_SOCKET_ENV});`;
+    expect(await serveServiceOp(supervisor, hostEnsure(source), signal())).toMatchObject({
+      ok: true,
+    });
+    if (fault === "expired") {
+      await expect(supervisor.stop(KEY, signal(), 0)).rejects.toThrow();
+      expect(freeze.reads).toBe(0);
+    } else {
+      const stop = await serveServiceOp(supervisor, stopHost, signal());
+      if (fault === "converges") {
+        expect(stop).toEqual({ ok: true, result: hostStop });
+        expect(freeze.reads).toBeGreaterThanOrEqual(3);
+        return;
+      }
+      expect(stop.ok).toBe(false);
+      expect(freeze.reads).toBe(fault === "busy" ? 4 : fault === "late" ? 3 : 2);
+    }
+    const record = JSON.parse(readFileSync(join(records, `${KEY}.json`), "utf8"));
+    expect(record.observation).toBe("pending");
+    expect(ledger.read(KEY)).toMatchObject({ placementId: "p", launch: { token: record.token } });
+  },
+);
+
 it("terminates the sole stopped leader without a shutdown fork window", async () => {
   const { root, supervisor, open } = await fixture((child) => {
     // This service has no descendants. Keep both real PIDs visible without letting

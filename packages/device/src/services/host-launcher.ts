@@ -334,14 +334,20 @@ export function guardFrozenLeader(rec: HostProcessRecord) {
 
 // The direct child has not been reaped. Check identity and the kernel job
 // control stop before enumerating children, then again before terminating it.
-function stoppedLeader(rec: HostProcessRecord): boolean {
+function stoppedLeader(
+  rec: HostProcessRecord,
+  deadline: number,
+  starts: Map<string, string>,
+): boolean {
+  const remaining = process.platform === "linux" ? deadline - Date.now() : 5000;
+  if (remaining <= 0) throw Error("Host stop deadline elapsed");
   const line = execFileSync(
     "/bin/ps",
     ["-o", "pid=,ppid=,pgid=,stat=,lstart=", "-p", String(rec.pid)],
     {
       encoding: "utf8",
       env: { LC_ALL: "C", TZ: "UTC0" },
-      timeout: 5000,
+      timeout: Math.min(5000, remaining),
       stdio: ["ignore", "pipe", "ignore"],
     },
   );
@@ -351,26 +357,43 @@ function stoppedLeader(rec: HostProcessRecord): boolean {
     row.pid !== rec.pid ||
     row.ppid !== process.pid ||
     row.pgid !== rec.pgid ||
-    row.startMs !== rec.startMs ||
-    !/^T/.test(line.trim().split(/\s+/)[3] ?? "")
+    row.startMs !== rec.startMs
   )
-    return false;
-  if (process.platform === "linux") {
-    const tasks = join("/proc", String(rec.pid), "task");
-    const ids = readdirSync(tasks);
-    return (
-      ids.includes(String(rec.pid)) &&
-      ids.every((id) => {
-        const stat = readFileSync(join(tasks, id, "stat"), "utf8");
-        return (
-          stat.startsWith(id + " (") &&
-          stat.lastIndexOf(") ") > 0 &&
-          stat.slice(stat.lastIndexOf(") ") + 2).startsWith("T ")
-        );
-      })
-    );
+    throw Error("Host identity changed");
+  const state = line.trim().split(/\s+/)[3]?.[0];
+  if (process.platform !== "linux") return process.platform === "darwin" && state === "T";
+  if (!state || !/^[RSDIT]$/.test(state)) throw Error("Invalid host stop state");
+  let stopped = state === "T";
+  const tasks = join("/proc", String(rec.pid), "task");
+  const ids = readdirSync(tasks);
+  if (
+    !ids.includes(String(rec.pid)) ||
+    (starts.size && (ids.length !== starts.size || ids.some((id) => !starts.has(id))))
+  )
+    throw Error("Host task set changed");
+  // Check every task even when another task is still running. Only a complete,
+  // identity-consistent sample may be retried while the group stop propagates.
+  for (const id of ids) {
+    const stat = readFileSync(join(tasks, id, "stat"), "utf8");
+    const task = parseLinuxHostRow(Number(id), stat);
+    const status = stat[stat.lastIndexOf(") ") + 2];
+    if (
+      !task ||
+      task.ppid !== process.pid ||
+      task.pgid !== rec.pgid ||
+      task.sid !== rec.pid ||
+      !task.ticks ||
+      !/^\d+$/.test(task.ticks) ||
+      (starts.has(id) && starts.get(id) !== task.ticks) ||
+      !status ||
+      !/^[RSDIT]$/.test(status)
+    )
+      throw Error("Invalid host task identity or state");
+    starts.set(id, task.ticks);
+    if (status !== "T") stopped = false;
   }
-  return process.platform === "darwin";
+  if (Date.now() >= deadline) throw Error("Host stop deadline elapsed");
+  return stopped;
 }
 
 export function hostSessions(): HostRow[] {
@@ -782,7 +805,20 @@ export function hostServiceLauncher(o: HostServiceLauncherOptions): ServiceLaunc
                 throw Error("Host identity changed");
               guard = guardFrozenLeader(registered);
               frozen = child.kill("SIGSTOP");
-              if (!frozen || !stoppedLeader(registered)) throw Error("Host leader not stopped");
+              if (!frozen) throw Error("Host leader not stopped");
+              const starts = new Map<string, string>();
+              for (let attempt = 1; ; attempt++) {
+                if (
+                  process.platform === "linux" &&
+                  (guard.exitCode !== null || guard.signalCode !== null || guard.stdin.destroyed)
+                )
+                  throw Error("Host suspension guard unavailable");
+                if (stoppedLeader(registered, deadline, starts)) break;
+                const remaining = deadline - Date.now();
+                if (process.platform !== "linux" || attempt >= 4 || remaining <= GROUP_CHECK_MS)
+                  throw Error("Host leader not stopped");
+                await new Promise((resolve) => setTimeout(resolve, GROUP_CHECK_MS));
+              }
               const rows = (o.observeSessions ?? hostSessions)();
               if (
                 !rows.some(
@@ -798,16 +834,22 @@ export function hostServiceLauncher(o: HostServiceLauncherOptions): ServiceLaunc
               // record permits another exit check, never confirmation on its own.
               if (!track(registered, rows, readProcesses("with-sessions")))
                 throw Error("Incomplete family");
-              const observed = registered.tracked?.every(
-                (pid) =>
-                  rows.some((row) => row.pid === pid && row.sid === leader.pid) &&
-                  registered?.starts?.[pid],
-              )
-                ? { ...registered, observation: "session" as const }
-                : registered;
+              // A lone Linux leader still needs the final frozen check and a verified
+              // SIGKILL exit. Keep its durable veto until that proof is complete.
+              const observed =
+                (process.platform !== "linux" || registered.tracked?.length) &&
+                registered.tracked?.every(
+                  (pid) =>
+                    rows.some((row) => row.pid === pid && row.sid === leader.pid) &&
+                    registered?.starts?.[pid],
+                )
+                  ? { ...registered, observation: "session" as const }
+                  : registered;
+              if (process.platform === "linux" && Date.now() >= deadline)
+                throw Error("Host stop deadline elapsed");
               (o.saveObservation ?? recordHostProcess)(o.recordDir, req.name, observed);
               registered = observed;
-              if (!registered.tracked?.length && stoppedLeader(registered))
+              if (!registered.tracked?.length && stoppedLeader(registered, deadline, starts))
                 quiesced = child.kill("SIGKILL");
             } catch {
               // Dispatch cleanup even on a failed observation or durable write.
