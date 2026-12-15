@@ -98,6 +98,62 @@ print(leader)
     }
   },
 );
+for (const fault of ["conflicting SID", "fresh ESRCH", "zombie", "ps failure", "ps timeout"]) {
+  it.runIf(process.platform === "darwin")(
+    `withholds Darwin exit evidence on second listing — ${fault}`,
+    () => {
+      const fixture = `
+import os, subprocess, sys, time
+fault = ${JSON.stringify(fault)}
+time.time = lambda: 1704067200
+time.sleep = lambda delay: None
+class Sample:
+    pid = 9
+    returncode = 0
+    calls = 0
+    def __init__(self, *args, **kwargs):
+        Sample.calls += 1
+    def communicate(self, timeout):
+        # Both edges of the clock-skew window must get fresh SID lookups.
+        rows = ['1 0 1 S Sat Nov 21 09:00:00 2020',
+                '2 1 2 S Sun Dec 31 23:59:58 2023',
+                '3 1 3 S Mon Jan  1 00:00:01 2024']
+        if Sample.calls % 2:
+            rows.append('4 1 4 S Sat Nov 21 09:00:00 2020')
+        elif fault == 'zombie':
+            rows.append('4 1 4 Z Sat Nov 21 09:00:00 2020')
+        elif fault == 'ps failure':
+            self.returncode = 1
+        elif fault == 'ps timeout':
+            raise subprocess.TimeoutExpired('ps', timeout)
+        return ('\\n'.join(rows), None)
+    def kill(self):
+        self.killed = True
+    def wait(self):
+        assert self.killed
+        print('reaped', file=sys.stderr)
+def session(pid):
+    if pid == 4:
+        raise ProcessLookupError()
+    if Sample.calls % 2 == 0:
+        if fault == 'conflicting SID' and pid == 2: return 2
+        if fault == 'fresh ESRCH' and pid == 3: raise ProcessLookupError()
+    return 1
+subprocess.Popen = Sample
+os.getsid = session
+`;
+      const result = spawnSync("/usr/bin/python3", ["-I", "-S", "-c", fixture + DARWIN_SNAPSHOT], {
+        encoding: "utf8",
+      });
+      expect(result.status).not.toBe(0);
+      expect(result.stdout).toBe("");
+      expect(result.stderr).toContain(
+        fault === "ps failure" ? "Process table unavailable" : "Unstable Darwin process table",
+      );
+      if (fault === "ps timeout") expect(result.stderr).toContain("reaped");
+    },
+  );
+}
 it.runIf(process.platform === "darwin")(
   "discards every unstable Darwin pass before proving live or legacy exit",
   async () => {

@@ -341,9 +341,9 @@ for attempt in range(128):
             continue
         # A session change requires setsid, which changes the group of a
         # non-leader. Reuse evidence only for unchanged rows older than this
-        # scan. lstart has second precision, so look up recent rows again.
+        # scan. Pad the second-resolution lstart window for small clock steps.
         recent = {time.strftime('%a %b %e %H:%M:%S %Y', time.gmtime(t))
-                  for t in range(int(started), int(ended) + 1)}
+                  for t in range(int(started) - 2, int(ended) + 2)}
         consistent = True
         try:
             for pid, line in current.items():
