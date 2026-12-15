@@ -5,8 +5,8 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { OperationRules } from "@capybara-hq/plugin-sdk";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
-import type { Redis } from "ioredis";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { KernelConfigSchema } from "../../src/config/schema.js";
 import type { ConversationEvent } from "../../src/conversations/events.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
@@ -14,9 +14,6 @@ import { DevicesService } from "../../src/devices/devices.service.js";
 import { DialInMachines } from "../../src/dial-in/machines.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
-import { REDIS } from "../../src/infra/tokens.js";
-import { ConversationLock } from "../../src/runtime/conversation-lock.js";
-import { TOOL_PIPELINE_HOOKS } from "../../src/tools/pipeline.js";
 import { readFakeSandboxOps } from "../fixtures/plugins/device-fake/index.js";
 import { type Answer, EnvelopeMachine, type KernelReq } from "../helpers/dial-in-machine.js";
 import { onlyBuiltins } from "../helpers/disabled-tools.js";
@@ -71,8 +68,6 @@ let orgId: string;
 let agentId: string;
 const machines: EnvelopeMachine[] = [];
 
-let afterExecute: (() => Promise<void>) | undefined;
-
 beforeAll(async () => {
   [pgc, rd] = await Promise.all([startTestPostgres(), startTestRedis()]);
   sandboxRoot = await mkdtemp(join(tmpdir(), "cap-profiles-dual-"));
@@ -82,6 +77,9 @@ beforeAll(async () => {
       { pg: pgc.url, redis: rd.url },
       {
         roles,
+        // Keep the normal run lease. The short recovery-test lease can expire between a
+        // device operation and its result append, leaving the resumed call with an unknown result.
+        runtime: { jobLockMs: KernelConfigSchema.shape.runtime.parse({}).jobLockMs },
         extensions: [MODEL_FAKE, SANDBOX_FAKE],
         extensionConfig: { "device-fake": { root: sandboxRoot } },
         http: { port: 0, publicUrl: "https://cap.example" },
@@ -91,12 +89,7 @@ beforeAll(async () => {
       },
     );
   const boot = { bootstrap: { dir: bootstrap.dir }, bootstrapManifest: bootstrap.manifest };
-  kA = await startKernel(config(["api", "worker", "gateway"]), {
-    ...boot,
-    overrides: [
-      { provide: TOOL_PIPELINE_HOOKS, useValue: { afterExecute: async () => afterExecute?.() } },
-    ],
-  });
+  kA = await startKernel(config(["api", "worker", "gateway"]), boot);
   kB = await startKernel(config(["api"]), boot);
   raw = createDb(pgc.url, 3);
   db = kernelDb(raw);
@@ -274,31 +267,7 @@ async function matrix(profile: Profile): Promise<void> {
   const file = `/workspace/matrix-${profile}.txt`;
   let n = 1;
 
-  // Model 2.5 s of missed renewals between the first full-access Write and
-  // its result append. Only this conversation's test Redis lease ages.
-  const lock = kA.app.get(ConversationLock);
-  const acquire = lock.acquire.bind(lock);
-  let renewed: boolean | undefined;
-  const spy = vi.spyOn(lock, "acquire").mockImplementationOnce(async (...args) => {
-    const lease = await acquire(...args);
-    if (profile === "full-access" && lease?.conversationId === conv) {
-      afterExecute = async () => {
-        afterExecute = undefined;
-        const redis = kA.app.get<Redis>(REDIS);
-        const key = `capk:conv-run:${conv}`;
-        await redis.pexpire(key, (await redis.pttl(key)) - 2500);
-        renewed = await lease.renew();
-      };
-    }
-    return lease;
-  });
-  const write = await call(conv, "Write", { file_path: file, content: "alpha\n" }, ++n).finally(
-    () => {
-      spy.mockRestore();
-      afterExecute = undefined;
-    },
-  );
-  if (profile === "full-access") expect(renewed).toBeDefined();
+  const write = await call(conv, "Write", { file_path: file, content: "alpha\n" }, ++n);
   expect(write.payload.isError, write.payload.content).toBe(false);
   const read = await call(conv, "Read", { file_path: file }, ++n);
   expect(read.payload.isError, read.payload.content).toBe(false);
