@@ -23,7 +23,7 @@ const schema = z.strictObject({
   masterKeyPrevious: z.tuple([]).optional(),
 });
 const imageEnv = new Map([
-  ["CAPYBARA_ROLES", "api,worker,gateway"],
+  ["CAPYBARA_ROLES", "api"],
   ["CAPYBARA_EXTENSION_HOST__DIR", "/var/lib/capybara/plugins"],
   ["CAPYBARA_BOOTSTRAP__DIR", "/app/bootstrap"],
   ["NODE_ENV", "production"],
@@ -33,7 +33,8 @@ export async function loadMaintenanceConfig(env: NodeJS.ProcessEnv, path: string
   gate(
     env.CAPYBARA_CONFIG_SOURCE === "file" &&
       env.CAPYBARA_CONFIG_FILE === path &&
-      env.NODE_ENV === "production",
+      env.NODE_ENV === "production" &&
+      env.CAPYBARA_ROLES === "api",
   );
   for (const [key, value] of Object.entries(env)) {
     if (

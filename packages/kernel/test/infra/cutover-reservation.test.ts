@@ -33,7 +33,7 @@ const signature = (purpose: "permit" | "inventory" | "resume", body: unknown) =>
     cutoverMessage(purpose, hash(body)),
     purpose === "permit" ? controller.privateKey : reviewer.privateKey,
   ).toString("base64");
-function setup() {
+function setup(image = `sha256:${"a".repeat(64)}`) {
   const state = mkdtempSync(join(root, "state-"));
   const manifest = {
     controller: hash(
@@ -43,7 +43,7 @@ function setup() {
     configuration: hash("config"),
     deployment: "deployment",
     database: "db",
-    image: `sha256:${"a".repeat(64)}`,
+    image,
     checkpointC: hash("C"),
     generation: "g1",
     roster: [],
@@ -168,27 +168,53 @@ const base = {
   redis: { url: "redis://127.0.0.1:1" },
   masterKey: Buffer.alloc(32, 7).toString("base64"),
 };
+// Native capybara-api image config (amd64 and arm64), Docker's non-TTY
+// defaults and only the two dedicated configuration selectors.
+const apiEnv = {
+  PATH: "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+  NODE_VERSION: "24.22.1",
+  YARN_VERSION: "1.22.22",
+  NODE_ENV: "production",
+  CAPYBARA_ROLES: "api",
+  CAPYBARA_EXTENSION_HOST__DIR: "/var/lib/capybara/plugins",
+  CAPYBARA_BOOTSTRAP__DIR: "/app/bootstrap",
+  HOME: "/var/lib/capybara",
+  HOSTNAME: "maintenance",
+  CAPYBARA_CONFIG_SOURCE: "file",
+  CAPYBARA_CONFIG_FILE: join(root, "config.json"),
+};
+
+it("accepts the released API image environment for the one-shot command", async () => {
+  writeFileSync(apiEnv.CAPYBARA_CONFIG_FILE, canonicalJson(base));
+  const { config } = await loadMaintenanceConfig(apiEnv, apiEnv.CAPYBARA_CONFIG_FILE);
+  expect(config.roles).toEqual(["api"]);
+  expect(config.db.url).toBe(base.db.url);
+});
+
+it.each([
+  undefined,
+  "",
+  "worker",
+  "gateway",
+  "api,worker,gateway",
+  "api,worker",
+  '["api"]',
+  " api",
+])("rejects a missing or non-native API image role (%s)", async (role) => {
+  const env: NodeJS.ProcessEnv = { ...apiEnv };
+  if (role === undefined) delete env.CAPYBARA_ROLES;
+  else env.CAPYBARA_ROLES = role;
+  writeFileSync(apiEnv.CAPYBARA_CONFIG_FILE, canonicalJson(base));
+  await expect(loadMaintenanceConfig(env, apiEnv.CAPYBARA_CONFIG_FILE)).rejects.toThrow(
+    "Maintenance configuration refused",
+  );
+});
+
 it("uses ordinary file validation with an exact environment and rejects inherited keys", async () => {
-  const path = join(root, "config.json");
-  const env = {
-    CAPYBARA_CONFIG_FILE: path,
-    CAPYBARA_CONFIG_SOURCE: "file",
-    NODE_ENV: "production",
-  };
   const run = (v: unknown, extra: NodeJS.ProcessEnv = {}) => {
-    writeFileSync(path, canonicalJson(v));
-    return loadMaintenanceConfig({ ...env, ...extra }, path);
+    writeFileSync(apiEnv.CAPYBARA_CONFIG_FILE, canonicalJson(v));
+    return loadMaintenanceConfig({ ...apiEnv, ...extra }, apiEnv.CAPYBARA_CONFIG_FILE);
   };
-  expect((await run(base)).config.db.url).toBe(base.db.url);
-  expect(
-    (
-      await run(base, {
-        CAPYBARA_ROLES: "api,worker,gateway",
-        CAPYBARA_EXTENSION_HOST__DIR: "/var/lib/capybara/plugins",
-        CAPYBARA_BOOTSTRAP__DIR: "/app/bootstrap",
-      })
-    ).config.db.url,
-  ).toBe(base.db.url);
   for (const diff of [
     { masterKey: null },
     { masterKey: "invalid" },
@@ -203,6 +229,7 @@ it("uses ordinary file validation with an exact environment and rejects inherite
   for (const extra of [
     { CAPYBARA_DB__URL: "override" },
     { CAPYBARA_CONFIG_SOURCE: "nacos" },
+    { TERM: "xterm" },
     { PGOPTIONS: "override" },
     { NODE_OPTIONS: "override" },
   ])
@@ -216,6 +243,7 @@ it("requires independent read-only input mounts and only one writable claim volu
     )
     .join("\n");
   verifyMounts(mounts);
+  verifyMounts(`${mounts}\n6 0 0:1 / /var/lib/capybara/plugins rw - ext4 /dev/x rw`);
   for (const invalid of [
     mounts.replace("control ro", "control rw"),
     mounts.replace("state rw", "state ro"),
@@ -272,5 +300,13 @@ it.each(["controller", "volume", "configuration"])(
     expect(() =>
       reserve(state, approval, signed, reviewer.publicKey, signer.publicKey, () => undefined),
     ).toThrow();
+  },
+);
+
+it.each(["capybara-api:latest", "sha256:abc", `sha256:${"A".repeat(64)}`])(
+  "rejects a noncanonical image digest even with both signatures (%s)",
+  (image) => {
+    const { admit } = setup(image);
+    expect(() => admit()).toThrow();
   },
 );

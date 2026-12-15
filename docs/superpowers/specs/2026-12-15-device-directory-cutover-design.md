@@ -70,6 +70,14 @@ cannot certify the fence.
 
 ## Dedicated maintenance configuration
 
+Use only the official pin release's `ghcr.io/capybara-hq/capybara-api` by digest.
+The independent launcher must match the actual image to the release and both signed
+digests before granting access. Require native `CAPYBARA_ROLES=api` and reject
+overrides, missing values and every other role combination. Keep the image entrypoint
+and replace the default `start` command with `devices withdraw-dated-directories`.
+The one-shot CLI starts no serving roles, workers or gateway. The environment check
+cannot establish provenance or replace the external fence.
+
 Runtime-only limits DB privileges and egress. Normal config validation still requires
 `db.url`, nonempty `redis.url` and a base64 `masterKey` decoding to 32 bytes
 (`config/schema.ts:370–372,486–495,653–667`). The runtime URL checks persisted mode

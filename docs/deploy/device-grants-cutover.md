@@ -444,7 +444,7 @@ gate. Any discrepancy stops execution. For possible writes follow
    Z must still have zero directories. Halt on any failure.
 3. **Z skips cleanup entirely.** For nonzero maintenance only, after D
    require zero network invalidations and dependencies on the frozen target devices.
-   Run only the proposed `capybara devices withdraw-dated-directories` entry under
+   Run only the `capybara devices withdraw-dated-directories` entry under
    the [exclusive execution rules](#exclusive-maintenance-runner) with
    the independently verified maintenance configuration. No inherited migrator environment, owner,
    provisioner, conversion or plugin credentials or migration keyring mounts. If the
@@ -493,9 +493,22 @@ image digest, deployment, database identity, mount sources and observer. Keep si
 keys and DB session-control privileges outside the writer. Compare the reviewed public
 key fingerprints out of band. Reject a missing prerequisite.
 
-Use only the official combined-role image (`CAPYBARA_ROLES=api,worker,gateway`),
-without a TTY (injected `TERM` fails the allowlist), with UID 10001, empty
-plugin volume and disabled health checks. No env file or command options. Mount exactly
+Use only the official pin release's `ghcr.io/capybara-hq/capybara-api@sha256:<digest>`.
+Before granting DB access, the independent launcher must match the release digest to
+both signed `image` fields and the local image, verify the platform manifest and
+inspect the effective container configuration and mount sources. Refuse any missing
+proof or mismatch. The role alone cannot establish image provenance.
+
+Keep the native `CAPYBARA_ROLES=api` without overrides. Missing, combined or other
+roles fail closed. Keep the `node /app/bin/capybara.mjs` entrypoint and replace
+`start` with exactly `devices withdraw-dated-directories`. Never start API, worker
+or gateway services. Disable pulls, restarts and health checks. Use UID 10001,
+an empty `/var/lib/capybara/plugins` volume and no TTY (`TERM` is refused).
+Allow only the reviewed image environment (including base `PATH`, `NODE_VERSION`
+and `YARN_VERSION`), Docker's `HOME` and `HOSTNAME` and the two file selectors.
+No env file or command options.
+
+Mount exactly
 these inputs below `/run/capybara-cutover`, with no inherited data or secret mounts.
 Use regular read-only files accessible only to the process or its dedicated group
 (mode 0400 or 0440). Mount the control directory read-only to the writer.
