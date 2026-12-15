@@ -10,9 +10,11 @@ import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
 import { modelUsageJobId, USAGE_REPORT_QUEUE } from "../runtime/usage-report-jobs.js";
+import { PermissionCeilingWritesModule } from "../sandbox/permission-authority.module.js";
+import { PermissionCeilingWrites } from "../sandbox/permission-ceiling-writes.js";
 import { enqueueRetention, recordRetentionLoss, retentionJobId } from "./jobs.js";
 import { readOrgRetention, readPlatformRetention } from "./policy.js";
-import { prepareConversationBatch, purgeConversationBatch } from "./purge-batch.js";
+import { lockPurgeRoot, prepareConversationBatch, purgeConversationBatch } from "./purge-batch.js";
 import {
   RetentionReportObligations,
   RetentionReportObligationsModule,
@@ -37,6 +39,7 @@ export class RetentionWorker {
     @Inject(OutboxService) private readonly outbox: OutboxService,
     @Inject(KernelConfigService) private readonly config: KernelConfigService,
     @Inject(ConversationsService) private readonly conversations: ConversationsService,
+    @Inject(PermissionCeilingWrites) private readonly ceilings: PermissionCeilingWrites,
     @Inject(RetentionReportObligations) private readonly reports: RetentionReportObligations,
   ) {}
 
@@ -148,10 +151,7 @@ export class RetentionWorker {
     prepared: Preparation | undefined,
   ) {
     if (!(await this.claim(work))) return;
-    const root = await this.root(target)
-      .select(["deleted_at", sql<Date>`now()`.as("now")])
-      .forUpdate()
-      .executeTakeFirst();
+    const root = await lockPurgeRoot(this.db.db, this.ceilings, target);
     if (!root) return this.advance(work, "done");
     if (!root.deleted_at)
       return this.advance(work, "blocked", REVISIT, undefined, "live_conversation");
@@ -173,10 +173,10 @@ export class RetentionWorker {
       return this.advance(work, "blocked", REVISIT, undefined, "tree_obligation");
     const result = await purgeConversationBatch(
       this.db.db,
-      target,
+      root,
       prepared,
-      this.config.get().retention.erasureEnabled,
       this.outbox,
+      this.config.get().retention.erasureEnabled,
     );
     await this.advance(
       work,
@@ -338,7 +338,7 @@ export class RetentionWorker {
 }
 
 @Module({
-  imports: [ConversationsModule, RetentionReportObligationsModule],
+  imports: [ConversationsModule, RetentionReportObligationsModule, PermissionCeilingWritesModule],
   providers: [RetentionWorker],
   exports: [RetentionWorker],
 })

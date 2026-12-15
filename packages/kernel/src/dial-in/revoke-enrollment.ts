@@ -3,7 +3,6 @@ import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { detachRevokedWork } from "../devices/enrollment-debt.js";
 import { changeAuthority } from "../devices/grant-lifecycle.js";
 import { withdrawAuthority } from "../devices/withdraw-authority.js";
-
 import type { OutboxService } from "../infra/outbox/outbox.service.js";
 import { revokeEnrollmentPermissions } from "./enrollment-permissions.js";
 import { assertDeviceSettled } from "./settlement.js";
@@ -35,22 +34,11 @@ export async function revokeEnrollment(
     (key.accountId && key.accountId !== active?.account_id)
   )
     return;
-  // Shared task edits acquire grant rows before commands.
-  await db
-    .selectFrom("device_delegations")
-    .select("id")
-    .where("org_id", "=", orgId)
-    .where("device_id", "=", deviceId)
-    .where("revoked_at", "is", null)
-    .orderBy("id")
-    .forUpdate()
-    .execute();
+  // Lock grants and record the original directory dependencies before enrollment cleanup.
+  await withdrawAuthority(db, outbox, { orgId, deviceId }, reason);
   const permissions = await revokeEnrollmentPermissions(db, outbox, orgId, deviceId);
-  for (const { id } of permissions.directories)
-    await changeAuthority(db, outbox, orgId, "directory", id, reason);
   for (const id of permissions.hostIds)
     await changeAuthority(db, outbox, orgId, "private-host", id, reason);
-  await withdrawAuthority(db, outbox, { orgId, deviceId }, reason);
   await publish();
   if (!active) return;
   await db
