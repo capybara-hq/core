@@ -52,17 +52,17 @@ export class Delegations {
       .orderBy("id", "desc")
       .execute();
     return {
-      delegations: rows.map((r) => ({
-        id: r.id,
-        revision: r.revision,
-        scope: r.scope,
-        conversationId: r.conversation_id,
-        taskId: r.task_id,
-        expiresAt: r.revoked_at
-          ? (r.expires_at?.getTime() ?? null)
-          : requireExpiry(r.expires_at).getTime(),
-        revokedAt: r.revoked_at,
-      })),
+      delegations: rows
+        .filter((r) => !r.revoked_at || r.expires_at !== null)
+        .map((r) => ({
+          id: r.id,
+          revision: r.revision,
+          scope: r.scope,
+          conversationId: r.conversation_id,
+          taskId: r.task_id,
+          expiresAt: requireExpiry(r.expires_at).getTime(),
+          revokedAt: r.revoked_at,
+        })),
     };
   }
   @Transactional()

@@ -202,7 +202,7 @@ it("a positive report grants nothing and a false ceiling cannot be raised", asyn
   expect(withdrawn.statusCode, withdrawn.body).toBe(204);
   expect((await post(consent)).statusCode).toBe(409);
 });
-it("keeps revoked untimed history visible without authorizing it", async () => {
+it("omits revoked untimed history from the timed list", async () => {
   const { taskId } = await task(accountId);
   const id = randomUUID();
   await sql`INSERT INTO capybara.device_delegations
@@ -212,9 +212,7 @@ it("keeps revoked untimed history visible without authorizing it", async () => {
   );
   const response = await owner({ method: "GET", url: url("delegations") });
   expect(response.statusCode, response.body).toBe(200);
-  expect(response.json().delegations).toContainEqual(
-    expect.objectContaining({ id, expiresAt: null, revokedAt: expect.any(String) }),
-  );
+  expect(response.json().delegations).not.toContainEqual(expect.objectContaining({ id }));
 });
 
 it("checks the task owner and revision and serializes competing renewals", async () => {
