@@ -256,6 +256,26 @@ button.cb-amap-row:hover {
   left: 0;
   border-left: 1px solid var(--cb-line-strong);
 }
+/* The rule leaves its parent 4px under the parent's dot: the first item's segments reach up through
+   the rest of the parent's row (half its first line, its second line, its bottom padding) less the
+   dot's lower half and the 4px clearance. The canvas's gap never opens between a row and its
+   branch. */
+.cb-amap-canvas > .cb-amap-branch {
+  margin-top: calc(-1 * var(--cb-space-3));
+}
+.cb-amap-item:first-child {
+  --cb-amap-up: calc(
+    var(--cb-type-body-line) / 2 + var(--cb-type-small-line) + var(--cb-space-2) -
+    var(--cb-space-2) / 2 - var(--cb-space-1)
+  );
+}
+.cb-amap-item:first-child::before {
+  top: calc(-1 * var(--cb-amap-up));
+  height: calc(var(--cb-amap-up) + var(--cb-space-2) + var(--cb-type-body-line) / 2);
+}
+.cb-amap-item:first-child:not(:last-child)::after {
+  top: calc(-1 * var(--cb-amap-up));
+}
 
 /* Status is only the dot's colour (§6.16.28: no status words; the legend names them). */
 .cb-amap-dot {

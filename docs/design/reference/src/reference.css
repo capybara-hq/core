@@ -5350,6 +5350,22 @@ textarea {
   left: 0;
   border-left: 1px solid var(--cb-line-strong);
 }
+.r-amap-canvas > .r-amap-branch {
+  margin-top: calc(-1 * var(--cb-space-3));
+}
+.r-amap-item:first-child {
+  --r-amap-up: calc(
+    var(--cb-type-body-line) / 2 + var(--cb-type-small-line) + var(--cb-space-2) -
+    var(--cb-space-2) / 2 - var(--cb-space-1)
+  );
+}
+.r-amap-item:first-child::before {
+  top: calc(-1 * var(--r-amap-up));
+  height: calc(var(--r-amap-up) + var(--cb-space-2) + var(--cb-type-body-line) / 2);
+}
+.r-amap-item:first-child:not(:last-child)::after {
+  top: calc(-1 * var(--r-amap-up));
+}
 .r-amap-dot {
   flex: none;
   width: var(--cb-space-2);
