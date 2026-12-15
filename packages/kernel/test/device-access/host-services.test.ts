@@ -1865,6 +1865,72 @@ function spyOnDelivery(deviceId: string) {
 }
 
 describe("owed host service stops", () => {
+  it.each(["epoch before send", "epoch before receipt", "revision before receipt"] as const)(
+    "ordinary dispatched host stop checks the enrollment on a change of %s",
+    async (change) => {
+      const sameEpoch = change === "revision before receipt";
+      const beforeSend = change === "epoch before send";
+      const update = async (
+        machineId: string,
+        epoch = sameEpoch ? hostCeiling.epoch : "epoch-2",
+      ) => {
+        const consent = consentOf({ epoch, revision: 2 });
+        await db
+          .updateTable("device_machines")
+          .set({ consent: JSON.stringify(consent), consent_revision: consent.revision })
+          .where("org_id", "=", orgId)
+          .where("id", "=", machineId)
+          .returning("id")
+          .executeTakeFirstOrThrow();
+      };
+      let stops = 0;
+      const { m } = await running({
+        wrap: (h) => async (body) => {
+          const reply = await h(body);
+          if ((body as { op?: string }).op === "service.stopHost") {
+            stops++;
+            if (!beforeSend && stops === 1) await update(m.machineId);
+          }
+          return reply;
+        },
+      });
+      const original = await db
+        .updateTable("device_host_services")
+        .set({ stop_owed_at: new Date() })
+        .where("org_id", "=", orgId)
+        .where("device_id", "=", m.deviceId)
+        .returningAll()
+        .executeTakeFirstOrThrow();
+      if (beforeSend) await update(m.machineId);
+      const delivery = inOrg(() =>
+        k.app.get(HostServiceAccess).deliverOwedStops({ orgId, deviceId: m.deviceId }),
+      );
+      if (sameEpoch) {
+        await delivery;
+        expect(await placements(m.deviceId)).toEqual([]);
+      } else {
+        await expect(delivery).rejects.toThrow("owed host service stop");
+        expect(
+          await db
+            .selectFrom("device_host_services")
+            .selectAll()
+            .where("org_id", "=", orgId)
+            .where("device_id", "=", m.deviceId)
+            .execute(),
+        ).toEqual([original]);
+      }
+      expect(stops).toBe(beforeSend ? 0 : 1);
+      expect(fakeHostServiceRunning(m.deviceId, KEY)).toBe(beforeSend);
+      if (!sameEpoch) {
+        // Restore the original enrollment and drain only this fixture before later org-wide jobs.
+        await update(m.machineId, hostCeiling.epoch);
+        await inOrg(() =>
+          k.app.get(HostServiceAccess).deliverOwedStops({ orgId, deviceId: m.deviceId }),
+        );
+        expect(await placements(m.deviceId)).toEqual([]);
+      }
+    },
+  );
   it("retires an unsent sealed install without contacting an offline machine", async () => {
     const me = await newMember();
     const { deviceId, machineId } = await machineOf(me, { connect: false });

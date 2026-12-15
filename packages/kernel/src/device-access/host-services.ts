@@ -720,7 +720,8 @@ export class HostServiceAccess {
       .executeTakeFirst();
     if (
       !p ||
-      (active && p.live_epoch !== p.epoch) ||
+      // Dispatched work belongs to its original enrollment even when consent revisions advance.
+      ((active || p.install_dispatched_at !== null) && p.live_epoch !== p.epoch) ||
       (ack &&
         (ack.machineId !== p.machine_id || ack.epoch !== p.epoch || ack.accountId !== p.account_id))
     )
