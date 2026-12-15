@@ -216,6 +216,7 @@ const waitForWithdrawals = () =>
         .selectFrom("device_withdrawals")
         .select("id")
         .where("provider", "=", PROVIDER)
+        .where("state", "!=", "complete")
         .where("org_id", "in", [orgId, otherOrgId])
         .executeTakeFirst()),
     undefined,

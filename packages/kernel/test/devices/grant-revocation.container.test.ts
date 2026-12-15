@@ -6,6 +6,7 @@ import { GrantRepair } from "../../src/devices/grant-repair.js";
 import { withdrawAuthority, withdrawPage } from "../../src/devices/withdraw-authority.js";
 import {
   assertWithdrawalComplete,
+  fenceWithdrawal,
   type WithdrawalPage,
 } from "../../src/devices/withdrawal-fence.js";
 import { MachineConsents } from "../../src/dial-in/machine-consent.js";
@@ -257,9 +258,37 @@ it("fences each provider org through duplicate and resumed pages while keeping s
         reserveTree(second.db.db, second.outbox, { ...tree("other"), initiator: "person" }),
       ),
     ).rejects.toThrow(/withdrawn/);
+    await sql`INSERT INTO capybara.conversation_device_directories(id,org_id,device_id,root_conversation_id,path,expires_at)
+    SELECT 'dir-'||i,'o','d','one','/path/'||i,now()+interval '1 day' FROM generate_series(1,33) i`.execute(
+      db.db,
+    );
     const initial = await page(first);
+    expect(initial.scope).toBe("platform-provider");
     await Promise.all([run(first, initial), run(second, initial)]);
-    expect((await pending())?.cursor).toBe("d");
+    expect(await pending()).toMatchObject({
+      state: "running",
+      phase: "directory",
+      device_id: "d",
+      cursor: expect.any(String),
+    });
+    const remaining = () =>
+      db
+        .selectFrom("conversation_device_directories")
+        .select("id")
+        .where("org_id", "=", "o")
+        .where("revoked_at", "is", null)
+        .execute();
+    expect(await remaining()).toHaveLength(1);
+    const next = await page(second);
+    await run(second, { ...next, generation: initial.id });
+    expect(await remaining()).toHaveLength(1);
+    await run(second, next);
+    expect(await remaining()).toHaveLength(0);
+    expect(await pending()).toMatchObject({
+      state: "running",
+      device_id: "z",
+      phase: "delegation",
+    });
     expect(
       await db
         .selectFrom("outbox")
@@ -269,7 +298,7 @@ it("fences each provider org through duplicate and resumed pages while keeping s
         .execute(),
     ).toHaveLength(1);
     await run(second, await page(second));
-    expect(await pending()).toBeUndefined();
+    expect(await pending()).toMatchObject({ state: "complete", phase: "done" });
     await assertWithdrawalComplete(db.db, "device-local", "o");
     await expect(assertWithdrawalComplete(db.db, "device-local")).rejects.toThrow(/withdrawn/);
     await expect(grant()).rejects.toThrow(/missing grant/);
@@ -307,3 +336,40 @@ it.each(["local", "remote"] as const)(
       ).toEqual([]);
     }),
 );
+
+it("keeps overlapping organization and platform withdrawals independent through stale deliveries", () =>
+  withOrgScope("o", async () => {
+    const { db, tx, outbox } = replica();
+    const disable = async (provider: string | null, orgId: string | null) => {
+      await tx.run(() => fenceWithdrawal(db.db, outbox, orgId, provider));
+      const job = await db
+        .selectFrom("outbox")
+        .select("data")
+        .where("org_id", "=", "o")
+        .where("job_name", "=", "device-withdraw")
+        .orderBy("id", "desc")
+        .executeTakeFirstOrThrow();
+      return job.data as WithdrawalPage;
+    };
+    const deliver = (page: WithdrawalPage) =>
+      tx.run(() => withdrawPage(db.db, outbox, ceilingWritesOver({ db, txHost: tx }), page));
+    const platform = await disable("device-local", null);
+    const orgProvider = await disable("device-local", "o");
+    const org = await disable(null, "o");
+    expect([platform.scope, orgProvider.scope, org.scope]).toEqual([
+      "platform-provider",
+      "org-provider",
+      "org",
+    ]);
+    await deliver(org);
+    await deliver(orgProvider);
+    await expect(assertWithdrawalComplete(db.db, "device-local", "o")).rejects.toThrow(/withdrawn/);
+    await assertWithdrawalComplete(db.db, "other", "o");
+    const repeated = await disable("device-local", "o");
+    expect(repeated.generation).not.toBe(orgProvider.generation);
+    await deliver(platform);
+    await deliver(orgProvider);
+    await expect(assertWithdrawalComplete(db.db, "device-local", "o")).rejects.toThrow(/withdrawn/);
+    await deliver(repeated);
+    await assertWithdrawalComplete(db.db, "device-local", "o");
+  }));

@@ -1334,7 +1334,14 @@ export class ExtensionRevisionGrants {
       const dropped =
         inScope(before.approvalScope, p.orgId) && !inScope(after.approvalScope, p.orgId);
       if (lostLive || dropped)
-        await oweHostServicesStopOfProvider(this.db, this.outbox, p.orgId, plugin, reason);
+        await oweHostServicesStopOfProvider(
+          this.db,
+          this.outbox,
+          p.orgId,
+          plugin,
+          reason,
+          "platform-provider",
+        );
     }
   }
 

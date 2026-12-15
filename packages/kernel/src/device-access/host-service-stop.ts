@@ -382,6 +382,7 @@ export async function oweHostServicesStopOfProvider(
   orgId: string | null,
   provider: string,
   reason: string,
+  scope?: "org-provider" | "platform-provider",
 ): Promise<void> {
   const owed = { stop_owed_at: sql<Date>`now()` as unknown as Date };
   const work = async () => {
@@ -417,7 +418,7 @@ export async function oweHostServicesStopOfProvider(
   await stopHostTrees(db, outbox, rows);
   await owePerDevice(outbox, rows);
   if (served === undefined) return;
-  await fenceWithdrawal(db, outbox, orgId, provider);
+  await fenceWithdrawal(db, outbox, orgId, provider, scope);
   const data: DeviceProviderOffJobData = { provider, ...(orgId !== null && { orgId }) };
   await outbox.add({
     queue: MAINTENANCE_QUEUE_NAME,

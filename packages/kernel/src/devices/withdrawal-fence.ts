@@ -1,21 +1,39 @@
 import { createHash, randomUUID } from "node:crypto";
+
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { ApiError } from "../errors.js";
 import { asPlatform, withOrgScope } from "../infra/database/org-scope.js";
 import type { OutboxService } from "../infra/outbox/outbox.service.js";
 
 type Owed = Pick<OutboxService, "add">;
+export type ProviderScope = "org-provider" | "platform-provider";
 export type WithdrawalPage = {
   kind: "withdraw";
-  provider: string;
+  scope: ProviderScope | "org";
+  provider: string | null;
   orgId: string;
   id: string;
+  generation: string;
+  deviceId: string | null;
+  phase: "delegation" | "directory" | "person-mode" | "binding";
   cursor: string | null;
 };
+
+function digest(parts: unknown[]) {
+  return createHash("sha256").update(JSON.stringify(parts)).digest("hex");
+}
+
 export async function oweWithdrawalPage(outbox: Owed, data: WithdrawalPage) {
-  const key = createHash("sha256")
-    .update(JSON.stringify([data.orgId, data.provider, data.id, data.cursor]))
-    .digest("hex");
+  const key = digest([
+    data.orgId,
+    data.scope,
+    data.provider,
+    data.id,
+    data.generation,
+    data.deviceId,
+    data.phase,
+    data.cursor,
+  ]);
   await outbox.add({
     orgId: data.orgId,
     queue: "cap-kernel-maintenance",
@@ -25,12 +43,17 @@ export async function oweWithdrawalPage(outbox: Owed, data: WithdrawalPage) {
   });
 }
 
-/** The empty provider denotes the whole org. A fresh generation owns each cursor chain. */
+/** Every disable has its own generation, even when a previous one is still draining. */
 export async function fenceWithdrawal(
   db: KernelSchemaDb,
   outbox: Owed,
   orgId: string | null,
-  provider: string,
+  provider: string | null,
+  scope: WithdrawalPage["scope"] = provider === null
+    ? "org"
+    : orgId === null
+      ? "platform-provider"
+      : "org-provider",
 ) {
   const write = async () => {
     const scopes = await db
@@ -38,30 +61,43 @@ export async function fenceWithdrawal(
       .select("org_id")
       .distinct()
       .$if(orgId !== null, (q) => q.where("org_id", "=", orgId as string))
-      .$if(!!provider, (q) => q.where("provider", "=", provider))
+      .$if(provider !== null, (q) => q.where("provider", "=", provider as string))
       .where("deleted_at", "is", null)
       .orderBy("org_id")
       .execute();
-    for (const scope of scopes) {
-      const row = await db
+    for (const { org_id } of scopes) {
+      const id = randomUUID();
+      const { generation } = await db
         .insertInto("device_withdrawals")
-        .values({ id: randomUUID(), org_id: scope.org_id, provider, cursor: null })
-        .onConflict((oc) => oc.columns(["org_id", "provider"]).doNothing())
-        .returning("id")
-        .executeTakeFirst();
-      if (row)
-        await oweWithdrawalPage(outbox, {
-          kind: "withdraw",
+        .values({
+          id,
+          org_id,
+          scope,
           provider,
-          orgId: scope.org_id,
-          id: row.id,
+          state: "pending",
+          phase: "delegation",
+          device_id: null,
           cursor: null,
-        });
+        })
+        .returning("generation")
+        .executeTakeFirstOrThrow();
+      await oweWithdrawalPage(outbox, {
+        kind: "withdraw",
+        orgId: org_id,
+        id,
+        scope,
+        provider,
+        generation,
+        deviceId: null,
+        phase: "delegation",
+        cursor: null,
+      });
     }
   };
   // org-filter: deployment-wide provider disable fences every served org in this transaction.
-  if (orgId === null) await asPlatform("fence disabled device provider", write);
-  else await withOrgScope(orgId, write);
+  if (scope === "platform-provider") await asPlatform("fence disabled device provider", write);
+  else if (orgId !== null) await withOrgScope(orgId, write);
+  else throw new Error("Missing withdrawal organization");
 }
 
 export async function assertWithdrawalComplete(
@@ -73,7 +109,12 @@ export async function assertWithdrawalComplete(
     db
       .selectFrom("device_withdrawals")
       .select("id")
-      .where("provider", "in", orgId === undefined ? [provider] : ["", provider])
+      .where("state", "!=", "complete")
+      .where((eb) =>
+        orgId === undefined
+          ? eb("provider", "=", provider)
+          : eb.or([eb("provider", "=", provider), eb("scope", "=", "org")]),
+      )
       .$if(orgId !== undefined, (q) => q.where("org_id", "=", orgId as string))
       .executeTakeFirst();
   // org-filter: deployment-wide enable must wait for every affected org.

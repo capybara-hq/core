@@ -14,6 +14,70 @@ export type WithdrawalTarget = { orgId: string } & (
   | { taskId: string }
 );
 
+/** Both direct and paged writers take the selected rows in ID order first. */
+async function revokeRows(
+  db: Db,
+  orgId: string,
+  phase: Exclude<WithdrawalPage["phase"], "binding">,
+  ids: string[],
+  reason: string,
+  autoOnly = false,
+) {
+  if (!ids.length) return;
+  const revoked_at = sql<Date>`clock_timestamp()`;
+  if (phase === "delegation") {
+    const grants = await db
+      .updateTable("device_delegations")
+      .set((eb) => ({ revoked_at, revoked_reason: reason, revision: eb("revision", "+", 1) }))
+      .where("org_id", "=", orgId)
+      .where("id", "in", ids)
+      .returning(["id", "conversation_id", "account_id", "device_id"])
+      .execute();
+    const roots = grants.flatMap((g) => (g.conversation_id ? [g.conversation_id] : []));
+    if (!autoOnly && roots.length)
+      await db
+        .updateTable("conversations")
+        .set((eb) => ({
+          permission_profile: "request-approval" as const,
+          permission_consent: null,
+          permission_revision: eb("permission_revision", "+", 1),
+        }))
+        .where("org_id", "=", orgId)
+        .where("id", "in", roots)
+        .execute();
+    for (const g of grants)
+      await audit(db, {
+        orgId,
+        ...(autoOnly && { actorAccountId: g.account_id }),
+        action: "device.delegation_revoked",
+        target: g.id,
+        detail: { deviceId: g.device_id, reason },
+      });
+  } else if (phase === "directory") {
+    const directories = await db
+      .updateTable("conversation_device_directories")
+      .set({ revoked_at })
+      .where("org_id", "=", orgId)
+      .where("id", "in", ids)
+      .returning(["id", "root_conversation_id", "device_id"])
+      .execute();
+    for (const d of directories)
+      await audit(db, {
+        orgId,
+        action: "device.directory_revoked",
+        target: d.device_id,
+        detail: { directoryId: d.id, rootConversationId: d.root_conversation_id, reason },
+      });
+  } else {
+    await db
+      .updateTable("device_person_modes")
+      .set({ revoked_at, revoked_reason: reason })
+      .where("org_id", "=", orgId)
+      .where("id", "in", ids)
+      .execute();
+  }
+}
+
 /** The caller owns the enclosing authority lock. Lock each authority before inspecting
  * dependencies so that a concurrent reservation cannot escape the stop. */
 export async function withdrawAuthority(
@@ -44,7 +108,7 @@ export async function withdrawAuthority(
         : [];
   let grants = db
     .selectFrom("device_delegations")
-    .select(["id", "device_id", "account_id", "conversation_id"])
+    .select(["id", "device_id", "conversation_id"])
     .where("org_id", "=", orgId)
     .where("revoked_at", "is", null);
   if ("taskId" in target) grants = grants.where("task_id", "=", target.taskId);
@@ -56,25 +120,16 @@ export async function withdrawAuthority(
  OR (${reduction.services} AND scope->'kinds' ? 'host-service' AND ${reduction.service ? sql`scope->'services' ? ${reduction.service}` : sql`true`})
  )`);
   const locked = await grants.orderBy("id").forUpdate().execute();
+  await revokeRows(
+    db,
+    orgId,
+    "delegation",
+    locked.map((g) => g.id),
+    reason,
+    autoOnly,
+  );
   for (const g of locked) {
-    await db
-      .updateTable("device_delegations")
-      .set((eb) => ({
-        revoked_at: sql<Date>`clock_timestamp()`,
-        revoked_reason: reason,
-        revision: eb("revision", "+", 1),
-      }))
-      .where("org_id", "=", orgId)
-      .where("id", "=", g.id)
-      .execute();
     await changeAuthority(db, outbox, orgId, "delegation", g.id, reason);
-    await audit(db, {
-      orgId,
-      ...(autoOnly && { actorAccountId: g.account_id }),
-      action: "device.delegation_revoked",
-      target: g.id,
-      detail: { deviceId: g.device_id, reason },
-    });
     affected.add(g.device_id);
   }
   if (!("taskId" in target)) {
@@ -84,39 +139,23 @@ export async function withdrawAuthority(
     if (!reduction || roots.length) {
       let dirs = db
         .selectFrom("conversation_device_directories")
-        .select(["id", "root_conversation_id", "device_id"])
+        .select(["id", "device_id"])
         .where("org_id", "=", orgId)
         .where("revoked_at", "is", null);
       if (device) dirs = dirs.where("device_id", "=", device);
       if (!device || reduction) dirs = dirs.where("root_conversation_id", "in", roots);
-      for (const d of await dirs.orderBy("id").forUpdate().execute()) {
-        await db
-          .updateTable("conversation_device_directories")
-          .set({ revoked_at: sql<Date>`clock_timestamp()` })
-          .where("org_id", "=", orgId)
-          .where("id", "=", d.id)
-          .execute();
+      const directories = await dirs.orderBy("id").forUpdate().execute();
+      await revokeRows(
+        db,
+        orgId,
+        "directory",
+        directories.map((d) => d.id),
+        reason,
+      );
+      for (const d of directories) {
         await changeAuthority(db, outbox, orgId, "directory", d.id, reason);
-        await audit(db, {
-          orgId,
-          action: "device.directory_revoked",
-          target: d.device_id,
-          detail: { directoryId: d.id, rootConversationId: d.root_conversation_id, reason },
-        });
         affected.add(d.device_id);
       }
-      const autoRoots = locked.flatMap((g) => (g.conversation_id ? [g.conversation_id] : []));
-      if (!autoOnly && autoRoots.length)
-        await db
-          .updateTable("conversations")
-          .set((eb) => ({
-            permission_profile: "request-approval" as const,
-            permission_consent: null,
-            permission_revision: eb("permission_revision", "+", 1),
-          }))
-          .where("org_id", "=", orgId)
-          .where("id", "in", autoRoots)
-          .execute();
     }
     if (
       !autoOnly &&
@@ -147,15 +186,16 @@ export async function withdrawAuthority(
         work = work.where("conversation_id", "in", conversations);
         decisions = decisions.where("conversation_id", "in", conversations);
       }
-      for (const m of await modes.orderBy("id").forUpdate().execute()) {
-        await db
-          .updateTable("device_person_modes")
-          .set({ revoked_at: sql<Date>`clock_timestamp()`, revoked_reason: reason })
-          .where("org_id", "=", orgId)
-          .where("id", "=", m.id)
-          .execute();
+      const decisionsByPerson = await modes.orderBy("id").forUpdate().execute();
+      await revokeRows(
+        db,
+        orgId,
+        "person-mode",
+        decisionsByPerson.map((m) => m.id),
+        reason,
+      );
+      for (const m of decisionsByPerson)
         await changeAuthority(db, outbox, orgId, "person-mode", m.id, reason);
-      }
       if (reduction) work = work.where("tree_id", "is not", null);
       if (reduction?.service) work = work.where("service", "=", reduction.service);
       // As in changeAuthority, completion locks the journal before the binding.
@@ -186,63 +226,164 @@ export async function withdrawAuthority(
   for (const id of [...affected].sort()) await invalidateServiceNetwork(db, outbox, orgId, id);
 }
 
-/** The generation and cursor form a CAS. A duplicate cannot advance a newer page. */
+const pageSize = 32;
+
+/** A disabled device cannot admit new work. Defer dependency traversal to the binding phase,
+ * where every remaining binding is stopped once, even for a grant with many dependencies. */
+async function withdrawBatch(
+  db: Db,
+  outbox: Owed,
+  page: WithdrawalPage,
+  deviceId: string,
+  phase: WithdrawalPage["phase"],
+  cursor: string | null,
+) {
+  const { orgId } = page;
+  const reason = page.scope === "org" ? "org_deleted" : "provider_disabled";
+  if (phase === "binding") {
+    const work = await db
+      .selectFrom("device_work_bindings")
+      .select("id")
+      .where("org_id", "=", orgId)
+      .where("device_id", "=", deviceId)
+      .where("status", "not in", ["stopping", "stopped"])
+      .$if(cursor !== null, (q) => q.where("id", ">", cursor as string))
+      .orderBy("id")
+      .limit(pageSize)
+      .execute();
+    if (!work.length) return null;
+    const ids = work.map((b) => b.id);
+    await db
+      .selectFrom("sandbox_operation_intents as i")
+      .innerJoin("device_work_bindings as b", (j) =>
+        j
+          .onRef("b.org_id", "=", "i.org_id")
+          .onRef("b.device_id", "=", "i.device_id")
+          .onRef("b.instance_id", "=", "i.instance_id")
+          .onRef("b.tag", "=", "i.tag"),
+      )
+      .select("i.operation_id")
+      .where("i.org_id", "=", orgId)
+      .where("b.id", "in", ids)
+      .orderBy("i.operation_id")
+      .forUpdate("i")
+      .execute();
+    const rows = await db
+      .selectFrom("device_work_bindings")
+      .selectAll()
+      .where("org_id", "=", orgId)
+      .where("device_id", "=", deviceId)
+      .where("id", "in", ids)
+      .orderBy("id")
+      .forUpdate()
+      .execute();
+    for (const b of rows) await stopBinding(db, outbox, b, reason);
+    return work.length === pageSize ? (work.at(-1)?.id ?? null) : null;
+  }
+
+  const table =
+    phase === "delegation"
+      ? "device_delegations"
+      : phase === "directory"
+        ? "conversation_device_directories"
+        : "device_person_modes";
+  const rows = await db
+    .selectFrom(table)
+    .select("id")
+    .where("org_id", "=", orgId)
+    .where("device_id", "=", deviceId)
+    .where("revoked_at", "is", null)
+    .$if(cursor !== null, (q) => q.where("id", ">", cursor as string))
+    .orderBy("id")
+    .limit(pageSize)
+    .forUpdate()
+    .execute();
+  if (!rows.length) return null;
+  const ids = rows.map((r) => r.id);
+  await revokeRows(db, orgId, phase, ids, reason);
+  return rows.length === pageSize ? (rows.at(-1)?.id ?? null) : null;
+}
+
+/** The generation, device, phase and cursor are one compare-and-swap. Finish a small
+ * device atomically. Spill to a follow-up only for a full batch or another device. */
 export async function withdrawPage(
   db: Db,
   outbox: Owed,
   ceilings: Pick<PermissionCeilingWrites, "lock" | "publishLocked">,
   page: WithdrawalPage,
 ) {
-  const { orgId, id, cursor } = page;
+  const { orgId, id, cursor, generation } = page;
   const fence = await db
     .selectFrom("device_withdrawals")
-    .select(["provider", "cursor"])
+    .selectAll()
     .where("org_id", "=", orgId)
     .where("id", "=", id)
     .forUpdate()
     .executeTakeFirst();
-  if (!fence || fence.provider !== page.provider || fence.cursor !== cursor) return;
+  if (
+    !fence ||
+    fence.state === "complete" ||
+    fence.generation !== generation ||
+    fence.scope !== page.scope ||
+    fence.provider !== page.provider ||
+    fence.device_id !== page.deviceId ||
+    fence.phase !== page.phase ||
+    fence.cursor !== cursor
+  )
+    return;
   const devices = await db
     .selectFrom("devices")
     .select("id")
     .where("org_id", "=", orgId)
-    .$if(!!fence.provider, (q) => q.where("provider", "=", fence.provider))
-    .$if(cursor !== null, (q) => q.where("id", ">", cursor as string))
+    .$if(fence.provider !== null, (q) => q.where("provider", "=", fence.provider as string))
+    .$if(page.deviceId !== null, (q) => q.where("id", ">=", page.deviceId as string))
     .orderBy("id")
     .limit(2)
+    .forNoKeyUpdate()
     .execute();
-  // PermissionAuthorityLock permits a single device subject per transaction.
-  for (const device of devices.slice(0, 1)) {
-    const target = { orgId, deviceId: device.id };
-    await db
-      .selectFrom("devices")
-      .select("id")
-      .where("org_id", "=", orgId)
-      .where("id", "=", device.id)
-      .forNoKeyUpdate()
-      .executeTakeFirstOrThrow();
-    await ceilings.lock(target, "device");
-    await withdrawAuthority(
-      db,
-      outbox,
-      target,
-      fence.provider ? "provider_disabled" : "org_deleted",
-    );
-    await ceilings.publishLocked(target, "device", true);
-  }
-  const last = devices[0];
-  if (last && devices.length > 1) {
+  const advance = async (deviceId: string, phase: WithdrawalPage["phase"], next: string | null) => {
     await db
       .updateTable("device_withdrawals")
-      .set({ cursor: last.id })
+      .set({ state: "running", phase, device_id: deviceId, cursor: next })
       .where("org_id", "=", orgId)
       .where("id", "=", id)
       .execute();
-    await oweWithdrawalPage(outbox, { ...page, cursor: last.id });
-  } else
-    await db
-      .deleteFrom("device_withdrawals")
-      .where("org_id", "=", orgId)
-      .where("id", "=", id)
-      .execute();
+    await oweWithdrawalPage(outbox, { ...page, deviceId, phase, cursor: next });
+  };
+  const deviceId = devices[0]?.id;
+  if (deviceId) {
+    const target = { orgId, deviceId };
+    await ceilings.lock(target, "device");
+    const phases = ["delegation", "directory", "person-mode", "binding"] as const;
+    const resume = deviceId === page.deviceId;
+    if (!resume || (page.phase === "delegation" && cursor === null)) {
+      await invalidateServiceNetwork(db, outbox, orgId, deviceId);
+      await db
+        .updateTable("device_host_decisions")
+        .set({ closed_at: sql<Date>`clock_timestamp()` })
+        .where("org_id", "=", orgId)
+        .where("device_id", "=", deviceId)
+        .where("closed_at", "is", null)
+        .execute();
+    }
+    for (const phase of phases.slice(resume ? phases.indexOf(page.phase) : 0)) {
+      const next = await withdrawBatch(
+        db,
+        outbox,
+        page,
+        deviceId,
+        phase,
+        resume && phase === page.phase ? cursor : null,
+      );
+      if (next !== null) return advance(deviceId, phase, next);
+    }
+    await ceilings.publishLocked(target, "device", true);
+    if (devices[1]) return advance(devices[1].id, "delegation", null);
+  }
+  await db
+    .updateTable("device_withdrawals")
+    .set({ state: "complete", phase: "done", device_id: null, cursor: null })
+    .where("org_id", "=", orgId)
+    .where("id", "=", id)
+    .execute();
 }

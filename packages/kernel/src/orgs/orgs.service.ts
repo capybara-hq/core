@@ -401,7 +401,7 @@ export class OrgsService {
         "device-host-services-stop",
       ])
       .execute();
-    await fenceWithdrawal(this.db.db, this.outbox, orgId, "");
+    await fenceWithdrawal(this.db.db, this.outbox, orgId, null);
     await this.outbox.add<StopDeletedOrgData>({
       queue: MAINTENANCE_QUEUE_NAME,
       name: STOP_DELETED_ORG_JOB,
