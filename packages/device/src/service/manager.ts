@@ -49,6 +49,28 @@ function launchdPid(printed: string): number | undefined {
   return Number.isInteger(pid) && pid > 0 ? pid : undefined;
 }
 
+/** Uninstall needs positive evidence before removing the registration used by logout retries. */
+export function confirmedUnloaded(where: ServiceWhere, run: RunSystem): boolean {
+  if (where.platform === "darwin") {
+    const { service } = launchdTarget(where.uid, where.deviceId);
+    try {
+      run("launchctl", ["print", service]);
+      return false;
+    } catch (error) {
+      const failure = error as { status?: number; stderr?: string | Buffer };
+      const missing = `Could not find service "${launchdLabel(where.deviceId)}" in domain`;
+      if (failure?.status === 113 && failure.stderr?.toString().includes(missing)) return true;
+      throw error;
+    }
+  }
+  if (where.platform === "linux") {
+    const unit = systemdUnit(where.deviceId);
+    const state = run("systemctl", ["--user", "show", "-p", "ActiveState", "--value", unit]);
+    return state.trim() === "inactive";
+  }
+  return false;
+}
+
 /** Asks launchd or systemd about the login service; a manager that cannot be asked says "not loaded". */
 export function managerState(where: ServiceWhere, run: RunSystem): ManagerState {
   if (where.platform === "darwin") {

@@ -13,6 +13,7 @@ import { type ProcessChecks, type RunningProgram, readRunning } from "../pid.js"
 import { hasLoginService } from "../service/installed.js";
 import { plistContent, plistPath, type ServiceSpec } from "../service/launchd.js";
 import {
+  confirmedUnloaded,
   defaultRunSystem,
   launchdTarget,
   type ManagerState,
@@ -289,9 +290,12 @@ async function launchd(
   /** Boots the service out and waits until launchd has let it go (bootout returns before that). */
   const bootout = async (): Promise<void> => {
     tryRun(["bootout", service]);
-    for (let waited = 0; loaded(); waited += SERVICE_POLL_MS) {
-      // Gave up: bootstrap's retries cover what is left.
-      if (waited >= SERVICE_GONE_TIMEOUT_MS) return;
+    const pending = action === "uninstall" ? () => !confirmedUnloaded(where(deps), run) : loaded;
+    for (let waited = 0; pending(); waited += SERVICE_POLL_MS) {
+      if (waited >= SERVICE_GONE_TIMEOUT_MS) {
+        if (action === "uninstall") throw new Error(`launchd still has ${service} loaded`);
+        return;
+      }
       await sleep(SERVICE_POLL_MS);
     }
   };
@@ -469,10 +473,16 @@ async function systemd(
     );
     return 0;
   }
+  const wasInstalled = installed();
   try {
     run("systemctl", ["--user", "disable", "--now", unit]);
-  } catch {
-    // Not installed.
+    if (!confirmedUnloaded(where(deps), run)) {
+      throw new Error(`systemd did not confirm that ${unit} is inactive`);
+    }
+  } catch (error) {
+    // disable --now can unlink the instance before the stop fails. Keep it visible to logout.
+    if (wasInstalled) ensureWantsLink(deps.home, deps.deviceId, file);
+    throw error;
   }
   rmSync(unitWantsLink(deps.home, deps.deviceId), { force: true });
   // The template is shared: it goes with the last instance.

@@ -129,7 +129,7 @@ describe("service command", () => {
   let slept: number[];
   const run = (cmd: string, args: string[]): string => {
     calls.push([cmd, ...args]);
-    return "";
+    return args.includes("ActiveState") ? "inactive\n" : "";
   };
   const sleep = async (ms: number) => void slept.push(ms);
   const label = "gui/501/top.capybara.device.dev-1";

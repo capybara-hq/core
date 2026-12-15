@@ -3,17 +3,20 @@ import {
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   rmSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { runCli } from "../src/cli.js";
 import { connectionDir, connectionLine, listConnections } from "../src/connections.js";
 import { ConsentStore } from "../src/consent/consent-store.js";
 import { writePid } from "../src/pid.js";
+import { plistPath } from "../src/service/launchd.js";
+import { unitPath, unitWantsLink } from "../src/service/systemd.js";
 import { type Credential, credentialPath, readCredential, writeCredential } from "../src/state.js";
 
 let home: string;
@@ -166,13 +169,119 @@ describe("logout -c", () => {
     const ran: string[] = [];
     const runSystem = ((cmd: string, args: string[]) => {
       ran.push([cmd, ...args].join(" "));
-      return "";
+      return args.includes("ActiveState") ? "inactive\n" : "";
     }) as never;
     expect(await run(["logout"], { runSystem, sleep: async () => {} })).toBe(0);
     expect(ran.some((c) => c.includes("disable") && c.includes("capybara-device@dev-a"))).toBe(
       true,
     );
     expect(readCredential(a)).toBeUndefined();
+  });
+
+  it.each([
+    ["darwin", "loaded"],
+    ["darwin", "bootout failed"],
+    ["darwin", "query failed"],
+    ["darwin", "wrong label"],
+    ["darwin", "removed"],
+    ["linux", "active"],
+    ["linux", "disable failed"],
+    ["linux", "query failed"],
+    ["linux", "deactivating"],
+    ["linux", "unknown"],
+    ["linux", "removed"],
+  ] as const)("%s logout with service state %s", async (platform, scenario) => {
+    const a = connect("dev-a");
+    const b = connect("dev-b", "y.test");
+    const mac = platform === "darwin";
+    const register = (id: string) => {
+      const file = mac ? plistPath(home, id) : unitWantsLink(home, id);
+      mkdirSync(dirname(file), { recursive: true });
+      if (mac) writeFileSync(file, id);
+      else symlinkSync(unitPath(home), file);
+      return file;
+    };
+    const target = register("dev-a");
+    const sibling = register("dev-b");
+    if (!mac) writeFileSync(unitPath(home), "unit");
+
+    // No PID file. Only the manager can report whether the service is still loaded.
+    const giveUps: { url: string; confirmed: boolean }[] = [];
+    const attempt = async (state: string) => {
+      const calls: string[] = [];
+      let requested = false;
+      let confirmed = false;
+      const code = await run(["logout", "-c", "dev-a"], {
+        platform,
+        sleep: async () => {},
+        runSystem(cmd, args) {
+          calls.push([cmd, ...args].join(" "));
+          if (args[0] === "bootout") {
+            requested = true;
+            if (state === "bootout failed") throw new Error("denied");
+          }
+          if (args.includes("disable")) {
+            // systemctl can unlink the instance before the stop job fails.
+            requested = true;
+            rmSync(target);
+            if (state === "disable failed") throw new Error("disable failed");
+          }
+          if (args[0] === "print" || args.includes("ActiveState")) {
+            if (state === "query failed") throw new Error("manager unavailable");
+            confirmed = requested && state === "removed";
+            if (!mac) {
+              if (state === "disable failed" || !requested) return "active";
+              return confirmed ? "inactive\n" : state;
+            }
+            if (confirmed || state === "wrong label") {
+              const id = state === "removed" ? "dev-a" : "dev-b";
+              throw Object.assign(new Error("not found"), {
+                status: 113,
+                stderr: `Could not find service "top.capybara.device.${id}" in domain`,
+              });
+            }
+            return "state = running";
+          }
+          return "";
+        },
+        fetch: async (url) => {
+          giveUps.push({ url: String(url), confirmed });
+          return new Response(null, { status: 204 });
+        },
+      });
+      expect(calls).toContainEqual(
+        expect.stringMatching(
+          mac
+            ? /launchctl bootout .*dev-a$/
+            : /systemctl --user disable --now capybara-device@dev-a\.service$/,
+        ),
+      );
+      expect(calls.join("\n")).not.toContain("dev-b");
+      expect(readFileSync(sibling, "utf8")).toBe(mac ? "dev-b" : "unit");
+      expect(readCredential(b)).toEqual(cred("dev-b", "y.test"));
+      return code;
+    };
+
+    if (scenario !== "removed") {
+      expect({
+        code: await attempt(scenario),
+        registered: existsSync(target),
+        credentialKept: existsSync(credentialPath(a)),
+        giveUps,
+        reportedSuccess: out.some((line) => /^(Removed the capybara-device|Logged out)/.test(line)),
+      }).toEqual({
+        code: 1,
+        registered: true,
+        credentialKept: true,
+        giveUps: [],
+        reportedSuccess: false,
+      });
+      expect(readCredential(a)).toEqual(cred("dev-a"));
+    }
+    expect(await attempt("removed")).toBe(0);
+    expect(existsSync(target)).toBe(false);
+    expect(readCredential(a)).toBeUndefined();
+    expect(giveUps).toEqual([{ url: "https://x.test/api/v1/device/logout", confirmed: true }]);
   });
 
   it("names an unreadable connection by its id and still removes it", async () => {
@@ -263,6 +372,7 @@ describe("service uninstall|status of a connection whose credential is gone", ()
   const runSystem = ((cmd: string, args: string[]) => {
     ran.push([cmd, ...args].join(" "));
     if (args.includes("is-active")) throw new Error("inactive");
+    if (args.includes("ActiveState")) return "inactive\n";
     return "";
   }) as never;
 
