@@ -1,8 +1,12 @@
 import { sql } from "kysely";
 import { expect, it } from "vitest";
 import { oweHostServicesStopOfProvider } from "../../src/device-access/host-service-stop.js";
+import { Delegations } from "../../src/devices/delegations.service.js";
 import { confirmTree, reserveTree } from "../../src/devices/grant-lifecycle.js";
 import { GrantRepair } from "../../src/devices/grant-repair.js";
+import { GrantWorker } from "../../src/devices/grant-worker.js";
+import { liveDelegation } from "../../src/devices/live-delegation.js";
+import { OwnerLock } from "../../src/devices/owner-lock.js";
 import { withdrawAuthority, withdrawPage } from "../../src/devices/withdraw-authority.js";
 import {
   assertDeviceAvailable,
@@ -15,6 +19,7 @@ import { MachineConsents } from "../../src/dial-in/machine-consent.js";
 import { DialInMachines } from "../../src/dial-in/machines.js";
 import { AccountsService } from "../../src/identity/accounts.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
+import { LOCKED_JOB_BODY, type LockedJobBody } from "../../src/infra/schedule/locked-tick.js";
 import { ceilingWritesOver } from "../helpers/identity.js";
 import { fixture, machineId, owner, tree } from "./grant-fixture.js";
 
@@ -482,3 +487,133 @@ it("rotates a repeated disable fence before locking host services and stopping b
     expect(order[0]).toBe("device-withdraw");
     expect(order).toContain("device-grant");
   }));
+
+it.each(["sweep", "expiry", "reminder", "refresh"] as const)(
+  "withdraws dated authority without waiting for its deadline on %s",
+  (kind) =>
+    withOrgScope("o", async () => {
+      const { db, tx, outbox, grant } = replica();
+      const ceilings = ceilingWritesOver({ db, txHost: tx });
+      const owners = new OwnerLock(
+        {} as never,
+        db,
+        tx,
+        { lockAndAuthorize: async () => {} } as never,
+        ceilings,
+      );
+      const decisions = new Delegations({} as never, db, tx, outbox, {} as never, owners, ceilings);
+      const key = tree("one");
+      const task = await grant();
+      await sql`INSERT INTO capybara.device_delegations(id,org_id,device_id,account_id,conversation_id,scope,decision)
+      VALUES ('dated','o','d','a','one',${JSON.stringify(task.scope)}::jsonb,'{}')`.execute(db.db);
+      const direct = await liveDelegation(db.db, { ...owner, rootConversationId: "one" });
+      if (!direct) throw Error("Missing conversation delegation");
+      const { bindingId } = await tx.run(async () => {
+        const work = await reserveTree(db.db, outbox, { ...key, grant: direct });
+        expect(await confirmTree(db.db, key, 1)).toBe(true);
+        return work;
+      });
+      await sql`UPDATE capybara.device_delegations SET starts_at=now()-interval '2 hours',
+        expires_at=now()+${kind === "expiry" ? "-1 hour" : "1 hour"}::interval
+        WHERE org_id='o' AND id='dated'`.execute(db.db);
+      await sql`UPDATE capybara.conversations SET permission_profile='approve-for-me',permission_revision=3
+      WHERE org_id='o' AND id='one'`.execute(db.db);
+      await sql`INSERT INTO capybara.conversation_device_directories
+      (id,org_id,device_id,root_conversation_id,path,created_at,expires_at)
+      SELECT 'dated-'||n,'o','d','one','/old-'||n,now()-interval '2 hours',
+          CASE WHEN n%2=0 THEN now()-interval '1 hour' ELSE now()+interval '1 hour' END
+      FROM generate_series(1,35) n`.execute(db.db);
+      await sql`INSERT INTO capybara.conversation_device_directories(id,org_id,device_id,root_conversation_id,path)
+      VALUES ('fresh','o','d','one','/fresh')`.execute(db.db);
+      const repair = new GrantRepair(
+        {} as never,
+        {} as never,
+        {
+          warn: () => {
+            throw Error("Sweep failed");
+          },
+        } as never,
+        db,
+        tx,
+        outbox,
+        ceilings,
+      );
+      const worker = new GrantWorker(db, tx, outbox, ceilings, {} as never, {} as never);
+      const run = async (revision: number) => {
+        if (kind === "sweep") {
+          const { body } = Reflect.getMetadata(
+            LOCKED_JOB_BODY,
+            GrantRepair.prototype.sweep,
+          ) as LockedJobBody;
+          await body.call(repair);
+        } else {
+          await worker.process({
+            orgId: "o",
+            deviceId: "d",
+            kind,
+            id: kind === "refresh" ? bindingId : direct.id,
+            revision,
+          });
+        }
+      };
+      const state = () =>
+        db
+          .selectFrom("device_work_bindings")
+          .select(["status", "stop_reason"])
+          .where("org_id", "=", "o")
+          .where("id", "=", bindingId)
+          .executeTakeFirstOrThrow();
+      if (kind !== "sweep") {
+        await run(2);
+        expect((await state()).status).toBe("running");
+      }
+      await run(1);
+      await run(1);
+      expect(await state()).toEqual({ status: "stopping", stop_reason: "duration_removed" });
+      expect(
+        await db
+          .selectFrom("outbox")
+          .select("job_id")
+          .where("org_id", "=", "o")
+          .where("job_id", "=", `device-grant-stop-${bindingId}-1`)
+          .execute(),
+      ).toHaveLength(1);
+      expect((await decisions.list(owner)).delegations).toContainEqual(
+        expect.objectContaining({
+          id: direct.id,
+          profile: "request-approval",
+          profileRevision: 4,
+          requiresConfirmation: true,
+          stopPending: true,
+          revision: 2,
+          revokedAt: expect.any(Date),
+        }),
+      );
+      expect(await grant()).toEqual(task);
+      const directories = await db
+        .selectFrom("conversation_device_directories")
+        .select("id")
+        .where("org_id", "=", "o")
+        .where("revoked_at", "is", null)
+        .execute();
+      if (kind === "sweep") expect(directories).toEqual([{ id: "fresh" }]);
+      else expect(directories).toHaveLength(36);
+
+      // A late duplicate cannot reset the profile after explicit re-confirmation.
+      await sql`INSERT INTO capybara.device_delegations(id,org_id,device_id,account_id,conversation_id,scope,decision,revision)
+        VALUES ('new','o','d','a','one',${JSON.stringify(task.scope)}::jsonb,'{}',3)`.execute(
+        db.db,
+      );
+      await sql`UPDATE capybara.conversations SET permission_profile='approve-for-me',permission_revision=5
+        WHERE org_id='o' AND id='one'`.execute(db.db);
+      await run(1);
+      expect((await decisions.list(owner)).delegations).toContainEqual(
+        expect.objectContaining({
+          id: "new",
+          profile: "approve-for-me",
+          profileRevision: 5,
+          revokedAt: null,
+        }),
+      );
+    }),
+);

@@ -13,6 +13,7 @@ import type { KernelLogger } from "../log.js";
 import { PermissionCeilingWrites } from "../sandbox/permission-ceiling-writes.js";
 import { detachRevokedWork, stranded } from "./enrollment-debt.js";
 import { abandonedLaunch, owe, withdrawnTree } from "./grant-lifecycle.js";
+import { withdrawDatedPage } from "./withdraw-authority.js";
 
 // Task 4 owns journal stop retries. Rotate through at most 100 eligible bindings
 // per org per sweep, leaving time for BullMQ backoff before re-owing tree work.
@@ -60,12 +61,14 @@ export class GrantRepair {
     @Inject(OutboxService) private readonly outbox: OutboxService,
     @Inject(PermissionCeilingWrites) private readonly ceilings: PermissionCeilingWrites,
   ) {}
-  @LockedInterval("device-grant-repair", () => 30000)
-  async sweep() {
+  @LockedInterval("device-grant-repair", () => 30000, { runOnStart: true })
+  async sweep(signal?: AbortSignal) {
     // org-filter: deployment-wide enumeration only. Each repair uses its own org transaction.
     const orgs = await asPlatform("find pending device grant deliveries", () =>
       sql<{ org_id: string }>`
  SELECT org_id FROM capybara.device_withdrawals WHERE state='complete' AND created_at<now()-interval '7 days'
+ UNION SELECT org_id FROM capybara.device_delegations WHERE revoked_at IS NULL AND expires_at IS NOT NULL
+ UNION SELECT org_id FROM capybara.conversation_device_directories WHERE revoked_at IS NULL AND expires_at IS NOT NULL
  UNION SELECT org_id FROM capybara.device_work_bindings WHERE ${dueBinding} OR ${prunable}
  UNION SELECT org_id FROM capybara.device_service_placements WHERE ${duePlacement}
  UNION SELECT m.org_id FROM capybara.device_machines m WHERE ${stranded}
@@ -74,15 +77,26 @@ export class GrantRepair {
       ),
     );
     for (const { org_id } of orgs.rows) {
+      if (signal?.aborted) return;
       try {
-        await withOrgScope(org_id, () => this.repair(org_id));
+        await withOrgScope(org_id, () => this.repair(org_id, signal));
       } catch {
         this.log.warn("Device grant sweep failed for organization", { orgId: org_id });
       }
     }
   }
+  async repair(orgId: string, signal?: AbortSignal) {
+    while (!signal?.aborted && (await this.withdrawDated(orgId))) {
+      // Each page commits independently and releases the device lock before selecting the next.
+    }
+    if (!signal?.aborted) await this.repairWork(orgId);
+  }
   @Transactional()
-  async repair(orgId: string) {
+  private async withdrawDated(orgId: string) {
+    return withdrawDatedPage(this.db.db, this.outbox, this.ceilings, orgId);
+  }
+  @Transactional()
+  private async repairWork(orgId: string) {
     // Completed fences carry no authority. A delivery for a pruned ID is a no-op.
     await sql`WITH page AS (
       SELECT id FROM capybara.device_withdrawals WHERE org_id=${orgId}

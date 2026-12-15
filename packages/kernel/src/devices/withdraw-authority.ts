@@ -9,6 +9,7 @@ import { oweWithdrawalPage, type WithdrawalPage } from "./withdrawal-fence.js";
 
 type Owed = Pick<OutboxService, "add">;
 export type WithdrawalTarget = { orgId: string } & (
+  | { deviceId: string; dated: { delegations: string[]; directories: string[] } }
   | { rootConversationId: string; autoOnly?: boolean }
   | { deviceId: string; reduction?: { outside: boolean; services: boolean; service?: string } }
   | { taskId: string; grantId: string; accountId: string }
@@ -113,6 +114,7 @@ export async function withdrawAuthority(
   const root = "rootConversationId" in target ? target.rootConversationId : undefined;
   const autoOnly = "autoOnly" in target && target.autoOnly;
   const device = "deviceId" in target ? target.deviceId : undefined;
+  const dated = "dated" in target ? target.dated : undefined;
   const reduction = "reduction" in target ? target.reduction : undefined;
   const affected = new Set<string>();
   const conversations =
@@ -141,6 +143,10 @@ export async function withdrawAuthority(
       .where("account_id", "=", target.accountId);
   else if ("deviceId" in target) grants = grants.where("device_id", "=", target.deviceId);
   else grants = grants.where("conversation_id", "in", conversations);
+  if (dated)
+    grants = grants.where(
+      sql<boolean>`expires_at IS NOT NULL AND id=ANY(${dated.delegations}::text[])`,
+    );
   if (reduction)
     grants = grants.where(sql<boolean>`(
     (${reduction.outside} AND scope->'kinds' ? 'outside-sandbox')
@@ -169,6 +175,10 @@ export async function withdrawAuthority(
         .select(["id", "device_id"])
         .where("org_id", "=", orgId)
         .where("revoked_at", "is", null);
+      if (dated)
+        dirs = dirs.where(
+          sql<boolean>`expires_at IS NOT NULL AND id=ANY(${dated.directories}::text[])`,
+        );
       if (device) dirs = dirs.where("device_id", "=", device);
       if (!device || reduction) dirs = dirs.where("root_conversation_id", "in", roots);
       const directories = await dirs.orderBy("id").forUpdate().execute();
@@ -185,6 +195,7 @@ export async function withdrawAuthority(
       }
     }
     if (
+      !dated &&
       !autoOnly &&
       (!reduction ||
         (reduction.services && (!reduction.service || reduction.service === "local-agents.agents")))
@@ -254,6 +265,120 @@ export async function withdrawAuthority(
 }
 
 const pageSize = 32;
+
+// Pre-cutover jobs carry a delegation ID for timers and a binding ID for refresh.
+// They can only withdraw dated rows, never authorize work or renew a grant.
+export type DatedJob = {
+  orgId: string;
+  deviceId: string;
+  kind: "expiry" | "reminder" | "refresh";
+  id: string;
+  revision: number;
+};
+
+/** One transaction per device page. Revocation removes rows from the next page,
+ * so another replica can resume without a cursor or a process-local checkpoint. */
+export async function withdrawDatedPage(
+  db: Db,
+  outbox: Owed,
+  ceilings: Pick<PermissionCeilingWrites, "lock" | "publishLocked">,
+  orgId: string,
+  job?: DatedJob,
+) {
+  const dated = sql<boolean>`revoked_at IS NULL AND expires_at IS NOT NULL`;
+  const devices = db
+    .selectFrom("devices")
+    .select("id")
+    .where("org_id", "=", orgId)
+    .forNoKeyUpdate();
+  const device = await (job
+    ? devices.where("id", "=", job.deviceId)
+    : devices
+        .where(
+          "id",
+          "in",
+          db
+            .selectFrom("device_delegations")
+            .select("device_id")
+            .where("org_id", "=", orgId)
+            .where(dated)
+            .unionAll(
+              db
+                .selectFrom("conversation_device_directories")
+                .select("device_id")
+                .where("org_id", "=", orgId)
+                .where(dated),
+            ),
+        )
+        .orderBy("id")
+        .skipLocked()
+  )
+    .limit(1)
+    .executeTakeFirst();
+  if (!device) return false;
+  const target = { orgId, deviceId: device.id };
+  await ceilings.lock(target, "device");
+
+  let grants = db
+    .selectFrom("device_delegations")
+    .select(["id", "conversation_id"])
+    .where("org_id", "=", orgId)
+    .where("device_id", "=", device.id)
+    .where(dated);
+  let dirs = db
+    .selectFrom("conversation_device_directories")
+    .select("id")
+    .where("org_id", "=", orgId)
+    .where("device_id", "=", device.id)
+    .where(dated);
+  if (job?.kind === "refresh") {
+    const deps = db
+      .selectFrom("device_work_dependencies as d")
+      .innerJoin("device_work_bindings as b", (j) =>
+        j.onRef("b.org_id", "=", "d.org_id").onRef("b.id", "=", "d.binding_id"),
+      )
+      .select("d.authority_id")
+      .where("d.org_id", "=", orgId)
+      .where("b.device_id", "=", device.id)
+      .where("b.id", "=", job.id)
+      .where("b.revision", "=", job.revision);
+    grants = grants.where(
+      "id",
+      "in",
+      deps
+        .where("d.authority_kind", "=", "delegation")
+        .where("d.revision", "=", sql<number>`device_delegations.revision`),
+    );
+    dirs = dirs.where("id", "in", deps.where("d.authority_kind", "=", "directory"));
+  } else if (job) {
+    grants = grants.where("id", "=", job.id).where("revision", "=", job.revision);
+  }
+  const page = await grants.orderBy("id").limit(pageSize).execute();
+  const directories =
+    job && job.kind !== "refresh"
+      ? []
+      : (await dirs.orderBy("id").limit(pageSize).execute()).map((d) => d.id);
+  if (!page.length && !directories.length) return false;
+  // Match the profile writer's order: device, ceiling, conversation, grant.
+  const roots = page.flatMap((g) => (g.conversation_id ? [g.conversation_id] : []));
+  if (roots.length)
+    await db
+      .selectFrom("conversations")
+      .select("id")
+      .where("org_id", "=", orgId)
+      .where("id", "in", roots)
+      .orderBy("id")
+      .forNoKeyUpdate()
+      .execute();
+  await withdrawAuthority(
+    db,
+    outbox,
+    { ...target, dated: { delegations: page.map((g) => g.id), directories } },
+    "duration_removed",
+  );
+  await ceilings.publishLocked(target, "device", false);
+  return true;
+}
 
 /** A disabled device cannot admit new work. Defer dependency traversal to the binding phase,
  * where every remaining binding is stopped once, even for a grant with many dependencies. */
