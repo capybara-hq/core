@@ -117,6 +117,20 @@ beforeEach(async () => {
   );
   await redis.flushdb();
 });
+function directoryGrant(f: Awaited<ReturnType<typeof permissionFixture>>) {
+  return {
+    ...f.enrollment,
+    ceilingRevision: 1,
+    expectedRevision: 1,
+    scope: {
+      kinds: ["directory" as const],
+      directories: ["/outside/reports"],
+      hosts: [],
+      services: [],
+      serviceScopes: {},
+    },
+  };
+}
 function barrier() {
   let resolve!: () => void;
   const promise = new Promise<void>((r) => {
@@ -284,6 +298,7 @@ it("profile writer wins before late click", async () => {
     await withOrgScope(f.orgId, () =>
       b.app.get(PermissionProfilesService).set(f.orgId, f.conversationId, f.accountId, {
         profile: "approve-for-me",
+        deviceGrant: directoryGrant(f),
         expectedRevision: 0,
       }),
     );
@@ -361,6 +376,7 @@ it("request insertion loses to supersession", async () => {
     await withOrgScope(f.orgId, () =>
       b.app.get(PermissionProfilesService).set(f.orgId, f.conversationId, f.accountId, {
         profile: "approve-for-me",
+        deviceGrant: directoryGrant(f),
         expectedRevision: 0,
       }),
     );
@@ -517,12 +533,14 @@ it("duplicate reordered recheck and lost response converge while a mandatory wai
   await withOrgScope(f.orgId, () =>
     b.app.get(PermissionProfilesService).set(f.orgId, f.conversationId, f.accountId, {
       profile: "approve-for-me",
+      deviceGrant: directoryGrant(f),
       expectedRevision: 0,
     }),
   );
   await withOrgScope(f.orgId, () =>
     b.app.get(PermissionProfilesService).set(f.orgId, f.conversationId, f.accountId, {
       profile: "request-approval",
+      deviceGrant: directoryGrant(f),
       expectedRevision: 1,
     }),
   );
@@ -1088,6 +1106,7 @@ it.each(["request-approval", "approve-for-me", "full-access"] as const)(
     await withOrgScope(f.orgId, () =>
       b.app.get(PermissionProfilesService).set(f.orgId, f.conversationId, f.accountId, {
         profile,
+        deviceGrant: directoryGrant(f),
         expectedRevision: view.revision,
         ...(profile === "full-access"
           ? { consentScopeRevision: view.scopeRevision ?? undefined }
@@ -1141,6 +1160,7 @@ it("two replicas racing one Full access auto-grant record it exactly once", asyn
   await withOrgScope(f.orgId, () =>
     a.app.get(PermissionProfilesService).set(f.orgId, f.conversationId, f.accountId, {
       profile: "full-access",
+      deviceGrant: directoryGrant(f),
       expectedRevision: view.revision,
       consentScopeRevision: view.scopeRevision ?? undefined,
     }),
