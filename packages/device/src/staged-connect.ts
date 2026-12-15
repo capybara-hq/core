@@ -17,7 +17,7 @@ import {
 import { type ConsentLanguage, consentLanguage } from "./consent/texts.js";
 import type { LiveStatus } from "./control/protocol.js";
 import { DeliveryProofs } from "./deadlines.js";
-import { type OwnedStop, type StagedDevice, unconfirmedStops } from "./staged-device.js";
+import { type StagedDevice, unconfirmedStops } from "./staged-device.js";
 import {
   drainStagedSession,
   type StagedSessionState,
@@ -177,29 +177,27 @@ export function connectStaged(device: StagedDevice, opts: StagedConnectOptions =
   };
 
   /**
-   * Exact-stops everything the program owns, bounded: what has not settled by then is logged by
-   * operation id (it stays owned, `cancel-pending`). Every end of the program goes through it once.
+   * Report incomplete cleanup and pending tags without changing the program's exit policy.
+   * Wait for both attempts even if the service stop outlives its cancellation signal.
    */
-  let cancelling: Promise<OwnedStop[]> | undefined;
-  const stopOwned = (signal?: AbortSignal): Promise<OwnedStop[]> => {
+  let cancelling: Promise<void> | undefined;
+  const stopOwned = (): Promise<void> => {
     state.draining = true;
     state.launches?.abort();
-    cancelling ??= device
-      .cancelOwners(
-        signal
-          ? AbortSignal.any([signal, AbortSignal.timeout(STOP_CANCEL_TIMEOUT_MS)])
-          : AbortSignal.timeout(STOP_CANCEL_TIMEOUT_MS),
-      )
-      .catch((): OwnedStop[] => [])
-      .then((stops) => {
+    cancelling ??= (async () => {
+      try {
+        const stops = await device.cancelOwners(AbortSignal.timeout(STOP_CANCEL_TIMEOUT_MS));
         const pending = unconfirmedStops(stops);
         if (pending.length > 0)
           err(
             `${pending.length} operation(s) still stopping after the stop request: ` +
               `${pending.map((p) => p.tag).join(", ")}. They may keep running; check them on this machine.`,
           );
-        return pending;
-      });
+      } catch (error) {
+        // A deliberate stop must not trigger a service restart.
+        err(`Cleanup incomplete: ${String(error)}. Check for work still running on this machine.`);
+      }
+    })();
     return cancelling;
   };
 
