@@ -272,6 +272,17 @@ describe("the dial-in channel across replicas (dual replica)", () => {
       where org_id=${orgId} and id=${id}`.execute(raw);
     expect(await requestOnB(deviceId, { op: "exec" })).toMatchObject({ ok: true });
     expect(second.requests).toEqual([stop, { op: "exec" }]);
+    // A later withdrawal on the same socket fences its tag, not unrelated new work.
+    await sql`insert into capybara.device_work_bindings
+        (id,org_id,device_id,account_id,instance_id,machine_id,epoch,tag,required_scope,status)
+      select ${randomUUID()},org_id,device_id,account_id,'test-instance',id,'test-epoch','later','{}','stopping'
+        from capybara.device_machines where org_id=${orgId} and device_id=${deviceId} and revoked_at is null`.execute(
+      raw,
+    );
+    const command = (tag: string) => ({ op: "exec", args: { tag } });
+    expect(await requestOnB(deviceId, command("later"))).toMatchObject({ ok: false });
+    expect(await requestOnB(deviceId, command("unrelated"))).toMatchObject({ ok: true });
+    expect(second.requests).toEqual([stop, { op: "exec" }, command("unrelated")]);
   });
 
   it("fences an in-flight control after B takes over while A is still closing", async () => {

@@ -35,6 +35,8 @@ import type { KernelLogger } from "../log.js";
 import { settleLegacyOperations, snapshotLegacyOperations } from "../sandbox/legacy-settlement.js";
 import { PermissionCeilingWrites } from "../sandbox/permission-ceiling-writes.js";
 import { ServiceNetworks } from "../sandbox/service-networks.js";
+import { oweConnectedStops } from "./connected-stops.js";
+import type { DispatchTarget } from "./envelope.js";
 import { deviceRevokedTopic } from "./keys.js";
 import { MachineConsents } from "./machine-consent.js";
 import { DialInRelay } from "./relay.js";
@@ -515,12 +517,24 @@ export class DialInMachines {
     }
   }
 
+  @Transactional()
+  async oweConnectedStops(identity: MachineIdentity, connectionId: string) {
+    await oweConnectedStops(this.db.db, this.outbox, identity, connectionId);
+  }
+
   /** Read live at dispatch. Even a missed revocation hint cannot route to a replacement. */
   async dispatchGeneration(
     identity: MachineIdentity,
     credential: string,
     cleanup: boolean,
+    draining = true,
+    target: DispatchTarget = {},
   ): Promise<string | undefined> {
+    const { network, service, tag, tree } = target;
+    // A renewal keeps an existing service running. Never let another tree's stop
+    // suppress it. Empty replacements only remove access.
+    const barrier = draining && !network;
+    const conversations = network?.scopes.map((s) => s.conversationId) ?? [];
     const row = await this.liveCredential(credential)
       .leftJoin("permission_authority_epochs as epoch", (j) =>
         j.on("epoch.kind", "=", "device").onRef("epoch.id", "=", "m.device_id"),
@@ -529,7 +543,26 @@ export class DialInMachines {
       .where("m.account_id", "=", identity.accountId)
       .where("m.org_id", "=", identity.orgId)
       .where("m.device_id", "=", identity.deviceId)
-      .$if(!cleanup, (q) =>
+      .$if(!!network && conversations.length > 0, (q) =>
+        q.where((eb) =>
+          eb.exists(
+            eb
+              .selectFrom("device_service_networks as n")
+              .select("n.generation")
+              .where("n.org_id", "=", identity.orgId)
+              .where("n.device_id", "=", identity.deviceId)
+              .where("n.machine_id", "=", identity.machineId)
+              .where("n.account_id", "=", identity.accountId)
+              .where("n.epoch", "=", network?.epoch ?? "")
+              .where("n.service", "=", service ?? "")
+              .where("n.revision", "=", String(network?.revision))
+              .where("n.expires_at", "=", new Date(network?.expiresAt ?? 0))
+              .where("n.expires_at", ">", sql<Date>`clock_timestamp()`)
+              .where(sql<boolean>`n.scopes @> ${JSON.stringify(network?.scopes)}::jsonb`),
+          ),
+        ),
+      )
+      .$if(!cleanup && !(network && !conversations.length), (q) =>
         // Check committed debt at final dispatch on every replica, including the first request
         // after takeover. Cleanup itself must still reach the original machine.
         q.where(sql<boolean>`jsonb_array_length(m.pending_ceiling_reductions) = 0`).where((eb) =>
@@ -553,7 +586,25 @@ export class DialInMachines {
                   .select("b.id")
                   .where("b.org_id", "=", identity.orgId)
                   .where("b.device_id", "=", identity.deviceId)
-                  .where("b.status", "=", "stopping"),
+                  .where("b.status", "=", "stopping")
+                  .$if(!barrier, (b) =>
+                    b.where((x) =>
+                      x.or([
+                        ...(tag ? [x("b.tag", "=", tag)] : []),
+                        ...(tree ? [x("b.tree_id", "=", tree)] : []),
+                        ...(service && !tree
+                          ? [
+                              x.and([
+                                x("b.service", "=", service),
+                                ...(conversations.length
+                                  ? [x("b.conversation_id", "in", conversations)]
+                                  : []),
+                              ]),
+                            ]
+                          : []),
+                      ]),
+                    ),
+                  ),
               ),
             ),
             eb.not(
@@ -563,7 +614,10 @@ export class DialInMachines {
                   .select("h.service")
                   .where("h.org_id", "=", identity.orgId)
                   .where("h.device_id", "=", identity.deviceId)
-                  .where("h.stop_owed_at", "is not", null),
+                  .where("h.stop_owed_at", "is not", null)
+                  .$if(!barrier, (h) =>
+                    h.where(sql<boolean>`h.extension || '.' || h.service = ${service ?? ""}`),
+                  ),
               ),
             ),
             eb.not(
@@ -574,7 +628,8 @@ export class DialInMachines {
                   .where("p.org_id", "=", identity.orgId)
                   .where("p.device_id", "=", identity.deviceId)
                   .where("p.revoked_at", "is not", null)
-                  .where("p.kill_acked_at", "is", null),
+                  .where("p.kill_acked_at", "is", null)
+                  .$if(!barrier, (p) => p.where(sql<boolean>`${tag ?? ""} = ANY(p.kill_tags)`)),
               ),
             ),
             eb.not(
@@ -588,7 +643,8 @@ export class DialInMachines {
                   .where("i.state", "=", "revoked")
                   .where("i.revoke_acknowledged", "=", false)
                   .where("i.owner_acknowledged_uncertain", "=", false)
-                  .where("i.method", "in", ["exec", "background"]),
+                  .where("i.method", "in", ["exec", "background"])
+                  .$if(!barrier, (i) => i.where("i.tag", "=", tag ?? "")),
               ),
             ),
           ]),

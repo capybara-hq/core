@@ -223,7 +223,7 @@ const held = async (deviceId: string) => {
 };
 const codeOf = (body: string) => (JSON.parse(body) as { error: { code: string } }).error.code;
 
-describe("protocol 9 admission", () => {
+describe("protocol 10 admission", () => {
   const prior = randomUUID();
   const consent = { epoch: "original", revision: 1, hostServices: true, outsideSandbox: true };
   const body = {
@@ -1375,6 +1375,91 @@ describe("protocol 9 admission", () => {
       f.cleanup();
     }
   });
+  it("keeps another service lease live during reconnect drain but refuses the stopped scope", async () => {
+    const f = await fixture();
+    try {
+      const { deviceId, machineId, accountId } = f;
+      const service = "browser.browser",
+        conversationId = randomUUID(),
+        scopeId = randomUUID();
+      const expiresAt = Date.now() + 45000;
+      const scopes = [
+        { conversationId, scopeId, idleExpiresAt: expiresAt + 10000, hosts: ["private.test:443"] },
+      ];
+      const network = {
+        op: "service.network",
+        service,
+        epoch: consent.epoch,
+        revision: 1,
+        expiresAt,
+        scopes,
+      };
+      const id = randomUUID();
+      await db
+        .insertInto("device_work_bindings")
+        .values({
+          id,
+          org_id: orgId,
+          device_id: deviceId,
+          account_id: accountId,
+          instance_id: "instance",
+          machine_id: machineId,
+          epoch: consent.epoch,
+          service: "local-agents.agents",
+          placement_id: randomUUID(),
+          tree_id: randomUUID(),
+          conversation_id: randomUUID(),
+          required_scope: "{}",
+          status: "stopping",
+        })
+        .execute();
+      const c = await f.dial();
+      const ready = await c.frame();
+      const opts = { timeoutMs: 9000, expectedConnectionId: String(ready.connectionId) };
+      await db
+        .insertInto("device_service_networks")
+        .values({
+          org_id: orgId,
+          device_id: deviceId,
+          account_id: accountId,
+          machine_id: machineId,
+          epoch: consent.epoch,
+          service,
+          revision: 1,
+          generation: randomUUID(),
+          pending: true,
+          expires_at: new Date(expiresAt),
+          provenance: "test",
+          scopes: JSON.stringify(scopes),
+        })
+        .execute();
+      await expect(relay.request(deviceId, { op: "exec" }, opts)).rejects.toMatchObject({
+        notSent: true,
+      });
+      const frame = c.frame();
+      const lease = relay.request(deviceId, network, opts);
+      const req = await Promise.race([
+        frame,
+        lease.then(() => {
+          throw Error("Unexpected network response");
+        }),
+      ]);
+      expect(req.body).toEqual(network);
+      expect(req.transportBoundMs).toBe(5000);
+      c.ws.send(JSON.stringify({ type: "res", id: req.id, body: { ok: true } }));
+      await lease;
+      await db
+        .updateTable("device_work_bindings")
+        .set({ service, conversation_id: conversationId })
+        .where("org_id", "=", orgId)
+        .where("id", "=", id)
+        .execute();
+      await expect(relay.request(deviceId, network, opts)).rejects.toMatchObject({ notSent: true });
+    } finally {
+      f.cleanup();
+    }
+  });
+
   it("refuses a pong after the authenticated machine has been revoked", async () => {
     const f = await fixture();
     try {
@@ -1418,7 +1503,14 @@ describe("protocol 9 admission", () => {
       const expiresAt = Date.now() + 25000;
       const reply = relay.request(
         f.deviceId,
-        { op: "service.network", expiresAt },
+        {
+          op: "service.network",
+          service: "browser.browser",
+          epoch: consent.epoch,
+          revision: 1,
+          scopes: [],
+          expiresAt,
+        },
         { timeoutMs: 9000, expectedConnectionId: String(ready.connectionId) },
       );
       const token = await ping;
@@ -1451,7 +1543,14 @@ describe("protocol 9 admission", () => {
         `cp10:${createHash("sha256").update(String(req.id)).digest("hex")}`,
       );
       expect(req.transportBoundMs).toBe(5000);
-      expect(req.body).toEqual({ op: "service.network", expiresAt });
+      expect(req.body).toEqual({
+        op: "service.network",
+        service: "browser.browser",
+        epoch: consent.epoch,
+        revision: 1,
+        scopes: [],
+        expiresAt,
+      });
       c.ws.send(JSON.stringify({ type: "res", id: req.id, body: { ok: true } }));
       await expect(reply).resolves.toEqual({ ok: true });
     } finally {

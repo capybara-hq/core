@@ -123,7 +123,7 @@ describe("the dial-in envelope between the relay and the gateway", () => {
 
 import { timedFrame, transitClock } from "../../src/dial-in/envelope.js";
 
-describe("protocol 9 deadline budgets", () => {
+describe("protocol 10 network lease timing", () => {
   it("charges ten seconds of transit despite an eight second replica offset", async () => {
     const wall = vi.spyOn(Date, "now");
     try {

@@ -38,6 +38,7 @@ import { DialInAccess } from "./access.js";
 import { DeviceSettingsPush } from "./device-settings.js";
 import {
   cleanupBody,
+  dispatchTarget,
   type RequestFrame,
   storedResult,
   TRANSPORT_BOUND_MS,
@@ -358,18 +359,25 @@ class DeviceConnection {
   private receipt: ((frame: Extract<DialInMachineFrame, { type: "settled" }>) => void) | undefined;
   private readonly probes = new Map<string, { pong: () => void; cancel: () => void }>();
 
-  private async generation(cleanup: boolean) {
+  // Socket-local only. A new lease holder always rechecks persisted stop debt.
+  private draining = true;
+  private async generation(cleanup: boolean, body?: unknown) {
     if (this.state !== "holding") return undefined;
+    const target = dispatchTarget(body);
     const generation = await this.gw.machines.dispatchGeneration(
       this.identity,
       this.credential,
       cleanup,
+      this.draining,
+      target,
     );
-    return generation && (await this.ownsLease()) ? generation : undefined;
+    if (!generation || !(await this.ownsLease())) return;
+    if (!cleanup && !target.network) this.draining = false;
+    return generation;
   }
 
-  private async current(cleanup: boolean) {
-    return (await this.generation(cleanup)) !== undefined;
+  private async current(cleanup: boolean, body?: unknown) {
+    return (await this.generation(cleanup, body)) !== undefined;
   }
 
   private async ownsLease() {
@@ -605,12 +613,12 @@ class DeviceConnection {
 
   /** Opens a stream to the machine on this socket ({@link DialInStreams.openStream}). */
   async openStream(body: unknown, signal: AbortSignal): Promise<DeviceStream> {
-    const generation = await this.inOrg(() => this.generation(false));
+    const generation = await this.inOrg(() => this.generation(false, body));
     if (!this.serving || generation === undefined) throw new DeviceOfflineError(this.deviceId);
     return this.streams.openStream(
       body,
       signal,
-      async () => generation === (await this.inOrg(() => this.generation(false))),
+      async () => generation === (await this.inOrg(() => this.generation(false, body))),
     );
   }
 
@@ -950,7 +958,13 @@ class DeviceConnection {
     try {
       if (canSettleDebt) await this.reconcileDebt(hello.program);
       if (this.state !== "holding") return;
+      // A clean connection should never enter device-wide drain for a later single stop.
+      await this.current(false);
       await this.sendReady();
+      if (this.serving)
+        await this.whileHolding(() =>
+          this.gw.machines.oweConnectedStops(this.identity, this.connectionId),
+        );
       // Only now can a worker reach the provider and this socket. Pending
       // reductions continue to fence work in dispatchGeneration until acknowledged.
       if (consent && this.serving)
@@ -1308,7 +1322,10 @@ class DeviceConnection {
         this.probe(send, decision.queuedAt, cap);
         continue;
       }
-      if (send.type === "req" && !(await this.current(cleanupBody(send.body)).catch(() => false))) {
+      if (
+        send.type === "req" &&
+        !(await this.current(cleanupBody(send.body), send.body).catch(() => false))
+      ) {
         await this.store({ id: send.id }, "Machine is not ready for this request");
         continue;
       }
@@ -1360,7 +1377,7 @@ class DeviceConnection {
     const dispatch = async () => {
       try {
         const clock = await transitClock(() => this.gw.redis.time());
-        const current = await this.current(false);
+        const current = await this.current(false, req.body);
         if (!this.probes.has(key)) return;
         const now = Date.now();
         const elapsed = performance.now() - start;
@@ -1668,6 +1685,7 @@ export class DialInGateway {
       | "challengeDebt"
       | "acceptDebt"
       | "oweConnectedReductions"
+      | "oweConnectedStops"
       | "dispatchGeneration"
       | "touch"
       | "oweProviderOffStops"

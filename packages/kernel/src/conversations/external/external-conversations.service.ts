@@ -869,7 +869,7 @@ export class ExternalConversationsService {
         .where("service", "=", "local-agents.agents")
         .where("status", "!=", "stopped")
         .executeTakeFirst();
-      if (active && (active.status !== "running" || !active.authorized)) throw closed();
+      if (active && (active.status === "stopping" || !active.authorized)) throw closed();
       if (active?.initiator === "agent")
         localAuthority = { bindingId: active.id, revision: active.revision };
       else {
