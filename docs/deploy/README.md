@@ -1786,13 +1786,11 @@ off), served over the kernel's dial-in channel (config `devices.dialIn`,
 `CAPYBARA_DEVICES__DIAL_IN__*`). The program opens one long-lived WebSocket to the kernel's
 `gateway` role. Check `protocols.device` in `GET /api/v1/meta` for the loaded provider.
 
-**Protocol 9 only.** Schedule the [cutover](release.md#device-provider-and-protocol-cutover)
-with a short connection outage. Protocol 8 programs cannot connect once the matching
-`device-local` is active. Upgrade in place and restart with the original enrollment. Keep its
-credential while the program checks for old processes. When work remains unresolved, reboot the
-computer and reconnect. The server can verify the boot change only for the original enrollment
-with a known baseline. If it cannot establish that the old work ended, have the owner verify
-shutdown and retire the old work on the device page. Reconfirm projects and grants.
+**Protocol 10 only.** Schedule the [cutover](release.md#device-provider-and-protocol-cutover)
+with a connection outage. Drain protocol 9 work and host services first. Preserve the device
+journal and registration through verification. Protocol 10 rejects protocol 9 credentials.
+Install the matching device program and sign in again to the same logical device. Confirm
+the scope again before entering auto mode. Keep admissions closed if any stop is unproven.
 
 **Host service updates.** The super admin reviews the local-agents revision on each deployment
 ([#1940](https://github.com/capybara-hq/core/issues/1940)). Each new daemon files digest also

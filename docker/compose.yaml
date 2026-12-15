@@ -105,7 +105,7 @@ x-kernel-env: &kernel-env
   # needs no approval step. A deployment whose plugins were approved at an earlier revision has
   # another hash: the start logs it with the command to approve it (docs/deploy/upgrade.md). Set
   # CAPYBARA_BOOTSTRAP_APPROVED_REVIEWS='[]' in .env to approve the batch yourself instead.
-  CAPYBARA_BOOTSTRAP__APPROVED_REVIEWS: '${CAPYBARA_BOOTSTRAP_APPROVED_REVIEWS:-["bootstrap:v1:e7f9b291288914677997b163121ab9ba40d7685166a3161f42e075dc4a0bd241","bootstrap:v1:1782bb0817c453a39ce1444c20b2f0be3eb619bf5a6054aec369a7b9dee1121d"]}'
+  CAPYBARA_BOOTSTRAP__APPROVED_REVIEWS: '${CAPYBARA_BOOTSTRAP_APPROVED_REVIEWS:-["bootstrap:v1:bb2ec4e319933c5690111f739533f93f427a67c87011d80dddbc8ea02e72f93a","bootstrap:v1:442e2f695d4ae2281699b3bf45b3fc23c3fd36feac8bd456f0828ddd862d5cc4"]}'
 
 x-kernel: &kernel
   # An init process forwards signals to node and reaps zombies; the grace period outlasts the
@@ -538,7 +538,7 @@ services:
   # CAPYBARA_SANDBOX__IMAGE and the plugin's egressProxyImage.
   sandbox-image:
     profiles: ["sandbox-build"]
-    build: https://github.com/capybara-hq/plugins.git#1860a4f17da3e22a45cdf7e37b594c14f1502ca2:plugins/device-docker/image
+    build: https://github.com/capybara-hq/plugins.git#0b0eb7c94d73924f400e6e09df9131827b4c2e2f:plugins/device-docker/image
     image: capybara-sandbox:latest
     command: ["true"]
     restart: "no"
@@ -546,7 +546,7 @@ services:
 
   sandbox-egress-image:
     profiles: ["sandbox-build"]
-    build: https://github.com/capybara-hq/plugins.git#1860a4f17da3e22a45cdf7e37b594c14f1502ca2:plugins/device-docker/egress-proxy
+    build: https://github.com/capybara-hq/plugins.git#0b0eb7c94d73924f400e6e09df9131827b4c2e2f:plugins/device-docker/egress-proxy
     image: capybara-sandbox-egress:latest
     command: ["node", "-e", "0"]
     restart: "no"

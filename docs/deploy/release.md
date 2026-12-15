@@ -129,11 +129,16 @@ acceptance ship as further rcs (`0.1.0-rc.1`, ...), and then everything is promo
 
 ### Protocol 10 rollout
 
-**Do not deploy these images.** They still pin the protocol 9 provider `device-local` 0.1.0-rc.31. This release carries the protocol 10 SDK. Deploy only the following release that pins the matching protocol 10 providers.
+Skip the SDK carrier images (CLI rc.219). They still pin the protocol 9 provider.
+The matching marketplace revision supplies `device-local` 0.1.0-rc.32 and optional
+`local-agents` 0.1.0-rc.11. Bootstrap preinstalls only the former. Upgrade installed
+daemons together with the kernel and device program for the
+[mode digest contract](https://github.com/capybara-hq/core/pull/2065). Require super
+admin re-review and owner consent for the new daemon files on each device.
 
-Publish `device-local` and `local-agents` together against the released SDK. Refresh the
-bootstrap pins, rehearse the drain on an isolated stack and schedule the
-[cutover](#device-provider-and-protocol-cutover). Release `capybara-device` last.
+Rehearse the drain on an isolated stack with the official pin images and obtain
+independent review before scheduling the [cutover](#device-provider-and-protocol-cutover).
+Release `capybara-device` last.
 
 ### One commit pins what core takes from `capybara-hq/plugins`
 
