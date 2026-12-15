@@ -45,7 +45,17 @@ export function useServiceName(orgId: string, enabled: boolean) {
   };
 }
 
-export function GrantSummary({ grant, orgId }: { grant: Grant; orgId: string }) {
+const defaultWorkspace = (deviceId: string) => `~/.capybara/workspace/${deviceId}`;
+
+export function GrantSummary({
+  grant,
+  orgId,
+  deviceId,
+}: {
+  grant: Grant;
+  orgId: string;
+  deviceId: string;
+}) {
   const serviceName = useServiceName(orgId, activeGrant(grant) && !!grant.scope.services.length);
   const t = useTranslations("owner");
   const s = grant.scope;
@@ -81,7 +91,14 @@ export function GrantSummary({ grant, orgId }: { grant: Grant; orgId: string }) 
                   serviceName(key),
                   ...(["agent", "mode", "root"] as const).map((label) => {
                     const values = fields[`${label}s`];
-                    return [t(label), Array.isArray(values) ? values.join(", ") : "—"].join(" · ");
+                    const names = Array.isArray(values)
+                      ? values.map((value) =>
+                          label === "root" && value === defaultWorkspace(deviceId)
+                            ? t("defaultWorkspace")
+                            : value,
+                        )
+                      : [];
+                    return [t(label), names.join(", ") || "—"].join(" · ");
                   }),
                 ];
               }),
@@ -158,7 +175,8 @@ export function GrantDialog({
   const [agent, setAgent] = useState<keyof typeof modes>("claude");
   const [mode, setMode] = useState("manual");
   const [local, setLocal] = useState(false);
-  const [root, setRoot] = useState(`~/.capybara/workspace/${id}`);
+  const [customRoot, setCustomRoot] = useState("");
+  const root = customRoot.trim() || defaultWorkspace(id);
   const enabled =
     m?.ceiling?.outsideSandbox &&
     m.consents.some((c) => c.kind === "outsideSandbox" && !c.revokedAt);
@@ -172,7 +190,7 @@ export function GrantDialog({
     !m?.retirement &&
     (!target || grants.isSuccess) &&
     (!outside || enabled) &&
-    (!local || (!keepLocal && m?.ceiling?.hostServices && root.trim()));
+    (!local || (!keepLocal && m?.ceiling?.hostServices));
   const submit = () => {
     if (!valid || !binding) return;
     const services = keep("services");
@@ -198,7 +216,7 @@ export function GrantDialog({
         initiators: ["agent"],
         agents: [agent],
         modes: [mode],
-        roots: [root.trim()],
+        roots: [root],
       };
     }
     confirm({ ...binding, scope, expectedRevision: latest?.revision ?? 0 });
@@ -243,7 +261,7 @@ export function GrantDialog({
         {current && (
           <Stack gap={4}>
             <Text tone="warn">{t("replace")}</Text>
-            <GrantSummary orgId={orgId} grant={current} />
+            <GrantSummary deviceId={id} orgId={orgId} grant={current} />
             {(["directories", "hosts", "services"] as const).flatMap((group) =>
               current.scope[group].map((value) => {
                 const key = `${group}:${value}`;
@@ -269,7 +287,12 @@ export function GrantDialog({
               directory.trim(),
               host.trim(),
               outside && t("outsideSandbox"),
-              local && t("launchScopeShort", { agent, mode, root: root.trim() }),
+              local &&
+                t("launchScopeShort", {
+                  agent,
+                  mode,
+                  root: root === defaultWorkspace(id) ? t("defaultWorkspace") : root,
+                }),
             ]
               .filter(Boolean)
               .join(" · ")}
@@ -321,7 +344,11 @@ export function GrantDialog({
                   />
                 </Field>
                 <Field label={t("root")}>
-                  <Input value={root} onChange={(e) => setRoot(e.target.value)} />
+                  <Input
+                    value={customRoot}
+                    placeholder={t("defaultWorkspace")}
+                    onChange={(e) => setCustomRoot(e.target.value)}
+                  />
                 </Field>
                 <Text variant="prose" tone="warn">
                   {t("yolo")}
@@ -366,7 +393,7 @@ export function GrantControls({
   return (
     <Stack gap={4}>
       {grant && (active || grant.stopPending) ? (
-        <GrantSummary orgId={orgId} grant={grant} />
+        <GrantSummary deviceId={id} orgId={orgId} grant={grant} />
       ) : (
         <Text tone="warn">{t("taskBlocked")}</Text>
       )}

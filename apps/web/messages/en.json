@@ -52,6 +52,7 @@
     "agent": "Local agent",
     "mode": "Mode",
     "root": "Starting directory",
+    "defaultWorkspace": "Default workspace",
     "yolo": "An elevated local agent can run commands with your full privileges. The starting directory provides no sandbox. Instructions from untrusted content can control your computer.",
     "manage": "Manage this device",
     "taskBlocked": "Unattended device access is blocked without an active grant.",
@@ -2234,7 +2235,7 @@
       "unconfirmed": "Last confirmed permissions. Refreshing before they can change again.",
       "unconfirmedFailed": "Couldn't confirm the current permissions. The value shown is the last confirmed one.",
       "refresh": "Refresh",
-      "changed": "Permissions changed. Changes apply to new operations. Work already started keeps its starting permissions.",
+      "changed": "Permissions changed. Revoking device access stops work that depends on it.",
       "conflict": "The permissions or their scope changed meanwhile. Check the current choice and choose again.",
       "unknownOutcome": "No answer arrived, so the change may or may not have been saved. The value shown is the last confirmed one.",
       "modeSwitch": "to switch"

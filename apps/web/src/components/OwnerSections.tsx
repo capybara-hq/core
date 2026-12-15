@@ -282,7 +282,7 @@ export function OwnerSections({ orgId, device }: { orgId: string; device: Device
                     )
                   }
                 >
-                  <GrantSummary orgId={orgId} grant={g} />
+                  <GrantSummary deviceId={id} orgId={orgId} grant={g} />
                   {activeGrant(g) && (
                     <TextLink
                       href={

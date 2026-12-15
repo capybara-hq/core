@@ -427,6 +427,53 @@ it("reviews the complete changed digest and decides only its pending intent", as
   );
 });
 
+it.each(["zh", "en"] as const)(
+  "labels the default workspace and blocks a conversation revoke without a profile revision (%s)",
+  async (locale) => {
+    const copy = locale === "zh" ? zh.owner : en.owner;
+    await render(dev(true), {
+      locale,
+      routes: {
+        "GET /api/v1/orgs/o1/extensions": () => json(200, { extensions: [] }),
+        [`GET ${BASE}/e1/delegations`]: () =>
+          json(200, {
+            delegations: [
+              {
+                id: "grant",
+                revision: 1,
+                conversationId: "missing",
+                taskId: null,
+                profile: null,
+                profileRevision: null,
+                stopPending: false,
+                revokedAt: null,
+                targetTitle: null,
+                scope: {
+                  kinds: ["host-service"],
+                  services: ["local-agents.agents"],
+                  hosts: [],
+                  directories: [],
+                  serviceScopes: {
+                    "local-agents.agents": {
+                      agents: ["claude"],
+                      modes: ["manual"],
+                      roots: ["~/.capybara/workspace/e1", "~/project"],
+                    },
+                  },
+                },
+              },
+            ],
+          }),
+      },
+    });
+    expect(await screen.findByText(copy.conversation)).toBeTruthy();
+    const scope = await screen.findByText(/~\/project/);
+    expect(scope.textContent).toContain(locale === "zh" ? "默认工作区" : "Default workspace");
+    expect(scope.textContent).not.toContain("workspace/e1");
+    expect(screen.getByRole("button", { name: copy.turnOff }).hasAttribute("disabled")).toBe(true);
+  },
+);
+
 it.each([390, 800, 1440])(
   "shows the grant title, scope, revision-bound off and offline stopping at %i px",
   async (width) => {
@@ -448,7 +495,7 @@ it.each([390, 800, 1440])(
       conversationId: "c",
       taskId: null,
       profile: "full-access",
-      profileRevision: 7,
+      profileRevision: 0,
       stopPending: false,
       revokedAt: null,
       targetTitle: "Project notes",
@@ -489,7 +536,7 @@ it.each([390, 800, 1440])(
     await waitFor(() =>
       expect(bodyOf(of("DELETE", `${BASE}/e1/delegations/g`)[0])).toEqual({
         expectedRevision: 4,
-        expectedProfileRevision: 7,
+        expectedProfileRevision: 0,
       }),
     );
     expect(await screen.findByText(en.owner.stopping)).toBeTruthy();

@@ -1083,6 +1083,8 @@ it.each(["edit", "off", "revoked elsewhere", "conflict", "read failed"])(
           expectedGrantRevision: 4,
         }),
       );
+      expect(await screen.findByText(en.chat.permission.changed)).toBeTruthy();
+      expect(en.chat.permission.changed).not.toMatch(/keeps its starting permissions/);
       expect(await screen.findByText(en.owner.stopping)).toBeTruthy();
     } else {
       await user.click(await screen.findByRole("button", { name: en.owner.edit }));

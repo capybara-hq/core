@@ -689,6 +689,13 @@ describe("/automations/[id]", () => {
       expect(dialog.queryByText(/duration|renew|expires|\bs1\b|\bd1\b/i)).toBeNull();
       await user.click(dialog.getByRole("button", { name: en.owner.details }));
       await user.type(dialog.getByRole("textbox", { name: en.owner.directory }), "/srv/docs");
+      await user.click(dialog.getByText(en.owner.local));
+      const root = dialog.getByRole("textbox", { name: en.owner.root }) as HTMLInputElement;
+      expect(root.value).toBe("");
+      expect(root.placeholder).toBe("Default workspace");
+      expect(dialog.getByText(/Default workspace/)).toBeTruthy();
+      expect(dialog.queryByText(/workspace\/d1/)).toBeNull();
+      if (scenario === "conversation") await user.type(root, "~/project");
       const submit = dialog.getByRole("button", { name: en.owner.grant });
       await vi.waitFor(() => expect(submit.hasAttribute("disabled")).toBe(false));
       await user.click(submit);
@@ -699,6 +706,11 @@ describe("/automations/[id]", () => {
           taskId: "s1",
           taskUpdatedAt: T,
           expectedTaskRevision: 3,
+          serviceScopes: {
+            "local-agents.agents": {
+              roots: [scenario === "conversation" ? "~/project" : "~/.capybara/workspace/d1"],
+            },
+          },
           directories: ["/srv/docs"],
           expectedRevision: 4,
           hosts: ["printer:443"],
