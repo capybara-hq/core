@@ -128,12 +128,11 @@ export class SandboxOperationReconcileJob {
         await this.stopper.settleStopped(task, destroyed);
         await this.tasks.settleOwedCancel(task.id);
       };
-      if (!original.legacy && (await this.emergency?.recover(original, () => finish(false))))
-        return;
       const destroyed = await this.intents.confirmedDestruction(original);
       if (!destroyed) {
         // A tombstone on an unseen legacy ID says nothing about the old process.
         if (original.legacy) return;
+        if (await this.emergency?.recover(original, () => finish(false))) return;
         const { provider, handle } = await this.original(original);
         await killTag(provider, handle, original.tag, AbortSignal.timeout(30000));
         await this.intents.verifyReply(original);

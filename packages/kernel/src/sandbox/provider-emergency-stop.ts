@@ -21,13 +21,14 @@ import type {
   StopEvidence,
   StopTarget,
   StopTransport,
+  TrackStop,
 } from "./provider-transports/contracts.js";
 
 type Route = DockerStopIdentity & { profileDigest: string; cleanupCredentialRef: string };
 type Cause = "unavailable" | "disabled" | "revoked" | "deadline" | "capacity" | "refused" | "crash";
 type Event =
   | { kind: "direct"; cause: Cause; overdueMs: number }
-  | { kind: "busy" | "late" | "settled" | "unverified" };
+  | { kind: "busy" | "overdue" | "late" | "settled" | "unverified" };
 type Control = {
   withdrawn: AbortSignal;
   // A child receipt alone is insufficient. The host must also verify the effect.
@@ -428,7 +429,7 @@ export class ProviderEmergencyStop {
     this.emit({ kind: "direct", cause, overdueMs: Math.max(0, performance.now() - cutoff) });
     await this.direct(
       debt.obligation_id,
-      async (signal, active) => {
+      async (signal, active, track) => {
         const { target, bindingId } = await this.target(row, debt, host, active);
         const exited =
           target.transport.kind === "docker" &&
@@ -437,7 +438,7 @@ export class ProviderEmergencyStop {
           (await verifiedDockerExit(target, host.cloud, host.exited, signal));
         if (!exited) {
           await target.check();
-          verify(target, await host.transport.stop(target, signal));
+          verify(target, await host.transport.stop(target, signal, track));
         }
         await target.check();
         return bindingId;
@@ -452,7 +453,7 @@ export class ProviderEmergencyStop {
    * verify the exact effect, then conditionally settle in its own transaction. */
   async direct<Receipt>(
     obligationId: string,
-    deliver: (signal: AbortSignal, active: () => void) => Promise<Receipt>,
+    deliver: (signal: AbortSignal, active: () => void, track: TrackStop) => Promise<Receipt>,
     settle: (receipt: Receipt, active: () => void) => Promise<void>,
   ) {
     // Normal delivery never holds this lease. A stuck lane cannot prevent a
@@ -472,10 +473,10 @@ export class ProviderEmergencyStop {
       };
       try {
         const pending = this.allowance.tryRun(
-          () => deliver(signal, active),
+          (track) => deliver(signal, active, track),
           signal,
           deadline,
-          () => this.emit({ kind: "late" }),
+          (kind) => this.emit({ kind }),
         );
         if (!pending) {
           this.emit({ kind: "busy" });

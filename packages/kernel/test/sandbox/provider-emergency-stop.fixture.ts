@@ -20,7 +20,7 @@ export function verified(target: StopTarget) {
 }
 
 const created = new Date(1700000000000);
-const instanceId = "same-local-id";
+const instanceId = "device7";
 async function seed(raw: ReturnType<typeof createDb>, provider = "device-docker") {
   const { orgId, accountId, conversationId } = await seedConversation(raw);
   const deviceId = await seedDevice(raw, orgId, accountId, provider);
