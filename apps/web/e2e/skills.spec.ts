@@ -9,6 +9,7 @@ import {
   startChat,
   toolStep,
 } from "./support/chat";
+import { hydrated } from "./support/nav";
 import { signIn } from "./support/sign-in";
 
 /** 界面文案取自 zh 文案文件，避免与实现重复硬编码。 */
@@ -117,6 +118,17 @@ function makeZip(files: Record<string, string>): Buffer {
   return Buffer.concat([...locals, cd, end]);
 }
 
+async function skillLibraryUploadInput(page: Page) {
+  await page.goto("/skills");
+  await expect(page.locator('[data-template="ListPage"]')).toBeVisible();
+  // The server renders the upload button before React attaches its click handler.
+  await hydrated(page);
+  await page.getByRole("button", { name: zh.skills.upload.open }).first().click();
+  const dialog = page.getByRole("dialog", { name: zh.skills.upload.title });
+  await expect(dialog.getByText(zh.skills.upload.layoutHint)).toBeVisible();
+  return dialog.locator('input[type="file"]');
+}
+
 const SKILL = "e2e-notes";
 
 test("an admin uploads a skill package, on for a new agent by default; the Skill timeline names the skill and version", async ({
@@ -125,19 +137,17 @@ test("an admin uploads a skill package, on for a new agent by default; the Skill
   await signIn(page);
   const orgId = await currentOrg(page);
 
-  // 1. 技能库：上传 zip（GitHub 式外层目录），列表出现该技能
-  await page.goto("/skills");
-  await expect(page.locator('[data-template="ListPage"]')).toBeVisible();
-  // the upload lives in a dialog opened from the page head (or the empty state)
-  await page.getByRole("button", { name: zh.skills.upload.open }).first().click();
-  await expect(page.getByText(zh.skills.upload.layoutHint)).toBeVisible();
+  // Upload a zip with an outer folder, then find the new skill in the library.
+  const uploadInput = await skillLibraryUploadInput(page);
   const zip = makeZip({
     "e2e-notes-main/SKILL.md": `---\nname: ${SKILL}\ndescription: Write notes in the house style.\n---\n# Notes\n\nUse short lines.\n`,
     "e2e-notes-main/ref/style.md": "short lines\n",
   });
-  await page
-    .locator('input[type="file"]')
-    .setInputFiles({ name: "e2e-notes-main.zip", mimeType: "application/zip", buffer: zip });
+  await uploadInput.setInputFiles({
+    name: "e2e-notes-main.zip",
+    mimeType: "application/zip",
+    buffer: zip,
+  });
   await expect(page.getByText(fill(zh.skills.upload.created, { name: SKILL }))).toBeVisible();
   const table = page.getByRole("list", { name: zh.skills.listLabel });
   await table.getByText(SKILL, { exact: true }).click();
@@ -253,10 +263,8 @@ test("the owner uploads a skill package on the agent page and shares it with the
 
 /** Uploads a one-skill zip through the skill library page; returns the skill's id. */
 async function uploadSkill(page: Page, orgId: string, name: string, md: string): Promise<string> {
-  await page.goto("/skills");
-  await expect(page.locator('[data-template="ListPage"]')).toBeVisible();
-  await page.getByRole("button", { name: zh.skills.upload.open }).first().click();
-  await page.locator('input[type="file"]').setInputFiles({
+  const uploadInput = await skillLibraryUploadInput(page);
+  await uploadInput.setInputFiles({
     name: `${name}.zip`,
     mimeType: "application/zip",
     buffer: makeZip({ [`${name}/SKILL.md`]: md }),
