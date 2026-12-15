@@ -1,5 +1,11 @@
 # @capybara-hq/web
 
+## 0.1.0-rc.218
+
+### Patch Changes
+
+- bf7aee8: Restore same-origin requests from sandboxed plugin panels in WebKit while keeping third-party connections blocked.
+
 ## 0.1.0-rc.217
 
 No changes in this release.

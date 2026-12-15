@@ -1,5 +1,18 @@
 # @capybara-hq/kernel
 
+## 0.1.0-rc.189
+
+### Patch Changes
+
+- 49a5d8b: Skip validation of absent extension capacity overrides while continuing to read deployment and organization limits together on every lookup.
+- 08e5ba0: Keep private Browser navigation available after an upgrade when every grant back to the original review still permits the sandboxed Browser service.
+- d835d54: Expose isolated callback refusals by bounded method and source, lane initialization time, and admission policy wait to diagnostic subscribers. Keep callback limits and RPC errors unchanged.
+- 32ec286: Reserve capacity for isolated device cancellation and stop requests when ordinary calls fill a lane. Limit foreground commands per account across organization groups and overlapping extension revisions.
+- e175835: Add internal identity checks for isolated device calls and stop recovery. Reject stale allocations, mismatched engine inspections and replacement enrollments.
+- 022bf8c: Add org-scoped storage for device allocation identities and stop evidence. Terminal erasure can discard the evidence without recording a verified stop.
+- d0c30ab: Validate isolated device provider calls and outcomes against the registered methods and broker evidence. Keep host diagnostics private and validate command merge errors in both foreground and background results.
+- 6beaba0: Record the original stop time for enrolled command and tree bindings. Keep retries on that clock and record verified stop receipts with their source transaction.
+
 ## 0.1.0-rc.188
 
 ### Patch Changes
