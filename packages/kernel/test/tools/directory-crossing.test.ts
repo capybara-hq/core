@@ -333,7 +333,7 @@ describe("directory crossing at conversation scope", () => {
       granted_by: s.accountId,
       revoked_at: null,
     });
-    const hours = ((row?.expires_at.getTime() ?? 0) - (row?.created_at.getTime() ?? 0)) / 3.6e6;
+    const hours = ((row?.expires_at?.getTime() ?? 0) - (row?.created_at.getTime() ?? 0)) / 3.6e6;
     expect(Math.round(hours)).toBe(24);
     const audits = await db
       .selectFrom("audit_events")

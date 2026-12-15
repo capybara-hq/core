@@ -47,6 +47,7 @@ async function run({ url, key, expire }: Input) {
             .where("id", "=", grant.id)
             .returning("expires_at")
             .executeTakeFirstOrThrow();
+          if (!changed.expires_at) throw new Error("Expected a timed grant");
           await pause({
             stage: "expiring",
             pid: await pid(),
