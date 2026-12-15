@@ -226,6 +226,41 @@ it("lists a revoked historical grant without restoring authority", async () => {
   expect(await liveDelegation(db, { orgId, deviceId, accountId, taskId })).toBeUndefined();
 });
 
+it.each(["-1 hour", "1 hour"])(
+  "requires a new identity after a dated task grant (%s)",
+  async (age) => {
+    const payload = await task(accountId);
+    const post = (expectedRevision: number) =>
+      owner({ method: "POST", url: url("delegations"), payload: { ...payload, expectedRevision } });
+    const first = await post(0);
+    expect(first.statusCode, first.body).toBe(201);
+    const id = first.json().delegation.id;
+    await sql`UPDATE capybara.device_delegations SET starts_at=now()-interval '2 hours',expires_at=now()+${age}::interval WHERE org_id=${orgId} AND id=${id}`.execute(
+      raw,
+    );
+    const list = await owner({ method: "GET", url: url("delegations") });
+    expect(list.json().delegations).toContainEqual(
+      expect.objectContaining({ id, revision: 1, requiresConfirmation: true }),
+    );
+    expect((await post(0)).statusCode).toBe(409);
+    const replacement = await post(1);
+    expect(replacement.statusCode, replacement.body).toBe(201);
+    const next = replacement.json().delegation;
+    expect(next.id).not.toBe(id);
+    expect(
+      await liveDelegation(db, { orgId, deviceId, accountId, taskId: payload.taskId }),
+    ).toMatchObject({ id: next.id, revision: 2 });
+    expect(
+      await db
+        .selectFrom("device_delegations")
+        .select("revoked_reason")
+        .where("org_id", "=", orgId)
+        .where("id", "=", id)
+        .executeTakeFirstOrThrow(),
+    ).toEqual({ revoked_reason: "authority_changed" });
+  },
+);
+
 it("checks the task owner and revision and serializes competing scope changes", async () => {
   const post = (payload: object) => owner({ method: "POST", url: url("delegations"), payload });
   expect((await post(await task(adminId))).statusCode).toBe(404);
@@ -279,6 +314,7 @@ it("checks the task owner and revision and serializes competing scope changes", 
     .where("action", "like", "device.delegation_%")
     .orderBy(sql`(detail->>'revision')::int`)
     .execute();
+  expect(events.map((e) => e.action)).not.toContain("device.delegation_renewed");
   expect(events.map((e) => e.action)).toEqual([
     "device.delegation_granted",
     "device.delegation_scope_changed",

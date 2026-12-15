@@ -60,6 +60,7 @@ export async function bindExec(
     .where("org_id", "=", orgId)
     .where("device_id", "=", deviceId)
     .where("root_conversation_id", "=", row.root_conversation_id)
+    .where(sql<boolean>`expires_at IS NULL`)
     .where("revoked_at", "is", null)
     .execute();
   for (const d of roots)

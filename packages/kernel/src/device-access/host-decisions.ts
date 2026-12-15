@@ -88,7 +88,7 @@ export const currentTreeAuthority = sql<boolean>`exists (
     (b.required_scope->>'initiator' = 'agent' and d.authority_kind = 'delegation'
       and exists (select 1 from capybara.device_delegations g
         where g.org_id = b.org_id and g.device_id = b.device_id and g.account_id = b.account_id
-          and g.id = d.authority_id and g.revision = d.revision and g.revoked_at is null
+          and g.id = d.authority_id and g.revision = d.revision and g.revoked_at is null and g.expires_at is null
           and g.scope->>'machineId' = b.machine_id::text and g.scope->>'epoch' = b.epoch))
     or (b.required_scope->>'initiator' = 'person' and d.authority_kind = 'person-mode'
       and exists (select 1 from capybara.device_person_modes p

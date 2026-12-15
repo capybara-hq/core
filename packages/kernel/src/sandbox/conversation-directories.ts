@@ -1,14 +1,16 @@
 import { randomUUID } from "node:crypto";
 import { validateSandboxPathShape } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
-
+import { sql } from "kysely";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
+import { changeAuthority } from "../devices/grant-lifecycle.js";
 import { assertDeviceAvailable } from "../devices/withdrawal-fence.js";
 import { ApiError } from "../errors.js";
 import { audit } from "../identity/audit.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
+import { OutboxService } from "../infra/outbox/outbox.service.js";
 import { PermissionAuthorityEpochStore } from "./permission-authority-epochs.js";
 import { assertAuthorityWriteHeld } from "./permission-authority-lock.js";
 
@@ -34,6 +36,7 @@ export async function liveConversationDirectories(
     .where("root_conversation_id", "=", input.rootConversationId)
     .where("device_id", "=", input.deviceId)
     .where("revoked_at", "is", null)
+    .where(sql<boolean>`expires_at IS NULL`)
     .orderBy("path")
     .execute();
   return rows.map((r) => ({
@@ -56,6 +59,7 @@ export class ConversationDirectories {
     @Inject(KernelDb) private readonly db: KernelDb,
     @Inject(TransactionHost) readonly txHost: TransactionHost,
     @Inject(PermissionAuthorityEpochStore) private readonly epochs: PermissionAuthorityEpochStore,
+    @Inject(OutboxService) private readonly outbox: OutboxService,
   ) {}
 
   /**
@@ -90,6 +94,30 @@ export class ConversationDirectories {
       .executeTakeFirst();
     if (!owner || owner.owner_account_id !== input.grantedBy)
       throw new ApiError("forbidden", "Only the device's owner approves a directory on it");
+    // The live-path index includes dated rows until the contract migration. Retire
+    // the old identity and its work before inserting an independent owner decision.
+    const legacy = await t
+      .updateTable("conversation_device_directories")
+      .set({ revoked_at: sql<Date>`clock_timestamp()` })
+      .where("org_id", "=", orgId)
+      .where("root_conversation_id", "=", rootConversationId)
+      .where("device_id", "=", deviceId)
+      .where("path", "=", path)
+      .where("revoked_at", "is", null)
+      .where(sql<boolean>`expires_at IS NOT NULL`)
+      .returning("id")
+      .executeTakeFirst();
+    if (legacy) {
+      const reason = "authority_changed";
+      await changeAuthority(t, this.outbox, orgId, "directory", legacy.id, reason);
+      await audit(t, {
+        orgId,
+        actorAccountId: input.grantedBy,
+        action: "device.directory_revoked",
+        target: deviceId,
+        detail: { directoryId: legacy.id, rootConversationId, reason },
+      });
+    }
     const row = await t
       .insertInto("conversation_device_directories")
       .values({
@@ -108,7 +136,8 @@ export class ConversationDirectories {
           .doUpdateSet({
             approval_id: input.approvalId,
             granted_by: input.grantedBy,
-          }),
+          })
+          .where(sql<boolean>`conversation_device_directories.expires_at IS NULL`),
       )
       .returning(["id", "path"])
       .executeTakeFirstOrThrow();
