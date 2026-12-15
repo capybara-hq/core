@@ -1,5 +1,11 @@
 import { randomUUID } from "node:crypto";
-import type { Channel } from "@capybara-hq/plugin-sdk";
+import type {
+  Channel,
+  DeviceProvider,
+  DeviceRef,
+  LowerCeiling,
+  MachineConsent,
+} from "@capybara-hq/plugin-sdk";
 import {
   type AvailableHook,
   type ContextProvider,
@@ -9,6 +15,7 @@ import {
   type ExtensionManifest,
   type ExtensionPointRef,
   ExtensionPointUnavailableError,
+  extensionPointRefs,
   type FilePreviewProvider,
   HOOKS_AVAILABLE,
   type HookHandler,
@@ -38,11 +45,13 @@ import {
   type WebFetchProvider,
   type WebSearchProvider,
 } from "@capybara-hq/plugin-sdk";
+import { DEVICE_DIAL_IN_PROTOCOL } from "@capybara-hq/plugin-sdk/device-protocol";
 import pg from "pg";
 import { z } from "zod";
 import { channelSchema } from "../../channels/broker.js";
 import { secretValues, withoutSecrets } from "../../config/fields.js";
 import type { KernelExtensionContext } from "../../ctx/create-ctx.js";
+import { checkDeviceProvider } from "../../ctx/device-provider-check.js";
 import {
   assertExtensionSchemaOwner,
   assertExtensionSession,
@@ -66,6 +75,8 @@ import {
   type KernelPushProvider,
   PushProxyUnsupportedError,
 } from "../../push/isolated-delivery.js";
+import type { BoundDeviceCall } from "../../sandbox/provider-dispatch.js";
+import type { LocalGateway } from "../../sandbox/provider-transports/local.js";
 import { toolCallDeadlines } from "../../tools/call-deadline.js";
 import { callScopeOf } from "../../tools/call-scope.js";
 import { canonicalJson } from "../../tools/canonical-json.js";
@@ -102,6 +113,14 @@ import {
   counterReadRequest,
   counterRequest,
 } from "./codecs/counter.js";
+import {
+  type DeviceCall,
+  deviceProviderCodec,
+  parseDeviceCall,
+  parseDeviceDescriptor,
+  parseDeviceOutcome,
+} from "./codecs/device-provider.js";
+import { decodeDeviceError, encodeDeviceBrokerError } from "./codecs/device-provider-errors.js";
 import { directoryCodec, directoryReply, directoryRequest } from "./codecs/directory.js";
 import {
   filePreviewCodec,
@@ -172,13 +191,15 @@ import {
   webFetchSinkBytes,
 } from "./codecs/web-fetch.js";
 import { searchReply, searchRequest, webSearchCodec } from "./codecs/web-search.js";
-import { LANE_COLD_START_BUDGET_MS, markIsolatedPoint } from "./cold-start.js";
+import { isIsolatedPoint, LANE_COLD_START_BUDGET_MS, markIsolatedPoint } from "./cold-start.js";
 import { type ConnectorPin, type ConnectorSend, isolatedConnector } from "./connector-adapter.js";
 import { ConfigCredentialBroker, type CredentialConfig } from "./credential-broker.js";
+import { dispatchDeviceStep, runDeviceBroker } from "./device-provider-broker.js";
 import { publishPreflight, timeGrantCheck, tracePreflight } from "./diagnostics.js";
 import { type AdmissionIdentity, fairnessKey, type OrgAdmissionPolicy } from "./fair-queue.js";
 import { HttpExchange } from "./http-exchange.js";
 import {
+  type BrokerCall,
   CANCELLATION_GRACE_MS,
   type Invocation,
   type IsolatedConnectorCallScope,
@@ -208,6 +229,7 @@ import { TargetExchange } from "./target-exchange.js";
 
 const codecRegistry = new CodecRegistry();
 for (const codec of [
+  deviceProviderCodec,
   targetCodec,
   channelCodec,
   connectorCodec,
@@ -300,6 +322,11 @@ const endpoints = z.discriminatedUnion("kind", [
       configured: z.boolean(),
     })
     .refine((counter) => counter.reportId !== undefined || counter.readId !== undefined),
+  z.strictObject({
+    kind: z.literal("device-provider"),
+    id: z.literal("device-provider"),
+    descriptor: z.unknown(),
+  }),
   z.strictObject({ kind: z.literal("conversation-target"), id: z.literal("conversation-target") }),
   z.strictObject({
     kind: z.literal("push-provider"),
@@ -361,6 +388,7 @@ const KINDS = new Set([
   "trigger-source",
   "context",
   "counter",
+  "device-provider",
   "conversation-target",
   "push-provider",
   "object-store",
@@ -758,6 +786,24 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
   )
     throw new IsolatedRpcError("refused");
   const { identity, section, manifest } = options;
+  const deviceFixture = extensionPointRefs(section.manifest.provides).includes(
+    deviceProviderCodec.point,
+  );
+  if (deviceFixture || manifest.provides.includes(deviceProviderCodec.point)) {
+    if (
+      !deviceFixture ||
+      options.grant?.deviceProviderFixture !== true ||
+      manifest.provides.length !== 1 ||
+      manifest.provides[0] !== deviceProviderCodec.point ||
+      section.manifest.name !== manifest.name ||
+      section.manifest.version !== manifest.version ||
+      options.broker.plugin !== manifest.name ||
+      section.manifest.permissions?.dialIn?.protocol !== manifest.permissions?.dialIn?.protocol ||
+      (manifest.permissions?.dialIn &&
+        manifest.permissions.dialIn.protocol !== DEVICE_DIAL_IN_PROTOCOL)
+    )
+      throw new IsolatedRpcError("refused");
+  }
   const { postgresSocket, ...sandbox } = options.sandbox;
   if (!identity.dedicated) {
     throw new Error("Isolated extensions require a dedicated PostgreSQL identity");
@@ -939,7 +985,16 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
         ...(gateRefusal && { onPgUpstreamRefusal: gateRefusal }),
         observer: options.observer,
         nodeBudget: options.nodeBudget,
-        broker,
+        // Device setup and display calls have no ticket. They must not fall through
+        // to the generic broker, even if the child invents a callback name.
+        broker: deviceFixture
+          ? (((method, args, scope, signal, requester) =>
+              dispatchDeviceStep(method, args, scope, signal, requester, {
+                plugin: manifest.name,
+                revision: options.revision,
+                current: options.broker.current,
+              })) satisfies BrokerCall)
+          : broker,
       });
       lanes = instance;
       options.onLanes?.(instance);
@@ -993,6 +1048,11 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
         manifest.permissions?.http ?? [],
         manifest.permissions?.policyHooks ?? [],
       );
+      const devices = descriptors.filter((d) => d.kind === "device-provider");
+      if (devices.length !== (deviceFixture ? 1 : 0) || (deviceFixture && descriptors.length !== 1))
+        throw new IsolatedRpcError("refused");
+      for (const entry of devices)
+        parseDeviceDescriptor(manifest.name, entry.descriptor, manifest.permissions?.dialIn);
       const channels = descriptors.filter((d) => d.kind === "channel");
       if (channels.length !== (manifest.provides.includes("channel@1") ? 1 : 0))
         throw new IsolatedRpcError("refused");
@@ -1085,7 +1145,57 @@ type Authorize = RevisionOptions["authorize"];
 /** Sign-in calls queue apart from the deployment's service principal (fair-queue.ts). */
 const SIGN_IN_ADMISSION: AdmissionIdentity = Object.freeze({ signIn: true });
 
+type FixtureIO = { gateway: LocalGateway; ceiling: MachineConsent; timeoutMs: number };
+type DeviceDispatch = {
+  bound: BoundDeviceCall;
+  descriptor: ReturnType<typeof parseDeviceDescriptor>;
+  call: Extract<DeviceCall, { method: "report" | "lowerCeiling" }>;
+  io?: FixtureIO | undefined;
+};
+// Identity is a fresh host signal, never a device field or a value from the child.
+// Enter through the ordinary provided method so the provides-key tracker owns the call.
+const fixtureCalls = new WeakMap<
+  AbortSignal,
+  { bound: BoundDeviceCall; io?: FixtureIO | undefined }
+>();
+export async function invokeDeviceFixture(
+  point: DeviceProvider,
+  bound: BoundDeviceCall,
+  device: DeviceRef,
+  reduction?: { lower: LowerCeiling; io: FixtureIO },
+) {
+  const link = linkSignals([bound.signal]);
+  try {
+    const ambient = currentScope();
+    if (
+      !isIsolatedPoint(point) ||
+      !Number.isFinite(bound.parentDeadline) ||
+      bound.parentDeadline <= performance.now() ||
+      bound.point !== deviceProviderCodec.point ||
+      !bound.holder ||
+      !bound.generation ||
+      bound.deviceId !== device.deviceId ||
+      bound.orgId !== device.orgId ||
+      (device.handle && bound.instanceId !== device.handle.id) ||
+      ambient?.kind !== "org" ||
+      ambient.orgId !== bound.orgId ||
+      bound.signal.aborted
+    )
+      throw new IsolatedRpcError("refused");
+    fixtureCalls.set(link.signal, { bound, io: reduction?.io });
+    if (bound.method === "report" && !reduction) return await point.report(device, link.signal);
+    if (bound.method === "lowerCeiling" && reduction && point.lowerCeiling)
+      return await point.lowerCeiling(device, reduction.lower, link.signal);
+    throw new IsolatedRpcError("refused");
+  } finally {
+    fixtureCalls.delete(link.signal);
+    link.abort();
+    bound.dispose();
+  }
+}
+
 type CodecCall = {
+  device?: DeviceDispatch;
   target?: TargetDispatch;
   point: ExtensionPointRef;
   method: string;
@@ -1443,7 +1553,14 @@ async function bind(
       // unloaded): it could otherwise outlast the drain by up to its method limit (3.2e).
       const draining = method?.lease ? ctx.draining : undefined;
       const caller =
-        meta.signal || draining ? linkSignals([grant.signal, meta.signal, draining]) : undefined;
+        meta.signal || draining
+          ? linkSignals([
+              grant.signal,
+              meta.signal,
+              draining,
+              codecCall?.device ? grant.authoritySignal : undefined,
+            ])
+          : undefined;
       try {
         codec?.remainingMs();
         const signal = caller?.signal ?? grant.signal;
@@ -1459,12 +1576,13 @@ async function bind(
           mode: setupCheck ? "setupCheck" : mode,
           // the isolated tier hands an extension no secret value (3.3a): a brokered secret reaches
           // a request only through its broker; the rest of the config travels as is
-          config: codecCall?.credentialOperation
-            ? {}
-            : withoutPaths(
-                withoutSecrets(deploymentSchema, config),
-                platformHiddenPaths(manifest.name, manifest.permissions, true),
-              ),
+          config:
+            codecCall?.device || codecCall?.credentialOperation
+              ? {}
+              : withoutPaths(
+                  withoutSecrets(deploymentSchema, config),
+                  platformHiddenPaths(manifest.name, manifest.permissions, true),
+                ),
           ...(credentialConfig && { credentialConfig }),
           signal,
           authoritySignal: grant.authoritySignal,
@@ -1512,6 +1630,53 @@ async function bind(
         // reservation exists yet. Drop this grant on handoff and start over on B.
         if (!setupCheck && lanes.frozen)
           await lanes.beforeAdmission(signal, codec?.deadline ?? facts?.deadlineAt);
+        const device = codecCall?.device;
+        if (device) {
+          if (!codec || !orgId || !codecSinkBudget) throw new IsolatedRpcError("refused");
+          const { call, bound, io } = device;
+          const live = grant;
+          const check = async () => {
+            signal.throwIfAborted();
+            await bound.check();
+            if (!(await live.confirm?.())) throw new IsolatedRpcError("refused");
+            signal.throwIfAborted();
+            live.authoritySignal?.throwIfAborted();
+            codec.remainingMs();
+          };
+          await check();
+          if (call.method === "report") {
+            const result = await lanes.invoke(id, [call], scope);
+            await check();
+            return parseDeviceOutcome(call, result) as T;
+          }
+          if (!io) throw new IsolatedRpcError("refused");
+          return (await runDeviceBroker(
+            { ...bound, signal, check, dispose: () => {} },
+            {
+              codec,
+              lanes: {
+                invoke: (callback, payload, invocation) =>
+                  lanes.invoke(
+                    callback,
+                    () => [...(typeof payload === "function" ? payload() : payload), call],
+                    { ...scope, ...invocation },
+                  ),
+              },
+              effective: async () => ({
+                engine: {
+                  kind: "device-local",
+                  protocol: DEVICE_DIAL_IN_PROTOCOL,
+                  budget: codecSinkBudget,
+                  descriptor: device.descriptor,
+                  args: call.args,
+                  gateway: io.gateway,
+                  ceiling: io.ceiling,
+                  timeoutMs: io.timeoutMs,
+                },
+              }),
+            },
+          )) as T;
+        }
         const storage = codecCall?.storage;
         if (storage) {
           if (!codec) throw new IsolatedRpcError("refused");
@@ -1560,6 +1725,8 @@ async function bind(
     };
     if (!codec) return invoke();
     try {
+      // The device broker owns its codec until the last callback, including cancellation.
+      if (codecCall?.device?.call.method === "lowerCeiling") return await invoke();
       const value = await codec.run(async () => {
         let reply: T;
         try {
@@ -1578,6 +1745,86 @@ async function bind(
   };
   const id = descriptor.id;
   switch (descriptor.kind) {
+    case "device-provider": {
+      const snapshot = parseDeviceDescriptor(
+        manifest.name,
+        descriptor.descriptor,
+        manifest.permissions?.dialIn,
+      );
+      const refuse = async () => {
+        throw new IsolatedRpcError("refused");
+      };
+      const impl: Record<string, unknown> = { declarations: snapshot.declarations };
+      const callbacks: Record<string, unknown> = {};
+      for (const method of snapshot.methods) {
+        if (method.startsWith("dialIn.")) callbacks[method.slice(7)] = refuse;
+        else impl[method] = refuse;
+      }
+      if (Object.keys(callbacks).length) impl.dialIn = callbacks;
+      const dispatch = async (
+        method: "report" | "lowerCeiling",
+        args: unknown,
+        signal: AbortSignal,
+      ) => {
+        const ticket = fixtureCalls.get(signal);
+        fixtureCalls.delete(signal);
+        if (!ticket) throw new IsolatedRpcError("refused");
+        const { bound, io } = ticket;
+        if (
+          bound.provider !== manifest.name ||
+          bound.method !== method ||
+          bound.revision !== revision
+        )
+          throw new IsolatedRpcError("refused");
+        const call = parseDeviceCall({ method, args }, { descriptor: snapshot });
+        if (call.method !== "report" && call.method !== "lowerCeiling")
+          throw new IsolatedRpcError("refused");
+        const principal = bound.principal;
+        try {
+          const result = await send<ReturnType<typeof parseDeviceOutcome>>(
+            `device-provider.${method}`,
+            [],
+            { signal, orgId: bound.orgId },
+            {
+              orgIngress: true,
+              codecCall: {
+                point: deviceProviderCodec.point,
+                method,
+                roles: method === "lowerCeiling" ? ["gateway"] : ["worker", "api", "gateway"],
+                deadline: bound.parentDeadline,
+                device: { bound, descriptor: snapshot, call, io },
+                ...(principal.kind === "account" && {
+                  admission: {
+                    accountId: principal.accountId,
+                    conversationId: principal.conversationId ?? undefined,
+                  },
+                }),
+              },
+            },
+          );
+          if (result.ok) return result.value;
+          throw decodeDeviceError(result.error, {
+            deviceId: bound.deviceId,
+            timeoutMs: io?.timeoutMs ?? 0,
+          });
+        } catch (error) {
+          throw decodeDeviceError(encodeDeviceBrokerError(error), {
+            deviceId: bound.deviceId,
+            timeoutMs: io?.timeoutMs ?? 0,
+          });
+        }
+      };
+      impl.report = (device: DeviceRef, signal: AbortSignal) =>
+        dispatch("report", { device }, signal);
+      if (snapshot.methods.includes("lowerCeiling"))
+        impl.lowerCeiling = (device: DeviceRef, lower: LowerCeiling, signal: AbortSignal) =>
+          dispatch("lowerCeiling", { device, lower }, signal);
+      ctx.provide(
+        deviceProviderCodec.point,
+        isolatedPoint(checkDeviceProvider(manifest.name, impl, manifest.permissions?.dialIn)),
+      );
+      break;
+    }
     case "http.route": {
       // The kernel already resolved the caller and validated the request (dispatch). The child
       // gets one frame; a body over the frame limit it pulls (`http.read`), a large or streamed

@@ -88,6 +88,7 @@ export function testIsolatedPointsFor(
   if (flags?.channelFixture === true) points.push("channel@1");
   if (flags?.conversationTargetFixture === true) points.push("conversation-target@1");
   if (flags?.pushProviderFixture === true) points.push("push-provider@1");
+  if (flags?.deviceProviderFixture === true) points.push("device-provider@2");
   if (flags?.objectStoreFixture === true) points.push("object-store@1");
   return points.length > 0 ? points : undefined;
 }

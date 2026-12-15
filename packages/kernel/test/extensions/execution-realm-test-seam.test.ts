@@ -207,6 +207,20 @@ describe("testIsolatedPointsFor", () => {
   const seams = (admission: Record<string, unknown>) =>
     ({ [KERNEL_ISOLATION_TEST_SEAMS]: { admission } }) as never;
 
+  it("keeps device-provider@2 out of production and unrelated revisions", () => {
+    const input = {
+      keys: ["provides:device-provider@2"],
+      server: true,
+      host: "available" as const,
+    };
+    const test = seams({ p: { deviceProviderFixture: true } });
+    expect(testIsolatedPointsFor(test, "other")).toBeUndefined();
+    expect(executionDecision(input)).toMatchObject({ server: { mode: "full-access" } });
+    expect(
+      executionDecision({ ...input, testIsolatedPoints: testIsolatedPointsFor(test, "p") }),
+    ).toMatchObject({ server: { mode: "isolated" } });
+  });
+
   it("derives the points only from the named plugin's fixture flags", () => {
     expect(testIsolatedPointsFor(seams({ p: { conversationTargetFixture: true } }), "p")).toEqual([
       "conversation-target@1",

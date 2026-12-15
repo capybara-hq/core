@@ -1,0 +1,460 @@
+import { spawn } from "node:child_process";
+import { getEventListeners, once } from "node:events";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { stripTypeScriptTypes } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import {
+  type DeviceProvider,
+  DeviceRequestNotSentError,
+  staticManifestOf,
+} from "@capybara-hq/plugin-sdk";
+import { expect, it, vi } from "vitest";
+import type { KernelExtensionContext } from "../../src/ctx/create-ctx.js";
+import * as failures from "../../src/extensions/isolated/codecs/device-provider-errors.js";
+import { CodecSinkBudget } from "../../src/extensions/isolated/codecs/index.js";
+import * as steps from "../../src/extensions/isolated/device-provider-broker.js";
+import { IsolatedExtensionQuota, type IsolatedLanes } from "../../src/extensions/isolated/lanes.js";
+import { invokeDeviceFixture, isolatedRevision } from "../../src/extensions/isolated/revision.js";
+import { startExtensionSandbox } from "../../src/extensions/isolated/sandbox.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
+import { linkSignals } from "../../src/linked-signal.js";
+import { createLogger } from "../../src/log.js";
+import type { BoundDeviceCall } from "../../src/sandbox/provider-dispatch.js";
+import { capture } from "../fixtures/plugins/isolated-device-provider/capture.js";
+import fixture from "../fixtures/plugins/isolated-device-provider/index.js";
+
+vi.mock("pg", () => ({
+  default: {
+    Client: class {
+      async connect() {}
+      async query() {}
+      async end() {}
+    },
+  },
+}));
+vi.mock(import("../../src/db/extension-db.js"), async (original) => ({
+  ...(await original()),
+  assertExtensionSchemaOwner: async () => {},
+  assertExtensionSession: async () => {},
+}));
+vi.mock(import("../../src/db/migrator.js"), async (original) => ({
+  ...(await original()),
+  assertSameMigrationDatabase: async () => {},
+}));
+vi.mock("../../src/extensions/isolated/pg-multiplexer.js", () => ({
+  PgLeaseLimitError: class extends Error {},
+  startPgMultiplexer: async () => ({
+    openLane: async () => ({
+      socket: "/gate/.s.PGSQL.5432",
+      lease: () => "test",
+      close: async () => {},
+    }),
+    stats: () => ({}),
+    close: async () => {},
+  }),
+}));
+vi.mock("../../src/extensions/isolated/sandbox.js", async (original) => ({
+  ...(await original<typeof import("../../src/extensions/isolated/sandbox.js")>()),
+  sweepExtensionSandboxOrphans: async () => {},
+  readNodeBudget: async () => ({
+    budgetBytes: 2 ** 30,
+    reservedBytes: 0,
+    sandboxes: 0,
+    maxSandboxes: 10,
+    admits: { standard: true, stream: true, control: true },
+  }),
+  probeExtensionSandboxChecks: async () => ({ ok: true }),
+  startExtensionSandbox: vi.fn(),
+}));
+
+it("registers a real device child only through the test grant", async () => {
+  const root = await mkdtemp(join(tmpdir(), "device-child-"));
+  const source = await readFile(
+    new URL("../fixtures/plugins/isolated-device-provider/index.ts", import.meta.url),
+    "utf8",
+  );
+  await writeFile(join(root, "index.mjs"), stripTypeScriptTypes(source));
+  const children = new Set<ReturnType<typeof spawn>>();
+  vi.mocked(startExtensionSandbox).mockImplementation(async () => {
+    const worker = spawn(
+      process.execPath,
+      [
+        "--conditions=@capybara-hq/source",
+        "--import",
+        import.meta.resolve("tsx"),
+        fileURLToPath(new URL("../helpers/policy-child.ts", import.meta.url)),
+      ],
+      {
+        cwd: root,
+        stdio: ["pipe", "pipe", "pipe", "ipc"],
+        env: {
+          TSX_TSCONFIG_PATH: fileURLToPath(
+            new URL("../../../../tsconfig.base.json", import.meta.url),
+          ),
+        },
+      },
+    );
+    if (!worker.stdin || !worker.stdout || !worker.stderr) throw Error("Missing pipes");
+    children.add(worker);
+    const exited = once(worker, "exit").then(() => {
+      children.delete(worker);
+    });
+    await Promise.race([
+      once(worker, "message"),
+      exited.then(() => {
+        throw Error("Child exited before setup");
+      }),
+    ]);
+    return {
+      input: worker.stdin,
+      output: worker.stdout,
+      stderr: worker.stderr,
+      exited,
+      close: async () => {
+        worker.kill();
+        await exited;
+      },
+    };
+  });
+  const controller = new AbortController();
+  let lanes!: IsolatedLanes;
+  let active = true;
+  const authority = new AbortController();
+  const projection = vi.spyOn(failures, "encodeDeviceBrokerError");
+  const stepsSeen = vi.spyOn(steps, "dispatchDeviceStep");
+  const effective = vi.fn(async () => ({ ok: true as const, config: { token: "host-only" } }));
+  const options: Parameters<typeof isolatedRevision>[0] = {
+    onLanes(instance) {
+      lanes = instance;
+    },
+    manifest: fixture,
+    section: { entry: "./index.mjs", manifest: staticManifestOf(fixture) },
+    revision: "rev",
+    identity: {
+      login: "extension_login",
+      url: "postgresql://extension_login:dedicated-password@localhost/db",
+      separate: true,
+      dedicated: true,
+    },
+    sandbox: {
+      postgresSocket: "/tmp/.s.PGSQL.5432",
+      engineUrl: "http://engine-proxy",
+      image: "sandbox",
+      packageRoot: root,
+    },
+    runtimeUrl: "postgresql://runtime:runtime-password@localhost/db",
+    socketDir: root,
+    signal: controller.signal,
+    codecSinkBudget: new CodecSinkBudget(),
+    quota: new IsolatedExtensionQuota(),
+    cleanupFault() {},
+    rls: "enforce",
+    databaseTimeouts: { statementMs: 60000, idleInTransactionMs: 30000 },
+    roles: ["worker", "gateway"],
+    effective,
+    authorize: async () => ({
+      signal: controller.signal,
+      authoritySignal: authority.signal,
+      release() {},
+      confirm: async () => active,
+    }),
+    broker: {
+      plugin: fixture.name,
+      current: () => true,
+      network: async () => false,
+      effects: () => {
+        throw Error("unexpected effect");
+      },
+      keys: () => {
+        throw Error("unexpected key");
+      },
+    },
+  };
+  let adapter: Awaited<ReturnType<typeof isolatedRevision>> | undefined;
+  let provider: DeviceProvider | undefined;
+  const ctx = {
+    signal: controller.signal,
+    draining: controller.signal,
+    log: createLogger("error"),
+    ledger: { add() {} },
+    provide(point: string, p: DeviceProvider) {
+      expect(point).toBe("device-provider@2");
+      provider = p;
+    },
+  } as unknown as KernelExtensionContext;
+  try {
+    await expect(isolatedRevision(options)).rejects.toThrow(/trusted/);
+    expect(children.size).toBe(0);
+    await expect(
+      isolatedRevision({
+        ...options,
+        grant: { deviceProviderFixture: true },
+        manifest: { ...fixture, version: "other" },
+      }),
+    ).rejects.toThrow();
+    // A real child that advertises dial-in cannot bind against a non-dial-in manifest.
+    const noDial = { ...fixture, permissions: {} };
+    adapter = await isolatedRevision({
+      ...options,
+      manifest: noDial,
+      quota: new IsolatedExtensionQuota(),
+      section: { ...options.section, manifest: staticManifestOf(noDial) },
+      grant: { deviceProviderFixture: true },
+    });
+    await expect(adapter.setup(ctx)).rejects.toThrow();
+    expect(provider).toBeUndefined();
+    await adapter.dispose?.(ctx);
+    adapter = await isolatedRevision({ ...options, grant: { deviceProviderFixture: true } });
+    await adapter.setup(ctx);
+    if (!provider) throw new Error("No device provider");
+    const point = provider;
+    expect(point.declarations).toEqual(fixtureProviderFlags());
+    expect(point.list).toBeUndefined();
+    expect(point.dialIn?.onClose).toBeUndefined();
+    const device = { orgId: "o7", deviceId: "d7", handle: { id: "i7" } };
+    const connection = {
+      machineId: "00000000-0000-4000-8000-000000000007",
+      connectionId: "8b5ba645-21fa-4528-9456-f2377cbe0349",
+      leaseGeneration: "lease7",
+    };
+    const route = {
+      orgId: "o7",
+      deviceId: "d7",
+      instanceId: "i7",
+      generation: "7",
+      ...connection,
+      epoch: "e7",
+      maxFrameBytes: 65536,
+    };
+    const holder = new AbortController();
+    const caller = new AbortController();
+    function released(call: BoundDeviceCall) {
+      expect(call.dispose).toHaveBeenCalledOnce();
+      for (const source of [caller, holder])
+        expect(getEventListeners(source.signal, "abort")).toHaveLength(0);
+    }
+    function bound(method: BoundDeviceCall["method"]): BoundDeviceCall {
+      const link = linkSignals([caller.signal, holder.signal]);
+      return {
+        ...route,
+        connection,
+        method,
+        provider: fixture.name,
+        revision: "rev",
+        point: "device-provider@2",
+        holder: "holder",
+        signal: link.signal,
+        principal: { kind: "worker" },
+        parentDeadline: performance.now() + 30000,
+        check: async () => {},
+        dispose: vi.fn(() => link.abort()),
+      };
+    }
+    const read = bound("report");
+    const report = await withOrgScope("o7", () => invokeDeviceFixture(point, read, device));
+    released(read);
+    expect(report).toMatchObject({ description: { en: "d7" } });
+    if (!report || !("revision" in report)) throw Error("Missing report");
+    const pid = Number(report.revision);
+    expect(pid).not.toBe(process.pid);
+    expect(effective).toHaveBeenCalled();
+    expect(await effective.mock.results.at(-1)?.value).toMatchObject({
+      config: { token: "host-only" },
+    });
+    console.info("Device fixture transport", {
+      mode: "private pipes, simulated sandbox",
+      host: process.pid,
+      child: pid,
+    });
+    const invalidReport = { ...bound("report"), deviceId: "invalid-report" };
+    await expect(
+      withOrgScope("o7", () =>
+        invokeDeviceFixture(point, invalidReport, { ...device, deviceId: invalidReport.deviceId }),
+      ),
+    ).rejects.toThrow();
+    released(invalidReport);
+    expect([...children].some((child) => child.pid === pid)).toBe(true);
+    await expect(
+      lanes.invoke("device-provider.list", [], {
+        mode: "org",
+        role: "worker",
+        orgId: "o7",
+        signal: controller.signal,
+      }),
+    ).rejects.toThrow();
+    const reread = bound("report");
+    expect(await withOrgScope("o7", () => invokeDeviceFixture(point, reread, device))).toEqual(
+      report,
+    );
+    released(reread);
+    await expect(point.report(device, controller.signal)).rejects.toThrow();
+    const lower = { epoch: "e7", revision: 2, outsideSandbox: false, hostServices: false } as const;
+    const receiver = capture("local", ["lowerCeiling"]);
+    const gateway = {
+      ...route,
+      requestId: () => "r15",
+      queuedAt: 1999999984900,
+      now: () => 1999999985000,
+      current: async () => route,
+      send: vi.fn(async (wire: string, _signal: AbortSignal) => receiver.receiveJson(wire)),
+    };
+    const io = { ceiling: lower, gateway, timeoutMs: 10000 };
+    const call = bound("lowerCeiling");
+    const ack = await withOrgScope("o7", () =>
+      invokeDeviceFixture(point, call, device, { lower, io }),
+    );
+    expect(ack).toEqual(lower);
+    expect(gateway.send).toHaveBeenCalledOnce();
+    released(call);
+    expect(stepsSeen).toHaveBeenCalledOnce();
+    const invoke = vi.spyOn(lanes, "invoke");
+    for (const method of Object.keys(point).filter(
+      (key) => !["declarations", "dialIn", "report", "lowerCeiling"].includes(key),
+    )) {
+      await expect(Reflect.apply(Reflect.get(point, method), point, [])).rejects.toThrow();
+    }
+    expect(point.dialIn?.onHello).toBeTypeOf("function");
+    await expect(
+      Reflect.apply(Reflect.get(point.dialIn ?? {}, "onHello"), point.dialIn, []),
+    ).rejects.toThrow();
+    expect(invoke).not.toHaveBeenCalled();
+    expect(gateway.send).toHaveBeenCalledOnce();
+    const badCall = async (overrides: Partial<BoundDeviceCall>) => {
+      const invalid = { ...bound("report"), ...overrides };
+      await expect(
+        withOrgScope("o7", () => invokeDeviceFixture(point, invalid, device)),
+      ).rejects.toThrow();
+      released(invalid);
+    };
+    for (const wrong of [
+      { orgId: "other" },
+      { provider: "other" },
+      { instanceId: "other" },
+      { revision: "old" },
+      { parentDeadline: NaN },
+    ])
+      await badCall(wrong);
+    active = false;
+    await badCall({});
+    active = true;
+    expect(invoke).not.toHaveBeenCalled();
+    const fail = async () => {
+      const attempt = bound("lowerCeiling");
+      await expect(
+        withOrgScope("o7", () => invokeDeviceFixture(point, attempt, device, { lower, io })),
+      ).rejects.toThrow();
+      released(attempt);
+    };
+    async function projected() {
+      const reply = await stepsSeen.mock.results.at(-1)?.value;
+      expect(reply).toMatchObject({ ok: false });
+      expect(projection.mock.results.some((r) => r.value === reply.error)).toBe(true);
+      expect(JSON.stringify(reply)).not.toContain("HOST_SENTINEL");
+    }
+    const actual = lanes.invoke.bind(lanes);
+    for (const index of [0, 1]) {
+      invoke.mockImplementationOnce((id, args, scope) =>
+        actual(
+          id,
+          () => {
+            const payload = [...(typeof args === "function" ? args() : args)];
+            payload[index] = index === 0 ? "wrong-ticket" : { method: "exec" };
+            return payload;
+          },
+          scope,
+        ),
+      );
+      const before = stepsSeen.mock.calls.length;
+      await fail();
+      expect(stepsSeen.mock.calls.length).toBe(before + 1);
+      await projected();
+    }
+    expect(gateway.send).toHaveBeenCalledOnce();
+    for (const invalid of [
+      { epoch: "e8" },
+      { revision: 1 },
+      { outsideSandbox: true },
+      { hostServices: true },
+    ]) {
+      gateway.send.mockImplementationOnce(async (wire) => {
+        const receipt = capture("local", ["lowerCeiling"]).receiveJson(wire);
+        return { ...(receipt as object), body: { ok: true, result: { ...lower, ...invalid } } };
+      });
+      await fail();
+    }
+    const notSent = bound("lowerCeiling");
+    gateway.send.mockRejectedValueOnce(new DeviceRequestNotSentError("HOST_SENTINEL"));
+    await expect(
+      withOrgScope("o7", () => invokeDeviceFixture(point, notSent, device, { lower, io })),
+    ).rejects.toBeInstanceOf(DeviceRequestNotSentError);
+    released(notSent);
+    const projectedResult = await stepsSeen.mock.results.at(-1)?.value;
+    expect(projectedResult).toMatchObject({
+      ok: true,
+      value: { ok: false, error: { kind: "notSent" } },
+    });
+    expect(JSON.stringify(projectedResult)).not.toContain("HOST_SENTINEL");
+    if (projectedResult?.ok)
+      expect(
+        projection.mock.results.some(
+          (r) => r.value === (projectedResult.value as { error: unknown }).error,
+        ),
+      ).toBe(true);
+    // Even a plausible child response must match the exact independent receipt.
+    invoke.mockImplementationOnce(async (id, args, scope) => {
+      await actual(id, args, scope);
+      return { method: "lowerCeiling", ok: true, value: { ...lower, revision: 3 } };
+    });
+    gateway.send.mockImplementationOnce(async (wire) =>
+      capture("local", ["lowerCeiling"]).receiveJson(wire),
+    );
+    await fail();
+    expect(await stepsSeen.mock.results.at(-1)?.value).toMatchObject({
+      ok: true,
+      value: { ok: true, value: lower },
+    });
+    const raw = Error("HOST_SENTINEL_MESSAGE", { cause: Error("HOST_SENTINEL_CAUSE") });
+    raw.stack = "HOST_SENTINEL_STACK";
+    gateway.send.mockRejectedValueOnce(raw);
+    await fail();
+    await projected();
+    const sent = deferred<AbortSignal>();
+    const wait = deferred<unknown>();
+    gateway.send.mockImplementationOnce(async (_wire, signal) => {
+      sent.resolve(signal);
+      return wait.promise;
+    });
+    const pending = fail();
+    const transport = await sent.promise;
+    authority.abort();
+    await pending;
+    expect(transport.aborted).toBe(true);
+    wait.resolve(undefined);
+    expect(report).toMatchObject({ description: { en: "d7" }, revision: String(pid) });
+  } finally {
+    vi.restoreAllMocks();
+    controller.abort();
+    await adapter?.dispose?.(ctx);
+    for (const child of children) child.kill();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+function fixtureProviderFlags() {
+  return {
+    owner: true,
+    outsideSandbox: true,
+    privateHosts: true,
+    egressAllowlist: false,
+    hostServices: false,
+  };
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}

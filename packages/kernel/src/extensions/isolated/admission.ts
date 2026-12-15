@@ -436,6 +436,8 @@ export interface IsolatedSectionGrant extends ModelFixtureGrant {
   pushProviderFixture?: true;
   /** Test-only admission for the brokered storage archive before catalog marking. */
   objectStoreFixture?: true;
+  /** Device-provider registration remains restricted to isolated test fixtures. */
+  deviceProviderFixture?: true;
   /** Test-only admission before conversation-target@1 has catalog evidence. */
   conversationTargetFixture?: true;
   channelFixture?: true;
@@ -477,10 +479,17 @@ export function assertIsolatedSection(
       manifest.optional.length)
   )
     throw new Error("Expected only the model-provider@2 test fixture");
+  const deviceFixture =
+    grant.deviceProviderFixture === true &&
+    provides.length === 1 &&
+    provides[0] === "device-provider@2" &&
+    !manifest.requires.length &&
+    !manifest.optional.length;
   const identitySource = provides.includes("identity-source@1");
   const isolatedPoint = (point: string) =>
     ISOLATED_EXTENSION_POINTS.includes(point) ||
     (grant.identitySourceFixture === true && point === "identity-source@1" && identitySource) ||
+    (deviceFixture && point === "device-provider@2") ||
     (grant.objectStoreFixture === true && point === "object-store@1") ||
     (grant.pushProviderFixture === true && point === "push-provider@1") ||
     (grant.channelFixture === true && point === "channel@1") ||
@@ -509,7 +518,7 @@ export function assertIsolatedSection(
     staticPermissionDeclarations(manifest).permissions.http?.some(
       (route) => !Object.hasOwn(ISOLATED_SURFACE_SINCE, `permissions.http.${route.access}`),
     ) ||
-    permissions?.dialIn ||
+    (permissions?.dialIn && !deviceFixture) ||
     permissions?.deviceAccess ||
     // raw egress opens its own connections: only the server full-access realm carries it
     permissions?.fullAccess?.rawEgress ||

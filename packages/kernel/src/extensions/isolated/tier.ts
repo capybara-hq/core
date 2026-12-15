@@ -533,6 +533,7 @@ export function assertPlacementFits(
   if (placement.decision.server.mode === "isolated") {
     assertIsolatedSection(extension.section, {
       ...isolatedSectionGrant(extension, grant),
+      ...(testIsolatedPoints?.includes("device-provider@2") && { deviceProviderFixture: true }),
       ...(testIsolatedPoints?.includes("object-store@1") && { objectStoreFixture: true }),
     });
   }

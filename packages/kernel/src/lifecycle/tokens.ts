@@ -31,6 +31,8 @@ export interface IsolationTestAdmission {
   pushProviderFixture?: true;
   /** Test-only admission for the brokered storage archive before catalog marking. */
   objectStoreFixture?: true;
+  /** Device-provider registration remains restricted to isolated test fixtures. */
+  deviceProviderFixture?: true;
   /** Test-only admission before conversation-target@1 has catalog evidence. */
   conversationTargetFixture?: true;
   /** Test-only admission pending channel isolation evidence. */

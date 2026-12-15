@@ -157,6 +157,7 @@ export type ChildCallback =
       visibleId: "trigger-source.visible";
       subjectLinkId?: "trigger-source.subjectLink";
     }
+  | { kind: "device-provider"; id: "device-provider"; descriptor: unknown }
   | { kind: "conversation-target"; id: "conversation-target" }
   | { kind: "context"; id: "context.provide" }
   | {
