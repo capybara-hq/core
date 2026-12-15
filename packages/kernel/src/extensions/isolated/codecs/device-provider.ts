@@ -24,7 +24,6 @@ const leased = { maxTimeoutMs: 24 * 60 * 60 * 1000, lease: true } as const;
 const methods = {
   report: brief,
   lowerCeiling: unary,
-  refreshDeadline: unary,
   stopTree: unary,
   createFileSystem: unary,
   destroyFileSystem: unary,
@@ -282,7 +281,6 @@ const args = {
     h,
     snapshot: z.unknown().transform(sdk.parseServiceNetworkSnapshot),
   }),
-  refreshDeadline: object({ h, refresh: z.unknown().transform(sdk.parseRefresh) }),
   stopTree: object({ h, tree: z.unknown().transform((v) => sdk.parseTreeStop(v)) }),
   stopHostService: object({ h, stop: z.unknown().transform((v) => sdk.parseHostServiceStop(v)) }),
   "dialIn.onHello": object({ ...callback, hello: z.unknown() }),
@@ -337,6 +335,7 @@ function checkDeclaredCall(call: DeviceCall, descriptor: ReturnType<typeof parse
     invalid();
   if (call.method === "ensureService" && call.args.spec.host && !d.hostServices) invalid();
   const a = call.args;
+  if ("req" in a && (a.req.authoritySource !== undefined) !== d.owner) invalid();
   const policy = "req" in a ? a.req.rules : "rules" in a ? a.rules : undefined;
   if (!policy) return;
   if (
@@ -482,8 +481,6 @@ function resultFor(call: DeviceCall, value: unknown, ceiling?: sdk.MachineConsen
         invalid();
       return sdk.parseLowerCeilingAck(value, ceiling);
     }
-    case "refreshDeadline":
-      return sdk.parseRefreshAck(value, call.args.refresh);
     case "stopTree":
       return sdk.parseTreeStop(value, call.args.tree);
     case "stopHostService":

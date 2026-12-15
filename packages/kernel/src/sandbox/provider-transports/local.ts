@@ -314,8 +314,6 @@ function build(
     }
     case "stopTree":
       return ordinary(c.method, c.args.tree);
-    case "refreshDeadline":
-      return ordinary(c.method, c.args.refresh);
     case "ensureService": {
       const { rules, spec, placement, ifRunning } = c.args;
       const { name, entry, args, files, env, host } = spec;

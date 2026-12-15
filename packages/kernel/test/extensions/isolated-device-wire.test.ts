@@ -37,7 +37,7 @@ const req = {
   actor: { accountId: "a", conversationId: "c" },
   tag,
   rules,
-  deadline,
+  authoritySource: "auto",
   timeoutMs: 1000,
   maxOutputBytes: 4,
 };
@@ -69,7 +69,6 @@ const admission = {
   root: "~/project",
   cwd: "~/project/work",
   action: { kind: "launch", messageId: "m" },
-  deadline,
 };
 const spec = {
   name: service,
@@ -129,10 +128,6 @@ const cases = {
   syncServiceNetwork: [{ h, snapshot }, ack],
   stopTree: [{ h, tree }, tree],
   stopHostService: [{ h, stop }, stop],
-  refreshDeadline: [
-    { h, refresh: { work: { tag }, deadline } },
-    { work: { tag }, lineageId: "line", revision: 3 },
-  ],
   "dialIn.onHello": [{ ...callback, hello: { version: 1 } }, { ok: true }],
   "dialIn.onFrame": [{ ...callback, frame: {} }, null],
   "dialIn.onClose": [{ ...callback, reason: "replaced" }, null],
@@ -279,7 +274,13 @@ describe("device-provider@2", () => {
       ["dialIn.onFrame", { frame: { secret: `cap_dev_${"a".repeat(43)}` } }],
     ] as const)
       expect(() => call(method, { ...cases[method][0], ...bad }), method).toThrow(IsolatedRpcError);
-    for (const method of ["killAll", "exec.leased", "constructor", "dialIn.unknown"])
+    for (const method of [
+      "refreshDeadline",
+      "killAll",
+      "exec.leased",
+      "constructor",
+      "dialIn.unknown",
+    ])
       expect(() => parseDeviceCall({ method, args: {} }, { descriptor })).toThrow();
   });
   it("checks receipts and value bounds independently of matching broker evidence", () => {
@@ -287,7 +288,6 @@ describe("device-provider@2", () => {
       ["report", { ...report, revision: "x".repeat(129) }],
       ["lowerCeiling", { ...ceiling, hostServices: false }],
       ["create", { id: "i", roots: { workspace: "/", skills: "/s", tmp: "/t" } }],
-      ["refreshDeadline", { work: { tag }, lineageId: "other", revision: 3 }],
       ["stopTree", { ...tree, treeId: "other" }],
       ["stopHostService", { ...stop, machineId: "other" }],
       ["syncServiceNetwork", { ...ack, revision: 2 }],
@@ -471,6 +471,26 @@ describe("closed device failures", () => {
 });
 
 describe("admission and wire boundaries", () => {
+  it.each(["exec", "startBackground"] as const)(
+    "requires provenance only on owner %s and binds it to the invocation",
+    (method) => {
+      const { authoritySource, ...plain } = cases[method][0].req;
+      expect(() => call(method, { h, req: plain })).toThrow(IsolatedRpcError);
+      const nonOwner = describeDeviceProvider("test", provider());
+      const native = { ...plain, rules: { ...rules, writeRoots: "instance" } };
+      const dispatch = (req: unknown) =>
+        parseDeviceCall({ method, args: { h, req } }, { descriptor: nonOwner });
+      expect(dispatch(native)).toMatchObject({ method });
+      expect(() => dispatch({ ...native, authoritySource })).toThrow(IsolatedRpcError);
+      const original = call(method);
+      const forged = call(method, { h, req: { ...plain, authoritySource: "once" } });
+      const outcome = { method, ok: true, value: cases[method][1] };
+      expect(parseDeviceOutcome(original, outcome, { call: original, outcome })).toEqual(outcome);
+      expect(() => parseDeviceOutcome(original, outcome, { call: forged, outcome })).toThrow(
+        IsolatedRpcError,
+      );
+    },
+  );
   it("requires advertised methods, declared authority and network fences when bound", () => {
     const descriptor = describeDeviceProvider("test", {
       ...provider(),
@@ -532,7 +552,6 @@ describe("admission and wire boundaries", () => {
       "stopTree",
       "stopHostService",
       "destroy",
-      "refreshDeadline",
       "syncServiceNetwork",
       "backgroundStatus",
     ] as const) {

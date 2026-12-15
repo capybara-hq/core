@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { checkDeviceProvider } from "../../src/ctx/device-provider-check.js";
 
-const fullFake = (): Record<string, unknown> => ({
+const fullFake = (owner = false): Record<string, unknown> => ({
   declarations: {
-    owner: false,
+    owner,
     outsideSandbox: false,
     egressAllowlist: true,
     privateHosts: true,
@@ -80,6 +80,15 @@ describe("checkDeviceProvider", () => {
     impl.declarations = {};
     expect(checked.declarations.owner).toBe(false);
     expect(Object.isFrozen(checked.declarations)).toBe(true);
+  });
+
+  it("requires ceiling control on owner devices without registering obsolete refresh controls", () => {
+    const impl = fullFake(true);
+    expect(() => checkDeviceProvider("p", impl)).toThrow(/lowerCeiling/);
+    impl.lowerCeiling = async () => {};
+    expect(checkDeviceProvider("p", impl)).not.toHaveProperty("refreshDeadline");
+    impl.refreshDeadline = async () => {};
+    expect(checkDeviceProvider("p", impl)).not.toHaveProperty("refreshDeadline");
   });
 
   it("accepts a complete provider", () => {
