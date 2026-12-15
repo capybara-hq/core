@@ -4,6 +4,7 @@ import {
   DEVICE_CLOSE_PROVIDER_OFF,
   DEVICE_HOST_KEY_PREFIX,
   DeviceAccessError,
+  DialInAnswerTimeoutError,
   type MachineConsent,
   parseServiceAdmission,
   type ServiceAdmission,
@@ -29,11 +30,13 @@ import {
 } from "../../src/device-access/device-access.service.js";
 import { HostIntents, hostPlan } from "../../src/device-access/host-intents.js";
 import { HostPlacements } from "../../src/device-access/host-placements.js";
+import { LocalAdmissions } from "../../src/device-access/local-admissions.js";
 import { issuePersonHandle } from "../../src/device-access/person-handles.js";
 import { DevicesService } from "../../src/devices/devices.service.js";
 import { GrantRepair } from "../../src/devices/grant-repair.js";
-import { deviceLeaseKey } from "../../src/dial-in/keys.js";
+import { deviceLeaseKey, deviceResKey } from "../../src/dial-in/keys.js";
 import { DialInMachines } from "../../src/dial-in/machines.js";
+import { DialInRelay } from "../../src/dial-in/relay.js";
 import { OrgExtensionConfigs } from "../../src/extensions/org-config.js";
 import {
   ExtensionRevisionGrants,
@@ -971,6 +974,138 @@ it("accepts a message during authorized dispatch and refuses it once the same tr
     expect(messages).toEqual([{ text: "hello" }, { text: "queued while dispatching" }]);
   } finally {
     release();
+  }
+});
+
+it("retains the answer claim when exact cancellation arrives after the host has given up", async () => {
+  const {
+    first,
+    second,
+    decisions,
+    pending,
+    delivered,
+    received,
+    conversationId,
+    url,
+    deviceId,
+    machineId,
+    messageId,
+  } = await localStart();
+  const machine = open.at(-1);
+  if (!machine) throw Error("Missing machine");
+  const approved = await second({
+    method: "POST",
+    url: decisions,
+    payload: { intentId: pending.id, allow: true },
+  });
+  expect(approved.statusCode).toBe(201);
+  await waitFor(() => delivered(1), 30000, "first launch");
+  const treeId = received[0]?.treeId;
+  if (!treeId) throw Error("Missing tree");
+  const requestId = randomUUID();
+  const mirror = a.app.get(ExternalConversationsService);
+  await withOrgScope(orgId, () =>
+    mirror.appendExternal(
+      "local-agents",
+      {
+        orgId,
+        conversationId,
+        events: [
+          {
+            type: "external_request",
+            payload: {
+              treeId,
+              turnId: messageId,
+              requestId,
+              title: "Continue?",
+              options: [
+                { id: "yes", label: { en: "Yes", zh: "是" }, answer: { decision: "allow" } },
+              ],
+            },
+          },
+        ],
+      },
+      () => {},
+    ),
+  );
+
+  const host = new AbortController();
+  const relay = b.app.get(DialInRelay);
+  const request = relay.request.bind(relay);
+  const dispatch = vi.spyOn(relay, "request").mockImplementation((id, body, opts) => {
+    const a = (body as { admission?: ServiceAdmission })?.admission;
+    if (id !== deviceId || a?.action.kind !== "answer") return request(id, body, opts);
+    return request(id, body, {
+      ...opts,
+      signal: AbortSignal.any([host.signal, ...(opts.signal ? [opts.signal] : [])]),
+    });
+  });
+  const finish = vi.spyOn(b.app.get(LocalAdmissions), "finish");
+  const handle = hostMachine(deviceId, machineId, EXT);
+  let attempts = 0;
+  const before = machine.cancels.length;
+  machine.onRequest(async (raw) => {
+    const a = (raw as { admission?: ServiceAdmission })?.admission;
+    if (a?.action.kind !== "answer") return handle(raw);
+    attempts++;
+    // Expire the host wait only once the machine has actually taken the request.
+    host.abort(new DialInAnswerTimeoutError(10000));
+    await waitFor(async () => machine.cancels.length > before, 10000, "host cancelled its wait");
+    return {
+      ok: false,
+      error: { kind: "answer_not_sent", message: "The answer was cancelled before dispatch." },
+    };
+  });
+  try {
+    const r = await first({
+      method: "POST",
+      url: `${url}/${conversationId}/external-requests/${requestId}`,
+      payload: { optionId: "yes" },
+    });
+    expect(r.statusCode, r.body).toBe(202);
+    expect(r.json()).toMatchObject({ held: false });
+    const index = await waitFor(
+      async () => {
+        const n = finish.mock.calls.findIndex(
+          ([p]) => p.admission.action.kind === "answer" && p.admission.treeId === treeId,
+        );
+        return n < 0 ? null : n;
+      },
+      10000,
+      "answer settlement",
+    );
+    await finish.mock.results[index]?.value;
+    expect(finish.mock.calls[index]?.[2]).toBe(false);
+    const stored = await waitFor(
+      async () => {
+        const id = machine.cancels[before];
+        return id ? redis.get(deviceResKey(id)) : null;
+      },
+      10000,
+      "gateway received the late cancellation",
+    );
+    expect(JSON.parse(stored).body).toEqual({
+      ok: false,
+      error: { kind: "answer_not_sent", message: "The answer was cancelled before dispatch." },
+    });
+    const row = await db
+      .selectFrom("device_host_decisions")
+      .select(["id", "dispatched_at"])
+      .where("org_id", "=", orgId)
+      .where("request_id", "=", requestId)
+      .executeTakeFirstOrThrow();
+    expect(row.dispatched_at).toBeInstanceOf(Date);
+    await withOrgScope(orgId, () =>
+      mirror.deliver(
+        { orgId, conversationId, call: "answer", requestId, optionId: "yes", decisionId: row.id },
+        true,
+        AbortSignal.timeout(10000),
+      ),
+    );
+    expect(attempts).toBe(1);
+  } finally {
+    dispatch.mockRestore();
+    finish.mockRestore();
   }
 });
 

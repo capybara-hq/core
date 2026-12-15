@@ -828,26 +828,41 @@ it.each([
     call.dispose();
   }
 });
-it.each(["answer", "launch"])(
-  "only accepts pre-dispatch cancellation for an admitted answer (%s)",
+const cancelledAnswer = {
+  kind: "answer_not_sent",
+  message: "The answer was cancelled before dispatch.",
+};
+const answerAdmission = {
+  ...admission,
+  initiator: "person",
+  action: {
+    kind: "answer",
+    turnId: "m7",
+    requestId: "q7",
+    optionId: "yes",
+    decision: "allow",
+    route: "web",
+  },
+};
+
+it.each(["answer", "launch", "absent", "wrong message", "extra field"])(
+  "only accepts an exact cancellation for an admitted answer (%s)",
   async (kind) => {
-    const action =
-      kind === "answer"
-        ? { kind, turnId: "m7", requestId: "q7", optionId: "yes", decision: "allow", route: "web" }
-        : admission.action;
-    const { call, options } = setup(
-      "serviceRequest",
-      { ...service, name: tree.service, admission: { ...admission, initiator: "person", action } },
-      26,
-      () => ({
-        type: "res",
-        id: "r26",
-        body: {
-          ok: false,
-          error: { kind: "answer_not_sent", message: "The answer was cancelled before dispatch." },
-        },
-      }),
-    );
+    const args = {
+      ...service,
+      name: tree.service,
+      ...(kind !== "absent" && { admission: kind === "launch" ? admission : answerAdmission }),
+    };
+    const error = {
+      ...cancelledAnswer,
+      ...(kind === "wrong message" && { message: "cancelled" }),
+      ...(kind === "extra field" && { extra: true }),
+    };
+    const { call, options } = setup("serviceRequest", args, 26, () => ({
+      type: "res",
+      id: "r26",
+      body: { ok: false, error },
+    }));
     try {
       const t = prepareLocal(call, options);
       const sent = t.dispatch(call, t.step);
@@ -856,6 +871,52 @@ it.each(["answer", "launch"])(
       else await expect(sent).rejects.toBeDefined();
     } finally {
       call.dispose();
+    }
+  },
+);
+
+it.each(["return transit", "host expired", "replaced"])(
+  "keeps the answer dispatch claim unless cancellation reaches the current host in time (%s)",
+  async (scenario) => {
+    vi.useFakeTimers();
+    const entered = gate(),
+      release = gate();
+    const { call, options, current, send } = setup(
+      "serviceRequest",
+      { ...service, name: tree.service, admission: answerAdmission },
+      26,
+      async () => {
+        entered.open();
+        await release.promise;
+        return { type: "res", id: "r26", body: { ok: false, error: cancelledAnswer } };
+      },
+    );
+    try {
+      const t = prepareLocal(call, options);
+      const pending = t.dispatch(call, t.step).then(
+        (value) => ({ value }),
+        (error) => ({ error }),
+      );
+      await entered.promise;
+      // The relay allows return transit after the device's 10 s deadline.
+      // Only a live host invocation on the original connection may accept the reply.
+      if (scenario === "replaced")
+        current.mockResolvedValue({ ...identity, connectionId: randomUUID() });
+      await vi.advanceTimersByTimeAsync(scenario === "host expired" ? 60001 : 10001);
+      release.open();
+      const result = await pending;
+      if (scenario === "return transit") {
+        expect(result).toMatchObject({ value: { ok: false, error: { kind: "notSent" } } });
+      } else {
+        expect(result).toHaveProperty("error");
+        if ("error" in result) expect(sdk.isDeviceRequestNotSent(result.error)).toBe(false);
+        await expect(t.dispatch(call, t.step)).rejects.toBeDefined();
+        expect(send).toHaveBeenCalledOnce();
+      }
+    } finally {
+      release.open();
+      call.dispose();
+      vi.useRealTimers();
     }
   },
 );
