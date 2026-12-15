@@ -1965,11 +1965,16 @@ it.each([
   },
 );
 
-it.each(["rotate", "stop"])(
+it.each(["rotate", "stop", "throw first", "throw stopped", "throw pending"])(
   "tries atomic invalidation before stopping hosts when unlink and truncate fail (%s)",
   async (mode) => {
     vi.spyOn(bootIdentity, "currentBootId").mockReturnValue(hostStop.machineId);
-    const warn = vi.fn();
+    const pending = mode === "throw pending";
+    const throwAt = mode === "throw first" ? 1 : mode === "throw stopped" || pending ? 2 : 0;
+    let calls = 0;
+    const warn = vi.fn(() => {
+      if (++calls === throwAt) throw Error("log unavailable");
+    });
     const f = await fixture({ watch: false, warn });
     allow(f.consent);
     expect(await serveServiceOp(f.supervisor, hostEnsure(), signal())).toMatchObject({ ok: true });
@@ -1981,13 +1986,18 @@ it.each(["rotate", "stop"])(
     const store = new Placements(f.deviceDir);
     const tree = { service: KEY, placementId: "p", treeId: "held" };
     store.reserve(tree);
+    if (pending) {
+      vi.spyOn(f.supervisor as unknown as { dial(): Promise<never> }, "dial").mockRejectedValueOnce(
+        Error("dial failed"),
+      );
+    }
     const fail = () => {
       throw Error("simulated filesystem failure");
     };
     const unlink = vi.spyOn(fs, "rmSync").mockImplementationOnce(fail);
     const open = vi.spyOn(fs, "openSync").mockImplementationOnce(fail);
     const rename = vi.spyOn(fs, "renameSync");
-    if (mode === "stop") rename.mockImplementationOnce(fail);
+    if (mode !== "rotate") rename.mockImplementationOnce(fail);
     try {
       first.abort();
       expect(rename).toHaveBeenCalled();
@@ -2006,8 +2016,13 @@ it.each(["rotate", "stop"])(
       expect(f.host.stopped).toBe(0);
       expect(f.supervisor.status(KEY).state).toBe("running");
     } else {
+      expect(hosts).toHaveBeenCalledOnce();
       await vi.waitFor(() =>
-        expect(warn).toHaveBeenCalledWith(expect.stringMatching(/host services stopped/i)),
+        expect(warn).toHaveBeenCalledWith(
+          expect.stringMatching(
+            pending ? /host service cleanup pending/i : /host services stopped/i,
+          ),
+        ),
       );
       expect(hosts).toHaveBeenCalledOnce();
       expect(warn).toHaveBeenCalledTimes(2);
@@ -2016,7 +2031,9 @@ it.each(["rotate", "stop"])(
         expect.stringMatching(/cannot invalidate.*dispatch/i),
       );
       expect(f.host.stopped).toBe(1);
-      expect(store.read(KEY)?.stopped).toEqual([tree.treeId]);
+      expect(store.read(KEY)?.stopped).toEqual(pending ? [] : [tree.treeId]);
+      expect(store.read(KEY)?.pending).toEqual(pending ? [tree.treeId] : []);
+      if (pending) store.settled(tree);
     }
   },
 );

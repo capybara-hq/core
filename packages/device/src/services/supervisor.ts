@@ -621,10 +621,14 @@ export class ServiceSupervisor {
   private discardDispatchForHostStop() {
     // The caller already owns host cleanup. Do not start the disconnect fallback again.
     if (this.discardDispatch()) return;
+    this.warnDispatch(
+      "Cannot invalidate the service dispatch generation. Host service cleanup is in progress.",
+    );
+  }
+
+  private warnDispatch(message: string) {
     try {
-      (this.o.warn ?? console.warn)(
-        "Cannot invalidate the service dispatch generation. Host service cleanup is in progress.",
-      );
+      (this.o.warn ?? console.warn)(message);
     } catch {
       // A diagnostic must never prevent withdrawal.
     }
@@ -633,11 +637,16 @@ export class ServiceSupervisor {
   private readonly invalidateDispatch = () => {
     if (!this.discardDispatch()) {
       // The regular host stop records tree exits. A socket close alone is no proof.
-      const warn = this.o.warn ?? console.warn;
-      warn("Cannot invalidate the service dispatch generation. Stopping host services.");
+      this.warnDispatch(
+        "Cannot invalidate the service dispatch generation. Stopping host services.",
+      );
       void this.stopHosts(AbortSignal.timeout(10000)).then(
-        () => warn("Host services stopped after dispatch generation invalidation failed."),
-        () => warn("Host service cleanup pending after dispatch generation invalidation failed."),
+        () =>
+          this.warnDispatch("Host services stopped after dispatch generation invalidation failed."),
+        () =>
+          this.warnDispatch(
+            "Host service cleanup pending after dispatch generation invalidation failed.",
+          ),
       );
       return false;
     }
