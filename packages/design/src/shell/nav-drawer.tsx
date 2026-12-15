@@ -71,6 +71,11 @@ export interface DrawerNavData {
   account: AccountSheetData;
   /** The pending inbox count on the menu button. */
   menuBadge?: NavBadge;
+  /**
+   * Short non-interactive hint placed above the account row when the viewer can access the
+   * desktop-only admin console (design spec §6.54); omitted otherwise.
+   */
+  adminHint?: string;
 }
 
 export type NavDrawerProps = {
@@ -254,6 +259,12 @@ export function NavDrawer({
                 expanded={checklistOpen}
                 onOpen={() => setChecklistOpen(true)}
               />
+            ) : null}
+            {data.adminHint ? (
+              <p className="cb-navdrawer-admin-hint" data-part="drawer-admin-hint">
+                <Icon name="admin" size={14} />
+                <span>{data.adminHint}</span>
+              </p>
             ) : null}
             <button
               type="button"

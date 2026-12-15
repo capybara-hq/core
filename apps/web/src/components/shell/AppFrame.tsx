@@ -412,7 +412,7 @@ function ShellFrame({
     me.account.isSuperAdmin,
   );
   const extensions = sections?.extensions ?? [];
-  const drawerNav = useDrawerNav(level, pending, extensions);
+  const drawerNav = useDrawerNav(level, pending, extensions, me.account.isSuperAdmin);
   // the plugin pages an org admin put in the primary navigation, after the built-in entries
   const primaryExtensions = extensions
     .filter((x) => x.section === "primary")

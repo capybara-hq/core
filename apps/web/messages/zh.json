@@ -2729,7 +2729,8 @@
   "drawer": {
     "more": "文件、设备…",
     "switchOrg": "切换组织",
-    "allConversations": "全部会话"
+    "allConversations": "全部会话",
+    "adminHint": "管理后台请在电脑上打开"
   },
   "shell": {
     "onboarding": {

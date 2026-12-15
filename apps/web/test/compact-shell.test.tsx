@@ -398,6 +398,44 @@ describe("management pages on touch (Task 29)", () => {
     expect((drawerEl() as HTMLElement).querySelector("[data-desktop-only]")).toBeNull();
   });
 
+  it("shows a non-interactive desktop admin hint in the compact drawer for super admins (zh and en) and nothing for non-super-admins", async () => {
+    // Super admin in zh: hint appears above the account row and is non-interactive
+    renderFrame(shellOf(ME, pending), <p>page body</p>, { locale: "zh" });
+    await userEvent.click(menuButton() as HTMLElement);
+    const zhPanel = drawerEl() as HTMLElement;
+    const zhHint = zhPanel.querySelector('[data-part="drawer-admin-hint"]') as HTMLElement;
+    const zhAccount = zhPanel.querySelector('[data-part="drawer-account"]') as HTMLElement;
+    expect(zhHint).not.toBeNull();
+    expect(zhHint.tagName).toBe("P");
+    expect(zhHint.textContent).toBe("管理后台请在电脑上打开");
+    expect(zhHint.closest("a, button")).toBeNull();
+    expect(
+      zhHint.compareDocumentPosition(zhAccount) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    cleanup();
+
+    // Super admin in en
+    renderFrame(shellOf(ME, pending), <p>page body</p>, { locale: "en" });
+    await userEvent.click(within(bar()).getByRole("button", { name: /^Open menu/ }));
+    const enPanel = drawerEl() as HTMLElement;
+    const enHint = enPanel.querySelector('[data-part="drawer-admin-hint"]') as HTMLElement;
+    expect(enHint).not.toBeNull();
+    expect(enHint.textContent).toBe("Open the admin console on a computer");
+    cleanup();
+
+    // Regular member (not super admin): sees nothing
+    const member = {
+      ...ME,
+      account: { ...ME.account, isSuperAdmin: false },
+      memberships: ME.memberships.map((m) => ({ ...m, role: "member" as const })),
+    };
+    renderFrame(shellOf(member, pending), <p>page body</p>, { locale: "zh" });
+    await userEvent.click(menuButton() as HTMLElement);
+    const memberPanel = drawerEl() as HTMLElement;
+    expect(memberPanel.querySelector('[data-part="drawer-admin-hint"]')).toBeNull();
+    expect(within(memberPanel).queryByText("管理后台请在电脑上打开")).toBeNull();
+  });
+
   it("on touch at /settings/members the notice replaces the page and no members request is made", async () => {
     phone(true);
     resetNavigation("/settings/members");

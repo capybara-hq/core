@@ -143,4 +143,27 @@ describe("AccountSheet", () => {
     render(<Harness d={data()} />);
     expect(findNestedBoxes(document.body)).toEqual([]);
   });
+
+  it("renders a non-interactive adminHint when supplied (native strip) and omits it otherwise", () => {
+    render(<Harness d={data()} />);
+    expect(sheet()?.querySelector('[data-part="account-admin-hint"]')).toBeNull();
+    cleanup();
+
+    render(
+      <DesignProvider locale="zh">
+        <AccountSheet
+          open
+          onOpenChange={() => {}}
+          data={data()}
+          adminHint="管理后台请在电脑上打开"
+        />
+      </DesignProvider>,
+    );
+    const hint = sheet()?.querySelector('[data-part="account-admin-hint"]') as HTMLElement;
+    expect(hint).not.toBeNull();
+    expect(hint.tagName).toBe("P");
+    expect(hint.textContent).toBe("管理后台请在电脑上打开");
+    expect(hint.querySelector("a, button")).toBeNull();
+    expect(findNestedBoxes(document.body)).toEqual([]);
+  });
 });

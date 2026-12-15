@@ -2,6 +2,7 @@ import * as RD from "@radix-ui/react-dialog";
 import { type MouseEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { Avatar, type AvatarValue } from "../display/avatar";
 import { Segmented } from "../display/tabs";
+import { Icon } from "../icons/icon";
 import type { IconName } from "../icons/paths";
 import { BottomSheetContent } from "../overlays/bottom-sheet";
 import { picksAway } from "../overlays/drawer";
@@ -56,6 +57,11 @@ export type AccountSheetProps = {
   more?: AccountSheetMoreItem[];
   /** The compact native strip uses the account sheet for the workspace checklist entry. */
   onboardingEntry?: ReactNode;
+  /**
+   * Non-interactive hint for the desktop-only admin console, shown when the native strip replaces
+   * the drawer (design spec §6.55); omitted otherwise.
+   */
+  adminHint?: string;
 };
 
 /** One entry of the account sheet's "Skills, connectors, devices…" level. */
@@ -93,6 +99,7 @@ export function AccountSheet({
   onDone,
   more,
   onboardingEntry,
+  adminHint,
 }: AccountSheetProps) {
   const t = useDesignT();
   const history = useOverlayHistory(open, () => onOpenChange(false));
@@ -280,6 +287,12 @@ export function AccountSheet({
                 part="account-sign-out"
               />
             </SheetGroup>
+            {adminHint ? (
+              <p className="cb-account-admin-hint" data-part="account-admin-hint">
+                <Icon name="admin" size={14} />
+                <span>{adminHint}</span>
+              </p>
+            ) : null}
             {data.status ? (
               <SheetFootnote part="account-status">{data.status}</SheetFootnote>
             ) : null}
