@@ -417,6 +417,7 @@ async function approved() {
     checkpointC: "c".repeat(64),
     image: `sha256:${"a".repeat(64)}`,
     deployment: "lab",
+    database: "lab-db",
     generation: "generation",
     roster,
     inventory: await census(),
@@ -426,6 +427,8 @@ async function approved() {
     checkpointC: manifest.checkpointC,
     image: manifest.image,
     deployment: manifest.deployment,
+    database: manifest.database,
+    handoff: null,
     generation: manifest.generation,
     publicKey: keys.publicKey,
     manifestDigest: cutoverDigest(manifest),
@@ -696,7 +699,9 @@ async function interrupted() {
 }
 
 async function attest(input: Awaited<ReturnType<typeof approved>>, pages: number) {
+  input.reservation.handoff = "e".repeat(64);
   const proof = {
+    handoff: input.reservation.handoff,
     manifestDigest: input.reservation.manifestDigest,
     generation: input.reservation.generation,
     pages,
@@ -752,3 +757,17 @@ it.each(["audit", "epoch", "date", "substitute", "replaced census"] as const)(
     expect((await totals())?.revoked).toBe(32);
   },
 );
+
+it("uses canonical signed byte ordering without reordering arrays", () => {
+  expect(cutoverDigest({ z: 1, a: [{ z: 1, a: 2 }] })).toBe(
+    cutoverDigest({ a: [{ a: 2, z: 1 }], z: 1 }),
+  );
+  expect(cutoverDigest([1, 2])).not.toBe(cutoverDigest([2, 1]));
+});
+it("rejects a reviewer signature without the exact controller handoff", async () => {
+  const input = await interrupted();
+  await attest(input, 1);
+  input.reservation.handoff = "f".repeat(64);
+  await expect(withdrawDeviceDirectories(config(), logger, input)).rejects.toThrow("resume");
+  expect((await totals())?.revoked).toBe(32);
+});

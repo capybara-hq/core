@@ -9,6 +9,7 @@ import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
 import { PermissionCeilingWrites } from "../sandbox/permission-ceiling-writes.js";
+import { canonicalJson } from "../tools/canonical-json.js";
 import {
   assertDirectoryZero,
   assertDrained,
@@ -42,12 +43,24 @@ export class DirectoryOutbox implements Pick<OutboxService, "add" | "addMany" | 
   }
 }
 
-type Binding = { deployment: string; image: string; checkpointC: string; generation: string };
+type Binding = {
+  database: string;
+  deployment: string;
+  image: string;
+  checkpointC: string;
+  generation: string;
+};
 export type DirectoryApproval = {
   manifest: Binding & { roster: DirectoryScope[]; inventory: Census[] };
   signature: string;
   resume?: {
-    proof: { manifestDigest: string; generation: string; pages: number; evidenceDigest: string };
+    proof: {
+      handoff: string;
+      manifestDigest: string;
+      generation: string;
+      pages: number;
+      evidenceDigest: string;
+    };
     signature: string;
   };
 };
@@ -55,18 +68,19 @@ export type DirectoryApproval = {
 // exclusion and session termination. This synchronous check never waits on external I/O.
 export type Reservation = Binding & {
   manifestDigest: string;
+  handoff: string | null;
   publicKey: KeyObject;
   assertHeld: () => undefined;
 };
 export type CutoverInput = { approval: DirectoryApproval; reservation: Reservation };
 export function cutoverDigest(value: unknown) {
-  return createHash("sha256").update(JSON.stringify(value)).digest("hex");
+  return createHash("sha256").update(canonicalJson(value)).digest("hex");
 }
-export function cutoverMessage(purpose: "inventory" | "resume", digest: string) {
+export function cutoverMessage(purpose: "inventory" | "resume" | "permit", digest: string) {
   return Buffer.from(`capybara-directory-cutover/v1/${purpose}/${digest}`);
 }
 
-function authorize({ approval, reservation }: CutoverInput) {
+export function authorize({ approval, reservation }: CutoverInput) {
   check(reservation.assertHeld() === undefined, "reservation");
   const { manifest, signature, resume } = approval;
   const { publicKey, manifestDigest, generation } = reservation;
@@ -76,6 +90,8 @@ function authorize({ approval, reservation }: CutoverInput) {
       manifest.deployment &&
       manifest.generation &&
       generation &&
+      manifest.database === reservation.database &&
+      manifest.database &&
       manifest.deployment === reservation.deployment &&
       manifest.image === reservation.image &&
       /^sha256:[a-f0-9]{64}$/.test(manifest.image) &&
@@ -91,12 +107,14 @@ function authorize({ approval, reservation }: CutoverInput) {
     "signature",
   );
   if (!resume) {
-    check(manifest.generation === generation, "generation");
+    check(reservation.handoff === null && manifest.generation === generation, "generation");
     return 0;
   }
   const { proof } = resume;
   check(
-    proof.manifestDigest === manifestDigest &&
+    reservation.handoff &&
+      proof.handoff === reservation.handoff &&
+      proof.manifestDigest === manifestDigest &&
       proof.generation === generation &&
       Number.isSafeInteger(proof.pages) &&
       proof.pages >= 0 &&
