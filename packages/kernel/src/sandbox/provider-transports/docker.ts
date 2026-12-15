@@ -11,6 +11,7 @@ import type {
   StopTarget,
   StopTransport,
 } from "./contracts.js";
+import { type ExecCredentials, pinCredentials, resolveEnv } from "./credentials.js";
 
 type Volume = { name: string; allocationId: string };
 type Role = "workspace" | "skills" | "services";
@@ -24,15 +25,13 @@ type Profile = Record<Role, Volume> & {
 };
 export type DockerWork =
   | { method: "createFileSystem" | "create" | "resume" | "suspend" }
-  | {
+  | (ExecCredentials & {
       method: "exec";
       command: string;
       tag: string;
       timeoutMs: number;
       cwd: string;
-      secretEnv?: true;
-      secureInput?: true;
-    }
+    })
   | { method: "readFile"; path: string; maxBytes: number }
   | { method: "stat"; path: string }
   | { method: "serviceStatus"; service: string }
@@ -67,7 +66,7 @@ export interface DockerRoute extends Route {
   >;
   send: (wire: string, signal: AbortSignal) => Promise<unknown>;
   bind: (allocationId: string, resourceId: string, signal: AbortSignal) => Promise<boolean>;
-  secret: (key: "registryAuth" | "secretEnv" | "secureInput") => string;
+  secret: (key: "registryAuth") => string;
 }
 interface StopRoute extends Route {
   cleanupCredentialRef: string;
@@ -305,10 +304,7 @@ function session(route: StopRoute | DockerRoute, p: Profile, check: Check, signa
     requireProof(typeof running === "boolean");
     return running;
   }
-  async function execute(
-    args: string[],
-    work?: { op: Extract<DockerWork, { method: "exec" }>; secret: DockerRoute["secret"] },
-  ) {
+  async function execute(args: string[], work?: Extract<DockerWork, { method: "exec" }>) {
     const created = await request(
       "POST",
       `containers/${resource(p.identity.resourceId)}/exec`,
@@ -316,9 +312,14 @@ function session(route: StopRoute | DockerRoute, p: Profile, check: Check, signa
       () => ({
         ...defaults,
         Cmd: ["/opt/cap/supervisor", ...args],
-        WorkingDir: work?.op.cwd ?? defaults.WorkingDir,
-        Env: work?.op.secretEnv
-          ? [...defaults.Env, `DEMO_KEY=${work.secret("secretEnv")}`]
+        WorkingDir: work?.cwd ?? defaults.WorkingDir,
+        Env: work?.secretEnv
+          ? [
+              ...defaults.Env,
+              ...Object.entries(resolveEnv(work.secretEnv)).map(
+                ([key, value]) => `${key}=${value}`,
+              ),
+            ]
           : defaults.Env,
         AttachStdin: !!work,
         AttachStdout: true,
@@ -338,14 +339,16 @@ function session(route: StopRoute | DockerRoute, p: Profile, check: Check, signa
       Detach: false,
       Tty: false,
     }));
-    if (work?.op.secureInput) {
+    if (work) requireProof(reply === null);
+    const stdin = work?.secureInput;
+    if (stdin) {
       let bytes = 0;
       const sent = await exchange(() => {
-        const data = work.secret("secureInput");
+        const data = stdin();
         bytes = Buffer.byteLength(data);
         return { destination: `${id}/stdin`, bytes, data };
       });
-      requireProof(record(sent).bytes === bytes);
+      requireProof(isDeepStrictEqual(sent, { bytes }));
     }
     return reply;
   }
@@ -388,7 +391,7 @@ export function dockerTransport(
 ): DeviceTransport<Method, Step, { accepted: true }> {
   const route = { ...host };
   const p = structuredClone(profile);
-  const op = structuredClone(work);
+  const op = work.method === "exec" ? { ...work, ...pinCredentials(work) } : structuredClone(work);
   const i = p.identity;
   let used = false;
   return {
@@ -481,7 +484,7 @@ export function dockerTransport(
             `containers/${i.resourceId}/${op.method === "resume" ? "unpause" : "pause"}`,
           );
         } else {
-          await s.execute(args, op.method === "exec" ? { op, secret: route.secret } : undefined);
+          await s.execute(args, op.method === "exec" ? op : undefined);
         }
       }
       return { accepted: true };

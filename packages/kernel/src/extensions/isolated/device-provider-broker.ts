@@ -1,0 +1,467 @@
+import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
+import { DEVICE_PROVIDER_EXTENSION_POINT } from "@capybara-hq/plugin-sdk";
+import { currentScope, withOrgScope } from "../../infra/database/org-scope.js";
+import { linkSignals } from "../../linked-signal.js";
+import type { BoundDeviceCall } from "../../sandbox/provider-dispatch.js";
+import {
+  type ExecCredentials,
+  pinCredentials,
+  resolveEnv,
+} from "../../sandbox/provider-transports/credentials.js";
+import { dockerTransport } from "../../sandbox/provider-transports/docker.js";
+import { e2bTransport } from "../../sandbox/provider-transports/e2b.js";
+import { prepareLocal } from "../../sandbox/provider-transports/local.js";
+import { untilAborted } from "../../until-aborted.js";
+import { deviceControlFor } from "./child-protocol.js";
+import { DeviceControls, deviceJson } from "./codecs/device-controls.js";
+import {
+  type DeviceEvidence,
+  type DeviceOutcome,
+  deviceProviderCodec,
+  parseDeviceCall,
+  parseDeviceOutcome,
+} from "./codecs/device-provider.js";
+import { decodeDeviceError, encodeDeviceBrokerError } from "./codecs/device-provider-errors.js";
+import { CODEC_CONTROL_BYTES, checkControlReply } from "./codecs/framing.js";
+import type { CodecInvocation, CodecScope, CodecSinkBudget } from "./codecs/index.js";
+import {
+  type CloudEngine,
+  type DeviceCredentialStore,
+  resolveCloudCredentials,
+} from "./device-provider-credentials.js";
+import type { Invocation, IsolatedLanes } from "./lanes.js";
+import { IsolatedRpcError } from "./rpc-frame.js";
+
+type Codec = CodecInvocation<unknown, unknown>;
+type Local = Parameters<typeof prepareLocal>[1];
+type Engine =
+  | CloudEngine
+  | ({ kind: "device-local"; budget: CodecSinkBudget } & Omit<Local, "controls" | "secretEnv">);
+type Options = {
+  codec: Codec;
+  lanes: Pick<IsolatedLanes, "invoke">;
+  store?: DeviceCredentialStore;
+  /** These are host-approved command inputs, never allocation or registry credentials. */
+  execInputs?: (bound: BoundDeviceCall) => ExecCredentials;
+  /** Resolve the reviewed route and admitted inputs under this org's effective config.
+   * No provider config field has been approved for disclosure to the fixture. */
+  effective: (call: BoundDeviceCall) => Promise<{ engine: Engine; plaintextRequired?: boolean }>;
+  /** Ordinary exec cancellation is distinct from loss of the underlying authority.
+   * The kernel cancellation owner independently owes the tagged kill. */
+  cancel?: AbortSignal;
+};
+function requireBound(ok: unknown): asserts ok {
+  if (!ok) throw new IsolatedRpcError("refused");
+}
+
+// An exception can itself have malformed SDK details. Never let a projection
+// failure, including a hostile getter, replace the public error with a raw throw.
+function publicFailure(error: unknown) {
+  try {
+    return encodeDeviceBrokerError(error);
+  } catch {
+    return encodeDeviceBrokerError(undefined);
+  }
+}
+
+type Step = { step: string; localIds: readonly string[] };
+type Prepared = { step: Step; dispatch: (bound: BoundDeviceCall) => Promise<unknown> };
+
+// The child never gets a general engine client. A cloud acceptance is not a terminal result.
+function prepare(
+  engine: Engine,
+  bound: BoundDeviceCall,
+  codec: Codec,
+  credentials: ExecCredentials,
+  store: DeviceCredentialStore | undefined,
+  observe: (e: DeviceEvidence) => void,
+): Prepared {
+  requireBound(
+    bound.provider === engine.kind &&
+      (!Object.keys(credentials).length ||
+        bound.method === "exec" ||
+        bound.method === "startBackground"),
+  );
+  if (engine.kind === "device-local") {
+    requireBound(!credentials.secureInput && bound.connection && bound.method !== "openStream");
+    const call = parseDeviceCall({ method: bound.method, args: engine.args }, engine);
+    const gateway = { ...engine.gateway };
+    const connection = bound.connection;
+    const options = {
+      ...engine,
+      ...(engine.ceiling && { ceiling: structuredClone(engine.ceiling) }),
+    };
+    const { ceiling } = options;
+    return {
+      step: { step: bound.method, localIds: bound.method === "create" ? [] : [randomUUID()] },
+      async dispatch(active) {
+        const controls = new DeviceControls(codec, {
+          provider: bound.provider,
+          deviceId: bound.deviceId,
+          generation: bound.generation,
+          connection,
+          maxFrameBytes: gateway.maxFrameBytes,
+          budget: options.budget,
+          check: async () => {
+            await active.check();
+            return true;
+          },
+        });
+        const transport = prepareLocal(active, {
+          ...options,
+          gateway: {
+            ...gateway,
+            send: async (wire, signal) => {
+              await active.check();
+              signal.throwIfAborted();
+              return gateway.send(wire, signal);
+            },
+          },
+          args: call.args,
+          controls,
+          ...(credentials.secretEnv && { secretEnv: () => resolveEnv(credentials.secretEnv) }),
+        });
+        const result = await transport.dispatch(active, transport.step);
+        const outcome = result.ok
+          ? result
+          : {
+              ...result,
+              error: encodeDeviceBrokerError(
+                decodeDeviceError(result.error, {
+                  deviceId: bound.deviceId,
+                  timeoutMs: options.timeoutMs,
+                }),
+              ),
+            };
+        observe({ call, outcome: structuredClone(outcome), ...(ceiling && { ceiling }) });
+        return outcome;
+      },
+    };
+  }
+  requireBound(
+    store &&
+      !bound.connection &&
+      engine.work.method === bound.method &&
+      !("secretEnv" in engine.work) &&
+      !("secureInput" in engine.work),
+  );
+  const id = randomUUID();
+  const localIds = bound.method === "create" || bound.method === "createFileSystem" ? [] : [id];
+  if (engine.kind === "device-docker") {
+    const route = { ...engine.route };
+    const profile = structuredClone(engine.profile);
+    const work = { ...engine.work, ...credentials };
+    const step = { step: work.method, localIds };
+    return {
+      step,
+      async dispatch(active) {
+        const owner = { ...active, method: work.method };
+        const auth = await resolveCloudCredentials(
+          owner,
+          { kind: "device-docker", route, profile, work },
+          store,
+        );
+        requireBound(auth.kind === "device-docker");
+        return dockerTransport(
+          { ...route, secret: auth.secret },
+          profile,
+          owner,
+          work,
+          id,
+        ).dispatch(owner, step);
+      },
+    };
+  }
+  requireBound(engine.kind === "device-e2b");
+  const host = {
+    ...engine.host,
+    route: { ...engine.host.route },
+    profile: { ...engine.host.profile },
+  };
+  const generation = engine.generation;
+  const work = { ...engine.work, ...credentials };
+  const step = { step: work.method, localIds };
+  return {
+    step,
+    async dispatch(active) {
+      const owner = { ...active, method: work.method };
+      const auth = await resolveCloudCredentials(
+        owner,
+        { kind: "device-e2b", host, generation, work },
+        store,
+      );
+      requireBound(auth.kind === "device-e2b");
+      const route = { ...host.route, apiKey: auth.apiKey, userAuth: auth.userAuth };
+      return e2bTransport({ ...host, db: store.db, route }, owner, work, generation, id).dispatch(
+        owner,
+        step,
+      );
+    },
+  };
+}
+
+type Callback = (
+  step: unknown,
+  signal: AbortSignal,
+  current: () => boolean,
+) => Promise<{ projection: unknown; accept: () => void }>;
+class Ticket {
+  constructor(
+    readonly bound: BoundDeviceCall,
+    readonly run: Callback,
+  ) {}
+}
+// A closed device invocation cannot fall through to generic broker services, even on a late call.
+const deviceCalls = new WeakSet<Codec>();
+export function deviceCallback(method: string, scope: Invocation) {
+  return (
+    method.startsWith("broker.device.") ||
+    scope.deviceWork !== undefined ||
+    (!!scope.codec && deviceCalls.has(scope.codec))
+  );
+}
+
+export async function dispatchDeviceStep(
+  method: string,
+  args: unknown[],
+  scope: Invocation,
+  signal: AbortSignal,
+  requester: CodecScope | undefined,
+  host: { plugin: string; revision?: string; current: () => boolean },
+) {
+  try {
+    const { codec, orgId, role } = scope;
+    requireBound(
+      codec &&
+        requester &&
+        deviceCalls.has(codec) &&
+        scope.mode === "org" &&
+        orgId &&
+        role === requester.role &&
+        requester.orgId === orgId &&
+        requester.revision === host.revision &&
+        codec.accepts(requester) &&
+        args.length === 2 &&
+        typeof args[0] === "string",
+    );
+    const ticket = codec.resolveHandle(args[0], requester);
+    requireBound(
+      ticket instanceof Ticket &&
+        ticket.bound.orgId === orgId &&
+        ticket.bound.provider === host.plugin,
+    );
+    const control = deviceControlFor(`device-provider.${ticket.bound.method}`);
+    requireBound(
+      scope.deviceWork === (ticket.bound.method === "exec" ? "exec" : control) &&
+        method === (control ? "broker.device.control" : "broker.device.step") &&
+        codec.releaseHandle(args[0], requester),
+    );
+    const linked = linkSignals([
+      signal,
+      scope.signal,
+      scope.authoritySignal,
+      codec.signal,
+      ticket.bound.signal,
+    ]);
+    try {
+      const result = await withOrgScope(orgId, () =>
+        untilAborted(
+          ticket.run(args[1], linked.signal, () => host.current()),
+          linked.signal,
+        ),
+      );
+      requireBound(!linked.signal.aborted && host.current());
+      const reply = checkControlReply({ ok: true, value: result.projection });
+      result.accept();
+      return reply;
+    } finally {
+      linked.dispose();
+    }
+  } catch (error) {
+    return { ok: false, error: publicFailure(error) };
+  }
+}
+
+/** The host owns the codec and the binding through the final callback. Fixture-only. */
+export async function runDeviceBroker(
+  bound: BoundDeviceCall,
+  options: Options,
+): Promise<DeviceOutcome> {
+  try {
+    try {
+      return await invokeBound(bound, options);
+    } finally {
+      bound.dispose();
+    }
+  } catch (error) {
+    throw decodeDeviceError(publicFailure(error), { deviceId: bound.deviceId, timeoutMs: 0 });
+  }
+}
+
+async function invokeBound(
+  bound: BoundDeviceCall,
+  { codec, lanes, effective, cancel, store, execInputs }: Options,
+): Promise<DeviceOutcome> {
+  const lifetime = linkSignals([bound.signal, codec.signal]);
+  let cancelExec: (() => void) | undefined;
+  try {
+    const { role, revision, orgId, mode } = codec.scope;
+    const org = currentScope();
+    requireBound(
+      org?.kind === "org" &&
+        org.orgId === orgId &&
+        !cancel?.aborted &&
+        (!cancel || bound.method === "exec"),
+    );
+    requireBound(
+      mode === "org" &&
+        orgId &&
+        orgId === bound.orgId &&
+        revision === bound.revision &&
+        bound.point === DEVICE_PROVIDER_EXTENSION_POINT &&
+        bound.holder &&
+        bound.generation &&
+        bound.deviceId &&
+        bound.instanceId &&
+        !deviceCalls.has(codec),
+    );
+    deviceCalls.add(codec);
+    const check = async () => {
+      lifetime.signal.throwIfAborted();
+      codec.remainingMs();
+      await untilAborted(bound.check(), lifetime.signal);
+      lifetime.signal.throwIfAborted();
+      codec.remainingMs();
+      requireBound(performance.now() < bound.parentDeadline);
+    };
+    await check();
+    const effectiveConfig = await untilAborted(effective(bound), lifetime.signal);
+    requireBound(!effectiveConfig.plaintextRequired && !("credentials" in effectiveConfig));
+    const protectedValues = new Set<string>();
+    const credentials = pinCredentials(execInputs?.(bound) ?? {}, (v) => protectedValues.add(v));
+    let observed: DeviceEvidence | undefined;
+    let evidence: DeviceEvidence | undefined;
+    let expected: unknown;
+    let live: (() => boolean) | undefined;
+    const prepared = prepare(effectiveConfig.engine, bound, codec, credentials, store, (e) => {
+      observed = e;
+    });
+    await check();
+    const callback = `device-provider.${bound.method}`;
+    const deviceWork = bound.method === "exec" ? "exec" : deviceControlFor(callback);
+    const limits = deviceProviderCodec.methods[bound.method];
+    const scope: Invocation = {
+      mode,
+      orgId,
+      role,
+      codec,
+      config: {},
+      signal: lifetime.signal,
+      deadline: bound.parentDeadline,
+      ...(deviceWork && { deviceWork }),
+      ...("lease" in limits && {
+        work: "stream",
+        lease: { hardMs: Math.min(limits.maxTimeoutMs, codec.remainingMs()) },
+      }),
+    };
+    const ticket = new Ticket(bound, async (step, signal, current) => {
+      requireBound(
+        !cancel?.aborted && step && typeof step === "object" && Reflect.ownKeys(step).length === 2,
+      );
+      const refs = Object.getOwnPropertyDescriptor(step, "localIds")?.value;
+      requireBound(
+        Object.getOwnPropertyDescriptor(step, "step")?.value === prepared.step.step &&
+          Array.isArray(refs) &&
+          Reflect.ownKeys(refs).length === prepared.step.localIds.length + 1 &&
+          (refs.length === 0 ||
+            Object.getOwnPropertyDescriptor(refs, "0")?.value === prepared.step.localIds[0]) &&
+          isDeepStrictEqual(step, prepared.step),
+      );
+      const active = {
+        ...bound,
+        signal,
+        check: async () => {
+          requireBound(!signal.aborted && current());
+          await check();
+          requireBound(!signal.aborted && current());
+        },
+      };
+
+      await active.check();
+      const outcome = await prepared.dispatch(active);
+      await active.check();
+      const wire = deviceJson(outcome, CODEC_CONTROL_BYTES);
+      // Scan the complete logical response, including echoes split between output fields.
+      const parts: string[] = [];
+      JSON.parse(wire, (_k, v: unknown) => {
+        if (typeof v === "string") parts.push(v);
+        return v;
+      });
+      const joined = parts.join("");
+      deviceJson(joined, CODEC_CONTROL_BYTES);
+      for (const value of protectedValues) requireBound(!joined.includes(value));
+      // Never expose variable response fields on a credential-bearing exchange. Only
+      // an exact echo of this one-use receipt can settle the independently held outcome.
+      const projection =
+        observed && Object.keys(credentials).length ? { receipt: randomUUID() } : outcome;
+      // An aborted, oversized or rejected callback never becomes settlement evidence.
+      return {
+        projection,
+        accept() {
+          expected = structuredClone(projection);
+          evidence = observed;
+          live = current;
+        },
+      };
+    });
+    let settled: DeviceOutcome | undefined;
+    const verify = async (reply: unknown) => {
+      await check();
+      requireBound(evidence && live?.() && isDeepStrictEqual(expected, reply));
+      return parseDeviceOutcome(evidence.call, evidence.outcome, evidence);
+    };
+    if (deviceWork === "exec") {
+      scope.onExecBound = (pin) => {
+        requireBound(pin.invocation === codec.scope.invocation);
+        cancelExec = () => {
+          // Never await a cancelled child's cooperation or let it confirm a kill.
+          void lanes
+            .invoke("device-provider.cancel", [pin.invocation], {
+              mode,
+              orgId,
+              role,
+              execPin: pin,
+              deviceWork: "cancel",
+              deadline: bound.parentDeadline,
+              signal: lifetime.signal,
+            })
+            .catch((error) => lifetime.abort(publicFailure(error)));
+        };
+        cancel?.addEventListener("abort", cancelExec, { once: true });
+        if (cancel?.aborted) cancelExec();
+      };
+      scope.settleExec = async (reply) => {
+        settled = await verify(reply);
+      };
+    }
+    const result = await untilAborted(
+      lanes.invoke(
+        callback,
+        () => {
+          codec.laneScope();
+          cancel?.throwIfAborted();
+          lifetime.signal.throwIfAborted();
+          return [codec.issueHandle(ticket), structuredClone(prepared.step)];
+        },
+        scope,
+      ),
+      lifetime.signal,
+    );
+    return settled ?? (await verify(result));
+  } finally {
+    if (cancelExec) cancel?.removeEventListener("abort", cancelExec);
+    lifetime.abort();
+    codec.close();
+  }
+}
