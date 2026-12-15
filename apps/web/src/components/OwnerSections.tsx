@@ -17,7 +17,7 @@ import {
 } from "@capybara-hq/design";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslations } from "next-intl";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { type Device, deviceHasOwner } from "../lib/devices";
 
 import { keys } from "../lib/query/keys";
@@ -31,6 +31,7 @@ import {
   type Grant,
   hostDecisionsQuery,
   lower,
+  type Machine,
   machineQuery,
   retire,
   revokeGrant,
@@ -57,10 +58,29 @@ function HostDecisionExpiry({ expiresAt }: { expiresAt: number }) {
     </Text>
   );
 }
+function enrollmentKey(orgId: string, id: string, m: Machine | undefined) {
+  if (!m?.ceiling || m.pending || m.retirement) return null;
+  return JSON.stringify([orgId, id, m.machineId, m.ceiling.epoch, m.ceiling.revision]);
+}
+
+type HostIntent = { intentId: string; service: string; digest: string; expiresAt?: number };
+
+function matchesIntent(current: HostIntent, reviewed: HostIntent) {
+  return (
+    current.intentId === reviewed.intentId &&
+    current.service === reviewed.service &&
+    current.digest === reviewed.digest
+  );
+}
+
+function canApprove(m: Machine | undefined, intent: HostIntent, now: number) {
+  return m?.ceiling?.hostServices && intent.expiresAt !== undefined && intent.expiresAt > now;
+}
+
 type Decision = {
   title: string;
   detail: string;
-  service?: { id: string; digest: string };
+  host?: HostIntent & { allow: boolean };
   run: () => Promise<unknown>;
 };
 export function OwnerSections({ orgId, device }: { orgId: string; device: Device }) {
@@ -80,7 +100,18 @@ export function OwnerSections({ orgId, device }: { orgId: string; device: Device
     refetchInterval: 10000,
   });
   const m = machine.data;
-  const enrollmentReady = owner && !!m?.ceiling && !m.pending && !m.retirement;
+  const current = owner && machine.isSuccess ? enrollmentKey(orgId, id, m) : null;
+  const [hostEnrollment, setHostEnrollment] = useState(current);
+  const enrollmentReady = current !== null && hostEnrollment === current;
+  // The route can prefetch hosts while pending. Drop that cache and any request still
+  // in flight before enabling the observer for a new enrollment or a recovered read.
+  useEffect(() => {
+    if (current === hostEnrollment) return;
+    if (current !== null) {
+      qc.removeQueries({ queryKey: hostDecisionsQuery(orgId, id).queryKey, exact: true });
+    }
+    setHostEnrollment(current);
+  }, [current, hostEnrollment, qc, orgId, id]);
   const hosts = useQuery({
     ...hostDecisionsQuery(orgId, id),
     enabled: enrollmentReady,
@@ -101,7 +132,7 @@ export function OwnerSections({ orgId, device }: { orgId: string; device: Device
   // Device invalidation refreshes both reads in parallel. A conflict can precede the
   // pending flag, and disabling the query retains its previous data and error.
   const conflict = hosts.error?.status === 409;
-  const pendingHosts = enrollmentReady && !conflict ? hosts.data?.pending : undefined;
+  const pendingHosts = enrollmentReady && hosts.isSuccess ? hosts.data.pending : undefined;
   const hostError =
     enrollmentReady && !(conflict && (machine.isFetching || hosts.isFetching)) ? hosts.error : null;
   const serviceName = useServiceName(
@@ -115,19 +146,44 @@ export function OwnerSections({ orgId, device }: { orgId: string; device: Device
       <Text variant="small">{digest}</Text>
     </Disclosure>
   );
+  const reviewedHost = decision?.host;
+  if (
+    reviewedHost &&
+    !pendingHosts?.some((p) => matchesIntent(p, reviewedHost) && canApprove(m, p, now))
+  ) {
+    setDecision(undefined);
+  }
+
+  // A cache update can precede React's next render. Check both reads again for
+  // immediate denials as well as the final click in an approval dialog.
+  const submit = (d: Decision) => {
+    const reviewed = d.host;
+    if (reviewed) {
+      const machineState = qc.getQueryState<Machine>(machineQuery(orgId, id).queryKey);
+      const hostState = qc.getQueryState<typeof hosts.data>(hostDecisionsQuery(orgId, id).queryKey);
+      const intent = hostState?.data?.pending.find((p) => matchesIntent(p, reviewed));
+      if (
+        !enrollmentReady ||
+        machineState?.status !== "success" ||
+        enrollmentKey(orgId, id, machineState.data) !== current ||
+        hostState?.status !== "success" ||
+        !intent ||
+        (reviewed.allow && !canApprove(machineState.data, intent, Date.now()))
+      ) {
+        setDecision(undefined);
+        return;
+      }
+    }
+    write.mutate(d);
+  };
   const failure = machine.error ?? (owner ? (grants.error ?? hostError) : null);
   if (failure && (failure.status === 403 || failure.status === 404) && !m) return null;
   const debt = m?.retirement;
   const identity = t("yourDevice", { device: device.name ?? personal });
-  const ask = (
-    title: string,
-    detail: string,
-    run: Decision["run"],
-    service?: Decision["service"],
-  ) => (
+  const ask = (title: string, detail: string, run: Decision["run"], host?: Decision["host"]) => (
     <Button
       density="dense"
-      onClick={() => setDecision({ title, detail, run, ...(service && { service }) })}
+      onClick={() => setDecision({ title, detail, run, ...(host && { host }) })}
     >
       {title}
     </Button>
@@ -231,19 +287,18 @@ export function OwnerSections({ orgId, device }: { orgId: string; device: Device
                   <HostDecisionExpiry expiresAt={p.expiresAt} />
                 )}
                 <Stack direction="row" gap={8} wrap>
-                  {m.ceiling?.hostServices &&
-                    p.expiresAt !== undefined &&
-                    p.expiresAt > now &&
+                  {canApprove(m, p, now) &&
                     ask(
                       t("allow"),
                       [serviceName(p.service), t("digest")].join(" "),
                       () => decideHost(orgId, id, p.intentId, true),
-                      { id: p.service, digest: p.digest },
+                      { ...p, allow: true },
                     )}
                   <Button
                     density="dense"
                     onClick={() =>
-                      write.mutate({
+                      submit({
+                        host: { ...p, allow: false },
                         title: p.service,
                         detail: p.digest,
                         run: () => decideHost(orgId, id, p.intentId, false),
@@ -323,11 +378,7 @@ export function OwnerSections({ orgId, device }: { orgId: string; device: Device
               >
                 {t("cancel")}
               </Button>
-              <Button
-                variant="primary"
-                loading={write.isPending}
-                onClick={() => write.mutate(decision)}
-              >
+              <Button variant="primary" loading={write.isPending} onClick={() => submit(decision)}>
                 {decision.title}
               </Button>
             </>
@@ -336,7 +387,7 @@ export function OwnerSections({ orgId, device }: { orgId: string; device: Device
           <Stack gap={8}>
             <Text>{identity}</Text>
             <Text variant="prose">{decision.detail}</Text>
-            {decision.service && serviceDetails(decision.service.id, decision.service.digest)}
+            {decision.host && serviceDetails(decision.host.service, decision.host.digest)}
           </Stack>
         </Dialog>
       )}

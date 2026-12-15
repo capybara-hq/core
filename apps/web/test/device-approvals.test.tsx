@@ -468,6 +468,190 @@ it.each(["conflict", "pending"])(
   },
 );
 
+it("keeps cached approvals hidden until the first fresh host response after pending", async () => {
+  let pending = true;
+  let release!: () => void;
+  const hold = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const key = keys.org("o1").deviceOwner("e1", "host-decisions");
+  const { client } = await render(dev(true), {
+    routes: {
+      "GET /api/v1/orgs/o1/extensions": () => json(200, { extensions: [] }),
+      [`GET ${BASE}/e1/machine-consents`]: () => json(200, { ...machine, pending }),
+      [`GET ${BASE}/e1/host-decisions`]: async () => {
+        const service = pending ? "browser.old" : "browser.new";
+        if (!pending) await hold;
+        return json(200, {
+          pending: [
+            { intentId: service, service, digest: "sha256:abc", expiresAt: Date.now() + 60000 },
+          ],
+        });
+      },
+    },
+  });
+  expect(await screen.findByText(en.owner.pending)).toBeTruthy();
+  expect(client.getQueryState(key)?.status).toBe("success");
+  expect(screen.queryByText("browser.old")).toBeNull();
+  pending = false;
+  try {
+    await act(() => client.invalidateQueries({ queryKey: keys.org("o1").device("e1") }));
+    await waitFor(() => expect(screen.queryByText(en.owner.pending)).toBeNull());
+    await waitFor(() => expect(client.getQueryState(key)?.fetchStatus).toBe("fetching"));
+    expect(screen.queryByText("browser.old")).toBeNull();
+    expect(screen.queryByRole("button", { name: en.owner.allow })).toBeNull();
+    expect(screen.queryByRole("button", { name: en.owner.deny })).toBeNull();
+  } finally {
+    release();
+  }
+  expect(await screen.findByText("browser.new")).toBeTruthy();
+  expect(screen.queryByText("browser.old")).toBeNull();
+});
+
+it.each(["host 403", "host 500", "machine 500", "pending", "replacement"])(
+  "discards an open approval on %s and requires a new confirmation for the same service",
+  async (reason) => {
+    let phase: "initial" | "interrupted" | "recovered" = "initial";
+    const expiresAt = Date.now() + 60000;
+    const { client } = await render(dev(true), {
+      routes: {
+        "GET /api/v1/orgs/o1/extensions": () => json(200, { extensions: [] }),
+        [`GET ${BASE}/e1/machine-consents`]: () =>
+          phase === "interrupted" && reason === "machine 500"
+            ? json(500, { error: { code: "internal", message: "failed" } })
+            : json(200, { ...machine, pending: phase === "interrupted" && reason === "pending" }),
+        [`GET ${BASE}/e1/host-decisions`]: () => {
+          if (phase === "interrupted" && reason.startsWith("host")) {
+            return reason === "host 403"
+              ? json(403, { error: { code: "forbidden", message: "failed" } })
+              : json(500, { error: { code: "internal", message: "failed" } });
+          }
+          const intentId =
+            phase === "recovered" || (phase === "interrupted" && reason === "replacement")
+              ? "new"
+              : "old";
+          return json(200, {
+            pending: [{ intentId, service: "browser.main", digest: "sha256:abc", expiresAt }],
+          });
+        },
+        [`POST ${BASE}/e1/host-decisions`]: () => json(201, {}),
+      },
+    });
+    const user = userEvent.setup();
+    const refresh = () => client.invalidateQueries({ queryKey: keys.org("o1").device("e1") });
+    await user.click(await screen.findByRole("button", { name: en.owner.allow }));
+    const dialog = await screen.findByRole("dialog");
+    await act(refresh);
+    expect(screen.getByRole("dialog")).toBe(dialog);
+    phase = "interrupted";
+    await act(refresh);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    if (reason !== "replacement") {
+      expect(screen.queryByText("browser.main")).toBeNull();
+      expect(screen.queryByRole("button", { name: en.owner.deny })).toBeNull();
+    }
+    phase = "recovered";
+    if (reason === "pending" || reason === "replacement") {
+      await act(refresh);
+    } else {
+      expect(screen.getByText(en.owner.unavailable)).toBeTruthy();
+      await user.click(screen.getByRole("button", { name: en.owner.retry }));
+    }
+    expect(await screen.findByText("browser.main")).toBeTruthy();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByText(en.owner.unavailable)).toBeNull();
+    expect(of("POST", `${BASE}/e1/host-decisions`)).toHaveLength(0);
+    await user.click(screen.getByRole("button", { name: en.owner.deny }));
+    await waitFor(() =>
+      expect(bodyOf(of("POST", `${BASE}/e1/host-decisions`)[0])).toEqual({
+        intentId: "new",
+        allow: false,
+      }),
+    );
+  },
+);
+
+it.each(["allow", "deny"] as const)(
+  "checks the latest cache before a stale %s click reaches the server",
+  async (action) => {
+    const intent = {
+      intentId: "old",
+      service: "browser.main",
+      digest: "sha256:abc",
+      expiresAt: Date.now() + 60000,
+    };
+    const { client } = await render(dev(true), {
+      routes: {
+        "GET /api/v1/orgs/o1/extensions": () => json(200, { extensions: [] }),
+        [`GET ${BASE}/e1/host-decisions`]: () => json(200, { pending: [intent] }),
+        [`POST ${BASE}/e1/host-decisions`]: () => json(201, {}),
+      },
+    });
+    const name = en.owner[action];
+    let button = await screen.findByRole("button", { name });
+    if (action === "allow") {
+      fireEvent.click(button);
+      button = within(await screen.findByRole("dialog")).getByRole("button", { name });
+    }
+    // TanStack batches observer notifications. Click before React replaces the old control.
+    await act(async () => {
+      if (action === "allow") {
+        client.setQueryData(keys.org("o1").deviceOwner("e1", "host-decisions"), {
+          pending: [{ ...intent, intentId: "new" }],
+        });
+      } else {
+        client.setQueryData(keys.org("o1").deviceOwner("e1", "machine-consents"), {
+          ...machine,
+          pending: true,
+        });
+      }
+      button.click();
+    });
+    if (action === "deny") expect(await screen.findByText(en.owner.pending)).toBeTruthy();
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(of("POST", `${BASE}/e1/host-decisions`)).toHaveLength(0);
+  },
+);
+
+it("ignores a successful host read started before pending even when it finishes after recovery", async () => {
+  let phase: "initial" | "pending" | "ready" = "initial";
+  let release!: () => void;
+  const hold = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const { client } = await render(dev(true), {
+    routes: {
+      "GET /api/v1/orgs/o1/extensions": () => json(200, { extensions: [] }),
+      [`GET ${BASE}/e1/machine-consents`]: () =>
+        json(200, { ...machine, pending: phase === "pending" }),
+      [`GET ${BASE}/e1/host-decisions`]: async () => {
+        const service = phase === "ready" ? "browser.new" : "browser.old";
+        if (phase === "pending") await hold;
+        return json(200, {
+          pending: [
+            { intentId: service, service, digest: "sha256:abc", expiresAt: Date.now() + 60000 },
+          ],
+        });
+      },
+    },
+  });
+  expect(await screen.findByText("browser.old")).toBeTruthy();
+  phase = "pending";
+  const refresh = () => client.invalidateQueries({ queryKey: keys.org("o1").device("e1") });
+  const first = refresh();
+  try {
+    expect(await screen.findByText(en.owner.pending)).toBeTruthy();
+    phase = "ready";
+    await act(refresh);
+    expect(await screen.findByText("browser.new")).toBeTruthy();
+  } finally {
+    release();
+    await act(() => first);
+  }
+  expect(screen.queryByText("browser.old")).toBeNull();
+  expect(screen.getByText("browser.new")).toBeTruthy();
+});
+
 it.each([409, 500])("keeps a settled host decision error retryable (%i)", async (status) => {
   await render(dev(true), {
     routes: {
