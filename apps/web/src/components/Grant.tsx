@@ -20,6 +20,7 @@ import type { PermissionProfile } from "../lib/permissions";
 import { keys } from "../lib/query/keys";
 import { useAppMutation } from "../lib/query/mutation";
 import {
+  activeGrant,
   delegationsQuery,
   enrollment,
   type Grant,
@@ -39,7 +40,7 @@ export function GrantSummary({ grant }: { grant: Grant }) {
   return (
     <Stack gap={4}>
       {grant.stopPending && <Text tone="warn">{t("stopping")}</Text>}
-      {!grant.revokedAt && (
+      {activeGrant(grant) && (
         <>
           <Text>
             {grant.taskId
@@ -120,12 +121,13 @@ export function GrantDialog({
           latest?.id,
           latest?.revision,
           latest?.revokedAt,
+          latest?.requiresConfirmation,
         ])
       : undefined;
   const [reviewed, setReviewed] = useState(snapshot);
   if (!reviewed && snapshot) setReviewed(snapshot);
   const stale = reviewed !== snapshot;
-  const current = latest && !latest.revokedAt ? latest : undefined;
+  const current = activeGrant(latest) ? latest : undefined;
   const [removed, setRemoved] = useState<string[]>([]);
   const [outsideChoice, setOutside] = useState<boolean>();
   const outside = outsideChoice ?? current?.scope.kinds.includes("outside-sandbox") ?? false;
@@ -335,7 +337,7 @@ export function GrantControls({
 }) {
   const [open, setOpen] = useState(false);
   const t = useTranslations("owner");
-  const active = grant && !grant.revokedAt;
+  const active = activeGrant(grant);
   return (
     <Stack gap={4}>
       {grant && (active || grant.stopPending) ? (

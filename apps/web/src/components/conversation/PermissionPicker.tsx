@@ -36,7 +36,7 @@ import { openWaitReads } from "../../lib/query/conversation";
 import { inboxChangeKeys } from "../../lib/query/inbox";
 import { keys } from "../../lib/query/keys";
 import { useAppMutation } from "../../lib/query/mutation";
-import { delegationsQuery, type GrantInput } from "../../lib/query/owner";
+import { activeGrant, delegationsQuery, type GrantInput } from "../../lib/query/owner";
 import {
   permissionKeysOfRoot,
   permissionsConfirmed,
@@ -732,7 +732,7 @@ export function useConversationPermission(o: {
     watchGrant &&
     view?.profile !== "request-approval" &&
     !grants.isPending &&
-    (!grant || !!grant.revokedAt || grants.isError);
+    (!activeGrant(grant) || grants.isError);
   const changeMode = (selection: PermissionSelection, deviceGrant?: GrantInput) => {
     if (!view || !confirmed || patch.isPending) return;
     const off = watchGrant && selection.profile === "request-approval";

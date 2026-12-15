@@ -24,6 +24,7 @@ import { orgExtensionsQuery } from "../lib/query/channels";
 import { keys } from "../lib/query/keys";
 import { useAppMutation } from "../lib/query/mutation";
 import {
+  activeGrant,
   changeConsent,
   decideHost,
   delegationsQuery,
@@ -131,7 +132,7 @@ export function OwnerSections({ orgId, device }: { orgId: string; device: Device
     </Button>
   );
   const gates: Gate[] = ["outsideSandbox", "hostServices"];
-  const live = grants.data?.delegations.filter((g) => !g.revokedAt || g.stopPending) ?? [];
+  const live = grants.data?.delegations.filter((g) => g.stopPending || activeGrant(g)) ?? [];
   return (
     <>
       {failure && (
@@ -270,7 +271,7 @@ export function OwnerSections({ orgId, device }: { orgId: string; device: Device
                     id: g.taskId ?? g.conversationId ?? "",
                   })}
                   actions={
-                    !g.revokedAt && (
+                    activeGrant(g) && (
                       <Button
                         density="dense"
                         disabled={
@@ -290,7 +291,7 @@ export function OwnerSections({ orgId, device }: { orgId: string; device: Device
                   }
                 >
                   <GrantSummary grant={g} />
-                  {!g.revokedAt && (
+                  {activeGrant(g) && (
                     <TextLink
                       href={
                         g.taskId

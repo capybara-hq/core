@@ -923,7 +923,7 @@ describe("where the choice shows (editable in a new conversation and an owner's 
   });
 });
 
-it.each(["revoked", "missing"])(
+it.each(["revoked", "missing", "dated"])(
   "offers another authorization for the same Auto profile after %s",
   async (reason) => {
     resetNavigation("/chat/c1");
@@ -941,7 +941,27 @@ it.each(["revoked", "missing"])(
       ...ownerRoutes("/api/v1/orgs/o1/devices/e1"),
       "POST /api/v1/orgs/o1/devices/e1/delegations": () => json(201, {}),
       "GET /api/v1/orgs/o1/devices/e1/delegations": () =>
-        json(200, { delegations: reason === "revoked" ? [revoked] : [] }),
+        json(200, {
+          delegations:
+            reason === "revoked"
+              ? [revoked]
+              : reason === "dated"
+                ? [
+                    {
+                      ...revoked,
+                      revokedAt: null,
+                      requiresConfirmation: true,
+                      scope: {
+                        kinds: ["private-host"],
+                        hosts: ["old.test:443"],
+                        directories: [],
+                        services: [],
+                        serviceScopes: {},
+                      },
+                    },
+                  ]
+                : [],
+        }),
       "PATCH /api/v1/orgs/o1/conversations/c1/permissions": () => json(200, { revision: 1 }),
     };
     const calls = stubApi(routes);
@@ -957,7 +977,10 @@ it.each(["revoked", "missing"])(
       expect(bodyOf(calls.find((c) => c.method === "PATCH"))).toMatchObject({
         profile: "full-access",
         expectedRevision: view.revision,
-        deviceGrant: { expectedRevision: reason === "revoked" ? 2 : 0, scope: { kinds: [] } },
+        deviceGrant: {
+          expectedRevision: reason === "missing" ? 0 : 2,
+          scope: { kinds: [], hosts: [] },
+        },
       }),
     );
     expect(

@@ -34,9 +34,14 @@ export interface Grant {
   profile: PermissionProfile | null;
   profileRevision: number | null;
   stopPending: boolean;
+  requiresConfirmation?: boolean;
   revokedAt: string | null;
   scope: Scope;
 }
+export const activeGrant = (
+  g: Grant | undefined,
+): g is Grant & { revokedAt: null; requiresConfirmation?: false } =>
+  !!g && !g.revokedAt && !g.requiresConfirmation;
 export type GrantInput = {
   machineId: string;
   epoch: string;
