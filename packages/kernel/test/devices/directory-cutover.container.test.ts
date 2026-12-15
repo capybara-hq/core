@@ -1,4 +1,9 @@
+import { execFileSync } from "node:child_process";
 import { generateKeyPairSync, randomBytes, sign } from "node:crypto";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { prepareRlsTestDb } from "@capybara-hq/testing";
 import { getQueueToken } from "@nestjs/bullmq";
 import { ModulesContainer } from "@nestjs/core";
@@ -24,6 +29,7 @@ import {
 } from "../../src/devices/directory-cutover-guard.js";
 import { runDirectoryCutover } from "../../src/infra/cli/cutover-command.js";
 import * as inputs from "../../src/infra/cli/cutover-inputs.js";
+import { type Permit, reserve } from "../../src/infra/cli/cutover-reservation.js";
 import {
   openDirectoryMaintenance,
   withdrawDeviceDirectories,
@@ -807,14 +813,12 @@ it.each(["complete", "page", "final"] as const)(
       throw new Error("no sealed data");
     });
     const keyring = secrets.createKeyring;
-    const spy = vi
-      .spyOn(secrets, "createKeyring")
-      .mockImplementation((...args) => ({
-        ...keyring(...args),
-        wrap: block,
-        unwrap: block,
-        deriveKey: block,
-      }));
+    const spy = vi.spyOn(secrets, "createKeyring").mockImplementation((...args) => ({
+      ...keyring(...args),
+      wrap: block,
+      unwrap: block,
+      deriveKey: block,
+    }));
     const load = vi
       .spyOn(inputs, "deploymentInputs")
       .mockResolvedValue({ config: config(), claim: () => input });
@@ -845,3 +849,128 @@ it.each(["complete", "page", "final"] as const)(
     }
   },
 );
+
+it("serializes a retry against another process replacing the generation on the same volume", async () => {
+  await two();
+  const state = mkdtempSync(join(tmpdir(), "cutover-process-"));
+  try {
+    const { approval } = await approved();
+    const controller = generateKeyPairSync("ed25519");
+    const spki = (key: typeof keys.publicKey) =>
+      key.export({ format: "der", type: "spki" }).toString("base64");
+    const { deployment, database, image, checkpointC, generation, inventory } = approval.manifest;
+    const initial: Permit = {
+      deployment,
+      database,
+      image,
+      checkpointC,
+      generation,
+      manifestDigest: cutoverDigest(approval.manifest),
+      slot: 0,
+      volume: cutoverDigest("volume"),
+      configuration: cutoverDigest("config"),
+      reviewer: cutoverDigest(spki(keys.publicKey)),
+      until: Date.now() + 60000,
+      attempt: "one",
+      prior: null,
+    };
+    writeFileSync(join(state, "identity"), initial.volume);
+    const signed = (permit: Permit) => ({
+      permit,
+      signature: sign(
+        null,
+        cutoverMessage("permit", cutoverDigest(permit)),
+        controller.privateKey,
+      ).toString("base64"),
+    });
+    reserve(
+      state,
+      approval,
+      signed(initial),
+      keys.publicKey,
+      controller.publicKey,
+      () => undefined,
+    );
+    const retry: Permit = {
+      ...initial,
+      slot: 1,
+      attempt: "two",
+      prior: {
+        previous: cutoverDigest(initial),
+        attempt: "one",
+        generation,
+        termination: cutoverDigest("receipt"),
+        writeDeniedAt: 1,
+        terminatedAt: 2,
+        reconciledAt: 3,
+        continuous: true,
+        reconciliation: cutoverDigest(inventory),
+      },
+    };
+    const successor = { ...retry, generation: "new", attempt: "three" };
+    const authorize = (p: Permit) => {
+      const proof = {
+        generation: p.generation,
+        manifestDigest: p.manifestDigest,
+        pages: 0,
+        evidenceDigest: cutoverDigest(inventory),
+        handoff: cutoverDigest(p),
+      };
+      return { ...approval, resume: { proof, signature: signature("resume", proof) } };
+    };
+    const child = `
+ import {readFileSync} from "node:fs";
+ import {createPublicKey} from "node:crypto";
+ import {approvalSchema,reserve} from "./packages/kernel/src/infra/cli/cutover-reservation.ts";
+ const [state,auth,signed,...keys]=JSON.parse(readFileSync(0,"utf8"));
+ const [reviewer,controller]=keys.map(k=>createPublicKey({format:"der",type:"spki",key:Buffer.from(k,"base64")}));
+ reserve(state,approvalSchema.parse(auth),signed,reviewer,controller,()=>undefined);
+ process.stdout.write("claimed");
+ `;
+    let calls = 0,
+      claimed = false;
+    expect(() =>
+      reserve(state, authorize(retry), signed(retry), keys.publicKey, controller.publicKey, () => {
+        if (++calls !== 2) return;
+        const cwd = fileURLToPath(new URL("../../../../", import.meta.url));
+        const result = execFileSync(
+          process.execPath,
+          [
+            "--conditions=@capybara-hq/source",
+            "--import",
+            "tsx",
+            "--input-type=module",
+            "-e",
+            child,
+          ],
+          {
+            cwd,
+            env: { ...process.env, TSX_TSCONFIG_PATH: join(cwd, "tsconfig.base.json") },
+            encoding: "utf8",
+            input: JSON.stringify([
+              state,
+              authorize(successor),
+              signed(successor),
+              spki(keys.publicKey),
+              spki(controller.publicKey),
+            ]),
+          },
+        );
+        claimed = result === "claimed";
+      }),
+    ).toThrow();
+    expect(claimed).toBe(true);
+    expect(() =>
+      reserve(
+        state,
+        authorize(successor),
+        signed(successor),
+        keys.publicKey,
+        controller.publicKey,
+        () => undefined,
+      ),
+    ).toThrow();
+  } finally {
+    rmSync(state, { recursive: true, force: true });
+  }
+});

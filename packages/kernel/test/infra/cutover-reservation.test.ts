@@ -1,6 +1,3 @@
-import { loadMaintenanceConfig, verifyMounts } from "../../src/infra/cli/cutover-inputs.js";
-import { canonicalJson } from "../../src/tools/canonical-json.js";
-
 import { generateKeyPairSync, sign } from "node:crypto";
 import { mkdtempSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -11,12 +8,14 @@ import {
   cutoverMessage,
   type DirectoryApproval,
 } from "../../src/devices/directory-cutover.js";
+import { loadMaintenanceConfig, verifyMounts } from "../../src/infra/cli/cutover-inputs.js";
 import {
   type Handoff,
   type Permit,
   parseCanonical,
   reserve,
 } from "../../src/infra/cli/cutover-reservation.js";
+import { canonicalJson } from "../../src/tools/canonical-json.js";
 
 const reviewer = generateKeyPairSync("ed25519");
 const controller = generateKeyPairSync("ed25519");
@@ -202,8 +201,8 @@ it("requires independent read-only input mounts and only one writable claim volu
   for (const invalid of [
     mounts.replace("control ro", "control rw"),
     mounts.replace("state rw", "state ro"),
-    mounts + "\n1 0 0:1 / /secrets ro - ext4 /dev/x ro",
-    mounts + "\n" + mounts,
+    `${mounts}\n1 0 0:1 / /secrets ro - ext4 /dev/x ro`,
+    `${mounts}\n${mounts}`,
   ])
     expect(() => verifyMounts(invalid)).toThrow();
 });
