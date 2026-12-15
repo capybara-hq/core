@@ -42,7 +42,8 @@ import { deviceHasOwner } from "../sandbox/device-owner.js";
 import { assertServiceSpec, nameOnlySpec } from "../sandbox/device-services.js";
 import { baselineRules } from "../sandbox/operation-rules.js";
 import { PermissionAuthorityLock } from "../sandbox/permission-authority-lock.js";
-import { DeviceProviders } from "../sandbox/providers.js";
+import type { ProviderEmergencyStop } from "../sandbox/provider-emergency-stop.js";
+import { DeviceProviders, LOCAL_DEVICE_PROVIDER } from "../sandbox/providers.js";
 import { type DeviceServiceMethods, SandboxService } from "../sandbox/sandbox.service.js";
 import { SandboxProviderUnreachableError } from "../sandbox/unreachable.js";
 import type { SandboxUseContext } from "../sandbox/use-context.js";
@@ -691,8 +692,9 @@ export class HostServiceAccess {
   @Transactional()
   private async stopOrigin(
     k: PlacementKey,
-    ack?: { machineId: string; mark: string | null },
+    ack?: { machineId: string; mark: string | null; epoch: string; accountId: string },
     owed?: string,
+    active?: () => void,
   ) {
     await lockHostDevice(this.db, this.authority, k);
     // An echoed machine ID cannot settle detached work. Require the placement's
@@ -706,7 +708,8 @@ export class HostServiceAccess {
           .onRef("m.account_id", "=", "p.account_id")
           .onRef("m.id", "=", "p.machine_id"),
       )
-      .select(["p.machine_id", "p.status", "p.install_dispatched_at"])
+      .select(["p.machine_id", "p.status", "p.install_dispatched_at", "p.epoch", "p.account_id"])
+      .select(sql<string>`m.consent->>'epoch'`.as("live_epoch"))
       .where("p.org_id", "=", k.orgId)
       .where("p.device_id", "=", k.deviceId)
       .where("p.extension", "=", k.extension)
@@ -715,7 +718,13 @@ export class HostServiceAccess {
       .where("m.revoked_at", "is", null)
       .forUpdate("p")
       .executeTakeFirst();
-    if (!p || (ack && ack.machineId !== p.machine_id)) throw restarting();
+    if (
+      !p ||
+      (active && p.live_epoch !== p.epoch) ||
+      (ack &&
+        (ack.machineId !== p.machine_id || ack.epoch !== p.epoch || ack.accountId !== p.account_id))
+    )
+      throw restarting();
     const pending = await this.db
       .selectFrom("device_work_bindings")
       .select("id")
@@ -736,7 +745,13 @@ export class HostServiceAccess {
     if (row && row.placement_id !== k.placementId) throw restarting();
     const mark = row?.mark ?? null;
     if (owed !== undefined && owed !== mark)
-      return { machineId: p.machine_id, mark, unsent: false };
+      return {
+        machineId: p.machine_id,
+        epoch: p.epoch,
+        accountId: p.account_id,
+        mark,
+        unsent: false,
+      };
     const unsent = p.install_dispatched_at === null;
     if (ack && ack.mark !== mark) throw restarting();
     if ((ack || unsent) && row) {
@@ -756,9 +771,15 @@ export class HostServiceAccess {
         .where("placement_id", "=", k.placementId)
         .execute();
     }
-    return { machineId: p.machine_id, mark, unsent };
+    active?.();
+    return { machineId: p.machine_id, epoch: p.epoch, accountId: p.account_id, mark, unsent };
   }
-  private async stopExact(k: PlacementKey, use: SandboxUseContext, owed?: string) {
+  private async stopExact(
+    k: PlacementKey,
+    use: SandboxUseContext,
+    owed?: string,
+    emergency?: ProviderEmergencyStop,
+  ) {
     const origin = await this.stopOrigin(k, undefined, owed);
     if (origin.unsent || (owed !== undefined && origin.mark !== owed)) return;
     const expected = {
@@ -766,15 +787,67 @@ export class HostServiceAccess {
       machineId: origin.machineId,
       placementId: k.placementId,
     };
-    await this.sandbox.withDeviceServices(
-      use,
-      requireHostServices,
-      async (h, p, sig) => {
-        if (!p.stopHostService) throw restarting();
-        parseHostServiceStop(await p.stopHostService(h, { ...expected }, sig), expected);
-      },
-      AbortSignal.timeout(STOP_JOB_DEVICE_TIMEOUT_MS),
-    );
+    const normal = (signal: AbortSignal) =>
+      this.sandbox.withDeviceServices(
+        use,
+        requireHostServices,
+        async (h, p, sig) => {
+          if (!p.stopHostService) throw restarting();
+          parseHostServiceStop(await p.stopHostService(h, { ...expected }, sig), expected);
+        },
+        signal,
+      );
+
+    if (emergency && owed) {
+      const startedAt = performance.now();
+      const device = await this.db
+        .selectFrom("devices")
+        .select(["provider", sql<Date>`clock_timestamp()`.as("sampled_at")])
+        .where("org_id", "=", k.orgId)
+        .where("id", "=", k.deviceId)
+        .where("owner_account_id", "=", origin.accountId)
+        .executeTakeFirstOrThrow();
+      if (device.provider === LOCAL_DEVICE_PROVIDER) {
+        const clock = {
+          startedAt,
+          sampled_at: device.sampled_at,
+          stop_owed_at: new Date(Number(BigInt(owed) / 1000n)),
+        };
+        if (
+          !this.providers.forDevice(device.provider) ||
+          !(await emergency.control(clock, normal))
+        ) {
+          await emergency.local(
+            clock,
+            `host-${k.placementId}-${owed}`,
+            async () => {
+              const live = await this.stopOrigin(k, undefined, owed);
+              if (
+                live.unsent ||
+                live.mark !== owed ||
+                live.epoch !== origin.epoch ||
+                live.accountId !== origin.accountId ||
+                live.machineId !== origin.machineId
+              )
+                throw restarting();
+              return {
+                orgId: k.orgId,
+                deviceId: k.deviceId,
+                accountId: live.accountId,
+                machineId: live.machineId,
+                epoch: live.epoch,
+                obligation: { kind: "stopHostService", ...expected },
+              };
+            },
+            async (active) => {
+              active();
+              await this.stopOrigin(k, origin, undefined, active);
+            },
+          );
+          return;
+        }
+      } else await normal(AbortSignal.timeout(STOP_JOB_DEVICE_TIMEOUT_MS));
+    } else await normal(AbortSignal.timeout(STOP_JOB_DEVICE_TIMEOUT_MS));
     await this.stopOrigin(k, origin);
   }
 
@@ -862,7 +935,10 @@ export class HostServiceAccess {
    *
    * Deleted and fenced machines retain debt until authenticated settlement.
    */
-  async deliverOwedStops(data: HostServicesStopJobData): Promise<void> {
+  async deliverOwedStops(
+    data: HostServicesStopJobData,
+    emergency?: ProviderEmergencyStop,
+  ): Promise<void> {
     let q = this.db
       .selectFrom("device_host_services as h")
       .innerJoin("devices as d", (j) =>
@@ -900,7 +976,7 @@ export class HostServiceAccess {
           this.locks.run(
             placementLockKey(r.device_id, r.extension, r.service),
             { ttlMs: PLACEMENT_LOCK_TTL_MS, waitMs: PLACEMENT_LOCK_WAIT_MS },
-            () => this.deliverOne(r, use),
+            () => this.deliverOne(r, use, emergency),
           ),
         );
       } catch (e) {
@@ -931,6 +1007,7 @@ export class HostServiceAccess {
       recent: boolean;
     },
     use: SandboxUseContext,
+    emergency?: ProviderEmergencyStop,
   ): Promise<unknown> {
     if (!r.placement_id) return null;
     try {
@@ -944,6 +1021,7 @@ export class HostServiceAccess {
         },
         use,
         r.mark,
+        emergency,
       );
     } catch (err) {
       // away: the stop stays owed, delivered on the machine's next connect

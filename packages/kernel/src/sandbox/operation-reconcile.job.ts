@@ -137,8 +137,11 @@ export class SandboxOperationReconcileJob {
         await killTag(provider, handle, original.tag, AbortSignal.timeout(30000));
         await this.intents.verifyReply(original);
       }
-      await this.intents.acknowledgeRevocation(original, destroyed ? undefined : "stopped", () =>
-        finish(destroyed),
+      await this.intents.acknowledgeRevocation(
+        original,
+        destroyed ? undefined : "stopped",
+        () => finish(destroyed),
+        destroyed ? () => this.intents.retireDestroyed(original) : undefined,
       );
     } catch {
       await this.intents.defer(original, true);

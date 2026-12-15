@@ -592,6 +592,7 @@ class DeviceConnection {
       deviceTransportKey(this.deviceId, this.token),
       JSON.stringify({
         connectionId: this.connectionId,
+        machineId: this.identity.machineId,
         maxFrameBytes: this.effectiveCap,
         ...(this.draining && { draining: true }),
         ...(this.programRunId !== undefined && { programRunId: this.programRunId }),
