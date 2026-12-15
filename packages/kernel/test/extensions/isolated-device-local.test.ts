@@ -263,12 +263,7 @@ function setup(
   };
   return { call, options, send, current, controls, invocation };
 }
-// These five T02 baselines and digests conflict with the owner codec. Keep the
-// receiver independent while the fixture author reviews the conflicting entries.
-const baselineKeys = new Set(["create", "resume", "ensure", "ensureHost", "probe"]);
-const expectedBaseline = { writeRoots: [], privateHosts: [], publicNetwork: "open" };
 const digest = "sha256:0ab7c8622b2f97623f605e4312bed49b95f756606f07466f71dc53e181704b79";
-const launch = { op: "service.ensure", rules: expectedBaseline };
 const running = {
   name: "demo.echo",
   state: "running",
@@ -277,94 +272,26 @@ const running = {
   codeDir: "/code",
   filesDigest: digest,
 };
-const baselineCases: Record<string, [unknown, unknown]> = {
-  create: [
-    {
-      op: "create",
-      args: {
-        limits: { cpu: 1, memoryMb: 512, diskMb: 1024, maxCommandSeconds: 30 },
-        rules: expectedBaseline,
-      },
-    },
-    { roots: { workspace: "/workspace", skills: "/skills", tmp: "/tmp" } },
-  ],
-  resume: [{ op: "resume", args: { rules: expectedBaseline } }, { state: "resumed" }],
-  ensure: [
-    {
-      ...launch,
-      spec: {
-        name: "demo.echo",
-        entry: "main.js",
-        args: [],
-        files: { "main.js": "b2sK" },
-        env: { LANG: "C.UTF-8" },
-      },
-      filesDigest: digest,
-    },
-    running,
-  ],
-  ensureHost: [
-    {
-      ...launch,
-      spec: { name: "local-agents.agents", entry: "main.js", args: [] },
-      filesDigest: digest,
-      host: true,
-      placement: { placementId: "p7", generation: 7 },
-    },
-    { ...running, name: "local-agents.agents", codeDir: "/code8", stateDir: "/state8" },
-  ],
-  probe: [{ ...launch, spec: { name: "demo.echo" }, ifRunning: true }, running],
-};
-it.each(cases.filter(([key]) => baselineKeys.has(key)))(
-  "enforces the owner baseline and SDK digest for %s",
-  async (key, method, id, args) => {
-    const entry = baselineCases[key];
-    if (!entry) throw new Error("Missing baseline");
-    const [body, result] = entry;
-    const { call, options, send } = setup(method, args, id, () => ({
-      type: "res",
-      id: `r${id}`,
-      body: { ok: true, result },
-    }));
-    try {
-      const t = prepareLocal(call, {
-        ...options,
-        ...(key === "ensureHost" && { storedDigest: digest }),
-      });
-      await expect(t.dispatch(call, t.step)).resolves.toMatchObject({ method, ok: true });
-      expect(send).toHaveBeenCalledOnce();
-      expect(JSON.parse(send.mock.calls[0]?.[0] ?? "")).toStrictEqual({
-        deviceId: "d7",
-        expectedConnectionId: connectionId,
-        maxFrameBytes: 65536,
-        frame: { type: "req", id: `r${id}`, deadlineMs: 10000, body },
-      });
-    } finally {
-      call.dispose();
-    }
-  },
-);
-it.each(cases.filter(([key]) => !baselineKeys.has(key)))(
-  "sends only the admitted %s exchange",
-  async (key, method, id, args) => {
-    const secretEnv = "synthetic-only";
-    const endpoint = capture("local", [key], { secretEnv });
-    const { call, options, controls } = setup(method, args, id, (w) => endpoint.receiveJson(w));
-    try {
-      const t = prepareLocal(call, {
-        ...options,
-        ...(key === "secretExec" && { secretEnv: () => ({ DEMO_KEY: secretEnv }) }),
-      });
-      const result = await t.dispatch(call, t.step);
-      endpoint.done();
-      expect(result).toMatchObject({ method, ok: true });
-      expect(JSON.stringify(result)).not.toContain(secretEnv);
-      expect(controls.invocation.referenceCount).toBe(0);
-    } finally {
-      call.dispose();
-    }
-  },
-);
+it.each(cases)("sends only the admitted %s exchange", async (key, method, id, args) => {
+  const secretEnv = "synthetic-only";
+  const endpoint = capture("local", [key], { secretEnv });
+  const { call, options, controls, send } = setup(method, args, id, (w) => endpoint.receiveJson(w));
+  try {
+    const t = prepareLocal(call, {
+      ...options,
+      ...(key === "ensureHost" && { storedDigest: digest }),
+      ...(key === "secretExec" && { secretEnv: () => ({ DEMO_KEY: secretEnv }) }),
+    });
+    const result = await t.dispatch(call, t.step);
+    endpoint.done();
+    expect(send).toHaveBeenCalledOnce();
+    expect(result).toMatchObject({ method, ok: true });
+    expect(JSON.stringify(result)).not.toContain(secretEnv);
+    expect(controls.invocation.referenceCount).toBe(0);
+  } finally {
+    call.dispose();
+  }
+});
 
 it("rejects every extra child field and substituted reference before sending", async () => {
   const { call, options, send } = setup();
