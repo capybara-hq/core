@@ -65,6 +65,8 @@ export function ExternalRequestCard({
     setPending(true);
     try {
       await post(optionId);
+      // HTTP 202 records the decision. The device can still be draining.
+      toast.success(t("answerQueued"));
     } catch (e) {
       // someone else answered first: the card says answered, the log names the option
       if (e instanceof ApiClientError && e.code === "conversation.request_answered")

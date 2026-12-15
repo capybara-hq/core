@@ -10,6 +10,7 @@ import {
   deviceServiceId,
   type ExtensionContext,
   isDeviceOfflineError,
+  isDeviceRequestNotSent,
   type Logger,
   type PersonalDeviceView,
   parseHostServiceStop,
@@ -651,7 +652,13 @@ export class HostServiceAccess {
             },
           );
         } catch (e) {
-          if (prepared) await this.admissions.finish(prepared, undefined, !invoked);
+          if (prepared)
+            await this.admissions.finish(
+              prepared,
+              undefined,
+              !invoked ||
+                (prepared.admission.action.kind === "answer" && isDeviceRequestNotSent(e)),
+            );
           throw e;
         }
         if (prepared) await this.admissions.finish(prepared, raw);

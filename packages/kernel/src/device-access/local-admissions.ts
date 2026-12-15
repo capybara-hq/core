@@ -681,6 +681,21 @@ export class LocalAdmissions {
     const a = p.admission;
     const { orgId, deviceId } = a;
     await lockHostDevice(this.db, this.authority, { orgId, deviceId });
+    // Release only a proven unsent answer. An ambiguous call keeps its claim forever.
+    if (a.action.kind === "answer" && unsent) {
+      await this.db
+        .updateTable("device_host_decisions")
+        .set({ dispatched_at: null })
+        .where("org_id", "=", orgId)
+        .where("device_id", "=", deviceId)
+        .where("id", "=", p.id)
+        .where("kind", "=", "request")
+        .where("tree_id", "=", a.treeId)
+        .where("placement_id", "=", a.placementId)
+        .where("request_id", "=", a.action.requestId)
+        .execute();
+      return;
+    }
     const outcome = unsent ? "unsent" : dispatchReceipt(raw);
     if (a.action.kind !== "answer") {
       const recorded = await this.db

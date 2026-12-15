@@ -1505,6 +1505,13 @@ export class ExternalConversationsService {
           : Math.max(EXTERNAL_CALL_TIMEOUT_MS, this.config.get().tools.timeoutMs),
       );
     } catch (err) {
+      if (
+        ext.extension === "local-agents" &&
+        d.call === "answer" &&
+        d.decisionId &&
+        (await this.holdUnsentAnswer(d))
+      )
+        return;
       if (localMessage) {
         const receipt = await this.localReceipt(d, localMessage);
         if (receipt === "approved" && !startedApproved) return;
@@ -1576,6 +1583,8 @@ export class ExternalConversationsService {
       await this.eventLog.publishChanged(d.conversationId, "external_state");
       return;
     }
+    if (ext.extension === "local-agents" && d.call === "answer" && d.decisionId)
+      await this.holdUnsentAnswer(d);
     if (localMessage) {
       // A target result is presentation, never proof of acceptance or a safe retry.
       const receipt = await this.localReceipt(d, localMessage);
@@ -1588,6 +1597,33 @@ export class ExternalConversationsService {
       }
     }
     if (d.call === "start" || d.call === "send") await this.markDelivered(d, seq);
+  }
+
+  /** Only the kernel's dispatch claim controls retries, never the target's result.
+   * Recheck the turn, owner and approval window on every delivery. */
+  @Transactional()
+  private async holdUnsentAnswer(d: ExternalCallJobData) {
+    const pending = await this.db
+      .selectFrom("device_host_decisions")
+      .select("id")
+      .where("org_id", "=", d.orgId)
+      .where("id", "=", d.decisionId ?? "")
+      .where("conversation_id", "=", d.conversationId)
+      .where("kind", "=", "request")
+      .where("request_id", "=", d.requestId ?? "")
+      .where("decision", "is not", null)
+      .where("closed_at", "is", null)
+      .where("dispatched_at", "is", null)
+      .where("expires_at", ">", sql<Date>`clock_timestamp()`)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!pending) return false;
+    const answerAttempt = (d.answerAttempt ?? 0) + 1;
+    await this.outbox.add({
+      ...externalCallJob({ ...d, answerAttempt }, `held-${answerAttempt}`),
+      runAt: new Date(Date.now() + Math.min(1000 * answerAttempt, 10000)),
+    });
+    return true;
   }
 
   private async localReceipt(d: ExternalCallJobData, messageId: string) {

@@ -2010,6 +2010,7 @@
     "external": {
       "ended": "Ended",
       "modelLocked": "A local agent keeps its own model and effort",
+      "answerQueued": "Answer saved. Delivery pending.",
       "answered": "Answered",
       "turnFailed": "The local agent's turn failed",
       "stopped": "Stopped"

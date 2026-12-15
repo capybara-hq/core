@@ -43,6 +43,7 @@ export interface ExternalCallJobData {
   requestId?: string;
   optionId?: string;
   decisionId?: string;
+  answerAttempt?: number;
 }
 
 /** A part of a job id taken from a target's own id: kept when plain, else a digest (no `:`). */
@@ -59,7 +60,7 @@ const idPart = (s: string): string =>
  */
 export function externalCallJob(
   d: ExternalCallJobData,
-  suffix?: "next" | "tail" | `stall${number}` | `consent-${string}`,
+  suffix?: "next" | "tail" | `stall${number}` | `consent-${string}` | `held-${number}`,
 ): OutboxJob<ExternalCallJobData> {
   const key = d.call === "answer" ? idPart(d.requestId ?? "") : String(d.seq ?? 0);
   return {
