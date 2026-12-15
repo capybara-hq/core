@@ -94,7 +94,7 @@ const exec = {
   tag,
   timeoutMs: 5000,
   command: "printf ok",
-  secureInput: secrets.secureInput,
+  secureInput: () => secrets.secureInput,
 } as const;
 const target: StopTarget = {
   ...identity,
@@ -338,7 +338,9 @@ describe("bound allocation", () => {
           "inspect",
           "close",
         ]);
-        const action = secret ? { ...exec, secretEnv: secrets.secretEnv } : { ...exec };
+        const action = secret
+          ? { ...exec, secretEnv: { DEMO_KEY: () => secrets.secretEnv } }
+          : { ...exec };
         const { dispatch } = work(action);
         Object.assign(action, { command: "substitution" });
         await expect(dispatch()).resolves.toStrictEqual({ state: "accepted" });

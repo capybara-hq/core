@@ -320,7 +320,11 @@ it("sends only the host command, tightened timeout, env and secure input to the 
   const { run } = work(exec);
   await run();
   await expect(run()).rejects.toThrow();
-  await work({ ...exec, secretEnv: true, secureInput: true }).run();
+  await work({
+    ...exec,
+    secretEnv: { DEMO_KEY: () => secrets.secretEnv },
+    secureInput: () => secrets.secureInput,
+  }).run();
   endpoint.done();
   for (const secret of Object.values(secrets))
     expect(JSON.stringify(endpoint.requests)).not.toContain(secret);
