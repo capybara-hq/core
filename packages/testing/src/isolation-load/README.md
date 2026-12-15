@@ -50,6 +50,10 @@ round trip minus replica latency for successful warm member connector calls, per
 phase. The difference includes inbound scheduling and both directions of IPC. The fairness
 budgets use replica-local latency.
 
+Rejected IPC requests identify the worker role and pending method from the parent.
+If the channel was already closed, the first cause is reported as `connect_rejected`,
+`connect_returned` or `shutdown`. These diagnostics omit request arguments.
+
 A child exit, IPC failure or timeout fails the harness. Shutdown operates on owned child handles,
 and every child can clean itself up if its IPC parent is gone. The Engine guard also closes the
 lane's Docker attach when its replica disappears. The sandbox supervisor terminates its worker

@@ -8,6 +8,7 @@ import type {
   Argument,
   ChildMessage,
   Method,
+  RemoteError,
   Result,
   StartResult,
   WorkerStart,
@@ -20,7 +21,24 @@ const START_MS = 120_000;
 const REQUEST_MS = 65_000;
 const STOP_MS = 15_000;
 
+// Correlate the reply with the parent-owned worker and pending request. The
+// harness CLI prints error.stack, so include the context in the message itself.
+export function replyError(role: WorkerStart["role"], method: Method, error: RemoteError): Error {
+  const context = [`role=${role}`, `method=${method}`];
+  if (error.code === "refused" || (error.channelClose && error.code))
+    context.push(`code=${error.code}`);
+  if (error.channelClose) context.push(`channelClose=${error.channelClose}`);
+  return Object.assign(new Error(`${error.message} [${context.join(" ")}]`), {
+    name: error.name,
+    ...(error.code && { code: error.code }),
+    ...(error.channelClose && { channelClose: error.channelClose }),
+    role,
+    method,
+  });
+}
+
 interface Pending {
+  method: Method;
   resolve(value: unknown): void;
   reject(error: Error): void;
   timer: NodeJS.Timeout;
@@ -165,7 +183,7 @@ export class LoadProcessGroup {
             requests.delete(message.id);
             clearTimeout(request.timer);
             if ("error" in message)
-              request.reject(Object.assign(new Error(message.error.message), message.error));
+              request.reject(replyError(config.role, request.method, message.error));
             else request.resolve(message.result);
           }
         });
@@ -213,7 +231,12 @@ export class LoadProcessGroup {
           const id = ++sequence;
           const rejectTransport = (detail: string) => this.fail(failure(`${method} ${detail}`));
           const timer = setTimeout(() => rejectTransport("timed out"), REQUEST_MS);
-          requests.set(id, { resolve: (value) => resolve(value as Result<M>), reject, timer });
+          requests.set(id, {
+            method,
+            resolve: (value) => resolve(value as Result<M>),
+            reject,
+            timer,
+          });
           child.send({ id, method, argument }, (error) => {
             if (error) rejectTransport(error.message);
           });
