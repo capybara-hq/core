@@ -543,6 +543,22 @@ export class DialInMachines {
       .where("m.account_id", "=", identity.accountId)
       .where("m.org_id", "=", identity.orgId)
       .where("m.device_id", "=", identity.deviceId)
+      // Detaching frees the placement, not the old enrollment's stop obligation.
+      // Keep recovery and cleanup reachable while the new connection drains.
+      .$if(barrier && !cleanup, (q) =>
+        q.where((eb) =>
+          eb.not(
+            eb.exists(
+              eb
+                .selectFrom("device_enrollment_debts as debt")
+                .select("debt.id")
+                .where("debt.org_id", "=", identity.orgId)
+                .where("debt.device_id", "=", identity.deviceId)
+                .where("debt.account_id", "=", identity.accountId),
+            ),
+          ),
+        ),
+      )
       .$if(!!network && conversations.length > 0, (q) =>
         q.where((eb) =>
           eb.exists(
