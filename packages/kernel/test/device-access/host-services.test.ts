@@ -54,6 +54,7 @@ import {
 } from "../../src/device-access/host-services.js";
 import { issuePersonHandle } from "../../src/device-access/person-handles.js";
 import { DevicesService } from "../../src/devices/devices.service.js";
+import { OwnerDecisions } from "../../src/devices/owner-decisions.service.js";
 import { deviceLeaseKey } from "../../src/dial-in/keys.js";
 import { MachineConsents } from "../../src/dial-in/machine-consent.js";
 import { DialInMachines } from "../../src/dial-in/machines.js";
@@ -1065,7 +1066,7 @@ describe("host device services", () => {
     },
   );
 
-  it("discards a successful installation reply after enrollment detaches and admits the replacement", async () => {
+  it("discards a detached installation reply and admits the replacement after owner retirement", async () => {
     const me = await newMember();
     const { deviceId, machineId } = await machineOf(me);
     const at = person(me, deviceId);
@@ -1102,6 +1103,41 @@ describe("host device services", () => {
     setFakeHostConsent(newHost, KEY, true);
     const next = fresh;
     await connect(next, true, () => hostMachine(newHost, next.machineId, EXT));
+    expect(
+      await db
+        .selectFrom("device_enrollment_debts")
+        .select("machine_id")
+        .where("org_id", "=", orgId)
+        .where("device_id", "=", deviceId)
+        .where("service", "=", KEY)
+        .execute(),
+    ).toEqual([{ machine_id: machineId }]);
+    const who = { orgId, deviceId, accountId: me.accountId };
+    const dispatch = () =>
+      inOrg(() =>
+        k.app
+          .get(DialInMachines)
+          .dispatchGeneration({ ...who, machineId: next.machineId }, next.credential, false),
+      );
+    expect(await dispatch()).toBeUndefined();
+    const decisions = scoped(k.app.get(OwnerDecisions));
+    const { retirement } = await decisions.list(who);
+    if (!retirement) throw Error("Missing detached installation");
+    expect(retirement.machineId).toBe(machineId);
+    await decisions.retire(who, retirement);
+    const previous = await db
+      .selectFrom("device_machines")
+      .select("legacy_retirement")
+      .where("org_id", "=", orgId)
+      .where("id", "=", machineId)
+      .executeTakeFirstOrThrow();
+    expect(previous.legacy_retirement).toMatchObject({
+      outcome: "owner_acknowledged_uncertain",
+      enrollmentDebts: expect.arrayContaining([
+        expect.objectContaining({ service: KEY, machine_id: machineId }),
+      ]),
+    });
+    expect(await dispatch()).toBeDefined();
     await approveFixture(db, orgId, deviceId, me.accountId, KEY, echoHostServiceSpec());
     expect(await access.ensureHostService(CALLER, at, echoHostServiceSpec())).toMatchObject({
       state: "running",
@@ -1113,15 +1149,6 @@ describe("host device services", () => {
       .where("device_id", "=", deviceId)
       .executeTakeFirstOrThrow();
     expect(current).toMatchObject({ machine_id: next.machineId, generation: 2, status: "ready" });
-    expect(
-      await db
-        .selectFrom("device_enrollment_debts")
-        .select("machine_id")
-        .where("org_id", "=", orgId)
-        .where("device_id", "=", deviceId)
-        .where("service", "=", KEY)
-        .execute(),
-    ).toEqual([{ machine_id: machineId }]);
   });
 
   it("a switch-off during a start still owes the stop", async () => {
