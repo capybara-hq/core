@@ -1924,7 +1924,7 @@ describe("orphans a lost device process left behind", () => {
     };
     return { rows: live, signals, processes };
   };
-  it.each(["group", "forced", "tracked"])(
+  it.each(["group", "forced", "tracked", "journal-only reap"])(
     "withholds kill and lowerCeiling after leader close until verified exit (%s)",
     async (mode) => {
       const stateDir = await mkdtemp(join(tmpdir(), "cap-darwin-close-"));
@@ -1977,10 +1977,44 @@ describe("orphans a lost device process left behind", () => {
       supervisor.close();
       const restarted = open(stateDir, t.processes);
       await expect(restarted.kill(["op"], signal)).rejects.toThrow();
+      if (mode !== "journal-only reap") {
+        t.rows.splice(0);
+        await restarted.stopOutside(signal);
+        expect((await restarted.kill(["op"], signal)).stopped).toEqual(["op"]);
+        restarted.close();
+        return;
+      }
+
+      const journal = join(stateDir, `operation-journal-v9-${digest("d")}.json`);
+      const control = join(stateDir, `operation-control-${digest("op")}.json`);
+      const readEntry = async (file = journal) =>
+        byId(JSON.parse(await readFile(file, "utf8")).entries, "op");
+      const pending = await readFile(control, "utf8");
+      expect(JSON.parse(pending)).toMatchObject({ tag: "op", stop: "cancel-pending" });
+      const prior = await readEntry();
+      expect(prior).toMatchObject({
+        identity: { pid, token: command.token },
+        stop: { outcome: "cancel-pending" },
+      });
+      expect(restarted.unsettled()).toBe(1);
+      expect(await restarted.stop("op", { graceMs: 0, signal })).toEqual({
+        outcome: "cancel-pending",
+      });
+
       t.rows.splice(0);
-      await restarted.stopOutside(signal);
-      expect((await restarted.kill(["op"], signal)).stopped).toEqual(["op"]);
+      await restarted.settleOrphans();
+      expect(await readEntry(`${journal}.rollback`)).toEqual(prior);
+      const reaped = await readEntry();
+      expect(reaped.stop).toEqual({ outcome: "stopped" });
+      expect(reaped.identity).toBeUndefined();
+      expect(await readFile(control, "utf8")).toBe(pending);
       restarted.close();
+
+      // Reopen without a process table so only the persisted evidence can settle the tag.
+      const recovered = open(stateDir);
+      expect(recovered.unsettled()).toBe(0);
+      expect(await recovered.stop("op", { graceMs: 0, signal })).toEqual({ outcome: "stopped" });
+      recovered.close();
     },
   );
   const entry = (operationId: string, extra: Record<string, unknown> = {}) => ({
