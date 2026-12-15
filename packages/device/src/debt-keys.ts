@@ -14,6 +14,7 @@ import {
   type DebtWork,
   debtProofBytes,
 } from "@capybara-hq/plugin-sdk";
+import { DEVICE_PROTOCOL_VERSION } from "@capybara-hq/plugin-sdk/device-protocol";
 import { currentBootId } from "./boot-id.js";
 import { type Credential, readCredential, withStateLock, writePrivate } from "./state.js";
 
@@ -148,8 +149,8 @@ export class DebtKeys {
   private active() {
     const stored = readCredential(this.stateDir);
     return (
-      this.cred.protocol === 9 &&
-      stored?.protocol === 9 &&
+      this.cred.protocol === DEVICE_PROTOCOL_VERSION &&
+      stored?.protocol === DEVICE_PROTOCOL_VERSION &&
       deployment(stored) === deployment(this.cred) &&
       stored.credential === this.cred.credential
     );

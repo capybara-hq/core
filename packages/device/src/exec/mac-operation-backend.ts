@@ -11,7 +11,6 @@ import {
   SandboxWorkUnsettledError,
   validateSandboxPathShape,
 } from "@capybara-hq/plugin-sdk";
-import { installDeadline, type ReceiptTiming } from "../deadlines.js";
 import { MachineFiles } from "../files/ops.js";
 import { coveredBy, type FixedRules, foldPath, resolveMachinePath } from "../rules/fixed.js";
 import { effectiveWriteRoots, writeRootRefusal } from "../rules/write-roots.js";
@@ -217,11 +216,11 @@ export async function createMacOperationBackend(
     deadlineMs: number,
     caller: AbortSignal,
     onReserved?: () => void,
-    timing?: ReceiptTiming,
+    launchSignal?: AbortSignal,
   ): Promise<ExecResult | { startedAt: string }> => {
     caller.throwIfAborted();
-    const { tag, actor: _actor, background, rules, deadline, ...args } = input;
-    const grant = deadline && installDeadline(deadline, timing);
+    launchSignal?.throwIfAborted();
+    const { tag, actor: _actor, background, rules, authoritySource: _source, ...args } = input;
     const hash = digest({ input, backgroundStart });
     if (backgroundStart) {
       const startedAt = supervisor.priorStart(tag, hash);
@@ -295,6 +294,7 @@ export async function createMacOperationBackend(
         for (const r of refused)
           options.onDiagnostic?.(`Write root ${r.root} refused on this machine (${r.reason})`);
       signal.throwIfAborted();
+      launchSignal?.throwIfAborted();
       // Linux: a sandboxed command joins the connection's network namespace, whose only way out
       // is still the proxy
       let linuxNetnsPid: number | undefined;
@@ -310,7 +310,7 @@ export async function createMacOperationBackend(
       }
       const request: MacWorkerRequest = {
         kind: "exec",
-        ...(grant && { grant }),
+        ...(launchSignal && { launchSignal }),
         ...(binding && { outsideBinding: binding }),
         deviceId: options.deviceId,
         tag,
@@ -335,9 +335,11 @@ export async function createMacOperationBackend(
           : {}),
         ...(dependencies.overlaySeams ? { overlaySeams: dependencies.overlaySeams } : {}),
         beforeLaunch: async () => {
+          launchSignal?.throwIfAborted();
           signal.throwIfAborted();
           if (outside) {
             await options.outsideSandbox({ admitBeforeMs }, signal);
+            launchSignal?.throwIfAborted();
             checkBinding();
           }
         },
@@ -372,8 +374,6 @@ export async function createMacOperationBackend(
   const stagingRoot = (root: string) => within(root, skills) && resolveMachinePath(root) === root;
   return {
     command,
-    refresh: (tag: string, grant: ReturnType<typeof installDeadline>) =>
-      supervisor.refresh(tag, grant),
     async stopOutside(signal: AbortSignal) {
       for (const tag of outsidePending.keys()) pending.get(tag)?.abort();
       await supervisor.stopOutside(signal);

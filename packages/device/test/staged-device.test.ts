@@ -1,4 +1,4 @@
-import { createHash, createPublicKey, randomUUID, verify } from "node:crypto";
+import { createPublicKey, randomUUID, verify } from "node:crypto";
 import { EventEmitter, once } from "node:events";
 import {
   chmodSync,
@@ -40,7 +40,6 @@ import {
 import { start } from "../src/commands/start.js";
 import { connectionDir, machineDirOfConnection } from "../src/connections.js";
 import { ConsentStore } from "../src/consent/consent-store.js";
-import { installDeadline } from "../src/deadlines.js";
 import { DebtKeys } from "../src/debt-keys.js";
 import type { ConnectionNetns } from "../src/exec/linux-netns.js";
 import type { MacSelfCheckInput } from "../src/exec/mac-self-check.js";
@@ -92,7 +91,7 @@ const credential = (over: Partial<Credential> = {}): Credential => ({
   orgId: "o",
   deviceId: "d",
   dir: deviceDir,
-  protocol: 9,
+  protocol: 10,
   reconnectGraceSeconds: 120,
   maxFrameBytes: 69632,
   ...over,
@@ -630,54 +629,16 @@ describe("staged device parts (W3-M)", () => {
     ).rejects.toThrow(/withdrawn/);
     expect(s.launched).toHaveLength(0);
   });
-  it("expires disconnected work after refresh without resetting the timer on duplicate delivery", async () => {
+  it("keeps admitted work until explicit revocation without a grant timer", async () => {
     const s = staged();
-    await s.device.initialize();
-    const backend = s.device.backend();
-    vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
+    const tag = commandTag("untimed");
+    await s.startTask("untimed");
+    vi.useFakeTimers({ toFake: ["Date"] });
     try {
-      const timing = () => ({
-        receivedAt: performance.now(),
-        wallAt: Date.now(),
-        transportBoundMs: 5000,
-      });
-      const tag = commandTag("timed");
-      const deadline = {
-        lineageId: "grant",
-        revision: 1,
-        expiresAt: Date.now() + 30000,
-        remainingMs: 6000,
-      };
-      await backend.command(
-        {
-          tag,
-          actor: { accountId: "a", conversationId: "c" },
-          rules: { ...baseline, outsideSandbox: true },
-          command: "test",
-          timeoutMs: 10000,
-          maxOutputBytes: 100,
-          deadline,
-        },
-        true,
-        10000,
-        signal(),
-        undefined,
-        timing(),
-      );
-      const next = { ...deadline, revision: 2, remainingMs: 7000 };
-      expect(await backend.refresh(tag, installDeadline(next, timing()))).toMatchObject({
-        revision: 2,
-      });
-      await vi.advanceTimersByTimeAsync(1000);
+      vi.setSystemTime(Date.now() + 31 * 86400000);
       expect(s.cancelled).toEqual([]);
-      await backend.refresh(tag, installDeadline(next, timing()));
-      await expect(backend.refresh(tag, installDeadline(deadline, timing()))).rejects.toThrow();
-      await vi.advanceTimersByTimeAsync(1000);
-      await backend.lifecycle.settle(signal());
+      await s.device.backend().kill([tag], signal());
       expect(s.cancelled).toEqual([tag]);
-      await expect(
-        backend.refresh(tag, installDeadline({ ...next, revision: 3 }, timing())),
-      ).rejects.toThrow();
     } finally {
       vi.useRealTimers();
     }
@@ -848,7 +809,7 @@ describe("staged connection (W3-M)", () => {
     expect(new DebtKeys(state, cred).open(boot)?.program.debtOrigins).toBeUndefined();
   });
 
-  it("sends x-capybara-device-protocol capybara-device/9", async () => {
+  it("sends x-capybara-device-protocol capybara-device/10", async () => {
     const k = await kernel();
     const s = staged({ cred: credential({ connectUrl: k.url }) });
     const conn = connectStaged(s.device, { err: () => {}, bootId: null });
@@ -857,7 +818,7 @@ describe("staged connection (W3-M)", () => {
       return conn.done;
     });
     await k.waitFor("hello", () => k.of("hello")[0]);
-    expect(k.headers[0]?.["x-capybara-device-protocol"]).toBe("capybara-device/9");
+    expect(k.headers[0]?.["x-capybara-device-protocol"]).toBe("capybara-device/10");
     expect(k.headers[0]?.["x-capybara-device-protocol"]).toBe(DEVICE_DIAL_IN_PROTOCOL);
     expect(k.headers[0]?.authorization).toBe("Bearer cap_dev_a");
   });
@@ -918,7 +879,7 @@ describe("staged connection (W3-M)", () => {
       expect(s.launched).toEqual([]);
     },
   );
-  it("echoes ordinary pings and requires a fresh single-use ping for deadline work", async () => {
+  it("echoes ordinary pings and runs an owner command without a network lease proof", async () => {
     const k = await kernel();
     const s = staged({ cred: credential({ connectUrl: k.url }) });
     const conn = connectStaged(s.device, { err: () => {}, bootId: null });
@@ -936,39 +897,19 @@ describe("staged connection (W3-M)", () => {
       expect(String((await pong)[0])).toBe(payload);
     };
     await ping("ordinary");
-    const id = "timed";
-    const req = {
-      type: "req",
-      id,
-      deadlineMs: 10000,
-      transportBoundMs: 5000,
-      body: {
-        op: "exec",
-        args: {
-          tag: commandTag("grant"),
-          actor: { accountId: "a", conversationId: "r" },
-          rules: { ...baseline, outsideSandbox: true },
-          command: "fixture",
-          timeoutMs: 10000,
-          maxOutputBytes: 10,
-          deadline: {
-            lineageId: "g",
-            revision: 1,
-            expiresAt: Date.now() + 60000,
-            remainingMs: 30000,
-          },
-        },
-      },
-    };
-    await ping("cp9:" + createHash("sha256").update(id).digest("hex"));
-    k.send(0, req);
+    const id = "untimed";
+    send(k, 0, id, "exec", {
+      tag: commandTag("untimed"),
+      actor: { accountId: "a", conversationId: "r" },
+      authoritySource: "once",
+      rules: { ...baseline, outsideSandbox: true },
+      command: "fixture",
+      timeoutMs: 10000,
+      maxOutputBytes: 10,
+    });
     await vi.waitFor(() => expect(s.launched).toHaveLength(1));
     s.finishers[0]?.();
     expect(await k.answer(id)).toMatchObject({ ok: true });
-    k.send(0, req);
-    const other = await k.waitFor("denied", () => k.of("res")[1]);
-    expect(other.body.error.message).toMatch(/delivery proof/);
-    expect(s.launched).toHaveLength(1);
   });
   it("hello envelope carries program facts and the body carries the consent", async () => {
     const k = await kernel();
@@ -988,7 +929,7 @@ describe("staged connection (W3-M)", () => {
     if (hello.type !== "hello") throw new Error("expected a hello");
     expect(hello).toEqual({
       type: "hello",
-      protocol: "capybara-device/9",
+      protocol: "capybara-device/10",
       // this process's run: every connection it makes names the same one
       programRunId: PROGRAM_RUN_ID,
       program: {
@@ -1437,7 +1378,7 @@ describe("staged connection (W3-M)", () => {
           : {
               error: {
                 code: "device.program_outdated",
-                message: `This device is served with ${kernelProtocol}, not capybara-device/9.`,
+                message: `This device is served with ${kernelProtocol}, not capybara-device/10.`,
               },
             };
       const s = staged({ cred: credential({ connectUrl: k.url }) });
@@ -1453,7 +1394,7 @@ describe("staged connection (W3-M)", () => {
       JSON.stringify({
         error: {
           code: "device.program_outdated",
-          message: `This device is served by device-local2, which speaks ${expected}; this program speaks capybara-device/9. Update the program on the machine to the release that speaks this protocol (for capybara-device: npm install -g @capybara-hq/device), then start it again.`,
+          message: `This device is served by device-local2, which speaks ${expected}; this program speaks capybara-device/10. Update the program on the machine to the release that speaks this protocol (for capybara-device: npm install -g @capybara-hq/device), then start it again.`,
         },
       });
     expect(outdatedMessage(body("capybara-device/4"))).toBe(
@@ -1697,7 +1638,8 @@ process.on("SIGTERM", () => process.exit(0));
     const { k, s, pid, proc, errs, ended, states } = await serving();
     k.ready(0);
     k.sockets[0]?.close(DEVICE_CLOSE_PROVIDER_OFF, "provider off");
-    await s.device.services.exited(HOST_KEY);
+    // The exit notification can precede launch record cleanup. Reconnect follows both.
+    await k.waitFor("second hello", () => k.of("hello", 1)[0]);
     await hostStopped(s, pid);
     expect(errs.join("\n")).toContain(PROVIDER_OFF_MESSAGE.en);
     expect(readFileSync(join(state, "commands.log"), "utf8")).toContain(
@@ -1705,7 +1647,6 @@ process.on("SIGTERM", () => process.exit(0));
     );
     // not a terminal end: it reconnects; while the provider stays off the kernel closes the
     // hello with 4004 again, and status says why
-    await k.waitFor("second hello", () => k.of("hello", 1)[0]);
     k.sockets[1]?.close(DEVICE_CLOSE_PROVIDER_OFF, "provider off");
     await k.waitFor("third hello", () => k.of("hello", 2)[0]);
     expect(states).toContainEqual({ connection: "offline", reason: PROVIDER_OFF_MESSAGE.en });

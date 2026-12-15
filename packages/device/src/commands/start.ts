@@ -68,7 +68,7 @@ export async function start(deps: StartDeps): Promise<number> {
     err("Not logged in. Run capybara-device login --url <url> first.");
     return 0;
   }
-  // Keep the authenticated enrollment for upgrade settlement. Only v9 is spoken.
+  // Keep the authenticated enrollment for upgrade settlement. Only protocol 10 is spoken.
   if (!isCurrentCredential(cred) && cred.protocol !== 8) {
     err(LOG_IN_AGAIN_MESSAGE);
     return 1;
@@ -247,7 +247,7 @@ export async function start(deps: StartDeps): Promise<number> {
 }
 
 /**
- * The start proper (device protocol 9): runtime verification and command journal recovery, then
+ * The start proper (device protocol 10): runtime verification and command journal recovery, then
  * {@link connectStaged}.
  */
 async function serveStaged(

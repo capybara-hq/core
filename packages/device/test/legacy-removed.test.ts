@@ -6,10 +6,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { parseCommandLine, USAGE } from "../src/args.js";
 import { runCli } from "../src/cli.js";
 import type { MacOperationBackend } from "../src/exec/mac-operation-backend.js";
-import { serveOperationV9 } from "../src/server-ops.js";
+import { serveOperationV10 } from "../src/server-ops.js";
 
 // The protocol-2 surface is gone (permission activation W5-P1): the only dispatch left is the
-// protocol 9 one, and the operations only the old dispatch served are refused there as unknown.
+// protocol 10 one, and the operations only the old dispatch served are refused there as unknown.
 
 const signal = new AbortController().signal;
 const request = (op: string, args: unknown): KernelRequest =>
@@ -54,10 +54,10 @@ const REMOVED: [op: string, args: unknown][] = [
 
 describe("removed protocol 2 operations", () => {
   for (const [op, args] of REMOVED) {
-    it(`${op} is refused as an unknown operation by the protocol 9 dispatch`, async () => {
+    it(`${op} is refused as an unknown operation by the protocol 10 dispatch`, async () => {
       const { backend, touched } = recordingBackend();
 
-      const res = await serveOperationV9(backend, request(op, args), signal, {});
+      const res = await serveOperationV10(backend, request(op, args), signal, {});
       expect(res).toEqual({
         type: "res",
         id: "request",
@@ -111,7 +111,7 @@ describe("unscoped protocol 2 operation shapes", () => {
   for (const [op, args] of SHAPES) {
     it(`an unscoped ${op} is refused before the backend`, async () => {
       const { backend, touched } = recordingBackend();
-      const res = await serveOperationV9(backend, request(op, args), signal, {});
+      const res = await serveOperationV10(backend, request(op, args), signal, {});
       expect(res).toMatchObject({ ok: false });
       expect(touched).toEqual([]);
     });

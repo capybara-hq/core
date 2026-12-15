@@ -49,7 +49,7 @@ const cred = {
   orgId: "o",
   deviceId: "e1",
   dir: "/w",
-  protocol: 9,
+  protocol: 10,
   reconnectGraceSeconds: 120,
   maxFrameBytes: 16 * 1024 * 1024,
 };
@@ -342,7 +342,7 @@ describe("start: the staged protocol (W3-M)", () => {
       },
     }) as unknown as StagedDevice;
 
-  it("start always serves the protocol 9 program", async () => {
+  it("start always serves the protocol 10 program", async () => {
     writeCredential(dir, cred);
     const calls: string[] = [];
     const conn: Connection = { done: Promise.resolve(0), drain: () => {}, stop: () => {} };

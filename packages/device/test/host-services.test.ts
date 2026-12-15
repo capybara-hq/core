@@ -1571,8 +1571,8 @@ it.each(["withdraw", "stop", "dispose"])(
     expect(store.read(KEY)?.placementId).toBe("next");
   },
 );
-it.each(["expire", "retry", "short", "withdraw", "abort"])(
-  "rechecks grant and authority after dispatch fsync (%s)",
+it.each(["retry", "current", "withdraw", "abort", "disconnect"])(
+  "rechecks the connection and authority after dispatch fsync (%s)",
   async (mode) => {
     const f = await fixture({ watch: false });
     allow(f.consent);
@@ -1587,7 +1587,7 @@ it.each(["expire", "retry", "short", "withdraw", "abort"])(
     const frames: Uint8Array[] = [];
     const dial = vi
       .spyOn(f.supervisor as unknown as { dial(): Promise<unknown> }, "dial")
-      .mockResolvedValueOnce({
+      .mockResolvedValue({
         write(frame: Uint8Array) {
           frames.push(frame);
           throw Error("write attempted");
@@ -1595,73 +1595,91 @@ it.each(["expire", "retry", "short", "withdraw", "abort"])(
         destroy() {},
       });
     const original = Placements.prototype.dispatch;
-    let elapsed = 0;
-    const now = Date.now();
-    const wall = vi.spyOn(Date, "now").mockImplementation(() => now + elapsed);
-    const mono = vi.spyOn(performance, "now").mockImplementation(() => elapsed);
+    const connection = new AbortController();
     const dispatch = vi.spyOn(Placements.prototype, "dispatch").mockImplementationOnce(function (
       this: Placements,
       work,
     ) {
       const cancel = original.call(this, work);
-      elapsed = mode === "short" ? 30 : mode === "withdraw" || mode === "abort" ? 0 : 300;
+      if (mode === "disconnect") connection.abort(Error("disconnected"));
       if (mode === "withdraw") f.consent.set("hostServices", false);
       if (mode === "abort") ctl.abort(Error("aborted"));
       return cancel;
     });
+    const path = join(f.deviceDir, "svc-host", name, ".capybara-dispatch-generation");
     try {
-      const sent = f.supervisor.request(name, bytes("x"), {
-        signal: ctl.signal,
-        timeoutMs: 5000,
-        timing: { receivedAt: 0, wallAt: now, transportBoundMs: 5000 },
-        admission: {
-          ...tree,
-          initiator: "agent",
-          agent: "claude",
-          mode: "auto",
-          modeDigest: "a".repeat(64),
-          orgId: "org",
-          accountId: "owner",
-          deviceId: "device",
-          conversationId: "conversation",
-          taskId: "task",
-          root: "~/project",
-          cwd: "~/project/work",
-          action: { kind: "launch", messageId: "m" },
-          deadline: {
-            lineageId: "lineage",
-            revision: 1,
-            expiresAt: now + 60000,
-            remainingMs: 5100,
+      const issue = (launchSignal: AbortSignal) =>
+        f.supervisor.request(name, bytes("x"), {
+          signal: ctl.signal,
+          timeoutMs: 5000,
+          launchSignal,
+          admission: {
+            ...tree,
+            initiator: "agent",
+            agent: "claude",
+            mode: "auto",
+            modeDigest: "a".repeat(64),
+            orgId: "org",
+            accountId: "owner",
+            deviceId: "device",
+            conversationId: "conversation",
+            taskId: "task",
+            root: "~/project",
+            cwd: "~/project/work",
+            action: { kind: "launch", messageId: "m" },
           },
-        },
-      });
-      await expect(sent).rejects.toThrow(
-        mode === "short"
-          ? /write attempted/
-          : mode === "abort"
-            ? /aborted/
+        });
+      await expect(issue(connection.signal)).rejects.toThrow(
+        mode === "abort"
+          ? /aborted/
+          : mode === "disconnect"
+            ? /disconnected/
             : mode === "withdraw"
               ? /withdrawn/
-              : /expired/,
+              : /write attempted/,
       );
       expect(dispatch).toHaveBeenCalledOnce();
+      if (mode === "current") {
+        const first = readFileSync(path, "utf8");
+        await expect(issue(connection.signal)).rejects.toThrow(/write attempted/);
+        expect(readFileSync(path, "utf8")).toBe(first);
+        const next = new AbortController();
+        await expect(issue(next.signal)).rejects.toThrow(/write attempted/);
+        const replacement = readFileSync(path, "utf8");
+        expect(replacement).not.toBe(first);
+        connection.abort();
+        expect(readFileSync(path, "utf8")).toBe(replacement);
+        await expect(issue(connection.signal)).rejects.toThrow();
+        expect(
+          frames.map(
+            (frame) => JSON.parse(Buffer.from(frame).subarray(4).toString()).dispatchGeneration,
+          ),
+        ).toEqual([first, first, replacement]);
+        // Restore the real control channel so shutdown can collect the exact tree receipt.
+        dial.mockRestore();
+        const stopped = f.supervisor.stopHosts(signal());
+        expect(() => readFileSync(path)).toThrow(/ENOENT/);
+        await stopped;
+        return;
+      }
     } finally {
-      wall.mockRestore();
-      mono.mockRestore();
       dispatch.mockRestore();
       dial.mockRestore();
     }
-    expect(frames).toHaveLength(mode === "short" ? 1 : 0);
-    if (mode === "short")
+    const ambiguous = mode === "retry";
+    expect(frames).toHaveLength(ambiguous ? 1 : 0);
+    if (ambiguous) {
       expect(
         JSON.parse(
           Buffer.from(frames[0] as Uint8Array)
             .subarray(4)
             .toString(),
-        ).admission.deadline.remainingMs,
-      ).toBe(70);
-    const ambiguous = mode === "short" || mode === "retry";
+        ).admission,
+      ).not.toHaveProperty("deadline");
+      expect(readFileSync(path, "utf8")).toMatch(/^[a-f0-9-]{36}$/);
+      connection.abort();
+    }
+    expect(() => readFileSync(path)).toThrow(/ENOENT/);
     expect(store.read(name)?.pending).toEqual(ambiguous ? [tree.treeId] : []);
     expect(store.read(name)?.stopped).toEqual(ambiguous ? [] : [tree.treeId]);
   },

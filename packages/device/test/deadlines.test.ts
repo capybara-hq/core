@@ -1,12 +1,12 @@
 import { createHash } from "node:crypto";
 import { afterEach, expect, it, vi } from "vitest";
-import { DeliveryProofs, forwarded, installDeadline, remaining } from "../src/deadlines.js";
+import { DeliveryProofs } from "../src/deadlines.js";
 
 afterEach(() => {
   vi.useRealTimers();
 });
-const ping = (id: string) => Buffer.from("cp9:" + createHash("sha256").update(id).digest("hex"));
-it("keeps a single-use delivery sample on its own socket, debits transit and the local queue", () => {
+const ping = (id: string) => Buffer.from("cp10:" + createHash("sha256").update(id).digest("hex"));
+it("keeps a single-use delivery sample on its own socket for network leases", () => {
   vi.useFakeTimers();
   const socket = new DeliveryProofs();
   socket.ping(ping("id"));
@@ -14,14 +14,7 @@ it("keeps a single-use delivery sample on its own socket, debits transit and the
   vi.advanceTimersByTime(5000);
   const timing = socket.consume("id", 5000);
   expect(() => socket.consume("id", 5000)).toThrow();
-  const grant = installDeadline(
-    { expiresAt: Date.now() + 20000, lineageId: "g", revision: 1, remainingMs: 6000 },
-    timing,
-  );
-  vi.advanceTimersByTime(400);
-  expect(forwarded(grant).remainingMs).toBe(600);
-  vi.advanceTimersByTime(600);
-  expect(() => remaining(grant)).toThrow();
+  expect(timing.transportBoundMs).toBe(5000);
 });
 it("rejects stale, mismatched and uncertain samples and refuses a clock rollback", () => {
   vi.useFakeTimers();
@@ -33,16 +26,11 @@ it("rejects stale, mismatched and uncertain samples and refuses a clock rollback
   expect(() => socket.consume("bad", 1)).toThrow();
   expect(() => socket.consume("bad", 5000)).toThrow();
   socket.ping(ping("ok"));
-  const timing = socket.consume("ok", 5000);
-  const deadline = {
-    expiresAt: Date.now() + 10000,
-    lineageId: "g",
-    revision: 1,
-    remainingMs: 6000,
-  };
-  expect(() => installDeadline(deadline)).toThrow();
-  expect(() => installDeadline({ ...deadline, remainingMs: 5000 }, timing)).toThrow();
-  const grant = installDeadline(deadline, timing);
   vi.setSystemTime(Date.now() - 10000);
-  expect(() => remaining(grant)).toThrow();
+  expect(() => socket.consume("ok", 5000)).toThrow();
+});
+it("does not accept a protocol 9 proof", () => {
+  const socket = new DeliveryProofs();
+  socket.ping(Buffer.from(ping("old").toString().replace("cp10:", "cp9:")));
+  expect(() => socket.consume("old", 5000)).toThrow();
 });

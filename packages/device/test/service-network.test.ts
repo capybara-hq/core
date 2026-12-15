@@ -197,7 +197,7 @@ it("requires a fresh delivery proof and fences the live generation on socket los
   socket.send(readyFrame("connection"));
   const sync = async (id: string, proof: boolean) => {
     const response = once(socket, "message");
-    if (proof) socket.ping(`cp9:${createHash("sha256").update(id).digest("hex")}`);
+    if (proof) socket.ping(`cp10:${createHash("sha256").update(id).digest("hex")}`);
     socket.send(
       JSON.stringify({
         type: "req",

@@ -1,6 +1,6 @@
 /**
  * What the device program's connection shares: the messages it ends with, the reconnect backoff
- * and the running connection's interface. The connection itself is the protocol 9 one
+ * and the running connection's interface. The connection itself is the protocol 10 one
  * (`staged-connect.ts`).
  */
 import {

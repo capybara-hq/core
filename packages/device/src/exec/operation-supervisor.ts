@@ -25,7 +25,6 @@ import {
   SandboxWorkUnsettledError,
 } from "@capybara-hq/plugin-sdk";
 import { currentBootId } from "../boot-id.js";
-import { remaining as budgetLeft, type InstalledDeadline } from "../deadlines.js";
 import { appendCommandTail, readCommandTail } from "./command-tail.js";
 import { type HelperLauncher, hostHelperLauncher } from "./helper-launcher.js";
 import { discardLinuxReceipt, linuxReceiptPrefix, sweepLinuxReceipts } from "./linux-orphans.js";
@@ -53,7 +52,6 @@ export type StopResult = (
 interface Entry {
   machineId?: string;
   bootId?: string;
-  grant?: InstalledDeadline;
   outside?: boolean;
   outsideBinding?: string;
   startedAt?: string;
@@ -755,6 +753,7 @@ export class MacOperationSupervisor {
   ): Promise<{ entry: Entry; fresh: boolean }> {
     return this.serial(() => {
       signal.throwIfAborted();
+      request.launchSignal?.throwIfAborted();
       this.expireRetained();
       const id = request.tag;
       if (this.history.has(id))
@@ -782,7 +781,6 @@ export class MacOperationSupervisor {
         ...(machineId && { machineId }),
         ...(machineId && bootId && { bootId }),
         tag: id,
-        ...(request.grant && { grant: request.grant }),
         ...(request.rules.outsideSandbox && { outside: true }),
         ...(request.outsideBinding && { outsideBinding: request.outsideBinding }),
         admitBeforeMs: deadline,
@@ -791,7 +789,6 @@ export class MacOperationSupervisor {
         state: "consumed",
         revoked: false,
       };
-      if (entry.grant) budgetLeft(entry.grant);
       this.entries.set(id, entry);
       this.persist();
       return { entry, fresh: true };
@@ -846,7 +843,6 @@ export class MacOperationSupervisor {
     };
     const live: Live = { controller, completion };
     this.live.set(entry.tag, live);
-    if (entry.grant) this.arm(entry);
     this.options.onLiveChanged?.(true);
     const promise = (async () => {
       let released = false;
@@ -857,8 +853,8 @@ export class MacOperationSupervisor {
             ...(process.platform === "linux" ? { linuxReceiptPrefix: this.receiptPrefix } : {}),
             beforeLaunch: async () => {
               await request.beforeLaunch();
-              if (entry.grant) budgetLeft(entry.grant);
               await this.serial(() => {
+                request.launchSignal?.throwIfAborted();
                 if (entry.revoked || controller.signal.aborted)
                   throw new SandboxScopeDeniedError("Operation revoked before launch");
                 // not a scope refusal: the device was too slow to start it in time, nothing ran
@@ -890,7 +886,7 @@ export class MacOperationSupervisor {
                 this.persist();
               });
               await request.onLaunch(identity);
-              if (entry.grant) budgetLeft(entry.grant);
+              request.launchSignal?.throwIfAborted();
               if (entry.revoked) throw Error("Revoked before release");
             },
             onOutput: async (b, stream = "stdout") => {
@@ -1339,86 +1335,6 @@ export class MacOperationSupervisor {
       await spool.close();
     }
   }
-  /**
-   * The owner watcher runs while anything is owned: a live worker, a faulted collector's owner or
-   * an exact cancellation still settling (an idle socket or a disconnect does not end it).
-   */
-
-  private readonly refreshes = new Map<string, Promise<void>>();
-  private readonly timers = new Map<string, NodeJS.Timeout>();
-  private arm(entry: Entry) {
-    const { tag } = entry;
-    clearTimeout(this.timers.get(tag));
-    const tick = () => {
-      if (!entry.grant || !this.live.has(tag)) return;
-      let wait: number;
-      try {
-        wait = budgetLeft(entry.grant);
-      } catch {
-        void this.stop(tag, { graceMs: 0, signal: new AbortController().signal }).catch(() => {});
-        return;
-      }
-      this.timers.set(tag, setTimeout(tick, Math.min(wait, 1000)).unref());
-    };
-    tick();
-  }
-  async refresh(tag: string, next: InstalledDeadline) {
-    const result = await this.serial(() => {
-      const entry = this.entries.get(tag);
-      if (
-        !entry?.grant ||
-        (!entry.startedAt && entry.background) ||
-        entry.revoked ||
-        entry.stop ||
-        entry.state !== "running" ||
-        !this.live.has(tag)
-      )
-        throw Error("No live command binding");
-      const prior = entry.grant;
-      budgetLeft(prior);
-      budgetLeft(next);
-      const { lineageId, revision, expiresAt } = next.deadline;
-      if (
-        lineageId !== prior.deadline.lineageId ||
-        revision < prior.deadline.revision ||
-        expiresAt < prior.deadline.expiresAt
-      )
-        throw Error("Stale grant");
-      if (revision === prior.deadline.revision) {
-        if (expiresAt !== prior.deadline.expiresAt) throw Error("Conflicting grant");
-      } else {
-        entry.grant = next;
-        try {
-          this.persist();
-        } catch (error) {
-          entry.grant = prior;
-          throw error;
-        }
-        this.arm(entry);
-        const worker = this.live.get(tag)?.worker;
-        if (worker?.refreshDeadline) {
-          const ack = worker.refreshDeadline(next);
-          this.refreshes.set(tag, ack);
-          void ack
-            .catch(() => this.stop(tag, { graceMs: 0, signal: new AbortController().signal }))
-            .catch(() => {});
-        }
-      }
-      return { ack: this.refreshes.get(tag), reply: { work: { tag }, lineageId, revision } };
-    });
-    await result.ack;
-    const live = this.entries.get(tag);
-    if (
-      !live?.grant ||
-      live.revoked ||
-      live.stop ||
-      !this.live.has(tag) ||
-      live.grant.deadline.revision !== result.reply.revision
-    )
-      throw Error("Worker grant no longer active");
-    budgetLeft(live.grant);
-    return result.reply;
-  }
   async stopOutside(signal: AbortSignal, current?: string) {
     const tags = [...this.entries.values()]
       .filter(
@@ -1434,10 +1350,6 @@ export class MacOperationSupervisor {
     await Promise.all(batches);
   }
   private liveEnded(tag: string): void {
-    clearTimeout(this.timers.get(tag));
-    this.timers.delete(tag);
-    this.refreshes.delete(tag);
-
     try {
       this.options.onLiveEnded?.(tag);
     } catch {

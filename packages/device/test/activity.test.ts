@@ -7,7 +7,7 @@ import { type RunningOperation, RunningOperations } from "../src/activity.js";
 import type { MacOperationBackend } from "../src/exec/mac-operation-backend.js";
 import { MacOperationSupervisor } from "../src/exec/operation-supervisor.js";
 import type { MacWorkerRequest } from "../src/exec/operation-worker.js";
-import { type StagedOwner, serveOperationV9 } from "../src/server-ops.js";
+import { type StagedOwner, serveOperationV10 } from "../src/server-ops.js";
 import { commandTag } from "./helpers/command-tag.js";
 
 // What the control socket's `running` op lists: the operations executing now, with who asked
@@ -59,6 +59,7 @@ describe("RunningOperations", () => {
 });
 
 const scope = (profile: "approve-for-me" | "full-access") => ({
+  authoritySource: "auto" as const,
   actor: { accountId: "acc_1", conversationId: "conv_1" },
   tag: commandTag("t1"),
   rules: {
@@ -91,7 +92,7 @@ describe("running operations from the operation dispatch", () => {
         return { stdout: "", stderr: "", exitCode: 0, truncated: false, timedOut: false };
       },
     } as unknown as MacOperationBackend;
-    const res = await serveOperationV9(
+    const res = await serveOperationV10(
       backend,
       request({
         ...scope(profile),
@@ -232,7 +233,7 @@ describe("background tasks in the running operations", () => {
           return { startedAt: new Date().toISOString() };
         },
       } as unknown as MacOperationBackend;
-      await serveOperationV9(
+      await serveOperationV10(
         backend,
         {
           type: "req",

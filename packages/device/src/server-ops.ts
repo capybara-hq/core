@@ -1,15 +1,17 @@
-import type { ExecRequest, ExecResult, OperationRules } from "@capybara-hq/plugin-sdk";
+import type { ExecResult, OperationRules } from "@capybara-hq/plugin-sdk";
 import {
   type LowerCeiling,
   type MachineConsent,
   parseLowerCeiling,
-  parseRefresh,
   parseTreeStop,
 } from "@capybara-hq/plugin-sdk";
-import type { DeviceResponse, KernelRequest } from "@capybara-hq/plugin-sdk/device-protocol";
+import type {
+  DeviceExecArgs,
+  DeviceResponse,
+  KernelRequest,
+} from "@capybara-hq/plugin-sdk/device-protocol";
 import type { RunningOperations } from "./activity.js";
 import type { CommandLog, CommandLogEntry } from "./command-log.js";
-import { installDeadline, type ReceiptTiming } from "./deadlines.js";
 import { execTimingsOf } from "./exec/exec-timing.js";
 import type { MacOperationBackend } from "./exec/mac-operation-backend.js";
 import type { ServiceSupervisor } from "./services/supervisor.js";
@@ -77,7 +79,7 @@ function operationEntry(
     tag: string;
     actor: { accountId: string; conversationId: string };
     rules?: OperationRules;
-    deadline?: ExecRequest["deadline"];
+    authoritySource: "auto" | "once";
   },
   exitCode: number | null,
   outcome: WriteOutcome & {
@@ -107,16 +109,7 @@ function operationEntry(
     },
     exitCode,
     isolation: outside ? "full" : "restricted",
-    ...(outside && {
-      grantSource: command.deadline ? ("delegation" as const) : ("call approval" as const),
-    }),
-    ...(command.deadline && {
-      grant: {
-        lineageId: command.deadline.lineageId,
-        revision: command.deadline.revision,
-        expiresAt: command.deadline.expiresAt,
-      },
-    }),
+    authoritySource: command.authoritySource,
     detail: parts.join("; "),
     ...(dropped.length > 0 && { dropped: dropped.map((p) => clean(p, 4096)) }),
     ...(conflicts.length > 0 && { conflicts: conflicts.map((p) => clean(p, 4096)) }),
@@ -125,13 +118,13 @@ function operationEntry(
 }
 
 /** Strictly parse each work request before reaching the backend. Controls run in the session. */
-export async function serveOperationV9(
+export async function serveOperationV10(
   backend: MacOperationBackend,
   request: KernelRequest,
   signal: AbortSignal,
   owner: StagedOwner,
   services?: ServiceSupervisor,
-  timing?: ReceiptTiming,
+  launchSignal?: AbortSignal,
 ): Promise<DeviceResponse> {
   const sdk = await import("@capybara-hq/plugin-sdk");
   const proto = await import("@capybara-hq/plugin-sdk/device-protocol");
@@ -149,20 +142,6 @@ export async function serveOperationV9(
         if (!services) throw Error("No service supervisor");
         result = await services.control({ kind: "stopTree", ...parseTreeStop(a) }, signal);
         break;
-      case "refreshDeadline": {
-        const { work, deadline } = parseRefresh(a);
-        if ("tag" in work)
-          result = await backend.refresh(work.tag, installDeadline(deadline, timing));
-        else {
-          if (!services) throw Error("No service supervisor");
-          result = await services.control(
-            { kind: "refreshDeadline", work, deadline },
-            signal,
-            timing,
-          );
-        }
-        break;
-      }
       case "backgroundStatus":
         result = await backend.status(a.tag as string, signal);
         break;
@@ -178,7 +157,7 @@ export async function serveOperationV9(
         break;
       case "exec":
       case "backgroundStart": {
-        const input = a as unknown as ExecRequest;
+        const input = a as unknown as DeviceExecArgs;
         const { tag, actor, rules } = input;
         const received = performance.now();
         let reserved = false;
@@ -201,7 +180,7 @@ export async function serveOperationV9(
                 tag,
               );
             },
-            timing,
+            launchSignal,
           );
         } catch (error) {
           note(

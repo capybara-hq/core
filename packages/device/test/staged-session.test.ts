@@ -39,6 +39,7 @@ async function fixture(
     /** The machine lifecycle (`create` / `stop`); absent: unsupported. */
     machine?: StagedMachineControl;
     services?: ServiceSupervisor;
+    beforeNextLaunch?: () => Promise<void>;
   } = {},
 ) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "cap-output-session-")));
@@ -74,6 +75,7 @@ async function fixture(
       now: () => now,
       watch: () => () => {},
       startWorker: async (r) => {
+        if (launched.mock.calls.length) await opts.beforeNextLaunch?.();
         await r.beforeLaunch();
         await r.onLaunch({ pid: 123, token: "owned-fixture-worker" });
         launched();
@@ -440,9 +442,69 @@ it("a socket blip aborts in-flight reads only; other operations finish and answe
   expect(f.cancelled).not.toHaveBeenCalled();
 });
 
+it("fences a queued launch across reconnect and reconciles a pending kill before dispatch", async () => {
+  let entered!: () => void;
+  let release!: () => void;
+  const waiting = new Promise<void>((r) => {
+    entered = r;
+  });
+  const barrier = new Promise<void>((r) => {
+    release = r;
+  });
+  const f = await fixture(true, {
+    beforeNextLaunch: async () => {
+      entered();
+      await barrier;
+    },
+  });
+  const run = (id: string) =>
+    f.request("exec", {
+      ...writeScope(commandTag(id)),
+      command: "true",
+      timeoutMs: 1000,
+      maxOutputBytes: 10,
+    }).response;
+  const queued = run("queued");
+  await waiting;
+  await f.disconnect();
+  await f.reconnect();
+  release();
+  expect(await queued).toMatchObject({ ok: false });
+  expect(f.launched).toHaveBeenCalledOnce();
+  expect(f.cancelled).not.toHaveBeenCalled();
+
+  const killing = new Promise<void>((r) => {
+    entered = r;
+  });
+  const resume = new Promise<void>((r) => {
+    release = r;
+  });
+  const kill = f.backend.kill.bind(f.backend);
+  vi.spyOn(f.backend, "kill").mockImplementationOnce(async (tags, signal) => {
+    entered();
+    await resume;
+    return kill(tags, signal);
+  });
+  const stop = f.request("kill", { tags: [f.tag] }).response;
+  await killing;
+  await f.disconnect();
+  await f.reconnect();
+  expect(await run("reconciling")).toMatchObject({
+    ok: false,
+    error: { kind: "denied", message: expect.stringMatching(/reconciling/) },
+  });
+  expect(f.launched).toHaveBeenCalledOnce();
+  expect(f.cancelled).not.toHaveBeenCalled();
+  release();
+  expect(await stop).toMatchObject({ ok: true, result: { stopped: [f.tag] } });
+  expect(f.cancelled).toHaveBeenCalledOnce();
+});
+
 it("graceful drain after the start RPC ended refuses new admissions, serves exact controls and waits for the task", async () => {
   const f = await fixture();
+  const generation = f.state.launches?.signal;
   const drain = drainStagedSession(f.state, f.backend, new AbortController().signal);
+  expect(generation?.aborted).toBe(true);
   let done = false;
   void drain.then(() => {
     done = true;
@@ -482,6 +544,7 @@ it("a drain timeout reports the pending owners and the session stays draining", 
 });
 
 const writeScope = (operationId: string) => ({
+  authoritySource: "auto" as const,
   actor: { accountId: "a", conversationId: "r" },
   tag: operationId,
   rules: {
@@ -744,7 +807,7 @@ it("the hello is the dial-in envelope around the device protocol body", async ()
   const [raw] = (await first) as [Buffer];
   expect(JSON.parse(raw.toString())).toEqual({
     type: "hello",
-    protocol: "capybara-device/9",
+    protocol: "capybara-device/10",
     programRunId: PROGRAM_RUN_ID,
     program: { version: "1.0.0", os: "linux", arch: "x64", bootId: "boot-1" },
     transport: { maxFrameBytes: 69632, binaryStreamData: true },

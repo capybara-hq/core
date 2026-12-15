@@ -297,7 +297,7 @@ export async function serveServiceOp(
   body: unknown,
   signal: AbortSignal,
   /** Waits that can outlast the request envelope end early enough to send a response. */
-  opts: { deadlineMs?: number; timing?: ReceiptTiming } = {},
+  opts: { deadlineMs?: number; timing?: ReceiptTiming; launchSignal?: AbortSignal } = {},
 ): Promise<ServiceOpAnswer> {
   try {
     const parsed = parseServiceOpBody(body);
@@ -316,6 +316,7 @@ export async function serveServiceOp(
               ])
             : signal;
         const result = await services.ensure(parsed.spec, parsed.rules.publicNetwork, wait, {
+          ...(opts.launchSignal && { launchSignal: opts.launchSignal }),
           ...(parsed.placement && { placement: parsed.placement }),
           ...(parsed.ifRunning && { ifRunning: true }),
           ...(parsed.filesDigest !== undefined && { filesDigest: parsed.filesDigest }),
@@ -349,7 +350,7 @@ export async function serveServiceOp(
           signal,
           ...(parsed.route && { route: parsed.route }),
           ...(parsed.admission && { admission: parsed.admission }),
-          ...(opts.timing && { timing: opts.timing }),
+          ...(opts.launchSignal && { launchSignal: opts.launchSignal }),
         });
         return { ok: true, result: { body: Buffer.from(reply).toString("base64") } };
       }
