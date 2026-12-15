@@ -1,9 +1,9 @@
+import { isDeepStrictEqual } from "node:util";
 import type { PermissionProfile } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
 import { DeviceAccess } from "../devices/access.js";
 import { Delegations } from "../devices/delegations.service.js";
 import { DevicesService } from "../devices/devices.service.js";
-import { liveDelegation } from "../devices/live-delegation.js";
 import { ApiError } from "../errors.js";
 import { audit } from "../identity/audit.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
@@ -20,6 +20,15 @@ import { EventLog } from "./event-log.js";
 import type { ConversationEvent } from "./events.js";
 import { PermissionProfileStore } from "./permission-profile-store.js";
 import type { PermissionSelection } from "./permission-profiles.schemas.js";
+
+type ProfilePatch = PermissionSelection & {
+  expectedRevision: number;
+  expectedGrantRevision?: number | undefined;
+};
+type OwnerTarget = {
+  deviceId: string;
+  revoke?: { id: string; expectedRevision: number };
+};
 @Injectable()
 export class PermissionProfilesService {
   constructor(
@@ -61,7 +70,18 @@ export class PermissionProfilesService {
   }
   /** Reserve the root ID and authority before resolving its project or inserting first-send state. */
   @Transactional({ propagation: "mandatory" })
-  async lockInitial(orgId: string, id: string, deviceId: string | null): Promise<void> {
+  async lockInitial(
+    orgId: string,
+    id: string,
+    deviceId: string | null,
+    accountId?: string,
+  ): Promise<void> {
+    if (
+      accountId &&
+      deviceId &&
+      !(await this.delegations.lockProfileDevice({ orgId, deviceId, accountId }))
+    )
+      throw new ApiError("device.not_found", "Device not found");
     const subject = { orgId, rootConversationId: id, ...(deviceId ? { deviceId } : {}) };
     await this.locks.acquire(subject, { kind: "write", level: "root" });
   }
@@ -79,17 +99,22 @@ export class PermissionProfilesService {
     await this.locks.acquire(subject, { kind: "write", level: "root" });
     await this.epochs.readLocked(subject);
     await this.assertAllowed(orgId, selection.profile);
-    if (
-      deviceId &&
-      selection.profile !== "request-approval" &&
-      (await this.deviceService.needsOwnerDecision(orgId, deviceId))
-    )
-      throw new ApiError(
-        "delegation_required",
-        "Start this conversation with Request approval, then confirm a delegation before switching profiles.",
-      );
     const oldProfile = await this.defaultProfile(orgId, deviceId);
     const consent = await this.consent(orgId, accountId, deviceId, projectPath, project, selection);
+    const personal = deviceId && (await this.deviceService.needsOwnerDecision(orgId, deviceId));
+    if (selection.deviceGrant && (!personal || selection.profile === "request-approval"))
+      throw new ApiError("validation_failed", "Choose an automatic profile on a personal device.");
+    if (deviceId && selection.profile !== "request-approval" && personal) {
+      await this.delegations.setModeLocked(
+        { orgId, accountId, deviceId },
+        {
+          conversationId: id,
+          profile: selection.profile,
+          expectedProfileRevision: 0,
+          grant: selection.deviceGrant,
+        },
+      );
+    }
     await this.db
       .updateTable("conversations")
       .set({
@@ -154,38 +179,49 @@ export class PermissionProfilesService {
     orgId: string,
     id: string,
     accountId: string,
-    body: PermissionSelection & { expectedRevision: number },
+    body: ProfilePatch,
+    target?: OwnerTarget,
   ) {
     const row = await this.store.own(orgId, id, accountId);
+    if (target && target.deviceId !== row.device_id)
+      throw new ApiError("conflict", "The device changed.");
     const subject = {
       orgId,
       rootConversationId: id,
       ...(row.device_id ? { deviceId: row.device_id } : {}),
     };
-    const result = await withTransactionFencePrelude(
+    return withTransactionFencePrelude(
       async () => {
-        if (row.device_id && body.profile === "request-approval")
-          await this.db
-            .selectFrom("devices")
-            .select("id")
-            .where("org_id", "=", orgId)
-            .where("id", "=", row.device_id)
-            .forNoKeyUpdate()
-            .executeTakeFirst();
+        if (row.device_id) {
+          const owned = await this.delegations.lockProfileDevice({
+            orgId,
+            deviceId: row.device_id,
+            accountId,
+          });
+          if (
+            !owned &&
+            (target ||
+              body.deviceGrant ||
+              body.expectedGrantRevision !== undefined ||
+              (await this.deviceService.needsOwnerDecision(orgId, row.device_id)))
+          )
+            throw new ApiError("device.not_found", "Device not found");
+        }
         await this.locks.acquire(subject, { kind: "write", level: "root" });
       },
       () =>
-        this.setLocked(orgId, id, accountId, body, {
-          deviceId: row.device_id,
-          projectName: row.project_name,
-          projectPath: row.project_path,
-        }),
-    );
-    if (result.revision !== undefined) return { revision: result.revision };
-    throw new ApiError(
-      "delegation_required",
-      "Confirm a delegation for this conversation before switching profiles.",
-      [{ deviceId: result.deviceId }],
+        this.setLocked(
+          orgId,
+          id,
+          accountId,
+          body,
+          {
+            deviceId: row.device_id,
+            projectName: row.project_name,
+            projectPath: row.project_path,
+          },
+          target,
+        ),
     );
   }
   @Transactional()
@@ -193,8 +229,9 @@ export class PermissionProfilesService {
     orgId: string,
     id: string,
     accountId: string,
-    body: PermissionSelection & { expectedRevision: number },
+    body: ProfilePatch,
     binding: { deviceId: string | null; projectName: string | null; projectPath: string | null },
+    target?: OwnerTarget,
   ) {
     let row = await this.store.own(orgId, id, accountId);
     if (row.parent_conversation_id || row.kind !== "chat" || row.automation_id)
@@ -219,37 +256,56 @@ export class PermissionProfilesService {
     if (row.permission_revision !== body.expectedRevision)
       throw new ApiError("conflict", "Permissions changed; refresh and retry");
     await this.assertAllowed(orgId, body.profile);
+    const off = body.profile === "request-approval";
+    if ((off && body.deviceGrant) || (!off && body.expectedGrantRevision !== undefined))
+      throw new ApiError(
+        "validation_failed",
+        "Supply a grant scope only when entering automatic mode.",
+      );
+    const withdrawing =
+      off && (Boolean(target?.revoke) || body.expectedGrantRevision !== undefined);
+    const personal =
+      row.device_id &&
+      (withdrawing || (await this.deviceService.needsOwnerDecision(orgId, row.device_id)));
+    if (!personal && (body.deviceGrant || target || body.expectedGrantRevision !== undefined))
+      throw new ApiError("validation_failed", "Select a personal device.");
+    if (personal && body.profile !== "request-approval" && !body.deviceGrant)
+      throw new ApiError("delegation_required", "Confirm the device scope with this profile.", [
+        { deviceId: row.device_id },
+      ]);
+    const consent = withdrawing
+      ? null
+      : await this.consent(
+          orgId,
+          accountId,
+          row.device_id,
+          row.project_path,
+          row.project_name,
+          body,
+        );
+    const decision =
+      personal && row.device_id
+        ? await this.delegations.setModeLocked(
+            { orgId, accountId, deviceId: row.device_id },
+            {
+              conversationId: id,
+              profile: body.profile,
+              expectedProfileRevision: body.expectedRevision,
+              grant: body.deviceGrant,
+              expectedGrantRevision: body.expectedGrantRevision,
+              revoke: target?.revoke,
+            },
+          )
+        : undefined;
     if (
-      row.device_id &&
-      body.profile !== "request-approval" &&
-      (await this.deviceService.needsOwnerDecision(orgId, row.device_id)) &&
-      !(await liveDelegation(this.db.db, {
-        orgId,
-        accountId,
-        deviceId: row.device_id,
-        rootConversationId: id,
-      }))
+      decision &&
+      decision.delegation.revision === body.deviceGrant?.expectedRevision &&
+      row.permission_profile === body.profile &&
+      isDeepStrictEqual(row.permission_consent, consent)
     )
-      return { deviceId: row.device_id };
-    const consent = await this.consent(
-      orgId,
-      accountId,
-      row.device_id,
-      row.project_path,
-      row.project_name,
-      body,
-    );
-    const revoked =
-      row.device_id &&
-      body.profile === "request-approval" &&
-      (await this.delegations.revokeConversationLocked(
-        { orgId, accountId, deviceId: row.device_id },
-        id,
-      ));
-    if (!revoked) {
-      const epochs = await this.epochs.readLocked(subject);
-      await this.epochs.bumpLocked("root", id, epochs.root ?? 0);
-    }
+      return { revision: row.permission_revision, ...decision };
+    const epochs = await this.epochs.readLocked(subject);
+    await this.epochs.bumpLocked("root", id, epochs.root ?? 0);
     const revision = row.permission_revision + 1;
     await this.db
       .updateTable("conversations")
@@ -275,6 +331,6 @@ export class PermissionProfilesService {
       },
       { subject, level: "root" },
     );
-    return { revision };
+    return { revision, ...decision };
   }
 }

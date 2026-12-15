@@ -1,4 +1,5 @@
 import { Controller, Delete, Get, HttpCode, Inject, Post } from "@nestjs/common";
+import { PermissionProfilesService } from "../conversations/permission-profiles.service.js";
 import {
   CurrentPrincipal,
   type Principal,
@@ -10,6 +11,7 @@ import { CurrentOrg, OrgAction, type OrgContext } from "../orgs/org.guard.js";
 import { Delegations } from "./delegations.service.js";
 import { DeviceProjectsService } from "./device-projects.service.js";
 import { DeviceParamsDto } from "./dto.js";
+import { staleDecision } from "./owner-consent.js";
 import {
   ConfirmPathDto,
   ConsentDto,
@@ -24,6 +26,7 @@ import { OwnerDecisions } from "./owner-decisions.service.js";
 @Controller("api/v1/orgs/:orgId/devices")
 export class OwnerDecisionsController {
   constructor(
+    @Inject(PermissionProfilesService) private readonly permissions: PermissionProfilesService,
     @Inject(Delegations) private readonly delegations: Delegations,
     @Inject(OwnerDecisions) private readonly decisions: OwnerDecisions,
     @Inject(DeviceProjectsService) private readonly projects: DeviceProjectsService,
@@ -49,6 +52,37 @@ export class OwnerDecisionsController {
     @ZBody(DelegationInputDto) body: DelegationInputDto,
   ) {
     const who = { orgId: org.orgId, deviceId: params.id, accountId: requireUser(p).account.id };
+    if (body.conversationId && body.profile && body.expectedProfileRevision !== undefined) {
+      const {
+        machineId,
+        epoch,
+        ceilingRevision,
+        expectedRevision,
+        kinds,
+        directories,
+        hosts,
+        services,
+        serviceScopes,
+      } = body;
+      return this.permissions.set(
+        who.orgId,
+        body.conversationId,
+        who.accountId,
+        {
+          profile: body.profile,
+          expectedRevision: body.expectedProfileRevision,
+          consentScopeRevision: body.consentScopeRevision,
+          deviceGrant: {
+            machineId,
+            epoch,
+            ceilingRevision,
+            expectedRevision,
+            scope: { kinds, directories, hosts, services, serviceScopes },
+          },
+        },
+        { deviceId: who.deviceId },
+      );
+    }
     return this.delegations.grant(who, body);
   }
   @Delete(":id/delegations/:delegationId")
@@ -62,7 +96,24 @@ export class OwnerDecisionsController {
     @ZBody(RevisionDto) body: RevisionDto,
   ) {
     const who = { orgId: org.orgId, deviceId: params.id, accountId: requireUser(p).account.id };
-    await this.delegations.revoke(who, params.delegationId, body.expectedRevision);
+    const conversationId = await this.delegations.revokeTarget(
+      who,
+      params.delegationId,
+      body.expectedRevision,
+    );
+    if (conversationId) {
+      if (body.expectedProfileRevision === undefined) throw staleDecision();
+      await this.permissions.set(
+        who.orgId,
+        conversationId,
+        who.accountId,
+        { profile: "request-approval", expectedRevision: body.expectedProfileRevision },
+        {
+          deviceId: who.deviceId,
+          revoke: { id: params.delegationId, expectedRevision: body.expectedRevision },
+        },
+      );
+    } else await this.delegations.revoke(who, params.delegationId, body.expectedRevision);
   }
   @Get(":id/machine-consents")
   @SessionOnly()

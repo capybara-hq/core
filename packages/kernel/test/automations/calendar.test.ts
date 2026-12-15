@@ -41,6 +41,7 @@ function task(id: string, over: Partial<Automation> = {}): Automation {
     model: null,
     effort: null,
     deviceId: null,
+    deviceGrantRevision: 1,
     unattendedAsk: null,
     origin: "person",
     status: "active",

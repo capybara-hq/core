@@ -79,7 +79,7 @@ let bashAgentId: string;
 const machines: EnvelopeMachine[] = [];
 let bootstrap: Awaited<ReturnType<typeof bootstrapFixture>>;
 /** The local and cloud conversations of the scenarios below (their follow-ups continue them). */
-let localConv: { conv: string; req: Req; deviceId: string } | undefined;
+let localConv: { deviceGrant: object; conv: string; req: Req; deviceId: string } | undefined;
 let cloudConv: { conv: string; req: Req; deviceId: string } | undefined;
 
 beforeAll(async () => {
@@ -336,29 +336,17 @@ describe("every path records a v2 permission context and replies", () => {
     expect(res.statusCode, res.body).toBe(201);
     const conv = (res.json() as { conversation: { id: string } }).conversation.id;
     // Start on the higher profile so the next turn can switch back to Request approval.
-    const grant = await m.req({
-      method: "POST",
-      url: `/api/v1/orgs/${orgId}/devices/${deviceId}/delegations`,
-      payload: {
-        machineId,
-        epoch,
-        ceilingRevision: 1,
-        expectedRevision: 0,
-        conversationId: conv,
-        kinds: [],
-      },
-    });
-    expect(grant.statusCode, grant.body).toBe(201);
+    const deviceGrant = { machineId, epoch, ceilingRevision: 1, expectedRevision: 0, scope: {} };
     const selected = await m.req({
       method: "PATCH",
       url: `/api/v1/orgs/${orgId}/conversations/${conv}/permissions`,
-      payload: { profile: "approve-for-me", expectedRevision: 0 },
+      payload: { profile: "approve-for-me", expectedRevision: 0, deviceGrant },
     });
     expect(selected.statusCode, selected.body).toBe(200);
     const input = { description: "Say hi", command: "echo hi" };
     await postMessage(m.req, orgId, conv, `tool:Bash:${JSON.stringify(input)}`);
     const { contexts, events } = await recorded(conv);
-    localConv = { conv, req: m.req, deviceId };
+    localConv = { deviceGrant, conv, req: m.req, deviceId };
 
     // the command went to the machine as a scoped exec of this conversation
     const exec = machine.frames.find((f) => f.type === "req" && String(f.op) === "exec") as
@@ -435,6 +423,7 @@ describe("every path records a v2 permission context and replies", () => {
       url: `/api/v1/orgs/${orgId}/conversations/${c.conv}/permissions`,
       payload: {
         profile: "request-approval",
+        expectedGrantRevision: 1,
         expectedRevision: body.revision ?? body.permission?.revision ?? 0,
       },
     });

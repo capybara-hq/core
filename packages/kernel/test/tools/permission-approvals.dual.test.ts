@@ -19,6 +19,7 @@ import {
   OutboxDispatcher,
 } from "../../src/infra/outbox/outbox.dispatcher.js";
 import { createLogger } from "../../src/log.js";
+import { OrgLock } from "../../src/orgs/org-lock.js";
 import { RunExecution, withExclusiveAdmission } from "../../src/runtime/run-execution.js";
 import { AGENT_LOOP_FACTORY, type AgentLoopFactory } from "../../src/runtime/run-steps.js";
 import { RunWorker } from "../../src/runtime/run-worker.js";
@@ -117,6 +118,20 @@ beforeEach(async () => {
   );
   await redis.flushdb();
 });
+function directoryGrant(f: Awaited<ReturnType<typeof permissionFixture>>) {
+  return {
+    ...f.enrollment,
+    ceilingRevision: 1,
+    expectedRevision: 1,
+    scope: {
+      kinds: ["directory" as const],
+      directories: ["/outside/reports"],
+      hosts: [],
+      services: [],
+      serviceScopes: {},
+    },
+  };
+}
 function barrier() {
   let resolve!: () => void;
   const promise = new Promise<void>((r) => {
@@ -265,12 +280,13 @@ it("profile writer wins before late click", async () => {
   const f = await pending("delegated"),
     entered = barrier(),
     release = barrier();
-  const locks = a.app.get(PermissionAuthorityLock),
-    acquire = locks.acquire.bind(locks);
-  vi.spyOn(locks, "acquire").mockImplementation(async (subject, intent) => {
+  // Pause before either writer takes the shared owner locks.
+  const locks = a.app.get(OrgLock),
+    authorize = locks.lockAndAuthorize.bind(locks);
+  vi.spyOn(locks, "lockAndAuthorize").mockImplementation(async (...args) => {
     entered.resolve();
     await release.promise;
-    return acquire(subject, intent);
+    return authorize(...args);
   });
   const click = withOrgScope(f.orgId, () =>
     a.app.get(ApprovalsService).decide(f.orgId, f.ask.id, sessionPrincipal(f.accountId), {
@@ -284,6 +300,7 @@ it("profile writer wins before late click", async () => {
     await withOrgScope(f.orgId, () =>
       b.app.get(PermissionProfilesService).set(f.orgId, f.conversationId, f.accountId, {
         profile: "approve-for-me",
+        deviceGrant: directoryGrant(f),
         expectedRevision: 0,
       }),
     );
@@ -361,6 +378,7 @@ it("request insertion loses to supersession", async () => {
     await withOrgScope(f.orgId, () =>
       b.app.get(PermissionProfilesService).set(f.orgId, f.conversationId, f.accountId, {
         profile: "approve-for-me",
+        deviceGrant: directoryGrant(f),
         expectedRevision: 0,
       }),
     );
@@ -517,12 +535,14 @@ it("duplicate reordered recheck and lost response converge while a mandatory wai
   await withOrgScope(f.orgId, () =>
     b.app.get(PermissionProfilesService).set(f.orgId, f.conversationId, f.accountId, {
       profile: "approve-for-me",
+      deviceGrant: directoryGrant(f),
       expectedRevision: 0,
     }),
   );
   await withOrgScope(f.orgId, () =>
     b.app.get(PermissionProfilesService).set(f.orgId, f.conversationId, f.accountId, {
       profile: "request-approval",
+      expectedGrantRevision: 1,
       expectedRevision: 1,
     }),
   );
@@ -831,15 +851,22 @@ it("profile writer versus inherited claim fence refuses replaced and cancelled w
     )
     .catch((e) => e);
   await entered.promise;
-  await withOrgScope(f.orgId, () =>
+  // The spy observes entry into authorization before we replace the execution.
+  // It makes no assumption about when PostgreSQL starts waiting for the org row.
+  const queued = barrier();
+  const org = b.app.get(OrgLock);
+  const authorize = org.lockAndAuthorize.bind(org);
+  vi.spyOn(org, "lockAndAuthorize").mockImplementationOnce((...args) => {
+    queued.resolve();
+    return authorize(...args);
+  });
+  const writer = withOrgScope(f.orgId, () =>
     b.app.get(PermissionProfilesService).set(f.orgId, f.conversationId, f.accountId, {
       profile: "request-approval",
       expectedRevision: 0,
     }),
   );
-  // another execution takes the run on replica b. The paused prelude runs inside the fence after
-  // its org row, so b's RunExecution.claim (which locks the org row too) would wait for it; the
-  // replaced execution id is what a's fence then compares
+  await Promise.race([queued.promise, writer]);
   const replaced = await f.db
     .updateTable("runs")
     .set({ execution_id: randomUUID() })
@@ -850,6 +877,7 @@ it("profile writer versus inherited claim fence refuses replaced and cancelled w
   live = false;
   release.resolve();
   expect(await running).toMatchObject({ message: "execution revoked" });
+  await expect(writer).resolves.toMatchObject({ revision: 1 });
   expect(f.effects()).toBe(0);
   expect(await f.db.selectFrom("permission_call_grants").selectAll().execute()).toEqual([]);
 });
@@ -1010,13 +1038,14 @@ it("system reset reaches scheduled child without lending interactive call author
   if (!enrollment) throw new Error("Missing device enrollment");
   const task = await f.db
     .selectFrom("automations")
-    .select("updated_at")
+    .select(["updated_at", "device_grant_revision"])
     .where("id", "=", taskId)
     .executeTakeFirstOrThrow();
   await withOrgScope(f.orgId, () =>
     a.app.get(Delegations).grant(f, {
       taskId,
       taskUpdatedAt: task.updated_at.toISOString(),
+      expectedTaskRevision: task.device_grant_revision,
       expectedRevision: 0,
       machineId: enrollment.machineId,
       epoch: enrollment.ceiling.epoch,
@@ -1086,6 +1115,9 @@ it.each(["request-approval", "approve-for-me", "full-access"] as const)(
     await withOrgScope(f.orgId, () =>
       b.app.get(PermissionProfilesService).set(f.orgId, f.conversationId, f.accountId, {
         profile,
+        ...(profile === "request-approval"
+          ? { expectedGrantRevision: 1 }
+          : { deviceGrant: directoryGrant(f) }),
         expectedRevision: view.revision,
         ...(profile === "full-access"
           ? { consentScopeRevision: view.scopeRevision ?? undefined }
@@ -1139,6 +1171,7 @@ it("two replicas racing one Full access auto-grant record it exactly once", asyn
   await withOrgScope(f.orgId, () =>
     a.app.get(PermissionProfilesService).set(f.orgId, f.conversationId, f.accountId, {
       profile: "full-access",
+      deviceGrant: directoryGrant(f),
       expectedRevision: view.revision,
       consentScopeRevision: view.scopeRevision ?? undefined,
     }),

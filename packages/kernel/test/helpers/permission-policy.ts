@@ -300,6 +300,7 @@ export async function permissionFixture(
     })
     .execute();
   return {
+    enrollment,
     async delegate({
       outsideSandbox = false,
       directories = [],

@@ -224,7 +224,7 @@ async function createOrg() {
 
 /** One org, one local device running instance, one root conversation with one running run. */
 async function fixture(opts: { project?: string } = {}) {
-  const { orgId, agentId, conversationId, req } = await createOrg();
+  const { orgId, agentId, conversationId } = await createOrg();
   const db = kernelDb(raw);
   const provider = managedProvider();
   k.app.get(DeviceProviders).register({ plugin: PROVIDER, version: "test-1", impl: provider.impl });
@@ -240,7 +240,7 @@ async function fixture(opts: { project?: string } = {}) {
       name: "Laptop",
     })
     .execute();
-  const { workspace, confirmDelegation } = await enrollManagedOwner(db, orgId, deviceId, owner.id);
+  const { workspace, deviceGrant } = await enrollManagedOwner(db, orgId, deviceId, owner.id);
   await db
     .updateTable("conversations")
     .set({ device_id: deviceId, permission_profile: "request-approval" })
@@ -430,7 +430,7 @@ async function fixture(opts: { project?: string } = {}) {
   const jobs = () => added;
   return {
     inOrg: <T>(call: () => T) => withOrgScope(orgId, call),
-    confirmDelegation: () => confirmDelegation((o) => req(o), conversationId),
+    deviceGrant,
     workspace,
     orgId,
     deviceId,
@@ -818,10 +818,11 @@ describe("managed background launch identity", () => {
     await f.run({ command: "npm run dev" });
     await f.db.updateTable("runs").set({ status: "completed" }).where("id", "=", f.runId).execute();
     // Started work keeps its original authority across the profile change.
-    await f.confirmDelegation();
+
     await f.inOrg(() =>
       k.app.get(PermissionProfilesService).set(f.orgId, f.conversationId, owner.id, {
         profile: "approve-for-me",
+        deviceGrant: f.deviceGrant,
         expectedRevision: 0,
       }),
     );
