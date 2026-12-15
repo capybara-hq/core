@@ -188,24 +188,26 @@ at dispatch and deny on unknown state. A remote reduction blocks new work on com
 Deliver it durably by enrollment and revision through `lowerCeiling`. Persist it, stop affected
 work and acknowledge, including on retry. Reconcile before work on reconnect.
 
-Require a current human session, org membership and matching acting owner. Confirm the exact
-pending action, revision, target, scope and expiry. Consume once and audit in the decision
-transaction. Review the exact command and cwd before approving one outside call. A switch
-alone never authorizes a command. Start in request-approval mode. Limit conversation grants
-to 24 hours and task grants to 30 days. Automation needs its own current task grant.
+Require the acting owner's live human session and org membership to confirm the exact
+action, revision, target and scope. Consume once approvals within their reply and audit
+the decision transactionally. Review the exact command and cwd before approving an
+outside call. Start in request-approval mode. Choosing auto with a scope grants access
+until withdrawal. Automation needs its own current task grant. Web sign-out and timeout
+preserve grants and conversation directories. Machine logout stops work before clearing credentials.
 
-Serialize admission and changes on the locked grant row. Persist dependencies for the actual
-capabilities supplied, including remembered ones and uncertain starts. Recheck before send.
-A continuous successor covering all required scope and time can rebind work and owe a
-deadline refresh. On loss of coverage owe a targeted stop in that same transaction.
-Use outbox jobs for delivery outside the transaction. Stop survives deletion and wins over
-late starts and refreshes. Send deadlines separately from rules, enforce the earlier of
-absolute expiry and remaining monotonic budget and never reset it on replay. Stop delegated
-trees by immutable ID and placement, including queued work. Leave the daemon running.
+Serialize admission and changes on the locked grant row. Persist actual dependencies,
+including remembered capabilities and uncertain starts. Recheck before send. Rebind only
+to a fully covering consecutive revision of the same grant. Mode off, target loss, lower
+limits or lost coverage owe a targeted stop in that transaction. Deliver through the outbox.
+Stop survives deletion and wins over late starts. Stop trees by immutable ID and placement,
+including queued work. Leave the daemon running. Track pending stops until proven.
+On disconnect keep running work and block new launches. Reconcile withdrawals and reductions
+on reconnect before dispatch. Keep independent command timeouts and service network leases.
+Use the kernel's `authoritySource` only for logging and stop targeting.
 
 ## Dial-in devices (`packages/kernel/src/dial-in`)
 
-Use `capybara-device/9` only for device-local. Require authenticated dial-in and instance
+Use `capybara-device/10` only for device-local. Require authenticated dial-in and instance
 fencing. Reject obsolete majors and fields. Keep consent reports, settings including
 `keepAwake`, and flat `service.*` operations. The machine credential grants no user API
 access. The server checks consent and authorizes each request before dispatch.

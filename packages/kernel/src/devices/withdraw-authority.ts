@@ -31,7 +31,15 @@ async function revokeRows(
       .set((eb) => ({ revoked_at, revoked_reason: reason, revision: eb("revision", "+", 1) }))
       .where("org_id", "=", orgId)
       .where("id", "in", ids)
-      .returning(["id", "conversation_id", "account_id", "device_id"])
+      .returning([
+        "id",
+        "conversation_id",
+        "account_id",
+        "device_id",
+        "task_id",
+        "revision",
+        "scope",
+      ])
       .execute();
     const roots = grants.flatMap((g) => (g.conversation_id ? [g.conversation_id] : []));
     if (!autoOnly && roots.length)
@@ -51,7 +59,14 @@ async function revokeRows(
         ...(autoOnly && { actorAccountId: g.account_id }),
         action: "device.delegation_revoked",
         target: g.id,
-        detail: { deviceId: g.device_id, reason },
+        detail: {
+          deviceId: g.device_id,
+          reason,
+          revision: g.revision,
+          scope: g.scope,
+          conversationId: g.conversation_id,
+          taskId: g.task_id,
+        },
       });
   } else if (phase === "directory") {
     const directories = await db

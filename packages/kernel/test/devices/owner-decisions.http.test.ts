@@ -271,6 +271,25 @@ it("checks the task owner and revision and serializes competing scope changes", 
       })
     ).statusCode,
   ).toBe(204);
+  const events = await db
+    .selectFrom("audit_events")
+    .select(["action", "detail"])
+    .where("org_id", "=", orgId)
+    .where("target", "=", id)
+    .where("action", "like", "device.delegation_%")
+    .orderBy(sql`(detail->>'revision')::int`)
+    .execute();
+  expect(events.map((e) => e.action)).toEqual([
+    "device.delegation_granted",
+    "device.delegation_scope_changed",
+    "device.delegation_revoked",
+  ]);
+  expect(events.map((e) => e.detail)).toMatchObject([
+    { taskId: payload.taskId, revision: 1, reason: "owner" },
+    { taskId: payload.taskId, revision: 2, scope: { hosts: edit.hosts }, reason: "owner" },
+    { taskId: payload.taskId, revision: 3, scope: { hosts: edit.hosts }, reason: "owner" },
+  ]);
+  for (const event of events) expect(event.detail).not.toHaveProperty("expiresAt");
   const after = await owner({ method: "GET", url: url("delegations") });
   expect(after.json().delegations).toEqual(
     expect.arrayContaining([

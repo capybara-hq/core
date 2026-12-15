@@ -288,6 +288,7 @@ export class Delegations {
       revision,
       scope,
       source: "session",
+      reason: "owner",
     };
     const values = {
       scope: JSON.stringify(scope),
@@ -338,7 +339,7 @@ export class Delegations {
     await audit(this.db.db, {
       orgId,
       actorAccountId: accountId,
-      action: active ? "device.delegation_updated" : "device.delegation_granted",
+      action: active ? "device.delegation_scope_changed" : "device.delegation_granted",
       target: id,
       detail,
     });
@@ -369,7 +370,7 @@ export class Delegations {
     );
   }
   private async retire({ orgId, accountId, deviceId }: DeviceOwner, id: string, reason: string) {
-    await this.db
+    const retired = await this.db
       .updateTable("device_delegations")
       .set({
         revoked_at: sql`clock_timestamp()`,
@@ -377,7 +378,8 @@ export class Delegations {
       })
       .where("org_id", "=", orgId)
       .where("id", "=", id)
-      .execute();
+      .returning(["revision", "scope", "conversation_id", "task_id"])
+      .executeTakeFirstOrThrow();
     await changeAuthority(this.db.db, this.outbox, orgId, "delegation", id, reason);
     await this.networks.invalidate(orgId, deviceId);
     await audit(this.db.db, {
@@ -385,7 +387,14 @@ export class Delegations {
       actorAccountId: accountId,
       action: "device.delegation_revoked",
       target: id,
-      detail: { deviceId, reason },
+      detail: {
+        deviceId,
+        reason,
+        revision: retired.revision,
+        scope: retired.scope,
+        conversationId: retired.conversation_id,
+        taskId: retired.task_id,
+      },
     });
   }
 }
