@@ -177,7 +177,7 @@ const flatCredential = (): Credential => ({
   orgId: "org-1",
   deviceId: "env-1",
   dir: join(home, ".capybara", "devices", "env-1"),
-  protocol: 9,
+  protocol: 10,
   reconnectGraceSeconds: 90,
   maxFrameBytes: 16_777_216,
 });
@@ -390,7 +390,7 @@ describe("login", () => {
     expect(seen[0]?.body).toMatchObject({
       os: "linux",
       name: expect.any(String),
-      protocol: "capybara-device/9",
+      protocol: "capybara-device/10",
     });
     expect(seen[1]?.body).toEqual({ deviceCode: "cap_dvc_x" });
     expect(statSync(credFile()).mode & 0o777).toBe(0o600);
@@ -400,7 +400,7 @@ describe("login", () => {
       credential: "cap_dev_secret",
       deviceId: "env-1",
       orgId: "org-1",
-      protocol: 9,
+      protocol: 10,
       reconnectGraceSeconds: 90,
       maxFrameBytes: 16_777_216,
       dir: join(home, ".capybara", "devices", "env-1"),
@@ -701,7 +701,7 @@ describe("login", () => {
     const workspace = join(home, ".capybara", "workspace", "env-1");
     expect(readCredential(stateDir())).toMatchObject({
       dir: join(home, ".capybara", "devices", "env-1"),
-      protocol: 9,
+      protocol: 10,
     });
     expect(statSync(workspace).mode & 0o777).toBe(0o700);
     expect(out.join("\n")).toContain(`workspace ${workspace}`);
@@ -952,7 +952,7 @@ describe("status and logout", () => {
     expect(existsSync(pidPath(state))).toBe(true); // the program removes its own pid file
   });
 
-  it("logout warns when the program does not exit in time, and still logs out", async () => {
+  it("logout retains the credential when the program does not exit in time", async () => {
     const state = loggedIn();
     const credFile = () => join(state, "credential.json");
     writePid(state, 999_002);
@@ -972,9 +972,9 @@ describe("status and logout", () => {
         waitMs: 300,
       },
     );
-    expect(code).toBe(0);
+    expect(code).toBe(1);
     expect(errs[0]).toContain("still running");
-    expect(existsSync(credFile())).toBe(false);
+    expect(existsSync(credFile())).toBe(true);
   });
 });
 
