@@ -129,6 +129,7 @@ export class GrantRepair {
       .where(
         sql<boolean>`expires_at<=now()+interval '15 minutes' AND (expires_at<=now() OR reminded_revision IS DISTINCT FROM revision)`,
       )
+      .$narrowType<{ expires_at: Date }>()
       .execute();
     for (const g of grants)
       await owe(this.outbox, {

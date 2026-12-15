@@ -38,6 +38,7 @@ export async function liveConversationDirectories(
     .where("device_id", "=", input.deviceId)
     .where("revoked_at", "is", null)
     .where("expires_at", ">", input.now)
+    .$narrowType<{ expires_at: Date }>()
     .orderBy("path")
     .execute();
   return rows.map((r) => ({
@@ -118,6 +119,7 @@ export class ConversationDirectories {
           }),
       )
       .returning(["id", "path", "expires_at"])
+      .$narrowType<{ expires_at: Date }>()
       .executeTakeFirstOrThrow();
     await audit(t, {
       actorAccountId: input.grantedBy,
