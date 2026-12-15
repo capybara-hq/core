@@ -25,6 +25,7 @@ import { deviceSandboxHome, osRoots } from "../src/exec/shared.js";
 import { fixedRules } from "../src/rules/fixed.js";
 import { effectiveWriteRoots } from "../src/rules/write-roots.js";
 import { HostConsent } from "../src/services/host-consent.js";
+import { HostContainment } from "../src/services/host-containment.js";
 import type { ServiceEventMessage } from "../src/services/host-events.js";
 import {
   HOST_SWEEP_PENDING_MESSAGE,
@@ -886,6 +887,12 @@ it("a host child exits when its parent's lifeline closes", async () => {
   const records = join(dir, "run");
   const launcher = hostServiceLauncher({
     loginEnv: async () => ({ PATH: process.env.PATH ?? "/usr/bin:/bin" }),
+    // A Linux scope can still be populated when the lifeline closes.
+    containment: new HostContainment("linux", {
+      attach: (kind) => ({ kind, path: "/sys/fs/cgroup/test", inode: "42", device: "1" }),
+      empty: () => false,
+      release: () => {},
+    }),
     recordDir: records,
     onSpawn: (c) => {
       child = c;
