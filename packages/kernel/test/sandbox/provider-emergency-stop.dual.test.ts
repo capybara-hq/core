@@ -3,6 +3,7 @@ import type { Job } from "bullmq";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { DeviceCleanupAllowance } from "../../src/extensions/isolated/lanes.js";
 import { MaintenanceProcessor } from "../../src/runtime/maintenance.js";
 import { OPERATION_REVOKE, SandboxOperationIntents } from "../../src/sandbox/operation-intents.js";
 import type { StopTarget } from "../../src/sandbox/provider-transports/contracts.js";
@@ -153,3 +154,45 @@ it.each(["allocation", "index", "owner"])(
     }
   },
 );
+
+it("refuses another org's live route on takeover without discharging either operation", async () => {
+  const original = await debt(raw, a);
+  const other = await debt(raw, b);
+  expect(original.orgId).not.toBe(other.orgId);
+  original.bind(b, other.host);
+  await original.run(b);
+  expect(original.stop).not.toHaveBeenCalled();
+  expect(other.stop).not.toHaveBeenCalled();
+  expect(await original.state()).toEqual({ acknowledged: false, settled: false });
+  expect(await other.state()).toEqual({ acknowledged: false, settled: false });
+
+  other.bind(b);
+  await Promise.all([original.run(a), other.run(b)]);
+  expect(original.stop).toHaveBeenCalledOnce();
+  expect(other.stop).toHaveBeenCalledOnce();
+  expect(await original.state()).toEqual({ acknowledged: true, settled: true });
+  expect(await other.state()).toEqual({ acknowledged: true, settled: true });
+});
+
+it("lets a sibling recover an overdue stop when the first replica has no permit", async () => {
+  const f = await debt(raw, a);
+  f.bind(b);
+  const pool = a.app.get(DeviceCleanupAllowance);
+  const first = pool.tryAcquire();
+  const second = pool.tryAcquire();
+  try {
+    expect(first).toBeDefined();
+    expect(second).toBeDefined();
+    await f.run(a);
+    expect(f.observe).toHaveBeenCalledWith({ kind: "busy" });
+    expect(f.stop).not.toHaveBeenCalled();
+    expect(await f.state()).toEqual({ acknowledged: false, settled: false });
+    await f.run(b);
+    expect(f.stop).toHaveBeenCalledOnce();
+    expect(f.stop.mock.calls[0]?.[0].owedAtMs).toBe(f.evidence.stop_owed_at.getTime());
+    expect(await f.state()).toEqual({ acknowledged: true, settled: true });
+  } finally {
+    second?.();
+    first?.();
+  }
+});
