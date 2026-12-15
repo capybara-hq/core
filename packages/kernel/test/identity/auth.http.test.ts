@@ -543,7 +543,6 @@ describe("refresh / logout / 改密码 / 停用", () => {
           path: "/extra",
           granted_by: alice.id,
           approval_id: null,
-          expires_at: new Date(Date.now() + 3600000),
         })
         .execute();
       const target = { ...who, rootConversationId: conversationId };
@@ -567,9 +566,9 @@ describe("refresh / logout / 改密码 / 停用", () => {
         expect((await old({ method: "POST", url: "/api/v1/auth/refresh" })).statusCode).toBe(401);
         expect(reset).not.toHaveBeenCalled();
         expect(await liveDelegation(db, target)).toEqual(grant);
-        expect(await liveConversationDirectories(db, { ...target, now: new Date() })).toMatchObject(
-          [{ id: directoryId, path: "/extra" }],
-        );
+        expect(await liveConversationDirectories(db, target)).toMatchObject([
+          { id: directoryId, path: "/extra" },
+        ]);
       } finally {
         reset.mockRestore();
       }
