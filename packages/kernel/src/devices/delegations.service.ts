@@ -64,6 +64,15 @@ export class Delegations {
           .where("c.deleted_at", "is", null)
           .whereRef("c.id", "=", "device_delegations.conversation_id");
         return [
+          profile.select("c.title").as("conversationTitle"),
+          eb
+            .selectFrom("automations as t")
+            .select("t.name")
+            .where("t.org_id", "=", who.orgId)
+            .where("t.account_id", "=", who.accountId)
+            .where("t.deleted_at", "is", null)
+            .whereRef("t.id", "=", "device_delegations.task_id")
+            .as("taskTitle"),
           profile.select("c.permission_profile").as("profile"),
           profile.select("c.permission_revision").as("profileRevision"),
         ];
@@ -113,6 +122,7 @@ export class Delegations {
         scope: r.scope,
         conversationId: r.conversation_id,
         taskId: r.task_id,
+        targetTitle: r.task_id ? r.taskTitle : r.conversationTitle,
         revokedAt: r.revoked_at,
         ...(r.requiresConfirmation && { requiresConfirmation: true }),
         profile: r.profile,

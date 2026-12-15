@@ -202,29 +202,33 @@ it("a positive report grants nothing and a false ceiling cannot be raised", asyn
   expect(withdrawn.statusCode, withdrawn.body).toBe(204);
   expect((await post(consent)).statusCode).toBe(409);
 });
-it("lists a revoked historical grant without restoring authority", async () => {
-  const { taskId } = await task(accountId);
-  const id = randomUUID();
-  await sql`INSERT INTO capybara.device_delegations
+it.each(["own", "foreign"])(
+  "lists a revoked historical grant with an owner-only title (%s)",
+  async (target) => {
+    const { taskId } = await task(target === "own" ? accountId : adminId);
+    const id = randomUUID();
+    await sql`INSERT INTO capybara.device_delegations
     (id,org_id,device_id,account_id,task_id,scope,decision,revoked_at,revoked_reason)
     VALUES (${id},${orgId},${deviceId},${accountId},${taskId},'{}','{}',now(),'owner')`.execute(
-    raw,
-  );
-  const response = await owner({ method: "GET", url: url("delegations") });
-  expect(response.statusCode, response.body).toBe(200);
-  expect(response.json().delegations).toContainEqual({
-    id,
-    taskId,
-    conversationId: null,
-    profile: null,
-    profileRevision: null,
-    stopPending: false,
-    scope: {},
-    revision: 1,
-    revokedAt: expect.any(String),
-  });
-  expect(await liveDelegation(db, { orgId, deviceId, accountId, taskId })).toBeUndefined();
-});
+      raw,
+    );
+    const response = await owner({ method: "GET", url: url("delegations") });
+    expect(response.statusCode, response.body).toBe(200);
+    expect(response.json().delegations).toContainEqual({
+      id,
+      taskId,
+      targetTitle: target === "own" ? "Check" : null,
+      conversationId: null,
+      profile: null,
+      profileRevision: null,
+      stopPending: false,
+      scope: {},
+      revision: 1,
+      revokedAt: expect.any(String),
+    });
+    expect(await liveDelegation(db, { orgId, deviceId, accountId, taskId })).toBeUndefined();
+  },
+);
 
 it.each(["-1 hour", "1 hour"])(
   "requires a new identity after a dated task grant (%s)",
