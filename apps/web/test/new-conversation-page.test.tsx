@@ -206,7 +206,7 @@ describe("the new conversation page (agent profile design §4)", () => {
     const bar = container.querySelector('[data-part="composer-bar"]') as HTMLElement;
     expect(bar.contains(quick())).toBe(true);
     const parts = [...bar.children].map((e) => e.getAttribute("data-part"));
-    expect(quick().parentElement?.getAttribute("data-part")).toBe("composer-extras");
+    expect(quick()?.parentElement?.getAttribute("data-part")).toBe("composer-extras");
     expect(parts.indexOf("composer-pickers")).toBeGreaterThan(parts.indexOf("composer-extras"));
     expect(await titles(userEvent.setup())).toEqual(["Plan", "Review", "Draft", "Polish", "Ship"]);
     // the composer has no agent picker; the model picker stays
