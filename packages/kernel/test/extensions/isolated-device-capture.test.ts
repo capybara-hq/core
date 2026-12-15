@@ -167,8 +167,7 @@ it.each(["delete", "extra", "value"])(
   },
 );
 
-// Enqueued at 1999999984900, sent at 1999999985000. Charge 100 ms against
-// 15100 ms (20100 for refresh). The network lease has 15000 ms left on send.
+// The command keeps its RPC timeout. Only the network lease carries a transport bound.
 const localExec = {
   deviceId: "d7",
   expectedConnectionId: "8b5ba645-21fa-4528-9456-f2377cbe0349",
@@ -177,7 +176,6 @@ const localExec = {
     type: "req",
     id: "r5",
     deadlineMs: 10000,
-    transportBoundMs: 5000,
     body: {
       op: "exec",
       args: {
@@ -189,21 +187,47 @@ const localExec = {
         tag: "01d1a949-e568-7000-8000-000000000007",
         actor: { accountId: "a7", conversationId: "conv7", runId: "run7" },
         rules: { writeRoots: ["/workspace"], privateHosts: [], publicNetwork: "open" },
-        deadline: { lineageId: "l7", revision: 1, remainingMs: 15000, expiresAt: 2000000000000 },
+        authoritySource: "auto",
       },
     },
   },
 };
-it("pins the gateway transport bound after queue time", () => {
+it("pins the command source and RPC timeout", () => {
   const endpoint = capture("local", ["exec"]);
   expect(endpoint.receive(localExec)).toMatchObject({ id: "r5" });
   endpoint.done();
 });
-it("rejects a 50 ms final send bound", () => {
-  const frame = { ...localExec.frame, transportBoundMs: 50 };
+it("rejects a transport bound on an owner command", () => {
+  const frame = { ...localExec.frame, transportBoundMs: 5000 };
   expect(() => capture("local", ["exec"]).receive({ ...localExec, frame })).toThrow(
     "Request mismatch",
   );
+});
+
+it("requires the full five-second transport bound on a network lease", () => {
+  const frame = {
+    type: "req",
+    id: "r24",
+    deadlineMs: 10000,
+    transportBoundMs: 5000,
+    body: {
+      op: "service.network",
+      service: "demo.echo",
+      epoch: "e7",
+      revision: 2,
+      expiresAt: 2000000000000,
+      scopes: [],
+    },
+  };
+  const endpoint = capture("local", ["network"]);
+  endpoint.receive({ ...localExec, frame });
+  endpoint.done();
+  expect(() =>
+    capture("local", ["network"]).receive({
+      ...localExec,
+      frame: { ...frame, transportBoundMs: 50 },
+    }),
+  ).toThrow("Request mismatch");
 });
 
 const secrets = {

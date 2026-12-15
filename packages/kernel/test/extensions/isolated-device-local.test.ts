@@ -78,7 +78,7 @@ const req = {
   tag: "01d1a949-e568-7000-8000-000000000007",
   actor,
   rules,
-  deadline,
+  authoritySource: "auto",
 };
 const tree = { service: "local-agents.agents", placementId: "p7", treeId: "t7" };
 const stop = { service: tree.service, placementId: "p7", machineId };
@@ -101,7 +101,6 @@ const admission = {
   mode: "read-only",
   modeDigest: "1f02e8ecd58f89c06ff6ebac4885947bbace17e3da81851df5bd9d9df23b097e",
   action: { kind: "launch", messageId: "m7" },
-  deadline,
 };
 
 it("pins the local admission digest to the SDK mapping for Codex read-only mode", () => {
@@ -153,18 +152,6 @@ const cases = [
   ["scan", "scan", 14, { h, base: "/workspace" }],
   ["lowerCeiling", "lowerCeiling", 15, { device, lower }],
   ["stopTree", "stopTree", 16, { h, tree }],
-  [
-    "refreshDeadline",
-    "refreshDeadline",
-    17,
-    {
-      h,
-      refresh: {
-        work: { tag },
-        deadline: { ...deadline, revision: 2, expiresAt: 2000000005000, remainingMs: 20100 },
-      },
-    },
-  ],
   ["ensure", "ensureService", 18, { h, spec: { ...spec, env: req.env }, rules: baseline }],
   [
     "ensureHost",
@@ -196,7 +183,7 @@ const cases = [
         service: name,
         epoch: "e7",
         revision: 2,
-        expiresAt: deadline.expiresAt,
+        expiresAt: 2000000000000,
         scopes: [],
       },
     },
@@ -299,6 +286,18 @@ it.each(cases)("sends only the admitted %s exchange", async (key, method, id, ar
   }
 });
 
+it.each(
+  cases.filter(([key]) => key === "exec" || key === "secretExec" || key === "backgroundStart"),
+)("refuses an aborted %s before sending or resolving secrets", async (key, method, id, args) => {
+  const { call, options, send } = setup(method, args, id);
+  const secretEnv = vi.fn(() => ({ DEMO_KEY: "synthetic-only" }));
+  const transport = prepareLocal(call, { ...options, ...(key === "secretExec" && { secretEnv }) });
+  call.dispose();
+  await expect(transport.dispatch(call, transport.step)).rejects.toBeDefined();
+  expect(send).not.toHaveBeenCalled();
+  expect(secretEnv).not.toHaveBeenCalled();
+});
+
 it("rejects every extra child field and substituted reference before sending", async () => {
   const { call, options, send } = setup();
   try {
@@ -322,6 +321,7 @@ it("rejects every extra child field and substituted reference before sending", a
       "background",
       "placement",
       "deadline",
+      "authoritySource",
       "maxOutputBytes",
       "reason",
       "connection",
@@ -797,6 +797,7 @@ it("checks the final envelope including secret environment and refuses undeclare
   const { call, options, send } = setup();
   try {
     expect(() => prepareLocal(call, { ...options, protocol: "" })).toThrow();
+    expect(() => prepareLocal(call, { ...options, protocol: "capybara-device/9" })).toThrow();
     const t = prepareLocal(call, {
       ...options,
       secretEnv: () => ({ DEMO_KEY: "x".repeat(65536) }),
@@ -917,7 +918,7 @@ it("retains the original service admission across a suspended authorization", as
     await entered.promise;
     original.admission.action.messageId = "changed";
     original.admission.treeId = "other";
-    original.admission.deadline.remainingMs = 1;
+    original.admission.initiator = "person";
     original.body.fill(0);
     release.open();
     await result;
