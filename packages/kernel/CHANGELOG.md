@@ -1,5 +1,33 @@
 # @capybara-hq/kernel
 
+## 0.1.0-rc.190
+
+### Patch Changes
+
+- 9e00611: Recover verified device command stops independently of provider availability in the isolated
+  device test harness. Production provider admission remains unchanged.
+- d3d81ca: Add migration 0282 for durable cloud device cleanup obligations and retained credential versions. Expire unresolved orphan candidates 30 days after abandonment. Cloud creation and recovery remain disabled.
+- cc1e8a6: Keep owner device grants and conversation directories active until withdrawn. Require device protocol 10 and drain outstanding stops before new dispatch. Drain timed grants before upgrading the kernel.
+  
+  **Do not deploy these images.** They still pin the protocol 9 provider `device-local` 0.1.0-rc.31. This release carries the protocol 10 SDK. Deploy only the following release that pins the matching protocol 10 providers.
+- c219937: Bind isolated device fixture callbacks to one authenticated invocation and keep environment credentials and secure stdin on the host.
+- 37bf94e: Bound isolated device transfers with single-use byte credits and release pending buffers when an invocation ends.
+- 566ccc2: Add internal Docker request builders and scoped stop verification for isolated device providers. Keep provider activation disabled.
+- 5728ea9: Prepare device grant and directory storage for future untimed decisions. Existing writers still require an expiration.
+- 8f0a19b: Bind isolated E2B requests and stop verification to the original host allocation and authenticated route. Production dispatch remains disabled.
+- 280b42c: Constrain isolated device-local requests and callbacks to the authenticated gateway connection. Verify stop receipts against the original enrollment and target before returning evidence.
+- 83f61b7: Add reviewed mode tiers and native mappings for Claude, Codex, Antigravity, Copilot, Qwen and Kimi. Local agent admissions now require a mode digest. Upgrade the kernel, device and local-agents daemon together.
+- 01dba97: Save device access and conversation permissions together when the owner confirms automatic mode. Reject stale decisions and show pending stops after access is withdrawn.
+- 0626fa2: Refuse admission for an extension and organization with a malformed stored capacity override. Log and count invalid reads and allow a super admin to repair the row with a complete dedicated override.
+  
+  Isolated calls now receive a retryable overload if the organization capacity lookup fails or takes 200 ms. The read failure counter uses only plugin and reason labels.
+- 3b1ae83: Withdraw device grants and directories when their target or policy changes. Block provider re-enablement until each organization finishes cleanup.
+  
+  Migration 0281 records each withdrawal generation and its progress so another worker can resume an interrupted page.
+- Updated dependencies [a4d08b9]
+- Updated dependencies [83f61b7]
+  - @capybara-hq/plugin-sdk@0.1.0-rc.134
+
 ## 0.1.0-rc.189
 
 ### Patch Changes
