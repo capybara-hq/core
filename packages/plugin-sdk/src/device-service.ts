@@ -412,6 +412,8 @@ export const DEVICE_SERVICE_EVENT_MAX_BODY = 256 * 1024;
  * mirrored events as untrusted. Reject any initiator or admission supplied there.
  */
 export interface ServiceAdmission extends TreeStop, TargetLaunch {
+  /** SHA-256 of the canonical native mapping. The daemon checks its actual mapping. */
+  modeDigest: string;
   service: "local-agents.agents";
   orgId: string;
   accountId: string;
@@ -492,6 +494,7 @@ export function parseServiceAdmission(value: unknown): ServiceAdmission {
       "initiator",
       "agent",
       "mode",
+      "modeDigest",
       "root",
       "cwd",
       "deadline",
@@ -500,6 +503,8 @@ export function parseServiceAdmission(value: unknown): ServiceAdmission {
     "admission",
   );
   const { service, placementId, treeId, initiator } = o;
+  if (typeof o.modeDigest !== "string" || !/^[a-f0-9]{64}$/.test(o.modeDigest))
+    throw new TypeError("Invalid modeDigest");
   if (service !== "local-agents.agents") throw new TypeError("Unknown admission service");
   if (initiator !== "person" && initiator !== "agent") throw new TypeError("Unknown initiator");
   if (initiator === "agent" && o.deadline === undefined)
@@ -509,6 +514,7 @@ export function parseServiceAdmission(value: unknown): ServiceAdmission {
   return Object.freeze({
     ...parseTreeStop({ service, placementId, treeId }),
     service,
+    modeDigest: o.modeDigest,
     ...parseTargetLaunch({ agent: o.agent, mode: o.mode }),
     orgId: controlId(o.orgId, "orgId"),
     accountId: controlId(o.accountId, "accountId"),

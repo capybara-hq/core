@@ -1,11 +1,16 @@
+import { createHash } from "node:crypto";
 import { describe, expect, expectTypeOf, it } from "vitest";
 import {
+  assertLocalAgentSpecs,
   CONVERSATION_TARGET_EXTENSION_POINT,
   type ConversationTarget,
   type ConversationTargetResult,
+  canonicalLocalAgentMode,
   EXTERNAL_EVENT_LIMITS,
   type ExternalEvent,
+  localAgentModeDigest,
   localAgentModePolicy,
+  localAgentSpecs,
   parseConversationTargetResult,
   parseExternalEvents,
   parsePendingAnswer,
@@ -369,27 +374,156 @@ describe("terminal tree handoff", () => {
 
 describe("local agent admission policy", () => {
   const modes = [
-    ["claude", "manual", "bypassPermissions", ["acceptEdits", "auto", "plan"]],
-    ["codex", "read-only", "full-access", ["default", "untrusted"]],
-    ["agy", "default", "yolo", ["accept-edits", "auto", "plan"]],
+    [
+      "claude",
+      "manual",
+      "bypassPermissions",
+      {
+        manual: "ask",
+        plan: "read-only",
+        acceptEdits: "edits",
+        auto: "auto",
+        bypassPermissions: "full",
+      },
+    ],
+    [
+      "codex",
+      "read-only",
+      "full-access",
+      { "read-only": "read-only", untrusted: "ask", default: "edits", "full-access": "full" },
+    ],
+    [
+      "agy",
+      "default",
+      "yolo",
+      { default: "ask", plan: "read-only", "accept-edits": "edits", auto: "auto", yolo: "full" },
+    ],
+    ["copilot", "default", "allow-all", { default: "ask", plan: "read-only", "allow-all": "full" }],
+    [
+      "qwen",
+      "default",
+      "yolo",
+      { default: "ask", plan: "read-only", "auto-edit": "edits", auto: "auto", yolo: "full" },
+    ],
+    ["kimi", "default", "auto", { default: "ask", plan: "read-only", yolo: "auto", auto: "full" }],
   ] as const;
 
-  it("defaults direct people to the driver default and agents to the reviewed elevated mode", () => {
-    for (const [agent, person, elevated, others] of modes) {
+  it("uses the reviewed tier, defaults and exact mode for both initiators", () => {
+    const specs = localAgentSpecs();
+    expect(specs).toHaveLength(modes.length);
+    assertLocalAgentSpecs(specs);
+    for (const [agent, person, full, tiers] of modes) {
+      const spec = specs.find((s) => s.kind === agent);
+      expect(spec?.modes).toHaveLength(Object.keys(tiers).length);
       expect(localAgentModePolicy(agent, "person").mode).toBe(person);
-      expect(localAgentModePolicy(agent, "agent").mode).toBe(elevated);
-      for (const mode of [person, elevated, ...others]) {
+      expect(localAgentModePolicy(agent, "agent").mode).toBe(full);
+      for (const [mode, tier] of Object.entries(tiers)) {
         expect(parseTargetLaunch({ agent, mode })).toEqual({ agent, mode });
         for (const initiator of ["agent", "person"] as const)
           expect(localAgentModePolicy(agent, initiator, mode)).toEqual({
             agent,
             mode,
-            elevated: mode === elevated,
+            tier,
+            elevated: tier === "full",
+            mayAsk: tier !== "full",
             requiresGrant: initiator === "agent",
-            requiresOwnerReview: initiator === "person" && mode === elevated,
+            requiresOwnerReview: initiator === "person" && tier === "full",
           });
       }
     }
+  });
+
+  it("never substitutes a stronger or cross-tool mode", () => {
+    for (const mode of ["yolo", "auto", "autopilot", ""]) {
+      for (const who of ["person", "agent"] as const)
+        expect(() => localAgentModePolicy("copilot", who, mode)).toThrow(TypeError);
+      expect(() => parseTargetLaunch({ agent: "copilot", mode })).toThrow(TypeError);
+      expect(() => localAgentModeDigest("copilot", mode)).toThrow(TypeError);
+    }
+  });
+
+  const ask = {
+    id: "default",
+    tier: "ask",
+    native: { launchArgs: [], sessionMode: "default" },
+  } as const;
+  const full = {
+    id: "auto",
+    tier: "full",
+    native: { launchArgs: [], sessionMode: "auto" },
+  } as const;
+  const fixture = {
+    kind: "kimi",
+    personDefault: "default",
+    modes: [ask, { ...full, tier: "auto" }],
+  } as const;
+
+  it("requires an explicit agent choice without a full mode", () => {
+    const resolve = assertLocalAgentSpecs([fixture]);
+    expect(() => resolve("kimi", "agent")).toThrow(
+      "Choose a mode for agent work on this local agent",
+    );
+    for (const { id } of fixture.modes) expect(resolve("kimi", "agent", id).mode).toBe(id);
+  });
+
+  it("rejects violations of each mode table invariant", () => {
+    for (const broken of [
+      { modes: [ask, ask] },
+      { modes: [ask, { ...full, id: "bad id" as "auto", tier: "auto" }] },
+      { personDefault: "missing" },
+      { personDefault: "auto" },
+      { modes: [ask, full] },
+      { agentDefault: "auto" },
+      { modes: [ask, full], agentDefault: "default" },
+      { modes: [] },
+      ...[
+        { launchArgs: [] },
+        { launchArgs: ["acp"] },
+        { launchArgs: [], settings: {} },
+        { launchArgs: [], sessionMode: "" },
+      ].map((native) => ({ modes: [{ ...ask, native }] })),
+    ] as const)
+      expect(() => assertLocalAgentSpecs([{ ...fixture, ...broken }])).toThrow(TypeError);
+  });
+
+  it("freezes the entire reviewed mapping and hashes only canonical native JSON", () => {
+    function frozen(value: unknown) {
+      if (value && typeof value === "object") {
+        expect(Object.isFrozen(value)).toBe(true);
+        for (const child of Object.values(value)) frozen(child);
+      }
+    }
+    frozen(localAgentSpecs());
+    for (const spec of localAgentSpecs())
+      for (const { id, native } of spec.modes)
+        expect(localAgentModeDigest(spec.kind, id)).toBe(
+          createHash("sha256").update(canonicalLocalAgentMode(native)).digest("hex"),
+        );
+    const settings = { sandbox: "workspace-write", approvalPolicy: "on-request" };
+    const json = canonicalLocalAgentMode({ settings, launchArgs: [] });
+    expect(json).toBe(
+      '{"launchArgs":[],"settings":{"approvalPolicy":"on-request","sandbox":"workspace-write"}}',
+    );
+    expect(localAgentModeDigest("codex", "default")).toBe(
+      createHash("sha256").update(json).digest("hex"),
+    );
+    expect(
+      canonicalLocalAgentMode({
+        launchArgs: [],
+        settings: { approvalPolicy: "on-request", sandbox: "workspace-write" },
+      }),
+    ).toBe(json);
+    const native = { launchArgs: ["a", "b"], sessionMode: "default", settings };
+    const digest = (value: typeof native) =>
+      createHash("sha256").update(canonicalLocalAgentMode(value)).digest("hex");
+    for (const change of [
+      { launchArgs: ["b", "a"] },
+      { launchArgs: ["c", "b"] },
+      { launchArgs: ["a", "c"] },
+      { sessionMode: "plan" },
+      { settings: { ...settings, sandbox: "read-only" } },
+    ])
+      expect(digest({ ...native, ...change })).not.toBe(digest(native));
   });
 
   it("rejects unknown pairs and caller-supplied authority", () => {

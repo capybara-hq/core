@@ -159,6 +159,9 @@ export function asCode(s: string): string;
 export function assertDeviceProviderDeclarations(d: unknown): DeviceProviderDeclarations;
 
 // @public
+export function assertLocalAgentSpecs(table: readonly LocalAgentSpec[]): typeof localAgentModePolicy;
+
+// @public
 export function assertValidDeclarations(plugin: string, decl: ModelParameter[]): void;
 
 // @public
@@ -323,6 +326,9 @@ export interface CacheWriteByTtl {
 
 // @public
 export function canonicalHost(host: string): string;
+
+// @public
+export function canonicalLocalAgentMode(native: LocalAgentModeSpec["native"]): string;
 
 // @public
 export function canonicalThemeValue(group: "color" | "shadow", value: unknown): string | undefined;
@@ -3950,20 +3956,50 @@ export function lintPermissionPurposes(input: PermissionKeyInput, inline?: Reado
 export const LOCAL_AGENT_PLACEMENT_TREE_LIMIT = 4096;
 
 // @public
-export type LocalAgentKind = "claude" | "codex" | "agy";
+export type LocalAgentKind = "claude" | "codex" | "agy" | "copilot" | "qwen" | "kimi";
 
 // @public
-export type LocalAgentMode = "manual" | "acceptEdits" | "auto" | "plan" | "bypassPermissions" | "default" | "untrusted" | "read-only" | "full-access" | "accept-edits" | "yolo";
+export type LocalAgentMode = "manual" | "acceptEdits" | "auto" | "plan" | "bypassPermissions" | "default" | "untrusted" | "read-only" | "full-access" | "accept-edits" | "yolo" | "allow-all" | "auto-edit";
+
+// @public
+export function localAgentModeDigest(kind: string, mode: string): string;
 
 // @public
 export interface LocalAgentModePolicy extends TargetLaunch {
     elevated: boolean;
+    mayAsk: boolean;
     requiresGrant: boolean;
     requiresOwnerReview: boolean;
+    tier: LocalAgentTier;
 }
 
 // @public
 export function localAgentModePolicy(agent: string, initiator: "person" | "agent", mode?: string): LocalAgentModePolicy;
+
+// @public
+export interface LocalAgentModeSpec {
+    readonly id: LocalAgentMode;
+    readonly native: {
+        readonly launchArgs: readonly string[];
+        readonly sessionMode?: string;
+        readonly settings?: Readonly<Record<string, string>>;
+    };
+    readonly tier: LocalAgentTier;
+}
+
+// @public
+export interface LocalAgentSpec {
+    readonly agentDefault?: string;
+    readonly kind: LocalAgentKind;
+    readonly modes: readonly LocalAgentModeSpec[];
+    readonly personDefault: string;
+}
+
+// @public
+export function localAgentSpecs(): readonly LocalAgentSpec[];
+
+// @public
+export type LocalAgentTier = "read-only" | "ask" | "edits" | "auto" | "full";
 
 // @public
 export type Locale = "zh" | "en";
@@ -6181,6 +6217,7 @@ export interface ServiceAdmission extends TreeStop, TargetLaunch {
     deadline?: Deadline;
     deviceId: string;
     initiator: "person" | "agent";
+    modeDigest: string;
     orgId: string;
     root: string;
     service: "local-agents.agents";

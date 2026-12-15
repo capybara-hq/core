@@ -42,6 +42,22 @@ For local agents, use `TargetOption.launch` for an agent and mode. Check the pai
 approving a fresh launch. Every agent turn needs a current grant for the live tree, even
 in a non-elevated mode. The kernel derives the initiator. Never supply it in request JSON.
 
+Read `localAgentSpecs()` for the reviewed modes of Claude, Codex, Antigravity, Copilot,
+Qwen and Kimi. People and agents can select the same modes. An agent's live grant must
+cover the exact kind, mode and root. Never substitute an unsupported mode or raise the
+granted tier. People default to a read-only or asking mode. Agents default to the full
+mode only if granted, and need an explicit choice on tools without one.
+
+The tiers in increasing order are `read-only` (planning and reading), `ask` (confirm
+writes and commands), `edits` (working-directory edits), `auto` (conditional approval)
+and `full` (no prompts). Tell the owner that work below `full` “may need your confirmation”.
+Only a person's `full` launch needs elevated owner review. Check behavior by tier, since
+Kimi's `yolo` is `auto` and its `auto` is `full`.
+
+Compare the SHA-256 of `canonicalLocalAgentMode(native)` for the actual mapping with
+`ServiceAdmission.modeDigest` before launch. A new kind or mode requires a reviewed SDK
+change with vendor documentation and real-machine evidence for its tier.
+
 Check `device.restartingHostServices.includes("agents")` on the result of
 `ctx.deviceAccess.personalDevices`. It lists only your declared host services by bare
 name from the seal until replacement readiness, even while offline. It is empty during

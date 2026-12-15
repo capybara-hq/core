@@ -1592,6 +1592,7 @@ it.each(["expire", "retry", "short", "withdraw", "abort"])(
           initiator: "agent",
           agent: "claude",
           mode: "auto",
+          modeDigest: "a".repeat(64),
           orgId: "org",
           accountId: "owner",
           deviceId: "device",
