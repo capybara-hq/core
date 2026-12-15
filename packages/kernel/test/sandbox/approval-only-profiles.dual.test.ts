@@ -352,7 +352,12 @@ async function permissions(s: Scene, conv: string): Promise<PermissionsBody> {
 }
 
 /** Changes the profile through replica B's owner API (Full access with the displayed consent). */
-async function setProfile(s: Scene, conv: string, profile: Profile): Promise<PermissionsBody> {
+async function setProfile(
+  s: Scene,
+  conv: string,
+  profile: Profile,
+  d?: LocalDevice,
+): Promise<PermissionsBody> {
   const view = await permissions(s, conv);
   const res = await ownerB({
     method: "PATCH",
@@ -360,6 +365,9 @@ async function setProfile(s: Scene, conv: string, profile: Profile): Promise<Per
     payload: {
       profile,
       expectedRevision: view.revision,
+      ...(d && {
+        deviceGrant: { ...d.enrollment, ceilingRevision: 1, expectedRevision: 0, scope: {} },
+      }),
       ...(profile === "full-access" && view.scopeRevision !== null
         ? { consentScopeRevision: view.scopeRevision }
         : {}),
@@ -471,21 +479,6 @@ const autoGrantAudits = (deviceId: string) =>
     .execute();
 
 const rulesOf = (req: KernelReq) => (req.args as { rules: OperationRules }).rules;
-async function grantNarrowDelegation(s: Scene, d: LocalDevice, conversationId: string) {
-  const res = await ownerB({
-    method: "POST",
-    url: `/api/v1/orgs/${s.orgId}/devices/${d.deviceId}/delegations`,
-    payload: {
-      ...d.enrollment,
-      ceilingRevision: 1,
-      expectedRevision: 0,
-      conversationId,
-      expiresAt: Date.now() + 3600000,
-      kinds: [],
-    },
-  });
-  expect(res.statusCode, res.body).toBe(201);
-}
 const commandOf = (req: KernelReq) => String((req.args as { command?: unknown }).command);
 
 /** One call per crossing kind (approval-only profiles design, "Profiles" table). */
@@ -558,8 +551,7 @@ describe("profile × crossing on a dial-in device: approvals through replica B, 
     expect(bound.payload.isError, bound.payload.content).toBe(false);
     expect((await permissions(s, conv)).profile).toBe("request-approval");
     if (profile !== "request-approval") {
-      await grantNarrowDelegation(s, d, conv);
-      await setProfile(s, conv, profile);
+      await setProfile(s, conv, profile, d);
     }
     reviewModelAnswers("allow");
     const crossings = CROSSINGS(profile);
@@ -631,8 +623,7 @@ describe("profile × crossing on a dial-in device: approvals through replica B, 
     const d = await localDevice(s, { network: "open" });
     const conv = await conversation(s, d.deviceId);
     await call(s, conv, "Bash", { command: "echo bound", description: "Bind" }, 1);
-    await grantNarrowDelegation(s, d, conv);
-    await setProfile(s, conv, "full-access");
+    await setProfile(s, conv, "full-access", d);
     reviewModelAnswers("allow");
     const input = {
       command: "gh auth token",
@@ -678,8 +669,7 @@ describe("a profile change while a card waits", () => {
       30_000,
       "the run waiting on the card",
     );
-    await grantNarrowDelegation(s, d, conv);
-    await setProfile(s, conv, "full-access");
+    await setProfile(s, conv, "full-access", d);
     const replacement = await pendingAsk(conv);
     expect(replacement.id).not.toBe(ask.id);
     const r = await approveThrough(s, conv, replacement.id, 1);
@@ -733,8 +723,7 @@ describe("org ceilings leave a device with an owner alone", () => {
     const d = await localDevice(s, { network: "open" });
     const conv = await conversation(s, d.deviceId);
     await call(s, conv, "Bash", { command: "echo bound", description: "Bind" }, 1);
-    await grantNarrowDelegation(s, d, conv);
-    await setProfile(s, conv, "full-access");
+    await setProfile(s, conv, "full-access", d);
     const input = {
       command: "sleep 301",
       description: "Serve",
@@ -1044,8 +1033,7 @@ describe("Full access chosen before a device's first start", () => {
     const s = await scene();
     const d = await localDevice(s, { network: "open" });
     const conv = await conversation(s, d.deviceId);
-    await grantNarrowDelegation(s, d, conv);
-    await setProfile(s, conv, "full-access");
+    await setProfile(s, conv, "full-access", d);
     const first = await call(s, conv, "Bash", { command: "echo first", description: "Run" }, 1);
     expect(first.payload.isError, first.payload.content).toBe(false);
     expect((await permissions(s, conv)).profile).toBe("full-access");

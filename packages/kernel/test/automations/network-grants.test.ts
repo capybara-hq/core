@@ -442,7 +442,7 @@ const networkAsks = (conversationId: string) =>
 async function delegateTask(s: Setup, taskId: string, hosts: string[] = []) {
   const task = await db
     .selectFrom("automations")
-    .select("updated_at")
+    .select(["updated_at", "device_grant_revision"])
     .where("id", "=", taskId)
     .executeTakeFirstOrThrow();
   const url = `/api/v1/orgs/${orgId}/devices/${s.deviceId}/delegations`;
@@ -451,6 +451,7 @@ async function delegateTask(s: Setup, taskId: string, hosts: string[] = []) {
     expectedRevision: 0,
     taskId,
     taskUpdatedAt: task.updated_at.toISOString(),
+    expectedTaskRevision: task.device_grant_revision,
     expiresAt: Date.now() + 3600000,
     kinds: hosts.length ? ["private-host"] : [],
     hosts,

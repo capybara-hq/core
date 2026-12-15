@@ -1010,13 +1010,14 @@ it("system reset reaches scheduled child without lending interactive call author
   if (!enrollment) throw new Error("Missing device enrollment");
   const task = await f.db
     .selectFrom("automations")
-    .select("updated_at")
+    .select(["updated_at", "device_grant_revision"])
     .where("id", "=", taskId)
     .executeTakeFirstOrThrow();
   await withOrgScope(f.orgId, () =>
     a.app.get(Delegations).grant(f, {
       taskId,
       taskUpdatedAt: task.updated_at.toISOString(),
+      expectedTaskRevision: task.device_grant_revision,
       expectedRevision: 0,
       machineId: enrollment.machineId,
       epoch: enrollment.ceiling.epoch,

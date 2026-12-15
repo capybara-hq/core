@@ -15,6 +15,7 @@ import type {
 /** What a caller supplies to create a task; the counters, pause fields and timestamps default. */
 export type AutomationInsert = Omit<
   Automation,
+  | "deviceGrantRevision"
   | "pauseReason"
   | "pausedBy"
   | "consecutiveFailures"
@@ -32,7 +33,10 @@ export type AutomationInsert = Omit<
 
 /** The fields a task update may change (`updated_at` is always refreshed). */
 export type AutomationPatch = Partial<
-  Omit<Automation, "id" | "orgId" | "accountId" | "origin" | "createdAt" | "updatedAt">
+  Omit<
+    Automation,
+    "deviceGrantRevision" | "id" | "orgId" | "accountId" | "origin" | "createdAt" | "updatedAt"
+  >
 >;
 
 /** The fields of a task run insert either kind of run has; it starts `pending`. */
@@ -94,6 +98,7 @@ const toTask = (r: Selectable<AutomationsTable>): Automation => ({
   model: r.model,
   effort: r.effort,
   deviceId: r.device_id,
+  deviceGrantRevision: r.device_grant_revision,
   unattendedAsk: r.unattended_ask,
   origin: r.origin,
   status: r.status,

@@ -152,6 +152,7 @@ async function task(ownerId: string) {
     ...enrollment,
     taskId: row.id,
     taskUpdatedAt: row.updated_at.toISOString(),
+    expectedTaskRevision: row.device_grant_revision,
     expectedRevision: 0,
     kinds: ["private-host"],
     hosts: ["db.test:5432"],
@@ -222,12 +223,27 @@ it("checks the task owner and revision and serializes competing renewals", async
   expect((await post({ ...payload, taskUpdatedAt: new Date(0).toISOString() })).statusCode).toBe(
     409,
   );
+  const taskView = await owner({
+    method: "GET",
+    url: `/api/v1/orgs/${orgId}/automations/${payload.taskId}`,
+  });
+  expect(taskView.json()).toMatchObject({ task: { deviceGrantRevision: 1 } });
+  expect((await post({ ...payload, expectedTaskRevision: 2 })).statusCode).toBe(409);
   const accepted = await post(payload);
   expect(accepted.statusCode, accepted.body).toBe(201);
   const {
     delegation: { id },
   } = accepted.json();
-  const renew = { ...payload, expectedRevision: 1, expiresAt: payload.expiresAt + 1000 };
+  const duplicate = await post({ ...payload, expectedRevision: 1 });
+  expect(duplicate.json()).toMatchObject({
+    delegation: { id, revision: 1, scope: { taskRevision: 1 } },
+  });
+  const renew = {
+    ...payload,
+    hosts: ["new.test:5432"],
+    expectedRevision: 1,
+    expiresAt: payload.expiresAt + 1000,
+  };
   const results = await Promise.all([post(renew), post(renew)]);
   expect(results.map((r) => r.statusCode).sort()).toEqual([201, 409]);
   expect(results.find((r) => r.statusCode === 201)?.json()).toMatchObject({
@@ -256,30 +272,109 @@ it("invalidates an outstanding renewal when the conversation switches back to as
  VALUES(${conversationId},${orgId},${accountId},${agentId},${deviceId},'approve-for-me')`.execute(
     raw,
   );
-  const grant = (expectedRevision: number) =>
+  const grant = (expectedRevision: number, expectedProfileRevision = expectedRevision) =>
     owner({
       method: "POST",
       url: url("delegations"),
       payload: {
         ...enrollment,
         conversationId,
+        profile: "approve-for-me",
+        expectedProfileRevision,
         expectedRevision,
         kinds: [],
         expiresAt: Date.now() + 600000,
       },
     });
+  expect((await grant(0, 2)).statusCode).toBe(409);
   const prior = await grant(0);
   expect(prior.statusCode, prior.body).toBe(201);
+  const binding = randomUUID();
+  await db
+    .insertInto("device_work_bindings")
+    .values({
+      id: binding,
+      org_id: orgId,
+      device_id: deviceId,
+      account_id: accountId,
+      conversation_id: randomUUID(),
+      machine_id: machineId,
+      epoch,
+      instance_id: "i",
+      placement_id: randomUUID(),
+      service: "test.worker",
+      tree_id: randomUUID(),
+      required_scope: "{}",
+      status: "running",
+    })
+    .execute();
+  await db
+    .insertInto("device_work_dependencies")
+    .values({
+      org_id: orgId,
+      binding_id: binding,
+      authority_kind: "delegation",
+      authority_id: prior.json().delegation.id,
+      revision: 1,
+      required_scope: "{}",
+    })
+    .execute();
+  const pending = async () =>
+    (await owner({ method: "GET", url: url("delegations") }))
+      .json()
+      .delegations.find((d: { conversationId: string }) => d.conversationId === conversationId);
+  expect(await pending()).toMatchObject({ stopPending: false });
+  await db
+    .updateTable("device_machines")
+    .set({ consent_revision: 2 })
+    .where("org_id", "=", orgId)
+    .where("id", "=", machineId)
+    .execute();
   const patch = await owner({
     method: "PATCH",
     url: "/api/v1/orgs/" + orgId + "/conversations/" + conversationId + "/permissions",
-    payload: { profile: "request-approval", expectedRevision: 0 },
+    payload: {
+      profile: "request-approval",
+      expectedRevision: 1,
+      deviceGrant: { ...enrollment, expectedRevision: 1, scope: {} },
+    },
   });
+  await db
+    .updateTable("device_machines")
+    .set({ consent_revision: 1 })
+    .where("org_id", "=", orgId)
+    .where("id", "=", machineId)
+    .execute();
   expect(patch.statusCode, patch.body).toBe(200);
+  expect(await pending()).toMatchObject({ stopPending: true, revokedAt: expect.any(String) });
   expect((await grant(1)).statusCode).toBe(409);
   const renewed = await grant(2);
   expect(renewed.statusCode, renewed.body).toBe(201);
   expect(renewed.json().delegation.id).not.toBe(prior.json().delegation.id);
+  expect(await pending()).toMatchObject({ stopPending: true, revokedAt: null });
+  await db
+    .updateTable("device_work_bindings")
+    .set({ status: "stopped", stopped_at: new Date() })
+    .where("org_id", "=", orgId)
+    .where("id", "=", binding)
+    .execute();
+  expect(await pending()).toMatchObject({ stopPending: false });
+  const revoke = (expectedProfileRevision: number) =>
+    owner({
+      method: "DELETE",
+      url: url(`delegations/${renewed.json().delegation.id}`),
+      payload: { expectedRevision: 3, expectedProfileRevision },
+    });
+  expect((await revoke(2)).statusCode).toBe(409);
+  expect((await revoke(3)).statusCode).toBe(204);
+  expect(
+    await db
+      .selectFrom("conversations")
+      .select(["permission_profile", "permission_revision"])
+      .where("org_id", "=", orgId)
+      .where("id", "=", conversationId)
+      .executeTakeFirst(),
+  ).toEqual({ permission_profile: "request-approval", permission_revision: 4 });
 });
 it("a real trial approval invalidates the device opt-in for the next unattended run", async () => {
   const payload = await task(accountId),

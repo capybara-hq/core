@@ -192,7 +192,11 @@ async function permissions(conv: string): Promise<PermissionsBody> {
 }
 
 /** Changes the profile through replica B's owner API (Full access with the displayed consent). */
-async function setProfile(conv: string, profile: Profile): Promise<PermissionsBody> {
+async function setProfile(
+  conv: string,
+  profile: Profile,
+  enrollment?: object,
+): Promise<PermissionsBody> {
   const view = await permissions(conv);
   const res = await ownerB({
     method: "PATCH",
@@ -200,6 +204,7 @@ async function setProfile(conv: string, profile: Profile): Promise<PermissionsBo
     payload: {
       profile,
       expectedRevision: view.revision,
+      ...(enrollment && { deviceGrant: { ...enrollment, expectedRevision: 0, scope: {} } }),
       ...(profile === "full-access" && view.scopeRevision !== null
         ? { consentScopeRevision: view.scopeRevision }
         : {}),
@@ -631,25 +636,13 @@ describe("a dial-in device's project outside its fixed workspace", () => {
       [`${PROJECT}/README.md`, "hello app\n"],
       [`${NOTES}/todo.txt`, "buy milk\n"],
     ]);
-    const { machine, conv, enrollment, deviceId } = await homeProject(
+    const { machine, conv, enrollment } = await homeProject(
       `Laptop off ${profile}`,
       false,
       machineAnswer(files, new Set([PROJECT, NOTES])),
     );
     if (profile !== "request-approval") {
-      const granted = await ownerB({
-        method: "POST",
-        url: `/api/v1/orgs/${orgId}/devices/${deviceId}/delegations`,
-        payload: {
-          ...enrollment,
-          conversationId: conv,
-          expectedRevision: 0,
-          kinds: [],
-          expiresAt: Date.now() + 3600000,
-        },
-      });
-      expect(granted.statusCode, granted.body).toBe(201);
-      await setProfile(conv, profile);
+      await setProfile(conv, profile, enrollment);
     }
     const native = (op: string, path: string) =>
       machine.frames.filter(

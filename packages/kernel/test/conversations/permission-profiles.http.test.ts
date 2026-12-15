@@ -219,7 +219,7 @@ async function localDevice(orgId: string, name = "Laptop", provider = "@permissi
   return id;
 }
 
-async function delegate(req: Req, orgId: string, deviceId: string, conversationId: string) {
+async function deviceGrant(orgId: string, deviceId: string) {
   const db = kernelDb(raw);
   const { id: machineId } = await db
     .selectFrom("device_machines")
@@ -231,23 +231,10 @@ async function delegate(req: Req, orgId: string, deviceId: string, conversationI
     { orgId, deviceId, accountId: owner.id },
     machineId,
   );
-  const grant = await req({
-    method: "POST",
-    url: `/api/v1/orgs/${orgId}/devices/${deviceId}/delegations`,
-    payload: {
-      machineId,
-      epoch,
-      ceilingRevision: 1,
-      conversationId,
-      expectedRevision: 0,
-      kinds: [],
-      expiresAt: Date.now() + 3_600_000,
-    },
-  });
-  expect(grant.statusCode, grant.body).toBe(201);
+  return { machineId, epoch, ceilingRevision: 1, expectedRevision: 0, scope: { kinds: [] } };
 }
 async function confirmFull(req: Req, orgId: string, deviceId: string, id: string) {
-  await delegate(req, orgId, deviceId, id);
+  const grant = await deviceGrant(orgId, deviceId);
   const url = `/api/v1/orgs/${orgId}/conversations/${id}/permissions`;
   const current = (await req({ method: "GET", url })).json();
   const patch = await req({
@@ -255,11 +242,13 @@ async function confirmFull(req: Req, orgId: string, deviceId: string, id: string
     url,
     payload: {
       profile: "full-access",
+      deviceGrant: grant,
       expectedRevision: current.revision,
       consentScopeRevision: current.scopeRevision,
     },
   });
   expect(patch.statusCode, patch.body).toBe(200);
+  return grant;
 }
 
 async function providerAllowsNoOutside(deviceId: string): Promise<void> {
@@ -866,7 +855,7 @@ describe("Conversation permission profiles", () => {
     expect(created.statusCode, created.body).toBe(201);
     const id = created.json().conversation.id,
       url = `/api/v1/orgs/${orgId}/conversations/${id}/permissions`;
-    await confirmFull(req, orgId, deviceId, id);
+    const grant = await confirmFull(req, orgId, deviceId, id);
     expect((await req({ method: "GET", url })).json().profile).toBe("full-access");
     await kernelDb(raw)
       .updateTable("devices")
@@ -915,6 +904,7 @@ describe("Conversation permission profiles", () => {
         profile: "full-access",
         expectedRevision: current.revision,
         consentScopeRevision: shown.json().scopeRevision,
+        deviceGrant: { ...grant, expectedRevision: 1 },
       },
     });
     expect(again.statusCode, again.body).toBe(200);
@@ -961,6 +951,137 @@ describe("Conversation permission profiles", () => {
         )
       ).rules.writeRoots,
     ).toEqual(scope.rules.writeRoots);
+  });
+  it("commits first-send auto once, then fences both stale revisions on withdrawal", async () => {
+    const req = await session("owner"),
+      orgId = await createOrg(req),
+      agentId = await createAgent(req, orgId),
+      deviceId = await localDevice(orgId);
+    const grant = await deviceGrant(orgId, deviceId);
+    const permission = { profile: "approve-for-me", deviceGrant: grant };
+    const send = () =>
+      req({
+        method: "POST",
+        url: `/api/v1/orgs/${orgId}/conversations/first-message`,
+        payload: {
+          agentId,
+          deviceId,
+          permission,
+          message: { text: "hello", clientMessageId: "auto-first" },
+        },
+      });
+    const first = await send();
+    expect(first.statusCode, first.body).toBe(201);
+    const id = first.json().conversation.id;
+    expect((await send()).statusCode).toBe(200);
+    const db = kernelDb(raw);
+    const live = () =>
+      db
+        .selectFrom("device_delegations")
+        .select(["id", "revision"])
+        .where("org_id", "=", orgId)
+        .where("conversation_id", "=", id)
+        .where("revoked_at", "is", null)
+        .execute();
+    const rows = await live();
+    expect(rows).toEqual([{ id: expect.any(String), revision: 1 }]);
+    const directory = randomUUID();
+    await db
+      .insertInto("conversation_device_directories")
+      .values({
+        id: directory,
+        org_id: orgId,
+        device_id: deviceId,
+        root_conversation_id: id,
+        path: "/extra",
+        granted_by: owner.id,
+        approval_id: null,
+        expires_at: new Date(Date.now() + 60000),
+      })
+      .execute();
+    const patch = (payload: object) =>
+      req({
+        method: "PATCH",
+        url: `/api/v1/orgs/${orgId}/conversations/${id}/permissions`,
+        payload,
+      });
+    const duplicate = await patch({
+      ...permission,
+      expectedRevision: 0,
+      deviceGrant: { ...grant, expectedRevision: 1 },
+    });
+    expect(duplicate.json()).toMatchObject({ revision: 0, delegation: { revision: 1 } });
+    const off = await patch({
+      profile: "request-approval",
+      expectedRevision: 0,
+      deviceGrant: { ...grant, expectedRevision: 1 },
+    });
+    expect(off.statusCode, off.body).toBe(200);
+    expect(
+      (
+        await db
+          .selectFrom("conversation_device_directories")
+          .select("revoked_at")
+          .where("org_id", "=", orgId)
+          .where("id", "=", directory)
+          .executeTakeFirstOrThrow()
+      ).revoked_at,
+    ).not.toBeNull();
+    for (const [profile, revision] of [
+      [0, 2],
+      [1, 1],
+    ]) {
+      const stale = await patch({
+        ...permission,
+        expectedRevision: profile,
+        deviceGrant: { ...grant, expectedRevision: revision },
+      });
+      expect(stale.statusCode, stale.body).toBe(409);
+    }
+    expect(await live()).toHaveLength(0);
+    const reenter = await patch({
+      ...permission,
+      expectedRevision: 1,
+      deviceGrant: { ...grant, expectedRevision: 2 },
+    });
+    expect(reenter.statusCode, reenter.body).toBe(200);
+    expect((await live())[0]?.id).not.toEqual(rows[0]?.id);
+  });
+  it("rolls a first-send delegation and its obligations back on profile write failure", async () => {
+    const req = await session("owner"),
+      orgId = await createOrg(req),
+      agentId = await createAgent(req, orgId),
+      deviceId = await localDevice(orgId);
+    const grant = await deviceGrant(orgId, deviceId);
+    const db = kernelDb(raw);
+    const owed = () => db.selectFrom("outbox").select("id").orderBy("id").execute();
+    const before = await owed();
+    await sql`ALTER TABLE capybara.conversations ADD CONSTRAINT reject_auto_test CHECK(permission_profile <> 'approve-for-me')`.execute(
+      raw,
+    );
+    try {
+      const first = await req({
+        method: "POST",
+        url: `/api/v1/orgs/${orgId}/conversations/first-message`,
+        payload: {
+          agentId,
+          deviceId,
+          permission: { profile: "approve-for-me", deviceGrant: grant },
+          message: { text: "hello", clientMessageId: "auto-fail" },
+        },
+      });
+      expect(first.statusCode, first.body).toBe(500);
+      expect(
+        await db
+          .selectFrom("device_delegations")
+          .select("id")
+          .where("org_id", "=", orgId)
+          .execute(),
+      ).toEqual([]);
+      expect(await owed()).toEqual(before);
+    } finally {
+      await sql`ALTER TABLE capybara.conversations DROP CONSTRAINT reject_auto_test`.execute(raw);
+    }
   });
   it("stale displayed Full consent rolls back creation and its run obligation", async () => {
     const req = await session("owner"),
