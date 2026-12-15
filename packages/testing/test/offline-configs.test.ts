@@ -7,6 +7,14 @@ import { startTestKernel, testKernelConfig } from "../src/kernel-helpers.js";
 const URLS = { pg: "postgres://u:p@localhost/db", redis: "redis://localhost:6379" };
 
 describe("testKernelConfig", () => {
+  it("uses the kernel job lease unless a recovery test opts into a short one", () => {
+    const defaults = KernelConfigSchema.shape.runtime.parse({});
+    const config = testKernelConfig(URLS, { extensions: [], runtime: { maxSteps: 4 } });
+    expect(config.runtime.jobLockMs).toBe(defaults.jobLockMs);
+    const recovery = testKernelConfig(URLS, { extensions: [], runtime: { jobLockMs: 1000 } });
+    expect(recovery.runtime.jobLockMs).toBe(1000);
+  });
+
   it("keeps the official marketplace off", () => {
     expect(testKernelConfig(URLS, { extensions: [] }).marketplaces.official.enabled).toBe(false);
   });

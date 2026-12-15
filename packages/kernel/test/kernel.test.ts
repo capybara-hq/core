@@ -386,6 +386,14 @@ describe("migrateAll", () => {
 const URLS = { pg: "postgres://u:p@localhost/db", redis: "redis://localhost:6379" };
 
 describe("runConfig", () => {
+  it("uses the kernel job lease unless a recovery test opts into a short one", () => {
+    const defaults = KernelConfigSchema.shape.runtime.parse({});
+    const config = runConfig(URLS, { runtime: { maxSteps: 4 } });
+    expect(config.runtime.jobLockMs).toBe(defaults.jobLockMs);
+    const recovery = runConfig(URLS, { runtime: { jobLockMs: 1000 } });
+    expect(recovery.runtime.jobLockMs).toBe(1000);
+  });
+
   it("keeps the official marketplace off", () => {
     expect(runConfig(URLS).marketplaces.official.enabled).toBe(false);
   });
