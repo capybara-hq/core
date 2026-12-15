@@ -484,6 +484,61 @@ signatures. The original signature alone cannot authorize replacement. No approv
 repairs an observation gap. Subtract only pages proven by exact IDs, original
 dates, committed revocations, audits and matching epoch deltas. Halt on ambiguity.
 
+### Signed controller inputs
+
+C3 provides the verifier and claimant. Deployment must supply the external control
+plane. Stock Compose cannot provide the reservation or independent DB gate. Before
+execution, require independent approval of both key fingerprints, the credential source,
+image digest, deployment, database identity, mount sources and observer. Keep signing
+keys and DB session-control privileges outside the writer. Compare the reviewed public
+key fingerprints out of band. Reject a missing prerequisite.
+
+Use the official combined-role image with its standard environment, UID 10001, empty
+plugin volume and disabled health checks. No env file or command options. Mount exactly
+these inputs below `/run/capybara-cutover`, with no inherited data or secret mounts.
+Use regular read-only files accessible only to the process or its dedicated group
+(mode 0400 or 0440). Mount the control directory read-only to the writer.
+
+| Input | Contract |
+| --- | --- |
+| `config.json` | Explicit file selectors from the configuration gate. Only `db` (runtime URL as `capybara_runtime` without query or fragment, mode `split`, RLS `enforce`), `redis.url` equal to `redis://127.0.0.1:1`, approved `masterKey` and optionally empty `masterKeyPrevious`. The inert address still needs approval and network denial. |
+| `trust.json` | Independent `reviewer` and `controller` Ed25519 public keys in base64 DER SPKI. Pin the file separately from approval and control inputs. |
+| `approval.json` | Restricted D `manifest`, reviewer `signature` and, only on recovery, reviewer-signed `resume`. Preserve the original D ledger bytes. |
+| `control/permit.json` | Controller-signed `permit` plus `signature`. The permit binds D digest, C, image, deployment, database, volume, configuration digest, reviewer fingerprint, generation, unique attempt, slot, absolute end time and prior evidence. |
+| `control/live.json` | Controller atomically publishes `issuedAt` and `signature` only while exclusive DB access and uninterrupted observation hold. Require synchronized clocks. Age must be nonnegative and below five seconds. |
+| `state` | One durable writable directory shared by every possible launcher, initially containing only `identity` with the provisioned volume digest. No per-host substitute. Require exclusive creation and durable file and directory sync. |
+
+Use the strict schemas in `packages/kernel/src/infra/cli/cutover-reservation.ts`.
+Canonical JSON uses `canonicalJson` in `packages/kernel/src/tools/canonical-json.ts`,
+UTF-8 with no BOM or trailing newline, object keys sorted by UTF-16 code unit,
+unchanged array order and JSON.stringify scalar encoding. Reject duplicate and extra
+fields. Hash canonical values with SHA-256 in lowercase hex. Sign UTF-8
+`capybara-directory-cutover/v1/<purpose>/<digest>` with Ed25519, standard base64.
+Purposes `inventory`, `resume` and `permit` cover the manifest, recovery proof and
+permit respectively. For `live` hash `{current,issuedAt}` where `current` is the
+permit digest. Times are Unix milliseconds. Hash the base64 SPKI string for the
+reviewer fingerprint. Keep approval, control and state files restricted.
+
+Reserve the deployment externally before starting. Admit one attempt with at most
+one hour remaining. Slot zero requires the original generation. Each attempt consumes
+the next numeric slot by exclusive creation before DB access. Preserve all slots even
+on error. For any retry, including same-generation retry, block writes and reconnects
+first. Fence the old process and restarts, terminate every residual session, verify
+absence and reconcile prepared and in-flight work. Record independent termination
+evidence and the fresh census digest. Require the controller to attest those ordered
+events, continuous observation, direct predecessor permit digest, generation and
+attempt. Require a new reviewer signature binding the exact successor permit digest,
+original manifest, reconciled census and committed page count. No automatic recovery
+from a torn, lost, stale or restored record. Never delete a slot or recreate the volume.
+
+C4 must independently demonstrate cross-host exclusivity or enforced single-host
+affinity, storage durability and anti-rollback, attempted alternate launches, loss
+of control while DB access is still possible, delayed termination, denied reconnect
+and observer gaps. The local watchdog checks every 500 ms. It cannot establish that
+remote writes stopped. Enforce the DB gate outside the process even if the writer
+hangs. Output counts cover confirmed commits in this invocation only. Reconcile any
+uncertain commit separately. No recovery signature repairs an observation gap.
+
 ## Partial-write recovery
 
 Keep admissions, restarts, bootstrap and consumers closed. Require an authorized

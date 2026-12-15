@@ -143,11 +143,29 @@ has terminated. The original signature alone cannot admit a replacement generati
 Reauthorization cannot fill an observation gap. Deduct only reconciled committed pages with exact
 audits and epoch deltas. Reject drift, substitutions and uncertain commits.
 
+## C3 admission contract
+
+The [operator inputs](../../deploy/device-grants-cutover.md#signed-controller-inputs)
+use canonical UTF-8 JSON and purpose-separated Ed25519 signatures. D also binds the DB
+name. Pin distinct reviewer and controller keys outside the writer. The controller
+binds the runtime configuration digest, volume identity, exact attempt and generation.
+Its live signal bounds unobserved loss. It independently closes DB access before
+terminating sessions. Neither clock expiry nor process exit grants a successor.
+
+Consume one deployment-wide append-only slot per invocation, including same-generation
+retries. Require a contiguous controller-signed history and a fresh reviewer signature
+over the successor permit digest, reconciled snapshot and exact prefix. Bind the prior
+permit, old execution and generation, ordered write denial, termination proof and
+reconciliation with continuous observation. No generation may return after replacement.
+A torn slot blocks the run. C4 must prove storage uniqueness, persistence, rollback
+protection and independent network and session control. These properties cannot be
+inferred from a valid local directory or successful CLI exit.
+
 ## Execution and isolation
 
 - A kernel facade opens `openKernelCli(config, {redis:false, modules:[…]})` with a
   small command module importing only `PermissionCeilingWritesModule`. Close in
-  finally. `infra/cli/kernel-cli.module.ts:123–160` still imports OutboxModule.
+  finally. This context substitutes one rejecting provider for OutboxModule.
   The isolated boot probe resolved ceiling writes and outbox but no Redis, bus,
   LockService, worker, scheduler, relay or any of the 18 kernel queue tokens.
   This proves module composition only.
