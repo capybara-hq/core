@@ -19,6 +19,7 @@ import {
   OutboxDispatcher,
 } from "../../src/infra/outbox/outbox.dispatcher.js";
 import { createLogger } from "../../src/log.js";
+import { OrgLock } from "../../src/orgs/org-lock.js";
 import { RunExecution, withExclusiveAdmission } from "../../src/runtime/run-execution.js";
 import { AGENT_LOOP_FACTORY, type AgentLoopFactory } from "../../src/runtime/run-steps.js";
 import { RunWorker } from "../../src/runtime/run-worker.js";
@@ -279,12 +280,13 @@ it("profile writer wins before late click", async () => {
   const f = await pending("delegated"),
     entered = barrier(),
     release = barrier();
-  const locks = a.app.get(PermissionAuthorityLock),
-    acquire = locks.acquire.bind(locks);
-  vi.spyOn(locks, "acquire").mockImplementation(async (subject, intent) => {
+  // Pause before either writer takes the shared owner locks.
+  const locks = a.app.get(OrgLock),
+    authorize = locks.lockAndAuthorize.bind(locks);
+  vi.spyOn(locks, "lockAndAuthorize").mockImplementation(async (...args) => {
     entered.resolve();
     await release.promise;
-    return acquire(subject, intent);
+    return authorize(...args);
   });
   const click = withOrgScope(f.orgId, () =>
     a.app.get(ApprovalsService).decide(f.orgId, f.ask.id, sessionPrincipal(f.accountId), {
