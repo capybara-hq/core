@@ -2239,8 +2239,9 @@ describe("report", () => {
     ).toContain("channel delivery evidence missing");
     expect(markdown).toContain("## Budgets (D3, advisory)");
     expect(markdown).toMatch(
-      /\| Added warm p95 \(connector call, cached grant\) \| <= 5 ms \| 2\.00 ms \| PASS \|/,
+      /\| Added warm p95 \(connector call, cached grant\) \| <= 8 ms \| 2\.00 ms \| PASS \|/,
     );
+    expect(markdown).toMatch(/\| Added cold-grant p95 \| <= 40 ms \| 4\.00 ms \| PASS \|/);
     expect(markdown).toMatch(
       /\| Rejected isolated calls at target load \| <= 0 \| 1 \| MISS \| overloaded: 1 \|/,
     );
