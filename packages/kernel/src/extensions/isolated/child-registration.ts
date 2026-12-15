@@ -1,5 +1,6 @@
 import type {
   BrokeredObjectStore,
+  DeviceProvider,
   IdentityExchangeReference,
   IdentitySource,
 } from "@capybara-hq/plugin-sdk";
@@ -31,6 +32,7 @@ import {
 import { deepFreeze } from "../deep-freeze.js";
 import { runChannel } from "./child-channel.js";
 import type { ChildConnectorSessions } from "./child-connector.js";
+import { childDeviceProvider } from "./child-device-provider.js";
 import { bodyPuller, childRouteSocket, responseWriter } from "./child-http.js";
 import {
   type ChildCallback,
@@ -296,6 +298,21 @@ export class ChildRegistrationLedger {
         },
       },
       provide: (point, impl) => {
+        if (point === "device-provider@2") {
+          if (!this.invocationBroker) throw new Error("Device broker unavailable");
+          const { descriptor, invoke } = childDeviceProvider(
+            impl as DeviceProvider,
+            this.invocationBroker,
+          );
+          this.add(
+            { kind: "device-provider", id: "device-provider", descriptor },
+            descriptor.methods.map((method) => [
+              `device-provider.${method}`,
+              (args, signal) => invoke(method, args, signal),
+            ]),
+          );
+          return;
+        }
         if (point === "conversation-target@1") {
           const provider = impl as ConversationTarget;
           const target = this.target;
