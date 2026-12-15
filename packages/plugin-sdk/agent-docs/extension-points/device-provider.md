@@ -34,7 +34,7 @@ keeps the provider that made it and a file system that outlives its instances.
 - Apply the latest public network rules across the instance. Apply them on `create`, `resume` and
   `ensureService` before processes connect. Keep metadata closed and loopback open inside the
   instance. Report refused and reached private hosts in `ExecResult.network`.
-- Protocol 9 can require settlement after the authenticated hello and before provider
+- Protocol 10 can require settlement after the authenticated hello and before provider
   admission or `ready`. A machine receiving `settle` blocks new work and verifies all
   pre-upgrade processes, tagged groups and host services have stopped. Echo the exact
   `fence` and `challenge` in `settled` with `ok: true` only after verification. Otherwise
@@ -46,10 +46,13 @@ keeps the provider that made it and a file system that outlives its instances.
   action can enable either switch. A host start also requires server consent for the exact
   service and files. Reject `outsideSandbox` on files and on the `create`, `resume` and
   `ensureService` network baselines.
-- Install a grant-bound command or tree's `deadline` before launch. Use `deadlineBudgetMs`
-  at receipt with a reliable kernel transport bound. Enforce the earlier wall and monotonic
-  cutoff. Owner providers implement `refreshDeadline` for live bindings. Never extend a
-  deadline on replay. Verify the reply with `parseRefreshAck` and the issued request.
+- On `exec` and `backgroundStart`, owner providers receive the kernel's
+  `authoritySource` (`auto` or `once`). Forward it unchanged for logs and stop targeting
+  only. Never use it to grant permission. Non-owner commands omit this field.
+- Protocol 10 grants have no deadline or refresh operation. On disconnect, let running
+  work continue and block new starts, including queued launches. Reconcile outstanding
+  stops and reductions before dispatch resumes. Keep command timeouts and RPC budgets.
+  Only `service.network` uses the transport bound for its independent 60-second lease.
 - Host service providers relay `ServiceAdmission` in the first request message, separate
   from plugin bytes. Use `encodeServiceControlEnvelope` for tree controls. Implement `stopTree`
   to fence an exact tree even before launch. After cancelling its queue and confirming all

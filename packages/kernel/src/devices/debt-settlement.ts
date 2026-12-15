@@ -6,6 +6,7 @@ import {
   debtProofBytes,
   deviceExecTagTime,
 } from "@capybara-hq/plugin-sdk";
+import { DEVICE_DIAL_IN_PROTOCOL } from "@capybara-hq/plugin-sdk/device-protocol";
 import { sql } from "kysely";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { audit } from "../identity/audit.js";
@@ -148,7 +149,7 @@ function terminalMarker(k: CompletionIdentity, attempt: string, pin: string, boo
   const identity = createHash("sha256")
     .update(
       JSON.stringify([
-        "capybara-device/10/debt.complete",
+        `${DEVICE_DIAL_IN_PROTOCOL}/debt.complete`,
         k.orgId,
         k.deviceId,
         k.accountId,
