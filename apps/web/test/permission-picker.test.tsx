@@ -85,7 +85,12 @@ function Harness({ deviceId, project, deviceLabel = "Laptop", initial }: Where) 
         pickers={{
           device: { label: "Device", value: deviceLabel, groups: [], onPick: () => {} },
           permission: choice.picker,
-          model: { label: "Model", value: "gpt-6", groups: [], onPick: () => {} },
+          model: {
+            label: "Model",
+            value: "gpt-6",
+            groups: [{ items: [{ id: "gpt-6", label: "gpt-6", checked: true }] }],
+            onPick: () => {},
+          },
           effort,
         }}
         mode={modeMenuFromPickers(choice.picker, { keys: ["⇧", "Tab"], text: "to switch" })}
