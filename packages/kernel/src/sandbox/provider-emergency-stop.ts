@@ -25,7 +25,11 @@ import type {
   StopTransport,
   TrackStop,
 } from "./provider-transports/contracts.js";
-import { type LocalDebt, sendLocalStop } from "./provider-transports/local-stop.js";
+import {
+  type LocalDebt,
+  type LocalStopWait,
+  sendLocalStop,
+} from "./provider-transports/local-stop.js";
 import { DeviceProviders, LOCAL_DEVICE_PROVIDER } from "./providers.js";
 
 type Route = DockerStopIdentity & { profileDigest: string; cleanupCredentialRef: string };
@@ -64,8 +68,8 @@ export class DeviceStopHost {
   missingLocal(provider: string) {
     return provider === LOCAL_DEVICE_PROVIDER && !this.providers.forDevice(provider);
   }
-  local(debt: LocalDebt, signal: AbortSignal, active: () => void) {
-    return sendLocalStop(this.db, this.targets, this.relay, debt, signal, active);
+  local(debt: LocalDebt, signal: AbortSignal, active: () => void, wait: LocalStopWait) {
+    return sendLocalStop(this.db, this.targets, this.relay, debt, signal, active, wait);
   }
 
   isolated?: (provider: string) => boolean;
@@ -411,13 +415,19 @@ export class ProviderEmergencyStop {
       performance.now();
     await this.direct(
       id,
-      async (signal, active) => {
-        const original = await untilAborted(reload(), signal);
+      async (signal, active, track) => {
+        // Charge the underlying I/O before racing the caller's deadline. The
+        // permit stays held until all outstanding requests actually finish.
+        const wait: LocalStopWait = (pending) => {
+          track(pending);
+          return untilAborted(pending, signal);
+        };
+        const original = await wait(reload());
         active();
         Object.freeze(original.obligation);
-        await this.host.local(Object.freeze(original), signal, active);
+        await this.host.local(Object.freeze(original), signal, active, wait);
         active();
-        if (!isDeepStrictEqual(original, await untilAborted(reload(), signal)))
+        if (!isDeepStrictEqual(original, await wait(reload())))
           throw new Error("Local stop changed");
       },
       (_, active) => settle(active),

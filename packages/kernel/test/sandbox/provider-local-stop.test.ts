@@ -19,6 +19,7 @@ import {
 } from "../../src/dial-in/keys.js";
 import { DialInMachines } from "../../src/dial-in/machines.js";
 import { DialInRelay } from "../../src/dial-in/relay.js";
+import { DeviceTargets } from "../../src/dial-in/targets.js";
 import { DeviceCleanupAllowance } from "../../src/extensions/isolated/lanes.js";
 import { sha256Hex } from "../../src/identity/hash.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
@@ -27,6 +28,7 @@ import { KERNEL_BUS, REDIS } from "../../src/infra/tokens.js";
 import { MaintenanceProcessor } from "../../src/runtime/maintenance.js";
 import { DeviceStopHost } from "../../src/sandbox/provider-emergency-stop.js";
 import { DeviceProviders } from "../../src/sandbox/providers.js";
+import { barrier } from "../helpers/managed-background.js";
 import { runConfig, startKernelUnscheduled, type TestKernel } from "../helpers/runs.js";
 import { debt } from "./provider-emergency-stop.fixture.js";
 
@@ -404,3 +406,56 @@ it("aborts the relay within the remaining original budget and refuses a late hos
   await deliver();
   expect(await rows()).toEqual([]);
 });
+
+it.each(["Redis pin", "relay"] as const)(
+  "holds the cleanup permit after timeout until the pending %s finishes",
+  async (stage) => {
+    const { f, send } = await setup();
+    const pool = kernel.app.get(DeviceCleanupAllowance);
+    const release = pool.tryAcquire();
+    expect(release).toBeDefined();
+    const entered = barrier(),
+      resume = barrier(),
+      late = barrier();
+    f.observe.mockImplementation(({ kind }) => {
+      if (kind === "late") late.resolve();
+    });
+    if (stage === "Redis pin") {
+      vi.spyOn(kernel.app.get(DeviceTargets), "cleanup").mockImplementationOnce(async () => {
+        entered.resolve();
+        await resume.promise;
+        return null;
+      });
+    } else {
+      send.mockImplementationOnce(async () => {
+        entered.resolve();
+        await resume.promise;
+        return { ok: true, result: { killed: [], stopped: [f.row.tag] } };
+      });
+    }
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    try {
+      const delivery = f.run();
+      await entered.promise;
+      await vi.advanceTimersByTimeAsync(4500);
+      await delivery;
+      expect(f.observe).toHaveBeenCalledWith({ kind: "overdue" });
+      const extra = pool.tryAcquire();
+      extra?.();
+      expect(extra).toBeUndefined();
+      expect(f.observe).not.toHaveBeenCalledWith({ kind: "late" });
+      resume.resolve();
+      await late.promise;
+      expect(f.observe.mock.calls.filter(([event]) => event.kind === "late")).toHaveLength(1);
+      const available = pool.tryAcquire();
+      available?.();
+      expect(available).toBeDefined();
+      expect(await f.state()).toEqual({ acknowledged: false, settled: false });
+      expect(send).toHaveBeenCalledTimes(stage === "relay" ? 1 : 0);
+    } finally {
+      resume.resolve();
+      release?.();
+      vi.useRealTimers();
+    }
+  },
+);

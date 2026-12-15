@@ -5,10 +5,11 @@ import type { DialInRelay } from "../../dial-in/relay.js";
 import type { DeviceTargets } from "../../dial-in/targets.js";
 import type { KernelDb } from "../../infra/database/kernel-db.js";
 import { currentScope } from "../../infra/database/org-scope.js";
-import { untilAborted } from "../../until-aborted.js";
 import { verifiedTag } from "../operation-revoke.js";
 import { LOCAL_DEVICE_PROVIDER } from "../providers.js";
 import type { StopObligation } from "./contracts.js";
+
+export type LocalStopWait = <T>(pending: Promise<T>) => Promise<T>;
 
 export type LocalDebt = {
   orgId: string;
@@ -31,16 +32,17 @@ export async function sendLocalStop(
   debt: LocalDebt,
   signal: AbortSignal,
   active: () => void,
+  wait: LocalStopWait,
 ) {
   const { orgId, deviceId, accountId, machineId, epoch, obligation } = debt;
   const scope = currentScope();
   if (scope?.kind !== "org" || scope.orgId !== orgId || !machineId || !epoch) refused();
   async function pin() {
     active();
-    const c = await untilAborted(targets.cleanup(deviceId, machineId), signal);
+    const c = await wait(targets.cleanup(deviceId, machineId));
     if (!c) refused();
     active();
-    const m = await untilAborted(
+    const m = await wait(
       db
         .selectFrom("device_machines as m")
         .innerJoin("devices as d", (j) =>
@@ -60,7 +62,6 @@ export async function sendLocalStop(
         .where("m.revoked_at", "is", null)
         .where("m.legacy_settlement_fence", "is", null)
         .executeTakeFirstOrThrow(),
-      signal,
     );
     const consent = parseMachineConsent(m.consent);
     if (
@@ -101,14 +102,13 @@ export async function sendLocalStop(
   }
   active();
   const reply = parseDeviceFrame(
-    await untilAborted(
+    await wait(
       relay.request(deviceId, body, {
         expectedConnectionId: route.connectionId,
         connection: { connectionId: route.connectionId, maxFrameBytes: route.maxFrameBytes },
         timeoutMs: 4000,
         signal,
       }),
-      signal,
     ),
     "res",
   );
