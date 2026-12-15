@@ -63,7 +63,12 @@ export class StorageReadiness {
       this.lanes?.warmStatus(target) === 1
     );
   }
-  verify(lanes: Lanes, check: () => Promise<boolean>, timeoutMs: number, stop?: AbortSignal) {
+  verify(
+    lanes: Lanes,
+    check: (signal: AbortSignal) => Promise<boolean>,
+    timeoutMs: number,
+    stop?: AbortSignal,
+  ) {
     if (this.pending) return this.pending;
     this.pending = this.run(lanes, check, timeoutMs, stop).finally(() => {
       this.pending = undefined;
@@ -72,7 +77,7 @@ export class StorageReadiness {
   }
   private async run(
     lanes: Lanes,
-    check: () => Promise<boolean>,
+    check: (signal: AbortSignal) => Promise<boolean>,
     timeoutMs: number,
     stop?: AbortSignal,
   ) {
@@ -86,7 +91,7 @@ export class StorageReadiness {
       if (!this.probe || !this.config) throw new Error();
       const config = this.config();
       phase = "grant";
-      if (!(await untilAborted(check(), signal))) throw new Error();
+      if (!(await untilAborted(check(signal), signal))) throw new Error();
       phase = "capacity or lane startup";
       if (!(await untilAborted(lanes.prewarm(target, signal, "cutover"), signal)))
         throw new Error();
@@ -106,14 +111,14 @@ export class StorageReadiness {
         )
           throw error;
         await delay(PROBE_INTERVAL_MS, undefined, { signal });
-        if (!this.ready() || epoch !== this.epoch || !(await untilAborted(check(), signal)))
+        if (!this.ready() || epoch !== this.epoch || !(await untilAborted(check(signal), signal)))
           throw error;
         this.nextProbe = performance.now() + PROBE_INTERVAL_MS;
         await untilAborted(this.probe(signal), signal);
       }
       phase = "generation or grant changed";
       if (
-        !(await untilAborted(check(), signal)) ||
+        !(await untilAborted(check(signal), signal)) ||
         epoch !== this.epoch ||
         lanes.warmStatus(target) !== 1 ||
         config !== this.config()
