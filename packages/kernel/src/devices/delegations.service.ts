@@ -58,7 +58,9 @@ export class Delegations {
         scope: r.scope,
         conversationId: r.conversation_id,
         taskId: r.task_id,
-        expiresAt: requireExpiry(r.expires_at).getTime(),
+        expiresAt: r.revoked_at
+          ? (r.expires_at?.getTime() ?? null)
+          : requireExpiry(r.expires_at).getTime(),
         revokedAt: r.revoked_at,
       })),
     };

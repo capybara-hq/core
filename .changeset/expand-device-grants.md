@@ -2,4 +2,4 @@
 "@capybara-hq/kernel": patch
 ---
 
-Allow device grants and directory decisions without expiration while preserving existing deadlines. Store device provider withdrawal progress per org.
+Prepare device grant and directory storage for future untimed decisions. Existing writers still require an expiration.

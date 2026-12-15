@@ -12,16 +12,3 @@ BEGIN
   END IF;
 END
 $$;
-
--- Each disable gets its own generation so stale page jobs cannot advance a later withdrawal.
-CREATE TABLE IF NOT EXISTS device_withdrawals (
-  id text PRIMARY KEY,
-  org_id text NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
-  provider text NOT NULL,
-  cursor text,
-  UNIQUE (org_id, provider)
-);
-
-DROP POLICY IF EXISTS org_scope ON device_withdrawals;
-CREATE POLICY org_scope ON device_withdrawals USING (rls_admits(org_id)) WITH CHECK (rls_admits(org_id));
-ALTER TABLE device_withdrawals ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;

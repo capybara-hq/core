@@ -1562,7 +1562,7 @@ export interface DeviceDelegationsTable extends DeviceOwnerDecision {
   task_id: NullableText;
   scope: ColumnType<unknown, string, string>;
   starts_at: Ts;
-  expires_at: TsNullable;
+  expires_at: ColumnType<Date | null, Date | string, Date | string>;
   reminded_revision: NullableCol<number>;
 }
 
@@ -1579,13 +1579,6 @@ export interface DevicePersonModesTable extends DeviceOwnerDecision {
   agent: string;
   mode: string;
   root: string;
-}
-
-export interface DeviceWithdrawalsTable {
-  id: string;
-  org_id: string;
-  provider: string;
-  cursor: NullableText;
 }
 
 /** 0268: dispatch identity and outstanding delivery survive deletion of the grant or target. */
@@ -1682,7 +1675,7 @@ export interface ConversationDeviceDirectoriesTable {
   /** The account that decided; null when no person did. */
   granted_by: ColumnType<string | null, string | null | undefined, string | null>;
   created_at: Ts;
-  expires_at: TsNullable;
+  expires_at: ColumnType<Date | null, Date | string, Date | string>;
   revoked_at: TsNullable;
 }
 
@@ -2912,7 +2905,6 @@ export interface KernelDatabase {
   device_delegations: DeviceDelegationsTable;
   device_owner_consents: DeviceOwnerConsentsTable;
   device_person_modes: DevicePersonModesTable;
-  device_withdrawals: DeviceWithdrawalsTable;
   device_work_bindings: DeviceWorkBindingsTable;
   device_provider_allocations: DeviceProviderAllocationsTable;
   device_provider_stop_evidence: DeviceProviderStopEvidenceTable;

@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import { startTestPostgres } from "@capybara-hq/testing";
 import { sql } from "kysely";
 import { afterAll, beforeAll, expect, it } from "vitest";
@@ -31,6 +32,27 @@ beforeAll(async () => {
       VALUES ('dir','one','dev','c','/src','2026-01-03Z');
   `.execute(db);
   await migrateThrough(pg.url, "0280");
+  const migration = await readFile(
+    new URL("../../src/migrations/0280_expand_device_grants.sql", import.meta.url),
+    "utf8",
+  );
+  await db.transaction().execute(async (tx) => {
+    await sql`SET LOCAL search_path TO capybara, public`.execute(tx);
+    await sql.raw(migration).execute(tx);
+  });
+  await sql`
+    INSERT INTO capybara.orgs (id,slug,name) VALUES ('two','two','Two');
+    INSERT INTO capybara.devices (id,org_id,owner_kind,owner_account_id)
+      VALUES ('dev2','two','personal','a');
+    INSERT INTO capybara.conversations (id,org_id,account_id,kind,external)
+      VALUES ('c2','two','a','external','{}');
+    INSERT INTO capybara.conversation_device_directories
+      (id,org_id,device_id,root_conversation_id,path,expires_at)
+      VALUES ('dir2','two','dev2','c2','/src',NULL);
+    INSERT INTO capybara.device_delegations
+      (id,org_id,device_id,account_id,conversation_id,scope,decision,expires_at)
+      VALUES ('chat2','two','dev2','a','c2','{}','{}',NULL);
+  `.execute(db);
 });
 
 afterAll(async () => {
@@ -46,13 +68,10 @@ it("allows untimed decisions while retaining the original timestamps and forced 
   const nullableColumns = columns.rows.map((row) => row.table_name);
   expect(nullableColumns.sort()).toEqual(tables);
 
-  const protectedTables = [...tables, "device_withdrawals"];
   const policies = await sql`SELECT c.relname FROM pg_class c JOIN pg_policy p ON p.polrelid=c.oid
     WHERE c.relnamespace='capybara'::regnamespace AND c.relrowsecurity AND c.relforcerowsecurity
-      AND p.polname='org_scope' AND c.relname IN (${sql.join(protectedTables)}) ORDER BY 1`.execute(
-    db,
-  );
-  expect(policies.rows).toEqual(protectedTables.map((relname) => ({ relname })));
+      AND p.polname='org_scope' AND c.relname IN (${sql.join(tables)}) ORDER BY 1`.execute(db);
+  expect(policies.rows).toEqual(tables.map((relname) => ({ relname })));
 
   const dates = await sql`SELECT id, starts_at, expires_at FROM capybara.device_delegations
     UNION ALL SELECT id, NULL, expires_at FROM capybara.conversation_device_directories ORDER BY id`.execute(
@@ -61,10 +80,10 @@ it("allows untimed decisions while retaining the original timestamps and forced 
   expect(dates.rows).toEqual([
     { id: "auto", starts_at: new Date("2026-01-01"), expires_at: new Date("2026-01-31") },
     { id: "chat", starts_at: new Date("2026-01-01"), expires_at: new Date("2026-01-02") },
+    { id: "chat2", starts_at: expect.any(Date), expires_at: null },
     { id: "dir", starts_at: null, expires_at: new Date("2026-01-03") },
+    { id: "dir2", starts_at: null, expires_at: null },
   ]);
-  for (const table of tables)
-    await sql`UPDATE ${sql.id("capybara", table)} SET expires_at=NULL`.execute(db);
 });
 
 it.each(["auto", "chat"])("keeps the finite duration cap for %s", async (id) => {
@@ -90,32 +109,16 @@ it("keeps a finite start constraint independent of expiration", async () => {
   expect(checks.rows).toEqual([{ expression: "isfinite(starts_at)" }]);
 });
 
-it("isolates one withdrawal per provider and org", async () => {
-  await sql`INSERT INTO capybara.orgs(id,slug,name) VALUES ('two','two','Two')`.execute(db);
-  await sql`INSERT INTO capybara.device_withdrawals (id,org_id,provider)
-    VALUES ('first','one','local'), ('second','two','local')`.execute(db);
-  await expect(
-    sql`INSERT INTO capybara.device_withdrawals (id,org_id,provider)
-    VALUES ('duplicate','one','local')`.execute(db),
-  ).rejects.toMatchObject({ code: "23505" });
-  await expect(
-    sql`INSERT INTO capybara.device_withdrawals (id,org_id,provider)
-    VALUES ('missing',NULL,'local')`.execute(db),
-  ).rejects.toMatchObject({ code: "23502" });
-  await expect(
-    db.transaction().execute(async (tx) => {
-      await sql`SET LOCAL ROLE pg_read_all_data`.execute(tx);
-      await sql`SELECT set_config('capybara.rls','enforce',true),set_config('capybara.scope','org',true),
-      set_config('capybara.org_id','one',true)`.execute(tx);
-      expect((await sql`SELECT id FROM capybara.device_withdrawals`.execute(tx)).rows).toEqual([
-        { id: "first" },
-      ]);
-      await sql`SET LOCAL ROLE pg_write_all_data`.execute(tx);
-      await sql`INSERT INTO capybara.device_withdrawals (id,org_id,provider)
-      VALUES ('foreign','two','other')`.execute(tx);
-    }),
-  ).rejects.toMatchObject({
-    code: "42501",
-    message: expect.stringContaining("row-level security"),
+it.each([
+  ["one", "dir"],
+  ["two", "dir2"],
+])("limits directory reads to org %s", async (org, id) => {
+  await db.transaction().execute(async (tx) => {
+    await sql`SET LOCAL ROLE pg_read_all_data`.execute(tx);
+    await sql`SELECT set_config('capybara.rls','enforce',true), set_config('capybara.scope','org',true),
+      set_config('capybara.org_id',${org},true)`.execute(tx);
+    expect(
+      (await sql`SELECT id FROM capybara.conversation_device_directories`.execute(tx)).rows,
+    ).toEqual([{ id }]);
   });
 });

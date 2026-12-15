@@ -119,9 +119,8 @@ export class ConversationDirectories {
           }),
       )
       .returning(["id", "path", "expires_at"])
+      .$narrowType<{ expires_at: Date }>()
       .executeTakeFirstOrThrow();
-    if (!row.expires_at)
-      throw new ApiError("forbidden", "Directory approval requires an expiration.");
     await audit(t, {
       actorAccountId: input.grantedBy,
       orgId,
