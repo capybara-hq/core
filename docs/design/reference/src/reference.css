@@ -2964,7 +2964,7 @@ textarea {
 .r-composer-line {
   display: flex;
   align-items: flex-start;
-  gap: var(--cb-space-2);
+  gap: var(--cb-space-1);
 }
 .r-composer-line > .r-composer-input {
   flex: 1;
@@ -2975,9 +2975,9 @@ textarea {
   flex: none;
   align-items: center;
   gap: var(--cb-space-1);
-  height: var(--cb-control-dense);
-  margin-top: calc((var(--cb-type-prose-line) - var(--cb-control-dense)) / 2);
-  padding: 0 var(--cb-space-1) 0 var(--cb-space-2);
+  height: calc(var(--cb-type-prose-line) - 4px);
+  margin-block: 2px;
+  padding: 0 var(--cb-space-1);
   border-radius: var(--cb-radius-sm);
   background: var(--cb-accent-tint);
   color: var(--cb-accent);
@@ -8799,13 +8799,8 @@ span.r-scal-daynum {
   background: var(--cb-hover);
   color: var(--cb-muted);
 }
-.r-model-page {
-  display: flex;
-  flex-direction: column;
-  gap: var(--cb-space-1);
-}
 .r-model-page .r-sheet-group + .r-sheet-heading {
-  margin-top: var(--cb-space-2);
+  margin-top: var(--cb-touch-sheet-inset);
 }
 /* A picker's unavailable rows in the sheet (§6.16.3): name and status, a real dense button. */
 .r-options-unavailable {
@@ -8840,6 +8835,7 @@ span.r-scal-daynum {
 }
 .r-options-unavailable-row > .r-btn {
   flex: none;
+  padding-inline: var(--cb-space-4);
 }
 .r-options-sheet-note {
   margin: var(--cb-space-3) 0 0;
@@ -9171,6 +9167,9 @@ span.r-scal-daynum {
   height: var(--cb-control-dense);
   padding: 0 var(--cb-space-3);
   border-radius: var(--cb-radius-pill);
+}
+.r-cframe > .r-composer-place > .r-picker[data-locked] {
+  border: 1px solid transparent;
 }
 .r-cframe > .r-composer-place > .r-btn.r-picker {
   color: var(--cb-ink);
