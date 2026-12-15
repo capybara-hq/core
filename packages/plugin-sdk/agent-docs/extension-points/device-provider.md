@@ -54,7 +54,10 @@ keeps the provider that made it and a file system that outlives its instances.
   stops and reductions before dispatch resumes. Keep command timeouts and RPC budgets.
   Only `service.network` uses the transport bound for its independent 60-second lease.
 - Host service providers relay `ServiceAdmission` in the first request message, separate
-  from plugin bytes. Use `encodeServiceControlEnvelope` for tree controls. Implement `stopTree`
+  from plugin bytes. The device adds its current connection UUID as `dispatchGeneration`
+  in the local service envelope only. Check it against device state on receipt and just
+  before each launch or queued turn. A disconnect invalidates it for new work while
+  running work continues. Use `encodeServiceControlEnvelope` for tree controls. Implement `stopTree`
   to fence an exact tree even before launch. After cancelling its queue and confirming all
   descendants have exited, echo that tree and repeat the acknowledgement on retry. Leave
   the daemon running.

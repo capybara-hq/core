@@ -204,7 +204,13 @@ describe("trusted service controls", () => {
   });
 
   it("admits only the kernel envelope and keeps plugin bodies separate", () => {
-    const envelope = { kind: "request", admission } as const;
+    const dispatchGeneration = "1944abb7-a943-4f84-acdd-e79218124b9d";
+    const envelope = { kind: "request", admission, dispatchGeneration } as const;
+    for (const bad of [undefined, "invalid", 123, null])
+      expect(
+        parseServiceRequestEnvelope(json({ ...envelope, dispatchGeneration: bad })),
+      ).toBeNull();
+    expect(parseServiceRequestEnvelope(json({ kind: "request", dispatchGeneration }))).toBeNull();
     const route = {
       conversationId: "conversation",
       scopeId: "44ff9411-743e-4e40-b648-493cad44a26b",

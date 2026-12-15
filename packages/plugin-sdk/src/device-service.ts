@@ -523,6 +523,9 @@ export type ServiceControlEnvelope = { kind: "stopTree" } & TreeStop;
 /** The first message on a request connection. */
 export interface ServiceRequestEnvelope {
   kind: "request";
+  /** Device-generated connection UUID. Required exactly when admission is present.
+   * Verify against the current device state at receipt and again before dispatch. */
+  dispatchGeneration?: string;
   admission?: ServiceAdmission;
   /** Only a matching live sandbox scope can serve this route. No fallback to shared state. */
   route?: ServiceNetworkRoute;
@@ -549,11 +552,24 @@ function onlyFields(value: Record<string, unknown>, fields: readonly string[]): 
 }
 
 function parseRequestEnvelope(value: unknown): ServiceRequestEnvelope {
-  const o = strictRecord(value, ["kind", "admission", "route"], "service request envelope");
+  const o = strictRecord(
+    value,
+    ["kind", "admission", "dispatchGeneration", "route"],
+    "service request envelope",
+  );
   if (o.kind !== "request" || (o.route !== undefined && o.admission !== undefined))
     throw new TypeError("Invalid service request envelope");
+  const generation = o.dispatchGeneration;
+  if (
+    o.admission === undefined
+      ? generation !== undefined
+      : typeof generation !== "string" ||
+        !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(generation)
+  )
+    throw new TypeError("Invalid admission dispatch generation");
   return {
     kind: "request",
+    ...(typeof generation === "string" && { dispatchGeneration: generation }),
     ...(o.route !== undefined && { route: parseServiceNetworkRoute(o.route) }),
     ...(o.admission !== undefined && { admission: parseServiceAdmission(o.admission) }),
   };

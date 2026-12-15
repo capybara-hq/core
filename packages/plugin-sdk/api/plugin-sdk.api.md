@@ -6293,6 +6293,7 @@ export interface ServicePlacement {
 // @public
 export interface ServiceRequestEnvelope {
     admission?: ServiceAdmission;
+    dispatchGeneration?: string;
     kind: "request";
     route?: ServiceNetworkRoute;
 }
