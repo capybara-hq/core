@@ -272,11 +272,16 @@ function didNotComeBack(deps: ServiceDeps, action: "start" | "restart"): number 
   return 1;
 }
 
-function uninstallState(deps: ServiceDeps, run: RunSystem): "pending" | "confirmed" | "orphan" {
+function uninstallState(
+  deps: ServiceDeps,
+  run: RunSystem,
+  firstQuery: boolean,
+): "pending" | "confirmed" | "orphan" {
   try {
     return confirmedUnloaded(where(deps), run) ? "confirmed" : "pending";
   } catch (error) {
-    if (!deps.canRemoveOrphan?.()) throw error;
+    // Once launchd reported a loaded job, a later query failure cannot clear that observation.
+    if (!firstQuery || !deps.canRemoveOrphan?.()) throw error;
     deps.err("Could not confirm service termination. Removing only the orphaned registration.");
     return "orphan";
   }
@@ -303,8 +308,10 @@ async function launchd(
   /** Boots the service out and waits until launchd has let it go (bootout returns before that). */
   const bootout = async (): Promise<void> => {
     tryRun(["bootout", service]);
-    const pending = action === "uninstall" ? () => uninstallState(deps, run) === "pending" : loaded;
-    for (let waited = 0; pending(); waited += SERVICE_POLL_MS) {
+    for (let waited = 0; ; waited += SERVICE_POLL_MS) {
+      const pending =
+        action === "uninstall" ? uninstallState(deps, run, waited === 0) === "pending" : loaded();
+      if (!pending) return;
       if (waited >= SERVICE_GONE_TIMEOUT_MS) {
         if (action === "uninstall") throw new Error(`launchd still has ${service} loaded`);
         return;
@@ -482,6 +489,7 @@ async function systemd(
     // restart, not start: a unit already running (an earlier install) picks up the new file.
     // systemctl waits for the stop and start jobs, so nothing is left in flight.
     run("systemctl", ["--user", "restart", unit]);
+    // Only uninstall clears its marker. A concurrent disable may have replaced it during restart.
     deps.out(
       `Installed ${file}; capybara-device now starts at login. A user unit runs only while you have a session unless you run: loginctl enable-linger $USER`,
     );
@@ -492,7 +500,7 @@ async function systemd(
   } catch {
     // A retry can find the unit already gone. Require an independent state query below.
   }
-  const state = uninstallState(deps, run);
+  const state = uninstallState(deps, run, true);
   if (state === "pending") throw new Error(`systemd did not confirm that ${unit} is inactive`);
   const pending = pendingUninstallPath(deps.home, deps.deviceId);
   if (state === "confirmed" && installed()) {

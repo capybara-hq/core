@@ -15,7 +15,7 @@ import { runCli } from "../src/cli.js";
 import { connectionDir, connectionLine, listConnections } from "../src/connections.js";
 import { ConsentStore } from "../src/consent/consent-store.js";
 import { writePid } from "../src/pid.js";
-import { needsUninstall } from "../src/service/installed.js";
+import { needsUninstall, pendingUninstallPath } from "../src/service/installed.js";
 import { plistPath } from "../src/service/launchd.js";
 import { unitPath, unitWantsLink } from "../src/service/systemd.js";
 import { type Credential, credentialPath, readCredential, writeCredential } from "../src/state.js";
@@ -404,6 +404,142 @@ describe("the old login service's plain start", () => {
     expect(await run(["start"])).toBe(1);
     expect(err.join("\n")).not.toContain("old layout");
   });
+});
+
+it("keeps an orphan plist when launchd becomes unreachable after reporting the job loaded", async () => {
+  const { a, target, checkSibling } = registeredPair("darwin");
+  rmSync(credentialPath(a));
+  const service = `gui/${process.getuid?.() ?? 501}/top.capybara.device.dev-a`;
+  const calls: string[] = [];
+  let prints = 0;
+  const uninstall = () =>
+    run(["service", "uninstall", "-c", "dev-a"], {
+      platform: "darwin",
+      sleep: async () => {},
+      runSystem(cmd, args) {
+        calls.push([cmd, ...args].join(" "));
+        if (args[0] === "bootout") throw new Error("bootout failed");
+        if (++prints === 1) return "state = running";
+        if (prints === 2) throw new Error("manager unavailable");
+        throw Object.assign(new Error("missing"), {
+          status: 113,
+          stderr: 'Could not find service "top.capybara.device.dev-a" in domain',
+        });
+      },
+    });
+  expect(await uninstall()).toBe(1);
+  expect(calls).toEqual([
+    `launchctl bootout ${service}`,
+    `launchctl print ${service}`,
+    `launchctl print ${service}`,
+  ]);
+  expect(readFileSync(target, "utf8")).toBe("dev-a");
+  expect(out.join("\n")).not.toMatch(/Removed|Stopped/);
+  expect(await uninstall()).toBe(0);
+  expect(calls.slice(3)).toEqual([`launchctl bootout ${service}`, `launchctl print ${service}`]);
+  expect(existsSync(target)).toBe(false);
+  checkSibling();
+});
+
+describe("systemd uninstall retries without a template", () => {
+  const uninstall = (id: string) => ["service", "uninstall", "-c", id];
+  const inactive = (_cmd: string, args: string[]) =>
+    args.includes("ActiveState") ? "inactive" : "";
+  async function leavePending() {
+    const { a, target, checkSibling } = registeredPair("linux");
+    const marker = pendingUninstallPath(home, "dev-a");
+    expect(
+      await run(uninstall("dev-a"), {
+        runSystem(cmd, args) {
+          if (args.includes("disable")) {
+            rmSync(target);
+            throw new Error("disable interrupted");
+          }
+          return inactive(cmd, args);
+        },
+      }),
+    ).toBe(1);
+    expect(existsSync(target)).toBe(false);
+    checkSibling();
+    expect(await run(uninstall("dev-b"), { runSystem: inactive })).toBe(0);
+    expect(existsSync(unitPath(home))).toBe(false);
+    expect(existsSync(marker)).toBe(true);
+    return { a, marker };
+  }
+
+  it("keeps the first connection pending across a failed query after the last sibling uninstalls", async () => {
+    const { a, marker } = await leavePending();
+    const giveUps: string[] = [];
+    const attempt = (available: boolean) =>
+      run(["logout", "-c", "dev-a"], {
+        runSystem(cmd, args) {
+          if (args.includes("stop")) throw new Error("unit not loaded");
+          if (args.includes("ActiveState") && !available) throw new Error("manager unavailable");
+          return inactive(cmd, args);
+        },
+        fetch: async (url) => {
+          giveUps.push(String(url));
+          return new Response(null, { status: 204 });
+        },
+      });
+    expect(await attempt(false)).toBe(1);
+    expect(existsSync(marker)).toBe(true);
+    expect(readCredential(a)).toEqual(cred("dev-a"));
+    expect(giveUps).toEqual([]);
+    expect(await attempt(true)).toBe(0);
+    expect(giveUps).toEqual(["https://x.test/api/v1/device/logout"]);
+    expect(existsSync(marker)).toBe(false);
+    expect(readCredential(a)).toBeUndefined();
+  });
+
+  it("accepts the exact ID of a credentialless connection with only a pending marker", async () => {
+    const { a, marker } = await leavePending();
+    rmSync(credentialPath(a));
+    const calls: string[] = [];
+    const retry = (id: string) =>
+      run(uninstall(id), {
+        runSystem(cmd, args) {
+          calls.push([cmd, ...args].join(" "));
+          return inactive(cmd, args);
+        },
+      });
+    expect(await retry("dev-c")).toBe(1);
+    expect(calls).toEqual([]);
+    expect(existsSync(marker)).toBe(true);
+    expect(await retry("dev-a")).toBe(0);
+    expect(calls).toEqual([stop, show, "systemctl --user daemon-reload"]);
+    expect(existsSync(marker)).toBe(false);
+    expect(existsSync(unitPath(home))).toBe(false);
+  });
+
+  it.each(["failure", "success", "overlap"])(
+    "preserves retry evidence through reinstall (%s)",
+    async (mode) => {
+      const { marker } = await leavePending();
+      const other = pendingUninstallPath(home, "dev-b");
+      writeFileSync(other, "sibling");
+      const code = await run(["service", "install", "-c", "dev-a"], {
+        runSystem(_cmd, args) {
+          if (args.includes("restart")) {
+            if (mode === "failure") throw new Error("restart failed");
+            if (mode === "overlap") {
+              // A second uninstall replaces the marker and unlinks before restart returns.
+              rmSync(marker);
+              writeFileSync(marker, "newer");
+              rmSync(unitWantsLink(home, "dev-a"));
+            }
+          }
+          return "";
+        },
+      });
+      expect(code).toBe(mode === "failure" ? 1 : 0);
+      expect(readFileSync(marker, "utf8")).toBe(mode === "overlap" ? "newer" : "");
+      expect(needsUninstall(home, "linux", "dev-a")).toBe(true);
+      expect(await run(uninstall("dev-a"), { runSystem: inactive })).toBe(0);
+      expect(existsSync(marker)).toBe(false);
+      expect(readFileSync(other, "utf8")).toBe("sibling");
+    },
+  );
 });
 
 describe.each(["darwin", "linux"] as const)("%s standalone service uninstall", (platform) => {
