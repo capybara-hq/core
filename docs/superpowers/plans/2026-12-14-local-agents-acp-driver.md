@@ -75,6 +75,10 @@ Files: `packages/plugin-sdk/src/conversation-target.ts`, `packages/plugin-sdk/sr
     fixture table) throws "Choose a mode for agent work on this local agent" without a mode and
     accepts each listed mode with one; an unlisted mode throws for both initiators;
   - `requiresOwnerReview` only for person + `full`; `requiresGrant` only for agents;
+  - mode resolution only goes down: an unlisted mode throws and is never mapped to another; a
+    mode id of one kind is never accepted for another kind (for example `yolo` on `copilot`);
+    the implicit agent default is the kind's `full` mode only when the grant lists it (kernel
+    resolves; asserted in T2);
   - `parseTargetLaunch` accepts the new kinds' person modes and rejects unknown pairs.
 - [ ] Implement: types `LocalAgentKind` (add `copilot`, `qwen`, `kimi`), `LocalAgentTier`,
   `LocalAgentModeSpec` (with `native`), `LocalAgentSpec`; the frozen table (Claude and Codex

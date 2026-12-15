@@ -140,6 +140,13 @@ and adds `tier` and `mayAsk`:
   kernel always resolves the mode from the grant before admission, so this only guards
   callers that forget it.
 - A `mode` the kind does not list: `TypeError`. Both initiators accept every listed mode.
+- **Mode resolution only goes down.** An explicitly requested mode the tool does not
+  support is refused; it is never mapped to another mode. Mode ids are per kind: a name
+  from one tool (for example a cross-tool "safe yolo") is never translated into another
+  tool's mode. Where a default is resolved implicitly (no mode given, a mode missing from
+  `availableModes`, a grant's mode picked for a relaunch), the result may only be a mode of
+  a tier not above the one requested or granted; if none exists, the launch is refused.
+  (HAPI maps a cross-tool safe-yolo to the stronger yolo; that pattern is excluded.)
 - `elevated = tier === "full"`, `mayAsk = tier !== "full"`,
   `requiresGrant = initiator === "agent"`,
   `requiresOwnerReview = initiator === "person" && elevated`.
@@ -151,6 +158,17 @@ so the daemon digests exactly the mapping it is about to apply.
 A new export `localAgentSpecs(): readonly LocalAgentSpec[]` returns the frozen table so
 the kernel can serve it to the web and the daemon can compare its descriptors with it.
 `parseTargetLaunch` validates that the pair exists in the table.
+
+### Derived sessions (principle)
+
+A session an agent derives from another (a sub-conversation, a peer the agent starts, a
+delegated child) never exceeds its parent's actual authority. Its effective mode is the
+intersection of the owner's grant, the tier actually in effect in the parent session and
+this machine's local ceiling: the child gets a mode of a tier not above the parent's,
+within the grant, and is refused if no such mode exists. Q1's "an agent may use what the
+owner can" is an upper bound; a child session cannot be used to climb above its parent.
+(Orca inherits the mode for the same tool and takes the lower value under an override.)
+The peer collaboration design applies this rule concretely; batch 1 adds no derivation path.
 
 ### Batch 1 table
 
@@ -405,10 +423,15 @@ turn, the live tree and the process epoch.
 1. Read the options actually offered. Never assume ids; never synthesize one.
 2. Classify each option by `kind` and the descriptor's `OptionRules`:
    - `allow_once` → decision `allow`.
-   - `allow_always` → `allow-session` **only** if the descriptor declares that option's
-     scope is the current session (verified on a real machine). Options whose scope is
-     persistent (written to project or user configuration) or unknown are **dropped**.
-     Capybara never writes lasting tool configuration on the person's behalf.
+   - `allow_always` → `allow-session` **only** if the descriptor lists that exact raw
+     `optionId` as verified session-scoped for a version range that contains the running
+     tool's version (real-machine evidence, Q2). The classification never comes from
+     `kind` alone: guessing from `allow_always` can turn a single approval into a
+     persistent one (HAPI's pattern, excluded). Options whose scope is persistent (written
+     to project or user configuration), unknown, ambiguous, or verified only for another
+     version are **dropped**. Capybara never writes lasting tool configuration on the
+     person's behalf. Qwen's `proceed_always`, `proceed_always_project` and
+     `proceed_always_user` stay dropped: no evidence shows any of them is session-scoped.
    - `reject_once` → `deny`. `reject_always` follows the same scope rule as
      `allow_always`.
    - Options the descriptor marks as mode-changing (for example Qwen's
@@ -432,12 +455,28 @@ Each descriptor names recognizers; the generic layer applies them in this order:
 
 | Class | Signals | Result |
 | --- | --- | --- |
-| Not logged in | JSON-RPC `-32000` / `auth_required`, descriptor text patterns | turn fails with the descriptor's login steps; detection cache marks `loggedIn: false` until the next successful turn |
+| Not logged in | JSON-RPC `-32000` / `auth_required`, descriptor text patterns | launch or turn fails with the descriptor's login steps; detection cache marks `loggedIn: false` until the next successful turn |
+| Gateway or network | HTTP 5xx, proxy, DNS, TLS or connection errors in descriptor patterns | turn fails with "<tool> could not reach its service"; login state unchanged; no retry |
+| Quota exhausted | descriptor patterns for exhausted plan or credit | turn fails with "<tool> reports its usage limit is reached"; login state unchanged |
 | Policy refusal | descriptor patterns (e.g. Copilot enterprise policy) | launch fails with the policy text |
-| Quota / rate limit | descriptor patterns | turn fails; no retry |
+| Rate limit | descriptor patterns for short-term throttling | turn fails; no retry |
 | Unsupported | `-32601` on a method the driver needed | launch fails naming the method and the tool version |
 | Session missing | resume/load error | resume failed; never a new session |
 | Anything else | last stderr line or error message | turn fails |
+
+The three classes "not logged in", "gateway or network" and "quota exhausted" are kept
+apart in messages and state: only the first changes `loggedIn`, and none is shown as
+another.
+
+**Explicit evidence of no login fails the launch, not the first turn.** Unknown login
+still starts (Q3). But when there is explicit evidence, the launch is refused before any
+prompt is sent, with the login steps: a reliable probe that reported logged out (agy
+`login --status` exit 1), an `-32000` / `auth_required` error during `initialize`,
+`session/new`, `resume` or `load`, or a tool-specific "not logged in" message recognized
+by the descriptor. For the dedicated drivers the same rule uses their own evidence (as
+Orca does): Claude Code reporting `tokenSource: "none"` with no API key source in the
+environment, and Codex `account/read` reporting no account. These are read from the
+tools' own answers, never from credential files.
 
 ### Detection
 
@@ -459,10 +498,21 @@ model request.
    with", and **closed to agent-initiated work** (below).
 4. **Login probe**: the descriptor's command and exit-code mapping, or `null`. Timeouts
    and unexpected output are `null`. `null` is "unknown", never "logged out".
-5. **ACP probe** (optional per descriptor; cached per binary realpath, size, mtime and
-   version): spawn the ACP command in an empty daemon-owned directory, send `initialize`,
-   close stdin, kill the group after 15 s. Records protocol version, `agentInfo.name`
-   and capabilities. A mismatch on protocol or identity → not offered. No `session/new`.
+5. **ACP probe** (Q4): spawn the ACP command in an empty daemon-owned directory, send
+   `initialize`, close stdin, kill the group after 15 s. Records protocol version,
+   `agentInfo.name` and capabilities. A mismatch on protocol or identity → not offered.
+   No `session/new`. An empty cwd does not make the probe side-effect free: tools may
+   still create or update files under HOME (config, logs, caches); descriptors pass the
+   tool's own opt-outs (for example Kimi's `KIMI_CODE_NO_AUTO_UPDATE=1`).
+
+**Probe cache.** Every probe result (version, login, ACP probe, models) is cached per
+executable fingerprint (realpath, size, mtime), the exact arguments, the host and the
+account configuration (HOME, the OS user and a hash, kept in memory only, of the
+descriptor's account-selecting environment variables such as `GH_TOKEN` or
+`OPENAI_BASE_URL`; never their values). Successful results live until the key changes;
+failures and timeouts are cached for at most 60 s so a fix shows up quickly. A cached
+result never stands in for the launch's own checks: every launch re-checks protocol
+version, capabilities and the effective mode from its own `initialize` and session open.
 6. **Models**: the descriptor's command if any; otherwise none at detection and the
    person starts with the tool's default model.
 7. **Usage**: the descriptor's command if any; otherwise `unsupported` with a reason.
@@ -616,7 +666,15 @@ versions that pass the real-machine checklist; never lower than the floor.
 ### Kimi Code CLI (`kimi`)
 
 - Install `npm install -g @moonshot-ai/kimi-code` or the official installer. `--version`
-  prints a bare semver. **Floor 0.9.0** (first `kimi acp` in the rewrite).
+  prints a bare semver. **Floor 2.9.0.** The npm package has a single version line
+  (0.1.1 in 2026-05 to 2.10.0 in 2026-12; there are not two numbering schemes). `kimi acp`
+  appears in 0.9.0, but its changelog shows later fixes this driver depends on: 0.28.0
+  corrected the YOLO and Auto mode descriptions, 0.33.0 moved `kimi acp` to a new engine,
+  0.39.0 fixed reopening sessions and stdio MCP over ACP, 2.5.0 fixed initialization
+  failing when the client sends its first request during startup (the driver does exactly
+  that), and 2.9.0 fixed plan mode and kept the mode in sync when a session is restored
+  (the effective-authority check depends on it) and stopped failed turns from ending
+  silently. Orca uses 2.5.0; this design takes 2.9.0, and the checklist may raise it.
 - **Only the new implementation is supported.** The retired Python `kimi-cli` (archived at
   1.52.0) installs the same `kimi` name, prints `kimi, version X`, and when run bare
   downloads and runs a migration installer. Detection therefore:
@@ -625,7 +683,10 @@ versions that pass the real-machine checklist; never lower than the floor.
   2. Only then runs `kimi --version`; output of the form `kimi, version X` is `legacy`.
   3. The ACP probe and every launch require `agentInfo.name` to be `Kimi Code CLI`.
   Bare `kimi` is never executed, by detection or by the driver.
-- Launch `kimi acp`. Windows (needs Git Bash) is out of scope.
+- Launch `kimi acp` with `KIMI_CODE_NO_AUTO_UPDATE=1` in the environment of every launch
+  and probe (it disables the update check, background install and prompt). It is not
+  evidence against the legacy migration installer, so the legacy rules above stay.
+  Windows (needs Git Bash) is out of scope.
 - Login: no reliable probe → `null` (`kimi provider list` shows configuration, not a valid
   login). Steps: `kimi login`. Error `-32000` on `session/new`/`load` → not logged in.
 - Modes: `default`, `plan`, `yolo` (tier `auto`: still asks before sensitive actions),
@@ -675,8 +736,11 @@ credentials) in the plugin PR.
    an account with such a policy is available); with `COPILOT_ALLOW_ALL=1` in the login
    environment and a `default` launch: it must still ask.
 7. Permission options: record ids, kinds and names for edit, command and network
-   requests; verify the scope of every `allow_always`/`reject_always` (does it survive
-   a new process? does it write a file?).
+   requests; verify the scope of every `allow_always`/`reject_always` by its raw
+   `optionId` and the tool version (does it survive a new process? does it write a
+   file?). Only options proven session-scoped enter the descriptor, with that version.
+   Record the login evidence each tool gives when signed out (error code, message), and
+   sample gateway and quota errors where they can be provoked.
 8. Resume: new session, stop, resume in a new process; load where resume is absent;
    history is not mirrored twice; an unknown id fails without a new session; resuming
    a session last run in a stronger mode comes back in the admitted mode.
@@ -706,7 +770,7 @@ signs in for you):
   (`kimi --version` prints `kimi, version …`; do **not** run bare `kimi`), remove it with
   `uv tool uninstall kimi-cli` or `pipx uninstall kimi-cli`. Then
   `npm install -g @moonshot-ai/kimi-code` (or `curl -fsSL https://code.kimi.com/kimi-code/install.sh | bash`);
-  `kimi --version` (≥ 0.9.0, bare semver); `kimi login`.
+  `kimi --version` (≥ 2.9.0, bare semver); `kimi login`.
 
 Each package's Node.js requirement is in its `engines` field; the login PATH the
 device daemon sees must find the same `node` the shell uses.
