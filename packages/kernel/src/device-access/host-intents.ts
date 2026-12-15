@@ -405,8 +405,8 @@ export class HostIntents {
     const scope = r.scope as Start;
     unpack(scope);
     const { machineId, epoch, service, digest } = scope;
-    const current = await requireEnrollment(this.db.db, w, scope);
-    if (!current.ceiling.hostServices) throw staleDecision();
+    const current = await requireEnrollment(this.db.db, w, scope, allow ? "grant" : "reduce");
+    if (allow && !current.ceiling.hostServices) throw staleDecision();
     const evidence = { intentId, service, digest, allow, accountId: w.accountId, machineId, epoch };
     if (allow) {
       const prior = await this.latest(w, machineId, epoch, service);

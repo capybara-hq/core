@@ -11,7 +11,7 @@ type Owed = Pick<OutboxService, "add">;
 export type WithdrawalTarget = { orgId: string } & (
   | { rootConversationId: string; autoOnly?: boolean }
   | { deviceId: string; reduction?: { outside: boolean; services: boolean; service?: string } }
-  | { taskId: string }
+  | { taskId: string; grantId: string; accountId: string }
 );
 
 /** Both direct and paged writers take the selected rows in ID order first. */
@@ -68,6 +68,14 @@ async function revokeRows(
         target: d.device_id,
         detail: { directoryId: d.id, rootConversationId: d.root_conversation_id, reason },
       });
+  } else if (phase === "consent") {
+    // Re-enabling a provider must not revive a previous host or outside-sandbox approval.
+    await db
+      .updateTable("device_owner_consents")
+      .set((eb) => ({ revoked_at, revoked_reason: reason, revision: eb("revision", "+", 1) }))
+      .where("org_id", "=", orgId)
+      .where("id", "in", ids)
+      .execute();
   } else {
     await db
       .updateTable("device_person_modes")
@@ -111,7 +119,11 @@ export async function withdrawAuthority(
     .select(["id", "device_id", "conversation_id"])
     .where("org_id", "=", orgId)
     .where("revoked_at", "is", null);
-  if ("taskId" in target) grants = grants.where("task_id", "=", target.taskId);
+  if ("taskId" in target)
+    grants = grants
+      .where("task_id", "=", target.taskId)
+      .where("id", "=", target.grantId)
+      .where("account_id", "=", target.accountId);
   else if ("deviceId" in target) grants = grants.where("device_id", "=", target.deviceId);
   else grants = grants.where("conversation_id", "in", conversations);
   if (reduction)
@@ -126,7 +138,7 @@ export async function withdrawAuthority(
     "delegation",
     locked.map((g) => g.id),
     reason,
-    autoOnly,
+    autoOnly || "taskId" in target,
   );
   for (const g of locked) {
     await changeAuthority(db, outbox, orgId, "delegation", g.id, reason);
@@ -286,7 +298,9 @@ async function withdrawBatch(
       ? "device_delegations"
       : phase === "directory"
         ? "conversation_device_directories"
-        : "device_person_modes";
+        : phase === "consent"
+          ? "device_owner_consents"
+          : "device_person_modes";
   const rows = await db
     .selectFrom(table)
     .select("id")
@@ -331,16 +345,12 @@ export async function withdrawPage(
     fence.cursor !== cursor
   )
     return;
-  const devices = await db
+  const devices = db
     .selectFrom("devices")
     .select("id")
     .where("org_id", "=", orgId)
     .$if(fence.provider !== null, (q) => q.where("provider", "=", fence.provider as string))
-    .$if(page.deviceId !== null, (q) => q.where("id", ">=", page.deviceId as string))
-    .orderBy("id")
-    .limit(2)
-    .forNoKeyUpdate()
-    .execute();
+    .orderBy("id");
   const advance = async (deviceId: string, phase: WithdrawalPage["phase"], next: string | null) => {
     await db
       .updateTable("device_withdrawals")
@@ -350,11 +360,16 @@ export async function withdrawPage(
       .execute();
     await oweWithdrawalPage(outbox, { ...page, deviceId, phase, cursor: next });
   };
-  const deviceId = devices[0]?.id;
-  if (deviceId) {
+  const current = await devices
+    .$if(page.deviceId !== null, (q) => q.where("id", ">=", page.deviceId as string))
+    .limit(1)
+    .forNoKeyUpdate()
+    .executeTakeFirst();
+  if (current) {
+    const deviceId = current.id;
     const target = { orgId, deviceId };
     await ceilings.lock(target, "device");
-    const phases = ["delegation", "directory", "person-mode", "binding"] as const;
+    const phases = ["delegation", "directory", "person-mode", "consent", "binding"] as const;
     const resume = deviceId === page.deviceId;
     if (!resume || (page.phase === "delegation" && cursor === null)) {
       await invalidateServiceNetwork(db, outbox, orgId, deviceId);
@@ -378,7 +393,8 @@ export async function withdrawPage(
       if (next !== null) return advance(deviceId, phase, next);
     }
     await ceilings.publishLocked(target, "device", true);
-    if (devices[1]) return advance(devices[1].id, "delegation", null);
+    const nextDevice = await devices.where("id", ">", deviceId).limit(1).executeTakeFirst();
+    if (nextDevice) return advance(nextDevice.id, "delegation", null);
   }
   await db
     .updateTable("device_withdrawals")

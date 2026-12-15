@@ -97,7 +97,12 @@ export class OwnerDecisions {
     await this.owners.lock(who);
     const { deviceId, accountId, orgId } = who;
     const { machineId, epoch, kind, expectedRevision, service } = input;
-    const { ceiling } = await requireEnrollment(this.db.db, who, input);
+    const { ceiling } = await requireEnrollment(
+      this.db.db,
+      who,
+      input,
+      enabled ? "grant" : "reduce",
+    );
     if (
       enabled &&
       (kind === "service" || !ceiling[kind] || !(await this.owners.declarations(who))[kind])

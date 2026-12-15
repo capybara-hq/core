@@ -1589,7 +1589,7 @@ export interface DeviceWithdrawalsTable {
   provider: NullableText;
   created_at: Ts;
   state: Generated<"pending" | "running" | "complete">;
-  phase: Generated<"delegation" | "directory" | "person-mode" | "binding" | "done">;
+  phase: Generated<"delegation" | "directory" | "person-mode" | "consent" | "binding" | "done">;
   device_id: NullableText;
   cursor: NullableText;
 }

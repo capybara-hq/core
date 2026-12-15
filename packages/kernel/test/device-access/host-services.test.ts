@@ -792,6 +792,36 @@ describe("host device services", () => {
     await expect(decideAnswer(db, who, "two", "no", "web")).rejects.toThrow();
   });
 
+  it("allows a host denial but refuses approval while the provider drains", async () => {
+    const me = await newMember();
+    const { deviceId } = await machineOf(me, { approve: false });
+    setFakeHostConsent(deviceId, KEY, true);
+    await expect(
+      access.ensureHostService(CALLER, person(me, deviceId), echoHostServiceSpec()),
+    ).rejects.toMatchObject({ code: "host_consent_missing" });
+    const url = `/api/v1/orgs/${orgId}/devices/${deviceId}/host-decisions`;
+    const [{ intentId }] = (await me.req({ method: "GET", url })).json().pending;
+    const id = randomUUID();
+    await db
+      .insertInto("device_withdrawals")
+      .values({ org_id: orgId, id, scope: "org-provider", provider: "fake-dial-in" })
+      .execute();
+    try {
+      const decide = (allow: boolean) =>
+        me.req({ method: "POST", url, payload: { intentId, allow } });
+      expect((await decide(true)).statusCode).toBe(409);
+      const denied = await decide(false);
+      expect(denied.statusCode, denied.body).toBe(201);
+      expect(fakeHostServiceRunning(deviceId, KEY)).toBe(false);
+    } finally {
+      await db
+        .deleteFrom("device_withdrawals")
+        .where("org_id", "=", orgId)
+        .where("id", "=", id)
+        .execute();
+    }
+  });
+
   it("binds first start to the owner session and immutable pending files exactly once", async () => {
     const me = await newMember(),
       other = await newMember();

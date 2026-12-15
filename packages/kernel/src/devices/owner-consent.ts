@@ -51,8 +51,9 @@ export async function requireEnrollment(
   db: KernelSchemaDb,
   who: DeviceOwner,
   expected: ExpectedEnrollment,
+  intent: "grant" | "reduce" = "grant",
 ) {
-  await assertDeviceAvailable(db, who.orgId, who.deviceId);
+  if (intent === "grant") await assertDeviceAvailable(db, who.orgId, who.deviceId);
   const current = await readEnrollment(db, who);
   if (
     !current ||

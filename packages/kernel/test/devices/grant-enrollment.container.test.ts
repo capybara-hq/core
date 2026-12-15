@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { sql } from "kysely";
 import { expect, it, vi } from "vitest";
+import { lockHostDevice } from "../../src/device-access/host-gate.js";
 import { completedDebt } from "../../src/devices/debt-settlement.js";
 import {
   confirmTree,
@@ -12,9 +13,13 @@ import { GrantRepair } from "../../src/devices/grant-repair.js";
 import { GrantWorker } from "../../src/devices/grant-worker.js";
 import { OwnerDecisions } from "../../src/devices/owner-decisions.service.js";
 import { OwnerLock } from "../../src/devices/owner-lock.js";
+import { withdrawPage } from "../../src/devices/withdraw-authority.js";
+import { fenceWithdrawal, type WithdrawalPage } from "../../src/devices/withdrawal-fence.js";
 import { DialInMachines } from "../../src/dial-in/machines.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { withTransactionFence } from "../../src/infra/database/transaction-host.js";
+import { XactLock } from "../../src/infra/database/xact-lock.js";
+import { PermissionAuthorityLock } from "../../src/sandbox/permission-authority-lock.js";
 import { conversationsFor, eventLogFor } from "../helpers/conversations.js";
 import { ceilingWritesOver } from "../helpers/identity.js";
 import { fixture, machineId, owner, placementId, service, tree } from "./grant-fixture.js";
@@ -377,4 +382,135 @@ it("retains exact stopped trees only while a refused message awaits external del
     );
     await repair.repair("o");
     expect(await retained()).toEqual([]);
+  }));
+
+it("keeps owner reductions available while refusing new consent during drain", () =>
+  withOrgScope("o", async () => {
+    const { db, tx, outbox } = replica();
+    const ceilings = ceilingWritesOver({ db, txHost: tx });
+    const owners = new OwnerLock(
+      {} as never,
+      db,
+      tx,
+      { lockAndAuthorize: async () => {} } as never,
+      ceilings,
+    );
+    const decisions = new OwnerDecisions(
+      db,
+      tx,
+      owners,
+      ceilings,
+      outbox,
+      {} as never,
+      { invalidate: vi.fn() } as never,
+    );
+    await sql`INSERT INTO capybara.device_owner_consents(id,org_id,device_id,account_id,machine_id,epoch,kind,decision)
+    VALUES ('outside','o','d','a',${machineId},'test','outsideSandbox','{}')`.execute(db.db);
+    await tx.run(() => fenceWithdrawal(db.db, outbox, "o", "device-local"));
+    const input = {
+      machineId,
+      epoch: "test",
+      ceilingRevision: 1,
+      expectedRevision: 1,
+      kind: "outsideSandbox" as const,
+    };
+    await expect(decisions.change(owner, input, false)).resolves.toMatchObject({ revision: 2 });
+    await expect(decisions.change(owner, { ...input, expectedRevision: 2 }, true)).rejects.toThrow(
+      /withdrawn/,
+    );
+  }));
+
+it("drains a dispatch reserved on another replica before the disable committed", () =>
+  withOrgScope("o", async () => {
+    const a = replica(),
+      b = replica();
+    const locks = new PermissionAuthorityLock(a.db, a.tx, new XactLock(a.db, a.tx));
+    const reserved = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const dispatch = a.tx.run(async () => {
+      await lockHostDevice(a.db.db, locks, owner);
+      const result = await reserveTree(a.db.db, a.outbox, {
+        ...tree("one"),
+        grant: await a.grant(),
+      });
+      reserved.resolve();
+      await release.promise;
+      return result;
+    });
+    const ceilings = ceilingWritesOver({ db: b.db, txHost: b.tx });
+    try {
+      await Promise.race([reserved.promise, dispatch]);
+      await b.tx.run(() => fenceWithdrawal(b.db.db, b.outbox, "o", "device-local"));
+    } finally {
+      release.resolve();
+    }
+    const { bindingId } = await dispatch;
+    const job = await b.db
+      .selectFrom("outbox")
+      .select("data")
+      .where("org_id", "=", "o")
+      .where("job_name", "=", "device-withdraw")
+      .executeTakeFirstOrThrow();
+    const drain = () =>
+      b.tx.run(() => withdrawPage(b.db.db, b.outbox, ceilings, job.data as WithdrawalPage));
+    await drain();
+    await drain();
+    expect(
+      await a.db
+        .selectFrom("device_work_bindings")
+        .select("status")
+        .where("org_id", "=", "o")
+        .where("id", "=", bindingId)
+        .executeTakeFirstOrThrow(),
+    ).toEqual({ status: "stopping" });
+    expect(
+      await a.db
+        .selectFrom("device_owner_consents")
+        .select("id")
+        .where("org_id", "=", "o")
+        .where("revoked_at", "is", null)
+        .execute(),
+    ).toEqual([]);
+    expect(
+      await a.db
+        .selectFrom("outbox")
+        .select("id")
+        .where("org_id", "=", "o")
+        .where("job_name", "=", "device-grant")
+        .where(sql<boolean>`data->>'kind'='stop'`)
+        .execute(),
+    ).toHaveLength(1);
+  }));
+
+it("prunes only a bounded page of old completed withdrawals", () =>
+  withOrgScope("o", async () => {
+    const { db, tx, outbox } = replica();
+    await sql`INSERT INTO capybara.device_withdrawals(org_id,id,scope,phase,state,created_at)
+      SELECT 'o', i::text, 'org','done','complete',now()-interval '8 days' FROM generate_series(1,101) i;
+      INSERT INTO capybara.device_withdrawals(org_id,id,scope,phase,state,created_at)
+      VALUES ('o','recent','org','done','complete',now()),('o','active','org','delegation','pending',now()-interval '8 days')`.execute(
+      db.db,
+    );
+    const repair = new GrantRepair(
+      {} as never,
+      {} as never,
+      {} as never,
+      db,
+      tx,
+      outbox,
+      ceilingWritesOver({ db, txHost: tx }),
+    );
+    const ids = async () =>
+      (
+        await db
+          .selectFrom("device_withdrawals")
+          .select("id")
+          .where("org_id", "=", "o")
+          .orderBy("id")
+          .execute()
+      ).map((r) => r.id);
+    await repair.repair("o");
+    expect(await ids()).toHaveLength(3);
+    await repair.repair("o");
+    expect(await ids()).toEqual(["active", "recent"]);
   }));

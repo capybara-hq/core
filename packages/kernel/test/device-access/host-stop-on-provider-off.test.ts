@@ -271,6 +271,22 @@ describe("a device provider switched off", () => {
   it("switching the device provider off in an org owes stops for its devices' host services and closes their machines with 4004", async () => {
     const m = await placed();
     const other = await placed(otherOrgId);
+    const otherState = async () => ({
+      fences: await db
+        .selectFrom("device_withdrawals")
+        .selectAll()
+        .where("org_id", "=", otherOrgId)
+        .orderBy("id")
+        .execute(),
+      consents: await db
+        .selectFrom("device_owner_consents")
+        .selectAll()
+        .where("org_id", "=", otherOrgId)
+        .where("device_id", "=", other.deviceId)
+        .orderBy("id")
+        .execute(),
+    });
+    const untouched = await otherState();
     const seen = spyOnOutbox();
     await switchProvider(orgId, false);
     try {
@@ -304,6 +320,16 @@ describe("a device provider switched off", () => {
       await waitForWithdrawals();
       await switchProvider(orgId, true);
     }
+    expect(await otherState()).toEqual(untouched);
+    expect(
+      await db
+        .selectFrom("device_owner_consents")
+        .select("id")
+        .where("org_id", "=", orgId)
+        .where("device_id", "=", m.deviceId)
+        .where("revoked_at", "is", null)
+        .execute(),
+    ).toEqual([]);
     // on again: the machine's next connect gets the owed stop and confirms it
     const again = await connect(m);
     await stopDelivered(m.deviceId, again);
