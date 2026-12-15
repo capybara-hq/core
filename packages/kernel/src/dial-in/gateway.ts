@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { hostname } from "node:os";
+import { isDeepStrictEqual } from "node:util";
 import {
   DEVICE_CLOSE_PROVIDER_OFF,
   type DebtChallenge,
@@ -27,19 +28,29 @@ import {
 import type { WebSocket } from "@fastify/websocket";
 import { Inject, Injectable } from "@nestjs/common";
 import type { Redis } from "ioredis";
+import { z } from "zod";
 import type { DeviceProviderOffNotice } from "../device-access/host-service-stop.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
+import type { KernelDb } from "../infra/database/kernel-db.js";
 import { asPlatform, withOrgScope, withoutOrgScope } from "../infra/database/org-scope.js";
 import { type LeaseHandle, LockService } from "../infra/lock/lock.service.js";
 import { KERNEL_BUS, KERNEL_LOGGER, REDIS } from "../infra/tokens.js";
+import type { KernelIsolationTestSeams } from "../lifecycle/tokens.js";
 import type { KernelLogger } from "../log.js";
 import { ServiceNetworks } from "../sandbox/service-networks.js";
 import { DialInAccess } from "./access.js";
 import { DeviceSettingsPush } from "./device-settings.js";
 import {
   cleanupBody,
+  decodeIsolated,
   dispatchTarget,
+  encodeIsolated,
+  type IsolatedItem,
+  type IsolatedPin,
+  isolatedFrame,
+  isolatedKeys,
   type RequestFrame,
+  sameSocket,
   storedResult,
   TRANSPORT_BOUND_MS,
   timedBody,
@@ -64,7 +75,15 @@ import {
 } from "./keys.js";
 import { MachineConsents } from "./machine-consent.js";
 import { DialInMachines, type MachineIdentity, type MachineRevokedMessage } from "./machines.js";
-import { LIST_TTL_MARGIN_MS } from "./relay.js";
+import {
+  isolatedCommand,
+  isolatedFacts,
+  isolatedOwner,
+  isolatedRefuse,
+  LIST_TTL_MARGIN_MS,
+  leaseDigest,
+  requireDeviceFixture,
+} from "./relay.js";
 import { DEVICES_STOP_MS } from "./stop-budget.js";
 import { DialInStreams, isStreamFrame, STREAM_OPEN_TIMEOUT_MS } from "./streams.js";
 
@@ -279,6 +298,7 @@ type State = "hello" | "claiming" | "holding" | "closed";
  * it forwarded) is the socket's own and lives exactly as long as the socket.
  */
 class DeviceConnection {
+  private readonly fixture: { db: KernelDb; signal: AbortSignal } | undefined;
   readonly token = randomUUID();
   state: State = "hello";
   private lease: LeaseHandle | undefined;
@@ -324,6 +344,10 @@ class DeviceConnection {
     /** The device's provider when the route admitted it (a device keeps its provider for life). */
     readonly provider: string,
   ) {
+    this.fixture =
+      protocol === DEVICE_DIAL_IN_PROTOCOL && provider === "device-local"
+        ? gw.isolatedFixture?.()
+        : undefined;
     this.streams = new DialInStreams(
       identity.deviceId,
       {
@@ -595,6 +619,7 @@ class DeviceConnection {
         machineId: this.identity.machineId,
         maxFrameBytes: this.effectiveCap,
         ...(this.draining && { draining: true }),
+        ...(this.fixture && !this.fixture.signal.aborted && { isolatedV1: true }),
         ...(this.programRunId !== undefined && { programRunId: this.programRunId }),
       }),
       "PX",
@@ -812,6 +837,7 @@ class DeviceConnection {
       }
       clearTimeout(this.helloTimer);
       this.programRunId = frame.programRunId;
+      this.helloEpoch = consent?.epoch;
       this.state = "claiming";
       // set before the first await: an event that follows is handled after the hello
       const hello = frame;
@@ -896,6 +922,7 @@ class DeviceConnection {
     }
     // results are stored in any state after ready: the program sends those it kept while
     // disconnected right after its ready
+    if (this.fixture && (await this.isolatedReply(frame))) return;
     await this.store(frame);
   }
 
@@ -1309,7 +1336,10 @@ class DeviceConnection {
         String(this.gw.graceMs()),
         String(LIST_TTL_MARGIN_MS),
       )) as string | null;
-      if (raw === null) return;
+      if (raw === null) {
+        if (this.fixture && (await this.takeIsolated(cap))) continue;
+        return;
+      }
       // a request goes out only on the connection it was fenced to, a stop only to its machine,
       // without the kernel-internal fields (envelope.ts)
       const decision = wireFrameOf(raw, {
@@ -1357,6 +1387,236 @@ class DeviceConnection {
         continue;
       }
       this.socket.send(text);
+    }
+  }
+
+  private helloEpoch: string | undefined;
+  async withdrawFixture(signal: AbortSignal) {
+    if (this.fixture?.signal !== signal) return;
+    // Token-scoped. Preserve ordinary capacity and its expiry, including during takeover.
+    await this.gw.redis.eval(
+      `
+      local raw=redis.call('GET',KEYS[1])
+      if not raw then return end
+      local t=cjson.decode(raw)
+      t.isolatedV1=nil
+      redis.call('SET',KEYS[1],cjson.encode(t),'KEEPTTL')
+    `,
+      1,
+      deviceTransportKey(this.deviceId, this.token),
+    );
+  }
+  fixtureDrain() {
+    return this.draining;
+  }
+  private localPin(p: IsolatedPin) {
+    return (
+      this.fixture &&
+      !this.fixture.signal.aborted &&
+      this.serving &&
+      this.lease &&
+      !this.lease.lost.aborted &&
+      this.socket.readyState === this.socket.OPEN &&
+      this.helloEpoch !== undefined &&
+      this.programRunId !== undefined &&
+      this.effectiveCap !== undefined &&
+      this.gw.maxFrameBytes() >= p.maxFrameBytes &&
+      sameSocket(p, {
+        ...this.identity,
+        epoch: this.helloEpoch,
+        programRunId: this.programRunId,
+        connectionId: this.connectionId,
+        maxFrameBytes: this.effectiveCap,
+        leaseGeneration: leaseDigest(this.token),
+      })
+    );
+  }
+
+  /** Check the credential and current drain rules without letting a control finish drain. */
+  private async authenticated(item: IsolatedItem) {
+    const {
+      pin,
+      request: { body },
+    } = item;
+    if (!this.fixture || !this.localPin(pin)) return false;
+    const target = dispatchTarget(body);
+    const facts = await isolatedFacts(
+      this.fixture.db,
+      this.deviceId,
+      target.network ? { networkService: target.network.service } : "lowerCeiling",
+      {
+        machineId: this.identity.machineId,
+        connectionId: this.connectionId,
+        maxFrameBytes: pin.maxFrameBytes,
+        programRunId: pin.programRunId,
+      },
+      this.token,
+    );
+
+    const generation = await this.gw.machines.dispatchGeneration(
+      this.identity,
+      this.credential,
+      cleanupBody(body),
+      this.draining,
+      target,
+    );
+    return (
+      generation === pin.dispatchGeneration &&
+      isDeepStrictEqual(pin, facts.pin) &&
+      isDeepStrictEqual(body, facts.body) &&
+      this.localPin(pin)
+    );
+  }
+
+  private async takeIsolated(cap: number) {
+    if (!this.fixture || this.fixture.signal.aborted || !this.serving) return false;
+    const keys = isolatedKeys(this.deviceId, this.connectionId);
+    const redis = this.gw.redis;
+    try {
+      const head = await redis.eval(
+        PEEK,
+        2,
+        deviceLeaseKey(this.deviceId),
+        keys.list,
+        this.token,
+        String(cap + 4096),
+      );
+      if (head === 0) return true;
+      if (typeof head !== "string" || this.fixture.signal.aborted) return false;
+      let verified: ReturnType<typeof encodeIsolated>;
+      try {
+        const encoded = encodeIsolated(JSON.parse(head));
+        const digest = await redis.hget(keys.state(encoded.item.id), "digest");
+        if (!digest) throw Error();
+        const clock = await transitClock(() => redis.time());
+        const item = decodeIsolated(head, digest, keys.list, cap, clock("end"));
+        verified = { item, raw: head, digest };
+      } catch {
+        await redis.eval(DROP, 1, keys.list, head);
+        return true;
+      }
+      const { item } = verified;
+      const run = isolatedCommand(redis, this.token, verified);
+      if (!this.localPin(item.pin)) return false;
+      if ((await run(CLAIM)) !== 1) return false;
+      const refuse = async (phase: "take" | "write" = "write") => {
+        await run(isolatedRefuse, phase).catch(() => {});
+      };
+      try {
+        if (!(await this.authenticated(item))) {
+          await refuse("take");
+          return true;
+        }
+        if (timedBody(item.request.body)) this.isolatedProbe(item, run, refuse);
+        else await this.writeIsolated(item, run, () => true);
+      } catch {
+        await refuse();
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private async writeIsolated(
+    item: IsolatedItem,
+    run: ReturnType<typeof isolatedCommand>,
+    valid: () => boolean,
+  ) {
+    const clock = await transitClock(() => this.gw.redis.time());
+    const drain = this.draining;
+    if (!(await this.authenticated(item)) || !valid() || clock("end") >= item.expiresAt)
+      throw Error();
+    if ((await run(RESERVE)) !== 1) throw Error();
+    // No yield from the final socket checks through send. A spent reservation stays uncertain.
+    const end = clock("end");
+    if (!this.localPin(item.pin) || drain !== this.draining || !valid() || end >= item.expiresAt)
+      return;
+    const req = isolatedFrame(item);
+    const text = JSON.stringify(timedBody(req.body) ? timedFrame(req, item.queuedAt, end) : req);
+    if (
+      Buffer.byteLength(text) <= item.pin.maxFrameBytes &&
+      clock("end") < item.expiresAt &&
+      valid()
+    )
+      this.socket.send(text);
+  }
+
+  private isolatedProbe(
+    item: IsolatedItem,
+    run: ReturnType<typeof isolatedCommand>,
+    refuse: () => Promise<void>,
+  ) {
+    const payload = this.probeKey(item.id),
+      key = payload.toString("hex");
+    if (this.probes.size >= 32 || this.probes.has(key) || !this.localPin(item.pin)) throw Error();
+    const wall = Date.now(),
+      start = performance.now();
+    let consumed = false;
+    const finish = () => {
+      clearTimeout(timer);
+      this.probes.delete(key);
+    };
+    const cancel = () => {
+      finish();
+      void refuse();
+    };
+    const valid = () => {
+      const elapsed = performance.now() - start,
+        delta = Date.now() - wall;
+      return (
+        this.probes.get(key) === probe &&
+        elapsed >= 0 &&
+        delta >= 0 &&
+        Math.max(delta, elapsed) < TRANSPORT_BOUND_MS &&
+        Math.abs(delta - elapsed) <= 100
+      );
+    };
+    const probe = {
+      cancel,
+      pong: () => {
+        if (consumed) return;
+        consumed = true;
+        void this.inOrg(() => this.writeIsolated(item, run, valid))
+          .catch(refuse)
+          .finally(finish);
+      },
+    };
+    const timer = setTimeout(cancel, TRANSPORT_BOUND_MS);
+    this.probes.set(key, probe);
+    try {
+      this.socket.ping(payload);
+    } catch {
+      cancel();
+    }
+  }
+
+  private async isolatedReply(frame: { id: string; body?: unknown }) {
+    if (
+      !this.fixture ||
+      this.fixture.signal.aborted ||
+      !this.effectiveCap ||
+      !z.uuid().safeParse(frame.id).success
+    )
+      return false;
+    const keys = isolatedKeys(this.deviceId, this.connectionId);
+    try {
+      const [raw, digest] = await this.gw.redis.hmget(keys.state(frame.id), "raw", "digest");
+      if (!raw || !digest) return false;
+      const clock = await transitClock(() => this.gw.redis.time());
+      const item = decodeIsolated(raw, digest, keys.list, this.effectiveCap, clock("end"));
+      if (frame.id !== item.id || !(await this.authenticated(item))) return true;
+      const run = isolatedCommand(this.gw.redis, this.token, { item, raw, digest });
+      const answer = JSON.stringify({ type: "res", id: frame.id, body: frame.body });
+      if (
+        Buffer.byteLength(answer) <= this.effectiveCap &&
+        this.localPin(item.pin) &&
+        (await run(ANSWER, answer)) === 1
+      )
+        await this.gw.bus.publish(deviceResTopic(frame.id), { id: frame.id });
+      return true;
+    } catch {
+      return true;
     }
   }
 
@@ -1673,6 +1933,29 @@ export type DialInAdmission =
  */
 @Injectable()
 export class DialInGateway {
+  private installation: { db: KernelDb; signal: AbortSignal } | undefined;
+  isolatedFixture() {
+    return this.installation;
+  }
+  installIsolatedForTest(db: KernelDb, options: KernelIsolationTestSeams) {
+    requireDeviceFixture(db, options);
+    if (this.installation) throw new Error("Fixture already installed");
+    const controller = new AbortController();
+    const fixture = { db, signal: controller.signal };
+    this.installation = fixture;
+    return {
+      draining: (id: string) =>
+        this.installation === fixture
+          ? [...this.connections].find((c) => c.connectionId === id)?.fixtureDrain()
+          : undefined,
+      dispose: async () => {
+        controller.abort();
+        if (this.installation === fixture) this.installation = undefined;
+        await Promise.all([...this.connections].map((c) => c.withdrawFixture(controller.signal)));
+      },
+    };
+  }
+
   /** This replica's open connections (the sockets cannot live anywhere else). */
   private readonly connections = new Set<DeviceConnection>();
   private readonly closing = new Set<Promise<void>>();
@@ -1969,3 +2252,33 @@ export class DialInGateway {
     );
   }
 }
+
+const PEEK = `-- isolated:take
+if redis.call('GET',KEYS[1])~=ARGV[1] then return nil end
+local head=redis.call('LINDEX',KEYS[2],0)
+if head and #head>tonumber(ARGV[2]) then redis.call('LPOP',KEYS[2]) return 0 end
+return head`;
+const DROP = `if redis.call('LINDEX',KEYS[1],0)==ARGV[1] then redis.call('LPOP',KEYS[1]) end`;
+const CLAIM = `-- isolated:claim
+${isolatedOwner}
+if redis.call('LINDEX',KEYS[3],0)~=ARGV[2] then return 0 end
+local item=cjson.decode(ARGV[2])
+if not owner(item) then return 0 end
+redis.call('LPOP',KEYS[3])
+if not matches() or now>=item.expiresAt or redis.call('HGET',KEYS[5],'phase')~='queued' then return 0 end
+redis.call('HSET',KEYS[5],'phase','claimed')
+return 1`;
+const RESERVE = `-- isolated:reserve
+${isolatedOwner}
+local item=cjson.decode(ARGV[2])
+if not matches() or not owner(item) or now>=item.expiresAt or redis.call('HGET',KEYS[5],'phase')~='claimed' then return 0 end
+redis.call('HSET',KEYS[5],'phase','may-have-sent')
+return 1`;
+const ANSWER = `-- isolated:answer
+${isolatedOwner}
+local item=cjson.decode(ARGV[2])
+if redis.call('HEXISTS',KEYS[5],'closed')==1 or not matches() or not owner(item) or now>=item.expiresAt or redis.call('HGET',KEYS[5],'phase')~='may-have-sent' then return 0 end
+redis.call('HSET',KEYS[5],'phase','answered')
+redis.call('ZREM',KEYS[4],ARGV[4])
+redis.call('SET',KEYS[6],ARGV[5],'PX',redis.call('PTTL',KEYS[5]))
+return 1`;

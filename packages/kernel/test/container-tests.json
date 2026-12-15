@@ -38,6 +38,7 @@
   "devices/grant-revocation.container.test.ts",
   "devices/grant-enrollment.container.test.ts",
   "dial-in/gateway.dual.test.ts",
+  "dial-in/isolated-gateway.dual.test.ts",
   "dial-in/streams.dual.test.ts",
   "erasure/worker.dual.test.ts",
   "evals/m6-segment1.dual.test.ts",

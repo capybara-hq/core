@@ -1,0 +1,1878 @@
+import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { stripTypeScriptTypes } from "node:module";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import {
+  type DeviceProvider,
+  parseDialInKernelFrame,
+  parseLowerCeilingAck,
+  parseMachineConsent,
+  staticManifestOf,
+} from "@capybara-hq/plugin-sdk";
+import { DEVICE_DIAL_IN_PROTOCOL } from "@capybara-hq/plugin-sdk/device-protocol";
+import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
+import { getQueueToken } from "@nestjs/bullmq";
+import type { Queue } from "bullmq";
+import { type Selectable, sql } from "kysely";
+import postgresDriver from "pg";
+import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
+import WebSocket from "ws";
+import type { KernelExtensionContext } from "../../src/ctx/create-ctx.js";
+import { assertExtensionSchemaOwner, assertExtensionSession } from "../../src/db/extension-db.js";
+import type { KernelSchemaDb, OutboxTable } from "../../src/db/kernel-schema.js";
+import { createDb } from "../../src/db/pool.js";
+import { HostPlacements } from "../../src/device-access/host-placements.js";
+import { DevicesService } from "../../src/devices/devices.service.js";
+import {
+  confirmTree,
+  type GrantJob,
+  reserveTree,
+  stopTreeBinding,
+} from "../../src/devices/grant-lifecycle.js";
+import { GrantWorker } from "../../src/devices/grant-worker.js";
+import { OwnerDecisions } from "../../src/devices/owner-decisions.service.js";
+import { isolatedKeys } from "../../src/dial-in/envelope.js";
+import { DialInGateway } from "../../src/dial-in/gateway.js";
+import {
+  deviceLeaseKey,
+  deviceReqKey,
+  deviceResKey,
+  deviceResTopic,
+  deviceTakenKey,
+  deviceTransportKey,
+} from "../../src/dial-in/keys.js";
+import { DialInMachines } from "../../src/dial-in/machines.js";
+import { DialInRelay, isDeviceRequestNotSent } from "../../src/dial-in/relay.js";
+import { CodecInvocation, CodecSinkBudget } from "../../src/extensions/isolated/codecs/index.js";
+import { IsolatedExtensionQuota } from "../../src/extensions/isolated/lanes.js";
+import { invokeDeviceFixture, isolatedRevision } from "../../src/extensions/isolated/revision.js";
+import * as sandboxLauncher from "../../src/extensions/isolated/sandbox.js";
+import { sha256Hex } from "../../src/identity/hash.js";
+import { KernelDb } from "../../src/infra/database/kernel-db.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
+import { TransactionHost } from "../../src/infra/database/transaction-host.js";
+import { OUTBOX_BACKOFF, OUTBOX_DISPATCH_FAILS } from "../../src/infra/outbox/outbox.dispatcher.js";
+import { OUTBOX_FAST_PATH_SETTLED } from "../../src/infra/outbox/outbox.module.js";
+import { OutboxRelay } from "../../src/infra/outbox/outbox.relay.js";
+import { OutboxService } from "../../src/infra/outbox/outbox.service.js";
+import { KERNEL_BUS } from "../../src/infra/tokens.js";
+import { KERNEL_ISOLATION_TEST_SEAMS } from "../../src/lifecycle/tokens.js";
+import { linkSignals } from "../../src/linked-signal.js";
+import { createLogger } from "../../src/log.js";
+import { MaintenanceProcessor } from "../../src/runtime/maintenance.js";
+import { MAINTENANCE_QUEUE_NAME } from "../../src/runtime/maintenance-queue.js";
+import { SandboxLeases } from "../../src/sandbox/leases.js";
+import { PermissionCeilingWrites } from "../../src/sandbox/permission-ceiling-writes.js";
+import type { BoundDeviceCall } from "../../src/sandbox/provider-dispatch.js";
+import { DeviceProviders, LOCAL_DEVICE_PROVIDER } from "../../src/sandbox/providers.js";
+import fixture from "../fixtures/plugins/isolated-device-provider/index.js";
+import { legacyDbFor } from "../helpers/conversations.js";
+import { helloEnvelope } from "../helpers/dial-in-machine.js";
+import { accountsFor } from "../helpers/identity.js";
+import { testMembers } from "../helpers/members.js";
+import { bootstrapFixture, fakeDialInPkg } from "../helpers/plugin-packages.js";
+import {
+  createOrg,
+  enableExtensions,
+  gate,
+  PW,
+  runConfig,
+  session,
+  startKernel,
+  type TestKernel,
+  waitFor,
+} from "../helpers/runs.js";
+
+function required<T>(value: T | undefined | null): T {
+  if (value == null) throw Error("Missing fixture evidence");
+  return value;
+}
+const provider = LOCAL_DEVICE_PROVIDER;
+const queue = MAINTENANCE_QUEUE_NAME;
+const passes: Promise<void>[][] = [[], []];
+let retention = false;
+let pg: TestContainer, redis: TestContainer;
+let raw: ReturnType<typeof createDb>, db: KernelSchemaDb;
+let bootstrap: Awaited<ReturnType<typeof bootstrapFixture>>;
+let a: TestKernel, b: TestKernel;
+let orgId: string, ownerId: string;
+const sockets = new Set<WebSocket>();
+const jobs = (k: TestKernel) => k.app.get<Queue>(getQueueToken(queue));
+async function noConsumers() {
+  for (const k of [a, b]) {
+    expect(() => k.app.get(OutboxRelay)).toThrow();
+    expect(() => k.app.get(MaintenanceProcessor)).toThrow();
+    expect(await jobs(k).getWorkers()).toHaveLength(0);
+  }
+}
+async function flush() {
+  for (;;) {
+    const pending = passes.flatMap((list) => list.splice(0));
+    if (!pending.length) return;
+    await Promise.all(pending);
+  }
+}
+beforeAll(async () => {
+  [pg, redis] = await Promise.all([startTestPostgres(), startTestRedis()]);
+  raw = createDb(pg.url, 3);
+  db = legacyDbFor(raw);
+  bootstrap = await bootstrapFixture([
+    {
+      bytes: await fakeDialInPkg({ name: provider, protocol: DEVICE_DIAL_IN_PROTOCOL }),
+      required: false,
+    },
+  ]);
+  const start = (index: number) =>
+    startKernel(runConfig({ pg: pg.url, redis: redis.url }, { roles: ["api", "gateway"] }), {
+      bootstrap: { dir: bootstrap.dir },
+      bootstrapManifest: bootstrap.manifest,
+      overrides: [
+        {
+          provide: OUTBOX_FAST_PATH_SETTLED,
+          useValue: (pass) => {
+            passes[index]?.push(pass);
+          },
+        },
+        { provide: OUTBOX_DISPATCH_FAILS, useValue: (name) => retention && name === queue },
+      ],
+    });
+  a = await start(0);
+  b = await start(1);
+  ownerId = (
+    await accountsFor(db).createLocal({ login: "owner", password: PW, displayName: "Owner" })
+  ).id;
+  orgId = await createOrg(await session(b, "owner"));
+  await enableExtensions(raw, orgId, provider);
+  for (const k of [a, b]) {
+    await waitFor(async () => k.app.get(DeviceProviders).forDevice(provider) ?? null);
+    await jobs(k).waitUntilReady();
+  }
+  await flush();
+  await noConsumers();
+});
+afterEach(async () => {
+  for (const dispose of releases) await dispose();
+  releases.clear();
+  for (const ws of sockets) ws.terminate();
+  sockets.clear();
+  await flush();
+  retention = false;
+  vi.restoreAllMocks();
+});
+afterAll(async () => {
+  await b?.close();
+  await a?.close();
+  if (provisioned) {
+    await sql`ALTER SCHEMA plugin_device_local OWNER TO CURRENT_USER`.execute(db);
+    await sql`REVOKE CONNECT ON DATABASE ${sql.id(new URL(pg.url).pathname.slice(1))} FROM ${sql.id(fixtureLogin)}`.execute(
+      db,
+    );
+    await sql`DROP ROLE ${sql.id(fixtureLogin)}`.execute(db);
+  }
+  await raw?.destroy();
+  await bootstrap?.cleanup();
+  await Promise.all([pg?.stop(), redis?.stop()]);
+});
+
+async function enroll() {
+  const login = `m-${randomUUID().slice(0, 8)}`;
+  const accountId = (await accountsFor(db).createLocal({ login, password: PW, displayName: login }))
+    .id;
+  await testMembers(db).add(orgId, accountId, "member", ownerId);
+  return withOrgScope(orgId, () =>
+    b.app.get(TransactionHost).run(async () => {
+      const { id: deviceId } = await b.app
+        .get(DevicesService)
+        .createDialIn(orgId, accountId, provider, "Box");
+      const who = { orgId, deviceId, accountId };
+      const issued = await b.app
+        .get(DialInMachines)
+        .issue({ ...who, name: "box", os: "linux", arch: "x64", programVersion: "0.1.0" });
+      await b.app
+        .get(KernelDb)
+        .db.insertInto("device_instances")
+        .values({
+          org_id: orgId,
+          device_id: deviceId,
+          provider,
+          status: "running",
+          handle: JSON.stringify({ id: deviceId }),
+        })
+        .execute();
+      return {
+        who,
+        connectedJobs: [] as { revision: number; suffix: string; row: Selectable<OutboxTable> }[],
+        ...issued,
+        consent: { epoch: randomUUID(), revision: 1, hostServices: true, outsideSandbox: true },
+      };
+    }),
+  );
+}
+type Enrollment = Awaited<ReturnType<typeof enroll>>;
+async function machine(m: Enrollment) {
+  return db
+    .selectFrom("device_machines")
+    .select(["consent", "consent_revision", "pending_ceiling_reductions", "program_run_id"])
+    .where("org_id", "=", orgId)
+    .where("id", "=", m.machineId)
+    .executeTakeFirstOrThrow();
+}
+async function connect(k: TestKernel, m: Enrollment, programRunId = randomUUID()) {
+  const start = await clock();
+  const scans = gate();
+  const machines = k.app.get(DialInMachines);
+  const reductions = machines.oweConnectedReductions.bind(machines);
+  const stops = vi.spyOn(machines, "oweConnectedStops");
+  let seen: string | undefined;
+  const observe = vi
+    .spyOn(machines, "oweConnectedReductions")
+    .mockImplementation(async (...args) => {
+      await reductions(...args);
+      if (args[0].machineId === m.machineId) {
+        seen = args[2];
+        scans.open();
+      }
+    });
+  const ws = new WebSocket(`ws://127.0.0.1:${k.port}/device/connect`, {
+    autoPong: false,
+    headers: {
+      Authorization: `Bearer ${m.credential}`,
+      "X-Capybara-Device-Protocol": DEVICE_DIAL_IN_PROTOCOL,
+    },
+  });
+  sockets.add(ws);
+  ws.on("ping", (data) => {
+    if (!data.toString().startsWith("cp10:")) ws.pong(data);
+  });
+  const frames: ReturnType<typeof parseDialInKernelFrame>[] = [];
+  ws.on("message", (data) => frames.push(parseDialInKernelFrame(data.toString(), 65536)));
+  await once(ws, "open");
+  const hello = helloEnvelope({ bootId: randomUUID(), programRunId });
+  ws.send(
+    JSON.stringify({
+      ...hello,
+      protocol: DEVICE_DIAL_IN_PROTOCOL,
+      transport: { maxFrameBytes: 65536 },
+      body: {
+        roots: { workspace: "/w", skills: "/s", tmp: "/t" },
+        sessionIsolation: false,
+        consent: m.consent,
+      },
+    }),
+  );
+  const ready = await waitFor(async () => {
+    if (ws.readyState === WebSocket.CLOSED) throw Error("Socket closed before ready");
+    return frames.find((f) => f.type === "ready");
+  });
+  await scans.promise;
+  expect(seen).toBe(ready.connectionId);
+  expect(stops).toHaveBeenCalledWith(
+    expect.objectContaining({ machineId: m.machineId }),
+    ready.connectionId,
+  );
+  stops.mockRestore();
+  observe.mockRestore();
+  await flush();
+  const recorded = await machine(m);
+  expect(recorded.program_run_id).toBe(programRunId);
+  const end = await clock();
+  for (const pair of recorded.pending_ceiling_reductions) {
+    const revision = pair.expected.revision;
+    const suffix = `-${ready.connectionId}`;
+    const job = required(await owed(m, revision, suffix));
+    m.connectedJobs.push({ revision, suffix, row: job });
+    expect(job.next_attempt_at.getTime()).toBeGreaterThanOrEqual(
+      Math.floor(start) + OUTBOX_BACKOFF.baseMs,
+    );
+    expect(job.next_attempt_at.getTime()).toBeLessThanOrEqual(
+      Math.ceil(end) + OUTBOX_BACKOFF.baseMs,
+    );
+  }
+  return { ws, ready, frames, programRunId, gateway: k.app.get(DialInGateway) };
+}
+const clock = async () =>
+  Number(
+    (await sql<{ t: string }>`select extract(epoch from clock_timestamp()) * 1000 as t`.execute(db))
+      .rows[0]?.t,
+  );
+async function owed(m: Enrollment, revision: number, suffix = "") {
+  const id = `device-lower-ceiling-${m.machineId}-${revision}${suffix}`;
+  const data = {
+    orgId,
+    deviceId: m.who.deviceId,
+    machineId: m.machineId,
+    epoch: m.consent.epoch,
+    revision,
+  };
+  const rows = await db
+    .selectFrom("outbox")
+    .selectAll()
+    .where("org_id", "=", orgId)
+    .where("queue", "=", queue)
+    .where("job_id", "=", id)
+    .execute();
+  const job = await jobs(b).getJob(id);
+  if (!retention) {
+    expect(rows).toHaveLength(0);
+    expect(job).toMatchObject({ name: "device-lower-ceiling", id, data, attemptsMade: 0 });
+    expect(await job?.getState()).toBe("waiting");
+    return;
+  }
+  expect(rows).toHaveLength(1);
+  expect(rows[0]?.id).toMatch(/^[1-9][0-9]*$/);
+  expect(rows[0]?.data).toStrictEqual(data);
+  expect(rows[0]).toMatchObject({
+    org_id: orgId,
+    queue,
+    job_id: id,
+    job_name: "device-lower-ceiling",
+    data,
+    attempts: 1,
+    dead_at: null,
+    last_error: "outbox dispatch failure (test seam)",
+  });
+  expect(job).toBeUndefined();
+  return rows[0];
+}
+async function recheckConnections(m: Enrollment) {
+  await flush();
+  for (const { revision, suffix, row } of m.connectedJobs) {
+    expect(await owed(m, revision, suffix)).toStrictEqual(row);
+  }
+}
+async function lower(
+  m: Enrollment,
+  change: { outsideSandbox?: false; hostServices?: false } = {
+    outsideSandbox: false,
+    hostServices: false,
+  },
+) {
+  const before = await machine(m);
+  const { revision: ceilingRevision, epoch } = parseMachineConsent(before.consent);
+  const revision = ceilingRevision + 1;
+  const audits = () =>
+    db
+      .selectFrom("audit_events")
+      .select(["id", "action", "actor_account_id", "detail"])
+      .where("org_id", "=", orgId)
+      .where("target", "=", m.who.deviceId)
+      .where("action", "in", ["device.consent_reported", "device.ceiling_lowered"])
+      .execute();
+  const old = await audits();
+  const start = await clock();
+  const answer = await withOrgScope(orgId, () =>
+    b.app
+      .get(OwnerDecisions)
+      .lower(m.who, { machineId: m.machineId, epoch, ceilingRevision, ...change }),
+  );
+  expect(passes[1]?.length).toBeGreaterThan(0);
+  await flush();
+  const end = await clock();
+  const pair = {
+    lower: { epoch, revision, ...change },
+    expected: { ...parseMachineConsent(before.consent), revision, ...change },
+  };
+  expect(answer).toEqual({ pending: true, ceiling: pair.expected });
+  const pending = [...before.pending_ceiling_reductions, pair];
+  expect(await machine(m)).toMatchObject({
+    consent_revision: revision,
+    consent: pair.expected,
+    pending_ceiling_reductions: pending,
+  });
+  const added = (await audits()).filter((row) => !old.some((x) => x.id === row.id));
+  expect(added).toHaveLength(2);
+  expect(added).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        action: "device.consent_reported",
+        actor_account_id: m.who.accountId,
+        detail: expect.objectContaining({ revision, epoch }),
+      }),
+      expect.objectContaining({
+        action: "device.ceiling_lowered",
+        actor_account_id: m.who.accountId,
+        detail: expect.objectContaining(pair),
+      }),
+    ]),
+  );
+  const row = await owed(m, revision);
+  if (row) {
+    const due = row.next_attempt_at.getTime();
+    expect(due).toBeGreaterThanOrEqual(Math.floor(start) + OUTBOX_BACKOFF.baseMs);
+    expect(due).toBeLessThanOrEqual(Math.ceil(end) + OUTBOX_BACKOFF.baseMs);
+  }
+  return { pair, row };
+}
+it.each([false, true])(
+  "observes the owner transaction with maintenance retention=%s",
+  async (hold) => {
+    const m = await enroll();
+    await connect(a, m);
+    expect((await machine(m)).pending_ceiling_reductions).toEqual([]);
+    retention = hold;
+    const { pair, row } = await lower(m);
+    await noConsumers();
+    expect((await machine(m)).pending_ceiling_reductions).toEqual([pair]);
+    expect(await owed(m, 2)).toEqual(row);
+  },
+);
+
+type SocketFixture = Awaited<ReturnType<typeof connect>>;
+async function closeSocket({ ws }: SocketFixture) {
+  const closed = once(ws, "close");
+  ws.close();
+  await closed;
+  sockets.delete(ws);
+}
+function reply(socket: SocketFixture, id: string, body: unknown) {
+  socket.ws.send(JSON.stringify({ type: "res", id, body }));
+}
+
+// Each socket message starts its own asynchronous handler. Observe the exact call
+// through isolated processing and any ordinary store, including on a successor.
+async function completedReply(socket: SocketFixture, id: string, body: unknown) {
+  const { connections } = socket.gateway as unknown as {
+    connections: ReadonlySet<{ connectionId: string; onFrame(text: string): Promise<void> }>;
+  };
+  const connection = required(
+    [...connections].find((c) => c.connectionId === socket.ready.connectionId),
+  );
+  const frames = vi.spyOn(connection, "onFrame");
+  try {
+    reply(socket, id, body);
+    const result = await waitFor(async () => {
+      const index = frames.mock.calls.findIndex(([text]) => {
+        const frame = JSON.parse(text);
+        return frame.type === "res" && frame.id === id;
+      });
+      return frames.mock.results[index];
+    });
+    if (result.type !== "return") throw Error("Frame handler failed");
+    await result.value;
+  } finally {
+    frames.mockRestore();
+  }
+}
+
+it("preserves the ordinary relay's same-run result after a socket reconnect", async () => {
+  const m = await enroll();
+  const first = await connect(a, m);
+  const body = { op: "stat", args: { path: "/w/file" } };
+  const call = withOrgScope(orgId, () =>
+    b.app.get(DialInRelay).request(m.who.deviceId, body, { timeoutMs: 20000 }),
+  );
+  const req = await waitFor(async () =>
+    first.frames.find((f) => f.type === "req" && (f.body as { op: string }).op === "stat"),
+  );
+  if (req.type !== "req") throw Error("Expected a request");
+  expect(req.body).toEqual(body);
+  await closeSocket(first);
+  const second = await connect(b, m, first.programRunId);
+  expect(first.ready.connectionId).not.toEqual(second.ready.connectionId);
+  const answer = { ok: true, result: null };
+  reply(second, req.id, answer);
+  await expect(call).resolves.toEqual(answer);
+});
+
+it("accounts for the original and connected jobs for both pending heads", async () => {
+  const m = await enroll();
+  const first = await connect(a, m);
+  retention = true;
+  const one = await lower(m, { outsideSandbox: false });
+  const two = await lower(m, { hostServices: false });
+  await closeSocket(first);
+  const second = await connect(b, m);
+  expect(m.connectedJobs.map(({ revision, suffix }) => [revision, suffix])).toEqual([
+    [2, `-${second.ready.connectionId}`],
+    [3, `-${second.ready.connectionId}`],
+  ]);
+  await recheckConnections(m);
+  for (const { row, pair } of [one, two]) {
+    expect(await owed(m, pair.expected.revision)).toEqual(row);
+  }
+  expect((await machine(m)).pending_ceiling_reductions).toEqual([one.pair, two.pair]);
+  await noConsumers();
+});
+
+async function bytes(
+  m: Enrollment,
+  expected: string,
+  sender: ReturnType<typeof install>["caller"],
+) {
+  const machines = a.app.get(DialInMachines);
+  return withOrgScope(orgId, async () => {
+    const who = { ...m.who, machineId: m.machineId };
+    const bound = await sender.capture(m.who.deviceId, "lowerCeiling", 5000);
+    expect(Buffer.from(bound.dispatchGeneration)).toEqual(Buffer.from(expected));
+    bound.dispose();
+    await expect(bound.check()).rejects.toThrow();
+    for (const draining of [true, false]) {
+      const actual = await machines.dispatchGeneration(who, m.credential, true, draining);
+      expect(Buffer.from(actual ?? "")).toEqual(Buffer.from(expected));
+      expect(await machines.dispatchGeneration(who, m.credential, false, draining)).toBeUndefined();
+    }
+  });
+}
+
+it("preserves the authenticated generation pair at the pending head", async () => {
+  install(a);
+  const { caller } = install(b);
+  retention = true;
+  const m = await enroll();
+  const authority = async () =>
+    db
+      .selectFrom("permission_authority_epochs")
+      .select("revision")
+      .where("kind", "=", "device")
+      .where("id", "=", m.who.deviceId)
+      .executeTakeFirst();
+  expect(await authority()).toBeUndefined();
+  await connect(a, m);
+  expect(await authority()).toEqual({ revision: 1 });
+  await lower(m, { outsideSandbox: false });
+  expect(await authority()).toEqual({ revision: 2 });
+  await advance(m);
+  expect(await authority()).toEqual({ revision: 3 });
+  await bytes(m, "[3,2]", caller);
+  await lower(m, { hostServices: false });
+  expect(await authority()).toEqual({ revision: 4 });
+  await bytes(m, "[4,3]", caller);
+});
+
+const optIn = {
+  [KERNEL_ISOLATION_TEST_SEAMS]: {
+    admission: { "device-local": { deviceProviderFixture: true as const } },
+  },
+};
+const releases = new Set<() => void | Promise<void>>();
+function install(k: TestKernel) {
+  const holder = k.app.get(DialInGateway).installIsolatedForTest(k.app.get(KernelDb), optIn);
+  releases.add(holder.dispose);
+  const caller = k.app.get(DialInRelay).installIsolatedForTest(k.app.get(KernelDb), optIn);
+  releases.add(caller.dispose);
+  return { holder, caller };
+}
+async function advance(m: Enrollment) {
+  return withOrgScope(orgId, () =>
+    b.app.get(TransactionHost).run(async () => {
+      const writes = b.app.get(PermissionCeilingWrites);
+      await writes.lock(m.who, "device");
+      await writes.publishLocked(m.who, "device", false);
+    }),
+  );
+}
+it("requires the named test admission on both instances and refuses a disabled holder", async () => {
+  const gateway = a.app.get(DialInGateway);
+  for (const service of [gateway, b.app.get(DialInRelay)]) {
+    for (const options of [
+      {},
+      { [KERNEL_ISOLATION_TEST_SEAMS]: {} },
+      {
+        [KERNEL_ISOLATION_TEST_SEAMS]: {
+          admission: { other: { deviceProviderFixture: true as const } },
+        },
+      },
+      { [KERNEL_ISOLATION_TEST_SEAMS]: { admission: { "device-local": {} } } },
+    ])
+      expect(() => service.installIsolatedForTest(a.app.get(KernelDb), options)).toThrow();
+  }
+  const { caller } = install(b);
+  const m = await enroll();
+  retention = true;
+  const calls = vi.spyOn(gateway.redis, "eval");
+  await connect(a, m);
+  const token = await gateway.redis.get(deviceLeaseKey(m.who.deviceId));
+  const publication = await gateway.redis.get(deviceTransportKey(m.who.deviceId, required(token)));
+  expect(JSON.parse(required(publication))).not.toHaveProperty("isolatedV1");
+  await lower(m);
+  await expect(
+    withOrgScope(orgId, () => caller.capture(m.who.deviceId, "lowerCeiling", 4000)),
+  ).rejects.toThrow();
+  expect(calls.mock.calls.some(([s]) => String(s).includes("isolated:take"))).toBe(false);
+});
+
+const scoped = <T>(fn: () => Promise<T>) => withOrgScope(orgId, fn);
+async function setup(change?: Parameters<typeof lower>[1]) {
+  retention = true;
+  const holder = install(a).holder;
+  const caller = install(b).caller;
+  const m = await enroll();
+  const socket = await connect(a, m);
+  const debt = await lower(m, change);
+  const deviceId = m.who.deviceId;
+  const keys = isolatedKeys(deviceId, socket.ready.connectionId);
+  const cache = a.app.get(DialInGateway).redis;
+  const capture = (ms = 10000) => scoped(() => caller.capture(deviceId, "lowerCeiling", ms));
+  return { holder, caller, m, socket, debt, deviceId, keys, cache, capture };
+}
+type Captured = Awaited<ReturnType<Awaited<ReturnType<typeof setup>>["capture"]>>;
+function transmit(call: Captured, timeout = 10000, change: Record<string, unknown> = {}) {
+  const g = call.gateway;
+  const frame = {
+    type: "req",
+    id: g.requestId(),
+    deadlineMs: timeout,
+    body: { op: "lowerCeiling", args: call.lower },
+  };
+  return scoped(() =>
+    g.send(
+      JSON.stringify({
+        deviceId: g.deviceId,
+        expectedConnectionId: g.connectionId,
+        maxFrameBytes: g.maxFrameBytes,
+        frame,
+        ...change,
+      }),
+      call.signal,
+    ),
+  ).catch((error: unknown) => error);
+}
+
+// Pause outside Redis. Every command reaches the original client with the original arguments.
+function barrier(k: TestKernel, name: string, after = false) {
+  const hit = gate(),
+    resume = gate();
+  releases.add(resume.open);
+  const redis = k.app.get(DialInGateway).redis;
+  const actual = redis.eval.bind(redis);
+  let armed = true;
+  const hook = vi.spyOn(redis, "eval");
+  hook.mockImplementation((async (...args: Parameters<typeof actual>) => {
+    if (!armed || !String(args[0]).includes(`isolated:${name}`)) return actual(...args);
+    armed = false;
+    if (after) {
+      const answer = await actual(...args);
+      hit.open();
+      await resume.promise;
+      return answer;
+    }
+    hit.open();
+    await resume.promise;
+    return actual(...args);
+  }) as typeof actual);
+  return {
+    hit: hit.promise,
+    release: resume.open,
+    observed: (script: string) =>
+      hook.mock.calls.some((args) => String(args[0]).includes(`isolated:${script}`)),
+  };
+}
+
+it("requires org, live installation, the original holder and the exact wrapper", async () => {
+  const { capture, caller, cache, keys, deviceId } = await setup();
+  await expect(caller.capture(deviceId, "lowerCeiling", 5000)).rejects.toThrow();
+  const another = await createOrg(await session(b, "owner"), "Second");
+  await expect(
+    withOrgScope(another, () => caller.capture(deviceId, "lowerCeiling", 5000)),
+  ).rejects.toThrow();
+  for (const change of [
+    { deviceId: randomUUID() },
+    { expectedConnectionId: randomUUID() },
+    { maxFrameBytes: 8192 },
+    { frame: {} },
+    { pin: {} },
+  ]) {
+    const c = await capture();
+    expect(isDeviceRequestNotSent(await transmit(c, 10000, change))).toBe(true);
+    expect(await cache.exists(keys.state(c.gateway.requestId()))).toBe(0);
+    c.dispose();
+  }
+  const c = await capture();
+  caller.dispose();
+  await expect(capture()).rejects.toThrow();
+  await expect(scoped(c.check)).rejects.toThrow();
+  expect(isDeviceRequestNotSent(await transmit(c))).toBe(true);
+  expect(await cache.llen(keys.list)).toBe(0);
+});
+
+it.each(["lease", "publication"])(
+  "fails admission if the %s changes inside the enqueue gap",
+  async (kind) => {
+    const { capture, cache, keys, deviceId } = await setup();
+    const c = await capture();
+    const block = barrier(b, "enqueue");
+    const sent = transmit(c);
+    await block.hit;
+    const key = deviceLeaseKey(deviceId);
+    const token = await cache.get(key);
+    if (kind === "lease") await cache.del(key);
+    else {
+      const target = deviceTransportKey(deviceId, required(token));
+      const original = JSON.parse(required(await cache.get(target)));
+      await cache.set(target, JSON.stringify({ ...original, maxFrameBytes: 32768 }), "KEEPTTL");
+    }
+    block.release();
+    expect(isDeviceRequestNotSent(await sent)).toBe(true);
+    expect(await cache.exists(keys.state(c.gateway.requestId()), keys.list, keys.pending)).toBe(0);
+    c.dispose();
+  },
+);
+
+it("cancels a queued attempt exactly once before claim", async () => {
+  const { capture, cache, keys, deviceId } = await setup();
+  const c = await capture();
+  const state = keys.state(c.gateway.requestId());
+  const stalled = barrier(a, "take");
+  const sent = transmit(c);
+  await waitFor(async () => ((await cache.llen(keys.list)) === 1 ? true : null));
+  expect(await cache.hget(state, "phase")).toBe("queued");
+  expect(await cache.pttl(state)).toBeGreaterThan(0);
+  expect(await cache.zcard(keys.pending)).toBe(1);
+  expect(await cache.llen(deviceReqKey(deviceId))).toBe(0);
+  c.dispose();
+  expect(isDeviceRequestNotSent(await sent)).toBe(true);
+  expect(await cache.hget(state, "phase")).toBe("refused");
+  expect(await cache.zcard(keys.pending)).toBe(0);
+  expect(await cache.llen(keys.list)).toBe(0);
+  stalled.release();
+});
+
+it.each(["program", "cap", "machine", "connection", "v1"] as const)(
+  "rejects missing %s publication evidence",
+  async (field) => {
+    const { cache, capture, deviceId } = await setup();
+    const token = await cache.get(deviceLeaseKey(deviceId));
+    const key = deviceTransportKey(deviceId, required(token));
+    const published = JSON.parse(required(await cache.get(key)));
+    delete published[
+      {
+        program: "programRunId",
+        cap: "maxFrameBytes",
+        machine: "machineId",
+        connection: "connectionId",
+        v1: "isolatedV1",
+      }[field]
+    ];
+    await cache.set(key, JSON.stringify(published), "KEEPTTL");
+    await expect(capture()).rejects.toThrow();
+  },
+);
+it.each(["revocation", "instance", "owner", "program", "revision"] as const)(
+  "refuses a changed %s on the original host binding",
+  async (field) => {
+    const { capture, deviceId, m, cache, keys } = await setup();
+    const c = await capture();
+    const machines = db
+      .updateTable("device_machines")
+      .where("org_id", "=", orgId)
+      .where("id", "=", m.machineId);
+    if (field === "revocation") await machines.set({ revoked_at: new Date() }).execute();
+    if (field === "program") await machines.set({ program_run_id: randomUUID() }).execute();
+    if (field === "revision") await advance(m);
+    if (field === "owner")
+      await db
+        .deleteFrom("memberships")
+        .where("org_id", "=", orgId)
+        .where("account_id", "=", m.who.accountId)
+        .execute();
+    if (field === "instance")
+      await db
+        .deleteFrom("device_instances")
+        .where("org_id", "=", orgId)
+        .where("device_id", "=", deviceId)
+        .execute();
+    await expect(scoped(c.check)).rejects.toThrow();
+    expect(isDeviceRequestNotSent(await transmit(c))).toBe(true);
+    expect(await cache.exists(keys.state(c.gateway.requestId()), keys.list)).toBe(0);
+    c.dispose();
+  },
+);
+
+function requests(s: SocketFixture) {
+  return s.frames.filter((f) => f.type === "req");
+}
+async function unchanged(x: Awaited<ReturnType<typeof setup>>, socket = x.socket) {
+  const suffix = `-${socket.ready.connectionId}`;
+  expect(x.m.connectedJobs.map((job) => [job.revision, job.suffix])).toEqual(
+    socket === x.socket ? [] : [[2, suffix]],
+  );
+  await recheckConnections(x.m);
+  await noConsumers();
+  expect((await machine(x.m)).pending_ceiling_reductions).toEqual([x.debt.pair]);
+  expect(await owed(x.m, 2)).toEqual(x.debt.row);
+}
+async function unanswered(x: Awaited<ReturnType<typeof setup>>, id: string, socket = x.socket) {
+  const current = isolatedKeys(x.deviceId, socket.ready.connectionId);
+  expect(await x.cache.hget(x.keys.state(id), "phase")).toBe("may-have-sent");
+  expect(
+    await x.cache.exists(
+      x.keys.result(id),
+      current.result(id),
+      deviceResKey(id),
+      deviceTakenKey(id),
+    ),
+  ).toBe(0);
+  if (socket !== x.socket) expect(await x.cache.exists(current.state(id))).toBe(0);
+}
+
+it("writes the exact isolated lower frame once and correlates a socket result", async () => {
+  const x = await setup();
+  const c = await x.capture();
+  const id = c.gateway.requestId();
+  const sent = transmit(c);
+  const req = await waitFor(async () => requests(x.socket)[0]);
+  expect(req).toStrictEqual({
+    type: "req",
+    id,
+    deadlineMs: 10000,
+    body: { op: "lowerCeiling", args: x.debt.pair.lower },
+  });
+  const body = { ok: true, result: x.debt.pair.expected };
+  reply(x.socket, id, body);
+  expect(await sent).toEqual({ type: "res", id, body });
+  expect(await x.cache.hget(x.keys.state(id), "phase")).toBe("answered");
+  expect(await x.cache.zcard(x.keys.pending)).toBe(0);
+  expect(requests(x.socket)).toHaveLength(1);
+  await unchanged(x);
+  c.dispose();
+});
+
+function work(m: Enrollment) {
+  return scoped(() =>
+    b.app
+      .get(DialInRelay)
+      .request(m.who.deviceId, { op: "stat", args: { path: "/w/file" } }, { timeoutMs: 10000 }),
+  );
+}
+
+async function oweTree(m: Enrollment) {
+  const { deviceId, accountId } = m.who;
+  const agent = randomUUID(),
+    conversationId = randomUUID(),
+    placementId = randomUUID(),
+    treeId = randomUUID();
+  const service = "local-agents.agents",
+    epoch = m.consent.epoch;
+  const key = {
+    ...m.who,
+    instanceId: deviceId,
+    conversationId,
+    service,
+    placementId,
+    treeId,
+    agent: "codex",
+    mode: "full-access",
+    root: "/w",
+    extension: "local-agents",
+    initiator: "person" as const,
+  };
+  const outbox = b.app.get(OutboxService);
+  const { bindingId } = await scoped(() =>
+    b.app.get(TransactionHost).run(async () => {
+      const tx = b.app.get(KernelDb).db;
+      await tx
+        .selectFrom("orgs")
+        .select("id")
+        .where("id", "=", orgId)
+        .forNoKeyUpdate()
+        .executeTakeFirstOrThrow();
+      await tx
+        .selectFrom("devices")
+        .select("id")
+        .where("org_id", "=", orgId)
+        .where("id", "=", deviceId)
+        .forNoKeyUpdate()
+        .executeTakeFirstOrThrow();
+      await b.app.get(PermissionCeilingWrites).lock(m.who, "device");
+      await sql`insert into capybara.agents(id,org_id,visibility,owner_account_id,current_version) values(${agent},${orgId},'org',${accountId},1)`.execute(
+        tx,
+      );
+      await sql`insert into capybara.conversations(id,org_id,account_id,agent_id,device_id,kind) values(${conversationId},${orgId},${accountId},${agent},${deviceId},'chat')`.execute(
+        tx,
+      );
+      await sql`insert into capybara.device_service_placements(org_id,device_id,account_id,extension,service,placement_id,generation,status,spec,digest,machine_id,epoch)
+ values(${orgId},${deviceId},${accountId},'local-agents','agents',${placementId},1,'ready','{}','digest',${m.machineId},${epoch})`.execute(
+        tx,
+      );
+      await sql`insert into capybara.device_owner_consents(id,org_id,device_id,account_id,machine_id,epoch,kind,service,files_digest,decision)
+ values(${randomUUID()},${orgId},${deviceId},${accountId},${m.machineId},${epoch},'hostServices',null,null,'{}'),
+ (${randomUUID()},${orgId},${deviceId},${accountId},${m.machineId},${epoch},'service',${service},'digest','{}')`.execute(
+        tx,
+      );
+      const reserved = await reserveTree(tx, outbox, key);
+      expect(await confirmTree(tx, key, 1)).toBe(true);
+      await stopTreeBinding(tx, outbox, key, "withdrawn");
+      return reserved;
+    }),
+  );
+  await flush();
+  const read = async (connectionId?: string) => {
+    const slot = connectionId
+      ? `connected-${sha256Hex(JSON.stringify([orgId, deviceId, m.machineId, connectionId]))}`
+      : "stop";
+    const job_id = `device-grant-${slot}-${bindingId}-1`;
+    const row = await db
+      .selectFrom("outbox")
+      .selectAll()
+      .where("org_id", "=", orgId)
+      .where("job_id", "=", job_id)
+      .executeTakeFirstOrThrow();
+    expect(row).toMatchObject({
+      job_name: "device-grant",
+      attempts: 1,
+      data: { kind: "stop", orgId, deviceId, id: bindingId, revision: 1 },
+    });
+    expect(await jobs(b).getJob(job_id)).toBeUndefined();
+    return row;
+  };
+  async function check(settled = false) {
+    expect((await machine(m)).pending_ceiling_reductions).toEqual([]);
+    const binding = await db
+      .selectFrom("device_work_bindings")
+      .selectAll()
+      .where("org_id", "=", orgId)
+      .where("id", "=", bindingId)
+      .executeTakeFirstOrThrow();
+    expect(binding).toMatchObject({
+      machine_id: m.machineId,
+      epoch,
+      placement_id: placementId,
+      tree_id: treeId,
+      instance_id: deviceId,
+      status: settled ? "stopped" : "stopping",
+    });
+    const debt = await db
+      .selectFrom("device_provider_stop_evidence")
+      .selectAll()
+      .where("org_id", "=", orgId)
+      .where("source_id", "=", bindingId)
+      .executeTakeFirstOrThrow();
+    expect(debt.settled_at).toEqual(settled ? expect.any(Date) : null);
+  }
+  return { read, check, target: { service, placementId, treeId } };
+}
+
+it.each(["wrong", "missing", "exact"])(
+  "keeps the tree drain gate until the ordinary receipt is exact (%s)",
+  async (proof) => {
+    retention = true;
+    const holder = install(a).holder;
+    const m = await enroll();
+    const first = await connect(a, m);
+    const tree = await oweTree(m);
+    const original = await tree.read();
+    await tree.check();
+    await closeSocket(first);
+    const socket = await connect(a, m);
+    const id = socket.ready.connectionId;
+    const connected = await tree.read(id);
+    expect(holder.draining(id)).toBe(true);
+    await expect(work(m)).rejects.toThrow();
+    expect(requests(socket)).toEqual([]);
+    const app = b.app;
+    const worker = new GrantWorker(
+      app.get(KernelDb),
+      app.get(TransactionHost),
+      app.get(OutboxService),
+      app.get(PermissionCeilingWrites),
+      app.get(DeviceProviders),
+      app.get(HostPlacements),
+    );
+    const done = scoped(() => worker.process(original.data as GrantJob)).then(
+      () => true,
+      () => false,
+    );
+    const req = await waitFor(async () => requests(socket)[0]);
+    expect(req.body).toEqual({ op: "stopTree", args: tree.target });
+    reply(
+      socket,
+      req.id,
+      proof === "exact"
+        ? tree.target
+        : proof === "wrong"
+          ? { ...tree.target, treeId: randomUUID() }
+          : {},
+    );
+    expect(await done).toBe(proof === "exact");
+    await tree.check(proof === "exact");
+    expect(await tree.read()).toEqual(original);
+    expect(await tree.read(id)).toEqual(connected);
+    expect(holder.draining(id)).toBe(true);
+    if (proof === "exact") {
+      const sent = work(m);
+      const stat = await waitFor(async () => requests(socket)[1]);
+      expect(stat.body).toMatchObject({ op: "stat" });
+      const answer = { ok: true, result: null };
+      reply(socket, stat.id, answer);
+      expect(await sent).toEqual(answer);
+      expect(holder.draining(id)).toBe(false);
+    } else await expect(work(m)).rejects.toThrow();
+    await noConsumers();
+  },
+);
+
+async function networkSetup(pending = false) {
+  retention = true;
+  const holder = install(a).holder;
+  const caller = install(b).caller;
+  const m = await enroll(),
+    deviceId = m.who.deviceId;
+  const socket = await connect(a, m);
+  if (pending) await lower(m, { outsideSandbox: false });
+  const service = "browser.browser",
+    expiresAt = Date.now() + 59000;
+  const scopes = [
+    {
+      conversationId: randomUUID(),
+      scopeId: randomUUID(),
+      idleExpiresAt: expiresAt + 10000,
+      hosts: ["private.test:443"],
+    },
+  ];
+  await db
+    .insertInto("device_service_networks")
+    .values({
+      org_id: orgId,
+      device_id: deviceId,
+      account_id: m.who.accountId,
+      machine_id: m.machineId,
+      epoch: m.consent.epoch,
+      service,
+      revision: 1,
+      generation: randomUUID(),
+      pending: true,
+      expires_at: new Date(expiresAt),
+      provenance: "test",
+      scopes: JSON.stringify(scopes),
+    })
+    .execute();
+  const capture = () => scoped(() => caller.capture(deviceId, { networkService: service }, 10000));
+  const ping = gate();
+  let p: Buffer | undefined;
+  socket.ws.on("ping", (data) => {
+    if (data.toString().startsWith("cp10:")) {
+      p = data;
+      ping.open();
+    }
+  });
+  const c = await capture();
+  const sent = scoped(() => c.network(c.signal)).catch((e: unknown) => e);
+  if (pending) {
+    expect(isDeviceRequestNotSent(await sent)).toBe(true);
+    expect(p).toBeUndefined();
+  } else await ping.promise;
+  const keys = isolatedKeys(deviceId, socket.ready.connectionId),
+    cache = a.app.get(DialInGateway).redis;
+  return {
+    m,
+    c,
+    sent,
+    capture,
+    holder,
+    keys,
+    cache,
+    socket,
+    body: {
+      op: "service.network",
+      service,
+      epoch: m.consent.epoch,
+      revision: 1,
+      expiresAt,
+      scopes,
+    },
+    pong: () => socket.ws.pong(required(p)),
+  };
+}
+
+it.each(["success", "authority", "lease"])(
+  "rechecks a network probe after pong (%s)",
+  async (kind) => {
+    const x = await networkSetup();
+    const id = x.c.gateway.requestId();
+    expect(await x.cache.hget(x.keys.state(id), "phase")).toBe("claimed");
+    if (kind === "authority") await advance(x.m);
+    if (kind === "lease") await x.cache.del(deviceLeaseKey(x.m.who.deviceId));
+    x.pong();
+    if (kind === "success") {
+      const req = await waitFor(async () => requests(x.socket)[0]);
+      expect(req).toEqual({
+        type: "req",
+        id,
+        deadlineMs: 10000,
+        body: x.body,
+        transportBoundMs: 5000,
+      });
+      const body = {
+        ok: true,
+        result: { service: x.body.service, revision: 1, epoch: x.body.epoch },
+      };
+      reply(x.socket, id, body);
+      expect(await x.sent).toEqual({ type: "res", id, body });
+    } else {
+      expect(isDeviceRequestNotSent(await x.sent)).toBe(true);
+      expect(requests(x.socket)).toEqual([]);
+    }
+    x.c.dispose();
+  },
+);
+
+it("counts one pending probe and 31 queued attempts against one limit", async () => {
+  const x = await networkSetup();
+  const block = barrier(a, "take");
+  const calls = await Promise.all(Array.from({ length: 31 }, () => x.capture()));
+  const sending = calls.map((c) => scoped(() => c.network(c.signal)).catch((e: unknown) => e));
+  await block.hit;
+  await waitFor(async () => (await x.cache.zcard(x.keys.pending)) === 32);
+  expect(await x.cache.llen(x.keys.list)).toBe(31);
+  const overflow = await x.capture();
+  const result = scoped(() => overflow.network(overflow.signal)).catch((e: unknown) => e);
+  expect(isDeviceRequestNotSent(await result)).toBe(true);
+  expect(await x.cache.exists(x.keys.state(overflow.gateway.requestId()))).toBe(0);
+  for (const c of [...calls, x.c, overflow]) c.dispose();
+  await Promise.all([...sending, x.sent]);
+  block.release();
+  expect(await x.cache.zcard(x.keys.pending)).toBe(0);
+});
+
+it.each(["take", "claim", "reserve", "reserved", "disposal"])(
+  "keeps the write fenced through %s",
+  async (stage) => {
+    const x = await setup();
+    const c = await x.capture();
+    const key = x.keys.state(c.gateway.requestId());
+    const block = barrier(
+      a,
+      stage === "reserved" ? "reserve" : stage === "disposal" ? "claim" : stage,
+      stage === "claim" || stage === "reserved" || stage === "disposal",
+    );
+    const sent = transmit(c);
+    await block.hit;
+    await waitFor(async () => (await x.cache.exists(key)) === 1);
+    if (stage === "reserved" || stage === "disposal") await x.holder.dispose();
+    else if (stage === "reserve") await x.cache.del(deviceLeaseKey(x.deviceId));
+    else await advance(x.m);
+    block.release();
+    if (stage === "reserved") c.dispose();
+    const outcome = await sent;
+    if (stage === "reserved") {
+      expect(outcome).toMatchObject({ message: "Isolated request outcome unknown" });
+      expect(await x.cache.hget(key, "phase")).toBe("may-have-sent");
+    } else expect(isDeviceRequestNotSent(outcome)).toBe(true);
+    expect(requests(x.socket)).toEqual([]);
+    await unchanged(x);
+    c.dispose();
+  },
+);
+
+it("never redirects a claimed attempt across a connection change", async () => {
+  const x = await setup(),
+    c = await x.capture();
+  const blocked = barrier(a, "claim", true);
+  const sent = transmit(c);
+  await blocked.hit;
+  const next = await connect(b, x.m);
+  const holder = required(await x.cache.get(deviceLeaseKey(x.deviceId)));
+  const currentKey = deviceTransportKey(x.deviceId, holder);
+  const publication = required(await x.cache.get(currentKey));
+  const ttl = await x.cache.pttl(currentKey);
+  expect(JSON.parse(publication)).toMatchObject({
+    connectionId: next.ready.connectionId,
+    machineId: x.m.machineId,
+    programRunId: next.programRunId,
+    maxFrameBytes: 65536,
+    isolatedV1: true,
+  });
+  await x.holder.dispose();
+  expect(await x.cache.get(currentKey)).toEqual(publication);
+  const remaining = await x.cache.pttl(currentKey);
+  expect(remaining).toBeGreaterThan(0);
+  expect(remaining).toBeLessThanOrEqual(ttl);
+  await expect(scoped(c.check)).rejects.toThrow();
+  const fresh = await x.capture();
+  expect(fresh.gateway.connectionId).toBe(next.ready.connectionId);
+  await scoped(fresh.check);
+  fresh.dispose();
+  blocked.release();
+  expect(isDeviceRequestNotSent(await sent)).toBe(true);
+  const control = await controlBarrier(x, next);
+  expect(requests(x.socket)).toEqual([]);
+  expect(requests(next).map((frame) => frame.id)).toEqual([control]);
+  await unchanged(x, next);
+  c.dispose();
+});
+it.each(["abort", "same-run", "new-run", "generation"])(
+  "does not accept a late reply after %s",
+  async (kind) => {
+    const x = await setup(),
+      c = await x.capture();
+    const sent = transmit(c);
+    const req = await waitFor(async () => requests(x.socket)[0]);
+    if (kind === "generation") await advance(x.m);
+    const next =
+      kind === "same-run" || kind === "new-run"
+        ? await connect(b, x.m, kind === "same-run" ? x.socket.programRunId : randomUUID())
+        : x.socket;
+    if (kind === "abort") {
+      c.dispose();
+      expect(await sent).toMatchObject({ message: "Isolated request outcome unknown" });
+    }
+    await completedReply(next, req.id, { ok: true, result: x.debt.pair.expected });
+    await unanswered(x, req.id, next);
+    if (kind === "generation") {
+      expect(c.signal.aborted).toBe(false);
+      expect(await x.cache.hexists(x.keys.state(req.id), "closed")).toBe(0);
+      c.dispose();
+    }
+    expect(await sent).toMatchObject({ message: "Isolated request outcome unknown" });
+    expect(requests(x.socket).map((frame) => frame.id)).toEqual([req.id]);
+    if (next !== x.socket) expect(requests(next)).toEqual([]);
+    await unchanged(x, next);
+    c.dispose();
+  },
+);
+
+it("rejects a substituted well-formed body before claiming the id", async () => {
+  const x = await setup();
+  const c = await x.capture();
+  const block = barrier(a, "take");
+  const sent = transmit(c);
+  await block.hit;
+  const head = await waitFor(() => x.cache.lindex(x.keys.list, 0));
+  const changed = JSON.parse(head);
+  delete changed.request.body.args.hostServices;
+  await x.cache.lset(x.keys.list, 0, JSON.stringify(changed));
+  block.release();
+  await waitFor(async () => (await x.cache.llen(x.keys.list)) === 0);
+  expect(block.observed("claim")).toBe(false);
+  expect(await x.cache.hget(x.keys.state(c.gateway.requestId()), "phase")).toBe("queued");
+  expect(requests(x.socket)).toEqual([]);
+  c.dispose();
+  expect(isDeviceRequestNotSent(await sent)).toBe(true);
+});
+
+it("refuses a duplicate reservation and an already taken ordinary id", async () => {
+  const x = await setup();
+  for (const type of ["state", "ordinary"]) {
+    const c = await x.capture();
+    const id = c.gateway.requestId();
+    const key = type === "state" ? x.keys.state(id) : deviceTakenKey(id);
+    await x.cache.set(key, "reserved", "PX", 10000);
+    expect(isDeviceRequestNotSent(await transmit(c))).toBe(true);
+    expect(await x.cache.get(key)).toBe("reserved");
+    expect(await x.cache.llen(x.keys.list)).toBe(0);
+    c.dispose();
+  }
+});
+
+it("does not convert absolute expiry into an unsent result after reservation", async () => {
+  const x = await setup();
+  const c = await x.capture(2000);
+  const sent = transmit(c, 2000);
+  const req = await waitFor(async () => requests(x.socket)[0]);
+  expect(await sent).toMatchObject({ message: "Isolated request outcome unknown" });
+  await completedReply(x.socket, req.id, { ok: true, result: x.debt.pair.expected });
+  await unanswered(x, req.id);
+  await unchanged(x);
+  c.dispose();
+});
+
+it("refuses before probe when the credential query denies despite a valid host pair", async () => {
+  const x = await networkSetup(true);
+  expect(x.c.dispatchGeneration).toBe("[2,2]");
+  expect(requests(x.socket)).toEqual([]);
+  expect(await x.cache.hget(x.keys.state(x.c.gateway.requestId()), "phase")).toBe("refused");
+  x.c.dispose();
+});
+
+// The regular apps have already booted. Only the independent fixture revision uses pipes.
+
+const fixtureLogin = `t12_${randomUUID().replaceAll("-", "")}`;
+const fixturePassword = randomUUID();
+let provisioned = false;
+async function childRevision() {
+  const controller = new AbortController();
+  const revision = randomUUID();
+  const password = fixturePassword;
+  const url = new URL(pg.url);
+  url.username = fixtureLogin;
+  url.password = password;
+  if (!provisioned) {
+    // Only the synthetic test schema, created empty by the ordinary bootstrap.
+    await db.transaction().execute(async (tx) => {
+      await sql.raw(`CREATE ROLE ${fixtureLogin} LOGIN PASSWORD '${password}'`).execute(tx);
+      await sql`GRANT CONNECT ON DATABASE ${sql.id(url.pathname.slice(1))} TO ${sql.id(fixtureLogin)}`.execute(
+        tx,
+      );
+      await sql`ALTER SCHEMA plugin_device_local OWNER TO ${sql.id(fixtureLogin)}`.execute(tx);
+    });
+    provisioned = true;
+    const connection = new postgresDriver.Client({ connectionString: url.href });
+    try {
+      await connection.connect();
+      await assertExtensionSession(connection, fixtureLogin, "plugin_device_local");
+      await assertExtensionSchemaOwner(connection, "plugin_device_local", fixtureLogin, true);
+    } finally {
+      await connection.end();
+    }
+  }
+  const root = await mkdtemp(join("/tmp", "t12-"));
+  const source = await readFile(
+    new URL("../fixtures/plugins/isolated-device-provider/index.ts", import.meta.url),
+    "utf8",
+  );
+  await writeFile(join(root, "index.mjs"), stripTypeScriptTypes(source));
+  const children = new Set<ReturnType<typeof spawn>>();
+  vi.spyOn(sandboxLauncher, "startExtensionSandbox").mockImplementation(async () => {
+    const worker = spawn(
+      process.execPath,
+      [
+        "--conditions=@capybara-hq/source",
+        "--import",
+        import.meta.resolve("tsx"),
+        fileURLToPath(new URL("../helpers/policy-child.ts", import.meta.url)),
+      ],
+      {
+        cwd: root,
+        stdio: ["pipe", "pipe", "pipe", "ipc"],
+        env: {
+          TSX_TSCONFIG_PATH: fileURLToPath(
+            new URL("../../../../tsconfig.base.json", import.meta.url),
+          ),
+        },
+      },
+    );
+    if (!worker.stdin || !worker.stdout || !worker.stderr) throw Error("Missing pipes");
+    children.add(worker);
+    const exited = once(worker, "exit").then(() => {
+      children.delete(worker);
+    });
+    await Promise.race([
+      once(worker, "message"),
+      exited.then(() => {
+        throw Error("Child exited before setup");
+      }),
+    ]);
+    return {
+      input: worker.stdin,
+      output: worker.stdout,
+      stderr: worker.stderr,
+      exited,
+      close: async () => {
+        worker.kill();
+        await exited;
+      },
+    };
+  });
+  let invocation: BoundDeviceCall | undefined;
+  const options: Parameters<typeof isolatedRevision>[0] = {
+    manifest: fixture,
+    section: { entry: "./index.mjs", manifest: staticManifestOf(fixture) },
+    revision,
+    grant: { deviceProviderFixture: true },
+    allowInsecureLoopback: true,
+    identity: {
+      login: url.username,
+      url: url.href,
+      separate: true,
+      dedicated: true,
+    },
+    sandbox: {
+      engineUrl: "http://engine-proxy",
+      image: "sandbox",
+      packageRoot: root,
+    },
+    runtimeUrl: pg.url,
+    socketDir: root,
+    signal: controller.signal,
+    codecSinkBudget: new CodecSinkBudget(),
+    quota: new IsolatedExtensionQuota(),
+    cleanupFault() {},
+    rls: "enforce",
+    databaseTimeouts: { statementMs: 60000, idleInTransactionMs: 30000 },
+    roles: ["worker", "gateway"],
+    effective: async () => ({ ok: true, config: { token: "isolated-only-sentinel" } }),
+    authorize: async (requested) => {
+      const active = invocation;
+      if (!active || requested !== active.orgId) throw Error("No live test grant");
+      await active.check();
+      return {
+        signal: active.signal,
+        authoritySignal: active.signal,
+        release() {},
+        confirm: async () => {
+          await active.check();
+          return active === invocation;
+        },
+      };
+    },
+    broker: {
+      plugin: fixture.name,
+      current: () => !controller.signal.aborted,
+      network: async () => false,
+      effects: () => {
+        throw Error("unexpected effect");
+      },
+      keys: () => {
+        throw Error("unexpected key");
+      },
+    },
+  };
+  let adapter: Awaited<ReturnType<typeof isolatedRevision>> | undefined;
+  let provider: DeviceProvider | undefined;
+  const ctx = {
+    signal: controller.signal,
+    draining: controller.signal,
+    log: createLogger("error"),
+    ledger: { add() {} },
+    provide(point: string, p: DeviceProvider) {
+      expect(point).toBe("device-provider@2");
+      provider = p;
+    },
+  } as unknown as KernelExtensionContext;
+  const close = async () => {
+    controller.abort();
+    await adapter?.dispose?.(ctx);
+    for (const child of children) child.kill();
+    await rm(root, { recursive: true, force: true });
+  };
+  try {
+    adapter = await isolatedRevision(options);
+    await adapter.setup(ctx);
+    if (!provider) throw Error("Missing child registration");
+    const point = provider;
+    const invoke = async (c: Captured, method: "report" | "lowerCeiling") =>
+      scoped(async () => {
+        const leases = b.app.get(SandboxLeases);
+        const g = c.gateway;
+        const held = await leases.acquireShared(g.deviceId, 1, c.signal, 2000);
+        const lifetime = linkSignals([c.signal, controller.signal, held.signal]);
+        const binding: BoundDeviceCall = {
+          method,
+          revision,
+          orgId: g.orgId,
+          deviceId: g.deviceId,
+          instanceId: g.instanceId,
+          provider: fixture.name,
+          point: "device-provider@2",
+          generation: g.generation,
+          connection: {
+            machineId: g.machineId,
+            leaseGeneration: g.leaseGeneration,
+            connectionId: g.connectionId,
+          },
+          holder: held.token,
+          parentDeadline: c.deadline,
+          signal: lifetime.signal,
+          principal: { kind: "worker" },
+          check: async () => {
+            lifetime.signal.throwIfAborted();
+            await c.check();
+            if (!(await leases.holderLive(g.deviceId, held.token))) throw Error("Holder lost");
+            lifetime.signal.throwIfAborted();
+          },
+          dispose: () => {
+            lifetime.abort();
+            c.dispose();
+          },
+        };
+        try {
+          if (!c.lower || !c.ceiling) throw Error("No reduction");
+          invocation = binding;
+          return await invokeDeviceFixture(
+            point,
+            binding,
+            { orgId, deviceId: g.deviceId, handle: null },
+            method === "report"
+              ? undefined
+              : { lower: c.lower, io: { gateway: g, ceiling: c.ceiling, timeoutMs: 10000 } },
+          );
+        } finally {
+          invocation = undefined;
+          await held.release();
+          expect(c.signal.aborted).toBe(true);
+        }
+      });
+    return { close, invoke, children };
+  } catch (e) {
+    await close();
+    throw e;
+  }
+}
+
+it.each(["original", "reconnect", "epoch", "revision", "outsideSandbox", "hostServices"] as const)(
+  "relays the real child reduction without clearing the head (%s)",
+  async (mode) => {
+    const x = await setup();
+    const child = await childRevision();
+    try {
+      const report = await child.invoke(await x.capture(), "report");
+      if (!report || !("description" in report)) throw Error("Report missing");
+      const pid = Number(report.revision);
+      expect(pid).not.toBe(process.pid);
+      expect([...child.children].some((p) => p.pid === pid)).toBe(true);
+      console.info("Ordinary plugin kernels, separate private-pipe child", {
+        host: process.pid,
+        child: pid,
+      });
+      expect(await x.cache.exists(x.keys.list, x.keys.pending)).toBe(0);
+      if (mode === "reconnect") await closeSocket(x.socket);
+      const socket = mode === "reconnect" ? await connect(a, x.m) : x.socket;
+      const id = socket.ready.connectionId;
+      expect(x.holder.draining(id)).toBe(mode === "reconnect");
+      await expect(work(x.m)).rejects.toThrow();
+      const c = await x.capture();
+      const issued = vi.spyOn(CodecInvocation.prototype, "issueHandle");
+      const released = vi.spyOn(CodecInvocation.prototype, "releaseHandle");
+      const sent = child.invoke(c, "lowerCeiling").then(
+        (value) => ({ ok: true as const, value }),
+        (error) => ({ ok: false as const, error }),
+      );
+      const req = await Promise.race([
+        waitFor(async () => requests(socket)[0]),
+        sent.then(() => {
+          throw Error("No frame");
+        }),
+      ]);
+      const state = isolatedKeys(x.deviceId, id).state(c.gateway.requestId());
+      const bytes = await x.cache.hget(state, "raw");
+      if (!bytes) throw Error("Missing original");
+      expect(
+        bytes.includes("isolated-only-sentinel") ||
+          bytes.includes(fixturePassword) ||
+          bytes.includes(x.m.credential),
+      ).toBe(false);
+      const original = JSON.parse(bytes);
+      expect(original.request.deadlineMs).toBeGreaterThan(0);
+      expect(original.request.deadlineMs).toBeLessThan(10000);
+      expect(original.expiresAt).toBe(c.gateway.queuedAt + original.request.deadlineMs);
+      expect(req).toStrictEqual({
+        type: "req",
+        id: c.gateway.requestId(),
+        deadlineMs: original.request.deadlineMs,
+        body: { op: "lowerCeiling", args: x.debt.pair.lower },
+      });
+      // The broker spends its T10 ticket before the local transport issues the
+      // one-shot gateway grant. Observe both on this invocation before any reply.
+      const codec = issued.mock.contexts[0];
+      if (!(codec instanceof CodecInvocation)) throw Error("Missing codec invocation");
+      const ticket = issued.mock.calls[0]?.[0] as { bound?: BoundDeviceCall };
+      expect(ticket.bound?.deviceId).toBe(x.deviceId);
+      expect(ticket.bound?.orgId).toBe(orgId);
+      expect(ticket.bound?.method).toBe("lowerCeiling");
+      const spent = () => {
+        // A successful body can also issue a pull handle. Only one broker ticket
+        // is allowed and every handle must have its own successful release.
+        expect(
+          issued.mock.calls.filter(
+            ([value]) => value && typeof value === "object" && "bound" in value,
+          ),
+        ).toHaveLength(1);
+        expect(released).toHaveBeenCalledTimes(issued.mock.calls.length);
+        for (const [i, handle] of issued.mock.results.entries()) {
+          if (handle.type !== "return") throw Error("Missing handle");
+          expect(issued.mock.contexts[i] === codec && released.mock.contexts[i] === codec).toBe(
+            true,
+          );
+          expect(released.mock.calls[i]?.[0] === handle.value).toBe(true);
+          expect(released.mock.results[i]).toEqual({ type: "return", value: true });
+        }
+        expect(codec.referenceCount).toBe(0);
+      };
+      expect(issued).toHaveBeenCalledTimes(2);
+      spent();
+      const expected = x.debt.pair.expected;
+      const exact = mode === "original" || mode === "reconnect";
+      const receipt = parseMachineConsent(
+        exact
+          ? expected
+          : {
+              ...expected,
+              [mode]:
+                mode === "epoch"
+                  ? randomUUID()
+                  : mode === "revision"
+                    ? expected.revision + 1
+                    : true,
+            },
+      );
+      if (!exact) expect(() => parseLowerCeilingAck(receipt, expected)).toThrow();
+      const body = { ok: true, result: receipt };
+      await completedReply(socket, req.id, body);
+      const outcome = await sent;
+      const keys = isolatedKeys(x.deviceId, id);
+      expect(await x.cache.hget(state, "phase")).toBe("answered");
+      expect(JSON.parse(required(await x.cache.get(keys.result(req.id))))).toStrictEqual({
+        type: "res",
+        id: req.id,
+        body,
+      });
+      expect(await x.cache.exists(deviceResKey(req.id), deviceTakenKey(req.id), keys.list)).toBe(0);
+      expect(outcome.ok).toBe(exact);
+      if (outcome.ok) expect(parseLowerCeilingAck(outcome.value, expected)).toEqual(expected);
+      else expect(outcome.error).toBeInstanceOf(Error);
+      spent();
+      expect(await x.cache.zcard(isolatedKeys(x.deviceId, id).pending)).toBe(0);
+      expect(x.holder.draining(id)).toBe(mode === "reconnect");
+      await expect(work(x.m)).rejects.toThrow();
+      expect(requests(socket)).toHaveLength(1);
+      await unchanged(x, socket);
+    } finally {
+      await child.close();
+    }
+  },
+);
+
+it.each(["consent", "authority"])(
+  "rejects the stale real child at TAKE after a same-socket %s change",
+  async (kind) => {
+    const x = await setup({ outsideSandbox: false });
+    const child = await childRevision();
+    try {
+      const c = await x.capture(),
+        id = c.gateway.requestId();
+      const lease = await x.cache.get(deviceLeaseKey(x.deviceId));
+      const block = barrier(a, "take");
+      const result = child.invoke(c, "lowerCeiling").then(
+        () => false,
+        () => true,
+      );
+      await Promise.race([
+        block.hit,
+        result.then(() => {
+          throw Error("Did not reach gateway");
+        }),
+      ]);
+      const head = JSON.parse(required(await x.cache.lindex(x.keys.list, 0)));
+      expect(head.id).toBe(id);
+      expect(head.pin.dispatchGeneration).toBe("[2,2]");
+      expect(head.request.body).toEqual({ op: "lowerCeiling", args: x.debt.pair.lower });
+      const tail = kind === "consent" ? await lower(x.m, { hostServices: false }) : undefined;
+      if (!tail) await advance(x.m);
+      const pending = [x.debt.pair, ...(tail ? [tail.pair] : [])];
+      const check = async () => {
+        const row = await machine(x.m);
+        expect(row.pending_ceiling_reductions).toEqual(pending);
+        expect(row.consent).toEqual((tail ?? x.debt).pair.expected);
+        expect(row.program_run_id).toBe(x.socket.programRunId);
+        expect((await x.cache.get(deviceLeaseKey(x.deviceId))) === lease).toBe(true);
+        expect(await owed(x.m, 2)).toEqual(x.debt.row);
+        if (tail) expect(await owed(x.m, 3)).toEqual(tail.row);
+      };
+      await check();
+      await bytes(x.m, tail ? "[3,3]" : "[3,2]", x.caller);
+      block.release();
+      expect(await result).toBe(true);
+      expect(await x.cache.hmget(x.keys.state(id), "phase", "refusal")).toEqual([
+        "refused",
+        "take",
+      ]);
+      expect(await x.cache.zcard(x.keys.pending)).toBe(0);
+      expect(requests(x.socket)).toHaveLength(0);
+      await check();
+      await noConsumers();
+    } finally {
+      await child.close();
+    }
+  },
+);
+
+it.each([10001, 0, 123.5])("refuses a T08 budget of %s before reserving state", async (budget) => {
+  const x = await setup();
+  const c = await x.capture();
+  const id = c.gateway.requestId();
+  expect(isDeviceRequestNotSent(await transmit(c, budget))).toBe(true);
+  expect(
+    await x.cache.exists(x.keys.list, x.keys.pending, x.keys.state(id), x.keys.result(id)),
+  ).toBe(0);
+  expect(requests(x.socket)).toEqual([]);
+  c.dispose();
+});
+
+it("keeps the shortened T08 budget through final revalidation after the answer", async () => {
+  const x = await setup();
+  const c = await x.capture();
+  const id = c.gateway.requestId();
+  const sent = transmit(c, 2000);
+  const request = await waitFor(async () => requests(x.socket)[0]);
+  expect(request.deadlineMs).toBe(2000);
+  const final = barrier(b, "sample", true);
+  reply(x.socket, id, { ok: true, result: x.debt.pair.expected });
+  await final.hit;
+  expect(await x.cache.hget(x.keys.state(id), "phase")).toBe("answered");
+  await waitFor(async () => {
+    const [s, us] = await x.cache.time();
+    return Number(s) * 1000 + Math.floor(Number(us) / 1000) >= c.gateway.queuedAt + 2000;
+  });
+  expect(c.signal.aborted).toBe(false);
+  final.release();
+  expect(await sent).toMatchObject({ message: "Isolated request outcome unknown" });
+  expect(await x.cache.llen(x.keys.list)).toBe(0);
+  expect(await x.cache.zcard(x.keys.pending)).toBe(0);
+  expect(requests(x.socket)).toHaveLength(1);
+  await unchanged(x);
+  c.dispose();
+});
+
+it("retires opt-in on an already connected socket without expiring ordinary capability", async () => {
+  const x = await setup();
+  const c = await x.capture();
+  const key = deviceTransportKey(
+    x.deviceId,
+    required(await x.cache.get(deviceLeaseKey(x.deviceId))),
+  );
+  const { isolatedV1, ...plain } = JSON.parse(required(await x.cache.get(key)));
+  expect(isolatedV1).toBe(true);
+  const ttl = await x.cache.pttl(key);
+  await x.holder.dispose();
+  expect(JSON.parse(required(await x.cache.get(key)))).toEqual(plain);
+  expect(await x.cache.pttl(key)).toBeGreaterThan(0);
+  expect(await x.cache.pttl(key)).toBeLessThanOrEqual(ttl);
+  await expect(x.capture()).rejects.toThrow();
+  await expect(scoped(c.check)).rejects.toThrow();
+  expect(await b.app.get(DialInRelay).online(x.deviceId)).toBe(true);
+  c.dispose();
+});
+
+async function controlBarrier(x: Awaited<ReturnType<typeof setup>>, socket = x.socket) {
+  const count = requests(socket).length;
+  const body = { op: "lowerCeiling", args: x.debt.pair.lower };
+  const sent = scoped(() =>
+    b.app.get(DialInRelay).request(x.deviceId, body, {
+      timeoutMs: 10000,
+      expectedConnectionId: socket.ready.connectionId,
+    }),
+  );
+  const req = await Promise.race([
+    waitFor(async () => requests(socket)[count]),
+    sent.then(() => {
+      throw Error("Control completed before a socket reply");
+    }),
+  ]);
+  expect(req.body).toEqual(body);
+  reply(socket, req.id, x.debt.pair.expected);
+  expect(await sent).toEqual(x.debt.pair.expected);
+  return req.id;
+}
+
+it.each(["generation", "cancel", "expire", "lease", "program"])(
+  "rechecks after the first credential check on %s change",
+  async (kind) => {
+    const x = await setup();
+    const timeout = kind === "expire" ? 2000 : 10000;
+    const c = await x.capture(timeout),
+      key = x.keys.state(c.gateway.requestId());
+    const machines = a.app.get(DialInMachines);
+    const actual = machines.dispatchGeneration.bind(machines);
+    const checked = gate(),
+      go = gate();
+    releases.add(go.open);
+    const guard = vi
+      .spyOn(machines, "dispatchGeneration")
+      .mockImplementationOnce(async (...args) => {
+        const generation = await actual(...args);
+        if (generation !== c.dispatchGeneration) throw Error("First check did not match");
+        checked.open();
+        await go.promise;
+        return generation;
+      });
+    const sent = transmit(c, timeout);
+    await checked.promise;
+    expect(await x.cache.hget(key, "phase")).toBe("claimed");
+    if (kind === "generation") await advance(x.m);
+    if (kind === "cancel") c.dispose();
+    const oldPublication = deviceTransportKey(
+      x.deviceId,
+      required(await x.cache.get(deviceLeaseKey(x.deviceId))),
+    );
+    if (kind === "lease") await x.cache.del(deviceLeaseKey(x.deviceId));
+    const next = kind === "program" || kind === "lease" ? await connect(b, x.m) : x.socket;
+    if (kind === "expire") await waitFor(async () => c.signal.aborted);
+    go.open();
+    expect(isDeviceRequestNotSent(await sent)).toBe(true);
+    guard.mockRestore();
+    expect(requests(x.socket)).toHaveLength(0);
+    expect(requests(next)).toHaveLength(0);
+    if (kind === "lease") {
+      // Removing the key bypasses the takeover notice. The old subscriber can still pop
+      // ordinary work until renewal fails. Only disconnect it after proving isolated refusal.
+      if (x.socket.ws.readyState !== WebSocket.CLOSED) await closeSocket(x.socket);
+      await waitFor(async () => (await x.cache.exists(oldPublication)) === 0);
+      expect(x.socket.ws.readyState).toBe(WebSocket.CLOSED);
+    }
+    const control = await controlBarrier(x, next);
+    expect(requests(next).map((f) => f.id)).toEqual([control]);
+    if (next !== x.socket) expect(requests(x.socket)).toEqual([]);
+    expect(await x.cache.hget(key, "phase")).toBe("refused");
+    await unchanged(x, next);
+    c.dispose();
+  },
+);
+
+it("does not treat an old id or a bus notification as a newer reply", async () => {
+  const x = await setup();
+  const first = await x.capture(),
+    sent = transmit(first);
+  const old = await waitFor(async () => requests(x.socket)[0]);
+  first.dispose();
+  expect(await sent).toMatchObject({ message: "Isolated request outcome unknown" });
+  const second = await x.capture(),
+    next = transmit(second);
+  const fresh = await waitFor(async () => requests(x.socket)[1]);
+  expect(fresh.id).not.toBe(old.id);
+  const body = { ok: true, result: x.debt.pair.expected };
+  await completedReply(x.socket, old.id, body);
+  const bus = b.app.get<import("@capybara-hq/plugin-sdk").ExtensionContext["bus"]>(KERNEL_BUS);
+  await bus.publish(deviceResTopic(fresh.id), { type: "res", id: fresh.id, body: { ok: false } });
+  await controlBarrier(x);
+  await unanswered(x, old.id);
+  await unanswered(x, fresh.id);
+  await completedReply(x.socket, fresh.id, body);
+  expect(await next).toEqual({ type: "res", id: fresh.id, body });
+  expect(await x.cache.hget(x.keys.state(fresh.id), "phase")).toBe("answered");
+  expect(await x.cache.exists(deviceResKey(fresh.id))).toBe(0);
+  await unanswered(x, old.id);
+  second.dispose();
+  await unchanged(x);
+});
+
+it("refuses if the lease disappears after sampling and before the scoped read", async () => {
+  const x = await setup();
+  const block = barrier(b, "sample", true);
+  const pending = x.capture().then(
+    (c) => {
+      c.dispose();
+      return true;
+    },
+    () => false,
+  );
+  await block.hit;
+  await x.cache.del(deviceLeaseKey(x.deviceId));
+  block.release();
+  expect(await pending).toBe(false);
+  expect(await x.cache.exists(x.keys.list, x.keys.pending)).toBe(0);
+});
+
+it("never admits replacement publication fields for an existing route", async () => {
+  const x = await setup();
+  const token = required(await x.cache.get(deviceLeaseKey(x.deviceId)));
+  const key = deviceTransportKey(x.deviceId, token);
+  const publication = required(await x.cache.get(key));
+  for (const change of [
+    { machineId: randomUUID() },
+    { connectionId: randomUUID() },
+    { programRunId: randomUUID() },
+    { maxFrameBytes: 32768 },
+  ]) {
+    const c = await x.capture();
+    await x.cache.set(key, JSON.stringify({ ...JSON.parse(publication), ...change }), "KEEPTTL");
+    await expect(scoped(c.check)).rejects.toThrow();
+    expect(isDeviceRequestNotSent(await transmit(c))).toBe(true);
+    expect(await x.cache.exists(x.keys.state(c.gateway.requestId()))).toBe(0);
+    await x.cache.set(key, publication, "KEEPTTL");
+    c.dispose();
+  }
+});
+
+it("rejects capture inside a transaction before waiting on Redis", async () => {
+  const x = await setup();
+  const time = vi.spyOn(b.app.get(DialInGateway).redis, "time");
+  try {
+    await expect(scoped(() => b.app.get(TransactionHost).run(() => x.capture()))).rejects.toThrow();
+    expect(time).not.toHaveBeenCalled();
+  } finally {
+    time.mockRestore();
+  }
+});

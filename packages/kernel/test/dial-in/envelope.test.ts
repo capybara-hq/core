@@ -1,11 +1,20 @@
-import { parseDialInMachineFrame } from "@capybara-hq/plugin-sdk";
+import { randomUUID } from "node:crypto";
+import { parseDialInKernelFrame, parseDialInMachineFrame } from "@capybara-hq/plugin-sdk";
 import { describe, expect, it, vi } from "vitest";
 import {
   cleanupBody,
+  decodeIsolated,
+  dispatchPair,
+  encodeIsolated,
   GATEWAY_NOT_SENT,
+  isolatedFrame,
+  isolatedKeys,
   readStoredResult,
+  sameSocket,
   storedResult,
   timedBody,
+  timedFrame,
+  transitClock,
   wireFrameOf,
 } from "../../src/dial-in/envelope.js";
 
@@ -121,8 +130,6 @@ describe("the dial-in envelope between the relay and the gateway", () => {
   });
 });
 
-import { timedFrame, transitClock } from "../../src/dial-in/envelope.js";
-
 describe("protocol 10 network lease timing", () => {
   it("charges ten seconds of transit despite an eight second replica offset", async () => {
     const wall = vi.spyOn(Date, "now");
@@ -180,4 +187,145 @@ describe("protocol 10 network lease timing", () => {
       expect(timedBody({ op, args: { deadline } })).toBe(false);
     expect(timedBody({ op: "service.request", body: { admission: { deadline } } })).toBe(false);
   });
+});
+
+it("drops the isolated queue tag even though ordinary requests ignore extra fields", () => {
+  const body = { op: "lowerCeiling" };
+  const ordinary = { ...conn, type: "req", id: "r", deadlineMs: 1000, body };
+  const tagged = {
+    type: "isolated.req.v1",
+    id: "r",
+    pin: conn,
+    request: { deadlineMs: 1000, body },
+  };
+  expect(
+    wireFrameOf(JSON.stringify({ ...ordinary, pin: { connectionId: "other" } }), machine),
+  ).toMatchObject({ send: { type: "req", id: "r", deadlineMs: 1000, body } });
+  const legacy = wireFrameOf(JSON.stringify(tagged), machine);
+  expect(legacy).toEqual({ drop: "a queued item has an unknown type" });
+  expect(legacy).not.toHaveProperty("send");
+});
+
+describe("isolated queue v1", () => {
+  const deviceId = randomUUID(),
+    connectionId = randomUUID(),
+    epoch = randomUUID();
+  const pin = {
+    role: "gateway",
+    deviceId,
+    connectionId,
+    epoch,
+    machineId: randomUUID(),
+    orgId: randomUUID(),
+    accountId: randomUUID(),
+    instanceId: deviceId,
+    createdAt: "1760000000.123456",
+    programRunId: randomUUID(),
+    maxFrameBytes: 4096,
+    dispatchGeneration: "[null,2]",
+    targetDigest: "b".repeat(64),
+    leaseGeneration: "a".repeat(64),
+  };
+  const body = { op: "lowerCeiling", args: { epoch, revision: 2, outsideSandbox: false } };
+  const item = {
+    type: "isolated.req.v1",
+    id: randomUUID(),
+    queuedAt: 1000,
+    expiresAt: 3000,
+    pin,
+    request: { deadlineMs: 2000, body },
+  };
+  const list = isolatedKeys(deviceId, connectionId).list;
+  it("projects exactly the SDK frame and authenticates the original bytes and list", () => {
+    const { raw, digest } = encodeIsolated(item);
+    const read = (s = raw, d = digest, l = list, now = 1200) => decodeIsolated(s, d, l, 4096, now);
+    const verified = read();
+    expect(parseDialInKernelFrame(JSON.stringify(isolatedFrame(verified)), 4096)).toStrictEqual({
+      type: "req",
+      id: item.id,
+      ...item.request,
+    });
+    expect(wireFrameOf(raw, pin)).toHaveProperty("drop");
+    for (const s of [
+      raw.replace(item.id, randomUUID()),
+      raw.replace("outsideSandbox", "hostServices"),
+      `${raw} `,
+      " ".repeat(8193),
+    ])
+      expect(() => read(s)).toThrow();
+    for (const d of ["", "0".repeat(64)]) expect(() => read(raw, d)).toThrow();
+    expect(() => read(raw, digest, `${list}x`)).toThrow();
+    expect(() => read(raw, digest, list, 3000)).toThrow();
+    expect(() => decodeIsolated(raw, digest, list, 4095, 1200)).toThrow();
+  });
+  it("requires all fields and refuses extras or noncanonical values at every level", () => {
+    for (const path of ["", "pin", "request", "request.body", "request.body.args"]) {
+      const fields = (v: unknown) =>
+        path
+          ? path
+              .split(".")
+              .reduce<Record<string, unknown>>(
+                (o, k) => o[k] as Record<string, unknown>,
+                v as Record<string, unknown>,
+              )
+          : (v as Record<string, unknown>);
+      for (const key of [...Object.keys(fields(item)), "unexpected"]) {
+        for (const value of [null, undefined]) {
+          if (key === "unexpected" && value === undefined) continue;
+          const bad = structuredClone(item);
+          if (value === undefined) delete fields(bad)[key];
+          else fields(bad)[key] = value;
+          expect(() => encodeIsolated(bad), `${path}.${key}`).toThrow();
+        }
+      }
+    }
+    for (const override of [
+      { type: "req" },
+      { type: "isolated.req.v2" },
+      { queuedAt: -1 },
+      { expiresAt: 3001 },
+      { request: { deadlineMs: 2000, body: { op: "kill", args: { tags: ["t"] } } } },
+    ])
+      expect(() => encodeIsolated({ ...item, ...override })).toThrow();
+    for (const override of [
+      { epoch: randomUUID() },
+      { role: "worker" },
+      { leaseGeneration: "abc" },
+      { dispatchGeneration: "[null, 2]" },
+      { dispatchGeneration: "[null,null]" },
+      { maxFrameBytes: 16 },
+      { programRunId: "a".repeat(5000) },
+    ])
+      expect(() => encodeIsolated({ ...item, pin: { ...pin, ...override } })).toThrow();
+  });
+});
+
+it("preserves the absent join and numeric revision byte positions", () => {
+  expect(Buffer.from(dispatchPair(null, 7))).toEqual(Buffer.from("[null,7]"));
+  expect(Buffer.from(dispatchPair(13, 7))).toEqual(Buffer.from("[13,7]"));
+  expect(Buffer.from(dispatchPair(13, 8))).toEqual(Buffer.from("[13,8]"));
+});
+
+it("checks each local socket identity independently", () => {
+  const live = {
+    orgId: randomUUID(),
+    accountId: randomUUID(),
+    machineId: randomUUID(),
+    deviceId: randomUUID(),
+    epoch: randomUUID(),
+    programRunId: randomUUID(),
+    connectionId: randomUUID(),
+    leaseGeneration: "a".repeat(64),
+    maxFrameBytes: 8192,
+  };
+  expect(sameSocket(live, live)).toBe(true);
+  for (const field of Object.keys(live)) {
+    const value =
+      field === "maxFrameBytes"
+        ? 16384
+        : field === "leaseGeneration"
+          ? "b".repeat(64)
+          : randomUUID();
+    expect(sameSocket(live, { ...live, [field]: value }), field).toBe(false);
+  }
 });

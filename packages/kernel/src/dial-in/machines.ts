@@ -36,7 +36,7 @@ import { settleLegacyOperations, snapshotLegacyOperations } from "../sandbox/leg
 import { PermissionCeilingWrites } from "../sandbox/permission-ceiling-writes.js";
 import { ServiceNetworks } from "../sandbox/service-networks.js";
 import { oweConnectedStops } from "./connected-stops.js";
-import type { DispatchTarget } from "./envelope.js";
+import { type DispatchTarget, dispatchPair } from "./envelope.js";
 import { deviceRevokedTopic } from "./keys.js";
 import { MachineConsents } from "./machine-consent.js";
 import { DialInRelay } from "./relay.js";
@@ -680,7 +680,7 @@ export class DialInMachines {
         ),
       )
       .executeTakeFirst();
-    return row ? JSON.stringify([row.generation, row.consent_revision]) : undefined;
+    return row ? dispatchPair(row.generation, row.consent_revision) : undefined;
   }
 
   /** Whether the device is deleted (soft-deleted, or gone): why its credential stopped working. */

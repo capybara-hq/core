@@ -1,19 +1,32 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import {
   DeviceOfflineError,
   DialInAnswerTimeoutError,
   type ExtensionContext,
+  parseDialInMachineFrame,
   parseHostServiceStop,
+  parseLowerCeiling,
+  parseMachineConsent,
+  parseServiceNetworkSnapshot,
 } from "@capybara-hq/plugin-sdk";
 import { parseDeviceFrame } from "@capybara-hq/plugin-sdk/device-protocol";
 import { Inject, Injectable } from "@nestjs/common";
 import type { Redis } from "ioredis";
+import { sql } from "kysely";
+import { z } from "zod";
 import { deviceNotFound, machineRevoked } from "../devices/errors.js";
 import { ApiError } from "../errors.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
+import { KernelDb } from "../infra/database/kernel-db.js";
+import { currentScope } from "../infra/database/org-scope.js";
+import { currentStore } from "../infra/database/transaction-host.js";
 import { LockService } from "../infra/lock/lock.service.js";
 import { KERNEL_BUS, KERNEL_LOGGER, REDIS } from "../infra/tokens.js";
+import { KERNEL_ISOLATION_TEST_SEAMS, type KernelIsolationTestSeams } from "../lifecycle/tokens.js";
+import { linkSignals } from "../linked-signal.js";
 import type { KernelLogger } from "../log.js";
+import type { LocalGateway } from "../sandbox/provider-transports/local.js";
 import {
   DeviceProgramRestartedError,
   DeviceRequestNotSentError,
@@ -21,7 +34,12 @@ import {
 } from "../sandbox/request-not-sent.js";
 import {
   type DialInConnectionFence,
+  dispatchPair,
+  encodeIsolated,
   hostStopOf,
+  type IsolatedPin,
+  isolatedFrame,
+  isolatedKeys,
   type QueuedCancel,
   type QueuedRequest,
   type QueuedStop,
@@ -36,6 +54,7 @@ import {
   deviceReqTopic,
   deviceResKey,
   deviceResTopic,
+  deviceTakenKey,
   deviceTransportKey,
 } from "./keys.js";
 import { type DeviceConnectionInfo, type DeviceTargetState, DeviceTargets } from "./targets.js";
@@ -185,6 +204,30 @@ const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
  */
 @Injectable()
 export class DialInRelay {
+  private installation: AbortController | undefined;
+  installIsolatedForTest(db: KernelDb, options: KernelIsolationTestSeams) {
+    requireDeviceFixture(db, options);
+    if (this.installation) refused();
+    const controller = new AbortController();
+    this.installation = controller;
+    const host = {
+      db,
+      redis: this.redis,
+      bus: this.bus,
+      cap: () => this.config.get().devices.dialIn.maxFrameBytes,
+      margin: () => this.marginMs(),
+      signal: controller.signal,
+    };
+    return {
+      capture: (deviceId: string, method: Operation, timeoutMs: number) =>
+        captureIsolated(host, deviceId, method, timeoutMs),
+      dispose: () => {
+        controller.abort();
+        if (this.installation === controller) this.installation = undefined;
+      },
+    };
+  }
+
   constructor(
     @Inject(REDIS) private readonly redis: Redis,
     @Inject(KERNEL_BUS) private readonly bus: ExtensionContext["bus"],
@@ -674,5 +717,475 @@ export class DialInRelay {
     } catch (e) {
       return { error: new Error(`the device relay read an invalid result: ${errMsg(e)}`) };
     }
+  }
+}
+
+function refused(): never {
+  throw new Error("Isolated dispatch refused");
+}
+export function requireDeviceFixture(db: KernelDb, options: KernelIsolationTestSeams) {
+  const admission = options[KERNEL_ISOLATION_TEST_SEAMS]?.admission;
+  if (
+    !(db instanceof KernelDb) ||
+    !Object.hasOwn(options, KERNEL_ISOLATION_TEST_SEAMS) ||
+    !admission ||
+    !Object.hasOwn(admission, "device-local") ||
+    !Object.hasOwn(admission["device-local"] ?? {}, "deviceProviderFixture") ||
+    admission["device-local"]?.deviceProviderFixture !== true
+  )
+    refused();
+}
+
+export function leaseDigest(holder: string) {
+  return createHash("sha256").update("isolated-device-lease-v1\0").update(holder).digest("hex");
+}
+
+const publication = z.strictObject({
+  isolatedV1: z.literal(true),
+  machineId: z.uuid(),
+  programRunId: z.uuid(),
+  connectionId: z.uuid(),
+  maxFrameBytes: z.int().positive(),
+  draining: z.literal(true).optional(),
+});
+
+type Operation = "lowerCeiling" | { networkService: string };
+type Transport = Omit<z.infer<typeof publication>, "isolatedV1" | "draining">;
+
+/** One scoped snapshot. The consumer still needs credential, target and drain checks. */
+export async function isolatedFacts(
+  db: KernelDb,
+  deviceId: string,
+  op: Operation,
+  transport: Transport,
+  holder: string,
+) {
+  const scope = currentScope();
+  if (scope?.kind !== "org" || currentStore()) refused();
+  const orgId = scope.orgId;
+  const rows = await db.db
+    .selectFrom("device_machines as m")
+    .innerJoin("devices as d", "d.id", "m.device_id")
+    .innerJoin("device_instances as i", "i.device_id", "m.device_id")
+    .innerJoin("orgs as o", "o.id", "m.org_id")
+    .innerJoin("accounts as a", "a.id", "m.account_id")
+    .innerJoin("memberships as ms", (j) =>
+      j.onRef("ms.account_id", "=", "m.account_id").onRef("ms.org_id", "=", "m.org_id"),
+    )
+    .leftJoin("permission_authority_epochs as e", (j) =>
+      j.on("e.kind", "=", "device").onRef("e.id", "=", "m.device_id"),
+    )
+    .leftJoin("device_service_networks as n", (j) =>
+      j
+        .onRef("n.org_id", "=", "m.org_id")
+        .onRef("n.device_id", "=", "m.device_id")
+        .onRef("n.account_id", "=", "m.account_id")
+        .on("n.machine_id", "=", sql<string>`m.id::text`)
+        .on("n.service", "=", op === "lowerCeiling" ? "" : op.networkService)
+        .on("n.expires_at", ">", sql<Date>`clock_timestamp()`),
+    )
+    .where("m.org_id", "=", orgId)
+    .where("d.org_id", "=", orgId)
+    .where("i.org_id", "=", orgId)
+    .where("m.device_id", "=", deviceId)
+    .where("m.revoked_at", "is", null)
+    .where("a.status", "=", "active")
+    .where("o.deleted_at", "is", null)
+    .where("d.deleted_at", "is", null)
+    .where("d.owner_kind", "=", "personal")
+    .whereRef("d.owner_account_id", "=", "m.account_id")
+    .where("d.provider", "=", "device-local")
+    .where("i.provider", "=", "device-local")
+    .where("i.status", "=", "running")
+    .where("i.abandoned_at", "is", null)
+    .select([
+      "m.account_id",
+      "m.id",
+      "m.consent",
+      "m.consent_revision",
+      "m.program_run_id",
+      "m.pending_ceiling_reductions",
+      "i.handle",
+      "i.created_at",
+      "e.revision as authority",
+      "n.service",
+      "n.epoch",
+      "n.scopes",
+      "n.generation as network_generation",
+      "n.revision",
+      "n.expires_at",
+      sql<string>`extract(epoch from i.created_at)::text`.as("created"),
+    ])
+    .limit(2)
+    .execute();
+  const [row] = rows;
+  if (
+    !row ||
+    rows.length !== 1 ||
+    row.id !== transport.machineId ||
+    row.program_run_id !== transport.programRunId ||
+    row.handle?.id !== deviceId
+  )
+    refused();
+  const consent = parseMachineConsent(row.consent);
+  if (consent.revision !== row.consent_revision) refused();
+  const base = {
+    ...transport,
+    role: "gateway" as const,
+    orgId,
+    accountId: row.account_id,
+    deviceId,
+    instanceId: row.handle.id,
+    epoch: consent.epoch,
+    createdAt: row.created,
+    dispatchGeneration: dispatchPair(row.authority, row.consent_revision),
+    leaseGeneration: leaseDigest(holder),
+  };
+  const generation = String(row.created_at.getTime());
+  if (op === "lowerCeiling") {
+    const head = row.pending_ceiling_reductions[0];
+    if (!head) refused();
+    const args = parseLowerCeiling(head.lower),
+      expected = parseMachineConsent(head.expected);
+    if (
+      args.epoch !== base.epoch ||
+      expected.epoch !== args.epoch ||
+      expected.revision !== args.revision ||
+      args.revision > consent.revision ||
+      (args.outsideSandbox === false && expected.outsideSandbox) ||
+      (args.hostServices === false && expected.hostServices)
+    )
+      refused();
+    const pin: IsolatedPin = {
+      ...base,
+      targetDigest: createHash("sha256").update(JSON.stringify(expected)).digest("hex"),
+    };
+    return { pin, generation, body: { op: "lowerCeiling" as const, args }, expected };
+  }
+  if (!row.service || !row.expires_at || row.epoch !== base.epoch) refused();
+  const snapshot = parseServiceNetworkSnapshot({
+    service: row.service,
+    epoch: row.epoch,
+    scopes: row.scopes,
+    revision: Number(row.revision),
+    expiresAt: row.expires_at.getTime(),
+  });
+  if (!row.network_generation) refused();
+  const pin: IsolatedPin = {
+    ...base,
+    targetDigest: createHash("sha256").update(row.network_generation).digest("hex"),
+  };
+  return { pin, generation, body: { op: "service.network" as const, ...snapshot } };
+}
+
+const SAMPLE = `-- isolated:sample
+local h=redis.call('GET',KEYS[1])
+if not h or redis.call('PTTL',KEYS[1])<=0 then return nil end
+local publication=ARGV[1]..h
+if redis.call('PTTL',publication)<=0 then return nil end
+return {h,redis.call('GET',publication)}`;
+
+async function sample(redis: Redis, deviceId: string, cap: number) {
+  const reply = await redis.eval(
+    SAMPLE,
+    1,
+    deviceLeaseKey(deviceId),
+    deviceTransportKey(deviceId, ""),
+  );
+  if (!Array.isArray(reply) || reply.length !== 2) refused();
+  const holder = z.uuid().parse(reply[0]);
+  const { isolatedV1: _, draining: __, ...transport } = publication.parse(JSON.parse(reply[1]));
+  if (transport.maxFrameBytes > cap) refused();
+  return { holder, transport };
+}
+
+// KEYS: lease, transport, list, outstanding, state, answer, ordinary taken.
+// ARGV: holder, original bytes, digest, request id. All changes are one-way.
+export const isolatedOwner = `
+local nowParts=redis.call('TIME')
+local now=nowParts[1]*1000+math.floor(nowParts[2]/1000)
+local function owner(item)
+ if redis.call('GET',KEYS[1])~=ARGV[1] or redis.call('PTTL',KEYS[1])<=0
+ or redis.call('PTTL',KEYS[2])<=0 or redis.call('EXISTS',KEYS[7])~=0 then return false end
+ local t=cjson.decode(redis.call('GET',KEYS[2]))
+ local p=item.pin
+ return t.isolatedV1==true and t.machineId==p.machineId and t.programRunId==p.programRunId
+ and t.connectionId==p.connectionId and t.maxFrameBytes==p.maxFrameBytes
+end
+local function matches()
+ return redis.call('HGET',KEYS[5],'raw')==ARGV[2] and redis.call('HGET',KEYS[5],'digest')==ARGV[3]
+end
+`;
+const ENQUEUE = `-- isolated:enqueue
+${isolatedOwner}
+local item=cjson.decode(ARGV[2])
+if not owner(item) or now>=item.expiresAt or item.id~=ARGV[4] then return 0 end
+redis.call('ZREMRANGEBYSCORE',KEYS[4],'-inf',now)
+if redis.call('LLEN',KEYS[3])>=32 or redis.call('ZCARD',KEYS[4])>=32
+ or redis.call('EXISTS',KEYS[5],KEYS[6])~=0 then return 0 end
+redis.call('HSET',KEYS[5],'phase','queued','raw',ARGV[2],'digest',ARGV[3])
+redis.call('PEXPIREAT',KEYS[5],item.expiresAt+ARGV[5])
+redis.call('ZADD',KEYS[4],item.expiresAt,item.id)
+redis.call('RPUSH',KEYS[3],ARGV[2])
+for k=3,4 do
+ local ttl=item.expiresAt-now+ARGV[6]
+ if redis.call('PTTL',KEYS[k])<ttl then redis.call('PEXPIRE',KEYS[k],ttl) end
+end
+return 1`;
+
+export const isolatedRefuse = `-- isolated:refuse
+${isolatedOwner}
+if not matches() then return 0 end
+local phase=redis.call('HGET',KEYS[5],'phase')
+if phase=='refused' then return 1 end
+-- Cancellation after reservation closes correlation only. Keep the uncertain mark
+-- and charge the outstanding slot until its original absolute deadline.
+if phase=='may-have-sent' and not ARGV[5] then
+ redis.call('HSET',KEYS[5],'closed',1)
+ return 0
+end
+if phase~='queued' and phase~='claimed' then return 0 end
+redis.call('HSET',KEYS[5],'phase','refused','refusal',ARGV[5] or 'caller')
+redis.call('ZREM',KEYS[4],ARGV[4])
+redis.call('LREM',KEYS[3],1,ARGV[2])
+return 1`;
+
+const RESULT = `-- isolated:result
+${isolatedOwner}
+if not matches() then return {'unknown'} end
+local phase=redis.call('HGET',KEYS[5],'phase')
+if phase=='refused' then return {phase} end
+local item=cjson.decode(ARGV[2])
+if not owner(item) or now>=item.expiresAt then return {'unknown'} end
+return {phase,redis.call('GET',KEYS[6])}`;
+
+export function isolatedCommand(
+  redis: Redis,
+  holder: string,
+  { raw, digest, item }: ReturnType<typeof encodeIsolated>,
+) {
+  const {
+    id,
+    pin: { deviceId, connectionId },
+  } = item;
+  const keys = isolatedKeys(deviceId, connectionId);
+  return (script: string, ...extra: string[]) =>
+    redis.eval(
+      script,
+      7,
+      deviceLeaseKey(deviceId),
+      deviceTransportKey(deviceId, holder),
+      keys.list,
+      keys.pending,
+      keys.state(id),
+      keys.result(id),
+      deviceTakenKey(id),
+      holder,
+      raw,
+      digest,
+      id,
+      ...extra,
+    );
+}
+
+type FixtureHost = {
+  redis: Redis;
+  bus: ExtensionContext["bus"];
+  cap: () => number;
+  margin: () => number;
+  db: KernelDb;
+  signal: AbortSignal;
+};
+
+async function captureIsolated(
+  host: FixtureHost,
+  deviceId: string,
+  operation: Operation,
+  timeoutMs: number,
+) {
+  const { redis, db, bus } = host;
+  if (
+    currentStore() ||
+    currentScope()?.kind !== "org" ||
+    host.signal.aborted ||
+    !z.uuid().safeParse(deviceId).success ||
+    !Number.isSafeInteger(timeoutMs) ||
+    timeoutMs < 1 ||
+    timeoutMs > 60000
+  )
+    refused();
+  const op =
+    typeof operation === "string"
+      ? z.literal("lowerCeiling").parse(operation)
+      : z.strictObject({ networkService: z.string().min(1).max(128) }).parse(operation);
+  const deadline = performance.now() + timeoutMs;
+  const lifetime = linkSignals([host.signal]);
+  lifetime.deadline(timeoutMs);
+  try {
+    const now = await transitClock(() => redis.time());
+    const queuedAt = now("start");
+    let effectiveDeadline = deadline;
+    const original = await sample(redis, deviceId, host.cap());
+    const { holder, transport } = original;
+    const read = () => isolatedFacts(db, deviceId, op, transport, holder);
+    const facts = await read();
+    const { pin, generation, body } = facts;
+    const id = randomUUID();
+    const encoded = encodeIsolated({
+      type: "isolated.req.v1",
+      id,
+      pin,
+      queuedAt,
+      expiresAt: queuedAt + timeoutMs,
+      request: { deadlineMs: timeoutMs, body },
+    });
+
+    const route = {
+      orgId: pin.orgId,
+      deviceId,
+      instanceId: pin.instanceId,
+      generation,
+      machineId: pin.machineId,
+      epoch: pin.epoch,
+      connectionId: pin.connectionId,
+      leaseGeneration: pin.leaseGeneration,
+      maxFrameBytes: pin.maxFrameBytes,
+    };
+    function live() {
+      const scope = currentScope();
+      if (
+        currentStore() ||
+        scope?.kind !== "org" ||
+        scope.orgId !== pin.orgId ||
+        lifetime.signal.aborted ||
+        performance.now() >= effectiveDeadline ||
+        host.cap() < pin.maxFrameBytes
+      )
+        refused();
+    }
+    async function same() {
+      live();
+      if (!isDeepStrictEqual(await sample(redis, deviceId, host.cap()), original)) refused();
+      live();
+    }
+    await same();
+    async function check() {
+      try {
+        await same();
+        if (!isDeepStrictEqual(facts, await read())) refused();
+        await same();
+      } catch {
+        refused();
+      }
+    }
+    let used = false;
+    const frame = isolatedFrame(encoded.item);
+    const expected = {
+      deviceId,
+      expectedConnectionId: pin.connectionId,
+      maxFrameBytes: pin.maxFrameBytes,
+      frame,
+    };
+    async function send(wire: string, signal: AbortSignal) {
+      if (used) refused();
+      used = true;
+      lifetime.follow(signal);
+      let run: ReturnType<typeof isolatedCommand> | undefined;
+      let attempted = false;
+      let unsubscribe: (() => Promise<void>) | undefined;
+      let wake = () => {};
+      const notify = () => wake();
+      lifetime.signal.addEventListener("abort", notify, { once: true });
+      try {
+        // T08 shortens the admitted budget by time spent in the broker. Preserve the exact
+        // shorter duration and charge it from the original transit start, never from enqueue.
+        if (Buffer.byteLength(wire) > pin.maxFrameBytes + 4096) refused();
+        const wrapper = JSON.parse(wire);
+        const budget = z.int().positive().max(timeoutMs).parse(wrapper?.frame?.deadlineMs);
+        if (!isDeepStrictEqual(wrapper, { ...expected, frame: { ...frame, deadlineMs: budget } }))
+          refused();
+        effectiveDeadline = deadline - timeoutMs + budget;
+        const admittedItem = encodeIsolated({
+          ...encoded.item,
+          expiresAt: queuedAt + budget,
+          request: { deadlineMs: budget, body },
+        });
+        run = isolatedCommand(redis, holder, admittedItem);
+        live();
+        unsubscribe = await bus.subscribe(deviceResTopic(id), notify);
+        await check();
+        live();
+        attempted = true;
+        const admitted = await run(ENQUEUE, String(host.margin()), String(LIST_TTL_MARGIN_MS));
+        if (admitted !== 1) {
+          attempted = false;
+          refused();
+        }
+        live();
+        void bus.publish(deviceReqTopic(deviceId), { id }).catch(() => {});
+        for (;;) {
+          live();
+          const result = await run(RESULT);
+          if (!Array.isArray(result) || result[0] === "unknown" || result[0] === "refused")
+            refused();
+          if (result[0] === "answered") {
+            const reply = parseDialInMachineFrame(result[1], pin.maxFrameBytes);
+            if (reply.type !== "res" || reply.id !== id) refused();
+            // Unsubscribing and the last authority read consume the original, shortened
+            // budget too. Redis may have accepted the reply before that budget expired.
+            await unsubscribe();
+            unsubscribe = undefined;
+            await check();
+            const end = await transitClock(() => redis.time());
+            if (end("end") >= admittedItem.item.expiresAt) refused();
+            live();
+            return reply;
+          }
+          live();
+          await new Promise<void>((resolve) => {
+            const timer = setTimeout(resolve, 100);
+            wake = () => {
+              clearTimeout(timer);
+              resolve();
+            };
+          });
+        }
+      } catch {
+        if (!attempted || !run || (await run(isolatedRefuse).catch(() => 0)) === 1)
+          throw new DeviceRequestNotSentError("Isolated request refused");
+        throw new Error("Isolated request outcome unknown");
+      } finally {
+        lifetime.signal.removeEventListener("abort", notify);
+        if (unsubscribe) await unsubscribe().catch(() => {});
+      }
+    }
+    const gateway: LocalGateway = Object.freeze({
+      ...route,
+      queuedAt,
+      now: () => now("end"),
+      requestId: () => id,
+      current: async () => {
+        await check();
+        return { ...route };
+      },
+      send,
+    });
+    return {
+      gateway,
+      deadline,
+      signal: lifetime.signal,
+      check,
+      dispose: () => lifetime.abort(),
+      lower: body.op === "lowerCeiling" ? structuredClone(body.args) : undefined,
+      ceiling: structuredClone(facts.expected),
+      dispatchGeneration: pin.dispatchGeneration,
+      network: (signal: AbortSignal) => {
+        if (body.op !== "service.network") refused();
+        return send(JSON.stringify(expected), signal);
+      },
+    };
+  } catch {
+    lifetime.abort();
+    refused();
   }
 }

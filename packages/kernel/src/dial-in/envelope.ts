@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   type DialInKernelFrame,
   parseHostServiceStop,
@@ -5,6 +6,8 @@ import {
   SERVICE_NETWORK_MAX_LEASE_MS,
   type ServiceNetworkSnapshot,
 } from "@capybara-hq/plugin-sdk";
+import { parseDeviceFrame } from "@capybara-hq/plugin-sdk/device-protocol";
+import { z } from "zod";
 
 /**
  * The dial-in envelope as it crosses Redis between the relay (any replica) and the gateway replica
@@ -299,4 +302,142 @@ export function timedFrame(req: RequestFrame, queuedAt: number, now: number): Re
     return { ...req, transportBoundMs };
   }
   throw new Error("Only service network leases require timing");
+}
+
+const uuid = z.uuid();
+const positive = z.int().positive();
+const pair = z.tuple([z.int().nonnegative().nullable(), z.int().nonnegative()]);
+const isolatedPin = z.strictObject({
+  role: z.literal("gateway"),
+  orgId: uuid,
+  accountId: uuid,
+  deviceId: uuid,
+  machineId: uuid,
+  instanceId: uuid,
+  createdAt: z.string().regex(/^\d{1,12}\.\d{6}$/),
+  epoch: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/),
+  connectionId: uuid,
+  programRunId: uuid,
+  maxFrameBytes: positive,
+  targetDigest: z.string().regex(/^[a-f0-9]{64}$/),
+  leaseGeneration: z.string().regex(/^[a-f0-9]{64}$/),
+  dispatchGeneration: z
+    .string()
+    .max(64)
+    .refine((s) => {
+      try {
+        return JSON.stringify(pair.parse(JSON.parse(s))) === s;
+      } catch {
+        return false;
+      }
+    }),
+});
+export type IsolatedPin = z.infer<typeof isolatedPin>;
+const isolatedItem = z.strictObject({
+  type: z.literal("isolated.req.v1"),
+  id: uuid,
+  queuedAt: positive,
+  expiresAt: positive,
+  pin: isolatedPin,
+  request: z.strictObject({ deadlineMs: positive.max(60000), body: z.unknown() }),
+});
+export type IsolatedItem = z.infer<typeof isolatedItem>;
+
+export function isolatedKeys(deviceId: string, connectionId: string) {
+  const root = `dial:isolated:v1:${uuid.parse(deviceId)}:${uuid.parse(connectionId)}`;
+  return {
+    list: `${root}:queue`,
+    pending: `${root}:pending`,
+    state: (id: string) => `${root}:state:${uuid.parse(id)}`,
+    result: (id: string) => `${root}:result:${uuid.parse(id)}`,
+  };
+}
+
+export function isolatedFrame({ id, request }: IsolatedItem) {
+  return { type: "req" as const, id, deadlineMs: request.deadlineMs, body: request.body };
+}
+
+function malformed(): never {
+  throw new Error("Invalid isolated request");
+}
+
+function canonical(value: unknown) {
+  const item = isolatedItem.parse(value);
+  const { request, pin } = item;
+  if (item.queuedAt + request.deadlineMs !== item.expiresAt || !isRecord(request.body)) malformed();
+  const { op, ...fields } = request.body;
+  if (op === "lowerCeiling") {
+    const parsed = parseDeviceFrame(request.body, "req");
+    if (parsed.op !== "lowerCeiling" || parsed.args.epoch !== pin.epoch) malformed();
+    request.body = parsed;
+  } else if (op === "service.network") {
+    request.body = { op, ...parseServiceNetworkSnapshot(fields) };
+  } else malformed();
+  const raw = JSON.stringify(item);
+  const size = Buffer.byteLength(JSON.stringify(isolatedFrame(item)));
+  if (size > pin.maxFrameBytes || Buffer.byteLength(raw) > size + 4096) malformed();
+  return { item, raw, digest: createHash("sha256").update(raw).digest("hex") };
+}
+
+export function encodeIsolated(value: unknown) {
+  try {
+    return canonical(value);
+  } catch {
+    return malformed();
+  }
+}
+
+export function decodeIsolated(
+  raw: string,
+  digest: string,
+  list: string,
+  cap: number,
+  now: number,
+) {
+  try {
+    if (Buffer.byteLength(raw) > cap + 4096 || !Number.isSafeInteger(now)) malformed();
+    const checked = canonical(JSON.parse(raw));
+    const { pin, expiresAt } = checked.item;
+    if (
+      raw !== checked.raw ||
+      digest !== checked.digest ||
+      cap !== pin.maxFrameBytes ||
+      expiresAt <= now ||
+      isolatedKeys(pin.deviceId, pin.connectionId).list !== list
+    )
+      malformed();
+    return checked.item;
+  } catch {
+    return malformed();
+  }
+}
+export function dispatchPair(authority: number | null, consent: number | null) {
+  return JSON.stringify([authority, consent]);
+}
+
+type SocketIdentity = Pick<
+  IsolatedPin,
+  | "orgId"
+  | "accountId"
+  | "deviceId"
+  | "machineId"
+  | "epoch"
+  | "programRunId"
+  | "connectionId"
+  | "maxFrameBytes"
+  | "leaseGeneration"
+>;
+// The final socket-local comparison is synchronous, including after a network probe.
+export function sameSocket(a: SocketIdentity, b: SocketIdentity) {
+  return (
+    a.orgId === b.orgId &&
+    a.accountId === b.accountId &&
+    a.deviceId === b.deviceId &&
+    a.machineId === b.machineId &&
+    a.epoch === b.epoch &&
+    a.programRunId === b.programRunId &&
+    a.connectionId === b.connectionId &&
+    a.maxFrameBytes === b.maxFrameBytes &&
+    a.leaseGeneration === b.leaseGeneration
+  );
 }
