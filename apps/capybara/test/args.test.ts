@@ -439,3 +439,10 @@ describe("startup permission activation", () => {
     expect(() => parseCli([...command, "--activate-permission-config", hash])).toThrow(UsageError);
   });
 });
+
+it("admits exactly the one-shot directory command with no selectors", () => {
+  const args = ["devices", "withdraw-dated-directories"];
+  expect(parseCli(args)).toEqual({ command: "withdraw-dated-directories" });
+  for (const flag of ["--device", "--force", "--role", "--help", "--", "migrate", "bootstrap"])
+    expect(() => parseCli([...args, flag])).toThrow(UsageError);
+});
