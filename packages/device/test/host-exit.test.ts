@@ -36,13 +36,13 @@ vi.mock("node:fs", async (original) => {
   return {
     ...fs,
     readdirSync: (...args: Parameters<typeof fs.readdirSync>) => {
-      const entries: unknown[] = fs.readdirSync(...args);
-      if (args[0] === "/proc" && denied.vanished > 0) {
-        denied.vanished--;
-        entries.push("99999999");
-      }
+      const entries = fs.readdirSync(...args);
       if (args[0] === "/proc" && visiblePids.size)
         return entries.filter((entry) => visiblePids.has(String(entry)));
+      if (args[0] === "/proc" && denied.vanished > 0) {
+        denied.vanished--;
+        return [...entries, "99999999"];
+      }
       return entries;
     },
     readFileSync: (...args: Parameters<typeof fs.readFileSync>) => {
@@ -55,7 +55,6 @@ vi.mock("node:fs", async (original) => {
 const cleanups: (() => Promise<unknown>)[] = [];
 afterEach(async () => {
   visiblePids.clear();
-  denied.vanished = 0;
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
 const KEY = "ext.agents";
@@ -468,10 +467,12 @@ it("keeps an ambiguous release byte pending even after group exit", async () => 
 });
 it("terminates the sole stopped leader without a shutdown fork window", async () => {
   const { root, supervisor, open } = await fixture((child) => {
-    child.once("exit", () => {
-      // An unrelated process disappears during each post-exit session scan.
-      if (process.platform === "linux") denied.vanished = 4;
-    });
+    // This service has no descendants. Keep both real PIDs visible without letting
+    // unrelated exits invalidate the Linux session scan during shutdown.
+    if (process.platform === "linux") {
+      visiblePids.add(String(process.pid));
+      visiblePids.add(String(child.pid));
+    }
   });
   const marker = join(root, "shutdown");
   const source = `process.on("SIGTERM",()=>{require("node:fs").writeFileSync(${JSON.stringify(marker)},"ran");process.exit(0)});
