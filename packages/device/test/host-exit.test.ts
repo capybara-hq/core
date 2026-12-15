@@ -466,7 +466,14 @@ it("keeps an ambiguous release byte pending even after group exit", async () => 
   await expect(open().stopAll({ includeHost: true })).rejects.toThrow(/unverified/);
 });
 it("terminates the sole stopped leader without a shutdown fork window", async () => {
-  const { root, supervisor, open } = await fixture();
+  const { root, supervisor, open } = await fixture((child) => {
+    // This service has no descendants. Keep both real PIDs visible without letting
+    // unrelated exits invalidate the Linux session scan during shutdown.
+    if (process.platform === "linux") {
+      visiblePids.add(String(process.pid));
+      visiblePids.add(String(child.pid));
+    }
+  });
   const marker = join(root, "shutdown");
   const source = `process.on("SIGTERM",()=>{require("node:fs").writeFileSync(${JSON.stringify(marker)},"ran");process.exit(0)});
 require("node:net").createServer().listen(process.env.${DEVICE_SERVICE_SOCKET_ENV});`;
