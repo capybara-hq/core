@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { hostname } from "node:os";
+import { isDeepStrictEqual } from "node:util";
 import {
   DEVICE_CLOSE_PROVIDER_OFF,
   type DebtChallenge,
@@ -27,6 +28,7 @@ import {
 import type { WebSocket } from "@fastify/websocket";
 import { Inject, Injectable } from "@nestjs/common";
 import type { Redis } from "ioredis";
+import { z } from "zod";
 import type { DeviceProviderOffNotice } from "../device-access/host-service-stop.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import type { KernelDb } from "../infra/database/kernel-db.js";
@@ -40,8 +42,15 @@ import { DialInAccess } from "./access.js";
 import { DeviceSettingsPush } from "./device-settings.js";
 import {
   cleanupBody,
+  decodeIsolated,
   dispatchTarget,
+  encodeIsolated,
+  type IsolatedItem,
+  type IsolatedPin,
+  isolatedFrame,
+  isolatedKeys,
   type RequestFrame,
+  sameSocket,
   storedResult,
   TRANSPORT_BOUND_MS,
   timedBody,
@@ -66,7 +75,15 @@ import {
 } from "./keys.js";
 import { MachineConsents } from "./machine-consent.js";
 import { DialInMachines, type MachineIdentity, type MachineRevokedMessage } from "./machines.js";
-import { LIST_TTL_MARGIN_MS, requireDeviceFixture } from "./relay.js";
+import {
+  isolatedCommand,
+  isolatedFacts,
+  isolatedOwner,
+  isolatedRefuse,
+  LIST_TTL_MARGIN_MS,
+  leaseDigest,
+  requireDeviceFixture,
+} from "./relay.js";
 import { DEVICES_STOP_MS } from "./stop-budget.js";
 import { DialInStreams, isStreamFrame, STREAM_OPEN_TIMEOUT_MS } from "./streams.js";
 
@@ -1374,6 +1391,21 @@ class DeviceConnection {
   }
 
   private helloEpoch: string | undefined;
+  async withdrawFixture(signal: AbortSignal) {
+    if (this.fixture?.signal !== signal) return;
+    // Token-scoped. Preserve ordinary capacity and its expiry, including during takeover.
+    await this.gw.redis.eval(
+      `
+      local raw=redis.call('GET',KEYS[1])
+      if not raw then return end
+      local t=cjson.decode(raw)
+      t.isolatedV1=nil
+      redis.call('SET',KEYS[1],cjson.encode(t),'KEEPTTL')
+    `,
+      1,
+      deviceTransportKey(this.deviceId, this.token),
+    );
+  }
   fixtureDrain() {
     return this.draining;
   }
@@ -1385,16 +1417,18 @@ class DeviceConnection {
       this.lease &&
       !this.lease.lost.aborted &&
       this.socket.readyState === this.socket.OPEN &&
-      this.identity.orgId === p.orgId &&
-      this.identity.accountId === p.accountId &&
-      this.deviceId === p.deviceId &&
-      this.identity.machineId === p.machineId &&
-      this.helloEpoch === p.epoch &&
-      this.programRunId === p.programRunId &&
-      this.connectionId === p.connectionId &&
-      this.effectiveCap === p.maxFrameBytes &&
+      this.helloEpoch !== undefined &&
+      this.programRunId !== undefined &&
+      this.effectiveCap !== undefined &&
       this.gw.maxFrameBytes() >= p.maxFrameBytes &&
-      leaseDigest(this.token) === p.leaseGeneration
+      sameSocket(p, {
+        ...this.identity,
+        epoch: this.helloEpoch,
+        programRunId: this.programRunId,
+        connectionId: this.connectionId,
+        maxFrameBytes: this.effectiveCap,
+        leaseGeneration: leaseDigest(this.token),
+      })
     );
   }
 
@@ -1914,9 +1948,10 @@ export class DialInGateway {
         this.installation === fixture
           ? [...this.connections].find((c) => c.connectionId === id)?.fixtureDrain()
           : undefined,
-      dispose: () => {
+      dispose: async () => {
         controller.abort();
         if (this.installation === fixture) this.installation = undefined;
+        await Promise.all([...this.connections].map((c) => c.withdrawFixture(controller.signal)));
       },
     };
   }
@@ -2218,24 +2253,6 @@ export class DialInGateway {
   }
 }
 
-import { isDeepStrictEqual } from "node:util";
-import { z } from "zod";
-import {
-  decodeIsolated,
-  encodeIsolated,
-  type IsolatedItem,
-  type IsolatedPin,
-  isolatedFrame,
-  isolatedKeys,
-} from "./envelope.js";
-import {
-  isolatedCommand,
-  isolatedFacts,
-  isolatedOwner,
-  isolatedRefuse,
-  leaseDigest,
-} from "./relay.js";
-
 const PEEK = `-- isolated:take
 if redis.call('GET',KEYS[1])~=ARGV[1] then return nil end
 local head=redis.call('LINDEX',KEYS[2],0)
@@ -2260,7 +2277,7 @@ return 1`;
 const ANSWER = `-- isolated:answer
 ${isolatedOwner}
 local item=cjson.decode(ARGV[2])
-if not matches() or not owner(item) or now>=item.expiresAt or redis.call('HGET',KEYS[5],'phase')~='may-have-sent' then return 0 end
+if redis.call('HEXISTS',KEYS[5],'closed')==1 or not matches() or not owner(item) or now>=item.expiresAt or redis.call('HGET',KEYS[5],'phase')~='may-have-sent' then return 0 end
 redis.call('HSET',KEYS[5],'phase','answered')
 redis.call('ZREM',KEYS[4],ARGV[4])
 redis.call('SET',KEYS[6],ARGV[5],'PX',redis.call('PTTL',KEYS[5]))

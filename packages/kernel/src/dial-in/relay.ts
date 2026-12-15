@@ -1,19 +1,32 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import {
   DeviceOfflineError,
   DialInAnswerTimeoutError,
   type ExtensionContext,
+  parseDialInMachineFrame,
   parseHostServiceStop,
+  parseLowerCeiling,
+  parseMachineConsent,
+  parseServiceNetworkSnapshot,
 } from "@capybara-hq/plugin-sdk";
 import { parseDeviceFrame } from "@capybara-hq/plugin-sdk/device-protocol";
 import { Inject, Injectable } from "@nestjs/common";
 import type { Redis } from "ioredis";
+import { sql } from "kysely";
+import { z } from "zod";
 import { deviceNotFound, machineRevoked } from "../devices/errors.js";
 import { ApiError } from "../errors.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
+import { KernelDb } from "../infra/database/kernel-db.js";
+import { currentScope } from "../infra/database/org-scope.js";
+import { currentStore } from "../infra/database/transaction-host.js";
 import { LockService } from "../infra/lock/lock.service.js";
 import { KERNEL_BUS, KERNEL_LOGGER, REDIS } from "../infra/tokens.js";
+import { KERNEL_ISOLATION_TEST_SEAMS, type KernelIsolationTestSeams } from "../lifecycle/tokens.js";
+import { linkSignals } from "../linked-signal.js";
 import type { KernelLogger } from "../log.js";
+import type { LocalGateway } from "../sandbox/provider-transports/local.js";
 import {
   DeviceProgramRestartedError,
   DeviceRequestNotSentError,
@@ -21,7 +34,12 @@ import {
 } from "../sandbox/request-not-sent.js";
 import {
   type DialInConnectionFence,
+  dispatchPair,
+  encodeIsolated,
   hostStopOf,
+  type IsolatedPin,
+  isolatedFrame,
+  isolatedKeys,
   type QueuedCancel,
   type QueuedRequest,
   type QueuedStop,
@@ -36,6 +54,7 @@ import {
   deviceReqTopic,
   deviceResKey,
   deviceResTopic,
+  deviceTakenKey,
   deviceTransportKey,
 } from "./keys.js";
 import { type DeviceConnectionInfo, type DeviceTargetState, DeviceTargets } from "./targets.js";
@@ -701,30 +720,6 @@ export class DialInRelay {
   }
 }
 
-import { createHash } from "node:crypto";
-import { isDeepStrictEqual } from "node:util";
-import {
-  parseDialInMachineFrame,
-  parseLowerCeiling,
-  parseMachineConsent,
-  parseServiceNetworkSnapshot,
-} from "@capybara-hq/plugin-sdk";
-import { sql } from "kysely";
-import { z } from "zod";
-import { KernelDb } from "../infra/database/kernel-db.js";
-import { currentScope } from "../infra/database/org-scope.js";
-import { KERNEL_ISOLATION_TEST_SEAMS, type KernelIsolationTestSeams } from "../lifecycle/tokens.js";
-import { linkSignals } from "../linked-signal.js";
-import type { LocalGateway } from "../sandbox/provider-transports/local.js";
-import {
-  dispatchPair,
-  encodeIsolated,
-  type IsolatedPin,
-  isolatedFrame,
-  isolatedKeys,
-} from "./envelope.js";
-import { deviceTakenKey } from "./keys.js";
-
 function refused(): never {
   throw new Error("Isolated dispatch refused");
 }
@@ -732,8 +727,10 @@ export function requireDeviceFixture(db: KernelDb, options: KernelIsolationTestS
   const admission = options[KERNEL_ISOLATION_TEST_SEAMS]?.admission;
   if (
     !(db instanceof KernelDb) ||
+    !Object.hasOwn(options, KERNEL_ISOLATION_TEST_SEAMS) ||
     !admission ||
     !Object.hasOwn(admission, "device-local") ||
+    !Object.hasOwn(admission["device-local"] ?? {}, "deviceProviderFixture") ||
     admission["device-local"]?.deviceProviderFixture !== true
   )
     refused();
@@ -764,7 +761,7 @@ export async function isolatedFacts(
   holder: string,
 ) {
   const scope = currentScope();
-  if (scope?.kind !== "org" || db.db.isTransaction) refused();
+  if (scope?.kind !== "org" || currentStore()) refused();
   const orgId = scope.orgId;
   const rows = await db.db
     .selectFrom("device_machines as m")
@@ -941,6 +938,12 @@ ${isolatedOwner}
 if not matches() then return 0 end
 local phase=redis.call('HGET',KEYS[5],'phase')
 if phase=='refused' then return 1 end
+-- Cancellation after reservation closes correlation only. Keep the uncertain mark
+-- and charge the outstanding slot until its original absolute deadline.
+if phase=='may-have-sent' and not ARGV[5] then
+ redis.call('HSET',KEYS[5],'closed',1)
+ return 0
+end
 if phase~='queued' and phase~='claimed' then return 0 end
 redis.call('HSET',KEYS[5],'phase','refused','refusal',ARGV[5] or 'caller')
 redis.call('ZREM',KEYS[4],ARGV[4])
@@ -1002,6 +1005,8 @@ async function captureIsolated(
 ) {
   const { redis, db, bus } = host;
   if (
+    currentStore() ||
+    currentScope()?.kind !== "org" ||
     host.signal.aborted ||
     !z.uuid().safeParse(deviceId).success ||
     !Number.isSafeInteger(timeoutMs) ||
@@ -1019,6 +1024,7 @@ async function captureIsolated(
   try {
     const now = await transitClock(() => redis.time());
     const queuedAt = now("start");
+    let effectiveDeadline = deadline;
     const original = await sample(redis, deviceId, host.cap());
     const { holder, transport } = original;
     const read = () => isolatedFacts(db, deviceId, op, transport, holder);
@@ -1046,9 +1052,13 @@ async function captureIsolated(
       maxFrameBytes: pin.maxFrameBytes,
     };
     function live() {
+      const scope = currentScope();
       if (
+        currentStore() ||
+        scope?.kind !== "org" ||
+        scope.orgId !== pin.orgId ||
         lifetime.signal.aborted ||
-        performance.now() >= deadline ||
+        performance.now() >= effectiveDeadline ||
         host.cap() < pin.maxFrameBytes
       )
         refused();
@@ -1094,12 +1104,14 @@ async function captureIsolated(
         const budget = z.int().positive().max(timeoutMs).parse(wrapper?.frame?.deadlineMs);
         if (!isDeepStrictEqual(wrapper, { ...expected, frame: { ...frame, deadlineMs: budget } }))
           refused();
+        effectiveDeadline = deadline - timeoutMs + budget;
         const admittedItem = encodeIsolated({
           ...encoded.item,
           expiresAt: queuedAt + budget,
           request: { deadlineMs: budget, body },
         });
         run = isolatedCommand(redis, holder, admittedItem);
+        live();
         unsubscribe = await bus.subscribe(deviceResTopic(id), notify);
         await check();
         live();
@@ -1119,7 +1131,14 @@ async function captureIsolated(
           if (result[0] === "answered") {
             const reply = parseDialInMachineFrame(result[1], pin.maxFrameBytes);
             if (reply.type !== "res" || reply.id !== id) refused();
+            // Unsubscribing and the last authority read consume the original, shortened
+            // budget too. Redis may have accepted the reply before that budget expired.
+            await unsubscribe();
+            unsubscribe = undefined;
             await check();
+            const end = await transitClock(() => redis.time());
+            if (end("end") >= admittedItem.item.expiresAt) refused();
+            live();
             return reply;
           }
           live();
@@ -1137,7 +1156,7 @@ async function captureIsolated(
         throw new Error("Isolated request outcome unknown");
       } finally {
         lifetime.signal.removeEventListener("abort", notify);
-        await unsubscribe?.().catch(() => {});
+        if (unsubscribe) await unsubscribe().catch(() => {});
       }
     }
     const gateway: LocalGateway = Object.freeze({

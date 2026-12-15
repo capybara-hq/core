@@ -637,3 +637,31 @@ describe("DialInRelay", () => {
     await redis.del(deviceLeaseKey(env));
   });
 });
+
+it("an ordinary caller cannot select the isolated queue or its wire id through body fields", async () => {
+  const env = randomUUID();
+  await holdLeaseOnly(env);
+  const id = randomUUID();
+  const body = {
+    type: "isolated.req.v1",
+    pin: { connectionId: randomUUID() },
+    id,
+    request: { deadlineMs: 1000, body: statBody },
+  };
+  const r = relayAnsweringInPush(async (req) => {
+    await redis.set(
+      deviceResKey(req.id),
+      JSON.stringify(storedResult({ id: req.id, body: EXEC_ANSWER }, TEST_HOLDER_CONNECTION)),
+      "PX",
+      60000,
+    );
+  });
+  expect(await r.request(env, body, { timeoutMs: 20000, signal: signal() })).toEqual(EXEC_ANSWER);
+  const items = await redis.lrange(deviceReqKey(env), 0, -1);
+  expect(items).toHaveLength(1);
+  const queued = JSON.parse(items[0] ?? "null");
+  expect(queued).toMatchObject({ type: "req", body });
+  expect(queued.id).not.toBe(id);
+  expect(queued).not.toHaveProperty("pin");
+  await redis.del(deviceLeaseKey(env), deviceReqKey(env));
+});

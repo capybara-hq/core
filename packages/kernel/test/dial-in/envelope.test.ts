@@ -1,11 +1,20 @@
-import { parseDialInMachineFrame } from "@capybara-hq/plugin-sdk";
+import { randomUUID } from "node:crypto";
+import { parseDialInKernelFrame, parseDialInMachineFrame } from "@capybara-hq/plugin-sdk";
 import { describe, expect, it, vi } from "vitest";
 import {
   cleanupBody,
+  decodeIsolated,
+  dispatchPair,
+  encodeIsolated,
   GATEWAY_NOT_SENT,
+  isolatedFrame,
+  isolatedKeys,
   readStoredResult,
+  sameSocket,
   storedResult,
   timedBody,
+  timedFrame,
+  transitClock,
   wireFrameOf,
 } from "../../src/dial-in/envelope.js";
 
@@ -121,8 +130,6 @@ describe("the dial-in envelope between the relay and the gateway", () => {
   });
 });
 
-import { timedFrame, transitClock } from "../../src/dial-in/envelope.js";
-
 describe("protocol 10 network lease timing", () => {
   it("charges ten seconds of transit despite an eight second replica offset", async () => {
     const wall = vi.spyOn(Date, "now");
@@ -199,15 +206,6 @@ it("drops the isolated queue tag even though ordinary requests ignore extra fiel
   expect(legacy).not.toHaveProperty("send");
 });
 
-import { randomUUID } from "node:crypto";
-import { parseDialInKernelFrame } from "@capybara-hq/plugin-sdk";
-import {
-  decodeIsolated,
-  encodeIsolated,
-  isolatedFrame,
-  isolatedKeys,
-} from "../../src/dial-in/envelope.js";
-
 describe("isolated queue v1", () => {
   const deviceId = randomUUID(),
     connectionId = randomUUID(),
@@ -251,12 +249,12 @@ describe("isolated queue v1", () => {
     for (const s of [
       raw.replace(item.id, randomUUID()),
       raw.replace("outsideSandbox", "hostServices"),
-      raw + " ",
+      `${raw} `,
       " ".repeat(8193),
     ])
       expect(() => read(s)).toThrow();
     for (const d of ["", "0".repeat(64)]) expect(() => read(raw, d)).toThrow();
-    expect(() => read(raw, digest, list + "x")).toThrow();
+    expect(() => read(raw, digest, `${list}x`)).toThrow();
     expect(() => read(raw, digest, list, 3000)).toThrow();
     expect(() => decodeIsolated(raw, digest, list, 4095, 1200)).toThrow();
   });
@@ -277,7 +275,7 @@ describe("isolated queue v1", () => {
           const bad = structuredClone(item);
           if (value === undefined) delete fields(bad)[key];
           else fields(bad)[key] = value;
-          expect(() => encodeIsolated(bad), path + "." + key).toThrow();
+          expect(() => encodeIsolated(bad), `${path}.${key}`).toThrow();
         }
       }
     }
@@ -302,9 +300,32 @@ describe("isolated queue v1", () => {
   });
 });
 
-import { dispatchPair } from "../../src/dial-in/envelope.js";
-
 it("preserves the absent join and numeric revision byte positions", () => {
   expect(Buffer.from(dispatchPair(null, 7))).toEqual(Buffer.from("[null,7]"));
   expect(Buffer.from(dispatchPair(13, 7))).toEqual(Buffer.from("[13,7]"));
+  expect(Buffer.from(dispatchPair(13, 8))).toEqual(Buffer.from("[13,8]"));
+});
+
+it("checks each local socket identity independently", () => {
+  const live = {
+    orgId: randomUUID(),
+    accountId: randomUUID(),
+    machineId: randomUUID(),
+    deviceId: randomUUID(),
+    epoch: randomUUID(),
+    programRunId: randomUUID(),
+    connectionId: randomUUID(),
+    leaseGeneration: "a".repeat(64),
+    maxFrameBytes: 8192,
+  };
+  expect(sameSocket(live, live)).toBe(true);
+  for (const field of Object.keys(live)) {
+    const value =
+      field === "maxFrameBytes"
+        ? 16384
+        : field === "leaseGeneration"
+          ? "b".repeat(64)
+          : randomUUID();
+    expect(sameSocket(live, { ...live, [field]: value }), field).toBe(false);
+  }
 });

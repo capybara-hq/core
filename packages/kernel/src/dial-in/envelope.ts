@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   type DialInKernelFrame,
   parseHostServiceStop,
@@ -5,6 +6,8 @@ import {
   SERVICE_NETWORK_MAX_LEASE_MS,
   type ServiceNetworkSnapshot,
 } from "@capybara-hq/plugin-sdk";
+import { parseDeviceFrame } from "@capybara-hq/plugin-sdk/device-protocol";
+import { z } from "zod";
 
 /**
  * The dial-in envelope as it crosses Redis between the relay (any replica) and the gateway replica
@@ -301,10 +304,6 @@ export function timedFrame(req: RequestFrame, queuedAt: number, now: number): Re
   throw new Error("Only service network leases require timing");
 }
 
-import { createHash } from "node:crypto";
-import { parseDeviceFrame } from "@capybara-hq/plugin-sdk/device-protocol";
-import { z } from "zod";
-
 const uuid = z.uuid();
 const positive = z.int().positive();
 const pair = z.tuple([z.int().nonnegative().nullable(), z.int().nonnegative()]);
@@ -345,12 +344,12 @@ const isolatedItem = z.strictObject({
 export type IsolatedItem = z.infer<typeof isolatedItem>;
 
 export function isolatedKeys(deviceId: string, connectionId: string) {
-  const root = "dial:isolated:v1:" + uuid.parse(deviceId) + ":" + uuid.parse(connectionId);
+  const root = `dial:isolated:v1:${uuid.parse(deviceId)}:${uuid.parse(connectionId)}`;
   return {
-    list: root + ":queue",
-    pending: root + ":pending",
-    state: (id: string) => root + ":state:" + uuid.parse(id),
-    result: (id: string) => root + ":result:" + uuid.parse(id),
+    list: `${root}:queue`,
+    pending: `${root}:pending`,
+    state: (id: string) => `${root}:state:${uuid.parse(id)}`,
+    result: (id: string) => `${root}:result:${uuid.parse(id)}`,
   };
 }
 
@@ -414,4 +413,31 @@ export function decodeIsolated(
 }
 export function dispatchPair(authority: number | null, consent: number | null) {
   return JSON.stringify([authority, consent]);
+}
+
+type SocketIdentity = Pick<
+  IsolatedPin,
+  | "orgId"
+  | "accountId"
+  | "deviceId"
+  | "machineId"
+  | "epoch"
+  | "programRunId"
+  | "connectionId"
+  | "maxFrameBytes"
+  | "leaseGeneration"
+>;
+// The final socket-local comparison is synchronous, including after a network probe.
+export function sameSocket(a: SocketIdentity, b: SocketIdentity) {
+  return (
+    a.orgId === b.orgId &&
+    a.accountId === b.accountId &&
+    a.deviceId === b.deviceId &&
+    a.machineId === b.machineId &&
+    a.epoch === b.epoch &&
+    a.programRunId === b.programRunId &&
+    a.connectionId === b.connectionId &&
+    a.maxFrameBytes === b.maxFrameBytes &&
+    a.leaseGeneration === b.leaseGeneration
+  );
 }

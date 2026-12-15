@@ -1,28 +1,72 @@
+import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { parseDialInKernelFrame, parseMachineConsent } from "@capybara-hq/plugin-sdk";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { stripTypeScriptTypes } from "node:module";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import {
+  type DeviceProvider,
+  parseDialInKernelFrame,
+  parseMachineConsent,
+  staticManifestOf,
+} from "@capybara-hq/plugin-sdk";
 import { DEVICE_DIAL_IN_PROTOCOL } from "@capybara-hq/plugin-sdk/device-protocol";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { getQueueToken } from "@nestjs/bullmq";
 import type { Queue } from "bullmq";
 import { sql } from "kysely";
+import postgresDriver from "pg";
 import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 import WebSocket from "ws";
+import type { KernelExtensionContext } from "../../src/ctx/create-ctx.js";
+import { assertExtensionSchemaOwner, assertExtensionSession } from "../../src/db/extension-db.js";
 import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { HostPlacements } from "../../src/device-access/host-placements.js";
 import { DevicesService } from "../../src/devices/devices.service.js";
+import {
+  confirmTree,
+  type GrantJob,
+  reserveTree,
+  stopTreeBinding,
+} from "../../src/devices/grant-lifecycle.js";
+import { GrantWorker } from "../../src/devices/grant-worker.js";
 import { OwnerDecisions } from "../../src/devices/owner-decisions.service.js";
+import { isolatedKeys } from "../../src/dial-in/envelope.js";
+import { DialInGateway } from "../../src/dial-in/gateway.js";
+import {
+  deviceLeaseKey,
+  deviceReqKey,
+  deviceResTopic,
+  deviceTakenKey,
+  deviceTransportKey,
+} from "../../src/dial-in/keys.js";
 import { DialInMachines } from "../../src/dial-in/machines.js";
-import { DialInRelay } from "../../src/dial-in/relay.js";
+import { DialInRelay, isDeviceRequestNotSent } from "../../src/dial-in/relay.js";
+import { CodecSinkBudget } from "../../src/extensions/isolated/codecs/index.js";
+import { IsolatedExtensionQuota } from "../../src/extensions/isolated/lanes.js";
+import { invokeDeviceFixture, isolatedRevision } from "../../src/extensions/isolated/revision.js";
+import * as sandboxLauncher from "../../src/extensions/isolated/sandbox.js";
+import { sha256Hex } from "../../src/identity/hash.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { OUTBOX_BACKOFF, OUTBOX_DISPATCH_FAILS } from "../../src/infra/outbox/outbox.dispatcher.js";
 import { OUTBOX_FAST_PATH_SETTLED } from "../../src/infra/outbox/outbox.module.js";
 import { OutboxRelay } from "../../src/infra/outbox/outbox.relay.js";
+import { OutboxService } from "../../src/infra/outbox/outbox.service.js";
+import { KERNEL_BUS } from "../../src/infra/tokens.js";
+import { KERNEL_ISOLATION_TEST_SEAMS } from "../../src/lifecycle/tokens.js";
+import { linkSignals } from "../../src/linked-signal.js";
+import { createLogger } from "../../src/log.js";
 import { MaintenanceProcessor } from "../../src/runtime/maintenance.js";
 import { MAINTENANCE_QUEUE_NAME } from "../../src/runtime/maintenance-queue.js";
+import { SandboxLeases } from "../../src/sandbox/leases.js";
+import { PermissionCeilingWrites } from "../../src/sandbox/permission-ceiling-writes.js";
+import type { BoundDeviceCall } from "../../src/sandbox/provider-dispatch.js";
 import { DeviceProviders, LOCAL_DEVICE_PROVIDER } from "../../src/sandbox/providers.js";
+import fixture from "../fixtures/plugins/isolated-device-provider/index.js";
 import { legacyDbFor } from "../helpers/conversations.js";
 import { helloEnvelope } from "../helpers/dial-in-machine.js";
 import { accountsFor } from "../helpers/identity.js";
@@ -40,6 +84,10 @@ import {
   waitFor,
 } from "../helpers/runs.js";
 
+function required<T>(value: T | undefined | null): T {
+  if (value == null) throw Error("Missing fixture evidence");
+  return value;
+}
 const provider = LOCAL_DEVICE_PROVIDER;
 const queue = MAINTENANCE_QUEUE_NAME;
 const passes: Promise<void>[][] = [[], []];
@@ -104,7 +152,7 @@ beforeAll(async () => {
   await noConsumers();
 });
 afterEach(async () => {
-  for (const dispose of releases) dispose();
+  for (const dispose of releases) await dispose();
   releases.clear();
   for (const ws of sockets) ws.terminate();
   sockets.clear();
@@ -128,7 +176,7 @@ afterAll(async () => {
 });
 
 async function enroll() {
-  const login = "m-" + randomUUID().slice(0, 8);
+  const login = `m-${randomUUID().slice(0, 8)}`;
   const accountId = (await accountsFor(db).createLocal({ login, password: PW, displayName: login }))
     .id;
   await testMembers(db).add(orgId, accountId, "member", ownerId);
@@ -170,6 +218,7 @@ async function machine(m: Enrollment) {
     .executeTakeFirstOrThrow();
 }
 async function connect(k: TestKernel, m: Enrollment, programRunId = randomUUID()) {
+  const start = await clock();
   const scans = gate();
   const machines = k.app.get(DialInMachines);
   const reductions = machines.oweConnectedReductions.bind(machines);
@@ -224,7 +273,18 @@ async function connect(k: TestKernel, m: Enrollment, programRunId = randomUUID()
   stops.mockRestore();
   observe.mockRestore();
   await flush();
-  expect((await machine(m)).program_run_id).toBe(programRunId);
+  const recorded = await machine(m);
+  expect(recorded.program_run_id).toBe(programRunId);
+  const end = await clock();
+  for (const pair of recorded.pending_ceiling_reductions) {
+    const job = required(await owed(m, pair.expected.revision, `-${ready.connectionId}`));
+    expect(job.next_attempt_at.getTime()).toBeGreaterThanOrEqual(
+      Math.floor(start) + OUTBOX_BACKOFF.baseMs,
+    );
+    expect(job.next_attempt_at.getTime()).toBeLessThanOrEqual(
+      Math.ceil(end) + OUTBOX_BACKOFF.baseMs,
+    );
+  }
   return { ws, ready, frames, programRunId };
 }
 const clock = async () =>
@@ -382,7 +442,7 @@ it("accounts for the original and connected jobs for both pending heads", async 
   const two = await lower(m, { hostServices: false });
   await closeSocket(first);
   const second = await connect(b, m);
-  const suffix = "-" + second.ready.connectionId;
+  const suffix = `-${second.ready.connectionId}`;
   for (const { row, pair } of [one, two]) {
     expect(await owed(m, pair.expected.revision)).toEqual(row);
     expect(await owed(m, pair.expected.revision, suffix)).toBeDefined();
@@ -436,17 +496,12 @@ it("preserves the authenticated generation pair at the pending head", async () =
   await bytes(m, "[4,3]", caller);
 });
 
-import { DialInGateway } from "../../src/dial-in/gateway.js";
-import { deviceLeaseKey, deviceTransportKey } from "../../src/dial-in/keys.js";
-import { KERNEL_ISOLATION_TEST_SEAMS } from "../../src/lifecycle/tokens.js";
-import { PermissionCeilingWrites } from "../../src/sandbox/permission-ceiling-writes.js";
-
 const optIn = {
   [KERNEL_ISOLATION_TEST_SEAMS]: {
     admission: { "device-local": { deviceProviderFixture: true as const } },
   },
 };
-const releases = new Set<() => void>();
+const releases = new Set<() => void | Promise<void>>();
 function install(k: TestKernel) {
   const holder = k.app.get(DialInGateway).installIsolatedForTest(k.app.get(KernelDb), optIn);
   releases.add(holder.dispose);
@@ -484,18 +539,14 @@ it("requires the named test admission on both instances and refuses a disabled h
   const calls = vi.spyOn(gateway.redis, "eval");
   await connect(a, m);
   const token = await gateway.redis.get(deviceLeaseKey(m.who.deviceId));
-  const publication = await gateway.redis.get(deviceTransportKey(m.who.deviceId, token!));
-  expect(JSON.parse(publication!)).not.toHaveProperty("isolatedV1");
+  const publication = await gateway.redis.get(deviceTransportKey(m.who.deviceId, required(token)));
+  expect(JSON.parse(required(publication))).not.toHaveProperty("isolatedV1");
   await lower(m);
   await expect(
     withOrgScope(orgId, () => caller.capture(m.who.deviceId, "lowerCeiling", 4000)),
   ).rejects.toThrow();
   expect(calls.mock.calls.some(([s]) => String(s).includes("isolated:take"))).toBe(false);
 });
-
-import { isolatedKeys } from "../../src/dial-in/envelope.js";
-import { deviceReqKey, deviceTakenKey } from "../../src/dial-in/keys.js";
-import { isDeviceRequestNotSent } from "../../src/dial-in/relay.js";
 
 const scoped = <T>(fn: () => Promise<T>) => withOrgScope(orgId, fn);
 async function setup(change?: Parameters<typeof lower>[1]) {
@@ -544,7 +595,7 @@ function barrier(k: TestKernel, name: string, after = false) {
   let armed = true;
   const hook = vi.spyOn(redis, "eval");
   hook.mockImplementation((async (...args: Parameters<typeof actual>) => {
-    if (!armed || !String(args[0]).includes("isolated:" + name)) return actual(...args);
+    if (!armed || !String(args[0]).includes(`isolated:${name}`)) return actual(...args);
     armed = false;
     if (after) {
       const answer = await actual(...args);
@@ -556,7 +607,12 @@ function barrier(k: TestKernel, name: string, after = false) {
     await resume.promise;
     return actual(...args);
   }) as typeof actual);
-  return { hit: hit.promise, release: resume.open };
+  return {
+    hit: hit.promise,
+    release: resume.open,
+    observed: (script: string) =>
+      hook.mock.calls.some((args) => String(args[0]).includes(`isolated:${script}`)),
+  };
 }
 
 it("requires org, live installation, the original holder and the exact wrapper", async () => {
@@ -598,8 +654,8 @@ it.each(["lease", "publication"])(
     const token = await cache.get(key);
     if (kind === "lease") await cache.del(key);
     else {
-      const target = deviceTransportKey(deviceId, token!);
-      const original = JSON.parse((await cache.get(target))!);
+      const target = deviceTransportKey(deviceId, required(token));
+      const original = JSON.parse(required(await cache.get(target)));
       await cache.set(target, JSON.stringify({ ...original, maxFrameBytes: 32768 }), "KEEPTTL");
     }
     block.release();
@@ -633,8 +689,8 @@ it.each(["program", "cap", "machine", "connection", "v1"] as const)(
   async (field) => {
     const { cache, capture, deviceId } = await setup();
     const token = await cache.get(deviceLeaseKey(deviceId));
-    const key = deviceTransportKey(deviceId, token!);
-    const published = JSON.parse((await cache.get(key))!);
+    const key = deviceTransportKey(deviceId, required(token));
+    const published = JSON.parse(required(await cache.get(key)));
     delete published[
       {
         program: "programRunId",
@@ -709,17 +765,6 @@ it("writes the exact isolated lower frame once and correlates a socket result", 
   c.dispose();
 });
 
-import { HostPlacements } from "../../src/device-access/host-placements.js";
-import {
-  confirmTree,
-  type GrantJob,
-  reserveTree,
-  stopTreeBinding,
-} from "../../src/devices/grant-lifecycle.js";
-import { GrantWorker } from "../../src/devices/grant-worker.js";
-import { sha256Hex } from "../../src/identity/hash.js";
-import { OutboxService } from "../../src/infra/outbox/outbox.service.js";
-
 function work(m: Enrollment) {
   return scoped(() =>
     b.app
@@ -753,6 +798,20 @@ async function oweTree(m: Enrollment) {
   const { bindingId } = await scoped(() =>
     b.app.get(TransactionHost).run(async () => {
       const tx = b.app.get(KernelDb).db;
+      await tx
+        .selectFrom("orgs")
+        .select("id")
+        .where("id", "=", orgId)
+        .forNoKeyUpdate()
+        .executeTakeFirstOrThrow();
+      await tx
+        .selectFrom("devices")
+        .select("id")
+        .where("org_id", "=", orgId)
+        .where("id", "=", deviceId)
+        .forNoKeyUpdate()
+        .executeTakeFirstOrThrow();
+      await b.app.get(PermissionCeilingWrites).lock(m.who, "device");
       await sql`insert into capybara.agents(id,org_id,visibility,owner_account_id,current_version) values(${agent},${orgId},'org',${accountId},1)`.execute(
         tx,
       );
@@ -777,7 +836,7 @@ async function oweTree(m: Enrollment) {
   await flush();
   const read = async (connectionId?: string) => {
     const slot = connectionId
-      ? "connected-" + sha256Hex(JSON.stringify([orgId, deviceId, m.machineId, connectionId]))
+      ? `connected-${sha256Hex(JSON.stringify([orgId, deviceId, m.machineId, connectionId]))}`
       : "stop";
     const job_id = `device-grant-${slot}-${bindingId}-1`;
     const row = await db
@@ -949,7 +1008,7 @@ async function networkSetup(pending = false) {
       expiresAt,
       scopes,
     },
-    pong: () => socket.ws.pong(p!),
+    pong: () => socket.ws.pong(required(p)),
   };
 }
 
@@ -1017,7 +1076,7 @@ it.each(["take", "claim", "reserve", "reserved", "disposal"])(
     const sent = transmit(c);
     await block.hit;
     await waitFor(async () => (await x.cache.exists(key)) === 1);
-    if (stage === "reserved" || stage === "disposal") x.holder.dispose();
+    if (stage === "reserved" || stage === "disposal") await x.holder.dispose();
     else if (stage === "reserve") await x.cache.del(deviceLeaseKey(x.deviceId));
     else await advance(x.m);
     block.release();
@@ -1040,6 +1099,27 @@ it("never redirects a claimed attempt across a connection change", async () => {
   const sent = transmit(c);
   await blocked.hit;
   const next = await connect(b, x.m);
+  const holder = required(await x.cache.get(deviceLeaseKey(x.deviceId)));
+  const currentKey = deviceTransportKey(x.deviceId, holder);
+  const publication = required(await x.cache.get(currentKey));
+  const ttl = await x.cache.pttl(currentKey);
+  expect(JSON.parse(publication)).toMatchObject({
+    connectionId: next.ready.connectionId,
+    machineId: x.m.machineId,
+    programRunId: next.programRunId,
+    maxFrameBytes: 65536,
+    isolatedV1: true,
+  });
+  await x.holder.dispose();
+  expect(await x.cache.get(currentKey)).toEqual(publication);
+  const remaining = await x.cache.pttl(currentKey);
+  expect(remaining).toBeGreaterThan(0);
+  expect(remaining).toBeLessThanOrEqual(ttl);
+  await expect(scoped(c.check)).rejects.toThrow();
+  const fresh = await x.capture();
+  expect(fresh.gateway.connectionId).toBe(next.ready.connectionId);
+  await scoped(fresh.check);
+  fresh.dispose();
   blocked.release();
   expect(isDeviceRequestNotSent(await sent)).toBe(true);
   await expect(work(x.m)).rejects.toThrow();
@@ -1086,6 +1166,7 @@ it("rejects a substituted well-formed body before claiming the id", async () => 
   await x.cache.lset(x.keys.list, 0, JSON.stringify(changed));
   block.release();
   await waitFor(async () => (await x.cache.llen(x.keys.list)) === 0);
+  expect(block.observed("claim")).toBe(false);
   expect(await x.cache.hget(x.keys.state(c.gateway.requestId()), "phase")).toBe("queued");
   expect(requests(x.socket)).toEqual([]);
   c.dispose();
@@ -1128,27 +1209,9 @@ it("refuses before probe when the credential query denies despite a valid host p
   x.c.dispose();
 });
 
-import { spawn } from "node:child_process";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { stripTypeScriptTypes } from "node:module";
-import { join } from "node:path";
-import { fileURLToPath } from "node:url";
-import { type DeviceProvider, staticManifestOf } from "@capybara-hq/plugin-sdk";
 // The regular apps have already booted. Only the independent fixture revision uses pipes.
-import postgresDriver from "pg";
-import type { KernelExtensionContext } from "../../src/ctx/create-ctx.js";
-import { assertExtensionSchemaOwner, assertExtensionSession } from "../../src/db/extension-db.js";
-import { CodecSinkBudget } from "../../src/extensions/isolated/codecs/index.js";
-import { IsolatedExtensionQuota } from "../../src/extensions/isolated/lanes.js";
-import { invokeDeviceFixture, isolatedRevision } from "../../src/extensions/isolated/revision.js";
-import * as sandboxLauncher from "../../src/extensions/isolated/sandbox.js";
-import { linkSignals } from "../../src/linked-signal.js";
-import { createLogger } from "../../src/log.js";
-import { SandboxLeases } from "../../src/sandbox/leases.js";
-import type { BoundDeviceCall } from "../../src/sandbox/provider-dispatch.js";
-import fixture from "../fixtures/plugins/isolated-device-provider/index.js";
 
-const fixtureLogin = "t12_" + randomUUID().replaceAll("-", "");
+const fixtureLogin = `t12_${randomUUID().replaceAll("-", "")}`;
 const fixturePassword = randomUUID();
 let provisioned = false;
 async function childRevision() {
@@ -1380,7 +1443,7 @@ it.each(["original", "reconnect"])(
       if (mode === "reconnect") await closeSocket(x.socket);
       const socket = mode === "reconnect" ? await connect(a, x.m) : x.socket;
       const id = socket.ready.connectionId,
-        suffix = mode === "reconnect" ? "-" + id : "";
+        suffix = mode === "reconnect" ? `-${id}` : "";
       const connected = await owed(x.m, 2, suffix);
       expect(x.holder.draining(id)).toBe(mode === "reconnect");
       await expect(work(x.m)).rejects.toThrow();
@@ -1444,7 +1507,7 @@ it.each(["consent", "authority"])(
           throw Error("Did not reach gateway");
         }),
       ]);
-      const head = JSON.parse((await x.cache.lindex(x.keys.list, 0))!);
+      const head = JSON.parse(required(await x.cache.lindex(x.keys.list, 0)));
       expect(head.id).toBe(id);
       expect(head.pin.dispatchGeneration).toBe("[2,2]");
       expect(head.request.body).toEqual({ op: "lowerCeiling", args: x.debt.pair.lower });
@@ -1477,3 +1540,209 @@ it.each(["consent", "authority"])(
     }
   },
 );
+
+it.each([10001, 0, 123.5])("refuses a T08 budget of %s before reserving state", async (budget) => {
+  const x = await setup();
+  const c = await x.capture();
+  const id = c.gateway.requestId();
+  expect(isDeviceRequestNotSent(await transmit(c, budget))).toBe(true);
+  expect(
+    await x.cache.exists(x.keys.list, x.keys.pending, x.keys.state(id), x.keys.result(id)),
+  ).toBe(0);
+  expect(requests(x.socket)).toEqual([]);
+  c.dispose();
+});
+
+it("keeps the shortened T08 budget through final revalidation after the answer", async () => {
+  const x = await setup();
+  const c = await x.capture();
+  const id = c.gateway.requestId();
+  const sent = transmit(c, 2000);
+  const request = await waitFor(async () => requests(x.socket)[0]);
+  expect(request.deadlineMs).toBe(2000);
+  const final = barrier(b, "sample", true);
+  reply(x.socket, id, { ok: true, result: x.debt.pair.expected });
+  await final.hit;
+  expect(await x.cache.hget(x.keys.state(id), "phase")).toBe("answered");
+  await waitFor(async () => {
+    const [s, us] = await x.cache.time();
+    return Number(s) * 1000 + Math.floor(Number(us) / 1000) >= c.gateway.queuedAt + 2000;
+  });
+  expect(c.signal.aborted).toBe(false);
+  final.release();
+  expect(await sent).toMatchObject({ message: "Isolated request outcome unknown" });
+  expect(await x.cache.llen(x.keys.list)).toBe(0);
+  expect(await x.cache.zcard(x.keys.pending)).toBe(0);
+  expect(requests(x.socket)).toHaveLength(1);
+  await unchanged(x);
+  c.dispose();
+});
+
+it("retires opt-in on an already connected socket without expiring ordinary capability", async () => {
+  const x = await setup();
+  const c = await x.capture();
+  const key = deviceTransportKey(
+    x.deviceId,
+    required(await x.cache.get(deviceLeaseKey(x.deviceId))),
+  );
+  const { isolatedV1, ...plain } = JSON.parse(required(await x.cache.get(key)));
+  expect(isolatedV1).toBe(true);
+  const ttl = await x.cache.pttl(key);
+  await x.holder.dispose();
+  expect(JSON.parse(required(await x.cache.get(key)))).toEqual(plain);
+  expect(await x.cache.pttl(key)).toBeGreaterThan(0);
+  expect(await x.cache.pttl(key)).toBeLessThanOrEqual(ttl);
+  await expect(x.capture()).rejects.toThrow();
+  await expect(scoped(c.check)).rejects.toThrow();
+  expect(await b.app.get(DialInRelay).online(x.deviceId)).toBe(true);
+  c.dispose();
+});
+
+async function controlBarrier(x: Awaited<ReturnType<typeof setup>>, socket = x.socket) {
+  const count = requests(socket).length;
+  const body = { op: "lowerCeiling", args: x.debt.pair.lower };
+  const sent = scoped(() =>
+    b.app.get(DialInRelay).request(x.deviceId, body, {
+      timeoutMs: 10000,
+      expectedConnectionId: socket.ready.connectionId,
+    }),
+  );
+  const req = await Promise.race([
+    waitFor(async () => requests(socket)[count]),
+    sent.then(() => {
+      throw Error("Control completed before a socket reply");
+    }),
+  ]);
+  expect(req.body).toEqual(body);
+  reply(socket, req.id, x.debt.pair.expected);
+  expect(await sent).toEqual(x.debt.pair.expected);
+  return req.id;
+}
+
+it.each(["generation", "cancel", "expire", "lease", "program"])(
+  "rechecks after the first credential check on %s change",
+  async (kind) => {
+    const x = await setup();
+    const timeout = kind === "expire" ? 2000 : 10000;
+    const c = await x.capture(timeout),
+      key = x.keys.state(c.gateway.requestId());
+    const machines = a.app.get(DialInMachines);
+    const actual = machines.dispatchGeneration.bind(machines);
+    const checked = gate(),
+      go = gate();
+    releases.add(go.open);
+    const guard = vi
+      .spyOn(machines, "dispatchGeneration")
+      .mockImplementationOnce(async (...args) => {
+        const generation = await actual(...args);
+        if (generation !== c.dispatchGeneration) throw Error("First check did not match");
+        checked.open();
+        await go.promise;
+        return generation;
+      });
+    const sent = transmit(c, timeout);
+    await checked.promise;
+    expect(await x.cache.hget(key, "phase")).toBe("claimed");
+    if (kind === "generation") await advance(x.m);
+    if (kind === "cancel") c.dispose();
+    const oldPublication = deviceTransportKey(
+      x.deviceId,
+      required(await x.cache.get(deviceLeaseKey(x.deviceId))),
+    );
+    if (kind === "lease") await x.cache.del(deviceLeaseKey(x.deviceId));
+    const next = kind === "program" || kind === "lease" ? await connect(b, x.m) : x.socket;
+    if (kind === "expire") await waitFor(async () => c.signal.aborted);
+    go.open();
+    expect(isDeviceRequestNotSent(await sent)).toBe(true);
+    guard.mockRestore();
+    expect(requests(x.socket)).toHaveLength(0);
+    expect(requests(next)).toHaveLength(0);
+    if (kind === "lease") {
+      // Removing the key bypasses the takeover notice. The old subscriber can still pop
+      // ordinary work until renewal fails. Only disconnect it after proving isolated refusal.
+      if (x.socket.ws.readyState !== WebSocket.CLOSED) await closeSocket(x.socket);
+      await waitFor(async () => (await x.cache.exists(oldPublication)) === 0);
+      expect(x.socket.ws.readyState).toBe(WebSocket.CLOSED);
+    }
+    const control = await controlBarrier(x, next);
+    expect(requests(next).map((f) => f.id)).toEqual([control]);
+    if (next !== x.socket) expect(requests(x.socket)).toEqual([]);
+    expect(await x.cache.hget(key, "phase")).toBe("refused");
+    await unchanged(x);
+    c.dispose();
+  },
+);
+
+it("does not treat an old id or a bus notification as a newer reply", async () => {
+  const x = await setup();
+  const first = await x.capture(),
+    sent = transmit(first);
+  const old = await waitFor(async () => requests(x.socket)[0]);
+  first.dispose();
+  expect(await sent).toMatchObject({ message: "Isolated request outcome unknown" });
+  const second = await x.capture(),
+    next = transmit(second);
+  const fresh = await waitFor(async () => requests(x.socket)[1]);
+  expect(fresh.id).not.toBe(old.id);
+  const body = { ok: true, result: x.debt.pair.expected };
+  reply(x.socket, old.id, body);
+  const bus = b.app.get<import("@capybara-hq/plugin-sdk").ExtensionContext["bus"]>(KERNEL_BUS);
+  await bus.publish(deviceResTopic(fresh.id), { type: "res", id: fresh.id, body: { ok: false } });
+  await controlBarrier(x);
+  expect(await x.cache.exists(x.keys.result(old.id))).toBe(0);
+  expect(await x.cache.hget(x.keys.state(fresh.id), "phase")).toBe("may-have-sent");
+  expect(await x.cache.exists(x.keys.result(fresh.id))).toBe(0);
+  reply(x.socket, fresh.id, body);
+  expect(await next).toEqual({ type: "res", id: fresh.id, body });
+  second.dispose();
+  await unchanged(x);
+});
+
+it("refuses if the lease disappears after sampling and before the scoped read", async () => {
+  const x = await setup();
+  const block = barrier(b, "sample", true);
+  const pending = x.capture().then(
+    (c) => {
+      c.dispose();
+      return true;
+    },
+    () => false,
+  );
+  await block.hit;
+  await x.cache.del(deviceLeaseKey(x.deviceId));
+  block.release();
+  expect(await pending).toBe(false);
+  expect(await x.cache.exists(x.keys.list, x.keys.pending)).toBe(0);
+});
+
+it("never admits replacement publication fields for an existing route", async () => {
+  const x = await setup();
+  const token = required(await x.cache.get(deviceLeaseKey(x.deviceId)));
+  const key = deviceTransportKey(x.deviceId, token);
+  const publication = required(await x.cache.get(key));
+  for (const change of [
+    { machineId: randomUUID() },
+    { connectionId: randomUUID() },
+    { programRunId: randomUUID() },
+    { maxFrameBytes: 32768 },
+  ]) {
+    const c = await x.capture();
+    await x.cache.set(key, JSON.stringify({ ...JSON.parse(publication), ...change }), "KEEPTTL");
+    await expect(scoped(c.check)).rejects.toThrow();
+    expect(isDeviceRequestNotSent(await transmit(c))).toBe(true);
+    expect(await x.cache.exists(x.keys.state(c.gateway.requestId()))).toBe(0);
+    await x.cache.set(key, publication, "KEEPTTL");
+    c.dispose();
+  }
+});
+
+it("rejects capture inside a transaction before waiting on Redis", async () => {
+  const x = await setup();
+  const time = vi.spyOn(b.app.get(DialInGateway).redis, "time");
+  try {
+    await expect(scoped(() => b.app.get(TransactionHost).run(() => x.capture()))).rejects.toThrow();
+    expect(time).not.toHaveBeenCalled();
+  } finally {
+    time.mockRestore();
+  }
+});
