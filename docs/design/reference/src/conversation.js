@@ -107,13 +107,13 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
   // ── Tool rows and groups ───────────────────────────────────────────────
 
   /** "**name [tool]** preview · extra" (design spec §6.16.9: the Claude Code look). */
-  function toolLabel(t) {
+  function toolLabel(t, summary = false) {
     const shown = t.kind === "question" ? "已提问" : t.tool ? `${t.name} [${t.tool}]` : t.name;
-    const name = `<b class="r-em">${esc(shown)}</b>`;
+    const name = summary ? `<b>${esc(shown)}</b>` : `<b class="r-em">${esc(shown)}</b>`;
     const preview = t.kind === "command" && t.description ? t.description : t.keyArg;
     // a guessed key argument (a Write whose content came before its path) carries the muted prefix
     const guess = t.keyArgGuess && t.keyArg ? `<span class="r-muted">推测：</span>` : "";
-    const key = preview ? ` ${guess}${esc(preview)}` : "";
+    const key = preview ? (summary ? ` <span class="r-faint">${guess}${esc(preview)}</span>` : ` ${guess}${esc(preview)}`) : "";
     const extra =
       t.kind === "edit" && t.added !== undefined
         ? ` <span class="r-faint">· +${t.added} −${t.removed}</span>`
@@ -290,7 +290,7 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
   function toolGroup(rows, o = {}) {
     if (rows.length === 1 && !o.forceGroup) {
       // A single call: one gray line, no box.
-      return `<div class="r-tline" role="button" aria-expanded="${Boolean(o.open)}">${toolLabel(rows[0])}${chev(o.open)}</div>${toolFacts(rows[0])}${o.open ? `<div class="r-tbox">${rows[0].diff ? diffBlock(rows[0]) : toolDetail(rows[0])}</div>` : ""}`;
+      return `<div class="r-tline" role="button" aria-expanded="${Boolean(o.open)}">${toolLabel(rows[0], Boolean(toolFacts(rows[0])))}${chev(o.open)}</div>${toolFacts(rows[0])}${o.open ? `<div class="r-tbox">${rows[0].diff ? diffBlock(rows[0]) : toolDetail(rows[0])}</div>` : ""}`;
     }
     const running = rows.some((r) => r.status === "running");
     const open = running || o.open;

@@ -905,33 +905,29 @@ function EntryNode({ e, c }: { e: ThreadEntry; c: EntryContext }): ReactNode {
       }
       case "prose": {
         const prose = (
-          <Prose
-            markdown={e.text}
-            streaming={e.streaming}
-            {...(paths.size > 0 ? { paths } : {})}
-            {...(onOpenFile && filePaths
-              ? {
-                  onOpenPath: (p: string) => {
-                    const id = filePaths.get(p);
-                    if (id !== undefined) onOpenFile(id);
-                  },
-                }
-              : {})}
-          />
-        );
-        return (
           <div data-cap-part="message.assistant" aria-busy={e.streaming ? "true" : undefined}>
-            {
-              // an answer that is written (not narration, not streaming) has copy and its time
-              !e.narration && !e.streaming && e.at !== undefined && e.text.trim() !== "" ? (
-                <Reply markdown={e.text} at={e.at}>
-                  {prose}
-                </Reply>
-              ) : (
-                prose
-              )
-            }
+            <Prose
+              markdown={e.text}
+              streaming={e.streaming}
+              {...(paths.size > 0 ? { paths } : {})}
+              {...(onOpenFile && filePaths
+                ? {
+                    onOpenPath: (p: string) => {
+                      const id = filePaths.get(p);
+                      if (id !== undefined) onOpenFile(id);
+                    },
+                  }
+                : {})}
+            />
           </div>
+        );
+        // Keep the timestamp and controls outside the assistant message's copy boundary.
+        return !e.narration && !e.streaming && e.at !== undefined && e.text.trim() !== "" ? (
+          <Reply markdown={e.text} at={e.at}>
+            {prose}
+          </Reply>
+        ) : (
+          prose
         );
       }
       case "subagents":

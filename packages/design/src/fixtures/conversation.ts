@@ -1167,7 +1167,7 @@ export const SUBAGENT_FIXTURE: {
       description: "列出示例文档目录树",
       status: "running",
       toolCalls: 20,
-      duration: "2分28秒",
+      duration: "2 分 28 秒",
       prompt:
         "只读地列出文档文件夹「示例项目」下的完整目录树。不要移动、改名、删除、共享或修改任何文件。输出：写成 JSON 到 docs/tree.json；最终回复给出文件总数、目录深度，以及一、二级目录名称。",
       current: "Bash 列出「02 流程 / 10 现金预算」下的子目录",
@@ -1193,7 +1193,7 @@ export const SUBAGENT_FIXTURE: {
       description: "核对映射表里的重复收款人",
       status: "done",
       toolCalls: 8,
-      duration: "1分12秒",
+      duration: "1 分 12 秒",
       prompt:
         "核对映射表里收款人重复的行：按收款人和科目分组，说明流程遇到重复时取哪一行，并列出受影响的供应商。只读，不要改表。",
       tokens: 63_400,
@@ -1214,13 +1214,13 @@ export const SUBAGENT_FIXTURE: {
       description: "给财务的确认消息",
       status: "failed",
       toolCalls: 4,
-      duration: "1分07秒",
+      duration: "1 分 07 秒",
       prompt: "起草一条给财务的确认消息，说明重复收款人的处理规则，请他们确认。",
       tokens: 12_800,
     },
   ],
   open: "sa_tree",
-  totals: { calls: 21, duration: "2分40秒" },
+  totals: { calls: 21, duration: "2 分 40 秒" },
   panel: {
     task: "只读地列出文档文件夹「示例项目」下的完整目录树。不要移动、改名、删除、共享或修改任何文件。输出：写成 JSON 到 docs/tree.json；最终回复给出文件总数、目录深度，以及一、二级目录名称。",
     meta: "研究助手 · 子智能体 · opus 5.5 · 只读工具",
