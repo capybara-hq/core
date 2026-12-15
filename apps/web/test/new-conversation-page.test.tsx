@@ -1758,6 +1758,7 @@ describe("local agents on the new conversation page (local agents spec Part 2)",
       await user.click(trigger);
       const menu = within(await screen.findByRole("menu"));
       expect(menu.queryByRole("searchbox")).toBeNull();
+      expect(document.querySelector('[data-part="menu-empty"]')).toBeNull();
       expect(menu.queryByRole("textbox")).toBeNull();
       expect(menu.getAllByRole("menuitemradio").map((item) => item.textContent)).toEqual([
         "Low",

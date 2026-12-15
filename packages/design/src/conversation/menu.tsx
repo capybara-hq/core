@@ -719,6 +719,7 @@ function AnchoredContent({
     .map((e, i) => [e, i] as const)
     .filter(([e]) => (e.kind === "note" && !leading(e)) || e.kind === "segments");
   const matches = itemsOf(body);
+  const segmentsOnly = firstEntryItem < 0 && footer.some(([e]) => e.kind === "segments");
 
   // Before the first paint: measure the natural height, pick the side, and scroll the list to
   // the checked item.
@@ -876,7 +877,7 @@ function AnchoredContent({
             listbox={listbox}
           />
         ))}
-        {matches.length === 0 ? (
+        {matches.length === 0 && !segmentsOnly ? (
           <div className="cb-cmenu-empty" data-part="menu-empty">
             {noMatch}
           </div>
