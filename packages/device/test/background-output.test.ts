@@ -9,6 +9,7 @@ import {
 } from "../src/exec/operation-supervisor.js";
 import { type MacWorkerRequest, startMacOperationWorker } from "../src/exec/operation-worker.js";
 import { shellQuote } from "../src/exec/shared.js";
+import { scopeMacFixtureProcesses } from "./helpers/mac-fixture-processes.js";
 import { removeTempParent, testDeviceId } from "./mac-temp-parent.js";
 
 const DEVICE_ID = testDeviceId("background-output");
@@ -1444,6 +1445,7 @@ it("failed deferred control publication retries independently after owned termin
 it.runIf(process.platform === "darwin").each(["stop", "kill"])(
   "actual macOS %s terminates quiet B while A's final journal commit is uncertain",
   async (action) => {
+    scopeMacFixtureProcesses();
     const appendEntered = gate(),
       releaseAppend = gate(),
       quietCancelled = gate();

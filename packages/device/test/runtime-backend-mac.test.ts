@@ -11,6 +11,7 @@ import { execTimingsOf } from "../src/exec/exec-timing.js";
 import { discardSpareWorker, spareWorkerLoaded } from "../src/exec/operation-worker.js";
 import { SANDBOX_NO_PROXY } from "../src/exec/runtime-config.js";
 import { type FixedRules, fixedRules } from "../src/rules/fixed.js";
+import { scopeMacFixtureProcesses } from "./helpers/mac-fixture-processes.js";
 import { osSandboxRequired } from "./helpers/require-os-sandbox.js";
 import { createRuntimeBackend, type RuntimeBackend } from "./helpers/runtime-backend.js";
 import { removeTempParent, testDeviceId } from "./mac-temp-parent.js";
@@ -299,6 +300,7 @@ describe.skipIf(!darwin)("macOS commands through sandbox-runtime", () => {
   });
 
   it("a .git node is never planted, rewritten or moved (four hook routes)", async () => {
+    scopeMacFixtureProcesses();
     // (a) a linked worktree's .git file, (b) a nested repository, (c) a fresh directory,
     // (d) a gitdir file where none was
     await mkdir(join(project, "wt"));
@@ -349,6 +351,7 @@ describe.skipIf(!darwin)("macOS commands through sandbox-runtime", () => {
   });
 
   it("no directory holding a HEAD leaves .git, and no new HEAD is made inside it", async () => {
+    scopeMacFixtureProcesses();
     const repo = join(project, "carrier");
     execFileSync("git", ["init", "-q", "-b", "main", repo]);
     const m = join(repo, ".git/modules/m");
