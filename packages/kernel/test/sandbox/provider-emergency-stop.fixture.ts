@@ -182,7 +182,7 @@ export async function debt(
     transport: { stop },
     ...(route ? { cloud: route } : { local: proof }),
   };
-  const observe = vi.fn();
+  const observe = vi.fn<NonNullable<DeviceStopHost["observe"]>>();
   function bind(replica: TestKernel, route: CommandStopBinding = host) {
     const bindings = replica.app.get(DeviceStopHost);
     bindings.isolated = (provider) => provider === row.provider;
