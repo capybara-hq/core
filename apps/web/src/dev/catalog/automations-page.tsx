@@ -116,6 +116,7 @@ const listTask = (t: CalendarTask): AutomationListItem => ({
   pausedBy: null,
   expiresAt: null,
   consecutiveFailures: 0,
+  deviceGrantRevision: 1,
   unattendedAsk: null,
   origin: "person",
   lastRun: null,

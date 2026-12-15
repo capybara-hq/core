@@ -5,17 +5,14 @@ import {
   Dialog,
   Disclosure,
   Field,
-  formatDateTime,
   Input,
   Select,
   Stack,
   Text,
   TextLink,
-  useNow,
-  useTimeZone,
   useToast,
 } from "@capybara-hq/design";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslations } from "next-intl";
 import { useState } from "react";
 import type { Device } from "../lib/devices";
@@ -27,7 +24,7 @@ import {
   enrollment,
   type Grant,
   type GrantInput,
-  issueGrant,
+  issueTaskGrant,
   machineQuery,
   revokeGrant,
   type Scope,
@@ -35,52 +32,46 @@ import {
 } from "../lib/query/owner";
 import { useErrorMessage } from "../lib/use-error-message";
 
-export function Expiry({ expiresAt }: { expiresAt: number }) {
-  const t = useTranslations("owner");
-  const zone = useTimeZone();
-  const now = useNow(1000);
-  const seconds = Math.max(0, Math.ceil((expiresAt - now) / 1000));
-  const remaining = [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60]
-    .map((v) => String(v).padStart(2, "0"))
-    .join(":");
-  return (
-    <Text variant="small" tone={seconds <= 900 ? "warn" : "muted"}>
-      {seconds
-        ? t("expiry", {
-            at: formatDateTime(new Date(expiresAt).toISOString(), "full", zone),
-            remaining,
-          })
-        : t("ended")}
-    </Text>
-  );
-}
 export function GrantSummary({ grant }: { grant: Grant }) {
   const t = useTranslations("owner");
   const s = grant.scope;
-  const now = useNow(1000);
+  const profile = useTranslations("chat.permission.profile");
   return (
     <Stack gap={4}>
-      <Expiry expiresAt={grant.expiresAt} />
-      {grant.expiresAt > now && grant.expiresAt - now <= 900000 && (
-        <Text tone="warn">{t("reminder")}</Text>
+      {grant.stopPending && <Text tone="warn">{t("stopping")}</Text>}
+      {!grant.revokedAt && (
+        <>
+          <Text>
+            {grant.taskId
+              ? t("taskMode")
+              : grant.profile === "full-access"
+                ? profile("fullAccess")
+                : grant.profile === "approve-for-me"
+                  ? profile("approveForMe")
+                  : grant.profile === "request-approval"
+                    ? profile("requestApproval")
+                    : t("unavailable")}
+          </Text>
+          <Text variant="small">
+            {[
+              t("baseline"),
+              ...s.directories,
+              ...s.hosts,
+              ...(s.kinds.includes("outside-sandbox") ? [t("outsideSandbox")] : []),
+              ...s.services.flatMap((key) => {
+                const scope = s.serviceScopes[key];
+                if (key !== "local-agents.agents" || !scope || typeof scope !== "object")
+                  return [key];
+                const fields = scope as Record<string, unknown>;
+                return (["agent", "mode", "root"] as const).map((label) => {
+                  const values = fields[`${label}s`];
+                  return [t(label), Array.isArray(values) ? values.join(", ") : "—"].join(" · ");
+                });
+              }),
+            ].join(" · ")}
+          </Text>
+        </>
       )}
-      <Text variant="small">
-        {[
-          t("baseline"),
-          ...s.directories,
-          ...s.hosts,
-          ...(s.kinds.includes("outside-sandbox") ? [t("outsideSandbox")] : []),
-          ...s.services.flatMap((key) => {
-            const scope = s.serviceScopes[key];
-            if (key !== "local-agents.agents" || !scope || typeof scope !== "object") return [key];
-            const fields = scope as Record<string, unknown>;
-            return (["agent", "mode", "root"] as const).map((label) => {
-              const values = fields[`${label}s`];
-              return [t(label), Array.isArray(values) ? values.join(", ") : "—"].join(" · ");
-            });
-          }),
-        ].join(" · ")}
-      </Text>
     </Stack>
   );
 }
@@ -119,20 +110,28 @@ export function GrantDialog({
     : undefined;
   const m = machine.data;
   const binding = m && enrollment(m);
-  const now = useNow(1000);
-  const [start] = useState(now);
-  const [hours, setHours] = useState(task ? 720 : 24);
-  const expiresAt = start + hours * 3600000;
-  const [preserve, setPreserve] = useState(false);
   const snapshot =
     binding && (!target || grants.isSuccess)
-      ? JSON.stringify([binding, latest?.revision])
+      ? JSON.stringify([
+          orgId,
+          id,
+          target,
+          binding,
+          latest?.id,
+          latest?.revision,
+          latest?.revokedAt,
+        ])
       : undefined;
   const [reviewed, setReviewed] = useState(snapshot);
   if (!reviewed && snapshot) setReviewed(snapshot);
   const stale = reviewed !== snapshot;
-  const current = latest && !latest.revokedAt && latest.expiresAt > now ? latest : undefined;
-  const [outside, setOutside] = useState(false);
+  const current = latest && !latest.revokedAt ? latest : undefined;
+  const [removed, setRemoved] = useState<string[]>([]);
+  const [outsideChoice, setOutside] = useState<boolean>();
+  const outside = outsideChoice ?? current?.scope.kinds.includes("outside-sandbox") ?? false;
+  const keep = (group: "directories" | "hosts" | "services") =>
+    (current?.scope[group] ?? []).filter((value) => !removed.includes(`${group}:${value}`));
+  const keepLocal = keep("services").includes("local-agents.agents");
   const [directory, setDirectory] = useState("");
   const [host, setHost] = useState("");
   const [agent, setAgent] = useState<keyof typeof modes>("claude");
@@ -145,42 +144,34 @@ export function GrantDialog({
   const valid =
     binding &&
     !stale &&
-    (!preserve || !!current) &&
+    !latest?.stopPending &&
+    (!task || target.expectedTaskRevision > 0) &&
     !machine.isError &&
     !m?.pending &&
     !m?.retirement &&
     (!target || grants.isSuccess) &&
     (!outside || enabled) &&
-    (!local || (m?.ceiling?.hostServices && root.trim())) &&
-    expiresAt > now;
+    (!local || (!keepLocal && m?.ceiling?.hostServices && root.trim()));
   const submit = () => {
     if (!valid || !binding) return;
-    const scope: Scope = { kinds: [], services: [], serviceScopes: {}, directories: [], hosts: [] };
-    if (preserve && current) {
-      const { kinds, hosts, directories, services, serviceScopes } = current.scope;
-      confirm({
-        ...binding,
-        kinds,
-        hosts,
-        directories,
-        services,
-        serviceScopes,
-        expectedRevision: current.revision,
-        expiresAt,
-      });
-      return;
-    }
+    const services = keep("services");
+    const scope: Scope = {
+      kinds: [],
+      services,
+      serviceScopes: Object.fromEntries(
+        services.map((key) => [key, current?.scope.serviceScopes[key]]),
+      ),
+      directories: keep("directories"),
+      hosts: keep("hosts"),
+    };
     if (outside) scope.kinds.push("outside-sandbox");
-    if (directory.trim()) {
-      scope.kinds.push("directory");
+    if (directory.trim() && !scope.directories.includes(directory.trim()))
       scope.directories.push(directory.trim());
-    }
-    if (host.trim()) {
-      scope.kinds.push("private-host");
-      scope.hosts.push(host.trim());
-    }
+    if (host.trim() && !scope.hosts.includes(host.trim())) scope.hosts.push(host.trim());
+    if (scope.directories.length) scope.kinds.push("directory");
+    if (scope.hosts.length) scope.kinds.push("private-host");
+    if (local || services.length) scope.kinds.push("host-service");
     if (local) {
-      scope.kinds.push("host-service");
       scope.services.push("local-agents.agents");
       scope.serviceScopes["local-agents.agents"] = {
         initiators: ["agent"],
@@ -189,7 +180,7 @@ export function GrantDialog({
         roots: [root.trim()],
       };
     }
-    confirm({ ...binding, ...scope, expectedRevision: latest?.revision ?? 0, expiresAt });
+    confirm({ ...binding, scope, expectedRevision: latest?.revision ?? 0 });
   };
   return (
     <Dialog
@@ -223,26 +214,31 @@ export function GrantDialog({
         </Text>
         {m?.retirement && <Text tone="warn">{t("pendingStop")}</Text>}
         {stale && <Text tone="warn">{t("stale")}</Text>}
-        {!preserve && <Text variant="prose">{t("excluded")}</Text>}
-        {latest && !latest.revokedAt && latest.expiresAt > now && (
+        <Text variant="prose">{t("excluded")}</Text>
+        <Text variant="prose">{t("withdrawHint")}</Text>
+        {latest?.stopPending && <Text tone="warn">{t("stopping")}</Text>}
+        {current && (
           <Stack gap={4}>
-            <Checkbox label={t("preserve")} checked={preserve} onChange={setPreserve} />
-            {!preserve && <Text tone="warn">{t("replace")}</Text>}
-            <GrantSummary grant={latest} />
+            <Text tone="warn">{t("replace")}</Text>
+            <GrantSummary grant={current} />
+            {(["directories", "hosts", "services"] as const).flatMap((group) =>
+              current.scope[group].map((value) => {
+                const key = `${group}:${value}`;
+                return (
+                  <Checkbox
+                    key={key}
+                    label={t("include", { value })}
+                    checked={!removed.includes(key)}
+                    onChange={(checked) =>
+                      setRemoved((old) => (checked ? old.filter((k) => k !== key) : [...old, key]))
+                    }
+                  />
+                );
+              }),
+            )}
           </Stack>
         )}
-        <Field label={t("duration")}>
-          <Select
-            value={String(hours)}
-            options={(task ? [24, 168, 720] : [1, 8, 24]).map((h) => ({
-              value: String(h),
-              label: t("hours", { hours: h }),
-            }))}
-            onChange={(e) => setHours(Number(e.target.value))}
-          />
-        </Field>
-        <Expiry expiresAt={expiresAt} />
-        {!preserve && (outside || directory.trim() || host.trim() || local) && (
+        {(outside || directory.trim() || host.trim() || local) && (
           <Text variant="prose" tone="warn">
             {[
               directory.trim(),
@@ -254,65 +250,61 @@ export function GrantDialog({
               .join(" · ")}
           </Text>
         )}
-        {preserve ? (
-          <Text>{t("sameHint")}</Text>
-        ) : (
-          <Disclosure summary={t("details")}>
-            <Stack gap={8}>
-              <Field label={t("directory")}>
-                <Input value={directory} onChange={(e) => setDirectory(e.target.value)} />
-              </Field>
-              <Field label={t("host")}>
-                <Input value={host} onChange={(e) => setHost(e.target.value)} />
-              </Field>
-              <Checkbox
-                label={t("outsideSandbox")}
-                checked={outside}
-                disabled={!enabled}
-                onChange={setOutside}
-              />
-              {!enabled && (
-                <Text variant="prose">
-                  {t(m?.ceiling?.outsideSandbox ? "needSwitch" : "blocked")}
+        <Disclosure summary={t("details")}>
+          <Stack gap={8}>
+            <Field label={t("directory")}>
+              <Input value={directory} onChange={(e) => setDirectory(e.target.value)} />
+            </Field>
+            <Field label={t("host")}>
+              <Input value={host} onChange={(e) => setHost(e.target.value)} />
+            </Field>
+            <Checkbox
+              label={t("outsideSandbox")}
+              checked={outside}
+              disabled={!enabled && !outside}
+              onChange={setOutside}
+            />
+            {!enabled && (
+              <Text variant="prose">
+                {t(m?.ceiling?.outsideSandbox ? "needSwitch" : "blocked")}
+              </Text>
+            )}
+            <Checkbox
+              label={t("local")}
+              checked={local}
+              disabled={!m?.ceiling?.hostServices || keepLocal}
+              onChange={setLocal}
+            />
+            {local && (
+              <>
+                <Field label={t("agent")}>
+                  <Select
+                    value={agent}
+                    options={Object.keys(modes).map((value) => ({ value, label: value }))}
+                    onChange={(e) => {
+                      const next = e.target.value as keyof typeof modes;
+                      setAgent(next);
+                      setMode(modes[next][0] ?? "");
+                    }}
+                  />
+                </Field>
+                <Field label={t("mode")}>
+                  <Select
+                    value={mode}
+                    options={modes[agent].map((value) => ({ value, label: value }))}
+                    onChange={(e) => setMode(e.target.value)}
+                  />
+                </Field>
+                <Field label={t("root")}>
+                  <Input value={root} onChange={(e) => setRoot(e.target.value)} />
+                </Field>
+                <Text variant="prose" tone="warn">
+                  {t("yolo")}
                 </Text>
-              )}
-              <Checkbox
-                label={t("local")}
-                checked={local}
-                disabled={!m?.ceiling?.hostServices}
-                onChange={setLocal}
-              />
-              {local && (
-                <>
-                  <Field label={t("agent")}>
-                    <Select
-                      value={agent}
-                      options={Object.keys(modes).map((value) => ({ value, label: value }))}
-                      onChange={(e) => {
-                        const next = e.target.value as keyof typeof modes;
-                        setAgent(next);
-                        setMode(modes[next][0] ?? "");
-                      }}
-                    />
-                  </Field>
-                  <Field label={t("mode")}>
-                    <Select
-                      value={mode}
-                      options={modes[agent].map((value) => ({ value, label: value }))}
-                      onChange={(e) => setMode(e.target.value)}
-                    />
-                  </Field>
-                  <Field label={t("root")}>
-                    <Input value={root} onChange={(e) => setRoot(e.target.value)} />
-                  </Field>
-                  <Text variant="prose" tone="warn">
-                    {t("yolo")}
-                  </Text>
-                </>
-              )}
-            </Stack>
-          </Disclosure>
-        )}
+              </>
+            )}
+          </Stack>
+        </Disclosure>
         {(machine.isError || grants.isError || (m && !binding) || m?.pending) && (
           <Text tone="warn">{t("unknown")}</Text>
         )}
@@ -329,36 +321,38 @@ export function GrantControls({
   target,
   grant,
   profile,
+  change,
+  pending = false,
 }: {
   orgId: string;
   id: string;
   name: string;
   target: Target;
   grant: Grant | undefined;
+  change: (input?: GrantInput) => void;
+  pending?: boolean;
   profile?: PermissionProfile;
 }) {
   const [open, setOpen] = useState(false);
   const t = useTranslations("owner");
-  const now = useNow(1000);
-  const toast = useToast();
-  const message = useErrorMessage();
-  const active = grant && !grant.revokedAt && grant.expiresAt > now;
-  const action = useAppMutation({
-    fn: (v: GrantInput | Grant) =>
-      "revision" in v ? revokeGrant(orgId, id, v) : issueGrant(orgId, id, v, target),
-    invalidates: () => [keys.org(orgId).device(id)],
-    onError: (e) => toast.error(message(e)),
-  });
+  const active = grant && !grant.revokedAt;
   return (
     <Stack gap={4}>
-      {active ? <GrantSummary grant={grant} /> : <Text tone="warn">{t("taskBlocked")}</Text>}
+      {grant && (active || grant.stopPending) ? (
+        <GrantSummary grant={grant} />
+      ) : (
+        <Text tone="warn">{t("taskBlocked")}</Text>
+      )}
+      {active && <Text variant="prose">{t("withdrawHint")}</Text>}
       <Stack direction="row" wrap gap={8}>
-        <Button density="dense" disabled={action.isPending} onClick={() => setOpen(true)}>
-          {t(active ? "renew" : "review")}
-        </Button>
+        {!grant?.stopPending && (
+          <Button density="dense" disabled={pending} onClick={() => setOpen(true)}>
+            {t(active ? "edit" : "review")}
+          </Button>
+        )}
         {active && (
-          <Button density="dense" disabled={action.isPending} onClick={() => action.mutate(grant)}>
-            {t("revoke")}
+          <Button density="dense" disabled={pending} onClick={() => change()}>
+            {t("turnOff")}
           </Button>
         )}
       </Stack>
@@ -372,7 +366,7 @@ export function GrantControls({
           close={() => setOpen(false)}
           confirm={(v) => {
             setOpen(false);
-            action.mutate(v);
+            change(v);
           }}
         />
       )}
@@ -386,21 +380,47 @@ export function TaskGrant({
 }: {
   orgId: string;
   device: Device;
-  task: { id: string; updatedAt: string };
+  task: { id: string; updatedAt: string; deviceGrantRevision: number };
 }) {
   const read = useQuery({
     ...delegationsQuery(orgId, device.id),
     refetchInterval: 10000,
     retry: false,
   });
+  const qc = useQueryClient();
+  const toast = useToast();
+  const message = useErrorMessage();
+  const target = {
+    taskId: task.id,
+    taskUpdatedAt: task.updatedAt,
+    expectedTaskRevision: task.deviceGrantRevision,
+  };
+  const grant = read.data?.delegations.find((g) => g.taskId === task.id);
+  const reads = [keys.org(orgId).device(device.id), keys.org(orgId).automation(task.id)];
+  const action = useAppMutation({
+    fn: (v: GrantInput | Grant) =>
+      "revision" in v
+        ? revokeGrant(orgId, device.id, v)
+        : issueTaskGrant(orgId, device.id, v, target),
+    invalidates: () => reads,
+    onError: (e) => {
+      toast.error(message(e));
+      for (const queryKey of reads) void qc.invalidateQueries({ queryKey });
+    },
+  });
   return (
     <GrantControls
-      key={task.updatedAt}
+      key={JSON.stringify([task.id, task.updatedAt, task.deviceGrantRevision, grant?.revision])}
       orgId={orgId}
       id={device.id}
       name={device.name ?? device.id}
-      target={{ taskId: task.id, taskUpdatedAt: task.updatedAt }}
-      grant={read.data?.delegations.find((g) => g.taskId === task.id)}
+      target={target}
+      grant={grant}
+      pending={action.isPending}
+      change={(v) => {
+        const decision = v ?? grant;
+        if (decision) action.mutate(decision);
+      }}
     />
   );
 }

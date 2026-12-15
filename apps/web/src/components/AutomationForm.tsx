@@ -76,6 +76,7 @@ import {
   grantableToolsQuery,
 } from "../lib/query/automations";
 import { retryOnMountOf } from "../lib/query/client";
+import { conversationDeviceQuery } from "../lib/query/conversation";
 import { devicesQuery } from "../lib/query/devices";
 import { ApiErrorDetail } from "./ApiErrorDetail";
 import { TaskGrant } from "./Grant";
@@ -303,6 +304,18 @@ export function AutomationFormSections({
       enabled: !readOnly,
       retryOnMount: retryOnMountOf(devices.queryKey),
     }).data?.items.filter((d) => d.ownerKind === "personal") ?? [];
+  const savedConversation =
+    !readOnly &&
+    existing?.mode === "conversation" &&
+    draft.mode === "conversation" &&
+    draft.conversationId === existing.conversationId
+      ? existing.conversationId
+      : null;
+  const boundDevice = useQuery({
+    ...conversationDeviceQuery(orgId, savedConversation ?? ""),
+    enabled: !!savedConversation,
+    retry: false,
+  }).data;
   const te = useTranslations("chat.effort");
   const locale = labelLocale(useLocale());
   const zone = useTimeZone();
@@ -566,6 +579,12 @@ export function AutomationFormSections({
             options
               .filter((d) => d.id === existing.deviceId && d.provider?.declarations?.owner)
               .map((d) => <TaskGrant key={d.id} orgId={orgId} device={d} task={existing} />)}
+          {existing &&
+            savedConversation &&
+            boundDevice?.provider?.declarations?.owner &&
+            options.some((d) => d.id === boundDevice.id) && (
+              <TaskGrant key={boundDevice.id} orgId={orgId} device={boundDevice} task={existing} />
+            )}
           {draft.mode === "conversation" && (
             <TargetConversation
               orgId={orgId}

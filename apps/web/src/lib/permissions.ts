@@ -5,9 +5,13 @@ export type DeviceProjectReach = "machine" | "paths" | "workspace";
 export type PermissionProfile = "request-approval" | "approve-for-me" | "full-access";
 export interface PermissionSelection {
   profile: PermissionProfile;
+  deviceGrant?: import("./query/owner").GrantInput;
   consentScopeRevision?: string;
 }
-export type PermissionPatch = PermissionSelection & { expectedRevision: number };
+export type PermissionPatch = PermissionSelection & {
+  expectedRevision: number;
+  expectedGrantRevision?: number;
+};
 
 /** The provider's declared capabilities when available. */
 export type PermissionAvailability =

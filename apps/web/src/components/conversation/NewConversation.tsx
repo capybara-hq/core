@@ -31,7 +31,6 @@ import { extensionLabel } from "../../lib/extension-label";
 import { type GreetingLines, greetingBucket, pickGreeting } from "../../lib/greeting";
 import { orderAgents } from "../../lib/new-conversation-agent";
 import { canEditAgent } from "../../lib/org-settings";
-import { getConversationPermissions, setConversationPermissions } from "../../lib/permissions";
 import { agentsQuery } from "../../lib/query/agents";
 import { retryOnMountOf } from "../../lib/query/client";
 import {
@@ -43,7 +42,6 @@ import { devicesQuery } from "../../lib/query/devices";
 import { keys } from "../../lib/query/keys";
 import { libraryFileQuery } from "../../lib/query/library";
 import { useAppMutation } from "../../lib/query/mutation";
-import { type GrantInput, issueGrant } from "../../lib/query/owner";
 import { conversationGroupsQuery, readinessQuery } from "../../lib/query/shell";
 import { conversationTargetsQuery } from "../../lib/query/targets";
 import { useWorkspace } from "../../lib/query/workspace";
@@ -225,36 +223,8 @@ export function useNewConversationPage(
   // The answer seeds the new conversation's cache; the sidebar's groups are read again without
   // the navigation waiting for them (they show the new conversation when they land).
   const create = useAppMutation({
-    fn: async (v: {
-      orgId: string;
-      serializedBody: string;
-      sentAt: number;
-      files: boolean;
-      grant: GrantInput | undefined;
-    }) => {
-      const body = JSON.parse(v.serializedBody);
-      const automatic =
-        body.permission && body.permission.profile !== "request-approval" && v.grant;
-      const serialized = automatic
-        ? JSON.stringify({ ...body, permission: { profile: "request-approval" } })
-        : v.serializedBody;
-      const r = await submitFirstMessage(v.orgId, serialized);
-      // Creation has committed. Never resubmit a message if the profile change is cancelled.
-      if (automatic && alive.current) {
-        try {
-          const id = r.conversation.id;
-          const current = await getConversationPermissions(v.orgId, id);
-          if (current.deviceId !== body.deviceId || !current.owner)
-            throw new Error("Device changed");
-          await issueGrant(v.orgId, body.deviceId, automatic, { conversationId: id });
-          await setConversationPermissions(v.orgId, id, {
-            ...body.permission,
-            expectedRevision: current.revision,
-          });
-        } catch (error) {
-          toast.error(errorMessage(error));
-        }
-      }
+    fn: async (v: { orgId: string; serializedBody: string; sentAt: number; files: boolean }) => {
+      const r = await submitFirstMessage(v.orgId, v.serializedBody);
       seedNewConversation(qc, v.orgId, r.conversation, r, v.sentAt);
       return r;
     },
@@ -330,7 +300,6 @@ export function useNewConversationPage(
       const { conversation } = await create.mutateAsync({
         orgId: attempt.orgId,
         serializedBody: attempt.serializedBody,
-        grant: attempt.grant,
         files: (attempt.message.files?.length ?? 0) > 0,
         // this tab's clock at the send: the working line's backstop counts from it
         sentAt: Date.now(),
@@ -354,10 +323,14 @@ export function useNewConversationPage(
         // the one on display) and ask for consent again
         permission.clearFullAccess();
         for (const id of new Set([attempt.deviceId, device.deviceId]))
-          if (id != null)
+          if (id != null) {
             void qc.invalidateQueries({
               queryKey: keys.org(attempt.orgId).permissionPreviewAll(id),
             });
+            void qc.invalidateQueries({
+              queryKey: keys.org(attempt.orgId).deviceOwner(id, "machine-consents"),
+            });
+          }
       }
       if (m) {
         pending.drop(attempt.clientMessageId);
@@ -443,12 +416,11 @@ export function useNewConversationPage(
     }
     // The same request again is the original's retry (same id, same bytes); anything changed is
     // a new logical request with an id of its own, even when the composer kept its draft's id.
-    const grant = pickedTarget ? undefined : permission.grant;
-    const original = recoverableFor(attempts, firstMessageIntent(orgId, request, grant));
+    const original = recoverableFor(attempts, firstMessageIntent(orgId, request));
     if (original) return run(retryFirstMessage(original), m);
     const taken = attempts.some((a) => a.clientMessageId === m.clientMessageId);
     return run(
-      startFirstMessage(orgId, request, m, taken ? newClientMessageId() : m.clientMessageId, grant),
+      startFirstMessage(orgId, request, m, taken ? newClientMessageId() : m.clientMessageId),
       m,
     );
   };
@@ -464,17 +436,13 @@ export function useNewConversationPage(
           ...targetChoice.picks,
         })
       : agent && permission.selection !== null
-        ? firstMessageControls(
-            orgId,
-            {
-              agentId: agent.id,
-              message: { text: "", ...selection.pending },
-              permission: permission.selection,
-              ...(device.deviceId !== undefined ? { deviceId: device.deviceId } : {}),
-              ...(device.project !== undefined ? { project: device.project } : {}),
-            },
-            permission.grant,
-          )
+        ? firstMessageControls(orgId, {
+            agentId: agent.id,
+            message: { text: "", ...selection.pending },
+            permission: permission.selection,
+            ...(device.deviceId !== undefined ? { deviceId: device.deviceId } : {}),
+            ...(device.project !== undefined ? { project: device.project } : {}),
+          })
         : undefined;
   /** A recovery line names its attempt: the start of its text, its profile and its device. */
   const summaryOf = (a: FirstMessageAttempt) => {

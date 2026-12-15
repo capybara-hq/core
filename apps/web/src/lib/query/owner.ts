@@ -1,4 +1,5 @@
 import { apiFetch } from "../api";
+import type { PermissionProfile } from "../permissions";
 import { defineQuery } from "./define";
 import { keys } from "./keys";
 
@@ -30,18 +31,21 @@ export interface Grant {
   revision: number;
   conversationId: string | null;
   taskId: string | null;
-  expiresAt: number;
+  profile: PermissionProfile | null;
+  profileRevision: number | null;
+  stopPending: boolean;
   revokedAt: string | null;
   scope: Scope;
 }
-export type GrantInput = Scope & {
+export type GrantInput = {
   machineId: string;
   epoch: string;
   ceilingRevision: number;
   expectedRevision: number;
-  expiresAt: number;
+  scope: Scope;
 };
-export type Target = { conversationId: string } | { taskId: string; taskUpdatedAt: string };
+export type TaskTarget = { taskId: string; taskUpdatedAt: string; expectedTaskRevision: number };
+export type Target = { conversationId: string } | TaskTarget;
 const base = (org: string, id: string) =>
   `/api/v1/orgs/${encodeURIComponent(org)}/devices/${encodeURIComponent(id)}`;
 export const machineQuery = (org: string, id: string) =>
@@ -65,15 +69,23 @@ export const hostDecisionsQuery = (org: string, id: string) =>
         pending: { intentId: string; service: string; digest: string; expiresAt?: number }[];
       }>(`${base(org, id)}/host-decisions`),
   });
-export const issueGrant = (org: string, id: string, input: GrantInput, target: Target) =>
+export const issueTaskGrant = (
+  org: string,
+  id: string,
+  { scope, ...input }: GrantInput,
+  target: TaskTarget,
+) =>
   apiFetch(`${base(org, id)}/delegations`, {
     method: "POST",
-    body: JSON.stringify({ ...input, ...target }),
+    body: JSON.stringify({ ...input, ...scope, ...target }),
   });
 export const revokeGrant = (org: string, id: string, grant: Grant) =>
   apiFetch(`${base(org, id)}/delegations/${encodeURIComponent(grant.id)}`, {
     method: "DELETE",
-    body: JSON.stringify({ expectedRevision: grant.revision }),
+    body: JSON.stringify({
+      expectedRevision: grant.revision,
+      ...(grant.conversationId && { expectedProfileRevision: grant.profileRevision }),
+    }),
   });
 export const enrollment = (m: Machine) =>
   m.machineId && m.ceiling

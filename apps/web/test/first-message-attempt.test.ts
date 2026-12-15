@@ -31,26 +31,40 @@ const network = () => new ApiClientError(0, "network", "Failed to fetch");
 const conflict = () => new ApiClientError(409, "conflict", "Conflict");
 
 describe("first-message intent: what makes it the same logical request", () => {
-  it("binds a retry to the reviewed grant without including the grant in the first POST", () => {
+  it("binds a retry to the reviewed grant in the original POST", () => {
     const grant = {
       machineId: "m",
       epoch: "e",
       ceilingRevision: 1,
       expectedRevision: 0,
-      expiresAt: 1000,
-      kinds: [],
-      services: [],
-      serviceScopes: {},
-      hosts: [],
-      directories: [],
+      scope: {
+        kinds: [],
+        services: [],
+        serviceScopes: {},
+        hosts: [],
+        directories: [],
+      },
     };
-    const attempt = startFirstMessage("o1", request(), composed, "id", grant);
+    const attempt = startFirstMessage(
+      "o1",
+      request({ permission: { profile: "approve-for-me", deviceGrant: grant } }),
+      composed,
+      "id",
+    );
+    expect(isRecoverable(settleFirstMessage(attempt, { error: conflict() }))).toBe(false);
+    expect(isRecoverable(settleFirstMessage(attempt, { error: network() }))).toBe(true);
     expect(attempt.intentKey).not.toBe(
-      firstMessageIntent("o1", request(), { ...grant, expiresAt: 2000 }),
+      firstMessageIntent(
+        "o1",
+        request({
+          permission: { profile: "approve-for-me", deviceGrant: { ...grant, expectedRevision: 2 } },
+        }),
+      ),
     );
     expect(attempt.controlsKey).not.toBe(firstMessageControls("o1", request()));
-    expect(JSON.parse(attempt.serializedBody)).not.toHaveProperty("grant");
-    expect(retryFirstMessage(attempt).grant).toEqual(grant);
+    expect(JSON.parse(retryFirstMessage(attempt).serializedBody).permission.deviceGrant).toEqual(
+      grant,
+    );
   });
   it("ignores nothing the person chose: profile, consent, device, project, model and effort all count", () => {
     const base = firstMessageIntent("o1", request());

@@ -702,16 +702,23 @@ describe("the device picker (environments design §4.1)", () => {
     await send("go");
     await vi.waitFor(() => expect(router.replace).toHaveBeenCalledWith("/chat/c9"));
     expect(bodyOf(calls.find((c) => c.url.endsWith("first-message")))).toMatchObject({
-      permission: { profile: "request-approval" },
+      permission: {
+        profile: "approve-for-me",
+        deviceGrant: {
+          machineId: "m1",
+          epoch: "enrolled",
+          ceilingRevision: 1,
+          expectedRevision: 0,
+          scope: { hosts: [], kinds: [] },
+        },
+      },
     });
-    expect(
-      bodyOf(calls.find((c) => c.url.endsWith("/delegations") && c.method === "POST")),
-    ).toMatchObject({ conversationId: "c9", hosts: [], kinds: [] });
-    await vi.waitFor(() => expect(router.replace).toHaveBeenCalledWith("/chat/c9"));
     expect(calls.filter((c) => c.url.endsWith("first-message"))).toHaveLength(1);
-    expect(calls.filter((c) => c.method === "PATCH").map(bodyOf)).toEqual([
-      { profile: "approve-for-me", expectedRevision: 2 },
-    ]);
+    expect(
+      calls.filter(
+        (c) => c.method === "PATCH" || (c.method === "POST" && c.url.endsWith("delegations")),
+      ),
+    ).toEqual([]);
   });
 
   it("new conversation sends the chosen device", async () => {

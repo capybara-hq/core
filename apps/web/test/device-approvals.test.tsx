@@ -1,9 +1,10 @@
 import { findNestedBoxes } from "@capybara-hq/design/reference";
-import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
 import zh from "../messages/zh.json";
+import { keys } from "../src/lib/query/keys";
 import { bodyOf, type Call, json, lastStubRoutes, noContent, stubApi } from "./support/api";
 import { resetNavigation } from "./support/navigation";
 import { ownerRoutes } from "./support/owner";
@@ -135,7 +136,7 @@ describe("the approvals of a device with an owner", () => {
     // running outside the sandbox is off until the owner turns it on, on the computer
     expect(about.textContent).toContain(E.overview.rules.outsideValue);
     expect(E.overview.rules.outsideValue).toMatch(/^Off until/);
-    expect(E.overview.rules.extraDirValue).toContain("24 hours");
+    expect(E.overview.rules.extraDirValue).toContain("revoked");
     expect(findNestedBoxes(document.body)).toEqual([]);
   });
 
@@ -407,6 +408,7 @@ it("reviews the complete changed digest and decides only its pending intent", as
   });
   const user = userEvent.setup();
   expect(await screen.findByText("browser.worker")).toBeTruthy();
+  expect(screen.getByText(/local time · .* left/)).toBeTruthy();
   await user.click(await screen.findByText(en.owner.allow));
   const dialog = await screen.findByRole("dialog");
   expect(dialog.textContent).not.toContain(digest);
@@ -421,27 +423,91 @@ it("reviews the complete changed digest and decides only its pending intent", as
   );
 });
 
-it("shows an expiry reminder, renewal link and revision-bound stop", async () => {
+it("shows scope and revision-bound off without a renewal action, then tracks offline stopping", async () => {
   const grant = {
     id: "g",
     revision: 4,
     conversationId: "c",
     taskId: null,
-    expiresAt: Date.now() + 600000,
+    profile: "full-access",
+    profileRevision: 7,
+    stopPending: false,
     revokedAt: null,
     scope: { kinds: [], directories: [], hosts: [], services: [], serviceScopes: {} },
   };
+  let stopped = false;
   await render(dev(true), {
     routes: {
-      [`GET ${BASE}/e1/delegations`]: () => json(200, { delegations: [grant] }),
-      [`DELETE ${BASE}/e1/delegations/g`]: () => noContent(),
+      [`GET ${BASE}/e1/delegations`]: () =>
+        json(200, {
+          delegations: [stopped ? { ...grant, revokedAt: T, stopPending: true } : grant],
+        }),
+      [`DELETE ${BASE}/e1/delegations/g`]: () => {
+        stopped = true;
+        return noContent();
+      },
     },
   });
-  expect(await screen.findByText(en.owner.reminder)).toBeTruthy();
-  expect(screen.getByText(/local time · .* left/)).toBeTruthy();
-  expect(screen.getByText(en.owner.renew).closest("a")?.getAttribute("href")).toBe("/chat/c");
-  await userEvent.setup().click(screen.getByText(en.owner.revoke));
+  expect(await screen.findByText(en.owner.baseline)).toBeTruthy();
+  expect(screen.queryByText(/renew|local time · .* left/i)).toBeNull();
+  expect(screen.getByText(en.owner.edit).closest("a")?.getAttribute("href")).toBe("/chat/c");
+  await userEvent.setup().click(screen.getByText(en.owner.turnOff));
   await waitFor(() =>
-    expect(bodyOf(of("DELETE", `${BASE}/e1/delegations/g`)[0])).toEqual({ expectedRevision: 4 }),
+    expect(bodyOf(of("DELETE", `${BASE}/e1/delegations/g`)[0])).toEqual({
+      expectedRevision: 4,
+      expectedProfileRevision: 7,
+    }),
   );
+  expect(await screen.findByText(en.owner.stopping)).toBeTruthy();
+  expect(screen.queryByText(en.owner.turnOff)).toBeNull();
 });
+
+it.each(["zh", "en"] as const)(
+  "an old reminder link only shows a timer for the pending host decision in %s",
+  async (locale) => {
+    const copy = (locale === "zh" ? zh : en).owner;
+    const { client } = await render(dev(true), {
+      locale,
+      routes: {
+        "GET /api/v1/orgs/o1/extensions": () => json(200, { extensions: [] }),
+        [`GET ${BASE}/e1/host-decisions`]: () =>
+          json(200, {
+            pending: [
+              {
+                intentId: "review",
+                service: "browser.main",
+                digest: "digest",
+                expiresAt: Date.now() + 60000,
+              },
+            ],
+          }),
+        [`GET ${BASE}/e1/delegations`]: () =>
+          json(200, {
+            delegations: [
+              {
+                id: "withdrawn",
+                conversationId: "c",
+                revision: 2,
+                revokedAt: T,
+                stopPending: true,
+              },
+            ],
+          }),
+      },
+    });
+    expect(await screen.findByText(copy.stopping)).toBeTruthy();
+    expect(screen.getAllByText(/local time · .* left|本地时间.*剩余/)).toHaveLength(1);
+    expect(screen.queryByText(/renew|续期/i)).toBeNull();
+    expect(screen.queryByText(copy.edit)).toBeNull();
+    await act(async () => {
+      client.setQueryData(keys.org("o1").deviceOwner("e1", "delegations"), {
+        delegations: [
+          { id: "withdrawn", conversationId: "c", revision: 2, revokedAt: T, stopPending: false },
+        ],
+      });
+    });
+    expect(await screen.findByText(copy.empty)).toBeTruthy();
+    expect(screen.queryByText(copy.stopping)).toBeNull();
+    expect(calls.filter((c) => c.method !== "GET" && c.url.includes("/delegations"))).toEqual([]);
+  },
+);

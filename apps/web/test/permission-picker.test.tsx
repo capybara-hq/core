@@ -9,6 +9,7 @@ import {
   usePermissionChoice,
 } from "../src/components/conversation/PermissionPicker";
 import type { PermissionPreview, PermissionProfile } from "../src/lib/permissions";
+import { keys } from "../src/lib/query/keys";
 import { bodyOf, json, stubApi } from "./support/api";
 import {
   AGENTS,
@@ -922,7 +923,7 @@ describe("where the choice shows (editable in a new conversation and an owner's 
   });
 });
 
-it.each(["revocation", "expiry"])(
+it.each(["revoked", "missing"])(
   "offers another authorization for the same Auto profile after %s",
   async (reason) => {
     resetNavigation("/chat/c1");
@@ -933,19 +934,19 @@ it.each(["revocation", "expiry"])(
       scopeRevision: "r1",
       availability: permissionAvailability("supported"),
     });
-    const expired = { conversationId: "c1", expiresAt: Date.now() - 2000, revision: 2 };
+    const revoked = { conversationId: "c1", revokedAt: "2026-12-15T00:00:00Z", revision: 2 };
     const routes = {
       ...chatRoutes("c1", { deviceId: "e1" }, view),
       "GET /api/v1/orgs/o1/conversations/c1/device": () => json(200, { device: DEVICES.items[0] }),
       ...ownerRoutes("/api/v1/orgs/o1/devices/e1"),
       "POST /api/v1/orgs/o1/devices/e1/delegations": () => json(201, {}),
       "GET /api/v1/orgs/o1/devices/e1/delegations": () =>
-        json(200, { delegations: reason === "expiry" ? [expired] : [] }),
+        json(200, { delegations: reason === "revoked" ? [revoked] : [] }),
       "PATCH /api/v1/orgs/o1/conversations/c1/permissions": () => json(200, { revision: 1 }),
     };
     const calls = stubApi(routes);
     await renderRouteWithCache("/chat/c1", routes);
-    await waitFor(() => expect(modeButton().textContent).toContain("Grant ended"));
+    await waitFor(() => expect(modeButton().textContent).toContain("Automatic access off"));
     const user = userEvent.setup();
     await user.click(modeButton());
     const menu = screen.getByRole("menu");
@@ -955,7 +956,132 @@ it.each(["revocation", "expiry"])(
     await waitFor(() =>
       expect(bodyOf(calls.find((c) => c.method === "PATCH"))).toMatchObject({
         profile: "full-access",
+        expectedRevision: view.revision,
+        deviceGrant: { expectedRevision: reason === "revoked" ? 2 : 0, scope: { kinds: [] } },
       }),
     );
+    expect(
+      calls.filter(
+        (c) => c.method === "PATCH" || (c.method === "POST" && c.url.endsWith("delegations")),
+      ),
+    ).toHaveLength(1);
+  },
+);
+
+it.each(["edit", "off", "revoked elsewhere", "conflict"])(
+  "uses the displayed grant and profile revisions on %s",
+  async (action) => {
+    resetNavigation("/chat/c1");
+    const device = "/api/v1/orgs/o1/devices/e1";
+    const permissions = "/api/v1/orgs/o1/conversations/c1/permissions";
+    const view = permissionsView({
+      profile: "full-access",
+      revision: 7,
+      owner: true,
+      deviceId: "e1",
+      scopeRevision: "r1",
+      availability: permissionAvailability("supported"),
+    });
+    const grant = {
+      id: "g",
+      conversationId: "c1",
+      profile: "full-access",
+      profileRevision: 7,
+      revision: 4,
+      revokedAt: null,
+      stopPending: false,
+      scope: {
+        kinds: ["private-host"],
+        hosts: ["printer:443"],
+        directories: [],
+        services: [],
+        serviceScopes: {},
+      },
+    };
+    let changed = false;
+    const routes = {
+      ...chatRoutes("c1", { deviceId: "e1" }, view),
+      "GET /api/v1/orgs/o1/conversations/c1/device": () => json(200, { device: DEVICES.items[0] }),
+      ...ownerRoutes(device),
+      [`GET ${permissions}`]: () =>
+        json(200, changed ? { ...view, profile: "request-approval", revision: 8 } : view),
+      [`GET ${device}/delegations`]: () =>
+        json(200, {
+          delegations: [
+            changed
+              ? {
+                  ...grant,
+                  revision: 5,
+                  profileRevision: 8,
+                  revokedAt: "2026-12-15T00:00:00Z",
+                  stopPending: true,
+                }
+              : grant,
+          ],
+        }),
+      [`PATCH ${permissions}`]: () => {
+        changed = true;
+        return action === "conflict"
+          ? json(409, { error: { code: "conflict", message: "Changed" } })
+          : json(200, { revision: 8 });
+      },
+    };
+    const calls = stubApi(routes);
+    const { client } = await renderRouteWithCache("/chat/c1", routes, { locale: "en" });
+    const user = userEvent.setup();
+    const writes = () =>
+      calls.filter(
+        (c) =>
+          c.method === "PATCH" ||
+          (c.method === "POST" && c.url.endsWith("/delegations")) ||
+          c.method === "DELETE",
+      );
+    if (action === "off") {
+      await user.click(await screen.findByRole("button", { name: en.owner.turnOff }));
+      await waitFor(() =>
+        expect(bodyOf(writes()[0])).toEqual({
+          profile: "request-approval",
+          expectedRevision: 7,
+          expectedGrantRevision: 4,
+        }),
+      );
+      expect(await screen.findByText(en.owner.stopping)).toBeTruthy();
+    } else {
+      await user.click(await screen.findByRole("button", { name: en.owner.edit }));
+      const dialog = within(await screen.findByRole("dialog"));
+      await user.click(dialog.getByText("Include printer:443"));
+      const submit = dialog.getByRole("button", { name: en.owner.grant });
+      await waitFor(() => expect(submit.hasAttribute("disabled")).toBe(false));
+      if (action === "revoked elsewhere") {
+        changed = true;
+        await act(async () => {
+          await client.invalidateQueries({
+            queryKey: keys.org("o1").deviceOwner("e1", "delegations"),
+          });
+        });
+        await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+        expect(await screen.findByText(en.owner.stopping)).toBeTruthy();
+        expect(writes()).toEqual([]);
+        return;
+      }
+      await user.click(submit);
+      await waitFor(() =>
+        expect(bodyOf(writes()[0])).toEqual({
+          profile: "full-access",
+          consentScopeRevision: "r1",
+          expectedRevision: 7,
+          deviceGrant: {
+            expectedRevision: 4,
+            machineId: "m1",
+            epoch: "enrolled",
+            ceilingRevision: 1,
+            scope: { kinds: [], services: [], serviceScopes: {}, hosts: [], directories: [] },
+          },
+        }),
+      );
+      if (action === "conflict")
+        await waitFor(() => expect(modeButton().textContent).toContain("Request approval"));
+    }
+    expect(writes()).toHaveLength(1);
   },
 );
