@@ -12,11 +12,14 @@ import { createDb } from "../../src/db/pool.js";
 import { CapacityOverrides } from "../../src/extensions/isolated/capacity-overrides.js";
 import { OrgCapacityOverride } from "../../src/extensions/isolated/capacity-overrides.schemas.js";
 import { LaneDemandStore, MINUTE_MS } from "../../src/extensions/isolated/demand.js";
+import * as isolationMetrics from "../../src/extensions/isolated/metrics.js";
 import { ApiTokenService } from "../../src/identity/api-tokens.js";
 import { SuperAdminLock } from "../../src/identity/super-admin.js";
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
+import { KERNEL_ROOT_LOGGER } from "../../src/infra/tokens.js";
+import type { KernelLogger } from "../../src/log.js";
 import { PlatformOperations } from "../../src/platform/registry.js";
 import { accountsFor, handlesFor } from "../helpers/identity.js";
 import {
@@ -67,6 +70,7 @@ beforeAll(async () => {
     handles.db,
     handles.txHost,
     kernel.app.get(SuperAdminLock),
+    kernel.app.get<KernelLogger>(KERNEL_ROOT_LOGGER),
   );
   adminId = (
     await accountsFor(db).createLocal({
@@ -381,19 +385,82 @@ it("keeps independent limits and uses dedicated for an unsupported stored prefer
   expect((await peer.readFor(name)).extension).toEqual({ mode: "dedicated", maxLanesPerGroup: 3 });
 });
 
-it("treats a malformed scope as inherited without discarding the other scope", async () => {
-  const name = "capacity-fallback-fixture";
+it("refuses a corrupt org override without affecting other orgs, plugins or deployment reads", async () => {
+  const name = "capacity-corrupt-fixture";
   await db
     .insertInto("extension_capacity_overrides")
     .values([
       { plugin: name, org_id: null, overrides: '{"maxLanesPerGroup":3}' },
-      { plugin: name, org_id: orgB, overrides: '{"maxShare":7}' },
+      {
+        plugin: name,
+        org_id: orgB,
+        overrides: '{"maxUpgrades":0,"maxShare":7,"bad":"private-canary"}',
+      },
     ])
     .execute();
-  expect(await peer.readFor(name, orgB)).toEqual({
-    extension: { maxLanesPerGroup: 3 },
-    org: null,
+  const invalid = vi.spyOn(isolationMetrics, "recordInvalidOrgOverride");
+  const log = vi
+    .spyOn(kernel.app.get<KernelLogger>(KERNEL_ROOT_LOGGER), "error")
+    .mockImplementation(() => {});
+  try {
+    await expect(peer.readFor(name, orgB)).rejects.toMatchObject({
+      code: "extension.admission_refused",
+      message: expect.stringContaining("maxUpgrades"),
+    });
+    expect(log).toHaveBeenCalledWith(expect.stringContaining("capacity"), {
+      plugin: name,
+      orgId: orgB,
+    });
+    expect(JSON.stringify(log.mock.calls)).not.toContain("private-canary");
+    expect(await peer.readFor(name, orgA)).toEqual({
+      extension: { maxLanesPerGroup: 3 },
+      org: null,
+    });
+    expect(await peer.readFor(name)).toEqual({ extension: { maxLanesPerGroup: 3 }, org: null });
+    expect(await peer.readFor("other-plugin", orgB)).toEqual({ extension: null, org: null });
+    expect(invalid).toHaveBeenCalledExactlyOnceWith(name);
+  } finally {
+    log.mockRestore();
+    invalid.mockRestore();
+  }
+});
+
+it("requires a complete dedicated repair and makes the restored limit visible to a peer", async () => {
+  const orgPath = `${path}/orgs/${orgB}`;
+  await db
+    .insertInto("extension_capacity_overrides")
+    .values({ plugin, org_id: orgB, overrides: '{"maxUpgrades":0,"weight":"private-canary"}' })
+    .execute();
+  const before = await capacityWriteState();
+  const view = await admin({ method: "GET", url: orgPath });
+  expect(view.statusCode).toBe(409);
+  expect(view.json().error.message).toContain("PATCH");
+  expect(view.body).not.toContain("private-canary");
+  const limits = { weight: 1, maxShare: 0.25, maxUpgrades: 0 };
+  for (const patch of [
+    { weight: 2 },
+    { ...limits, mode: null },
+    { mode: "dedicated", weight: 1, maxShare: 0.25 },
+  ]) {
+    expect((await pat("PATCH", orgPath, patch)).statusCode).toBe(409);
+  }
+  expect(await capacityWriteState()).toEqual(before);
+  await expect(peer.readFor(plugin, orgB)).rejects.toMatchObject({
+    code: "extension.admission_refused",
   });
+  const repair = { ...limits, mode: "dedicated" };
+  expect((await pat("PATCH", orgPath, repair)).statusCode).toBe(200);
+  expect((await peer.readFor(plugin, orgB)).org).toEqual(repair);
+  const event = await db
+    .selectFrom("audit_events")
+    .select("detail")
+    .where("action", "=", "extension.capacity_updated")
+    .where("target", "=", plugin)
+    .where("org_id", "=", orgB)
+    .orderBy("at", "desc")
+    .executeTakeFirstOrThrow();
+  expect(event.detail).toMatchObject({ beforeInvalid: true, after: repair });
+  expect(JSON.stringify(event.detail)).not.toContain("private-canary");
 });
 
 it("merges replica demand only within the same minute and keeps org rows isolated", async () => {
