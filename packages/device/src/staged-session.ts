@@ -655,7 +655,8 @@ export function serveStagedSession(
           (request.op === "service.request" && request.admission !== undefined));
       if (
         launch &&
-        (state.draining || launches.signal.aborted || (!signedAnswer && reductions().length > 0))
+        !signedAnswer &&
+        (state.draining || launches.signal.aborted || reductions().length > 0)
       ) {
         refuse(
           envelope.id,
@@ -695,7 +696,7 @@ export function serveStagedSession(
           if (signedAnswer) {
             const signal = AbortSignal.any([ctl.signal, launches.signal]);
             let controls = reductions();
-            while (controls.length && !signal.aborted) {
+            while (controls.length && !signal.aborted && !state.draining) {
               let cancel!: () => void;
               const cancelled = new Promise<void>((resolve) => {
                 cancel = resolve;
@@ -708,15 +709,16 @@ export function serveStagedSession(
               }
               controls = reductions();
             }
-            if (
-              signal.aborted ||
-              socket.readyState !== socket.OPEN ||
-              state.current !== deliverHere ||
-              state.draining
-            )
+            const currentSocket =
+              socket.readyState === socket.OPEN && state.current === deliverHere;
+            if (signal.aborted || !currentSocket || state.draining)
               return {
                 ok: false,
-                error: { kind: "denied", message: "The answer was cancelled before dispatch." },
+                error: {
+                  // Only the original live connection can certify non-delivery.
+                  kind: currentSocket ? "answer_not_sent" : "denied",
+                  message: "The answer was cancelled before dispatch.",
+                },
               };
           }
           return serveServiceOp(services, envelope.body, ctl.signal, {

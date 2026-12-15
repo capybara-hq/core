@@ -98,7 +98,7 @@ export type ServiceOpAnswer =
   | {
       ok: false;
       error: {
-        kind: "invalid" | "unsupported" | "denied" | "files_needed" | "error";
+        kind: "invalid" | "unsupported" | "denied" | "files_needed" | "error" | "answer_not_sent";
         message: string;
       };
     };

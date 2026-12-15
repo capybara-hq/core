@@ -3,6 +3,7 @@ import { once } from "node:events";
 import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { parseDialInMachineFrame } from "@capybara-hq/plugin-sdk";
 import type { DeviceHello, DeviceResponse } from "@capybara-hq/plugin-sdk/device-protocol";
 import { afterEach, expect, it, vi } from "vitest";
 import WebSocket, { WebSocketServer } from "ws";
@@ -126,6 +127,7 @@ async function fixture(
     await new Promise<void>((r) => server.close(() => r()));
   });
   let id = 0;
+  const serviceAnswers = new Map<string, (body: unknown) => void>();
   const answers = new Map<string, (r: DeviceResponse) => void>();
   // every response the kernel side received, in order, with the connection it arrived on
   const responses: { connection: number; res: DeviceResponse }[] = [];
@@ -137,6 +139,15 @@ async function fixture(
     const [socket] = (await accepted) as [WebSocket];
     const connection = ++connections;
     socket.on("message", (raw) => {
+      // Service responses use a separate body vocabulary from device operations.
+      if (serviceAnswers.size) {
+        const frame = parseDialInMachineFrame(raw.toString(), 69632);
+        if (frame.type === "res" && serviceAnswers.has(frame.id)) {
+          serviceAnswers.get(frame.id)?.(frame.body);
+          serviceAnswers.delete(frame.id);
+          return;
+        }
+      }
       const f = readMachineFrame(raw.toString(), 69632);
       if (f.type === "hello" && negotiate)
         socket.send(readyFrame(`connection-${connection}`, opts.readyCap ?? 69632));
@@ -212,7 +223,7 @@ async function fixture(
     },
     request,
     serviceRequest: (body: unknown, key = String(++id)) => {
-      const response = new Promise<DeviceResponse>((resolve) => answers.set(key, resolve));
+      const response = new Promise<unknown>((resolve) => serviceAnswers.set(key, resolve));
       socket.send(JSON.stringify({ type: "req", id: key, deadlineMs: 10000, body }));
       return response;
     },
@@ -536,15 +547,20 @@ const serviceBody = (op: string) => ({
   timeoutMs: 5000,
   body: Buffer.from(JSON.stringify({ op, conversationId: "c" })).toString("base64"),
 });
+const notSent = {
+  ok: false,
+  error: { kind: "answer_not_sent", message: "The answer was cancelled before dispatch." },
+};
 it("draining admits requests without tree admission but refuses new service work", async () => {
   const { request, services } = serviceFixture();
   const f = await fixture(true, { services });
   const drain = drainStagedSession(f.state, f.backend, signal());
-  for (const op of ["answer", "stop"]) {
+  for (const op of ["answer", "stop", "send", "delete"]) {
     const body = serviceBody(op);
     expect(await f.serviceRequest(body)).toMatchObject({ ok: true, result: { body: body.body } });
   }
-  expect(request).toHaveBeenCalledTimes(2);
+  expect(request).toHaveBeenCalledTimes(4);
+  expect(await f.serviceRequest(admittedAnswer)).toEqual(notSent);
   expect(
     await f.serviceRequest({
       ...serviceBody("start"),
@@ -561,7 +577,7 @@ it("draining admits requests without tree admission but refuses new service work
     ok: false,
     error: { kind: "denied" },
   });
-  expect(request).toHaveBeenCalledTimes(2);
+  expect(request).toHaveBeenCalledTimes(4);
   f.finish();
   expect(await drain).toEqual({ drained: true });
 });
@@ -629,7 +645,8 @@ it.each(["settled", "disconnected", "cancelled"])(
       expect(request).toHaveBeenCalledOnce();
       expect(request.mock.calls[0]?.[2]).toMatchObject({ admission: admittedAnswer.admission });
     } else {
-      expect(await answer).toMatchObject({ ok: false });
+      if (mode === "cancelled") expect(await answer).toEqual(notSent);
+      else expect(await answer).toMatchObject({ ok: false, error: { kind: "denied" } });
       expect(request).not.toHaveBeenCalled();
     }
   },
