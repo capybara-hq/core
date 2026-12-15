@@ -833,6 +833,18 @@ COMMIT;
 
 ### Org purge and account erasure
 
+Migration 0282 reserves storage for cloud device cleanup. Cloud activation remains disabled.
+The spent-digest registry has no TTL. It grows by one entry per distinct registered identity
+for the deployment lifetime. Budget 48 bytes of payload per entry (a 16-byte key version
+and a 32-byte digest), plus PostgreSQL row and index overhead. Monitor aggregate size and
+growth without exporting identities. Removing old entries defeats replay protection.
+
+Abandoned device candidates disappear from runtime reads after 720 hours. A separate ticket
+contains a random UUID and the next UTC hour boundary at or after expiry. The five-minute
+sweep removes up to 32 due tickets per pass even when erasure is paused. Rounding, backlogs
+and downtime may delay physical deletion. Investigate increases in
+`capybara.device.orphan_expiry_failures` without logging candidate data.
+
 Erasure requires both `retention.destructiveEnabled` and `retention.erasureEnabled`. The latter
 defaults to false. Set them after previous API, model-serving, gateway, and worker replicas
 have drained and the object and device providers used by the deployment are available.

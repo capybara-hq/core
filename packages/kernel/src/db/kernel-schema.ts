@@ -2929,6 +2929,7 @@ export interface KernelDatabase {
   device_cleanup_resources: DeviceCleanupResourcesTable;
   device_cleanup_recovery: DeviceCleanupRecoveryTable;
   device_cleanup_lookups: DeviceCleanupLookupsTable;
+  device_orphan_tickets: DeviceOrphanTicketsTable;
   device_orphan_expiry: DeviceOrphanExpiryTable;
   device_orphan_records: DeviceOrphanRecordsTable;
   device_provider_allocations: DeviceProviderAllocationsTable;
@@ -3837,7 +3838,13 @@ export interface DeviceCleanupCredentialsTable extends DeviceCleanupDigestKeysTa
   credential_origin: Generated<"platform">;
 }
 
+export interface DeviceOrphanTicketsTable {
+  ticket: string;
+  bucket: Date;
+}
+
 export interface DeviceOrphanExpiryTable {
+  ticket: ColumnType<string, never, never>;
   allocation_id: string;
   abandoned_at: Ts;
 }

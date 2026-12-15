@@ -336,12 +336,38 @@ CREATE OR REPLACE TRIGGER guard_device_cleanup_work BEFORE INSERT OR UPDATE ON d
 
 -- Only the seven approved fields. Expiry belongs to a separate lifecycle row
 -- and remains an absolute elapsed-time bound across time zones and DST.
+-- The worker must page without reading expired identifiers. A ticket exposes
+-- only a random UUID and the UTC hour at which physical removal is due.
+CREATE TABLE IF NOT EXISTS device_orphan_tickets (
+  ticket uuid PRIMARY KEY,
+  bucket timestamptz NOT NULL CHECK (isfinite(bucket) AND bucket = date_trunc('hour',bucket,'UTC'))
+);
+CREATE INDEX IF NOT EXISTS device_orphan_tickets_due_idx ON device_orphan_tickets(bucket,ticket);
 CREATE TABLE IF NOT EXISTS device_orphan_expiry (
   allocation_id uuid PRIMARY KEY,
   abandoned_at timestamptz NOT NULL DEFAULT clock_timestamp()
-    CHECK (isfinite(abandoned_at) AND abandoned_at <= clock_timestamp())
+    CHECK (isfinite(abandoned_at) AND abandoned_at <= clock_timestamp()),
+  ticket uuid NOT NULL UNIQUE REFERENCES device_orphan_tickets(ticket) ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED
 );
-CREATE INDEX IF NOT EXISTS device_orphan_expiry_due_idx ON device_orphan_expiry(abandoned_at, allocation_id);
+CREATE OR REPLACE FUNCTION issue_device_orphan_ticket() RETURNS trigger
+LANGUAGE plpgsql AS $$
+DECLARE due timestamptz := NEW.abandoned_at + interval '720 hours';
+BEGIN
+  IF TG_WHEN = 'BEFORE' THEN
+    NEW.ticket := gen_random_uuid();
+    RETURN NEW;
+  END IF;
+  -- Only successful inserts enqueue a ticket. Defer the FK until after
+  -- this trigger so an ON CONFLICT DO NOTHING replay leaves no extra work.
+  INSERT INTO capybara.device_orphan_tickets(ticket,bucket)
+    VALUES (NEW.ticket, date_trunc('hour', due + interval '1 hour' - interval '1 microsecond', 'UTC'));
+  RETURN NEW;
+END
+$$;
+CREATE OR REPLACE TRIGGER issue_device_orphan_ticket BEFORE INSERT ON device_orphan_expiry
+  FOR EACH ROW EXECUTE FUNCTION issue_device_orphan_ticket();
+CREATE OR REPLACE TRIGGER enqueue_device_orphan_ticket AFTER INSERT ON device_orphan_expiry
+  FOR EACH ROW EXECUTE FUNCTION issue_device_orphan_ticket();
 CREATE TABLE IF NOT EXISTS device_orphan_records (
   allocation_id uuid PRIMARY KEY REFERENCES device_orphan_expiry(allocation_id) ON DELETE CASCADE,
   provider text NOT NULL CHECK (provider IN ('device-docker','device-e2b')),
@@ -426,6 +452,20 @@ CREATE POLICY cleanup_platform ON device_cleanup_recovery USING (device_cleanup_
 ALTER TABLE device_cleanup_lookups ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS cleanup_platform ON device_cleanup_lookups;
 CREATE POLICY cleanup_platform ON device_cleanup_lookups USING (device_cleanup_platform_scope()) WITH CHECK (device_cleanup_platform_scope());
+ALTER TABLE device_orphan_tickets ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS cleanup_platform ON device_orphan_tickets;
+CREATE POLICY cleanup_platform ON device_orphan_tickets USING (device_cleanup_platform_scope()) WITH CHECK (device_cleanup_platform_scope());
+CREATE OR REPLACE TRIGGER guard_device_cleanup_identity BEFORE UPDATE ON device_orphan_tickets
+  FOR EACH ROW EXECUTE FUNCTION guard_device_cleanup_identity();
 ALTER TABLE device_orphan_expiry ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS cleanup_platform ON device_orphan_expiry;
-CREATE POLICY cleanup_platform ON device_orphan_expiry USING (device_cleanup_platform_scope()) WITH CHECK (device_cleanup_platform_scope());
+DROP POLICY IF EXISTS expiry_read ON device_orphan_expiry;
+CREATE POLICY expiry_read ON device_orphan_expiry FOR SELECT USING (
+  device_cleanup_platform_scope() AND abandoned_at > clock_timestamp() - interval '720 hours'
+);
+DROP POLICY IF EXISTS expiry_insert ON device_orphan_expiry;
+CREATE POLICY expiry_insert ON device_orphan_expiry FOR INSERT WITH CHECK (device_cleanup_platform_scope());
+DROP POLICY IF EXISTS expiry_delete ON device_orphan_expiry;
+CREATE POLICY expiry_delete ON device_orphan_expiry FOR DELETE USING (
+  device_cleanup_platform_scope() AND abandoned_at <= statement_timestamp() - interval '720 hours'
+);

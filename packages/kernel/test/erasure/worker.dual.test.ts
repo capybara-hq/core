@@ -16,9 +16,11 @@ import { createDb } from "../../src/db/pool.js";
 import { AccountDeviceCleanup } from "../../src/erasure/device-cleanup.js";
 import { erasureJobId } from "../../src/erasure/jobs.js";
 import { ErasureRequests } from "../../src/erasure/requests.js";
+import { ErasureSweep } from "../../src/erasure/sweep.job.js";
 import { ErasureWorker } from "../../src/erasure/worker.js";
 import { BlobObjects, blobDeleteJobId } from "../../src/files/blob-objects.js";
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
+import { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { OrgsService } from "../../src/orgs/orgs.service.js";
@@ -742,4 +744,30 @@ it("clears owner decisions in bounded personal-device cleanup before deleting th
   expect(await batch()).toEqual({ done: false });
   expect(await device()).toEqual([]);
   expect(await batch()).toEqual({ done: true });
+});
+
+it("skips an uncommitted expiry page on another replica and removes each ticket once", async () => {
+  const a = first.app.get(ErasureSweep);
+  const b = second.app.get(ErasureSweep);
+  const sweep = (job: ErasureSweep) => job["expireCandidates"]();
+  await asPlatform("test concurrent candidate expiry", async () => {
+    await a.txHost.run(async () => {
+      await sql`INSERT INTO capybara.device_orphan_expiry(allocation_id,abandoned_at)
+      SELECT gen_random_uuid(),now()-interval '722 hours' FROM generate_series(1,34)`.execute(
+        first.app.get(KernelDb).db,
+      );
+    });
+    await a.txHost.run(async () => {
+      expect(await sweep(a)).toBe(32n);
+      // Keep A's locks until B commits. A blocking page would hit the database lock timeout.
+      await b.txHost.run(
+        async () => {
+          await sql`SET LOCAL lock_timeout = '1s'`.execute(second.app.get(KernelDb).db);
+          expect(await sweep(b)).toBe(2n);
+        },
+        { propagation: "requires_new" },
+      );
+    });
+    expect(await sweep(b)).toBe(0n);
+  });
 });

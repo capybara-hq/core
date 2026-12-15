@@ -73,7 +73,7 @@ import type { KernelSchemaDb } from "../db/kernel-schema.js";
 // 0281 withdrawal progress belongs to the org and is independent of individual devices.
 // 0282 keeps account-free create intents under the org until disposition, before allocations
 // and org keys. Completed passes cascade only at final org deletion. Routes, retained platform
-// versions, digest keys, spent digests, lookups, resources, recovery and expiring orphan records
+// versions, digest keys, spent digests, lookups, resources, recovery, orphan records and tickets
 // are deployment state with no org or account references.
 // The fingerprint includes relation/column identities and ordered PK, UNIQUE and inbound/outbound FK
 // columns and actions, including FKs from outside the kernel schema.
@@ -106,5 +106,5 @@ WITH catalog AS (
 SELECT md5(string_agg(entry, chr(10) ORDER BY entry COLLATE "C")) AS fingerprint FROM catalog
 `.execute(db);
 
-  return rows[0]?.fingerprint === "d754a02e803df6a236e73d08ff0033f1" ? undefined : "schema-drift";
+  return rows[0]?.fingerprint === "5fbe449eb30049b0dee70c7feabf8d3c" ? undefined : "schema-drift";
 }

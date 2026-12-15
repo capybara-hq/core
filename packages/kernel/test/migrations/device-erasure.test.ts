@@ -6,7 +6,7 @@ import {
   testExtensionDbUrl,
 } from "@capybara-hq/testing";
 import { sql } from "kysely";
-import { afterAll, beforeAll, expect, it } from "vitest";
+import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { KernelConfigSchema } from "../../src/config/schema.js";
 import { kernelDb } from "../../src/db/kernel-schema.js";
 import { migrate } from "../../src/db/migrator.js";
@@ -16,6 +16,7 @@ import { eraseOrgBatch } from "../../src/erasure/org-batches.js";
 import { orgCatalogDrift } from "../../src/erasure/org-catalog.js";
 import { ErasureSweep } from "../../src/erasure/sweep.job.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
+import * as kernelMetrics from "../../src/infra/metrics/kernel-metrics.js";
 import { LOCKED_JOB_BODY, type LockedJobBody } from "../../src/infra/schedule/locked-tick.js";
 import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
 import { configOf, handlesFor } from "../helpers/identity.js";
@@ -295,6 +296,7 @@ it("rejects a split extension login and scopes device storage on the runtime log
       "device_cleanup_resources",
       "device_cleanup_recovery",
       "device_orphan_records",
+      "device_orphan_tickets",
       "device_orphan_expiry",
       "device_orphan_candidates",
     ]) {
@@ -456,9 +458,33 @@ it("hides expired candidates before the bounded locked sweep, even with erasure 
   await sql`INSERT INTO capybara.device_orphan_expiry VALUES (${live},now()-interval '719 hours')`.execute(
     db,
   );
-  await sql`INSERT INTO capybara.device_orphan_expiry SELECT gen_random_uuid(),clock_timestamp()-interval '720 hours' FROM generate_series(1,33)`.execute(
+  await sql`INSERT INTO capybara.device_orphan_expiry SELECT gen_random_uuid(),clock_timestamp()-interval '721 hours' FROM generate_series(1,34)`.execute(
     db,
   );
+  await sql`INSERT INTO capybara.device_orphan_expiry(allocation_id) VALUES (${live}) ON CONFLICT DO NOTHING`.execute(
+    db,
+  );
+  expect(
+    (
+      await sql`SELECT column_name FROM information_schema.columns WHERE table_schema='capybara' AND table_name='device_orphan_tickets' ORDER BY ordinal_position`.execute(
+        db,
+      )
+    ).rows,
+  ).toEqual([{ column_name: "ticket" }, { column_name: "bucket" }]);
+  expect(
+    (
+      await sql`SELECT FROM capybara.device_orphan_tickets t JOIN capybara.device_orphan_expiry e USING(ticket)
+ WHERE t.ticket = e.allocation_id OR t.bucket < e.abandoned_at + interval '720 hours'
+ OR t.bucket >= e.abandoned_at + interval '721 hours' OR t.bucket <> date_trunc('hour', t.bucket, 'UTC')`.execute(
+        db,
+      )
+    ).rows,
+  ).toEqual([]);
+  await expect(
+    sql`DELETE FROM capybara.device_orphan_tickets WHERE ticket=(SELECT ticket FROM capybara.device_orphan_expiry WHERE allocation_id=${live})`.execute(
+      db,
+    ),
+  ).rejects.toMatchObject(check);
   const record = (provider: string, role: string) =>
     sql`INSERT INTO capybara.device_orphan_records
  SELECT allocation_id,${provider},${deployment},${engine},gen_random_uuid(),${role},now()-interval '1 year' FROM capybara.device_orphan_expiry`.execute(
@@ -491,13 +517,30 @@ it("hides expired candidates before the bounded locked sweep, even with erasure 
     await sql`SELECT set_config('capybara.rls','enforce',true)`.execute(tx);
     for (const scope of ["", "org", "platform"]) {
       await sql`SELECT set_config('capybara.scope',${scope},true)`.execute(tx);
-      for (const table of ["device_orphan_candidates", "device_orphan_records"]) {
+      expect(
+        (await sql`SELECT ticket, bucket FROM capybara.device_orphan_tickets`.execute(tx)).rows,
+      ).toHaveLength(scope === "platform" ? 35 : 0);
+      expect(
+        (
+          await sql`SELECT allocation_id, abandoned_at FROM capybara.device_orphan_expiry WHERE allocation_id <> ${live}`.execute(
+            tx,
+          )
+        ).rows,
+      ).toEqual([]);
+      for (const table of [
+        "device_orphan_candidates",
+        "device_orphan_records",
+        "device_orphan_expiry",
+      ]) {
         expect(
           (await sql`SELECT allocation_id FROM ${sql.id("capybara", table)}`.execute(tx)).rows,
         ).toEqual(scope === "platform" ? [{ allocation_id: live }] : []);
       }
     }
   });
+  expect(
+    (await sql`SELECT allocation_id FROM capybara.device_orphan_candidates`.execute(db)).rows,
+  ).toEqual([{ allocation_id: live }]);
   const h = handlesFor(runtime);
   const job = new ErasureSweep(
     h.db,
@@ -509,15 +552,51 @@ it("hides expired candidates before the bounded locked sweep, even with erasure 
   );
   const tick = Reflect.getMetadata(LOCKED_JOB_BODY, job.run) as LockedJobBody;
   expect(tick.name).toBe("data-erasure-sweep");
-  for (const remaining of [2, 1, 1]) {
+  for (const remaining of [3, 1, 1]) {
     await tick.body.call(job);
-    for (const table of ["device_orphan_records", "device_orphan_expiry"]) {
-      expect(
-        (await sql`SELECT allocation_id FROM ${sql.id("capybara", table)}`.execute(db)).rows,
-      ).toHaveLength(remaining);
+    for (const table of [
+      "device_orphan_records",
+      "device_orphan_expiry",
+      "device_orphan_tickets",
+    ]) {
+      expect((await sql`SELECT FROM ${sql.id("capybara", table)}`.execute(db)).rows).toHaveLength(
+        remaining,
+      );
     }
   }
   expect(
     (await sql`SELECT allocation_id FROM capybara.device_orphan_candidates`.execute(db)).rows,
   ).toEqual([{ allocation_id: live }]);
+});
+
+it("counts candidate cleanup failures without interrupting erasure enrollment", async () => {
+  const org = randomUUID();
+  await sql`INSERT INTO capybara.orgs(id,slug,name,deleted_at) VALUES (${org},${org},'Test',now())`.execute(
+    db,
+  );
+  const h = handlesFor(db);
+  const enqueue = vi.fn();
+  const warn = vi.fn();
+  const job = new ErasureSweep(
+    h.db,
+    configOf({ retention: { erasureEnabled: true, destructiveEnabled: true } }) as never,
+    h.txHost,
+    { enqueue } as never,
+    undefined as never,
+    { warn } as never,
+  );
+  const tick = Reflect.getMetadata(LOCKED_JOB_BODY, job.run) as LockedJobBody;
+  const count = vi.spyOn(kernelMetrics, "recordOrphanExpiryFailure");
+  const failure = vi
+    .spyOn(job as unknown as { expireCandidates(): Promise<bigint> }, "expireCandidates")
+    .mockRejectedValue(new Error("secret"));
+  try {
+    await tick.body.call(job);
+    expect(enqueue).toHaveBeenCalledWith("org", org);
+    expect(count).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls).toEqual([["Device orphan expiry failed"]]);
+  } finally {
+    count.mockRestore();
+    failure.mockRestore();
+  }
 });
