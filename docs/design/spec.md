@@ -1183,7 +1183,7 @@ States: `default`, `row-hover`, `row-selected`, `loading`, `empty`, `narrow`, `p
 
 Selection rules: the user needs to decide → Dialog; view / edit one object without leaving the list → Sheet; in-place options / filters → Popover / Menu; feedback on an operation result → Toast (a Dialog must not be used); creating something with more than 6 fields → a form page (T4).
 
-- **Dialog**: width 480 / 640 (the agent map's tree is as wide as its tree, from its levels 2 and 3's width up to 1100, and those levels the conversation's column plus the body padding, §6.16.28), `panel` background + `line-strong` border + radius `md` + `shadow-2` + `scrim`. Header (h2 title + close `x`) / body (padding 16) / footer (right-aligned: ghost Cancel + primary action, the primary action carries `↵`), with 1px `line` separating header and footer. Esc closes; focus is trapped and returned after closing. Default focus: on the first field for a dialog that asks for input (新建组织, 新建令牌), else on the primary action (a `LinkButton` primary too); on Cancel for a dangerous dialog. A create dialog's primary is disabled until it is valid. A dialog that only explains why something cannot be done (退出组织 as the only owner) is not dangerous: plain title, one default button "知道了" / "Got it", and a link to where it can be fixed. A dialog whose next step lives elsewhere (加入评测集 with no eval set) says so and offers that step as its primary (`LinkButton`), never a disabled dead end. **Compact form** (below 600; interaction model spec §2.2, §2.4, D1): the same `Dialog` is a bottom sheet (§6.59), drawn per class (`ClassForms`): the handle and the sheet head (the centred title, the round close), the body in the sheet's scrolling body, and the footer in a non-scrolling sheet footer under it, over the bottom inset: its buttons full width and stacked, drawn primary first (a dangerous dialog's destructive button on top, Cancel under it), so the tab order is the visual order. The size does not apply. Focus starts on the sheet's close, also for a dialog that asks for input (no keyboard jumps up on a phone), and on Cancel for a dangerous dialog; quietly after a pointer (§2.5). The sheet holds one history entry on a compact touch window (the system back closes it); opened from an action sheet's pick it replaces it (one overlay). Crossing 600 while open draws the other form anew, so a dialog's body keeps no state of its own: it lives with the caller.
+- **Dialog**: width 480 / 640 (the agent map's three levels the conversation's column plus the body padding, §6.16.28), `panel` background + `line-strong` border + radius `md` + `shadow-2` + `scrim`. Header (h2 title + close `x`) / body (padding 16) / footer (right-aligned: ghost Cancel + primary action, the primary action carries `↵`), with 1px `line` separating header and footer. Esc closes; focus is trapped and returned after closing. Default focus: on the first field for a dialog that asks for input (新建组织, 新建令牌), else on the primary action (a `LinkButton` primary too); on Cancel for a dangerous dialog. A create dialog's primary is disabled until it is valid. A dialog that only explains why something cannot be done (退出组织 as the only owner) is not dangerous: plain title, one default button "知道了" / "Got it", and a link to where it can be fixed. A dialog whose next step lives elsewhere (加入评测集 with no eval set) says so and offers that step as its primary (`LinkButton`), never a disabled dead end. **Compact form** (below 600; interaction model spec §2.2, §2.4, D1): the same `Dialog` is a bottom sheet (§6.59), drawn per class (`ClassForms`): the handle and the sheet head (the centred title, the round close), the body in the sheet's scrolling body, and the footer in a non-scrolling sheet footer under it, over the bottom inset: its buttons full width and stacked, drawn primary first (a dangerous dialog's destructive button on top, Cancel under it), so the tab order is the visual order. The size does not apply. Focus starts on the sheet's close, also for a dialog that asks for input (no keyboard jumps up on a phone), and on Cancel for a dangerous dialog; quietly after a pointer (§2.5). The sheet holds one history entry on a compact touch window (the system back closes it); opened from an action sheet's pick it replaces it (one overlay). Crossing 600 while open draws the other form anew, so a dialog's body keeps no state of its own: it lives with the caller.
 - **Full-screen compact Dialog** (`compactForm="fullscreen"`): opt in when a confirmation needs the whole viewport for review. Below 600 px, the raised surface fills the viewport with square corners, a left-aligned title and a scrolling body between the fixed head and footer. It respects the safe-area insets. The footer deliberately uses one right-aligned row in place of the ordinary compact Dialog's stacked controls: Cancel comes first, then the primary action, in both visual and tab order. The footer's block-end padding is `space.3 + env(safe-area-inset-bottom, 0px)`; the size table gives the base padding with no inset. There is no grab handle. Esc and the close button dismiss the dialog. It traps focus, starts on Cancel for a dangerous dialog and returns focus to the opener when dismissed. A compact touch window gets one history entry while it is open, so system Back dismisses it. From 600 px it is the ordinary centred Dialog. Crossing 600 switches this layout without replacing the modal or losing its opener. The caller holds the body and footer state. While a pending submission blocks dismissal, Back restores the overlay’s history entry.
 
 <!-- states: dialog -->
@@ -3043,23 +3043,20 @@ States: `default`, `hover`, `menu`
 #### 6.16.28 Agent map
 
 `AgentMapDialog({ open, onOpenChange, level, onBack?, view?, children })` is a dialog over the conversation page
-(agent map spec §9) whose width follows its level: one agent's summary and its transcript the
-conversation's column plus the body padding and the border (`layout.chat` + 2 × `space.4` + 2 =
-754, at most the window less 32), so the transcript's thread fills the dialog with no empty side
-gutters and levels 2 and 3 are one width; the tree as wide as its tree needs (its columns of
-nodes and their gaps, the body padding, the border and the canvas's reserved scrollbar gutter:
-1082 + the gutter at three columns, 1097 with Chromium's 15 px classic scrollbars, 1082 with
-overlay scrollbars), at least the width of levels 2 and 3 (the
-head and legend fit, going back and forth does not jump narrower) and at most 1100 (and the window
-less 32); a wider tree (four columns) scrolls sideways inside the canvas. Levels 2 and 3 have fixed heights, 600 and 640 (at most
-the window less 32), so the dialog does not jump while an agent works (the §6.7 frame: `panel`,
-`line-strong`, radius `md`, `shadow-2`, `scrim`). The frame has no padding at any level: the head,
+(agent map spec §9) whose three levels are one width: the conversation's column plus the body padding
+and the border (`layout.chat` + 2 × `space.4` + 2 = 754, at most the window less 32; `data-size="chat"`
+at every level), so level 1's list has no horizontal scroll canvas, the transcript's thread fills the
+dialog with no empty side gutters and going back and forth never jumps (maintainer decision
+2026-12-15, conversation refresh B; the wide multi-column tree is gone). Levels 2 and 3 have fixed
+heights, 600 and 640 (at most the window less 32), so the dialog does not jump while an agent works;
+level 1 is as tall as its list and scrolls inside the dialog when it is long (the §6.7 frame:
+`panel`, `line-strong`, radius `md`, `shadow-2`, `scrim`). The frame has no padding at any level: the head,
 body and footer pad themselves in the compact dialog rhythm of §6.7, tightened for the map so a
-tree of twenty agents reads at a glance (maintainer request 2026-11-19: compact and refined): head
+list of twenty agents reads at a glance (maintainer request 2026-11-19: compact and refined): head
 `space.2` `space.4` with 1px `line-soft` below, body `space.3` `space.4`, footer `space.2`
 `space.4`; level 3's thread keeps `space.4` on each side, so it fills the dialog. Level 1's head is
 the title "智能体图" / "Agent map" (`h2`, prose, 500) and close, over a body padded `space.3`
-`space.4` (`agent-map-content`) that holds the tree, or, while the page reads it, the page's loading bars
+`space.4` (`agent-map-content`) that holds the list, or, while the page reads it, the page's loading bars
 (`SkeletonBars`, state `loading`) or its error line (state `failed`); levels 2 and 3 draw their own
 head with the same parts (one shared head: back, status dot, title, close, then meta lines).
 Levels 1 and 2 are a dialog box (§1: what they hold draws its unboxed form); level 3's thread is a
@@ -3068,55 +3065,64 @@ from levels 2 and 3 (`onBack`); focus is trapped and returned, and when the view
 level or agent, `view`) it moves to the new head's back button, else its title.
 `AgentMapTree({ root, background, selectedId, onOpen })` is level 1:
 
-- **Count line** at the top of the body (prose `small`, `muted`, `space.2` above the tree): "N 个智能体 · 点击查看详情" /
+- **Count line** at the top of the body (prose `small`, `muted`, `space.2` above the list): "N 个智能体 · 点击查看详情" /
   "N agents · Click a node for details" ("1 agent"); N counts the sub-agents, every node but the
   root (the conversation itself): the same number as the composer's agents chip (§6.16.29; AC3
   ruling 4, 2026-11-07). No running count: the dots carry the states, as on the chip (maintainer
   decision 2026-11-28).
-- **Tree**: a dense tree, not stacked cards: columns left to right by depth, `space.5` apart; a
-  parent sits level with its first child (top-anchored, so a long column of children never pushes
-  it away from them when scrolled); standard elbow connectors (1px `line-strong`) meet every node
-  at its vertical centre (half of `row.roomy` below its top: from the parent a `space.2` stub
-  straight across to the first child, the vertical line down to the last child's centre, a
-  `space.3` stub into each child); siblings `space.2` apart, newest first (the agent dispatched last on top; the
-  page passes them in dispatch order, as the kernel's tree gives them). No "main agent" or "level N" labels: position and lines
-  show the hierarchy. Four columns (three levels below the root) are wider than the dialog: the
-  tree scrolls inside it.
-- **Node**: a compact card-button 336 wide and `row.roomy` (44) high, the same for the root and
-  every sub-agent (padding 0 `space.2`, 1px `line` border on `raised`, radius `sm`; hover the
-  `hover` ground); line 1 the status dot and the description (`body`, 500, `ink`); line 2
-  "model · time · tokens" (`small`, `muted`, "opus 5.5 · 42分18秒 · 392.7k tokens") on the root
-  and on a sub-agent whose model differs from the root's, else "time · tokens" ("12分04秒 ·
-  188.2k tokens"; maintainer decision 2026-11-28: the model is news only where it changes). The
-  model is its display name alone, no provider prefix: the map is about the agents, and the
-  prefix would push the model name into an ellipsis; line 2 is indented past the dot. Both lines
-  are one line; the description ends with an ellipsis, and on line 2 only the model gives way (its
-  own ellipsis) while time and tokens always stay whole. The node's tooltip is the full text, the
-  model included.
-  The root (the conversation itself) has no hover and is not a button: it has no summary to open
-  and is never selected.
-  The node open at level 2 has the `selected` ground and an `accent` border
-  (`aria-current="true"`). Activating a node opens it
-  (`onOpen`).
+- **List**: the agents as an indented vertical list (maintainer decision 2026-12-15, after Claude's
+  agent map; it replaces the columns of 336-wide card nodes), in the labelled scroll region below.
+  The root row first, then the root's sub-agents newest first (the agent dispatched last on top; the
+  page passes them in dispatch order, as the kernel's tree gives them), each followed by its own
+  sub-agents the same way, one level deeper. A child indents under its parent: its list starts
+  under the parent's status dot (the row's `space.2` padding plus half the `space.4` dot column)
+  and each child hangs on a 1px `line-strong` elbow (radius `sm` at the corner) that comes down
+  from that line and turns right to end `space.1` before the child's own dot, at the centre of
+  its line 1; the vertical rule continues down to the next sibling (none after the last). No "main agent" or "level N" labels in
+  the rows below the root: position and rules show the hierarchy.
+- **Row** (a sub-agent; a `button`, full width, grid `space.4` dot column / flexible / auto end
+  column / `space.4` chevron column, `space.2` apart, padding `space.2`, radius `sm`, no border,
+  transparent ground, hover the `hover` ground, the open node the `selected` ground
+  (`aria-current="true"`), no accent border; two lines, `body` 20 + `small` 16):
+  line 1: the status dot (centred in its column), the name (`body`, 500, `ink`, one line with an
+  ellipsis; the description) and at the end the time (`small`, `muted`, tabular figures,
+  "16分25秒"); line 2, under the name: the current action (`small`, `muted`, mono, one line with an
+  ellipsis; the status line's summary of §6.16.15, "Bash 运行核对脚本", only while the agent works,
+  else the line is empty) and at the end the tokens (`small`, `muted`, "266.5k tokens"); then a
+  `chevron-right` (14, `faint`) over both lines. A sub-agent whose model differs from the root's
+  keeps it visible at the start of line 2, before the action ("sonnet 5.5 · Read out/…", the model
+  in prose `small`, at most half the line, with its own ellipsis; maintainer decision 2026-11-28
+  stays: the model is news only where it changes, so an agent on the root's model shows none). The
+  name and the action ellipsize (the model first, then the action); the time and the tokens always
+  stay whole. The row's tooltip is the full text: name, then model and action, then time and tokens.
+  Activating a row opens that agent's level 2 (`onOpen`).
+- **Root row**: the conversation itself, the same grid without the end and chevron columns: the
+  status dot, the conversation title (`body`, 600, `ink`, one line with an ellipsis) and under it
+  "主智能体 · <model> · 上下文 <tokens>" / "Main agent · <model> · Context <tokens>" (`small`,
+  `muted`, one line with an ellipsis; the model's display name alone, no provider prefix, the
+  tokens as the rows write them: "392.7k tokens"). It is not a button: no hover, no chevron, never
+  selected, nothing to open (it has no summary).
 - **Status is only the dot** (8, round, `role="img"` with the status word as its label), one
   colour rule wherever the dot is drawn (tree nodes, the level 2 head, the legend, the Agent call
   block's status line §6.16.15, the agents chip §6.16.29; maintainer decision 2026-11-28): running
   `accent`, pulsing every `motion.pulse` (still under reduced motion); waiting `warn`; limit
   reached `warn` ("已达上限" / "Limit reached": the run ended on its step or time limit or its
   tree's token budget after handing back what it had, not a failure); completed `faint`, filled;
-  stopped `faint`, hollow (a 1.5px `faint` ring on no ground); failed `fail`. No status words in the tree (the exception to §2.4's icon and text rule): the **legend**
+  stopped `faint`, hollow (a 1.5px `faint` ring on no ground); failed `fail`. No status words in the list (the exception to §2.4's icon and text rule): the **legend**
   names the six statuses in a tooltip (one per line, `space.1` apart) on the count line's
   "图例" / "Legend" trigger at its right end (prose `small`, `faint`, dotted underline; hover or
   focus opens it); every dot also carries its word as its accessible label.
-- **Background tasks**: the root's own background tasks under the root column (336 wide, `space.3`
-  below the tree): a heading "后台任务 · N" / "Background tasks · N" (`small`, `faint`, aligned
-  with the rows' dots) and one compact row per task, the nodes' way (`row.dense`, padding 0
+- **Background tasks**: the root's own background tasks under the list (full width, `space.3`
+  below it): a heading "后台任务 · N" / "Background tasks · N" (`small`, `faint`, aligned
+  with the rows' dots) and one compact row per task (`row.dense`, padding 0
   `space.2`, no ground or border, `small`): the dot, a `Bash` tag
   (the picker-menu tag: `micro` `muted` on `selected`), the description with an ellipsis and the
   duration in `faint`. None: nothing. A child's background tasks show only in its level 2.
-- **Canvas**: the tree's scroll region is a labelled region ("智能体树" / "Agent tree") the
-  keyboard can focus (`tabindex="0"`, the focus ring inset), so a tree wider than the dialog
-  scrolls without a pointer.
+- **Scroll region**: the list and the background tasks sit in one scroll region, a labelled region
+  ("智能体树" / "Agent tree") the keyboard can focus (`tabindex="0"`, the focus ring inset), so a
+  long list scrolls inside the dialog without a pointer. It scrolls vertically only.
+- **Compact** (below 600, the dialog is a bottom sheet, §6.7): the same rows; they keep two lines,
+  the name, the model and the action ellipsize, the time and the tokens stay whole.
 
 `AgentDetail({ node, agentType, inBackground?, spawnedBy, latestText, task, background, toolCalls,
 onBack, onClose, onOpenParent, onOpenTranscript, onStop?, stopping?, now? })` is level 2, one agent's summary, live at
@@ -3131,10 +3137,14 @@ not jump while the agent works; head, body and footer pad themselves (compact, a
   skill's child runs in the foreground and has none); then "由 <parent> 派出 · <time> · <tokens>"
   / "Spawned by <parent> · <time> · <tokens>", the parent an underlined `ink` link that opens its
   node (`onOpenParent`).
-- **Body** (scrolls, padding `space.3` `space.4`): the latest text (prose, `space.2` above the
+- **Body** (scrolls, padding `space.3` `space.4`): first, while the agent runs (`running` or
+  `waiting`), the **current action**: the running tool call's "<tool> · <summary>" ("Bash · 运行核对脚本",
+  the tool alone when it has no summary), one line (mono `small`, `muted`, ellipsis, the full text as
+  the tooltip, `space.2` above what follows; maintainer decision 2026-12-15); none once the agent has
+  finished or while no call runs. Then the latest text (prose, `space.2` above the
   sections), then three collapsible
-  sections, each a button (chevron, title 500, count `faint`) with `aria-expanded`: **提示词 / Prompt**
-  (the dispatch prompt, prose small `muted`, closed at first), **后台任务 / Background tasks · N**
+  sections, each a button (chevron, title 500, count `faint`) with `aria-expanded`: **任务提示 / Task prompt**
+  (the dispatch prompt, prose small `muted`, **open** at first), **后台任务 / Background tasks · N**
   (the agent's own tasks, level 1's rows, closed at first; with none, a compact `EmptyState`
   "暂无后台任务" / "No background tasks" in `small` `muted` where the rows start) and **工具调用 / Tool calls · N** (open):
   the calls newest first, each a `row.dense` line: a dot slot (`space.2`; the running call's dot
@@ -3164,15 +3174,12 @@ transcript with neither (a finished agent whose context use is unknown) has no s
 dialog is 640 high.
 
 <!-- states: agent-map -->
-States: `tree`, `deep`, `loading`, `failed`, `detail`, `finished`, `stopping`, `transcript`
+States: `tree`, `loading`, `failed`, `detail`, `finished`, `stopping`, `transcript`
 
 <!-- size-table: agent-map -->
 | Part | State | Property | Value |
 |---|---|---|---|
-| agent-map-dialog | tree | width | 1097 |
-| agent-map-dialog | tree | min-width | 754 |
-| agent-map-dialog | tree | max-width | 1100 |
-| agent-map-dialog | deep | width | 1100 |
+| agent-map-dialog | tree | width | 754 |
 | agent-map-dialog | loading | width | 754 |
 | agent-map-dialog | tree | background-color | color.raised |
 | agent-map-dialog | tree | border-top-color | color.line-strong |
@@ -3185,19 +3192,16 @@ States: `tree`, `deep`, `loading`, `failed`, `detail`, `finished`, `stopping`, `
 | agent-map-content | tree | padding-top | space.3 |
 | agent-map-count | tree | color | color.muted |
 | agent-map-count | tree | font-size | type.small |
-| agent-node | tree | width | 336 |
-| agent-node | tree | height | row.roomy |
 | agent-node | tree | padding-left | space.2 |
 | agent-node | tree | border-radius | radius.sm |
-| agent-node[data-root=true] | tree | background-color | color.raised |
-| agent-node[data-root=true] | tree | border-top-color | color.line |
-| agent-node[data-depth=2] | tree | background-color | color.raised |
-| agent-node[data-depth=2] | tree | border-top-color | color.line |
-| agent-node[aria-current=true] | tree | border-top-color | color.accent |
 | agent-node[aria-current=true] | tree | background-color | color.selected |
 | agent-node-name | tree | font-size | type.body |
+| agent-node-time | tree | font-size | type.small |
+| agent-node-time | tree | color | color.muted |
 | agent-node-meta | tree | font-size | type.small |
 | agent-node-meta | tree | color | color.muted |
+| agent-node-action | tree | font-size | type.small |
+| agent-node-tokens | tree | color | color.muted |
 | agent-dot | tree | width | space.2 |
 | agent-dot[data-status=waiting] | tree | background-color | color.warn |
 | agent-dot[data-status=completed] | tree | background-color | color.faint |
@@ -3207,8 +3211,6 @@ States: `tree`, `deep`, `loading`, `failed`, `detail`, `finished`, `stopping`, `
 | agent-task-tag | tree | background-color | color.selected |
 | agent-task-time | tree | color | color.faint |
 | agent-legend-trigger | tree | color | color.faint |
-| agent-node | deep | height | row.roomy |
-| agent-node[data-depth=3] | deep | width | 336 |
 | agent-map-head | loading | border-bottom-color | color.line-soft |
 | agent-map-content | loading | padding-left | space.4 |
 | agent-map-content | loading | padding-top | space.3 |
@@ -3224,6 +3226,8 @@ States: `tree`, `deep`, `loading`, `failed`, `detail`, `finished`, `stopping`, `
 | agent-meta | detail | font-size | type.small |
 | agent-meta | detail | color | color.muted |
 | agent-parent | detail | color | color.ink |
+| agent-current | detail | font-size | type.small |
+| agent-current | detail | color | color.muted |
 | agent-section-head | detail | height | row.dense |
 | agent-call | detail | height | row.dense |
 | agent-call-tool | detail | font-size | type.body |
@@ -4877,6 +4881,8 @@ there (the 个性化 pages). It extends §6.57, where whole pages are desktop-on
   | connector, tool | 已使用 N 个工具 / Used N tools | 正在使用 N 个工具 / Using N tools (one: 正在使用 1 个工具 / Using 1 tool) |
   | meta | counted with tools | 正在使用 N 个工具 / Using N tools |
   | question | counted with tools (its row: 已提问 <header> / Asked <header>, §6.16.9) | 等待你回答 / Waiting for your answer while it waits |
+
+- **Agent map** (§6.16.28; maintainer decision 2026-12-15): the root row's line is "主智能体 · <model> · 上下文 <tokens>" / "Main agent · <model> · Context <tokens>" (`agentMap.rootMeta`); level 2's dispatch-prompt section is "任务提示" / "Task prompt" (was 提示词 / Prompt; `agentMap.section.task`) and starts open; the current action line is the running call's "<tool> · <summary>" and has no label.
 
 ### 7.1 Copy
 
