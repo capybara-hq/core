@@ -82,7 +82,7 @@ const fault = new Error("private-message", { cause: new Error("private-cause") }
 fault.stack = "private-stack";
 afterEach(() => vi.restoreAllMocks());
 
-function fixture(local = false) {
+function fixture(local = false, now = () => performance.now()) {
   const parent = new AbortController(),
     holder = new AbortController();
   const link = linkSignals([parent.signal, holder.signal]);
@@ -104,6 +104,7 @@ function fixture(local = false) {
     parentDeadline: call.parentDeadline,
     maxTimeoutMs: 30000,
     maxReferences: 16,
+    now,
     signal: link.signal,
   });
   const log = vi.fn(),
@@ -131,7 +132,7 @@ function fixture(local = false) {
     attest: vi.fn(async () => proof),
     bind: async () => true,
     secret: (k: keyof typeof secrets) => secrets[k],
-    send: vi.fn(async (wire: string): Promise<unknown> => {
+    send: vi.fn(async (wire: string, _signal?: AbortSignal): Promise<unknown> => {
       received.push(JSON.parse(wire));
       return endpoint.receiveJson(wire);
     }),
@@ -220,7 +221,46 @@ function clean(f: Fixture, frames: unknown[]) {
 function cloud(f: Fixture, child: Child) {
   const readEnv = vi.fn(() => secrets.secretEnv),
     readStdin = vi.fn(() => secrets.secureInput);
+  const query = {
+    selectAll: () => query,
+    where: () => query,
+    executeTakeFirst: async () => ({
+      org_id: identity.orgId,
+      allocation_id: identity.allocationId,
+      provider: identity.provider,
+      device_id: identity.deviceId,
+      instance_generation: identity.generation,
+      resource_role: "instance",
+      engine_id: identity.engineId,
+      deployment_id: identity.deploymentId,
+      engine_resource_id: identity.resourceId,
+      state: "bound",
+      fence: identity.fence,
+      cleanup_credential_ref: null,
+    }),
+  };
   const options: Parameters<typeof runDeviceBroker>[1] = {
+    store: {
+      db: { selectFrom: vi.fn(() => query) } as unknown as NonNullable<
+        Parameters<typeof runDeviceBroker>[1]["store"]
+      >["db"],
+      describe: async () => ({
+        orgId: identity.orgId,
+        deviceId: identity.deviceId,
+        allocationId: identity.allocationId,
+        provider: identity.provider,
+        engineId: identity.engineId,
+        deploymentId: identity.deploymentId,
+        version: null,
+        namespace: "kernel",
+        name: identity.provider,
+        origin: proof.origin,
+      }),
+      open: async () => {
+        throw new Error("Keyless deployment");
+      },
+    },
+    execInputs: () => ({ secretEnv: { DEMO_KEY: readEnv }, secureInput: readStdin }),
     codec: f.codec,
     lanes: {
       invoke: async (_method, issue, scope) => {
@@ -233,7 +273,6 @@ function cloud(f: Fixture, child: Child) {
     },
     effective: async () => ({
       engine: { kind: "device-docker", route: f.route, profile, work: exec },
-      credentials: { secretEnv: { DEMO_KEY: readEnv }, secureInput: readStdin },
     }),
   };
   return {
@@ -512,8 +551,8 @@ it.each([
       runDeviceBroker(call, {
         codec: f.codec,
         ...(!kill && { cancel: cancel.signal }),
+        ...(!kill && { execInputs: () => ({ secretEnv: { DEMO_KEY: () => secrets.secretEnv } }) }),
         effective: async () => ({
-          ...(!kill && { credentials: { secretEnv: { DEMO_KEY: () => secrets.secretEnv } } }),
           engine: {
             kind: "device-local",
             descriptor,
@@ -627,6 +666,11 @@ it.each([
   const t = cloud(f, async () => {
     throw fault;
   });
+  if (branch === "env name") t.options.execInputs = () => ({ secretEnv: { PATH: t.readEnv } });
+  if (branch === "env reader")
+    t.options.execInputs = () => ({
+      secretEnv: { KEY: secrets.secretEnv as unknown as () => string },
+    });
   const effective = t.options.effective;
   t.options.effective = async (call) => {
     const config = await effective(call);
@@ -647,13 +691,6 @@ it.each([
       case "unsupported provider":
         Object.assign(call, { provider: "other" });
         break;
-      case "env name":
-        return { ...config, credentials: { secretEnv: { PATH: t.readEnv } } };
-      case "env reader":
-        return {
-          ...config,
-          credentials: { secretEnv: { KEY: secrets.secretEnv as unknown as () => string } },
-        };
     }
     return config;
   };
@@ -709,12 +746,37 @@ it("honors multiple host names instead of a demo-key mapping", async () => {
   const t = cloud(f, async (scope, args) =>
     f.broker("broker.device.step", args, scope, f.call.signal, lane),
   );
-  const effective = t.options.effective;
-  t.options.effective = async (call) => ({
-    ...(await effective(call)),
-    credentials: { secretEnv: { APP_TOKEN: t.readEnv, KEY_2: () => "second" } },
-  });
+  t.options.execInputs = () => ({ secretEnv: { APP_TOKEN: t.readEnv, KEY_2: () => "second" } });
   await expect(t.run()).rejects.toThrow();
   expect(env).toStrictEqual(["LANG=C.UTF-8", `APP_TOKEN=${secrets.secretEnv}`, "KEY_2=second"]);
+  closed(f);
+});
+
+it("cancels the in-flight Docker send at codec expiry and refuses a late inspect", async () => {
+  let now = 0;
+  const f = fixture(false, () => now);
+  let signal: AbortSignal | undefined,
+    release: () => void = () => {},
+    callback: Promise<unknown> | undefined;
+  f.route.send.mockImplementationOnce(async (wire, active) => {
+    signal = active;
+    const result = f.endpoint.receiveJson(wire);
+    now = 30000;
+    expect(() => f.codec.remainingMs()).toThrow();
+    await new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    return result;
+  });
+  const t = cloud(f, async (scope, args) => {
+    callback = f.broker("broker.device.step", args, scope, f.call.signal, lane);
+    return callback;
+  });
+  await expect(t.run()).rejects.toThrow("Device provider failed");
+  expect(signal?.aborted).toBe(true);
+  release();
+  await expect(callback).resolves.toStrictEqual(denied);
+  expect(f.route.send).toHaveBeenCalledOnce();
+  expect(t.readEnv).not.toHaveBeenCalled();
   closed(f);
 });

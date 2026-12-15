@@ -9,16 +9,8 @@ import {
   pinCredentials,
   resolveEnv,
 } from "../../sandbox/provider-transports/credentials.js";
-import {
-  type DockerRoute,
-  type DockerWork,
-  dockerTransport,
-} from "../../sandbox/provider-transports/docker.js";
-import {
-  type E2bAction,
-  type E2bHost,
-  e2bTransport,
-} from "../../sandbox/provider-transports/e2b.js";
+import { dockerTransport } from "../../sandbox/provider-transports/docker.js";
+import { e2bTransport } from "../../sandbox/provider-transports/e2b.js";
 import { prepareLocal } from "../../sandbox/provider-transports/local.js";
 import { untilAborted } from "../../until-aborted.js";
 import { deviceControlFor } from "./child-protocol.js";
@@ -33,28 +25,28 @@ import {
 import { decodeDeviceError, encodeDeviceBrokerError } from "./codecs/device-provider-errors.js";
 import { CODEC_CONTROL_BYTES, checkControlReply } from "./codecs/framing.js";
 import type { CodecInvocation, CodecScope, CodecSinkBudget } from "./codecs/index.js";
+import {
+  type CloudEngine,
+  type DeviceCredentialStore,
+  resolveCloudCredentials,
+} from "./device-provider-credentials.js";
 import type { Invocation, IsolatedLanes } from "./lanes.js";
 import { IsolatedRpcError } from "./rpc-frame.js";
 
 type Codec = CodecInvocation<unknown, unknown>;
 type Local = Parameters<typeof prepareLocal>[1];
 type Engine =
-  | {
-      kind: "device-docker";
-      route: DockerRoute;
-      profile: Parameters<typeof dockerTransport>[1];
-      work: DockerWork;
-    }
-  | { kind: "device-e2b"; host: E2bHost; generation: string; work: E2bAction }
+  | CloudEngine
   | ({ kind: "device-local"; budget: CodecSinkBudget } & Omit<Local, "controls" | "secretEnv">);
 type Options = {
   codec: Codec;
   lanes: Pick<IsolatedLanes, "invoke">;
+  store?: DeviceCredentialStore;
+  /** These are host-approved command inputs, never allocation or registry credentials. */
+  execInputs?: (bound: BoundDeviceCall) => ExecCredentials;
   /** Resolve the reviewed route and admitted inputs under this org's effective config.
    * No provider config field has been approved for disclosure to the fixture. */
-  effective: (
-    call: BoundDeviceCall,
-  ) => Promise<{ engine: Engine; plaintextRequired?: boolean; credentials?: ExecCredentials }>;
+  effective: (call: BoundDeviceCall) => Promise<{ engine: Engine; plaintextRequired?: boolean }>;
   /** Ordinary exec cancellation is distinct from loss of the underlying authority.
    * The kernel cancellation owner independently owes the tagged kill. */
   cancel?: AbortSignal;
@@ -82,6 +74,7 @@ function prepare(
   bound: BoundDeviceCall,
   codec: Codec,
   credentials: ExecCredentials,
+  store: DeviceCredentialStore | undefined,
   observe: (e: DeviceEvidence) => void,
 ): Prepared {
   requireBound(
@@ -147,7 +140,8 @@ function prepare(
     };
   }
   requireBound(
-    !bound.connection &&
+    store &&
+      !bound.connection &&
       engine.work.method === bound.method &&
       !("secretEnv" in engine.work) &&
       !("secureInput" in engine.work),
@@ -161,9 +155,21 @@ function prepare(
     const step = { step: work.method, localIds };
     return {
       step,
-      dispatch(active) {
+      async dispatch(active) {
         const owner = { ...active, method: work.method };
-        return dockerTransport(route, profile, owner, work, id).dispatch(owner, step);
+        const auth = await resolveCloudCredentials(
+          owner,
+          { kind: "device-docker", route, profile, work },
+          store,
+        );
+        requireBound(auth.kind === "device-docker");
+        return dockerTransport(
+          { ...route, secret: auth.secret },
+          profile,
+          owner,
+          work,
+          id,
+        ).dispatch(owner, step);
       },
     };
   }
@@ -178,9 +184,19 @@ function prepare(
   const step = { step: work.method, localIds };
   return {
     step,
-    dispatch(active) {
+    async dispatch(active) {
       const owner = { ...active, method: work.method };
-      return e2bTransport(host, owner, work, generation, id).dispatch(owner, step);
+      const auth = await resolveCloudCredentials(
+        owner,
+        { kind: "device-e2b", host, generation, work },
+        store,
+      );
+      requireBound(auth.kind === "device-e2b");
+      const route = { ...host.route, apiKey: auth.apiKey, userAuth: auth.userAuth };
+      return e2bTransport({ ...host, db: store.db, route }, owner, work, generation, id).dispatch(
+        owner,
+        step,
+      );
     },
   };
 }
@@ -270,11 +286,11 @@ export async function dispatchDeviceStep(
 /** The host owns the codec and the binding through the final callback. Fixture-only. */
 export async function runDeviceBroker(
   bound: BoundDeviceCall,
-  { codec, lanes, effective, cancel }: Options,
+  options: Options,
 ): Promise<DeviceOutcome> {
   try {
     try {
-      return await invokeBound(bound, codec, lanes, effective, cancel);
+      return await invokeBound(bound, options);
     } finally {
       bound.dispose();
     }
@@ -285,10 +301,7 @@ export async function runDeviceBroker(
 
 async function invokeBound(
   bound: BoundDeviceCall,
-  codec: Codec,
-  lanes: Options["lanes"],
-  effective: Options["effective"],
-  cancel?: AbortSignal,
+  { codec, lanes, effective, cancel, store, execInputs }: Options,
 ): Promise<DeviceOutcome> {
   const lifetime = linkSignals([bound.signal, codec.signal]);
   let cancelExec: (() => void) | undefined;
@@ -324,16 +337,14 @@ async function invokeBound(
     };
     await check();
     const effectiveConfig = await untilAborted(effective(bound), lifetime.signal);
-    requireBound(!effectiveConfig.plaintextRequired);
+    requireBound(!effectiveConfig.plaintextRequired && !("credentials" in effectiveConfig));
     const protectedValues = new Set<string>();
-    const credentials = pinCredentials(effectiveConfig.credentials ?? {}, (v) =>
-      protectedValues.add(v),
-    );
+    const credentials = pinCredentials(execInputs?.(bound) ?? {}, (v) => protectedValues.add(v));
     let observed: DeviceEvidence | undefined;
     let evidence: DeviceEvidence | undefined;
     let expected: unknown;
     let live: (() => boolean) | undefined;
-    const prepared = prepare(effectiveConfig.engine, bound, codec, credentials, (e) => {
+    const prepared = prepare(effectiveConfig.engine, bound, codec, credentials, store, (e) => {
       observed = e;
     });
     await check();

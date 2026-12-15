@@ -724,3 +724,14 @@ describe("bound allocation", () => {
       expect(host.recordFailure).toHaveBeenCalledExactlyOnceWith("inspect");
     }));
 });
+
+it("refuses an extra field in a work Start reply", () =>
+  scoped(async () => {
+    const { host, work, endpoint } = fixture(["inspect", "inspect", "exec"]);
+    host.route.send = async (wire) => {
+      const body = endpoint.receiveJson(wire);
+      return { body: endpoint.requests.length === 3 ? { ...(body as object), extra: true } : body };
+    };
+    await expect(work(exec).dispatch()).rejects.toThrow();
+    endpoint.done();
+  }));

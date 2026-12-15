@@ -1,0 +1,380 @@
+import { randomBytes, randomUUID } from "node:crypto";
+import { startTestPostgres } from "@capybara-hq/testing";
+import { afterAll, beforeAll, expect, it, vi } from "vitest";
+import { createKeyring, createSecrets } from "../../src/ctx/secrets.js";
+import { kernelDb } from "../../src/db/kernel-schema.js";
+import { migrate } from "../../src/db/migrator.js";
+import { createDb } from "../../src/db/pool.js";
+import { GrantEpoch } from "../../src/extensions/grant-epoch.js";
+import { type BrokerOptions, createIsolatedBroker } from "../../src/extensions/isolated/broker.js";
+import { CodecInvocation } from "../../src/extensions/isolated/codecs/index.js";
+import { runDeviceBroker } from "../../src/extensions/isolated/device-provider-broker.js";
+import { currentScope, withOrgScope } from "../../src/infra/database/org-scope.js";
+import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
+import { bindDeviceCall, e2bAllocationMarker } from "../../src/sandbox/provider-dispatch.js";
+import { handlesFor } from "../helpers/identity.js";
+import { seedDevice } from "../helpers/sandbox.js";
+import { seedConversation } from "../helpers/tool-fixtures.js";
+
+let pg: Awaited<ReturnType<typeof startTestPostgres>>,
+  raw: ReturnType<typeof createDb>,
+  h: ReturnType<typeof handlesFor>;
+const provider = "device-e2b";
+const instanceId = "sb7";
+const keyring = createKeyring(randomBytes(32), []);
+function sealed() {
+  return createSecrets(raw, keyring, "kernel");
+}
+async function seed(name: string) {
+  const { orgId, accountId } = await seedConversation(raw);
+  const deviceId = await seedDevice(raw, orgId, accountId, provider);
+  const allocationId = randomUUID(),
+    generation = randomUUID(),
+    version = randomUUID();
+  const engineId = `engine-${name}`,
+    deploymentId = `deploy-${name}`,
+    domain = `${name}.invalid`,
+    origin = `https://api.${domain}`,
+    digest = name.repeat(64);
+  await kernelDb(raw)
+    .insertInto("device_instances")
+    .values({
+      org_id: orgId,
+      device_id: deviceId,
+      provider,
+      generation: 1,
+      status: "running",
+      handle: JSON.stringify({ id: instanceId }),
+      fs_handle: JSON.stringify({ id: "fs" }),
+      fs_status: "ready",
+    })
+    .execute();
+  const record = {
+    orgId,
+    deviceId,
+    allocationId,
+    provider,
+    engineId,
+    deploymentId,
+    version,
+    namespace: "kernel",
+    name: "device-e2b",
+    origin,
+    domain,
+  };
+  const value = { apiKey: `private-api-${name}`, userAuth: `private-user-${name}` };
+  await withOrgScope(orgId, async () => {
+    await h.txHost.run(() =>
+      h.db
+        .insertInto("device_provider_allocations")
+        .values({
+          org_id: orgId,
+          device_id: deviceId,
+          allocation_id: allocationId,
+          provider,
+          resource_role: "instance",
+          state: "bound",
+          engine_resource_id: instanceId,
+          engine_id: engineId,
+          deployment_id: deploymentId,
+          instance_generation: generation,
+          fence: 1,
+          profile_digest: digest,
+          cleanup_credential_ref: version,
+          parent_fs_allocation_id: null,
+        })
+        .execute(),
+    );
+    await sealed().set(orgId, `route/${allocationId}`, JSON.stringify(record));
+    await sealed().set(orgId, "device-e2b/current", JSON.stringify(value));
+    await sealed().set(orgId, `device-e2b/${version}`, JSON.stringify(value));
+    await sealed().set(
+      orgId,
+      "device-e2b/current",
+      JSON.stringify({ apiKey: "rotated", userAuth: "rotated" }),
+    );
+  });
+  return { ...record, generation, digest, value };
+}
+type Tenant = Awaited<ReturnType<typeof seed>>;
+let a: Tenant, b: Tenant;
+beforeAll(async () => {
+  pg = await startTestPostgres();
+  await migrate(pg.url, { schema: "capybara", dir: KERNEL_MIGRATIONS_DIR });
+  raw = createDb(pg.url, 3);
+  h = handlesFor(raw);
+  a = await seed("a");
+  b = await seed("b");
+});
+afterAll(async () => {
+  await raw?.destroy();
+  await pg?.stop();
+});
+
+async function run(
+  t: Tenant,
+  route: Tenant,
+  change: Record<string, unknown> = {},
+  mode = "normal",
+) {
+  const { orgId, deviceId, allocationId, generation } = t;
+  let now = 0;
+  const epoch = new GrantEpoch({
+    read: async () => "7",
+    maxAgeMs: 3000,
+    now: () => now,
+    onChange: vi.fn(),
+    onSettleDeadline: vi.fn(),
+    onExpired: vi.fn(),
+  });
+  await epoch.refresh();
+  try {
+    return await withOrgScope(orgId, async () => {
+      const check = vi.fn(() => epoch.fresh() === "7");
+      const bound = await bindDeviceCall(
+        {
+          db: h.db,
+          selection: { isOnInOrg: async () => true },
+          grantLive: check,
+          leases: { holderLive: async () => true },
+          currentAllocation: async () => ({
+            orgId,
+            deviceId,
+            allocationId,
+            instanceGeneration: generation,
+            provider,
+            instanceId,
+          }),
+        },
+        {
+          provider,
+          revision: "rev",
+          instanceId,
+          generation: allocationId,
+          method: "readFile",
+          principal: { kind: "worker" },
+          parentDeadline: performance.now() + 30000,
+          signal: new AbortController().signal,
+          lease: {
+            kind: "shared",
+            deviceId,
+            token: "holder",
+            signal: new AbortController().signal,
+            renew: async () => true,
+            release: async () => {},
+            downgrade: vi.fn(),
+          },
+        },
+      );
+      const dispose = vi.fn(bound.dispose);
+      const lane = {
+        orgId,
+        mode: "org",
+        role: "worker",
+        revision: "rev",
+        invocation: randomUUID(),
+        lane: "lane",
+      } as const;
+      const codec = new CodecInvocation<unknown, unknown>(lane, {
+        now: () => now,
+        parentDeadline: 30000,
+        maxTimeoutMs: 30000,
+        maxReferences: 16,
+      });
+      const broker = createIsolatedBroker({
+        plugin: provider,
+        revision: "rev",
+        current: () => true,
+        network: vi.fn(),
+        keys: vi.fn(),
+        effects: vi.fn(),
+        ctx: {} as BrokerOptions["ctx"],
+      });
+      const describe = vi.fn(async (org: string, id: string) => {
+        const stored = await sealed().get(org, `route/${id}`);
+        if (!stored) throw new Error("Missing metadata");
+        if (mode === "expiry") now = 3000;
+        return { ...JSON.parse(stored), ...change };
+      });
+      const open = vi.fn(async (org: string, namespace: string, name: string, version: string) => {
+        const scope = currentScope();
+        if (namespace !== "kernel" || scope?.kind !== "org" || scope.orgId !== org)
+          throw new Error("Scope mismatch");
+        const stored = await sealed().get(org, `${name}/${version}`);
+        if (!stored) throw new Error("Missing version");
+        return JSON.parse(stored);
+      });
+      let lastSignal: AbortSignal | undefined;
+      let release: () => void = () => {};
+      const send = vi.fn(async (wire: string, signal: AbortSignal) => {
+        lastSignal = signal;
+        if (mode === "deadline") {
+          now = 30000;
+          expect(() => codec.remainingMs()).toThrow();
+          await new Promise<void>((resolve) => {
+            release = resolve;
+          });
+        }
+        return {
+          body:
+            JSON.parse(wire).method === "GET"
+              ? {
+                  sandboxID: instanceId,
+                  metadata: { "capybara-sandbox-name": e2bAllocationMarker(allocationId) },
+                  templateID: "tpl7",
+                  domain: route.domain,
+                  state: "running",
+                  envdAccessToken: "machine-only",
+                }
+              : { event: { start: { pid: 79 } } },
+        };
+      });
+      const db = kernelDb(raw).withPlugin({
+        transformQuery: ({ node }) => node,
+        async transformResult({ result }) {
+          if (mode === "postAllocation" && open.mock.calls.length) now = 3000;
+          return result;
+        },
+      });
+      const host = {
+        db,
+        recordFailure: vi.fn(),
+        route: {
+          engineId: route.engineId,
+          deploymentId: route.deploymentId,
+          apiOrigin: route.origin,
+          domain: route.domain,
+          cleanupCredentialRef: route.version,
+          // A stale caller may still carry untrusted defaults. They must not reach the route.
+          apiKey: "rotated",
+          userAuth: "rotated",
+          send,
+        },
+        profile: {
+          alias: "demo",
+          templateID: "tpl7",
+          cpuCount: 1,
+          memoryMB: 512,
+          diskSizeMB: 1024,
+          timeout: 300,
+          digest: t.digest,
+        },
+        supervisor: async () => null,
+        verifyNetwork: async () => true,
+        verifyProcess: async () => true,
+        verifyStop: async () => null,
+      };
+      let pending: Promise<unknown> | undefined;
+      const config = {
+        codec,
+        store: { db, describe, open },
+        effective: async () => ({
+          engine: {
+            kind: "device-e2b" as const,
+            host,
+            generation,
+            work: { method: "readFile" as const, path: "/workspace/a.txt", maxBytes: 3 },
+          },
+        }),
+      };
+      const invoked = runDeviceBroker(
+        { ...bound, dispose },
+        {
+          ...config,
+          lanes: {
+            async invoke(_method, issue, scope) {
+              const args = typeof issue === "function" ? issue() : issue;
+              pending = broker("broker.device.step", [...args], scope, bound.signal, lane);
+              return pending;
+            },
+          },
+        },
+      );
+      // Cloud work acceptance is deliberately insufficient for terminal settlement.
+      await expect(invoked).rejects.toThrow("Device provider failed");
+      expect(dispose).toHaveBeenCalledOnce();
+      expect(codec.referenceCount).toBe(0);
+      release();
+      const reply = await pending;
+      return { send, open, describe, reply, lastSignal, check };
+    });
+  } finally {
+    epoch.stop();
+  }
+}
+
+it("selects each org's retained version on its approved route after rotation", async () => {
+  for (const tenant of [a, b]) {
+    const { reply, open, send } = await run(tenant, tenant);
+    expect(open).toHaveBeenCalledExactlyOnceWith(
+      tenant.orgId,
+      "kernel",
+      "device-e2b",
+      tenant.version,
+    );
+    expect(reply).toStrictEqual({ ok: true, value: { state: "accepted" } });
+    const wires = send.mock.calls.map(([wire]) => JSON.parse(wire));
+    expect(wires).toHaveLength(3);
+    expect(wires[0]).toMatchObject({
+      origin: tenant.origin,
+      headers: { "X-API-Key": tenant.value.apiKey },
+    });
+    expect(wires[2]).toMatchObject({
+      origin: `https://49983-sb7.${tenant.domain}`,
+      headers: { Authorization: tenant.value.userAuth },
+    });
+    expect(JSON.stringify(wires)).not.toContain("rotated");
+  }
+});
+it.each([
+  "orgId",
+  "deviceId",
+  "allocationId",
+  "namespace",
+  "version",
+  "name",
+  "origin",
+  "domain",
+  "engineId",
+  "deploymentId",
+  "route",
+])("refuses a crossed %s before opening a value or sending", async (key) => {
+  const change =
+    key === "route"
+      ? {}
+      : {
+          [key]:
+            key === "namespace" ? "other" : key === "name" ? "exec-input" : b[key as keyof Tenant],
+        };
+  const { open, send } = await run(a, key === "route" ? b : a, change);
+  expect(open).not.toHaveBeenCalled();
+  expect(send).not.toHaveBeenCalled();
+});
+it("refuses a missing retained version even when a current key is available", async () => {
+  const t = await seed("c");
+  await withOrgScope(t.orgId, () => sealed().delete(t.orgId, `device-e2b/${t.version}`));
+  const { open, send, reply } = await run(t, t);
+  expect(open).toHaveBeenCalledExactlyOnceWith(t.orgId, "kernel", "device-e2b", t.version);
+  expect(send).not.toHaveBeenCalled();
+  expect(reply).toMatchObject({ ok: false });
+});
+it("expires the real bound grant while the credential lookup waits", async () => {
+  const { describe, open, send, check } = await run(a, a, {}, "expiry");
+  expect(describe).toHaveBeenCalledOnce();
+  expect(check).toHaveLastReturnedWith(false);
+  expect(open).not.toHaveBeenCalled();
+  expect(send).not.toHaveBeenCalled();
+});
+it("propagates deadline expiry to the active E2B receiver and rejects its late reply", async () => {
+  const { lastSignal, send, reply } = await run(a, a, {}, "deadline");
+  expect(lastSignal?.aborted).toBe(true);
+  expect(send).toHaveBeenCalledOnce();
+  expect(reply).toMatchObject({ ok: false });
+});
+
+it("rechecks the grant after E2B allocation readback and before its first request", async () => {
+  const { open, send, check } = await run(a, a, {}, "postAllocation");
+  expect(open).toHaveBeenCalledOnce();
+  expect(check).toHaveLastReturnedWith(false);
+  expect(send).not.toHaveBeenCalled();
+});

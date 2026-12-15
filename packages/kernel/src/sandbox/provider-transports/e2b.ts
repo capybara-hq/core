@@ -116,8 +116,11 @@ const inspected = listed.extend({
 const stopStarted = z.strictObject({
   event: z.strictObject({ start: z.strictObject({ pid: z.number().int().positive() }) }),
 });
-const started = z.strictObject({
-  event: z.strictObject({ start: z.strictObject({ pid: z.number().int().positive() }) }),
+const started = z.object({
+  event: z.object({ start: z.object({ pid: z.number().int().positive() }) }),
+});
+const workStarted = z.strictObject({
+  event: z.strictObject({ start: z.strictObject(started.shape.event.shape.start.shape) }),
 });
 const name = "capybara-sandbox-name";
 const policy = () => ({ allowOut: [], denyOut: ["0.0.0.0/0"] });
@@ -302,7 +305,7 @@ function session(
       {},
       token,
     );
-    return (cleanup ? stopStarted : started).parse(response.body).event.start.pid;
+    return (cleanup ? stopStarted : workStarted).parse(response.body).event.start.pid;
   }
   async function create(action: Extract<E2bAction, { method: "create" }>) {
     const template = z.object({
