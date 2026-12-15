@@ -59,7 +59,8 @@ import {
   zipfSampler,
 } from "../src/isolation-load/load-model.js";
 import type { MonitorResult } from "../src/isolation-load/monitor.js";
-import { LoadProcessGroup } from "../src/isolation-load/process-group.js";
+import { LoadProcessGroup, replyError } from "../src/isolation-load/process-group.js";
+import { remoteError } from "../src/isolation-load/process-protocol.js";
 import { D3_BUDGETS, defineProfile, parseDuration } from "../src/isolation-load/profile.js";
 import { capacityProfile, ciProfile, profileNamed } from "../src/isolation-load/profiles/index.js";
 import { measureModelStream } from "../src/isolation-load/provider-stream.js";
@@ -79,6 +80,60 @@ import { added, percentile, summarize } from "../src/isolation-load/stats.js";
 import { waitFor } from "../src/kernel-helpers.js";
 
 describe("load channel gateway", () => {
+  it.each(["connect_rejected", "connect_returned", "shutdown"] as const)(
+    "preserves the first channel closure through the IPC rejection (%s)",
+    async (category) => {
+      const input = {
+        url: "http://example.invalid",
+        appId: "load",
+        chatId: "room",
+        text: "sentinel",
+        updates: 2,
+        key: "first",
+      };
+      let finish!: () => void;
+      const connection = new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+      const refused = Object.assign(new Error("private-sentinel"), {
+        name: "IsolatedRpcError",
+        code: "refused",
+      });
+      const provider = {
+        async connect() {
+          await connection;
+          if (category === "connect_rejected") throw refused;
+        },
+      } satisfies Pick<Channel, "connect">;
+      const session = openChannel(provider as unknown as Channel, "org", input);
+      session.prepare("org", input);
+      const pending = session.result("org", input);
+      const closing = category === "shutdown" ? session.close() : undefined;
+      finish();
+      try {
+        const sample = await pending;
+        expect(sample.ok).toBe(false);
+        await closing;
+        const failure = await Promise.resolve()
+          .then(() => session.prepare("org", { ...input, key: "second" }))
+          .catch(remoteError);
+        if (typeof failure === "string") throw Error("Closed channel accepted an event");
+        expect(failure).toMatchObject({ channelClose: category });
+        const reply = replyError("replica", "prepareChannel", JSON.parse(JSON.stringify(failure)));
+        expect(reply.message).toContain("role=replica method=prepareChannel");
+        expect(reply.message).toContain(`channelClose=${category}`);
+        if (category === "connect_rejected") {
+          expect(reply).toMatchObject({ name: "IsolatedRpcError", code: "refused" });
+          expect(reply.message).toContain("code=refused");
+        }
+        expect(JSON.stringify(failure)).not.toContain("sentinel");
+        expect(reply.stack).not.toContain("sentinel");
+      } finally {
+        await session.close();
+      }
+    },
+  );
+
   it("uses one stream, carries keys through repeated edits and fails closed on an edit error", async () => {
     const server = await startFakeChannelServer();
     let channel!: Channel;
@@ -181,6 +236,28 @@ describe("load channel gateway", () => {
 });
 
 describe("isolation load child processes", () => {
+  it("correlates each IPC rejection with its pending method and actual worker role", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "load-ipc-"));
+    const group = new LoadProcessGroup();
+    try {
+      const worker = await group.start("test-label", dir, { role: "upstream" });
+      const failures = await Promise.allSettled([
+        worker.request("metrics", undefined),
+        worker.request("fence", { orgId: "private-sentinel" }),
+      ]);
+      for (const [i, method] of ["metrics", "fence"].entries()) {
+        const reply = failures[i];
+        if (reply?.status !== "rejected") throw Error("Expected replica-only request to fail");
+        expect(reply.reason.message).toContain(`role=upstream method=${method}`);
+        expect(reply.reason.message).not.toContain("sentinel");
+        expect(reply.reason.message).not.toContain("channelClose=");
+      }
+      expect(group.signal.aborted).toBe(false);
+    } finally {
+      await group.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
   it("reports an upstream process and propagates its unexpected exit", async () => {
     const dir = await mkdtemp(join(tmpdir(), "load-processes-"));
     const group = new LoadProcessGroup(true);

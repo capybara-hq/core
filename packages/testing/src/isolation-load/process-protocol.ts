@@ -49,7 +49,43 @@ export type CallResult = {
   | { ok: false; error: RemoteError; kernelTrace?: KernelTrace }
 );
 
+type ChannelClose = "connect_returned" | "connect_rejected" | "shutdown";
+
+// A failed connection can reject the next prepareChannel request. Keep its
+// origin distinct from a refusal of that request, without forwarding provider text.
+export class ChannelClosed extends Error {
+  readonly code?: string;
+  constructor(
+    readonly channelClose: ChannelClose,
+    reason: unknown,
+  ) {
+    super("Load channel closed");
+    this.name = "ChannelClosed";
+    const code = (reason as { code?: unknown } | null)?.code;
+    if (
+      typeof code === "string" &&
+      [
+        "refused",
+        "closed",
+        "cancelled",
+        "draining",
+        "overloaded",
+        "deadline",
+        "failed",
+        "invalid",
+        "initialization_failed",
+        "setup_failed",
+        "contract_refused",
+      ].includes(code)
+    ) {
+      this.name = "IsolatedRpcError";
+      this.code = code;
+    }
+  }
+}
+
 export interface RemoteError {
+  channelClose?: ChannelClose;
   message: string;
   name: string;
   code?: string;
@@ -131,7 +167,17 @@ export type ChildMessage =
 export function remoteError(error: unknown): RemoteError {
   const code =
     (error as { code?: unknown } | null)?.code ?? (error as { kind?: unknown } | null)?.kind;
-  const name = error instanceof Error ? error.name : "Error";
-  const message = error instanceof Error ? error.message : String(error);
-  return { name, message, ...(typeof code === "string" && { code }) };
+  const refused = code === "refused";
+  const name = refused ? "IsolatedRpcError" : error instanceof Error ? error.name : "Error";
+  const message = refused
+    ? "Isolated RPC call refused"
+    : error instanceof Error
+      ? error.message
+      : String(error);
+  return {
+    name,
+    message,
+    ...(typeof code === "string" && { code }),
+    ...(error instanceof ChannelClosed && { channelClose: error.channelClose }),
+  };
 }

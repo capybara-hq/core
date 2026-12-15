@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { Channel, InboundEvent, OutboundMessage } from "@capybara-hq/plugin-sdk";
 import { now } from "./clock.js";
-import { type CallResult, remoteError } from "./process-protocol.js";
+import { type CallResult, ChannelClosed, remoteError } from "./process-protocol.js";
 
 export interface ChannelInput {
   url: string;
@@ -32,6 +32,13 @@ export function openChannel(provider: Channel, orgId: string, { url, appId }: Ch
     },
     { once: true },
   );
+  // Preserve the original abort reason for the provider and in-flight samples.
+  let closure: ChannelClosed["channelClose"] | undefined;
+  const closeChannel = (category: ChannelClosed["channelClose"], reason?: unknown) => {
+    if (closure) return;
+    closure = category;
+    holder.abort(reason);
+  };
   const connection = provider
     .connect({
       config,
@@ -45,8 +52,8 @@ export function openChannel(provider: Channel, orgId: string, { url, appId }: Ch
       },
     })
     .then(
-      () => holder.abort(new Error("Channel closed early")),
-      (error) => holder.abort(error),
+      () => closeChannel("connect_returned", new Error("Channel closed early")),
+      (error) => closeChannel("connect_rejected", error),
     );
 
   function check(id: string, input: ChannelInput) {
@@ -56,7 +63,7 @@ export function openChannel(provider: Channel, orgId: string, { url, appId }: Ch
   return {
     prepare(id: string, input: ChannelInput) {
       check(id, input);
-      holder.signal.throwIfAborted();
+      if (closure) throw new ChannelClosed(closure, holder.signal.reason);
       const { key, updates, chatId, text } = input;
       if (pending.has(key) || !Number.isSafeInteger(updates) || updates < 0 || updates > 100)
         throw new Error("Invalid channel input");
@@ -153,7 +160,7 @@ export function openChannel(provider: Channel, orgId: string, { url, appId }: Ch
       }
     },
     async close() {
-      holder.abort();
+      closeChannel("shutdown");
       await connection;
       await Promise.all([...pending.values()].map((item) => item.result));
       pending.clear();
