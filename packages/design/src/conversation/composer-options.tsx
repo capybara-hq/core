@@ -130,7 +130,9 @@ export function ComposerOptions({
     ...(permission
       ? [{ key: "permission", title: t("composer.options.permission"), picker: permission }]
       : []),
-    { key: "model", title: t("composer.options.model"), picker: model },
+    ...(effort && !model.groups.length && !model.locked && !model.action
+      ? []
+      : [{ key: "model", title: t("composer.options.model"), picker: model }]),
     ...(effort ? [{ key: "effort", title: t("composer.options.effort"), picker: effort }] : []),
   ];
   const inspect = (picker: PickerProps) => {

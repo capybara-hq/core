@@ -379,7 +379,7 @@ export function Picker({
         setOpen(o);
         if (o) onOpen?.();
       }}
-      {...(searchable
+      {...(searchable && groups.length > 0
         ? {
             filter: {
               // the action and the unavailable rows are items too, but no choices

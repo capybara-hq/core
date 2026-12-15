@@ -47,6 +47,7 @@ import {
 } from "./support/query";
 import { renderPage } from "./support/render";
 import { expectNoFirstPaintFetch } from "./support/server";
+import { stubWindowWidth } from "./support/width";
 
 vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
 vi.mock("next/navigation", () => ({
@@ -1730,6 +1731,48 @@ describe("local agents on the new conversation page (local agents spec Part 2)",
         confirmedLaunch: { deviceId: "e2", agent: "codex", mode, root: "~/.capybara/workspace/e2" },
       }),
     );
+  });
+
+  it.each([390, 720, 1280])("sends a target effort without models at %i px", async (width) => {
+    stubWindowWidth(width);
+    const calls = stubApi({ [FIRST]: created });
+    const options = deviceOptions("e2", true, {
+      models: [],
+      defaults: { effort: "low", mode: "plan" },
+    });
+    await renderRouteWithCache(
+      "/?agent=target%3Aagent-codex%3Acodex",
+      withTargets([targetItem("codex", "Codex CLI", [options])]),
+    );
+    await screen.findByText(en.chat.targetDeviceOnly);
+    const user = userEvent.setup();
+    if (width === 390) {
+      await user.click(document.querySelector('[data-part="composer-options"]') as HTMLElement);
+      const sheet = within(await screen.findByRole("dialog"));
+      expect(document.querySelector('[data-group="model"]')).toBeNull();
+      await user.click(sheet.getByText("High"));
+      await user.keyboard("{Escape}");
+    } else {
+      const trigger = picker(en.chat.pickModel) as HTMLButtonElement;
+      expect(trigger.disabled).toBe(false);
+      await user.click(trigger);
+      const menu = within(await screen.findByRole("menu"));
+      expect(menu.queryByRole("searchbox")).toBeNull();
+      expect(menu.queryByRole("textbox")).toBeNull();
+      expect(menu.getAllByRole("menuitemradio").map((item) => item.textContent)).toEqual([
+        "Low",
+        "High",
+      ]);
+      await user.click(menu.getByRole("menuitemradio", { name: "High" }));
+      await user.keyboard("{Escape}");
+    }
+    await vi.waitFor(() => expect(picker(en.chat.pickMode)?.textContent).toContain("Plan only"));
+    sendComposer("go");
+    await vi.waitFor(() => expect(router.replace).toHaveBeenCalledWith("/chat/c9"));
+    const body = bodyOf(calls.find((c) => c.method === "POST"));
+    expect(body).toMatchObject({ effort: "high", mode: "plan", message: { text: "go" } });
+    expect(body).not.toHaveProperty("model");
+    expect(body).not.toHaveProperty("permission");
   });
 
   it("send posts a target first message", async () => {

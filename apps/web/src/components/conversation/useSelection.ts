@@ -567,8 +567,8 @@ export function useTargetChoice(
     modelPicker: {
       label: t("pickModel"),
       value: models.find((o) => o.id === model)?.label[locale] ?? t("effortDefault"),
-      groups: items(models, model),
-      disabled: models.length === 0,
+      groups: models.length ? items(models, model) : [],
+      disabled: models.length === 0 && efforts.length === 0,
       onPick: (id) => pick({ model: id }),
     },
     effortPicker:
