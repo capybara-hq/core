@@ -37,8 +37,9 @@ stop delivery available while ordinary dispatch is disabled.
 |---|---|
 | Off, explicit revoke or target change | Revoke the old delegation and its directory scope. Stop dependent tags and queued or running trees. Preserve independent person decisions, unrelated tasks and the daemon. |
 | Archive, end, delete or retention purge | Extend `conversations/conversations.service.ts:1291-1301,1513-1536` to revoke root directories and person modes and stop dependent descendants before cascade. A reply ending consumes once authority only. Unarchive starts in Request approval. Task disable, edit, expiry or deletion invalidates its revision. |
-| Disconnect | Preserve the mode. Deny dispatch and locally stop work admitted under it on loss of the authenticated connection, including queued launches. Persist identities before launch, reconcile orphaned work on restart, replay receipts and drain stops and reductions before new work. Never replay a start. A partition can delay detection. Show stop pending until proven. |
-| Logout | Explicit owner sign-out revokes that owner's auto grants and directories across sessions. Passive web session timeout ends interactive approval only. Machine logout stops locally before clearing credentials. Unlink, re-enrollment, owner change or membership loss withdraw old authority even offline (`dial-in/revoke-enrollment.ts:39-61`, `enrollment-permissions.ts:23`). Carry unresolved work as enrollment debt, never transfer grants. |
+| Disconnect | Preserve auto and let running work continue. Block all new starts, including queued launches. A revoke issued offline takes effect on the device at reconnect. Show “stop pending” until proven. On reconnect apply pending revocations, stops and reductions and reconcile receipts before accepting new dispatch. Never replay a start. |
+| Web sign-out or session timeout | Both leave auto grants and directories intact. Answering a pending interactive approval requires a live session. |
+| Machine logout or identity change | Stop locally before clearing credentials on machine logout. Revoke grants and directories on machine logout, unlink, re-enrollment, owner change or membership loss (`dial-in/revoke-enrollment.ts:39-61`, `enrollment-permissions.ts:23`). Carry unresolved work as enrollment debt, never transfer grants. |
 | Ceiling reduction, org or provider disabled | Revoke affected grants and directory rights. Stop affected work including independently prohibited work. Enforce local reductions immediately. Keep `GrantWorker.lower/reduction` (514,528), exact epoch, revision and both maxima. Raising later never restores authority. |
 
 **#2042 settlement stays authoritative.** Mode-off calls `stopBinding` or `stopTreeBinding`
@@ -88,7 +89,7 @@ Keep device-provider@2 under pre-0.1 direct change rules. No dual parser or down
 
 | Boundary | Remove together |
 |---|---|
-| SDK `device-controls.ts:5-15,104-115,124-155,195-209`, `device-provider.ts:18-22,247,396,470,1327-1331` | Deadline, budget, Refresh and ack types and parsers, ExecRequest.deadline and refreshDeadline. Add explicit kernel-supplied command authority source (auto or once) for local disconnect handling and logs. Never infer permission from this label. |
+| SDK `device-controls.ts:5-15,104-115,124-155,195-209`, `device-provider.ts:18-22,247,396,470,1327-1331` | Deadline, budget, Refresh and ack types and parsers, ExecRequest.deadline and refreshDeadline. Add explicit kernel-supplied command authority source (auto or once) for logs and stop targeting only. Never infer permission from this label. |
 | SDK `device-service.ts:248,425,497-505,521,528,573-577-578`, `device-protocol.ts:99,278,533,596,719` | ServiceAdmission.deadline, required-field check and refresh control, request, reply and routing. Preserve initiator and exact tree identity. Reject obsolete fields. |
 | `ctx/device-provider-check.ts:36,75`, `extensions/isolated/codecs/device-provider.ts:27,285,485` | Provider requirement, descriptor, argument parser and reply projection. Update provider fixtures and local-agent service plugin in lockstep. |
 | Device `server-ops.ts:80,111-117,152-161`, `command-log.ts:19-20`, `exec/mac-operation-backend.ts:223-224,375` | Deadline-derived source, expiry log payload, installation and refresh dispatch. Keep explicit source. |
@@ -103,8 +104,9 @@ Keep transportBoundMs (SDK `dial-in.ts:169,491`, `device-protocol.ts:837`), 5 s 
 and `network-proxy.ts:474-483`. Keep RPC deadlines, command timeout, tag admission and
 output retention (SDK `device-provider.ts:231-259`, device `exec/operation-supervisor.ts:777-788`).
 
-**Order** — Drain under /9 first. Ship core and SDK, rebuild and deploy matching providers
-and service plugins, release device last. Expect device downtime until upgrade. Gate new work
+**Accepted rollout** — Drain under /9 first. Ship core and SDK, rebuild and deploy matching providers
+and service plugins, release device last. Devices stay offline until reinstalled on upgrade day.
+Gate new work
 on matching revisions and reconciliation. Run `pnpm gen:sdk-api`, commit report and breaking
 pre-1.0 minor changesets for SDK and device, include affected published kernel/CLI and plugin
 changesets in their releases. Check SDK API and API changeset against origin/main.
@@ -154,7 +156,12 @@ changesets in their releases. Check SDK API and API changeset against origin/mai
   no timed jobs, notification or refresh, and independent once, timeout and network expiry.
 - Dual replicas race admission, scope reduction, off and re-entry. Assert one transition,
   durable stop on uncertain start, stale revision rejection, no cross-org effects. Exercise
-  every event above, offline revoke, restart, stale enrollment and repair after lost receipt.
+  every event above, restart, stale enrollment and repair after lost receipt.
+- Verify web sign-out and timeout preserve auto and directories while blocking approval
+  answers without a live session. Machine logout must stop work before credential removal.
+- Disconnect with running and queued work. Assert running work continues, queued and new
+  starts are blocked, and offline revoke stays pending until proven. Verify reconnect drains
+  revocations, stops and reductions before dispatch. Without a revoke, verify continued work.
 - Pin #2042 positive and negative receipts, retirement and erasure. Test person versus agent
   with no deadline, scope edits, directory withdrawal, independent tasks and host consent.
 - Exercise expand, drain and contract on populated data, delayed jobs and blocked /9 rollout.
