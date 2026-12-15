@@ -1,9 +1,12 @@
 import { createHash, randomUUID } from "node:crypto";
 
+import { sql } from "kysely";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { ApiError } from "../errors.js";
 import { asPlatform, withOrgScope } from "../infra/database/org-scope.js";
 import type { OutboxService } from "../infra/outbox/outbox.service.js";
+
+import { deviceNotFound } from "./errors.js";
 
 type Owed = Pick<OutboxService, "add">;
 export type ProviderScope = "org-provider" | "platform-provider";
@@ -15,7 +18,7 @@ export type WithdrawalPage = {
   id: string;
   generation: string;
   deviceId: string | null;
-  phase: "delegation" | "directory" | "person-mode" | "binding";
+  phase: "delegation" | "directory" | "person-mode" | "consent" | "binding";
   cursor: string | null;
 };
 
@@ -66,21 +69,19 @@ export async function fenceWithdrawal(
       .orderBy("org_id")
       .execute();
     for (const { org_id } of scopes) {
-      const id = randomUUID();
-      const { generation } = await db
-        .insertInto("device_withdrawals")
-        .values({
-          id,
-          org_id,
-          scope,
-          provider,
-          state: "pending",
-          phase: "delegation",
-          device_id: null,
-          cursor: null,
-        })
-        .returning("generation")
-        .executeTakeFirstOrThrow();
+      // Only a repeated disable rotates the generation. Normal page updates keep it immutable.
+      const {
+        rows: [gate],
+      } = await sql<{ id: string; generation: string }>`
+        INSERT INTO capybara.device_withdrawals (org_id, id, scope, provider)
+        VALUES (${org_id}, ${randomUUID()}, ${scope}, ${provider})
+        ON CONFLICT (org_id, scope, (coalesce(provider, ''))) WHERE state <> 'complete'
+        DO UPDATE SET generation = excluded.generation, created_at = excluded.created_at,
+          state = 'pending', phase = 'delegation', device_id = NULL, cursor = NULL
+        RETURNING id, generation
+      `.execute(db);
+      if (!gate) throw new Error("Failed to persist the device withdrawal.");
+      const { id, generation } = gate;
       await oweWithdrawalPage(outbox, {
         kind: "withdraw",
         orgId: org_id,
@@ -135,6 +136,8 @@ export async function assertDeviceAvailable(db: KernelSchemaDb, orgId: string, d
     .select("provider")
     .where("org_id", "=", orgId)
     .where("id", "=", deviceId)
-    .executeTakeFirstOrThrow();
+    .where("deleted_at", "is", null)
+    .executeTakeFirst();
+  if (!row) throw deviceNotFound();
   await assertWithdrawalComplete(db, row.provider ?? "", orgId);
 }

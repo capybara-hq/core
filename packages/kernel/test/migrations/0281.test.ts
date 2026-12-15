@@ -27,20 +27,28 @@ function insert(id: string, scope: string, provider: string | null, org: string 
     VALUES (${org},${id},${scope},${provider}) RETURNING generation`.execute(db);
 }
 
-it("keeps independent gates for each disable at each scope", async () => {
+it("allows one active gate per org, scope and provider while retaining completed history", async () => {
   const generations = [];
   for (const [id, scope, provider] of [
     ["a", "org", null],
     ["b", "org-provider", "local"],
     ["c", "platform-provider", "local"],
-    ["d", "org-provider", "local"],
+    ["d", "org-provider", "other"],
   ] as const) {
     const result = await insert(id, scope, provider);
     expect(result.rows[0]?.generation).toEqual(expect.any(String));
     generations.push(result.rows[0]?.generation);
   }
   expect(new Set(generations).size).toBe(4);
-  await expect(insert("a", "org", null)).rejects.toMatchObject({ code: "23505" });
+  await expect(insert("duplicate", "org", null)).rejects.toMatchObject({ code: "23505" });
+  await expect(insert("duplicate", "org-provider", "local")).rejects.toMatchObject({
+    code: "23505",
+  });
+  await sql`UPDATE capybara.device_withdrawals SET state='complete', phase='done' WHERE org_id='one' AND id='a'`.execute(
+    db,
+  );
+  await insert("replacement", "org", null);
+  await expect(insert("a", "org-provider", "new")).rejects.toMatchObject({ code: "23505" });
   await expect(insert("e", "org", null, null)).rejects.toMatchObject({ code: "23502" });
 });
 
@@ -58,7 +66,7 @@ it.each([
 it("resumes the committed page under lock and refuses a stale generation", async () => {
   const {
     rows: [gate],
-  } = await insert("page", "org", null);
+  } = await insert("page", "org-provider", "paged");
   await db.transaction().execute(async (tx) => {
     await sql`UPDATE capybara.device_withdrawals SET state='running',phase='directory',device_id='dev',cursor='last'
       WHERE org_id='one' AND id='page' AND generation=${gate?.generation}`.execute(tx);
@@ -99,8 +107,8 @@ it.each(["state", "phase"])("rejects unknown withdrawal %s values", async (colum
 });
 
 it("forces read and write isolation even for the same gate id in two orgs", async () => {
-  await insert("shared", "org", null, "one");
-  await insert("shared", "org", null, "two");
+  await insert("shared", "platform-provider", "shared", "one");
+  await insert("shared", "platform-provider", "shared", "two");
   const flags = await sql`SELECT relrowsecurity,relforcerowsecurity FROM pg_class
     WHERE oid='capybara.device_withdrawals'::regclass`.execute(db);
   expect(flags.rows).toEqual([{ relrowsecurity: true, relforcerowsecurity: true }]);

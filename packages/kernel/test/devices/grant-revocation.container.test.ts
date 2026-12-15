@@ -5,6 +5,7 @@ import { confirmTree, reserveTree } from "../../src/devices/grant-lifecycle.js";
 import { GrantRepair } from "../../src/devices/grant-repair.js";
 import { withdrawAuthority, withdrawPage } from "../../src/devices/withdraw-authority.js";
 import {
+  assertDeviceAvailable,
   assertWithdrawalComplete,
   fenceWithdrawal,
   oweWithdrawalPage,
@@ -235,12 +236,31 @@ it("fences each provider org through duplicate and resumed pages while keeping s
       await confirmTree(db.db, key, 1);
     });
     await sql`INSERT INTO capybara.orgs(id,slug,name) VALUES ('other','other','Other');
- INSERT INTO capybara.devices(id,org_id,owner_kind,owner_account_id,provider) VALUES ('z','o','personal','a','device-local'),('foreign','other','personal','a','device-local')`.execute(
-      db.db,
-    );
+ INSERT INTO capybara.devices(id,org_id,owner_kind,owner_account_id,provider) VALUES ('z','o','personal','a','device-local'),('foreign','other','personal','a','device-local');
+ INSERT INTO capybara.device_machines(org_id,device_id,account_id,credential_hash,name,os,arch)
+ VALUES ('other','foreign','a','foreign-hash','Foreign','linux','arm64');
+ INSERT INTO capybara.device_owner_consents(id,org_id,device_id,account_id,machine_id,epoch,kind,decision)
+ SELECT 'foreign-host',org_id,device_id,account_id,id,'test','hostServices','{}'
+ FROM capybara.device_machines WHERE org_id='other' AND device_id='foreign'`.execute(db.db);
     await tx.run(() =>
       oweHostServicesStopOfProvider(db.db, outbox, null, "device-local", "disabled"),
     );
+    const foreign = () =>
+      withOrgScope("other", async () => ({
+        gate: await db
+          .selectFrom("device_withdrawals")
+          .selectAll()
+          .where("org_id", "=", "other")
+          .executeTakeFirstOrThrow(),
+        consent: await db
+          .selectFrom("device_owner_consents")
+          .selectAll()
+          .where("org_id", "=", "other")
+          .where("id", "=", "foreign-host")
+          .executeTakeFirstOrThrow(),
+      }));
+    const untouched = await foreign();
+    expect(untouched).toMatchObject({ gate: { state: "pending" }, consent: { revoked_at: null } });
     const pending = () =>
       db.selectFrom("device_withdrawals").selectAll().where("org_id", "=", "o").executeTakeFirst();
     const page = async (r: typeof first) => {
@@ -324,6 +344,7 @@ it("fences each provider org through duplicate and resumed pages while keeping s
     ).toHaveLength(1);
     await run(second, await page(second));
     expect(await pending()).toMatchObject({ state: "complete", phase: "done" });
+    expect(await foreign()).toEqual(untouched);
     await assertWithdrawalComplete(db.db, "device-local", "o");
     await expect(assertWithdrawalComplete(db.db, "device-local")).rejects.toThrow(/withdrawn/);
     await expect(grant()).rejects.toThrow(/missing grant/);
@@ -387,14 +408,41 @@ it("keeps overlapping organization and platform withdrawals independent through 
       "org",
     ]);
     await deliver(org);
-    await deliver(orgProvider);
     await expect(assertWithdrawalComplete(db.db, "device-local", "o")).rejects.toThrow(/withdrawn/);
     await assertWithdrawalComplete(db.db, "other", "o");
+    await db
+      .updateTable("device_withdrawals")
+      .set({ state: "running", phase: "directory", device_id: "d", cursor: "last" })
+      .where("org_id", "=", "o")
+      .where("id", "=", orgProvider.id)
+      .executeTakeFirstOrThrow();
     const repeated = await disable("device-local", "o");
+    expect(repeated.id).toBe(orgProvider.id);
     expect(repeated.generation).not.toBe(orgProvider.generation);
     await deliver(platform);
     await deliver(orgProvider);
+    const gate = await db
+      .selectFrom("device_withdrawals")
+      .selectAll()
+      .where("org_id", "=", "o")
+      .where("id", "=", orgProvider.id)
+      .executeTakeFirstOrThrow();
+    expect(gate).toMatchObject({
+      generation: repeated.generation,
+      state: "pending",
+      phase: "delegation",
+      device_id: null,
+      cursor: null,
+    });
     await expect(assertWithdrawalComplete(db.db, "device-local", "o")).rejects.toThrow(/withdrawn/);
     await deliver(repeated);
     await assertWithdrawalComplete(db.db, "device-local", "o");
+  }));
+
+it("reports a missing device before checking withdrawal gates", () =>
+  withOrgScope("o", async () => {
+    const { db } = replica();
+    await expect(assertDeviceAvailable(db.db, "o", "missing")).rejects.toMatchObject({
+      code: "device.not_found",
+    });
   }));

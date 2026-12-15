@@ -1,4 +1,4 @@
--- Each disable owns an independent gate. A replacement worker resumes the same
+-- Each scope has one active gate per org and provider. A replacement worker resumes the same
 -- generation at its committed page, even if the original device has since gone.
 CREATE TABLE IF NOT EXISTS device_withdrawals (
   org_id text NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
@@ -9,13 +9,15 @@ CREATE TABLE IF NOT EXISTS device_withdrawals (
   created_at timestamptz NOT NULL DEFAULT now(),
   state text NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'running', 'complete')),
   phase text NOT NULL DEFAULT 'delegation'
-    CHECK (phase IN ('delegation', 'directory', 'person-mode', 'binding', 'done')),
+    CHECK (phase IN ('delegation', 'directory', 'person-mode', 'consent', 'binding', 'done')),
   device_id text,
   cursor text,
   PRIMARY KEY (org_id, id),
   CHECK ((scope = 'org') = (provider IS NULL)),
   CHECK ((state = 'complete') = (phase = 'done'))
 );
+CREATE UNIQUE INDEX IF NOT EXISTS device_withdrawals_active_scope_uidx
+  ON device_withdrawals (org_id, scope, (coalesce(provider, ''))) WHERE state <> 'complete';
 CREATE INDEX IF NOT EXISTS device_withdrawals_active_idx
   ON device_withdrawals (provider, org_id) WHERE state <> 'complete';
 
