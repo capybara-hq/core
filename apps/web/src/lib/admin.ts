@@ -678,6 +678,21 @@ export const getAdminUsage = (tz: string) =>
 export const listPlatformAudit = (args: PagedArgs<PlatformAuditFilters>) =>
   apiFetch<AuditPage>(`/api/v1/admin/audit?${auditSearchOf(args, Date.now())}`);
 
+type OrphanCandidate = {
+  allocationId: string;
+  provider: string;
+  deploymentId: string;
+  engineId: string;
+  generation: string;
+  role: string;
+  createdAt: string;
+};
+export const listOrphanCandidates = (page: number, signal: AbortSignal) =>
+  apiFetch<{ items: OrphanCandidate[]; more: boolean }>(
+    `/api/v1/admin/audit/orphan-candidates?page=${page}`,
+    { signal },
+  );
+
 /** Who acted in the platform's log (`orgId` "") or in an org's (the Actor filter). */
 export const listPlatformAuditActors = (orgId: string) =>
   apiFetch<AuditActors>(

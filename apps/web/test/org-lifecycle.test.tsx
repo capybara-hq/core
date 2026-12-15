@@ -2,6 +2,7 @@
 import { cleanup, fireEvent, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import en from "../messages/en.json";
 import zh from "../messages/zh.json";
 import { navigateBrowser } from "../src/lib/browser";
 import type { OrgRole } from "../src/lib/members";
@@ -154,6 +155,7 @@ describe("删除组织 (组织设置 · 通用)", () => {
       [`GET ${O}/settings`]: () => json(200, ORG_SETTINGS),
       [`GET ${O}/ui/contributions`]: () => json(200, { items: [] }),
       [`GET ${O}/network-allowances`]: () => json(200, { allowances: [] }),
+      [`GET ${O}/deletion-preview`]: () => json(200, { count: 2, revision: "a".repeat(64) }),
       [`DELETE ${O}`]: () => noContent(),
     });
   for (const role of ["member", "admin", "owner"] as const) {
@@ -187,6 +189,7 @@ describe("删除组织 (组织设置 · 通用)", () => {
     expect(first.compareDocumentPosition(zone) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     await user.click(within(zone).getByRole("button", { name: zh.orgLifecycle.delete.action }));
     const dialog = await screen.findByRole("dialog", { name: zh.orgLifecycle.delete.title });
+    expect(await within(dialog).findByText(/尚有 2 个云资源/)).toBeTruthy();
     // a dangerous dialog: the ordinary frame, red only on the destructive button
     expect(dialog.getAttribute("data-danger")).toBe("true");
     const confirm = within(dialog).getByRole("button", { name: zh.orgLifecycle.delete.confirm });
@@ -207,12 +210,52 @@ describe("删除组织 (组织设置 · 通用)", () => {
   });
 });
 
+it("cloud cleanup never treats a missing count as zero and requires new consent on drift", async () => {
+  let reads = 0;
+  const calls = stubApi({
+    [`GET ${O}/settings`]: () => json(200, ORG_SETTINGS),
+    [`GET ${O}/ui/contributions`]: () => json(200, { items: [] }),
+    [`GET ${O}/network-allowances`]: () => json(200, { allowances: [] }),
+    [`GET ${O}/deletion-preview`]: () =>
+      json(200, ++reads === 1 ? {} : { count: 3, revision: (reads === 2 ? "a" : "b").repeat(64) }),
+    [`DELETE ${O}`]: () =>
+      json(409, { error: { code: "org.deletion_preview_changed", message: "Changed" } }),
+  });
+  await renderRouteWithCache("/settings/organization", lastStubRoutes(), {
+    locale: "en",
+    me: meAs("owner"),
+  });
+  const user = userEvent.setup();
+  const open = await screen.findByRole("button", { name: en.orgLifecycle.delete.action });
+  await user.click(open);
+  await screen.findByText(en.orgLifecycle.delete.unavailable);
+  const confirm = () => screen.getByRole("button", { name: en.orgLifecycle.delete.confirm });
+  const input = () => within(screen.getByRole("dialog")).getByRole("textbox");
+  await user.type(input(), "acme");
+  expect(confirm()).toHaveProperty("disabled", true);
+  await user.keyboard("{Escape}");
+  await user.click(open);
+  await screen.findByText(/Cleanup is unconfirmed for 3 cloud resources/);
+  expect(screen.getByText(/7 days or 20 consecutive failures/)).toBeTruthy();
+  expect(screen.getByText(/30 days after abandonment/)).toBeTruthy();
+  await user.type(input(), "acme");
+  await user.click(confirm());
+  await screen.findByText(en.orgLifecycle.delete.changed);
+  await screen.findByText(/Cleanup is unconfirmed for 3 cloud resources/);
+  expect(input()).toHaveProperty("value", "");
+  expect(confirm()).toHaveProperty("disabled", true);
+  expect(calls.filter((c) => c.method === "DELETE").map(bodyOf)).toEqual([
+    { count: 3, revision: "a".repeat(64) },
+  ]);
+});
+
 describe("删除组织 errors", () => {
   it("a refusal shows the localized message in the dialog, not the kernel's English", async () => {
     stubApi({
       [`GET ${O}/settings`]: () => json(200, ORG_SETTINGS),
       [`GET ${O}/ui/contributions`]: () => json(200, { items: [] }),
       [`GET ${O}/network-allowances`]: () => json(200, { allowances: [] }),
+      [`GET ${O}/deletion-preview`]: () => json(200, { count: 2, revision: "a".repeat(64) }),
       [`DELETE ${O}`]: () =>
         json(403, { error: { code: "forbidden", message: "Insufficient organization role" } }),
     });
@@ -224,6 +267,7 @@ describe("删除组织 errors", () => {
     const zone = await screen.findByRole("region", { name: zh.orgLifecycle.danger.title });
     await user.click(within(zone).getByRole("button", { name: zh.orgLifecycle.delete.action }));
     const dialog = await screen.findByRole("dialog", { name: zh.orgLifecycle.delete.title });
+    expect(await within(dialog).findByText(/尚有 2 个云资源/)).toBeTruthy();
     await user.type(within(dialog).getByRole("textbox"), "acme");
     await user.click(within(dialog).getByRole("button", { name: zh.orgLifecycle.delete.confirm }));
     const alert = await within(dialog).findByRole("alert");

@@ -817,6 +817,16 @@ export const PLATFORM_EXCLUSIONS: readonly {
     reason:
       "The web's org switcher across the caller's orgs; an agent works in its conversation's org (orgs.current)",
   },
+  {
+    route: "GET /api/v1/orgs/:orgId/deletion-preview",
+    category: "human-only",
+    reason: "Owner consent to organization erasure",
+  },
+  {
+    route: "GET /api/v1/admin/audit/orphan-candidates",
+    category: "human-only",
+    reason: "Super admin manual investigation only, no agent use",
+  },
   { route: "DELETE /api/v1/orgs/:orgId", category: "human-only", reason: "Deletes the whole org" },
   {
     route: "POST /api/v1/orgs/:orgId/transfer",

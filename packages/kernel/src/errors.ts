@@ -58,6 +58,7 @@ export const ERROR_CODES = {
   "token.not_found": 404,
   "org.not_found": 404,
   "org.creation_disabled": 403,
+  "org.deletion_preview_changed": 409,
   "org.slug_taken": 409,
   "org.last_owner": 409,
   "org.owner_required": 403,

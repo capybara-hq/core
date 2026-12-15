@@ -12,8 +12,13 @@ const org = (orgId: string) => `/api/v1/orgs/${encodeURIComponent(orgId)}`;
 export const leaveOrg = (orgId: string) =>
   apiFetch<void>(`${org(orgId)}/leave`, { method: "POST" });
 
+export type DeletionPreview = { count: number; revision: string };
+export const getDeletionPreview = (orgId: string) =>
+  apiFetch<DeletionPreview>(`${org(orgId)}/deletion-preview`);
+
 /** Delete the organization (`org.delete`, owners only; a soft delete). */
-export const deleteOrg = (orgId: string) => apiFetch<void>(org(orgId), { method: "DELETE" });
+export const deleteOrg = ({ orgId, preview }: { orgId: string; preview: DeletionPreview }) =>
+  apiFetch<void>(org(orgId), { method: "DELETE", body: JSON.stringify(preview) });
 
 export type ServiceTokenRole = "guest" | "member" | "admin";
 export const SERVICE_TOKEN_ROLES = ["guest", "member", "admin"] as const;

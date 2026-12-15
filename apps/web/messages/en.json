@@ -5422,6 +5422,18 @@
       }
     },
     "audit": {
+      "orphans": {
+        "title": "Cloud resources to investigate",
+        "hint": "Records expire 30 days after abandonment. Use the marker to search the provider console. It cannot prove ownership.",
+        "empty": "No resources to investigate.",
+        "previous": "Previous",
+        "next": "Next",
+        "marker": "Search marker",
+        "deployment": "Deployment",
+        "engine": "Engine",
+        "generation": "Generation",
+        "role": "Resource role"
+      },
       "title": "Audit log",
       "description": "Platform-level actions, newest first. Pick an organization in the Organization filter to see the actions inside it.",
       "listLabel": "Platform actions",
@@ -7739,6 +7751,11 @@
       "title": "Danger zone"
     },
     "delete": {
+      "cloud": "Cleanup is unconfirmed for {count} cloud resources. Billable resources may remain in your own cloud account after the organization is deleted.",
+      "credentials": "An organization’s cloud credential may remain sealed solely for cleanup for up to 7 days or 20 consecutive failures, whichever comes first. Platform keys belong to the deployment. Resources that cannot be stopped by then are abandoned. Undeleted resources may retain content and incur charges.",
+      "candidates": "For a separate 30 days after abandonment, super admins can see the allocation UUID, provider, deployment and engine IDs, generation, resource role and creation time. The UUID can link to provider records.",
+      "unavailable": "Resource count unavailable. Close this dialog and try again.",
+      "changed": "Cloud resources changed. Review the new preview and enter the slug again.",
       "action": "Delete organization…",
       "item": "Delete organization",
       "hint": "Every member loses access to this organization; its agents, conversations and settings are no longer available.",

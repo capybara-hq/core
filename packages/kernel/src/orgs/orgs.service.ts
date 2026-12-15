@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { Inject, Injectable } from "@nestjs/common";
 import { type Selectable, sql } from "kysely";
 import { EFFECT_CANDIDATES_LOCK } from "../catalog/effect-work.js";
@@ -43,6 +43,7 @@ import { StorageService } from "../storage/storage.service.js";
 import { OrgLock } from "./org-lock.js";
 import type { OrgRole } from "./roles.js";
 
+export type DeletionPreview = { count: number; revision: string };
 export type Org = { id: string; slug: string; name: string; createdAt: Date };
 
 /** One org as the super admin's org pickers and names need it (`GET /admin/orgs/directory`). */
@@ -334,6 +335,31 @@ export class OrgsService {
     return toOrg(row);
   }
 
+  /** Detached account recovery can outlive its source allocation. Count their union once.
+   * The revision covers state changes as well as replacements, without returning identifiers. */
+  async deletionPreview(orgId: string, lock = false): Promise<DeletionPreview> {
+    const fence = lock ? sql`for update` : sql``;
+    const { rows } = await sql`
+      with allocations as (
+        select allocation_id,state from capybara.device_provider_allocations
+        where org_id=${orgId} and state <> 'retired' order by allocation_id ${fence}
+      ), intents as (
+        select allocation_id, phase, dispatched_at is not null as dispatched
+        from capybara.device_create_intents
+        where org_id=${orgId} and phase in ('pending','identified') order by allocation_id ${fence}
+      )
+      select allocation_id, state, phase, dispatched
+      from allocations full join intents using (allocation_id)
+      order by allocation_id
+    `.execute(this.db.db);
+    return {
+      count: rows.length,
+      revision: createHash("sha256")
+        .update(JSON.stringify([orgId, rows]))
+        .digest("hex"),
+    };
+  }
+
   /**
    * Soft delete (needs owner, decided live under the org lock): in the same transaction revokes
    * the org's service tokens, cancels its running eval runs and pending catalog requests, clears
@@ -344,8 +370,13 @@ export class OrgsService {
    * emits `org.deleted` (channel connections go with the org: the runtime's connection reads filter
    * deleted orgs).
    */
-  async softDelete(orgId: string, actor: Account, actorTokenId?: string): Promise<void> {
-    await this.softDeleteIn(orgId, actor, actorTokenId);
+  async softDelete(
+    orgId: string,
+    actor: Account,
+    actorTokenId?: string,
+    preview?: DeletionPreview,
+  ): Promise<void> {
+    await this.softDeleteIn(orgId, actor, actorTokenId, preview);
   }
 
   @Transactional()
@@ -353,6 +384,7 @@ export class OrgsService {
     orgId: string,
     actor: Account,
     actorTokenId: string | undefined,
+    preview?: DeletionPreview,
   ): Promise<void> {
     await this.xactLock.lock(EFFECT_CANDIDATES_LOCK);
     // the org admission lock exclusively before the org row (it waits for the run writes the fence admitted
@@ -362,6 +394,17 @@ export class OrgsService {
     await this.orgLock.precheck(orgId, actor.id, "org.delete");
     await this.orgLock.lockForRemoval(orgId);
     await this.orgLock.lockAndAuthorize(orgId, actor.id, "org.delete");
+    const current = await this.deletionPreview(orgId, true);
+    if (
+      preview === undefined
+        ? current.count !== 0
+        : preview.count !== current.count || preview.revision !== current.revision
+    ) {
+      throw new ApiError(
+        "org.deletion_preview_changed",
+        "Review the current cloud cleanup count and confirm deletion again.",
+      );
+    }
     await this.ceilings.lock({ orgId }, "org");
     await this.ceilings.publishLocked({ orgId }, "org");
     await this.db
