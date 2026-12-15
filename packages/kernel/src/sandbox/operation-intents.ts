@@ -27,6 +27,7 @@ import type { KernelDatabase, SandboxOperationIntentsTable } from "../db/kernel-
 import { bindExec, trackExec } from "../devices/grant-exec.js";
 import { PROJECT_CONFIRMATION_REQUIRED } from "../devices/project-confirmation.js";
 import { settleStop, tagStopTarget } from "../devices/stop-evidence.js";
+import { assertDeviceAvailable } from "../devices/withdrawal-fence.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { asPlatform } from "../infra/database/org-scope.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
@@ -534,10 +535,8 @@ export class SandboxOperationIntents {
         denied("Stable operation identity was reused with different input");
       return { row, fresh: false };
     }
-    const workDeadline =
-      current.owner && method !== "writeFile"
-        ? await bindExec(this.db.db, inserted, rules, current.workSource)
-        : undefined;
+    const ownerCommand = current.owner && method !== "writeFile";
+    if (ownerCommand) await bindExec(this.db.db, inserted, rules, current.workSource);
     if (method === "background") await this.bindBackgroundDispatch(inserted, i, start, current);
     await this.scheduleExpiry(inserted);
     await this.outbox.add({
@@ -550,7 +549,91 @@ export class SandboxOperationIntents {
     });
     signal.throwIfAborted();
     if (current.deadline <= Date.now()) denied("Operation admission deadline elapsed");
-    return { row: inserted, fresh: true, workDeadline };
+    return {
+      row: inserted,
+      fresh: true,
+      ...(ownerCommand && { authoritySource: current.workSource.authoritySource }),
+    };
+  }
+
+  /** Admission commits before provider I/O. A withdrawal may win that gap. Recheck
+   * the exact command and its original grant, never substitute a new auto decision. */
+  @Transactional({ propagation: "requires_new" })
+  async checkCommandDispatch(
+    ctx: SandboxUseContext,
+    i: OperationInvocation,
+    row: OperationIntent,
+    source: "auto" | "once",
+    signal: AbortSignal,
+  ) {
+    const current = await this.resolve(
+      ctx,
+      i,
+      row.method === "background" ? "backgroundStart" : "exec",
+      signal,
+    );
+    const { orgId, deviceId } = ctx;
+    await assertDeviceAvailable(this.db.db, orgId, deviceId);
+    const vector = authorityVectorFor(
+      await this.epochs.readLocked({ orgId, deviceId, rootConversationId: i.claim.rootId }),
+      true,
+    );
+    if (
+      !current.owner ||
+      !current.machine ||
+      current.machine !== row.instance_machine_id ||
+      current.workSource.authoritySource !== source ||
+      permissionScopeHash(vector) !== permissionScopeHash(row.epochs)
+    )
+      denied("Device authority changed before dispatch");
+    const live = await this.db
+      .selectFrom("sandbox_operation_intents as op")
+      .innerJoin("device_instances as instance", (j) =>
+        j
+          .onRef("instance.org_id", "=", "op.org_id")
+          .onRef("instance.device_id", "=", "op.device_id")
+          .onRef("instance.provider", "=", "op.provider"),
+      )
+      .select(["instance.handle", "instance.created_at"])
+      .where("op.org_id", "=", orgId)
+      .where("op.device_id", "=", deviceId)
+      .where("op.operation_id", "=", row.operation_id)
+      .where("op.state", "=", "dispatching")
+      .where("op.tag", "=", row.tag)
+      .where("op.execution_id", "=", i.claim.executionId)
+      .where("op.instance_id", "=", row.instance_id)
+      .where("op.instance_machine_id", "=", current.machine)
+      .where("instance.status", "=", "running")
+      .executeTakeFirst();
+    if (
+      !live?.handle ||
+      live.handle.id !== row.instance_id ||
+      live.created_at.getTime() !== row.instance_created_at?.getTime()
+    )
+      denied("The command or its instance was withdrawn before dispatch");
+    if (source === "auto") {
+      const grant = current.workSource.grant;
+      if (!grant) return denied("The automatic grant was withdrawn before dispatch");
+      const dependency = await this.db
+        .selectFrom("device_work_bindings as b")
+        .innerJoin("device_work_dependencies as d", (j) =>
+          j.onRef("d.org_id", "=", "b.org_id").onRef("d.binding_id", "=", "b.id"),
+        )
+        .select("b.id")
+        .where("b.org_id", "=", orgId)
+        .where("b.device_id", "=", deviceId)
+        .where("b.account_id", "=", ctx.actor.accountId)
+        .where("b.instance_id", "=", row.instance_id)
+        .where("b.machine_id", "=", current.machine)
+        .where("b.epoch", "=", grant.scope.epoch)
+        .where("b.tag", "=", row.tag)
+        .where("b.status", "=", "dispatching")
+        .where("d.authority_kind", "=", "delegation")
+        .where("d.authority_id", "=", grant.id)
+        .where("d.revision", "=", grant.revision)
+        .executeTakeFirst();
+      if (!dependency) denied("The automatic grant binding changed before dispatch");
+    }
   }
   private async bindBackgroundDispatch(
     r: OperationIntent,

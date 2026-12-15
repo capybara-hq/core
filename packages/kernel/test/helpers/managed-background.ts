@@ -58,7 +58,6 @@ export const managedCapabilities = {
     };
   },
   async lowerCeiling() {},
-  async refreshDeadline() {},
 };
 export const MANAGED_GENERATION = 1700000000000;
 export const MANAGED_PROVIDER = "@managed-consumer-test";

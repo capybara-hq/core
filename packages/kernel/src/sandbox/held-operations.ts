@@ -1,5 +1,4 @@
 import type {
-  Deadline,
   DeviceProvider,
   ExecActor,
   ExecRequest,
@@ -45,7 +44,7 @@ export interface ExecPresentation {
   deferHint: boolean;
 }
 type PresentExec = (result: ExecResult) => Promise<ExecPresentation>;
-type ExecArgs = Omit<ExecRequest, "background" | "rules" | "tag" | "actor" | "deadline"> & {
+type ExecArgs = Omit<ExecRequest, "background" | "rules" | "tag" | "actor" | "authoritySource"> & {
   signal: AbortSignal;
   present?: PresentExec;
 };
@@ -68,7 +67,12 @@ export type HeldProvider = Pick<DeviceProvider, "list" | "scan"> & {
 };
 export type NativeMethod = "exec" | "readFile" | "writeFile" | "stat" | "list" | "scan";
 export type OperationMethod = NativeMethod | "backgroundStart";
-type Admission = { rules: OperationRules; actor: ExecActor; tag: string; deadline?: Deadline };
+type Admission = {
+  rules: OperationRules;
+  actor: ExecActor;
+  tag: string;
+  authoritySource?: "auto" | "once";
+};
 export type OperationDispatch = <T>(
   method: OperationMethod,
   input: unknown,
@@ -77,7 +81,7 @@ export type OperationDispatch = <T>(
   present?: PresentExec,
 ) => Promise<T>;
 
-/** Callers never supply an actor, deadline, execution tag, or a wider set of rules. */
+/** Callers never supply an actor, authority source, execution tag, or a wider set of rules. */
 export function createHeldOperations(
   provider: DeviceProvider,
   handle: SandboxHandle,

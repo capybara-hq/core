@@ -480,7 +480,6 @@ async function grantNarrowDelegation(s: Scene, d: LocalDevice, conversationId: s
       ceilingRevision: 1,
       expectedRevision: 0,
       conversationId,
-      expiresAt: Date.now() + 3600000,
       kinds: [],
     },
   });
@@ -522,7 +521,12 @@ type Crossing = keyof ReturnType<typeof CROSSINGS>;
 const KINDS: Crossing[] = ["directory", "outside-sandbox", "sensitive"];
 
 /** Checks what the device ran for `crossing`: once, with the sandbox (or outside it, escalated). */
-function expectRanOnce(d: LocalDevice, crossing: Crossing, tag: string): void {
+function expectRanOnce(
+  d: LocalDevice,
+  crossing: Crossing,
+  tag: string,
+  source: "auto" | "once" = "once",
+): void {
   const command = (CROSSINGS(tag)[crossing].input as { command?: string }).command;
   if (crossing === "directory") {
     const writes = d
@@ -544,6 +548,8 @@ function expectRanOnce(d: LocalDevice, crossing: Crossing, tag: string): void {
   if (crossing === "outside-sandbox") expect(rules.outsideSandbox).toBe(true);
   else expect(rules).not.toHaveProperty("outsideSandbox");
   expect(exec.args).not.toHaveProperty("scope");
+  expect(exec.args).toHaveProperty("authoritySource", source);
+  expect(exec.args).not.toHaveProperty("deadline");
 }
 
 describe("profile × crossing on a dial-in device: approvals through replica B, runs on replica A", () => {
@@ -591,7 +597,12 @@ describe("profile × crossing on a dial-in device: approvals through replica B, 
         });
       }
       expect(r.payload.isError, r.payload.content).toBe(false);
-      expectRanOnce(d, kind, profile);
+      expectRanOnce(
+        d,
+        kind,
+        profile,
+        kind === "sensitive" && profile !== "request-approval" ? "auto" : "once",
+      );
     }
 
     const grants = await grantsOf(conv);
@@ -624,6 +635,23 @@ describe("profile × crossing on a dial-in device: approvals through replica B, 
   });
   it("Full access: widening asks the person while the sensitive command keeps its profile", async () => {
     await matrix("full-access");
+  });
+
+  it("keeps the owner’s one-time decision when the review model asks about a sensitive command", async () => {
+    const s = await scene();
+    const d = await localDevice(s, { network: "open" });
+    const conv = await conversation(s, d.deviceId);
+    await call(s, conv, "Bash", { command: "echo bound", description: "Bind" }, 1);
+    await grantNarrowDelegation(s, d, conv);
+    await setProfile(s, conv, "approve-for-me");
+    reviewModelAnswers("ask");
+    const { input } = CROSSINGS("person").sensitive;
+    await postMessage(ownerA, s.orgId, conv, `tool:Bash:${JSON.stringify(input)}`);
+    const ask = await pendingAsk(conv);
+    const result = await approveThrough(s, conv, ask.id, 2);
+    expect(result.payload.isError, result.payload.content).toBe(false);
+    expect(result.payload.review).toMatchObject({ by: "person" });
+    expectRanOnce(d, "sensitive", "person", "once");
   });
 
   it("Full access: an escalation carrying credential consent still asks the owner", async () => {
@@ -754,6 +782,15 @@ describe("org ceilings leave a device with an owner alone", () => {
       3,
     );
     expect(sibling.payload.isError, sibling.payload.content).toBe(false);
+    const starts = d.reqs("backgroundStart");
+    expect(starts.find((x) => commandOf(x) === "sleep 301")?.args).toHaveProperty(
+      "authoritySource",
+      "once",
+    );
+    expect(starts.find((x) => commandOf(x) === "sleep 302")?.args).toHaveProperty(
+      "authoritySource",
+      "auto",
+    );
     const outside = await runningTask(conv, "sleep 301");
     const inside = await runningTask(conv, "sleep 302");
 
@@ -767,6 +804,8 @@ describe("org ceilings leave a device with an owner alone", () => {
     expect(next.payload.isError, next.payload.content).toBe(false);
     const exec = d.reqs("exec").find((x) => commandOf(x) === "echo after") as KernelReq;
     expect(exec.args).not.toHaveProperty("scope");
+    expect(exec.args).toHaveProperty("authoritySource", "auto");
+    expect(exec.args).not.toHaveProperty("deadline");
     expect(rulesOf(exec)).toMatchObject({ privateHosts: [], publicNetwork: "open" });
     // widening the org again (a reset of Full consent for devices without an owner) and the
     // platform's network ceiling and default moving both ways leave its Full access as it is

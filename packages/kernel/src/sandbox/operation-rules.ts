@@ -51,8 +51,7 @@ export interface OwnerWriteFacts {
   deviceId: string;
   place: WorkingPlace;
   /** The root conversation's approved directories on the device (`conversation_device_directories`). */
-  directories: readonly { path: string; expiresAt: Date }[];
-  now: Date;
+  directories: readonly { path: string }[];
 }
 
 /** An absolute, normalized path the rules may carry (`parseOperationRules` refuses the rest). */
@@ -119,7 +118,7 @@ export function ownerRootRefusal(
  * - a conversation without a project (free mode): only the device's workspace
  *   (`~/.capybara/workspace/<deviceId>` on the machine, as the device reports it); the rest of
  *   the home is asked for like any other directory;
- * - in both, the conversation's approved directories until they expire.
+ * - in both, the conversation's approved directories until withdrawal.
  *
  * Temporary files are the machine's own rule. A root the machine always refuses (system
  * directories, secrets, protected paths, `/`, an ancestor of the home: {@link ownerRootRefusal})
@@ -134,10 +133,7 @@ export function ownerWriteRoots(f: OwnerWriteFacts): string[] {
     f.place.projectRoot === f.place.workingRoot
       ? [f.place.workingRoot, f.place.workspace]
       : [f.place.workspace];
-  const approved = f.directories
-    .filter((d) => d.expiresAt.getTime() > f.now.getTime())
-    .map((d) => d.path)
-    .sort(permissionCodePointCompare);
+  const approved = f.directories.map((d) => d.path).sort(permissionCodePointCompare);
   const home = f.place.home;
   const roots: string[] = [];
   for (const root of [...base, ...approved]) {
@@ -261,9 +257,8 @@ export class OperationRulesService {
       );
     assertAuthorityHeld("device", deviceId);
     assertAuthorityHeld("root", rootConversationId);
-    const now = new Date();
     const [directories, remembered, run, root] = await Promise.all([
-      liveConversationDirectories(this.db.db, { orgId, rootConversationId, deviceId, now }),
+      liveConversationDirectories(this.db.db, { orgId, rootConversationId, deviceId }),
       this.db
         .selectFrom("device_private_hosts")
         .select(["host", "granted_by"])
@@ -297,7 +292,6 @@ export class OperationRulesService {
           (!blocked || (!withinDirectory(d.path, blocked) && !withinDirectory(blocked, d.path))) &&
           (!unattended || delegation?.scope.directories.includes(d.path)),
       ),
-      now,
       remembered: unattended
         ? []
         : remembered.filter((r) => r.granted_by === root.account_id).map((r) => r.host),
