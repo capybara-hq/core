@@ -5627,6 +5627,8 @@
         "connectorToolsDrifted": "Found changed connector tools",
         "connectorToolsRefreshed": "Refreshed a connector's tools",
         "connectorUpdated": "Updated a connector",
+        "deviceCloudErasure": "Recorded a cloud device cleanup outcome",
+        "deviceCloudErasureAbandonment": "Abandoned cloud device cleanup",
         "deviceCommandAllowed": "Allowed a command",
         "deviceCommandDenied": "Denied a command",
         "deviceCreated": "Created a device",
