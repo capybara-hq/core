@@ -1,5 +1,27 @@
 # @capybara-hq/capybara
 
+## 0.1.0-rc.219
+
+### Patch Changes
+
+- cc1e8a6: Keep owner device grants and conversation directories active until withdrawn. Require device protocol 10 and drain outstanding stops before new dispatch. Drain timed grants before upgrading the kernel.
+  
+  **Do not deploy these images.** They still pin the protocol 9 provider `device-local` 0.1.0-rc.31. This release carries the protocol 10 SDK. Deploy only the following release that pins the matching protocol 10 providers.
+- Updated dependencies [9e00611]
+- Updated dependencies [d3d81ca]
+- Updated dependencies [cc1e8a6]
+- Updated dependencies [c219937]
+- Updated dependencies [37bf94e]
+- Updated dependencies [566ccc2]
+- Updated dependencies [5728ea9]
+- Updated dependencies [8f0a19b]
+- Updated dependencies [280b42c]
+- Updated dependencies [83f61b7]
+- Updated dependencies [01dba97]
+- Updated dependencies [0626fa2]
+- Updated dependencies [3b1ae83]
+  - @capybara-hq/kernel@0.1.0-rc.190
+
 ## 0.1.0-rc.218
 
 ### Patch Changes
