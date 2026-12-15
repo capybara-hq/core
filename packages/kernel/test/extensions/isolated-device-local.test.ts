@@ -828,6 +828,38 @@ it.each([
     call.dispose();
   }
 });
+it.each(["answer", "launch"])(
+  "only accepts pre-dispatch cancellation for an admitted answer (%s)",
+  async (kind) => {
+    const action =
+      kind === "answer"
+        ? { kind, turnId: "m7", requestId: "q7", optionId: "yes", decision: "allow", route: "web" }
+        : admission.action;
+    const { call, options } = setup(
+      "serviceRequest",
+      { ...service, name: tree.service, admission: { ...admission, initiator: "person", action } },
+      26,
+      () => ({
+        type: "res",
+        id: "r26",
+        body: {
+          ok: false,
+          error: { kind: "answer_not_sent", message: "The answer was cancelled before dispatch." },
+        },
+      }),
+    );
+    try {
+      const t = prepareLocal(call, options);
+      const sent = t.dispatch(call, t.step);
+      if (kind === "answer")
+        await expect(sent).resolves.toMatchObject({ ok: false, error: { kind: "notSent" } });
+      else await expect(sent).rejects.toBeDefined();
+    } finally {
+      call.dispose();
+    }
+  },
+);
+
 it("correlates host consent refusal to the exact reviewed service and digest", async () => {
   const error = {
     kind: "consent_needed",

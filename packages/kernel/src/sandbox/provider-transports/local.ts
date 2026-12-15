@@ -61,6 +61,14 @@ function refuse(): never {
   throw new IsolatedRpcError("refused");
 }
 
+const unsentAnswer = z.strictObject({
+  ok: z.literal(false),
+  error: z.strictObject({
+    kind: z.literal("answer_not_sent"),
+    message: z.literal("The answer was cancelled before dispatch."),
+  }),
+});
+
 const consentFailure = z.strictObject({
   ok: z.literal(false),
   error: z.strictObject({
@@ -76,9 +84,13 @@ function machineFailure(
   c: DeviceCall,
   error:
     | Extract<DeviceResponseBody, { ok: false }>["error"]
+    | z.infer<typeof unsentAnswer>["error"]
     | z.infer<typeof consentFailure>["error"],
 ): DeviceFailure {
   switch (error.kind) {
+    case "answer_not_sent":
+      if (c.method !== "serviceRequest" || c.args.admission?.action.kind !== "answer") refuse();
+      return encodeDeviceBrokerError(new sdk.DeviceRequestNotSentError(error.message));
     case "consent_needed":
       if (
         c.method !== "ensureService" ||
@@ -176,6 +188,8 @@ function pin(source: LocalGateway) {
     }
     const res = sdk.parseDialInMachineFrame(deviceJson(reply, maxFrameBytes), maxFrameBytes);
     if (frame.type !== "req" || res.type !== "res" || res.id !== frame.id) refuse();
+    const cancelled = unsentAnswer.safeParse(res.body);
+    if (cancelled.success) return cancelled.data;
     const consent = consentFailure.safeParse(res.body);
     return consent.success ? consent.data : parseDeviceFrame(res.body, "res");
   }
