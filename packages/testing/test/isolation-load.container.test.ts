@@ -34,6 +34,7 @@ import { IsolatedLanes } from "../../kernel/src/extensions/isolated/lanes.js";
 import { fakeExtensionDir, packFixture } from "../src/fixtures.js";
 import { startArm } from "../src/isolation-load/arm.js";
 import { runCapacity } from "../src/isolation-load/capacity.js";
+import * as channels from "../src/isolation-load/channel-windows.js";
 import type { Sample } from "../src/isolation-load/driver.js";
 import {
   dockerUnavailable,
@@ -1263,6 +1264,15 @@ describe.skipIf(docker !== null)(
     it.each([1, 2, 3])(
       "drives the control arm with %i separate replica processes",
       async (replicas) => {
+        // Model a delayed timer wake without sleeping or altering the replica clocks.
+        const replay = channels.replayChannel;
+        const spy = vi
+          .spyOn(channels, "replayChannel")
+          .mockImplementation((batch, plan, now, active, send) => {
+            if (plan.phase !== "steady-a") return replay(batch, plan, now, active, send);
+            const start = now();
+            return replay(batch, plan, () => now() + (now() - start > 1 ? 125 : 0), active, send);
+          });
         const dir = await outDir();
         const { report, broken } = await runSmoke({
           profile: { ...ciProfile, replicas: [replicas] },
@@ -1272,6 +1282,15 @@ describe.skipIf(docker !== null)(
           diagnostics: replicas === 2,
           ...SMOKE,
         });
+        spy.mockRestore();
+        console.log(
+          report.arms.control?.channel.windows.map((w) => [
+            w.phase,
+            w.scheduled,
+            w.issued,
+            w.maxLagMs,
+          ]),
+        );
         expect(broken).toBeUndefined();
         expect(report.upstreamMode).toBe(replicas === 2 ? "split" : "shared");
         expectShape(report, replicas);
