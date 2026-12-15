@@ -21,6 +21,7 @@ import {
   type ServiceAdmission,
 } from "@capybara-hq/plugin-sdk";
 import { afterEach, expect, it, vi } from "vitest";
+import * as bootIdentity from "../src/boot-id.js";
 import { connectionDir } from "../src/connections.js";
 import { CONSENT_FILE, ConsentStore, validHostPath } from "../src/consent/consent-store.js";
 import { deviceSandboxHome, osRoots } from "../src/exec/shared.js";
@@ -1875,7 +1876,9 @@ function publisher(supervisor: ServiceSupervisor) {
 const markerPath = (dir: string) => join(dir, SERVICE_DISPATCH_GENERATION_FILE);
 
 it("publishes the same dispatch generation in both host directories and fences both on disconnect", async () => {
-  const f = await fixture({ watch: false });
+  vi.spyOn(bootIdentity, "currentBootId").mockReturnValue(hostStop.machineId);
+  const warn = vi.fn();
+  const f = await fixture({ watch: false, warn });
   allow(f.consent);
   const publish = publisher(f.supervisor);
   const dirs = [
@@ -1902,6 +1905,7 @@ it("publishes the same dispatch generation in both host directories and fences b
   next.abort();
   for (const path of markers) expect(() => readFileSync(path)).toThrow(/ENOENT/);
   expect(f.host.stopped).toBe(0);
+  expect(warn).not.toHaveBeenCalled();
 });
 
 it("sweeps stale dispatch markers on startup without following service directory symlinks", async () => {
@@ -1917,27 +1921,83 @@ it("sweeps stale dispatch markers on startup without following service directory
   expect(readFileSync(markerPath(f.root), "utf8")).toBe("outside");
 });
 
-it.each(["rotate", "stop"])(
+it.each([
+  ["stopAll", false],
+  ["stopHosts", false],
+  ["stopHosts", true],
+] as const)(
+  "%s reports dispatch invalidation failure once without a second cleanup (throwing logger: %s)",
+  async (method, throws) => {
+    vi.spyOn(bootIdentity, "currentBootId").mockReturnValue(hostStop.machineId);
+    const warn = vi.fn(() => {
+      if (throws) throw Error("log unavailable");
+    });
+    const f = await fixture({ watch: false, warn });
+    allow(f.consent);
+    expect(await serveServiceOp(f.supervisor, hostEnsure(), signal())).toMatchObject({ ok: true });
+    const dir = join(f.deviceDir, "svc-host", KEY);
+    const connection = new AbortController();
+    const id = publisher(f.supervisor)(dir, connection.signal);
+    const all = vi.spyOn(f.supervisor, "stopAll");
+    const hosts = vi.spyOn(f.supervisor, "stopHosts");
+    // Fail the marker's parent check before a later discard sees an empty generation.
+    const stat = vi.spyOn(fs, "lstatSync").mockImplementationOnce(() => {
+      throw Error("simulated filesystem failure");
+    });
+    try {
+      const stopping =
+        method === "stopAll"
+          ? f.supervisor.stopAll({ includeHost: true, signal: signal() })
+          : f.supervisor.stopHosts(signal());
+      connection.abort();
+      await stopping;
+      expect(stat.mock.calls[0]?.[0]).toBe(join(f.deviceDir, "svc-host"));
+    } finally {
+      stat.mockRestore();
+    }
+    expect(readFileSync(markerPath(dir), "utf8")).toBe(id);
+    expect(all).toHaveBeenCalledTimes(method === "stopAll" ? 1 : 0);
+    expect(hosts).toHaveBeenCalledTimes(method === "stopHosts" ? 1 : 0);
+    expect(f.host.stopped).toBe(1);
+    expect(warn).toHaveBeenCalledExactlyOnceWith(
+      expect.stringMatching(/cannot invalidate.*dispatch/i),
+    );
+  },
+);
+
+it.each(["rotate", "stop", "throw first", "throw stopped", "throw pending"])(
   "tries atomic invalidation before stopping hosts when unlink and truncate fail (%s)",
   async (mode) => {
-    const warn = vi.fn();
+    vi.spyOn(bootIdentity, "currentBootId").mockReturnValue(hostStop.machineId);
+    const pending = mode === "throw pending";
+    const throwAt = mode === "throw first" ? 1 : mode === "throw stopped" || pending ? 2 : 0;
+    let calls = 0;
+    const warn = vi.fn(() => {
+      if (++calls === throwAt) throw Error("log unavailable");
+    });
     const f = await fixture({ watch: false, warn });
     allow(f.consent);
     expect(await serveServiceOp(f.supervisor, hostEnsure(), signal())).toMatchObject({ ok: true });
     const dir = join(f.deviceDir, "svc-host", KEY);
     const path = markerPath(dir);
     const first = new AbortController();
+    const hosts = vi.spyOn(f.supervisor, "stopHosts");
     const id = publisher(f.supervisor)(dir, first.signal);
     const store = new Placements(f.deviceDir);
     const tree = { service: KEY, placementId: "p", treeId: "held" };
     store.reserve(tree);
+    if (pending) {
+      vi.spyOn(f.supervisor as unknown as { dial(): Promise<never> }, "dial").mockRejectedValueOnce(
+        Error("dial failed"),
+      );
+    }
     const fail = () => {
       throw Error("simulated filesystem failure");
     };
     const unlink = vi.spyOn(fs, "rmSync").mockImplementationOnce(fail);
     const open = vi.spyOn(fs, "openSync").mockImplementationOnce(fail);
     const rename = vi.spyOn(fs, "renameSync");
-    if (mode === "stop") rename.mockImplementationOnce(fail);
+    if (mode !== "rotate") rename.mockImplementationOnce(fail);
     try {
       first.abort();
       expect(rename).toHaveBeenCalled();
@@ -1951,14 +2011,29 @@ it.each(["rotate", "stop"])(
       expect(replacement).toMatch(/^[a-f0-9-]{36}$/);
       expect(replacement).not.toBe(id);
       expect(store.read(KEY)?.pending).toEqual([tree.treeId]);
+      expect(hosts).not.toHaveBeenCalled();
+      expect(warn).not.toHaveBeenCalled();
       expect(f.host.stopped).toBe(0);
       expect(f.supervisor.status(KEY).state).toBe("running");
     } else {
+      expect(hosts).toHaveBeenCalledOnce();
       await vi.waitFor(() =>
-        expect(warn).toHaveBeenCalledWith(expect.stringMatching(/host services stopped/i)),
+        expect(warn).toHaveBeenCalledWith(
+          expect.stringMatching(
+            pending ? /host service cleanup pending/i : /host services stopped/i,
+          ),
+        ),
+      );
+      expect(hosts).toHaveBeenCalledOnce();
+      expect(warn).toHaveBeenCalledTimes(2);
+      expect(warn).toHaveBeenNthCalledWith(
+        1,
+        expect.stringMatching(/cannot invalidate.*dispatch/i),
       );
       expect(f.host.stopped).toBe(1);
-      expect(store.read(KEY)?.stopped).toEqual([tree.treeId]);
+      expect(store.read(KEY)?.stopped).toEqual(pending ? [] : [tree.treeId]);
+      expect(store.read(KEY)?.pending).toEqual(pending ? [tree.treeId] : []);
+      if (pending) store.settled(tree);
     }
   },
 );

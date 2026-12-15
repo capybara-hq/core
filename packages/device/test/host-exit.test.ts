@@ -171,7 +171,17 @@ async function fixture(
           }),
           loginEnv: async () => ({}),
           ...(onSpawn && { onSpawn }),
-          ...(failure === "withdraw" && { onSpawn: () => consent.set("hostServices", false) }),
+          ...(failure === "withdraw" && {
+            onSpawn: (child: ChildProcess) => {
+              // The gate never releases this entry, so it cannot spawn descendants.
+              // Keep both real PIDs visible through restart without unrelated /proc churn.
+              if (process.platform === "linux") {
+                visiblePids.add(String(process.pid));
+                visiblePids.add(String(child.pid));
+              }
+              consent.set("hostServices", false);
+            },
+          }),
           ...(failure === "ambiguous" && {
             onSpawn: (c: ChildProcess) => {
               const pipe = c.stdio[3] as Writable;
