@@ -921,8 +921,18 @@ describe("databases", () => {
       const handles = databaseHandles(db, createLogger("error"));
       const store = new ExtensionRevisionGrants(handles.db, handles.txHost, NO_OUTBOX);
       const rev = revision("cutover", "1.0.0");
-      const recorded = await store.record(grant(rev, { approvedBy: null }));
-      await store.promote(rev);
+      // Seed the historical schema directly. Today's writer needs the 0281 withdrawal fence.
+      await sql`INSERT INTO capybara.extension_revision_grants
+          (plugin, version, sha512, generation, keys, purposes, purposes_digest, review_hash,
+           approval_scope, source, authority, publisher_evidence)
+        VALUES ('cutover', '1.0.0', ${rev.sha512}, 1, '[]', '[]', ${purposesDigest([])},
+          'review', 'all', 'review', 'super_admin', 'none')`.execute(db);
+      await sql`UPDATE capybara.extension_installs SET approved_version = '1.0.0',
+        approved_sha512 = ${rev.sha512}, approved_generation = 1 WHERE name = 'cutover'`.execute(
+        db,
+      );
+      const recorded = await store.live(rev);
+      if (!recorded) throw new Error("Historical grant missing");
       await sql`INSERT INTO capybara.extension_replica_isolation (replica_id, state, shadow)
         VALUES ('replica-a', 'not_configured', '[
           {"plugin":"cutover","version":"1.0.0","would":"in_process","legacy":"trusted","diverges":false},
