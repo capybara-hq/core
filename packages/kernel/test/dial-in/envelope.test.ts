@@ -300,3 +300,10 @@ describe("isolated queue v1", () => {
       expect(() => encodeIsolated({ ...item, pin: { ...pin, ...override } })).toThrow();
   });
 });
+
+import { dispatchPair } from "../../src/dial-in/envelope.js";
+
+it("preserves the absent join and numeric revision byte positions", () => {
+  expect(Buffer.from(dispatchPair(null, 7))).toEqual(Buffer.from("[null,7]"));
+  expect(Buffer.from(dispatchPair(13, 7))).toEqual(Buffer.from("[13,7]"));
+});

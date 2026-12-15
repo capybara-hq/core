@@ -29,9 +29,11 @@ import { Inject, Injectable } from "@nestjs/common";
 import type { Redis } from "ioredis";
 import type { DeviceProviderOffNotice } from "../device-access/host-service-stop.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
+import type { KernelDb } from "../infra/database/kernel-db.js";
 import { asPlatform, withOrgScope, withoutOrgScope } from "../infra/database/org-scope.js";
 import { type LeaseHandle, LockService } from "../infra/lock/lock.service.js";
 import { KERNEL_BUS, KERNEL_LOGGER, REDIS } from "../infra/tokens.js";
+import type { KernelIsolationTestSeams } from "../lifecycle/tokens.js";
 import type { KernelLogger } from "../log.js";
 import { ServiceNetworks } from "../sandbox/service-networks.js";
 import { DialInAccess } from "./access.js";
@@ -64,7 +66,7 @@ import {
 } from "./keys.js";
 import { MachineConsents } from "./machine-consent.js";
 import { DialInMachines, type MachineIdentity, type MachineRevokedMessage } from "./machines.js";
-import { LIST_TTL_MARGIN_MS } from "./relay.js";
+import { LIST_TTL_MARGIN_MS, requireDeviceFixture } from "./relay.js";
 import { DEVICES_STOP_MS } from "./stop-budget.js";
 import { DialInStreams, isStreamFrame, STREAM_OPEN_TIMEOUT_MS } from "./streams.js";
 
@@ -279,6 +281,7 @@ type State = "hello" | "claiming" | "holding" | "closed";
  * it forwarded) is the socket's own and lives exactly as long as the socket.
  */
 class DeviceConnection {
+  private readonly fixture: { db: KernelDb; signal: AbortSignal } | undefined;
   readonly token = randomUUID();
   state: State = "hello";
   private lease: LeaseHandle | undefined;
@@ -324,6 +327,10 @@ class DeviceConnection {
     /** The device's provider when the route admitted it (a device keeps its provider for life). */
     readonly provider: string,
   ) {
+    this.fixture =
+      protocol === DEVICE_DIAL_IN_PROTOCOL && provider === "device-local"
+        ? gw.isolatedFixture?.()
+        : undefined;
     this.streams = new DialInStreams(
       identity.deviceId,
       {
@@ -595,6 +602,7 @@ class DeviceConnection {
         machineId: this.identity.machineId,
         maxFrameBytes: this.effectiveCap,
         ...(this.draining && { draining: true }),
+        ...(this.fixture && !this.fixture.signal.aborted && { isolatedV1: true }),
         ...(this.programRunId !== undefined && { programRunId: this.programRunId }),
       }),
       "PX",
@@ -1673,6 +1681,24 @@ export type DialInAdmission =
  */
 @Injectable()
 export class DialInGateway {
+  private installation: { db: KernelDb; signal: AbortSignal } | undefined;
+  isolatedFixture() {
+    return this.installation;
+  }
+  installIsolatedForTest(db: KernelDb, options: KernelIsolationTestSeams) {
+    requireDeviceFixture(db, options);
+    if (this.installation) throw new Error("Fixture already installed");
+    const controller = new AbortController();
+    const fixture = { db, signal: controller.signal };
+    this.installation = fixture;
+    return {
+      dispose: () => {
+        controller.abort();
+        if (this.installation === fixture) this.installation = undefined;
+      },
+    };
+  }
+
   /** This replica's open connections (the sockets cannot live anywhere else). */
   private readonly connections = new Set<DeviceConnection>();
   private readonly closing = new Set<Promise<void>>();

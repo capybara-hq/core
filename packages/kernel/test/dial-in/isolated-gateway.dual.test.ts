@@ -104,6 +104,8 @@ beforeAll(async () => {
   await noConsumers();
 });
 afterEach(async () => {
+  for (const dispose of releases) dispose();
+  releases.clear();
   for (const ws of sockets) ws.terminate();
   sockets.clear();
   await flush();
@@ -377,3 +379,288 @@ it("accounts for the original and connected jobs for both pending heads", async 
   expect((await machine(m)).pending_ceiling_reductions).toEqual([one.pair, two.pair]);
   await noConsumers();
 });
+
+async function bytes(
+  m: Enrollment,
+  expected: string,
+  sender: ReturnType<typeof install>["caller"],
+) {
+  const machines = a.app.get(DialInMachines);
+  return withOrgScope(orgId, async () => {
+    const who = { ...m.who, machineId: m.machineId };
+    const bound = await sender.capture(m.who.deviceId, "lowerCeiling", 5000);
+    expect(Buffer.from(bound.dispatchGeneration)).toEqual(Buffer.from(expected));
+    bound.dispose();
+    await expect(bound.check()).rejects.toThrow();
+    for (const draining of [true, false]) {
+      const actual = await machines.dispatchGeneration(who, m.credential, true, draining);
+      expect(Buffer.from(actual ?? "")).toEqual(Buffer.from(expected));
+      expect(await machines.dispatchGeneration(who, m.credential, false, draining)).toBeUndefined();
+    }
+  });
+}
+
+it("preserves the authenticated generation pair at the pending head", async () => {
+  install(a);
+  const { caller } = install(b);
+  retention = true;
+  const m = await enroll();
+  await connect(a, m);
+  await lower(m, { outsideSandbox: false });
+  await advance(m);
+  const authority = async () =>
+    db
+      .selectFrom("permission_authority_epochs")
+      .select("revision")
+      .where("kind", "=", "device")
+      .where("id", "=", m.who.deviceId)
+      .executeTakeFirst();
+  expect(await authority()).toEqual({ revision: 3 });
+  await bytes(m, "[3,2]", caller);
+  await lower(m, { hostServices: false });
+  expect(await authority()).toEqual({ revision: 4 });
+  await bytes(m, "[4,3]", caller);
+});
+
+import { DialInGateway } from "../../src/dial-in/gateway.js";
+import { deviceLeaseKey, deviceTransportKey } from "../../src/dial-in/keys.js";
+import { KERNEL_ISOLATION_TEST_SEAMS } from "../../src/lifecycle/tokens.js";
+import { PermissionCeilingWrites } from "../../src/sandbox/permission-ceiling-writes.js";
+
+const optIn = {
+  [KERNEL_ISOLATION_TEST_SEAMS]: {
+    admission: { "device-local": { deviceProviderFixture: true as const } },
+  },
+};
+const releases = new Set<() => void>();
+function install(k: TestKernel) {
+  const holder = k.app.get(DialInGateway).installIsolatedForTest(k.app.get(KernelDb), optIn);
+  releases.add(holder.dispose);
+  const caller = k.app.get(DialInRelay).installIsolatedForTest(k.app.get(KernelDb), optIn);
+  releases.add(caller.dispose);
+  return { holder, caller };
+}
+async function advance(m: Enrollment) {
+  return withOrgScope(orgId, () =>
+    b.app.get(TransactionHost).run(async () => {
+      const writes = b.app.get(PermissionCeilingWrites);
+      await writes.lock(m.who, "device");
+      await writes.publishLocked(m.who, "device", false);
+    }),
+  );
+}
+it("requires the named test admission on both instances and refuses a disabled holder", async () => {
+  const gateway = a.app.get(DialInGateway);
+  for (const service of [gateway, b.app.get(DialInRelay)]) {
+    for (const options of [
+      {},
+      { [KERNEL_ISOLATION_TEST_SEAMS]: {} },
+      {
+        [KERNEL_ISOLATION_TEST_SEAMS]: {
+          admission: { other: { deviceProviderFixture: true as const } },
+        },
+      },
+      { [KERNEL_ISOLATION_TEST_SEAMS]: { admission: { "device-local": {} } } },
+    ])
+      expect(() => service.installIsolatedForTest(a.app.get(KernelDb), options)).toThrow();
+  }
+  const { caller } = install(b);
+  const m = await enroll();
+  retention = true;
+  const calls = vi.spyOn(gateway.redis, "eval");
+  await connect(a, m);
+  const token = await gateway.redis.get(deviceLeaseKey(m.who.deviceId));
+  const publication = await gateway.redis.get(deviceTransportKey(m.who.deviceId, token!));
+  expect(JSON.parse(publication!)).not.toHaveProperty("isolatedV1");
+  await lower(m);
+  await expect(
+    withOrgScope(orgId, () => caller.capture(m.who.deviceId, "lowerCeiling", 4000)),
+  ).rejects.toThrow();
+  expect(calls.mock.calls.some(([s]) => String(s).includes("isolated:take"))).toBe(false);
+});
+
+import { isolatedKeys } from "../../src/dial-in/envelope.js";
+import { deviceReqKey } from "../../src/dial-in/keys.js";
+import { isDeviceRequestNotSent } from "../../src/dial-in/relay.js";
+
+const scoped = <T>(fn: () => Promise<T>) => withOrgScope(orgId, fn);
+async function setup(change?: Parameters<typeof lower>[1]) {
+  retention = true;
+  const holder = install(a).holder;
+  const caller = install(b).caller;
+  const m = await enroll();
+  const socket = await connect(a, m);
+  const debt = await lower(m, change);
+  const deviceId = m.who.deviceId;
+  const keys = isolatedKeys(deviceId, socket.ready.connectionId);
+  const cache = a.app.get(DialInGateway).redis;
+  const capture = (ms = 10000) => scoped(() => caller.capture(deviceId, "lowerCeiling", ms));
+  return { holder, caller, m, socket, debt, deviceId, keys, cache, capture };
+}
+type Captured = Awaited<ReturnType<Awaited<ReturnType<typeof setup>>["capture"]>>;
+function transmit(call: Captured, timeout = 10000, change: Record<string, unknown> = {}) {
+  const g = call.gateway;
+  const frame = {
+    type: "req",
+    id: g.requestId(),
+    deadlineMs: timeout,
+    body: { op: "lowerCeiling", args: call.lower },
+  };
+  return scoped(() =>
+    g.send(
+      JSON.stringify({
+        deviceId: g.deviceId,
+        expectedConnectionId: g.connectionId,
+        maxFrameBytes: g.maxFrameBytes,
+        frame,
+        ...change,
+      }),
+      call.signal,
+    ),
+  ).catch((error: unknown) => error);
+}
+
+// Pause outside Redis. Every command reaches the original client with the original arguments.
+function barrier(k: TestKernel, name: string, after = false) {
+  const hit = gate(),
+    resume = gate();
+  releases.add(resume.open);
+  const redis = k.app.get(DialInGateway).redis;
+  const actual = redis.eval.bind(redis);
+  let armed = true;
+  const hook = vi.spyOn(redis, "eval");
+  hook.mockImplementation((async (...args: Parameters<typeof actual>) => {
+    if (!armed || !String(args[0]).includes("isolated:" + name)) return actual(...args);
+    armed = false;
+    if (after) {
+      const answer = await actual(...args);
+      hit.open();
+      await resume.promise;
+      return answer;
+    }
+    hit.open();
+    await resume.promise;
+    return actual(...args);
+  }) as typeof actual);
+  return { hit: hit.promise, release: resume.open };
+}
+
+it("requires org, live installation, the original holder and the exact wrapper", async () => {
+  const { capture, caller, cache, keys, deviceId } = await setup();
+  await expect(caller.capture(deviceId, "lowerCeiling", 5000)).rejects.toThrow();
+  const another = await createOrg(await session(b, "owner"), "Second");
+  await expect(
+    withOrgScope(another, () => caller.capture(deviceId, "lowerCeiling", 5000)),
+  ).rejects.toThrow();
+  for (const change of [
+    { deviceId: randomUUID() },
+    { expectedConnectionId: randomUUID() },
+    { maxFrameBytes: 8192 },
+    { frame: {} },
+    { pin: {} },
+  ]) {
+    const c = await capture();
+    expect(isDeviceRequestNotSent(await transmit(c, 10000, change))).toBe(true);
+    expect(await cache.exists(keys.state(c.gateway.requestId()))).toBe(0);
+    c.dispose();
+  }
+  const c = await capture();
+  caller.dispose();
+  await expect(capture()).rejects.toThrow();
+  await expect(scoped(c.check)).rejects.toThrow();
+  expect(isDeviceRequestNotSent(await transmit(c))).toBe(true);
+  expect(await cache.llen(keys.list)).toBe(0);
+});
+
+it.each(["lease", "publication"])(
+  "fails admission if the %s changes inside the enqueue gap",
+  async (kind) => {
+    const { capture, cache, keys, deviceId } = await setup();
+    const c = await capture();
+    const block = barrier(b, "enqueue");
+    const sent = transmit(c);
+    await block.hit;
+    const key = deviceLeaseKey(deviceId);
+    const token = await cache.get(key);
+    if (kind === "lease") await cache.del(key);
+    else {
+      const target = deviceTransportKey(deviceId, token!);
+      const original = JSON.parse((await cache.get(target))!);
+      await cache.set(target, JSON.stringify({ ...original, maxFrameBytes: 32768 }), "KEEPTTL");
+    }
+    block.release();
+    expect(isDeviceRequestNotSent(await sent)).toBe(true);
+    expect(await cache.exists(keys.state(c.gateway.requestId()), keys.list, keys.pending)).toBe(0);
+    c.dispose();
+  },
+);
+
+it("cancels a queued attempt exactly once before claim", async () => {
+  const { capture, cache, keys, deviceId } = await setup();
+  const c = await capture();
+  const state = keys.state(c.gateway.requestId());
+  const stalled = barrier(a, "take");
+  const sent = transmit(c);
+  await waitFor(async () => ((await cache.llen(keys.list)) === 1 ? true : null));
+  expect(await cache.hget(state, "phase")).toBe("queued");
+  expect(await cache.pttl(state)).toBeGreaterThan(0);
+  expect(await cache.zcard(keys.pending)).toBe(1);
+  expect(await cache.llen(deviceReqKey(deviceId))).toBe(0);
+  c.dispose();
+  expect(isDeviceRequestNotSent(await sent)).toBe(true);
+  expect(await cache.hget(state, "phase")).toBe("refused");
+  expect(await cache.zcard(keys.pending)).toBe(0);
+  expect(await cache.llen(keys.list)).toBe(0);
+  stalled.release();
+});
+
+it.each(["program", "cap", "machine", "connection", "v1"] as const)(
+  "rejects missing %s publication evidence",
+  async (field) => {
+    const { cache, capture, deviceId } = await setup();
+    const token = await cache.get(deviceLeaseKey(deviceId));
+    const key = deviceTransportKey(deviceId, token!);
+    const published = JSON.parse((await cache.get(key))!);
+    delete published[
+      {
+        program: "programRunId",
+        cap: "maxFrameBytes",
+        machine: "machineId",
+        connection: "connectionId",
+        v1: "isolatedV1",
+      }[field]
+    ];
+    await cache.set(key, JSON.stringify(published), "KEEPTTL");
+    await expect(capture()).rejects.toThrow();
+  },
+);
+it.each(["revocation", "instance", "owner", "program", "revision"] as const)(
+  "refuses a changed %s on the original host binding",
+  async (field) => {
+    const { capture, deviceId, m, cache, keys } = await setup();
+    const c = await capture();
+    const machines = db
+      .updateTable("device_machines")
+      .where("org_id", "=", orgId)
+      .where("id", "=", m.machineId);
+    if (field === "revocation") await machines.set({ revoked_at: new Date() }).execute();
+    if (field === "program") await machines.set({ program_run_id: randomUUID() }).execute();
+    if (field === "revision") await advance(m);
+    if (field === "owner")
+      await db
+        .deleteFrom("memberships")
+        .where("org_id", "=", orgId)
+        .where("account_id", "=", m.who.accountId)
+        .execute();
+    if (field === "instance")
+      await db
+        .deleteFrom("device_instances")
+        .where("org_id", "=", orgId)
+        .where("device_id", "=", deviceId)
+        .execute();
+    await expect(scoped(c.check)).rejects.toThrow();
+    expect(isDeviceRequestNotSent(await transmit(c))).toBe(true);
+    expect(await cache.exists(keys.state(c.gateway.requestId()), keys.list)).toBe(0);
+    c.dispose();
+  },
+);

@@ -411,3 +411,6 @@ export function decodeIsolated(
     return malformed();
   }
 }
+export function dispatchPair(authority: number | null, consent: number | null) {
+  return JSON.stringify([authority, consent]);
+}
