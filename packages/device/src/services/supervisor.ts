@@ -1068,6 +1068,8 @@ export class ServiceSupervisor {
     });
   }
 
+  private readonly sandboxStops = new WeakMap<Running, Map<number, Promise<void>>>();
+
   async stop(name: string, signal: AbortSignal, graceMs = SERVICE_STOP_GRACE_MS): Promise<void> {
     this.startCtl.get(name)?.ctl.abort(new Error(`The device service ${name} was stopped`));
     await this.starting.get(name)?.catch(() => {});
@@ -1080,8 +1082,22 @@ export class ServiceSupervisor {
       });
     r.stopping = true;
     r.scopes?.reset(true);
-    await r.proc.stop(graceMs);
-    await r.gone;
+
+    // A shorter grace must not queue behind a pending graceful stop.
+    let stops = this.sandboxStops.get(r);
+    if (!stops) {
+      stops = new Map();
+      this.sandboxStops.set(r, stops);
+    }
+    const pending = stops.get(graceMs);
+    if (pending) return pending;
+    const stop = r.proc.stop(graceMs).then(() => r.gone);
+    stops.set(graceMs, stop);
+    try {
+      await stop;
+    } finally {
+      if (stops.get(graceMs) === stop) stops.delete(graceMs);
+    }
   }
 
   /**

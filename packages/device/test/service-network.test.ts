@@ -20,7 +20,11 @@ import { DeliveryProofs } from "../src/deadlines.js";
 import type { MacOperationBackend } from "../src/exec/mac-operation-backend.js";
 import * as runtime from "../src/exec/runtime-source.js";
 import { parseServiceOpBody, serveServiceOp } from "../src/services/ops.js";
-import { type ServiceLauncher, ServiceSupervisor } from "../src/services/supervisor.js";
+import {
+  SERVICE_STOP_GRACE_MS,
+  type ServiceLauncher,
+  ServiceSupervisor,
+} from "../src/services/supervisor.js";
 import { createStagedSessionState, serveStagedSession } from "../src/staged-session.js";
 import { readyFrame, stagedHello } from "./dial-in-wire.js";
 
@@ -86,8 +90,10 @@ async function fixture(beforeAck?: (rev: number) => Promise<void>) {
       await once(server, "listening");
       return {
         exited: once(server, "close").then(() => ({ code: null })),
-        stop: async () => {
-          stop();
+        stop: async (graceMs) => {
+          const pending = stop(req.name, graceMs);
+          if (pending) await pending;
+          if (!server.listening) return;
           for (const s of sockets) s.destroy();
           server.close();
         },
@@ -111,15 +117,121 @@ async function fixture(beforeAck?: (rev: number) => Promise<void>) {
     serveServiceOp(supervisor, body, signal(), {
       timing: { receivedAt: performance.now(), wallAt: Date.now(), transportBoundMs: 5000 },
     });
-  const ensure = () =>
+  const ensure = (name = service) =>
     send({
       op: "service.ensure",
-      spec: { name: service, args: [], entry: "main.js", files: { "main.js": "Ly8=" } },
+      spec: { name, args: [], entry: "main.js", files: { "main.js": "Ly8=" } },
       rules: { publicNetwork: "open", privateHosts: [], writeRoots: [] },
     });
   expect(await ensure()).toMatchObject({ ok: true });
   return { send, frames, routes, supervisor, stop, ensure };
 }
+function stopGate() {
+  let release!: () => void;
+  let reject!: (error: Error) => void;
+  const done = new Promise<void>((resolve, fail) => {
+    release = resolve;
+    reject = fail;
+  });
+  cleanups.unshift(async () => release());
+  return { done, release, reject };
+}
+
+it("sandbox stopAll does not reenter the same pending process stop", async () => {
+  const { supervisor, stop } = await fixture();
+  const gate = stopGate();
+  stop.mockReturnValue(gate.done);
+  const first = supervisor.stopAll({ includeHost: false });
+  await vi.waitFor(() => expect(stop).toHaveBeenCalledOnce());
+  const second = supervisor.stopAll({ includeHost: false });
+  // Drain both stopAll dispatches while every entry still waits on the same gate.
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  const entries = stop.mock.calls.length;
+  gate.release();
+  await Promise.all([first, second]);
+  expect(supervisor.status(service).state).toBe("stopped");
+  expect(entries).toBe(1);
+});
+
+it("sandbox stopAll skips a target released before the next call", async () => {
+  const { supervisor, stop } = await fixture();
+  const gate = stopGate();
+  stop.mockReturnValue(gate.done);
+  const first = supervisor.stopAll({ includeHost: false });
+  await vi.waitFor(() => expect(stop).toHaveBeenCalledOnce());
+  gate.release();
+  await first;
+  await supervisor.stopAll({ includeHost: false });
+  expect(stop).toHaveBeenCalledOnce();
+});
+
+it("sandbox stopAll lets an independent target exit while the first waits", async () => {
+  const { supervisor, stop, ensure } = await fixture();
+  const other = "other.browser";
+  expect(await ensure(other)).toMatchObject({ ok: true });
+  const gate = stopGate();
+  stop.mockImplementation((name: string) => (name === service ? gate.done : undefined));
+  const closing = supervisor.stopAll({ includeHost: false });
+  await supervisor.exited(other);
+  expect(supervisor.status(service).state).toBe("running");
+  gate.release();
+  await closing;
+  expect(stop).toHaveBeenCalledTimes(2);
+  expect(stop).toHaveBeenCalledWith(service, SERVICE_STOP_GRACE_MS);
+  expect(stop).toHaveBeenCalledWith(other, SERVICE_STOP_GRACE_MS);
+});
+
+it("sandbox stopAll shares a pending failure and retries the live target", async () => {
+  const { supervisor, stop } = await fixture();
+  const gate = stopGate();
+  stop.mockReturnValue(gate.done);
+  const settled = vi.fn();
+  const close = () => supervisor.stopAll({ includeHost: false }).finally(settled);
+  const first = close();
+  await vi.waitFor(() => expect(stop).toHaveBeenCalledOnce());
+  const second = close();
+  const results = Promise.allSettled([first, second]);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  expect(settled).not.toHaveBeenCalled();
+  const failure = new Error("stop failed");
+  stop.mockReturnValue(undefined);
+  gate.reject(failure);
+  for (const result of await results) {
+    expect(result.status).toBe("rejected");
+    if (result.status === "rejected") expect(result.reason).toBe(failure);
+  }
+  expect(stop).toHaveBeenCalledOnce();
+  expect(supervisor.status(service).state).toBe("running");
+  await supervisor.stopAll({ includeHost: false });
+  expect(stop).toHaveBeenCalledTimes(2);
+  expect(supervisor.status(service).state).toBe("stopped");
+});
+
+it("sandbox stop keeps a zero grace independent between two default stops", async () => {
+  const { supervisor, stop } = await fixture();
+  const gate = stopGate();
+  stop.mockReturnValue(gate.done);
+  const first = supervisor.stopAll({ includeHost: false });
+  await vi.waitFor(() => expect(stop).toHaveBeenCalledOnce());
+  const immediate = supervisor.stop(service, signal(), 0);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  expect(stop.mock.calls).toEqual([
+    [service, SERVICE_STOP_GRACE_MS],
+    [service, 0],
+  ]);
+  const last = supervisor.stopAll({ includeHost: false });
+  const settled = vi.fn();
+  const closing = [first, immediate, last].map((call) => call.finally(settled));
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  expect(settled).not.toHaveBeenCalled();
+  gate.release();
+  await Promise.all(closing);
+  expect(stop.mock.calls).toEqual([
+    [service, SERVICE_STOP_GRACE_MS],
+    [service, 0],
+  ]);
+});
+
 it("separates network control, request route and host admission", () => {
   expect(parseServiceOpBody(request)).toMatchObject({ route });
   expect(() => parseServiceOpBody({ ...request, admission: {} })).toThrow();
