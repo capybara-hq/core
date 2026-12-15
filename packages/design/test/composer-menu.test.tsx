@@ -284,14 +284,14 @@ describe("the composer's permission picker", () => {
     );
   }
 
-  it("places permissions after the device", () => {
+  it("places permissions after the model", () => {
     wrap(<Harness />);
-    const pickers = document.querySelector('[data-part="composer-pickers"]') as HTMLElement;
-    expect(
-      within(pickers)
-        .getAllByRole("button")
-        .map((button) => button.getAttribute("aria-label")),
-    ).toEqual(["Device: Laptop", "Permissions: Approve for me", "Model: gpt-6", "Effort: High"]);
+    const pickers = document.querySelectorAll('.cb-composer-pickers [data-part="picker"]');
+    expect([...pickers].map((button) => button.getAttribute("aria-label"))).toEqual([
+      "Device: Laptop",
+      "Model: gpt-6 High",
+      "Permissions: Approve for me",
+    ]);
   });
 
   // one profile per case: each opens the menu twice, which is slow in jsdom under load
@@ -300,7 +300,7 @@ describe("the composer's permission picker", () => {
     async (label) => {
       const user = userEvent.setup();
       wrap(<Harness />);
-      const pickers = document.querySelector('[data-part="composer-pickers"]') as HTMLElement;
+      const pickers = document.querySelector('[data-part="composer-permission"]') as HTMLElement;
       await user.click(within(pickers).getByRole("button", { name: /^Permissions:/ }));
       const menu = screen.getByRole("menu");
       const items = within(menu).getAllByRole("menuitemradio");
@@ -731,7 +731,7 @@ describe("the composer's settings chip (touch, §6.16.2)", () => {
           pickers={{
             model: { label: "模型", value: "m", groups: [], onPick: () => {} },
             effort: {
-              label: "思考档位",
+              label: "思考程度",
               value: "中",
               groups: [
                 {

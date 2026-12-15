@@ -23,31 +23,5 @@
   transform-origin: center;
 }
 
-/* In the composer field's grid the ring takes the cell before send / stop: a fourth track exists
-   only while the ring does, so a composer without one keeps its columns. */
-.cb-composer-field:has(.cb-composer-box > .cb-context-meter) {
-  grid-template-columns: auto minmax(0, 1fr) auto auto;
-}
-.cb-composer-box > .cb-context-meter {
-  grid-row: 5;
-  grid-column: 3;
-}
-.cb-composer-box > .cb-context-meter + .cb-send,
-.cb-composer-box > .cb-context-meter + .cb-stop {
-  grid-column: 4;
-}
-@media (max-width: 599px), (pointer: coarse), (any-pointer: coarse) and (not (any-pointer: fine)) {
-  .cb-composer-box:has(> .cb-context-meter) {
-    grid-template-columns: auto minmax(0, 1fr) auto auto;
-  }
-  .cb-composer-box > .cb-context-meter {
-    grid-row: 1;
-    grid-column: 3;
-    align-self: end;
-    margin-block-end: calc((var(--cb-touch-composer) - var(--cb-control-dense)) / 2 - 1px);
-  }
-  .cb-composer-box > .cb-context-meter + .cb-send.cb-btn,
-  .cb-composer-box > .cb-context-meter + .cb-stop.cb-btn {
-    grid-column: 4;
-  }
-}
+/* In the composer the ring is a control row item after the flexible space, before the mode
+   button; the touch form lays it over the pill before send (conversation-page.css). */

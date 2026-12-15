@@ -75,7 +75,7 @@ export type ConvMenuEntry =
     }
   | {
       /**
-       * A labelled row of choices drawn as segments (the mode menu's effort, §6.16.3a): each one a
+       * A labelled row of choices drawn as segments (the model menu's effort, §6.16.3): each one a
        * `menuitemradio`; picking one keeps the menu open, ←/→ move between the segments.
        */
       kind: "segments";
@@ -434,7 +434,7 @@ function DescribedItem({
 /**
  * A row of segment items beside its label: a `group` named by the label, each segment a
  * `menuitemradio` the menu's roving focus reaches with ↑/↓ like any item, and ←/→ between them.
- * Picking one does not close the menu (the person may still change the mode above it).
+ * Picking one does not close the menu (the person may still change the model above it).
  */
 function Segments({ e }: { e: Extract<ConvMenuEntry, { kind: "segments" }> }): JSX.Element {
   const id = useId();
@@ -709,7 +709,7 @@ function AnchoredContent({
   const filterLabel = filter?.label ?? t("menu.filter");
   const noMatch = filter?.empty ?? t("menu.noMatch");
   const shown = filterable ? filterMenuEntries(entries, query) : entries;
-  // notes and segments (the mode menu's effort) stay in view under the scrolling list; a note
+  // notes and segments (the model menu's effort) stay in view under the scrolling list; a note
   // before the first item (the mode menu's notice) leads the list instead
   const firstEntryItem = entries.findIndex((e) => e.kind === "item" || e.kind === "group");
   const leading = (e: ConvMenuEntry) =>
@@ -719,6 +719,7 @@ function AnchoredContent({
     .map((e, i) => [e, i] as const)
     .filter(([e]) => (e.kind === "note" && !leading(e)) || e.kind === "segments");
   const matches = itemsOf(body);
+  const segmentsOnly = firstEntryItem < 0 && footer.some(([e]) => e.kind === "segments");
 
   // Before the first paint: measure the natural height, pick the side, and scroll the list to
   // the checked item.
@@ -876,7 +877,7 @@ function AnchoredContent({
             listbox={listbox}
           />
         ))}
-        {matches.length === 0 ? (
+        {matches.length === 0 && !segmentsOnly ? (
           <div className="cb-cmenu-empty" data-part="menu-empty">
             {noMatch}
           </div>

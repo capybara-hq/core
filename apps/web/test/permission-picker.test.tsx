@@ -85,10 +85,15 @@ function Harness({ deviceId, project, deviceLabel = "Laptop", initial }: Where) 
         pickers={{
           device: { label: "Device", value: deviceLabel, groups: [], onPick: () => {} },
           permission: choice.picker,
-          model: { label: "Model", value: "gpt-6", groups: [], onPick: () => {} },
+          model: {
+            label: "Model",
+            value: "gpt-6",
+            groups: [{ items: [{ id: "gpt-6", label: "gpt-6", checked: true }] }],
+            onPick: () => {},
+          },
           effort,
         }}
-        mode={modeMenuFromPickers(choice.picker, effort, { keys: ["⇧", "Tab"], text: "to switch" })}
+        mode={modeMenuFromPickers(choice.picker, { keys: ["⇧", "Tab"], text: "to switch" })}
         send={{ mode: "send", onClick: () => {} }}
       />
       <output data-testid="selection">{JSON.stringify(choice.selection ?? null)}</output>
@@ -161,16 +166,17 @@ describe("the permission choice in the composer", () => {
   it("Request / Approve / Full use one neutral treatment in the mode menu before send", async () => {
     const user = userEvent.setup();
     mount({ deviceId: "d1" });
+    expect(screen.getByRole("button", { name: "Device: Laptop" })).toBeTruthy();
     const pickers = document.querySelector('[data-part="composer-pickers"]') as HTMLElement;
     // the left keeps the device and a compact model · effort chip; the mode button holds the rest
     expect(
       within(pickers)
         .getAllByRole("button")
         .map((b) => b.getAttribute("aria-label")),
-    ).toEqual(["Device: Laptop", "Model: gpt-6 · High"]);
+    ).toEqual(["Model: gpt-6 High"]);
     const mode = document.querySelector('[data-part="composer-mode"]') as HTMLElement;
     expect(within(mode).getByRole("button").getAttribute("aria-label")).toBe(
-      "Permissions: Approve for me: Effort High",
+      "Permissions: Approve for me",
     );
     // the default is Approve for me
     expect(selection()).toEqual({ profile: "approve-for-me" });
@@ -219,8 +225,8 @@ describe("the permission choice in the composer", () => {
     expect(within(menu).getByText("to switch")).toBeTruthy();
     expect([...menu.querySelectorAll("kbd")].map((key) => key.textContent)).toEqual(["⇧", "Tab"]);
     expect(menu.querySelectorAll('[data-part="menu-note"]')).toHaveLength(0);
-    // the effort sits under the profiles
-    expect(within(menu).getByRole("group", { name: "Effort" })).toBeTruthy();
+    // only profiles belong here
+    expect(within(menu).queryByRole("group", { name: "Effort" })).toBeNull();
   });
 
   it("keyboard picks a row; its checkmark and the button follow", async () => {
@@ -232,9 +238,7 @@ describe("the permission choice in the composer", () => {
     expect(document.activeElement?.textContent).toContain("Request approval");
     await user.keyboard("{Enter}");
     expect(screen.queryByRole("menu")).toBeNull();
-    expect(permissionButton().getAttribute("aria-label")).toBe(
-      "Permissions: Request approval: Effort High",
-    );
+    expect(permissionButton().getAttribute("aria-label")).toBe("Permissions: Request approval");
     expect(selection()).toEqual({ profile: "request-approval" });
     const menu = await openMenu(user);
     expect(rows(menu)[0]?.getAttribute("aria-checked")).toBe("true");
@@ -459,9 +463,7 @@ describe("Auto consent", () => {
     await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(selection()).toEqual({ profile: "approve-for-me" });
-    expect(permissionButton().getAttribute("aria-label")).toBe(
-      "Permissions: Approve for me: Effort High",
-    );
+    expect(permissionButton().getAttribute("aria-label")).toBe("Permissions: Approve for me");
   });
 
   // the confirmation names exactly what the recorded consent covers: a stored support that allows
@@ -600,7 +602,7 @@ describe("Auto consent", () => {
     const dialog = await chooseFull(user);
     await user.click(within(dialog).getByRole("button", { name: "Use Auto" }));
     expect(selection()).toEqual({ profile: "full-access", consentScopeRevision: "scope-7" });
-    expect(permissionButton().getAttribute("aria-label")).toBe("Permissions: Auto: Effort High");
+    expect(permissionButton().getAttribute("aria-label")).toBe("Permissions: Auto");
     // Full is drawn as any other selection: the checkmark only
     const menu = await openMenu(user);
     expect(full(menu).getAttribute("aria-checked")).toBe("true");
@@ -687,7 +689,7 @@ describe("Auto chosen without a device", () => {
 });
 
 describe("the notice on phones", () => {
-  it("the options sheet shows the same cause line as the mode menu", async () => {
+  it("the permission menu shows the sandbox cause", async () => {
     const user = userEvent.setup();
     mount(
       { deviceId: "d1" },
@@ -700,19 +702,13 @@ describe("the notice on phones", () => {
       },
     );
     await waitFor(() => expect(screen.getByTestId("selection")).toBeTruthy());
-    await user.click(document.querySelector('[data-part="composer-options"]') as HTMLElement);
-    const sheet = screen.getByRole("dialog");
-    await waitFor(() =>
-      expect(sheet.querySelector('[data-part="options-notice"]')?.textContent).toBe(
-        "This device's sandbox plugin (sandbox-docker 0.4.1) needs an update before device tools can run; a super admin updates it in Plugins.",
-      ),
-    );
-    const group = within(sheet).getByRole("radiogroup", { name: "Permissions" });
-    expect(
-      within(group)
-        .getAllByRole("radio")
-        .map((r) => (r as HTMLInputElement).disabled),
-    ).toEqual([false, false, false]);
+    const menu = await openMenu(user);
+    await waitFor(() => expect(within(menu).getByText(/sandbox-docker 0.4.1/)).toBeTruthy());
+    expect(rows(menu).map((r) => r.getAttribute("aria-disabled") === "true")).toEqual([
+      false,
+      false,
+      false,
+    ]);
   });
 });
 
@@ -722,9 +718,7 @@ describe("a starting choice that arrives after mount (review M2)", () => {
     expect(selection()).toEqual({ profile: "approve-for-me" });
     rerender({ initial: "request-approval" });
     await waitFor(() => expect(selection()).toEqual({ profile: "request-approval" }));
-    expect(permissionButton().getAttribute("aria-label")).toBe(
-      "Permissions: Request approval: Effort High",
-    );
+    expect(permissionButton().getAttribute("aria-label")).toBe("Permissions: Request approval");
     // the same starting value again leaves the person's own pick alone
     const user = userEvent.setup();
     const menu = await openMenu(user);
@@ -738,7 +732,7 @@ describe("a recorded Auto is the current state, never a new consent (10C review 
   it("shows Full checked but yields no selection; choosing Full again needs the dialog", async () => {
     const user = userEvent.setup();
     mount({ deviceId: "d1", initial: "full-access" });
-    expect(permissionButton().getAttribute("aria-label")).toBe("Permissions: Auto: Effort High");
+    expect(permissionButton().getAttribute("aria-label")).toBe("Permissions: Auto");
     // no consent was given here: nothing could send or PATCH Auto
     expect(screen.getByTestId("selection").textContent).toBe("null");
     let menu = await openMenu(user);
@@ -780,22 +774,16 @@ describe("phones: the options sheet", () => {
       [...sheet.querySelectorAll('[data-part="options-group"]')].map((g) =>
         g.getAttribute("data-group"),
       ),
-    ).toEqual(["device", "permission", "model", "effort"]);
-    const group = within(sheet).getByRole("radiogroup", { name: "权限" });
-    const radios = within(group).getAllByRole("radio") as HTMLInputElement[];
-    expect(radios.map((r) => r.value)).toEqual([
-      "request-approval",
-      "approve-for-me",
-      "full-access",
-    ]);
-    expect(radios.map((r) => r.checked)).toEqual([false, true, false]);
-    expect(radios.map((r) => r.disabled)).toEqual([false, false, false]);
-    expect(within(group).getByRole("radio", { name: /^自动模式/ })).toBe(radios[2]);
+    ).toEqual(["device", "model", "effort"]);
+    expect(within(sheet).queryByRole("radiogroup", { name: "权限" })).toBeNull();
+    await user.keyboard("{Escape}");
+    await user.click(screen.getByRole("button", { name: /^权限:/ }));
+    const group = screen.getByRole("menu");
+    const profiles = within(group).getAllByRole("menuitemradio");
+    expect(profiles.map((r) => r.getAttribute("aria-checked"))).toEqual(["false", "true", "false"]);
     expect(group.querySelectorAll('[data-icon="check"]')).toHaveLength(1);
-    expect(new Set(radios.map((r) => r.closest("label")?.className)).size).toBe(1);
-    await user.click(radios[0] as HTMLInputElement);
+    await user.click(profiles[0]!);
     expect(selection()).toEqual({ profile: "request-approval" });
-    expect(screen.getByRole("dialog")).toBe(sheet);
     expect(findNestedBoxes(document.body).map(describeNestedBox)).toEqual([]);
   });
 });
@@ -887,7 +875,7 @@ describe("where the choice shows (editable in a new conversation and an owner's 
       { locale: "zh" },
     );
     await screen.findAllByText("自动模式");
-    expect(composerPermission()?.getAttribute("title")).toBe("跟随主对话的权限");
+    expect(composerPermission()?.getAttribute("title")).toBe("自动模式: 跟随主对话的权限");
   });
 
   it("an automation's conversation says it keeps its own unattended approvals", async () => {
@@ -902,7 +890,7 @@ describe("where the choice shows (editable in a new conversation and an owner's 
     );
     await screen.findAllByText("Approve for me");
     expect(composerPermission()?.getAttribute("title")).toBe(
-      "Automations keep their own unattended approval rules",
+      "Approve for me: Automations keep their own unattended approval rules",
     );
   });
 

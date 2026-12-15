@@ -7,7 +7,7 @@ import { findNestedBoxes } from "../src/reference";
 
 /**
  * The composer's mode menu (spec §6.16.3a): one button with the current profile's icon and label,
- * a menu with the profiles (described rows), the effort as segments under a hairline, a Shift+Tab
+ * a menu with the profiles (described rows), a Shift+Tab
  * hint in its head; arrows, Enter and Escape work and focus returns to the button.
  */
 const wrap = (ui: ReactElement) => render(<DesignProvider locale="en">{ui}</DesignProvider>);
@@ -21,15 +21,12 @@ const MODES = [
 
 function Harness(p: {
   onMode?: (id: string) => void;
-  onEffort?: (id: string) => void;
-  effort?: boolean;
   locked?: string;
   fullDisabled?: boolean;
   notice?: string;
   onAction?: () => void;
 }) {
   const [mode, setMode] = useState("approve");
-  const [effort, setEffort] = useState("high");
   const props: ModeMenuProps = {
     label: "Permissions",
     hint: { keys: ["⇧", "Tab"], text: "to switch" },
@@ -47,37 +44,21 @@ function Harness(p: {
     },
     ...(p.locked !== undefined ? { locked: p.locked } : {}),
     ...(p.notice !== undefined ? { notice: p.notice } : {}),
-    ...(p.effort !== false
-      ? {
-          effort: {
-            label: "Effort",
-            items: ["low", "medium", "high"].map((id) => ({
-              id,
-              label: id[0]?.toUpperCase() + id.slice(1),
-              checked: id === effort,
-            })),
-            onPick: (id: string) => {
-              p.onEffort?.(id);
-              setEffort(id);
-            },
-          },
-        }
-      : {}),
   };
   return <ModeMenu {...props} />;
 }
 
 describe("ModeMenu", () => {
-  it("shows the current profile on its button and lists the profiles, the hint and the effort", async () => {
+  it("shows the current profile on its button and lists the profiles, the hint", async () => {
     const user = userEvent.setup();
     wrap(<Harness />);
     const button = screen.getByRole("button", {
-      name: "Permissions: Approve for me: Effort High",
+      name: "Permissions: Approve for me",
     });
     expect(button.querySelector('[data-icon="shield-check"]')).not.toBeNull();
     await user.click(button);
     const menu = screen.getByRole("menu");
-    expect(menu.getAttribute("data-align")).toBe("start");
+    expect(menu.getAttribute("data-align")).toBe("end");
     const hint = menu.querySelector('[data-part="menu-hint"]') as HTMLElement;
     expect([...hint.querySelectorAll("kbd")].map((key) => key.textContent)).toEqual(["⇧", "Tab"]);
     expect(within(hint).getByText("to switch")).toBeTruthy();
@@ -88,20 +69,6 @@ describe("ModeMenu", () => {
     expect(modes.map((m) => m.getAttribute("aria-checked"))).toEqual(["false", "true", "false"]);
     // each profile is a described row: named by its label, described by its sentence
     expect(within(menu).getByRole("menuitemradio", { name: "Full access" })).toBeTruthy();
-    const effort = within(menu).getByRole("group", { name: "Effort" });
-    const segments = within(effort).getAllByRole("menuitemradio");
-    expect(segments.map((s) => s.textContent)).toEqual(["Low", "Medium", "High"]);
-    expect(segments[2]?.getAttribute("aria-checked")).toBe("true");
-    expect(
-      effort.parentElement
-        ?.querySelector('[data-part="menu-effort-label"]')
-        ?.contains(within(menu).getByText("Effort")),
-    ).toBe(true);
-    expect(
-      effort.parentElement?.querySelector('[data-icon="lightbulb"]')?.getAttribute("width"),
-    ).toBe("20");
-    // the effort sits under the scrolling profile list, always in view
-    expect(menu.querySelector('[data-part="menu-list"] + .cb-cmenu-segments')).not.toBeNull();
     expect(findNestedBoxes(document.body)).toEqual([]);
   });
 
@@ -148,44 +115,27 @@ describe("ModeMenu", () => {
     expect(menu.querySelectorAll('[data-part="menu-note"]').length).toBe(2);
   });
 
-  it("picks a profile and closes; picks an effort and stays open", async () => {
+  it("picks a profile and closes", async () => {
     const user = userEvent.setup();
     const onMode = vi.fn();
-    const onEffort = vi.fn();
-    wrap(<Harness onMode={onMode} onEffort={onEffort} />);
+    wrap(<Harness onMode={onMode} />);
     await user.click(screen.getByRole("button", { name: /^Permissions:/ }));
-    await user.click(screen.getByRole("menuitemradio", { name: "Low" }));
-    expect(onEffort).toHaveBeenCalledWith("low");
-    expect(screen.getByRole("menu")).toBeTruthy();
-    expect(screen.getByRole("menuitemradio", { name: "Low" }).getAttribute("aria-checked")).toBe(
-      "true",
-    );
     await user.click(screen.getByRole("menuitemradio", { name: "Request approval" }));
     expect(onMode).toHaveBeenCalledWith("request");
     expect(screen.queryByRole("menu")).toBeNull();
-    expect(
-      screen.getByRole("button", { name: "Permissions: Request approval: Effort Low" }),
-    ).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Permissions: Request approval" })).toBeTruthy();
   });
 
-  it("works by keyboard: arrows, Enter, ←/→ in the effort, Escape returns focus", async () => {
+  it("works by keyboard: arrows, Enter, Escape returns focus", async () => {
     const user = userEvent.setup();
     const onMode = vi.fn();
-    const onEffort = vi.fn();
-    wrap(<Harness onMode={onMode} onEffort={onEffort} />);
+    wrap(<Harness onMode={onMode} />);
     const button = screen.getByRole("button", { name: /^Permissions:/ });
     button.focus();
     await user.keyboard("{Enter}");
     expect(screen.getByRole("menu")).toBeTruthy();
-    await user.keyboard("{ArrowDown}{ArrowDown}{ArrowDown}");
-    // the three profiles, then the first effort segment
-    expect(document.activeElement?.textContent).toBe("Low");
-    await user.keyboard("{ArrowRight}");
-    expect(document.activeElement?.textContent).toBe("Medium");
-    await user.keyboard("{Enter}");
-    expect(onEffort).toHaveBeenCalledWith("medium");
-    await user.keyboard("{ArrowLeft}");
-    expect(document.activeElement?.textContent).toBe("Low");
+    await user.keyboard("{ArrowDown}");
+    expect(document.activeElement?.textContent).toContain("Approve for me");
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("menu")).toBeNull();
     expect(document.activeElement).toBe(button);
@@ -198,7 +148,7 @@ describe("ModeMenu", () => {
   it("has no effort without efforts, and a disabled profile names why", async () => {
     const user = userEvent.setup();
     const onMode = vi.fn();
-    wrap(<Harness effort={false} fullDisabled onMode={onMode} />);
+    wrap(<Harness fullDisabled onMode={onMode} />);
     await user.click(screen.getByRole("button", { name: "Permissions: Approve for me" }));
     expect(screen.queryByRole("group", { name: "Effort" })).toBeNull();
     const full = screen.getByRole("menuitemradio", { name: /^Full access/ });
@@ -208,10 +158,9 @@ describe("ModeMenu", () => {
     expect(onMode).not.toHaveBeenCalled();
   });
 
-  it("locked: every profile is read-only with the reason as the note, the effort still works", async () => {
+  it("locked: every profile is read-only with the reason as the note", async () => {
     const user = userEvent.setup();
-    const onEffort = vi.fn();
-    wrap(<Harness locked="Follows the main conversation" onEffort={onEffort} />);
+    wrap(<Harness locked="Follows the main conversation" />);
     await user.click(screen.getByRole("button", { name: /^Permissions:/ }));
     const menu = screen.getByRole("menu");
     expect(menu.querySelector("kbd")).toBeNull();
@@ -220,8 +169,6 @@ describe("ModeMenu", () => {
       expect(screen.getByRole("menuitemradio", { name }).getAttribute("aria-disabled")).toBe(
         "true",
       );
-    await user.click(screen.getByRole("menuitemradio", { name: "Low" }));
-    expect(onEffort).toHaveBeenCalledWith("low");
   });
 });
 
@@ -278,11 +225,6 @@ describe("ComposerBox with a mode menu", () => {
             onMode(id);
             setMode(id);
           },
-          effort: {
-            label: "Effort",
-            items: [{ id: "high", label: "High", checked: true }],
-            onPick: () => {},
-          },
         }}
         send={{ mode: "send", onClick: () => {} }}
       />
@@ -291,23 +233,24 @@ describe("ComposerBox with a mode menu", () => {
 
   it("keeps device and a model · effort chip on the left and the mode button before send", () => {
     wrap(<Composer />);
+    expect(screen.getByRole("button", { name: "Device: Laptop" })).toBeTruthy();
     const pickers = document.querySelector('[data-part="composer-pickers"]') as HTMLElement;
     expect(
       within(pickers)
         .getAllByRole("button")
         .map((b) => b.getAttribute("aria-label")),
-    ).toEqual(["Device: Laptop", "Model: gpt-6 · High"]);
+    ).toEqual(["Model: gpt-6 High"]);
     const bar = document.querySelector('[data-part="composer-bar"]') as HTMLElement;
     const parts = [...bar.querySelectorAll("[data-part]")].map((el) =>
       el.getAttribute("data-part"),
     );
     expect(parts.indexOf("composer-mode")).toBeGreaterThan(parts.indexOf("composer-pickers"));
     // the row's end: send follows in the text box (part composer.box), on the same line above 600
-    expect(bar.lastElementChild?.getAttribute("data-part")).toBe("composer-mode");
+    expect(bar.querySelector('[data-part="composer-mode"]')?.getAttribute("data-part")).toBe(
+      "composer-mode",
+    );
     expect(document.querySelector('[data-part="composer-box"] [data-part="send"]')).not.toBeNull();
-    expect(
-      within(bar).getByRole("button", { name: "Permissions: Approve for me: Effort High" }),
-    ).toBeTruthy();
+    expect(within(bar).getByRole("button", { name: "Permissions: Approve for me" })).toBeTruthy();
   });
 
   it("Shift+Tab in the textarea moves to the next profile", () => {

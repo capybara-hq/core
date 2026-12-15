@@ -157,19 +157,16 @@ function fullAccessBody(
 }
 
 /**
- * The composer's mode menu (design `ModeMenu`) from the permission picker and the effort picker
- * a page passes: the profiles with their icons and sentences, the review model action, the
- * effort as segments (only when the model declares efforts), the Shift+Tab hint while the
- * profile can change. A locked picker (a recorded or inherited profile) gives read-only modes
- * with its hint.
+ * The composer's mode menu (design `ModeMenu`) from the permission picker a page passes: the
+ * profiles with their icons and sentences, the review model action and the Shift+Tab hint while
+ * the profile can change. A locked picker (a recorded or inherited profile) gives read-only modes
+ * with its hint. The effort is not the mode menu's: the composer puts it in the model menu.
  */
 export function modeMenuFromPickers(
   permission: PickerProps,
-  effort: PickerProps | undefined,
   hint: NonNullable<ModeMenuProps["hint"]>,
 ): ModeMenuProps {
   const items = permission.groups.flatMap((g) => g.items);
-  const effortItems = effort?.groups.flatMap((g) => g.items) ?? [];
   return {
     label: permission.label,
     ...(!items.some((it) => it.checked) && permission.value && { status: permission.value }),
@@ -192,19 +189,6 @@ export function modeMenuFromPickers(
         : { hint }),
     ...(permission.disabled ? { disabled: true } : {}),
     ...(permission.action !== undefined ? { action: permission.action } : {}),
-    ...(effort !== undefined && effort.locked === undefined && effortItems.length > 0
-      ? {
-          effort: {
-            label: effort.label,
-            items: effortItems.map((it) => ({
-              id: it.id,
-              label: it.label,
-              ...(it.checked ? { checked: true } : {}),
-            })),
-            onPick: effort.onPick,
-          },
-        }
-      : {}),
   };
 }
 

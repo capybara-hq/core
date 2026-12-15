@@ -28,9 +28,10 @@ import {
   pickerItemCount,
 } from "./picker-groups";
 
-// The composer's options button (spec §6.16.2, phones): below 600 the device, permission, model
-// and effort pickers collapse into one compact button with a bottom sheet group per picker; the
-// model is one row that drills into a model page inside the sheet (§6.59 "In-sheet drill-in").
+// The composer's settings chip (spec §6.16.2, the touch form): the device (without the top
+// strip), permission (without the mode button), model and effort pickers collapse into one chip
+// with a bottom sheet group per picker; the model is one row that drills into a model page inside
+// the sheet (§6.59 "In-sheet drill-in"), the effort a Segmented.
 
 /**
  * A model's name for the options button: without a vendor path ("deepseek/…") and a date or
@@ -56,11 +57,6 @@ export type ComposerOptionsProps = {
   model: PickerProps;
   effort?: PickerProps;
   /**
-   * The button reads the model's name alone (the composer's top strip, §6.16.2 compact): the
-   * effort is chosen in the sheet only.
-   */
-  nameOnly?: boolean;
-  /**
    * The reference set and the catalog only: the model page drawn open in place over `page`, as
    * the sheet shows it after the model row was opened.
    */
@@ -83,7 +79,6 @@ export function ComposerOptions({
   permission,
   model,
   effort,
-  nameOnly,
   referenceSheet,
 }: ComposerOptionsProps): JSX.Element {
   const t = useDesignT();
@@ -135,7 +130,9 @@ export function ComposerOptions({
     ...(permission
       ? [{ key: "permission", title: t("composer.options.permission"), picker: permission }]
       : []),
-    { key: "model", title: t("composer.options.model"), picker: model },
+    ...(effort && !model.groups.length && !model.locked && !model.action
+      ? []
+      : [{ key: "model", title: t("composer.options.model"), picker: model }]),
     ...(effort ? [{ key: "effort", title: t("composer.options.effort"), picker: effort }] : []),
   ];
   const inspect = (picker: PickerProps) => {
@@ -224,7 +221,7 @@ export function ComposerOptions({
           <span className="cb-options-value" data-part="options-model">
             {shortModelLabel(model.value)}
           </span>
-          {effort && !nameOnly ? (
+          {effort ? (
             <>
               <span className="cb-options-sep" aria-hidden="true">
                 ·
