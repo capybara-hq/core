@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { deviceExecTag } from "@capybara-hq/plugin-sdk";
 import { sql } from "kysely";
 import { expect, it, vi } from "vitest";
 import { lockHostDevice } from "../../src/device-access/host-gate.js";
@@ -7,6 +8,7 @@ import {
   confirmTree,
   reserveTree,
   sealPlacement,
+  stopBinding,
   stopTreeBinding,
 } from "../../src/devices/grant-lifecycle.js";
 import { GrantRepair } from "../../src/devices/grant-repair.js";
@@ -16,6 +18,7 @@ import { OwnerLock } from "../../src/devices/owner-lock.js";
 import { withdrawPage } from "../../src/devices/withdraw-authority.js";
 import { fenceWithdrawal, type WithdrawalPage } from "../../src/devices/withdrawal-fence.js";
 import { DialInMachines } from "../../src/dial-in/machines.js";
+import { sha256Hex } from "../../src/identity/hash.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { withTransactionFence } from "../../src/infra/database/transaction-host.js";
 import { XactLock } from "../../src/infra/database/xact-lock.js";
@@ -26,11 +29,132 @@ import { fixture, machineId, owner, placementId, service, tree } from "./grant-f
 
 const replica = fixture(true);
 
+function enrollmentServices() {
+  const handles = replica();
+  const { db, tx, outbox } = handles;
+  const ceilings = ceilingWritesOver({ db, txHost: tx });
+  const networks = { invalidate: vi.fn() } as never;
+  const dial = new DialInMachines(
+    networks,
+    db,
+    tx,
+    {} as never,
+    { publish: async () => {} } as never,
+    { warn: () => {} },
+    ceilings,
+    outbox,
+    {} as never,
+  );
+  const owners = new OwnerLock(
+    {} as never,
+    db,
+    tx,
+    { lockAndAuthorize: async () => {} } as never,
+    ceilings,
+  );
+  const decisions = new OwnerDecisions(db, tx, owners, ceilings, outbox, {} as never, networks);
+  return { ...handles, dial, decisions, ceilings };
+}
+
+it.each(["exec", "background"] as const)(
+  "retires a stopping %s binding without proving exit or blocking new dispatch",
+  (method) =>
+    withOrgScope("o", async () => {
+      const { db, tx, outbox, decisions } = enrollmentServices();
+      const { dial } = enrollmentServices();
+      const credential = randomUUID();
+      await db
+        .updateTable("device_machines")
+        .set({ credential_hash: sha256Hex(credential) })
+        .where("org_id", "=", "o")
+        .where("id", "=", machineId)
+        .executeTakeFirstOrThrow();
+      const dispatch = () => dial.dispatchGeneration({ ...owner, machineId }, credential, false);
+      expect(await dispatch()).toBeDefined();
+      const op = randomUUID(),
+        tag = deviceExecTag(Date.now(), randomUUID());
+      const state = method === "exec" ? "dispatching" : "background-running";
+      const execution =
+        method === "background"
+          ? JSON.stringify({ instanceId: "instance", tag, startedAt: null })
+          : null;
+      await sql`INSERT INTO capybara.sandbox_operation_intents
+        (operation_id, org_id, account_id, device_id, root_conversation_id, conversation_id,
+         ordinal, method, input_hash, tag, rules, epochs, provider, provider_version,
+         instance_machine_id, instance_id, instance_handle, instance_created_at, deadline,
+         retain_until, state, execution_id, execution_ref)
+        SELECT ${op}, 'o', 'a', 'd', 'one', 'one', 0, ${method}, 'input', ${tag}, '{}', '{}',
+         'device-local', '1', ${machineId}, 'instance', handle, created_at,
+         now() + interval '1 minute', now() + interval '1 day', ${state}, ${randomUUID()}, ${execution}::jsonb
+        FROM capybara.device_instances WHERE org_id='o' AND device_id='d'`.execute(db.db);
+      const binding = await db
+        .insertInto("device_work_bindings")
+        .values({
+          org_id: "o",
+          device_id: "d",
+          account_id: "a",
+          id: randomUUID(),
+          instance_id: "instance",
+          tag,
+          machine_id: machineId,
+          epoch: "test",
+          required_scope: "{}",
+          status: state,
+        })
+        .returningAll()
+        .executeTakeFirstOrThrow();
+      const readBinding = () =>
+        db
+          .selectFrom("device_work_bindings")
+          .select(["status", "stopped_at"])
+          .where("org_id", "=", "o")
+          .where("id", "=", binding.id)
+          .executeTakeFirst();
+      await tx.run(() => stopBinding(db.db, outbox, binding, "withdrawn"));
+      expect(await readBinding()).toEqual({ status: "stopping", stopped_at: null });
+      expect(await dispatch()).toBeUndefined();
+      const { retirement } = await decisions.list(owner);
+      if (!retirement) throw Error("Missing command retirement");
+      expect(retirement.machineId).toBe(machineId);
+      expect(await decisions.retire(owner, retirement)).toEqual({
+        outcome: "owner_acknowledged_uncertain",
+      });
+      expect(
+        await db
+          .selectFrom("sandbox_operation_intents")
+          .select([
+            "state",
+            "owner_acknowledged_uncertain",
+            "revoke_acknowledged",
+            "outcome_unknown",
+          ])
+          .where("org_id", "=", "o")
+          .where("operation_id", "=", op)
+          .executeTakeFirstOrThrow(),
+      ).toEqual({
+        state: "revoked",
+        owner_acknowledged_uncertain: true,
+        revoke_acknowledged: false,
+        outcome_unknown: true,
+      });
+      expect(await readBinding()).toBeUndefined();
+      expect(
+        await db
+          .selectFrom("device_provider_stop_evidence")
+          .select(["settled_at", "target_id"])
+          .where("org_id", "=", "o")
+          .where("source_id", "=", op)
+          .executeTakeFirstOrThrow(),
+      ).toEqual({ settled_at: null, target_id: tag });
+      expect((await decisions.list(owner)).retirement).toBeUndefined();
+      expect(await dispatch()).toBeDefined();
+    }),
+);
+
 it("archives under an inherited run fence and detaches old trees on logout without granting a replacement the right to settle them", () =>
   withOrgScope("o", async () => {
-    const { db, tx, raw, grant, outbox } = replica();
+    const { db, tx, raw, grant, outbox, ceilings, dial, decisions } = enrollmentServices();
     const handles = { db, txHost: tx };
-    const ceilings = ceilingWritesOver(handles);
     const conversations = conversationsFor(handles, {
       eventLog: eventLogFor(raw, { publish: async () => {} }),
       agents: { get: async () => ({}) as never },
@@ -83,18 +207,6 @@ it("archives under an inherited run fence and detaches old trees on logout witho
       await sql`INSERT INTO capybara.device_host_services(org_id,device_id,extension,service,placement_id,digest)
      VALUES ('o','d','local-agents','agents',${placementId},'digest')`.execute(db.db);
     });
-    const networks = { invalidate: vi.fn() } as never;
-    const dial = new DialInMachines(
-      networks,
-      db,
-      tx,
-      {} as never,
-      { publish: async () => {} } as never,
-      { warn: () => {} },
-      ceilings,
-      outbox,
-      {} as never,
-    );
     await sql`UPDATE capybara.device_machines SET boot_id=${randomUUID()},debt_commitment=repeat('a',64) WHERE org_id='o' AND id=${machineId}`.execute(
       db.db,
     );
@@ -143,14 +255,6 @@ it("archives under an inherited run fence and detaches old trees on logout witho
     const dispatchReplacement = () =>
       dial.dispatchGeneration({ ...owner, machineId: fresh.machineId }, fresh.credential, false);
     expect(await dispatchReplacement()).toBeUndefined();
-    const owners = new OwnerLock(
-      {} as never,
-      db,
-      tx,
-      { lockAndAuthorize: async () => {} } as never,
-      ceilings,
-    );
-    const decisions = new OwnerDecisions(db, tx, owners, ceilings, outbox, {} as never, networks);
     const retirement = (await decisions.list(owner)).retirement;
     if (!retirement) throw new Error("Missing retirement");
     expect(retirement.machineId).toBe(machineId);
