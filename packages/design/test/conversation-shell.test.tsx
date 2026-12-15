@@ -379,7 +379,7 @@ const pickers = (over: Partial<ComposerBoxProps["pickers"]> = {}): ComposerBoxPr
     onPick: noop,
   },
   effort: {
-    label: "思考档位",
+    label: "思考程度",
     value: "中等",
     groups: [{ items: [{ id: "medium", label: "中等", checked: true }] }],
     onPick: noop,
@@ -416,7 +416,7 @@ describe("ComposerBox (§6.16.2)", () => {
   it("no effort control when the model declares none", () => {
     const { effort: _, ...rest } = pickers();
     wrap(<ComposerBox {...composer({ pickers: rest })} />);
-    expect(screen.queryByRole("button", { name: /思考档位/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /思考程度/ })).toBeNull();
     expect(screen.getByRole("button", { name: "切换模型: opus 5.5" })).toBeTruthy();
   });
 
@@ -435,7 +435,7 @@ describe("ComposerBox (§6.16.2)", () => {
         {...composer({ pickers: pickers({ model: { ...pickers().model, onPick } }) })}
       />,
     );
-    await userEvent.click(screen.getByRole("button", { name: "切换模型: opus 5.5" }));
+    await userEvent.click(screen.getByRole("button", { name: "切换模型: opus 5.5 中等" }));
     const menu = screen.getByRole("menu");
     expect(within(menu).getByText("Anthropic")).toBeTruthy();
     expect(within(menu).getByText("agent 默认")).toBeTruthy();

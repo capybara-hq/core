@@ -649,11 +649,11 @@ export function ComposerBar({
    * device offers none); both locked on an existing conversation. Absent without a device choice.
    */
   place?: ComposerPlace | undefined;
-  /** The selected agent's quick actions (`QuickActions`), after the effort picker. */
+  /** The selected agent's quick actions (`QuickActions`), after ＋ in the control row. */
   quickActions?: ReactNode;
   /** The agent map's entry (`AgentsChip`, AC3), after the quick actions; a conversation's only. */
   agents?: ReactNode;
-  /** The context meter before send / stop: `pct` of the window used, `over` from the threshold. */
+  /** The context meter before the mode button: `pct` of the window used, `over` from the threshold. */
   context?: { pct: number; over: boolean } | undefined;
   placeholder: string;
   /** Nothing can be sent yet (a new conversation whose agent, or a thread, is still loading). */
@@ -1851,10 +1851,10 @@ export function ComposerBar({
       }}
       pickers={pickers}
       {...(place !== undefined ? { place } : {})}
-      // one mode button before send holds the profile and the effort (from 640 up)
+      // one mode button before send holds the permission profiles; the effort is the model menu's
       {...(pickers.permission !== undefined
         ? {
-            mode: modeMenuFromPickers(pickers.permission, pickers.effort, {
+            mode: modeMenuFromPickers(pickers.permission, {
               keys: ["⇧", "Tab"],
               text: t("permission.modeSwitch"),
             }),

@@ -169,14 +169,12 @@ export const PERMISSION_FIXTURE = {
 
 /**
  * The composer's mode menu (§6.16.3a): the profiles of {@link PERMISSION_FIXTURE} (Auto
- * choosable here), the Shift+Tab hint, the effort segments and a locked reason.
+ * choosable here), the Shift+Tab hint and a locked reason.
  */
 export const MODE_MENU_FIXTURE = {
   label: "权限",
   hint: { keys: ["⇧", "Tab"], text: "切换" },
   selected: "approve-for-me",
-  /** The effort label; the efforts and the chosen one are the selected model's (`CONV_FIXTURE`). */
-  effortLabel: "思考档位",
   locked: "跟随主对话的权限",
   /** The standing line after the head (the `notice` state): a device that cannot enforce its sandbox. */
   notice: "此设备的运行环境无法执行沙箱限制，设备工具暂时无法运行。",
@@ -192,7 +190,7 @@ export const CONV_COPY = {
   stop: "停止",
   agent: "切换智能体",
   model: "切换模型",
-  effort: "思考档位",
+  effort: "思考程度",
   agentLocked: "发送第一条消息后不能再换智能体",
   device: "切换设备",
   deviceLocked: "发送第一条消息后不能再换设备",

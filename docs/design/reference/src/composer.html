@@ -10,7 +10,7 @@
 <body>
 <main class="r-page">
 <h1>Composer</h1>
-<p>Raised, 1px line, radius md, float shadow. Bottom row: attach, agent (locked after the first message), model, effort (hidden when the model declares none), the context meter (a muted ring, control.dense, right before send; fail past the compaction threshold) when usage is known, send / stop. Running: the hint names ↵ and ⌘↵. Skill (phase D): the picked skill's chip before the text, its argument hint as the placeholder. Device: the device picker between the agent and the model, locked after the first message. Suggestion: the prompt suggestion as the placeholder, Tab fills it; the touch button 使用建议 before send (drawn here; a touch device only). Place: the top strip, device / project above the text (a muted /), the control row ＋ · mode on the left, model · effort and send on the right; locked on a conversation (static text). Place medium (600 to 840): the mode as its icon and chevron, the project giving way first. Compact place: the touch form, the place chip 「device / project」, the mode icon button and the settings chip (the model's name) on the row above the pill. Compact place sheet: the chip's bottom sheet, the device group then that device's projects.</p>
+<p>Raised, 1px line, radius md, float shadow. One control row whatever the top strip: attach, agent (locked after the first message), device (without the strip), quick actions, agents chip, the model with its effort in faint (「opus 5.5 中等」; the model alone when it declares no effort), then the flexible space, the context meter (a muted ring, control.dense; fail past the compaction threshold) when usage is known, the mode button, send / stop. No effort picker of its own. Running: the hint names ↵ and ⌘↵. Skill (phase D): the picked skill's chip before the text, its argument hint as the placeholder. Device: the device picker between the agent and the model, locked after the first message. Suggestion: the prompt suggestion as the placeholder, Tab fills it; the touch button 使用建议 before send (drawn here; a touch device only). Place: the top strip, device / project above the text (a muted /), the same control row (＋ and the model with its effort on the left, the mode and send on the right); locked on a conversation (static text). Place medium (600 to 840): the mode as its icon and chevron, the project giving way first. Compact: the touch form without the strip, the mode icon button and the settings chip 「model · effort · device」 at the end of the row above the pill, the context meter inside the pill before send, the quick actions and the agents chip on one row under it. Compact place: the place chip 「device / project」 at the start of that row, the mode icon button and the settings chip 「model · effort」 at its end. Compact place sheet: the chip's bottom sheet, the device group then that device's projects.</p>
 <div class="r-blocks">
 <section data-ref-block="composer-idle" style="width:752px" data-pad>
   <template data-fixture="composer" data-opts='{"state": "idle"}'></template>
@@ -56,6 +56,9 @@
 </section>
 <section data-ref-block="composer-place-medium" style="width:600px" data-pad>
   <template data-fixture="composer" data-opts='{"place": "open", "form": "medium"}'></template>
+</section>
+<section data-ref-block="composer-compact" style="width:390px" data-pad data-mobile-sizes>
+  <template data-fixture="composer" data-opts='{"form": "compact"}'></template>
 </section>
 <section data-ref-block="composer-compact-place" style="width:390px" data-pad data-mobile-sizes>
   <template data-fixture="composer" data-opts='{"place": "open", "form": "compact"}'></template>

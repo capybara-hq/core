@@ -3115,6 +3115,17 @@ textarea {
     display: inline;
   }
 }
+.r-agents-chip[data-narrow] .r-agents-chip-label {
+  display: none;
+}
+.r-agents-chip[data-narrow] .r-agents-chip-count {
+  display: inline;
+}
+/* The model picker's effort word (§6.16.2): faint after the model's name. */
+.r-picker-detail {
+  color: var(--cb-faint);
+  white-space: nowrap;
+}
 .r-picker[data-locked] {
   display: inline-flex;
   align-items: center;
@@ -7987,12 +7998,14 @@ span.r-scal-daynum {
   line-height: var(--cb-type-micro-line);
 }
 
-/* Model and effort pickers expand toward the start from the trigger's end edge. */
+/* The mode menu (and the permission picker standing in its place) at the row's end expands toward
+   the start from the trigger's end edge. */
 .r-menu-stage > .r-anchored-menu.r-anchored-end {
   left: auto;
   right: anchor(right);
 }
-/* §6.16.3a: the wider mode menu starts at the button's leading edge. */
+/* §6.16.3a, §6.16.3: the mode menu and the model menu holding the effort's segments are wide. */
+.r-menu-stage > .r-anchored-menu.r-menu-wide,
 .r-menu-stage > .r-anchored-menu.r-mode-menu {
   min-width: min(360px, calc(100vw - 16px));
   max-width: min(440px, calc(100vw - 16px));
@@ -9190,7 +9203,29 @@ span.r-scal-daynum {
 }
 .r-options-chip {
   flex: none;
-  max-width: 11em;
+  max-width: 14em;
+}
+/* the effort in the chip never gives way; the model's name does */
+.r-options-chip > .r-place-value[data-short] {
+  flex: none;
+}
+/* the touch form without the top strip: the chip row holds only the mode and the chip, at its end */
+.r-cpose-row[data-end] {
+  justify-content: flex-end;
+}
+/* the context meter inside the pill, before send, centred on its line like send */
+.r-cpill[data-meter] {
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+}
+.r-cpill > .r-context-meter {
+  margin-bottom: calc((var(--cb-touch-composer) - var(--cb-control-dense)) / 2 - 1px);
+}
+/* under the pill: the quick actions, then the agents chip, on one row */
+.r-cpose-under {
+  display: flex;
+  align-items: center;
+  gap: var(--cb-space-1);
+  margin-top: var(--cb-space-2);
 }
 .r-place-value {
   flex: none;

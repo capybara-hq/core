@@ -2074,7 +2074,7 @@
       "composerUnavailable": "项目未加载"
     },
     "deviceDeleted": "设备已删除",
-    "pickEffort": "思考档位",
+    "pickEffort": "思考程度",
     "pickMode": "模式",
     "targetNotReady": "此设备上未就绪",
     "targetDeviceOnly": "这个本地智能体只在这台设备上",

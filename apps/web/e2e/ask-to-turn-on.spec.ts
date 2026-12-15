@@ -25,7 +25,7 @@ const currentOrg = async (page: Page): Promise<string> => {
   return ((await me.json()) as { currentOrgId: string }).currentOrgId;
 };
 
-/** Opens the composer's model picker (its button reads "<pickModel>: <model> · <effort>"). */
+/** Opens the composer's model picker (its button reads "<pickModel>: <model> <effort>"). */
 async function openModelPicker(page: Page) {
   await page
     .getByRole("button", { name: new RegExp(`^${zh.chat.pickModel}: `) })

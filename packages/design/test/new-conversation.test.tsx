@@ -439,13 +439,13 @@ describe("QuickActions (spec §6.16.27)", () => {
       onChange={() => {}}
       placeholder="p"
       onAttach={() => {}}
-      pickers={{ model: picker("模型", "fake-1"), effort: picker("思考档位", "高") }}
+      pickers={{ model: picker("模型", "fake-1"), effort: picker("思考程度", "高") }}
       {...(quickActions !== undefined ? { quickActions } : {})}
       send={{ mode: "send", disabled: true, onClick: () => {} }}
     />
   );
 
-  it("a zap button right after the effort picker in the composer's control row", () => {
+  it("a zap button before the model picker in the composer's control row", () => {
     const { container } = wrap(box(<QuickActions items={ITEMS} onPick={() => {}} />));
     const bar = container.querySelector('[data-part="composer-bar"]') as HTMLElement;
     const button = within(bar).getByRole("button", { name: "常用任务" });
@@ -454,19 +454,10 @@ describe("QuickActions (spec §6.16.27)", () => {
     expect(button.querySelector("svg.cb-icon")).not.toBeNull();
     expect(button.textContent).toBe("");
     const parts = [...bar.children].map((e) => e.getAttribute("data-part") ?? e.className);
-    const at = parts.indexOf("quick-actions");
-    // the pickers (640 and up) and the options button (a phone; CSS shows one of the two)
-    expect(parts.slice(at - 2, at + 2)).toEqual([
-      "composer-pickers",
-      "composer-options",
-      "quick-actions",
-      "cb-grow",
-    ]);
+    expect(button.parentElement?.getAttribute("data-part")).toBe("composer-extras");
     const pickers = bar.querySelector('[data-part="composer-pickers"]') as HTMLElement;
-    expect([...pickers.children].map((e) => e.getAttribute("data-part"))).toEqual([
-      "picker",
-      "picker",
-    ]);
+    expect(button.compareDocumentPosition(pickers) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(pickers.querySelector('[data-part="picker-detail"]')?.textContent).toBe("高");
     // no quick actions: no button, nothing left in its place
     cleanup();
     const none = wrap(box(<QuickActions items={[]} onPick={() => {}} />));

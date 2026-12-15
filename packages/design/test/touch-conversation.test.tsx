@@ -149,7 +149,7 @@ const box = (over: Partial<ComposerBoxProps> = {}) => (
     onAttach={noop}
     pickers={{
       model: picker("模型", "DeepSeek", ["DeepSeek"]),
-      effort: picker("思考档位", "中", ["低", "中", "高"]),
+      effort: picker("思考程度", "中", ["低", "中", "高"]),
       device: picker("设备", "个人设备", ["个人设备"]),
     }}
     send={{ mode: "send", onClick: noop }}
@@ -243,8 +243,7 @@ describe("outside touch the composer and thread keep their base rules", () => {
       "添加附件",
       "发送",
       "设备: 个人设备",
-      "模型: DeepSeek",
-      "思考档位: 中",
+      "模型: DeepSeek 中",
       "会话选项: DeepSeek · 中 · 个人设备",
     ]);
   });
@@ -269,7 +268,7 @@ describe("the settings chip and sheet", () => {
       box({
         pickers: {
           model: picker("模型", "DeepSeek", ["DeepSeek"]),
-          effort: picker("思考档位", "中", ["低", "中", "高"], onPick),
+          effort: picker("思考程度", "中", ["低", "中", "高"], onPick),
           device: picker("设备", "个人设备", ["个人设备"]),
         },
       }),

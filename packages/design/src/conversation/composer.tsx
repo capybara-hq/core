@@ -220,9 +220,17 @@ export function Picker({
   searchable,
   titled,
   density,
+  effort,
   align = "start",
 }: PickerProps & {
   searchable?: boolean;
+  /**
+   * The reasoning effort the model menu holds (§6.16.3, the composer's model picker): its value
+   * follows the model's on the button in `faint` ("opus 5.5 中等"), and unless it is locked its
+   * items (only what the selected model declares, in the given order) are segments at the
+   * menu's bottom, after a hairline and before the note. Picking one keeps the menu open.
+   */
+  effort?: PickerProps;
   /** The trigger edge to align with. Right-side pickers use end alignment. */
   align?: "start" | "end";
   /**
@@ -238,6 +246,14 @@ export function Picker({
 }): JSX.Element {
   const t = useDesignT();
   const [open, setOpen] = useState(false);
+  // the effort's word after the model's, in faint: part of the name and the tooltip
+  const detail = effort?.value;
+  const full = detail ? `${value} ${detail}` : value;
+  const detailNode = detail ? (
+    <span className="cb-picker-detail" data-part="picker-detail">
+      {detail}
+    </span>
+  ) : null;
   if (locked?.warning) {
     return (
       <Button
@@ -266,9 +282,10 @@ export function Picker({
         className="cb-picker"
         data-part="picker"
         data-locked="true"
-        title={titled ? `${value}: ${locked.hint}` : locked.hint}
+        title={titled ? `${full}: ${locked.hint}` : locked.hint}
       >
         <span className="cb-picker-value">{value}</span>
+        {detailNode}
       </span>
     );
   }
@@ -328,12 +345,30 @@ export function Picker({
         onSelect: action.onSelect,
       },
     );
+  // the effort's segments: only a choosable effort the model declares (a locked one is shown on
+  // the button alone)
+  const efforts = effort && !effort.locked ? effort.groups.flatMap((g) => g.items) : [];
+  if (effort && efforts.length > 0)
+    entries.push({
+      kind: "segments",
+      label: effort.label,
+      icon: "lightbulb",
+      items: efforts.map((it) => ({
+        id: it.id,
+        label: it.label,
+        checked: it.checked === true,
+        ...(it.disabled || effort.disabled ? { disabled: true } : {}),
+      })),
+      onSelect: effort.onPick,
+    });
   if (note) entries.push({ kind: "note", text: note });
   return (
     <ConvMenu
       inline={referenceOpen === true}
       label={label}
       anchored
+      // the effort's label and segments beside the models need the wide menu
+      {...(efforts.length > 0 ? { size: "wide" as const } : {})}
       prefer="top"
       // drawn open in place (the reference set): above, as on the conversation page, unless the
       // catalog draws it at the top of a page
@@ -360,16 +395,17 @@ export function Picker({
           {...(density ? { density } : {})}
           className="cb-picker"
           part="picker"
-          aria-label={`${label}: ${value}`}
-          title={value}
+          aria-label={`${label}: ${full}`}
+          title={full}
           disabled={disabled}
-          data-short={isShortPickerValue(value) ? "true" : undefined}
+          data-short={isShortPickerValue(full) ? "true" : undefined}
         >
           {icon ? <Icon name={icon} size={12} /> : null}
           {/* a long label (the model's) gives way with an ellipsis on a phone (AC3 fix round 1) */}
           <span className="cb-picker-value" data-part="picker-value">
             {value}
           </span>
+          {detailNode}
           <Icon name="chevron-down" size={12} />
         </Button>
       }
@@ -438,9 +474,11 @@ export type ComposerBoxProps = {
   };
   /**
    * The pickers. `agent` is absent on the new conversation page, whose agents row chooses the
-   * agent (agent profile design §4.2); the model and effort pickers stay. `device` sits
-   * after the agent and is `locked` after the first message. Optional `permission` follows
-   * the device, before the model and effort.
+   * agent (agent profile design §4.2). `device` sits after the agent (absent from the row with
+   * `place`) and is `locked` after the first message. `effort` (only when the selected model
+   * declares efforts) is never a picker of its own: its segments end the model's menu and its
+   * value follows the model's on the button. `permission` without `mode` stands where the mode
+   * button would; with `mode` it is not drawn.
    */
   pickers: {
     agent?: PickerProps;
@@ -453,34 +491,34 @@ export type ComposerBoxProps = {
    * The top strip (§6.16.2 "Top strip"): where the conversation runs, the device then its project
    * (absent when the device offers none): from 600 up with a fine pointer a tray above the field,
    * outside its box, which the field overlaps by `radius.md`; a `locked` picker is static text (a
-   * conversation's). With it the control row draws no device picker
-   * (`pickers.device` is ignored), the mode button follows + and the model picker stands at the
-   * end before the context meter and send; below 600 the strip is one chip opening a sheet, the
-   * mode an icon button and the settings chip the model's name (model and effort only).
+   * conversation's). With it the control row draws no device picker (`pickers.device` is
+   * ignored); the row's order is otherwise the same. Below 600 the strip is one chip opening a
+   * sheet, on the row above the pill.
    */
   place?: ComposerPlace;
   /** The reference set and catalog only: draw the medium form (600 to 840) in a wide window. */
   referenceForm?: "medium";
   /**
-   * The mode menu (§6.16.3a): from 640 up one button at the end of the row (before send) holds the
-   * permission profiles and the effort, so the row draws neither `pickers.permission` nor
-   * `pickers.effort` and the model picker reads "<model> · <effort>". Shift+Tab in the text
-   * moves to the next choosable mode. Phones keep both pickers in the options sheet.
+   * The mode menu (§6.16.3a): one button at the end of the row, after the context meter and
+   * before send, holds the permission profiles, so the row draws no `pickers.permission`. Shift+Tab
+   * in the text moves to the next choosable mode. In the touch form it is an icon button on the
+   * row above the pill (its menu a bottom sheet).
    */
   mode?: ModeMenuProps;
   /**
-   * The selected agent's quick actions (`QuickActions`, §6.16.27): a `zap` button right after the
-   * effort picker, given only when the agent has some.
+   * The selected agent's quick actions (`QuickActions`, §6.16.27): a `zap` button after ＋ (and
+   * the device picker), given only when the agent has some.
    */
   quickActions?: ReactNode;
   /**
-   * The agent map's entry (`AgentsChip`, §6.16.29): "N 个智能体" after the effort picker and the
-   * quick actions, given once the conversation has a sub-agent.
+   * The agent map's entry (`AgentsChip`, §6.16.29): "N 个智能体" after the quick actions and
+   * before the model picker, given once the conversation has a sub-agent.
    */
   agents?: ReactNode;
   /**
-   * The context meter: a ring right before send / stop, `pct` of the context window used (0-100),
-   * `over` once past the compaction threshold. Absent: no ring.
+   * The context meter: a ring after the row's flexible space, before the mode button (in the
+   * touch form inside the pill before send), `pct` of the context window used (0-100), `over`
+   * once past the compaction threshold. Absent: no ring.
    */
   context?: { pct: number; over: boolean };
   send: { mode: "send" | "stop"; disabled?: boolean; busy?: boolean; onClick(): void };
@@ -535,10 +573,12 @@ const plainTab = (e: KeyboardEvent) =>
 
 /**
  * The composer (§6.16.2): the frame, the attachment strip, the editor (text with inline tokens,
- * grows to 8 lines then scrolls) and the control row: + · agent · device · model · effort (hidden
- * without efforts) · quick actions (only when the agent has some) · the agents chip (once the
- * conversation has a sub-agent) · send / stop. Below 600 the device, model and effort pickers are
- * one options button (`ComposerOptions`) opening a bottom sheet with the three groups.
+ * grows to 8 lines then scrolls) and one control row, the same with or without `place`: + ·
+ * agent · device (without `place`) · quick actions · agents chip · model (with the effort) ·
+ * flexible space · context meter · mode · send / stop. In the touch form (`MOBILE_SIZE_QUERY`)
+ * the pickers fold into the settings chip (`ComposerOptions`, "<model> · <effort>"), which stands
+ * with the mode's icon button on the row above the pill; the quick actions and the agents chip
+ * share the row under it.
  */
 export function ComposerBox({
   segments,
@@ -749,22 +789,16 @@ export function ComposerBox({
         </Callout>
       </BoxScope>
     ) : null;
-  // The settings chip (below 600, and on touch): with the top strip it holds no device, and no
-  // permission while the mode button shows; it then reads the model's name alone.
+  // The settings chip (the touch form): "<model> · <effort>", the device only without the top
+  // strip, the permission only without the mode button.
   const options = (
     <ComposerOptions
       {...(pickers.device && !place ? { device: pickers.device } : {})}
-      {...(pickers.permission && !(place && mode) ? { permission: pickers.permission } : {})}
+      {...(pickers.permission && !mode ? { permission: pickers.permission } : {})}
       model={pickers.model}
-      {...(pickers.effort && (!place || !mode?.effort) ? { effort: pickers.effort } : {})}
-      {...(place ? { nameOnly: true } : {})}
+      {...(pickers.effort ? { effort: pickers.effort } : {})}
     />
   );
-  const modeButton = mode ? (
-    <span className="cb-composer-mode" data-part="composer-mode">
-      <ModeMenu {...mode} {...(place ? { named: true } : {})} />
-    </span>
-  ) : null;
   return (
     <ComposerFrame
       busy={send.busy === true}
@@ -813,7 +847,6 @@ export function ComposerBox({
             onAttach();
           }}
         />
-        {context ? <ContextMeter pct={context.pct} over={context.over} /> : null}
         {send.mode === "stop" ? (
           <IconButton
             className="cb-stop"
@@ -844,53 +877,43 @@ export function ComposerBox({
           />
         )}
       </div>
+      {/* The control row, one order whatever the top strip: the left group, the flexible space,
+          then the meter and the mode before send (＋ and send stand in the field's corners). In the
+          touch form the bar draws nothing: its pickers hide, the mode and the settings chip go to
+          the row above the pill, the meter into the pill and the quick actions with the agents
+          chip under it (CSS). */}
       <div className="cb-composer-bar" data-part="composer-bar">
         {pickers.agent ? <Picker {...pickers.agent} /> : null}
-        {place ? (
-          // The top strip's layout: the mode follows +; below 600 the mode (an icon button) and
-          // the settings chip (the model and the effort) share the row above the pill (CSS).
-          <span className="cb-composer-settings" data-part="composer-settings">
-            {modeButton}
-            {options}
+        {pickers.device && !place ? (
+          <span className="cb-composer-pickers" data-part="composer-device">
+            <Picker {...pickers.device} />
           </span>
         ) : null}
-        {place ? (
-          <>
+        {quickActions || agents ? (
+          <span className="cb-composer-extras" data-part="composer-extras">
             {quickActions ?? null}
             {agents ?? null}
-            <span className="cb-grow" />
-          </>
+          </span>
         ) : null}
-        {/* 600 and up: individual pickers; phones: one options button and its bottom sheet (CSS). */}
         <span className="cb-composer-pickers" data-part="composer-pickers">
-          {pickers.device && !place ? <Picker {...pickers.device} /> : null}
-          {mode ? (
-            // the effort lives in the mode menu: the model picker names it ("<model> · <effort>")
-            <Picker
-              {...pickers.model}
-              align="end"
-              searchable
-              {...(pickers.effort
-                ? { value: `${pickers.model.value} · ${pickers.effort.value}` }
-                : {})}
-            />
-          ) : (
-            <>
-              {pickers.permission ? <Picker {...pickers.permission} /> : null}
-              <Picker {...pickers.model} align="end" searchable />
-              {pickers.effort ? <Picker {...pickers.effort} align="end" /> : null}
-            </>
-          )}
+          <Picker
+            {...pickers.model}
+            searchable
+            {...(pickers.effort ? { effort: pickers.effort } : {})}
+          />
         </span>
-        {place ? null : (
-          <>
-            {options}
-            {quickActions ?? null}
-            {agents ?? null}
-            <span className="cb-grow" />
-            {modeButton}
-          </>
-        )}
+        <span className="cb-grow" />
+        {context ? <ContextMeter pct={context.pct} over={context.over} /> : null}
+        {mode ? (
+          <span className="cb-composer-mode" data-part="composer-mode">
+            <ModeMenu {...mode} named />
+          </span>
+        ) : pickers.permission ? (
+          <span className="cb-composer-pickers" data-part="composer-permission">
+            <Picker {...pickers.permission} align="end" />
+          </span>
+        ) : null}
+        {options}
         {suggested && (touch || referenceTouch) ? (
           <Button
             variant="ghost"

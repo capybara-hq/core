@@ -662,8 +662,29 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
   function picker(label, o = {}) {
     if (o.locked)
       return `<span class="r-picker" data-locked title="${esc(o.locked === true ? K.agentLocked : o.locked)}">${o.value ? `<span class="r-ellipsis">${esc(label)}</span>` : esc(label)}</span>`;
+    // the model picker's effort word (§6.16.2 "Effort"): after the model's name in faint
+    const detail = o.detail ? `<span class="r-picker-detail" data-part="picker-detail">${esc(o.detail)}</span>` : "";
+    const name = o.name ? ` aria-label="${esc(`${o.name}: ${label}${o.detail ? ` ${o.detail}` : ""}`)}"` : "";
     // An open picker is the anchor its menu hangs from (the menu is aligned with its trigger).
-    return `<button class="r-btn r-picker" data-variant="ghost"${o.open ? ' aria-expanded="true" data-state="hover" style="anchor-name: --r-open-trigger"' : ""}>${esc(label)}${icon("chevron-down", 12)}</button>`;
+    return `<button class="r-btn r-picker" data-variant="ghost" data-part="picker"${name}${o.open ? ' aria-expanded="true" data-state="hover" style="anchor-name: --r-open-trigger"' : ""}>${esc(label)}${detail}${icon("chevron-down", 12)}</button>`;
+  }
+
+  /**
+   * The model picker (§6.16.2, §6.16.3): the model's name, then the effort in faint when the
+   * model declares efforts (`effort` false: a model declaring none).
+   */
+  function modelPicker(model, o = {}) {
+    const effort = o.effort === false ? undefined : C.effortLabels[C.selected.effort];
+    return picker(o.value ?? modelLabel(model.provider, model.model), { open: o.open, detail: effort, name: K.model });
+  }
+
+  /** The mode button (§6.16.3a): the profile's icon and label (icon only at medium), a chevron. */
+  function modeButton(o = {}) {
+    const M = F.MODE_MENU_FIXTURE;
+    const P = F.PERMISSION_FIXTURE.items.find((i) => i.id === M.selected);
+    const label = o.form === "medium" ? "" : `<span class="r-mode-label">${esc(P.label)}</span>`;
+    const title = `${P.label}: ${o.locked ? M.locked : P.description}`;
+    return `<button class="r-btn r-picker" data-variant="ghost" data-part="mode-button" aria-label="${esc(`${M.label}: ${P.label}`)}" title="${esc(title)}"${o.locked ? " data-locked" : ""}${o.open ? ' aria-expanded="true" data-state="hover" style="anchor-name: --r-open-trigger"' : ""}>${icon(P.icon, 14)}${label}${icon("chevron-down", 12)}</button>`;
   }
 
   // The device picker (§6.16.2) between the agent and the model: "locked" after the first message.
@@ -698,18 +719,47 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
       const chip = locked
         ? `<span class="r-place-chip" data-part="composer-place-chip" data-locked title="${esc(`${device} / ${project}: ${K.deviceLocked}; ${K.projectLocked}`)}"><span class="r-place-value">${esc(device)}</span><span class="r-place-sep" aria-hidden="true">/</span><span class="r-place-value" data-project>${esc(project)}</span></span>`
         : `<button class="r-place-chip" data-part="composer-place-chip" aria-label="${esc(`${K.place}: ${device} / ${project}`)}"><span class="r-place-value">${esc(device)}</span><span class="r-place-sep" aria-hidden="true">/</span><span class="r-place-value" data-project>${esc(project)}</span>${icon("chevron-down", 12)}</button>`;
-      const mode = `<button class="r-icon-btn r-touch-icon" data-part="mode-button" title="${esc(modeTitle)}" aria-label="${esc(`${M.label}: ${P.label}: ${M.effortLabel} ${effort}`)}">${icon(P.icon, 14)}</button>`;
-      const options = `<button class="r-place-chip r-options-chip" data-part="composer-options" aria-label="${esc(`会话选项: ${model} · ${effort}`)}"><span class="r-place-value">${esc(model)}</span>${icon("chevron-down", 12)}</button>`;
+      const mode = `<button class="r-icon-btn r-touch-icon" data-part="mode-button" title="${esc(modeTitle)}" aria-label="${esc(`${M.label}: ${P.label}`)}">${icon(P.icon, 14)}</button>`;
+      const options = optionsChip([model, effort]);
       const pillSend = `<button class="r-icon-btn r-send r-pill-send" aria-label="${esc(K.send)}" disabled>${icon("arrow-up", 16)}</button>`;
       return `<div class="r-cpose"><div class="r-cpose-row"><div class="r-composer-place" data-part="composer-place" role="group" aria-label="${esc(K.place)}">${chip}</div>${mode}${options}</div><div class="r-cpill" data-part="composer-box"><button class="r-icon-btn r-touch-icon r-muted" aria-label="${esc(K.attach)}">${icon("plus", 16)}</button><label class="r-sr" for="msg">消息</label>${textarea}${pillSend}</div></div>`;
     }
     const strip = locked
       ? `${picker(device, { locked: `${device}: ${K.deviceLocked}`, value: true })}${picker(project, { locked: `${project}: ${K.projectLocked}`, value: true })}`
       : `${picker(device)}${picker(project)}`;
-    const label = o.form === "medium" ? "" : `<span class="r-mode-label">${esc(P.label)}</span>`;
-    const mode = `<button class="r-btn r-picker" data-variant="ghost" data-part="mode-button" title="${esc(modeTitle)}">${icon(P.icon, 14)}${label}${icon("chevron-down", 12)}</button>`;
-    // from 600 with a fine pointer the strip is the tray above the field, which overlaps it
-    return `<div class="r-cframe"><div class="r-composer-place" data-part="composer-place" role="group" aria-label="${esc(K.place)}">${strip}</div><div class="r-composer"><label class="r-sr" for="msg">消息</label>${textarea}<div class="r-composer-bar">${iconBtn("plus", K.attach)}${mode}<span class="r-grow"></span>${picker(`${model} · ${effort}`)}${send}</div></div></div>`;
+    // from 600 with a fine pointer the strip is the tray above the field, which overlaps it; the
+    // control row is every composer's (+ · the model with its effort · space · mode · send)
+    return `<div class="r-cframe"><div class="r-composer-place" data-part="composer-place" role="group" aria-label="${esc(K.place)}">${strip}</div><div class="r-composer"><label class="r-sr" for="msg">消息</label>${textarea}<div class="r-composer-bar">${iconBtn("plus", K.attach)}${modelPicker(C.selected)}<span class="r-grow"></span>${modeButton({ form: o.form })}${send}</div></div></div>`;
+  }
+
+  /** The settings chip (§6.16.2 touch form): "<model> · <effort>[ · <device>]" on the chip row. */
+  function optionsChip(parts) {
+    const values = parts
+      .map((v, i) => `${i > 0 ? '<span class="r-place-sep" aria-hidden="true">·</span>' : ""}<span class="r-place-value"${i === 1 ? " data-short" : ""}>${esc(v)}</span>`)
+      .join("");
+    return `<button class="r-place-chip r-options-chip" data-part="composer-options" aria-label="${esc(`会话选项: ${parts.join(" · ")}`)}">${values}${icon("chevron-down", 12)}</button>`;
+  }
+
+  /**
+   * The touch form without the top strip (§6.16.2, state `compact`): the chip row (the mode's
+   * icon button and the settings chip with the device at its end), the pill (+, the text, the
+   * context meter, send), then the quick actions and the agents chip on one row under it.
+   */
+  function compactComposer() {
+    const E = F.DEVICE_FIXTURE;
+    const M = F.MODE_MENU_FIXTURE;
+    const P = F.PERMISSION_FIXTURE.items.find((i) => i.id === M.selected);
+    const A = F.AGENTS_CHIP_FIXTURE;
+    const device = E.items.find((i) => i.id === E.selected).label.replace(/\s*设备$/, "");
+    const model = modelLabel(C.selected.provider, C.selected.model);
+    const effort = C.effortLabels[C.selected.effort];
+    const mode = `<button class="r-icon-btn r-touch-icon" data-part="mode-button" title="${esc(`${P.label}: ${P.description}`)}" aria-label="${esc(`${M.label}: ${P.label}`)}">${icon(P.icon, 14)}</button>`;
+    const textarea = `<textarea class="r-composer-input" id="msg" rows="1" placeholder="${esc(K.placeholder)}"></textarea>`;
+    const meter = `<span class="r-context-meter" role="meter" data-part="composer-context-meter" aria-valuemin="0" aria-valuemax="100" aria-valuenow="43" aria-label="上下文已用 43%" title="上下文已用 43%"><svg viewBox="0 0 24 24" aria-hidden="true"><circle class="r-ring-track" cx="12" cy="12" r="7"/><circle class="r-ring-arc" cx="12" cy="12" r="7" pathLength="100" stroke-dasharray="43 57" transform="rotate(-90 12 12)"/></svg></span>`;
+    const send = `<button class="r-icon-btn r-send r-pill-send" aria-label="${esc(K.send)}" disabled>${icon("arrow-up", 16)}</button>`;
+    const quick = `<button class="r-icon-btn r-touch-icon" data-part="quick-actions" aria-label="${esc(QUICK_LABEL)}">${icon("zap", 16)}</button>`;
+    const chip = agentsChip({ count: A.count, running: A.running, waiting: A.waiting, narrow: true });
+    return `<div class="r-cpose"><div class="r-cpose-row" data-end>${mode}${optionsChip([model, effort, device])}</div><div class="r-cpill" data-part="composer-box" data-meter><button class="r-icon-btn r-touch-icon r-muted" aria-label="${esc(K.attach)}">${icon("plus", 16)}</button><label class="r-sr" for="msg">消息</label>${textarea}${meter}${send}</div><div class="r-cpose-under">${quick}${chip}</div></div>`;
   }
 
   /**
@@ -759,11 +809,10 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
 
   function composer(o = {}) {
     if (o.place) return placeComposer(o);
+    if (o.form === "compact") return compactComposer();
     const isNew = o.state === "new";
     const running = o.state === "running";
     const model = o.state === "no-effort" ? C.noEffortModel : C.selected;
-    const effort =
-      o.state === "no-effort" ? "" : picker(C.effortLabels[C.selected.effort], { open: o.menu === "effort" });
     const strip = o.state === "attachments" ? `<div class="r-astrip">${FI.attachments.slice(0, 2).map(attachmentChip).join("")}</div>` : "";
     const skill = o.state === "skill" ? F.SKILL_FIXTURE.chip : null;
     const suggestion = o.state === "suggestion" ? F.SUGGESTION_FIXTURE : null;
@@ -796,39 +845,42 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
     const line = skill
       ? `<div class="r-composer-line"><span class="r-composer-token"><span>${esc(skill.label)}</span><button class="r-composer-token-remove" aria-label="移除 ${esc(skill.label)}">${icon("x", 12)}</button></span>${textarea}</div>`
       : textarea;
-    // the agent's quick actions (§6.16.27): a zap button right after the effort picker
+    // the agent's quick actions (§6.16.27): a zap button after + (and the device picker)
     const quick = o.quick
       ? `<button class="r-icon-btn" data-part="quick-actions"${o.menu === "quick" ? ' aria-expanded="true" data-state="hover" style="anchor-name: --r-open-trigger"' : state(o.quickState)} aria-label="${esc(QUICK_LABEL)}">${icon("zap", 16)}</button>`
       : "";
-    // the agent map's entry (§6.16.29, AC3): "N 个智能体" after the effort picker and the quick
-    // actions, led by the status dot while a sub-agent runs or waits
+    // the agent map's entry (§6.16.29, AC3): "N 个智能体" after the quick actions, before the
+    // model picker, led by the status dot while a sub-agent runs or waits
     const agents = o.agents ? agentsChip(o.agents) : "";
-    // the mode menu (§6.16.3a): the model picker names the effort, one mode button before send
-    if (o.mode) {
-      const M = F.MODE_MENU_FIXTURE;
-      const P = F.PERMISSION_FIXTURE.items.find((i) => i.id === M.selected);
-      const modelText = modelLabel(model.provider, model.model) + (o.state === "no-effort" ? "" : ` · ${C.effortLabels[C.selected.effort]}`);
-      const modeButton = o.mode === "locked"
-        ? `<button class="r-btn r-picker" data-variant="ghost" data-part="mode-button" data-locked title="${esc(M.locked)}">${icon(P.icon, 14)}${esc(P.label)}${icon("chevron-down", 12)}</button>`
-        : `<button class="r-btn r-picker" data-variant="ghost" data-part="mode-button"${o.mode === "open" ? ' aria-expanded="true" data-state="hover" style="anchor-name: --r-open-trigger"' : ""}>${icon(P.icon, 14)}${esc(P.label)}${icon("chevron-down", 12)}</button>`;
-      return `<div class="r-composer"><label class="r-sr" for="msg">消息</label>${textarea}<div class="r-composer-bar">${iconBtn("plus", K.attach)}${devicePicker({ device: "default" })}${picker(modelText)}<span class="r-grow"></span>${modeButton}${action}</div></div>`;
-    }
+    // the mode menu (§6.16.3a): one button after the context meter, before send (permissions only)
+    const mode = o.mode ? modeButton({ locked: o.mode === "locked", open: o.mode === "open" }) : "";
+    // the permission picker without a mode menu stands where the mode button would
+    const permission = o.permission
+      ? picker(F.PERMISSION_FIXTURE.items.find((i) => i.id === F.PERMISSION_FIXTURE.selected).label, { open: o.menu === "permission" })
+      : "";
+    // the model with its effort (§6.16.2 "Effort"); the model menus but `model-effort` are a
+    // model declaring no efforts
+    const modelOpen = o.menu === "model" || o.menu === "model-effort";
+    const noEffort = o.state === "no-effort" || o.menu === "model" || o.menu === "unavailable" || o.modelValue !== undefined;
     // the + menu open (§6.16.30): the button reads as pressed while its menu shows
     const plus = o.plusOpen
       ? `<button class="r-icon-btn" data-state="hover" aria-haspopup="menu" aria-expanded="true" aria-label="${esc(K.attach)}">${icon("plus", 16)}</button>`
       : iconBtn("plus", K.attach);
-    return `<div class="r-composer"${o.state === "focus" ? ' data-state="focus"' : ""}>${strip}<label class="r-sr" for="msg">消息</label>${line}${suggestionHint}<div class="r-composer-bar">${plus}${o.noAgent || !isNew ? "" : picker(C.agent.name, { open: o.menu === "agent" })}${o.device ? devicePicker(o) : ""}${o.permission ? picker(F.PERMISSION_FIXTURE.items.find((i) => i.id === F.PERMISSION_FIXTURE.selected).label, { open: o.menu === "permission" }) : ""}${picker(o.modelValue ?? modelLabel(model.provider, model.model), { open: o.menu === "model" })}${effort}${quick}${agents}<span class="r-grow"></span>${useSuggestion}${meter}${action}</div></div>`;
+    // one order (§6.16.2): + · agent · device · quick actions · agents chip · model (with the
+    // effort) · space · context meter · mode (or the permission picker) · the suggestion's touch
+    // button · send
+    return `<div class="r-composer"${o.state === "focus" ? ' data-state="focus"' : ""}>${strip}<label class="r-sr" for="msg">消息</label>${line}${suggestionHint}<div class="r-composer-bar">${plus}${o.noAgent || !isNew ? "" : picker(C.agent.name, { open: o.menu === "agent" })}${o.device ? devicePicker(o) : ""}${quick}${agents}${modelPicker(model, { open: modelOpen, effort: !noEffort, ...(o.modelValue !== undefined ? { value: o.modelValue } : {}) })}<span class="r-grow"></span>${meter}${mode}${permission}${useSuggestion}${action}</div></div>`;
   }
 
   /**
-   * The mode menu (§6.16.3a): `closed` is the composer row with the mode button; `open`,
-   * `no-effort` and `locked` hang the menu from it (end-aligned): the head with the Shift+Tab hint,
-   * the described profile rows, the action, then the effort segments under their own hairline.
+   * The mode menu (§6.16.3a): `closed` is the composer row with the mode button; `open`, `notice`
+   * and `locked` hang the menu from it (end-aligned): the head with the Shift+Tab hint, the
+   * described profile rows, the note, the action. Permissions only: the effort is the model menu's.
    */
   function modeMenu(o) {
     const M = F.MODE_MENU_FIXTURE;
     const PM = F.PERMISSION_FIXTURE;
-    if (o.state === "closed") return composer({ state: "idle", mode: "closed" });
+    if (o.state === "closed") return composer({ state: "idle", mode: "closed", device: "default" });
     const locked = o.state === "locked";
     const head = `<div class="r-menu-label" data-part="menu-label" data-hinted><span>${esc(M.label)}</span><span class="r-grow"></span>${locked ? "" : `<span class="r-menu-hint" data-part="menu-hint"><span class="r-menu-keys">${M.hint.keys.map((key) => `<kbd>${esc(key)}</kbd>`).join("")}</span>${esc(M.hint.text)}</span>`}</div>`;
     const rows = PM.items
@@ -842,11 +894,16 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
     // the notice (§6.16.3a): one muted line right after the head, before the profiles
     const notice = o.state === "notice" ? `<div class="r-menu-note" data-part="menu-note">${esc(M.notice)}</div>` : "";
     const action = locked ? "" : `<div class="r-menu-sep"></div><div class="r-menu-item" data-part="menu-item" role="menuitem">${icon(PM.action.icon, 14)}<span class="r-grow">${esc(PM.action.label)}</span>${icon("chevron-right", 16)}</div>`;
-    const effort = o.state === "no-effort"
-      ? ""
-      : `<div class="r-menu-effort"><div class="r-menu-effort-label" data-part="menu-effort-label">${icon("lightbulb", 20)}${esc(M.effortLabel)}</div><div class="r-menu-segments" data-part="menu-segments" role="group" aria-label="${esc(M.effortLabel)}">${C.models[0].models[0].efforts.map((e) => `<div class="r-menu-segment" data-part="menu-segment" role="menuitemradio" aria-checked="${e === C.selected.effort}">${esc(C.effortLabels[e])}</div>`).join("")}</div></div>`;
-    const bar = composer({ state: o.state === "no-effort" ? "no-effort" : "idle", mode: locked ? "locked" : "open" });
-    return `<div class="r-menu-stage" data-tall>${bar}<div class="r-menu r-anchored-menu r-mode-menu" data-part="menu" role="menu">${head}${notice}${rows}${action}${note}${effort}</div></div>`;
+    const bar = composer({ state: "idle", mode: locked ? "locked" : "open", device: "default" });
+    return `<div class="r-menu-stage" data-tall>${bar}<div class="r-menu r-anchored-menu r-anchored-end r-mode-menu" data-part="menu" role="menu">${head}${notice}${rows}${note}${action}</div></div>`;
+  }
+
+  /**
+   * The model menu's effort row (§6.16.3 state `model-effort`): the lightbulb and the label
+   * opposite the segments the model declares, under a hairline, before the note.
+   */
+  function effortRow() {
+    return `<div class="r-menu-effort"><div class="r-menu-effort-label" data-part="menu-effort-label">${icon("lightbulb", 20)}${esc(K.effort)}</div><div class="r-menu-segments" data-part="menu-segments" role="group" aria-label="${esc(K.effort)}">${C.models[0].models[0].efforts.map((e) => `<div class="r-menu-segment" data-part="menu-segment" role="menuitemradio" aria-checked="${e === C.selected.effort}">${esc(C.effortLabels[e])}</div>`).join("")}</div></div>`;
   }
 
   /**
@@ -861,12 +918,12 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
       ? `<span class="r-amap-dot" data-part="agent-dot" data-status="${dot}" role="img" aria-label="${word[dot]}"></span>`
       : `<span class="r-amap-dot" data-part="agent-dot" aria-hidden="true"></span>`;
     const num = (n, part) => `<span class="r-agents-chip-number" data-part="${part}">${n}</span>`;
-    return `<button class="r-btn r-picker r-agents-chip" data-variant="ghost" data-part="agents-chip"${state(a.state)} aria-haspopup="dialog" aria-label="${esc(name)}" title="${esc(name)}">${lead}<span class="r-agents-chip-label" data-part="agents-chip-label">${num(a.count, "agents-chip-number")} 个智能体</span><span class="r-agents-chip-count" data-part="agents-chip-count" aria-hidden="true">${a.count}</span></button>`;
+    return `<button class="r-btn r-picker r-agents-chip" data-variant="ghost" data-part="agents-chip"${state(a.state)}${a.narrow ? " data-narrow" : ""} aria-haspopup="dialog" aria-label="${esc(name)}" title="${esc(name)}">${lead}<span class="r-agents-chip-label" data-part="agents-chip-label">${num(a.count, "agents-chip-number")} 个智能体</span><span class="r-agents-chip-count" data-part="agents-chip-count" aria-hidden="true">${a.count}</span></button>`;
   }
 
   function pickerMenu(o) {
     let body;
-    if (o.menu === "model" || o.menu === "unavailable") {
+    if (o.menu === "model" || o.menu === "model-effort" || o.menu === "unavailable") {
       // state unavailable (§6.16.3 "Unavailable rows"): the provider's off models follow its
       // choices, a described row ending in the action's button-styled label, or disabled once asked
       const PU = F.PICKER_UNAVAILABLE_FIXTURE;
@@ -891,19 +948,13 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
           return `<div class="r-menu-label">${esc(g.label)}</div>${items}${offRows(g)}`;
         })
         .join("");
+      // the effort's segments end the model menu (state model-effort), the note after them
+      if (o.menu === "model-effort") body += effortRow();
       body += `<div class="r-menu-note">${esc(K.modelHint)}</div>`;
-      if (o.menu === "unavailable") {
-        return `<div class="r-menu-stage" data-tall>${composer({ state: "idle", menu: "model" })}<div class="r-menu r-anchored-menu r-anchored-end" role="menu">${body}</div></div>`;
+      if (o.menu !== "model") {
+        const wide = o.menu === "model-effort" ? " r-menu-wide" : "";
+        return `<div class="r-menu-stage" data-tall>${composer({ state: "idle", menu: o.menu })}<div class="r-menu r-anchored-menu${wide}" role="menu">${body}</div></div>`;
       }
-    } else if (o.menu === "effort") {
-      const efforts = C.models[0].models[0].efforts;
-      body = efforts
-        .map((e) => {
-          const sel = e === C.selected.effort;
-          return `<div class="r-menu-item" role="menuitemradio" aria-checked="${sel}">${esc(C.effortLabels[e])}<span class="r-grow"></span>${sel ? icon("check", 14) : ""}</div>`;
-        })
-        .join("");
-      body += `<div class="r-menu-note">${esc(K.modelHint)}</div>`;
     } else if (o.menu === "permission") {
       // §6.16.3 state permission: three described rows (icon, label, reason tag, sentence), one
       // look for all of them, the checkmark on the chosen one; then the action and the note
@@ -917,7 +968,7 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
         .join("");
       body += `<div class="r-menu-sep"></div><div class="r-menu-item" role="menuitem">${icon(PM.action.icon, 14)}<span>${esc(PM.action.label)}</span></div>`;
       body += `<div class="r-menu-note">${esc(PM.note)}</div>`;
-      return `<div class="r-menu-stage" data-tall>${composer({ state: "idle", menu: "permission", permission: true })}<div class="r-menu r-anchored-menu" role="menu">${body}</div></div>`;
+      return `<div class="r-menu-stage" data-tall>${composer({ state: "idle", menu: "permission", permission: true })}<div class="r-menu r-anchored-menu r-anchored-end" role="menu">${body}</div></div>`;
     } else if (o.menu === "long") {
       // 100 models (§6.16.3 state long): the filter on top, the list capped and scrolled to the
       // checked model (drawn as the rows in view), the note kept below
@@ -933,7 +984,7 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
         .join("");
       body = `<input class="r-menu-filter" placeholder="筛选" aria-label="筛选" value="${esc(L.query)}"><div class="r-menu-list">${rows}</div><div class="r-menu-note">${esc(K.modelHint)}</div>`;
       const value = all[at]?.label ?? L.selected;
-      return `<div class="r-menu-stage" data-tall>${composer({ state: "idle", menu: "model", modelValue: value })}<div class="r-menu r-anchored-menu r-anchored-end r-menu-capped" role="menu">${body}</div></div>`;
+      return `<div class="r-menu-stage" data-tall>${composer({ state: "idle", menu: "model", modelValue: value })}<div class="r-menu r-anchored-menu r-menu-capped" role="menu">${body}</div></div>`;
     } else {
       body = C.agents
         .map((a) => {
@@ -945,7 +996,7 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
     }
     // Anchored to its picker (amendment 2026-10-27: menus hang from their own button), so the
     // menu follows the composer; it was drawn at fixed offsets.
-    return `<div class="r-menu-stage">${composer({ state: o.menu === "agent" ? "new" : "idle", menu: o.menu })}<div class="r-menu r-anchored-menu${o.menu === "agent" ? "" : " r-anchored-end"}" role="menu">${body}</div></div>`;
+    return `<div class="r-menu-stage">${composer({ state: o.menu === "agent" ? "new" : "idle", menu: o.menu })}<div class="r-menu r-anchored-menu" role="menu">${body}</div></div>`;
   }
 
   /** The quick actions' menu (§6.16.27), hanging above the composer from the zap button. */

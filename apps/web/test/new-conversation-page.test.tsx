@@ -202,13 +202,12 @@ describe("the new conversation page (agent profile design §4)", () => {
       "More +2",
     ]);
     expect(chips[0]?.getAttribute("aria-pressed")).toBe("true");
-    // Beta's quick actions: a zap button right after the mode and settings, its menu lists all five
+    // Beta's quick actions: a zap button before the model, its menu lists all five
     const bar = container.querySelector('[data-part="composer-bar"]') as HTMLElement;
     expect(bar.contains(quick())).toBe(true);
     const parts = [...bar.children].map((e) => e.getAttribute("data-part"));
-    // the top strip's row (composer menus spec §6): mode and settings, quick actions, the model
-    expect(parts.indexOf("quick-actions")).toBe(parts.indexOf("composer-settings") + 1);
-    expect(parts.indexOf("composer-pickers")).toBeGreaterThan(parts.indexOf("quick-actions"));
+    expect(quick().parentElement?.getAttribute("data-part")).toBe("composer-extras");
+    expect(parts.indexOf("composer-pickers")).toBeGreaterThan(parts.indexOf("composer-extras"));
     expect(await titles(userEvent.setup())).toEqual(["Plan", "Review", "Draft", "Polish", "Ship"]);
     // the composer has no agent picker; the model picker stays
     expect(bar.textContent).not.toContain("Beta");
@@ -1627,16 +1626,15 @@ describe("local agents on the new conversation page (local agents spec Part 2)",
     expect(model.textContent).toContain("Model One");
     await user.click(model);
     expect((await screen.findAllByRole("menuitemradio")).map((i) => i.textContent?.trim())).toEqual(
-      ["Model One", "Model Two"],
+      ["Model One", "Model Two", "Low", "High"],
     );
     await user.keyboard("{Escape}");
     const mode = picker(en.chat.pickMode) as HTMLElement;
     expect(mode.textContent).toContain("Plan only");
     await user.click(mode);
-    expect(
-      (await screen.findAllByRole("menuitemradio")).map((i) => i.textContent?.trim()),
-      // the mode menu also holds the efforts
-    ).toEqual(["Plan only", "Build", "Low", "High"]);
+    expect((await screen.findAllByRole("menuitemradio")).map((i) => i.textContent?.trim())).toEqual(
+      ["Plan only", "Build"],
+    );
     await user.keyboard("{Escape}");
     // the agent's permission picker is gone
     expect(picker(en.chat.permission.label)).toBeNull();
