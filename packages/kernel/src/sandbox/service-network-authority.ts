@@ -10,11 +10,19 @@ import { revisionLeaseKey } from "../extensions/revocation-leases.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
+import { KERNEL_LOGGER } from "../infra/tokens.js";
+import type { KernelLogger } from "../log.js";
 import { PermissionAuthorityLock } from "./permission-authority-lock.js";
 import { PermissionFacts } from "./permission-facts.js";
 import { browserPrivateHosts } from "./private-hosts.js";
 import type { Owner, Target } from "./service-network-ledger.js";
-import { type Decisions, reviewedBrowser, unavailable } from "./service-network-snapshot.js";
+import {
+  type BrowserGrant,
+  type Decisions,
+  MAX_BROWSER_HOPS,
+  reviewedBrowser,
+  unavailable,
+} from "./service-network-snapshot.js";
 import { BROWSER_SERVICE } from "./service-networks.js";
 
 export interface BrowserCall extends Target {
@@ -34,6 +42,7 @@ export class ServiceNetworkAuthority {
     @Inject(PermissionAuthorityLock) private readonly locks: PermissionAuthorityLock,
     @Inject(PermissionFacts) private readonly facts: Pick<PermissionFacts, "deviceSandboxFacts">,
     @Inject(ExtensionRegistry) private readonly registry: ExtensionRegistry,
+    @Inject(KERNEL_LOGGER) private readonly log: Pick<KernelLogger, "warn">,
   ) {}
 
   @Transactional({ propagation: "mandatory" })
@@ -73,7 +82,14 @@ export class ServiceNetworkAuthority {
   }
 
   /** The loaded identity must still be the committed reviewed revision. In particular,
-   * neither a draining package nor a candidate grant is a platform approval. */
+   * neither a draining package nor a candidate grant is a platform approval.
+   *
+   * Delivery locks device → permission authority → machines by id → network ledger,
+   * then here takes shared locks on install → package → leaf grant → named grant org →
+   * catalog items → ancestors by primary key. Leaf first relies on revocation and retirement
+   * writers locking one existing grant per transaction. Their stop writes lock host services
+   * and work bindings, never the device, machines or ledger (see oweLostHostServices).
+   * Let lock errors abort delivery so a failed read never becomes a negative decision. */
   @Transactional({ propagation: "mandatory" })
   async provenance(orgId: string, caller?: DeviceAccessCaller) {
     const db = this.kdb.db;
@@ -180,12 +196,18 @@ export class ServiceNetworkAuthority {
       .forShare()
       .executeTakeFirst();
     if (
-      !reviewedBrowser({
-        ...grant,
-        extension: grant.plugin,
-        service: BROWSER_SERVICE,
-        platform: !owned,
-      })
+      !reviewedBrowser(
+        {
+          ...grant,
+          service: BROWSER_SERVICE,
+          platform: !owned,
+        },
+        grant.source === "continuity" ? await this.ancestors(grant) : [],
+        () =>
+          this.log.warn("Browser grant continuity exceeds the hop limit", {
+            limit: MAX_BROWSER_HOPS,
+          }),
+      )
     )
       return;
     const loopback =
@@ -202,6 +224,25 @@ export class ServiceNetworkAuthority {
         install?.install_generation,
       ]),
     };
+  }
+
+  /** The leaf is already locked. Discover bounded predecessor identities in one round trip,
+   * then lock the base rows in primary key order and validate their current values. */
+  private async ancestors(grant: BrowserGrant) {
+    const result =
+      await sql<BrowserGrant>`WITH RECURSIVE chain(version, sha512, generation, depth) AS (
+      SELECT ${grant.continued_version}::text, ${grant.continued_sha512}::text, ${grant.continued_generation}::integer, 1
+      UNION ALL
+      SELECT g.continued_version, g.continued_sha512, g.continued_generation, c.depth + 1
+      FROM chain c JOIN capybara.extension_revision_grants g USING (version, sha512, generation)
+      WHERE g.plugin = 'browser' AND g.source = 'continuity' AND c.depth < ${MAX_BROWSER_HOPS}
+    )
+    SELECT plugin, version, sha512, generation, state, authority, source, keys, disabled_keys, retired_keys,
+           continued_version, continued_sha512, continued_generation
+    FROM capybara.extension_revision_grants
+    WHERE plugin = 'browser' AND (version, sha512, generation) IN (SELECT version, sha512, generation FROM chain)
+    ORDER BY version, sha512, generation FOR SHARE`.execute(this.kdb.db);
+    return result.rows;
   }
 
   /** Only supplement already-private scopes. Never inherit a root or service-wide union. */

@@ -48,6 +48,11 @@ Treat `reportBlockedHosts` as untrusted observations. Validate the destination a
 verified owner separately for each eligible private host. Neither reports nor site decisions
 grant network access.
 
+Private navigation follows exact grant generations through every Browser upgrade that used
+continuity. Replacing the scope of an older grant, revoking it or retiring it cuts off private
+navigation for every descendant in that chain. A new review of the older revision cannot
+repair those links. To restore access, review the currently installed Browser revision afresh.
+
 Use a separate Chromium context and authenticated proxy per authorized conversation.
 Retain the public network restrictions and allow only that scope's exact approved destinations.
 Keep private destinations closed on the shared proxy. Never share login cookies across
