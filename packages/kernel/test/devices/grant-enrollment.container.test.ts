@@ -140,6 +140,9 @@ it("archives under an inherited run fence and detaches old trees on logout witho
       .where("id", "=", fresh.machineId)
       .execute();
     expect(await debts()).toHaveLength(3);
+    const dispatchReplacement = () =>
+      dial.dispatchGeneration({ ...owner, machineId: fresh.machineId }, fresh.credential, false);
+    expect(await dispatchReplacement()).toBeUndefined();
     const owners = new OwnerLock(
       {} as never,
       db,
@@ -174,6 +177,7 @@ it("archives under an inherited run fence and detaches old trees on logout witho
       .returning("placement_id")
       .executeTakeFirstOrThrow();
     await decisions.retire(owner, retirement);
+    expect(await dispatchReplacement()).toBeDefined();
     expect(await debts()).toHaveLength(0);
     expect(
       await tx.run(() =>

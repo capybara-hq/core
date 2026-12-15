@@ -1,5 +1,7 @@
-import { randomUUID } from "node:crypto";
+import { generateKeyPairSync, randomUUID, sign } from "node:crypto";
 import {
+  type DebtEvidence,
+  debtProofBytes,
   deviceExecTag,
   LOCAL_AGENT_PLACEMENT_TREE_LIMIT,
   type TreeStop,
@@ -601,20 +603,87 @@ it.each(["receipt", "replacement"])(
         );
         await replay(identity, randomUUID());
         expect(await jobs()).toHaveLength(1);
-        await sql`UPDATE capybara.device_machines SET revoked_at=now() WHERE org_id='o' AND id=${machineId}`.execute(
-          a.db.db,
-        );
+        const bootId = randomUUID();
+        const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+        const commitment = publicKey
+          .export({ format: "der", type: "spki" })
+          .subarray(-32)
+          .toString("hex");
+        await sql`UPDATE capybara.device_machines SET revoked_at=now(),boot_id=${bootId},debt_commitment=${commitment}
+          WHERE org_id='o' AND id=${machineId}`.execute(a.db.db);
         await sql`INSERT INTO capybara.device_machines(id,org_id,device_id,account_id,credential_hash,name,os,arch,consent_revision,consent)
         VALUES (${replacement.machineId},'o','d','a',${sha256Hex(fresh)},'Test','linux','arm64',1,'{"epoch":"test","revision":1,"outsideSandbox":true,"hostServices":true}')`.execute(
           a.db.db,
         );
+        await a.db
+          .updateTable("device_machines")
+          .set({ boot_id: bootId, debt_commitment: "b".repeat(64) })
+          .where("org_id", "=", owner.orgId)
+          .where("id", "=", replacement.machineId)
+          .execute();
         await replay(identity, randomUUID());
         await replay(replacement, randomUUID());
         expect(await jobs()).toHaveLength(1);
         await worker.process(job.data as GrantJob);
         expect(stopTree).not.toHaveBeenCalled();
         expect(await machines.dispatchGeneration(replacement, fresh, true)).toBeDefined();
-        expect(await machines.dispatchGeneration(replacement, fresh, false)).toBeUndefined();
+        const dispatchReplacement = () => machines.dispatchGeneration(replacement, fresh, false);
+        expect(await dispatchReplacement()).toBeUndefined();
+
+        // Recover a revocation interrupted before its old work could be detached.
+        const repair = new GrantRepair(
+          {} as never,
+          {} as never,
+          {} as never,
+          b.db,
+          b.tx,
+          b.outbox,
+          ceilingWritesOver({ db: b.db, txHost: b.tx }),
+        );
+        await repair.repair(owner.orgId);
+        expect(await dispatchReplacement()).toBeUndefined();
+        expect(await machines.dispatchGeneration(replacement, fresh, true)).toBeDefined();
+        const other = { ...owner, deviceId: "other", machineId: randomUUID() };
+        const otherCredential = randomUUID();
+        await sql`INSERT INTO capybara.devices(id,org_id,owner_kind,owner_account_id,provider)
+          VALUES ('other','o','personal','a','device-local')`.execute(a.db.db);
+        await sql`INSERT INTO capybara.device_machines(id,org_id,device_id,account_id,credential_hash,name,os,arch)
+          VALUES (${other.machineId},'o','other','a',${sha256Hex(otherCredential)},'Other','linux','arm64')`.execute(
+          a.db.db,
+        );
+        expect(await machines.dispatchGeneration(other, otherCredential, false)).toBeDefined();
+        const live = async () => true;
+        const snapshot = await machines.challengeDebt(
+          replacement,
+          fresh,
+          machineId,
+          bootId,
+          65536,
+          live,
+        );
+        if (!snapshot || !("challenge" in snapshot)) throw Error("Expected a debt challenge");
+        const { challenge } = snapshot;
+        expect(challenge.work).toContainEqual({
+          service: key.service,
+          placementId,
+          treeId: key.treeId,
+        });
+        const evidence: DebtEvidence = {
+          type: "debt.settled",
+          machineId,
+          bootId,
+          mode: "exact",
+          attempt: challenge.attempt,
+          ok: true,
+          work: challenge.work,
+        };
+        const proof = sign(null, debtProofBytes(challenge, evidence), privateKey).toString("hex");
+        expect(
+          await machines.acceptDebt(replacement, fresh, snapshot, { ...evidence, proof }, live),
+        ).toBe(true);
+        expect(await dispatchReplacement()).toBeDefined();
+        expect(await dispatch()).toBeUndefined();
+        expect(stopTree).not.toHaveBeenCalled();
         return;
       }
       await replay(identity, randomUUID());
