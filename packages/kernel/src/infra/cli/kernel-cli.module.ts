@@ -30,6 +30,7 @@ import { GracefulShutdownModule } from "../lifecycle/graceful-shutdown.module.js
 import { LockModule } from "../lock/lock.module.js";
 import { LoggingModule } from "../logging/logging.module.js";
 import { OutboxModule } from "../outbox/outbox.module.js";
+import { OutboxService } from "../outbox/outbox.service.js";
 import { QueueModule } from "../queue/queue.module.js";
 import { KERNEL_BUS, KERNEL_LOGGER, REDIS, REDIS_SUBSCRIBER } from "../tokens.js";
 
@@ -108,6 +109,8 @@ export interface KernelCliOptions extends KernelIsolationTestSeams {
    * `admin grant`): their context cannot reach Redis at all.
    */
   redis?: boolean;
+  /** An isolated command can forbid all owed work instead of loading a dispatcher. */
+  rejectOutbox?: Pick<OutboxService, "add" | "addMany" | "addDead">;
 }
 
 /**
@@ -143,7 +146,7 @@ export class KernelCliModule {
         // owed jobs a command's domain writes carry (an extension's embed call owes its usage
         // report); delivered by the fast path when the command's context has the queue, else by a
         // worker's relay
-        OutboxModule,
+        ...(opts.rejectOutbox ? [] : [OutboxModule]),
         // QueueModule's root gives the queues a command's modules register (the catalog's scope
         // sync and maintenance queues) the configured Redis; without it BullMQ would connect to
         // its default 127.0.0.1:6379
@@ -154,8 +157,11 @@ export class KernelCliModule {
         KernelEventsModule,
         ...opts.modules,
       ],
-      providers: [{ provide: KERNEL_APP_OPTIONS, useValue: appOptions }],
-      exports: [KERNEL_APP_OPTIONS],
+      providers: [
+        { provide: KERNEL_APP_OPTIONS, useValue: appOptions },
+        ...(opts.rejectOutbox ? [{ provide: OutboxService, useValue: opts.rejectOutbox }] : []),
+      ],
+      exports: [KERNEL_APP_OPTIONS, ...(opts.rejectOutbox ? [OutboxService] : [])],
     };
   }
 
@@ -200,7 +206,17 @@ export async function openKernelCli(
   config: KernelConfig,
   opts: KernelCliOptions,
 ): Promise<INestApplicationContext> {
-  await checkDatabaseMode(config.db);
+  // The fenced command must not let the probe pool print raw connection errors.
+  let idleFailure = false;
+  await checkDatabaseMode(
+    config.db,
+    opts.rejectOutbox
+      ? () => {
+          idleFailure = true;
+        }
+      : undefined,
+  );
+  if (idleFailure) throw new Error("Database probe failed");
   return createCliContext(KernelCliModule.forRoot(config, opts));
 }
 

@@ -391,6 +391,7 @@ export {
   type DeploymentSettings,
   SettingsService,
 } from "./identity/settings.js";
+export { runDirectoryCutover } from "./infra/cli/cutover-command.js";
 export {
   type KernelCliOptions,
   openKernelCli,

@@ -192,8 +192,9 @@ export async function assertDatabaseMode(
 /** {@link assertDatabaseMode} over a short-lived connection to `db.url`. */
 export async function checkDatabaseMode(
   db: Pick<KernelConfig["db"], "mode" | "url" | "connectTimeoutMs">,
+  onIdleError?: (err: Error) => void,
 ): Promise<void> {
-  const pool = createDb(db.url, 1, undefined, { connectTimeoutMs: db.connectTimeoutMs });
+  const pool = createDb(db.url, 1, onIdleError, { connectTimeoutMs: db.connectTimeoutMs });
   try {
     await assertDatabaseMode(pool, db);
   } finally {

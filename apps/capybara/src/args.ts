@@ -7,6 +7,7 @@ export type Role = (typeof ROLES)[number];
 /** 解析后的命令行。 */
 export type Command =
   | { command: "start"; roles?: Role[]; activatePermissionConfig?: string }
+  | { command: "withdraw-dated-directories" }
   | { command: "migrate" }
   | { command: "bootstrap"; dir?: string; manifest?: string; extraManifest?: string }
   | {
@@ -70,6 +71,7 @@ export const USAGE = `Usage:
                                                runs the bootstrap step first unless it is done
                          [--activate-permission-config <expected-active-hash>]
                                                Intentionally activate resolved permission config
+  capybara devices withdraw-dated-directories  Withdraw fenced protocol 9 directories once
   capybara migrate                             Run kernel and plugin migrations, then exit
   capybara bootstrap [--dir <path>] [--manifest <path>] [--extra-manifest <path>]
                                                Install the plugins bootstrap.json pins: a .tgz in
@@ -223,8 +225,16 @@ export class UsageError extends Error {
   }
 }
 
-/** 解析 `capybara <command> [options]`；未知命令、未知选项、缺必填选项或非法角色抛 UsageError。 */
+/** Recognize the one-shot command before either startup pass can load a local env file. */
+export function isCutover(argv: string[]) {
+  return argv[0] === "devices" || argv.includes("withdraw-dated-directories");
+}
 export function parseCli(argv: string[]): Command {
+  if (isCutover(argv)) {
+    if (argv.length === 2 && argv[0] === "devices" && argv[1] === "withdraw-dated-directories")
+      return { command: "withdraw-dated-directories" };
+    throw new UsageError("Expected devices withdraw-dated-directories without options");
+  }
   let parsed: ReturnType<typeof parse>;
   try {
     parsed = parse(argv);

@@ -448,14 +448,18 @@ deadline timers. Drain and stop the old program before replacement. Preserve the
 for orphan recovery. Treat any missing exit proof as an outstanding stop, even after a
 successful reinstall. Owner retirement records uncertainty and cannot certify a stop.
 
-1. Skip the SDK release images. Deploy the following release with matching provider,
-   Browser and local-agents pins. Verify the loaded `device-local` reports only major 10
+1. Skip the SDK release images. Follow the [device cutover runbook](device-grants-cutover.md)
+   for the pin release. This bootstrap update pins `device-local` only. It does not
+   change Browser or preinstall `local-agents`. If `local-agents` is installed, upgrade
+   it together with the kernel, `device-local` and the device program for the same
+   [mode admission contract](https://github.com/capybara-hq/core/pull/2065).
+   Verify the loaded `device-local` reports only major 10
    in `GET /api/v1/meta` under `protocols.device`.
 2. Release `@capybara-hq/device` **last**, after the rehearsal and pin release.
    Announce downtime for protocol 9 devices. They cannot reconnect to the new provider.
    Reinstall the matching device program during the upgrade window using the
    [connected device instructions](README.md#connected-devices).
-3. Have the super admin review the pending local-agents revision on each deployment
+3. Where `local-agents` is installed, have the super admin review its pending revision
    ([#1940](https://github.com/capybara-hq/core/issues/1940)). Each release changes the daemon
    files. Every new digest also needs fresh owner consent on **each device** in the owner's
    signed-in session, within the local host services limit. Include both steps in release notes.

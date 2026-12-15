@@ -29,6 +29,7 @@
   "device-access/host-stop-on-revocation.container.test.ts",
   "device-access/loopback-grants.dual.test.ts",
   "device-access/viewer.dual.test.ts",
+  "devices/directory-cutover.container.test.ts",
   "devices/grant-debt.container.test.ts",
   "devices/grant-delivery.container.test.ts",
   "devices/stop-evidence.container.test.ts",

@@ -350,14 +350,33 @@ export async function withdrawDatedPage(
       .orderBy("id")
       .forNoKeyUpdate()
       .execute();
+  await withdrawLockedDated(
+    db,
+    outbox,
+    ceilings,
+    target,
+    directories,
+    page.map((g) => g.id),
+  );
+  return true;
+}
+
+// Caller holds the device and ceiling locks. Maintenance never selects grants.
+export async function withdrawLockedDated(
+  db: Db,
+  outbox: Owed,
+  ceilings: Pick<PermissionCeilingWrites, "publishLocked">,
+  target: { orgId: string; deviceId: string },
+  directories: string[],
+  delegations: string[] = [],
+) {
   await withdrawAuthority(
     db,
     outbox,
-    { ...target, dated: { delegations: page.map((g) => g.id), directories } },
+    { ...target, dated: { delegations, directories } },
     "duration_removed",
   );
   await ceilings.publishLocked(target, "device", false);
-  return true;
 }
 
 /** A disabled device cannot admit new work. Defer dependency traversal to the binding phase,
