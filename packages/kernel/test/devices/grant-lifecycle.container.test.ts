@@ -6,7 +6,6 @@ import { bindExec } from "../../src/devices/grant-exec.js";
 import {
   changeAuthority,
   confirmTree,
-  installedTreeDeadline,
   reserveTree,
   stopTreeBinding,
 } from "../../src/devices/grant-lifecycle.js";
@@ -22,7 +21,7 @@ function barrier() {
 }
 const replica = fixture();
 
-it("serializes admission with renewal, narrows only uncovered work and retains debt after deletion", () =>
+it("serializes admission with scope edits, narrows only uncovered work and retains debt after deletion", () =>
   withOrgScope("o", async () => {
     const a = replica(),
       b = replica();
@@ -40,16 +39,17 @@ it("serializes admission with renewal, narrows only uncovered work and retains d
       );
       for (const k of [one, two]) {
         const result = await reserveTree(a.db.db, a.outbox, { ...k, grant });
-        expect(result.deadline?.lineageId).toBe(result.bindingId);
+        expect(result).toEqual({ bindingId: expect.any(String) });
         await confirmTree(a.db.db, k, 1);
       }
       await reserveTree(a.db.db, a.outbox, other);
       await confirmTree(a.db.db, other, 1);
       await sql`INSERT INTO capybara.device_owner_consents(id,org_id,device_id,account_id,machine_id,epoch,kind,decision)
         VALUES ('outside','o','d','a',${machineId},'test','outsideSandbox','{}')`.execute(a.db.db);
-      for (const outside of [true, false]) {
+      for (const mode of ["outside", "host", "baseline"]) {
+        const outside = mode === "outside";
         const tag = deviceExecTag(Date.now(), randomUUID());
-        const hosts = outside ? [] : ["10.0.0.1:443"];
+        const hosts = mode === "host" ? ["10.0.0.1:443"] : [];
         const rules = {
           privateHosts: hosts,
           publicNetwork: "open" as const,
@@ -69,21 +69,21 @@ it("serializes admission with renewal, narrows only uncovered work and retains d
           .where("org_id", "=", "o")
           .where("tag", "=", tag)
           .executeTakeFirstOrThrow();
-        const deadline = await bindExec(a.db.db, intent, rules, {
+        await bindExec(a.db.db, intent, rules, {
           grant,
+          authoritySource: "auto",
           unattended: true,
           outside,
           directories: [],
           hosts,
         });
-        expect(deadline?.expiresAt).toBe(grant.expiresAt.getTime());
       }
       entered.resolve();
       await release.promise;
     });
     await Promise.race([entered.promise, admission]);
     const started = barrier();
-    const renew = (narrow: boolean) =>
+    const edit = (narrow: boolean) =>
       b.tx.run(async () => {
         const prior = await b.grant();
         const scope = structuredClone(prior.scope);
@@ -95,7 +95,6 @@ it("serializes admission with renewal, narrows only uncovered work and retains d
           ...prior,
           scope,
           revision: prior.revision + 1,
-          expiresAt: new Date(prior.expiresAt.getTime() + 60000),
         };
         started.resolve();
         await b.db
@@ -103,17 +102,16 @@ it("serializes admission with renewal, narrows only uncovered work and retains d
           .set({
             revision: next.revision,
             scope: JSON.stringify(scope),
-            expires_at: next.expiresAt,
           })
           .where("org_id", "=", "o")
           .where("id", "=", id)
           .execute();
         await changeAuthority(b.db.db, b.outbox, "o", "delegation", id, "changed", next);
       });
-    const renewal = renew(false);
-    await Promise.race([started.promise, renewal]);
+    const scopeEdit = edit(false);
+    await Promise.race([started.promise, scopeEdit]);
     release.resolve();
-    await Promise.all([admission, renewal]);
+    await Promise.all([admission, scopeEdit]);
     const modes = await b.db
       .selectFrom("device_person_modes")
       .select(["conversation_id", "revision", "revoked_at", "revoked_reason", "decision"])
@@ -146,12 +144,16 @@ it("serializes admission with renewal, narrows only uncovered work and retains d
     ).rejects.toThrow();
     const bindings = () =>
       b.db.selectFrom("device_work_bindings").selectAll().where("org_id", "=", "o").execute();
-    expect((await bindings()).filter((r) => r.revision === 2)).toHaveLength(4);
+    expect((await bindings()).filter((r) => r.revision === 2)).toHaveLength(5);
     expect((await bindings()).filter((r) => r.status === "stopping")).toHaveLength(0);
-    await expect(a.tx.run(() => installedTreeDeadline(a.db.db, one))).rejects.toThrow(
-      /not confirmed/,
-    );
-    await renew(true);
+    expect(
+      (
+        await sql`SELECT binding_id FROM capybara.device_work_dependencies WHERE org_id='o' AND authority_kind='delegation' AND revision=2`.execute(
+          a.db.db,
+        )
+      ).rows,
+    ).toHaveLength(5);
+    await edit(true);
     const lost = (await bindings()).filter((r) => r.status === "stopping");
     expect(lost).toHaveLength(2);
     const intents = await b.db
@@ -174,7 +176,7 @@ it("serializes admission with renewal, narrows only uncovered work and retains d
         .where("id", "=", "task")
         .execute();
     });
-    expect((await bindings()).filter((r) => r.status === "stopping")).toHaveLength(4);
+    expect((await bindings()).filter((r) => r.status === "stopping")).toHaveLength(5);
     expect((await bindings()).find((r) => r.tree_id === other.treeId)?.status).toBe("running");
     await a.tx.run(() => stopTreeBinding(a.db.db, a.outbox, two, "duplicate"));
     const jobs = await a.db

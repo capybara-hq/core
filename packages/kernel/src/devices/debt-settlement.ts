@@ -148,7 +148,7 @@ function terminalMarker(k: CompletionIdentity, attempt: string, pin: string, boo
   const identity = createHash("sha256")
     .update(
       JSON.stringify([
-        "capybara-device/9/debt.complete",
+        "capybara-device/10/debt.complete",
         k.orgId,
         k.deviceId,
         k.accountId,

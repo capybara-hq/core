@@ -87,7 +87,7 @@ export function fixture(reset = false) {
         },
       },
     };
-    await sql`INSERT INTO capybara.device_delegations(id,org_id,device_id,account_id,task_id,scope,decision,expires_at) VALUES (${id},'o','d','a','task',${JSON.stringify(scope)}::jsonb,'{}',date_trunc('milliseconds',now())+interval '10 minutes')`.execute(
+    await sql`INSERT INTO capybara.device_delegations(id,org_id,device_id,account_id,task_id,scope,decision) VALUES (${id},'o','d','a','task',${JSON.stringify(scope)}::jsonb,'{}')`.execute(
       raw,
     );
   }

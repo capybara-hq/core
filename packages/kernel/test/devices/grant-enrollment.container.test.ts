@@ -36,16 +36,12 @@ it("archives under an inherited run fence and detaches old trees on logout witho
       agents: { get: async () => ({}) as never },
     });
     const g = await grant();
-    await sql`INSERT INTO capybara.device_delegations(id,org_id,device_id,account_id,conversation_id,scope,decision,expires_at)
-   VALUES ('direct','o','d','a','two',${JSON.stringify(g.scope)}::jsonb,'{}',now()+interval '5 minutes')`.execute(
-      db.db,
-    );
+    await sql`INSERT INTO capybara.device_delegations(id,org_id,device_id,account_id,conversation_id,scope,decision)
+   VALUES ('direct','o','d','a','two',${JSON.stringify(g.scope)}::jsonb,'{}')`.execute(db.db);
     await sql`UPDATE capybara.device_machines SET legacy_settlement_fence=gen_random_uuid()
       WHERE org_id='o' AND id=${machineId}`.execute(db.db);
-    await sql`INSERT INTO capybara.conversation_device_directories(id,org_id,device_id,root_conversation_id,path,expires_at)
-      VALUES ('old','o','d','two','/extra',now()+interval '1 day'),('other','o','d','one','/extra',now()+interval '1 day')`.execute(
-      db.db,
-    );
+    await sql`INSERT INTO capybara.conversation_device_directories(id,org_id,device_id,root_conversation_id,path)
+      VALUES ('old','o','d','two','/extra'),('other','o','d','one','/extra')`.execute(db.db);
     let prelude = false;
     await withTransactionFence(
       async ({ prelude: beforeRows }) => {
@@ -213,8 +209,6 @@ it("archives under an inherited run fence and detaches old trees on logout witho
       ceilings,
       { forDevice: () => ({ impl: { declarations: { owner: true }, stopTree } }) } as never,
       { retire, replace } as never,
-      networks,
-      {} as never,
     );
     for (const b of old) await worker.process({ ...owner, id: b.id, kind: "stop", revision: 1 });
     await worker.process({ ...key, placementId, kind: "rotate" });
@@ -300,8 +294,6 @@ it("keeps detached tree debt after re-enrollment between stop dispatch and reply
       outbox,
       ceilings,
       { forDevice: () => ({ impl: { declarations: { owner: true }, stopTree } }) } as never,
-      {} as never,
-      networks,
       {} as never,
     );
     await worker.process({ ...owner, id, kind: "stop", revision: 1 });

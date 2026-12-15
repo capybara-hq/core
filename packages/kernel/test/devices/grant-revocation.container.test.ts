@@ -182,8 +182,8 @@ it.each(["off", "archived", "conversation_deleted", "purged"] as const)(
       const { db, tx, outbox } = replica();
       const key = { ...tree("two"), initiator: "person" as const };
       await sql`UPDATE capybara.conversations SET parent_conversation_id='one' WHERE id='two' AND org_id='o';
- INSERT INTO capybara.conversation_device_directories(id,org_id,device_id,root_conversation_id,path,expires_at)
- VALUES ('old','o','d','one','/extra',now()+interval '1 day');
+ INSERT INTO capybara.conversation_device_directories(id,org_id,device_id,root_conversation_id,path)
+ VALUES ('old','o','d','one','/extra');
  INSERT INTO capybara.device_person_modes(id,org_id,device_id,account_id,conversation_id,agent,mode,root,revision,decision)
  VALUES ('mode','o','d','a','two','codex','full-access','/two',1,'{}')`.execute(db.db);
       await tx.run(() => reserveTree(db.db, outbox, { ...key, personModeId: "mode" }));
@@ -203,7 +203,6 @@ it.each(["off", "archived", "conversation_deleted", "purged"] as const)(
           ...oldDirectory,
           id: "fresh",
           revoked_at: null,
-          expires_at: new Date(Date.now() + 3600000),
         })
         .returning("id")
         .executeTakeFirstOrThrow();
@@ -284,10 +283,8 @@ it("fences each provider org through duplicate and resumed pages while keeping s
         reserveTree(second.db.db, second.outbox, { ...tree("other"), initiator: "person" }),
       ),
     ).rejects.toThrow(/withdrawn/);
-    await sql`INSERT INTO capybara.conversation_device_directories(id,org_id,device_id,root_conversation_id,path,expires_at)
-    SELECT 'dir-'||i,'o','d','one','/path/'||i,now()+interval '1 day' FROM generate_series(1,33) i`.execute(
-      db.db,
-    );
+    await sql`INSERT INTO capybara.conversation_device_directories(id,org_id,device_id,root_conversation_id,path)
+    SELECT 'dir-'||i,'o','d','one','/path/'||i FROM generate_series(1,33) i`.execute(db.db);
     const initial = await page(first);
     expect(initial.scope).toBe("platform-provider");
     const ids: string[] = [];

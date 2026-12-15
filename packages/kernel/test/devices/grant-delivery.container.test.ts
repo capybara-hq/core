@@ -1,15 +1,10 @@
 import { randomUUID } from "node:crypto";
-import {
-  LOCAL_AGENT_PLACEMENT_TREE_LIMIT,
-  type Refresh,
-  type TreeStop,
-} from "@capybara-hq/plugin-sdk";
+import { LOCAL_AGENT_PLACEMENT_TREE_LIMIT, type TreeStop } from "@capybara-hq/plugin-sdk";
 import { sql } from "kysely";
 import { expect, it, onTestFinished, vi } from "vitest";
 import {
   changeAuthority,
   confirmTree,
-  installedTreeDeadline,
   reserveTree,
   sealPlacement,
   stopTreeBinding,
@@ -18,11 +13,12 @@ import { GrantRepair } from "../../src/devices/grant-repair.js";
 import { GrantWorker } from "../../src/devices/grant-worker.js";
 import { assertWithdrawalComplete, fenceWithdrawal } from "../../src/devices/withdrawal-fence.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
+import { liveConversationDirectories } from "../../src/sandbox/conversation-directories.js";
 import { killTag } from "../../src/sandbox/operation-revoke.js";
 import { ceilingWritesOver } from "../helpers/identity.js";
 import { fixture, id, machineId, owner, placementId, tree } from "./grant-fixture.js";
 
-const replica = fixture();
+const replica = fixture(true);
 it("rejects partial, unrelated, duplicate, too-old and lost stop receipts", async () => {
   const tag = "01890fea-1234-7890-8123-456789abcdef";
   const signal = new AbortController().signal;
@@ -52,12 +48,49 @@ it("rejects partial, unrelated, duplicate, too-old and lost stop receipts", asyn
   await killTag({ kill: async () => ({ killed: [], stopped: [tag] }) }, handle, tag, signal);
 });
 
-it("delivers one reminder, ignores stale deadlines and waits for the exact last tree receipt before rotation", () =>
+it("keeps the same grant and directory active past 15 minutes, a day and 30 days", () =>
+  withOrgScope("o", async () => {
+    const a = replica();
+    const repair = new GrantRepair(
+      {} as never,
+      {} as never,
+      {} as never,
+      a.db,
+      a.tx,
+      a.outbox,
+      ceilingWritesOver({ db: a.db, txHost: a.tx }),
+    );
+    await sql`INSERT INTO capybara.conversation_device_directories(id,org_id,device_id,root_conversation_id,path)
+    VALUES ('old','o','d','one','/extra')`.execute(a.db.db);
+    const original = await a.grant();
+    // Age the persisted rows against the database clock, including the repair sweep.
+    for (const age of ["16 minutes", "25 hours", "31 days"]) {
+      await sql`UPDATE capybara.device_delegations SET starts_at=now()-${age}::interval WHERE org_id='o' AND id=${id}`.execute(
+        a.db.db,
+      );
+      await sql`UPDATE capybara.conversation_device_directories SET created_at=now()-${age}::interval WHERE org_id='o' AND id='old'`.execute(
+        a.db.db,
+      );
+      await repair.repair("o");
+      expect(await a.grant()).toEqual(original);
+      expect(
+        await liveConversationDirectories(a.db.db, { ...owner, rootConversationId: "one" }),
+      ).toEqual([{ id: "old", path: "/extra" }]);
+      const timedJobs = await a.db
+        .selectFrom("outbox")
+        .select("job_id")
+        .where("org_id", "=", "o")
+        .where("job_name", "=", "device-grant")
+        .execute();
+      expect(timedJobs).toEqual([]);
+    }
+  }));
+
+it("waits for the exact last tree receipt before rotation", () =>
   withOrgScope("o", async () => {
     const a = replica(),
       b = replica();
-    const post = vi.fn(),
-      retire = vi.fn(async ({ placementId: oldId }: { placementId: string }) => {
+    const retire = vi.fn(async ({ placementId: oldId }: { placementId: string }) => {
         await a.db
           .updateTable("device_service_placements")
           .set({ status: "retired" })
@@ -66,37 +99,24 @@ it("delivers one reminder, ignores stale deadlines and waits for the exact last 
           .executeTakeFirstOrThrow();
         return true;
       }),
-      replace = vi.fn(async () => true),
-      invalidate = vi.fn();
+      replace = vi.fn(async () => true);
     let wrong = true;
     const stopTree = vi.fn(async (_h: unknown, work: TreeStop) => {
       expect(b.tx.current()).toBeUndefined();
       return wrong ? { ...work, placementId: randomUUID() } : work;
     });
-    const refreshDeadline = vi.fn(async (_h: unknown, { deadline, work }: Refresh) => ({
-      work,
-      revision: deadline.revision,
-      lineageId: deadline.lineageId,
-    }));
     const worker = new GrantWorker(
       b.db,
       b.tx,
       b.outbox,
       { lock: async () => {}, publishLocked: async () => {} } as never,
       {
-        forDevice: () => ({ impl: { declarations: { owner: true }, stopTree, refreshDeadline } }),
+        forDevice: () => ({ impl: { declarations: { owner: true }, stopTree } }),
       } as never,
       { retire, replace } as never,
-      { invalidate } as never,
-      { post } as never,
     );
     const grant = await a.grant(),
       key = tree("one");
-    const job = { ...owner, id, revision: 1, expiresAt: grant.expiresAt.getTime() };
-    await worker.process({ ...job, kind: "expiry" });
-    await worker.process({ ...job, kind: "reminder" });
-    await worker.process({ ...job, kind: "reminder" });
-    expect(post).toHaveBeenCalledTimes(1);
     const person = { ...tree("other"), initiator: "person" as const };
     const pending = await a.tx.run(() => reserveTree(a.db.db, a.outbox, person));
     const abandoned = { ...owner, id: pending.bindingId, revision: 1, kind: "abandoned" as const };
@@ -214,32 +234,26 @@ it("delivers one reminder, ignores stale deadlines and waits for the exact last 
     };
     await worker.process(rotation);
     expect(retire).not.toHaveBeenCalled();
-    const next = { ...grant, revision: 2, expiresAt: new Date(job.expiresAt + 60000) };
+    const next = { ...grant, revision: 2 };
     await a.tx.run(async () => {
       await a.db
         .updateTable("device_delegations")
-        .set({ revision: 2, expires_at: next.expiresAt })
+        .set({ revision: 2 })
         .where("org_id", "=", "o")
         .where("id", "=", id)
         .execute();
-      await changeAuthority(a.db.db, a.outbox, "o", "delegation", id, "renew", next);
+      await changeAuthority(a.db.db, a.outbox, "o", "delegation", id, "changed", next);
     });
     const binding = { ...owner, id: launch.bindingId, revision: 2 };
-    await worker.process({ ...job, kind: "expiry" });
-    await worker.process({ ...binding, kind: "refresh" });
-    expect((await a.tx.run(() => installedTreeDeadline(a.db.db, key)))?.revision).toBe(2);
     expect(stopTree).not.toHaveBeenCalled();
-    const expired = new Date(Date.now() - 1000);
-    await a.db
-      .updateTable("device_delegations")
-      .set({ starts_at: sql`now()-interval '1 hour'`, expires_at: expired })
-      .where("org_id", "=", "o")
-      .where("id", "=", id)
-      .execute();
-    await worker.process({ ...job, kind: "expiry", revision: 2, expiresAt: expired.getTime() });
-    expect(invalidate).toHaveBeenCalledOnce();
-    await worker.process({ ...binding, kind: "refresh" });
-    expect(refreshDeadline).toHaveBeenCalledOnce();
+    expect(
+      (
+        await sql`SELECT job_id FROM capybara.outbox WHERE org_id='o' AND job_id ~ '^device-grant-(expiry|reminder|refresh)-'`.execute(
+          a.db.db,
+        )
+      ).rows,
+    ).toHaveLength(0);
+    await a.tx.run(() => changeAuthority(a.db.db, a.outbox, "o", "delegation", id, "owner"));
     await worker.process({ ...binding, kind: "stop", deviceId: "wrong" });
     expect(stopTree).not.toHaveBeenCalled();
     const evidence = () => occurrence(binding.id);
@@ -260,6 +274,17 @@ it("delivers one reminder, ignores stale deadlines and waits for the exact last 
     expect(await evidence()).toEqual(original);
     await worker.process(rotation);
     wrong = false;
+    stopTree.mockImplementationOnce(async (_h, work) => {
+      await sql`UPDATE capybara.device_instances SET handle='{"id":"new-instance"}' WHERE org_id='o' AND device_id='d'`.execute(
+        a.db.db,
+      );
+      return work;
+    });
+    await expect(worker.process({ ...binding, kind: "stop" })).rejects.toThrow(/pending/);
+    expect(await evidence()).toEqual(original);
+    await sql`UPDATE capybara.device_instances SET handle='{"id":"instance"}' WHERE org_id='o' AND device_id='d'`.execute(
+      a.db.db,
+    );
     await a.tx.run(() => fenceWithdrawal(a.db.db, a.outbox, "o", "device-local"));
     await expect(assertWithdrawalComplete(a.db.db, "device-local", "o")).rejects.toThrow(
       /withdrawn/,
@@ -267,7 +292,7 @@ it("delivers one reminder, ignores stale deadlines and waits for the exact last 
     await worker.process({ ...binding, kind: "stop" });
     await worker.process({ ...binding, kind: "stop" });
     await a.tx.run(() => stopTreeBinding(a.db.db, a.outbox, key, "duplicate"));
-    expect(stopTree).toHaveBeenCalledTimes(2);
+    expect(stopTree).toHaveBeenCalledTimes(3);
     expect(await evidence()).toEqual({ ...original, settled_at: expect.any(Date) });
     await worker.process(rotation);
     expect(retire).toHaveBeenCalledOnce();
@@ -359,8 +384,6 @@ it("delivers ceiling reductions in order and keeps debt on stale enrollment or a
       a.outbox,
       { lock: async () => {} } as never,
       { forDevice: () => ({ impl: { declarations: { owner: true }, lowerCeiling } }) } as never,
-      {} as never,
-      {} as never,
       {} as never,
     );
     const job = { orgId: "o", deviceId: "d", machineId, epoch: "test", revision: 2 };

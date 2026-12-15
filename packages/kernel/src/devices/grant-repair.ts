@@ -17,9 +17,7 @@ import { abandonedLaunch, owe, withdrawnTree } from "./grant-lifecycle.js";
 // Task 4 owns journal stop retries. Rotate through at most 100 eligible bindings
 // per org per sweep, leaving time for BullMQ backoff before re-owing tree work.
 const dueBinding = sql<boolean>`updated_at<=now()-interval '1 minute' AND (
-  ${abandonedLaunch} OR ${withdrawnTree} OR (tree_id IS NOT NULL AND status='stopping')
-  OR (status NOT IN ('stopping','stopped') AND deadline IS NOT NULL
-    AND (deadline<=now() OR revision>coalesce(acked_revision,1))))`;
+  ${abandonedLaunch} OR ${withdrawnTree} OR (tree_id IS NOT NULL AND status='stopping'))`;
 const duePlacement = sql<boolean>`updated_at<=now()-interval '1 minute'
   AND NOT EXISTS (SELECT FROM capybara.device_work_bindings b
     WHERE b.org_id=device_service_placements.org_id AND b.device_id=device_service_placements.device_id
@@ -67,8 +65,7 @@ export class GrantRepair {
     // org-filter: deployment-wide enumeration only. Each repair uses its own org transaction.
     const orgs = await asPlatform("find pending device grant deliveries", () =>
       sql<{ org_id: string }>`
- SELECT org_id FROM capybara.device_delegations WHERE revoked_at IS NULL AND expires_at<=now()+interval '15 minutes' AND (expires_at<=now() OR reminded_revision IS DISTINCT FROM revision)
- UNION SELECT org_id FROM capybara.device_withdrawals WHERE state='complete' AND created_at<now()-interval '7 days'
+ SELECT org_id FROM capybara.device_withdrawals WHERE state='complete' AND created_at<now()-interval '7 days'
  UNION SELECT org_id FROM capybara.device_work_bindings WHERE ${dueBinding} OR ${prunable}
  UNION SELECT org_id FROM capybara.device_service_placements WHERE ${duePlacement}
  UNION SELECT m.org_id FROM capybara.device_machines m WHERE ${stranded}
@@ -123,38 +120,12 @@ export class GrantRepair {
       ORDER BY stopped_at,id LIMIT 500 FOR UPDATE SKIP LOCKED
     ) DELETE FROM capybara.device_work_bindings b USING page
       WHERE b.org_id=${orgId} AND b.id=page.id`.execute(this.db.db);
-    const grants = await this.db
-      .selectFrom("device_delegations")
-      .select([
-        "id",
-        "device_id",
-        "revision",
-        "expires_at",
-        sql<boolean>`expires_at<=now()`.as("expired"),
-      ])
-      .where("org_id", "=", orgId)
-      .where("revoked_at", "is", null)
-      .where(
-        sql<boolean>`expires_at<=now()+interval '15 minutes' AND (expires_at<=now() OR reminded_revision IS DISTINCT FROM revision)`,
-      )
-      .$narrowType<{ expires_at: Date }>()
-      .execute();
-    for (const g of grants)
-      await owe(this.outbox, {
-        orgId,
-        deviceId: g.device_id,
-        id: g.id,
-        revision: g.revision,
-        kind: g.expired ? "expiry" : "reminder",
-        expiresAt: g.expires_at.getTime(),
-      });
     const bindings = await this.db
       .selectFrom("device_work_bindings")
       .select([
         "id",
         "device_id",
         "revision",
-        "status",
         sql<boolean>`${abandonedLaunch} OR ${withdrawnTree}`.as("abandoned"),
       ])
       .where("org_id", "=", orgId)
@@ -182,7 +153,7 @@ export class GrantRepair {
         deviceId: b.device_id,
         id: b.id,
         revision: b.revision,
-        kind: b.abandoned ? "abandoned" : b.status === "stopping" ? "stop" : "refresh",
+        kind: b.abandoned ? "abandoned" : "stop",
       });
     const placements = await this.db
       .selectFrom("device_service_placements")

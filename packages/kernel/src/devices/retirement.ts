@@ -225,7 +225,6 @@ export async function retirementSnapshot(
       "service",
       "revision",
       "status",
-      "acked_revision",
       "stop_reason",
     ])
     .where("org_id", "=", orgId)
@@ -266,7 +265,7 @@ export async function retirementSnapshot(
   const dependencies = bindings.length
     ? await db
         .selectFrom("device_work_dependencies")
-        .select(["binding_id", "authority_kind", "authority_id", "revision", "expires_at"])
+        .select(["binding_id", "authority_kind", "authority_id", "revision"])
         .where("org_id", "=", orgId)
         .where("binding_id", "=", sql<string>`ANY(${bindings.map((b) => b.id)}::text[])`)
         .orderBy("binding_id")
