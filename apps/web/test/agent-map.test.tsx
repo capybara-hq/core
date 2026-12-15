@@ -195,8 +195,8 @@ function api(
     [`GET ${GRANDCHILD}/events`]: () =>
       json(200, { events: childEvents("gc1", "ch1", "Do Read the changelog") }),
     [`GET ${GRANDCHILD}/tools`]: () => json(200, { tools: [] }),
-    ...extra,
     [`GET ${PARENT}`]: () => json(200, CONV("c1")),
+    ...extra,
     [`GET ${PARENT}/events`]: () => json(200, { events }),
     [`GET ${PARENT}/queue`]: () => json(200, { items: [], paused: false }),
     [`GET ${PARENT}/tools`]: () => json(200, { tools: [] }),
@@ -260,7 +260,6 @@ describe("agentTreeNodes", () => {
           node({ id: "b", status: "aborted" }),
         ],
       }),
-      "en",
       { untitled: "Untitled" },
     );
     expect(root.status).toBe("completed");
@@ -287,7 +286,6 @@ describe("agentTreeNodes actions", () => {
           node({ id: "d", status: "running" }),
         ],
       }),
-      "en",
       {
         actions: new Map([
           ["c1", "Bash root"],
@@ -309,6 +307,19 @@ describe("agentTreeNodes actions", () => {
 });
 
 describe("the agent map's entry points", () => {
+  it("a shared viewer has no map controls and cannot open the map by hash", async () => {
+    const calls = api(parentEvents(), undefined, {
+      [`GET ${PARENT}`]: () => json(200, CONV("c1", { accountId: "other" })),
+    });
+    window.history.replaceState(null, "", "/chat/c1#agents");
+    await renderChatRoute();
+    await waitFor(() => expect(document.querySelector('[data-entry="subagents"]')).not.toBeNull());
+    await waitFor(() => expect(window.location.hash).toBe(""));
+    expect(agentsChip()).toBeNull();
+    expect(screen.queryByRole("button", { name: MAP })).toBeNull();
+    expect(treeReads(calls)).toBe(0);
+  });
+
   it("the group header action opens the tree", async () => {
     api(parentEvents());
     await renderChatRoute();

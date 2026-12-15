@@ -83,7 +83,6 @@ function statusOf(s: AgentTreeNode["status"]): AgentMapStatus {
  */
 export function agentTreeNodes(
   tree: AgentTreeNode,
-  locale: "zh" | "en",
   opts: {
     untitled?: string;
     providers?: ProviderModels[] | undefined;
@@ -233,14 +232,14 @@ export function AgentMap({
   const nodes = useMemo(
     () =>
       root
-        ? agentTreeNodes(root, locale, {
+        ? agentTreeNodes(root, {
             untitled,
             providers,
             actions,
             ...(finishes ? { finishes } : {}),
           })
         : undefined,
-    [root, locale, untitled, providers, finishes, actions],
+    [root, untitled, providers, finishes, actions],
   );
   const types = useMemo(() => (root ? agentTypes(root) : new Map<string, string>()), [root]);
   const names = useMemo(() => (nodes ? nodeNames(nodes) : new Map<string, string>()), [nodes]);

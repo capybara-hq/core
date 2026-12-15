@@ -3042,6 +3042,8 @@ States: `default`, `hover`, `menu`
 
 #### 6.16.28 Agent map
 
+Only the root conversation’s owner can open the map, including through a URL hash.
+
 `AgentMapDialog({ open, onOpenChange, level, onBack?, view?, children })` is a dialog over the conversation page
 (agent map spec §9) whose three levels are one width: the conversation's column plus the body padding
 and the border (`layout.chat` + 2 × `space.4` + 2 = 754, at most the window less 32; `data-size="chat"`
