@@ -115,6 +115,13 @@ afterEach(async () => {
 afterAll(async () => {
   await b?.close();
   await a?.close();
+  if (provisioned) {
+    await sql`ALTER SCHEMA plugin_device_local OWNER TO CURRENT_USER`.execute(db);
+    await sql`REVOKE CONNECT ON DATABASE ${sql.id(new URL(pg.url).pathname.slice(1))} FROM ${sql.id(fixtureLogin)}`.execute(
+      db,
+    );
+    await sql`DROP ROLE ${sql.id(fixtureLogin)}`.execute(db);
+  }
   await raw?.destroy();
   await bootstrap?.cleanup();
   await Promise.all([pg?.stop(), redis?.stop()]);
@@ -1120,3 +1127,353 @@ it("refuses before probe when the credential query denies despite a valid host p
   expect(await x.cache.hget(x.keys.state(x.c.gateway.requestId()), "phase")).toBe("refused");
   x.c.dispose();
 });
+
+import { spawn } from "node:child_process";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { stripTypeScriptTypes } from "node:module";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { type DeviceProvider, staticManifestOf } from "@capybara-hq/plugin-sdk";
+// The regular apps have already booted. Only the independent fixture revision uses pipes.
+import postgresDriver from "pg";
+import type { KernelExtensionContext } from "../../src/ctx/create-ctx.js";
+import { assertExtensionSchemaOwner, assertExtensionSession } from "../../src/db/extension-db.js";
+import { CodecSinkBudget } from "../../src/extensions/isolated/codecs/index.js";
+import { IsolatedExtensionQuota } from "../../src/extensions/isolated/lanes.js";
+import { invokeDeviceFixture, isolatedRevision } from "../../src/extensions/isolated/revision.js";
+import * as sandboxLauncher from "../../src/extensions/isolated/sandbox.js";
+import { linkSignals } from "../../src/linked-signal.js";
+import { createLogger } from "../../src/log.js";
+import { SandboxLeases } from "../../src/sandbox/leases.js";
+import type { BoundDeviceCall } from "../../src/sandbox/provider-dispatch.js";
+import fixture from "../fixtures/plugins/isolated-device-provider/index.js";
+
+const fixtureLogin = "t12_" + randomUUID().replaceAll("-", "");
+const fixturePassword = randomUUID();
+let provisioned = false;
+async function childRevision() {
+  const controller = new AbortController();
+  const revision = randomUUID();
+  const password = fixturePassword;
+  const url = new URL(pg.url);
+  url.username = fixtureLogin;
+  url.password = password;
+  if (!provisioned) {
+    // Only the synthetic test schema, created empty by the ordinary bootstrap.
+    await db.transaction().execute(async (tx) => {
+      await sql.raw(`CREATE ROLE ${fixtureLogin} LOGIN PASSWORD '${password}'`).execute(tx);
+      await sql`GRANT CONNECT ON DATABASE ${sql.id(url.pathname.slice(1))} TO ${sql.id(fixtureLogin)}`.execute(
+        tx,
+      );
+      await sql`ALTER SCHEMA plugin_device_local OWNER TO ${sql.id(fixtureLogin)}`.execute(tx);
+    });
+    provisioned = true;
+    const connection = new postgresDriver.Client({ connectionString: url.href });
+    try {
+      await connection.connect();
+      await assertExtensionSession(connection, fixtureLogin, "plugin_device_local");
+      await assertExtensionSchemaOwner(connection, "plugin_device_local", fixtureLogin, true);
+    } finally {
+      await connection.end();
+    }
+  }
+  const root = await mkdtemp(join("/tmp", "t12-"));
+  const source = await readFile(
+    new URL("../fixtures/plugins/isolated-device-provider/index.ts", import.meta.url),
+    "utf8",
+  );
+  await writeFile(join(root, "index.mjs"), stripTypeScriptTypes(source));
+  const children = new Set<ReturnType<typeof spawn>>();
+  vi.spyOn(sandboxLauncher, "startExtensionSandbox").mockImplementation(async () => {
+    const worker = spawn(
+      process.execPath,
+      [
+        "--conditions=@capybara-hq/source",
+        "--import",
+        import.meta.resolve("tsx"),
+        fileURLToPath(new URL("../helpers/policy-child.ts", import.meta.url)),
+      ],
+      {
+        cwd: root,
+        stdio: ["pipe", "pipe", "pipe", "ipc"],
+        env: {
+          TSX_TSCONFIG_PATH: fileURLToPath(
+            new URL("../../../../tsconfig.base.json", import.meta.url),
+          ),
+        },
+      },
+    );
+    if (!worker.stdin || !worker.stdout || !worker.stderr) throw Error("Missing pipes");
+    children.add(worker);
+    const exited = once(worker, "exit").then(() => {
+      children.delete(worker);
+    });
+    await Promise.race([
+      once(worker, "message"),
+      exited.then(() => {
+        throw Error("Child exited before setup");
+      }),
+    ]);
+    return {
+      input: worker.stdin,
+      output: worker.stdout,
+      stderr: worker.stderr,
+      exited,
+      close: async () => {
+        worker.kill();
+        await exited;
+      },
+    };
+  });
+  let invocation: BoundDeviceCall | undefined;
+  const options: Parameters<typeof isolatedRevision>[0] = {
+    manifest: fixture,
+    section: { entry: "./index.mjs", manifest: staticManifestOf(fixture) },
+    revision,
+    grant: { deviceProviderFixture: true },
+    allowInsecureLoopback: true,
+    identity: {
+      login: url.username,
+      url: url.href,
+      separate: true,
+      dedicated: true,
+    },
+    sandbox: {
+      engineUrl: "http://engine-proxy",
+      image: "sandbox",
+      packageRoot: root,
+    },
+    runtimeUrl: pg.url,
+    socketDir: root,
+    signal: controller.signal,
+    codecSinkBudget: new CodecSinkBudget(),
+    quota: new IsolatedExtensionQuota(),
+    cleanupFault() {},
+    rls: "enforce",
+    databaseTimeouts: { statementMs: 60000, idleInTransactionMs: 30000 },
+    roles: ["worker", "gateway"],
+    effective: async () => ({ ok: true, config: { token: "isolated-only-sentinel" } }),
+    authorize: async (requested) => {
+      const active = invocation;
+      if (!active || requested !== active.orgId) throw Error("No live test grant");
+      await active.check();
+      return {
+        signal: active.signal,
+        authoritySignal: active.signal,
+        release() {},
+        confirm: async () => {
+          await active.check();
+          return active === invocation;
+        },
+      };
+    },
+    broker: {
+      plugin: fixture.name,
+      current: () => !controller.signal.aborted,
+      network: async () => false,
+      effects: () => {
+        throw Error("unexpected effect");
+      },
+      keys: () => {
+        throw Error("unexpected key");
+      },
+    },
+  };
+  let adapter: Awaited<ReturnType<typeof isolatedRevision>> | undefined;
+  let provider: DeviceProvider | undefined;
+  const ctx = {
+    signal: controller.signal,
+    draining: controller.signal,
+    log: createLogger("error"),
+    ledger: { add() {} },
+    provide(point: string, p: DeviceProvider) {
+      expect(point).toBe("device-provider@2");
+      provider = p;
+    },
+  } as unknown as KernelExtensionContext;
+  const close = async () => {
+    controller.abort();
+    await adapter?.dispose?.(ctx);
+    for (const child of children) child.kill();
+    await rm(root, { recursive: true, force: true });
+  };
+  try {
+    adapter = await isolatedRevision(options);
+    await adapter.setup(ctx);
+    if (!provider) throw Error("Missing child registration");
+    const point = provider;
+    const invoke = async (c: Captured, method: "report" | "lowerCeiling") =>
+      scoped(async () => {
+        const leases = b.app.get(SandboxLeases);
+        const g = c.gateway;
+        const held = await leases.acquireShared(g.deviceId, 1, c.signal, 2000);
+        const lifetime = linkSignals([c.signal, controller.signal, held.signal]);
+        const binding: BoundDeviceCall = {
+          method,
+          revision,
+          orgId: g.orgId,
+          deviceId: g.deviceId,
+          instanceId: g.instanceId,
+          provider: fixture.name,
+          point: "device-provider@2",
+          generation: g.generation,
+          connection: {
+            machineId: g.machineId,
+            leaseGeneration: g.leaseGeneration,
+            connectionId: g.connectionId,
+          },
+          holder: held.token,
+          parentDeadline: c.deadline,
+          signal: lifetime.signal,
+          principal: { kind: "worker" },
+          check: async () => {
+            lifetime.signal.throwIfAborted();
+            await c.check();
+            if (!(await leases.holderLive(g.deviceId, held.token))) throw Error("Holder lost");
+            lifetime.signal.throwIfAborted();
+          },
+          dispose: () => {
+            lifetime.abort();
+            c.dispose();
+          },
+        };
+        try {
+          if (!c.lower || !c.ceiling) throw Error("No reduction");
+          invocation = binding;
+          return await invokeDeviceFixture(
+            point,
+            binding,
+            { orgId, deviceId: g.deviceId, handle: null },
+            method === "report"
+              ? undefined
+              : { lower: c.lower, io: { gateway: g, ceiling: c.ceiling, timeoutMs: 10000 } },
+          );
+        } finally {
+          invocation = undefined;
+          await held.release();
+          expect(c.signal.aborted).toBe(true);
+        }
+      });
+    return { close, invoke, children };
+  } catch (e) {
+    await close();
+    throw e;
+  }
+}
+
+it.each(["original", "reconnect"])(
+  "relays the real child reduction without clearing the head (%s)",
+  async (mode) => {
+    const x = await setup();
+    const child = await childRevision();
+    try {
+      const report = await child.invoke(await x.capture(), "report");
+      if (!report || !("description" in report)) throw Error("Report missing");
+      const pid = Number(report.revision);
+      expect(pid).not.toBe(process.pid);
+      expect([...child.children].some((p) => p.pid === pid)).toBe(true);
+      console.info("Ordinary plugin kernels, separate private-pipe child", {
+        host: process.pid,
+        child: pid,
+      });
+      expect(await x.cache.exists(x.keys.list, x.keys.pending)).toBe(0);
+      if (mode === "reconnect") await closeSocket(x.socket);
+      const socket = mode === "reconnect" ? await connect(a, x.m) : x.socket;
+      const id = socket.ready.connectionId,
+        suffix = mode === "reconnect" ? "-" + id : "";
+      const connected = await owed(x.m, 2, suffix);
+      expect(x.holder.draining(id)).toBe(mode === "reconnect");
+      await expect(work(x.m)).rejects.toThrow();
+      const c = await x.capture();
+      const sent = child.invoke(c, "lowerCeiling");
+      const req = await Promise.race([
+        waitFor(async () => requests(socket)[0]),
+        sent.then(() => {
+          throw Error("No frame");
+        }),
+      ]);
+      const state = isolatedKeys(x.deviceId, id).state(c.gateway.requestId());
+      const bytes = await x.cache.hget(state, "raw");
+      if (!bytes) throw Error("Missing original");
+      expect(
+        bytes.includes("isolated-only-sentinel") ||
+          bytes.includes(fixturePassword) ||
+          bytes.includes(x.m.credential),
+      ).toBe(false);
+      const original = JSON.parse(bytes);
+      expect(original.request.deadlineMs).toBeGreaterThan(0);
+      expect(original.request.deadlineMs).toBeLessThan(10000);
+      expect(original.expiresAt).toBe(c.gateway.queuedAt + original.request.deadlineMs);
+      expect(req).toStrictEqual({
+        type: "req",
+        id: c.gateway.requestId(),
+        deadlineMs: original.request.deadlineMs,
+        body: { op: "lowerCeiling", args: x.debt.pair.lower },
+      });
+      reply(socket, req.id, { ok: true, result: x.debt.pair.expected });
+      expect(await sent).toEqual(x.debt.pair.expected);
+      expect(await x.cache.zcard(isolatedKeys(x.deviceId, id).pending)).toBe(0);
+      expect(x.holder.draining(id)).toBe(mode === "reconnect");
+      await expect(work(x.m)).rejects.toThrow();
+      expect(requests(socket)).toHaveLength(1);
+      expect(await owed(x.m, 2, suffix)).toEqual(connected);
+      await unchanged(x);
+    } finally {
+      await child.close();
+    }
+  },
+);
+
+it.each(["consent", "authority"])(
+  "rejects the stale real child at TAKE after a same-socket %s change",
+  async (kind) => {
+    const x = await setup({ outsideSandbox: false });
+    const child = await childRevision();
+    try {
+      const c = await x.capture(),
+        id = c.gateway.requestId();
+      const lease = await x.cache.get(deviceLeaseKey(x.deviceId));
+      const block = barrier(a, "take");
+      const result = child.invoke(c, "lowerCeiling").then(
+        () => false,
+        () => true,
+      );
+      await Promise.race([
+        block.hit,
+        result.then(() => {
+          throw Error("Did not reach gateway");
+        }),
+      ]);
+      const head = JSON.parse((await x.cache.lindex(x.keys.list, 0))!);
+      expect(head.id).toBe(id);
+      expect(head.pin.dispatchGeneration).toBe("[2,2]");
+      expect(head.request.body).toEqual({ op: "lowerCeiling", args: x.debt.pair.lower });
+      const tail = kind === "consent" ? await lower(x.m, { hostServices: false }) : undefined;
+      if (!tail) await advance(x.m);
+      const pending = [x.debt.pair, ...(tail ? [tail.pair] : [])];
+      const check = async () => {
+        const row = await machine(x.m);
+        expect(row.pending_ceiling_reductions).toEqual(pending);
+        expect(row.consent).toEqual((tail ?? x.debt).pair.expected);
+        expect(row.program_run_id).toBe(x.socket.programRunId);
+        expect((await x.cache.get(deviceLeaseKey(x.deviceId))) === lease).toBe(true);
+        expect(await owed(x.m, 2)).toEqual(x.debt.row);
+        if (tail) expect(await owed(x.m, 3)).toEqual(tail.row);
+      };
+      await check();
+      await bytes(x.m, tail ? "[3,3]" : "[3,2]", x.caller);
+      block.release();
+      expect(await result).toBe(true);
+      expect(await x.cache.hmget(x.keys.state(id), "phase", "refusal")).toEqual([
+        "refused",
+        "take",
+      ]);
+      expect(await x.cache.zcard(x.keys.pending)).toBe(0);
+      expect(requests(x.socket)).toHaveLength(0);
+      await check();
+      await noConsumers();
+    } finally {
+      await child.close();
+    }
+  },
+);

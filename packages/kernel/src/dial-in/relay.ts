@@ -942,7 +942,7 @@ if not matches() then return 0 end
 local phase=redis.call('HGET',KEYS[5],'phase')
 if phase=='refused' then return 1 end
 if phase~='queued' and phase~='claimed' then return 0 end
-redis.call('HSET',KEYS[5],'phase','refused')
+redis.call('HSET',KEYS[5],'phase','refused','refusal',ARGV[5] or 'caller')
 redis.call('ZREM',KEYS[4],ARGV[4])
 redis.call('LREM',KEYS[3],1,ARGV[2])
 return 1`;
@@ -1033,7 +1033,7 @@ async function captureIsolated(
       expiresAt: queuedAt + timeoutMs,
       request: { deadlineMs: timeoutMs, body },
     });
-    const run = isolatedCommand(redis, holder, encoded);
+
     const route = {
       orgId: pin.orgId,
       deviceId,
@@ -1080,17 +1080,26 @@ async function captureIsolated(
       if (used) refused();
       used = true;
       lifetime.follow(signal);
+      let run: ReturnType<typeof isolatedCommand> | undefined;
       let attempted = false;
       let unsubscribe: (() => Promise<void>) | undefined;
       let wake = () => {};
       const notify = () => wake();
       lifetime.signal.addEventListener("abort", notify, { once: true });
       try {
-        if (
-          Buffer.byteLength(wire) > pin.maxFrameBytes + 4096 ||
-          !isDeepStrictEqual(JSON.parse(wire), expected)
-        )
+        // T08 shortens the admitted budget by time spent in the broker. Preserve the exact
+        // shorter duration and charge it from the original transit start, never from enqueue.
+        if (Buffer.byteLength(wire) > pin.maxFrameBytes + 4096) refused();
+        const wrapper = JSON.parse(wire);
+        const budget = z.int().positive().max(timeoutMs).parse(wrapper?.frame?.deadlineMs);
+        if (!isDeepStrictEqual(wrapper, { ...expected, frame: { ...frame, deadlineMs: budget } }))
           refused();
+        const admittedItem = encodeIsolated({
+          ...encoded.item,
+          expiresAt: queuedAt + budget,
+          request: { deadlineMs: budget, body },
+        });
+        run = isolatedCommand(redis, holder, admittedItem);
         unsubscribe = await bus.subscribe(deviceResTopic(id), notify);
         await check();
         live();
@@ -1123,7 +1132,7 @@ async function captureIsolated(
           });
         }
       } catch {
-        if (!attempted || (await run(isolatedRefuse).catch(() => 0)) === 1)
+        if (!attempted || !run || (await run(isolatedRefuse).catch(() => 0)) === 1)
           throw new DeviceRequestNotSentError("Isolated request refused");
         throw new Error("Isolated request outcome unknown");
       } finally {

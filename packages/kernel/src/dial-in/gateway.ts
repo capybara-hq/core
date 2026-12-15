@@ -1418,7 +1418,7 @@ class DeviceConnection {
       },
       this.token,
     );
-    if (!isDeepStrictEqual(pin, facts.pin) || !isDeepStrictEqual(body, facts.body)) return false;
+
     const generation = await this.gw.machines.dispatchGeneration(
       this.identity,
       this.credential,
@@ -1426,7 +1426,12 @@ class DeviceConnection {
       this.draining,
       target,
     );
-    return generation === pin.dispatchGeneration && this.localPin(pin);
+    return (
+      generation === pin.dispatchGeneration &&
+      isDeepStrictEqual(pin, facts.pin) &&
+      isDeepStrictEqual(body, facts.body) &&
+      this.localPin(pin)
+    );
   }
 
   private async takeIsolated(cap: number) {
@@ -1460,11 +1465,14 @@ class DeviceConnection {
       const run = isolatedCommand(redis, this.token, verified);
       if (!this.localPin(item.pin)) return false;
       if ((await run(CLAIM)) !== 1) return false;
-      const refuse = async () => {
-        await run(isolatedRefuse).catch(() => {});
+      const refuse = async (phase: "take" | "write" = "write") => {
+        await run(isolatedRefuse, phase).catch(() => {});
       };
       try {
-        if (!(await this.authenticated(item))) return await refuse(), true;
+        if (!(await this.authenticated(item))) {
+          await refuse("take");
+          return true;
+        }
         if (timedBody(item.request.body)) this.isolatedProbe(item, run, refuse);
         else await this.writeIsolated(item, run, () => true);
       } catch {
