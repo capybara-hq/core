@@ -10,6 +10,7 @@ import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
 import { GrantRepair } from "../../src/devices/grant-repair.js";
 import { GrantWorker } from "../../src/devices/grant-worker.js";
+import { DeviceCleanupAllowance } from "../../src/extensions/isolated/lanes.js";
 import { currentScope } from "../../src/infra/database/org-scope.js";
 import { LockService } from "../../src/infra/lock/lock.service.js";
 import { KernelModule } from "../../src/kernel.module.js";
@@ -25,6 +26,10 @@ import {
   SandboxStopSweep,
 } from "../../src/sandbox/operation-reconcile.job.js";
 import { PRIVATE_HOST_REVOKE_JOB } from "../../src/sandbox/private-hosts.js";
+import {
+  DeviceStopHost,
+  ProviderEmergencyStop,
+} from "../../src/sandbox/provider-emergency-stop.js";
 import { SandboxService } from "../../src/sandbox/sandbox.service.js";
 import { OUTPUT_CLEANUP_JOB } from "../../src/tools/job-ids.js";
 import { ToolJobs } from "../../src/tools/jobs.js";
@@ -155,6 +160,9 @@ describe("output-cleanup", () => {
     ).toEqual([
       GrantRepair,
       GrantWorker,
+      DeviceCleanupAllowance,
+      DeviceStopHost,
+      ProviderEmergencyStop,
       SandboxOperationReconcileJob,
       SandboxStopSweep,
       MaintenanceProcessor,

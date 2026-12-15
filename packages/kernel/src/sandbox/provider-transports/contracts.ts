@@ -79,9 +79,17 @@ export interface DeviceTransport<
   readonly dispatch: (call: BoundDeviceCall<Method>, step: Step) => Promise<Projection>;
 }
 
+/** Host accounting only. Observe the actual attempt before racing its timeout
+ * so uncooperative callbacks remain charged until they return. */
+export type TrackStop = (pending: Promise<unknown>) => void;
+
 /** Independent of registration, revision, ordinary admission and work credentials. */
 export interface StopTransport {
-  readonly stop: (target: StopTarget, signal: AbortSignal) => Promise<StopEvidence>;
+  readonly stop: (
+    target: StopTarget,
+    signal: AbortSignal,
+    track?: TrackStop,
+  ) => Promise<StopEvidence>;
 }
 
 /** Independent identity projections from the allocation ledger and the original stop. */

@@ -708,11 +708,13 @@ export function localStopTransport(gateway: LocalGateway): StopTransport {
     return { target, descendantsExited: true, admissionFenced: true };
   };
   return {
-    async stop(target, parent) {
+    async stop(target, parent, track) {
       const linked = linkSignals([parent]);
       linked.deadline(10_000);
       try {
-        return await untilAborted(attempt(target, linked.signal), linked.signal);
+        const pending = attempt(target, linked.signal);
+        track?.(pending);
+        return await untilAborted(pending, linked.signal);
       } finally {
         linked.dispose();
       }

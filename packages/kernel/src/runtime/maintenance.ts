@@ -41,6 +41,7 @@ import { GrantRepair } from "../devices/grant-repair.js";
 import { GrantWorker } from "../devices/grant-worker.js";
 import { DATA_ERASURE_JOB } from "../erasure/jobs.js";
 import { ErasureWorker, ErasureWorkerModule } from "../erasure/worker.js";
+import { DeviceCleanupAllowance } from "../extensions/isolated/lanes.js";
 import {
   BLOB_DELETE_JOB,
   type BlobDeleteData,
@@ -96,11 +97,11 @@ import {
   SandboxOperationReconcileJob,
   SandboxStopSweep,
 } from "../sandbox/operation-reconcile.job.js";
-
 import { PermissionCeilingWritesModule } from "../sandbox/permission-authority.module.js";
 import { PERMISSION_APPROVAL_RECHECK } from "../sandbox/permission-transitions.js";
 import { PrivateHostKills, PrivateHostKillsModule } from "../sandbox/private-host-kills.js";
 import { PRIVATE_HOST_REVOKE_JOB, type PrivateHostRevokeData } from "../sandbox/private-hosts.js";
+import { DeviceStopHost, ProviderEmergencyStop } from "../sandbox/provider-emergency-stop.js";
 import { SandboxProviderRegistryModule } from "../sandbox/providers.module.js";
 import { SandboxModule } from "../sandbox/sandbox.module.js";
 import { SandboxService } from "../sandbox/sandbox.service.js";
@@ -571,6 +572,9 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
   providers: [
     GrantRepair,
     GrantWorker,
+    DeviceCleanupAllowance,
+    DeviceStopHost,
+    ProviderEmergencyStop,
     SandboxOperationReconcileJob,
     SandboxStopSweep,
     configuredProcessor(MaintenanceProcessor, MAINTENANCE_QUEUE_NAME, {

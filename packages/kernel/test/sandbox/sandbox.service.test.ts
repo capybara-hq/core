@@ -1766,7 +1766,10 @@ describe("a resume revokes exactly, never killAll (B-1)", () => {
           owedCommand(original, "exec", deviceExecTag(Date.now(), randomUUID())),
         ],
         originalHandle: async () => original,
-        acknowledgeRevocation: async (intent) => void acked.push(intent.tag),
+        acknowledgeRevocation: async (intent) => {
+          acked.push(intent.tag);
+          return true;
+        },
       },
     });
     original = (await use(s)).h;
@@ -1811,6 +1814,7 @@ describe("a resume revokes exactly, never killAll (B-1)", () => {
         acknowledgeRevocation: async (intent) => {
           acknowledged.add(intent.tag);
           order.push(`ack ${intent.tag}`);
+          return true;
         },
       },
     });

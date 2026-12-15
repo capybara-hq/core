@@ -12,6 +12,7 @@ import type { KernelLogger } from "../log.js";
 import { SandboxLeases } from "./leases.js";
 import { type OperationIntent, SandboxOperationIntents } from "./operation-intents.js";
 import { killTag } from "./operation-revoke.js";
+import { ProviderEmergencyStop } from "./provider-emergency-stop.js";
 import { DeviceProviders } from "./providers.js";
 
 /** A repair job can inspect or stop the original work. It has no dispatch path. */
@@ -26,6 +27,7 @@ export class SandboxOperationReconcileJob {
     private readonly stopper: Pick<BackgroundTaskStopper, "settleStopped">,
     @Inject(SandboxLeases) private readonly leases: Pick<SandboxLeases, "holderLive">,
     @Optional() @Inject(EventLog) private readonly events?: Pick<EventLog, "publishChanged">,
+    @Optional() @Inject(ProviderEmergencyStop) private readonly emergency?: ProviderEmergencyStop,
   ) {}
   private async lookup(id: string) {
     try {
@@ -110,33 +112,33 @@ export class SandboxOperationReconcileJob {
     }
     const original = row;
     try {
+      const finish = async (destroyed: boolean) => {
+        if (original.method !== "background") return;
+        const task = await this.tasks.byOperation(id);
+        if (!task) return;
+        if (
+          task.orgId !== original.org_id ||
+          task.deviceId !== original.device_id ||
+          (!original.legacy &&
+            (task.instanceId !== original.instance_id ||
+              task.instanceGeneration !== String(original.instance_created_at?.getTime()) ||
+              task.taskTag !== original.tag))
+        )
+          throw new Error("The task no longer matches the stopped command");
+        await this.stopper.settleStopped(task, destroyed);
+        await this.tasks.settleOwedCancel(task.id);
+      };
       const destroyed = await this.intents.confirmedDestruction(original);
       if (!destroyed) {
         // A tombstone on an unseen legacy ID says nothing about the old process.
         if (original.legacy) return;
+        if (await this.emergency?.recover(original, () => finish(false))) return;
         const { provider, handle } = await this.original(original);
         await killTag(provider, handle, original.tag, AbortSignal.timeout(30000));
         await this.intents.verifyReply(original);
       }
-      await this.intents.acknowledgeRevocation(
-        original,
-        destroyed ? undefined : "stopped",
-        async () => {
-          if (original.method !== "background") return;
-          const task = await this.tasks.byOperation(id);
-          if (!task) return;
-          if (
-            task.orgId !== original.org_id ||
-            task.deviceId !== original.device_id ||
-            (!original.legacy &&
-              (task.instanceId !== original.instance_id ||
-                task.instanceGeneration !== String(original.instance_created_at?.getTime()) ||
-                task.taskTag !== original.tag))
-          )
-            throw new Error("The task no longer matches the stopped command");
-          await this.stopper.settleStopped(task, destroyed);
-          await this.tasks.settleOwedCancel(task.id);
-        },
+      await this.intents.acknowledgeRevocation(original, destroyed ? undefined : "stopped", () =>
+        finish(destroyed),
       );
     } catch {
       await this.intents.defer(original, true);

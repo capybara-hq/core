@@ -114,6 +114,9 @@ const inspected = listed.extend({
   state: z.enum(["running", "paused"]),
   envdAccessToken: z.string().min(1).optional(),
 });
+const stopStarted = z.strictObject({
+  event: z.strictObject({ start: z.strictObject({ pid: z.number().int().positive() }) }),
+});
 const started = z.object({
   event: z.object({ start: z.object({ pid: z.number().int().positive() }) }),
 });
@@ -290,7 +293,7 @@ function session(
       {},
       token,
     );
-    return started.parse(response.body).event.start.pid;
+    return (cleanup ? stopStarted : started).parse(response.body).event.start.pid;
   }
   async function create(action: Extract<E2bAction, { method: "create" }>) {
     const template = z.object({
@@ -574,7 +577,7 @@ export function e2bTransport(
 export function e2bCleanup(source: E2bHost): StopTransport {
   const host = pin(source);
   return {
-    async stop(target, signal) {
+    async stop(target, signal, track) {
       const attempt: Attempt = { stage: "check" };
       const linked = linkSignals([signal]);
       const { signal: bounded } = linked;
@@ -591,7 +594,9 @@ export function e2bCleanup(source: E2bHost): StopTransport {
         linked.deadline(10_000);
         bounded.addEventListener("abort", onAbort);
         const transportSession = session(host, binding, target, bounded, attempt);
-        return await Promise.race([aborted, transportSession.stop(target)]);
+        const pending = transportSession.stop(target);
+        track?.(pending);
+        return await Promise.race([aborted, pending]);
       } catch {
         record(host, attempt, bounded);
         throw new Error("E2B stop unverified");

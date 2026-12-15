@@ -498,7 +498,7 @@ function stopAttempt(
   const p = structuredClone(profile);
   const i = p.identity;
   return {
-    async stop(target, parent) {
+    async stop(target, parent, track) {
       const linked = linkSignals([parent]);
       const { signal } = linked;
       linked.deadline(10000);
@@ -599,7 +599,9 @@ function stopAttempt(
             once: true,
           }),
         );
-        return await Promise.race([run(), timeout]);
+        const pending = run();
+        track?.(pending);
+        return await Promise.race([pending, timeout]);
       } finally {
         linked.dispose();
       }
