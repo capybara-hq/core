@@ -36,9 +36,9 @@ vi.mock("node:fs", async (original) => {
   return {
     ...fs,
     readdirSync: (...args: Parameters<typeof fs.readdirSync>) => {
-      const entries = fs.readdirSync(...args);
+      let entries = fs.readdirSync(...args);
       if (args[0] === "/proc" && visiblePids.size)
-        return entries.filter((entry) => visiblePids.has(String(entry)));
+        entries = entries.filter((entry) => visiblePids.has(String(entry)));
       if (args[0] === "/proc" && denied.vanished > 0) {
         denied.vanished--;
         return [...entries, "99999999"];
@@ -576,7 +576,7 @@ it.runIf(process.platform === "linux")(
 );
 
 it("retains a tokenless grandchild reparented between suspension and family discovery", async () => {
-  const { root, supervisor, open, lostObservation } = await fixture(
+  const { root, supervisor, open, lostObservation, records } = await fixture(
     undefined,
     "reparent",
     new HostContainment("darwin"),
@@ -596,11 +596,26 @@ require("node:net").createServer().listen(process.env.${DEVICE_SERVICE_SOCKET_EN
   expect(await serveServiceOp(supervisor, hostEnsure(source), signal())).toMatchObject({
     ok: true,
   });
-  const [, pid] = JSON.parse(readFileSync(file, "utf8")) as [number, number];
+  const [parent, pid] = JSON.parse(readFileSync(file, "utf8")) as [number, number];
+  const record = () => JSON.parse(readFileSync(join(records, `${KEY}.json`), "utf8"));
+  if (process.platform === "linux") {
+    // Keep the entire family visible. Unrelated exits must not exhaust the session
+    // scans after the one disappearance deliberately injected during reparenting.
+    const leader = record().pid;
+    for (const id of [process.pid, leader, parent, pid]) visiblePids.add(String(id));
+  }
   const restart = open();
   try {
     expect(await serveServiceOp(supervisor, stopHost, signal())).toMatchObject({ ok: false });
     expect(lostObservation).toHaveBeenCalledWith(pid);
+    if (process.platform === "linux") {
+      expect(denied.vanished).toBe(0);
+      expect(record()).toMatchObject({
+        observation: "session",
+        tracked: expect.arrayContaining([pid]),
+        starts: { [pid]: expect.any(String) },
+      });
+    }
     await expect(supervisor.stopAll({ includeHost: true })).rejects.toThrow(/unverified/);
     expect(await serveServiceOp(restart, stopHost, signal())).toMatchObject({ ok: false });
     expect(readProcessTable(pid)[0]?.pgid).toBe(pid);
