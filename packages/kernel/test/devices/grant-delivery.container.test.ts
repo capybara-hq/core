@@ -16,6 +16,7 @@ import {
 } from "../../src/devices/grant-lifecycle.js";
 import { GrantRepair } from "../../src/devices/grant-repair.js";
 import { GrantWorker } from "../../src/devices/grant-worker.js";
+import { assertWithdrawalComplete, fenceWithdrawal } from "../../src/devices/withdrawal-fence.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { killTag } from "../../src/sandbox/operation-revoke.js";
 import { ceilingWritesOver } from "../helpers/identity.js";
@@ -259,6 +260,10 @@ it("delivers one reminder, ignores stale deadlines and waits for the exact last 
     expect(await evidence()).toEqual(original);
     await worker.process(rotation);
     wrong = false;
+    await a.tx.run(() => fenceWithdrawal(a.db.db, a.outbox, "o", "device-local"));
+    await expect(assertWithdrawalComplete(a.db.db, "device-local", "o")).rejects.toThrow(
+      /withdrawn/,
+    );
     await worker.process({ ...binding, kind: "stop" });
     await worker.process({ ...binding, kind: "stop" });
     await a.tx.run(() => stopTreeBinding(a.db.db, a.outbox, key, "duplicate"));

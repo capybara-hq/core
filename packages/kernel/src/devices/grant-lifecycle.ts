@@ -15,6 +15,7 @@ import { OPERATION_REVOKE } from "../sandbox/operation-revoke.js";
 import { type LiveDelegation, liveDelegation } from "./live-delegation.js";
 import { readEnrollment } from "./owner-consent.js";
 import { recordStop, tagStopTarget, treeStopTarget } from "./stop-evidence.js";
+import { assertDeviceAvailable } from "./withdrawal-fence.js";
 
 type Db = KernelSchemaDb;
 type Owed = Pick<OutboxService, "add">;
@@ -151,6 +152,7 @@ export async function bindWork(
   extra: Dependency[],
 ) {
   const { orgId, deviceId, accountId, conversationId, instanceId } = key;
+  await assertDeviceAvailable(db, orgId, deviceId);
   if (grant) {
     if (grant.orgId !== orgId || grant.deviceId !== deviceId || grant.accountId !== accountId)
       throw new Error("Device grant owner mismatch");

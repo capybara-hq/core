@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import {
   createFreshDatabase,
   startTestPostgres,
@@ -6,19 +7,24 @@ import {
 } from "@capybara-hq/testing";
 import { Redis } from "ioredis";
 import { sql } from "kysely";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { type KernelConfig, KernelConfigSchema } from "../../src/config/schema.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { liveDelegation } from "../../src/devices/live-delegation.js";
 import type { Account, AccountsService } from "../../src/identity/accounts.js";
+import { SessionService } from "../../src/identity/sessions.js";
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
 import { credentialRedisKey } from "../../src/infra/throttler/credential-throttler.js";
 import { NAMED_THROTTLERS } from "../../src/infra/throttler/named-throttlers.js";
 import { createLogger } from "../../src/log.js";
+import { liveConversationDirectories } from "../../src/sandbox/conversation-directories.js";
 import { truncateTables } from "../helpers/db.js";
 import { asUser, type CookieJar, cookieJar, setCookies } from "../helpers/http.js";
 import { accountsFor, apiTokensFor } from "../helpers/identity.js";
-import { buildKernel, startKernel, type TestKernel } from "../helpers/runs.js";
+import { seedOutsideConsent } from "../helpers/installed-evidence.js";
+import { seedLoopbackProfile } from "../helpers/loopback-provider.js";
+import { buildKernel, createOrg, startKernel, type TestKernel } from "../helpers/runs.js";
 
 /** The Redis key of the per-IP login counter (the `login-ip` credential throttler). */
 const loginIpKey = (ip: string) =>
@@ -478,6 +484,97 @@ describe("refresh / logout / 改密码 / 停用", () => {
     expect(errCode(bad)).toBe("auth.refresh_invalid");
     expect(jar.header()).toBeUndefined();
   });
+
+  it.each(["sign-out", "timeout"] as const)(
+    "web session %s preserves the enrolled device, grant and directory",
+    async (end) => {
+      const jar = cookieJar();
+      expect((await login(jar)).statusCode).toBe(200);
+      const request = asUser(k.http, jar);
+      const orgId = await createOrg(request);
+      const deviceId = randomUUID(),
+        conversationId = randomUUID(),
+        agentId = randomUUID(),
+        directoryId = randomUUID();
+      const who = { orgId, accountId: alice.id, deviceId, conversationId };
+      await db
+        .insertInto("devices")
+        .values({
+          id: deviceId,
+          org_id: orgId,
+          owner_account_id: alice.id,
+          owner_kind: "personal",
+          provider: "@session-test",
+          name: "Laptop",
+        })
+        .execute();
+      const enrollment = await seedOutsideConsent(db, who);
+      await db
+        .insertInto("agents")
+        .values({
+          id: agentId,
+          org_id: orgId,
+          owner_account_id: alice.id,
+          visibility: "private",
+          current_version: 1,
+        })
+        .execute();
+      await db
+        .insertInto("conversations")
+        .values({
+          id: conversationId,
+          org_id: orgId,
+          agent_id: agentId,
+          account_id: alice.id,
+          device_id: deviceId,
+          source: "web",
+          title: null,
+          permission_profile: "approve-for-me",
+        })
+        .execute();
+      await seedLoopbackProfile(db, who, enrollment);
+      await db
+        .insertInto("conversation_device_directories")
+        .values({
+          id: directoryId,
+          org_id: orgId,
+          root_conversation_id: conversationId,
+          device_id: deviceId,
+          path: "/extra",
+          granted_by: alice.id,
+          approval_id: null,
+          expires_at: new Date(Date.now() + 3600000),
+        })
+        .execute();
+      const target = { ...who, rootConversationId: conversationId };
+      const grant = await liveDelegation(db, target);
+      expect(grant).toMatchObject({ scope: enrollment });
+      const old = asUser(k.http, jar.clone());
+      const reset = vi.spyOn(k.app.get(SessionService), "revokeAllForAccount");
+      try {
+        if (end === "sign-out") {
+          expect((await request({ method: "POST", url: "/api/v1/auth/logout" })).statusCode).toBe(
+            204,
+          );
+        } else {
+          await db
+            .updateTable("sessions")
+            .set({ expires_at: sql<Date>`now() - interval '1 minute'` })
+            .where("account_id", "=", alice.id)
+            .execute();
+        }
+        expect((await old({ method: "GET", url: "/api/v1/me" })).statusCode).toBe(401);
+        expect((await old({ method: "POST", url: "/api/v1/auth/refresh" })).statusCode).toBe(401);
+        expect(reset).not.toHaveBeenCalled();
+        expect(await liveDelegation(db, target)).toEqual(grant);
+        expect(await liveConversationDirectories(db, { ...target, now: new Date() })).toMatchObject(
+          [{ id: directoryId, path: "/extra" }],
+        );
+      } finally {
+        reset.mockRestore();
+      }
+    },
+  );
 
   it("logout 后用旧 cap_at GET /me → 401 auth.session_revoked；logout 总是清 Cookie、204", async () => {
     const jar = cookieJar();

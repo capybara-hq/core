@@ -845,7 +845,8 @@ export class AutomationFirer {
       .where("status", "=", "pending")
       .executeTakeFirst();
     if (Number(r.numUpdatedRows) === 0) return;
-    if (LASTING.has(reason)) await pauseTaskIn(t, taskId, reason as AutomationPauseReason, null);
+    if (LASTING.has(reason))
+      await pauseTaskIn(t, this.outbox, taskId, reason as AutomationPauseReason, null);
     this.log.info("automation run skipped", { taskId, taskRunId: runId, reason });
   }
 

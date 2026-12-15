@@ -1,6 +1,7 @@
 import { sql } from "kysely";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { stopBinding } from "../devices/grant-lifecycle.js";
+import { fenceWithdrawal } from "../devices/withdrawal-fence.js";
 import { asPlatform, withOrgScope } from "../infra/database/org-scope.js";
 import type { OutboxService } from "../infra/outbox/outbox.service.js";
 import { MAINTENANCE_QUEUE_NAME } from "../runtime/maintenance-queue.js";
@@ -381,7 +382,10 @@ export async function oweHostServicesStopOfProvider(
   orgId: string | null,
   provider: string,
   reason: string,
+  scope?: "org-provider" | "platform-provider",
 ): Promise<void> {
+  // Match the page worker's fence-first order, including repeated disables.
+  await fenceWithdrawal(db, outbox, orgId, provider, scope);
   const owed = { stop_owed_at: sql<Date>`now()` as unknown as Date };
   const work = async () => {
     const rows = await db

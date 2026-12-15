@@ -3,6 +3,7 @@ import { validateSandboxPathShape } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
+import { assertDeviceAvailable } from "../devices/withdrawal-fence.js";
 import { ApiError } from "../errors.js";
 import { audit } from "../identity/audit.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
@@ -86,6 +87,7 @@ export class ConversationDirectories {
     if (!path.startsWith("/") || path === "/" || validateSandboxPathShape(path).length > 0)
       throw new ApiError("forbidden", "An approved directory is a clean absolute path");
     const t = this.db.db;
+    await assertDeviceAvailable(t, orgId, deviceId);
     const owner = await t
       .selectFrom("devices")
       .select("owner_account_id")

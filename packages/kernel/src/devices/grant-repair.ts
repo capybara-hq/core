@@ -68,6 +68,7 @@ export class GrantRepair {
     const orgs = await asPlatform("find pending device grant deliveries", () =>
       sql<{ org_id: string }>`
  SELECT org_id FROM capybara.device_delegations WHERE revoked_at IS NULL AND expires_at<=now()+interval '15 minutes' AND (expires_at<=now() OR reminded_revision IS DISTINCT FROM revision)
+ UNION SELECT org_id FROM capybara.device_withdrawals WHERE state='complete' AND created_at<now()-interval '7 days'
  UNION SELECT org_id FROM capybara.device_work_bindings WHERE ${dueBinding} OR ${prunable}
  UNION SELECT org_id FROM capybara.device_service_placements WHERE ${duePlacement}
  UNION SELECT m.org_id FROM capybara.device_machines m WHERE ${stranded}
@@ -85,6 +86,13 @@ export class GrantRepair {
   }
   @Transactional()
   async repair(orgId: string) {
+    // Completed fences carry no authority. A delivery for a pruned ID is a no-op.
+    await sql`WITH page AS (
+      SELECT id FROM capybara.device_withdrawals WHERE org_id=${orgId}
+      AND state='complete' AND created_at<now()-interval '7 days'
+      ORDER BY created_at,id LIMIT 100 FOR UPDATE SKIP LOCKED
+    ) DELETE FROM capybara.device_withdrawals w USING page
+      WHERE w.org_id=${orgId} AND w.id=page.id`.execute(this.db.db);
     // Repair one device per transaction before taking any binding or placement locks.
     const orphan = await this.db
       .selectFrom("device_machines as m")

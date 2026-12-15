@@ -2,6 +2,7 @@ import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { changeAuthority } from "../devices/grant-lifecycle.js";
 import { audit } from "../identity/audit.js";
 import type { OutboxService } from "../infra/outbox/outbox.service.js";
+import { invalidateServiceNetwork } from "../sandbox/service-network-jobs.js";
 import type { ServiceNetworks } from "../sandbox/service-networks.js";
 
 /** The caller holds the task row lock. Every policy writer, including a trial approval,
@@ -12,7 +13,7 @@ export async function invalidateDeviceGrant(
   networks: Pick<ServiceNetworks, "invalidate"> | undefined,
   orgId: string,
   taskId: string,
-  actorAccountId: string,
+  actorAccountId: string | null,
 ) {
   const now = new Date();
   await db
@@ -37,9 +38,10 @@ export async function invalidateDeviceGrant(
     .returning(["id", "device_id"])
     .execute();
   for (const grant of revoked) {
-    if (!outbox || !networks) throw new Error("Device grant invalidation is unavailable");
+    if (!outbox) throw new Error("Device grant invalidation is unavailable");
     await changeAuthority(db, outbox, orgId, "delegation", grant.id, "task_changed");
-    await networks.invalidate(orgId, grant.device_id);
+    if (networks) await networks.invalidate(orgId, grant.device_id);
+    else await invalidateServiceNetwork(db, outbox, orgId, grant.device_id);
     await audit(db, {
       orgId,
       actorAccountId,

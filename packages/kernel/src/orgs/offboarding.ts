@@ -6,6 +6,7 @@ import { EventLog } from "../conversations/event-log.js";
 import { lockConversationTrees } from "../conversations/tree.js";
 import { oweHostServicesStopOnDevices } from "../device-access/host-service-stop.js";
 import { revokeSiteGrantsOfDevice } from "../device-access/site-grants.js";
+import { withdrawAuthority } from "../devices/withdraw-authority.js";
 import { ApiError } from "../errors.js";
 import { enabledExtensionsQuery } from "../extensions/enabled.js";
 import { LifecycleHooks } from "../extensions/lifecycle-hooks.js";
@@ -26,6 +27,7 @@ import { MAINTENANCE_QUEUE_NAME } from "../runtime/maintenance-queue.js";
 import { RunControl } from "../runtime/run-control.js";
 import { oweDeviceDestroy } from "../sandbox/jobs.js";
 import { revokeLoopbackGrantsOfDevice } from "../sandbox/loopback-grant-records.js";
+import { assertAuthorityWriteHeld } from "../sandbox/permission-authority-lock.js";
 import { PermissionCeilingWrites } from "../sandbox/permission-ceiling-writes.js";
 import { revokeSharesIn } from "../shares/revoke.js";
 import { ApprovalsService } from "../tools/approvals.service.js";
@@ -173,12 +175,19 @@ export class Offboarding {
     // the org admission lock exclusively (the callers take it first, before the org row; a no-op
     // then): it waits for the run writes the fence admitted shared and keeps new ones out
     await this.orgLock.lockForRemoval(orgId);
+    // Device writers take their row before the authority lock. The exclusive org
+    // writer covers all devices without acquiring multiple descendant subjects.
+    const devices = await this.db
+      .selectFrom("devices")
+      .select("id")
+      .where("org_id", "=", orgId)
+      .where("owner_kind", "=", "personal")
+      .where("owner_account_id", "=", accountId)
+      .where("deleted_at", "is", null)
+      .orderBy("id")
+      .forNoKeyUpdate()
+      .execute();
     await this.ceilings.lock({ orgId }, "org");
-    await this.ceilings.publishLocked(
-      { orgId },
-      "org",
-      (_scope, row) => row.account_id === accountId,
-    );
     const deleted = await this.db
       .deleteFrom("memberships")
       .where("org_id", "=", orgId)
@@ -222,6 +231,21 @@ export class Offboarding {
       ...approvalConvs,
       ...questionConvs,
     ]);
+    // Withdraw while the original journals are live, before the broader publication
+    // revokes any operations that have no device binding.
+    assertAuthorityWriteHeld({ orgId }, "org");
+    for (const d of devices)
+      await withdrawAuthority(
+        this.db.db,
+        this.outbox,
+        { orgId, deviceId: d.id },
+        "membership_removed",
+      );
+    await this.ceilings.publishLocked(
+      { orgId },
+      "org",
+      (_scope, row) => row.account_id === accountId,
+    );
     const isLocked = new Set(locked);
     const owner = await survivingOwners(this.db.db, orgId)
       .select("memberships.account_id")
@@ -391,15 +415,17 @@ export class Offboarding {
         .execute();
     }
 
-    const devices = await this.db
-      .updateTable("devices")
-      .set({ deleted_at: sql<Date>`now()`, updated_at: sql<Date>`now()` })
-      .where("org_id", "=", orgId)
-      .where("owner_kind", "=", "personal")
-      .where("owner_account_id", "=", accountId)
-      .where("deleted_at", "is", null)
-      .returning("id")
-      .execute();
+    if (devices.length)
+      await this.db
+        .updateTable("devices")
+        .set({ deleted_at: sql<Date>`now()`, updated_at: sql<Date>`now()` })
+        .where("org_id", "=", orgId)
+        .where(
+          "id",
+          "in",
+          devices.map((d) => d.id),
+        )
+        .execute();
     for (const d of devices) {
       await oweDeviceDestroy(this.outbox, d.id, orgId);
       // its loopback port grants end with it (browser loopback port grants design §4)

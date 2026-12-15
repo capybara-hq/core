@@ -6,8 +6,10 @@ import { afterAll, beforeAll, beforeEach, expect, it } from "vitest";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
+import { OutboxService } from "../../src/infra/outbox/outbox.service.js";
 import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
 import {
+  lockPurgeRoot,
   PURGE_BATCH_SIZE,
   prepareConversationBatch,
   purgeConversationBatch,
@@ -19,7 +21,7 @@ import {
   usageReportJobId,
 } from "../../src/runtime/usage-report-jobs.js";
 import { truncateTables } from "../helpers/db.js";
-import { handlesFor } from "../helpers/identity.js";
+import { ceilingWritesOver, handlesFor } from "../helpers/identity.js";
 
 let pg: TestContainer;
 let rd: TestContainer;
@@ -66,11 +68,19 @@ beforeEach(async () => {
       ('other-root','other-org','owner','other-agent',null)`.execute(raw);
 });
 
+function inPurgeTransaction<T>(fn: (tx: KernelSchemaDb, outbox: OutboxService) => Promise<T>) {
+  const h = handlesFor(raw);
+  const outbox = new OutboxService(h.txHost, h.db, async () => {});
+  return h.txHost.run(() => fn(h.db.db, outbox));
+}
+
 async function batch(erasureEnabled = false) {
   const prepared = await prepareConversationBatch(db, target, reports);
-  return db
-    .transaction()
-    .execute((tx) => purgeConversationBatch(tx, target, prepared, erasureEnabled));
+  return inPurgeTransaction(async (tx, outbox) => {
+    const root = await lockPurgeRoot(tx, ceilingWritesOver(handlesFor(raw)), target);
+    if (!root) return "done";
+    return purgeConversationBatch(tx, root, prepared, outbox, erasureEnabled);
+  });
 }
 
 it("purges a conversation tree in slices and preserves reusable file blobs and settled totals", async () => {
@@ -202,11 +212,12 @@ it("removes grants before their approval and waits for existing attachment clean
 
 it("removes event detail under an enforced tenant policy", async () => {
   const rollback = new Error("restore the enforcement fixture");
-  await expect(
-    db.transaction().execute(async (tx) => {
-      await sql`INSERT INTO capybara.conversation_events (conversation_id,org_id,seq,type,payload)
+  await sql`INSERT INTO capybara.conversation_events (conversation_id,org_id,seq,type,payload)
       VALUES (${target.conversationId},${target.orgId},1,'user_message','{}'),
-        ('other-root','other-org',1,'user_message','{}')`.execute(tx);
+        ('other-root','other-org',1,'user_message','{}')`.execute(raw);
+  const prepared = await prepareConversationBatch(db, target, reports);
+  await expect(
+    inPurgeTransaction(async (tx, outbox) => {
       await sql`CREATE ROLE event_purge_fixture NOSUPERUSER NOBYPASSRLS`.execute(tx);
       await sql`GRANT USAGE ON SCHEMA capybara TO event_purge_fixture`.execute(tx);
       await sql`GRANT SELECT, UPDATE, DELETE ON ALL TABLES IN SCHEMA capybara TO event_purge_fixture`.execute(
@@ -223,8 +234,9 @@ it("removes event detail under an enforced tenant policy", async () => {
       expect(
         await tx.selectFrom("conversation_events").select("conversation_id").execute(),
       ).toEqual([{ conversation_id: target.conversationId }]);
-      const prepared = await prepareConversationBatch(tx, target, reports);
-      expect(await purgeConversationBatch(tx, target, prepared)).toBe("more");
+      const root = await lockPurgeRoot(tx, ceilingWritesOver(handlesFor(raw)), target);
+      if (!root) throw new Error("Missing root");
+      expect(await purgeConversationBatch(tx, root, prepared, outbox)).toBe("more");
       expect(
         await tx.selectFrom("conversation_events").select("conversation_id").execute(),
       ).toEqual([]);
@@ -245,14 +257,10 @@ it("can append to another conversation in the org while a purge batch holds its 
     FROM generate_series(1,10000) seq`.execute(raw);
   const prepared = await prepareConversationBatch(db, target, reports);
 
-  await db.transaction().execute(async (purge) => {
-    await purge
-      .selectFrom("conversations")
-      .select("id")
-      .where("id", "=", target.conversationId)
-      .forUpdate()
-      .executeTakeFirstOrThrow();
-    expect(await purgeConversationBatch(purge, target, prepared)).toBe("more");
+  await inPurgeTransaction(async (purge, outbox) => {
+    const root = await lockPurgeRoot(purge, ceilingWritesOver(handlesFor(raw)), target);
+    if (!root) throw new Error("Missing root");
+    expect(await purgeConversationBatch(purge, root, prepared, outbox)).toBe("more");
     await db.transaction().execute(async (writer) => {
       await sql`SET LOCAL lock_timeout = '500ms'`.execute(writer);
       await writer
@@ -392,18 +400,25 @@ it.each(["exec", "background", "legacy"] as const)(
   },
 );
 
-it("holds first consent and approved starts until dispatch or expiry", async () => {
+it("closes pending consent but holds approved starts until dispatch or expiry", async () => {
   await sql`INSERT INTO capybara.device_host_decisions
     (id,org_id,device_id,account_id,conversation_id,kind,turn_id,scope,expires_at)
     VALUES ('start',${target.orgId},'device','owner',${target.conversationId},'start','turn','{}',now()+interval '1 hour'),
+    ('pending',${target.orgId},'device','owner',${target.conversationId},'request','pending','{}',now()+interval '1 hour'),
     ('device-only',${target.orgId},'device','owner',NULL,'start',NULL,'{}',now()),
     ('other','other-org','device','owner',${target.conversationId},'start','turn','{}',now())`.execute(
     raw,
   );
-  expect(await batch()).toBe("blocked");
   await sql`UPDATE capybara.device_host_decisions SET closed_at=now(), decision='{"allow":true}'
     WHERE id='start'`.execute(raw);
   expect(await batch()).toBe("blocked");
+  expect(
+    await db
+      .selectFrom("device_host_decisions")
+      .select("closed_at")
+      .where("id", "=", "pending")
+      .executeTakeFirst(),
+  ).toEqual({ closed_at: expect.any(Date) });
   await sql`UPDATE capybara.device_host_decisions SET dispatched_at=now() WHERE id='start'`.execute(
     raw,
   );
@@ -469,6 +484,9 @@ it.each(["account", "org"] as const)(
     const conversationId = target.conversationId;
     await sql`INSERT INTO capybara.devices(id,org_id,owner_kind,owner_account_id,name,provider)
     VALUES ('device',${orgId},'personal','owner','Device','test')`.execute(raw);
+    await sql`UPDATE capybara.conversations SET device_id='device' WHERE id=${conversationId}`.execute(
+      raw,
+    );
     await sql`INSERT INTO capybara.device_work_bindings
     (id,org_id,device_id,account_id,instance_id,conversation_id,service,placement_id,tree_id,required_scope,status,machine_id,epoch)
     VALUES ('tree-work',${orgId},'device','owner','instance',${conversationId},'local-agents.agents','p','tree','{}','running',gen_random_uuid(),'epoch')`.execute(
@@ -544,7 +562,15 @@ it.each(["account", "org"] as const)(
         .select("status")
         .where("id", "=", "tree-work")
         .execute(),
-    ).toEqual([{ status: "running" }]);
+    ).toEqual([{ status: "stopping" }]);
+    expect(
+      await db
+        .selectFrom("outbox")
+        .select("job_id")
+        .where("org_id", "=", orgId)
+        .where("job_name", "=", "device-grant")
+        .execute(),
+    ).toHaveLength(1);
     expect(
       await db
         .selectFrom("device_private_hosts")

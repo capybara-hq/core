@@ -1,6 +1,7 @@
 import { type MachineConsent, parseMachineConsent } from "@capybara-hq/plugin-sdk";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { ApiError } from "../errors.js";
+import { assertDeviceAvailable } from "./withdrawal-fence.js";
 
 export type DeviceOwner = { orgId: string; deviceId: string; accountId: string };
 export type Enrollment = { machineId: string; ceiling: MachineConsent };
@@ -50,7 +51,9 @@ export async function requireEnrollment(
   db: KernelSchemaDb,
   who: DeviceOwner,
   expected: ExpectedEnrollment,
+  intent: "grant" | "reduce" = "grant",
 ) {
+  if (intent === "grant") await assertDeviceAvailable(db, who.orgId, who.deviceId);
   const current = await readEnrollment(db, who);
   if (
     !current ||

@@ -1,6 +1,8 @@
 import { sql } from "kysely";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { audit } from "../identity/audit.js";
+import type { OutboxService } from "../infra/outbox/outbox.service.js";
+import { invalidateDeviceGrant } from "./device-grant.js";
 import type { AutomationPauseReason } from "./types.js";
 
 /**
@@ -13,6 +15,7 @@ import type { AutomationPauseReason } from "./types.js";
 // with the task id of a task row or task run row it already holds, never a caller-supplied id
 export async function pauseTaskIn(
   t: KernelSchemaDb,
+  outbox: Pick<OutboxService, "add">,
   taskId: string,
   reason: AutomationPauseReason,
   by: string | null,
@@ -32,6 +35,7 @@ export async function pauseTaskIn(
     .returning(["org_id", "account_id"])
     .executeTakeFirst();
   if (!row) return;
+  await invalidateDeviceGrant(t, outbox, undefined, row.org_id, taskId, by);
   await audit(t, {
     actorAccountId: by,
     orgId: row.org_id,

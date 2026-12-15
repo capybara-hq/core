@@ -23,6 +23,7 @@ import { EMPTY_EXTENSION_SCHEMA_COMMENT } from "../db/extension-login-provisione
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { oweHostServicesStop } from "../device-access/host-service-stop.js";
 import { revokeSiteGrantsOfExtensionEverywhere } from "../device-access/site-grants.js";
+import { assertWithdrawalComplete } from "../devices/withdrawal-fence.js";
 import { ApiError } from "../errors.js";
 import { audit } from "../identity/audit.js";
 import { SuperAdminLock } from "../identity/super-admin.js";
@@ -1220,6 +1221,7 @@ export class ExtensionAdminOps {
     if (state === "disabled" && row.required) throw required(name);
     if (row.desired_state === state) return { row, changed: false };
     if (state === "enabled") {
+      await assertWithdrawalComplete(db, name);
       if (preloadedSha !== undefined && preloadedSha !== row.sha256) {
         throw new ApiError(
           "conflict",

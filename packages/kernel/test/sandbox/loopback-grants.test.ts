@@ -536,6 +536,20 @@ describe("loopback port grants", () => {
       const disabled = await read(...args);
       expect(disabled.box.loopbackPorts).toBe(false);
       expect(await report(3, true)).toBe(true);
+      // Raising the machine ceiling cannot restore the previous owner decision.
+      await expect(grant(3999)).rejects.toMatchObject({ code: "loopback_unavailable" });
+      const enabled = await s.req({
+        method: "POST",
+        url: `/api/v1/orgs/${orgId}/devices/${deviceId}/machine-consents`,
+        payload: {
+          machineId,
+          epoch,
+          kind: "outsideSandbox",
+          ceilingRevision: 3,
+          expectedRevision: 1,
+        },
+      });
+      expect(enabled.statusCode, enabled.body).toBe(201);
       expect((await grant(3999)).id).not.toBe(original.id);
       return disabled;
     });

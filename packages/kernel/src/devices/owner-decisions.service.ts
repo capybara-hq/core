@@ -3,6 +3,7 @@ import { parseLowerCeiling, parseMachineConsent } from "@capybara-hq/plugin-sdk"
 import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
 import { oweHostServicesStopOnDevice } from "../device-access/host-service-stop.js";
+import { withdrawAuthority } from "../devices/withdraw-authority.js";
 import { revokeEnrollmentPermissions } from "../dial-in/enrollment-permissions.js";
 import { MachineConsents } from "../dial-in/machine-consent.js";
 import { finishLegacyHostDebt } from "../dial-in/settlement.js";
@@ -96,7 +97,12 @@ export class OwnerDecisions {
     await this.owners.lock(who);
     const { deviceId, accountId, orgId } = who;
     const { machineId, epoch, kind, expectedRevision, service } = input;
-    const { ceiling } = await requireEnrollment(this.db.db, who, input);
+    const { ceiling } = await requireEnrollment(
+      this.db.db,
+      who,
+      input,
+      enabled ? "grant" : "reduce",
+    );
     if (
       enabled &&
       (kind === "service" || !ceiling[kind] || !(await this.owners.declarations(who))[kind])
@@ -156,6 +162,20 @@ export class OwnerDecisions {
         orgId,
         consentAuthority(kind),
         id,
+        "withdrawn",
+      );
+      await withdrawAuthority(
+        this.db.db,
+        this.outbox,
+        {
+          orgId,
+          deviceId,
+          reduction: {
+            outside: kind === "outsideSandbox",
+            services: kind !== "outsideSandbox",
+            ...(service && { service }),
+          },
+        },
         "withdrawn",
       );
       if (kind === "outsideSandbox") {
@@ -230,29 +250,6 @@ export class OwnerDecisions {
       .where("org_id", "=", orgId)
       .where("id", "=", machineId)
       .execute();
-    const kinds: ConsentDto["kind"][] = [];
-    if (outsideSandbox === false) kinds.push("outsideSandbox");
-    if (hostServices === false) kinds.push("hostServices", "service");
-    const withdrawn = await this.db
-      .updateTable("device_owner_consents")
-      .set({ revoked_at: sql`clock_timestamp()`, revoked_reason: "ceiling" })
-      .where("org_id", "=", orgId)
-      .where("machine_id", "=", machineId)
-      .where("kind", "in", kinds)
-      .where("revoked_at", "is", null)
-      .returning(["id", "kind"])
-      .execute();
-    for (const row of withdrawn)
-      await changeAuthority(
-        this.db.db,
-        this.outbox,
-        orgId,
-        consentAuthority(row.kind),
-        row.id,
-        "ceiling",
-      );
-    // MachineConsents.lower already invalidates the snapshot when it withdraws outside access.
-    if (outsideSandbox !== false) await this.networks.invalidate(orgId, deviceId);
     await this.outbox.add({
       orgId,
       queue: "cap-kernel-maintenance",

@@ -1,4 +1,5 @@
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
+import { assertWithdrawalComplete } from "../devices/withdrawal-fence.js";
 import { isExtensionEnabled } from "../extensions/enabled.js";
 import { extensionSourcesQuery } from "../extensions/plugin-items.js";
 import { asPlatform, withOrgScope } from "../infra/database/org-scope.js";
@@ -10,6 +11,7 @@ export interface ProviderOrg {
   orgId: string;
   plugin: string;
   on: boolean;
+  scope?: "org-provider" | "platform-provider";
 }
 
 /**
@@ -44,7 +46,12 @@ export async function providerOrgs(
     if (r.provider === null) continue;
     const plugin = r.provider;
     const on = await withOrgScope(r.org_id, () => isExtensionEnabled(db, r.org_id, plugin));
-    out.push({ orgId: r.org_id, plugin, on });
+    out.push({
+      orgId: r.org_id,
+      plugin,
+      on,
+      scope: orgId === undefined ? "platform-provider" : "org-provider",
+    });
   }
   return out;
 }
@@ -80,8 +87,9 @@ export async function oweWhereProviderWentOff(
   reason: string,
 ): Promise<void> {
   for (const p of before) {
-    if (!p.on) continue;
     const on = await withOrgScope(p.orgId, () => isExtensionEnabled(db, p.orgId, p.plugin));
-    if (!on) await oweHostServicesStopOfProvider(db, outbox, p.orgId, p.plugin, reason);
+    if (!p.on && on) await assertWithdrawalComplete(db, p.plugin, p.orgId);
+    if (p.on && !on)
+      await oweHostServicesStopOfProvider(db, outbox, p.orgId, p.plugin, reason, p.scope);
   }
 }

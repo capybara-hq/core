@@ -1,8 +1,13 @@
 import { sql } from "kysely";
+import { invalidateDeviceGrant } from "../automations/device-grant.js";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
+import { withdrawAuthority } from "../devices/withdraw-authority.js";
 import { discardErasedConversationWork } from "../erasure/device-discard.js";
+import type { OutboxService } from "../infra/outbox/outbox.service.js";
 import { ACTIVE_RUN_STATUSES } from "../runtime/run-jobs.js";
 import { usageReportJobId } from "../runtime/usage-report-jobs.js";
+import { assertAuthorityWriteHeld } from "../sandbox/permission-authority-lock.js";
+import type { PermissionCeilingWrites } from "../sandbox/permission-ceiling-writes.js";
 import { recordRetentionLoss } from "./jobs.js";
 import { hasOwedUsageReports, type RetentionReportObligations } from "./report-obligations.js";
 
@@ -405,14 +410,52 @@ async function removeRuns(db: KernelSchemaDb, orgId: string, leaf: { id: string;
   return true;
 }
 
+/** Resolve the device without locking the conversation. Device writers acquire the device
+ * row, then the ceiling, then the root. Recheck the association after locking the root. */
+export async function lockPurgeRoot(
+  db: KernelSchemaDb,
+  ceilings: Pick<PermissionCeilingWrites, "lock">,
+  target: Target,
+) {
+  const { orgId, conversationId } = target;
+  const root = db
+    .selectFrom("conversations")
+    .where("org_id", "=", orgId)
+    .where("id", "=", conversationId)
+    .where("parent_conversation_id", "is", null);
+  const before = await root.select("device_id").executeTakeFirst();
+  if (!before) return;
+  const deviceId = before.device_id;
+  if (deviceId) {
+    await db
+      .selectFrom("devices")
+      .select("id")
+      .where("org_id", "=", orgId)
+      .where("id", "=", deviceId)
+      .forNoKeyUpdate()
+      .executeTakeFirstOrThrow();
+    await ceilings.lock({ orgId, deviceId }, "device");
+  } else await ceilings.lock({ orgId, rootConversationId: conversationId }, "root");
+  const row = await root
+    .select(["deleted_at", "device_id", sql<Date>`now()`.as("now")])
+    .forUpdate()
+    .executeTakeFirst();
+  if (!row) return;
+  if (row.device_id !== deviceId) throw new Error("Conversation device changed before purge");
+  return { ...target, deviceId, deleted_at: row.deleted_at, now: row.now };
+}
+
 /** One slice under the worker's progress and root row locks. */
 export async function purgeConversationBatch(
   db: KernelSchemaDb,
-  target: Target,
+  target: Target & { deviceId: string | null },
   prepared: Preparation | undefined,
+  outbox: Pick<OutboxService, "add">,
   erasureEnabled = false,
 ): Promise<"more" | "done" | "blocked"> {
   const { orgId, conversationId } = target;
+  if (target.deviceId) assertAuthorityWriteHeld({ orgId, deviceId: target.deviceId }, "device");
+  else assertAuthorityWriteHeld({ orgId, rootConversationId: conversationId }, "root");
   const branch = await leafOf(db, target);
   if (!branch) return "done";
   if (branch.depth === MAX_TREE_DEPTH) return "blocked";
@@ -424,6 +467,7 @@ export async function purgeConversationBatch(
     .forUpdate()
     .executeTakeFirst();
   if (!leaf) return "more";
+  await withdrawAuthority(db, outbox, { orgId, rootConversationId: leaf.id }, "purged");
   const outcome = await obligations(db, orgId, leaf.id, erasureEnabled);
   if (outcome !== "clear") return outcome;
 
@@ -499,8 +543,11 @@ export async function purgeConversationBatch(
         .orderBy("id")
         .limit(PURGE_BATCH_SIZE),
     )
-    .executeTakeFirst();
-  if (automations.numUpdatedRows > 0n) return "more";
+    .returning("id")
+    .execute();
+  for (const task of automations)
+    await invalidateDeviceGrant(db, outbox, undefined, orgId, task.id, null);
+  if (automations.length) return "more";
   if (leaf.id === conversationId) {
     await db
       .deleteFrom("permission_authority_epochs")

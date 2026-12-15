@@ -2,7 +2,7 @@ import { sql } from "kysely";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { detachRevokedWork } from "../devices/enrollment-debt.js";
 import { changeAuthority } from "../devices/grant-lifecycle.js";
-import { audit } from "../identity/audit.js";
+import { withdrawAuthority } from "../devices/withdraw-authority.js";
 import type { OutboxService } from "../infra/outbox/outbox.service.js";
 import { revokeEnrollmentPermissions } from "./enrollment-permissions.js";
 import { assertDeviceSettled } from "./settlement.js";
@@ -34,35 +34,12 @@ export async function revokeEnrollment(
     (key.accountId && key.accountId !== active?.account_id)
   )
     return;
-  // Shared task edits acquire grant rows before commands.
-  await db
-    .selectFrom("device_delegations")
-    .select("id")
-    .where("org_id", "=", orgId)
-    .where("device_id", "=", deviceId)
-    .where("revoked_at", "is", null)
-    .orderBy("id")
-    .forUpdate()
-    .execute();
-  await revokeEnrollmentPermissions(db, outbox, orgId, deviceId);
+  // Lock grants and record the original directory dependencies before enrollment cleanup.
+  await withdrawAuthority(db, outbox, { orgId, deviceId }, reason);
+  const permissions = await revokeEnrollmentPermissions(db, outbox, orgId, deviceId);
+  for (const id of permissions.hostIds)
+    await changeAuthority(db, outbox, orgId, "private-host", id, reason);
   await publish();
-  const grants = await db
-    .updateTable("device_delegations")
-    .set({ revoked_at: sql`clock_timestamp()`, revoked_reason: reason })
-    .where("org_id", "=", orgId)
-    .where("device_id", "=", deviceId)
-    .where("revoked_at", "is", null)
-    .returning("id")
-    .execute();
-  for (const grant of grants) {
-    await changeAuthority(db, outbox, orgId, "delegation", grant.id, reason);
-    await audit(db, {
-      orgId,
-      action: "device.delegation_revoked",
-      target: grant.id,
-      detail: { deviceId, reason },
-    });
-  }
   if (!active) return;
   await db
     .updateTable("device_machines")

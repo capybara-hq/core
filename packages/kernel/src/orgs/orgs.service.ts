@@ -7,6 +7,7 @@ import { cancelPendingRequests } from "../catalog/request-rules.js";
 import { PluginScopeSync } from "../catalog/scope-sync.js";
 import { EXTENSION_QUEUE_EFFECT_JOB } from "../ctx/durable-job.js";
 import type { OrgsTable } from "../db/kernel-schema.js";
+import { fenceWithdrawal } from "../devices/withdrawal-fence.js";
 import { ErasureRequests } from "../erasure/requests.js";
 import { ApiError } from "../errors.js";
 import { EvalBudget } from "../evals/budget.js";
@@ -393,7 +394,14 @@ export class OrgsService {
       .where("org_id", "=", orgId)
       .where("dead_at", "is", null)
       .where("queue", "<>", USAGE_REPORT_QUEUE)
+      .where("job_name", "not in", [
+        "device-withdraw",
+        "device-grant",
+        "sandbox-operation-revoke",
+        "device-host-services-stop",
+      ])
       .execute();
+    await fenceWithdrawal(this.db.db, this.outbox, orgId, null);
     await this.outbox.add<StopDeletedOrgData>({
       queue: MAINTENANCE_QUEUE_NAME,
       name: STOP_DELETED_ORG_JOB,

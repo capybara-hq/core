@@ -666,6 +666,7 @@ export class AutomationsService {
   async pause(orgId: string, actor: AutomationActor, id: string): Promise<Automation> {
     const { task, byAdmin } = await this.lockManaged(orgId, actor.accountId, id, "org.read");
     if (task.status !== "active") return task;
+    await this.invalidateDeviceGrant(orgId, task.id, actor.accountId);
     const paused = await this.store.updateTask(this.db.db, task.id, {
       status: "paused",
       pauseReason: byAdmin ? "admin" : "creator",
@@ -1430,7 +1431,7 @@ export class AutomationsService {
     reason: AutomationPauseReason,
     by: string | null,
   ): Promise<void> {
-    await pauseTaskIn(t, taskId, reason, by);
+    await pauseTaskIn(t, this.outbox, taskId, reason, by);
   }
 
   /**

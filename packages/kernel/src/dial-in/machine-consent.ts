@@ -6,8 +6,11 @@ import {
   parseMachineConsent,
 } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
+import { sql } from "kysely";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { oweHostServicesStopOnDevice } from "../device-access/host-service-stop.js";
+import { changeAuthority } from "../devices/grant-lifecycle.js";
+import { withdrawAuthority } from "../devices/withdraw-authority.js";
 import { ApiError } from "../errors.js";
 import { audit } from "../identity/audit.js";
 import { afterCommit } from "../infra/database/after-commit.js";
@@ -185,8 +188,39 @@ export class MachineConsents {
     // A newly enrolled machine must not inherit ports from the previous one.
     if (!before || (before.outsideSandbox && !consent.outsideSandbox))
       await revokeLoopbackGrantsOfDevice(db, this.outbox, subject, "outside-sandbox-off");
-    // the device epoch moves: authority bound to the old consent is stale (no running work is
-    // revoked here: the machine enforces its own consent on what it runs)
+    if (before) {
+      const outside = before.outsideSandbox && !consent.outsideSandbox;
+      const services = before.hostServices && !consent.hostServices;
+      if (outside || services) {
+        await withdrawAuthority(
+          db,
+          this.outbox,
+          { ...subject, reduction: { outside, services } },
+          "ceiling",
+        );
+        const kinds: ("outsideSandbox" | "hostServices" | "service")[] = [];
+        if (outside) kinds.push("outsideSandbox");
+        if (services) kinds.push("hostServices", "service");
+        const revoked = await db
+          .updateTable("device_owner_consents")
+          .set({ revoked_at: sql`clock_timestamp()`, revoked_reason: "ceiling" })
+          .where("org_id", "=", subject.orgId)
+          .where("machine_id", "=", machineId)
+          .where("kind", "in", kinds)
+          .where("revoked_at", "is", null)
+          .returning(["id", "kind"])
+          .execute();
+        for (const row of revoked.sort((a, b) => a.id.localeCompare(b.id)))
+          await changeAuthority(
+            db,
+            this.outbox,
+            subject.orgId,
+            row.kind === "outsideSandbox" ? "outside" : "service-consent",
+            row.id,
+            "ceiling",
+          );
+      }
+    }
     await this.ceilings.publishLocked(subject, "device", false);
     afterCommit(async () => {
       await this.bus.publish(deviceStreamCheckTopic(machine.device_id), {});

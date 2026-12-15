@@ -13,7 +13,7 @@ import { RetentionWorker } from "../../src/retention/worker.js";
 import { modelUsageJobId } from "../../src/runtime/usage-report-jobs.js";
 import { conversationsFor } from "../helpers/conversations.js";
 import { truncateTables } from "../helpers/db.js";
-import { handlesFor } from "../helpers/identity.js";
+import { ceilingWritesOver, handlesFor } from "../helpers/identity.js";
 import { seedConversation } from "../helpers/tool-fixtures.js";
 import { configFrom } from "../helpers/tools.js";
 
@@ -50,6 +50,7 @@ async function fixture() {
     outbox,
     config as never,
     { expireForRetention: expire } as never,
+    ceilingWritesOver(h),
     { clear } as never,
   );
   const sweep = new RetentionSweep(
@@ -356,6 +357,7 @@ it("commits one batch for competing deliveries and resumes after the continuatio
       new OutboxService(other.txHost, other.db, async () => {}),
       configFrom(() => ({ retention: { destructiveEnabled: true } })) as never,
       {} as never,
+      ceilingWritesOver(other),
       { clear: async () => true } as never,
     );
     await Promise.all([worker.run(started.id, id), secondWorker.run(started.id, id)]);
