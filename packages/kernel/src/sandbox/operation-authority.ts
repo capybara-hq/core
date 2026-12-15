@@ -10,7 +10,7 @@ import {
 } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
-import { hasUnattendedTaskRun, unattendedTaskRunOf } from "../automations/unattended.js";
+import { hasUnattendedTaskRun } from "../automations/unattended.js";
 import {
   ACTOR_DEVICE_ACCESS_REASON,
   ACTOR_NOT_DEVICE_OWNER_REASON,
@@ -799,7 +799,7 @@ export class SandboxOperationAuthority {
         view.owner &&
         unattended &&
         ctx.actor.runId &&
-        (await unattendedTaskRunOf(this.db.db, ctx.actor.runId)),
+        (await hasUnattendedTaskRun(this.db.db, ctx.actor.runId)),
     );
     // one verdict for every provider (B-16, B-15): a device without an instance yet is refused
     // here, but provisioning is not an admitted operation: the lifecycle lease creates the
