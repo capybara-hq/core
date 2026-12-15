@@ -10,7 +10,7 @@ import {
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { type ProcessChecks, type RunningProgram, readRunning } from "../pid.js";
-import { hasLoginService } from "../service/installed.js";
+import { hasLoginService, pendingUninstallPath } from "../service/installed.js";
 import { plistContent, plistPath, type ServiceSpec } from "../service/launchd.js";
 import {
   confirmedUnloaded,
@@ -31,6 +31,7 @@ import {
   unitWantsDir,
   unitWantsLink,
 } from "../service/systemd.js";
+import { writePrivate } from "../state.js";
 
 export type ServiceAction = "install" | "uninstall" | "start" | "stop" | "restart" | "status";
 
@@ -49,6 +50,8 @@ export interface ServiceDeps {
    * whose error carries the exit `status` and `stderr`).
    */
   run?: RunSystem;
+  /** Only the standalone command can remove an orphan when the manager cannot be queried. */
+  canRemoveOrphan?: () => boolean;
   /** Waits between service manager checks (default: setTimeout). */
   sleep?: (ms: number) => Promise<void>;
   /** How the pid file's program is checked (default: `kill(pid, 0)` and `ps`). */
@@ -269,6 +272,16 @@ function didNotComeBack(deps: ServiceDeps, action: "start" | "restart"): number 
   return 1;
 }
 
+function uninstallState(deps: ServiceDeps, run: RunSystem): "pending" | "confirmed" | "orphan" {
+  try {
+    return confirmedUnloaded(where(deps), run) ? "confirmed" : "pending";
+  } catch (error) {
+    if (!deps.canRemoveOrphan?.()) throw error;
+    deps.err("Could not confirm service termination. Removing only the orphaned registration.");
+    return "orphan";
+  }
+}
+
 async function launchd(
   action: ServiceAction,
   spec: ServiceSpec,
@@ -290,7 +303,7 @@ async function launchd(
   /** Boots the service out and waits until launchd has let it go (bootout returns before that). */
   const bootout = async (): Promise<void> => {
     tryRun(["bootout", service]);
-    const pending = action === "uninstall" ? () => !confirmedUnloaded(where(deps), run) : loaded;
+    const pending = action === "uninstall" ? () => uninstallState(deps, run) === "pending" : loaded;
     for (let waited = 0; pending(); waited += SERVICE_POLL_MS) {
       if (waited >= SERVICE_GONE_TIMEOUT_MS) {
         if (action === "uninstall") throw new Error(`launchd still has ${service} loaded`);
@@ -406,7 +419,8 @@ function ensureWantsLink(home: string, deviceId: string, template: string): void
 function anyInstance(home: string): boolean {
   try {
     return readdirSync(unitWantsDir(home)).some((n) => /^capybara-device@.+\.service$/.test(n));
-  } catch {
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     return false;
   }
 }
@@ -473,16 +487,18 @@ async function systemd(
     );
     return 0;
   }
-  const wasInstalled = installed();
   try {
-    run("systemctl", ["--user", "disable", "--now", unit]);
-    if (!confirmedUnloaded(where(deps), run)) {
-      throw new Error(`systemd did not confirm that ${unit} is inactive`);
-    }
-  } catch (error) {
-    // disable --now can unlink the instance before the stop fails. Keep it visible to logout.
-    if (wasInstalled) ensureWantsLink(deps.home, deps.deviceId, file);
-    throw error;
+    run("systemctl", ["--user", "stop", unit]);
+  } catch {
+    // A retry can find the unit already gone. Require an independent state query below.
+  }
+  const state = uninstallState(deps, run);
+  if (state === "pending") throw new Error(`systemd did not confirm that ${unit} is inactive`);
+  const pending = pendingUninstallPath(deps.home, deps.deviceId);
+  if (state === "confirmed" && installed()) {
+    // disable can unlink before failing. Leave a retry path that never starts the service.
+    writePrivate(pending, "");
+    run("systemctl", ["--user", "disable", unit]);
   }
   rmSync(unitWantsLink(deps.home, deps.deviceId), { force: true });
   // The template is shared: it goes with the last instance.
@@ -492,6 +508,7 @@ async function systemd(
   } catch {
     // No user manager: nothing is loaded.
   }
+  rmSync(pending, { force: true });
   deps.out("Removed the capybara-device user service.");
   return 0;
 }

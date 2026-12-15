@@ -1,6 +1,7 @@
 import { existsSync, lstatSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { plistPath } from "./launchd.js";
-import { unitPath, unitWantsLink } from "./systemd.js";
+import { systemdUnit, unitPath, unitWantsLink } from "./systemd.js";
 
 /**
  * Whether a login service is installed here for one connection, by its file (the platform decides
@@ -27,4 +28,18 @@ function linkExists(path: string): boolean {
   } catch {
     return false;
   }
+}
+
+/** Survives an interrupted disable without enabling the unit at the next login. */
+export function pendingUninstallPath(home: string, deviceId: string): string {
+  return join(dirname(unitPath(home)), `.${systemdUnit(deviceId)}.uninstall-pending`);
+}
+
+/** Unlike status or start, logout must also finish a partially removed registration. */
+export function needsUninstall(home: string, platform: NodeJS.Platform, deviceId: string): boolean {
+  const present = (path: string) => lstatSync(path, { throwIfNoEntry: false }) !== undefined;
+  if (platform === "linux") {
+    return present(unitWantsLink(home, deviceId)) || present(pendingUninstallPath(home, deviceId));
+  }
+  return platform === "darwin" && present(plistPath(home, deviceId));
 }

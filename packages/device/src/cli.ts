@@ -1,4 +1,6 @@
+import { lstatSync } from "node:fs";
 import { homedir } from "node:os";
+import { dirname } from "node:path";
 import { parseCommandLine, USAGE, UsageError } from "./args.js";
 import { drain, drainAndWait } from "./commands/drain.js";
 import { login } from "./commands/login.js";
@@ -21,10 +23,10 @@ import {
 import { consentLanguage } from "./consent/texts.js";
 import { stamped } from "./log-timestamp.js";
 import type { ProcessLookup } from "./pid.js";
-import { hasLoginService } from "./service/installed.js";
+import { hasLoginService, needsUninstall } from "./service/installed.js";
 import { type RunSystem, startedByOldLoginService } from "./service/manager.js";
 import type { StagedDevice } from "./staged-device.js";
-import { type Credential, stateDir } from "./state.js";
+import { type Credential, credentialPath, stateDir } from "./state.js";
 
 export interface CliEnv {
   env?: Record<string, string | undefined>;
@@ -95,6 +97,19 @@ function logoutTarget(
   }
 }
 
+function credentialAbsent(dir: string): boolean {
+  // Never follow a symlink in the connection layout or mistake a dangling link for absence.
+  try {
+    for (const path of [dirname(dir), dir]) {
+      if (!lstatSync(path).isDirectory()) return false;
+    }
+    lstatSync(credentialPath(dir));
+    return false;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT";
+  }
+}
+
 /**
  * The connection `service uninstall|status` act on: a readable one, or an exact device id whose
  * service is installed although its connection no longer resolves (its credential is gone), so
@@ -106,7 +121,7 @@ function serviceTarget(
   machineDir: string,
   home: string,
   platform: NodeJS.Platform,
-): { stateDir: string; deviceId: string } {
+): { stateDir: string; deviceId: string; canRemoveOrphan?: () => boolean } {
   try {
     return resolveConnection(selector, machineDir);
   } catch (e) {
@@ -114,9 +129,15 @@ function serviceTarget(
       (action === "uninstall" || action === "status") &&
       selector !== undefined &&
       DEVICE_ID_PATTERN.test(selector) &&
-      hasLoginService(home, platform, selector)
+      (action === "uninstall" ? needsUninstall : hasLoginService)(home, platform, selector)
     ) {
-      return { stateDir: connectionDir(machineDir, selector), deviceId: selector };
+      const dir = connectionDir(machineDir, selector);
+      const target = { stateDir: dir, deviceId: selector };
+      // Require absence both on entry and at cleanup. Logout never receives this fallback.
+      if (action === "uninstall" && credentialAbsent(dir)) {
+        return { ...target, canRemoveOrphan: () => credentialAbsent(dir) };
+      }
+      return target;
     }
     throw e;
   }
@@ -312,7 +333,7 @@ export async function runCli(argv: string[], io: CliEnv = {}): Promise<number> {
       });
     }
     case "service": {
-      let conn: { stateDir: string; deviceId: string };
+      let conn: ReturnType<typeof serviceTarget>;
       try {
         conn = serviceTarget(cmd.connection, cmd.action, machineDir, home, platform);
       } catch (e) {
@@ -324,6 +345,7 @@ export async function runCli(argv: string[], io: CliEnv = {}): Promise<number> {
         {
           stateDir: conn.stateDir,
           deviceId: conn.deviceId,
+          ...(conn.canRemoveOrphan && { canRemoveOrphan: conn.canRemoveOrphan }),
           home,
           platform,
           env: io.env ?? process.env,

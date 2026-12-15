@@ -15,6 +15,7 @@ import { runCli } from "../src/cli.js";
 import { connectionDir, connectionLine, listConnections } from "../src/connections.js";
 import { ConsentStore } from "../src/consent/consent-store.js";
 import { writePid } from "../src/pid.js";
+import { needsUninstall } from "../src/service/installed.js";
 import { plistPath } from "../src/service/launchd.js";
 import { unitPath, unitWantsLink } from "../src/service/systemd.js";
 import { type Credential, credentialPath, readCredential, writeCredential } from "../src/state.js";
@@ -140,6 +141,35 @@ describe("connection selection", () => {
   });
 });
 
+const unit = "capybara-device@dev-a.service";
+const stop = `systemctl --user stop ${unit}`;
+const show = `systemctl --user show -p ActiveState --value ${unit}`;
+const disable = `systemctl --user disable ${unit}`;
+
+function registeredPair(platform: "darwin" | "linux") {
+  const a = connect("dev-a");
+  const b = connect("dev-b", "y.test");
+  const mac = platform === "darwin";
+  const register = (id: string) => {
+    const file = mac ? plistPath(home, id) : unitWantsLink(home, id);
+    mkdirSync(dirname(file), { recursive: true });
+    if (mac) writeFileSync(file, id);
+    else symlinkSync(unitPath(home), file);
+    return file;
+  };
+  const target = register("dev-a");
+  const sibling = register("dev-b");
+  if (!mac) writeFileSync(unitPath(home), "unit");
+  return {
+    a,
+    target,
+    checkSibling() {
+      expect(readFileSync(sibling, "utf8")).toBe(mac ? "dev-b" : "unit");
+      expect(readCredential(b)).toEqual(cred("dev-b", "y.test"));
+    },
+  };
+}
+
 describe("logout -c", () => {
   it("stops its runner and removes only its credential, keeping dev-b and its own consent", async () => {
     const a = connect("dev-a", "x.test");
@@ -185,55 +215,28 @@ describe("logout -c", () => {
     ["darwin", "wrong label"],
     ["darwin", "removed"],
     ["linux", "active"],
-    ["linux", "disable failed"],
     ["linux", "query failed"],
     ["linux", "deactivating"],
+    ["linux", "activating"],
+    ["linux", "failed"],
     ["linux", "unknown"],
     ["linux", "removed"],
   ] as const)("%s logout with service state %s", async (platform, scenario) => {
-    const a = connect("dev-a");
-    const b = connect("dev-b", "y.test");
+    const { a, target, checkSibling } = registeredPair(platform);
     const mac = platform === "darwin";
-    const register = (id: string) => {
-      const file = mac ? plistPath(home, id) : unitWantsLink(home, id);
-      mkdirSync(dirname(file), { recursive: true });
-      if (mac) writeFileSync(file, id);
-      else symlinkSync(unitPath(home), file);
-      return file;
-    };
-    const target = register("dev-a");
-    const sibling = register("dev-b");
-    if (!mac) writeFileSync(unitPath(home), "unit");
-
-    // No PID file. Only the manager can report whether the service is still loaded.
-    const giveUps: { url: string; confirmed: boolean }[] = [];
+    const giveUps: string[] = [];
     const attempt = async (state: string) => {
       const calls: string[] = [];
-      let requested = false;
-      let confirmed = false;
       const code = await run(["logout", "-c", "dev-a"], {
         platform,
         sleep: async () => {},
         runSystem(cmd, args) {
           calls.push([cmd, ...args].join(" "));
-          if (args[0] === "bootout") {
-            requested = true;
-            if (state === "bootout failed") throw new Error("denied");
-          }
-          if (args.includes("disable")) {
-            // systemctl can unlink the instance before the stop job fails.
-            requested = true;
-            rmSync(target);
-            if (state === "disable failed") throw new Error("disable failed");
-          }
+          if (args[0] === "bootout" && state === "bootout failed") throw new Error("denied");
           if (args[0] === "print" || args.includes("ActiveState")) {
             if (state === "query failed") throw new Error("manager unavailable");
-            confirmed = requested && state === "removed";
-            if (!mac) {
-              if (state === "disable failed" || !requested) return "active";
-              return confirmed ? "inactive\n" : state;
-            }
-            if (confirmed || state === "wrong label") {
+            if (!mac) return state === "removed" ? "inactive\n" : state;
+            if (state === "removed" || state === "wrong label") {
               const id = state === "removed" ? "dev-a" : "dev-b";
               throw Object.assign(new Error("not found"), {
                 status: 113,
@@ -245,44 +248,86 @@ describe("logout -c", () => {
           return "";
         },
         fetch: async (url) => {
-          giveUps.push({ url: String(url), confirmed });
+          calls.push("give-up");
+          giveUps.push(String(url));
           return new Response(null, { status: 204 });
         },
       });
-      expect(calls).toContainEqual(
-        expect.stringMatching(
-          mac
-            ? /launchctl bootout .*dev-a$/
-            : /systemctl --user disable --now capybara-device@dev-a\.service$/,
-        ),
-      );
+      const service = `gui/${process.getuid?.() ?? 501}/top.capybara.device.dev-a`;
+      const expected = mac
+        ? [`launchctl bootout ${service}`, `launchctl print ${service}`]
+        : [stop, show];
+      expect(calls.slice(0, 2)).toEqual(expected);
+      if (!mac) expect(calls.includes(disable)).toBe(state === "removed");
+      if (state === "removed") expect(calls.at(-1)).toBe("give-up");
       expect(calls.join("\n")).not.toContain("dev-b");
-      expect(readFileSync(sibling, "utf8")).toBe(mac ? "dev-b" : "unit");
-      expect(readCredential(b)).toEqual(cred("dev-b", "y.test"));
+      checkSibling();
       return code;
     };
-
     if (scenario !== "removed") {
-      expect({
-        code: await attempt(scenario),
-        registered: existsSync(target),
-        credentialKept: existsSync(credentialPath(a)),
-        giveUps,
-        reportedSuccess: out.some((line) => /^(Removed the capybara-device|Logged out)/.test(line)),
-      }).toEqual({
-        code: 1,
-        registered: true,
-        credentialKept: true,
-        giveUps: [],
-        reportedSuccess: false,
-      });
+      expect(await attempt(scenario)).toBe(1);
+      expect(existsSync(target)).toBe(true);
       expect(readCredential(a)).toEqual(cred("dev-a"));
+      expect(giveUps).toEqual([]);
+      expect(out.join("\n")).not.toMatch(/Removed the capybara-device|Logged out/);
     }
     expect(await attempt("removed")).toBe(0);
     expect(existsSync(target)).toBe(false);
     expect(readCredential(a)).toBeUndefined();
-    expect(giveUps).toEqual([{ url: "https://x.test/api/v1/device/logout", confirmed: true }]);
+    expect(giveUps).toEqual(["https://x.test/api/v1/device/logout"]);
   });
+
+  it.each([
+    ["logout", "before", "active"],
+    ["logout", "after", "unknown"],
+    ["service uninstall", "before", "unknown"],
+    ["service uninstall", "after", "active"],
+  ] as const)(
+    "rechecks %s after disable fails %s unlink with %s on retry",
+    async (first, when, retry) => {
+      const { a, target, checkSibling } = registeredPair("linux");
+      const giveUps: string[] = [];
+      let discoverableAtFailure = false;
+      const attempt = async (argv: string[], state: string) => {
+        const calls: string[] = [];
+        const code = await run([...argv, "-c", "dev-a"], {
+          sleep: async () => {},
+          runSystem(cmd, args) {
+            const call = [cmd, ...args].join(" ");
+            calls.push(call);
+            if (call === show) return state === "initial" ? "inactive" : state;
+            if (args.includes("disable") && state === "initial") {
+              if (when === "after") rmSync(target);
+              // Even an interruption before the CLI handles this failure must leave a retry path.
+              discoverableAtFailure = needsUninstall(home, "linux", "dev-a");
+              throw new Error("disable failed");
+            }
+            return "";
+          },
+          fetch: async (url) => {
+            giveUps.push(String(url));
+            return new Response(null, { status: 204 });
+          },
+        });
+        checkSibling();
+        return { code, calls };
+      };
+      expect(await attempt(first.split(" "), "initial")).toEqual({
+        code: 1,
+        calls: [stop, show, disable],
+      });
+      expect(discoverableAtFailure).toBe(true);
+      expect(existsSync(target)).toBe(when === "before");
+      expect(await attempt(["logout"], retry)).toEqual({ code: 1, calls: [stop, show] });
+      expect(existsSync(target)).toBe(when === "before");
+      expect(readCredential(a)).toEqual(cred("dev-a"));
+      expect(giveUps).toEqual([]);
+      expect((await attempt(["logout"], "inactive")).code).toBe(0);
+      expect(giveUps).toEqual(["https://x.test/api/v1/device/logout"]);
+      expect(existsSync(target)).toBe(false);
+      expect(needsUninstall(home, "linux", "dev-a")).toBe(false);
+    },
+  );
 
   it("names an unreadable connection by its id and still removes it", async () => {
     connect("dev-a", "x.test");
@@ -358,6 +403,121 @@ describe("the old login service's plain start", () => {
     // a person, two connections: still the ambiguous choice, exit 1
     expect(await run(["start"])).toBe(1);
     expect(err.join("\n")).not.toContain("old layout");
+  });
+});
+
+describe.each(["darwin", "linux"] as const)("%s standalone service uninstall", (platform) => {
+  it.each(["missing", "present", "corrupt", "directory", "symlink"])(
+    "manager unavailable with %s credential",
+    async (shape) => {
+      const { a, target, checkSibling } = registeredPair(platform);
+      const file = credentialPath(a);
+      if (shape !== "present") rmSync(file);
+      if (shape === "corrupt") writeFileSync(file, "{");
+      if (shape === "directory") mkdirSync(file);
+      if (shape === "symlink") symlinkSync(join(home, "missing"), file);
+      writePid(a, 999101);
+      const effects: string[] = [];
+      const code = await run(["service", "uninstall", "-c", "dev-a"], {
+        platform,
+        sleep: async () => {},
+        runSystem() {
+          throw new Error("manager unavailable");
+        },
+        kill: (() => {
+          effects.push("signal");
+          return true;
+        }) as typeof process.kill,
+        fetch: async () => {
+          effects.push("fetch");
+          return new Response(null, { status: 204 });
+        },
+      });
+      expect(effects).toEqual([]);
+      checkSibling();
+      expect(code).toBe(shape === "missing" ? 0 : 1);
+      expect(existsSync(target)).toBe(shape !== "missing");
+      if (shape === "missing") {
+        expect(err.join("\n")).toMatch(/could not confirm|unconfirmed/i);
+        expect(out.join("\n")).not.toMatch(/stopped/i);
+      } else expect(lstatSync(file)).toBeDefined();
+    },
+  );
+
+  it.each(["logout", "service uninstall"])(
+    "does not downgrade %s when the credential disappears during stop",
+    async (command) => {
+      const { a, target, checkSibling } = registeredPair(platform);
+      const code = await run([...command.split(" "), "-c", "dev-a"], {
+        platform,
+        sleep: async () => {},
+        runSystem() {
+          rmSync(credentialPath(a), { force: true });
+          throw new Error("manager unavailable");
+        },
+      });
+      expect(code).toBe(1);
+      expect(existsSync(target)).toBe(true);
+      checkSibling();
+    },
+  );
+
+  it("rechecks an absent credential before removing an orphan", async () => {
+    const { a, target, checkSibling } = registeredPair(platform);
+    rmSync(credentialPath(a));
+    const code = await run(["service", "uninstall", "-c", "dev-a"], {
+      platform,
+      sleep: async () => {},
+      runSystem() {
+        writeCredential(a, cred("dev-a"));
+        throw new Error("manager unavailable");
+      },
+    });
+    expect(code).toBe(1);
+    expect(existsSync(target)).toBe(true);
+    expect(readCredential(a)).toEqual(cred("dev-a"));
+    checkSibling();
+  });
+
+  it("can repeat uninstall when the manager confirms the service is already gone", async () => {
+    const { a, target, checkSibling } = registeredPair(platform);
+    const calls: string[] = [];
+    const uninstall = () =>
+      run(["service", "uninstall", "-c", "dev-a"], {
+        platform,
+        sleep: async () => {},
+        runSystem(cmd, args) {
+          calls.push([cmd, ...args].join(" "));
+          if (args.includes("stop") || args.includes("bootout")) throw new Error("already gone");
+          if (args.includes("ActiveState")) return "inactive";
+          if (args[0] === "print")
+            throw Object.assign(new Error("missing"), {
+              status: 113,
+              stderr: 'Could not find service "top.capybara.device.dev-a" in domain',
+            });
+          return "";
+        },
+      });
+    expect(await uninstall()).toBe(0);
+    expect(await uninstall()).toBe(0);
+    expect(existsSync(target)).toBe(false);
+    expect(readCredential(a)).toEqual(cred("dev-a"));
+    if (platform === "linux") expect(calls.filter((call) => call === disable)).toHaveLength(1);
+    checkSibling();
+  });
+
+  it("keeps an orphan registration while the manager still reports it running", async () => {
+    const { a, target, checkSibling } = registeredPair(platform);
+    rmSync(credentialPath(a));
+    expect(
+      await run(["service", "uninstall", "-c", "dev-a"], {
+        platform,
+        sleep: async () => {},
+        runSystem: () => "active",
+      }),
+    ).toBe(1);
+    expect(existsSync(target)).toBe(true);
+    checkSibling();
   });
 });
 

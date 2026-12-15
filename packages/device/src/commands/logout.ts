@@ -2,7 +2,7 @@ import { lstatSync, rmSync } from "node:fs";
 import { type FetchFn, logoutAtDeployment } from "../api.js";
 import { DEVICE_ID_PATTERN } from "../connections.js";
 import { isAlive, type ProcessLookup, readRunningPid } from "../pid.js";
-import { hasLoginService } from "../service/installed.js";
+import { needsUninstall } from "../service/installed.js";
 import type { RunSystem } from "../service/manager.js";
 import { credentialPath, readCredential } from "../state.js";
 import { serviceCommand } from "./service.js";
@@ -42,7 +42,15 @@ export async function logout(
   const err = deps.err ?? out;
   const kill = deps.kill ?? process.kill;
   const sleep = deps.sleep ?? ((ms) => new Promise<void>((r) => setTimeout(r, ms)));
-  if (DEVICE_ID_PATTERN.test(deviceId) && hasLoginService(deps.home, deps.platform, deviceId)) {
+  let uninstall: boolean;
+  try {
+    uninstall =
+      DEVICE_ID_PATTERN.test(deviceId) && needsUninstall(deps.home, deps.platform, deviceId);
+  } catch (error) {
+    err(`Cannot check the login service for ${deviceId}: ${(error as Error).message}`);
+    return 1;
+  }
+  if (uninstall) {
     // The service manager would restart a signalled program; uninstalling stops it for good.
     const code = await serviceCommand(
       "uninstall",
