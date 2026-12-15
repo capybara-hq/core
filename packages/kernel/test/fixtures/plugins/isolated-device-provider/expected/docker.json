@@ -167,9 +167,9 @@
         "Labels": {
           "owner": "kernel",
           "device": "cap-device-d7",
-          "binding": "b7",
+          "binding": "01941f29-7c00-4000-8000-000000000002",
           "role": "workspace",
-          "generation": "7",
+          "generation": "01941f29-7c00-4000-8000-000000000001",
           "fence": "9"
         },
         "Driver": "local",
@@ -183,9 +183,9 @@
       "Labels": {
         "owner": "kernel",
         "device": "cap-device-d7",
-        "binding": "b7",
+        "binding": "01941f29-7c00-4000-8000-000000000002",
         "role": "workspace",
-        "generation": "7",
+        "generation": "01941f29-7c00-4000-8000-000000000001",
         "fence": "9"
       }
     }
@@ -205,9 +205,9 @@
       "Labels": {
         "owner": "kernel",
         "device": "cap-device-d7",
-        "binding": "b7",
+        "binding": "01941f29-7c00-4000-8000-000000000002",
         "role": "workspace",
-        "generation": "7",
+        "generation": "01941f29-7c00-4000-8000-000000000001",
         "fence": "9"
       }
     }
@@ -226,9 +226,9 @@
         "Labels": {
           "owner": "kernel",
           "device": "cap-device-d7",
-          "binding": "b7",
+          "binding": "01941f29-7c00-4000-8000-000000000003",
           "role": "network",
-          "generation": "7",
+          "generation": "01941f29-7c00-4000-8000-000000000001",
           "fence": "9"
         }
       }
@@ -251,9 +251,9 @@
       "Labels": {
         "owner": "kernel",
         "device": "cap-device-d7",
-        "binding": "b7",
+        "binding": "01941f29-7c00-4000-8000-000000000003",
         "role": "network",
-        "generation": "7",
+        "generation": "01941f29-7c00-4000-8000-000000000001",
         "fence": "9"
       }
     }
@@ -264,7 +264,7 @@
       "method": "POST",
       "path": "/v1.45/containers/create",
       "headers": { "Content-Type": "application/json" },
-      "query": { "name": "cap-device-d7-g7" },
+      "query": { "name": "cap-device-d7-g01941f29-7c00-4000-8000-000000000001" },
       "body": {
         "Image": "registry.invalid/sandbox@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "User": "1000:1000",
@@ -274,9 +274,9 @@
         "Labels": {
           "owner": "kernel",
           "device": "cap-device-d7",
-          "binding": "b7",
+          "binding": "01941f29-7c00-4000-8000-000000000004",
           "role": "instance",
-          "generation": "7",
+          "generation": "01941f29-7c00-4000-8000-000000000001",
           "fence": "9"
         },
         "HostConfig": {
@@ -326,9 +326,9 @@
           "label": [
             "owner=kernel",
             "device=cap-device-d7",
-            "binding=b7",
+            "binding=01941f29-7c00-4000-8000-000000000004",
             "role=instance",
-            "generation=7",
+            "generation=01941f29-7c00-4000-8000-000000000001",
             "fence=9"
           ]
         }
@@ -340,9 +340,9 @@
         "Labels": {
           "owner": "kernel",
           "device": "cap-device-d7",
-          "binding": "b7",
+          "binding": "01941f29-7c00-4000-8000-000000000004",
           "role": "instance",
-          "generation": "7",
+          "generation": "01941f29-7c00-4000-8000-000000000001",
           "fence": "9"
         }
       }
@@ -362,9 +362,9 @@
         "Labels": {
           "owner": "kernel",
           "device": "cap-device-d7",
-          "binding": "b7",
+          "binding": "01941f29-7c00-4000-8000-000000000004",
           "role": "instance",
-          "generation": "7",
+          "generation": "01941f29-7c00-4000-8000-000000000001",
           "fence": "9"
         }
       },

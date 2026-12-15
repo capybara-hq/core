@@ -29,7 +29,7 @@
       "path": "/v2/sandboxes",
       "headers": { "X-API-Key": { "$secret": "apiKey" } },
       "query": {
-        "metadata": "capybara-sandbox-name=cap-alloc-01941f29-7c00-7000-8000-000000000007",
+        "metadata": "capybara-sandbox-name=cap-alloc-01941f29-7c00-4000-8000-000000000007",
         "state": "running,paused",
         "limit": "2",
         "nextToken": "page7"
@@ -131,7 +131,7 @@
       "query": {},
       "body": {
         "templateID": "tpl7",
-        "metadata": { "capybara-sandbox-name": "cap-alloc-01941f29-7c00-7000-8000-000000000007" },
+        "metadata": { "capybara-sandbox-name": "cap-alloc-01941f29-7c00-4000-8000-000000000007" },
         "timeout": 300,
         "autoPause": true,
         "autoPauseMemory": false,
@@ -154,7 +154,7 @@
       "path": "/v2/sandboxes",
       "headers": { "X-API-Key": { "$secret": "apiKey" } },
       "query": {
-        "metadata": "capybara-sandbox-name=cap-alloc-01941f29-7c00-7000-8000-000000000007",
+        "metadata": "capybara-sandbox-name=cap-alloc-01941f29-7c00-4000-8000-000000000007",
         "state": "running,paused",
         "limit": "2"
       }
@@ -162,7 +162,7 @@
     "response": [
       {
         "sandboxID": "sb7",
-        "metadata": { "capybara-sandbox-name": "cap-alloc-01941f29-7c00-7000-8000-000000000007" }
+        "metadata": { "capybara-sandbox-name": "cap-alloc-01941f29-7c00-4000-8000-000000000007" }
       }
     ]
   },
@@ -176,7 +176,7 @@
     },
     "response": {
       "sandboxID": "sb7",
-      "metadata": { "capybara-sandbox-name": "cap-alloc-01941f29-7c00-7000-8000-000000000007" },
+      "metadata": { "capybara-sandbox-name": "cap-alloc-01941f29-7c00-4000-8000-000000000007" },
       "templateID": "tpl7",
       "domain": "example.invalid",
       "state": "running",
@@ -193,7 +193,7 @@
     },
     "response": {
       "sandboxID": "sb7",
-      "metadata": { "capybara-sandbox-name": "cap-alloc-01941f29-7c00-7000-8000-000000000007" },
+      "metadata": { "capybara-sandbox-name": "cap-alloc-01941f29-7c00-4000-8000-000000000007" },
       "templateID": "tpl7",
       "domain": "example.invalid",
       "state": "paused"

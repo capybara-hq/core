@@ -2,7 +2,7 @@
   "secretExec": {
     "request": {
       "deviceId": "d7",
-      "expectedConnectionId": "conn7",
+      "expectedConnectionId": "8b5ba645-21fa-4528-9456-f2377cbe0349",
       "maxFrameBytes": 65536,
       "frame": {
         "type": "req",
@@ -53,7 +53,7 @@
   "create": {
     "request": {
       "deviceId": "d7",
-      "expectedConnectionId": "conn7",
+      "expectedConnectionId": "8b5ba645-21fa-4528-9456-f2377cbe0349",
       "maxFrameBytes": 65536,
       "frame": {
         "type": "req",
@@ -80,7 +80,7 @@
   "resume": {
     "request": {
       "deviceId": "d7",
-      "expectedConnectionId": "conn7",
+      "expectedConnectionId": "8b5ba645-21fa-4528-9456-f2377cbe0349",
       "maxFrameBytes": 65536,
       "frame": {
         "type": "req",
@@ -103,7 +103,7 @@
   "suspend": {
     "request": {
       "deviceId": "d7",
-      "expectedConnectionId": "conn7",
+      "expectedConnectionId": "8b5ba645-21fa-4528-9456-f2377cbe0349",
       "maxFrameBytes": 65536,
       "frame": {
         "type": "req",
@@ -117,7 +117,7 @@
   "destroy": {
     "request": {
       "deviceId": "d7",
-      "expectedConnectionId": "conn7",
+      "expectedConnectionId": "8b5ba645-21fa-4528-9456-f2377cbe0349",
       "maxFrameBytes": 65536,
       "frame": {
         "type": "req",
@@ -131,7 +131,7 @@
   "exec": {
     "request": {
       "deviceId": "d7",
-      "expectedConnectionId": "conn7",
+      "expectedConnectionId": "8b5ba645-21fa-4528-9456-f2377cbe0349",
       "maxFrameBytes": 65536,
       "frame": {
         "type": "req",
@@ -177,7 +177,7 @@
   "backgroundStart": {
     "request": {
       "deviceId": "d7",
-      "expectedConnectionId": "conn7",
+      "expectedConnectionId": "8b5ba645-21fa-4528-9456-f2377cbe0349",
       "maxFrameBytes": 65536,
       "frame": {
         "type": "req",
@@ -219,7 +219,7 @@
   "backgroundStatus": {
     "request": {
       "deviceId": "d7",
-      "expectedConnectionId": "conn7",
+      "expectedConnectionId": "8b5ba645-21fa-4528-9456-f2377cbe0349",
       "maxFrameBytes": 65536,
       "frame": {
         "type": "req",
@@ -240,7 +240,7 @@
   "backgroundTail": {
     "request": {
       "deviceId": "d7",
-      "expectedConnectionId": "conn7",
+      "expectedConnectionId": "8b5ba645-21fa-4528-9456-f2377cbe0349",
       "maxFrameBytes": 65536,
       "frame": {
         "type": "req",
@@ -264,7 +264,7 @@
   "kill": {
     "request": {
       "deviceId": "d7",
-      "expectedConnectionId": "conn7",
+      "expectedConnectionId": "8b5ba645-21fa-4528-9456-f2377cbe0349",
       "maxFrameBytes": 65536,
       "frame": {
         "type": "req",
@@ -288,7 +288,7 @@
   "readFile": {
     "request": {
       "deviceId": "d7",
-      "expectedConnectionId": "conn7",
+      "expectedConnectionId": "8b5ba645-21fa-4528-9456-f2377cbe0349",
       "maxFrameBytes": 65536,
       "frame": {
         "type": "req",
@@ -313,7 +313,7 @@
   "writeFile": {
     "request": {
       "deviceId": "d7",
-      "expectedConnectionId": "conn7",
+      "expectedConnectionId": "8b5ba645-21fa-4528-9456-f2377cbe0349",
       "maxFrameBytes": 65536,
       "frame": {
         "type": "req",
@@ -334,7 +334,7 @@
   "stat": {
     "request": {
       "deviceId": "d7",
-      "expectedConnectionId": "conn7",
+      "expectedConnectionId": "8b5ba645-21fa-4528-9456-f2377cbe0349",
       "maxFrameBytes": 65536,
       "frame": {
         "type": "req",
@@ -358,7 +358,7 @@
   "list": {
     "request": {
       "deviceId": "d7",
-      "expectedConnectionId": "conn7",
+      "expectedConnectionId": "8b5ba645-21fa-4528-9456-f2377cbe0349",
       "maxFrameBytes": 65536,
       "frame": {
         "type": "req",
@@ -376,7 +376,7 @@
   "scan": {
     "request": {
       "deviceId": "d7",
-      "expectedConnectionId": "conn7",
+      "expectedConnectionId": "8b5ba645-21fa-4528-9456-f2377cbe0349",
       "maxFrameBytes": 65536,
       "frame": {
         "type": "req",
@@ -390,7 +390,7 @@
   "lowerCeiling": {
     "request": {
       "deviceId": "d7",
-      "expectedConnectionId": "conn7",
+      "expectedConnectionId": "8b5ba645-21fa-4528-9456-f2377cbe0349",
       "maxFrameBytes": 65536,
       "frame": {
         "type": "req",
@@ -414,7 +414,7 @@
   "stopTree": {
     "request": {
       "deviceId": "d7",
-      "expectedConnectionId": "conn7",
+      "expectedConnectionId": "8b5ba645-21fa-4528-9456-f2377cbe0349",
       "maxFrameBytes": 65536,
       "frame": {
         "type": "req",
@@ -438,7 +438,7 @@
   "refreshDeadline": {
     "request": {
       "deviceId": "d7",
-      "expectedConnectionId": "conn7",
+      "expectedConnectionId": "8b5ba645-21fa-4528-9456-f2377cbe0349",
       "maxFrameBytes": 65536,
       "frame": {
         "type": "req",
@@ -475,7 +475,7 @@
   "ensure": {
     "request": {
       "deviceId": "d7",
-      "expectedConnectionId": "conn7",
+      "expectedConnectionId": "8b5ba645-21fa-4528-9456-f2377cbe0349",
       "maxFrameBytes": 65536,
       "frame": {
         "type": "req",
@@ -514,7 +514,7 @@
   "ensureHost": {
     "request": {
       "deviceId": "d7",
-      "expectedConnectionId": "conn7",
+      "expectedConnectionId": "8b5ba645-21fa-4528-9456-f2377cbe0349",
       "maxFrameBytes": 65536,
       "frame": {
         "type": "req",
@@ -549,7 +549,7 @@
   "probe": {
     "request": {
       "deviceId": "d7",
-      "expectedConnectionId": "conn7",
+      "expectedConnectionId": "8b5ba645-21fa-4528-9456-f2377cbe0349",
       "maxFrameBytes": 65536,
       "frame": {
         "type": "req",
@@ -582,7 +582,7 @@
   "stopService": {
     "request": {
       "deviceId": "d7",
-      "expectedConnectionId": "conn7",
+      "expectedConnectionId": "8b5ba645-21fa-4528-9456-f2377cbe0349",
       "maxFrameBytes": 65536,
       "frame": {
         "type": "req",
@@ -596,7 +596,7 @@
   "status": {
     "request": {
       "deviceId": "d7",
-      "expectedConnectionId": "conn7",
+      "expectedConnectionId": "8b5ba645-21fa-4528-9456-f2377cbe0349",
       "maxFrameBytes": 65536,
       "frame": {
         "type": "req",
@@ -623,7 +623,7 @@
   "stopHost": {
     "request": {
       "deviceId": "d7",
-      "expectedConnectionId": "conn7",
+      "expectedConnectionId": "8b5ba645-21fa-4528-9456-f2377cbe0349",
       "maxFrameBytes": 65536,
       "frame": {
         "type": "req",
@@ -653,7 +653,7 @@
   "network": {
     "request": {
       "deviceId": "d7",
-      "expectedConnectionId": "conn7",
+      "expectedConnectionId": "8b5ba645-21fa-4528-9456-f2377cbe0349",
       "maxFrameBytes": 65536,
       "frame": {
         "type": "req",
@@ -679,7 +679,7 @@
   "route": {
     "request": {
       "deviceId": "d7",
-      "expectedConnectionId": "conn7",
+      "expectedConnectionId": "8b5ba645-21fa-4528-9456-f2377cbe0349",
       "maxFrameBytes": 65536,
       "frame": {
         "type": "req",
@@ -699,7 +699,7 @@
   "admission": {
     "request": {
       "deviceId": "d7",
-      "expectedConnectionId": "conn7",
+      "expectedConnectionId": "8b5ba645-21fa-4528-9456-f2377cbe0349",
       "maxFrameBytes": 65536,
       "frame": {
         "type": "req",
@@ -740,7 +740,7 @@
   "streamOpen": {
     "request": {
       "deviceId": "d7",
-      "expectedConnectionId": "conn7",
+      "expectedConnectionId": "8b5ba645-21fa-4528-9456-f2377cbe0349",
       "maxFrameBytes": 65536,
       "frame": { "type": "stream-open", "streamId": "s7", "body": { "service": "demo.echo" } }
     },
@@ -749,7 +749,7 @@
   "streamData": {
     "request": {
       "deviceId": "d7",
-      "expectedConnectionId": "conn7",
+      "expectedConnectionId": "8b5ba645-21fa-4528-9456-f2377cbe0349",
       "maxFrameBytes": 65536,
       "frame": { "type": "stream-data", "streamId": "s7", "data": "b2sK" }
     },
@@ -758,7 +758,7 @@
   "streamCredit": {
     "request": {
       "deviceId": "d7",
-      "expectedConnectionId": "conn7",
+      "expectedConnectionId": "8b5ba645-21fa-4528-9456-f2377cbe0349",
       "maxFrameBytes": 65536,
       "frame": { "type": "stream-credit", "streamId": "s7", "messages": 1 }
     },
@@ -767,7 +767,7 @@
   "streamClose": {
     "request": {
       "deviceId": "d7",
-      "expectedConnectionId": "conn7",
+      "expectedConnectionId": "8b5ba645-21fa-4528-9456-f2377cbe0349",
       "maxFrameBytes": 65536,
       "frame": { "type": "stream-close", "streamId": "s7", "reason": "done" }
     },
@@ -776,7 +776,7 @@
   "drain": {
     "request": {
       "deviceId": "d7",
-      "expectedConnectionId": "conn7",
+      "expectedConnectionId": "8b5ba645-21fa-4528-9456-f2377cbe0349",
       "maxFrameBytes": 65536,
       "frame": { "type": "stop", "reason": "drain" }
     },
@@ -785,7 +785,7 @@
   "stop": {
     "request": {
       "deviceId": "d7",
-      "expectedConnectionId": "conn7",
+      "expectedConnectionId": "8b5ba645-21fa-4528-9456-f2377cbe0349",
       "maxFrameBytes": 65536,
       "frame": { "type": "stop", "reason": "stop" }
     },
