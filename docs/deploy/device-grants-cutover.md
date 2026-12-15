@@ -493,7 +493,8 @@ image digest, deployment, database identity, mount sources and observer. Keep si
 keys and DB session-control privileges outside the writer. Compare the reviewed public
 key fingerprints out of band. Reject a missing prerequisite.
 
-Use the official combined-role image with its standard environment, UID 10001, empty
+Use only the official combined-role image (`CAPYBARA_ROLES=api,worker,gateway`),
+without a TTY (injected `TERM` fails the allowlist), with UID 10001, empty
 plugin volume and disabled health checks. No env file or command options. Mount exactly
 these inputs below `/run/capybara-cutover`, with no inherited data or secret mounts.
 Use regular read-only files accessible only to the process or its dedicated group
@@ -503,7 +504,7 @@ Use regular read-only files accessible only to the process or its dedicated grou
 | --- | --- |
 | `config.json` | Explicit file selectors from the configuration gate. Only `db` (runtime URL as `capybara_runtime` without query or fragment, mode `split`, RLS `enforce`), `redis.url` equal to `redis://127.0.0.1:1`, approved `masterKey` and optionally empty `masterKeyPrevious`. The inert address still needs approval and network denial. |
 | `trust.json` | Independent `reviewer` and `controller` Ed25519 public keys in base64 DER SPKI. Pin the file separately from approval and control inputs. |
-| `approval.json` | Restricted D `manifest`, reviewer `signature` and, only on recovery, reviewer-signed `resume`. Preserve the original D ledger bytes. |
+| `approval.json` | Restricted D `manifest` including the controller SPKI fingerprint, authoritative `volume` identity and `configuration` digest, reviewer `signature` and, only on recovery, reviewer-signed `resume`. Preserve the original D ledger bytes. |
 | `control/permit.json` | Controller-signed `permit` plus `signature`. The permit binds D digest, C, image, deployment, database, volume, configuration digest, reviewer fingerprint, generation, unique attempt, slot, absolute end time and prior evidence. |
 | `control/live.json` | Controller atomically publishes `issuedAt` and `signature` only while exclusive DB access and uninterrupted observation hold. Require synchronized clocks. Age must be nonnegative and below five seconds. |
 | `state` | One durable writable directory shared by every possible launcher, initially containing only `identity` with the provisioned volume digest. No per-host substitute. Require exclusive creation and durable file and directory sync. |
@@ -517,7 +518,8 @@ fields. Hash canonical values with SHA-256 in lowercase hex. Sign UTF-8
 Purposes `inventory`, `resume` and `permit` cover the manifest, recovery proof and
 permit respectively. For `live` hash `{current,issuedAt}` where `current` is the
 permit digest. Times are Unix milliseconds. Hash the base64 SPKI string for the
-reviewer fingerprint. Keep approval, control and state files restricted.
+reviewer and controller fingerprints. Hash the canonical dedicated configuration file
+for `configuration`. Keep approval, control and state files restricted.
 
 Reserve the deployment externally before starting. Admit one attempt with at most
 one hour remaining. Slot zero requires the original generation. Each attempt consumes
@@ -531,13 +533,39 @@ attempt. Require a new reviewer signature binding the exact successor permit dig
 original manifest, reconciled census and committed page count. No automatic recovery
 from a torn, lost, stale or restored record. Never delete a slot or recreate the volume.
 
+Before granting DB access the controller must compare mount sources and immutable
+identities against an independently stored deployment record. Inspect the host-side
+source, volume ID, driver, access mode, credential custody and digest of each input.
+Container paths and a copied `identity` file cannot prove provenance. Keep a durable
+append-only controller ledger outside the reservation volume with the expected slot,
+permit chain, attempt, generation and outcome. Atomically reserve the successor there
+before signing. Never issue a live signal for a fork, stale slot, restored snapshot or
+missing, torn or uncertain record. Reconcile the consumed slot against the independent
+record before any further attempt. Exercise volume rollback with the external ledger
+intact and require refusal before DB access. A copied or rolled-back ledger on the
+same volume cannot meet this condition.
+
+Identify the short-lived mode probe and single runtime backend by `cap-cutover-`
+followed by the first 48 hex characters of the canonical digest of
+`[deployment,generation,attempt]`. Verify the entire execution identity at the DB
+gate independently, including sessions without this label. From preflight through
+final verification the PID and backend start must stay fixed, with no second runtime
+session or prepared transaction. Prove final-read failure by blocking it in an
+isolated control. Require a nonzero stage result, no automatic restart and retained
+reservation. The connection uses 1 s lock and 10 s statement timeouts, including the
+final scan. Bound the whole attempt independently. Capture write and reconnect denial
+**before** termination, then evidence of zero residual sessions and exact outcomes
+of in-flight commits. Do not infer termination from a lost socket.
+
 C4 must independently demonstrate cross-host exclusivity or enforced single-host
 affinity, storage durability and anti-rollback, attempted alternate launches, loss
 of control while DB access is still possible, delayed termination, denied reconnect
 and observer gaps. The local watchdog checks every 500 ms. It cannot establish that
 remote writes stopped. Enforce the DB gate outside the process even if the writer
 hangs. Output counts cover confirmed commits in this invocation only. Reconcile any
-uncertain commit separately. No recovery signature repairs an observation gap.
+uncertain commit separately. For recovery use the cumulative number of proven pages
+from the original D, including earlier attempts. Add confirmed deltas only once and
+verify totals against exact audit IDs, directories and epochs. No recovery signature repairs an observation gap.
 
 ## Partial-write recovery
 

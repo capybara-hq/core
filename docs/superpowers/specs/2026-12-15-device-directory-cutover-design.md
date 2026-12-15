@@ -147,7 +147,8 @@ audits and epoch deltas. Reject drift, substitutions and uncertain commits.
 
 The [operator inputs](../../deploy/device-grants-cutover.md#signed-controller-inputs)
 use canonical UTF-8 JSON and purpose-separated Ed25519 signatures. D also binds the DB
-name. Pin distinct reviewer and controller keys outside the writer. The controller
+name, controller SPKI fingerprint, provisioned volume identity and runtime config
+digest. Pin distinct reviewer and controller keys outside the writer. The controller
 binds the runtime configuration digest, volume identity, exact attempt and generation.
 Its live signal bounds unobserved loss. It independently closes DB access before
 terminating sessions. Neither clock expiry nor process exit grants a successor.
@@ -159,7 +160,12 @@ permit, old execution and generation, ordered write denial, termination proof an
 reconciliation with continuous observation. No generation may return after replacement.
 A torn slot blocks the run. C4 must prove storage uniqueness, persistence, rollback
 protection and independent network and session control. These properties cannot be
-inferred from a valid local directory or successful CLI exit.
+inferred from a valid local directory or successful CLI exit. Require an independent
+durable controller high-water mark and deny stale slots before enabling any DB access.
+The command tags its probe and one-connection pool per attempt. Check backend PID
+and start time, competing runtime sessions and prepared transactions before preflight,
+inside each page and around the final scan. These samples supplement the externally
+enforced write fence. Never use a session name to authenticate a writer.
 
 ## Execution and isolation
 
