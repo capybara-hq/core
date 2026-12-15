@@ -23,12 +23,14 @@ import { KernelConfigService } from "../../src/infra/config/kernel-config.servic
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
+import { OUTBOX_RELAY_JOB, OutboxRelay } from "../../src/infra/outbox/outbox.relay.js";
 import { OrgsService } from "../../src/orgs/orgs.service.js";
 import { MAINTENANCE_QUEUE_NAME } from "../../src/runtime/maintenance-queue.js";
 import { modelUsageJobId, USAGE_REPORT_QUEUE } from "../../src/runtime/usage-report-jobs.js";
 import { StorageService } from "../../src/storage/storage.service.js";
 import { accountsFor } from "../helpers/identity.js";
-import { gate, PW, runConfig, startKernel, type TestKernel } from "../helpers/runs.js";
+import { drainOutbox } from "../helpers/outbox.js";
+import { gate, PW, runConfig, startKernelUnscheduled, type TestKernel } from "../helpers/runs.js";
 
 let pg: TestContainer;
 let redis: TestContainer;
@@ -60,8 +62,9 @@ beforeAll(async () => {
       },
     },
   );
-  first = await startKernel(config);
-  second = await startKernel(config);
+  // BullMQ pauses consumption only. Disable both periodic ticks so this suite can drive the relay.
+  first = await startKernelUnscheduled(config, [OUTBOX_RELAY_JOB]);
+  second = await startKernelUnscheduled(config, [OUTBOX_RELAY_JOB]);
   queue = first.app.get(getQueueToken(MAINTENANCE_QUEUE_NAME));
   await queue.pause();
 });
@@ -324,6 +327,7 @@ it("re-owes an interrupted blob deletion and settles it on the other replica", a
     })
     .execute();
   await run(first, f.id, row.generation);
+  await drainOutbox(second.app, { jobId: blobDeleteJobId(blobId) });
   await expect.poll(() => queue.getJobState(blobDeleteJobId(blobId))).toBe("waiting");
   await withOrgScope(f.orgId, () =>
     second.app.get(BlobObjects).deleteBlob({ orgId: f.orgId, blobId }),
@@ -795,23 +799,47 @@ it("commits lookup-only recovery before the original org disappears across repli
   const done = await stepUntil(f.id, "done");
   expect(done.progress).toBeNull();
   expect(await db.selectFrom("orgs").select("id").where("id", "=", f.orgId).execute()).toEqual([]);
-  expect(
-    await db
-      .selectFrom("device_cleanup_lookups")
-      .select(["phase", "failures", "engine_id"])
-      .where("allocation_id", "=", id)
-      .execute(),
-  ).toEqual([{ phase: "lookup", failures: 1, engine_id: engine }]);
-  const outbox = await db
-    .selectFrom("outbox")
-    .select(["job_id", "data", "org_id"])
-    .where("job_name", "=", "device-erasure-due")
+  const lookups = await db
+    .selectFrom("device_cleanup_lookups")
+    .select(["phase", "failures", "engine_id", "retry_at", "staged_at"])
+    .where("allocation_id", "=", id)
     .execute();
-  expect(outbox.length).toBeGreaterThan(0);
-  for (const wake of outbox)
-    expect(wake).toEqual({
-      job_id: expect.stringMatching(/^device-erasure-due-[0-9]+$/),
+  expect(lookups).toMatchObject([{ phase: "lookup", failures: 1, engine_id: engine }]);
+  const [lookup] = lookups;
+  if (!lookup) throw new Error("Missing recovery lookup");
+
+  // Only the delayed wakes are guaranteed to wait for the relay. The initial
+  // wake may already have taken the after-commit fast path.
+  const wakes = () =>
+    db
+      .selectFrom("outbox")
+      .select(["queue", "job_id", "data", "org_id", "run_at"])
+      .where("job_name", "=", "device-erasure-due")
+      .execute();
+  const outbox = await wakes();
+  for (const at of [lookup.retry_at.getTime(), lookup.staged_at.getTime() + 168 * 3_600_000]) {
+    const jobId = `device-erasure-due-${at + 1}`;
+    expect(outbox).toContainEqual({
+      queue: MAINTENANCE_QUEUE_NAME,
+      job_id: jobId,
       data: {},
       org_id: null,
+      run_at: new Date(at + 1),
     });
+    expect(await queue.getJob(jobId)).toBeUndefined();
+  }
+  for (const wake of outbox) {
+    expect(wake.job_id).toMatch(/^device-erasure-due-[0-9]+$/);
+    expect(wake).toMatchObject({ queue: MAINTENANCE_QUEUE_NAME, org_id: null });
+    expect(wake.data).toStrictEqual({});
+  }
+  await second.app.get(OutboxRelay).relayOnce();
+  await drainOutbox(second.app, { jobName: "device-erasure-due" });
+  expect(await wakes()).toEqual([]);
+  for (const wake of outbox) {
+    const job = await queue.getJob(wake.job_id);
+    expect(job?.id).toBe(wake.job_id);
+    expect(job?.name).toBe("device-erasure-due");
+    expect(job?.data).toStrictEqual({});
+  }
 });
