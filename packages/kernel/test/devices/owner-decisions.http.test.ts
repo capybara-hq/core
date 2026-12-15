@@ -234,6 +234,8 @@ it("checks the task owner and revision and serializes competing renewals", async
   const {
     delegation: { id },
   } = accepted.json();
+  const other = await post(await task(accountId));
+  expect(other.statusCode, other.body).toBe(201);
   const duplicate = await post({ ...payload, expectedRevision: 1 });
   expect(duplicate.json()).toMatchObject({
     delegation: { id, revision: 1, scope: { taskRevision: 1 } },
@@ -258,6 +260,13 @@ it("checks the task owner and revision and serializes competing renewals", async
       })
     ).statusCode,
   ).toBe(204);
+  const after = await owner({ method: "GET", url: url("delegations") });
+  expect(after.json().delegations).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ id, revision: 3, revokedAt: expect.any(String) }),
+      expect.objectContaining({ id: other.json().delegation.id, revision: 1, revokedAt: null }),
+    ]),
+  );
   expect((await post({ ...renew, expectedRevision: 2 })).statusCode).toBe(409);
   const regrant = await post({ ...renew, expectedRevision: 3 });
   expect(regrant.statusCode, regrant.body).toBe(201);
@@ -336,7 +345,7 @@ it("invalidates an outstanding renewal when the conversation switches back to as
     payload: {
       profile: "request-approval",
       expectedRevision: 1,
-      deviceGrant: { ...enrollment, expectedRevision: 1, scope: {} },
+      expectedGrantRevision: 1,
     },
   });
   await db

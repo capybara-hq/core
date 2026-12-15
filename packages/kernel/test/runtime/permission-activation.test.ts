@@ -423,7 +423,7 @@ describe("every path records a v2 permission context and replies", () => {
       url: `/api/v1/orgs/${orgId}/conversations/${c.conv}/permissions`,
       payload: {
         profile: "request-approval",
-        deviceGrant: { ...c.deviceGrant, expectedRevision: 1 },
+        expectedGrantRevision: 1,
         expectedRevision: body.revision ?? body.permission?.revision ?? 0,
       },
     });

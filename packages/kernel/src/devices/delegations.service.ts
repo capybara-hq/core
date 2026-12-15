@@ -30,6 +30,7 @@ type ModeDecision = {
   conversationId: string;
   profile: PermissionProfile;
   expectedProfileRevision: number;
+  expectedGrantRevision?: number | undefined;
   grant?: z.infer<typeof DeviceGrant> | undefined;
   revoke?: { id: string; expectedRevision: number } | undefined;
   expiresAt?: number | undefined;
@@ -111,19 +112,18 @@ export class Delegations {
     };
   }
   @Transactional({ propagation: "mandatory" })
-  async lockOwner({ orgId, accountId, deviceId }: DeviceOwner) {
+  async lockProfileDevice({ orgId, accountId, deviceId }: DeviceOwner) {
     await this.orgs.lockAndAuthorize(orgId, accountId, "approvals.decide");
     const device = await this.db
       .selectFrom("devices")
-      .select("id")
+      .select(["owner_kind", "owner_account_id"])
       .where("org_id", "=", orgId)
       .where("id", "=", deviceId)
-      .where("owner_kind", "=", "personal")
-      .where("owner_account_id", "=", accountId)
       .where("deleted_at", "is", null)
       .forNoKeyUpdate()
       .executeTakeFirst();
     if (!device) throw new ApiError("device.not_found", "Device not found");
+    return device.owner_kind === "personal" && device.owner_account_id === accountId;
   }
   @Transactional({ propagation: "mandatory" })
   async setModeLocked(who: DeviceOwner, input: ModeDecision) {
@@ -141,7 +141,7 @@ export class Delegations {
     if (!row || row.permission_revision !== input.expectedProfileRevision) throw staleDecision();
     if (profile === "request-approval") {
       const prior = await this.rows(who)
-        .select(["id", "revision", "revoked_at", "scope"])
+        .select(["id", "revision", "revoked_at"])
         .where("conversation_id", "=", conversationId)
         .orderBy("revision", "desc")
         .limit(1)
@@ -155,20 +155,9 @@ export class Delegations {
           prior.revision !== revoke.expectedRevision)
       )
         throw staleDecision();
-      if (grant) {
-        if ((prior?.revision ?? 0) !== grant.expectedRevision) throw staleDecision();
-        // Withdrawal must remain possible offline or after local consent disappears.
-        if (prior && !prior.revoked_at) {
-          const bound = GrantScope.safeParse(prior.scope);
-          if (
-            !bound.success ||
-            bound.data.machineId !== grant.machineId ||
-            bound.data.epoch !== grant.epoch
-          )
-            throw staleDecision();
-        }
-      }
-      if (!grant && !revoke && prior && !prior.revoked_at) throw staleDecision();
+      // Turning off needs no live enrollment, ceiling or resubmitted scope.
+      if (!revoke && (input.expectedGrantRevision ?? 0) !== (prior?.revision ?? 0))
+        throw staleDecision();
       await withdrawAuthority(
         this.db.db,
         this.outbox,
@@ -188,7 +177,7 @@ export class Delegations {
       conversationId,
       profile,
       expectedProfileRevision: input.expectedProfileRevision,
-      expiresAt: input.expiresAt ?? Date.now() + 86400000,
+      expiresAt: input.expiresAt,
     });
   }
   async revokeTarget(who: DeviceOwner, id: string, expectedRevision: number) {
@@ -207,14 +196,16 @@ export class Delegations {
     if (!input.taskId || input.conversationId) throw staleDecision();
     return this.writeGrant(who, input);
   }
-  private async writeGrant(who: DeviceOwner, input: z.infer<typeof DelegationInput>) {
+  private async writeGrant(
+    who: DeviceOwner,
+    input: Omit<z.infer<typeof DelegationInput>, "expiresAt"> & { expiresAt: number | undefined },
+  ) {
     const { machineId, ceiling } = await requireEnrollment(this.db.db, who, input);
     const {
       taskId,
       conversationId,
       taskUpdatedAt,
       expectedRevision,
-      expiresAt,
       kinds,
       directories,
       hosts,
@@ -270,6 +261,8 @@ export class Delegations {
     const { now } = await this.db.db
       .selectNoFrom(sql<Date>`clock_timestamp()`.as("now"))
       .executeTakeFirstOrThrow();
+    // T5 removes the timed storage requirement before this change can ship.
+    const expiresAt = input.expiresAt ?? now.getTime() + 86400000;
     if (expiresAt <= now.getTime() || expiresAt - now.getTime() > (taskId ? 30 : 1) * 86400000)
       throw new ApiError("validation_failed", "Choose a future expiry within the grant limit.");
     const previous = GrantScope.safeParse(prior?.scope);
@@ -355,8 +348,8 @@ export class Delegations {
         "scope_changed",
         next,
       );
-      await this.networks.invalidate(orgId, deviceId);
     }
+    if (active || conversationId) await this.networks.invalidate(orgId, deviceId);
     await scheduleGrant(this.outbox, next);
     if (taskId) await this.ceilings.publishLocked({ orgId, deviceId }, "device", false);
     await audit(this.db.db, {
@@ -372,15 +365,20 @@ export class Delegations {
   async revoke(who: DeviceOwner, id: string, expectedRevision: number) {
     await this.owners.lock(who);
     const row = await this.rows(who)
-      .select("id")
+      .select("task_id")
       .where("id", "=", id)
       .where("task_id", "is not", null)
       .where("revision", "=", expectedRevision)
       .where("revoked_at", "is", null)
       .forUpdate()
       .executeTakeFirst();
-    if (!row) throw staleDecision();
-    await this.retire(who, id, "owner");
+    if (!row?.task_id) throw staleDecision();
+    await withdrawAuthority(
+      this.db.db,
+      this.outbox,
+      { orgId: who.orgId, taskId: row.task_id, accountId: who.accountId, grantId: id },
+      "owner",
+    );
     await this.ceilings.publishLocked(
       { orgId: who.orgId, deviceId: who.deviceId },
       "device",
@@ -390,12 +388,9 @@ export class Delegations {
   private async retire({ orgId, accountId, deviceId }: DeviceOwner, id: string, reason: string) {
     await this.db
       .updateTable("device_delegations")
-      // A delayed renewal must fail against the last live revision after a withdrawal.
-      // Expiry inside grant() already advances the revision on the new lineage.
       .set({
         revoked_at: sql`clock_timestamp()`,
         revoked_reason: reason,
-        ...(reason === "owner" && { revision: sql<number>`revision + 1` }),
       })
       .where("org_id", "=", orgId)
       .where("id", "=", id)

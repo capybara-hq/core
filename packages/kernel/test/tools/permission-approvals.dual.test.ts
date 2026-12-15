@@ -542,7 +542,7 @@ it("duplicate reordered recheck and lost response converge while a mandatory wai
   await withOrgScope(f.orgId, () =>
     b.app.get(PermissionProfilesService).set(f.orgId, f.conversationId, f.accountId, {
       profile: "request-approval",
-      deviceGrant: directoryGrant(f),
+      expectedGrantRevision: 1,
       expectedRevision: 1,
     }),
   );
@@ -851,15 +851,22 @@ it("profile writer versus inherited claim fence refuses replaced and cancelled w
     )
     .catch((e) => e);
   await entered.promise;
-  await withOrgScope(f.orgId, () =>
+  // The paused worker holds the org row. Queue the profile writer behind it
+  // and let the inherited claim observe the replaced execution before releasing that row.
+  const queued = barrier();
+  const org = b.app.get(OrgLock);
+  const authorize = org.lockAndAuthorize.bind(org);
+  vi.spyOn(org, "lockAndAuthorize").mockImplementationOnce((...args) => {
+    queued.resolve();
+    return authorize(...args);
+  });
+  const writer = withOrgScope(f.orgId, () =>
     b.app.get(PermissionProfilesService).set(f.orgId, f.conversationId, f.accountId, {
       profile: "request-approval",
       expectedRevision: 0,
     }),
   );
-  // another execution takes the run on replica b. The paused prelude runs inside the fence after
-  // its org row, so b's RunExecution.claim (which locks the org row too) would wait for it; the
-  // replaced execution id is what a's fence then compares
+  await Promise.race([queued.promise, writer]);
   const replaced = await f.db
     .updateTable("runs")
     .set({ execution_id: randomUUID() })
@@ -870,6 +877,7 @@ it("profile writer versus inherited claim fence refuses replaced and cancelled w
   live = false;
   release.resolve();
   expect(await running).toMatchObject({ message: "execution revoked" });
+  await expect(writer).resolves.toMatchObject({ revision: 1 });
   expect(f.effects()).toBe(0);
   expect(await f.db.selectFrom("permission_call_grants").selectAll().execute()).toEqual([]);
 });
@@ -1108,7 +1116,9 @@ it.each(["request-approval", "approve-for-me", "full-access"] as const)(
     await withOrgScope(f.orgId, () =>
       b.app.get(PermissionProfilesService).set(f.orgId, f.conversationId, f.accountId, {
         profile,
-        deviceGrant: directoryGrant(f),
+        ...(profile === "request-approval"
+          ? { expectedGrantRevision: 1 }
+          : { deviceGrant: directoryGrant(f) }),
         expectedRevision: view.revision,
         ...(profile === "full-access"
           ? { consentScopeRevision: view.scopeRevision ?? undefined }

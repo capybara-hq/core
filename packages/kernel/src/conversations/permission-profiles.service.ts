@@ -21,6 +21,10 @@ import type { ConversationEvent } from "./events.js";
 import { PermissionProfileStore } from "./permission-profile-store.js";
 import type { PermissionSelection } from "./permission-profiles.schemas.js";
 
+type ProfilePatch = PermissionSelection & {
+  expectedRevision: number;
+  expectedGrantRevision?: number | undefined;
+};
 type OwnerTarget = {
   deviceId: string;
   expiresAt?: number;
@@ -73,7 +77,12 @@ export class PermissionProfilesService {
     deviceId: string | null,
     accountId?: string,
   ): Promise<void> {
-    if (accountId && deviceId) await this.delegations.lockOwner({ orgId, deviceId, accountId });
+    if (
+      accountId &&
+      deviceId &&
+      !(await this.delegations.lockProfileDevice({ orgId, deviceId, accountId }))
+    )
+      throw new ApiError("device.not_found", "Device not found");
     const subject = { orgId, rootConversationId: id, ...(deviceId ? { deviceId } : {}) };
     await this.locks.acquire(subject, { kind: "write", level: "root" });
   }
@@ -171,7 +180,7 @@ export class PermissionProfilesService {
     orgId: string,
     id: string,
     accountId: string,
-    body: PermissionSelection & { expectedRevision: number },
+    body: ProfilePatch,
     target?: OwnerTarget,
   ) {
     const row = await this.store.own(orgId, id, accountId);
@@ -184,14 +193,21 @@ export class PermissionProfilesService {
     };
     return withTransactionFencePrelude(
       async () => {
-        if (
-          row.device_id &&
-          (body.deviceGrant ||
-            target ||
-            (body.profile === "request-approval" &&
-              (await this.deviceService.needsOwnerDecision(orgId, row.device_id))))
-        )
-          await this.delegations.lockOwner({ orgId, deviceId: row.device_id, accountId });
+        if (row.device_id) {
+          const owned = await this.delegations.lockProfileDevice({
+            orgId,
+            deviceId: row.device_id,
+            accountId,
+          });
+          if (
+            !owned &&
+            (target ||
+              body.deviceGrant ||
+              body.expectedGrantRevision !== undefined ||
+              (await this.deviceService.needsOwnerDecision(orgId, row.device_id)))
+          )
+            throw new ApiError("device.not_found", "Device not found");
+        }
         await this.locks.acquire(subject, { kind: "write", level: "root" });
       },
       () =>
@@ -214,7 +230,7 @@ export class PermissionProfilesService {
     orgId: string,
     id: string,
     accountId: string,
-    body: PermissionSelection & { expectedRevision: number },
+    body: ProfilePatch,
     binding: { deviceId: string | null; projectName: string | null; projectPath: string | null },
     target?: OwnerTarget,
   ) {
@@ -241,12 +257,18 @@ export class PermissionProfilesService {
     if (row.permission_revision !== body.expectedRevision)
       throw new ApiError("conflict", "Permissions changed; refresh and retry");
     await this.assertAllowed(orgId, body.profile);
+    const off = body.profile === "request-approval";
+    if ((off && body.deviceGrant) || (!off && body.expectedGrantRevision !== undefined))
+      throw new ApiError(
+        "validation_failed",
+        "Supply a grant scope only when entering automatic mode.",
+      );
     const withdrawing =
-      body.profile === "request-approval" && Boolean(target?.revoke || body.deviceGrant);
+      off && (Boolean(target?.revoke) || body.expectedGrantRevision !== undefined);
     const personal =
       row.device_id &&
       (withdrawing || (await this.deviceService.needsOwnerDecision(orgId, row.device_id)));
-    if (!personal && (body.deviceGrant || target))
+    if (!personal && (body.deviceGrant || target || body.expectedGrantRevision !== undefined))
       throw new ApiError("validation_failed", "Select a personal device.");
     if (personal && body.profile !== "request-approval" && !body.deviceGrant)
       throw new ApiError("delegation_required", "Confirm the device scope with this profile.", [
@@ -271,6 +293,7 @@ export class PermissionProfilesService {
               profile: body.profile,
               expectedProfileRevision: body.expectedRevision,
               grant: body.deviceGrant,
+              expectedGrantRevision: body.expectedGrantRevision,
               revoke: target?.revoke,
               expiresAt: target?.expiresAt,
             },

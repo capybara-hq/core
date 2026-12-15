@@ -1011,12 +1011,46 @@ describe("Conversation permission profiles", () => {
       deviceGrant: { ...grant, expectedRevision: 1 },
     });
     expect(duplicate.json()).toMatchObject({ revision: 0, delegation: { revision: 1 } });
+    const generation = randomUUID();
+    await sql`INSERT INTO capybara.device_service_networks
+      (org_id,device_id,account_id,machine_id,epoch,service,revision,generation,pending,expires_at,provenance,scopes)
+      VALUES (${orgId},${deviceId},${owner.id},${grant.machineId},${grant.epoch},'browser.browser',
+      1,${generation},false,now()+interval '60 seconds','test','[{}]')`.execute(raw);
+    const snapshot = async () => {
+      const root = await db
+        .selectFrom("permission_authority_epochs")
+        .select("revision")
+        .where("kind", "=", "root")
+        .where("id", "=", id)
+        .executeTakeFirstOrThrow();
+      const network = await db
+        .selectFrom("device_service_networks")
+        .select(["generation", "pending"])
+        .where("org_id", "=", orgId)
+        .where("device_id", "=", deviceId)
+        .executeTakeFirstOrThrow();
+      return { ...root, ...network };
+    };
+    const before = await snapshot();
+    const staleOff = await patch({
+      profile: "request-approval",
+      expectedRevision: 0,
+      expectedGrantRevision: 0,
+    });
+    expect(staleOff.statusCode, staleOff.body).toBe(409);
+    expect(await snapshot()).toEqual(before);
     const off = await patch({
       profile: "request-approval",
       expectedRevision: 0,
-      deviceGrant: { ...grant, expectedRevision: 1 },
+      expectedGrantRevision: 1,
     });
     expect(off.statusCode, off.body).toBe(200);
+    const withdrawn = await snapshot();
+    expect(withdrawn).toEqual({
+      revision: before.revision + 1,
+      pending: true,
+      generation: expect.not.stringMatching(generation),
+    });
     expect(
       (
         await db
@@ -1046,6 +1080,11 @@ describe("Conversation permission profiles", () => {
     });
     expect(reenter.statusCode, reenter.body).toBe(200);
     expect((await live())[0]?.id).not.toEqual(rows[0]?.id);
+    expect(await snapshot()).toEqual({
+      revision: withdrawn.revision + 1,
+      pending: true,
+      generation: expect.not.stringMatching(withdrawn.generation),
+    });
   });
   it("rolls a first-send delegation and its obligations back on profile write failure", async () => {
     const req = await session("owner"),
