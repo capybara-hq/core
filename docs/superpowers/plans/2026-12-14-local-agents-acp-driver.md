@@ -34,6 +34,9 @@ Part 1. Read the Local agents section of
    (T2).
 2. A grant scope cannot name a pair the table lacks, and an old stored scope cannot admit one
    after the table changes (T2).
+5. A grant covers only the tier and native mapping digest it pinned: a higher tier or a changed
+   digest fails closed (T1 digest, T2 pins).
+6. A pending owner request never extends a deadline or grant (T2).
 3. Owner review still triggers exactly for person launches of `full` modes (T1, T2).
 4. No agent-initiated path (tool, peer chain, trigger, automation, Platform operation, API token,
    IM reply) can produce `initiator: "person"` and so bypass the grant or the owner review of a
@@ -56,9 +59,12 @@ Files: `packages/plugin-sdk/src/conversation-target.ts`, `packages/plugin-sdk/sr
 `packages/plugin-sdk/api/plugin-sdk.api.md` (generated), `.changeset/*.md`.
 
 - [ ] Tests first in `conversation-target.test.ts`:
-  - table invariants 1–4 of the spec over `localAgentSpecs()` (unique ids, person default of tier
+  - table invariants 1–5 of the spec over `localAgentSpecs()` (unique ids, person default of tier
     `read-only`/`ask`, `agentDefault` present iff the kind has a `full` mode and names it, at least
-    one mode);
+    one mode, every `native` mapping states the mode explicitly);
+  - `localAgentModeDigest`: stable across key order, differs when any `launchArgs` element,
+    `sessionMode` or `settings` value changes; the exported canonicalizer is what it hashes;
+  - `parseServiceAdmission` requires `modeDigest` (64 hex) and rejects a missing or malformed one;
   - a deliberately broken table passed to the exported invariant checker throws (export the
     checker as `assertLocalAgentSpecs(specs)` so the test does not need module tricks);
   - every row of the spec's batch 1 table: `tier`, `elevated`, `mayAsk`, defaults;
@@ -71,7 +77,10 @@ Files: `packages/plugin-sdk/src/conversation-target.ts`, `packages/plugin-sdk/sr
   - `requiresOwnerReview` only for person + `full`; `requiresGrant` only for agents;
   - `parseTargetLaunch` accepts the new kinds' person modes and rejects unknown pairs.
 - [ ] Implement: types `LocalAgentKind` (add `copilot`, `qwen`, `kimi`), `LocalAgentTier`,
-  `LocalAgentModeSpec`, `LocalAgentSpec`; the frozen table; `localAgentSpecs()`;
+  `LocalAgentModeSpec` (with `native`), `LocalAgentSpec`; the frozen table (Claude and Codex
+  `native` copied exactly from their drivers in plugins `daemon/drivers/{claude,codex}.ts`);
+  `localAgentSpecs()`; `localAgentModeDigest()` and its canonical JSON helper;
+  `ServiceAdmission.modeDigest`;
   `assertLocalAgentSpecs()` run once at module load on the real table; `tier` and `mayAsk` on
   `LocalAgentModePolicy`. Widen `LocalAgentMode` to the union of all ids (add `allow-all`,
   `auto-edit`). Keep `localAgentModePolicy`'s signature and its `TypeError` style.
@@ -102,6 +111,14 @@ delegation and external conversation tests (`packages/kernel/test/devices/*`,
     pair, and refused for `qwen`/`yolo` under that grant (mode not granted) and for `qwen`/`default`
     under a grant for another root or after expiry;
   - a stored scope naming a pair the table lacks (insert the row directly) admits nothing;
+  - pins (R1): creating a grant stores `pins` with tier and digest per granted pair; a request
+    body carrying `pins` is refused; with the table's digest for that pair changed (test seam
+    over the table), or its tier raised, the old grant no longer covers it and admission fails
+    with the "grant again" error; a lowered tier with the same digest stays covered; a stored
+    scope without pins covers nothing; the admission sent to the daemon carries the pinned digest;
+  - deadline with a pending request (R4): an agent tree in a `mayAsk` mode waits on an owner
+    request when the grant expires; the expiry job stops the tree, the request closes as
+    `expired`, the deadline was never refreshed by the wait, and no answer is recorded;
   - a person launch of `kimi`/`auto` needs `confirmedLaunch`; `kimi`/`yolo` does not;
   - counterexamples for role derivation (each must end refused or as `initiator: "agent"`
     bound to a live delegation, never as a person admission): a model tool call and a
@@ -119,7 +136,11 @@ delegation and external conversation tests (`packages/kernel/test/devices/*`,
   the owner decision DTO refinement (or the service, where the scope is first normalized) and map
   failures to `validation_failed` with an English message naming the refused pair.
   `coversLocalAgent` additionally calls the policy for the exact required pair and returns false
-  on `TypeError`.
+  on `TypeError`. At creation compute and store `pins` for every granted pair (kernel-side only).
+  In `coversLocalAgent` require a pin for the pair, its digest equal to the current
+  `localAgentModeDigest`, and the current tier not above the pinned tier; otherwise not covered,
+  with the English error "This mode changed since you granted it. Grant it again." Put the pinned
+  digest into the admission's `modeDigest`.
 - [ ] Run the touched kernel tests and `pnpm test:unit`.
 
 ### T3. Serve the table; tier labels in the web
@@ -134,8 +155,8 @@ the target option schema in `packages/kernel/src/conversations/external/external
 
 - [ ] Tests first: the `machine-consents` response includes `localAgents` equal to
   `localAgentSpecs()` (kernel test); the grant dialog lists every kind and mode, shows tier names,
-  marks every mode below `full` "may need your confirmation", and no longer contains the literal
-  mode table (web test);
+  marks every mode below `full` "may need your confirmation", adds the vendor-classifier sentence
+  for tier `auto` modes, and no longer contains the literal mode table (web test);
   served target mode options carry `tier` from the SDK table (kernel test); the launch and mode
   pickers, the full-access confirmation and local agent activity text show the tier label next
   to every mode id (web tests; for example Kimi `yolo` shows 自动 / Auto, agy `yolo` shows
@@ -146,7 +167,9 @@ the target option schema in `packages/kernel/src/conversations/external/external
 - [ ] Web: replace the hard-coded `modes` object with the served table; default the selection to
   the kind's `agentDefault` when it has one, else to no mode (the owner must pick); show the
   "may need your confirmation" note for modes below `full`, also where delegated work is
-  dispatched (layout follows the existing dialog). Tier labels in zh and en (zh: 只读 / 询问 / 可编辑 / 自动 / 完全访问; never
+  dispatched (layout follows the existing dialog). For tier `auto` add "The vendor decides which
+  actions count as risky; that can change without a tool update." / 「哪些操作算有风险由厂商判断，
+  可能不随工具更新就改变。」 Tier labels in zh and en (zh: 只读 / 询问 / 可编辑 / 自动 / 完全访问; never
   企业 or the Latin word agent).
 - [ ] Kernel: add `tier` to the served target mode options, computed with
   `localAgentModePolicy(agent, "person", mode).tier`; the web renders it, never derives it.

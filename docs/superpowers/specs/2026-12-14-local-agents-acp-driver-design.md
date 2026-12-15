@@ -107,6 +107,11 @@ export type LocalAgentTier = "read-only" | "ask" | "edits" | "auto" | "full";
 export interface LocalAgentModeSpec {
   id: string;                      // Capybara mode id, unique within the kind
   tier: LocalAgentTier;
+  native: {                        // how the daemon applies the mode (reviewed, normative)
+    launchArgs: readonly string[]; // process-level flags, in order
+    sessionMode?: string;          // native session mode id set after every open
+    settings?: Readonly<Record<string, string>>; // other per-session settings (Codex)
+  };
 }
 export interface LocalAgentSpec {
   kind: LocalAgentKind;
@@ -123,6 +128,8 @@ module loads (a table that breaks them throws on import):
 2. `personDefault` exists and has tier `read-only` or `ask`.
 3. `agentDefault` is present iff the kind has a mode of tier `full`, and names it.
 4. Every kind has at least one mode.
+5. Every mode's `native` mapping states the mode explicitly: a mode flag in
+   `launchArgs`, a `sessionMode`, or `settings` (M2: no tool default is ever relied on).
 
 `localAgentModePolicy(agent, initiator, mode?)` keeps its signature and result fields
 and adds `tier` and `mayAsk`:
@@ -137,20 +144,24 @@ and adds `tier` and `mayAsk`:
   `requiresGrant = initiator === "agent"`,
   `requiresOwnerReview = initiator === "person" && elevated`.
 
+`localAgentModeDigest(kind, mode)` returns the SHA-256 (hex) of the canonical JSON of
+that mode's `native` mapping (keys sorted, no whitespace). The canonicalizer is exported
+so the daemon digests exactly the mapping it is about to apply.
+
 A new export `localAgentSpecs(): readonly LocalAgentSpec[]` returns the frozen table so
 the kernel can serve it to the web and the daemon can compare its descriptors with it.
 `parseTargetLaunch` validates that the pair exists in the table.
 
 ### Batch 1 table
 
-| Kind | Mode id | Tier | Native mapping (plugin descriptor, for reference) |
+| Kind | Mode id | Tier | Native mapping (`native`, normative) |
 | --- | --- | --- | --- |
-| claude | manual (person default) | ask | unchanged |
+| claude | manual (person default) | ask | from the current Claude driver |
 | | plan | read-only | |
 | | acceptEdits | edits | |
 | | auto | auto | |
 | | bypassPermissions (agent default) | full | |
-| codex | read-only (person default) | read-only | unchanged |
+| codex | read-only (person default) | read-only | from the current Codex driver |
 | | untrusted | ask | |
 | | default | edits (to verify: may be `auto`) | |
 | | full-access (agent default) | full | |
@@ -171,6 +182,12 @@ the kernel can serve it to the web and the daemon can compare its descriptors wi
 | | plan | read-only | session mode `plan` |
 | | yolo | auto | session mode `yolo`: still asks before sensitive actions |
 | | auto (agent default) | full | session mode `auto`: approves sensitive actions, honors explicit deny |
+
+Claude Code and Codex rows take their `native` mapping from what their dedicated drivers
+apply today, copied exactly by the T1 implementer: Claude's `--permission-mode <id>` or
+`--dangerously-skip-permissions` in `launchArgs`; Codex's per-thread `approvalPolicy`
+and `sandbox` in `settings` (for example `default` = `on-request` + `workspace-write`).
+The drivers then read them from the table. They are pinned and digested like every other mode.
 
 Codex `default` is workspace-write with on-request approvals: it runs commands inside
 its sandbox without asking, which may make it tier `auto` rather than `edits`. Every
@@ -201,9 +218,19 @@ changes, an SDK change before the plugin raises its tested version (Part 2, vers
   as `{ initiators: ["agent"], agents, modes, roots }` (schema unchanged), and **every**
   pair in `agents × modes` must pass `localAgentModePolicy(agent, "agent", mode)`. One
   invalid pair refuses the whole scope with `validation_failed` and a message naming the
-  pair (for example `copilot/yolo is not a mode of copilot`). Nothing is written. `coversLocalAgent` keeps checking membership and additionally runs the
-  policy for the exact pair, so a stored scope that predates a table change cannot
-  admit a mode the table no longer lists for that kind.
+  pair (for example `copilot/yolo is not a mode of copilot`). Nothing is written.
+- **Grants pin what was granted.** At creation the kernel records, for every granted
+  `(kind, mode)`, the mode's tier and `localAgentModeDigest(kind, mode)` in the stored
+  scope (`pins: { "<kind>/<mode>": { tier, digest } }`). The kernel computes pins; a
+  request that supplies `pins` is refused, so the M1 request schema stays as it is.
+  `coversLocalAgent` and admission compare the pin with the current table for the exact
+  pair: a pair the table no longer lists, a current tier **higher** than the pinned one,
+  a changed digest, or a missing pin is **not covered**: admission fails closed and the
+  owner is asked to grant again ("this mode changed since you granted it"). A lower
+  current tier with an unchanged digest stays covered. The admission carries the pinned
+  digest to the daemon (`ServiceAdmission.modeDigest`); the daemon computes the digest
+  of the mapping it is about to apply and refuses the launch on mismatch, which also
+  catches a kernel and plugin built against different SDK tables.
 - **Admission** already calls `localAgentModePolicy(agent, initiator, mode)` and requires
   a live delegation covering the exact agent, mode and root for agent work. The mode of
   agent work always comes from the grant (the requested mode, which must be one the grant
@@ -248,10 +275,7 @@ interface AcpDescriptor {
   preExecIdentity?: (file: Executable) => "ok" | "legacy" | "unknown"; // before running it
   agentName?: RegExp;                     // must match initialize.agentInfo.name
   acpArgs: readonly string[];             // e.g. ["acp"], ["--acp", "--stdio"]
-  modes: Record<string, {                 // keys = SDK mode ids for this kind, exactly
-    launchArgs: readonly string[];        // process-level authority flags
-    sessionMode?: string;                 // native mode id enforced in the session
-  }>;
+  // Modes and their native mapping come from the SDK table (`native`), never from here.
   stripEnv: readonly string[];            // authority-raising variables removed at launch
   login: LoginProbe | null;               // null: always "unknown"
   loginSteps: string;                     // English, actionable
@@ -314,11 +338,11 @@ interface AcpDescriptor {
 3. Mode: **every launch states the admitted mode explicitly; no tool default is ever
    relied on.** Process-level mode flags (`launchArgs`) are on the argv of every spawn,
    including the least permissive modes (Qwen gets `--approval-mode default` for
-   `default`). If the descriptor maps a `sessionMode`, the driver always sends it (config
+   `default`). If the SDK mapping has a `sessionMode`, the driver always sends it (config
    option or `set_mode`) after every `session/new`, `resume` and `load`, even when the
    tool already reports it as current, because tools that persist a mode with the
    session (Qwen, Kimi) or with the folder (Qwen trust) could otherwise start stronger.
-   Descriptor invariant (plugin test): every mode has an explicit mode flag in
+   Table invariant (SDK test, invariant 5): every mode has an explicit mode flag in
    `launchArgs`, a `sessionMode`, or both; and a test asserts, per kind and mode, the
    exact argv and session settings of a launch.
 
@@ -328,7 +352,7 @@ The admitted Capybara mode is the authority. The driver confirms the session mat
 before the first prompt and keeps it matching:
 
 - After open and after applying settings, read the current mode (config option of
-  category `mode`, else `modes.currentModeId`). If the descriptor maps a `sessionMode`
+  category `mode`, else `modes.currentModeId`). If the SDK mapping has a `sessionMode`
   and the tool reports a different one, set it; if it still differs or cannot be set,
   **fail the launch**. This covers tools that persist a mode with the session (Qwen,
   Kimi) and resume into a stronger one.
@@ -458,6 +482,9 @@ model request.
 - Kinds or modes without native full access: the capability card, the mode picker and
   the grant dialog say "may need your confirmation"; a delegated run in such a mode shows
   the same note where the work is dispatched.
+- Tier `auto` modes additionally say, on the grant dialog and the capability card: "The
+  vendor decides which actions count as risky; that can change without a tool update."
+  (zh and en i18n.)
 - Copilot: the card notes that an organization policy can disable full access.
 - Each detected kind's modes are reported from the descriptor mapped to the SDK ids;
   labels come from the plugin's i18n.
@@ -470,8 +497,11 @@ version is newer than the descriptor's `testedUpTo`: it refuses the launch with 
 <version> is newer than the version Capybara was tested with; agents cannot start it
 until it is tested, or start it yourself". The check runs at spawn time against the
 version of the exact binary about to run (cached by realpath, size and mtime, re-read
-when any of them changes), not against the last detection. Person launches only show
-the warning. Detection reports the state so the target and grant views can say why
+when any of them changes), not against the last detection. An unknown version counts as
+newer: if the version cannot be read or parsed at spawn (probe failed, timed out, output
+unparseable, binary changed and re-read failed), the agent-initiated launch is refused
+with "<tool>'s version could not be checked; agents cannot start it". Person launches
+only show the warning in both cases. Detection reports the state so the target and grant views can say why
 agents are blocked. A per-version owner confirmation that would reopen agent work is a
 possible later addition and is not designed here. Raising `testedUpTo` requires the full
 real-machine checklist on that version.
@@ -486,7 +516,10 @@ The generic driver changes nothing in the admission and tree contract; it inheri
 - **Tree**: one tree = one process group = one ACP session process. `recordLaunch`
   journals the group before the gate opens; a failed journal write kills it.
 - **Deadline**: `sessions.ts` enforces the admitted deadline and refreshes; on expiry it
-  calls `driver.stop()`, which kills the group.
+  calls `driver.stop()`, which kills the group. This holds while a turn waits for the
+  owner on a permission request (`mayAsk` modes): the admitted deadline and the grant's
+  expiry run unchanged, expiry stops the tree, closes the pending request as `expired`
+  and nothing answers it. A waiting request never extends, pauses or renews a binding.
 - **`tree_ended`**: published by `sessions.ts`/`trees.ts` after the tombstone, closed
   requests and verified descendant exit. The driver only reports `exited(reason)`.
 - **`external_turn` and requests**: the sink receives the admitted `messageId` as
@@ -699,7 +732,11 @@ device daemon sees must find the same `node` the shell uses.
   implementations). Mitigation: agent-initiated launches fail closed above `testedUpTo`,
   person launches warn, the checklist runs on every `testedUpTo` bump, and the full-tree
   request signal stays. A silent widening inside a tested name cannot be
-  observed at runtime.
+  observed at runtime. This includes vendor-side changes with no tool update at all:
+  modes of tier `auto` delegate decisions to a classifier or sensitivity rule that may
+  run on the vendor's servers, so what they let through can change at any time; the
+  product says so next to every `auto` mode. Changes to the native mapping itself are
+  caught by grant pins.
 - **Launch-flag authority is unobservable.** Copilot and agy full access are flags; only
   the absence of prompts shows them working.
 - **Persistent tool-side approvals.** Dropping persistent options prevents Capybara from
