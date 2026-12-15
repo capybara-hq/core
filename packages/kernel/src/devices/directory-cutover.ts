@@ -76,7 +76,10 @@ export type CutoverInput = { approval: DirectoryApproval; reservation: Reservati
 export function cutoverDigest(value: unknown) {
   return createHash("sha256").update(canonicalJson(value)).digest("hex");
 }
-export function cutoverMessage(purpose: "inventory" | "resume" | "permit", digest: string) {
+export function cutoverMessage(
+  purpose: "inventory" | "resume" | "permit" | "live",
+  digest: string,
+) {
   return Buffer.from(`capybara-directory-cutover/v1/${purpose}/${digest}`);
 }
 

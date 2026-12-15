@@ -1,3 +1,6 @@
+import { loadMaintenanceConfig, verifyMounts } from "../../src/infra/cli/cutover-inputs.js";
+import { canonicalJson } from "../../src/tools/canonical-json.js";
+
 import { generateKeyPairSync, sign } from "node:crypto";
 import { mkdtempSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -150,4 +153,57 @@ it("blocks a competing generation entering during the final live check", () => {
 it("rejects duplicate fields, trailing data and ambiguous key order", () => {
   for (const raw of ['{"a":1,"a":1}', '{"z":2,"a":1}', "{}\n"])
     expect(() => parseCanonical(raw)).toThrow();
+});
+
+const base = {
+  db: { url: "postgres://capybara_runtime:secret@host/capybara", mode: "split", rls: "enforce" },
+  redis: { url: "redis://127.0.0.1:1" },
+  masterKey: Buffer.alloc(32, 7).toString("base64"),
+};
+it("uses ordinary file validation with an exact environment and rejects inherited keys", async () => {
+  const path = join(root, "config.json");
+  const env = {
+    CAPYBARA_CONFIG_FILE: path,
+    CAPYBARA_CONFIG_SOURCE: "file",
+    NODE_ENV: "production",
+  };
+  const run = (v: unknown, extra: NodeJS.ProcessEnv = {}) => {
+    writeFileSync(path, canonicalJson(v));
+    return loadMaintenanceConfig({ ...env, ...extra }, path);
+  };
+  expect((await run(base)).config.db.url).toBe(base.db.url);
+  for (const diff of [
+    { masterKey: null },
+    { masterKey: "invalid" },
+    { masterKeyPrevious: [base.masterKey] },
+    { redis: { url: "" } },
+    { redis: { url: "redis://live" } },
+    { db: { ...base.db, mode: "single" } },
+    { db: { ...base.db, provisionerUrl: "secret" } },
+    { db: { ...base.db, url: `${base.db.url}?options=extra` } },
+  ])
+    await expect(run({ ...base, ...diff })).rejects.toThrow();
+  for (const extra of [
+    { CAPYBARA_DB__URL: "override" },
+    { CAPYBARA_CONFIG_SOURCE: "nacos" },
+    { PGOPTIONS: "override" },
+    { NODE_OPTIONS: "override" },
+  ])
+    await expect(run(base, extra)).rejects.toThrow();
+});
+it("requires independent read-only input mounts and only one writable claim volume", () => {
+  const mounts = ["config.json", "approval.json", "trust.json", "control", "state"]
+    .map(
+      (name, i) =>
+        `${i + 1} 0 0:1 / /run/capybara-cutover/${name} ${i === 4 ? "rw" : "ro"} - ext4 /dev/x rw`,
+    )
+    .join("\n");
+  verifyMounts(mounts);
+  for (const invalid of [
+    mounts.replace("control ro", "control rw"),
+    mounts.replace("state rw", "state ro"),
+    mounts + "\n1 0 0:1 / /secrets ro - ext4 /dev/x ro",
+    mounts + "\n" + mounts,
+  ])
+    expect(() => verifyMounts(invalid)).toThrow();
 });
