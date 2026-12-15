@@ -129,7 +129,7 @@ describe("service command", () => {
   let slept: number[];
   const run = (cmd: string, args: string[]): string => {
     calls.push([cmd, ...args]);
-    return "";
+    return args.includes("ActiveState") ? "inactive\n" : "";
   };
   const sleep = async (ms: number) => void slept.push(ms);
   const label = "gui/501/top.capybara.device.dev-1";
@@ -433,12 +433,11 @@ describe("service command", () => {
     ]);
     calls.length = 0;
     expect(await serviceCommand("uninstall", { ...base(), platform: "linux" })).toBe(0);
-    expect(calls[0]).toEqual([
-      "systemctl",
-      "--user",
-      "disable",
-      "--now",
-      "capybara-device@dev-1.service",
+    const unit = "capybara-device@dev-1.service";
+    expect(calls.slice(0, 3)).toEqual([
+      ["systemctl", "--user", "stop", unit],
+      ["systemctl", "--user", "show", "-p", "ActiveState", "--value", unit],
+      ["systemctl", "--user", "disable", unit],
     ]);
     expect(existsSync(unitPath(home))).toBe(false);
   });
