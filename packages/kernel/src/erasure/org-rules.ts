@@ -81,6 +81,7 @@ export const rowRules: OrgRule[] = [
   rule("device_delegations", "id"),
   rule("device_private_hosts", "id"),
   rule("device_person_modes", "id"),
+  rule("device_withdrawals", "id"),
   rule("device_host_decisions", "id"),
   rule("device_provider_stop_evidence", "obligation_id"),
   rule("device_provider_allocations", "parent_fs_allocation_id NULLS LAST, allocation_id"),
