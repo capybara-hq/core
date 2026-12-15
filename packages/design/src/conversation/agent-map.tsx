@@ -24,10 +24,10 @@ import type { BackgroundTaskItem, BackgroundTaskStatus } from "./subagents";
 import { fillCopy } from "./tool-copy";
 
 // The agent map (spec §6.16.28, agent map spec §9): a dialog over the conversation page whose
-// level 1 is the tree of agents, columns by depth with elbow connectors, every node one compact
-// row of a fixed height, status only as a dot (the legend in a tooltip), and the root's background tasks
-// under its column; level 2 is one agent's summary (AgentDetail), level 3 its transcript
-// (TranscriptFrame).
+// level 1 is the agents as an indented vertical list at the conversation column's width (every
+// sub-agent one two-line row under its parent on elbow rules, status only as a dot with the legend
+// in a tooltip) and the root's background tasks under the list; level 2 is one agent's summary
+// (AgentDetail), level 3 its transcript (TranscriptFrame).
 
 export type AgentMapNode = {
   id: string;
@@ -37,6 +37,8 @@ export type AgentMapNode = {
   durationMs: number;
   tokens: number;
   status: AgentMapStatus;
+  /** What the agent does now ("Bash · grep …", the status line's summary), while it works. */
+  action?: string;
   /** In dispatch order, oldest first (as the kernel's tree gives them): drawn newest first. */
   children: AgentMapNode[];
 };
@@ -45,11 +47,10 @@ export type AgentMapNode = {
 export type AgentMapBackground = BackgroundTaskItem;
 
 /**
- * The dialog width of each level (agent-map.css): the tree as wide as its tree (`tree`, between
- * the `chat` width and 1100); one agent's summary and its transcript the conversation's column
+ * The dialog width of each level (agent-map.css): all three the conversation's column
  * (`layout.chat`) plus the dialog's own padding (`chat`).
  */
-const LEVEL_SIZE = { tree: "tree", detail: "chat", transcript: "chat" } as const;
+const LEVEL_SIZE = { tree: "chat", detail: "chat", transcript: "chat" } as const;
 
 const STATUSES: AgentMapStatus[] = [
   "running",
@@ -81,9 +82,9 @@ export type AgentMapDialogProps = {
   open: boolean;
   onOpenChange(open: boolean): void;
   /**
-   * The level shown: the width follows it (the tree as wide as its tree, at least levels 2 and 3's
-   * width and at most 1100; levels 2 and 3 the conversation's column plus the dialog's padding). The tree's head (title, close) is
-   * the frame's; levels 2 and 3 draw their own ({@link AgentDetail}, {@link TranscriptFrame}).
+   * The level shown (every level the conversation's column plus the dialog's padding wide). The
+   * tree's head (title, close) is the frame's; levels 2 and 3 draw their own
+   * ({@link AgentDetail}, {@link TranscriptFrame}).
    */
   level: "tree" | "detail" | "transcript";
   /** Drawn in place, without the portal and the scrim (the reference blocks of `/dev/ui`). */
@@ -158,7 +159,7 @@ function AgentMapHead({
 
 /**
  * The agent map's dialog frame (§6.16.28): the ordinary dialog ground, border, radius and shadow
- * (§6.7) at the level's width, the tree's head (title, close) at level 1, and the level's content.
+ * (§6.7) at the conversation column's width, the tree's head (title, close) at level 1, and the level's content.
  * Esc closes the tree and goes back one level from levels 2 and 3 (`onBack`); focus is trapped and
  * returned, and moves to the head when the view changes.
  */
@@ -185,7 +186,7 @@ export function AgentMapDialog({
     (back ?? title)?.focus();
   }, [current, t]);
   // Levels 1 and 2 are a dialog box (spec §1); level 3's thread is a pane ({@link TranscriptFrame}).
-  // The tree level pads what it shows (the tree, or a page's loading bars or error line).
+  // The tree level pads what it shows (the list, or a page's loading bars or error line).
   const body = (
     <BoxScope kind="dialog">
       {level === "tree" ? (
@@ -272,7 +273,7 @@ export type AgentMapTreeProps = {
   root: AgentMapNode;
   /** The root's own background tasks, drawn under the root column. */
   background: AgentMapBackground[];
-  /** The node open at level 2 (drawn with the `accent` border). */
+  /** The node open at level 2 (drawn with the `selected` ground). */
   selectedId?: string;
   onOpen(id: string): void;
   /** The clock for running background tasks (default: the time now, ticking while one runs). */
@@ -281,12 +282,12 @@ export type AgentMapTreeProps = {
 
 const countNodes = (n: AgentMapNode): number =>
   1 + n.children.reduce((s, c) => s + countNodes(c), 0);
-const depthOf = (n: AgentMapNode): number => 1 + Math.max(0, ...n.children.map(depthOf));
 
 /**
- * Level 1 of the agent map (§6.16.28): the count line, the tree (columns by depth, compact rows,
- * the parent level with its first child, elbow connectors), the root's background tasks under
- * the root column; the status legend is a tooltip on the count line.
+ * Level 1 of the agent map (§6.16.28): the count line, the agents as an indented vertical list
+ * (the root row, each sub-agent a two-line button row under its parent on elbow rules, newest
+ * first), the root's background tasks under the list; the status legend is a tooltip on the count
+ * line.
  */
 export function AgentMapTree({
   root,
@@ -310,74 +311,100 @@ export function AgentMapTree({
     t("agentMap.hint"),
   ].join(" · ");
 
-  const node = (n: AgentMapNode, depth: number): JSX.Element => {
-    const cost = [formatDuration(n.durationMs, locale), agentMapTokens(n.tokens, locale)].join(
-      " · ",
-    );
-    const meta = `${n.model} · ${cost}`;
-    // line 2 names the model only on the root and where it differs from the root's
-    const showModel = depth === 0 || n.model !== root.model;
-    const body = (
-      <>
-        <span className="cb-amap-node-line">
-          <StatusDot status={n.status} />
-          <span className="cb-amap-node-name" data-part="agent-node-name">
-            {n.description}
-          </span>
-        </span>
-        {/* the model gives way first: time and tokens always stay whole */}
-        <span className="cb-amap-node-meta" data-part="agent-node-meta">
-          {showModel ? <span className="cb-amap-node-model">{n.model}</span> : null}
-          <span className="cb-amap-node-cost">{showModel ? ` · ${cost}` : cost}</span>
-        </span>
-      </>
-    );
-    const title = `${n.description}\n${meta}`;
-    // the root is the conversation itself: it has no summary to open and is never selected
-    if (depth === 0) {
-      return (
-        <div
-          className="cb-amap-node"
-          data-part="agent-node"
-          data-id={n.id}
-          data-depth={depth}
-          data-root="true"
-          title={title}
-        >
-          {body}
-        </div>
-      );
-    }
+  const rootMeta = fillCopy(t("agentMap.rootMeta"), {
+    model: root.model,
+    tokens: agentMapTokens(root.tokens, locale),
+  });
+
+  // The root is the conversation itself: its title, then "main agent · model · context". It has no
+  // summary to open: not a button, no hover, no chevron, never selected.
+  const rootRow = (
+    <div
+      className="cb-amap-row"
+      data-part="agent-node"
+      data-id={root.id}
+      data-depth={0}
+      data-root="true"
+      title={`${root.description}\n${rootMeta}`}
+    >
+      <span className="cb-amap-row-dot">
+        <StatusDot status={root.status} />
+      </span>
+      <span className="cb-amap-row-name" data-part="agent-node-name">
+        {root.description}
+      </span>
+      <span className="cb-amap-row-sub" data-part="agent-node-meta">
+        {rootMeta}
+      </span>
+    </div>
+  );
+
+  // A sub-agent: name and time on line 1, the action and the tokens on line 2. The model shows
+  // (before the action) only where it differs from the root's (maintainer decision 2026-11-28).
+  const row = (n: AgentMapNode, depth: number): JSX.Element => {
+    const time = formatDuration(n.durationMs, locale);
+    const tokens = agentMapTokens(n.tokens, locale);
+    const showModel = n.model !== root.model;
+    const title = [
+      n.description,
+      [showModel ? n.model : "", n.action ?? ""].filter(Boolean).join(" · "),
+    ]
+      .filter(Boolean)
+      .join("\n");
     return (
       <button
         type="button"
-        className="cb-amap-node"
+        className="cb-amap-row"
         data-part="agent-node"
         data-id={n.id}
         data-depth={depth}
         aria-current={n.id === selectedId ? "true" : undefined}
-        title={title}
+        title={`${title}\n${time} · ${tokens}`}
         onClick={() => onOpen(n.id)}
       >
-        {body}
+        <span className="cb-amap-row-dot">
+          <StatusDot status={n.status} />
+        </span>
+        <span className="cb-amap-row-name" data-part="agent-node-name">
+          {n.description}
+        </span>
+        <span className="cb-amap-row-end" data-part="agent-node-time">
+          {time}
+        </span>
+        {/* the model and the action give way first: the tokens always stay whole */}
+        <span className="cb-amap-row-sub" data-part="agent-node-meta">
+          {showModel ? (
+            <span className="cb-amap-row-model" data-part="agent-node-model">
+              {n.model}
+            </span>
+          ) : null}
+          {showModel && n.action ? <span className="cb-amap-row-sep"> · </span> : null}
+          {n.action ? (
+            <span className="cb-amap-row-action" data-part="agent-node-action">
+              {n.action}
+            </span>
+          ) : null}
+        </span>
+        <span className="cb-amap-row-end" data-part="agent-node-tokens">
+          {tokens}
+        </span>
+        <span className="cb-amap-row-chevron" aria-hidden="true">
+          <Icon name="chevron-right" size={14} />
+        </span>
       </button>
     );
   };
 
-  const branch = (n: AgentMapNode, depth: number): JSX.Element => (
-    <div className="cb-amap-branch" data-part="agent-branch">
-      {node(n, depth)}
-      {n.children.length > 0 ? (
-        <div className="cb-amap-kids" data-part="agent-kids">
-          {/* newest first: the agent dispatched last is on top */}
-          {n.children.toReversed().map((c) => (
-            <div key={c.id} className="cb-amap-kid">
-              {branch(c, depth + 1)}
-            </div>
-          ))}
-        </div>
-      ) : null}
-    </div>
+  const branch = (nodes: AgentMapNode[], depth: number): JSX.Element => (
+    <ul className="cb-amap-branch" data-part="agent-branch">
+      {/* newest first: the agent dispatched last is on top */}
+      {nodes.toReversed().map((n) => (
+        <li key={n.id} className="cb-amap-item">
+          {row(n, depth)}
+          {n.children.length > 0 ? branch(n.children, depth + 1) : null}
+        </li>
+      ))}
+    </ul>
   );
 
   const backgroundId = useId();
@@ -414,12 +441,12 @@ export function AgentMapTree({
       <section
         className="cb-amap-canvas"
         data-part="agent-map"
-        data-columns={depthOf(root)}
         aria-label={t("agentMap.canvas")}
         // biome-ignore lint/a11y/noNoninteractiveTabindex: a scroll region the keyboard must reach
         tabIndex={0}
       >
-        {branch(root, 0)}
+        {rootRow}
+        {root.children.length > 0 ? branch(root.children, 1) : null}
         {background.length > 0 ? (
           <section
             className="cb-amap-background"
@@ -620,7 +647,7 @@ export type AgentDetailProps = {
 /**
  * Level 2 of the agent map (§6.16.28): one agent's summary, live at the granularity of tool
  * summaries. The head (back, status, description, close; the kind line, then spawner and
- * cost), the latest text, the collapsible task, background tasks and tool calls (newest first,
+ * cost), the current action (the running call, while the agent works), the latest text, the collapsible task, background tasks and tool calls (newest first,
  * the running one with a pulsing dot and a clock), and the footer: "Open transcript" and, while
  * running, Stop.
  */
@@ -649,6 +676,13 @@ export function AgentDetail({
     now,
   );
   const parent = <ParentLink spawnedBy={spawnedBy} onOpen={onOpenParent} />;
+  // what it does now: the running call, while the agent works
+  const running = node.status === "running" || node.status === "waiting";
+  const runningCall = running ? toolCalls.findLast((c) => c.running) : undefined;
+  const current =
+    runningCall === undefined
+      ? ""
+      : [runningCall.tool, runningCall.summary].filter((x) => x !== "").join(" · ");
   return (
     <>
       <AgentMapHead
@@ -671,13 +705,18 @@ export function AgentDetail({
         }
       />
       <div className="cb-amap-detail" data-part="agent-detail">
+        {current !== "" ? (
+          <p className="cb-amap-current" data-part="agent-current" title={current}>
+            {current}
+          </p>
+        ) : null}
         {latestText !== "" ? (
           // the agent's own text is Markdown, rendered like the stream's prose (acceptance 2026-11-07)
           <div className="cb-amap-latest" data-part="agent-latest">
             <Prose markdown={latestText} />
           </div>
         ) : null}
-        <DetailSection title={t("agentMap.section.task")} defaultOpen={false}>
+        <DetailSection title={t("agentMap.section.task")} defaultOpen={true}>
           <p className="cb-amap-prompt" data-part="agent-prompt">
             {task}
           </p>

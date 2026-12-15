@@ -273,6 +273,41 @@ describe("agentTreeNodes", () => {
   });
 });
 
+describe("agentTreeNodes actions", () => {
+  it("gives a working sub-agent its action; a finished agent and the root have none", () => {
+    const root = agentTreeNodes(
+      node({
+        id: "c1",
+        description: "Title",
+        status: "running",
+        children: [
+          node({ id: "a", status: "running" }),
+          node({ id: "b", status: "waiting" }),
+          node({ id: "c", status: "completed" }),
+          node({ id: "d", status: "running" }),
+        ],
+      }),
+      "en",
+      {
+        actions: new Map([
+          ["c1", "Bash root"],
+          ["a", "Read a.txt"],
+          ["b", "Write b.txt"],
+          ["c", "Read c.txt"],
+          ["d", ""],
+        ]),
+      },
+    );
+    expect(root.action).toBeUndefined();
+    expect(root.children.map((c) => [c.id, c.action])).toEqual([
+      ["a", "Read a.txt"],
+      ["b", "Write b.txt"],
+      ["c", undefined],
+      ["d", undefined],
+    ]);
+  });
+});
+
 describe("the agent map's entry points", () => {
   it("the group header action opens the tree", async () => {
     api(parentEvents());
