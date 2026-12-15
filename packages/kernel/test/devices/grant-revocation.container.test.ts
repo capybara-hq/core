@@ -198,7 +198,12 @@ it.each(["off", "archived", "conversation_deleted", "purged"] as const)(
       expect(oldDirectory.revoked_at).not.toBeNull();
       const reapproved = await db
         .insertInto("conversation_device_directories")
-        .values({ ...oldDirectory, id: "fresh", revoked_at: null })
+        .values({
+          ...oldDirectory,
+          id: "fresh",
+          revoked_at: null,
+          expires_at: new Date(Date.now() + 3600000),
+        })
         .returning("id")
         .executeTakeFirstOrThrow();
       expect(reapproved.id).not.toBe(oldDirectory.id);
