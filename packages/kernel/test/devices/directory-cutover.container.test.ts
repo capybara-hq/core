@@ -160,6 +160,7 @@ it.each([
     assertDrained(await census());
     await statement.execute(replica().raw);
     const rows = await census();
+    expect(rows.flatMap((row) => row.blockers)).toEqual([reason]);
     expect(() => assertDrained(rows)).toThrow(reason);
   },
 );
@@ -172,6 +173,14 @@ it("keeps the original target devices through the final scan and ignores unrelat
   await network("other").execute(raw);
   const before = await census();
   assertDrained(before);
+  const unchanged = await census();
+  assertSameInventory(before, unchanged);
+  await sql`UPDATE capybara.device_service_networks SET revision=revision+1 WHERE device_id='other'`.execute(
+    raw,
+  );
+  const drift = await census();
+  assertDrained(drift);
+  expect(() => assertSameInventory(before, drift)).toThrow("inventory drift");
   await sql`UPDATE capybara.conversation_device_directories SET revoked_at=now()`.execute(raw);
   await network("d").execute(raw);
   const final = await guard.read(roster, before);
@@ -257,4 +266,114 @@ it("refuses a lost forced policy before accepting an empty set", async () => {
   } finally {
     await sql`ALTER TABLE capybara.device_work_dependencies FORCE ROW LEVEL SECURITY`.execute(raw);
   }
+});
+it.each(["memberships", "conversation_device_directories", "device_work_dependencies"])(
+  "rejects a permissive policy on %s, including tables without witnesses",
+  async (table) => {
+    const raw = replica().raw;
+    await two();
+    const rel = sql.table(`capybara.${table}`);
+    await sql`CREATE POLICY accidental_read ON ${rel} FOR SELECT USING (true)`.execute(raw);
+    try {
+      if (table !== "device_work_dependencies") {
+        const exposed = await withOrgScope("empty", () =>
+          sql`SELECT 1 FROM ${rel} WHERE org_id='o' LIMIT 1`.execute(pool),
+        );
+        expect(exposed.rows).toHaveLength(1);
+      }
+      await expect(census()).rejects.toThrow("visibility");
+    } finally {
+      await sql`DROP POLICY accidental_read ON ${rel}`.execute(raw);
+    }
+  },
+);
+it("detects an altered org policy even with FORCE still in effect", async () => {
+  const raw = replica().raw;
+  await two();
+  await sql`ALTER POLICY org_scope ON capybara.conversation_device_directories USING(true)`.execute(
+    raw,
+  );
+  try {
+    await expect(census()).rejects.toThrow("visibility");
+  } finally {
+    await sql`ALTER POLICY org_scope ON capybara.conversation_device_directories USING(capybara.rls_admits(org_id))`.execute(
+      raw,
+    );
+  }
+});
+it.each(["0280", "0281"])("requires the exact %s migration checksum", async (prefix) => {
+  const raw = replica().raw;
+  const {
+    rows: [record],
+  } = await sql<{
+    name: string;
+    checksum: string;
+  }>`SELECT name,checksum FROM capybara._migrations WHERE left(name,4)=${prefix}`.execute(raw);
+  if (!record) throw new Error("Missing test migration");
+  await sql`UPDATE capybara._migrations SET checksum='invalid' WHERE name=${record.name}`.execute(
+    raw,
+  );
+  try {
+    await expect(census()).rejects.toThrow("migration");
+  } finally {
+    await sql`UPDATE capybara._migrations SET checksum=${record.checksum} WHERE name=${record.name}`.execute(
+      raw,
+    );
+  }
+});
+it("blocks org service-event deliveries and leaves platform evidence to the operator", async () => {
+  const raw = replica().raw;
+  await sql`INSERT INTO capybara.outbox(org_id,queue,job_name,job_id,data) VALUES
+ (NULL,'cap-kernel-maintenance','device-grant','platform','{}'),
+ ('other','cap-device-service-events','delivery','pending','{}')`.execute(raw);
+  const rows = await census();
+  expect(rows.find((r) => r.orgId === "other")?.blockers).toEqual(["outbox"]);
+  expect(rows.flatMap((r) => r.ledger).filter((r) => r.kind === "outbox")).toHaveLength(1);
+  expect(JSON.stringify(rows)).not.toContain('"device-grant"');
+});
+it.each([
+  [
+    "root epoch",
+    sql`INSERT INTO capybara.permission_authority_epochs(kind,id) VALUES ('root','one')`,
+  ],
+  [
+    "profile",
+    sql`UPDATE capybara.conversations SET permission_profile='full-access' WHERE id='one'`,
+  ],
+  [
+    "profile revision",
+    sql`UPDATE capybara.conversations SET permission_revision=permission_revision+1 WHERE id='one'`,
+  ],
+  [
+    "consent",
+    sql`UPDATE capybara.conversations SET permission_consent='{"sensitive":"do-not-export"}' WHERE id='one'`,
+  ],
+  ["dependency", sql`UPDATE capybara.device_work_dependencies SET revision=2`],
+  [
+    "scope",
+    sql`UPDATE capybara.device_work_dependencies SET required_scope='{"path":"do-not-export"}'`,
+  ],
+  ["host", sql`UPDATE capybara.device_host_services SET placement_id='changed'`],
+  ["debt", sql`UPDATE capybara.device_enrollment_debts SET placement_id='changed'`],
+  [
+    "network",
+    sql`UPDATE capybara.device_service_networks SET scopes='[{"scopeId":"do-not-export"}]'`,
+  ],
+] as const)("detects %s drift with unchanged blocker counts", async (_, change) => {
+  const raw = replica().raw;
+  await binding.execute(raw);
+  await network("d").execute(raw);
+  await sql`INSERT INTO capybara.device_work_dependencies(org_id,binding_id,authority_kind,authority_id,revision,required_scope) VALUES ('o','b','directory','historic',1,'{}');
+ INSERT INTO capybara.device_host_services(org_id,device_id,extension,service,placement_id) VALUES ('o','d','local-agents','agents','old')`.execute(
+    raw,
+  );
+  await sql`INSERT INTO capybara.device_enrollment_debts(org_id,device_id,account_id,machine_id,epoch,id,placement_id,service) VALUES ('o','d','a',${machineId},'test','debt','original','svc')`.execute(
+    raw,
+  );
+  const before = await census();
+  await change.execute(raw);
+  const after = await census();
+  expect(before.map((r) => r.blockers)).toEqual(after.map((r) => r.blockers));
+  expect(JSON.stringify(after)).not.toContain("do-not-export");
+  expect(() => assertSameInventory(before, after)).toThrow("inventory drift");
 });

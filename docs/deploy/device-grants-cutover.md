@@ -70,11 +70,12 @@ Retain restricted per-device counts and evidence IDs, excluding job payloads and
 ```sql
 BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
 SET LOCAL search_path TO capybara, public;
+SET LOCAL TIME ZONE 'UTC';
 SET LOCAL capybara.rls = 'enforce';
 SET LOCAL capybara.scope = 'org';
 SET LOCAL capybara.org_id = :'org';
 
-SELECT name, checksum FROM _migrations WHERE name LIKE '0280%';
+SELECT name, checksum FROM _migrations ORDER BY name;
 WITH decisions AS (
   SELECT 'grant' AS kind, expires_at FROM device_delegations
   WHERE org_id = :'org' AND revoked_at IS NULL
@@ -130,7 +131,7 @@ WHERE org_id = :'org' GROUP BY 1 ORDER BY 1;
 
 SELECT queue, job_name, CASE WHEN job_name = 'device-grant' THEN data->>'kind' END AS kind,
        count(*) AS total, count(dead_at) AS dead, min(run_at) AS earliest
-FROM outbox WHERE org_id = :'org' AND queue = 'cap-kernel-maintenance'
+FROM outbox WHERE org_id = :'org' AND queue IN ('cap-kernel-maintenance','cap-device-service-events')
 GROUP BY 1,2,3 ORDER BY 1,2,3;
 COMMIT;
 ```
@@ -153,6 +154,42 @@ expected migration. Unknown schema or missing evidence blocks progression.
 | Audits and epochs | Capture `audit_events` identities, affected decision, reason and time, plus `permission_authority_epochs` kind, ID, revision and full revision for the locked vector. From C allow only reviewed migration effects, then for nonzero maintenance one `duration_removed` directory revocation audit per ID, missing epoch initialization and one device revision increment per committed page. No profile widening or other changes. |
 
 Keep raw identifiers only in the restricted ledger. Publish counts and stage codes only.
+
+### Comparing evidence across schema versions
+
+The operator owns A–C on /9 and repeats the same read-only projections at D and E.
+The kernel guard requires the migrated schema. It cannot certify the pre-migration
+baseline. Never run it against /9 or substitute the group totals above for the ledger.
+
+1. Capture each org's sorted multiset of `(kind, identity)` rows using the approved
+   release's `directory-cutover-guard.ts` ledger field order on both sides. Use UTC,
+   PostgreSQL JSON array text with original microsecond precision, explicit nulls and
+   SHA-256 of the same UTF-8 JSONB text for network scopes, dependency scopes and
+   profile consent. Record empty sets explicitly. Include root epochs, profile and
+   revision, registration, operation outcome uncertainty and binding account. On
+   /9 mark the withdrawal projection absent only after proving the schema ends at
+   0279. At D verify the new table is empty. Do not discard unexpected rows.
+2. Match A to B by original IDs with an explicit disposition for each withdrawn
+   decision and each command, tree and host obligation. Reconcile the quiescing job
+   transitions from B to C against delivery history. Freeze C's exact roster, release
+   journals, target devices and identity sets. TWO ends here.
+3. At D check the complete migration manifest independently. The guard also requires
+   `0280_expand_device_grants.sql` with the checksum above and
+   `0281_device_withdrawals.sql` with SHA-256
+   `fd8718c29e742ce2b6ac72b4cf1e7c2fc67492f51a8bdba97a6379464d2f00c9`.
+   Reconcile C to D by exact identity and multiplicity, allowing only reviewed
+   migration effects. Missing read access, unknown changes or skips block D.
+4. Compare D to E exactly on Z. For maintenance allow only signed directory revocations,
+   matching audits and the specified epoch changes. `assertSameInventory` checks
+   unchanged migrated snapshots only. Independently reconcile approved differences
+   and reject any other drift, including unrelated networks or profile changes.
+
+The guard blocks org outbox entries in both `cap-kernel-maintenance` and
+`cap-device-service-events`, including delayed and dead rows. The independent
+operator must separately read platform `org_id IS NULL` outbox identities under
+authorized platform read access, reconcile **every** queue against the continuous
+observer and require zero outstanding device deliveries through E. An org snapshot
+cannot see platform rows. Missing platform evidence blocks the next step.
 
 ## Quiesce and withdraw on /9
 
