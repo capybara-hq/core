@@ -30,20 +30,15 @@ import { ServiceSupervisor } from "../src/services/supervisor.js";
 
 const visiblePids = vi.hoisted(() => new Set<string>());
 // Simulate procfs denying one file even on runners with permission to read it.
-const denied = vi.hoisted(() => ({ path: "", code: "EACCES", vanished: 0, churn: 0 }));
+const denied = vi.hoisted(() => ({ path: "", code: "EACCES", vanished: 0 }));
 vi.mock("node:fs", async (original) => {
   const fs = await original<typeof import("node:fs")>();
   return {
     ...fs,
     readdirSync: (...args: Parameters<typeof fs.readdirSync>) => {
-      const entries: unknown[] = fs.readdirSync(...args);
-      // Other jobs on a busy runner exit between enumeration and stat.
-      if (args[0] === "/proc" && denied.churn && !denied.vanished) {
-        denied.churn--;
-        entries.push("99999998");
-      }
+      let entries = fs.readdirSync(...args);
       if (args[0] === "/proc" && visiblePids.size)
-        return entries.filter((entry) => visiblePids.has(String(entry)));
+        entries = entries.filter((entry) => visiblePids.has(String(entry)));
       if (args[0] === "/proc" && denied.vanished > 0) {
         denied.vanished--;
         return [...entries, "99999999"];
@@ -123,10 +118,7 @@ async function fixture(
                 if (row && row.ppid !== parent) {
                   lostObservation(row.pid);
                   // Another process can exit after /proc is listed, before its stat is read.
-                  if (process.platform === "linux") {
-                    denied.vanished = 1;
-                    denied.churn = 3;
-                  }
+                  if (process.platform === "linux") denied.vanished = 1;
                   return hostSessions();
                 }
               }
@@ -584,7 +576,7 @@ it.runIf(process.platform === "linux")(
 );
 
 it("retains a tokenless grandchild reparented between suspension and family discovery", async () => {
-  const { root, supervisor, open, lostObservation } = await fixture(
+  const { root, supervisor, open, lostObservation, records } = await fixture(
     undefined,
     "reparent",
     new HostContainment("darwin"),
@@ -604,11 +596,26 @@ require("node:net").createServer().listen(process.env.${DEVICE_SERVICE_SOCKET_EN
   expect(await serveServiceOp(supervisor, hostEnsure(source), signal())).toMatchObject({
     ok: true,
   });
-  const [, pid] = JSON.parse(readFileSync(file, "utf8")) as [number, number];
+  const [parent, pid] = JSON.parse(readFileSync(file, "utf8")) as [number, number];
+  const record = () => JSON.parse(readFileSync(join(records, `${KEY}.json`), "utf8"));
+  if (process.platform === "linux") {
+    // Keep the entire family visible. Unrelated exits must not exhaust the session
+    // scans after the one disappearance deliberately injected during reparenting.
+    const leader = record().pid;
+    for (const id of [process.pid, leader, parent, pid]) visiblePids.add(String(id));
+  }
   const restart = open();
   try {
     expect(await serveServiceOp(supervisor, stopHost, signal())).toMatchObject({ ok: false });
     expect(lostObservation).toHaveBeenCalledWith(pid);
+    if (process.platform === "linux") {
+      expect(denied.vanished).toBe(0);
+      expect(record()).toMatchObject({
+        observation: "session",
+        tracked: expect.arrayContaining([pid]),
+        starts: { [pid]: expect.any(String) },
+      });
+    }
     await expect(supervisor.stopAll({ includeHost: true })).rejects.toThrow(/unverified/);
     expect(await serveServiceOp(restart, stopHost, signal())).toMatchObject({ ok: false });
     expect(readProcessTable(pid)[0]?.pgid).toBe(pid);
