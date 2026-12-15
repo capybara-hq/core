@@ -25,9 +25,9 @@ import type { DebtKeys } from "./debt-keys.js";
 
 import type { MacOperationBackend } from "./exec/mac-operation-backend.js";
 import { DrainPendingError } from "./exec/operation-supervisor.js";
-import { type StagedOwner, serveOperationV9 } from "./server-ops.js";
+import { type StagedOwner, serveOperationV10 } from "./server-ops.js";
 import type { ServiceEventMessage } from "./services/host-events.js";
-import { isServiceOpBody, serveServiceOp } from "./services/ops.js";
+import { isServiceOpBody, type ServiceOpAnswer, serveServiceOp } from "./services/ops.js";
 import { DialInStreamBridge, isKernelStreamFrame } from "./services/stream-bridge.js";
 import type { ServiceSupervisor } from "./services/supervisor.js";
 import type { Credential } from "./state.js";
@@ -43,7 +43,7 @@ export const PROGRAM_RUN_ID = randomUUID();
 export const MAX_HELD_ANSWERS = 64;
 
 /**
- * What a staged (protocol 9) program keeps across its sockets, like protocol 2's connection
+ * What a staged (protocol 10) program keeps across its sockets, like protocol 2's connection
  * (`client.ts`): the running operations and the answers produced while no socket was ready.
  * One state belongs to one machine credential ({@link StagedSessionStates}); it never serves
  * another credential's sockets.
@@ -69,6 +69,8 @@ export interface StagedSessionState {
   readonly sockets: Set<() => void>;
   /** Answers waiting for the next ready socket, with their expiry. */
   readonly pending: Map<string, { res: DeviceResponse; expires: number }>;
+  /** Only the current ready socket may release a queued launch. */
+  launches?: AbortController;
   resetNetworks?: () => void;
   /** Delivers on the current ready socket; undefined while none is ready. */
   current: ((res: DeviceResponse) => void) | undefined;
@@ -149,6 +151,7 @@ export class StagedSessionStates {
 
 function discardStagedSessionState(state: StagedSessionState): void {
   state.discarded = true;
+  state.launches?.abort();
   state.resetNetworks?.();
   delete state.resetNetworks;
   state.pending.clear();
@@ -173,6 +176,15 @@ function holdAnswer(state: StagedSessionState, res: DeviceResponse): void {
   }
   state.pending.set(res.id, { res, expires: now + state.graceMs });
 }
+
+const LAUNCHES = new Set(["exec", "backgroundStart", "service.ensure"]);
+const REDUCTIONS = new Set([
+  "kill",
+  "lowerCeiling",
+  "stopTree",
+  "service.stopHost",
+  "service.stop",
+]);
 
 /**
  * Operations whose answer is fenced to the connection their request came on: an output read is
@@ -300,6 +312,7 @@ export async function drainStagedSession(
   signal: AbortSignal,
 ): Promise<StagedDrainReport> {
   state.draining = true;
+  state.launches?.abort();
   backend.lifecycle.beginDrain();
   const aborted = new Promise<void>((resolve) => {
     if (signal.aborted) resolve();
@@ -337,15 +350,15 @@ export async function drainStagedSession(
 
 /**
  * Serves one authenticated socket with the dial-in envelope: sends the hello (protocol
- * `capybara-device/9`, this run's id, the program facts, the credential's frame capacity and the
+ * `capybara-device/10`, this run's id, the program facts, the credential's frame capacity and the
  * device protocol body), waits for `ready`, then answers each `req` body with a `res` body and
  * honours `cancel` and the kernel's `stop`. Every frame from the kernel is parsed strictly (the
  * envelope, then the request body) and bounded by the connection's capacity (the credential's
  * until `ready`, then the effective one `ready` names), which every frame sent obeys too; a
  * malformed frame closes the socket with 4400.
  *
- * Reconnect semantics follow protocol 2: a socket close aborts only in-flight output reads; every
- * other operation keeps running, and an answer produced while no socket is ready waits up to the
+ * A socket close fences queued launches and aborts in-flight output reads. Running work
+ * remains owned, and an answer produced while no socket is ready waits up to the
  * grace for the next ready socket served with the same `state`. A cancel reaches an operation
  * whichever socket it arrives on.
  */
@@ -373,6 +386,7 @@ export function serveStagedSession(
   const bootId = report.envelope.program.bootId ?? currentBootId();
   const debt = debtKeys?.open(bootId);
   const cap = credential.maxFrameBytes;
+  const launches = new AbortController();
   // offered unless a kernel already refused the offer (an older kernel: it stays JSON there)
   const offerBinary = !state.binaryStreamDataRefused;
   const hello = {
@@ -484,6 +498,7 @@ export function serveStagedSession(
   let challenged = false,
     verified = false;
   socket.on("message", (data, binary) => {
+    if (socket.readyState !== socket.OPEN) return;
     // a socket opened before its credential's state was discarded admits nothing more
     if (state.discarded) {
       credentialChanged();
@@ -587,6 +602,8 @@ export function serveStagedSession(
         };
         state.resetNetworks?.();
         state.resetNetworks = () => services?.resetNetworks();
+        state.launches?.abort();
+        state.launches = launches;
         state.current = deliverHere;
         services?.networkAccess.attach(accessSink);
         // host service events go on this connection now, the ones not yet acknowledged first
@@ -625,16 +642,31 @@ export function serveStagedSession(
         throw new Error(`Unexpected ${(envelope as { type: string }).type} frame`);
       const request = envelope.body as {
         op?: string;
-        args?: { deadline?: unknown };
-        admission?: { deadline?: unknown };
+        admission?: { action?: { kind?: unknown } };
       } | null;
-      let timing: ReceiptTiming | undefined;
+      const signedAnswer =
+        request?.op === "service.request" && request.admission?.action?.kind === "answer";
+      const reductions = () => [...state.running.values()].filter(({ op }) => REDUCTIONS.has(op));
+      // Only tree admissions need the launch fence. Ordinary requests can still
+      // answer or stop an existing session while new work is blocked.
+      const launch =
+        request?.op &&
+        (LAUNCHES.has(request.op) ||
+          (request.op === "service.request" && request.admission !== undefined));
       if (
-        request?.op === "service.network" ||
-        request?.op === "refreshDeadline" ||
-        request?.args?.deadline !== undefined ||
-        request?.admission?.deadline !== undefined
+        launch &&
+        !signedAnswer &&
+        (state.draining || launches.signal.aborted || reductions().length > 0)
       ) {
+        refuse(
+          envelope.id,
+          "denied",
+          "The device is draining or reconciling controls. Retry when ready.",
+        );
+        return;
+      }
+      let timing: ReceiptTiming | undefined;
+      if (request?.op === "service.network") {
         try {
           timing = proofs.consume(envelope.id, envelope.transportBoundMs);
         } catch {
@@ -650,10 +682,6 @@ export function serveStagedSession(
           refuse(id, "error", "Duplicate request; use a fresh request id");
           return;
         }
-        if (state.draining && (envelope.body as { op: string }).op === "service.ensure") {
-          refuse(id, "denied", "The device is draining; retry after it reconnects");
-          return;
-        }
         const ctl = new AbortController();
         const timer = setTimeout(
           () => ctl.abort(new Error("Request deadline elapsed; retry the request")),
@@ -661,10 +689,45 @@ export function serveStagedSession(
         );
         // always answered, an elapsed deadline as a typed error: a request's own wait ends
         // before the deadline (clamped), so the kernel hears why instead of nothing
-        const done = serveServiceOp(services, envelope.body, ctl.signal, {
-          ...(timing && { timing }),
-          deadlineMs: envelope.deadlineMs,
-        })
+        const dispatch = async (): Promise<ServiceOpAnswer> => {
+          // A signed answer can resume a turn. Keep it on this socket behind
+          // outstanding stops, bounded by the original RPC deadline. A stop
+          // admitted during the wait also has to finish before dispatch.
+          if (signedAnswer) {
+            const signal = AbortSignal.any([ctl.signal, launches.signal]);
+            let controls = reductions();
+            while (controls.length && !signal.aborted && !state.draining) {
+              let cancel!: () => void;
+              const cancelled = new Promise<void>((resolve) => {
+                cancel = resolve;
+              });
+              signal.addEventListener("abort", cancel, { once: true });
+              try {
+                await Promise.race([cancelled, Promise.all(controls.map((c) => c.done))]);
+              } finally {
+                signal.removeEventListener("abort", cancel);
+              }
+              controls = reductions();
+            }
+            const currentSocket =
+              socket.readyState === socket.OPEN && state.current === deliverHere;
+            if (signal.aborted || !currentSocket || state.draining)
+              return {
+                ok: false,
+                error: {
+                  // Only the original live connection can certify non-delivery.
+                  kind: currentSocket ? "answer_not_sent" : "denied",
+                  message: "The answer was cancelled before dispatch.",
+                },
+              };
+          }
+          return serveServiceOp(services, envelope.body, ctl.signal, {
+            ...(timing && { timing }),
+            ...(launch && { launchSignal: launches.signal }),
+            deadlineMs: envelope.deadlineMs,
+          });
+        };
+        const done = dispatch()
           .then((answer) => {
             if (request?.op === "service.network") {
               // An ack for an old socket can never certify the replacement connection.
@@ -722,7 +785,7 @@ export function serveStagedSession(
       const done = (
         CONTROLS.has(frame.op)
           ? serveMachineControl(machine, frame, ctl.signal)
-          : serveOperationV9(backend, frame, ctl.signal, owner, services, timing)
+          : serveOperationV10(backend, frame, ctl.signal, owner, services, launches.signal)
       )
         .then((res) => {
           if (overdue || ctl.signal.aborted) return;
@@ -749,6 +812,7 @@ export function serveStagedSession(
     }
   });
   socket.on("close", () => {
+    launches.abort();
     services?.networkAccess.detach(accessSink);
     services?.clearEventSink(eventSink);
     streams.closeAll("connection closed");
@@ -757,6 +821,7 @@ export function serveStagedSession(
     if (state.current === deliverHere) {
       state.resetNetworks?.();
       delete state.resetNetworks;
+      delete state.launches;
       state.current = undefined;
     }
     for (const { op, ctl } of state.running.values())

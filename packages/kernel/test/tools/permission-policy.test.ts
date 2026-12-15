@@ -5,6 +5,7 @@ import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { KernelConfigSchema } from "../../src/config/schema.js";
 import { conversationTopic, EventLog } from "../../src/conversations/event-log.js";
 import { createDb } from "../../src/db/pool.js";
+import { DeviceGrant } from "../../src/devices/owner-decisions.dto.js";
 import { ApiError } from "../../src/errors.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { createLogger } from "../../src/log.js";
@@ -62,8 +63,15 @@ const fixture = (
 // Only automatic decisions use delegated authority. Human approvals exercise the owner path.
 async function delegatedFixture(...args: Parameters<typeof fixture>) {
   const f = await fixture(...args);
-  await f.delegate(args[0] === "Write" ? { directories: ["/outside/reports"] } : {});
-  return f;
+  const directories = args[0] === "Write" ? ["/outside/reports"] : [];
+  await f.delegate({ directories });
+  const deviceGrant = DeviceGrant.parse({
+    ...f.enrollment,
+    ceilingRevision: 1,
+    expectedRevision: 1,
+    scope: { kinds: directories.length ? ["directory"] : [], directories },
+  });
+  return { ...f, deviceGrant };
 }
 
 const commandForCall = ({
@@ -318,6 +326,7 @@ it("root change atomically supersedes pending discretionary cards and owes reche
   await withOrgScope(f.orgId, () =>
     k.app.get(PermissionProfilesService).set(f.orgId, f.conversationId, f.accountId, {
       profile: "approve-for-me",
+      deviceGrant: f.deviceGrant,
       expectedRevision: 0,
     }),
   );
@@ -385,6 +394,7 @@ it("legacy production route cannot skip review", async () => {
   await withOrgScope(f.orgId, () =>
     k.app.get(PermissionProfilesService).set(f.orgId, f.conversationId, f.accountId, {
       profile: "full-access",
+      deviceGrant: f.deviceGrant,
       consentScopeRevision: preview.scopeRevision!,
       expectedRevision: 0,
     }),
@@ -582,7 +592,7 @@ it("owner refuses a directory proposal for file-only intent without lending pare
   ).toEqual([]);
 });
 it("an owner exec publishes open public rules without granting private hosts", async () => {
-  const f = await fixture("Bash", { command: "curl https://api.example.org/data" }, true);
+  const f = await delegatedFixture("Bash", { command: "curl https://api.example.org/data" }, true);
   vi.spyOn(k.app.get(CommandReviewService), "review").mockResolvedValue({
     decision: "allow",
     by: "classifier",
@@ -696,6 +706,7 @@ it("transition rollback preserves revision, pending decision, audit and outbox",
     withOrgScope(f.orgId, () =>
       k.app.get(PermissionProfilesService).set(f.orgId, f.conversationId, f.accountId, {
         profile: "approve-for-me",
+        deviceGrant: f.deviceGrant,
         expectedRevision: 0,
       }),
     ),
@@ -745,6 +756,7 @@ it.each([
   await withOrgScope(f.orgId, () =>
     k.app.get(PermissionProfilesService).set(f.orgId, f.conversationId, f.accountId, {
       profile: "full-access",
+      deviceGrant: f.deviceGrant,
       expectedRevision: 0,
       consentScopeRevision: view.scopeRevision ?? undefined,
     }),
@@ -779,6 +791,7 @@ it("Full retains mandatory tool ask ahead of the staged discretionary branch", a
   await withOrgScope(f.orgId, () =>
     k.app.get(PermissionProfilesService).set(f.orgId, f.conversationId, f.accountId, {
       profile: "full-access",
+      deviceGrant: f.deviceGrant,
       expectedRevision: 0,
       consentScopeRevision: view.scopeRevision ?? undefined,
     }),
@@ -1005,6 +1018,7 @@ it.each([
         writer === "profile"
           ? k.app.get(PermissionProfilesService).set(f.orgId, f.conversationId, f.accountId, {
               profile: "approve-for-me",
+              deviceGrant: f.deviceGrant,
               expectedRevision: 0,
             })
           : k.app
@@ -1113,6 +1127,7 @@ it("Full access: an outside directory is auto-granted once, recorded, audited an
   await withOrgScope(f.orgId, () =>
     k.app.get(PermissionProfilesService).set(f.orgId, f.conversationId, f.accountId, {
       profile: "full-access",
+      deviceGrant: f.deviceGrant,
       expectedRevision: 0,
       consentScopeRevision: view.scopeRevision!,
     }),

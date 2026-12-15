@@ -1,5 +1,17 @@
-import { createHash } from "node:crypto";
-import { constants, realpathSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  ftruncateSync,
+  lstatSync,
+  openSync,
+  readdirSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import {
   lstat,
   mkdir,
@@ -33,10 +45,10 @@ import {
   encodeServiceRequestEnvelope,
   type HostServiceStop,
   type OperationRules,
-  parseRefreshAck,
   parseServicePlacement,
   parseTreeStop,
   SandboxScopeDeniedError,
+  SERVICE_DISPATCH_GENERATION_FILE,
   type ServiceAdmission,
   type ServiceControlEnvelope,
   ServiceMessageDecoder,
@@ -48,7 +60,7 @@ import {
 import { currentBootId } from "../boot-id.js";
 import { validHostPath } from "../consent/consent-store.js";
 import { isSafeText } from "../consent/texts.js";
-import { forwarded, installDeadline, type ReceiptTiming } from "../deadlines.js";
+import type { ReceiptTiming } from "../deadlines.js";
 import { SandboxRuntimeError } from "../exec/operation-types.js";
 import { acquireSealedRuntime } from "../exec/runtime-source.js";
 import { HOST_DIGEST_RE, type HostConsent, HostConsentNeededError } from "./host-consent.js";
@@ -201,6 +213,8 @@ export interface LocalServiceSpec {
  * ignores the roots and the network: it runs the process as the machine's user).
  */
 export interface ServiceLaunch {
+  /** Fences release only, independent of cancellation after the service starts. */
+  launchSignal?: AbortSignal;
   verifyBeforeSpawn?: () => void;
   hostLifecycle?: { begin(token: string): void; confirmExit(name: string, token: string): void };
   name: string;
@@ -488,6 +502,60 @@ export function checkRelativePath(p: string, what: string): string {
   return p;
 }
 
+// Cooperating daemons compare the envelope UUID with their own state directory at
+// the last launch boundary. This cannot isolate processes running as the same OS user.
+function replaceGeneration(path: string, generation: string) {
+  const temp = `${path}.${randomUUID()}`;
+  writeFileSync(temp, generation, { flag: "wx", mode: 0o600 });
+  try {
+    renameSync(temp, path);
+  } catch (error) {
+    rmSync(temp, { force: true });
+    throw error;
+  }
+}
+
+function invalidateMarker(dir: string) {
+  const path = join(dir, SERVICE_DISPATCH_GENERATION_FILE);
+  for (const parent of [dirname(dir), dir]) {
+    const st = lstatSync(parent, { throwIfNoEntry: false });
+    if (!st) return;
+    if (!st.isDirectory()) throw refusePath(parent, "not a plain directory");
+  }
+  try {
+    rmSync(path, { force: true });
+    return;
+  } catch {
+    // A read-only directory may still allow writing the original file. Check
+    // the open descriptor first so a link cannot truncate an unrelated file.
+    try {
+      const fd = openSync(path, constants.O_WRONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+      try {
+        const st = fstatSync(fd);
+        if (st.isFile() && st.nlink === 1) {
+          ftruncateSync(fd, 0);
+          return;
+        }
+      } finally {
+        closeSync(fd);
+      }
+    } catch {
+      // A read-only marker can still be atomically replaced.
+    }
+    replaceGeneration(path, randomUUID());
+  }
+}
+
+function sweepGenerations(root: string) {
+  const st = lstatSync(root, { throwIfNoEntry: false });
+  if (!st) return;
+  if (!st.isDirectory()) throw refusePath(root, "not a plain directory");
+  for (const entry of readdirSync(root, { withFileTypes: true })) {
+    if (entry.isDirectory() && DEVICE_SERVICE_ID_RE.test(entry.name))
+      invalidateMarker(join(root, entry.name));
+  }
+}
+
 /**
  * The named services of one device (browser use spec §5): each runs under the device's local
  * sandbox through the host's {@link ServiceLauncher}, with `process.execPath` as its Node runtime,
@@ -512,6 +580,58 @@ export function checkRelativePath(p: string, what: string): string {
  */
 export class ServiceSupervisor {
   private networkGeneration = 0;
+  private dispatch: { generation: string; signal: AbortSignal; dirs: Set<string> } | undefined;
+  private readonly superseded = new WeakSet<AbortSignal>();
+
+  private publishGeneration(dir: string, signal: AbortSignal) {
+    signal.throwIfAborted();
+    if (this.superseded.has(signal)) throw Error("Superseded service connection");
+    if (this.dispatch && this.dispatch.signal !== signal) {
+      this.superseded.add(this.dispatch.signal);
+      if (!this.invalidateDispatch()) throw Error("Host cleanup pending");
+    }
+    if (!this.dispatch) {
+      this.dispatch = { signal, generation: randomUUID(), dirs: new Set() };
+      signal.addEventListener("abort", this.invalidateDispatch, { once: true });
+    }
+    const { dirs, generation } = this.dispatch;
+    if (!dirs.has(dir)) {
+      replaceGeneration(join(dir, SERVICE_DISPATCH_GENERATION_FILE), generation);
+      dirs.add(dir);
+    }
+    return generation;
+  }
+
+  private discardDispatch() {
+    const active = this.dispatch;
+    if (!active) return true;
+    this.dispatch = undefined;
+    active.signal.removeEventListener("abort", this.invalidateDispatch);
+    let failed = false;
+    for (const dir of active.dirs) {
+      try {
+        invalidateMarker(dir);
+      } catch {
+        failed = true;
+      }
+    }
+    return !failed;
+  }
+
+  private readonly invalidateDispatch = () => {
+    if (!this.discardDispatch()) {
+      // The regular host stop records tree exits. A socket close alone is no proof.
+      const warn = this.o.warn ?? console.warn;
+      warn("Cannot invalidate the service dispatch generation. Stopping host services.");
+      void this.stopHosts(AbortSignal.timeout(10000)).then(
+        () => warn("Host services stopped after dispatch generation invalidation failed."),
+        () => warn("Host service cleanup pending after dispatch generation invalidation failed."),
+      );
+      return false;
+    }
+    return true;
+  };
+
   private readonly running = new Map<string, Running>();
   /** The ensure or restart in flight per name (they run one after another per name). */
   private readonly starting = new Map<string, Promise<unknown>>();
@@ -530,6 +650,7 @@ export class ServiceSupervisor {
   private readonly hostEvents: HostServiceEvents;
 
   constructor(private readonly o: ServiceSupervisorOptions) {
+    sweepGenerations(serviceHostRoot(o.deviceDir));
     this.networkAccess = new NetworkAccessQueue(
       join(o.deviceDir, "network-access"),
       () => o.networkEpoch?.() ?? "",
@@ -610,7 +731,12 @@ export class ServiceSupervisor {
     spec: LocalServiceSpec,
     network: OperationRules["publicNetwork"] | undefined,
     signal: AbortSignal,
-    opts: { ifRunning?: boolean; filesDigest?: string; placement?: ServicePlacement } = {},
+    opts: {
+      ifRunning?: boolean;
+      filesDigest?: string;
+      placement?: ServicePlacement;
+      launchSignal?: AbortSignal;
+    } = {},
   ): Promise<DeviceServiceStatus> {
     signal.throwIfAborted();
     // an ifRunning ensure reads only the name (the kernel sends `{ name, entry: "", args: [],
@@ -628,6 +754,7 @@ export class ServiceSupervisor {
     let launchCommitted = false;
     const startDeadline = hostRequest && new AbortController();
     const run = this.serialize(name, async () => {
+      opts.launchSignal?.throwIfAborted();
       // Both kinds share the code directory. A sandbox ensure has no authority
       // to reap an exiting host, replace its files or choose a host placement.
       if (opts.ifRunning && this.running.get(name)?.spec.host) return this.status(name);
@@ -693,6 +820,7 @@ export class ServiceSupervisor {
       if (launch === undefined) return this.status(name);
       if (!opts.ifRunning && spec.files === undefined)
         await this.checkStoredDigest(name, hostDigest ?? opts.filesDigest);
+      opts.launchSignal?.throwIfAborted();
       if (current) {
         if (hostRequest) signal.throwIfAborted();
         current.scopes?.reset(true);
@@ -703,6 +831,7 @@ export class ServiceSupervisor {
           await current.gone;
         }
       }
+      opts.launchSignal?.throwIfAborted();
       const filesDigest = hostDigest ?? opts.filesDigest;
       if (hostRequest) {
         // Commit the launch in the same turn as the deadline check and starting it.
@@ -731,6 +860,7 @@ export class ServiceSupervisor {
         host,
         (startSignal) =>
           this.start(launch, network, key, startSignal, {
+            launchSignal: opts.launchSignal,
             hostBinding: hostRequest ? hostBinding : current?.hostBinding,
             ...(opts.ifRunning ? { storedCode: true, runningDigest: current?.filesDigest } : {}),
             ...(filesDigest !== undefined && { filesDigest }),
@@ -874,7 +1004,7 @@ export class ServiceSupervisor {
    * in its code directory, as an `ifRunning` restart does. A service this program stopped stays
    * stopped; one another caller started meanwhile is answered as it is.
    */
-  private async revive(name: string, was: Running): Promise<Running> {
+  private async revive(name: string, was: Running, launchSignal: AbortSignal): Promise<Running> {
     await this.settleExiting(name);
     const current = this.running.get(name);
     if (current) return current;
@@ -883,6 +1013,7 @@ export class ServiceSupervisor {
     const key = await this.keyOf(host, was.launchNetwork);
     await this.controlledStart(name, host, (startSignal) =>
       this.start({ ...was.spec }, was.launchNetwork, key, startSignal, {
+        launchSignal,
         hostBinding: was.hostBinding,
         storedCode: true,
         runningDigest: was.filesDigest,
@@ -1076,6 +1207,7 @@ export class ServiceSupervisor {
     }
   }
   async stopHosts(signal: AbortSignal) {
+    this.discardDispatch();
     for (const { ctl, host } of this.startCtl.values()) if (host) ctl.abort();
     await Promise.allSettled([...this.starting.values()]);
     const results = await Promise.allSettled(
@@ -1180,6 +1312,7 @@ export class ServiceSupervisor {
    * suspension, a new generation or a machine stop never ends them (local agents spec, call 5).
    */
   async stopAll(opts: { includeHost: boolean; signal?: AbortSignal }): Promise<void> {
+    if (opts.includeHost) this.discardDispatch();
     const signal = opts.signal ?? AbortSignal.timeout(30_000);
     for (const { ctl, host } of this.startCtl.values())
       if (opts.includeHost || !host) ctl.abort(new Error("Device services were stopped"));
@@ -1339,84 +1472,49 @@ export class ServiceSupervisor {
       signal: AbortSignal;
       route?: ServiceNetworkRoute;
       admission?: ServiceAdmission;
-      timing?: ReceiptTiming;
+      launchSignal?: AbortSignal;
     },
   ): Promise<Uint8Array> {
-    const grant = opts.admission?.deadline && installDeadline(opts.admission.deadline, opts.timing);
+    const admissionSignal = opts.launchSignal
+      ? AbortSignal.any([opts.signal, opts.launchSignal])
+      : opts.signal;
     const conn = await this.connect(
       name,
       "request",
-      opts.signal,
+      admissionSignal,
       opts.admission,
-      grant,
       opts.route,
+      opts.launchSignal,
     );
     return this.exchange(name, conn, body, opts);
   }
-  async control(control: ServiceControlEnvelope, signal: AbortSignal, timing?: ReceiptTiming) {
-    const tree =
-      control.kind === "stopTree"
-        ? parseTreeStop({
-            service: control.service,
-            placementId: control.placementId,
-            treeId: control.treeId,
-          })
-        : control.work;
-    const grant =
-      control.kind === "refreshDeadline" ? installDeadline(control.deadline, timing) : undefined;
+  async control(control: ServiceControlEnvelope, signal: AbortSignal) {
+    const { kind, ...target } = control;
+    if (kind !== "stopTree") throw Error("Invalid service control");
+    const tree = parseTreeStop(target);
     const name = tree.service;
     return this.serialize(name, async () => {
       signal.throwIfAborted();
       const bucket = this.placements.read(name);
-      if (
-        control.kind === "stopTree" &&
-        (bucket?.retired === tree.placementId || this.placements.fence(tree))
-      )
-        return tree;
+      if (bucket?.retired === tree.placementId || this.placements.fence(tree)) return tree;
       const r = this.running.get(name);
       if (!bucket || bucket.placementId !== tree.placementId)
         throw Error("Unverified service placement");
-      if (control.kind === "stopTree") {
-        if (!r && !bucket.pending.includes(tree.treeId)) {
-          // Only the machine can admit a tree. This ID never crossed that boundary.
-          this.placements.settled(tree);
-          return tree;
-        }
-        if (this.placements.recover(tree)) return tree;
-        if (!r?.spec.host || r.stopping) throw Error("Host tree cleanup pending");
-        return this.sendTreeStop(r, tree, signal);
+      if (!r && !bucket.pending.includes(tree.treeId)) {
+        // Only the machine can admit a tree. This ID never crossed that boundary.
+        this.placements.settled(tree);
+        return tree;
       }
-      if (
-        !grant ||
-        !r?.spec.host ||
-        r.stopping ||
-        !this.hostHolds(name, r) ||
-        !bucket.pending.includes(tree.treeId) ||
-        bucket.stopping.includes(tree.treeId)
-      )
-        throw Error("No live tree");
-      const conn = await this.dial(r, signal);
-      try {
-        if (!this.hostHolds(name, r)) throw Error("Host authority withdrawn");
-        const message = { ...control, deadline: forwarded(grant) };
-        const data = await this.exchange(name, conn, encodeServiceControlEnvelope(message), {
-          signal,
-          timeoutMs: 30000,
-        });
-        return parseRefreshAck(JSON.parse(Buffer.from(data).toString("utf8")), {
-          work: tree,
-          deadline: control.deadline,
-        });
-      } finally {
-        conn.destroy();
-      }
+      if (this.placements.recover(tree)) return tree;
+      if (!r?.spec.host || r.stopping) throw Error("Host tree cleanup pending");
+      return this.sendTreeStop(r, tree, signal);
     });
   }
   private exchange(
     name: string,
     conn: Socket,
     body: Uint8Array,
-    opts: { signal: AbortSignal; timeoutMs: number },
+    opts: { signal: AbortSignal; timeoutMs: number; launchSignal?: AbortSignal },
   ): Promise<Uint8Array> {
     return new Promise<Uint8Array>((resolve, reject) => {
       const decoder = new ServiceMessageDecoder();
@@ -1456,6 +1554,7 @@ export class ServiceSupervisor {
       );
       try {
         opts.signal.throwIfAborted();
+        opts.launchSignal?.throwIfAborted();
         conn.write(encodeServiceMessage(body));
       } catch (error) {
         finish(error as Error);
@@ -1492,8 +1591,8 @@ export class ServiceSupervisor {
     kind: "request" | "stream",
     signal: AbortSignal,
     admission?: ServiceAdmission,
-    grant?: ReturnType<typeof installDeadline>,
     route?: ServiceNetworkRoute,
+    launchSignal?: AbortSignal,
   ): Promise<Socket> {
     signal.throwIfAborted();
     const open = async () => {
@@ -1532,11 +1631,11 @@ export class ServiceSupervisor {
         }
         if (route) throw error;
         if (code !== "ENOENT" && code !== "ECONNREFUSED") throw error;
-        conn = await this.dial(await this.revive(name, r), signal);
+        conn = await this.dial(await this.revive(name, r, signal), signal);
       }
       let cancelFirst: (() => void) | undefined;
       try {
-        // The dispatch fsync can outlast either the grant or the host binding.
+        // Recheck the connection and host binding after the dispatch fsync.
         if (admission) cancelFirst = this.placements.dispatch(admission);
         signal.throwIfAborted();
         if (route && (!r.scopes?.allows(route) || r.stopping || this.running.get(name) !== r))
@@ -1547,14 +1646,18 @@ export class ServiceSupervisor {
           (active?.spec.host && !this.hostHolds(name, active))
         )
           throw Error("Host authority withdrawn");
+        if (admission && !launchSignal)
+          throw Error("Missing live connection for service admission");
         const envelope =
           kind === "request"
             ? encodeServiceRequestEnvelope({
                 kind,
                 ...(route && { route }),
-                ...(admission && {
-                  admission: grant ? { ...admission, deadline: forwarded(grant) } : admission,
-                }),
+                ...(admission &&
+                  launchSignal && {
+                    admission,
+                    dispatchGeneration: this.publishGeneration(r.stateDir, launchSignal),
+                  }),
               })
             : Buffer.from(JSON.stringify({ kind }));
         const frame = encodeServiceMessage(envelope);
@@ -1610,6 +1713,7 @@ export class ServiceSupervisor {
      * against a digest or written.
      */
     o: {
+      launchSignal?: AbortSignal | undefined;
       hostBinding?: string | undefined;
       filesDigest?: string;
       storedCode?: boolean;
@@ -1748,6 +1852,7 @@ export class ServiceSupervisor {
     key: string,
     signal: AbortSignal,
     o: {
+      launchSignal?: AbortSignal | undefined;
       hostBinding?: string | undefined;
       filesDigest?: string;
       storedCode?: boolean;
@@ -1813,9 +1918,11 @@ export class ServiceSupervisor {
         if (!current) throw Error("Missing placement");
         env[DEVICE_SERVICE_PLACEMENT_ENV] = current.placementId;
       }
+      o.launchSignal?.throwIfAborted();
       proc = await launcher.launch(
         {
           name: spec.name,
+          ...(o.launchSignal && { launchSignal: o.launchSignal }),
           ...(spec.host && {
             hostLifecycle: {
               begin: (token: string) => {
@@ -1853,7 +1960,7 @@ export class ServiceSupervisor {
           tmpDir,
           ...(network && { network }),
         },
-        signal,
+        spec.host && o.launchSignal ? AbortSignal.any([signal, o.launchSignal]) : signal,
       );
     } catch (error) {
       events?.close();

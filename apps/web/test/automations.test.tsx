@@ -622,61 +622,108 @@ describe("/automations/[id]", () => {
 
   beforeEach(() => resetNavigation("/automations/s1"));
 
-  it("binds unattended access to the saved task revision and preserves the scope only on explicit renewal", async () => {
-    const base = `${ORG}/devices/d1`;
-    const grant = {
-      id: "old",
-      revision: 4,
-      taskId: "s1",
-      conversationId: null,
-      expiresAt: Date.now() + 3600000,
-      revokedAt: null,
-      scope: {
-        kinds: ["private-host"],
-        hosts: ["printer:443"],
-        directories: [],
-        services: [],
-        serviceScopes: {},
-        taskRevision: 3,
-      },
-    };
-    const api = {
-      ...routes({ deviceId: "d1" }),
-      ...ownerRoutes(base),
-      [`GET ${ORG}/devices`]: ok({
-        items: [
-          {
+  it.each(["new", "conversation", "conflict"])(
+    "binds unattended access to the saved %s task revision and edits its scope",
+    async (scenario) => {
+      const mode = scenario === "conflict" ? "new" : scenario;
+      let stale = false;
+      const base = `${ORG}/devices/d1`;
+      const grant = {
+        id: "old",
+        revision: 4,
+        taskId: "s1",
+        conversationId: null,
+        stopPending: false,
+        revokedAt: null,
+        scope: {
+          kinds: ["private-host"],
+          hosts: ["printer:443"],
+          directories: [],
+          services: [],
+          serviceScopes: {},
+          taskRevision: 3,
+        },
+      };
+      const api = {
+        ...routes({
+          mode,
+          deviceId: mode === "new" ? "d1" : null,
+          conversationId: mode === "conversation" ? "c1" : null,
+          deviceGrantRevision: 3,
+        }),
+        [`GET ${ORG}/conversations/c1/device`]: ok({
+          device: {
             id: "d1",
             name: "Laptop",
             ownerKind: "personal",
             provider: { declarations: { owner: true } },
           },
-        ],
-      }),
-      [`GET ${base}/delegations`]: ok({ delegations: [grant] }),
-      [`POST ${base}/delegations`]: ok({}),
-    };
-    const calls = stubApi(api);
-    await renderRouteWithCache("/automations/s1", api);
-    const user = userEvent.setup();
-    await user.click(await screen.findByRole("button", { name: en.owner.renew }));
-    const dialog = within(await screen.findByRole("dialog"));
-    await user.click(dialog.getByText(en.owner.preserve));
-    const submit = dialog.getByRole("button", { name: en.owner.grant });
-    await vi.waitFor(() => expect(submit.hasAttribute("disabled")).toBe(false));
-    await user.click(submit);
-    await vi.waitFor(() =>
-      expect(
-        bodyOf(calls.find((c) => c.method === "POST" && c.url.endsWith("/delegations"))),
-      ).toMatchObject({
-        taskId: "s1",
-        taskUpdatedAt: T,
-        expectedRevision: 4,
-        hosts: ["printer:443"],
-      }),
-    );
-    expect(calls.filter((c) => c.method === "POST")).toHaveLength(1);
-  });
+        }),
+        [`GET ${ORG}/conversations`]: ok({ conversations: [{ id: "c1", title: "Chat" }] }),
+        ...ownerRoutes(base),
+        [`GET ${ORG}/devices`]: ok({
+          items: [
+            {
+              id: "d1",
+              name: "Laptop",
+              ownerKind: "personal",
+              provider: { declarations: { owner: true } },
+            },
+          ],
+        }),
+        [`GET ${base}/delegations`]: () =>
+          json(200, { delegations: [stale ? { ...grant, revision: 5, revokedAt: T } : grant] }),
+        [`POST ${base}/delegations`]: () => {
+          stale = scenario === "conflict";
+          return stale
+            ? json(409, { error: { code: "conflict", message: "Changed" } })
+            : json(200, {});
+        },
+      };
+      const calls = stubApi(api);
+      await renderRouteWithCache("/automations/s1", api);
+      const user = userEvent.setup();
+      await user.click(await screen.findByRole("button", { name: en.owner.edit }));
+      const dialog = within(await screen.findByRole("dialog"));
+      expect(dialog.getByText("Daily report")).toBeTruthy();
+      expect(dialog.queryByText(/duration|renew|expires|\bs1\b|\bd1\b/i)).toBeNull();
+      await user.click(dialog.getByRole("button", { name: en.owner.details }));
+      await user.type(dialog.getByRole("textbox", { name: en.owner.directory }), "/srv/docs");
+      await user.click(dialog.getByText(en.owner.local));
+      const root = dialog.getByRole("textbox", { name: en.owner.root }) as HTMLInputElement;
+      expect(root.value).toBe("");
+      expect(root.placeholder).toBe("Default workspace");
+      expect(dialog.getByText(/Default workspace/)).toBeTruthy();
+      expect(dialog.queryByText(/workspace\/d1/)).toBeNull();
+      if (scenario === "conversation") await user.type(root, "~/project");
+      const submit = dialog.getByRole("button", { name: en.owner.grant });
+      await vi.waitFor(() => expect(submit.hasAttribute("disabled")).toBe(false));
+      await user.click(submit);
+      await vi.waitFor(() =>
+        expect(
+          bodyOf(calls.find((c) => c.method === "POST" && c.url.endsWith("/delegations"))),
+        ).toMatchObject({
+          taskId: "s1",
+          taskUpdatedAt: T,
+          expectedTaskRevision: 3,
+          serviceScopes: {
+            "local-agents.agents": {
+              roots: [scenario === "conversation" ? "~/project" : "~/.capybara/workspace/d1"],
+            },
+          },
+          directories: ["/srv/docs"],
+          expectedRevision: 4,
+          hosts: ["printer:443"],
+        }),
+      );
+      if (scenario === "conflict") {
+        expect(await screen.findByText(en.owner.stale)).toBeTruthy();
+        expect(await screen.findByText(en.owner.taskBlocked)).toBeTruthy();
+        expect(screen.queryByRole("dialog")).toBeNull();
+      }
+      expect(calls.filter((c) => c.method === "POST")).toHaveLength(1);
+    },
+  );
 
   it("renders the task, grants and run history from the cache with no browser read", async () => {
     const browser = expectNoFirstPaintFetch();

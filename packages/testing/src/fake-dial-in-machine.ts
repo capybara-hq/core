@@ -4,7 +4,6 @@ import {
   type DialInKernelFrame,
   parseDialInKernelFrame,
   parseHostServiceStop,
-  parseRefresh,
   parseTreeStop,
 } from "@capybara-hq/plugin-sdk";
 import { WebSocket } from "ws";
@@ -270,12 +269,6 @@ export function fakeHostServiceHandler(
       };
     };
     switch (b.op) {
-      case "refreshDeadline": {
-        const { work, deadline } = parseRefresh(b.args);
-        if ("service" in work && state.running.get(work.service)?.placementId !== work.placementId)
-          return { error: { kind: "gone", message: "Unknown placement" } };
-        return { work, lineageId: deadline.lineageId, revision: deadline.revision };
-      }
       case "stopTree": {
         const tree = parseTreeStop(b.args);
         if (state.running.get(tree.service)?.placementId !== tree.placementId)

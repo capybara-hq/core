@@ -33,7 +33,6 @@ export function declaredProvider(impl: DeviceProvider): DeviceProvider {
     Object.defineProperty(snapshot, "dialIn", { value: impl.dialIn, enumerable: true });
   for (const key of [
     ...REQUIRED_FUNCTIONS,
-    "refreshDeadline",
     "stopTree",
     "lowerCeiling",
     "list",
@@ -72,7 +71,6 @@ export function checkDeviceProvider(
   }
   if (checked.declarations.owner) {
     if (!checked.lowerCeiling) need("lowerCeiling");
-    if (!checked.refreshDeadline) need("refreshDeadline");
   }
   if (checked.declarations.hostServices && !checked.stopTree) need("stopTree");
   const handler = checked.dialIn as unknown as Record<string, unknown> | null | undefined;

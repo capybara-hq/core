@@ -58,7 +58,6 @@ export const managedCapabilities = {
     };
   },
   async lowerCeiling() {},
-  async refreshDeadline() {},
 };
 export const MANAGED_GENERATION = 1700000000000;
 export const MANAGED_PROVIDER = "@managed-consumer-test";
@@ -97,21 +96,12 @@ export async function enrollManagedOwner(
     .execute();
   return {
     workspace: `${report.home}/.capybara/workspace/${deviceId}`,
-    async confirmDelegation(req: OwnerHttp, conversationId: string) {
-      const grant = await req({
-        method: "POST",
-        url: `/api/v1/orgs/${orgId}/devices/${deviceId}/delegations`,
-        payload: {
-          machineId,
-          epoch,
-          ceilingRevision: consent.revision,
-          conversationId,
-          expectedRevision: 0,
-          kinds: [],
-          expiresAt: Date.now() + 3_600_000,
-        },
-      });
-      expect(grant.statusCode).toBe(201);
+    deviceGrant: {
+      machineId,
+      epoch,
+      ceilingRevision: consent.revision,
+      expectedRevision: 0,
+      scope: { kinds: [], directories: [], hosts: [], services: [], serviceScopes: {} },
     },
   };
 }
@@ -584,9 +574,9 @@ export async function managedTaskFixture(opts: {
   const http: OwnerHttp = (o) => req(o);
   return {
     req: http,
-    async confirmDelegation() {
+    deviceGrant() {
       if (!machine) throw new Error("Missing owner enrollment");
-      await machine.confirmDelegation(http, conversationId);
+      return machine.deviceGrant;
     },
     db,
     orgId,

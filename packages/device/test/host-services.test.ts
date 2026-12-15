@@ -1,5 +1,6 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
+import * as fs from "node:fs";
 import { readdirSync, readFileSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { createConnection } from "node:net";
@@ -16,6 +17,7 @@ import {
   DEVICE_SERVICE_WORKSPACE_ENV,
   deviceServiceFilesDigest,
   encodeServiceEventFrame,
+  SERVICE_DISPATCH_GENERATION_FILE,
   type ServiceAdmission,
 } from "@capybara-hq/plugin-sdk";
 import { afterEach, expect, it, vi } from "vitest";
@@ -47,7 +49,12 @@ import {
   serviceInstallRoot,
   serviceRoot,
 } from "../src/services/supervisor.js";
+import { macFixtureProcesses } from "./helpers/mac-fixture-processes.js";
 import { bytes, echoLauncher, text } from "./service-fixture.js";
+
+vi.mock("node:fs", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("node:fs")>()),
+}));
 
 const cleanups: (() => Promise<unknown>)[] = [];
 afterEach(async () => {
@@ -74,6 +81,7 @@ function deferred<T = void>() {
 
 async function fixture(
   o: {
+    warn?: (line: string) => void;
     verifyHostExit?: (service?: string) => boolean;
     hostLauncher?: ServiceLauncher;
     root?: string;
@@ -107,6 +115,7 @@ async function fixture(
     machineId: () => o.machineId,
     launcher: () => sandboxed.launcher,
     hostConsent: new HostConsent(consent),
+    ...(o.warn && { warn: o.warn }),
     ...(o.verifyHostExit && { verifyHostExit: o.verifyHostExit }),
     hostLauncher: () => o.hostLauncher ?? host.launcher,
     ...(o.installCache && { installCache: o.installCache }),
@@ -870,9 +879,11 @@ it.runIf(process.platform === "darwin")(
       entry,
       token: TOKEN_B,
     });
-    expect(sweepHostLeftovers(records)).toEqual([pid]);
+    // This host is a single detached process. Keep the actual token scan and both real PIDs.
+    const sessions = () => macFixtureProcesses(pid);
+    expect(sweepHostLeftovers(records, { sessions })).toEqual([pid]);
     await gone;
-    expect(sweepHostLeftovers(records)).toEqual([]);
+    expect(sweepHostLeftovers(records, { sessions })).toEqual([]);
     expect(readdirSync(records)).toEqual([]);
   },
 );
@@ -1571,8 +1582,8 @@ it.each(["withdraw", "stop", "dispose"])(
     expect(store.read(KEY)?.placementId).toBe("next");
   },
 );
-it.each(["expire", "retry", "short", "withdraw", "abort"])(
-  "rechecks grant and authority after dispatch fsync (%s)",
+it.each(["retry", "current", "withdraw", "abort", "disconnect"])(
+  "rechecks the connection and authority after dispatch fsync (%s)",
   async (mode) => {
     const f = await fixture({ watch: false });
     allow(f.consent);
@@ -1587,7 +1598,7 @@ it.each(["expire", "retry", "short", "withdraw", "abort"])(
     const frames: Uint8Array[] = [];
     const dial = vi
       .spyOn(f.supervisor as unknown as { dial(): Promise<unknown> }, "dial")
-      .mockResolvedValueOnce({
+      .mockResolvedValue({
         write(frame: Uint8Array) {
           frames.push(frame);
           throw Error("write attempted");
@@ -1595,73 +1606,100 @@ it.each(["expire", "retry", "short", "withdraw", "abort"])(
         destroy() {},
       });
     const original = Placements.prototype.dispatch;
-    let elapsed = 0;
-    const now = Date.now();
-    const wall = vi.spyOn(Date, "now").mockImplementation(() => now + elapsed);
-    const mono = vi.spyOn(performance, "now").mockImplementation(() => elapsed);
+    const connection = new AbortController();
     const dispatch = vi.spyOn(Placements.prototype, "dispatch").mockImplementationOnce(function (
       this: Placements,
       work,
     ) {
       const cancel = original.call(this, work);
-      elapsed = mode === "short" ? 30 : mode === "withdraw" || mode === "abort" ? 0 : 300;
+      if (mode === "disconnect") connection.abort(Error("disconnected"));
       if (mode === "withdraw") f.consent.set("hostServices", false);
       if (mode === "abort") ctl.abort(Error("aborted"));
       return cancel;
     });
+    const path = join(f.deviceDir, "svc-host", name, SERVICE_DISPATCH_GENERATION_FILE);
     try {
-      const sent = f.supervisor.request(name, bytes("x"), {
-        signal: ctl.signal,
-        timeoutMs: 5000,
-        timing: { receivedAt: 0, wallAt: now, transportBoundMs: 5000 },
-        admission: {
-          ...tree,
-          initiator: "agent",
-          agent: "claude",
-          mode: "auto",
-          modeDigest: "a".repeat(64),
-          orgId: "org",
-          accountId: "owner",
-          deviceId: "device",
-          conversationId: "conversation",
-          taskId: "task",
-          root: "~/project",
-          cwd: "~/project/work",
-          action: { kind: "launch", messageId: "m" },
-          deadline: {
-            lineageId: "lineage",
-            revision: 1,
-            expiresAt: now + 60000,
-            remainingMs: 5100,
+      const issue = (launchSignal: AbortSignal) =>
+        f.supervisor.request(name, bytes("x"), {
+          signal: ctl.signal,
+          timeoutMs: 5000,
+          launchSignal,
+          admission: {
+            ...tree,
+            initiator: "agent",
+            agent: "claude",
+            mode: "auto",
+            modeDigest: "a".repeat(64),
+            orgId: "org",
+            accountId: "owner",
+            deviceId: "device",
+            conversationId: "conversation",
+            taskId: "task",
+            root: "~/project",
+            cwd: "~/project/work",
+            action: { kind: "launch", messageId: "m" },
           },
-        },
-      });
-      await expect(sent).rejects.toThrow(
-        mode === "short"
-          ? /write attempted/
-          : mode === "abort"
-            ? /aborted/
+        });
+      await expect(issue(connection.signal)).rejects.toThrow(
+        mode === "abort"
+          ? /aborted/
+          : mode === "disconnect"
+            ? /disconnected/
             : mode === "withdraw"
               ? /withdrawn/
-              : /expired/,
+              : /write attempted/,
       );
       expect(dispatch).toHaveBeenCalledOnce();
+      if (mode === "disconnect") {
+        // Even a fresh socket cannot replay the exact tree that failed before its first write.
+        const next = new AbortController();
+        await expect(issue(next.signal)).rejects.toThrow("Tree is terminal");
+        expect(await f.supervisor.control({ kind: "stopTree", ...tree }, signal())).toEqual(tree);
+        await expect(issue(next.signal)).rejects.toThrow("Tree is terminal");
+        expect(dial).toHaveBeenCalledOnce();
+        expect(f.host.stopped).toBe(0);
+      }
+      if (mode === "current") {
+        const first = readFileSync(path, "utf8");
+        await expect(issue(connection.signal)).rejects.toThrow(/write attempted/);
+        expect(readFileSync(path, "utf8")).toBe(first);
+        const next = new AbortController();
+        await expect(issue(next.signal)).rejects.toThrow(/write attempted/);
+        const replacement = readFileSync(path, "utf8");
+        expect(replacement).not.toBe(first);
+        connection.abort();
+        expect(readFileSync(path, "utf8")).toBe(replacement);
+        await expect(issue(connection.signal)).rejects.toThrow();
+        expect(
+          frames.map(
+            (frame) => JSON.parse(Buffer.from(frame).subarray(4).toString()).dispatchGeneration,
+          ),
+        ).toEqual([first, first, replacement]);
+        // Restore the real control channel so shutdown can collect the exact tree receipt.
+        dial.mockRestore();
+        const stopped = f.supervisor.stopHosts(signal());
+        expect(() => readFileSync(path)).toThrow(/ENOENT/);
+        await stopped;
+        return;
+      }
     } finally {
-      wall.mockRestore();
-      mono.mockRestore();
       dispatch.mockRestore();
       dial.mockRestore();
     }
-    expect(frames).toHaveLength(mode === "short" ? 1 : 0);
-    if (mode === "short")
+    const ambiguous = mode === "retry";
+    expect(frames).toHaveLength(ambiguous ? 1 : 0);
+    if (ambiguous) {
       expect(
         JSON.parse(
           Buffer.from(frames[0] as Uint8Array)
             .subarray(4)
             .toString(),
-        ).admission.deadline.remainingMs,
-      ).toBe(70);
-    const ambiguous = mode === "short" || mode === "retry";
+        ).admission,
+      ).not.toHaveProperty("deadline");
+      expect(readFileSync(path, "utf8")).toMatch(/^[a-f0-9-]{36}$/);
+      connection.abort();
+    }
+    expect(() => readFileSync(path)).toThrow(/ENOENT/);
     expect(store.read(name)?.pending).toEqual(ambiguous ? [tree.treeId] : []);
     expect(store.read(name)?.stopped).toEqual(ambiguous ? [] : [tree.treeId]);
   },
@@ -1825,3 +1863,102 @@ it("rejects prior-boot placement replay and same-boot exit claims, including aft
   ).toMatchObject({ ok: true });
   expect(restarted.supervisor.debtExit("old", work)).toBe(false);
 });
+
+// The wire currently admits only local-agents. Exercise the publication boundary
+// directly to check that another host directory never borrows its marker file.
+function publisher(supervisor: ServiceSupervisor) {
+  const service = supervisor as unknown as {
+    publishGeneration(dir: string, signal: AbortSignal): string;
+  };
+  return service.publishGeneration.bind(service);
+}
+const markerPath = (dir: string) => join(dir, SERVICE_DISPATCH_GENERATION_FILE);
+
+it("publishes the same dispatch generation in both host directories and fences both on disconnect", async () => {
+  const f = await fixture({ watch: false });
+  allow(f.consent);
+  const publish = publisher(f.supervisor);
+  const dirs = [
+    join(f.deviceDir, "svc-host", KEY),
+    join(f.deviceDir, "svc-host", "other.agents"),
+  ] as const;
+  const first = new AbortController();
+  const next = new AbortController();
+  for (const name of [KEY, "other.agents"]) {
+    const ensure = hostEnsure();
+    ensure.spec.name = name;
+    expect(await serveServiceOp(f.supervisor, ensure, signal())).toMatchObject({ ok: true });
+  }
+  const markers = dirs.map(markerPath);
+  const ids = dirs.map((dir) => publish(dir, first.signal));
+  expect(new Set(ids).size).toBe(1);
+  expect(markers.map((path) => readFileSync(path, "utf8"))).toEqual(ids);
+  const id = publish(dirs[0], next.signal);
+  expect(() => publish(dirs[1], first.signal)).toThrow(/Superseded/);
+  first.abort();
+  expect(id).not.toBe(ids[0]);
+  expect(() => readFileSync(markerPath(dirs[1]))).toThrow(/ENOENT/);
+  expect(publish(dirs[1], next.signal)).toBe(id);
+  next.abort();
+  for (const path of markers) expect(() => readFileSync(path)).toThrow(/ENOENT/);
+  expect(f.host.stopped).toBe(0);
+});
+
+it("sweeps stale dispatch markers on startup without following service directory symlinks", async () => {
+  const f = await fixture({ watch: false });
+  const host = join(f.deviceDir, "svc-host");
+  const stale = join(host, KEY);
+  await mkdir(stale, { recursive: true });
+  await writeFile(markerPath(stale), "old");
+  await writeFile(markerPath(f.root), "outside");
+  await fs.promises.symlink(f.root, join(host, "outside.service"));
+  await fixture({ root: f.root, watch: false });
+  expect(() => readFileSync(markerPath(stale))).toThrow(/ENOENT/);
+  expect(readFileSync(markerPath(f.root), "utf8")).toBe("outside");
+});
+
+it.each(["rotate", "stop"])(
+  "tries atomic invalidation before stopping hosts when unlink and truncate fail (%s)",
+  async (mode) => {
+    const warn = vi.fn();
+    const f = await fixture({ watch: false, warn });
+    allow(f.consent);
+    expect(await serveServiceOp(f.supervisor, hostEnsure(), signal())).toMatchObject({ ok: true });
+    const dir = join(f.deviceDir, "svc-host", KEY);
+    const path = markerPath(dir);
+    const first = new AbortController();
+    const id = publisher(f.supervisor)(dir, first.signal);
+    const store = new Placements(f.deviceDir);
+    const tree = { service: KEY, placementId: "p", treeId: "held" };
+    store.reserve(tree);
+    const fail = () => {
+      throw Error("simulated filesystem failure");
+    };
+    const unlink = vi.spyOn(fs, "rmSync").mockImplementationOnce(fail);
+    const open = vi.spyOn(fs, "openSync").mockImplementationOnce(fail);
+    const rename = vi.spyOn(fs, "renameSync");
+    if (mode === "stop") rename.mockImplementationOnce(fail);
+    try {
+      first.abort();
+      expect(rename).toHaveBeenCalled();
+    } finally {
+      unlink.mockRestore();
+      open.mockRestore();
+      rename.mockRestore();
+    }
+    if (mode === "rotate") {
+      const replacement = readFileSync(path, "utf8");
+      expect(replacement).toMatch(/^[a-f0-9-]{36}$/);
+      expect(replacement).not.toBe(id);
+      expect(store.read(KEY)?.pending).toEqual([tree.treeId]);
+      expect(f.host.stopped).toBe(0);
+      expect(f.supervisor.status(KEY).state).toBe("running");
+    } else {
+      await vi.waitFor(() =>
+        expect(warn).toHaveBeenCalledWith(expect.stringMatching(/host services stopped/i)),
+      );
+      expect(f.host.stopped).toBe(1);
+      expect(store.read(KEY)?.stopped).toEqual([tree.treeId]);
+    }
+  },
+);

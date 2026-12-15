@@ -35,7 +35,7 @@ export async function invalidateDeviceGrant(
     .where("org_id", "=", orgId)
     .where("task_id", "=", taskId)
     .where("revoked_at", "is", null)
-    .returning(["id", "device_id"])
+    .returning(["id", "device_id", "revision", "scope"])
     .execute();
   for (const grant of revoked) {
     if (!outbox) throw new Error("Device grant invalidation is unavailable");
@@ -47,7 +47,13 @@ export async function invalidateDeviceGrant(
       actorAccountId,
       action: "device.delegation_revoked",
       target: grant.id,
-      detail: { taskId, deviceId: grant.device_id, reason: "task_changed" },
+      detail: {
+        taskId,
+        deviceId: grant.device_id,
+        revision: grant.revision,
+        scope: grant.scope,
+        reason: "task_changed",
+      },
     });
   }
   return revoked.length > 0;

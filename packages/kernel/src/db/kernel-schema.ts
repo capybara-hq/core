@@ -1562,8 +1562,6 @@ export interface DeviceDelegationsTable extends DeviceOwnerDecision {
   task_id: NullableText;
   scope: ColumnType<unknown, string, string>;
   starts_at: Ts;
-  expires_at: ColumnType<Date | null, Date | string, Date | string>;
-  reminded_revision: NullableCol<number>;
 }
 
 export interface DeviceOwnerConsentsTable extends DeviceOwnerDecision {
@@ -1611,7 +1609,6 @@ export interface DeviceWorkBindingsTable {
   tree_id: NullableText;
   required_scope: ColumnType<unknown, string, string>;
   revision: Generated<number>;
-  deadline: TsNullable;
   status:
     | "admitted"
     | "dispatching"
@@ -1620,7 +1617,6 @@ export interface DeviceWorkBindingsTable {
     | "running"
     | "stopping"
     | "stopped";
-  acked_revision: NullableCol<number>;
   stop_reason: NullableText;
   stopped_at: TsNullable;
   created_at: Ts;
@@ -1649,7 +1645,6 @@ export interface DeviceWorkDependenciesTable {
   authority_id: string;
   revision: number;
   required_scope: ColumnType<unknown, string, string>;
-  expires_at: TsNullable;
 }
 
 /**
@@ -1675,7 +1670,7 @@ export interface DevicePrivateHostsTable {
 
 /**
  * 0258: a directory outside the device's projects that one conversation tree may use until it
- * expires or is revoked. At most one live row per (root conversation, device, path).
+ * is revoked. At most one live row per (root conversation, device, path).
  */
 export interface ConversationDeviceDirectoriesTable {
   id: string;
@@ -1688,7 +1683,6 @@ export interface ConversationDeviceDirectoriesTable {
   /** The account that decided; null when no person did. */
   granted_by: ColumnType<string | null, string | null | undefined, string | null>;
   created_at: Ts;
-  expires_at: ColumnType<Date | null, Date | string, Date | string>;
   revoked_at: TsNullable;
 }
 

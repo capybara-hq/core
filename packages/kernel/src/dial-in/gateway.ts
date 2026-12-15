@@ -38,6 +38,7 @@ import { DialInAccess } from "./access.js";
 import { DeviceSettingsPush } from "./device-settings.js";
 import {
   cleanupBody,
+  dispatchTarget,
   type RequestFrame,
   storedResult,
   TRANSPORT_BOUND_MS,
@@ -358,18 +359,36 @@ class DeviceConnection {
   private receipt: ((frame: Extract<DialInMachineFrame, { type: "settled" }>) => void) | undefined;
   private readonly probes = new Map<string, { pong: () => void; cancel: () => void }>();
 
-  private async generation(cleanup: boolean) {
+  // Socket-local only. A new lease holder always rechecks persisted stop debt.
+  private draining = true;
+  private async generation(cleanup: boolean, body?: unknown) {
     if (this.state !== "holding") return undefined;
+    let target: ReturnType<typeof dispatchTarget>;
+    try {
+      target = dispatchTarget(body);
+    } catch {
+      // Malformed targets cannot authorize a request or a stream.
+      return undefined;
+    }
     const generation = await this.gw.machines.dispatchGeneration(
       this.identity,
       this.credential,
       cleanup,
+      this.draining,
+      target,
     );
-    return generation && (await this.ownsLease()) ? generation : undefined;
+    if (!generation || !(await this.ownsLease())) return;
+    if (!cleanup && !target.network && this.draining) {
+      this.draining = false;
+      // Clear the display hint without adding a yield between the lease check and send.
+      // The regular ping also refreshes it if this publication fails.
+      if (this.ready) void this.publishCapacity().catch(() => {});
+    }
+    return generation;
   }
 
-  private async current(cleanup: boolean) {
-    return (await this.generation(cleanup)) !== undefined;
+  private async current(cleanup: boolean, body?: unknown) {
+    return (await this.generation(cleanup, body)) !== undefined;
   }
 
   private async ownsLease() {
@@ -406,7 +425,7 @@ class DeviceConnection {
     });
   }
 
-  /** Detached v9 work is not a legacy admission gate. An unproven exit remains owed. */
+  /** Detached enrollment work is not a legacy admission gate. An unproven exit remains owed. */
   private async reconcileDebt(program: Extract<DialInMachineFrame, { type: "hello" }>["program"]) {
     const { debtOrigins, bootId, debtCommitment } = program;
     const cap = this.effectiveCap;
@@ -574,6 +593,7 @@ class DeviceConnection {
       JSON.stringify({
         connectionId: this.connectionId,
         maxFrameBytes: this.effectiveCap,
+        ...(this.draining && { draining: true }),
         ...(this.programRunId !== undefined && { programRunId: this.programRunId }),
       }),
       "PX",
@@ -605,12 +625,12 @@ class DeviceConnection {
 
   /** Opens a stream to the machine on this socket ({@link DialInStreams.openStream}). */
   async openStream(body: unknown, signal: AbortSignal): Promise<DeviceStream> {
-    const generation = await this.inOrg(() => this.generation(false));
+    const generation = await this.inOrg(() => this.generation(false, body));
     if (!this.serving || generation === undefined) throw new DeviceOfflineError(this.deviceId);
     return this.streams.openStream(
       body,
       signal,
-      async () => generation === (await this.inOrg(() => this.generation(false))),
+      async () => generation === (await this.inOrg(() => this.generation(false, body))),
     );
   }
 
@@ -779,7 +799,7 @@ class DeviceConnection {
           frame.program.debtCommitment !== undefined ||
           frame.program.debtOrigins !== undefined
         ) {
-          throw new Error("Settlement requires protocol 9");
+          throw new Error("Settlement requires protocol 10");
         }
       } catch (e) {
         this.gw.log.warn("device sent an invalid hello", {
@@ -950,7 +970,13 @@ class DeviceConnection {
     try {
       if (canSettleDebt) await this.reconcileDebt(hello.program);
       if (this.state !== "holding") return;
+      // A clean connection should never enter device-wide drain for a later single stop.
+      await this.current(false);
       await this.sendReady();
+      if (this.serving)
+        await this.whileHolding(() =>
+          this.gw.machines.oweConnectedStops(this.identity, this.connectionId),
+        );
       // Only now can a worker reach the provider and this socket. Pending
       // reductions continue to fence work in dispatchGeneration until acknowledged.
       if (consent && this.serving)
@@ -1308,7 +1334,10 @@ class DeviceConnection {
         this.probe(send, decision.queuedAt, cap);
         continue;
       }
-      if (send.type === "req" && !(await this.current(cleanupBody(send.body)).catch(() => false))) {
+      if (
+        send.type === "req" &&
+        !(await this.current(cleanupBody(send.body), send.body).catch(() => false))
+      ) {
         await this.store({ id: send.id }, "Machine is not ready for this request");
         continue;
       }
@@ -1331,7 +1360,7 @@ class DeviceConnection {
   }
 
   private probeKey(id: string): Buffer {
-    return Buffer.from(`cp9:${createHash("sha256").update(id, "utf8").digest("hex")}`, "ascii");
+    return Buffer.from(`cp10:${createHash("sha256").update(id, "utf8").digest("hex")}`, "ascii");
   }
 
   /** A delayed pong must never hold up the stop and cancellation lane. */
@@ -1341,7 +1370,8 @@ class DeviceConnection {
     const key = payload.toString("hex");
     const start = performance.now();
     const wall = Date.now();
-    const refuse = () => this.store({ id }, "Unable to establish a fresh device deadline; retry");
+    const refuse = () =>
+      this.store({ id }, "Unable to establish a fresh service network lease; retry");
     if (queuedAt === undefined || this.probes.size >= 32 || this.probes.has(key) || !this.serving) {
       void refuse();
       return;
@@ -1359,7 +1389,7 @@ class DeviceConnection {
     const dispatch = async () => {
       try {
         const clock = await transitClock(() => this.gw.redis.time());
-        const current = await this.current(false);
+        const current = await this.current(false, req.body);
         if (!this.probes.has(key)) return;
         const now = Date.now();
         const elapsed = performance.now() - start;
@@ -1667,6 +1697,7 @@ export class DialInGateway {
       | "challengeDebt"
       | "acceptDebt"
       | "oweConnectedReductions"
+      | "oweConnectedStops"
       | "dispatchGeneration"
       | "touch"
       | "oweProviderOffStops"

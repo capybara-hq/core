@@ -62,20 +62,32 @@ export const GrantScope = scopeFields.refine(
     s.services.every((k) => Object.hasOwn(s.serviceScopes, k)) &&
     JSON.stringify(s.serviceScopes).length <= 16384,
 );
+export const DeviceGrant = z.strictObject({
+  ...enrollment,
+  expectedRevision: revision,
+  scope: scopeFields.omit({ machineId: true, epoch: true, taskRevision: true }),
+});
 export const DelegationInput = z
   .strictObject({
     ...enrollment,
     expectedRevision: revision,
     conversationId: z.uuid().optional(),
+    profile: z.enum(["approve-for-me", "full-access"]).optional(),
+    expectedProfileRevision: revision.optional(),
+    consentScopeRevision: z.string().min(1).max(128).optional(),
     taskId: z.uuid().optional(),
     taskUpdatedAt: z.iso.datetime().optional(),
-    expiresAt: z.number().int().positive(),
+    expectedTaskRevision: revision.positive().optional(),
     ...scopeFields.omit({ machineId: true, epoch: true, taskRevision: true }).shape,
   })
   .refine(
     (x) =>
       Boolean(x.conversationId) !== Boolean(x.taskId) &&
-      Boolean(x.taskUpdatedAt) === Boolean(x.taskId),
+      Boolean(x.taskUpdatedAt) === Boolean(x.taskId) &&
+      Boolean(x.expectedTaskRevision) === Boolean(x.taskId) &&
+      Boolean(x.conversationId) === Boolean(x.profile) &&
+      Boolean(x.conversationId) === (x.expectedProfileRevision !== undefined) &&
+      (!x.taskId || x.consentScopeRevision === undefined),
   );
 export class DelegationInputDto extends createZodDto(DelegationInput, "DeviceDelegation") {}
 export class DelegationParamsDto extends createZodDto(
@@ -83,7 +95,10 @@ export class DelegationParamsDto extends createZodDto(
   "DelegationParams",
 ) {}
 export class RevisionDto extends createZodDto(
-  z.strictObject({ expectedRevision: revision.positive() }),
+  z.strictObject({
+    expectedRevision: revision.positive(),
+    expectedProfileRevision: revision.optional(),
+  }),
   "ExpectedGrantRevision",
 ) {}
 export class RetireDto extends createZodDto(

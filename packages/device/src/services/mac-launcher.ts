@@ -76,6 +76,7 @@ export function macServiceLauncher(o: MacServiceLauncherOptions): ServiceLaunche
       let tail = "";
       const request: MacWorkerRequest = {
         kind: "exec",
+        ...(req.launchSignal && { launchSignal: req.launchSignal }),
         deviceId: o.deviceId,
         tag,
         admitBeforeMs: Date.now() + 60_000,

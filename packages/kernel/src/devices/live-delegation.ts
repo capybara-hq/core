@@ -10,7 +10,6 @@ type DelegationTarget = DeviceOwner &
 export type LiveDelegation = DeviceOwner & {
   id: string;
   revision: number;
-  expiresAt: Date;
   conversationId?: string;
   taskId?: string;
   scope: z.infer<typeof GrantScope>;
@@ -97,15 +96,15 @@ export async function liveDelegation(
   if (!current) return;
   const row = await db
     .selectFrom("device_delegations")
-    .select(["id", "revision", "expires_at", "scope"])
+    .select(["id", "revision", "scope"])
     .where("org_id", "=", orgId)
     .where("device_id", "=", deviceId)
     .where("account_id", "=", accountId)
     .where(taskId ? "task_id" : "conversation_id", "=", taskId ?? conversationId ?? "")
     .where("revoked_at", "is", null)
+    // Dated rows from before cutover never authorize work, even before their old deadline.
+    .where(sql<boolean>`expires_at IS NULL`)
     .where("starts_at", "<=", sql<Date>`clock_timestamp()`)
-    .where("expires_at", ">", sql<Date>`clock_timestamp()`)
-    .$narrowType<{ expires_at: Date }>()
     .executeTakeFirst();
   if (!row) return;
   const parsed = GrantScope.safeParse(row.scope);
@@ -126,7 +125,6 @@ export async function liveDelegation(
     accountId,
     id: row.id,
     revision: row.revision,
-    expiresAt: row.expires_at,
     scope,
     ...(taskId && { taskId }),
     ...(conversationId && { conversationId }),

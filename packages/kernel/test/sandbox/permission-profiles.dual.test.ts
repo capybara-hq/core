@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { OperationRules } from "@capybara-hq/plugin-sdk";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
+import { sql } from "kysely";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { ConversationEvent } from "../../src/conversations/events.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
@@ -192,7 +193,11 @@ async function permissions(conv: string): Promise<PermissionsBody> {
 }
 
 /** Changes the profile through replica B's owner API (Full access with the displayed consent). */
-async function setProfile(conv: string, profile: Profile): Promise<PermissionsBody> {
+async function setProfile(
+  conv: string,
+  profile: Profile,
+  enrollment?: object,
+): Promise<PermissionsBody> {
   const view = await permissions(conv);
   const res = await ownerB({
     method: "PATCH",
@@ -200,6 +205,7 @@ async function setProfile(conv: string, profile: Profile): Promise<PermissionsBo
     payload: {
       profile,
       expectedRevision: view.revision,
+      ...(enrollment && { deviceGrant: { ...enrollment, expectedRevision: 0, scope: {} } }),
       ...(profile === "full-access" && view.scopeRevision !== null
         ? { consentScopeRevision: view.scopeRevision }
         : {}),
@@ -552,8 +558,197 @@ describe("a dial-in device's project outside its fixed workspace", () => {
     expect(added.statusCode, added.body).toBe(201);
     const conv = await conversation(deviceId, "app");
     expect((await permissions(conv)).profile).toBe("request-approval");
-    return { deviceId, machine, conv, enrollment };
+    return { deviceId, machine, conv, enrollment, credential };
   }
+
+  // Holding the grant lets us observe both real writers waiting in PostgreSQL before
+  // releasing the withdrawal. No request is mocked or sequenced by elapsed time.
+  async function blockedWriter(blocker: number, request: ReturnType<Req>) {
+    let response: Awaited<ReturnType<Req>> | undefined;
+    void request.then((r) => {
+      response = r;
+    });
+    return waitFor(
+      async () => {
+        if (response)
+          throw new Error(
+            `Writer finished before blocking: ${response.statusCode} ${response.body}`,
+          );
+        const { rows } = await sql<{ pid: number }>`
+        select pid from pg_stat_activity
+        where datname=current_database() and ${blocker} = any(pg_blocking_pids(pid))
+      `.execute(raw);
+        return rows[0]?.pid;
+      },
+      15000,
+      "the dependent database writer",
+    );
+  }
+
+  it.each(["profile off", "device revoke", "machine logout", "ceiling reduction"] as const)(
+    "rejects a concurrent auto scope edit and late retry after %s on another replica",
+    async (event) => {
+      const { deviceId, conv, enrollment, credential } = await homeProject(
+        `Race ${event}`,
+        true,
+        machineAnswer(new Map(), new Set([PROJECT])),
+      );
+      const url = `/api/v1/orgs/${orgId}/conversations/${conv}/permissions`;
+      const device = `/api/v1/orgs/${orgId}/devices/${deviceId}`;
+      const auto = (revision: number) =>
+        ownerA({
+          method: "PATCH",
+          url,
+          payload: {
+            profile: "approve-for-me",
+            expectedRevision: revision,
+            deviceGrant: {
+              ...enrollment,
+              expectedRevision: revision,
+              scope:
+                revision === 0
+                  ? { kinds: ["outside-sandbox"] }
+                  : { kinds: ["outside-sandbox", "directory"], directories: ["/extra"] },
+            },
+          },
+        });
+      const initial = await auto(0);
+      expect(initial.statusCode, initial.body).toBe(200);
+      const grants = () =>
+        db
+          .selectFrom("device_delegations")
+          .select(["id", "revision", "revoked_at"])
+          .where("org_id", "=", orgId)
+          .where("device_id", "=", deviceId)
+          .where("conversation_id", "=", conv);
+      const grant = await grants().executeTakeFirstOrThrow();
+      const profile = await permissions(conv);
+      expect(profile).toMatchObject({ profile: "approve-for-me", revision: 1 });
+      expect(grant.revision).toBe(1);
+      const withdraw = () => {
+        switch (event) {
+          case "profile off":
+            return ownerB({
+              method: "PATCH",
+              url,
+              payload: {
+                profile: "request-approval",
+                expectedRevision: profile.revision,
+                expectedGrantRevision: grant.revision,
+              },
+            });
+          case "device revoke":
+            return ownerB({
+              method: "DELETE",
+              url: `${device}/delegations/${grant.id}`,
+              payload: {
+                expectedRevision: grant.revision,
+                expectedProfileRevision: profile.revision,
+              },
+            });
+          case "machine logout":
+            return ownerB({
+              method: "POST",
+              url: "/api/v1/device/logout",
+              payload: { credential },
+            });
+          case "ceiling reduction":
+            return ownerB({
+              method: "POST",
+              url: `${device}/lower-ceiling`,
+              payload: { ...enrollment, outsideSandbox: false },
+            });
+        }
+      };
+      const writes = await db.transaction().execute(async (tx) => {
+        const { pid } = await tx
+          .selectFrom("device_delegations")
+          .select(sql<number>`pg_backend_pid()`.as("pid"))
+          .where("org_id", "=", orgId)
+          .where("id", "=", grant.id)
+          .forUpdate()
+          .executeTakeFirstOrThrow();
+        const withdrawal = withdraw();
+        const writer = await blockedWriter(pid, withdrawal);
+        const edit = auto(1);
+        await blockedWriter(writer, edit);
+        return [withdrawal, edit] as const;
+      });
+      const [withdrawn, stale] = await Promise.all(writes);
+      expect(withdrawn.statusCode, withdrawn.body).toBe(
+        event === "profile off" ? 200 : event === "ceiling reduction" ? 201 : 204,
+      );
+      expect(stale.statusCode, stale.body).toBe(409);
+      const late = await auto(1);
+      expect(late.statusCode, late.body).toBe(409);
+      expect(await grants().execute()).toEqual([
+        { id: grant.id, revision: 2, revoked_at: expect.any(Date) },
+      ]);
+      const state = await db
+        .selectFrom("conversations")
+        .select(["permission_revision", "permission_profile", "permission_consent"])
+        .where("org_id", "=", orgId)
+        .where("id", "=", conv)
+        .executeTakeFirstOrThrow();
+      expect(state).toEqual({
+        permission_revision: 2,
+        permission_profile: "request-approval",
+        permission_consent: null,
+      });
+    },
+  );
+
+  it("rejects an approval click on A after B has turned auto off", async () => {
+    const files = new Map<string, string>();
+    const { conv, enrollment } = await homeProject(
+      "Late approval",
+      false,
+      machineAnswer(files, new Set([PROJECT, "/extra"])),
+    );
+    const selected = await setProfile(conv, "approve-for-me", enrollment);
+    const path = "/extra/late.txt";
+    await postMessage(
+      ownerA,
+      orgId,
+      conv,
+      `tool:Write:${JSON.stringify({ file_path: path, content: "late" })}`,
+    );
+    const ask = await pendingAsk(conv);
+    const off = await ownerB({
+      method: "PATCH",
+      url: `/api/v1/orgs/${orgId}/conversations/${conv}/permissions`,
+      payload: {
+        profile: "request-approval",
+        expectedRevision: selected.revision,
+        expectedGrantRevision: 1,
+      },
+    });
+    expect(off.statusCode, off.body).toBe(200);
+    const click = await ownerA({
+      method: "POST",
+      url: `/api/v1/orgs/${orgId}/approvals/${ask.id}/decision`,
+      payload: { decision: "approve", scope: "once" },
+    });
+    expect(click.statusCode, click.body).toBe(409);
+    expect(click.json().error.code).toBe("approval.already_decided");
+    expect(files.has(path)).toBe(false);
+    expect(
+      await db
+        .selectFrom("permission_call_grants")
+        .select("id")
+        .where("org_id", "=", orgId)
+        .where("root_conversation_id", "=", conv)
+        .execute(),
+    ).toEqual([]);
+    expect(
+      await db
+        .selectFrom("conversation_device_directories")
+        .select("id")
+        .where("org_id", "=", orgId)
+        .where("root_conversation_id", "=", conv)
+        .execute(),
+    ).toEqual([]);
+  });
 
   /**
    * A project outside the workspace, read first in a restricted conversation. Whether the
@@ -631,25 +826,13 @@ describe("a dial-in device's project outside its fixed workspace", () => {
       [`${PROJECT}/README.md`, "hello app\n"],
       [`${NOTES}/todo.txt`, "buy milk\n"],
     ]);
-    const { machine, conv, enrollment, deviceId } = await homeProject(
+    const { machine, conv, enrollment } = await homeProject(
       `Laptop off ${profile}`,
       false,
       machineAnswer(files, new Set([PROJECT, NOTES])),
     );
     if (profile !== "request-approval") {
-      const granted = await ownerB({
-        method: "POST",
-        url: `/api/v1/orgs/${orgId}/devices/${deviceId}/delegations`,
-        payload: {
-          ...enrollment,
-          conversationId: conv,
-          expectedRevision: 0,
-          kinds: [],
-          expiresAt: Date.now() + 3600000,
-        },
-      });
-      expect(granted.statusCode, granted.body).toBe(201);
-      await setProfile(conv, profile);
+      await setProfile(conv, profile, enrollment);
     }
     const native = (op: string, path: string) =>
       machine.frames.filter(

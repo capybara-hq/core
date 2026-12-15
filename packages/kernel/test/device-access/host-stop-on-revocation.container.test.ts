@@ -4,6 +4,7 @@ import {
   DEVICE_CLOSE_PROVIDER_OFF,
   DEVICE_HOST_KEY_PREFIX,
   DeviceAccessError,
+  DialInAnswerTimeoutError,
   type MachineConsent,
   parseServiceAdmission,
   type ServiceAdmission,
@@ -29,11 +30,13 @@ import {
 } from "../../src/device-access/device-access.service.js";
 import { HostIntents, hostPlan } from "../../src/device-access/host-intents.js";
 import { HostPlacements } from "../../src/device-access/host-placements.js";
+import { LocalAdmissions } from "../../src/device-access/local-admissions.js";
 import { issuePersonHandle } from "../../src/device-access/person-handles.js";
 import { DevicesService } from "../../src/devices/devices.service.js";
 import { GrantRepair } from "../../src/devices/grant-repair.js";
-import { deviceLeaseKey } from "../../src/dial-in/keys.js";
+import { deviceLeaseKey, deviceResKey } from "../../src/dial-in/keys.js";
 import { DialInMachines } from "../../src/dial-in/machines.js";
+import { DialInRelay } from "../../src/dial-in/relay.js";
 import { OrgExtensionConfigs } from "../../src/extensions/org-config.js";
 import {
   ExtensionRevisionGrants,
@@ -551,13 +554,14 @@ describe("host services across a program restart", () => {
 });
 
 async function localStart(reply: (admission: ServiceAdmission) => unknown = () => ({ ok: true })) {
-  const m = await placed({ via: a });
+  const programRunId = randomUUID();
+  const m = await placed({ via: a, programRunId });
   const service = "local-agents.agents";
   const { deviceId, accountId, machineId } = m;
   setFakeHostConsent(deviceId, service, true);
   const handle = hostMachine(deviceId, machineId, EXT);
   const received: ServiceAdmission[] = [];
-  m.machine.onRequest(async (raw) => {
+  const respond = async (raw: unknown) => {
     const result = await handle(raw);
     const body = raw as { op: string; name: string; admission?: unknown };
     if (body.op !== "service.request" || body.name !== service || !(result as { ok?: boolean }).ok)
@@ -568,7 +572,13 @@ async function localStart(reply: (admission: ServiceAdmission) => unknown = () =
       ok: true,
       result: { body: Buffer.from(JSON.stringify(reply(admission))).toString("base64") },
     };
-  });
+  };
+  m.machine.onRequest(respond);
+  const reconnect = async () => {
+    await m.machine.close();
+    const machine = await connectToB(m, undefined, programRunId);
+    machine.onRequest(respond);
+  };
   const first = await session(a, m.login),
     second = await session(b, m.login);
   const url = `/api/v1/orgs/${orgId}/conversations`;
@@ -628,6 +638,7 @@ async function localStart(reply: (admission: ServiceAdmission) => unknown = () =
         ),
     );
   return {
+    reconnect,
     machineId,
     deviceId,
     accountId,
@@ -903,8 +914,204 @@ it("allows one settled tree_gone relaunch and closes the second refusal", async 
   expect(received[2]?.action).toMatchObject({ messageId: refused.messageId });
 });
 
+it("accepts a message during authorized dispatch and refuses it once the same tree is stopping", async () => {
+  const { first, second, decisions, pending, deviceId, machineId, conversationId, service, url } =
+    await localStart();
+  const machine = open.at(-1);
+  if (!machine) throw Error("Missing local agent machine");
+  // Hold the daemon's response so the first launch remains dispatching across both API calls.
+  const handle = hostMachine(deviceId, machineId, EXT);
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let launch: ServiceAdmission | undefined;
+  machine.onRequest(async (raw) => {
+    const result = await handle(raw);
+    const body = raw as { op: string; name: string; admission?: unknown };
+    if (body.op !== "service.request" || body.name !== service) return result;
+    launch = parseServiceAdmission(body.admission);
+    await gate;
+    return { ok: true, result: { body: Buffer.from('{"ok":true}').toString("base64") } };
+  });
+  const send = (text: string) =>
+    first({
+      method: "POST",
+      url: `${url}/${conversationId}/messages`,
+      payload: { text, clientMessageId: randomUUID() },
+    });
+  try {
+    const approved = await second({
+      method: "POST",
+      url: decisions,
+      payload: { intentId: pending.id, allow: true },
+    });
+    expect(approved.statusCode, approved.body).toBe(201);
+    const { treeId } = await waitFor(async () => launch ?? null, 30000, "pending launch receipt");
+    const accepted = await send("queued while dispatching");
+    expect(accepted.statusCode, accepted.body).toBe(202);
+    await db
+      .updateTable("device_work_bindings")
+      .set({ status: "stopping", stop_reason: "withdrawn" })
+      .where("org_id", "=", orgId)
+      .where("device_id", "=", deviceId)
+      .where("conversation_id", "=", conversationId)
+      .where("tree_id", "=", treeId)
+      .where("status", "=", "dispatching")
+      .returning("id")
+      .executeTakeFirstOrThrow();
+    const refused = await send("too late");
+    expect(refused.statusCode, refused.body).toBe(409);
+    expect(refused.json()).toMatchObject({ error: { code: "conversation.request_closed" } });
+    const messages = await db
+      .selectFrom("conversation_events")
+      .select(sql<string>`payload->>'text'`.as("text"))
+      .where("org_id", "=", orgId)
+      .where("conversation_id", "=", conversationId)
+      .where("type", "=", "external_user_message")
+      .orderBy("seq")
+      .execute();
+    expect(messages).toEqual([{ text: "hello" }, { text: "queued while dispatching" }]);
+  } finally {
+    release();
+  }
+});
+
+it("retains the answer claim when exact cancellation arrives after the host has given up", async () => {
+  const {
+    first,
+    second,
+    decisions,
+    pending,
+    delivered,
+    received,
+    conversationId,
+    url,
+    deviceId,
+    machineId,
+    messageId,
+  } = await localStart();
+  const machine = open.at(-1);
+  if (!machine) throw Error("Missing machine");
+  const approved = await second({
+    method: "POST",
+    url: decisions,
+    payload: { intentId: pending.id, allow: true },
+  });
+  expect(approved.statusCode).toBe(201);
+  await waitFor(() => delivered(1), 30000, "first launch");
+  const treeId = received[0]?.treeId;
+  if (!treeId) throw Error("Missing tree");
+  const requestId = randomUUID();
+  const mirror = a.app.get(ExternalConversationsService);
+  await withOrgScope(orgId, () =>
+    mirror.appendExternal(
+      "local-agents",
+      {
+        orgId,
+        conversationId,
+        events: [
+          {
+            type: "external_request",
+            payload: {
+              treeId,
+              turnId: messageId,
+              requestId,
+              title: "Continue?",
+              options: [
+                { id: "yes", label: { en: "Yes", zh: "是" }, answer: { decision: "allow" } },
+              ],
+            },
+          },
+        ],
+      },
+      () => {},
+    ),
+  );
+
+  const host = new AbortController();
+  const relay = b.app.get(DialInRelay);
+  const request = relay.request.bind(relay);
+  const dispatch = vi.spyOn(relay, "request").mockImplementation((id, body, opts) => {
+    const a = (body as { admission?: ServiceAdmission })?.admission;
+    if (id !== deviceId || a?.action.kind !== "answer") return request(id, body, opts);
+    return request(id, body, {
+      ...opts,
+      signal: AbortSignal.any([host.signal, ...(opts.signal ? [opts.signal] : [])]),
+    });
+  });
+  const finish = vi.spyOn(b.app.get(LocalAdmissions), "finish");
+  const handle = hostMachine(deviceId, machineId, EXT);
+  let attempts = 0;
+  const before = machine.cancels.length;
+  machine.onRequest(async (raw) => {
+    const a = (raw as { admission?: ServiceAdmission })?.admission;
+    if (a?.action.kind !== "answer") return handle(raw);
+    attempts++;
+    // Expire the host wait only once the machine has actually taken the request.
+    host.abort(new DialInAnswerTimeoutError(10000));
+    await waitFor(async () => machine.cancels.length > before, 10000, "host cancelled its wait");
+    return {
+      ok: false,
+      error: { kind: "answer_not_sent", message: "The answer was cancelled before dispatch." },
+    };
+  });
+  try {
+    const r = await first({
+      method: "POST",
+      url: `${url}/${conversationId}/external-requests/${requestId}`,
+      payload: { optionId: "yes" },
+    });
+    expect(r.statusCode, r.body).toBe(202);
+    expect(r.json()).toMatchObject({ held: false });
+    const index = await waitFor(
+      async () => {
+        const n = finish.mock.calls.findIndex(
+          ([p]) => p.admission.action.kind === "answer" && p.admission.treeId === treeId,
+        );
+        return n < 0 ? null : n;
+      },
+      10000,
+      "answer settlement",
+    );
+    await finish.mock.results[index]?.value;
+    expect(finish.mock.calls[index]?.[2]).toBe(false);
+    const stored = await waitFor(
+      async () => {
+        const id = machine.cancels[before];
+        return id ? redis.get(deviceResKey(id)) : null;
+      },
+      10000,
+      "gateway received the late cancellation",
+    );
+    expect(JSON.parse(stored).body).toEqual({
+      ok: false,
+      error: { kind: "answer_not_sent", message: "The answer was cancelled before dispatch." },
+    });
+    const row = await db
+      .selectFrom("device_host_decisions")
+      .select(["id", "dispatched_at"])
+      .where("org_id", "=", orgId)
+      .where("request_id", "=", requestId)
+      .executeTakeFirstOrThrow();
+    expect(row.dispatched_at).toBeInstanceOf(Date);
+    await withOrgScope(orgId, () =>
+      mirror.deliver(
+        { orgId, conversationId, call: "answer", requestId, optionId: "yes", decisionId: row.id },
+        true,
+        AbortSignal.timeout(10000),
+      ),
+    );
+    expect(attempts).toBe(1);
+  } finally {
+    dispatch.mockRestore();
+    finish.mockRestore();
+  }
+});
+
 it("delivers the owner's exact local launch and answer across replicas and fences stale mode confirmations", async () => {
   const {
+    reconnect,
     deviceId,
     accountId,
     service,
@@ -1048,7 +1255,7 @@ it("delivers the owner's exact local launch and answer across replicas and fence
               requestId,
               title: "Continue?",
               options: [
-                { id: "allow", label: { en: "Allow", zh: "允许" }, answer: { decision: "deny" } },
+                { id: "allow", label: { en: "Allow", zh: "允许" }, answer: { decision: "allow" } },
               ],
             },
           },
@@ -1069,13 +1276,58 @@ it("delivers the owner's exact local launch and answer across replicas and fence
       url: `${url}/${conversationId}/external-requests/${requestId}`,
       payload: { optionId: "allow" },
     });
+  const debt = randomUUID();
+  await sql`insert into capybara.device_work_bindings
+    (id,org_id,device_id,account_id,instance_id,machine_id,epoch,tag,required_scope,status)
+    select ${debt},org_id,device_id,account_id,'test-instance',id,'test-epoch','pending-tag','{}','stopping'
+    from capybara.device_machines where org_id=${orgId} and device_id=${deviceId} and revoked_at is null`.execute(
+    raw,
+  );
+  await reconnect();
   const results = await Promise.all([answer(first), answer(second)]);
+  expect(results.find((r) => r.statusCode === 202)?.json()).toMatchObject({ held: true });
   expect(results.map((r) => r.statusCode).sort()).toEqual([202, 409]);
+  await waitFor(
+    async () =>
+      db
+        .selectFrom("outbox")
+        .select("job_id")
+        .where("org_id", "=", orgId)
+        .where("job_id", "like", `ext-answer-${conversationId}-${requestId}-held-%`)
+        .executeTakeFirst(),
+    10000,
+    "answer held during the reconnect drain",
+  );
+  expect(received).toHaveLength(2);
+  const decision = await db
+    .selectFrom("device_host_decisions")
+    .select(["id", "dispatched_at"])
+    .where("org_id", "=", orgId)
+    .where("request_id", "=", requestId)
+    .executeTakeFirstOrThrow();
+  expect(decision.dispatched_at).toBeNull();
+  await sql`update capybara.device_work_bindings set status='stopped',stopped_at=now()
+    where org_id=${orgId} and id=${debt}`.execute(raw);
   await waitFor(async () => received.length === 3, 30000, "one sealed-tree answer");
   expect(received[2]).toMatchObject({
     treeId,
-    action: { kind: "answer", requestId, decision: "deny", turnId: turn.action.messageId },
+    action: { kind: "answer", requestId, decision: "allow", turnId: turn.action.messageId },
   });
+  await withOrgScope(orgId, () =>
+    mirror.deliver(
+      {
+        orgId,
+        conversationId,
+        call: "answer",
+        requestId,
+        optionId: "allow",
+        decisionId: decision.id,
+      },
+      true,
+      AbortSignal.timeout(10000),
+    ),
+  );
+  expect(received).toHaveLength(3);
   const change = (via: typeof first) =>
     via({
       method: "POST",

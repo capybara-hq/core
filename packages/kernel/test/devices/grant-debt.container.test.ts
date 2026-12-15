@@ -14,6 +14,8 @@ import {
   snapshotDebt,
 } from "../../src/devices/debt-settlement.js";
 import { confirmTree, reserveTree } from "../../src/devices/grant-lifecycle.js";
+import { OwnerDecisions } from "../../src/devices/owner-decisions.service.js";
+import { OwnerLock } from "../../src/devices/owner-lock.js";
 import { DialInMachines } from "../../src/dial-in/machines.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { ceilingWritesOver } from "../helpers/identity.js";
@@ -136,7 +138,23 @@ VALUES (${randomUUID()},'o','a','d','one','one',0,'exec','input',${tag},'{"priva
     ).map((h) => h.id);
   const replay = (newMachineId: string = fresh.machineId) =>
     tx.run(() => completedDebt(db.db, { ...owner, machineId, newMachineId }));
-  return { db, bootId, begin, offer, loseKey, proof, commit, rows, ack, tag, pending, replay };
+  return {
+    db,
+    tx,
+    outbox,
+    ceilings,
+    bootId,
+    begin,
+    offer,
+    loseKey,
+    proof,
+    commit,
+    rows,
+    ack,
+    tag,
+    pending,
+    replay,
+  };
 }
 it("accepts only the signed ordered subset on the original boot, then confirms the last tag", () =>
   withOrgScope("o", async () => {
@@ -270,4 +288,49 @@ it("rechecks the locked origin if key loss is recorded after issuing an exact ch
     expect(await ack()).toBe(false);
     expect(await offer()).toBeUndefined();
     expect(await replay()).toBeUndefined();
+  }));
+
+it("rejects a stale retirement after exact proof without replacing the confirmed outcome", () =>
+  withOrgScope("o", async () => {
+    const { db, tx, outbox, ceilings, begin, proof, commit, ack, replay, tag } = await logout();
+    const owners = new OwnerLock(
+      {} as never,
+      db,
+      tx,
+      { lockAndAuthorize: async () => {} } as never,
+      ceilings,
+    );
+    const decisions = new OwnerDecisions(
+      db,
+      tx,
+      owners,
+      ceilings,
+      outbox,
+      {} as never,
+      {} as never,
+    );
+    const { retirement } = await decisions.list(owner);
+    if (!retirement) throw Error("Missing retirement");
+    expect(retirement.machineId).toBe(machineId);
+    const snapshot = await begin();
+    expect(await commit(snapshot, proof(snapshot))).toBe(true);
+    expect(await ack()).toBe(true);
+    await expect(decisions.retire(owner, retirement)).rejects.toMatchObject({ code: "conflict" });
+    expect(await replay()).toMatchObject({ type: "debt.complete", machineId });
+    expect(
+      await db
+        .selectFrom("sandbox_operation_intents")
+        .select(["revoke_acknowledged", "owner_acknowledged_uncertain"])
+        .where("org_id", "=", "o")
+        .where("tag", "=", tag)
+        .executeTakeFirstOrThrow(),
+    ).toEqual({ revoke_acknowledged: true, owner_acknowledged_uncertain: false });
+    expect(
+      await db
+        .selectFrom("audit_events")
+        .select("id")
+        .where("org_id", "=", "o")
+        .where("action", "=", "device.old_work_retired")
+        .execute(),
+    ).toEqual([]);
   }));

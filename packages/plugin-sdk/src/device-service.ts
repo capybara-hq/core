@@ -59,7 +59,7 @@ import {
   type TargetLaunch,
 } from "./conversation-target.js";
 import { controlId, memberCount, strictRecord } from "./device-control-fields.js";
-import { type Deadline, parseDeadline, parseTreeStop, type TreeStop } from "./device-controls.js";
+import { parseTreeStop, type TreeStop } from "./device-controls.js";
 import { validateSandboxPathShape } from "./device-provider.js";
 import { parseServiceNetworkRoute, type ServiceNetworkRoute } from "./service-network.js";
 
@@ -242,13 +242,7 @@ export const DEVICE_SERVICE_MACH_CHROMIUM = "chromium";
 /** The largest message body, in bytes, either side may send on a service connection. */
 export const DEVICE_SERVICE_MAX_MESSAGE = 8 * 1024 * 1024;
 /** The kinds a connection's first message may name. */
-export const SERVICE_CONNECTION_KINDS = [
-  "request",
-  "stream",
-  "refreshDeadline",
-  "stopTree",
-  "network",
-] as const;
+export const SERVICE_CONNECTION_KINDS = ["request", "stream", "stopTree", "network"] as const;
 
 /** A service connection kind ({@link SERVICE_CONNECTION_KINDS}). */
 export type ServiceConnectionKind = (typeof SERVICE_CONNECTION_KINDS)[number];
@@ -423,8 +417,6 @@ export interface ServiceAdmission extends TreeStop, TargetLaunch {
   initiator: "person" | "agent";
   root: string;
   cwd: string;
-  /** Required on delegated trees even for person turns. Turns never extend the binding. */
-  deadline?: Deadline;
   /** In-place set-mode is reserved and refused. Fence the old tree and re-admit a new launch. */
   action:
     | { kind: "launch" | "turn" | "set-mode"; messageId: string }
@@ -497,7 +489,6 @@ export function parseServiceAdmission(value: unknown): ServiceAdmission {
       "modeDigest",
       "root",
       "cwd",
-      "deadline",
       "action",
     ],
     "admission",
@@ -507,8 +498,6 @@ export function parseServiceAdmission(value: unknown): ServiceAdmission {
     throw new TypeError("Invalid modeDigest");
   if (service !== "local-agents.agents") throw new TypeError("Unknown admission service");
   if (initiator !== "person" && initiator !== "agent") throw new TypeError("Unknown initiator");
-  if (initiator === "agent" && o.deadline === undefined)
-    throw new TypeError("Agent work requires a live deadline");
   if (initiator === "person" && o.taskId !== undefined)
     throw new TypeError("Person work cannot use an automation task");
   return Object.freeze({
@@ -524,19 +513,22 @@ export function parseServiceAdmission(value: unknown): ServiceAdmission {
     initiator,
     root: admissionPath(o.root),
     cwd: admissionPath(o.cwd),
-    ...(o.deadline !== undefined && { deadline: parseDeadline(o.deadline) }),
     action: admissionAction(o.action, initiator),
   });
 }
 
-/** One control on the service socket. Neither operation takes a plugin request body. */
-export type ServiceControlEnvelope =
-  | { kind: "refreshDeadline"; work: TreeStop; deadline: Deadline }
-  | ({ kind: "stopTree" } & TreeStop);
+/** A tree stop on the service socket carries no plugin request body. */
+export type ServiceControlEnvelope = { kind: "stopTree" } & TreeStop;
+
+/** Cooperative connection marker in the service state directory, not a security boundary. */
+export const SERVICE_DISPATCH_GENERATION_FILE = ".capybara-dispatch-generation";
 
 /** The first message on a request connection. */
 export interface ServiceRequestEnvelope {
   kind: "request";
+  /** Device-generated connection UUID. Required exactly when admission is present.
+   * Verify against the current device state at receipt and again before dispatch. */
+  dispatchGeneration?: string;
   admission?: ServiceAdmission;
   /** Only a matching live sandbox scope can serve this route. No fallback to shared state. */
   route?: ServiceNetworkRoute;
@@ -563,11 +555,24 @@ function onlyFields(value: Record<string, unknown>, fields: readonly string[]): 
 }
 
 function parseRequestEnvelope(value: unknown): ServiceRequestEnvelope {
-  const o = strictRecord(value, ["kind", "admission", "route"], "service request envelope");
+  const o = strictRecord(
+    value,
+    ["kind", "admission", "dispatchGeneration", "route"],
+    "service request envelope",
+  );
   if (o.kind !== "request" || (o.route !== undefined && o.admission !== undefined))
     throw new TypeError("Invalid service request envelope");
+  const generation = o.dispatchGeneration;
+  if (
+    o.admission === undefined
+      ? generation !== undefined
+      : typeof generation !== "string" ||
+        !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(generation)
+  )
+    throw new TypeError("Invalid admission dispatch generation");
   return {
     kind: "request",
+    ...(typeof generation === "string" && { dispatchGeneration: generation }),
     ...(o.route !== undefined && { route: parseServiceNetworkRoute(o.route) }),
     ...(o.admission !== undefined && { admission: parseServiceAdmission(o.admission) }),
   };
@@ -576,12 +581,10 @@ function parseRequestEnvelope(value: unknown): ServiceRequestEnvelope {
 function controlEnvelope(value: unknown): ServiceControlEnvelope {
   const { kind, ...fields } = strictRecord(
     value,
-    ["kind", "service", "placementId", "treeId", "work", "deadline"],
+    ["kind", "service", "placementId", "treeId"],
     "service control envelope",
   );
   if (kind === "stopTree") return { kind, ...parseTreeStop(fields) };
-  if (kind === "refreshDeadline" && Object.keys(fields).length === 2)
-    return { kind, work: parseTreeStop(fields.work), deadline: parseDeadline(fields.deadline) };
   throw new TypeError("Invalid service control envelope");
 }
 

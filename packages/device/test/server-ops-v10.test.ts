@@ -24,7 +24,7 @@ import {
   type MacOperationBackend,
 } from "../src/exec/mac-operation-backend.js";
 import { digest } from "../src/exec/operation-types.js";
-import { serveOperationV9 } from "../src/server-ops.js";
+import { serveOperationV10 } from "../src/server-ops.js";
 import { commandTag } from "./helpers/command-tag.js";
 
 const DEVICE = "device-1";
@@ -38,6 +38,7 @@ const rules = (over: Partial<OperationRules>): OperationRules => ({
 const exec = {
   command: "true",
   tag: commandTag("test"),
+  authoritySource: "auto" as const,
   actor: { accountId: "a", conversationId: "c" },
   timeoutMs: 1000,
   maxOutputBytes: 4096,
@@ -123,17 +124,17 @@ function logged() {
     : [];
 }
 function serve(op: KernelRequest["op"], args: Record<string, unknown>) {
-  return serveOperationV9(
+  return serveOperationV10(
     backend,
     { type: "req", id: "req", op, args, deadlineMs: 30000 },
     new AbortController().signal,
     { log },
   );
 }
-describe("protocol 9", () => {
-  it("refuses a protocol 8 or older hello with an update hint", () => {
-    expect(DEVICE_DIAL_IN_PROTOCOL).toBe("capybara-device/9");
-    for (const v of [7, 8]) {
+describe("protocol 10", () => {
+  it("refuses a protocol 9 or older hello with an update hint", () => {
+    expect(DEVICE_DIAL_IN_PROTOCOL).toBe("capybara-device/10");
+    for (const v of [7, 8, 9]) {
       const protocol = `capybara-device/${v}`;
       expect(
         outdatedMessage(

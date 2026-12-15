@@ -567,6 +567,9 @@ describe("a device provider switched off", () => {
       expect(await owed(m.deviceId)).toBe(true);
       expect((await m.machine.closed).code).toBe(DEVICE_CLOSE_PROVIDER_OFF);
     } finally {
+      // Restoring the fixture bypasses the catalog's re-enable guard. Wait until
+      // the last withdrawal page can no longer revoke the next test's consent.
+      await waitForWithdrawals();
       await enableExtensions(raw, orgId, PROVIDER);
     }
   });
@@ -634,6 +637,7 @@ describe("a device provider switched off", () => {
         expect.objectContaining({ stop_owed_at: null }),
       ]);
     } finally {
+      await waitForWithdrawals();
       await sql`UPDATE capybara.catalog_items SET owner_org_id = ${before.owner_org_id},
         shareable = ${before.shareable}, scope = ${before.scope} WHERE id = ${item}`.execute(raw);
       await sql`DELETE FROM capybara.catalog_item_scope_orgs WHERE item_id = ${item}`.execute(raw);

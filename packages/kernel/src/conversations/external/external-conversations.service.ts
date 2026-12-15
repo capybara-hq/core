@@ -20,6 +20,7 @@ import { sql } from "kysely";
 import type { ExternalRef } from "../../db/kernel-schema.js";
 import {
   closed,
+  currentTreeAuthority,
   currentTurn,
   decideAnswer,
   mirrorDecision,
@@ -38,6 +39,8 @@ import { ConversationDevices } from "../../devices/conversation-devices.js";
 import { DeviceProjectsService } from "../../devices/device-projects.service.js";
 import { DevicesModule } from "../../devices/devices.module.js";
 import { readEnrollment } from "../../devices/owner-consent.js";
+import { DialInRelayModule } from "../../dial-in/relay.module.js";
+import { DeviceTargets } from "../../dial-in/targets.js";
 import { ApiError } from "../../errors.js";
 import {
   CapabilityAvailability,
@@ -369,6 +372,7 @@ export class ExternalConversationsService {
     /** The owner's inbox item for each request (spec call 8). */
     @Inject(InboxItemsService)
     private readonly inbox: Pick<InboxItemsService, "post" | "resolveKernelItem">,
+    @Inject(DeviceTargets) private readonly targetsByDevice: DeviceTargets,
     @Inject(PermissionAuthorityLock) private readonly authority: PermissionAuthorityLock,
   ) {}
 
@@ -853,14 +857,13 @@ export class ExternalConversationsService {
       )
         throw closed();
       const active = await this.db
-        .selectFrom("device_work_bindings")
+        .selectFrom("device_work_bindings as b")
         .select([
           "id",
           "status",
-          "deadline",
-          "acked_revision",
           "revision",
-          sql<boolean>`deadline <= clock_timestamp()`.as("expired"),
+          currentTreeAuthority.as("authorized"),
+          sql<string>`b.required_scope->>'initiator'`.as("initiator"),
         ])
         .where("org_id", "=", orgId)
         .where("device_id", "=", live.device_id)
@@ -869,13 +872,9 @@ export class ExternalConversationsService {
         .where("service", "=", "local-agents.agents")
         .where("status", "!=", "stopped")
         .executeTakeFirst();
-      if (
-        active &&
-        (active.status === "stopping" ||
-          (active.deadline && (active.expired || active.acked_revision !== active.revision)))
-      )
-        throw closed();
-      if (active?.deadline) localAuthority = { bindingId: active.id, revision: active.revision };
+      if (active && (active.status === "stopping" || !active.authorized)) throw closed();
+      if (active?.initiator === "agent")
+        localAuthority = { bindingId: active.id, revision: active.revision };
       else {
         const person = await this.db
           .selectFrom("device_person_modes")
@@ -938,12 +937,16 @@ export class ExternalConversationsService {
     principal: Principal,
     requestId: string,
     optionId: string,
-  ): Promise<ConversationEvent> {
+  ): Promise<{ event: ConversationEvent; held: boolean }> {
     const accountId = decisionSessionAccountId(principal);
-    await this.writableExternal(orgId, conversationId, accountId);
+    const ext = await this.writableExternal(orgId, conversationId, accountId);
     const event = await this.answerIn(orgId, conversationId, accountId, requestId, optionId, "web");
     await this.eventLog.notify(conversationId, event.seq);
-    return event;
+    const held =
+      ext.extension === "local-agents" &&
+      !!ext.deviceId &&
+      (await this.targetsByDevice.deliveryHeld(ext.deviceId).catch(() => false));
+    return { event, held };
   }
 
   /** Channel ingress must reauthorize the bound identity before calling this denial-only path. */
@@ -1509,6 +1512,13 @@ export class ExternalConversationsService {
           : Math.max(EXTERNAL_CALL_TIMEOUT_MS, this.config.get().tools.timeoutMs),
       );
     } catch (err) {
+      if (
+        ext.extension === "local-agents" &&
+        d.call === "answer" &&
+        d.decisionId &&
+        (await this.holdUnsentAnswer(d))
+      )
+        return;
       if (localMessage) {
         const receipt = await this.localReceipt(d, localMessage);
         if (receipt === "approved" && !startedApproved) return;
@@ -1580,6 +1590,8 @@ export class ExternalConversationsService {
       await this.eventLog.publishChanged(d.conversationId, "external_state");
       return;
     }
+    if (ext.extension === "local-agents" && d.call === "answer" && d.decisionId)
+      await this.holdUnsentAnswer(d);
     if (localMessage) {
       // A target result is presentation, never proof of acceptance or a safe retry.
       const receipt = await this.localReceipt(d, localMessage);
@@ -1592,6 +1604,33 @@ export class ExternalConversationsService {
       }
     }
     if (d.call === "start" || d.call === "send") await this.markDelivered(d, seq);
+  }
+
+  /** Only the kernel's dispatch claim controls retries, never the target's result.
+   * Recheck the turn, owner and approval window on every delivery. */
+  @Transactional()
+  private async holdUnsentAnswer(d: ExternalCallJobData) {
+    const pending = await this.db
+      .selectFrom("device_host_decisions")
+      .select("id")
+      .where("org_id", "=", d.orgId)
+      .where("id", "=", d.decisionId ?? "")
+      .where("conversation_id", "=", d.conversationId)
+      .where("kind", "=", "request")
+      .where("request_id", "=", d.requestId ?? "")
+      .where("decision", "is not", null)
+      .where("closed_at", "is", null)
+      .where("dispatched_at", "is", null)
+      .where("expires_at", ">", sql<Date>`clock_timestamp()`)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!pending) return false;
+    const answerAttempt = (d.answerAttempt ?? 0) + 1;
+    await this.outbox.add({
+      ...externalCallJob({ ...d, answerAttempt }, `held-${answerAttempt}`),
+      runAt: new Date(Date.now() + Math.min(1000 * answerAttempt, 10000)),
+    });
+    return true;
   }
 
   private async localReceipt(d: ExternalCallJobData, messageId: string) {
@@ -2106,6 +2145,7 @@ const EXTERNAL_CALLS_QUEUE_MODULE = QueueModule.registerQueue(EXTERNAL_CALLS_QUE
 @Module({
   imports: [
     ExtensionsModule,
+    DialInRelayModule,
     PermissionCeilingWritesModule,
     CapabilityAvailabilityModule,
     EventLogModule,

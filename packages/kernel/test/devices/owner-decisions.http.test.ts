@@ -152,10 +152,10 @@ async function task(ownerId: string) {
     ...enrollment,
     taskId: row.id,
     taskUpdatedAt: row.updated_at.toISOString(),
+    expectedTaskRevision: row.device_grant_revision,
     expectedRevision: 0,
     kinds: ["private-host"],
     hosts: ["db.test:5432"],
-    expiresAt: Date.now() + 600000,
   };
 }
 it("requires the owner in the current org, including when the caller administers it", async () => {
@@ -202,36 +202,104 @@ it("a positive report grants nothing and a false ceiling cannot be raised", asyn
   expect(withdrawn.statusCode, withdrawn.body).toBe(204);
   expect((await post(consent)).statusCode).toBe(409);
 });
-it("omits revoked untimed history from the timed list", async () => {
-  const { taskId } = await task(accountId);
-  const id = randomUUID();
-  await sql`INSERT INTO capybara.device_delegations
-    (id,org_id,device_id,account_id,task_id,scope,decision,expires_at,revoked_at,revoked_reason)
-    VALUES (${id},${orgId},${deviceId},${accountId},${taskId},'{}','{}',NULL,now(),'owner')`.execute(
-    raw,
-  );
-  const response = await owner({ method: "GET", url: url("delegations") });
-  expect(response.statusCode, response.body).toBe(200);
-  expect(response.json().delegations).not.toContainEqual(expect.objectContaining({ id }));
-});
+it.each(["own", "foreign"])(
+  "lists a revoked historical grant with an owner-only title (%s)",
+  async (target) => {
+    const { taskId } = await task(target === "own" ? accountId : adminId);
+    const id = randomUUID();
+    await sql`INSERT INTO capybara.device_delegations
+    (id,org_id,device_id,account_id,task_id,scope,decision,revoked_at,revoked_reason)
+    VALUES (${id},${orgId},${deviceId},${accountId},${taskId},'{}','{}',now(),'owner')`.execute(
+      raw,
+    );
+    const response = await owner({ method: "GET", url: url("delegations") });
+    expect(response.statusCode, response.body).toBe(200);
+    expect(response.json().delegations).toContainEqual({
+      id,
+      taskId,
+      targetTitle: target === "own" ? "Check" : null,
+      conversationId: null,
+      profile: null,
+      profileRevision: null,
+      stopPending: false,
+      scope: {},
+      revision: 1,
+      revokedAt: expect.any(String),
+    });
+    expect(await liveDelegation(db, { orgId, deviceId, accountId, taskId })).toBeUndefined();
+  },
+);
 
-it("checks the task owner and revision and serializes competing renewals", async () => {
+it.each(["-1 hour", "1 hour"])(
+  "requires a new identity after a dated task grant (%s)",
+  async (age) => {
+    const payload = await task(accountId);
+    const post = (expectedRevision: number) =>
+      owner({ method: "POST", url: url("delegations"), payload: { ...payload, expectedRevision } });
+    const first = await post(0);
+    expect(first.statusCode, first.body).toBe(201);
+    const id = first.json().delegation.id;
+    await sql`UPDATE capybara.device_delegations SET starts_at=now()-interval '2 hours',expires_at=now()+${age}::interval WHERE org_id=${orgId} AND id=${id}`.execute(
+      raw,
+    );
+    const list = await owner({ method: "GET", url: url("delegations") });
+    expect(list.json().delegations).toContainEqual(
+      expect.objectContaining({ id, revision: 1, requiresConfirmation: true }),
+    );
+    expect((await post(0)).statusCode).toBe(409);
+    const replacement = await post(1);
+    expect(replacement.statusCode, replacement.body).toBe(201);
+    const next = replacement.json().delegation;
+    expect(next.id).not.toBe(id);
+    expect(
+      await liveDelegation(db, { orgId, deviceId, accountId, taskId: payload.taskId }),
+    ).toMatchObject({ id: next.id, revision: 2 });
+    expect(
+      await db
+        .selectFrom("device_delegations")
+        .select("revoked_reason")
+        .where("org_id", "=", orgId)
+        .where("id", "=", id)
+        .executeTakeFirstOrThrow(),
+    ).toEqual({ revoked_reason: "authority_changed" });
+  },
+);
+
+it("checks the task owner and revision and serializes competing scope changes", async () => {
   const post = (payload: object) => owner({ method: "POST", url: url("delegations"), payload });
   expect((await post(await task(adminId))).statusCode).toBe(404);
   const payload = await task(accountId);
   expect((await post({ ...payload, taskUpdatedAt: new Date(0).toISOString() })).statusCode).toBe(
     409,
   );
+  const taskView = await owner({
+    method: "GET",
+    url: `/api/v1/orgs/${orgId}/automations/${payload.taskId}`,
+  });
+  expect(taskView.json()).toMatchObject({ task: { deviceGrantRevision: 1 } });
+  expect((await post({ ...payload, expectedTaskRevision: 2 })).statusCode).toBe(409);
+  expect((await post({ ...payload, expiresAt: Date.now() + 600000 })).statusCode).toBe(400);
   const accepted = await post(payload);
   expect(accepted.statusCode, accepted.body).toBe(201);
   const {
     delegation: { id },
   } = accepted.json();
-  const renew = { ...payload, expectedRevision: 1, expiresAt: payload.expiresAt + 1000 };
-  const results = await Promise.all([post(renew), post(renew)]);
+  const other = await post(await task(accountId));
+  expect(other.statusCode, other.body).toBe(201);
+  expect(accepted.json().delegation).not.toHaveProperty("expiresAt");
+  await sql`UPDATE capybara.device_delegations SET starts_at=now()-interval '31 days' WHERE org_id=${orgId} AND id=${id}`.execute(
+    raw,
+  );
+  const target = { orgId, deviceId, accountId, taskId: payload.taskId };
+  expect(await liveDelegation(db, target)).toMatchObject({ id, revision: 1 });
+  const repeated = await post({ ...payload, expectedRevision: 1 });
+  expect(repeated.statusCode, repeated.body).toBe(201);
+  expect(repeated.json()).toEqual(accepted.json());
+  const edit = { ...payload, expectedRevision: 1, hosts: ["other.test:5432"] };
+  const results = await Promise.all([post(edit), post(edit)]);
   expect(results.map((r) => r.statusCode).sort()).toEqual([201, 409]);
   expect(results.find((r) => r.statusCode === 201)?.json()).toMatchObject({
-    delegation: { id, revision: 2 },
+    delegation: { id, revision: 2, scope: { hosts: edit.hosts } },
   });
   expect(
     (
@@ -242,44 +310,154 @@ it("checks the task owner and revision and serializes competing renewals", async
       })
     ).statusCode,
   ).toBe(204);
-  expect((await post({ ...renew, expectedRevision: 2 })).statusCode).toBe(409);
-  const regrant = await post({ ...renew, expectedRevision: 3 });
+  const events = await db
+    .selectFrom("audit_events")
+    .select(["action", "detail"])
+    .where("org_id", "=", orgId)
+    .where("target", "=", id)
+    .where("action", "like", "device.delegation_%")
+    .orderBy(sql`(detail->>'revision')::int`)
+    .execute();
+  expect(events.map((e) => e.action)).not.toContain("device.delegation_renewed");
+  expect(events.map((e) => e.action)).toEqual([
+    "device.delegation_granted",
+    "device.delegation_scope_changed",
+    "device.delegation_revoked",
+  ]);
+  expect(events.map((e) => e.detail)).toMatchObject([
+    { taskId: payload.taskId, revision: 1, reason: "owner" },
+    { taskId: payload.taskId, revision: 2, scope: { hosts: edit.hosts }, reason: "owner" },
+    { taskId: payload.taskId, revision: 3, scope: { hosts: edit.hosts }, reason: "owner" },
+  ]);
+  for (const event of events) expect(event.detail).not.toHaveProperty("expiresAt");
+  const after = await owner({ method: "GET", url: url("delegations") });
+  expect(after.json().delegations).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ id, revision: 3, revokedAt: expect.any(String) }),
+      expect.objectContaining({ id: other.json().delegation.id, revision: 1, revokedAt: null }),
+    ]),
+  );
+  expect((await post({ ...edit, expectedRevision: 2 })).statusCode).toBe(409);
+  const regrant = await post({ ...edit, expectedRevision: 3 });
   expect(regrant.statusCode, regrant.body).toBe(201);
   expect(regrant.json().delegation).toMatchObject({
     revision: 4,
     id: expect.not.stringMatching(id),
   });
 });
-it("invalidates an outstanding renewal when the conversation switches back to asking", async () => {
+it("invalidates a stale scope edit when the conversation switches back to asking", async () => {
   const conversationId = randomUUID();
   await sql`INSERT INTO capybara.conversations(id,org_id,account_id,agent_id,device_id,permission_profile)
  VALUES(${conversationId},${orgId},${accountId},${agentId},${deviceId},'approve-for-me')`.execute(
     raw,
   );
-  const grant = (expectedRevision: number) =>
+  const grant = (expectedRevision: number, expectedProfileRevision = expectedRevision) =>
     owner({
       method: "POST",
       url: url("delegations"),
       payload: {
         ...enrollment,
         conversationId,
+        profile: "approve-for-me",
+        expectedProfileRevision,
         expectedRevision,
         kinds: [],
-        expiresAt: Date.now() + 600000,
       },
     });
+  expect((await grant(0, 2)).statusCode).toBe(409);
   const prior = await grant(0);
   expect(prior.statusCode, prior.body).toBe(201);
+  const binding = randomUUID();
+  await db
+    .insertInto("device_work_bindings")
+    .values({
+      id: binding,
+      org_id: orgId,
+      device_id: deviceId,
+      account_id: accountId,
+      conversation_id: randomUUID(),
+      machine_id: machineId,
+      epoch,
+      instance_id: "i",
+      placement_id: randomUUID(),
+      service: "test.worker",
+      tree_id: randomUUID(),
+      required_scope: "{}",
+      status: "running",
+    })
+    .execute();
+  await db
+    .insertInto("device_work_dependencies")
+    .values({
+      org_id: orgId,
+      binding_id: binding,
+      authority_kind: "delegation",
+      authority_id: prior.json().delegation.id,
+      revision: 1,
+      required_scope: "{}",
+    })
+    .execute();
+  const pending = async () =>
+    (await owner({ method: "GET", url: url("delegations") }))
+      .json()
+      .delegations.find((d: { conversationId: string }) => d.conversationId === conversationId);
+  expect(await pending()).toMatchObject({ stopPending: false });
+  await db
+    .updateTable("device_machines")
+    .set({ consent_revision: 2 })
+    .where("org_id", "=", orgId)
+    .where("id", "=", machineId)
+    .execute();
   const patch = await owner({
     method: "PATCH",
     url: "/api/v1/orgs/" + orgId + "/conversations/" + conversationId + "/permissions",
-    payload: { profile: "request-approval", expectedRevision: 0 },
+    payload: {
+      profile: "request-approval",
+      expectedRevision: 1,
+      expectedGrantRevision: 1,
+    },
   });
+  await db
+    .updateTable("device_machines")
+    .set({ consent_revision: 1 })
+    .where("org_id", "=", orgId)
+    .where("id", "=", machineId)
+    .execute();
   expect(patch.statusCode, patch.body).toBe(200);
+  expect(await pending()).toMatchObject({ stopPending: true, revokedAt: expect.any(String) });
   expect((await grant(1)).statusCode).toBe(409);
-  const renewed = await grant(2);
-  expect(renewed.statusCode, renewed.body).toBe(201);
-  expect(renewed.json().delegation.id).not.toBe(prior.json().delegation.id);
+  const replacement = await grant(2);
+  expect(replacement.statusCode, replacement.body).toBe(201);
+  expect(replacement.json().delegation.id).not.toBe(prior.json().delegation.id);
+  expect(await pending()).toMatchObject({
+    stopPending: true,
+    revokedAt: null,
+    profileRevision: 3,
+    profile: expect.any(String),
+  });
+  await db
+    .updateTable("device_work_bindings")
+    .set({ status: "stopped", stopped_at: new Date() })
+    .where("org_id", "=", orgId)
+    .where("id", "=", binding)
+    .execute();
+  expect(await pending()).toMatchObject({ stopPending: false });
+  const revoke = (expectedProfileRevision: number) =>
+    owner({
+      method: "DELETE",
+      url: url(`delegations/${replacement.json().delegation.id}`),
+      payload: { expectedRevision: 3, expectedProfileRevision },
+    });
+  expect((await revoke(2)).statusCode).toBe(409);
+  expect((await revoke(3)).statusCode).toBe(204);
+  expect(
+    await db
+      .selectFrom("conversations")
+      .select(["permission_profile", "permission_revision"])
+      .where("org_id", "=", orgId)
+      .where("id", "=", conversationId)
+      .executeTakeFirst(),
+  ).toEqual({ permission_profile: "request-approval", permission_revision: 4 });
 });
 it("a real trial approval invalidates the device opt-in for the next unattended run", async () => {
   const payload = await task(accountId),
@@ -890,7 +1068,8 @@ it("retires the exact logged-out enrollment without touching replacement authori
         machine_id: old,
         epoch: oldEpoch,
         status: "stopping",
-        acked_revision: null,
+        revision: 1,
+        tag,
       }),
       expect.objectContaining({
         id: treeBinding,
@@ -950,8 +1129,8 @@ it("retires the exact logged-out enrollment without touching replacement authori
   await sql`INSERT INTO capybara.conversation_events(org_id,conversation_id,seq,type,payload) VALUES(${orgId},${rootConversationId},1,'device_paths',${JSON.stringify({ roots: { workspace } })}::jsonb)`.execute(
     raw,
   );
-  await sql`INSERT INTO capybara.conversation_device_directories(id,org_id,root_conversation_id,device_id,path,granted_by,expires_at)
-  VALUES(${randomUUID()},${orgId},${rootConversationId},${id},${pathAllowed},${accountId},now()+interval '1 hour')`.execute(
+  await sql`INSERT INTO capybara.conversation_device_directories(id,org_id,root_conversation_id,device_id,path,granted_by)
+  VALUES(${randomUUID()},${orgId},${rootConversationId},${id},${pathAllowed},${accountId})`.execute(
     raw,
   );
   const nextCommand = () =>
@@ -984,6 +1163,7 @@ it("retires the exact logged-out enrollment without touching replacement authori
       .where("operation_id", "=", operationId)
       .executeTakeFirstOrThrow();
     await bindExec(db, intent, rules, {
+      authoritySource: "once",
       grant: undefined,
       unattended: false,
       outside: false,
@@ -1164,7 +1344,6 @@ async function seedRetirementTrees() {
       decision: "{}",
       conversation_id: root,
       scope: "{}",
-      expires_at: sql<Date>`now()+interval '1 hour'`,
     })
     .execute();
   const trees = [

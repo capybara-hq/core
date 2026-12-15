@@ -5,13 +5,16 @@ import { connect } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ExecNetworkReport, ExecResult, OperationRules } from "@capybara-hq/plugin-sdk";
-import { afterAll, beforeAll, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, expect, it } from "vitest";
 import { discardSpareWorker } from "../src/exec/operation-worker.js";
 import { type FixedRules, fixedRules } from "../src/rules/fixed.js";
+import { scopeMacFixtureProcesses } from "./helpers/mac-fixture-processes.js";
 import { skipUnlessRequired } from "./helpers/require-os-sandbox.js";
 import { createRuntimeBackend } from "./helpers/runtime-backend.js";
 import { removeTempParent, testDeviceId } from "./mac-temp-parent.js";
 import { sealWorkspaceRuntime } from "./runtime-seal.js";
+
+if (process.platform === "darwin") beforeEach(scopeMacFixtureProcesses);
 
 const DEVICE_ID = testDeviceId("mac-open-network");
 

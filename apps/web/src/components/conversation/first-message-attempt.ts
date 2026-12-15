@@ -5,7 +5,6 @@ import {
   serializeFirstMessage,
 } from "../../lib/conversations";
 import type { PermissionProfile } from "../../lib/permissions";
-import type { GrantInput } from "../../lib/query/owner";
 import type { ComposerMessage } from "./ComposerBar";
 
 /**
@@ -24,7 +23,7 @@ import type { ComposerMessage } from "./ComposerBar";
 export type FirstMessageAttemptState = "sending" | "outcome-unknown" | "rejected" | "resolved";
 
 export interface FirstMessageAttempt {
-  grant?: GrantInput;
+  hasDeviceGrant: boolean;
   state: FirstMessageAttemptState;
   orgId: string;
   /** The agent the request names (null: a local agent, see `target`). */
@@ -54,11 +53,7 @@ export interface FirstMessageAttempt {
  * profile with its consent revision, model and effort (a local agent: model, effort and mode). The page knows these without the draft, so it can tell that
  * an unchanged-looking send would still be a new request.
  */
-export function firstMessageControls(
-  orgId: string,
-  r: FirstMessageRequest,
-  grant?: GrantInput,
-): string {
+export function firstMessageControls(orgId: string, r: FirstMessageRequest): string {
   if (isTargetRequest(r))
     return JSON.stringify([
       orgId,
@@ -80,7 +75,7 @@ export function firstMessageControls(
     r.project ?? null,
     r.permission.profile,
     r.permission.consentScopeRevision ?? null,
-    grant ?? null,
+    r.permission.deviceGrant ?? null,
   ]);
 }
 
@@ -89,11 +84,7 @@ export function firstMessageControls(
  * uploads, skill, device, project, profile with its consent revision, model and effort. Any change makes a new logical request with a new id; the
  * composer's narrower draft key is not the authority here.
  */
-export function firstMessageIntent(
-  orgId: string,
-  r: FirstMessageRequest,
-  grant?: GrantInput,
-): string {
+export function firstMessageIntent(orgId: string, r: FirstMessageRequest): string {
   if (isTargetRequest(r))
     return JSON.stringify([
       orgId,
@@ -121,7 +112,7 @@ export function firstMessageIntent(
     r.project ?? null,
     r.permission.profile,
     r.permission.consentScopeRevision ?? null,
-    grant ?? null,
+    r.permission.deviceGrant ?? null,
   ]);
 }
 
@@ -131,22 +122,21 @@ export function startFirstMessage(
   r: FirstMessageRequest,
   message: ComposerMessage,
   clientMessageId: string,
-  grant?: GrantInput,
 ): FirstMessageAttempt {
   return {
     state: "sending",
+    hasDeviceGrant: !isTargetRequest(r) && !!r.permission.deviceGrant,
     orgId,
     agentId: isTargetRequest(r) ? null : r.agentId,
     clientMessageId,
-    ...(grant && { grant }),
-    intentKey: firstMessageIntent(orgId, r, grant),
+    intentKey: firstMessageIntent(orgId, r),
     serializedBody: serializeFirstMessage(r, clientMessageId),
     hadUnknownOutcome: false,
     conflict: false,
     message: { ...message, clientMessageId },
     deviceId: r.deviceId ?? null,
     profile: isTargetRequest(r) ? null : r.permission.profile,
-    controlsKey: firstMessageControls(orgId, r, grant),
+    controlsKey: firstMessageControls(orgId, r),
   };
 }
 
@@ -186,12 +176,12 @@ export function settleFirstMessage(
 }
 
 /**
- * Kept for an explicit Retry original: an unknown outcome, a conflict, or any refusal after an
- * unknown outcome (the original may have committed). A definite refusal of an attempt that never
- * went unanswered created nothing and is dropped.
+ * Keep unknown outcomes for explicit recovery because the original may have committed.
+ * A rejected device grant needs a fresh review. Other conflicts retain Retry original.
  */
 export const isRecoverable = (a: FirstMessageAttempt): boolean =>
-  a.state === "outcome-unknown" || (a.state === "rejected" && (a.conflict || a.hadUnknownOutcome));
+  a.state === "outcome-unknown" ||
+  (a.state === "rejected" && ((a.conflict && !a.hasDeviceGrant) || a.hadUnknownOutcome));
 
 /** The latest recoverable attempt of this very request (an unchanged send retries it). */
 export function recoverableFor(

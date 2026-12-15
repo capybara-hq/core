@@ -515,7 +515,7 @@ const req = {
   tag,
   actor: { accountId: "a7", conversationId: "conv7", runId: "run7" },
   rules: { writeRoots: ["/workspace"], privateHosts: [], publicNetwork: "open" },
-  deadline: { lineageId: "l7", revision: 1, expiresAt: 2000000000000, remainingMs: 15100 },
+  authoritySource: "auto",
 };
 it.each([
   "success",

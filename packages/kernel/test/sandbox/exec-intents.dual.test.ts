@@ -7,6 +7,8 @@ import { BackgroundTaskStore } from "../../src/background/store.js";
 import { EventLog } from "../../src/conversations/event-log.js";
 import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
+import { liveDelegation } from "../../src/devices/live-delegation.js";
+import { withdrawAuthority } from "../../src/devices/withdraw-authority.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { XactLock } from "../../src/infra/database/xact-lock.js";
@@ -71,7 +73,7 @@ const invocation = (): OperationInvocation => ({
   ordinal: 0,
   deadlineMs: Date.now() + 60000,
 });
-function replica(pool: ReturnType<typeof createDb>) {
+function replica(pool: ReturnType<typeof createDb>, authoritySource?: "auto" | "once") {
   const log = createLogger("error"),
     host = new TransactionHost(pool, log),
     db = new KernelDb(pool, host);
@@ -83,7 +85,17 @@ function replica(pool: ReturnType<typeof createDb>) {
       const vector = await epochs.readLocked(subject);
       return {
         rules: { writeRoots: ["/work"], publicNetwork: "open", privateHosts: ["private.test"] },
-        owner: false,
+        owner: !!authoritySource,
+        workSource: {
+          authoritySource,
+          grant: authoritySource
+            ? await liveDelegation(db.db, { ...subject, accountId: "owner", runId: "run" })
+            : undefined,
+          unattended: false,
+          outside: false,
+          directories: [],
+          hosts: [],
+        },
         rootConversationId: "root",
         admitBeforeMs: Date.now() + 60000,
         profileRevision: required(vector.root),
@@ -144,7 +156,7 @@ beforeAll(async () => {
     insert into capybara.conversation_events(conversation_id,org_id,run_id,type,payload,seq) values ('root','org','run','tool_call_started','{"callId":"call"}',1);
     insert into capybara.device_instances(device_id,org_id,provider,created_at,handle,status) values ('device','org','fake',to_timestamp(0.001),'{"id":"original"}','running');
   `.execute(pool);
-  replicas.push(...pools.map(replica));
+  replicas.push(...pools.map((pool) => replica(pool)));
 });
 afterAll(async () => {
   await Promise.all(pools.map((p) => p.destroy()));
@@ -630,3 +642,123 @@ it("does not trust a stop receipt when enrollment changes inside the provider ca
     );
   }
 });
+
+it.each(["auto", "once", undefined] as const)(
+  "only forwards the admitted source %s on foreground and background launches",
+  async (authoritySource) => {
+    const { row } = await begin(a());
+    const capture = vi.fn<DeviceProvider["exec"]>(async () => {
+      throw new Error("captured");
+    });
+    const held = createHeldOperations(
+      { exec: capture, startBackground: capture } as unknown as DeviceProvider,
+      instance.handle,
+      signal,
+      async (_, __, invoke) =>
+        invoke(
+          {
+            tag: row.tag,
+            actor: ctx.actor,
+            rules: row.rules,
+            ...(authoritySource && { authoritySource }),
+          },
+          signal,
+        ),
+    );
+    const args = {
+      ...start,
+      signal,
+      authoritySource: authoritySource === "auto" ? "once" : "auto",
+      deadline: { revision: 99 },
+    };
+    await expect(held.exec(instance.handle, args)).rejects.toThrow("captured");
+    await expect(
+      held.backgroundStart(instance.handle, {
+        ...args,
+        taskId: "bt_abcdef",
+        outputPath: "/work/output",
+        retainUntilMs: 1234,
+      }),
+    ).rejects.toThrow("captured");
+    expect(capture).toHaveBeenCalledTimes(2);
+    for (const [, request] of capture.mock.calls) {
+      expect(request).toMatchObject({ tag: row.tag, timeoutMs: start.timeoutMs });
+      expect(request).not.toHaveProperty("deadline");
+      if (authoritySource) expect(request).toHaveProperty("authoritySource", authoritySource);
+      else expect(request).not.toHaveProperty("authoritySource");
+    }
+  },
+);
+
+it.each([
+  ["auto", false],
+  ["auto", true],
+  ["once", false],
+] as const)(
+  "a baseline %s command retains its exact authority across replica withdrawal (unknown=%s)",
+  async (source, unknownStart) => {
+    const pool = required(pools[0]);
+    const sender = replica(pool, source);
+    await sql`
+      insert into capybara.agents(id,org_id,owner_account_id,visibility,current_version) values('agent','org','owner','private',1);
+      update capybara.conversations set kind='chat',agent_id='agent',external=null,device_id='device',permission_profile='approve-for-me' where id='root';
+      insert into capybara.device_machines(id,org_id,device_id,account_id,credential_hash,name,os,arch,consent,consent_revision)
+      values('11000000-0000-4000-8000-000000000001','org','device','owner','credential','Local','linux','arm64',
+      '{"epoch":"test","revision":1,"outsideSandbox":false,"hostServices":false}',1);
+      insert into capybara.device_delegations(id,org_id,device_id,account_id,conversation_id,scope,decision)
+      values('grant','org','device','owner','root','{"machineId":"11000000-0000-4000-8000-000000000001","epoch":"test"}','{}');
+      `.execute(pool);
+    try {
+      const i = invocation();
+      const { row, authoritySource } = await begin(sender, start, i);
+      expect(authoritySource).toBe(source);
+      const dependencies = await sender.db
+        .selectFrom("device_work_dependencies")
+        .select(["authority_kind", "authority_id"])
+        .where("org_id", "=", "org")
+        .execute();
+      expect(dependencies).toEqual(
+        source === "auto" ? [{ authority_kind: "delegation", authority_id: "grant" }] : [],
+      );
+      await sender.intents.checkCommandDispatch(ctx, i, row, source, signal);
+      if (source === "auto" && !unknownStart) {
+        const second = required(pools[1]);
+        await sql`update capybara.device_work_dependencies set revision=revision+1 where authority_id='grant'`.execute(
+          second,
+        );
+        await expect(
+          sender.intents.checkCommandDispatch(ctx, i, row, source, signal),
+        ).rejects.toThrow("binding changed");
+        await sql`update capybara.device_work_dependencies set revision=revision-1 where authority_id='grant'`.execute(
+          second,
+        );
+      }
+      if (unknownStart) await sender.intents.unknown(row);
+      const other = b();
+      await other.host.run(async () => {
+        await other.lock.acquire(subject, { kind: "write", level: "root" });
+        await withdrawAuthority(
+          other.db.db,
+          other.outbox,
+          { orgId: "org", rootConversationId: "root", autoOnly: true },
+          "owner",
+        );
+      });
+      const current = await other.intents.read(row.operation_id);
+      expect(current.state).toBe(source === "auto" ? "revoked" : "dispatching");
+      if (source === "auto") {
+        expect(current.revoke_acknowledged).toBe(false);
+        await expect(
+          sender.intents.checkCommandDispatch(ctx, i, row, source, signal),
+        ).rejects.toThrow();
+      } else await sender.intents.checkCommandDispatch(ctx, i, row, source, signal);
+    } finally {
+      await sql`
+        delete from capybara.device_delegations where id='grant';
+        delete from capybara.device_machines where credential_hash='credential';
+        update capybara.conversations set kind='external',agent_id=null,external='{}',device_id=null,permission_profile='request-approval' where id='root';
+        delete from capybara.agents where id='agent';
+      `.execute(pool);
+    }
+  },
+);

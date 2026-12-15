@@ -746,9 +746,11 @@ describe("the private-host ask and its outcomes", () => {
 });
 
 /** Give automatic profiles and unattended runs authority for a different private host. */
-async function delegate(
-  target: { conversationId: string } | { taskId: string; taskUpdatedAt: string },
-) {
+async function delegate(target: {
+  taskId: string;
+  taskUpdatedAt: string;
+  expectedTaskRevision: number;
+}) {
   const response = await s.req({
     method: "POST",
     url: `/api/v1/orgs/${orgId}/devices/${s.deviceId}/delegations`,
@@ -758,7 +760,6 @@ async function delegate(
       epoch: s.epoch,
       ceilingRevision: 1,
       expectedRevision: 0,
-      expiresAt: Date.now() + 3_600_000,
       kinds: ["private-host"],
       hosts: ["10.0.0.7"],
     },
@@ -767,7 +768,6 @@ async function delegate(
 }
 
 async function setProfile(profile: "approve-for-me" | "full-access") {
-  await delegate({ conversationId: s.conversationId });
   const url = `/api/v1/orgs/${orgId}/conversations/${s.conversationId}/permissions`;
   const view = (await s.req({ method: "GET", url })).json() as {
     revision: number;
@@ -779,6 +779,13 @@ async function setProfile(profile: "approve-for-me" | "full-access") {
     payload: {
       profile,
       expectedRevision: view.revision,
+      deviceGrant: {
+        machineId: s.machineId,
+        epoch: s.epoch,
+        ceilingRevision: 1,
+        expectedRevision: 0,
+        scope: { kinds: ["private-host"], hosts: ["10.0.0.7"] },
+      },
       ...(profile === "full-access" &&
         view.scopeRevision !== null && { consentScopeRevision: view.scopeRevision }),
     },
@@ -1081,10 +1088,14 @@ describe("sub-agents and unattended runs", () => {
     });
     const task = await db
       .selectFrom("automations")
-      .select("updated_at")
+      .select(["updated_at", "device_grant_revision"])
       .where("id", "=", taskId)
       .executeTakeFirstOrThrow();
-    await delegate({ taskId, taskUpdatedAt: task.updated_at.toISOString() });
+    await delegate({
+      taskId,
+      taskUpdatedAt: task.updated_at.toISOString(),
+      expectedTaskRevision: task.device_grant_revision,
+    });
     await store.insertRun(db, {
       id: taskRunId,
       taskId,

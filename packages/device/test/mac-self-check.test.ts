@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { mkdtemp, readdir, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, afterEach, beforeAll, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, expect, it } from "vitest";
 import { createRestrictedProof, macRestrictedSelfCheck } from "../src/exec/mac-self-check.js";
 import {
   discardSpareWorker,
@@ -12,7 +12,10 @@ import {
 } from "../src/exec/operation-worker.js";
 import { privateTempParentName } from "../src/exec/runtime-config.js";
 import { macUserTempDir } from "../src/exec/shared.js";
+import { scopeMacFixtureProcesses } from "./helpers/mac-fixture-processes.js";
 import { sealWorkspaceRuntime } from "./runtime-seal.js";
+
+if (process.platform === "darwin") beforeEach(scopeMacFixtureProcesses);
 
 // restricted workers launch only from a verified, sealed runtime closure (B-7)
 const workspace = { runtimeHash: "", cleanup: async () => {} };

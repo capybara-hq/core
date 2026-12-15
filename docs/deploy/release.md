@@ -127,14 +127,13 @@ acceptance ship as further rcs (`0.1.0-rc.1`, ...), and then everything is promo
   built), so the images of the round bake the round's plugins. Then the tag `v<version>` and its
   GitHub release.
 
-### Protocol 9 rollout
+### Protocol 10 rollout
 
-Publish the core SDK release candidate first. During the interval before the plugin pin
-refresh, development and production kernels can boot with a refused `device-provider@1`
-plugin. Check the super admin plugin inventory for `incompatible_extension_point` and the
-offered and accepted versions. Devices using that plugin are unavailable until the refresh.
-Publish the plugins together against that SDK, refresh the core pins and verify the provider
-is active and accepts sign-in. Release `capybara-device` last.
+**Do not deploy these images.** They still pin the protocol 9 provider `device-local` 0.1.0-rc.31. This release carries the protocol 10 SDK. Deploy only the following release that pins the matching protocol 10 providers.
+
+Publish `device-local` and `local-agents` together against the released SDK. Refresh the
+bootstrap pins, rehearse the drain on an isolated stack and schedule the
+[cutover](#device-provider-and-protocol-cutover). Release `capybara-device` last.
 
 ### One commit pins what core takes from `capybara-hq/plugins`
 
@@ -438,25 +437,34 @@ Publish both hashes in the release notes for operators who preseed them themselv
 
 ### Device provider and protocol cutover
 
-Schedule a maintenance window. Drain old jobs and commands, stop new work, fence old replicas
-and back up the deployment. The migration discards obsolete grants and pending decisions.
-Keep audit history and outstanding stops. Ask owners to reconfirm projects before use.
+Rehearse the drain on an isolated stack before the maintenance window. Stop new work,
+drain old jobs and commands, withdraw dated decisions and verify stops. Fence old replicas
+and back up the deployment. Preserve audit history and outstanding stop obligations.
+Ask owners to reconfirm projects and Auto mode scopes before use.
 
-1. Publish the cumulative SDK release candidate. Pin and test the matching providers, Browser
-   and local-agents together. Release the plugins, refresh the kernel bootstrap pins and deploy
-   the matching server. Verify the loaded `device-local` reports only major 9 in
-   `GET /api/v1/meta` under `protocols.device`.
-2. Release `@capybara-hq/device` **last**, immediately after the matching pins land.
-   Announce the connection gap. Protocol 8 programs, including rc.66, cannot connect to the
-   new provider. There is no fallback. Upgrade in place using the
+Replacing the binary does not stop protocol 9 processes. Protocol 10 refuses a protocol 9
+credential and asks for a new login. It neither resumes old launches nor takes over their
+deadline timers. Drain and stop the old program before replacement. Preserve the journal
+for orphan recovery. Treat any missing exit proof as an outstanding stop, even after a
+successful reinstall. Owner retirement records uncertainty and cannot certify a stop.
+
+1. Skip the SDK release images. Deploy the following release with matching provider,
+   Browser and local-agents pins. Verify the loaded `device-local` reports only major 10
+   in `GET /api/v1/meta` under `protocols.device`.
+2. Release `@capybara-hq/device` **last**, after the rehearsal and pin release.
+   Announce downtime for protocol 9 devices. They cannot reconnect to the new provider.
+   Reinstall the matching device program during the upgrade window using the
    [connected device instructions](README.md#connected-devices).
 3. Have the super admin review the pending local-agents revision on each deployment
    ([#1940](https://github.com/capybara-hq/core/issues/1940)). Each release changes the daemon
    files. Every new digest also needs fresh owner consent on **each device** in the owner's
    signed-in session, within the local host services limit. Include both steps in release notes.
-4. Verify owner login, project confirmation, delegated first host access, renewal, selective
-   revoke, offline expiry and reconnect. Check that expiry stops the dependent agent tree and
-   leaves the daemon running. Verify the browser retires an idle private session after
+4. Verify owner login, project confirmation, first host access and selective revocation.
+   Auto mode has no renewal or expiry. Disconnect a device and confirm running work
+   continues while new and queued launches stay blocked. Revoke while offline. Check
+   that the UI shows a pending stop until proof arrives. On reconnect, apply revocations,
+   stops and reductions before new work. Confirm the dependent tree stops and the daemon
+   remains running. Verify the browser retires an idle private session after
    30 minutes even when the host is remembered. Record the versions and results.
 
 ### The device package's bundled dependencies

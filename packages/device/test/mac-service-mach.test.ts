@@ -5,7 +5,7 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { ExecResult } from "@capybara-hq/plugin-sdk";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import {
   discardSpareWorker,
   MAC_SERVICE_CHROMIUM_MACH_NAMES,
@@ -13,6 +13,7 @@ import {
   startMacOperationWorker,
 } from "../src/exec/operation-worker.js";
 import { runtimeConfig } from "../src/exec/runtime-config.js";
+import { scopeMacFixtureProcesses } from "./helpers/mac-fixture-processes.js";
 import { removeTempParent, testDeviceId } from "./mac-temp-parent.js";
 import { sealWorkspaceRuntime } from "./runtime-seal.js";
 
@@ -140,6 +141,7 @@ describe("the rendered Seatbelt profile (every platform)", () => {
 });
 
 describe.runIf(darwin)("real Seatbelt: Chromium's Mach services", () => {
+  beforeEach(scopeMacFixtureProcesses);
   const workspace = { runtimeHash: "", cleanup: async () => {} };
   let root = "";
   beforeAll(async () => {

@@ -49,7 +49,7 @@ const cred = {
   orgId: "o",
   deviceId: "e1",
   dir: "/w",
-  protocol: 9,
+  protocol: 10,
   reconnectGraceSeconds: 120,
   maxFrameBytes: 16 * 1024 * 1024,
 };
@@ -66,9 +66,9 @@ const stagedParts = (calls: string[] = []) =>
   }) as unknown as StagedDevice;
 
 describe("start: the credential", () => {
-  it("a credential of protocol 7 or older is refused, reading nothing of the old format", async () => {
+  it("a credential of protocol 9, 7 or older is refused, reading nothing of the old format", async () => {
     const { protocol: _p, ...old } = cred;
-    for (const credential of [old, { ...cred, protocol: 7 }]) {
+    for (const credential of [old, { ...cred, protocol: 7 }, { ...cred, protocol: 9 }]) {
       writeCredential(dir, credential as typeof cred);
       // an old-format policy file is never read
       writeFileSync(join(dir, "policy.json"), "{broken");
@@ -342,7 +342,7 @@ describe("start: the staged protocol (W3-M)", () => {
       },
     }) as unknown as StagedDevice;
 
-  it("start always serves the protocol 9 program", async () => {
+  it("start always serves the protocol 10 program", async () => {
     writeCredential(dir, cred);
     const calls: string[] = [];
     const conn: Connection = { done: Promise.resolve(0), drain: () => {}, stop: () => {} };

@@ -10,7 +10,7 @@ import {
 } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
-import { hasUnattendedTaskRun, unattendedTaskRunOf } from "../automations/unattended.js";
+import { hasUnattendedTaskRun } from "../automations/unattended.js";
 import {
   ACTOR_DEVICE_ACCESS_REASON,
   ACTOR_NOT_DEVICE_OWNER_REASON,
@@ -23,7 +23,7 @@ import {
   type PermissionRoot,
 } from "../conversations/permission-profile-store.js";
 import { coversExpansion, liveDelegation } from "../devices/live-delegation.js";
-import { serverAllows } from "../devices/owner-consent.js";
+import { requireEnrollment, serverAllows } from "../devices/owner-consent.js";
 import { PROJECT_CONFIRMATION_REQUIRED } from "../devices/project-confirmation.js";
 import { canonicalRoot } from "../devices/working-root.js";
 import { ApiError } from "../errors.js";
@@ -61,7 +61,7 @@ import {
   type PermissionAvailability,
   type PermissionAvailabilityCause,
 } from "./permission-availability.js";
-import { PermissionCallGrants } from "./permission-call-grants.js";
+import { confirmedOwnerCall, PermissionCallGrants } from "./permission-call-grants.js";
 import type { PermissionCallRef, PermissionReviewSnapshot } from "./permission-call-types.js";
 import { PermissionConfigPublication } from "./permission-config-publication.js";
 import type { AppliedEnvironment } from "./permission-context-types.js";
@@ -501,7 +501,47 @@ export class SandboxOperationAuthority {
             : null,
         })
       : null;
-    // an escalation grant is provenance of its command only, never of a native method's base scope
+    // A command approved directly by its owner can have no expansion grant (for example,
+    // an in-scope sensitive command). Its decision remains independent of conversation auto.
+    // Command cards use a synthetic tool spec. Match the latest attempt of the
+    // canonical run and call, as Approvals.commandForCall does in the review pipeline.
+    const card =
+      f.owner && isExecutionMethod(operation) && !grant && !f.taskApproval
+        ? await this.db
+            .selectFrom("approvals")
+            .select(["status", "requested_for", "decided_by", "scope", "detail"])
+            .where("org_id", "=", orgId)
+            .where("conversation_id", "=", conversationId)
+            .where("run_id", "=", runId)
+            .where("call_id", "=", callId)
+            .where("kind", "=", "command")
+            .orderBy("attempt", "desc")
+            .executeTakeFirst()
+        : undefined;
+    const approvedCommand = card?.status === "approved";
+    if (approvedCommand) {
+      if (
+        card.requested_for !== accountId ||
+        card.decided_by !== accountId ||
+        card.scope !== "once" ||
+        (card.detail as { deviceId?: string } | null)?.deviceId !== deviceId
+      )
+        throw new SandboxScopeDeniedError("The command lacks this owner's one-time approval.");
+      await requireEnrollment(
+        this.db.db,
+        { orgId, deviceId, accountId },
+        await confirmedOwnerCall(card.detail, false),
+      );
+    }
+    const automatic =
+      f.taskApproval ||
+      (grant ? grant.source !== "human" : profile !== "request-approval" && !approvedCommand);
+    const authoritySource: "auto" | "once" = automatic ? "auto" : "once";
+    if (f.owner && isExecutionMethod(operation) && automatic && !f.delegation)
+      throw new SandboxScopeDeniedError(
+        "Automatic execution requires a live grant for this target.",
+      );
+    // An escalation grant is provenance of its command only, never of a native method's base scope.
     const permissionGrantId =
       grant && (grant.scopeKind !== "sandbox-escalation" || escalated) ? grant.id : null;
     return {
@@ -509,6 +549,7 @@ export class SandboxOperationAuthority {
       owner: f.owner === true,
       permissionGrantId,
       workSource: {
+        authoritySource,
         grant: f.delegation,
         unattended: f.unattended,
         outside: !!delegated && escalated,
@@ -758,7 +799,7 @@ export class SandboxOperationAuthority {
         view.owner &&
         unattended &&
         ctx.actor.runId &&
-        (await unattendedTaskRunOf(this.db.db, ctx.actor.runId)),
+        (await hasUnattendedTaskRun(this.db.db, ctx.actor.runId)),
     );
     // one verdict for every provider (B-16, B-15): a device without an instance yet is refused
     // here, but provisioning is not an admitted operation: the lifecycle lease creates the

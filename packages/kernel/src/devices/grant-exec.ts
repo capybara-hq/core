@@ -12,13 +12,14 @@ export async function bindExec(
   row: Intent,
   rules: OperationRules,
   source: {
+    authoritySource: "auto" | "once";
     grant: LiveDelegation | undefined;
     unattended: boolean;
     outside: boolean;
     directories: string[];
     hosts: string[];
   },
-) {
+): Promise<void> {
   const {
     org_id: orgId,
     device_id: deviceId,
@@ -55,17 +56,16 @@ export async function bindExec(
     if (rules.privateHosts.includes(host)) hosts.add(host);
   const roots = await db
     .selectFrom("conversation_device_directories")
-    .select(["id", "path", "expires_at"])
+    .select(["id", "path"])
     .where("org_id", "=", orgId)
     .where("device_id", "=", deviceId)
     .where("root_conversation_id", "=", row.root_conversation_id)
+    .where(sql<boolean>`expires_at IS NULL`)
     .where("revoked_at", "is", null)
-    .where("expires_at", ">", sql<Date>`clock_timestamp()`)
-    .$narrowType<{ expires_at: Date }>()
     .execute();
   for (const d of roots)
     if (rules.writeRoots !== "instance" && rules.writeRoots.includes(d.path)) {
-      extra.push({ kind: "directory", id: d.id, revision: 1, expiresAt: d.expires_at });
+      extra.push({ kind: "directory", id: d.id, revision: 1 });
       if (unattended) directories.add(d.path);
     }
   if (rules.outsideSandbox) {
@@ -81,18 +81,23 @@ export async function bindExec(
       .executeTakeFirstOrThrow();
     extra.push({ kind: "outside", ...consent });
   }
-  const delegated = outside || hosts.size || directories.size ? grant : undefined;
+  // A baseline auto command still depends on the exact grant. A person decision may
+  // independently use delegated hosts in the published rules, so bind those as well.
+  if (source.authoritySource === "auto" && !grant)
+    throw new Error("Missing automatic device grant");
+  const delegated =
+    source.authoritySource === "auto" || outside || hosts.size || directories.size
+      ? grant
+      : undefined;
   if (!delegated && !extra.length) return;
-  return (
-    await bindWork(
-      db,
-      { orgId, deviceId, accountId, conversationId, instanceId },
-      { tag },
-      { outside, hosts: [...hosts], directories: [...directories] },
-      delegated,
-      extra,
-    )
-  ).deadline;
+  await bindWork(
+    db,
+    { orgId, deviceId, accountId, conversationId, instanceId },
+    { tag },
+    { outside, hosts: [...hosts], directories: [...directories] },
+    delegated,
+    extra,
+  );
 }
 
 export async function trackExec(
@@ -107,9 +112,6 @@ export async function trackExec(
       status,
       updated_at: sql`clock_timestamp()`,
       ...(status === "stopped" && { stopped_at: sql<Date>`clock_timestamp()` }),
-      ...(status === "background-running" && {
-        acked_revision: sql<number>`coalesce(acked_revision,1)`,
-      }),
     })
     .where("org_id", "=", row.org_id)
     .where("device_id", "=", row.device_id)

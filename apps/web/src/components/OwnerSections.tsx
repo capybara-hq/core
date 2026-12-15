@@ -4,6 +4,7 @@ import {
   Dialog,
   Disclosure,
   FormSection,
+  formatDateTime,
   ItemList,
   ItemListItem,
   Stack,
@@ -11,21 +12,23 @@ import {
   Text,
   TextLink,
   useNow,
+  useTimeZone,
   useToast,
 } from "@capybara-hq/design";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useLocale, useTranslations } from "next-intl";
+import { useTranslations } from "next-intl";
 import { useState } from "react";
 import { type Device, deviceHasOwner } from "../lib/devices";
-import { extensionLabel, labelLocale } from "../lib/extension-label";
-import { orgExtensionsQuery } from "../lib/query/channels";
+
 import { keys } from "../lib/query/keys";
 import { useAppMutation } from "../lib/query/mutation";
 import {
+  activeGrant,
   changeConsent,
   decideHost,
   delegationsQuery,
   type Gate,
+  type Grant,
   hostDecisionsQuery,
   lower,
   machineQuery,
@@ -33,8 +36,27 @@ import {
   revokeGrant,
 } from "../lib/query/owner";
 import { useErrorMessage } from "../lib/use-error-message";
-import { Expiry, GrantSummary } from "./Grant";
+import { GrantSummary, useServiceName } from "./Grant";
 
+function HostDecisionExpiry({ expiresAt }: { expiresAt: number }) {
+  const t = useTranslations("owner");
+  const zone = useTimeZone();
+  const now = useNow(1000);
+  const seconds = Math.max(0, Math.ceil((expiresAt - now) / 1000));
+  const remaining = [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60]
+    .map((v) => String(v).padStart(2, "0"))
+    .join(":");
+  return (
+    <Text variant="small" tone={seconds <= 900 ? "warn" : "muted"}>
+      {seconds
+        ? t("expiry", {
+            at: formatDateTime(new Date(expiresAt).toISOString(), "full", zone),
+            remaining,
+          })
+        : t("ended")}
+    </Text>
+  );
+}
 type Decision = {
   title: string;
   detail: string;
@@ -75,17 +97,11 @@ export function OwnerSections({ orgId, device }: { orgId: string; device: Device
     },
   });
   const m = machine.data;
-  const locale = labelLocale(useLocale());
-  const extensions = useQuery({
-    ...orgExtensionsQuery(orgId),
-    enabled:
-      !!hosts.data?.pending.length ||
-      !!m?.consents.some((c) => c.kind === "service" && !c.revokedAt),
-  });
-  const serviceName = (service: string) => {
-    const ext = extensions.data?.extensions.find((e) => e.plugin === service.split(".")[0]);
-    return extensionLabel({ name: service, displayName: ext?.displayName }, locale);
-  };
+  const serviceName = useServiceName(
+    orgId,
+    !!hosts.data?.pending.length || !!m?.consents.some((c) => c.kind === "service" && !c.revokedAt),
+  );
+  const grantName = (g: Grant) => g.targetTitle?.trim() || t(g.taskId ? "task" : "conversation");
   const serviceDetails = (service: string, digest: string | null) => (
     <Disclosure summary={t("serviceDetails")}>
       <Text variant="small">{service}</Text>
@@ -110,7 +126,7 @@ export function OwnerSections({ orgId, device }: { orgId: string; device: Device
     </Button>
   );
   const gates: Gate[] = ["outsideSandbox", "hostServices"];
-  const live = grants.data?.delegations.filter((g) => !g.revokedAt && g.expiresAt > now) ?? [];
+  const live = grants.data?.delegations.filter((g) => g.stopPending || activeGrant(g)) ?? [];
   return (
     <>
       {failure && (
@@ -205,7 +221,7 @@ export function OwnerSections({ orgId, device }: { orgId: string; device: Device
                 {p.expiresAt === undefined ? (
                   <Text tone="warn">{t("unavailable")}</Text>
                 ) : (
-                  <Expiry expiresAt={p.expiresAt} />
+                  <HostDecisionExpiry expiresAt={p.expiresAt} />
                 )}
                 <Stack direction="row" gap={8} wrap>
                   {m.ceiling?.hostServices &&
@@ -237,6 +253,7 @@ export function OwnerSections({ orgId, device }: { orgId: string; device: Device
       )}
       {owner && grants.data && (
         <FormSection id="delegations" title={t("grants")}>
+          {live.length > 0 && <Text variant="prose">{t("withdrawHint")}</Text>}
           {live.length === 0 ? (
             <Text tone="muted">{t("empty")}</Text>
           ) : (
@@ -244,35 +261,39 @@ export function OwnerSections({ orgId, device }: { orgId: string; device: Device
               {live.map((g) => (
                 <ItemListItem
                   key={g.id}
-                  title={t(g.taskId ? "task" : "conversation", {
-                    id: g.taskId ?? g.conversationId ?? "",
-                  })}
+                  title={grantName(g)}
                   actions={
-                    <Button
-                      density="dense"
-                      disabled={write.isPending}
-                      onClick={() =>
-                        write.mutate({
-                          title: t("revoke"),
-                          detail: g.id,
-                          run: () => revokeGrant(orgId, id, g),
-                        })
-                      }
-                    >
-                      {t("revoke")}
-                    </Button>
+                    activeGrant(g) && (
+                      <Button
+                        density="dense"
+                        disabled={
+                          write.isPending || (!!g.conversationId && g.profileRevision == null)
+                        }
+                        onClick={() =>
+                          write.mutate({
+                            title: t("turnOff"),
+                            detail: grantName(g),
+                            run: () => revokeGrant(orgId, id, g),
+                          })
+                        }
+                      >
+                        {t("turnOff")}
+                      </Button>
+                    )
                   }
                 >
-                  <GrantSummary grant={g} />
-                  <TextLink
-                    href={
-                      g.taskId
-                        ? `/automations/${encodeURIComponent(g.taskId)}`
-                        : `/chat/${encodeURIComponent(g.conversationId ?? "")}`
-                    }
-                  >
-                    {t("renew")}
-                  </TextLink>
+                  <GrantSummary deviceId={id} orgId={orgId} grant={g} />
+                  {activeGrant(g) && (
+                    <TextLink
+                      href={
+                        g.taskId
+                          ? `/automations/${encodeURIComponent(g.taskId)}`
+                          : `/chat/${encodeURIComponent(g.conversationId ?? "")}`
+                      }
+                    >
+                      {t("edit")}
+                    </TextLink>
+                  )}
                 </ItemListItem>
               ))}
             </ItemList>

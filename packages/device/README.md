@@ -187,8 +187,8 @@ host services limit, `services enable` to raise it or `services revoke --all` to
 Review the named service and exact files digest in your signed-in owner session before
 first start. Each new digest, including each local-agents daemon update, needs fresh approval
 on each device. Withdraw individual approvals on the device page. Starting the service
-does not authorize its calls. Expiry of an agent grant stops the dependent agent processes
-and leaves the daemon running. Withdrawing service consent stops the daemon.
+does not authorize its calls. Withdrawing an agent grant stops the dependent agent
+processes and leaves the daemon running. Withdrawing service consent stops the daemon.
 
 A host service takes no environment from the
 deployment and keeps its state and installs in `svc-host/` and `svc-host-install/` of the device
@@ -197,6 +197,13 @@ outlive the program: each is tied to it by a pipe and ends when the program ends
 killed, and each running one is recorded in the connection directory (`host-services-run/`) so the
 next start stops any that were left. The program stops every host service and exits when its
 connection ends for good; a lost network connection keeps them running while it reconnects.
+
+The device writes the current connection UUID to `.capybara-dispatch-generation` in each
+participating service's state directory. A cooperating daemon compares that marker with the
+request at receipt and again before starting queued work. Disconnect invalidates the markers.
+If removal and truncation fail, the device tries to replace the marker with a new UUID. If all
+three operations fail, it stops host services and logs whether it could verify their exits.
+This check relies on cooperation. Other processes running as the same user can change the marker.
 
 The machine reports the enrollment epoch, revision and limits when connecting and reports
 changes while online. A report alone cannot grant permission.
@@ -329,8 +336,8 @@ times. On Linux, installing again restarts the unit so the new file applies.
 
 ## Operation backend
 
-The program speaks only `capybara-device/9`. During deployment, older programs cannot connect
-once the server switches to protocol 9. Upgrade the program in place and restart it with the
+The program speaks only `capybara-device/10`. During deployment, older programs cannot connect
+once the server switches to protocol 10. Upgrade the program in place and restart it with the
 original enrollment. Keep the credential issued under protocol 8 while the new program checks
 for old processes. It can verify individual exits using process IDs and start times. If work
 remains unresolved, reboot this computer and reconnect so the server can verify a change from

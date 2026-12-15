@@ -87,14 +87,25 @@ async function escalated(
 ) {
   const f = await permissionFixture(k, raw, "Bash", input, true, support);
   if (profile !== "request-approval") {
-    await f.delegate({ outsideSandbox: delegateOutside });
     const view = await withOrgScope(f.orgId, () =>
       k.app.get(PermissionProfilesService).get(f.orgId, f.conversationId, f.accountId),
     );
     await withOrgScope(f.orgId, () =>
       k.app.get(PermissionProfilesService).set(f.orgId, f.conversationId, f.accountId, {
         profile,
-        expectedRevision: 0,
+        expectedRevision: view.revision,
+        deviceGrant: {
+          ...f.enrollment,
+          ceilingRevision: 1,
+          expectedRevision: 0,
+          scope: {
+            kinds: delegateOutside ? ["outside-sandbox"] : [],
+            directories: [],
+            hosts: [],
+            services: [],
+            serviceScopes: {},
+          },
+        },
         ...(profile === "full-access" && { consentScopeRevision: view.scopeRevision ?? undefined }),
       }),
     );

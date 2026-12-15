@@ -8,6 +8,7 @@ import { KernelConfigSchema } from "../../src/config/schema.js";
 import { EventLog } from "../../src/conversations/event-log.js";
 import { PermissionProfilesService } from "../../src/conversations/permission-profiles.service.js";
 import { createDb } from "../../src/db/pool.js";
+import { DeviceGrant } from "../../src/devices/owner-decisions.dto.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import {
@@ -86,17 +87,26 @@ afterAll(async () => {
   await raw?.destroy();
   await Promise.all([pg?.stop(), redis?.stop()]);
 });
-async function grantProfile(f: ContextFixture, taskId?: string) {
+async function profileGrant(f: ContextFixture) {
+  const { machineId, epoch } = await seedOutsideConsent(f.db, f);
+  return DeviceGrant.parse({
+    machineId,
+    epoch,
+    ceilingRevision: 1,
+    expectedRevision: 0,
+    scope: { kinds: [] },
+  });
+}
+
+async function grantTask(f: ContextFixture, taskId: string) {
   const { orgId, deviceId, accountId, db } = f;
   const { machineId, epoch } = await seedOutsideConsent(db, { orgId, deviceId, accountId });
-  const task = taskId
-    ? await db
-        .updateTable("automations")
-        .set({ device_id: deviceId })
-        .where("id", "=", taskId)
-        .returning("device_grant_revision")
-        .executeTakeFirstOrThrow()
-    : undefined;
+  const task = await db
+    .updateTable("automations")
+    .set({ device_id: deviceId })
+    .where("id", "=", taskId)
+    .returning("device_grant_revision")
+    .executeTakeFirstOrThrow();
   await db
     .insertInto("device_delegations")
     .values({
@@ -104,10 +114,9 @@ async function grantProfile(f: ContextFixture, taskId?: string) {
       org_id: orgId,
       device_id: deviceId,
       account_id: accountId,
-      ...(taskId ? { task_id: taskId } : { conversation_id: f.rootId }),
-      scope: JSON.stringify({ machineId, epoch, taskRevision: task?.device_grant_revision }),
+      task_id: taskId,
+      scope: JSON.stringify({ machineId, epoch, taskRevision: task.device_grant_revision }),
       decision: "{}",
-      expires_at: new Date(Date.now() + 3600000),
     })
     .execute();
 }
@@ -317,12 +326,13 @@ describe("recorded permission context recorder", () => {
 
   it("appends profile changes A to B to A from the persisted log and restricted-only authority changes", async () => {
     const f = await seedContext(k, raw);
-    await grantProfile(f);
+    const deviceGrant = await profileGrant(f);
     const profiles = k.app.get(PermissionProfilesService);
     await record(f);
     await withOrgScope(f.orgId, () =>
       profiles.set(f.orgId, f.rootId, f.accountId, {
         profile: "approve-for-me",
+        deviceGrant,
         expectedRevision: 0,
       }),
     );
@@ -365,7 +375,7 @@ describe("recorded permission context recorder", () => {
 
   it("a profile change records a new context without touching an admitted task's starting grant or claiming it stopped", async () => {
     const f = await seedContext(k, raw);
-    await grantProfile(f);
+    const deviceGrant = await profileGrant(f);
     await record(f);
     const taskId = newTaskId();
     await seedAcknowledgedTask(raw, {
@@ -391,6 +401,7 @@ describe("recorded permission context recorder", () => {
     await withOrgScope(f.orgId, () =>
       k.app.get(PermissionProfilesService).set(f.orgId, f.rootId, f.accountId, {
         profile: "approve-for-me",
+        deviceGrant,
         expectedRevision: 0,
       }),
     );
@@ -664,7 +675,7 @@ describe("recorded permission context recorder", () => {
     "an authority writer and the recorder complete in fixed order (%s)",
     async (order) => {
       const f = await seedContext(k, raw);
-      await grantProfile(f);
+      const deviceGrant = await profileGrant(f);
       const profiles = k.app.get(PermissionProfilesService);
       const waiting = () =>
         waitFor(
@@ -678,6 +689,28 @@ describe("recorded permission context recorder", () => {
         );
       const held = gate(),
         entered = gate();
+      const write = () =>
+        withOrgScope(f.orgId, () =>
+          profiles.set(f.orgId, f.rootId, f.accountId, {
+            profile: "approve-for-me",
+            deviceGrant,
+            expectedRevision: 0,
+          }),
+        );
+      const endedEarly = async (operation: Promise<unknown>) => {
+        await operation;
+        throw new Error("Transaction finished before the lock barrier");
+      };
+      const runInOrder = async (first: Promise<unknown>, startSecond: () => Promise<unknown>) => {
+        await Promise.race([entered.promise, endedEarly(first)]);
+        const second = startSecond();
+        try {
+          await Promise.race([waiting(), endedEarly(second)]);
+        } finally {
+          held.open();
+          await Promise.all([first, second]);
+        }
+      };
       if (order === "writer-first") {
         const transitions = k.app.get(PermissionTransitions);
         const original = transitions.recordLocked.bind(transitions);
@@ -686,17 +719,7 @@ describe("recorded permission context recorder", () => {
           await held.promise;
           return original(...args);
         });
-        const writer = withOrgScope(f.orgId, () =>
-          profiles.set(f.orgId, f.rootId, f.accountId, {
-            profile: "approve-for-me",
-            expectedRevision: 0,
-          }),
-        );
-        await entered.promise;
-        const recorder = record(f);
-        await waiting();
-        held.open();
-        await Promise.all([writer, recorder]);
+        await runInOrder(write(), () => record(f));
         const events = await contexts(raw, f.rootId);
         expect(events.map((e) => e.payload.profileRevision)).toEqual([1]);
       } else {
@@ -708,17 +731,7 @@ describe("recorded permission context recorder", () => {
           await held.promise;
           return payload;
         });
-        const recorder = record(f);
-        await entered.promise;
-        const writer = withOrgScope(f.orgId, () =>
-          profiles.set(f.orgId, f.rootId, f.accountId, {
-            profile: "approve-for-me",
-            expectedRevision: 0,
-          }),
-        );
-        await waiting();
-        held.open();
-        await Promise.all([writer, recorder]);
+        await runInOrder(record(f), write);
         await record(f);
         const events = await contexts(raw, f.rootId);
         expect(events.map((e) => e.payload.profileRevision)).toEqual([0, 1]);
@@ -1189,7 +1202,7 @@ describe("permission context projection", () => {
       scheduledRoot: true,
       profile: "full-access",
     });
-    await grantProfile(scheduledRoot, must(scheduledRoot.taskId ?? undefined));
+    await grantTask(scheduledRoot, must(scheduledRoot.taskId ?? undefined));
     await record(scheduledRoot);
     expect((await contexts(raw, scheduledRoot.rootId))[0]?.payload).toMatchObject({
       execution: "scheduled",
@@ -1201,7 +1214,7 @@ describe("permission context projection", () => {
     // an interactive Full root whose child run serves an automation run (a wake or a child)
     const f = await seedContext(k, raw, { profile: "full-access" });
     const taskId = await seedTask(f.db, f, ["api.example.com"]);
-    await grantProfile(f, taskId);
+    await grantTask(f, taskId);
     const taskRun = await seedTaskRun(f.db, f.orgId, taskId);
     const child = randomUUID();
     await f.db
@@ -1266,7 +1279,7 @@ describe("permission context projection", () => {
   it("an explicit task grant cannot change the public network of an owner device", async () => {
     const f = await seedContext(k, raw);
     const taskId = await seedTask(f.db, f, ["api.example.com", "blocked.example.org"]);
-    await grantProfile(f, taskId);
+    await grantTask(f, taskId);
     const taskRun = await seedTaskRun(f.db, f.orgId, taskId);
     await f.db.updateTable("runs").set({ status: "completed" }).where("id", "=", f.runId).execute();
     const run = await startRun(k, raw, f.rootId, f.accountId, taskRun);

@@ -1,6 +1,7 @@
 {
   "owner": {
-    "identity": "你拥有设备 {device}（{id}）",
+    "identity": "你拥有设备 {device}",
+    "personalDevice": "你的个人设备",
     "unavailable": "无法读取设备权限",
     "retry": "重试",
     "debt": "旧任务待确认停止",
@@ -28,23 +29,21 @@
     "digest": "启动此服务并在服务端开启主机服务。记住这组文件，直至撤销、文件变更或解除关联。每次更新都需重新审批。",
     "allow": "批准这组文件",
     "deny": "拒绝",
-    "grants": "有效的自动审批授权",
+    "grants": "设备自动模式",
     "empty": "暂无有效授权",
-    "task": "自动化任务 {id}",
-    "conversation": "会话 {id}",
+    "task": "这个自动化任务",
+    "conversation": "这个会话",
     "cancel": "取消",
     "expiry": "于本地时间 {at} 到期 · 剩余 {remaining}",
-    "ended": "授权已结束",
+    "ended": "审批已过期",
     "baseline": "沙箱内访问",
     "review": "核对设备权限",
-    "new": "新会话以请求审批模式开始，发送首条消息后应用你的选择。",
+    "new": "所选权限从首条消息开始生效，仅适用于本次会话。",
     "unattended": "允许此任务在所选范围内无人值守运行。范围外的请求将被阻止。",
     "full": "完全访问模式会直接批准范围内的操作，包括平台和连接器操作，无需模型审核。",
     "reviewed": "代我审批模式由审核模型判断范围内的操作。模型不确定时由你决定。",
     "excluded": "默认仅授权沙箱内访问。内网地址、额外目录和主机服务须单独选择。",
-    "replace": "新授权将替换下方的当前授权。超出新范围或期限的任务会停止。",
-    "duration": "授权时长",
-    "hours": "{hours} 小时",
+    "replace": "取消勾选即可移除权限，依赖这些权限的任务将停止。",
     "details": "选择额外权限",
     "directory": "额外可写目录（绝对路径）",
     "host": "内网目标（完整主机名和端口）",
@@ -53,10 +52,10 @@
     "agent": "本地智能体",
     "mode": "模式",
     "root": "起始目录",
+    "defaultWorkspace": "默认工作区",
     "yolo": "高权限本地智能体可以用你的全部权限运行命令。起始目录不提供沙箱隔离。不可信内容中的指令可能控制你的电脑。",
     "manage": "管理此设备",
     "taskBlocked": "没有有效授权，已阻止无人值守的设备访问。",
-    "renew": "核对并续期",
     "grant": "确认授权",
     "grantHint": "保存任务后，请核对设备权限再启用无人值守运行。",
     "none": "无",
@@ -70,10 +69,7 @@
     "waiting": "模式已更改或上个会话仍在停止中。请等会话停止后核对模式并重新确认。",
     "restarting": "正在重启本地智能体服务",
     "reboot": "重启电脑（推荐）",
-    "preserve": "按原权限续期",
-    "stale": "权限已变更。请关闭后重新核对。",
-    "reminder": "授权将在 15 分钟内到期。请续期以保持任务运行。",
-    "sameHint": "以上全部权限将保留至新的到期时间。",
+    "stale": "权限已变更。请核对当前范围后重试。",
     "modes": {
       "codexDefault": "按需询问（可写入项目）",
       "default": "操作前询问",
@@ -89,7 +85,13 @@
       "bypassPermissions": "跳过权限检查（yolo）",
       "yolo": "跳过所有权限确认（yolo）"
     },
-    "serviceDetails": "服务标识和文件摘要"
+    "serviceDetails": "服务标识和文件摘要",
+    "include": "允许 {value}",
+    "edit": "编辑范围",
+    "turnOff": "关闭自动模式",
+    "withdrawHint": "关闭自动模式后，依赖这项授权的任务将停止。离线设备会在重新连接时停止这些任务。",
+    "stopping": "正在停止，等待设备确认。",
+    "taskMode": "无人值守访问"
   },
   "orgCapability": {
     "market": {
@@ -2009,6 +2011,7 @@
     "external": {
       "ended": "已结束",
       "modelLocked": "本地智能体沿用自己的模型和强度",
+      "answerQueued": "已保存回答，等待送达。",
       "answered": "已回答",
       "turnFailed": "本地智能体的这一轮失败了",
       "stopped": "已停止"
@@ -2215,11 +2218,12 @@
         "confirm": "使用自动模式",
         "cancel": "取消"
       },
-      "grantMissing": "授权已失效 · 重新授权或请求批准",
+      "grantUnavailable": "无法加载设备权限。请刷新后查看。",
+      "grantMissing": "自动模式已关闭 · 核对权限或请求审批",
       "unconfirmed": "这是上次确认的权限，确认最新状态之前不能再次更改。",
       "unconfirmedFailed": "无法确认当前权限，显示的是上次确认的值。",
       "refresh": "刷新",
-      "changed": "权限已更改。更改只对新的操作生效，已开始的工作保留开始时的权限。",
+      "changed": "权限已更改。撤销设备权限后，依赖该权限的任务将停止。",
       "conflict": "权限或其范围已在此期间变化，请查看当前选择后重新选择。",
       "unknownOutcome": "未收到回应，更改可能已保存，也可能未保存。显示的是上次确认的值。",
       "modeSwitch": "切换"
@@ -2475,7 +2479,7 @@
         "writeFree": "写文件（无项目）",
         "writeFreeValue": "设备工作区 {dir}和临时目录",
         "extraDir": "其他目录",
-        "extraDirValue": "在会话里询问，只对这个会话有效（最长 24 小时）",
+        "extraDirValue": "仅对此会话有效，直到撤销授权或会话结束。",
         "protected": "受保护的路径",
         "protectedValue": "Shell 启动文件、~/.ssh、git 钩子和配置：沙箱里永远不可写",
         "internet": "公共互联网",
@@ -2870,7 +2874,7 @@
     },
     "directoryConversation": {
       "allow": "在本次会话中允许",
-      "hint": "本次会话内可写入，最长 24 小时；目录包括其中的所有内容"
+      "hint": "可写入此目录及其中的所有内容，直到撤销授权或本次会话结束。"
     },
     "policy": {
       "agent": "智能体的设置要求审批",
@@ -5731,7 +5735,8 @@
         "automationAcceptanceChanged": "修改了接受工作的规则",
         "automationOfferAccepted": "接受了指派的工作",
         "automationOfferDeclined": "拒绝了指派的工作",
-        "deviceGrant": "授予了设备自动审批权限",
+        "deviceScopeChanged": "更改了设备自动模式范围",
+        "deviceGrant": "授予了设备自动模式权限",
         "deviceRenew": "续期了设备授权",
         "deviceLowered": "降低了电脑权限上限",
         "deviceConsent": "更改了服务端权限",

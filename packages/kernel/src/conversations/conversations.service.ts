@@ -1038,7 +1038,12 @@ export class ConversationsService {
     internal: InternalMessageOptions & NewConversationOptions,
   ): Promise<ConversationEvent[] | undefined> {
     const { id, orgId, accountId } = conv;
-    await this.permissions.lockInitial(orgId, id, conv.deviceId);
+    await this.permissions.lockInitial(
+      orgId,
+      id,
+      conv.deviceId,
+      internal.initialPermission?.deviceGrant ? accountId : undefined,
+    );
     const profile = await this.permissions.defaultProfile(orgId, conv.deviceId);
     const project = await this.bindingFor(orgId, accountId, conv.deviceId, conv.project);
     // the project changed since its files were checked: the blocks would name another root

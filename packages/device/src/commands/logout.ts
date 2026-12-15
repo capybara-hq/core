@@ -81,7 +81,10 @@ export async function logout(
       waited += POLL_MS;
     }
     if (isAlive(pid, kill)) {
-      err(`capybara-device (pid ${pid}) is still running; it keeps its connection until it exits.`);
+      err(
+        `capybara-device (pid ${pid}) is still running. The credential was kept. Retry logout after it stops.`,
+      );
+      return 1;
     }
   }
   const file = credentialPath(stateDir);

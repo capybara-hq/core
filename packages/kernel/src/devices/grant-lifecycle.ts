@@ -1,9 +1,5 @@
 import { randomUUID } from "node:crypto";
-import {
-  type Deadline,
-  DeviceAccessError,
-  LOCAL_AGENT_PLACEMENT_TREE_LIMIT,
-} from "@capybara-hq/plugin-sdk";
+import { DeviceAccessError, LOCAL_AGENT_PLACEMENT_TREE_LIMIT } from "@capybara-hq/plugin-sdk";
 import { type Selectable, sql } from "kysely";
 import type { DeviceWorkBindingsTable, KernelSchemaDb } from "../db/kernel-schema.js";
 import { closeTreeRequests } from "../device-access/host-decisions.js";
@@ -43,12 +39,11 @@ type Required =
     }
   | { outside: boolean; hosts: string[]; directories: string[] };
 export type GrantJob = { orgId: string; deviceId: string } & (
-  | { kind: "expiry" | "reminder"; id: string; revision: number; expiresAt: number }
   | { kind: "abandoned"; id: string; revision: number }
-  | { kind: "stop" | "refresh"; id: string; revision: number }
+  | { kind: "stop"; id: string; revision: number }
   | ({ kind: "rotate" } & PlacementKey)
 );
-// A renewal updates updated_at, but cannot extend the original launch attempt.
+// A scope edit updates updated_at, but cannot extend the original launch attempt.
 export const abandonedLaunch = sql<boolean>`(tree_id IS NOT NULL AND status='dispatching' AND created_at<=now()-interval '5 minutes')`;
 // A service stop may predate transactional tree fencing. A mark for another
 // placement or an unattributed legacy row cannot identify this tree.
@@ -59,38 +54,19 @@ export const withdrawnTree = sql<boolean>`(tree_id IS NOT NULL AND status NOT IN
       AND h.extension || '.' || h.service = device_work_bindings.service
       AND h.stop_owed_at IS NOT NULL))`;
 export const GRANT_JOB = "device-grant";
-export async function owe(outbox: Owed, data: GrantJob, runAt?: Date, attempt = "") {
+export async function owe(outbox: Owed, data: GrantJob) {
   const key = data.kind === "rotate" ? data.placementId : `${data.id}-${data.revision}`;
   await outbox.add({
     queue: "cap-kernel-maintenance",
     name: GRANT_JOB,
     orgId: data.orgId,
-    jobId: [GRANT_JOB, data.kind, key, attempt].filter(Boolean).join("-"),
+    jobId: [GRANT_JOB, data.kind, key].join("-"),
     data,
-    ...(runAt && { runAt }),
   });
-}
-export const reminderAt = (expiresAt: number) => expiresAt - 900000;
-export async function scheduleGrant(outbox: Owed, g: LiveDelegation) {
-  const { id, orgId, deviceId, revision } = g;
-  const expiresAt = g.expiresAt.getTime();
-  for (const kind of ["expiry", "reminder"] as const)
-    await owe(
-      outbox,
-      { id, orgId, deviceId, revision, expiresAt, kind },
-      new Date(kind === "expiry" ? expiresAt : reminderAt(expiresAt)),
-    );
 }
 export async function databaseNow(db: Db) {
   return (await db.selectNoFrom(sql<Date>`clock_timestamp()`.as("now")).executeTakeFirstOrThrow())
     .now;
-}
-export function deadlineFor(b: Binding, now: Date): Deadline | undefined {
-  if (!b.deadline) return;
-  const expiresAt = b.deadline.getTime(),
-    remainingMs = expiresAt - now.getTime();
-  if (remainingMs <= 0) throw new Error("The device grant has expired");
-  return { lineageId: b.id, revision: b.revision, expiresAt, remainingMs };
 }
 function covers(g: LiveDelegation, r: Required) {
   const s = g.scope;
@@ -110,7 +86,7 @@ function covers(g: LiveDelegation, r: Required) {
     r.directories.every((d) => s.directories.includes(d))
   );
 }
-async function lockGrant(db: Db, g: LiveDelegation, required: Required) {
+async function lockCurrentGrant(db: Db, g: LiveDelegation) {
   const { orgId, deviceId, accountId } = g;
   const row = await db
     .selectFrom("device_delegations")
@@ -131,16 +107,14 @@ async function lockGrant(db: Db, g: LiveDelegation, required: Required) {
       accountId,
       ...(g.taskId ? { taskId: g.taskId } : { rootConversationId: g.conversationId ?? "" }),
     }));
-  if (
-    !current ||
-    current.id !== g.id ||
-    current.revision !== g.revision ||
-    current.expiresAt.getTime() !== g.expiresAt.getTime() ||
-    !covers(current, required)
-  )
+  if (current?.id === g.id && current.revision === g.revision) return current;
+}
+async function lockGrant(db: Db, g: LiveDelegation, required: Required) {
+  const current = await lockCurrentGrant(db, g);
+  if (!current || !covers(current, required))
     throw new Error("Device grant no longer covers this work");
 }
-export type Dependency = { kind: string; id: string; revision: number; expiresAt?: Date };
+export type Dependency = { kind: string; id: string; revision: number };
 export async function bindWork(
   db: Db,
   key: Pick<TreeKey, "orgId" | "deviceId" | "accountId" | "conversationId"> & {
@@ -178,10 +152,6 @@ export async function bindWork(
       throw new Error("Command enrollment changed");
   }
   const required_scope = JSON.stringify(required);
-  const until = Math.min(
-    grant?.expiresAt.getTime() ?? Infinity,
-    ...extra.map((d) => d.expiresAt?.getTime() ?? Infinity),
-  );
   const b = await db
     .insertInto("device_work_bindings")
     .values({
@@ -196,7 +166,6 @@ export async function bindWork(
       id: randomUUID(),
       required_scope,
       status: "dispatching",
-      deadline: Number.isFinite(until) ? new Date(until) : null,
       ...("tag" in work
         ? { tag: work.tag }
         : { service: work.service, placement_id: work.placementId, tree_id: work.treeId }),
@@ -217,12 +186,10 @@ export async function bindWork(
           authority_id: d.id,
           revision: d.revision,
           required_scope,
-          expires_at: d.kind === "delegation" ? (grant?.expiresAt ?? null) : (d.expiresAt ?? null),
         })),
       )
       .execute();
-  const deadline = deadlineFor(b, await databaseNow(db));
-  return { bindingId: b.id, ...(deadline && { deadline }) };
+  return { bindingId: b.id };
 }
 export function placement(db: Db, k: PlacementKey) {
   return db
@@ -440,20 +407,14 @@ function tree(db: Db, k: TreeKey) {
 }
 export async function confirmTree(db: Db, k: TreeKey, revision: number) {
   const b = await tree(db, k).executeTakeFirst();
-  if (b?.status !== "dispatching" || revision !== 1) return false;
+  if (b?.status !== "dispatching" || revision !== b.revision) return false;
   await db
     .updateTable("device_work_bindings")
-    .set({ status: "running", acked_revision: revision, updated_at: sql`clock_timestamp()` })
+    .set({ status: "running", updated_at: sql`clock_timestamp()` })
     .where("org_id", "=", k.orgId)
     .where("id", "=", b.id)
     .execute();
   return true;
-}
-export async function installedTreeDeadline(db: Db, k: TreeKey) {
-  const b = await tree(db, k).where("status", "=", "running").executeTakeFirstOrThrow();
-  if (b.deadline && b.acked_revision !== b.revision)
-    throw new Error("The new device deadline is not confirmed");
-  return deadlineFor(b, await databaseNow(db));
 }
 export async function stopTreeBinding(db: Db, outbox: Owed, k: TreeKey, reason: string) {
   const b = await tree(db, k).executeTakeFirst();
@@ -492,8 +453,12 @@ export async function changeAuthority(
   kind: string,
   id: string,
   reason: string,
-  next?: LiveDelegation,
+  successor?: LiveDelegation,
 ) {
+  const next =
+    successor && kind === "delegation" && successor.orgId === orgId && successor.id === id
+      ? await lockCurrentGrant(db, successor)
+      : undefined;
   // Completion locks the command journal before the binding. Use the same order here.
   // Admission is already excluded by the authority lock, so no new dependency can appear.
   await db
@@ -522,7 +487,7 @@ export async function changeAuthority(
       j.onRef("b.org_id", "=", "d.org_id").onRef("b.id", "=", "d.binding_id"),
     )
     .selectAll("b")
-    .select(["d.revision as prior", "d.expires_at as expiry"])
+    .select("d.revision as prior")
     .where("d.org_id", "=", orgId)
     .where("d.authority_kind", "=", kind)
     .where("d.authority_id", "=", id)
@@ -539,8 +504,8 @@ export async function changeAuthority(
       next.deviceId !== b.device_id ||
       (next.taskId ?? null) !== b.task_id ||
       next.revision !== b.prior + 1 ||
-      !b.expiry ||
-      next.expiresAt < b.expiry ||
+      next.scope.machineId !== b.machine_id ||
+      next.scope.epoch !== b.epoch ||
       !covers(next, b.required_scope as Required)
     ) {
       await stopBinding(db, outbox, b, reason);
@@ -549,27 +514,18 @@ export async function changeAuthority(
     const revision = b.revision + 1;
     await db
       .updateTable("device_work_dependencies")
-      .set({ revision: next.revision, expires_at: next.expiresAt })
+      .set({ revision: next.revision })
       .where("org_id", "=", orgId)
       .where("binding_id", "=", b.id)
       .where("authority_kind", "=", kind)
       .where("authority_id", "=", id)
       .execute();
-    const limit = await db
-      .selectFrom("device_work_dependencies")
-      .select("expires_at")
-      .where("org_id", "=", orgId)
-      .where("binding_id", "=", b.id)
-      .where("expires_at", "is not", null)
-      .orderBy("expires_at")
-      .executeTakeFirstOrThrow();
     await db
       .updateTable("device_work_bindings")
-      .set({ revision, deadline: limit.expires_at, updated_at: sql`clock_timestamp()` })
+      .set({ revision, updated_at: sql`clock_timestamp()` })
       .where("org_id", "=", orgId)
       .where("id", "=", b.id)
       .execute();
-    await owe(outbox, { orgId, deviceId: b.device_id, kind: "refresh", id: b.id, revision });
   }
 }
 

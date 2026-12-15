@@ -5,6 +5,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import { KernelConfigSchema } from "../../src/config/schema.js";
 import { PermissionProfilesService } from "../../src/conversations/permission-profiles.service.js";
 import { createDb } from "../../src/db/pool.js";
+import { DeviceGrant } from "../../src/devices/owner-decisions.dto.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
@@ -16,7 +17,6 @@ import { PermissionFacts } from "../../src/sandbox/permission-facts.js";
 import { PermissionTransitions } from "../../src/sandbox/permission-transitions.js";
 import { truncateTables } from "../helpers/db.js";
 import { seedOutsideConsent } from "../helpers/installed-evidence.js";
-import { seedLoopbackProfile } from "../helpers/loopback-provider.js";
 import { MODEL_PLUGINS_CONFIG } from "../helpers/model-plugins.js";
 import { gate, startKernel, type TestKernel, waitFor } from "../helpers/runs.js";
 import {
@@ -79,7 +79,13 @@ beforeEach(async () => {
 
 async function delegateProfile(f: ContextFixture) {
   const enrollment = await seedOutsideConsent(f.db, f);
-  await seedLoopbackProfile(f.db, f, enrollment);
+  return DeviceGrant.parse({
+    machineId: enrollment.machineId,
+    epoch: enrollment.epoch,
+    ceilingRevision: 1,
+    expectedRevision: 0,
+    scope: { kinds: [] },
+  });
 }
 
 /** A backend of either replica waits on a lock the other holds (the readiness barrier). */
@@ -143,11 +149,12 @@ describe("permission context across replicas", () => {
 
   it("A to B to A across replicas is three snapshots decided from the persisted log", async () => {
     const f = await seedContext(a, raw);
-    await delegateProfile(f);
+    const deviceGrant = await delegateProfile(f);
     await recordOn(a, f);
     await withOrgScope(f.orgId, () =>
       b.app.get(PermissionProfilesService).set(f.orgId, f.rootId, f.accountId, {
         profile: "approve-for-me",
+        deviceGrant,
         expectedRevision: 0,
       }),
     );
@@ -183,7 +190,7 @@ describe("permission context across replicas", () => {
 
   it("an authority writer on one replica and the recorder on the other complete in fixed order", async () => {
     const f = await seedContext(a, raw);
-    await delegateProfile(f);
+    const deviceGrant = await delegateProfile(f);
     const transitions = b.app.get(PermissionTransitions);
     const original = transitions.recordLocked.bind(transitions);
     const entered = gate(),
@@ -196,10 +203,11 @@ describe("permission context across replicas", () => {
     const writer = withOrgScope(f.orgId, () =>
       b.app.get(PermissionProfilesService).set(f.orgId, f.rootId, f.accountId, {
         profile: "approve-for-me",
+        deviceGrant,
         expectedRevision: 0,
       }),
     );
-    await entered.promise;
+    await Promise.race([entered.promise, writer]);
     const recorder = recordOn(a, f);
     await lockWaiter();
     release.open();

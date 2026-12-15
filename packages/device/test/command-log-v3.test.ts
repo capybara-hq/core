@@ -16,7 +16,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CommandLog } from "../src/command-log.js";
 import { attachExecTimings } from "../src/exec/exec-timing.js";
 import type { MacOperationBackend } from "../src/exec/mac-operation-backend.js";
-import { type StagedOwner, serveOperationV9 } from "../src/server-ops.js";
+import { type StagedOwner, serveOperationV10 } from "../src/server-ops.js";
 import { commandTag } from "./helpers/command-tag.js";
 
 // The local command log: one line per executed operation (its isolation, actor and the source of
@@ -30,6 +30,7 @@ afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
 const never = new AbortController().signal;
 const scope = (profile: "approve-for-me" | "full-access", tag = commandTag("t1")) => ({
+  authoritySource: "auto" as const,
   actor: { accountId: "acc_1", conversationId: "conv_1" },
   tag,
   rules: {
@@ -83,9 +84,9 @@ const execArgs = (profile: "approve-for-me" | "full-access", extra: object = {})
   ...extra,
 });
 
-describe("protocol 9 operations in the command log", () => {
+describe("protocol 10 operations in the command log", () => {
   it("logs a restricted exec with its actor, tag and exit code; never the command or env", async () => {
-    const res = await serveOperationV9(
+    const res = await serveOperationV10(
       backend(OK),
       request("exec", execArgs("approve-for-me")),
       never,
@@ -100,6 +101,7 @@ describe("protocol 9 operations in the command log", () => {
         actor: { accountId: "acc_1", conversationId: "conv_1" },
         exitCode: 3,
         isolation: "restricted",
+        authoritySource: "auto",
         detail: "rules: write /work; private none",
         timings: { receive: expect.any(Number) },
       },
@@ -113,31 +115,33 @@ describe("protocol 9 operations in the command log", () => {
     // a call approved to run outside the sandbox under the conversation's restricted profile
     const escalated = {
       ...scope("approve-for-me", commandTag("t2")),
+      authoritySource: "once",
       rules: { ...scope("approve-for-me").rules, outsideSandbox: true },
     };
     const o = owner();
-    await serveOperationV9(
+    await serveOperationV10(
       backend(OK),
       request("exec", execArgs("approve-for-me", escalated)),
       never,
       o,
     );
-    await serveOperationV9(backend(OK), request("exec", execArgs("approve-for-me")), never, o);
+    await serveOperationV10(backend(OK), request("exec", execArgs("approve-for-me")), never, o);
     const [first, second] = lines();
     expect(first).toMatchObject({
       op: "exec",
       tag: commandTag("t2"),
       isolation: "full",
-      grantSource: "call approval",
+      authoritySource: "once",
     });
     expect(second).toMatchObject({ op: "exec", tag: commandTag("t1"), isolation: "restricted" });
-    expect(second).not.toHaveProperty("grantSource");
+    expect(second).toHaveProperty("authoritySource", "auto");
+    expect(second).not.toHaveProperty("grant");
     expect(readFileSync(join(dir, "commands.log"), "utf8")).not.toContain("echo");
   });
 
   it("logs a background start and a failed exec (the error kind only)", async () => {
     const o = owner();
-    await serveOperationV9(
+    await serveOperationV10(
       backend(OK),
       request("backgroundStart", {
         ...execArgs("approve-for-me"),
@@ -145,7 +149,7 @@ describe("protocol 9 operations in the command log", () => {
       never,
       o,
     );
-    await serveOperationV9(
+    await serveOperationV10(
       backend(new SandboxScopeDeniedError("/secret/path is outside")),
       request("exec", execArgs("approve-for-me")),
       never,
@@ -165,7 +169,7 @@ describe("protocol 9 operations in the command log", () => {
   it("logs where an exec's time went, and never sends it to the deployment", async () => {
     const result = { ...OK };
     attachExecTimings(result, { worker: 4, wrap: 2, run: 1, teardown: 1, total: 9, reused: true });
-    const res = await serveOperationV9(
+    const res = await serveOperationV10(
       backend(result),
       request("exec", execArgs("approve-for-me")),
       never,
@@ -190,7 +194,7 @@ describe("protocol 9 operations in the command log", () => {
     vi.spyOn(broken, "append").mockImplementation(() => {
       throw new Error("disk full");
     });
-    const res = await serveOperationV9(
+    const res = await serveOperationV10(
       backend(OK),
       request("exec", execArgs("approve-for-me")),
       never,
@@ -199,7 +203,7 @@ describe("protocol 9 operations in the command log", () => {
     expect(res).toMatchObject({ ok: true, result: { exitCode: 3 } });
     // a log path that is a directory: the real log swallows the failure too
     mkdirSync(join(dir, "commands.log"));
-    const real = await serveOperationV9(
+    const real = await serveOperationV10(
       backend(OK),
       request("exec", execArgs("approve-for-me")),
       never,

@@ -114,13 +114,13 @@ describe("live profile change of an interactive root (Task 10D)", () => {
     const calls = stubApi({
       [`GET ${url}`]: () =>
         json(200, {
-          delegations: [{ conversationId: "c1", revision: 2, expiresAt: 1, revokedAt: null }],
+          delegations: [{ conversationId: "c1", revision: 2, revokedAt: "2026-12-15T00:00:00Z" }],
         }),
     });
     await renderRouteWithCache("/chat/c1", chatRoutes("c1", { deviceId: "e1" }, view), {
       locale: "en",
     });
-    await waitFor(() => expect(editable()?.textContent).toContain("Grant ended"));
+    await waitFor(() => expect(editable()?.textContent).toContain("Auto mode off"));
     expect(calls.some((c) => c.url === url && c.method === "GET")).toBe(true);
     expect(calls.some((c) => c.url === url && c.method === "POST")).toBe(false);
   });

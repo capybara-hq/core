@@ -1615,7 +1615,7 @@ export const abortRun = (orgId: string, id: string) =>
   apiFetch<{ runId: string | null }>(`${one(orgId, id)}/abort`, { method: "POST" });
 
 /**
- * The person's answer to a local agent's request (`external_request`): 202 `{ event }`, the
+ * The person's answer to a local agent's request (`external_request`): 202 `{ event, held }`, the
  * `external_request_answered` written once; a second answer is 409 `conversation.request_answered`.
  */
 export const answerExternalRequest = (
@@ -1624,7 +1624,7 @@ export const answerExternalRequest = (
   requestId: string,
   optionId: string,
 ) =>
-  apiFetch<{ event: ConversationEvent }>(
+  apiFetch<{ event: ConversationEvent; held: boolean }>(
     `${one(orgId, id)}/external-requests/${encodeURIComponent(requestId)}`,
     { method: "POST", body: JSON.stringify({ optionId }) },
   );

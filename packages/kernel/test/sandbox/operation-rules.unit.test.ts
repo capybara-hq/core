@@ -26,13 +26,11 @@ import { PRIVATE_HOSTS_FULL_TEXT, WRITE_ROOTS_FULL_TEXT } from "../../src/sandbo
 
 const HOME = "/Users/me";
 const WORKSPACE = "/Users/me/.capybara/workspace/device-1";
-const NOW = new Date("2026-12-11T12:00:00Z");
 
 const free = (over: Partial<OwnerWriteFacts> = {}): OwnerWriteFacts => ({
   deviceId: "device-1",
   place: { workingRoot: WORKSPACE, projectRoot: null, workspace: WORKSPACE, home: HOME },
   directories: [],
-  now: NOW,
   ...over,
 });
 
@@ -40,7 +38,6 @@ const project = (path: string, over: Partial<OwnerWriteFacts> = {}): OwnerWriteF
   deviceId: "device-1",
   place: { workingRoot: path, projectRoot: path, workspace: WORKSPACE, home: HOME },
   directories: [],
-  now: NOW,
   ...over,
 });
 
@@ -115,22 +112,21 @@ describe("owner operation rules", () => {
     expect(ownerWriteRoots(unusable)).toEqual([WORKSPACE]);
   });
 
-  it("approved directories are added until expiry", () => {
+  it("only current, valid directory approvals are added", () => {
     const directories = [
-      { path: "/Users/me/code/lib", expiresAt: new Date(NOW.getTime() + 60_000) },
-      { path: "/Users/me/code/old", expiresAt: new Date(NOW.getTime() - 1) },
-      { path: "/Users/me/code/edge", expiresAt: NOW },
+      { path: "/Users/me/code/lib" },
       // a malformed row never reaches the rules (the device would refuse the whole operation)
-      { path: "/Users/me/code/../etc", expiresAt: new Date(NOW.getTime() + 60_000) },
+      { path: "/Users/me/code/../etc" },
     ];
     expect(ownerWriteRoots(project("/Users/me/code/app", { directories }))).toEqual([
       WORKSPACE,
       "/Users/me/code/app",
       "/Users/me/code/lib",
     ]);
-    expect(
-      ownerWriteRoots(project("/Users/me/code/app", { directories, now: new Date(8.64e15) })),
-    ).toEqual([WORKSPACE, "/Users/me/code/app"]);
+    expect(ownerWriteRoots(project("/Users/me/code/app", { directories: [] }))).toEqual([
+      WORKSPACE,
+      "/Users/me/code/app",
+    ]);
   });
 
   it("org outsideSandbox off does not change an owner device's rules", () => {
@@ -218,9 +214,9 @@ describe("owner operation rules", () => {
     expect(ownerWriteRoots(project("/etc"))).toEqual([WORKSPACE]);
     // an approved directory the machine refuses is dropped too
     const directories = [
-      { path: `${HOME}/.ssh`, expiresAt: new Date(NOW.getTime() + 60_000) },
-      { path: "/opt/homebrew", expiresAt: new Date(NOW.getTime() + 60_000) },
-      { path: `${HOME}/code/lib`, expiresAt: new Date(NOW.getTime() + 60_000) },
+      { path: `${HOME}/.ssh` },
+      { path: "/opt/homebrew" },
+      { path: `${HOME}/code/lib` },
     ];
     expect(ownerWriteRoots(free({ directories }))).toEqual([WORKSPACE, `${HOME}/code/lib`]);
   });
@@ -259,9 +255,7 @@ describe("owner operation rules", () => {
     // without a reported workspace the whole tree is refused
     expect(ownerRootRefusal(WORKSPACE, HOME, null)).toBe("denied");
     // an approved directory there is dropped from the rules
-    const directories = [
-      { path: `${HOME}/.capybara/workspace/device-2`, expiresAt: new Date(NOW.getTime() + 60_000) },
-    ];
+    const directories = [{ path: `${HOME}/.capybara/workspace/device-2` }];
     expect(ownerWriteRoots(free({ directories }))).toEqual([WORKSPACE]);
   });
 
@@ -272,7 +266,7 @@ describe("owner operation rules", () => {
       workspace: WORKSPACE,
       home: null,
     };
-    const directories = [{ path: "/srv/lib", expiresAt: new Date(NOW.getTime() + 60_000) }];
+    const directories = [{ path: "/srv/lib" }];
     expect(ownerWriteRoots(project("/srv/app", { place, directories }))).toEqual([WORKSPACE]);
   });
 

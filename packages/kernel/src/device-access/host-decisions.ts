@@ -48,12 +48,7 @@ export async function requireTakeover(db: KernelSchemaDb, who: LocalOwner, revis
     .where("m.revision", "=", revision)
     .where("b.service", "=", LOCAL_SERVICE)
     .where("b.tree_id", "is not", null)
-    .where((eb) =>
-      eb.or([
-        eb("b.deadline", "is not", null),
-        eb(sql<string>`b.required_scope->>'initiator'`, "=", "agent"),
-      ]),
-    )
+    .where(sql<string>`b.required_scope->>'initiator'`, "=", "agent")
     .whereRef("b.created_at", ">=", "m.created_at")
     .executeTakeFirst();
   if (newer) throw closed();
@@ -86,6 +81,23 @@ export async function closeTreeRequests(db: KernelSchemaDb, orgId: string, treeI
     .execute();
 }
 
+/** Correlated with the binding b. A later grant cannot adopt an older tree. */
+export const currentTreeAuthority = sql<boolean>`exists (
+  select 1 from capybara.device_work_dependencies d
+  where d.org_id = b.org_id and d.binding_id = b.id and (
+    (b.required_scope->>'initiator' = 'agent' and d.authority_kind = 'delegation'
+      and exists (select 1 from capybara.device_delegations g
+        where g.org_id = b.org_id and g.device_id = b.device_id and g.account_id = b.account_id
+          and g.id = d.authority_id and g.revision = d.revision and g.revoked_at is null and g.expires_at is null
+          and g.scope->>'machineId' = b.machine_id::text and g.scope->>'epoch' = b.epoch))
+    or (b.required_scope->>'initiator' = 'person' and d.authority_kind = 'person-mode'
+      and exists (select 1 from capybara.device_person_modes p
+        where p.org_id = b.org_id and p.device_id = b.device_id and p.account_id = b.account_id
+          and p.conversation_id = b.conversation_id and p.id = d.authority_id
+          and p.revision = d.revision and p.revoked_at is null))
+  )
+)`;
+
 export async function currentTurn(
   db: KernelSchemaDb,
   who: LocalOwner,
@@ -114,15 +126,7 @@ export async function currentTurn(
     .where("p.status", "in", ["ready", "sealed"])
     .where("b.status", "=", "running")
     .where("b.tree_id", "=", treeId)
-    .where((eb) =>
-      eb.or([
-        eb("b.deadline", "is", null),
-        eb.and([
-          eb("b.deadline", ">", sql<Date>`clock_timestamp()`),
-          eb("b.acked_revision", "=", eb.ref("b.revision")),
-        ]),
-      ]),
-    )
+    .where(currentTreeAuthority)
     .whereRef("m.placement_id", "=", "b.placement_id")
     .where("m.kind", "=", "message")
     .where("m.turn_id", "=", turnId)

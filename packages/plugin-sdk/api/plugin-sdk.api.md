@@ -1344,17 +1344,6 @@ export class CtxReadError extends Error {
 export type CtxReadErrorCode = "invalid_args" | "org_disabled" | "external_event_limit";
 
 // @public
-export interface Deadline {
-    expiresAt: number;
-    lineageId: string;
-    remainingMs: number;
-    revision: number;
-}
-
-// @public
-export function deadlineBudgetMs(deadline: Deadline, transportBoundMs: number | undefined, nowMs: number): number;
-
-// @public
 export interface DebtChallenge {
     attempt: string;
     bootId: string;
@@ -1766,7 +1755,6 @@ export interface DeviceProvider {
         data: Uint8Array;
         truncated: boolean;
     } | null>;
-    refreshDeadline?(h: SandboxHandle, refresh: Refresh, signal: AbortSignal): Promise<RefreshAck>;
     report(device: DeviceRef, signal: AbortSignal): Promise<DeviceReport>;
     resume(h: SandboxHandle, args: {
         rules: OperationRules;
@@ -1996,7 +1984,7 @@ export type DialInKernelFrame = DebtChallenge
     newMachineId: string;
 }
 /**
-* Protocol 9 only, after hello validation and before provider admission or `ready`.
+* Protocol 10 only, after hello validation and before provider admission or `ready`.
 * The kernel supplies the enrollment fence and a fresh challenge for this attempt.
 * Failed, missing, late or mismatched replies keep the machine unavailable.
 */
@@ -2024,7 +2012,7 @@ export type DialInKernelFrame = DebtChallenge
 /**
 * A provider request. `deadlineMs` is the RPC timeout. Only the kernel sets
 * `transportBoundMs` at send from this connection's conservative timing bound.
-* Refuse deadline-bearing work without a reliable bound or sufficient remaining budget.
+* Refuse service network leases without a reliable bound or sufficient remaining budget.
 */
 | {
     type: "req";
@@ -2071,7 +2059,7 @@ export type DialInMachineFrame = DebtReceipt | {
     body: unknown;
 }
 /**
-* Protocol 9 receipt for this connection's outstanding `settle` only. Echo both UUIDs.
+* Protocol 10 receipt for this connection's outstanding `settle` only. Echo both UUIDs.
 * Reboot covers the original enrollment's exact snapshot. On the same boot,
 * report only individually verified exits from the challenged set. Never
 * resume legacy work. Missing or uncertain evidence cannot earn a positive receipt.
@@ -2466,6 +2454,7 @@ export interface ExecNetworkReport {
 // @public
 export interface ExecRequest {
     actor: ExecActor;
+    authoritySource?: "auto" | "once";
     background?: {
         outputPath: string;
         retainUntilMs: number;
@@ -2473,7 +2462,6 @@ export interface ExecRequest {
     };
     command: string;
     cwd?: string;
-    deadline?: Deadline;
     env?: Record<string, string>;
     maxOutputBytes: number;
     rules: OperationRules;
@@ -4760,9 +4748,6 @@ export function parseConversationDeleted(body: Uint8Array | string): DeviceServi
 export function parseConversationTargetResult(value: unknown): ConversationTargetResult;
 
 // @public
-export function parseDeadline(value: unknown): Deadline;
-
-// @public
 export function parseDeviceReport(value: unknown): DeviceReport;
 
 // @public
@@ -4864,12 +4849,6 @@ export function parsePendingAnswer(value: unknown): PendingAnswer;
 export function parsePluginManifest(json: unknown): PluginManifest | {
     errors: string[];
 };
-
-// @public
-export function parseRefresh(value: unknown): Refresh;
-
-// @public
-export function parseRefreshAck(value: unknown, expected?: Refresh): RefreshAck;
 
 // @public
 export function parseRollCheck(body: Uint8Array | string): DeviceServiceRollCheck;
@@ -5843,19 +5822,6 @@ export type ReadabilityIssue = {
 };
 
 // @public
-export interface Refresh {
-    deadline: Deadline;
-    work: Work;
-}
-
-// @public
-export interface RefreshAck {
-    lineageId: string;
-    revision: number;
-    work: Work;
-}
-
-// @public
 export function renderCardAsText(card: ChannelCard, locale: Locale): string;
 
 // @public
@@ -6184,7 +6150,10 @@ export interface SecretReferenceUse {
 export const SEMVER_VERSION_RE: RegExp;
 
 // @public
-export const SERVICE_CONNECTION_KINDS: readonly ["request", "stream", "refreshDeadline", "stopTree", "network"];
+export const SERVICE_CONNECTION_KINDS: readonly ["request", "stream", "stopTree", "network"];
+
+// @public
+export const SERVICE_DISPATCH_GENERATION_FILE = ".capybara-dispatch-generation";
 
 // @public
 export const SERVICE_NETWORK_MAX_HOSTS = 64;
@@ -6214,7 +6183,6 @@ export interface ServiceAdmission extends TreeStop, TargetLaunch {
     };
     conversationId: string;
     cwd: string;
-    deadline?: Deadline;
     deviceId: string;
     initiator: "person" | "agent";
     modeDigest: string;
@@ -6237,12 +6205,8 @@ export type ServiceConnectionKind = (typeof SERVICE_CONNECTION_KINDS)[number];
 
 // @public
 export type ServiceControlEnvelope = {
-    kind: "refreshDeadline";
-    work: TreeStop;
-    deadline: Deadline;
-} | ({
     kind: "stopTree";
-} & TreeStop);
+} & TreeStop;
 
 // @public
 export interface ServiceEventFrame {
@@ -6332,6 +6296,7 @@ export interface ServicePlacement {
 // @public
 export interface ServiceRequestEnvelope {
     admission?: ServiceAdmission;
+    dispatchGeneration?: string;
     kind: "request";
     route?: ServiceNetworkRoute;
 }

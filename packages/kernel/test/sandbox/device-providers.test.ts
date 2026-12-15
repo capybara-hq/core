@@ -183,7 +183,6 @@ describe("DeviceProviders and DeviceProviderSelection", () => {
         remembered: ["10.0.0.2"],
         runGrants: ["corp.local"],
         directories: [],
-        now: new Date(),
       }),
     ).toEqual({ writeRoots: [workspace], privateHosts: [], publicNetwork: "open" });
   });

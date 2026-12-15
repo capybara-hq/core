@@ -137,7 +137,6 @@ describe("DialInMachines", () => {
           root_conversation_id: root,
           id: randomUUID(),
           path: "/previous",
-          expires_at: new Date(Date.now() + 60000),
           granted_by: accountId,
         })
         .execute();
@@ -353,7 +352,6 @@ it("logout revokes the device's delegations", async () => {
   const agentId = randomUUID();
   const taskId = randomUUID();
   const id = randomUUID();
-  const now = Date.now();
   await db
     .insertInto("agents")
     .values({
@@ -377,7 +375,6 @@ it("logout revokes the device's delegations", async () => {
       mode: "new",
     })
     .execute();
-  const expiresAt = now + 900_000;
   await db
     .insertInto("device_delegations")
     .values({
@@ -388,7 +385,6 @@ it("logout revokes the device's delegations", async () => {
       task_id: taskId,
       scope: "{}",
       decision: "{}",
-      expires_at: new Date(expiresAt),
     })
     .execute();
   await withOrgScope(orgId, () =>

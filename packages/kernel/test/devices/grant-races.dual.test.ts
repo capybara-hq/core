@@ -1,18 +1,16 @@
 import { fork } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
-import { SandboxGoneError } from "@capybara-hq/plugin-sdk";
 import { sql } from "kysely";
 import { expect, it } from "vitest";
 import { invalidateDeviceGrant } from "../../src/automations/device-grant.js";
 import { changeAuthority, confirmTree, reserveTree } from "../../src/devices/grant-lifecycle.js";
-import { GrantWorker } from "../../src/devices/grant-worker.js";
 import { liveDelegation } from "../../src/devices/live-delegation.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { waitFor } from "../helpers/runs.js";
 import { fixture, id, owner, tree } from "./grant-fixture.js";
 
-const replica = fixture();
+const replica = fixture(true);
 
 it("closes a paused replica and rolls back its admission on early teardown", () =>
   withOrgScope("o", async () => {
@@ -29,7 +27,7 @@ it("closes a paused replica and rolls back its admission on early teardown", () 
     ).toBeUndefined();
   }));
 
-it("serializes admission, renewal and expiry across processes and fences a refresh overtaken by a shared task edit", () =>
+it("serializes admission, consecutive edits and shared task withdrawal across processes", () =>
   withOrgScope("o", async () => {
     const a = replica();
     const key = tree("one");
@@ -40,39 +38,19 @@ it("serializes admission, renewal and expiry across processes and fences a refre
       const next = {
         ...grant,
         revision: 2,
-        expiresAt: new Date(grant.expiresAt.getTime() + 60000),
       };
-      const renew = a.tx.run(async () => {
+      const edit = a.tx.run(async () => {
         await a.db
           .updateTable("device_delegations")
-          .set({ revision: 2, expires_at: next.expiresAt })
+          .set({ revision: 2 })
           .where("org_id", "=", "o")
           .where("id", "=", id)
           .execute();
-        await changeAuthority(a.db.db, a.outbox, "o", "delegation", id, "renewed", next);
+        await changeAuthority(a.db.db, a.outbox, "o", "delegation", id, "changed", next);
       });
       await waiting(admission.pid);
-      await Promise.all([step("admitted"), renew]);
-      const renewal = await step("renewal");
-      const worker = new GrantWorker(
-        a.db,
-        a.tx,
-        a.outbox,
-        { lock: async () => {} } as never,
-        {} as never,
-        {} as never,
-        {} as never,
-        {} as never,
-      );
-      const expiry = worker.process({
-        ...owner,
-        kind: "expiry",
-        id,
-        revision: 2,
-        expiresAt: next.expiresAt.getTime(),
-      });
-      await waiting(renewal.pid);
-      await Promise.all([step("renewed"), expiry]);
+      await Promise.all([step("admitted"), edit]);
+      const editing = await step("editing");
       const read = () =>
         a.db
           .selectFrom("device_work_bindings")
@@ -80,9 +58,7 @@ it("serializes admission, renewal and expiry across processes and fences a refre
           .where("org_id", "=", "o")
           .where("id", "=", admission.id)
           .executeTakeFirstOrThrow();
-      expect(await read()).toMatchObject({ status: "running", revision: 3, acked_revision: 1 });
-      await step("refresh");
-      await a.tx.run(async () => {
+      const invalidate = a.tx.run(async () => {
         await sql`INSERT INTO capybara.accounts(id,display_name) VALUES ('editor','Editor')`.execute(
           a.db.db,
         );
@@ -106,11 +82,12 @@ it("serializes admission, renewal and expiry across processes and fences a refre
           ),
         ).toBe(true);
       });
-      await step("done");
+      await waiting(editing.pid);
+      await Promise.all([step("done"), invalidate]);
       expect(await read()).toMatchObject({
         status: "stopping",
         revision: 3,
-        acked_revision: 1,
+
         stop_reason: "task_changed",
       });
       expect(
@@ -126,10 +103,9 @@ it("serializes admission, renewal and expiry across processes and fences a refre
     }
   }));
 
-it("owes an exact stop for a missing refresh target and fences the remaining tree on task transfer", () =>
+it("owes an exact stop for a skipped revision and fences the remaining tree on task transfer", () =>
   withOrgScope("o", async () => {
-    const a = replica(),
-      b = replica();
+    const a = replica();
     const grantId = randomUUID();
     await sql`INSERT INTO capybara.accounts(id,display_name) VALUES ('receiver','Receiver');
       INSERT INTO capybara.memberships(org_id,account_id,role) VALUES ('o','receiver','member');
@@ -137,8 +113,8 @@ it("owes an exact stop for a missing refresh target and fences the remaining tre
       VALUES ('transfer','o','a','agent','Transfer','Prompt','{"kind":"event"}','new','d')`.execute(
       a.db.db,
     );
-    await sql`INSERT INTO capybara.device_delegations(id,org_id,device_id,account_id,task_id,scope,decision,expires_at)
-      SELECT ${grantId},org_id,device_id,account_id,'transfer',scope,'{}',date_trunc('milliseconds',now())+interval '10 minutes'
+    await sql`INSERT INTO capybara.device_delegations(id,org_id,device_id,account_id,task_id,scope,decision)
+      SELECT ${grantId},org_id,device_id,account_id,'transfer',scope,'{}'
       FROM capybara.device_delegations WHERE org_id='o' AND id=${id}`.execute(a.db.db);
     const lookup = (accountId: string) =>
       liveDelegation(a.db.db, { ...owner, taskId: "transfer", accountId });
@@ -153,35 +129,19 @@ it("owes an exact stop for a missing refresh target and fences the remaining tre
       });
     const missing = await start("one"),
       live = await start("two");
-    const next = { ...grant, revision: 2, expiresAt: new Date(grant.expiresAt.getTime() + 60000) };
+    await sql`UPDATE capybara.device_work_dependencies SET revision=3 WHERE org_id='o' AND binding_id=${missing} AND authority_kind='delegation'`.execute(
+      a.db.db,
+    );
+    const next = { ...grant, revision: 2 };
     await a.tx.run(async () => {
       await a.db
         .updateTable("device_delegations")
-        .set({ revision: 2, expires_at: next.expiresAt })
+        .set({ revision: 2 })
         .where("org_id", "=", "o")
         .where("id", "=", grantId)
         .execute();
-      await changeAuthority(a.db.db, a.outbox, "o", "delegation", grantId, "renewed", next);
+      await changeAuthority(a.db.db, a.outbox, "o", "delegation", grantId, "changed", next);
     });
-    const worker = new GrantWorker(
-      b.db,
-      b.tx,
-      b.outbox,
-      { lock: async () => {} } as never,
-      {
-        forDevice: () => ({
-          impl: {
-            declarations: { owner: true },
-            refreshDeadline: async () => {
-              throw new SandboxGoneError("gone");
-            },
-          },
-        }),
-      } as never,
-      {} as never,
-      {} as never,
-      {} as never,
-    );
     const read = (binding: string) =>
       a.db
         .selectFrom("device_work_bindings")
@@ -189,13 +149,12 @@ it("owes an exact stop for a missing refresh target and fences the remaining tre
         .where("org_id", "=", "o")
         .where("id", "=", binding)
         .executeTakeFirstOrThrow();
-    await worker.process({ ...owner, id: missing, kind: "refresh", revision: 2 });
     expect(await read(missing)).toMatchObject({
       status: "stopping",
-      stop_reason: "refresh_target_gone",
-      acked_revision: 1,
+      revision: 1,
+      stop_reason: "changed",
     });
-    expect(await read(live)).toMatchObject({ status: "running" });
+    expect(await read(live)).toMatchObject({ status: "running", revision: 2 });
     await a.tx.run(async () => {
       await a.db
         .updateTable("automations")
@@ -223,11 +182,7 @@ it("owes an exact stop for a missing refresh target and fences the remaining tre
         .selectFrom("outbox")
         .select("job_id")
         .where("org_id", "=", "o")
-        .where(
-          "job_id",
-          "in",
-          [missing, live].map((key) => `device-grant-stop-${key}-2`),
-        )
+        .where("job_id", "in", [`device-grant-stop-${missing}-1`, `device-grant-stop-${live}-2`])
         .execute(),
     ).toHaveLength(2);
   }));
@@ -256,7 +211,7 @@ function barriers(a: ReturnType<typeof replica>) {
       await closed;
     }
   };
-  type Stage = { stage: string; pid: number; id: string; expiresAt: number; error?: string };
+  type Stage = { stage: string; pid: number; id: string; error?: string };
   const step = (stage: string, command: object | string = "continue") =>
     new Promise<Stage>((resolve, reject) => {
       const exited = () => reject(new Error(`Grant replica exited before ${stage}`));
@@ -285,45 +240,27 @@ function barriers(a: ReturnType<typeof replica>) {
     );
   return { close, step, waiting };
 }
-it("expires work admitted on the other replica before the deadline passes", () =>
+it("fences a launch before its late confirmation on another replica", () =>
   withOrgScope("o", async () => {
     const a = replica(),
-      grantId = randomUUID();
-    await sql`INSERT INTO capybara.automations(id,org_id,account_id,agent_id,name,prompt,trigger,mode,device_id)
- VALUES ('expiry','o','a','agent','Expiry','Prompt','{"kind":"event"}','new','d')`.execute(a.db.db);
-    await sql`INSERT INTO capybara.device_delegations(id,org_id,device_id,account_id,task_id,scope,decision,expires_at)
- SELECT ${grantId},org_id,device_id,account_id,'expiry',scope,'{}',date_trunc('milliseconds',now())+interval '10 minutes'
- FROM capybara.device_delegations WHERE org_id='o' AND id=${id}`.execute(a.db.db);
+      key = tree("two");
     const { close, step, waiting } = barriers(a);
     try {
-      const admission = await step("expiring", { url: a.url, key: tree("two"), expire: true });
-      const worker = new GrantWorker(
-        a.db,
-        a.tx,
-        a.outbox,
-        { lock: async () => {}, publishLocked: async () => {} } as never,
-        {} as never,
-        {} as never,
-        { invalidate: async () => {} } as never,
-        {} as never,
+      const admission = await step("admission", { url: a.url, key, queued: true });
+      const withdraw = a.tx.run(() =>
+        invalidateDeviceGrant(a.db.db, a.outbox, { invalidate: async () => {} }, "o", "task", null),
       );
-      const expiry = worker.process({
-        ...owner,
-        id: grantId,
-        revision: 1,
-        expiresAt: admission.expiresAt,
-        kind: "expiry",
-      });
       await waiting(admission.pid);
-      await Promise.all([step("done"), expiry]);
+      await Promise.all([step("done"), withdraw]);
+      expect(await a.tx.run(() => confirmTree(a.db.db, key, 1))).toBe(false);
       expect(
         await a.db
           .selectFrom("device_work_bindings")
-          .select(["status", "stop_reason"])
+          .select("status")
           .where("org_id", "=", "o")
           .where("id", "=", admission.id)
           .executeTakeFirst(),
-      ).toMatchObject({ status: "stopping", stop_reason: "expired" });
+      ).toEqual({ status: "stopping" });
     } finally {
       await close();
     }

@@ -64,7 +64,8 @@ export function ExternalRequestCard({
   async function answer(optionId: string) {
     setPending(true);
     try {
-      await post(optionId);
+      const { held } = await post(optionId);
+      toast.success(held ? t("answerQueued") : t("answered"));
     } catch (e) {
       // someone else answered first: the card says answered, the log names the option
       if (e instanceof ApiClientError && e.code === "conversation.request_answered")

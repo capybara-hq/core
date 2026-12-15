@@ -1057,7 +1057,7 @@ describe("exact background revocation through the outbox and the worker", () => 
       launch: false,
     });
     const profiles = k.app.get(PermissionProfilesService);
-    await f.confirmDelegation();
+    const deviceGrant = f.deviceGrant();
     // The first task starts with Full access to the displayed scope.
     const preview = await withOrgScope(f.orgId, () =>
       k.app.get(PermissionFacts).scope(f.orgId, f.deviceId, null, null),
@@ -1066,6 +1066,7 @@ describe("exact background revocation through the outbox and the worker", () => 
     const { revision } = await withOrgScope(f.orgId, () =>
       profiles.set(f.orgId, f.conversationId, ownerAccount().id, {
         profile: "full-access",
+        deviceGrant,
         consentScopeRevision: preview.scopeRevision,
         expectedRevision: 0,
       }),
@@ -1076,6 +1077,7 @@ describe("exact background revocation through the outbox and the worker", () => 
       profiles.set(f.orgId, f.conversationId, ownerAccount().id, {
         profile: "approve-for-me",
         expectedRevision: revision,
+        deviceGrant: { ...deviceGrant, expectedRevision: 1 },
       }),
     );
     const restrictedTask = await f.launchAnother();

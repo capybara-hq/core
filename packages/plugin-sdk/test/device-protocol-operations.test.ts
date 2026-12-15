@@ -1,11 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
-  deadlineBudgetMs,
-  parseDeadline,
-  parseHostServiceStop,
-  parseRefreshAck,
-  parseTreeStop,
-} from "../src/device-controls.js";
+import { parseHostServiceStop, parseTreeStop } from "../src/device-controls.js";
 import {
   DEVICE_DIAL_IN_PROTOCOL,
   DEVICE_PROTOCOL_VERSION,
@@ -22,6 +16,7 @@ import { DIAL_IN_PROTOCOL_RE } from "../src/dial-in.js";
 const rules = { writeRoots: ["/work"], privateHosts: ["nas.local"], publicNetwork: "open" };
 const tag = "019abcde-3456-7c2e-9f00-1234567890ab";
 const exec = {
+  authoritySource: "auto",
   command: "ls",
   timeoutMs: 1000,
   maxOutputBytes: 100,
@@ -33,10 +28,10 @@ const exec = {
 const frame = (op: string, args: unknown) => ({ op, args });
 const parse = (op: string, args: unknown) => parseDeviceFrame(frame(op, args), "req");
 
-describe("protocol 9 operations", () => {
-  it("speaks protocol 9", () => {
-    expect(DEVICE_PROTOCOL_VERSION).toBe(9);
-    expect(DEVICE_DIAL_IN_PROTOCOL).toBe("capybara-device/9");
+describe("protocol 10 operations", () => {
+  it("speaks protocol 10", () => {
+    expect(DEVICE_PROTOCOL_VERSION).toBe(10);
+    expect(DEVICE_DIAL_IN_PROTOCOL).toBe("capybara-device/10");
     expect(DIAL_IN_PROTOCOL_RE.test(DEVICE_DIAL_IN_PROTOCOL)).toBe(true);
   });
 
@@ -380,88 +375,29 @@ describe("binding controls", () => {
   };
   const tree = { service: "local-agents.agents", placementId: "p", treeId: "t" };
 
-  it("carries a deadline beside the rules and never as a plugin field", () => {
+  it("requires an owner command source and rejects obsolete deadlines and refreshes", () => {
+    const { authoritySource, ...missing } = exec;
     for (const op of ["exec", "backgroundStart"]) {
-      const parsed = parse(op, { ...exec, deadline });
-      expect(parsed.args.deadline).toEqual(deadline);
-      expect(Object.isFrozen(parsed.args.deadline)).toBe(true);
-      expect(() => parse(op, { ...exec, rules: { ...rules, deadline } })).toThrow(
-        DeviceProtocolError,
-      );
-      expect(() => parse(op, { ...exec, transportBoundMs: 1 })).toThrow(DeviceProtocolError);
-      expect(() => parse(op, { ...exec, deadline: { ...deadline, revision: 0 } })).toThrow(
-        DeviceProtocolError,
-      );
+      for (const source of [authoritySource, "once"])
+        expect(parse(op, { ...exec, authoritySource: source }).args.authoritySource).toBe(source);
+      for (const bad of [
+        missing,
+        { ...exec, authoritySource: "owner" },
+        { ...exec, deadline },
+        { ...exec, rules: { ...rules, deadline } },
+        { ...exec, transportBoundMs: 1 },
+      ])
+        expect(() => parse(op, bad)).toThrow(DeviceProtocolError);
     }
     expect(() => parse("stat", { path: "/w/file", rules, deadline })).toThrow(DeviceProtocolError);
-  });
-
-  it("bounds revisions, identifiers and expiry", () => {
-    expect(
-      parseDeadline({ ...deadline, revision: 2 ** 31 - 1, remainingMs: 2592000000 }),
-    ).toMatchObject({ revision: 2 ** 31 - 1 });
-    for (const bad of [
-      { lineageId: "" },
-      { lineageId: "x".repeat(129) },
-      { lineageId: "a/b" },
-      { revision: 0 },
-      { revision: 1.2 },
-      { revision: 2 ** 31 },
-      { expiresAt: -1 },
-      { expiresAt: 2 ** 53 },
-      { remainingMs: 0 },
-      { remainingMs: 0.2 },
-      { remainingMs: 2592000001 },
-      { expiresAt: 100 },
-      { extra: true },
-    ])
-      expect(() => parseDeadline({ ...deadline, ...bad })).toThrow(TypeError);
-  });
-
-  it("uses the earlier wall or monotonic budget and refuses missing or exhausted bounds", () => {
-    const now = deadline.expiresAt - 10000;
-    expect(deadlineBudgetMs(deadline, 300, now)).toBe(4700);
-    expect(deadlineBudgetMs(deadline, 300, deadline.expiresAt - 50)).toBe(50);
-    for (const bound of [undefined, 0, -1, 1.25, 5000, 5001, NaN])
-      expect(() => deadlineBudgetMs(deadline, bound, now)).toThrow(TypeError);
-    expect(() => deadlineBudgetMs(deadline, 1, deadline.expiresAt)).toThrow(TypeError);
-    expect(() => deadlineBudgetMs(deadline, 1, NaN)).toThrow(TypeError);
-  });
-
-  it("refreshes exactly the issued command or tree at the installed binding revision", () => {
-    for (const work of [{ tag }, tree]) {
-      const refresh = { work, deadline };
-      const ack = { work, lineageId: deadline.lineageId, revision: deadline.revision };
-      expect(parse("refreshDeadline", refresh).args).toEqual(refresh);
-      expect(parseOpResult("refreshDeadline", ack)).toEqual(ack);
-      expect(parseRefreshAck(ack, refresh)).toEqual(ack);
-      for (const bad of [
-        { work: { ...tree, treeId: "other" } },
-        { work: { tag: `${tag.slice(0, -1)}f` } },
-        { lineageId: "other" },
-        { revision: 1 },
-        { revision: 3 },
-      ]) {
-        expect(() => parseRefreshAck({ ...ack, ...bad }, refresh)).toThrow(/match/);
-      }
-      for (const bad of [
-        { revision: 0 },
-        { work: { ...tree, tag } },
-        { deadline },
-        { lineageId: undefined },
-      ])
-        expect(() => parseOpResult("refreshDeadline", { ...ack, ...bad })).toThrow(
-          DeviceProtocolError,
-        );
-    }
-    for (const work of [
-      { tag: "label" },
-      { ...tree, tag },
-      { ...tree, placementId: "" },
-      { ...tree, service: "agents" },
-      { ...tree, treeId: "t/x" },
-    ])
-      expect(() => parse("refreshDeadline", { work, deadline })).toThrow(DeviceProtocolError);
+    expect(() => parse("refreshDeadline", { work: tree, deadline })).toThrow(DeviceProtocolError);
+    expect(() =>
+      parseOpResult("refreshDeadline" as "exec", {
+        work: tree,
+        lineageId: deadline.lineageId,
+        revision: deadline.revision,
+      }),
+    ).toThrow(DeviceProtocolError);
   });
 
   it("binds host retirement to the original machine, service and placement", () => {

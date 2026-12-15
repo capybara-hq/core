@@ -9,6 +9,7 @@ import {
 } from "../src/exec/operation-supervisor.js";
 import { type MacWorkerRequest, startMacOperationWorker } from "../src/exec/operation-worker.js";
 import { shellQuote } from "../src/exec/shared.js";
+import { scopeMacFixtureProcesses } from "./helpers/mac-fixture-processes.js";
 import { removeTempParent, testDeviceId } from "./mac-temp-parent.js";
 
 const DEVICE_ID = testDeviceId("background-output");
@@ -428,6 +429,7 @@ it("retains 30 terminal lines, split UTF-8, invalid bytes and the 4096-byte over
 it.runIf(process.platform === "darwin")(
   "actual macOS worker merges stdout/stderr before capture and retains output past maxOutputBytes",
   async () => {
+    scopeMacFixtureProcesses();
     const f = await fixture({ start: startMacOperationWorker, now: () => 1 });
     if (f.request.kind !== "exec") throw Error("Expected exec");
     const source = "import os; [(os.write(1,b'A'*40960),os.write(2,b'B'*40960)) for _ in range(3)]";
@@ -451,6 +453,7 @@ it.runIf(process.platform === "darwin")(
 it.runIf(process.platform === "darwin").each([false, true])(
   "actual macOS credit-starved control and terminal delivery bypass the paused sink (fault: %s)",
   async (fault) => {
+    scopeMacFixtureProcesses();
     const entered = gate(),
       release = gate(),
       control = gate(),
@@ -1444,6 +1447,7 @@ it("failed deferred control publication retries independently after owned termin
 it.runIf(process.platform === "darwin").each(["stop", "kill"])(
   "actual macOS %s terminates quiet B while A's final journal commit is uncertain",
   async (action) => {
+    scopeMacFixtureProcesses();
     const appendEntered = gate(),
       releaseAppend = gate(),
       quietCancelled = gate();

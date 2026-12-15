@@ -1,6 +1,7 @@
 {
   "owner": {
-    "identity": "You own {device} ({id})",
+    "identity": "You own {device}",
+    "personalDevice": "Your personal device",
     "unavailable": "Device permissions unavailable",
     "retry": "Retry",
     "debt": "Old work awaiting stop confirmation",
@@ -28,23 +29,21 @@
     "digest": "Start this service and enable host services on the server. Remember these exact files until revoked, changed or unlinked. Each update needs fresh approval.",
     "allow": "Approve these files",
     "deny": "Deny",
-    "grants": "Active automatic grants",
+    "grants": "Auto mode on this device",
     "empty": "No active grants",
-    "task": "Automation {id}",
-    "conversation": "Conversation {id}",
+    "task": "This automation",
+    "conversation": "This conversation",
     "cancel": "Cancel",
     "expiry": "Expires {at} local time · {remaining} left",
-    "ended": "Grant ended",
+    "ended": "Decision expired",
     "baseline": "Sandbox access",
     "review": "Review device access",
-    "new": "This new conversation starts in Request approval. Your choice applies after the first message.",
+    "new": "Your choice applies to this conversation from the first message.",
     "unattended": "Allow unattended work for this task within the selected scope. Other requests are blocked.",
     "full": "Full access approves actions in scope without model review, including platform and connector actions.",
     "reviewed": "Approve for me uses the review model for actions in scope. You decide when it is unsure.",
     "excluded": "The grant starts with sandbox access only. Private destinations, additional directories and host services require explicit choices.",
-    "replace": "This replaces the current grant below. Work outside the new scope or deadline will stop.",
-    "duration": "Duration",
-    "hours": "{hours} h",
+    "replace": "Uncheck permissions to remove them. Work that needs them will stop.",
     "details": "Choose additional access",
     "directory": "Additional writable directory (absolute path)",
     "host": "Private destination (exact host and port)",
@@ -53,10 +52,10 @@
     "agent": "Local agent",
     "mode": "Mode",
     "root": "Starting directory",
+    "defaultWorkspace": "Default workspace",
     "yolo": "An elevated local agent can run commands with your full privileges. The starting directory provides no sandbox. Instructions from untrusted content can control your computer.",
     "manage": "Manage this device",
     "taskBlocked": "Unattended device access is blocked without an active grant.",
-    "renew": "Review and renew",
     "grant": "Grant access",
     "grantHint": "Save this task, then review device access before enabling unattended runs.",
     "none": "None",
@@ -70,10 +69,7 @@
     "waiting": "The mode changed or the previous session is still stopping. Check the mode and confirm again once the session stops.",
     "restarting": "Restarting the local agent service",
     "reboot": "Restart the computer (recommended)",
-    "preserve": "Renew with the same access",
-    "stale": "Permissions changed. Close this review and check again.",
-    "reminder": "Access expires in less than 15 minutes. Renew to keep work running.",
-    "sameHint": "Keep all the permissions shown above until the new expiry.",
+    "stale": "Permissions changed. Review the current scope and try again.",
     "modes": {
       "codexDefault": "Ask when needed (write in the project)",
       "default": "Ask before acting",
@@ -89,7 +85,13 @@
       "bypassPermissions": "Bypass permissions (yolo)",
       "yolo": "Skip every permission prompt (yolo)"
     },
-    "serviceDetails": "Service ID and file digest"
+    "serviceDetails": "Service ID and file digest",
+    "include": "Include {value}",
+    "edit": "Edit scope",
+    "turnOff": "Turn off Auto mode",
+    "withdrawHint": "Turning off Auto mode stops work that depends on it. Offline devices stop that work when they reconnect.",
+    "stopping": "Stop pending. Waiting for the device to confirm.",
+    "taskMode": "Unattended access"
   },
   "orgCapability": {
     "market": {
@@ -2009,6 +2011,7 @@
     "external": {
       "ended": "Ended",
       "modelLocked": "A local agent keeps its own model and effort",
+      "answerQueued": "Answer saved. Delivery pending.",
       "answered": "Answered",
       "turnFailed": "The local agent's turn failed",
       "stopped": "Stopped"
@@ -2227,11 +2230,12 @@
         "confirm": "Use Auto",
         "cancel": "Cancel"
       },
-      "grantMissing": "Grant ended · Renew or request approval",
+      "grantUnavailable": "Could not load the device permissions. Refresh to review them.",
+      "grantMissing": "Auto mode off · Review access or request approval",
       "unconfirmed": "Last confirmed permissions. Refreshing before they can change again.",
       "unconfirmedFailed": "Couldn't confirm the current permissions. The value shown is the last confirmed one.",
       "refresh": "Refresh",
-      "changed": "Permissions changed. Changes apply to new operations. Work already started keeps its starting permissions.",
+      "changed": "Permissions changed. Revoking device access stops work that depends on it.",
       "conflict": "The permissions or their scope changed meanwhile. Check the current choice and choose again.",
       "unknownOutcome": "No answer arrived, so the change may or may not have been saved. The value shown is the last confirmed one.",
       "modeSwitch": "to switch"
@@ -2487,7 +2491,7 @@
         "writeFree": "Write files, without a project",
         "writeFreeValue": "The device workspace {dir} and temp",
         "extraDir": "Another directory",
-        "extraDirValue": "Asked in the conversation, valid for that conversation only (up to 24 hours)",
+        "extraDirValue": "Access lasts until revoked or the conversation ends.",
         "protected": "Protected paths",
         "protectedValue": "Shell startup files, ~/.ssh, git hooks and config: never writable in the sandbox",
         "internet": "Public internet",
@@ -2882,7 +2886,7 @@
     },
     "directoryConversation": {
       "allow": "Allow for this conversation",
-      "hint": "Writable for this conversation, up to 24 hours; the directory includes everything inside it"
+      "hint": "This directory and its contents are writable until access is revoked or this conversation ends."
     },
     "policy": {
       "agent": "The agent's settings ask for approval",
@@ -5743,7 +5747,8 @@
         "automationAcceptanceChanged": "Changed how they accept work",
         "automationOfferAccepted": "Accepted offered work",
         "automationOfferDeclined": "Declined offered work",
-        "deviceGrant": "Granted automatic device access",
+        "deviceScopeChanged": "Changed the scope of Auto mode on a device",
+        "deviceGrant": "Enabled Auto mode on a device",
         "deviceRenew": "Renewed device access",
         "deviceLowered": "Lowered the computer’s maximum permissions",
         "deviceConsent": "Changed server permissions",

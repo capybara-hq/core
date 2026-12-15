@@ -95,7 +95,7 @@ function defaultSleep(ms: number, signal: AbortSignal): Promise<void> {
 }
 
 /**
- * Connects a staged (protocol 9, `capybara-device/9`) program and serves it until told to stop
+ * Connects a staged (protocol 10, `capybara-device/10`) program and serves it until told to stop
  * (permission activation W3-M), with protocol 2's lifetime rules (`connect`): backoff, liveness,
  * 401 / 426 / replaced / revoked endings, and the kernel's `stop` frame. Each socket is served by
  * {@link serveStagedSession} with the credential's one session state ({@link StagedDevice.states},
@@ -183,6 +183,7 @@ export function connectStaged(device: StagedDevice, opts: StagedConnectOptions =
   let cancelling: Promise<OwnedStop[]> | undefined;
   const stopOwned = (signal?: AbortSignal): Promise<OwnedStop[]> => {
     state.draining = true;
+    state.launches?.abort();
     cancelling ??= device
       .cancelOwners(
         signal

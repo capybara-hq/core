@@ -40,11 +40,7 @@ import { legacyDbFor } from "../helpers/conversations.js";
 import { onlyBuiltins } from "../helpers/disabled-tools.js";
 import { accountsFor } from "../helpers/identity.js";
 import { seedOutsideConsent } from "../helpers/installed-evidence.js";
-import {
-  LOOPBACK_PROVIDER,
-  registerLoopbackProvider,
-  seedLoopbackProfile,
-} from "../helpers/loopback-provider.js";
+import { LOOPBACK_PROVIDER, registerLoopbackProvider } from "../helpers/loopback-provider.js";
 import { testMembers } from "../helpers/members.js";
 import { MODEL_FAKE } from "../helpers/model-plugins.js";
 import {
@@ -135,6 +131,7 @@ afterAll(async () => {
 });
 
 interface Setup {
+  enrollment: Awaited<ReturnType<typeof seedOutsideConsent>>;
   accountId: string;
   req: Req;
   deviceId: string;
@@ -198,8 +195,7 @@ beforeEach(async () => {
     .set({ device_id: deviceId })
     .where("id", "=", conversationId)
     .execute();
-  await seedLoopbackProfile(db, { orgId, deviceId, accountId, conversationId }, enrollment);
-  s = { accountId, req, deviceId, agentId, conversationId };
+  s = { accountId, req, deviceId, agentId, conversationId, enrollment };
 });
 
 afterEach(async () => {
@@ -222,16 +218,22 @@ afterEach(async () => {
 
 /** The conversation's permission profile (Full access with the device's current consent). */
 async function profile(p: "request-approval" | "approve-for-me" | "full-access") {
-  if (p === "full-access") {
+  if (p !== "request-approval") {
     const profiles = k.app.get(PermissionProfilesService);
     const view = await withOrgScope(orgId, () =>
       profiles.get(orgId, s.conversationId, s.accountId),
     );
     await withOrgScope(orgId, () =>
       profiles.set(orgId, s.conversationId, s.accountId, {
-        profile: "full-access",
+        profile: p,
         expectedRevision: view.revision,
-        consentScopeRevision: view.scopeRevision ?? undefined,
+        deviceGrant: {
+          ...s.enrollment,
+          ceilingRevision: 1,
+          expectedRevision: 0,
+          scope: { kinds: [], directories: [], hosts: [], services: [], serviceScopes: {} },
+        },
+        ...(p === "full-access" && { consentScopeRevision: view.scopeRevision ?? undefined }),
       }),
     );
     return;

@@ -228,8 +228,8 @@ export interface ServiceNetworkAskDetail extends NetworkAskDetailBase {
 /**
  * A device service's loopback port ask (browser loopback port grants): an extension declaring
  * `permissions.deviceAccess.loopbackPorts` whose service was refused a local port of the person's
- * own device. It offers only `session` (a grant held by the conversation's root for 24 hours);
- * approved, the grant is written in the decision's transaction and the call runs again, otherwise
+ * own device. It offers only `session` (a 24-hour grant held by the conversation's root).
+ * On approval, the decision transaction writes the grant and the call runs again. Otherwise,
  * its kept result is written with the outcome's note. `service` names the extension whose service
  * asked, `url` the page it was loading when known; `database` marks a well-known database port.
  */
@@ -336,7 +336,7 @@ export interface CommandAskDetail {
   escalation?: PermissionEscalation;
   /**
    * A directory crossing: how long an approval makes the proposed directory writable.
-   * `conversation`: the conversation tree for 24 h (a device with an owner; the card reads "Allow
+   * `conversation`: the conversation tree (a device with an owner; the card reads "Allow
    * writing in {path} for this conversation?" and its Chinese translation); `call`: this one call.
    */
   directoryScope?: "conversation" | "call";
@@ -1347,7 +1347,7 @@ export class ApprovalsService {
       },
     ]);
     // Check persisted lineage and live coverage while issuing the grant. A fail-mode
-    // task must never commit a pending request, even if its delegation just expired.
+    // task must never commit a pending request, even if its delegation was just revoked.
     if (privateAsk && detail.kind !== "service" && (await unattendedTaskRunOf(t, input.runId))) {
       const decided = await this.decidePrivateAskIn(input.orgId, approvalId, {
         approve: true,
@@ -3115,7 +3115,7 @@ export class ApprovalsService {
       await this.networks?.invalidate(orgId, before.detail.deviceId, before.conversationId);
     if (approved && before.command?.permissionCandidate) {
       if (!this.permissionGrants) throw new Error("Permission grants are unavailable");
-      // a device with an owner: an approved directory is the conversation's for 24 h (written,
+      // a device with an owner: an approved directory is the conversation's (written,
       // audited and its root epoch bumped here); anything else is a grant of this one call
       const candidate = before.command.permissionCandidate;
       const decision = { approvalId: id, decidedBy: accountId };

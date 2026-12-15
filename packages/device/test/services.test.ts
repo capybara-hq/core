@@ -860,9 +860,15 @@ async function macFixture() {
 it("a service receives its own roots and no private hosts", async () => {
   const f = await macFixture();
   const rules = { writeRoots: ["/more"], privateHosts: [], publicNetwork: "open" };
+  const connection = new AbortController();
   expect(
-    await serveServiceOp(f.supervisor, { op: "service.ensure", spec: spec(), rules }, signal()),
+    await serveServiceOp(f.supervisor, { op: "service.ensure", spec: spec(), rules }, signal(), {
+      launchSignal: connection.signal,
+    }),
   ).toMatchObject({ ok: true });
+  expect(f.requests[0]?.launchSignal).toBe(connection.signal);
+  connection.abort();
+  expect(f.supervisor.status("browser.browser").state).toBe("running");
   expect(f.requests[0]?.rules).toEqual({ ...rules, writeRoots: [] });
   expect(f.requests[0]?.service?.writeRoots).toEqual([
     join(f.deviceDir, "svc", "browser.browser"),

@@ -6,11 +6,12 @@ import { createServer as createNetServer, type Server as NetServer } from "node:
 import { homedir, networkInterfaces, tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ExecNetworkReport, ExecResult, OperationRules } from "@capybara-hq/plugin-sdk";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { execTimingsOf } from "../src/exec/exec-timing.js";
 import { discardSpareWorker, spareWorkerLoaded } from "../src/exec/operation-worker.js";
 import { SANDBOX_NO_PROXY } from "../src/exec/runtime-config.js";
 import { type FixedRules, fixedRules } from "../src/rules/fixed.js";
+import { scopeMacFixtureProcesses } from "./helpers/mac-fixture-processes.js";
 import { osSandboxRequired } from "./helpers/require-os-sandbox.js";
 import { createRuntimeBackend, type RuntimeBackend } from "./helpers/runtime-backend.js";
 import { removeTempParent, testDeviceId } from "./mac-temp-parent.js";
@@ -123,6 +124,8 @@ it.runIf(darwin && osSandboxRequired && !lanAddress)("has a private non-loopback
 });
 
 describe.skipIf(!darwin)("macOS commands through sandbox-runtime", () => {
+  beforeEach(scopeMacFixtureProcesses);
+
   it("loopback listener reached from a second exec", async () => {
     const portFile = join(project, "port");
     const server = `${JSON.stringify(process.execPath)} -e ${JSON.stringify(

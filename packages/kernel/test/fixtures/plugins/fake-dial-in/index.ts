@@ -14,7 +14,6 @@ import {
   ProjectPathRefusedError,
   parseHostServiceStop,
   parseMachineConsent,
-  parseRefreshAck,
   parseTreeStop,
   SandboxGoneError,
   type SandboxHandle,
@@ -185,9 +184,6 @@ export default defineExtension(
         },
         async lowerCeiling(device, args, signal) {
           return parseMachineConsent(await relay(device.deviceId, "lowerCeiling", args, signal));
-        },
-        async refreshDeadline(h, args, signal) {
-          return parseRefreshAck(await relayHandle(h, "refreshDeadline", args, signal), args);
         },
         async stopTree(h, args, signal) {
           return parseTreeStop(await relayHandle(h, "stopTree", args, signal), args);

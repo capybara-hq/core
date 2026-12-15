@@ -8,6 +8,7 @@ import {
   FakeDialInMachine,
   type Harness,
 } from "@capybara-hq/testing";
+import { Queue } from "bullmq";
 import { Redis } from "ioredis";
 import { sql } from "kysely";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -26,6 +27,7 @@ import {
   type CodecScope,
   CodecSinkBudget,
 } from "../../src/extensions/isolated/codecs/index.js";
+import { MAINTENANCE_QUEUE_NAME } from "../../src/runtime/maintenance-queue.js";
 import { accountsFor } from "../helpers/identity.js";
 import { MODEL_FAKE } from "../helpers/model-plugins.js";
 import { bootstrapFixture, fakeDialInPkg } from "../helpers/plugin-packages.js";
@@ -248,6 +250,80 @@ describe("the dial-in channel across replicas (dual replica)", () => {
     expect(first.requests).toEqual([]);
     expect(second.requests).toEqual([{ op: "ping" }]);
     expect(await onlineOnB(deviceId)).toBe(true);
+  });
+
+  it("immediately queues a pending tree stop on the new gateway before accepting launches", async () => {
+    const { deviceId, credential, machine: first } = await onA();
+    await first.close();
+    const id = randomUUID();
+    const queue = new Queue(MAINTENANCE_QUEUE_NAME, { connection: redis });
+    try {
+      // Observe the real outbox delivery before the worker removes the job.
+      await queue.pause();
+      await sql`UPDATE capybara.device_machines SET consent='{"epoch":"test-epoch","hostServices":true,"outsideSandbox":false,"revision":1}'
+        WHERE org_id=${orgId} AND device_id=${deviceId} AND revoked_at IS NULL`.execute(raw);
+      await sql`insert into capybara.device_work_bindings
+        (id,org_id,device_id,account_id,instance_id,machine_id,epoch,service,placement_id,tree_id,required_scope,status)
+        select ${id},org_id,device_id,account_id,'test-instance',id,'test-epoch','local-agents.agents','p','tree','{}','stopping'
+        from capybara.device_machines where org_id=${orgId} and device_id=${deviceId} and revoked_at is null`.execute(
+        raw,
+      );
+      const second = await connect(1, credential, deviceId);
+      second.onRequest(() => "unexpected");
+      const job = await waitFor(
+        async () =>
+          (await queue.getJobs(["waiting"])).find(
+            (job) => job.id?.startsWith("device-grant-connected-") && job.data.id === id,
+          ),
+        10000,
+        "connected tree stop",
+      );
+      expect(job.name).toBe("device-grant");
+      expect(job.data).toEqual({ kind: "stop", orgId, deviceId, id, revision: 1 });
+      expect(job.delay).toBe(0);
+      expect(await requestOnB(deviceId, { op: "exec" })).toMatchObject({ ok: false });
+      expect(second.requests).toEqual([]);
+    } finally {
+      await sql`update capybara.device_work_bindings set status='stopped',stopped_at=now()
+       where org_id=${orgId} and id=${id}`.execute(raw);
+      await queue.resume();
+      await queue.close();
+    }
+  });
+
+  it("drains an offline stop before accepting new work after takeover", async () => {
+    const { deviceId, credential, machine: first } = await onA();
+    await first.close();
+    const id = randomUUID();
+    await sql`insert into capybara.device_work_bindings
+        (id,org_id,device_id,account_id,instance_id,machine_id,epoch,tag,required_scope,status)
+      select ${id},org_id,device_id,account_id,'test-instance',id,'test-epoch','test-tag','{}','stopping'
+        from capybara.device_machines where org_id=${orgId} and device_id=${deviceId} and revoked_at is null`.execute(
+      raw,
+    );
+    const second = await connect(1, credential, deviceId);
+    second.onRequest(() => "received");
+    expect(await requestOnB(deviceId, { op: "exec" })).toMatchObject({ ok: false });
+    expect(second.requests).toEqual([]);
+    const stop = { op: "kill", args: { tags: ["test-tag"] } };
+    expect(await requestOnB(deviceId, stop)).toMatchObject({ ok: true });
+    expect(await requestOnB(deviceId, { op: "exec" })).toMatchObject({ ok: false });
+    expect(second.requests).toEqual([stop]);
+    await sql`update capybara.device_work_bindings set status='stopped',stopped_at=now()
+      where org_id=${orgId} and id=${id}`.execute(raw);
+    expect(await requestOnB(deviceId, { op: "exec" })).toMatchObject({ ok: true });
+    expect(second.requests).toEqual([stop, { op: "exec" }]);
+    // A later withdrawal on the same socket fences its tag, not unrelated new work.
+    await sql`insert into capybara.device_work_bindings
+        (id,org_id,device_id,account_id,instance_id,machine_id,epoch,tag,required_scope,status)
+      select ${randomUUID()},org_id,device_id,account_id,'test-instance',id,'test-epoch','later','{}','stopping'
+        from capybara.device_machines where org_id=${orgId} and device_id=${deviceId} and revoked_at is null`.execute(
+      raw,
+    );
+    const command = (tag: string) => ({ op: "exec", args: { tag } });
+    expect(await requestOnB(deviceId, command("later"))).toMatchObject({ ok: false });
+    expect(await requestOnB(deviceId, command("unrelated"))).toMatchObject({ ok: true });
+    expect(second.requests).toEqual([stop, { op: "exec" }, command("unrelated")]);
   });
 
   it("fences an in-flight control after B takes over while A is still closing", async () => {

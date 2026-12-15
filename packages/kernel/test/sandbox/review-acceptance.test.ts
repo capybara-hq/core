@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { access, chmod, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
@@ -16,6 +17,8 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { ConversationEvent } from "../../src/conversations/events.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { readEnrollment } from "../../src/devices/owner-consent.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { DeviceProviders } from "../../src/sandbox/providers.js";
 import { reviewRules } from "../../src/sandbox/review/index.js";
 import {
@@ -456,6 +459,26 @@ describe("acceptance: auto mode on a real kernel", () => {
       .set({ device_id: device.deviceId })
       .where("id", "=", conv)
       .execute();
+    const enrollment = await withOrgScope(orgAuto, () =>
+      readEnrollment(db, { orgId: orgAuto, deviceId: device.deviceId, accountId: ownerId }),
+    );
+    if (!enrollment) throw Error("Expected a connected machine with consent");
+    const confirmed = await owner({
+      method: "PATCH",
+      url: `/api/v1/orgs/${orgAuto}/conversations/${conv}/permissions`,
+      payload: {
+        profile: "approve-for-me",
+        expectedRevision: 0,
+        deviceGrant: {
+          machineId: enrollment.machineId,
+          epoch: enrollment.ceiling.epoch,
+          ceilingRevision: enrollment.ceiling.revision,
+          expectedRevision: 0,
+          scope: { kinds: [] },
+        },
+      },
+    });
+    expect(confirmed.statusCode, confirmed.body).toBe(200);
     const command = 'gh pr create --title "feat: auto mode" --body "T15"';
     const created = await call(conv, "Bash", { command, description: "Open the PR" });
     expect(created.payload.isError, created.payload.content).toBe(false);
@@ -567,7 +590,10 @@ async function localDevice(): Promise<{ deviceId: string; machine: FakeMachine }
     { hello: false },
   );
   await machine.opened;
-  machine.hello({ home });
+  machine.hello({
+    home,
+    consent: { epoch: randomUUID(), revision: 1, outsideSandbox: false, hostServices: false },
+  });
   await machine.ready;
   // the provider stored the hello's report before the conversation can use the device
   await waitFor(

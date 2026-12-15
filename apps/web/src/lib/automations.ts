@@ -94,6 +94,7 @@ export { EFFORTS as AUTOMATION_EFFORTS } from "./agents";
 export type AutomationEffort = Effort;
 
 export interface Automation {
+  deviceGrantRevision: number;
   id: string;
   orgId: string;
   /** The creator: every run acts as this account. */

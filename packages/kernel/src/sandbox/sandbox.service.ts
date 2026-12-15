@@ -2000,7 +2000,7 @@ export class SandboxService {
           return invoke({ actor: ctx.actor, rules, tag: "" }, sig);
         }
         if (this.relay && servesDialIn(p)) await this.relay.connection(env);
-        const { row, fresh, workDeadline } = await runOutsideTransaction(() =>
+        const { row, fresh, authoritySource } = await runOutsideTransaction(() =>
           this.operationIntents.begin(
             ctx,
             identity,
@@ -2024,6 +2024,10 @@ export class SandboxService {
         }
         let result: Awaited<ReturnType<typeof invoke>>;
         try {
+          if (authoritySource)
+            await runOutsideTransaction(() =>
+              this.operationIntents.checkCommandDispatch(ctx, identity, row, authoritySource, sig),
+            );
           if (Date.now() >= row.deadline.getTime())
             throw new SandboxScopeDeniedError(
               "The operation admission deadline elapsed before dispatch",
@@ -2033,7 +2037,7 @@ export class SandboxService {
               actor: ctx.actor,
               rules: row.rules,
               tag: row.tag,
-              ...(workDeadline && { deadline: workDeadline }),
+              ...(authoritySource && { authoritySource }),
             },
             sig,
           );

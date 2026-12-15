@@ -52,7 +52,7 @@ beforeEach(() => {
     orgId: "o",
     deviceId: id,
     dir: "/w",
-    protocol: 9,
+    protocol: 10,
     reconnectGraceSeconds: 120,
     maxFrameBytes: 16 * 1024 * 1024,
   });
@@ -285,7 +285,7 @@ describe("stop under a service (DV2)", () => {
       orgId: "o",
       deviceId: "e1",
       dir: "/w",
-      protocol: 9,
+      protocol: 10,
       reconnectGraceSeconds: 120,
       maxFrameBytes: 16 * 1024 * 1024,
     });

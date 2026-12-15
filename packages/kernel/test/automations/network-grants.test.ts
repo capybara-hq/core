@@ -442,7 +442,7 @@ const networkAsks = (conversationId: string) =>
 async function delegateTask(s: Setup, taskId: string, hosts: string[] = []) {
   const task = await db
     .selectFrom("automations")
-    .select("updated_at")
+    .select(["updated_at", "device_grant_revision"])
     .where("id", "=", taskId)
     .executeTakeFirstOrThrow();
   const url = `/api/v1/orgs/${orgId}/devices/${s.deviceId}/delegations`;
@@ -451,7 +451,7 @@ async function delegateTask(s: Setup, taskId: string, hosts: string[] = []) {
     expectedRevision: 0,
     taskId,
     taskUpdatedAt: task.updated_at.toISOString(),
-    expiresAt: Date.now() + 3600000,
+    expectedTaskRevision: task.device_grant_revision,
     kinds: hosts.length ? ["private-host"] : [],
     hosts,
   };
@@ -600,7 +600,7 @@ describe("who may approve domains", () => {
 });
 
 describe("unattended runs", () => {
-  it("a delayed renewal cannot restore a withdrawn task delegation", async () => {
+  it("a delayed edit cannot restore a withdrawn task delegation", async () => {
     const s = await setup();
     const taskId = await createTask(s);
     const { url, payload, delegation } = await delegateTask(s, taskId, [DB]);
@@ -676,7 +676,7 @@ describe("unattended runs", () => {
     const [request] = curlExecs(s.machine);
     if (!request) throw new Error("Missing delegated command");
     expect(request.rules.privateHosts).toEqual([DB]);
-    expect(request.deadline).toBeDefined();
+    expect(request).not.toHaveProperty("deadline");
     const [r] = await results(s.conversationId);
     expect(r?.content).toContain("fetched");
     expect(await networkAsks(s.conversationId)).toEqual([]);

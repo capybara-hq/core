@@ -8,7 +8,6 @@
         "type": "req",
         "id": "r5",
         "deadlineMs": 10000,
-        "transportBoundMs": 5000,
         "body": {
           "op": "exec",
           "args": {
@@ -20,12 +19,7 @@
             "tag": "01d1a949-e568-7000-8000-000000000007",
             "actor": { "accountId": "a7", "conversationId": "conv7", "runId": "run7" },
             "rules": { "writeRoots": ["/workspace"], "privateHosts": [], "publicNetwork": "open" },
-            "deadline": {
-              "lineageId": "l7",
-              "revision": 1,
-              "expiresAt": 2000000000000,
-              "remainingMs": 15000
-            }
+            "authoritySource": "auto"
           }
         }
       }
@@ -137,7 +131,6 @@
         "type": "req",
         "id": "r5",
         "deadlineMs": 10000,
-        "transportBoundMs": 5000,
         "body": {
           "op": "exec",
           "args": {
@@ -149,12 +142,7 @@
             "tag": "01d1a949-e568-7000-8000-000000000007",
             "actor": { "accountId": "a7", "conversationId": "conv7", "runId": "run7" },
             "rules": { "writeRoots": ["/workspace"], "privateHosts": [], "publicNetwork": "open" },
-            "deadline": {
-              "lineageId": "l7",
-              "revision": 1,
-              "expiresAt": 2000000000000,
-              "remainingMs": 15000
-            }
+            "authoritySource": "auto"
           }
         }
       }
@@ -183,7 +171,6 @@
         "type": "req",
         "id": "r6",
         "deadlineMs": 10000,
-        "transportBoundMs": 5000,
         "body": {
           "op": "backgroundStart",
           "args": {
@@ -195,12 +182,7 @@
             "tag": "01d1a949-e568-7000-8000-000000000008",
             "actor": { "accountId": "a7", "conversationId": "conv7", "runId": "run7" },
             "rules": { "writeRoots": ["/workspace"], "privateHosts": [], "publicNetwork": "open" },
-            "deadline": {
-              "lineageId": "l7",
-              "revision": 1,
-              "expiresAt": 2000000000000,
-              "remainingMs": 15000
-            },
+            "authoritySource": "auto",
             "background": {
               "outputPath": "/workspace/output",
               "retainUntilMs": 2000000300000,
@@ -432,43 +414,6 @@
       "body": {
         "ok": true,
         "result": { "service": "local-agents.agents", "placementId": "p7", "treeId": "t7" }
-      }
-    }
-  },
-  "refreshDeadline": {
-    "request": {
-      "deviceId": "d7",
-      "expectedConnectionId": "8b5ba645-21fa-4528-9456-f2377cbe0349",
-      "maxFrameBytes": 65536,
-      "frame": {
-        "type": "req",
-        "id": "r17",
-        "deadlineMs": 10000,
-        "transportBoundMs": 5000,
-        "body": {
-          "op": "refreshDeadline",
-          "args": {
-            "work": { "tag": "01d1a949-e568-7000-8000-000000000008" },
-            "deadline": {
-              "lineageId": "l7",
-              "revision": 2,
-              "expiresAt": 2000000005000,
-              "remainingMs": 20000
-            }
-          }
-        }
-      }
-    },
-    "response": {
-      "type": "res",
-      "id": "r17",
-      "body": {
-        "ok": true,
-        "result": {
-          "work": { "tag": "01d1a949-e568-7000-8000-000000000008" },
-          "lineageId": "l7",
-          "revision": 2
-        }
       }
     }
   },
@@ -705,7 +650,6 @@
         "type": "req",
         "id": "r26",
         "deadlineMs": 10000,
-        "transportBoundMs": 5000,
         "body": {
           "op": "service.request",
           "name": "local-agents.agents",
@@ -725,13 +669,7 @@
             "agent": "codex",
             "mode": "read-only",
             "modeDigest": "1f02e8ecd58f89c06ff6ebac4885947bbace17e3da81851df5bd9d9df23b097e",
-            "action": { "kind": "launch", "messageId": "m7" },
-            "deadline": {
-              "lineageId": "l7",
-              "revision": 1,
-              "expiresAt": 2000000000000,
-              "remainingMs": 15000
-            }
+            "action": { "kind": "launch", "messageId": "m7" }
           }
         }
       }

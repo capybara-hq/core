@@ -298,7 +298,7 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
         return;
       case "device-withdraw":
       case "device-grant":
-        await this.grants.process(job.data, job.id);
+        await this.grants.process(job.data);
         return;
       case "device-lower-ceiling":
         await this.grants.lower(job.data);

@@ -123,7 +123,7 @@ describe("the dial-in envelope between the relay and the gateway", () => {
 
 import { timedFrame, transitClock } from "../../src/dial-in/envelope.js";
 
-describe("protocol 9 deadline budgets", () => {
+describe("protocol 10 network lease timing", () => {
   it("charges ten seconds of transit despite an eight second replica offset", async () => {
     const wall = vi.spyOn(Date, "now");
     try {
@@ -153,7 +153,7 @@ describe("protocol 9 deadline budgets", () => {
   });
   const deadline = { lineageId: "lineage", revision: 1, remainingMs: 12000, expiresAt: 20000 };
   it.each(["exec", "backgroundStart", "refreshDeadline", "service.request"])(
-    "clamps %s at send without resetting queue time",
+    "does not apply lease timing to %s",
     (op) => {
       const key = op === "service.request" ? "admission" : "args";
       const req = {
@@ -162,15 +162,8 @@ describe("protocol 9 deadline budgets", () => {
         deadlineMs: 9000,
         body: { op, [key]: { deadline } },
       };
-      expect(timedBody(req.body)).toBe(true);
-      expect(timedFrame(req, 9000, 10000)).toMatchObject({
-        transportBoundMs: 5000,
-        body: { [key]: { deadline: { remainingMs: 10000 } } },
-      });
-      expect(timedFrame(req, 1000, 4000)).toMatchObject({
-        body: { [key]: { deadline: { remainingMs: 9000 } } },
-      });
-      for (const now of [8999, 15000]) expect(() => timedFrame(req, 9000, now)).toThrow();
+      expect(timedBody(req.body)).toBe(false);
+      expect(() => timedFrame(req, 9000, 10000)).toThrow();
     },
   );
   it("times service.network without extending its absolute lease and leaves stops alone", () => {

@@ -18,7 +18,7 @@ import {
 
 /*
  * The value guards of the device protocol (per-operation arguments and results, the hello's
- * optional fields), exercised through the protocol 9 bodies (`parseDeviceFrame`) that use them.
+ * optional fields), exercised through the protocol 10 bodies (`parseDeviceFrame`) that use them.
  */
 
 const roots = { workspace: "/w", skills: "/s", tmp: "/t" };
@@ -28,7 +28,7 @@ const consent = {
   outsideSandbox: false,
   hostServices: false,
 };
-/** A protocol 9 hello body. */
+/** A protocol 10 hello body. */
 const hello = { roots, sessionIsolation: true, consent };
 const parseHello = (o: unknown) => parseDeviceFrame(o, "hello");
 
@@ -44,6 +44,7 @@ const parse = (op: string, args: unknown) => () => parseDeviceFrame(req(op, args
 
 const limits = { cpu: 1, memoryMb: 512, diskMb: 1024, maxCommandSeconds: 600 };
 const exec = {
+  authoritySource: "auto",
   command: "ls",
   timeoutMs: 1000,
   maxOutputBytes: 100,
@@ -466,10 +467,10 @@ describe("project refusals", () => {
       expect(() => parseDeviceFrame(res(bad), "res")).toThrow(DeviceProtocolError);
   });
 
-  it("the protocol version is the one this phase speaks; capybara-device/8 is refused", () => {
-    expect(DEVICE_PROTOCOL_VERSION).toBe(9);
-    expect(DEVICE_DIAL_IN_PROTOCOL).toBe("capybara-device/9");
+  it("requires protocol 10 for owner devices", () => {
+    expect(DEVICE_PROTOCOL_VERSION).toBe(10);
+    expect(DEVICE_DIAL_IN_PROTOCOL).toBe("capybara-device/10");
     // the kernel admits a machine only when its protocol equals the provider's declared one
-    expect(DEVICE_DIAL_IN_PROTOCOL as string).not.toBe("capybara-device/8");
+    expect(DEVICE_DIAL_IN_PROTOCOL as string).not.toBe("capybara-device/9");
   });
 });

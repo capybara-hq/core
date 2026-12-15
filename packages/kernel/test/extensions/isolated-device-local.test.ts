@@ -78,7 +78,7 @@ const req = {
   tag: "01d1a949-e568-7000-8000-000000000007",
   actor,
   rules,
-  deadline,
+  authoritySource: "auto",
 };
 const tree = { service: "local-agents.agents", placementId: "p7", treeId: "t7" };
 const stop = { service: tree.service, placementId: "p7", machineId };
@@ -101,7 +101,6 @@ const admission = {
   mode: "read-only",
   modeDigest: "1f02e8ecd58f89c06ff6ebac4885947bbace17e3da81851df5bd9d9df23b097e",
   action: { kind: "launch", messageId: "m7" },
-  deadline,
 };
 
 it("pins the local admission digest to the SDK mapping for Codex read-only mode", () => {
@@ -153,18 +152,6 @@ const cases = [
   ["scan", "scan", 14, { h, base: "/workspace" }],
   ["lowerCeiling", "lowerCeiling", 15, { device, lower }],
   ["stopTree", "stopTree", 16, { h, tree }],
-  [
-    "refreshDeadline",
-    "refreshDeadline",
-    17,
-    {
-      h,
-      refresh: {
-        work: { tag },
-        deadline: { ...deadline, revision: 2, expiresAt: 2000000005000, remainingMs: 20100 },
-      },
-    },
-  ],
   ["ensure", "ensureService", 18, { h, spec: { ...spec, env: req.env }, rules: baseline }],
   [
     "ensureHost",
@@ -196,7 +183,7 @@ const cases = [
         service: name,
         epoch: "e7",
         revision: 2,
-        expiresAt: deadline.expiresAt,
+        expiresAt: 2000000000000,
         scopes: [],
       },
     },
@@ -299,6 +286,18 @@ it.each(cases)("sends only the admitted %s exchange", async (key, method, id, ar
   }
 });
 
+it.each(
+  cases.filter(([key]) => key === "exec" || key === "secretExec" || key === "backgroundStart"),
+)("refuses an aborted %s before sending or resolving secrets", async (key, method, id, args) => {
+  const { call, options, send } = setup(method, args, id);
+  const secretEnv = vi.fn(() => ({ DEMO_KEY: "synthetic-only" }));
+  const transport = prepareLocal(call, { ...options, ...(key === "secretExec" && { secretEnv }) });
+  call.dispose();
+  await expect(transport.dispatch(call, transport.step)).rejects.toBeDefined();
+  expect(send).not.toHaveBeenCalled();
+  expect(secretEnv).not.toHaveBeenCalled();
+});
+
 it("rejects every extra child field and substituted reference before sending", async () => {
   const { call, options, send } = setup();
   try {
@@ -322,6 +321,7 @@ it("rejects every extra child field and substituted reference before sending", a
       "background",
       "placement",
       "deadline",
+      "authoritySource",
       "maxOutputBytes",
       "reason",
       "connection",
@@ -797,6 +797,7 @@ it("checks the final envelope including secret environment and refuses undeclare
   const { call, options, send } = setup();
   try {
     expect(() => prepareLocal(call, { ...options, protocol: "" })).toThrow();
+    expect(() => prepareLocal(call, { ...options, protocol: "capybara-device/9" })).toThrow();
     const t = prepareLocal(call, {
       ...options,
       secretEnv: () => ({ DEMO_KEY: "x".repeat(65536) }),
@@ -827,6 +828,99 @@ it.each([
     call.dispose();
   }
 });
+const cancelledAnswer = {
+  kind: "answer_not_sent",
+  message: "The answer was cancelled before dispatch.",
+};
+const answerAdmission = {
+  ...admission,
+  initiator: "person",
+  action: {
+    kind: "answer",
+    turnId: "m7",
+    requestId: "q7",
+    optionId: "yes",
+    decision: "allow",
+    route: "web",
+  },
+};
+
+it.each(["answer", "launch", "absent", "wrong message", "extra field"])(
+  "only accepts an exact cancellation for an admitted answer (%s)",
+  async (kind) => {
+    const args = {
+      ...service,
+      name: tree.service,
+      ...(kind !== "absent" && { admission: kind === "launch" ? admission : answerAdmission }),
+    };
+    const error = {
+      ...cancelledAnswer,
+      ...(kind === "wrong message" && { message: "cancelled" }),
+      ...(kind === "extra field" && { extra: true }),
+    };
+    const { call, options } = setup("serviceRequest", args, 26, () => ({
+      type: "res",
+      id: "r26",
+      body: { ok: false, error },
+    }));
+    try {
+      const t = prepareLocal(call, options);
+      const sent = t.dispatch(call, t.step);
+      if (kind === "answer")
+        await expect(sent).resolves.toMatchObject({ ok: false, error: { kind: "notSent" } });
+      else await expect(sent).rejects.toBeDefined();
+    } finally {
+      call.dispose();
+    }
+  },
+);
+
+it.each(["return transit", "host expired", "replaced"])(
+  "keeps the answer dispatch claim unless cancellation reaches the current host in time (%s)",
+  async (scenario) => {
+    vi.useFakeTimers();
+    const entered = gate(),
+      release = gate();
+    const { call, options, current, send } = setup(
+      "serviceRequest",
+      { ...service, name: tree.service, admission: answerAdmission },
+      26,
+      async () => {
+        entered.open();
+        await release.promise;
+        return { type: "res", id: "r26", body: { ok: false, error: cancelledAnswer } };
+      },
+    );
+    try {
+      const t = prepareLocal(call, options);
+      const pending = t.dispatch(call, t.step).then(
+        (value) => ({ value }),
+        (error) => ({ error }),
+      );
+      await entered.promise;
+      // The relay allows return transit after the device's 10 s deadline.
+      // Only a live host invocation on the original connection may accept the reply.
+      if (scenario === "replaced")
+        current.mockResolvedValue({ ...identity, connectionId: randomUUID() });
+      await vi.advanceTimersByTimeAsync(scenario === "host expired" ? 60001 : 10001);
+      release.open();
+      const result = await pending;
+      if (scenario === "return transit") {
+        expect(result).toMatchObject({ value: { ok: false, error: { kind: "notSent" } } });
+      } else {
+        expect(result).toHaveProperty("error");
+        if ("error" in result) expect(sdk.isDeviceRequestNotSent(result.error)).toBe(false);
+        await expect(t.dispatch(call, t.step)).rejects.toBeDefined();
+        expect(send).toHaveBeenCalledOnce();
+      }
+    } finally {
+      release.open();
+      call.dispose();
+      vi.useRealTimers();
+    }
+  },
+);
+
 it("correlates host consent refusal to the exact reviewed service and digest", async () => {
   const error = {
     kind: "consent_needed",
@@ -917,7 +1011,7 @@ it("retains the original service admission across a suspended authorization", as
     await entered.promise;
     original.admission.action.messageId = "changed";
     original.admission.treeId = "other";
-    original.admission.deadline.remainingMs = 1;
+    original.admission.initiator = "person";
     original.body.fill(0);
     release.open();
     await result;

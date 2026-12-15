@@ -40,11 +40,7 @@ import { readFakeSandboxOps } from "../fixtures/plugins/device-fake/index.js";
 import { onlyBuiltins } from "../helpers/disabled-tools.js";
 import { accountsFor } from "../helpers/identity.js";
 import { seedOutsideConsent } from "../helpers/installed-evidence.js";
-import {
-  LOOPBACK_PROVIDER,
-  registerLoopbackProvider,
-  seedLoopbackProfile,
-} from "../helpers/loopback-provider.js";
+import { LOOPBACK_PROVIDER, registerLoopbackProvider } from "../helpers/loopback-provider.js";
 import { testMembers } from "../helpers/members.js";
 import { MODEL_FAKE } from "../helpers/model-plugins.js";
 import {
@@ -99,6 +95,7 @@ let memberLogin: string;
 let req: Req;
 let deviceId: string;
 let conversationId: string;
+let enrollment: Awaited<ReturnType<typeof seedOutsideConsent>>;
 
 beforeAll(async () => {
   sandboxRoot = await mkdtemp(join(tmpdir(), "cap-loopback-dual-"));
@@ -150,7 +147,7 @@ beforeAll(async () => {
       provider: LOOPBACK_PROVIDER,
     })
     .execute();
-  const enrollment = await seedOutsideConsent(db, { orgId, deviceId, accountId });
+  enrollment = await seedOutsideConsent(db, { orgId, deviceId, accountId });
   const res = await req({
     method: "POST",
     url: `/api/v1/orgs/${orgId}/agents`,
@@ -172,7 +169,6 @@ beforeAll(async () => {
     .set({ device_id: deviceId })
     .where("id", "=", conversationId)
     .execute();
-  await seedLoopbackProfile(db, { orgId, deviceId, accountId, conversationId }, enrollment);
 });
 
 afterAll(async () => {
@@ -345,6 +341,12 @@ describe("loopback port grants on two replicas", () => {
       await profiles.set(orgId, conversationId, accountId, {
         profile: "full-access",
         expectedRevision: view.revision,
+        deviceGrant: {
+          ...enrollment,
+          ceilingRevision: 1,
+          expectedRevision: 0,
+          scope: { kinds: [], directories: [], hosts: [], services: [], serviceScopes: {} },
+        },
         consentScopeRevision: view.scopeRevision ?? undefined,
       });
     });
