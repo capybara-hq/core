@@ -285,31 +285,81 @@ const ignoreGone = (send: () => void) => {
     if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
   }
 };
-// Darwin ps exposes a masked kernel pointer for sess. Ask getsid for each PID.
-// A PID missing at getsid could have forked since ps. Discard the entire pass,
-// including the last pass, if any live row loses its session evidence.
+// Darwin ps masks sess. A process lost before getsid may have forked since ps,
+// so reconcile against a second full listing, including new groups and orphans.
 export const DARWIN_SNAPSHOT = `
 import os, subprocess, time
-# A busy host may retire unrelated processes throughout several consecutive
-# scans. Bound both the scan count and the time spent seeking a complete pass.
 until = time.monotonic() + 4
-for attempt in range(32):
+
+def check_time():
+    if time.monotonic() >= until:
+        raise RuntimeError('Unstable Darwin process table')
+
+def listing():
+    check_time()
     ps = subprocess.Popen(['/bin/ps','-axo','pid=,ppid=,pgid=,stat=,lstart='],stdout=subprocess.PIPE,text=True)
-    data = ps.communicate()[0]
+    try:
+        data = ps.communicate(timeout=max(0, until - time.monotonic()))[0]
+    except subprocess.TimeoutExpired:
+        ps.kill()
+        ps.wait()
+        raise RuntimeError('Unstable Darwin process table')
     if ps.returncode:
         raise RuntimeError('Process table unavailable')
-    rows = []
-    try:
-        for line in data.splitlines():
-            fields = line.split()
-            pid = int(fields[0])
-            if pid == ps.pid or fields[3].startswith('Z') or 'E' in fields[3]:
-                continue
-            rows.append(str(os.getsid(pid))+' '+line)
-    except ProcessLookupError:
-        if time.monotonic() >= until:
-            raise RuntimeError('Unstable Darwin process table')
-        continue
+    table = {}
+    seen = set()
+    for line in data.splitlines():
+        fields = line.split()
+        pid = int(fields[0])
+        if pid in seen:
+            raise RuntimeError('Duplicate process')
+        seen.add(pid)
+        if pid == ps.pid or fields[3].startswith('Z') or 'E' in fields[3]:
+            continue
+        table[pid] = line
+    if not table:
+        raise RuntimeError('Empty process table')
+    return table, seen
+
+for attempt in range(128):
+    if attempt:
+        check_time()
+        time.sleep((1 + os.urandom(1)[0] % 8) / 1000)
+    started = time.time()
+    table, _ = listing()
+    sessions = {}
+    missing = set()
+    for pid in table:
+        try:
+            sessions[pid] = os.getsid(pid)
+        except ProcessLookupError:
+            missing.add(pid)
+    if missing:
+        current, seen = listing()
+        ended = time.time()
+        if missing.intersection(seen) or not 0 <= ended - started <= 4:
+            continue
+        # A session change requires setsid, which changes the group of a
+        # non-leader. Reuse evidence only for unchanged rows older than this
+        # scan. Pad the second-resolution lstart window for small clock steps.
+        recent = {time.strftime('%a %b %e %H:%M:%S %Y', time.gmtime(t))
+                  for t in range(int(started) - 2, int(ended) + 2)}
+        consistent = True
+        try:
+            for pid, line in current.items():
+                if table.get(pid) != line or line.split(None, 4)[4].strip() in recent:
+                    sid = os.getsid(pid)
+                    if pid in sessions and sessions[pid] != sid:
+                        consistent = False
+                        break
+                    sessions[pid] = sid
+        except ProcessLookupError:
+            continue
+        if not consistent:
+            continue
+        table = current
+    rows = [str(sessions[pid])+' '+line for pid, line in table.items()]
+    check_time()
     print(*rows, sep='\\n')
     break
 else:
