@@ -48,7 +48,7 @@ import {
   withDrafts,
 } from "../../lib/timeline";
 import { useToolInfo } from "../../lib/tool-info";
-import { toolLabelText } from "../../lib/tool-label";
+import { toolLabel, toolLabelOfKey, toolLabelText } from "../../lib/tool-label";
 import { useErrorMessage } from "../../lib/use-error-message";
 import { FormError } from "../form-error";
 import { taskItem } from "./BackgroundSection";
@@ -83,11 +83,12 @@ function statusOf(s: AgentTreeNode["status"]): AgentMapStatus {
  */
 export function agentTreeNodes(
   tree: AgentTreeNode,
-  locale: "zh" | "en",
   opts: {
     untitled?: string;
     providers?: ProviderModels[] | undefined;
     finishes?: ReadonlyMap<string, AgentMapStatus>;
+    /** What each working agent does now (the status line's tool summary), by id. */
+    actions?: ReadonlyMap<string, string>;
   } = {},
 ): AgentMapNode {
   // The model's display name alone (no provider prefix: it would push the name into an ellipsis)
@@ -97,18 +98,25 @@ export function agentTreeNodes(
       : (opts.providers
           ?.find((p) => p.provider === m.provider)
           ?.models.find((x) => x.id === m.model)?.displayName ?? m.model);
-  const walk = (n: AgentTreeNode, root: boolean): AgentMapNode => ({
-    id: n.id,
-    description: root && n.description === "" ? (opts.untitled ?? "") : n.description,
-    model: model(n.model),
-    durationMs: n.durationMs,
-    tokens: n.tokens,
-    status:
+  const walk = (n: AgentTreeNode, root: boolean): AgentMapNode => {
+    const status =
       n.status === "idle" || n.status === "completed"
         ? (opts.finishes?.get(n.id) ?? "completed")
-        : statusOf(n.status),
-    children: n.children.map((c) => walk(c, false)),
-  });
+        : statusOf(n.status);
+    // only a working agent has a current action; the root's is the conversation's, not drawn
+    const action =
+      !root && (status === "running" || status === "waiting") ? opts.actions?.get(n.id) : undefined;
+    return {
+      id: n.id,
+      description: root && n.description === "" ? (opts.untitled ?? "") : n.description,
+      model: model(n.model),
+      durationMs: n.durationMs,
+      tokens: n.tokens,
+      status,
+      ...(action !== undefined && action !== "" ? { action } : {}),
+      children: n.children.map((c) => walk(c, false)),
+    };
+  };
   return walk(tree, true);
 }
 
@@ -154,11 +162,12 @@ function agentTypes(root: AgentTreeNode): ReadonlyMap<string, string> {
 }
 
 const NO_TASKS: AgentMapBackground[] = [];
+const NO_KEYS: readonly string[] = [];
 const NONE_STOPPING: ReadonlySet<string> = new Set();
 
 /**
  * The agent map dialog of a root conversation (agent map spec §9), opened by the `#agents…`
- * hash: level 1 is the tree with the root's own background tasks under its column; a node opens
+ * hash: level 1 is the agents as an indented list with the root's own background tasks under it; a node opens
  * that agent's summary (`#agents=<id>`, level 2), whose "Open transcript" opens its transcript
  * (`#agents=<id>/transcript`, level 3). An id the tree does not hold (or the root's own) shows the
  * tree. Closing it clears the hash.
@@ -171,6 +180,7 @@ export function AgentMap({
   tasks,
   untitled,
   finishes,
+  progress,
   contextWindowOf,
   reasoningOf,
   onNavigate,
@@ -187,25 +197,49 @@ export function AgentMap({
   untitled: string;
   /** How the root's own children's latest runs ended, by id (the stream's words). */
   finishes?: ReadonlyMap<string, AgentMapStatus>;
+  /** The stream's sub-agent progress by agent id: the last tool each working agent ran. */
+  progress?: Readonly<Record<string, { lastToolKey?: string }>>;
   contextWindowOf(m: ModelRef): number | undefined;
   reasoningOf(m: ModelRef): boolean | undefined;
   onNavigate(t: RightTarget | null): void;
 }) {
   const t = useTranslations("chat");
   const locale = useLocale() === "zh" ? "zh" : "en";
+  // the action line is the Agent call status line's summary: the same tool label of the last tool
+  const toolKeys = useMemo(
+    () => [
+      ...new Set(
+        Object.values(progress ?? {}).flatMap((p) =>
+          p.lastToolKey !== undefined ? [p.lastToolKey] : [],
+        ),
+      ),
+    ],
+    [progress],
+  );
+  const toolInfo = useToolInfo(orgId, root?.id ?? "", root ? toolKeys : NO_KEYS);
+  const actions = useMemo(() => {
+    const m = new Map<string, string>();
+    for (const [id, p] of Object.entries(progress ?? {})) {
+      if (p.lastToolKey === undefined) continue;
+      const ti = toolInfo.get(p.lastToolKey);
+      m.set(id, toolLabelText(ti ? toolLabel(ti, locale) : toolLabelOfKey(p.lastToolKey)));
+    }
+    return m;
+  }, [progress, toolInfo, locale]);
   const modelsQ = modelsQuery(orgId);
   const providers = useQuery({ ...modelsQ, retryOnMount: retryOnMountOf(modelsQ.queryKey) }).data
     ?.providers;
   const nodes = useMemo(
     () =>
       root
-        ? agentTreeNodes(root, locale, {
+        ? agentTreeNodes(root, {
             untitled,
             providers,
+            actions,
             ...(finishes ? { finishes } : {}),
           })
         : undefined,
-    [root, locale, untitled, providers, finishes],
+    [root, untitled, providers, finishes, actions],
   );
   const types = useMemo(() => (root ? agentTypes(root) : new Map<string, string>()), [root]);
   const names = useMemo(() => (nodes ? nodeNames(nodes) : new Map<string, string>()), [nodes]);

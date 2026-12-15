@@ -312,10 +312,42 @@ function agentMapThread(): ReactNode {
   );
 }
 
+function DeepAgentMap() {
+  const [open, setOpen] = useState(false);
+  const [selected, setSelected] = useState("");
+  function child(depth: number): AgentMapNode {
+    return {
+      ...agentMapSelected,
+      id: String(depth),
+      description: AM.root.description.repeat(6),
+      model: agentMapSelected.model.repeat(4),
+      action: agentMapSelected.description.repeat(8),
+      durationMs: 98_765_432,
+      tokens: 123_456_789,
+      children: depth < 5 ? [child(depth + 1)] : [],
+    };
+  }
+  return (
+    <>
+      <Button onClick={() => setOpen(true)}>{AM.root.description}</Button>
+      <AgentMapDialog open={open} onOpenChange={setOpen} level="tree">
+        <AgentMapTree
+          root={{ ...AM.root, children: [child(1)] }}
+          background={[]}
+          selectedId={selected}
+          onOpen={setSelected}
+          now={NOW}
+        />
+      </AgentMapDialog>
+    </>
+  );
+}
+
 function agentMapBlocks(): ReactNode {
   return (
     <>
-      <RefBlock id="agent-map-tree" width={1129} height={492} pad>
+      <DeepAgentMap />
+      <RefBlock id="agent-map-tree" width={786} height={600} pad>
         <AgentMapDialog open inline onOpenChange={noop} level="tree">
           <AgentMapTree
             root={AM.root}
@@ -324,11 +356,6 @@ function agentMapBlocks(): ReactNode {
             onOpen={noop}
             now={NOW}
           />
-        </AgentMapDialog>
-      </RefBlock>
-      <RefBlock id="agent-map-deep" width={1132} height={260} pad>
-        <AgentMapDialog open inline onOpenChange={noop} level="tree">
-          <AgentMapTree root={AM.deep} background={[]} onOpen={noop} now={NOW} />
         </AgentMapDialog>
       </RefBlock>
       {/* the page's own loading bars and error line, in the tree level's padded body */}

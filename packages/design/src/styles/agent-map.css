@@ -1,5 +1,5 @@
 /* The agent map (spec §6.16.28): the dialog frame at its level's width (overlays.css), level 1's
-   tree with elbow connectors, the root's background tasks and the legend; level 2's summary and
+   list with elbow rules, the root's background tasks and the legend; level 2's summary and
    level 3's transcript frame. */
 
 /* The frame has no padding at any level: the head, body and footer pad themselves in the compact
@@ -15,19 +15,12 @@
   max-height: none;
   animation: none;
 }
-/* Levels 2 and 3: as wide as the conversation's column plus the body's padding and the border,
-   so the transcript's thread fills the dialog with no empty side gutters; one height each, so
-   the dialog does not jump while the agent works. */
+/* Every level: as wide as the conversation's column plus the body's padding and the border, so
+   the transcript's thread fills the dialog with no empty side gutters; level 1's list is as wide
+   as the thread it belongs to. Levels 2 and 3 have one height each, so the dialog does not jump
+   while the agent works. */
 .cb-amap-dialog[data-size="chat"] {
   width: min(calc(var(--cb-layout-chat) + 2 * var(--cb-space-4) + 2px), calc(100vw - 32px));
-}
-/* Level 1: as wide as its tree (the canvas reserves the scrollbar's gutter, so a tall tree never
-   scrolls sideways), at least levels 2 and 3's width (the head and legend fit, and going back does
-   not jump narrower), at most 1100; a wider tree scrolls inside the canvas. */
-.cb-amap-dialog[data-size="tree"] {
-  width: max-content;
-  min-width: min(calc(var(--cb-layout-chat) + 2 * var(--cb-space-4) + 2px), calc(100vw - 32px));
-  max-width: min(1100px, calc(100vw - 32px));
 }
 .cb-amap-dialog[data-level="detail"] {
   height: min(600px, calc(100dvh - 32px));
@@ -112,12 +105,10 @@
   line-height: var(--cb-type-small-line);
 }
 
-/* Columns by depth: a branch is a node then its children's column, the node level with its first
-   child (top-anchored, so a long column never pushes its parent away from it). */
+/* The list scrolls (vertically) inside the dialog when it is long. */
 .cb-amap-canvas {
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
   gap: var(--cb-space-3);
   min-height: 0;
   overflow: auto;
@@ -127,107 +118,44 @@
 .cb-amap-canvas:focus-visible {
   outline-offset: -2px;
 }
-.cb-amap-branch {
-  display: flex;
-  align-items: flex-start;
-  width: max-content;
-}
-/* The connectors meet every node at its vertical centre: half the node's height (row.roomy) below
-   the top of its branch, since every node sits at the top of its branch. */
-.cb-amap-kids {
-  position: relative;
-  display: flex;
-  flex: none;
-  flex-direction: column;
-  padding-left: var(--cb-space-5);
-}
-/* The stub from the parent to the children's vertical line. */
-.cb-amap-kids::before {
-  content: "";
-  position: absolute;
-  top: calc(var(--cb-row-roomy) / 2);
-  left: 0;
-  width: var(--cb-space-2);
-  border-top: 1px solid var(--cb-line-strong);
-}
-.cb-amap-kid {
-  position: relative;
-}
-/* Siblings space.2 apart: the gap under each, so every child's node is at the top of its box. */
-.cb-amap-kid:not(:last-child) {
-  padding-bottom: var(--cb-space-2);
-}
-/* The stub from the vertical line to the child's vertical centre. */
-.cb-amap-kid::before {
-  content: "";
-  position: absolute;
-  top: calc(var(--cb-row-roomy) / 2);
-  left: calc(-1 * var(--cb-space-3));
-  width: var(--cb-space-3);
-  border-top: 1px solid var(--cb-line-strong);
-}
-/* The vertical line, from the first child's centre to the last's. */
-.cb-amap-kid::after {
-  content: "";
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  left: calc(-1 * var(--cb-space-3));
-  border-left: 1px solid var(--cb-line-strong);
-}
-.cb-amap-kid:first-child::after {
-  top: calc(var(--cb-row-roomy) / 2);
-}
-.cb-amap-kid:last-child::after {
-  bottom: auto;
-  height: calc(var(--cb-row-roomy) / 2);
-}
-.cb-amap-kid:only-child::after {
-  display: none;
-}
 
-/* Every node one compact card of two lines (body 20 + small 16) in row.roomy, the root and the
-   sub-agents alike: a line border on the raised ground, a hover ground, the accent when open. */
-.cb-amap-node {
-  display: flex;
-  flex: none;
-  flex-direction: column;
-  justify-content: center;
-  width: 336px;
-  height: var(--cb-row-roomy);
-  padding: 0 var(--cb-space-2);
-  border: 1px solid var(--cb-line);
+/* One row per agent, two lines: [dot] name … time / action … tokens [chevron]. The root row is the
+   same grid without the chevron column's button: no hover, no pointer. */
+.cb-amap-row {
+  display: grid;
+  grid-template-columns: var(--cb-space-4) minmax(0, 1fr) auto var(--cb-space-4);
+  grid-template-rows: auto auto;
+  column-gap: var(--cb-space-2);
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+  padding: var(--cb-space-2);
+  border: 0;
   border-radius: var(--cb-radius-sm);
-  background: var(--cb-raised);
+  background: transparent;
   color: var(--cb-ink);
   font: inherit;
-  text-align: left;
-  cursor: pointer;
-  transition:
-    background-color var(--cb-motion-hover),
-    border-color var(--cb-motion-hover);
+  text-align: start;
+  transition: background-color var(--cb-motion-hover);
 }
-.cb-amap-node:hover {
+button.cb-amap-row {
+  cursor: pointer;
+}
+button.cb-amap-row:hover {
   background: var(--cb-hover);
 }
-/* The root is the conversation itself: nothing to open, no hover. */
-.cb-amap-node[data-root="true"]:hover {
-  background: var(--cb-raised);
-}
-.cb-amap-node[data-root="true"] {
-  cursor: default;
-}
-.cb-amap-node[aria-current="true"] {
-  border-color: var(--cb-accent);
+.cb-amap-row[aria-current="true"] {
   background: var(--cb-selected);
 }
-.cb-amap-node-line {
-  display: flex;
-  align-items: center;
-  gap: var(--cb-space-2);
-  min-width: 0;
+.cb-amap-row-dot {
+  display: grid;
+  grid-row: 1;
+  grid-column: 1;
+  place-items: center;
 }
-.cb-amap-node-name {
+.cb-amap-row-name {
+  grid-row: 1;
+  grid-column: 2;
   min-width: 0;
   overflow: hidden;
   font-size: var(--cb-type-body-size);
@@ -236,24 +164,125 @@
   white-space: nowrap;
   text-overflow: ellipsis;
 }
-/* "model · time · tokens": the model gives way first, time and tokens always stay whole. */
-.cb-amap-node-meta {
+.cb-amap-row[data-root="true"] .cb-amap-row-name {
+  font-weight: 600;
+}
+/* Line 2: [model ·] action, each its own ellipsis (the model first to keep its name, up to half). */
+.cb-amap-row-sub {
   display: flex;
+  grid-row: 2;
+  grid-column: 2;
   min-width: 0;
-  padding-left: var(--cb-space-4);
+  overflow: hidden;
   color: var(--cb-muted);
   font-size: var(--cb-type-small-size);
   line-height: var(--cb-type-small-line);
   white-space: nowrap;
+  text-overflow: ellipsis;
 }
-.cb-amap-node-model {
+.cb-amap-row[data-root="true"] .cb-amap-row-sub {
+  display: block;
+}
+.cb-amap-row-model {
+  flex: 0 1 auto;
   min-width: 0;
+  max-width: 50%;
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.cb-amap-node-cost {
+.cb-amap-row-sep {
   flex: none;
   white-space: pre;
+}
+.cb-amap-row-action {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  font-family: var(--cb-font-code);
+  text-overflow: ellipsis;
+}
+.cb-amap-stats {
+  display: contents;
+}
+/* The time (line 1) and the tokens (line 2) stay whole at the end. */
+.cb-amap-row-end {
+  grid-column: 3;
+  justify-self: end;
+  color: var(--cb-muted);
+  font-size: var(--cb-type-small-size);
+  line-height: var(--cb-type-small-line);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.cb-amap-row-end[data-part="agent-node-time"] {
+  grid-row: 1;
+}
+.cb-amap-row-end[data-part="agent-node-tokens"] {
+  grid-row: 2;
+}
+.cb-amap-row-chevron {
+  display: grid;
+  grid-row: 1 / 3;
+  grid-column: 4;
+  place-items: center;
+  color: var(--cb-faint);
+}
+
+/* Children under their parent: the branch starts under the parent's dot (row padding + half the
+   dot column), each item on a 1px elbow that meets its own dot (the first line's centre), and a
+   vertical rule continuing to the next sibling. */
+.cb-amap-branch {
+  margin: 0;
+  padding: 0 0 0 calc(var(--cb-space-2) + var(--cb-space-4) / 2);
+  list-style: none;
+}
+.cb-amap-item {
+  position: relative;
+  padding-left: var(--cb-space-3);
+}
+.cb-amap-item::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: calc(var(--cb-space-3) + var(--cb-space-2));
+  height: calc(var(--cb-space-2) + var(--cb-type-body-line) / 2);
+  border-bottom: 1px solid var(--cb-line-strong);
+  border-left: 1px solid var(--cb-line-strong);
+  border-bottom-left-radius: var(--cb-radius-sm);
+}
+.cb-amap-item:not(:last-child)::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  border-left: 1px solid var(--cb-line-strong);
+}
+/* The rule leaves its parent 4px under the parent's dot: the first item's segments reach up through
+   the rest of the parent's row (half its first line, its second line, its bottom padding) less the
+   dot's lower half and the 4px clearance. The canvas's gap never opens between a row and its
+   branch. */
+.cb-amap-canvas > .cb-amap-branch {
+  margin-top: calc(-1 * var(--cb-space-3));
+}
+.cb-amap-item:first-child {
+  --cb-amap-up: calc(
+    var(--cb-type-body-line) /
+    2 +
+    var(--cb-type-small-line) +
+    var(--cb-space-2) -
+    var(--cb-space-2) /
+    2 -
+    var(--cb-space-1)
+  );
+}
+.cb-amap-item:first-child::before {
+  top: calc(-1 * var(--cb-amap-up));
+  height: calc(var(--cb-amap-up) + var(--cb-space-2) + var(--cb-type-body-line) / 2);
+}
+.cb-amap-item:first-child:not(:last-child)::after {
+  top: calc(-1 * var(--cb-amap-up));
 }
 
 /* Status is only the dot's colour (§6.16.28: no status words; the legend names them). */
@@ -294,9 +323,9 @@
   }
 }
 
-/* The root's background tasks, under the root column. */
+/* The root's background tasks, under the list. */
 .cb-amap-background {
-  width: 336px;
+  min-width: 0;
 }
 .cb-amap-background-head {
   margin: 0;
@@ -392,6 +421,17 @@
   min-height: 0;
   overflow-y: auto;
   padding: var(--cb-space-3) var(--cb-space-4);
+}
+/* The current action: one muted mono line over the body, the running call's summary. */
+.cb-amap-current {
+  margin: 0 0 var(--cb-space-2);
+  overflow: hidden;
+  color: var(--cb-muted);
+  font-family: var(--cb-font-code);
+  font-size: var(--cb-type-small-size);
+  line-height: var(--cb-type-small-line);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .cb-amap-latest {
   margin: 0 0 var(--cb-space-2);
@@ -590,4 +630,42 @@
   flex: none;
   margin-left: auto;
   white-space: nowrap;
+}
+
+/* Keep two visible indentation steps. On phones the figures have their own wrapping line. */
+.cb-amap-branch[data-deep] {
+  padding-left: 0;
+}
+.cb-amap-branch[data-deep] > .cb-amap-item {
+  padding-left: 0;
+}
+.cb-amap-branch[data-deep] > .cb-amap-item::before,
+.cb-amap-branch[data-deep] > .cb-amap-item::after {
+  display: none;
+}
+@media not all and (min-width: 600px) {
+  .cb-amap-row {
+    grid-template-columns: var(--cb-space-4) minmax(0, 1fr) var(--cb-space-4);
+    column-gap: var(--cb-space-1);
+    padding-inline: var(--cb-space-1);
+  }
+  .cb-amap-row-chevron {
+    grid-column: 3;
+  }
+  .cb-amap-stats {
+    grid-column: 2 / -1;
+    grid-row: 3;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 var(--cb-space-2);
+  }
+  .cb-amap-branch:not([data-deep]) {
+    padding-left: var(--cb-space-3);
+  }
+  .cb-amap-branch:not([data-deep]) > .cb-amap-item {
+    padding-left: var(--cb-space-1);
+  }
+  .cb-amap-item::before {
+    width: var(--cb-space-2);
+  }
 }

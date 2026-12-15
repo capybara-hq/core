@@ -31,6 +31,7 @@ import { retryOnMountOf } from "../../lib/query/client";
 import {
   conversationDeviceQuery,
   modelsQuery,
+  ownsAgentMap,
   renameWithRow,
   sentHereOf,
 } from "../../lib/query/conversation";
@@ -326,7 +327,8 @@ export function useConversationPage(
   // the tree is a root's (a sub-agent's page, or one still loading, reads none)
   const isRoot =
     conv.conversation !== undefined && !conv.conversation.parentConversationId && !isExternal;
-  const tree = useTreeLookup(orgId, conversationId, conv.events, isRoot);
+  const ownsRoot = ownsAgentMap(conv.conversation, session.me.account.id);
+  const tree = useTreeLookup(orgId, conversationId, conv.events, ownsRoot);
   // The log's timeline is rebuilt when the log changes; a delta frame only adds the drafts (I3).
   const base = useMemo<EventTimeline>(
     () =>
@@ -608,10 +610,7 @@ export function useConversationPage(
     progress: conv.state.progress,
     untitled,
     eventsLoaded: !conv.loading,
-    root:
-      conv.conversation === undefined
-        ? undefined
-        : !conv.conversation.parentConversationId && !isExternal,
+    root: conv.conversation === undefined ? undefined : ownsRoot,
     contextWindowOf: selection.contextWindowOf,
     reasoningOf: selection.reasoningOf,
   });

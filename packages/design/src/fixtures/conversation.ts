@@ -1548,6 +1548,8 @@ export type FixtureAgentNode = {
   durationMs: number;
   tokens: number;
   status: "running" | "waiting" | "completed" | "failed" | "aborted";
+  /** What it does now (a running agent's status-line summary). */
+  action?: string;
   children: FixtureAgentNode[];
 };
 
@@ -1567,7 +1569,17 @@ const agentNode = (
   tokens: number,
   status: FixtureAgentNode["status"],
   children: FixtureAgentNode[] = [],
-): FixtureAgentNode => ({ id, description, model, durationMs, tokens, status, children });
+  action?: string,
+): FixtureAgentNode => ({
+  id,
+  description,
+  model,
+  durationMs,
+  tokens,
+  status,
+  ...(action !== undefined ? { action } : {}),
+  children,
+});
 
 export type FixtureAgentCall = {
   id: string;
@@ -1598,17 +1610,42 @@ export const AGENT_MAP_FIXTURE: {
   /** The node open at level 2 (drawn selected). */
   selected: string;
   background: FixtureAgentTask[];
-  /** Three levels below the root: four columns. */
-  deep: FixtureAgentNode;
   /** Level 2 and 3 of the selected node (`am_invoice`). */
   detail: FixtureAgentDetail;
 } = {
   root: agentNode("am_root", "整理季度经营报告", "opus 5.5", 2_538_000, 392_700, "running", [
     agentNode("am_sales", "汇总各区域销售数据", "opus 5.5", 724_000, 188_200, "completed"),
-    agentNode("am_invoice", "核对供应商发票与付款记录", "opus 5.5", 985_000, 266_500, "running", [
-      agentNode("am_review", "复查发票核对结果", "sonnet 5.5", 67_000, 108_800, "running"),
-    ]),
-    agentNode("am_summary", "起草管理层摘要", "opus 5.5", 280_000, 41_000, "waiting"),
+    agentNode(
+      "am_invoice",
+      "核对供应商发票与付款记录",
+      "opus 5.5",
+      985_000,
+      266_500,
+      "running",
+      [
+        agentNode(
+          "am_review",
+          "复查发票核对结果",
+          "sonnet 5.5",
+          67_000,
+          108_800,
+          "running",
+          [],
+          "Read out/invoice-diff.csv",
+        ),
+      ],
+      "Bash 运行核对脚本",
+    ),
+    agentNode(
+      "am_summary",
+      "起草管理层摘要",
+      "opus 5.5",
+      280_000,
+      41_000,
+      "waiting",
+      [],
+      "Write drafts/summary.md",
+    ),
     agentNode("am_chart", "绘制季度趋势图", "opus 5.5", 96_000, 18_600, "aborted"),
     agentNode("am_appendix", "翻译附录表格", "haiku 5.5", 192_000, 30_400, "failed"),
   ]),
@@ -1617,14 +1654,6 @@ export const AGENT_MAP_FIXTURE: {
     { id: "bg_dev", description: "启动本地预览服务", status: "running", durationMs: 482_000 },
     { id: "bg_test", description: "跑全量数据校验", status: "completed", durationMs: 221_000 },
   ],
-  deep: agentNode("am_d0", "整理季度经营报告", "opus 5.5", 2_538_000, 392_700, "running", [
-    agentNode("am_d1", "核对供应商发票与付款记录", "opus 5.5", 985_000, 266_500, "running", [
-      agentNode("am_d2", "复查发票核对结果", "sonnet 5.5", 312_000, 108_800, "running", [
-        agentNode("am_d3", "抽查十张大额发票", "haiku 5.5", 41_000, 12_300, "running"),
-      ]),
-    ]),
-    agentNode("am_d1b", "汇总各区域销售数据", "opus 5.5", 724_000, 188_200, "completed"),
-  ]),
   detail: {
     agentType: "财务助手",
     spawnedBy: { id: "am_root", label: "整理季度经营报告" },

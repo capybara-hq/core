@@ -126,8 +126,7 @@ export const ACCEPTED: string[] = [
   "greeting",
   "agent-row",
   "quick-actions",
-  // the agent map (agent map spec §9, plan Task B1): blocks and size table in place; the reference
-  // PNGs and the side-by-side review wait for the reference-update and visual-update workflows
+  // #2083 B: indented agent list and detail with current action and expanded task prompt.
   "agent-map",
   // the agents chip (acceptance item AC3) and the user bubble's long / expanded states (AC4):
   // blocks and size tables in place; the reference PNGs and the side-by-side review wait for the

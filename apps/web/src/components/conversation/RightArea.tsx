@@ -337,7 +337,7 @@ export function useRightAreaSlot(p: {
   /** The Context section's tokens-with-sub-agents line. */
   total?: string | undefined;
   /** The stream's sub-agent progress by agent id (any depth): the agent map reads again on it. */
-  progress: Readonly<Record<string, { step: number }>>;
+  progress: Readonly<Record<string, { step: number; lastToolKey?: string }>>;
   /** The conversation's name while it has no title (the agent map's root). */
   untitled: string;
   /** The log is loaded (`events` is the whole log, not the empty list of a pending read). */
@@ -687,6 +687,7 @@ export function useRightAreaSlot(p: {
         tasks={background.tasks}
         untitled={p.untitled}
         finishes={finishes}
+        progress={p.progress}
         contextWindowOf={p.contextWindowOf}
         reasoningOf={p.reasoningOf}
         onNavigate={(t) => (t === null ? closeMap() : open(t))}
