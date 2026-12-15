@@ -73,7 +73,7 @@ async function verifySnapshot(db: KernelSchemaDb, orgId: string) {
 // Supplied independently of the kernel census. Null denotes a verified empty scope.
 export type DirectoryScope = { orgId: string; member: string | null };
 type Counts = [number, number, number];
-type Target = {
+export type Target = {
   id: string;
   orgId: string;
   deviceId: string;
@@ -83,7 +83,7 @@ type Target = {
   epoch: string;
   expiresAt: string;
 };
-type Census = Awaited<ReturnType<typeof readDirectoryOrg>>;
+export type Census = Awaited<ReturnType<typeof readDirectoryOrg>>;
 
 function requireGate(ok: unknown, stage: string): asserts ok {
   if (!ok) throw new Error(`Directory cutover blocked: ${stage}`);
@@ -284,7 +284,7 @@ async function readLedger(db: KernelSchemaDb, orgId: string) {
  UNION ALL SELECT 'receipt',jsonb_build_array(obligation_id,source_kind,source_id,target_kind,target_id,device_id,machine_id,epoch,allocation_id,stop_owed_at,settled_at,retired_at)::text FROM capybara.device_provider_stop_evidence WHERE org_id=${orgId}
  UNION ALL SELECT 'withdrawal',jsonb_build_array(id,scope,provider,generation,state)::text FROM capybara.device_withdrawals WHERE org_id=${orgId}
  UNION ALL SELECT 'outbox',jsonb_build_array(id,queue,job_name,job_id,CASE WHEN job_name='device-grant' THEN data->>'kind' END,run_at,dead_at)::text FROM capybara.outbox WHERE org_id=${orgId}
- UNION ALL SELECT 'audit',jsonb_build_array(id,at,action,target,detail->>'directoryId',detail->>'reason')::text FROM capybara.audit_events WHERE org_id=${orgId} AND action LIKE 'device.%'
+ UNION ALL SELECT 'audit',jsonb_build_array(id,at,action,target,detail->>'directoryId',detail->>'reason',detail->>'rootConversationId',actor_account_id,actor_token_id)::text FROM capybara.audit_events WHERE org_id=${orgId} AND action LIKE 'device.%'
  UNION ALL SELECT 'epoch',jsonb_build_array(kind,id,revision,full_revision)::text FROM capybara.permission_authority_epochs
  WHERE (kind='platform' AND id='platform') OR (kind='org' AND id=${orgId}) OR (kind='device' AND id IN (SELECT id FROM capybara.devices WHERE org_id=${orgId}))
  OR (kind='root' AND id IN (SELECT id FROM capybara.conversations WHERE org_id=${orgId}))

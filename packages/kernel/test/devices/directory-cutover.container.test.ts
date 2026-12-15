@@ -1,21 +1,42 @@
+import { generateKeyPairSync, randomBytes, sign } from "node:crypto";
 import { prepareRlsTestDb } from "@capybara-hq/testing";
 import { sql } from "kysely";
-import { afterAll, beforeAll, beforeEach, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { resolveConfig } from "../../src/config/load.js";
 import { KernelConfigSchema } from "../../src/config/schema.js";
+import { EventLog } from "../../src/conversations/event-log.js";
 import { createDb } from "../../src/db/pool.js";
+import {
+  cutoverDigest,
+  cutoverMessage,
+  type DirectoryApproval,
+  DirectoryCutover,
+  type Reservation,
+} from "../../src/devices/directory-cutover.js";
 import {
   assertDirectoryZero,
   assertDrained,
   assertSameInventory,
   DirectoryCutoverGuard,
 } from "../../src/devices/directory-cutover-guard.js";
+import {
+  openDirectoryMaintenance,
+  withdrawDeviceDirectories,
+} from "../../src/infra/cli/directory-cutover.js";
+import { afterCommit } from "../../src/infra/database/after-commit.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
+import { OutboxService } from "../../src/infra/outbox/outbox.service.js";
 import { createLogger } from "../../src/log.js";
+import { PushOwed } from "../../src/push/push-owed.js";
+import { PermissionAuthorityEpochStore } from "../../src/sandbox/permission-authority-epochs.js";
+import { PermissionCeilingWrites } from "../../src/sandbox/permission-ceiling-writes.js";
+import { PermissionTransitions } from "../../src/sandbox/permission-transitions.js";
 import { fixture, machineId } from "./grant-fixture.js";
 
 const replica = fixture(true);
+let runtimeUrl: string;
 let guard: DirectoryCutoverGuard;
 let pool: ReturnType<typeof createDb>;
 const roster = [
@@ -27,6 +48,7 @@ beforeAll(async () => {
   const config = await prepareRlsTestDb(
     KernelConfigSchema.shape.db.parse({ url: replica().url, rls: "enforce" }),
   );
+  runtimeUrl = config.url;
   pool = createDb(config.url, 2, undefined, { rls: "enforce" });
   const host = new TransactionHost(pool, createLogger("error"));
   guard = new DirectoryCutoverGuard(new KernelDb(pool, host), host);
@@ -377,3 +399,333 @@ it.each([
   expect(JSON.stringify(after)).not.toContain("do-not-export");
   expect(() => assertSameInventory(before, after)).toThrow("inventory drift");
 });
+const keys = generateKeyPairSync("ed25519");
+const logger = createLogger("error");
+const config = () =>
+  resolveConfig(
+    {
+      masterKey: randomBytes(32).toString("base64"),
+      redis: { url: "redis://127.0.0.1:1" },
+      db: { url: runtimeUrl, rls: "enforce", mode: "split" },
+    },
+    {},
+  );
+const signature = (purpose: "inventory" | "resume", value: unknown) =>
+  sign(null, cutoverMessage(purpose, cutoverDigest(value)), keys.privateKey).toString("base64");
+async function approved() {
+  const manifest = {
+    checkpointC: "c".repeat(64),
+    image: `sha256:${"a".repeat(64)}`,
+    deployment: "lab",
+    generation: "generation",
+    roster,
+    inventory: await census(),
+  };
+  const approval: DirectoryApproval = { manifest, signature: signature("inventory", manifest) };
+  const reservation: Reservation = {
+    checkpointC: manifest.checkpointC,
+    image: manifest.image,
+    deployment: manifest.deployment,
+    generation: manifest.generation,
+    publicKey: keys.publicKey,
+    manifestDigest: cutoverDigest(manifest),
+    assertHeld: () => {},
+  };
+  return { approval, reservation };
+}
+async function batch() {
+  await sql`INSERT INTO capybara.conversation_device_directories(id,org_id,device_id,root_conversation_id,granted_by,path,expires_at)
+ SELECT 'dir-'||n,'o','d','one','a','/dir/'||n,now()+n*interval '1 hour' FROM generate_series(-18,17) n`.execute(
+    replica().raw,
+  );
+  return approved();
+}
+async function totals() {
+  const result = await sql<{
+    revoked: number;
+    audits: number;
+    epoch: number | null;
+  }>`SELECT (SELECT count(*)::int FROM capybara.conversation_device_directories WHERE revoked_at IS NOT NULL) AS revoked,
+ (SELECT count(*)::int FROM capybara.audit_events WHERE action='device.directory_revoked') AS audits,
+ (SELECT revision FROM capybara.permission_authority_epochs WHERE kind='device' AND id='d') AS epoch`.execute(
+    replica().raw,
+  );
+  return result.rows[0];
+}
+it("uses the signed inventory for 32 + 4 targets without a profile or placement change", async () => {
+  const input = await batch();
+  const result = await withdrawDeviceDirectories(config(), logger, input);
+  expect(result).toEqual({ pages: 2, revoked: 36 });
+  expect(await totals()).toEqual({ revoked: 36, audits: 36, epoch: 2 });
+  assertDirectoryZero(await census());
+});
+it.each(["signature", "generation", "roster", "date", "replace", "enrollment"] as const)(
+  "refuses %s drift before writing",
+  async (kind) => {
+    await two();
+    const input = await approved();
+    const raw = replica().raw;
+    if (kind === "signature") input.approval.signature = Buffer.alloc(64).toString("base64");
+    if (kind === "generation") input.reservation.generation = "other";
+    if (kind === "roster")
+      await sql`INSERT INTO capybara.orgs(id,slug,name) VALUES ('late','late','Late')`.execute(raw);
+    if (kind === "date")
+      await sql`UPDATE capybara.conversation_device_directories SET expires_at=expires_at+interval '1 microsecond'`.execute(
+        raw,
+      );
+    if (kind === "replace")
+      await sql`UPDATE capybara.conversation_device_directories SET id='substitute' WHERE id='past'`.execute(
+        raw,
+      );
+    if (kind === "enrollment")
+      await sql`UPDATE capybara.device_machines SET consent=jsonb_set(consent,'{epoch}','"other"')`.execute(
+        raw,
+      );
+    await expect(withdrawDeviceDirectories(config(), logger, input)).rejects.toThrow(
+      /Directory cutover blocked/,
+    );
+    expect(await totals()).toEqual({ revoked: 0, audits: 0, epoch: null });
+  },
+);
+it("refuses contention on another connection without skipping a device", async () => {
+  await two();
+  const input = await approved();
+  await replica()
+    .raw.transaction()
+    .execute(async (trx) => {
+      await sql`SELECT id FROM capybara.devices WHERE id='d' FOR UPDATE`.execute(trx);
+      await expect(withdrawDeviceDirectories(config(), logger, input)).rejects.toThrow(/lock/i);
+    });
+  expect(await totals()).toEqual({ revoked: 0, audits: 0, epoch: null });
+});
+it.each([
+  "late grant",
+  "dependency",
+  "substitution",
+  "enrollment",
+  "network",
+  "org epoch",
+  "signature",
+] as const)("rechecks %s under the page locks", async (kind) => {
+  await two();
+  await binding.execute(replica().raw);
+  const input = await approved();
+  const raw = replica().raw;
+  const app = await openDirectoryMaintenance(config(), logger);
+  try {
+    const ceilings = app.get(PermissionCeilingWrites);
+    const lock = ceilings.lock.bind(ceilings);
+    vi.spyOn(ceilings, "lock").mockImplementationOnce(async (...args) => {
+      await lock(...args);
+      if (kind === "late grant")
+        await sql`UPDATE capybara.device_delegations SET revoked_at=NULL,revoked_reason=NULL`.execute(
+          raw,
+        );
+      if (kind === "dependency")
+        await sql`INSERT INTO capybara.device_work_dependencies(org_id,binding_id,authority_kind,authority_id,revision,required_scope) VALUES ('o','b','directory','past',1,'{}')`.execute(
+          raw,
+        );
+      if (kind === "substitution")
+        await sql`UPDATE capybara.conversation_device_directories SET expires_at=expires_at+interval '1 microsecond' WHERE id='past'`.execute(
+          raw,
+        );
+      if (kind === "enrollment")
+        await sql`UPDATE capybara.device_machines SET revoked_at=now()`.execute(raw);
+      if (kind === "network") await network("d").execute(raw);
+      if (kind === "org epoch")
+        await sql`INSERT INTO capybara.permission_authority_epochs(kind,id,revision) VALUES ('org','o',7)`.execute(
+          raw,
+        );
+      if (kind === "signature") input.reservation.manifestDigest = "0".repeat(64);
+    });
+    await expect(app.get(DirectoryCutover).run(input)).rejects.toThrow(/Directory cutover blocked/);
+    expect(await totals()).toEqual({ revoked: 0, audits: 0, epoch: null });
+    if (kind === "late grant")
+      expect((await census()).find((r) => r.orgId === "o")?.grants).toEqual([0, 0, 1]);
+  } finally {
+    await app.close();
+  }
+});
+
+it.each([
+  "publication",
+  "stale CAS",
+  "missing audit",
+  "profile change",
+  "direct outbox",
+  "lost reservation",
+] as const)("rolls back the complete page on %s", async (kind) => {
+  await two();
+  const input = await approved();
+  const app = await openDirectoryMaintenance(config(), logger);
+  try {
+    const ceilings = app.get(PermissionCeilingWrites);
+    const publish = ceilings.publishLocked.bind(ceilings);
+    const epochs = app.get(PermissionAuthorityEpochStore);
+    const bump = epochs.bumpLocked.bind(epochs);
+    if (kind === "stale CAS")
+      vi.spyOn(epochs, "bumpLocked").mockImplementationOnce((level, id, n) =>
+        bump(level, id, n + 1),
+      );
+    vi.spyOn(ceilings, "publishLocked").mockImplementationOnce(async (...args) => {
+      await publish(...args);
+      const db = app.get(KernelDb).db;
+      if (kind === "publication") throw new Error("failed publication");
+      if (kind === "missing audit")
+        await sql`DELETE FROM capybara.audit_events WHERE org_id='o'`.execute(db);
+      if (kind === "profile change")
+        await sql`UPDATE capybara.conversations SET permission_revision=permission_revision+1 WHERE org_id='o'`.execute(
+          db,
+        );
+      if (kind === "direct outbox")
+        await sql`INSERT INTO capybara.outbox(org_id,queue,job_name,job_id,data) VALUES ('o','other','extra','job','{}')`.execute(
+          db,
+        );
+      if (kind === "lost reservation")
+        input.reservation.assertHeld = () => {
+          throw new Error("reservation lost");
+        };
+    });
+    await expect(app.get(DirectoryCutover).run(input)).rejects.toThrow(
+      /failed publication|Authority changed|Directory cutover blocked|reservation lost/,
+    );
+    expect(await totals()).toEqual({ revoked: 0, audits: 0, epoch: null });
+    assertSameInventory(input.approval.manifest.inventory, await census());
+  } finally {
+    await app.close();
+  }
+});
+
+it.each(["add", "addMany", "addDead"] as const)(
+  "isolates nested %s attempts including swallowed duplicates from normal delivery",
+  async (method) => {
+    await two();
+    const raw = replica().raw;
+    await sql`INSERT INTO capybara.outbox(org_id,queue,job_name,job_id,data) VALUES ('o','cap-push-deliver','push-deliver','duplicate','{}')`.execute(
+      raw,
+    );
+    const input = await approved();
+    const app = await openDirectoryMaintenance(config(), logger);
+    try {
+      const outbox = app.get(OutboxService);
+      const ceilings = app.get(PermissionCeilingWrites);
+      for (const service of [
+        ceilings,
+        app.get(PermissionTransitions),
+        app.get(EventLog),
+        app.get(PushOwed),
+        app.get(DirectoryCutover),
+      ]) {
+        expect(Reflect.get(service, "outbox")).toBe(outbox);
+      }
+      const publish = ceilings.publishLocked.bind(ceilings);
+      const job = {
+        orgId: "o",
+        queue: "cap-push-deliver",
+        name: "push-deliver",
+        jobId: "duplicate",
+        data: {},
+      } as const;
+      vi.spyOn(ceilings, "publishLocked").mockImplementationOnce(async (...args) => {
+        await publish(...args);
+        const attempted =
+          method === "addMany"
+            ? outbox.addMany([job])
+            : method === "addDead"
+              ? outbox.addDead(job, 1, "test")
+              : outbox.add(job);
+        await expect(attempted).rejects.toThrow("outbox");
+        const normal = replica();
+        await normal.tx.run(async () => {
+          expect(await normal.outbox.add(job)).toBe(false);
+        });
+      });
+      await expect(app.get(DirectoryCutover).run(input)).rejects.toThrow("outbox");
+      expect(await totals()).toEqual({ revoked: 0, audits: 0, epoch: null });
+      assertSameInventory(input.approval.manifest.inventory, await census());
+    } finally {
+      await app.close();
+    }
+  },
+);
+
+async function interrupted() {
+  const input = await batch();
+  const app = await openDirectoryMaintenance(config(), logger);
+  try {
+    const ceilings = app.get(PermissionCeilingWrites);
+    const publish = ceilings.publishLocked.bind(ceilings);
+    vi.spyOn(ceilings, "publishLocked").mockImplementationOnce(async (...args) => {
+      await publish(...args);
+      afterCommit(() => {
+        input.reservation.assertHeld = () => {
+          throw new Error("lost acknowledgement");
+        };
+      });
+    });
+    await expect(app.get(DirectoryCutover).run(input)).rejects.toThrow("lost acknowledgement");
+    expect(await totals()).toEqual({ revoked: 32, audits: 32, epoch: 1 });
+    input.reservation.assertHeld = () => {};
+    return input;
+  } finally {
+    await app.close();
+  }
+}
+
+async function attest(input: Awaited<ReturnType<typeof approved>>, pages: number) {
+  const proof = {
+    manifestDigest: input.reservation.manifestDigest,
+    generation: input.reservation.generation,
+    pages,
+    evidenceDigest: cutoverDigest(await guard.read(roster, input.approval.manifest.inventory)),
+  };
+  input.approval.resume = { proof, signature: signature("resume", proof) };
+}
+it("requires explicit recovery evidence after lost acknowledgement and never increments a completed page twice", async () => {
+  const input = await interrupted();
+  await expect(withdrawDeviceDirectories(config(), logger, input)).rejects.toThrow(
+    /evidence|audit/,
+  );
+  await attest(input, 1);
+  input.reservation.generation = "replacement";
+  await expect(withdrawDeviceDirectories(config(), logger, input)).rejects.toThrow("resume");
+  await attest(input, 1);
+  expect(await withdrawDeviceDirectories(config(), logger, input)).toEqual({
+    pages: 1,
+    revoked: 4,
+  });
+  await attest(input, 2);
+  expect(await withdrawDeviceDirectories(config(), logger, input)).toEqual({
+    pages: 0,
+    revoked: 0,
+  });
+  expect(await totals()).toEqual({ revoked: 36, audits: 36, epoch: 2 });
+});
+
+it.each(["audit", "epoch", "date", "substitute", "replaced census"] as const)(
+  "refuses ambiguous recovery with altered %s",
+  async (kind) => {
+    const input = await interrupted();
+    const raw = replica().raw;
+    if (kind === "audit")
+      await sql`DELETE FROM capybara.audit_events WHERE org_id='o'`.execute(raw);
+    if (kind === "epoch")
+      await sql`UPDATE capybara.permission_authority_epochs SET revision=2 WHERE kind='device'`.execute(
+        raw,
+      );
+    if (kind === "date")
+      await sql`UPDATE capybara.conversation_device_directories SET expires_at=now() WHERE revoked_at IS NOT NULL`.execute(
+        raw,
+      );
+    if (kind === "substitute")
+      await sql`UPDATE capybara.conversation_device_directories SET id='new-'||id WHERE revoked_at IS NULL`.execute(
+        raw,
+      );
+    if (kind === "replaced census") input.approval = (await approved()).approval;
+    await attest(input, 1);
+    await expect(withdrawDeviceDirectories(config(), logger, input)).rejects.toThrow(
+      "Directory cutover blocked",
+    );
+    expect((await totals())?.revoked).toBe(32);
+  },
+);
