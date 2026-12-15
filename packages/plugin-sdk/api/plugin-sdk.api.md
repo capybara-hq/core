@@ -6153,6 +6153,9 @@ export const SEMVER_VERSION_RE: RegExp;
 export const SERVICE_CONNECTION_KINDS: readonly ["request", "stream", "stopTree", "network"];
 
 // @public
+export const SERVICE_DISPATCH_GENERATION_FILE = ".capybara-dispatch-generation";
+
+// @public
 export const SERVICE_NETWORK_MAX_HOSTS = 64;
 
 // @public

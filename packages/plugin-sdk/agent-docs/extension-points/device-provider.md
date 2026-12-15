@@ -55,8 +55,11 @@ keeps the provider that made it and a file system that outlives its instances.
   Only `service.network` uses the transport bound for its independent 60-second lease.
 - Host service providers relay `ServiceAdmission` in the first request message, separate
   from plugin bytes. The device adds its current connection UUID as `dispatchGeneration`
-  in the local service envelope only. Check it against device state on receipt and just
-  before each launch or queued turn. A disconnect invalidates it for new work while
+  in the local service envelope only. Compare it with `SERVICE_DISPATCH_GENERATION_FILE`
+  in the service state directory at receipt and immediately before each launch or queued
+  turn. Reject missing or mismatched markers and invalidate dispatch on lifeline close.
+  This cooperative check cannot replace admission checks or isolate a malicious daemon.
+  A disconnect invalidates the marker for new work while
   running work continues. Use `encodeServiceControlEnvelope` for tree controls. Implement `stopTree`
   to fence an exact tree even before launch. After cancelling its queue and confirming all
   descendants have exited, echo that tree and repeat the acknowledgement on retry. Leave

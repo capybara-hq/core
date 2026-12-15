@@ -520,6 +520,9 @@ export function parseServiceAdmission(value: unknown): ServiceAdmission {
 /** A tree stop on the service socket carries no plugin request body. */
 export type ServiceControlEnvelope = { kind: "stopTree" } & TreeStop;
 
+/** Cooperative connection marker in the service state directory, not a security boundary. */
+export const SERVICE_DISPATCH_GENERATION_FILE = ".capybara-dispatch-generation";
+
 /** The first message on a request connection. */
 export interface ServiceRequestEnvelope {
   kind: "request";
