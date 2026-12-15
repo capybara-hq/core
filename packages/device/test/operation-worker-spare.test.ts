@@ -193,6 +193,21 @@ describe("the spare operation worker (Linux)", () => {
     await expect(handle.cancel("Retry")).rejects.toThrow(/cancellation remains pending/);
   });
 
+  it("checks the socket generation after the final asynchronous pre-execute hook", async () => {
+    const connection = new AbortController();
+    await expect(
+      run({
+        launchSignal: connection.signal,
+        beforeExecuteSend: async () => {
+          connection.abort(Error("socket lost before execute"));
+        },
+      }),
+    ).rejects.toThrow("socket lost before execute");
+    const messages = forks[0]?.received.map((m) => m.type);
+    expect(messages).toContain("prepare");
+    expect(messages).not.toContain("execute");
+  });
+
   it("cannot dispatch execute before the launch identity commits", async () => {
     await expect(
       run({

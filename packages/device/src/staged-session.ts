@@ -27,7 +27,7 @@ import type { MacOperationBackend } from "./exec/mac-operation-backend.js";
 import { DrainPendingError } from "./exec/operation-supervisor.js";
 import { type StagedOwner, serveOperationV10 } from "./server-ops.js";
 import type { ServiceEventMessage } from "./services/host-events.js";
-import { isServiceOpBody, serveServiceOp } from "./services/ops.js";
+import { isServiceOpBody, type ServiceOpAnswer, serveServiceOp } from "./services/ops.js";
 import { DialInStreamBridge, isKernelStreamFrame } from "./services/stream-bridge.js";
 import type { ServiceSupervisor } from "./services/supervisor.js";
 import type { Credential } from "./state.js";
@@ -177,7 +177,7 @@ function holdAnswer(state: StagedSessionState, res: DeviceResponse): void {
   state.pending.set(res.id, { res, expires: now + state.graceMs });
 }
 
-const LAUNCHES = new Set(["exec", "backgroundStart", "service.ensure", "service.request"]);
+const LAUNCHES = new Set(["exec", "backgroundStart", "service.ensure"]);
 const REDUCTIONS = new Set([
   "kill",
   "lowerCeiling",
@@ -498,6 +498,7 @@ export function serveStagedSession(
   let challenged = false,
     verified = false;
   socket.on("message", (data, binary) => {
+    if (socket.readyState !== socket.OPEN) return;
     // a socket opened before its credential's state was discarded admits nothing more
     if (state.discarded) {
       credentialChanged();
@@ -639,14 +640,22 @@ export function serveStagedSession(
       }
       if (envelope.type !== "req")
         throw new Error(`Unexpected ${(envelope as { type: string }).type} frame`);
-      const request = envelope.body as { op?: string } | null;
-      if (
+      const request = envelope.body as {
+        op?: string;
+        admission?: { action?: { kind?: unknown } };
+      } | null;
+      const signedAnswer =
+        request?.op === "service.request" && request.admission?.action?.kind === "answer";
+      const reductions = () => [...state.running.values()].filter(({ op }) => REDUCTIONS.has(op));
+      // Only tree admissions need the launch fence. Ordinary requests can still
+      // answer or stop an existing session while new work is blocked.
+      const launch =
         request?.op &&
-        LAUNCHES.has(request.op) &&
-        (state.draining ||
-          launches.signal.aborted ||
-          socket.readyState !== socket.OPEN ||
-          [...state.running.values()].some(({ op }) => REDUCTIONS.has(op)))
+        (LAUNCHES.has(request.op) ||
+          (request.op === "service.request" && request.admission !== undefined));
+      if (
+        launch &&
+        (state.draining || launches.signal.aborted || (!signedAnswer && reductions().length > 0))
       ) {
         refuse(
           envelope.id,
@@ -679,11 +688,44 @@ export function serveStagedSession(
         );
         // always answered, an elapsed deadline as a typed error: a request's own wait ends
         // before the deadline (clamped), so the kernel hears why instead of nothing
-        const done = serveServiceOp(services, envelope.body, ctl.signal, {
-          ...(timing && { timing }),
-          launchSignal: launches.signal,
-          deadlineMs: envelope.deadlineMs,
-        })
+        const dispatch = async (): Promise<ServiceOpAnswer> => {
+          // A signed answer can resume a turn. Keep it on this socket behind
+          // outstanding stops, bounded by the original RPC deadline. A stop
+          // admitted during the wait also has to finish before dispatch.
+          if (signedAnswer) {
+            const signal = AbortSignal.any([ctl.signal, launches.signal]);
+            let controls = reductions();
+            while (controls.length && !signal.aborted) {
+              let cancel!: () => void;
+              const cancelled = new Promise<void>((resolve) => {
+                cancel = resolve;
+              });
+              signal.addEventListener("abort", cancel, { once: true });
+              try {
+                await Promise.race([cancelled, Promise.all(controls.map((c) => c.done))]);
+              } finally {
+                signal.removeEventListener("abort", cancel);
+              }
+              controls = reductions();
+            }
+            if (
+              signal.aborted ||
+              socket.readyState !== socket.OPEN ||
+              state.current !== deliverHere ||
+              state.draining
+            )
+              return {
+                ok: false,
+                error: { kind: "denied", message: "The answer was cancelled before dispatch." },
+              };
+          }
+          return serveServiceOp(services, envelope.body, ctl.signal, {
+            ...(timing && { timing }),
+            ...(launch && { launchSignal: launches.signal }),
+            deadlineMs: envelope.deadlineMs,
+          });
+        };
+        const done = dispatch()
           .then((answer) => {
             if (request?.op === "service.network") {
               // An ack for an old socket can never certify the replacement connection.

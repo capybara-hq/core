@@ -198,10 +198,24 @@ async function fixture(
     reconnect: async (next = state) => {
       state = next;
       ({ client, socket } = await open());
-      session = serveStagedSession(client, hello, { maxFrameBytes: 69632 }, backend, state, {});
+      session = serveStagedSession(
+        client,
+        hello,
+        { maxFrameBytes: 69632 },
+        backend,
+        state,
+        {},
+        opts.machine,
+        opts.services,
+      );
       await expect.poll(() => session.ready()).toBeDefined();
     },
     request,
+    serviceRequest: (body: unknown, key = String(++id)) => {
+      const response = new Promise<DeviceResponse>((resolve) => answers.set(key, resolve));
+      socket.send(JSON.stringify({ type: "req", id: key, deadlineMs: 10000, body }));
+      return response;
+    },
     cancelled,
     launched,
     emit: async (b: Buffer) => emit?.(b, "stdout"),
@@ -498,6 +512,144 @@ it("fences a queued launch across reconnect and reconciles a pending kill before
   release();
   expect(await stop).toMatchObject({ ok: true, result: { stopped: [f.tag] } });
   expect(f.cancelled).toHaveBeenCalledOnce();
+});
+
+function serviceFixture() {
+  const request = vi.fn(
+    async (_name: string, body: Uint8Array, opts: { launchSignal?: AbortSignal }) => {
+      opts.launchSignal?.throwIfAborted();
+      return body;
+    },
+  );
+  const services = {
+    networkAccess: { attach: vi.fn(), detach: vi.fn() },
+    setEventSink: vi.fn(),
+    clearEventSink: vi.fn(),
+    resetNetworks: vi.fn(),
+    request,
+  } as unknown as ServiceSupervisor;
+  return { request, services };
+}
+const serviceBody = (op: string) => ({
+  op: "service.request",
+  name: "local-agents.agents",
+  timeoutMs: 5000,
+  body: Buffer.from(JSON.stringify({ op, conversationId: "c" })).toString("base64"),
+});
+it("draining admits requests without tree admission but refuses new service work", async () => {
+  const { request, services } = serviceFixture();
+  const f = await fixture(true, { services });
+  const drain = drainStagedSession(f.state, f.backend, signal());
+  for (const op of ["answer", "stop"]) {
+    const body = serviceBody(op);
+    expect(await f.serviceRequest(body)).toMatchObject({ ok: true, result: { body: body.body } });
+  }
+  expect(request).toHaveBeenCalledTimes(2);
+  expect(
+    await f.serviceRequest({
+      ...serviceBody("start"),
+      admission: {
+        ...admittedAnswer.admission,
+        action: { kind: "launch", messageId: "m" },
+      },
+    }),
+  ).toMatchObject({
+    ok: false,
+    error: { kind: "denied" },
+  });
+  expect(await f.serviceRequest({ op: "service.ensure" })).toMatchObject({
+    ok: false,
+    error: { kind: "denied" },
+  });
+  expect(request).toHaveBeenCalledTimes(2);
+  f.finish();
+  expect(await drain).toEqual({ drained: true });
+});
+
+const admittedAnswer = {
+  ...serviceBody("answer"),
+  admission: {
+    service: "local-agents.agents",
+    placementId: "p",
+    treeId: "tree",
+    orgId: "org",
+    deviceId: "device",
+    accountId: "owner",
+    conversationId: "c",
+    initiator: "person",
+    agent: "claude",
+    mode: "auto",
+    modeDigest: "a".repeat(64),
+    root: "~/project",
+    cwd: "~/project/work",
+    action: {
+      kind: "answer",
+      requestId: "pending",
+      optionId: "allow",
+      turnId: "turn",
+      decision: "allow",
+      route: "web",
+    },
+  },
+};
+it.each(["settled", "disconnected", "cancelled"])(
+  "holds an admitted answer behind a queued reduction (%s)",
+  async (mode) => {
+    const { request, services } = serviceFixture();
+    let release!: () => void;
+    const barrier = new Promise<void>((r) => {
+      release = r;
+    });
+    services.control = async ({ kind, ...tree }) => {
+      await barrier;
+      return tree;
+    };
+    const f = await fixture(true, { services });
+    const stop = f.request("stopTree", {
+      service: "local-agents.agents",
+      placementId: "p",
+      treeId: "other",
+    }).response;
+    const answer = f.serviceRequest(admittedAnswer, "approval");
+    // An independent status response proves both preceding frames have arrived.
+    await f.request("backgroundStatus", { tag: f.tag }).response;
+    expect(request).not.toHaveBeenCalled();
+    expect(f.state.running.get("approval")?.op).toBe("service.request");
+    if (mode === "disconnected") {
+      await f.disconnect();
+      await f.reconnect();
+    } else if (mode === "cancelled") {
+      f.socket.send(cancelFrame("approval"));
+      await f.request("backgroundStatus", { tag: f.tag }).response;
+    }
+    release();
+    expect(await stop).toMatchObject({ ok: true });
+    if (mode === "settled") {
+      expect(await answer).toMatchObject({ ok: true });
+      expect(request).toHaveBeenCalledOnce();
+      expect(request.mock.calls[0]?.[2]).toMatchObject({ admission: admittedAnswer.admission });
+    } else {
+      expect(await answer).toMatchObject({ ok: false });
+      expect(request).not.toHaveBeenCalled();
+    }
+  },
+);
+
+it("a buffered frame on a closing socket cannot reach a service", async () => {
+  const { request, services } = serviceFixture();
+  const f = await fixture(true, { services });
+  const closed = once(f.client, "close");
+  f.client.close();
+  f.client.emit(
+    "message",
+    Buffer.from(
+      JSON.stringify({ type: "req", id: "late", deadlineMs: 10000, body: serviceBody("stop") }),
+    ),
+    false,
+  );
+  await closed;
+  expect(request).not.toHaveBeenCalled();
+  expect(f.state.pending.has("late")).toBe(false);
 });
 
 it("graceful drain after the start RPC ended refuses new admissions, serves exact controls and waits for the task", async () => {
