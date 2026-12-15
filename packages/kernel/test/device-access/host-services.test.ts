@@ -66,6 +66,7 @@ import { OutboxService } from "../../src/infra/outbox/outbox.service.js";
 import { createLogger } from "../../src/log.js";
 import { MAINTENANCE_QUEUE_NAME } from "../../src/runtime/maintenance-queue.js";
 import { DeviceServices } from "../../src/sandbox/device-services.js";
+import { ProviderEmergencyStop } from "../../src/sandbox/provider-emergency-stop.js";
 import { DeviceProviders } from "../../src/sandbox/providers.js";
 import { CommandReviewService } from "../../src/sandbox/review/review.service.js";
 import { SandboxService } from "../../src/sandbox/sandbox.service.js";
@@ -1853,12 +1854,12 @@ function spyOnDelivery(deviceId: string) {
   const host = k.app.get(HostServiceAccess);
   const seen: Awaited<ReturnType<typeof placements>>[] = [];
   const deliver = host.deliverOwedStops.bind(host);
-  vi.spyOn(host, "deliverOwedStops").mockImplementation(async (data) => {
+  vi.spyOn(host, "deliverOwedStops").mockImplementation(async (data, emergency) => {
     if (data.deviceId === deviceId || data.deviceId === undefined) {
       const snapshot = await placements(deviceId);
       if (snapshot.some((row) => row.stop_owed_at !== null)) seen.push(snapshot);
     }
-    return deliver(data);
+    return deliver(data, emergency);
   });
   return seen;
 }
@@ -2178,9 +2179,12 @@ describe("owed host service stops", () => {
     );
     // the platform-scoped job (no org) found the row owed and stopped it in the device's org
     expect(seen[0]).toEqual([expect.objectContaining({ stop_owed_at: expect.any(Date) })]);
-    expect(vi.mocked(k.app.get(HostServiceAccess).deliverOwedStops)).toHaveBeenCalledWith({
-      extension: EXT,
-    });
+    expect(vi.mocked(k.app.get(HostServiceAccess).deliverOwedStops)).toHaveBeenCalledWith(
+      {
+        extension: EXT,
+      },
+      k.app.get(ProviderEmergencyStop),
+    );
   });
 
   it("deleting a device closes the machine and preserves the original host debt", async () => {

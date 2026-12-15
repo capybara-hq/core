@@ -354,20 +354,28 @@ it("refuses another machine on the lease and never settles killed-only replies",
   expect(await dispatch()).toBeUndefined();
 });
 
-it("refuses a host reply after the same placement acquires a new stop debt", async () => {
-  const { holder, f, install, rows, stop, send, deliver } = await setup();
-  await holder();
-  await f.run();
-  await install();
-  send.mockImplementationOnce(async () => {
-    await sql`UPDATE capybara.device_host_services SET stop_owed_at=clock_timestamp() WHERE device_id=${f.deviceId}`.execute(
-      raw,
-    );
-    return { ok: true, result: stop };
-  });
-  await expect(deliver()).rejects.toThrow();
-  expect(await rows()).toHaveLength(1);
-});
+it.each(["placement", "mark"])(
+  "preserves the replacement host %s while the old reply is pending",
+  async (field) => {
+    const { holder, f, install, rows, stop, send, deliver } = await setup();
+    await holder();
+    await f.run();
+    await install();
+    send.mockImplementationOnce(async () => {
+      if (field === "placement") {
+        await sql`UPDATE capybara.device_host_services SET placement_id=${randomUUID()} WHERE device_id=${f.deviceId}`.execute(
+          raw,
+        );
+      } else
+        await sql`UPDATE capybara.device_host_services SET stop_owed_at=clock_timestamp() WHERE device_id=${f.deviceId}`.execute(
+          raw,
+        );
+      return { ok: true, result: stop };
+    });
+    await expect(deliver()).rejects.toThrow();
+    expect(await rows()).toHaveLength(1);
+  },
+);
 
 it("aborts the relay within the remaining original budget and refuses a late host reply", async () => {
   const { holder, f, install, rows, stop, send, deliver } = await setup();
