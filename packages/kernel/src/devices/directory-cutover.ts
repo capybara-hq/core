@@ -44,6 +44,9 @@ export class DirectoryOutbox implements Pick<OutboxService, "add" | "addMany" | 
 }
 
 type Binding = {
+  controller: string;
+  volume: string;
+  configuration: string;
   database: string;
   deployment: string;
   image: string;
@@ -93,6 +96,9 @@ export function authorize({ approval, reservation }: CutoverInput) {
       manifest.deployment &&
       manifest.generation &&
       generation &&
+      manifest.controller === reservation.controller &&
+      manifest.volume === reservation.volume &&
+      manifest.configuration === reservation.configuration &&
       manifest.database === reservation.database &&
       manifest.database &&
       manifest.deployment === reservation.deployment &&

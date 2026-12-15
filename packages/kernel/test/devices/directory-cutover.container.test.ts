@@ -413,6 +413,7 @@ it.each([
   expect(() => assertSameInventory(before, after)).toThrow("inventory drift");
 });
 const keys = generateKeyPairSync("ed25519");
+const controller = generateKeyPairSync("ed25519");
 const logger = createLogger("error");
 const config = () =>
   resolveConfig(
@@ -429,6 +430,11 @@ async function approved() {
   const manifest = {
     checkpointC: "c".repeat(64),
     image: `sha256:${"a".repeat(64)}`,
+    controller: cutoverDigest(
+      controller.publicKey.export({ format: "der", type: "spki" }).toString("base64"),
+    ),
+    volume: cutoverDigest("volume"),
+    configuration: cutoverDigest("config"),
     deployment: "lab",
     database: decodeURIComponent(new URL(runtimeUrl).pathname.slice(1)),
     generation: "generation",
@@ -441,6 +447,9 @@ async function approved() {
     image: manifest.image,
     deployment: manifest.deployment,
     database: manifest.database,
+    controller: manifest.controller,
+    volume: manifest.volume,
+    configuration: manifest.configuration,
     handoff: null,
     generation: manifest.generation,
     publicKey: keys.publicKey,
@@ -855,7 +864,7 @@ it("serializes a retry against another process replacing the generation on the s
   const state = mkdtempSync(join(tmpdir(), "cutover-process-"));
   try {
     const { approval } = await approved();
-    const controller = generateKeyPairSync("ed25519");
+
     const spki = (key: typeof keys.publicKey) =>
       key.export({ format: "der", type: "spki" }).toString("base64");
     const { deployment, database, image, checkpointC, generation, inventory } = approval.manifest;

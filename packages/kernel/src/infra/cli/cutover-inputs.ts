@@ -1,4 +1,4 @@
-import { createPublicKey, verify } from "node:crypto";
+import { createPublicKey, type KeyObject, verify } from "node:crypto";
 import { lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
@@ -140,6 +140,7 @@ export async function deploymentInputs(env: NodeJS.ProcessEnv) {
   const signed = signedPermit.parse(parseCanonical(permit));
   gate(signed.permit.configuration === digest);
   const current = cutoverDigest(signed.permit);
+  const signal = liveSignal(current, controller);
   function live(): undefined {
     mounts();
     gate(
@@ -147,12 +148,31 @@ export async function deploymentInputs(env: NodeJS.ProcessEnv) {
         trust === restricted("trust.json") &&
         permit === restricted("control/permit.json"),
     );
+    signal(restricted("control/live.json"));
+  }
+  return {
+    config,
+    claim: () => ({
+      approval,
+      reservation: reserve(`${root}/state`, approval, signed, reviewer, controller, live),
+    }),
+  };
+}
+
+// Remember any gap for this attempt. Only a new signed handoff can start another run.
+export function liveSignal(current: string, controller: KeyObject) {
+  let last = 0;
+  let valid = true;
+  return (text: string) => {
+    gate(valid);
+    valid = false;
     const pulse = z
       .strictObject({ issuedAt: z.number().int(), signature: z.string() })
-      .parse(parseCanonical(restricted("control/live.json")));
+      .parse(parseCanonical(text));
     const age = Date.now() - pulse.issuedAt;
     gate(
-      age >= 0 &&
+      pulse.issuedAt >= last &&
+        age >= 0 &&
         age < 5000 &&
         verify(
           null,
@@ -161,12 +181,7 @@ export async function deploymentInputs(env: NodeJS.ProcessEnv) {
           Buffer.from(pulse.signature, "base64"),
         ),
     );
-  }
-  return {
-    config,
-    claim: () => ({
-      approval,
-      reservation: reserve(`${root}/state`, approval, signed, reviewer, controller, live),
-    }),
+    last = pulse.issuedAt;
+    valid = true;
   };
 }

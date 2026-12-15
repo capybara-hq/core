@@ -36,6 +36,9 @@ const target = z.strictObject({
   expiresAt: id,
 });
 const manifest = z.strictObject({
+  controller: digest,
+  volume: digest,
+  configuration: digest,
   ...binding,
   roster: z.array(z.strictObject({ orgId: id, member: id.nullable() })),
   inventory: z.array(
@@ -128,6 +131,12 @@ export function reserve(
   requireProof(
     fingerprint(controller) !== fingerprint(reviewer) && fingerprint(reviewer) === permit.reviewer,
   );
+  const controllerId = fingerprint(controller);
+  requireProof(
+    approval.manifest.controller === controllerId &&
+      approval.manifest.volume === permit.volume &&
+      approval.manifest.configuration === permit.configuration,
+  );
   const chain: string[] = [];
   const seen = new Set<string>();
   const generations = new Set<string>();
@@ -148,6 +157,7 @@ export function reserve(
         p.deployment === permit.deployment &&
         p.database === permit.database &&
         p.volume === permit.volume &&
+        p.configuration === permit.configuration &&
         p.reviewer === permit.reviewer &&
         p.manifestDigest === permit.manifestDigest &&
         p.image === permit.image &&
@@ -193,6 +203,7 @@ export function reserve(
   current();
   const reservation: Reservation = {
     ...permit,
+    controller: controllerId,
     publicKey: reviewer,
     handoff: permit.prior ? cutoverDigest(permit) : null,
     assertHeld: current,

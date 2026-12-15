@@ -8,7 +8,11 @@ import {
   cutoverMessage,
   type DirectoryApproval,
 } from "../../src/devices/directory-cutover.js";
-import { loadMaintenanceConfig, verifyMounts } from "../../src/infra/cli/cutover-inputs.js";
+import {
+  liveSignal,
+  loadMaintenanceConfig,
+  verifyMounts,
+} from "../../src/infra/cli/cutover-inputs.js";
 import {
   type Handoff,
   type Permit,
@@ -32,6 +36,11 @@ const signature = (purpose: "permit" | "inventory" | "resume", body: unknown) =>
 function setup() {
   const state = mkdtempSync(join(root, "state-"));
   const manifest = {
+    controller: hash(
+      controller.publicKey.export({ format: "der", type: "spki" }).toString("base64"),
+    ),
+    volume: hash("unique"),
+    configuration: hash("config"),
     deployment: "deployment",
     database: "db",
     image: `sha256:${"a".repeat(64)}`,
@@ -171,6 +180,15 @@ it("uses ordinary file validation with an exact environment and rejects inherite
     return loadMaintenanceConfig({ ...env, ...extra }, path);
   };
   expect((await run(base)).config.db.url).toBe(base.db.url);
+  expect(
+    (
+      await run(base, {
+        CAPYBARA_ROLES: "api,worker,gateway",
+        CAPYBARA_EXTENSION_HOST__DIR: "/var/lib/capybara/plugins",
+        CAPYBARA_BOOTSTRAP__DIR: "/app/bootstrap",
+      })
+    ).config.db.url,
+  ).toBe(base.db.url);
   for (const diff of [
     { masterKey: null },
     { masterKey: "invalid" },
@@ -206,3 +224,53 @@ it("requires independent read-only input mounts and only one writable claim volu
   ])
     expect(() => verifyMounts(invalid)).toThrow();
 });
+
+it("rejects stale, disconnected or replayed controller observation", () => {
+  const current = hash("claim");
+  const pulse = (issuedAt: number, permit = current) =>
+    canonicalJson({
+      issuedAt,
+      signature: sign(
+        null,
+        cutoverMessage("live", hash({ current: permit, issuedAt })),
+        controller.privateKey,
+      ).toString("base64"),
+    });
+  const start = Date.now();
+  for (const invalid of [
+    pulse(start - 5000),
+    pulse(start + 60000),
+    pulse(start, hash("other")),
+    "{}",
+  ]) {
+    const guard = liveSignal(current, controller.publicKey);
+    guard(pulse(start - 100));
+    expect(() => guard(invalid)).toThrow();
+    expect(() => guard(pulse(start))).toThrow();
+  }
+  const guard = liveSignal(current, controller.publicKey);
+  guard(pulse(start));
+  expect(() => guard(pulse(start - 1))).toThrow();
+});
+
+it.each(["controller", "volume", "configuration"])(
+  "refuses a substituted %s with otherwise valid controller authorization",
+  (field) => {
+    const { approval, state, permit } = setup();
+    const signer = field === "controller" ? generateKeyPairSync("ed25519") : controller;
+    if (field === "volume") {
+      permit.volume = hash("new");
+      writeFileSync(join(state, "identity"), permit.volume);
+    }
+    if (field === "configuration") permit.configuration = hash("different");
+    const signed = {
+      permit,
+      signature: sign(null, cutoverMessage("permit", hash(permit)), signer.privateKey).toString(
+        "base64",
+      ),
+    };
+    expect(() =>
+      reserve(state, approval, signed, reviewer.publicKey, signer.publicKey, () => undefined),
+    ).toThrow();
+  },
+);
