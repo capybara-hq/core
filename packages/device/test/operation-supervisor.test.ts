@@ -2011,9 +2011,17 @@ describe("orphans a lost device process left behind", () => {
       restarted.close();
 
       // Reopen without a process table so only the persisted evidence can settle the tag.
+      const committed = await readFile(journal, "utf8");
+      const expectUnchanged = async () => {
+        expect(await readFile(control, "utf8")).toBe(pending);
+        expect(await readFile(journal, "utf8")).toBe(committed);
+      };
       const recovered = open(stateDir);
       expect(recovered.unsettled()).toBe(0);
+      await expectUnchanged();
+      // A fresh stop could otherwise mask failed recovery by writing a new stopped result.
       expect(await recovered.stop("op", { graceMs: 0, signal })).toEqual({ outcome: "stopped" });
+      await expectUnchanged();
       recovered.close();
     },
   );
