@@ -437,6 +437,32 @@ function emergency(obligation: StopTarget["obligation"], receive: (wire: string)
   return { target, call, send, current, run: () => direct.stop(target, call.signal) };
 }
 const kill = { kind: "kill", tag, operationId: "op", executionId: "ex" } as const;
+it("rejects an exact direct stop receipt when the PID start time changes in flight", async () => {
+  const sent = gate();
+  const reply = gate();
+  const { call, current, run, send } = emergency(kill, async () => {
+    sent.open();
+    await reply.promise;
+    return { type: "res", id: "r9", body: { ok: true, result: { killed: [], stopped: [tag] } } };
+  });
+  try {
+    const pending = run();
+    await Promise.race([sent.promise, pending]);
+    expect(send).toHaveBeenCalledOnce();
+    current.mockResolvedValue({
+      ...identity,
+      processIdentity: { ...processIdentity, startTime: "790" },
+    });
+    reply.open();
+    await expect(pending).rejects.toBeDefined();
+    expect(current).toHaveBeenCalledTimes(2);
+    expect(send).toHaveBeenCalledOnce();
+  } finally {
+    reply.open();
+    call.dispose();
+  }
+});
+
 it.each([
   ["kill", kill, { killed: [], stopped: [tag] }, { op: "kill", args: { tags: [tag] } }],
   ["tree", { kind: "stopTree", ...tree }, tree, { op: "stopTree", args: tree }],
