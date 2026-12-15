@@ -643,6 +643,113 @@ describe("staged device parts (W3-M)", () => {
       vi.useRealTimers();
     }
   });
+  describe("terminal cleanup", () => {
+    it.each(["throw", "reject"])(
+      "attempts command cleanup once after a service %s",
+      async (failure) => {
+        const { device } = staged();
+        await device.initialize();
+        const services = vi.spyOn(device.services, "stopAll").mockImplementation(() => {
+          const error = Error("sandbox stop failed");
+          if (failure === "throw") throw error;
+          return Promise.reject(error);
+        });
+        const commands = vi.spyOn(device.backend().lifecycle, "stopOwned").mockResolvedValue([]);
+        await expect(device.cancelOwners(signal())).rejects.toThrow("sandbox stop failed");
+        expect(services).toHaveBeenCalledOnce();
+        expect(commands).toHaveBeenCalledOnce();
+        expect(commands).toHaveBeenCalledWith(expect.objectContaining({ backgroundOnly: false }));
+      },
+    );
+
+    it("retains both failures when command cleanup throws and service cleanup rejects", async () => {
+      const { device } = staged();
+      await device.initialize();
+      const sandbox = Error("sandbox failed");
+      const command = Error("command failed");
+      vi.spyOn(device.services, "stopAll").mockRejectedValue(sandbox);
+      vi.spyOn(device.backend().lifecycle, "stopOwned").mockImplementation(() => {
+        throw command;
+      });
+      await expect(device.cancelOwners(signal())).rejects.toMatchObject({
+        errors: [sandbox, command],
+      });
+    });
+
+    it("stops a backend initialized during a failing service stop", async () => {
+      const { device } = staged();
+      const commands = vi.fn(async () => []);
+      vi.spyOn(device.services, "stopAll").mockImplementation(async () => {
+        await device.initialize();
+        vi.spyOn(device.backend().lifecycle, "stopOwned").mockImplementation(commands);
+        throw Error("sandbox failed");
+      });
+      await expect(device.cancelOwners(signal())).rejects.toThrow("sandbox failed");
+      expect(commands).toHaveBeenCalledOnce();
+    });
+
+    it("keeps admission closed until service cleanup settles after command failure", async () => {
+      const { device } = staged();
+      await device.initialize();
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const life = device.backend().lifecycle;
+      const resume = vi.spyOn(life, "endDrain");
+      const commands = vi.spyOn(life, "stopOwned").mockRejectedValue(Error("command failed"));
+      const services = vi.spyOn(device.services, "stopAll").mockReturnValue(held);
+      const controller = new AbortController();
+      const stopped = expect(device.cancelOwners(controller.signal)).rejects.toThrow(
+        "command failed",
+      );
+      controller.abort();
+      const resumed = device.resumeAdmission();
+      try {
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        expect(commands).toHaveBeenCalledOnce();
+        expect(services).toHaveBeenCalledOnce();
+        expect(resume).not.toHaveBeenCalled();
+      } finally {
+        release();
+        await Promise.all([stopped, resumed]);
+      }
+      expect(resume).toHaveBeenCalledOnce();
+    });
+
+    it("waits for command cleanup after a service failure and preserves pending tags", async () => {
+      const { device } = staged();
+      await device.initialize();
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      vi.spyOn(device.services, "stopAll").mockRejectedValue(Error("sandbox failed"));
+      const commands = vi
+        .spyOn(device.backend().lifecycle, "stopOwned")
+        .mockImplementation(async () => {
+          await held;
+          return [{ tag: "pending-task", result: { outcome: "cancel-pending" as const } }];
+        });
+      let settled = false;
+      const result = device
+        .cancelOwners(signal())
+        .catch((error: unknown) => String(error))
+        .finally(() => {
+          settled = true;
+        });
+      try {
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        expect.soft(commands).toHaveBeenCalledOnce();
+        expect.soft(settled).toBe(false);
+      } finally {
+        release();
+      }
+      expect(await result).toContain("sandbox failed");
+      expect(await result).toContain("pending-task");
+    });
+  });
+
   it("machine stop exact-stops every owned operation and admits nothing new", async () => {
     const s = staged();
     expect(await s.device.cancelOwners(signal())).toEqual([]);
@@ -1067,6 +1174,20 @@ describe("staged connection (W3-M)", () => {
     expect(body).not.toHaveProperty("keysRevision");
   });
 
+  it("terminal cleanup reports failure once and a deliberate stop still exits zero", async () => {
+    const k = await kernel();
+    const { device } = staged({ cred: credential({ connectUrl: k.url }) });
+    const errors: string[] = [];
+    const conn = connectStaged(device, { err: (line) => errors.push(line), bootId: null });
+    await k.waitFor("hello", () => k.of("hello")[0]);
+    const cancel = vi.spyOn(device, "cancelOwners").mockRejectedValue(Error("sandbox failed"));
+    conn.stop();
+    conn.stop();
+    expect(await conn.done).toBe(0);
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(errors.filter((line) => line.includes("sandbox failed"))).toHaveLength(1);
+  });
+
   it("a kernel stop frame (drain) refuses new work, waits for the owned work and exits 0", async () => {
     const k = await kernel();
     const s = staged({ cred: credential({ connectUrl: k.url }) });
@@ -1246,9 +1367,13 @@ describe("staged connection (W3-M)", () => {
     await vi.waitFor(() =>
       expect(spy).toHaveBeenCalledWith(expect.objectContaining({ includeHost: true })),
     );
-    expect(s.cancelled).toEqual([]);
-    release();
-    expect(await s.firstCancellation).toBe(commandTag("task-1"));
+    // Command cleanup does not wait for the held service stop. Admission still does.
+    try {
+      await vi.waitFor(() => expect(s.cancelled).toEqual([commandTag("task-1")]));
+      expect(k.sockets).toHaveLength(1);
+    } finally {
+      release();
+    }
     await k.waitFor("second hello", () => k.of("hello", 1)[0]);
     ready(k, 1);
     // the stop's drain ended after the stop settled: new work is admitted

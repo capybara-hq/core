@@ -671,19 +671,38 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
       // admits nothing new from the first moment (a `stop` drain, which a provider-off close may
       // end again once this settles); a machine stop ends sandboxed work only: host services
       // keep running
-      current?.lifecycle.beginDrain("stop");
-      const run = (async () => {
-        await services.stopAll({ includeHost: false, signal });
-        const bound = current;
-        if (!bound) return [];
-        bound.lifecycle.beginDrain("stop");
-        return bound.lifecycle.stopOwned({
+      const stopCommands = async (): Promise<OwnedStop[]> => {
+        if (!current) await initialization;
+        if (!current) return [];
+        current.lifecycle.beginDrain("stop");
+        return current.lifecycle.stopOwned({
           backgroundOnly: false,
           graceMs: MACHINE_STOP_GRACE_MS,
           signal,
         });
+      };
+      const run = (async () => {
+        // Start both attempts even on a synchronous throw. If there is no backend yet,
+        // check again after service cleanup, including when that cleanup fails.
+        const stopServices = async () => services.stopAll({ includeHost: false, signal });
+        const commands = current || initialization ? stopCommands() : undefined;
+        const sandbox = stopServices();
+        const [service, command] = await Promise.allSettled([
+          sandbox,
+          commands ?? sandbox.then(stopCommands, stopCommands),
+        ]);
+        const failures: unknown[] = [];
+        if (service.status === "rejected") failures.push(service.reason);
+        if (command.status === "rejected") failures.push(command.reason);
+        const stops = command.status === "fulfilled" ? command.value : [];
+        if (failures.length) {
+          const pending = unconfirmedStops(stops).map((stop) => stop.tag);
+          const detail = pending.length ? `. Operations still stopping: ${pending.join(", ")}` : "";
+          throw new AggregateError(failures, failures.map(String).join("; ") + detail);
+        }
+        return stops;
       })();
-      cancelling = run.catch(() => []);
+      cancelling = run.catch(() => {});
       return run;
     },
     async resumeAdmission() {
