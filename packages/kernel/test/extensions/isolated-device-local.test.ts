@@ -99,9 +99,15 @@ const admission = {
   cwd: "/workspace",
   agent: "codex",
   mode: "read-only",
+  modeDigest: "1f02e8ecd58f89c06ff6ebac4885947bbace17e3da81851df5bd9d9df23b097e",
   action: { kind: "launch", messageId: "m7" },
   deadline,
 };
+
+it("pins the local admission digest to the SDK mapping for Codex read-only mode", () => {
+  expect(admission.modeDigest).toBe(sdk.localAgentModeDigest("codex", "read-only"));
+});
+
 const cases = [
   [
     "create",
