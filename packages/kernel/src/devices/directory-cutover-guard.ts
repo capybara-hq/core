@@ -222,24 +222,7 @@ async function readDirectoryOrg(
     else targets.push({ orgId, id, deviceId, root, accountId, machineId, epoch, expiresAt });
   }
   const frozen = [...targetDevices].sort();
-  const { rows: violations } = await sql<{ reason: string }>`
- SELECT 'binding' AS reason WHERE EXISTS(SELECT FROM capybara.device_work_bindings WHERE org_id=${orgId} AND status<>'stopped')
- UNION ALL SELECT 'operation' WHERE EXISTS(SELECT FROM capybara.sandbox_operation_intents WHERE org_id=${orgId}
- AND NOT (state='completed' OR (state='revoked' AND revoke_acknowledged AND NOT owner_acknowledged_uncertain)))
- UNION ALL SELECT 'dependency' WHERE EXISTS(SELECT FROM capybara.device_work_dependencies w
- JOIN capybara.conversation_device_directories c ON c.org_id=w.org_id AND c.id=w.authority_id
- WHERE w.org_id=${orgId} AND w.authority_kind='directory' AND c.revoked_at IS NULL)
- UNION ALL SELECT 'reduction' WHERE EXISTS(SELECT FROM capybara.device_machines WHERE org_id=${orgId} AND pending_ceiling_reductions<>'[]'::jsonb)
- UNION ALL SELECT 'withdrawal' WHERE EXISTS(SELECT FROM capybara.device_withdrawals WHERE org_id=${orgId} AND state<>'complete')
- UNION ALL SELECT 'host' WHERE EXISTS(SELECT FROM capybara.device_host_services WHERE org_id=${orgId})
- UNION ALL SELECT 'placement' WHERE EXISTS(SELECT FROM capybara.device_service_placements WHERE org_id=${orgId} AND (status<>'stopped' OR reservations<>0))
- UNION ALL SELECT 'stop' WHERE EXISTS(SELECT FROM capybara.device_provider_stop_evidence WHERE org_id=${orgId} AND settled_at IS NULL)
- UNION ALL SELECT 'debt' WHERE EXISTS(SELECT FROM capybara.device_enrollment_debts WHERE org_id=${orgId})
- UNION ALL SELECT 'network' WHERE EXISTS(SELECT FROM capybara.device_service_networks WHERE org_id=${orgId}
- AND device_id=ANY(${frozen}::text[]) AND service='browser.browser' AND (pending OR scopes<>'[]'::jsonb OR confirmed<>'[]'::jsonb))
- UNION ALL SELECT 'outbox' WHERE EXISTS(SELECT FROM capybara.outbox WHERE org_id=${orgId} AND queue IN ('cap-kernel-maintenance','cap-device-service-events'))`.execute(
-    db,
-  );
+  const violations = await orgBlockers(db, orgId, frozen);
   for (const { reason } of violations) blockers.add(reason);
   const ledger = await readLedger(db, orgId);
   return {
@@ -290,4 +273,33 @@ async function readLedger(db: KernelSchemaDb, orgId: string) {
  OR (kind='root' AND id IN (SELECT id FROM capybara.conversations WHERE org_id=${orgId}))
  ORDER BY 1,2`.execute(db);
   return rows;
+}
+
+// Page checks include dependencies on previously withdrawn IDs from the signed inventory.
+export async function orgBlockers(
+  db: KernelSchemaDb,
+  orgId: string,
+  frozen: string[],
+  original: string[] = [],
+) {
+  const { rows: violations } = await sql<{ reason: string }>`
+ SELECT 'grant' AS reason WHERE EXISTS(SELECT FROM capybara.device_delegations WHERE org_id=${orgId} AND revoked_at IS NULL)
+ UNION ALL SELECT 'binding' WHERE EXISTS(SELECT FROM capybara.device_work_bindings WHERE org_id=${orgId} AND status<>'stopped')
+ UNION ALL SELECT 'operation' WHERE EXISTS(SELECT FROM capybara.sandbox_operation_intents WHERE org_id=${orgId}
+ AND NOT (state='completed' OR (state='revoked' AND revoke_acknowledged AND NOT owner_acknowledged_uncertain)))
+ UNION ALL SELECT 'dependency' WHERE EXISTS(SELECT FROM capybara.device_work_dependencies w
+ JOIN capybara.conversation_device_directories c ON c.org_id=w.org_id AND c.id=w.authority_id
+ WHERE w.org_id=${orgId} AND w.authority_kind='directory' AND (c.revoked_at IS NULL OR c.id=ANY(${original}::text[])))
+ UNION ALL SELECT 'reduction' WHERE EXISTS(SELECT FROM capybara.device_machines WHERE org_id=${orgId} AND pending_ceiling_reductions<>'[]'::jsonb)
+ UNION ALL SELECT 'withdrawal' WHERE EXISTS(SELECT FROM capybara.device_withdrawals WHERE org_id=${orgId} AND state<>'complete')
+ UNION ALL SELECT 'host' WHERE EXISTS(SELECT FROM capybara.device_host_services WHERE org_id=${orgId})
+ UNION ALL SELECT 'placement' WHERE EXISTS(SELECT FROM capybara.device_service_placements WHERE org_id=${orgId} AND (status<>'stopped' OR reservations<>0))
+ UNION ALL SELECT 'stop' WHERE EXISTS(SELECT FROM capybara.device_provider_stop_evidence WHERE org_id=${orgId} AND settled_at IS NULL)
+ UNION ALL SELECT 'debt' WHERE EXISTS(SELECT FROM capybara.device_enrollment_debts WHERE org_id=${orgId})
+ UNION ALL SELECT 'network' WHERE EXISTS(SELECT FROM capybara.device_service_networks WHERE org_id=${orgId}
+ AND device_id=ANY(${frozen}::text[]) AND service='browser.browser' AND (pending OR scopes<>'[]'::jsonb OR confirmed<>'[]'::jsonb))
+ UNION ALL SELECT 'outbox' WHERE EXISTS(SELECT FROM capybara.outbox WHERE org_id=${orgId} AND queue IN ('cap-kernel-maintenance','cap-device-service-events'))`.execute(
+    db,
+  );
+  return violations;
 }

@@ -471,8 +471,12 @@ Have an independent reviewer sign the restricted D manifest bound to C, deployme
 digest, reservation generation, complete roster and sorted target tuples (org, device,
 account, enrollment, root, decision ID, original expiry). Mount it read-only at a fixed
 location. Verify signature and scope before any mutation. Reject arbitrary selectors.
-Require exact agreement across all orgs, then recheck under each page lock including
-ownership and the remaining set. Never replace the approved inventory by a fresh scan.
+Keep the external deployment fence continuous through the final read. Compare the
+full roster and identity ledger across all orgs at preflight and completion. Under
+each page lock, before and after withdrawal, verify that device's remaining targets,
+ownership and authority vector, and check blockers across its entire org, including
+other devices. Network checks use the frozen target device set. Never scan the
+global ledger while holding a page lock. Never replace the approved inventory by a fresh scan.
 On explicitly authorized retry retain the original reservation and manifest. If
 exclusivity was lost, require independent reauthorization binding the next generation
 to the same signed inventory and verified prior session termination. Verify both

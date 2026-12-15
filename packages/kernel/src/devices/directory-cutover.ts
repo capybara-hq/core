@@ -15,6 +15,7 @@ import {
   type Census,
   DirectoryCutoverGuard,
   type DirectoryScope,
+  orgBlockers,
   type Target,
 } from "./directory-cutover-guard.js";
 import { withdrawLockedDated } from "./withdraw-authority.js";
@@ -115,6 +116,7 @@ type Page = {
   deviceId: string;
   targets: Target[];
   remaining: Target[];
+  org: Census;
   offset: number;
   before: Epoch[];
   after: Epoch[];
@@ -143,6 +145,7 @@ function plan(inventory: Census[]) {
         const full = device?.[3] ?? 0;
         if (device || offset) before.push(["device", deviceId, revision, full]);
         pages.push({
+          org: row,
           orgId: row.orgId,
           deviceId,
           targets: remaining.slice(offset, offset + 32),
@@ -252,7 +255,7 @@ function reconcile(original: Census[], actual: Census[], completed: Page[]) {
 }
 
 // The device and authority locks serialize all normal grant and admission writers.
-// Only this device's remaining targets are read here. The full roster is checked
+// Check this device's targets and its entire org's blockers here. The full roster is checked
 // before traversal and after the last commit, under the deployment fence.
 async function checkDevice(db: KernelSchemaDb, page: Page, offset: number) {
   const { orgId, deviceId, remaining } = page;
@@ -272,28 +275,13 @@ async function checkDevice(db: KernelSchemaDb, page: Page, offset: number) {
     db,
   );
   same(rows, remaining.slice(offset));
-  const {
-    rows: [status],
-  } = await sql<{ blocked: boolean }>`SELECT EXISTS(
- SELECT FROM capybara.device_delegations WHERE org_id=${orgId} AND device_id=${deviceId} AND revoked_at IS NULL
- UNION ALL SELECT FROM capybara.device_work_dependencies w
- JOIN capybara.conversation_device_directories c ON c.org_id=w.org_id AND c.id=w.authority_id
- WHERE w.org_id=${orgId} AND w.authority_kind='directory' AND c.device_id=${deviceId}
- AND c.id=ANY(${remaining.map((t) => t.id)}::text[])
- UNION ALL SELECT FROM capybara.device_machines WHERE org_id=${orgId} AND device_id=${deviceId} AND pending_ceiling_reductions<>'[]'::jsonb
- UNION ALL SELECT FROM capybara.device_withdrawals WHERE org_id=${orgId} AND state<>'complete'
- UNION ALL SELECT FROM capybara.device_work_bindings WHERE org_id=${orgId} AND device_id=${deviceId} AND status<>'stopped'
- UNION ALL SELECT FROM capybara.sandbox_operation_intents WHERE org_id=${orgId} AND device_id=${deviceId}
- AND NOT (state='completed' OR (state='revoked' AND revoke_acknowledged AND NOT owner_acknowledged_uncertain))
- UNION ALL SELECT FROM capybara.device_host_services WHERE org_id=${orgId} AND device_id=${deviceId}
- UNION ALL SELECT FROM capybara.device_service_placements WHERE org_id=${orgId} AND device_id=${deviceId} AND (status<>'stopped' OR reservations<>0)
- UNION ALL SELECT FROM capybara.device_provider_stop_evidence WHERE org_id=${orgId} AND device_id=${deviceId} AND settled_at IS NULL
- UNION ALL SELECT FROM capybara.device_enrollment_debts WHERE org_id=${orgId} AND device_id=${deviceId}
- UNION ALL SELECT FROM capybara.device_service_networks WHERE org_id=${orgId} AND device_id=${deviceId}
- AND (pending OR scopes<>'[]'::jsonb OR confirmed<>'[]'::jsonb)
- UNION ALL SELECT FROM capybara.outbox WHERE org_id=${orgId} AND queue IN ('cap-kernel-maintenance','cap-device-service-events')
- ) AS blocked`.execute(db);
-  check(status && !status.blocked, "device guard");
+  const blockers = await orgBlockers(
+    db,
+    orgId,
+    page.org.targetDevices,
+    page.org.targets.map((t) => t.id),
+  );
+  check(!blockers.length, "org guard");
 }
 
 // A backend can retain unflushed counts from previous transactions. Compare

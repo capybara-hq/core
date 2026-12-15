@@ -487,19 +487,31 @@ it.each(["signature", "generation", "roster", "date", "replace", "enrollment"] a
     expect(await totals()).toEqual({ revoked: 0, audits: 0, epoch: null });
   },
 );
-it("refuses contention on another connection without skipping a device", async () => {
-  await two();
-  const input = await approved();
-  await replica()
-    .raw.transaction()
-    .execute(async (trx) => {
-      await sql`SELECT id FROM capybara.devices WHERE id='d' FOR UPDATE`.execute(trx);
-      await expect(withdrawDeviceDirectories(config(), logger, input)).rejects.toThrow(/lock/i);
-    });
-  expect(await totals()).toEqual({ revoked: 0, audits: 0, epoch: null });
-});
+it.each([
+  ["device", sql`SELECT id FROM capybara.devices WHERE id='d' FOR UPDATE`],
+  [
+    "directory",
+    sql`SELECT id FROM capybara.conversation_device_directories WHERE id='past' FOR UPDATE`,
+  ],
+  ["ceiling", sql`SELECT pg_advisory_xact_lock(hashtext('permission-authority-device-d'))`],
+] as const)(
+  "refuses %s contention on another connection without skipping a device",
+  async (_, lock) => {
+    await two();
+    const input = await approved();
+    await replica()
+      .raw.transaction()
+      .execute(async (trx) => {
+        await lock.execute(trx);
+        await expect(withdrawDeviceDirectories(config(), logger, input)).rejects.toThrow(/lock/i);
+      });
+    expect(await totals()).toEqual({ revoked: 0, audits: 0, epoch: null });
+  },
+);
 it.each([
   "late grant",
+  "other device grant",
+  "other device binding",
   "dependency",
   "substitution",
   "enrollment",
@@ -509,6 +521,9 @@ it.each([
 ] as const)("rechecks %s under the page locks", async (kind) => {
   await two();
   await binding.execute(replica().raw);
+  await sql`INSERT INTO capybara.devices(id,org_id,owner_kind,owner_account_id,provider) VALUES ('other','o','personal','a','device-local')`.execute(
+    replica().raw,
+  );
   const input = await approved();
   const raw = replica().raw;
   const app = await openDirectoryMaintenance(config(), logger);
@@ -517,6 +532,14 @@ it.each([
     const lock = ceilings.lock.bind(ceilings);
     vi.spyOn(ceilings, "lock").mockImplementationOnce(async (...args) => {
       await lock(...args);
+      if (kind === "other device grant")
+        await sql`INSERT INTO capybara.device_delegations(id,org_id,device_id,account_id,conversation_id,scope,decision,starts_at,expires_at) VALUES ('late','o','other','a','other','{}','{}',now(),NULL)`.execute(
+          raw,
+        );
+      if (kind === "other device binding")
+        await sql`UPDATE capybara.device_work_bindings SET device_id='other',status='stopping',stopped_at=NULL WHERE id='b'`.execute(
+          raw,
+        );
       if (kind === "late grant")
         await sql`UPDATE capybara.device_delegations SET revoked_at=NULL,revoked_reason=NULL`.execute(
           raw,

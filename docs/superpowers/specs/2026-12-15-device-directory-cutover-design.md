@@ -106,8 +106,13 @@ schema-version checks. Match pending_ceiling_reductions, withdrawal generations 
 0281, exact receipts, registration, outbox IDs, audit and epoch deltas. Freeze the
 target device set for network checks through E. Unrelated networks must not veto.
 
-Require all orgs to pass preflight before the first mutation. Repeat under the page
-locks and in a fresh final snapshot. Reject these conditions.
+Require all orgs to pass preflight before the first mutation.
+Keep the external deployment fence continuous through the final read. Compare the
+full roster and identity ledger across all orgs at preflight and completion. Under
+each page lock, before and after withdrawal, verify that device's remaining targets,
+ownership and authority vector, and check blockers across its entire org, including
+other devices. Network checks use the frozen target device set. Never scan the
+global ledger while holding a page lock. Reject these conditions.
 
 - Any unrevoked grant, unsettled command, active binding, pending reduction, open
   withdrawal, active host or placement, outstanding stop evidence or enrollment debt.
