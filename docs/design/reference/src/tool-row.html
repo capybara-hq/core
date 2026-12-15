@@ -10,7 +10,7 @@
 <body>
 <main class="r-page">
 <h1>Tool row</h1>
-<p>verb + source: title + key arguments (ink) + extra (faint). Expanded: key / value inputs, the command, output on the bg ground (max 120), duration and Copy output. Failure is the word, never a color alone. A call the Auto profile ran without asking, or the review model approved, adds the neutral words 已自动批准 / 审查模型已批准 after the label in muted. A call whose input is still being written: the stream mark (three accent dots pulsing in turn) where the spinner stands, the label ink, the progress word, lines and size in faint where the timer stands; no actions.</p>
+<p>Result table: a finished connector or extension tool call whose result is one small JSON object shows it as a key / value table under its line, always visible (keys faint, values ink in the code face, one line, links underlined). verb + source: title + key arguments (ink) + extra (faint). Expanded: key / value inputs, the command, output on the bg ground (max 120), duration and Copy output. Failure is the word, never a color alone. A call the Auto profile ran without asking, or the review model approved, adds the neutral words 已自动批准 / 审查模型已批准 after the label in muted. A call whose input is still being written: the stream mark (three accent dots pulsing in turn) where the spinner stands, the label ink, the progress word, lines and size in faint where the timer stands; no actions.</p>
 <div class="r-blocks">
 <section data-ref-block="tool-row-default" style="width:752px" data-pad>
   <template data-fixture="tool-row" data-opts='{"state": "default"}'></template>
@@ -32,6 +32,9 @@
 </section>
 <section data-ref-block="tool-row-expanded-connector" style="width:752px" data-pad>
   <template data-fixture="tool-row" data-opts='{"state": "expanded-connector"}'></template>
+</section>
+<section data-ref-block="tool-row-result-facts" style="width:752px" data-pad>
+  <template data-fixture="tool-row" data-opts='{"state": "result-facts"}'></template>
 </section>
 <section data-ref-block="tool-row-expanded-failed" style="width:752px" data-pad>
   <template data-fixture="tool-row" data-opts='{"state": "expanded-failed"}'></template>

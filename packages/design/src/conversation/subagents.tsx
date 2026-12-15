@@ -12,8 +12,7 @@ import { useClock } from "./clock";
 import { Spinner } from "./prose";
 import { fillCopy } from "./tool-copy";
 
-// Sub-agents in the stream (spec §6.16.15: the group and its Agent call blocks, agent map spec
-// §9.5) and their pieces in the right panel and the properties panel. The data mirrors phase C
+// Sub-agents in the stream (spec §6.16.15: the group and its rows, agent map spec §9.5) and their pieces in the right panel and the properties panel. The data mirrors phase C
 // (sub-agents spec §14): `SubagentView` from `GET /conversations/:id/subagents`, the parent-log
 // events `subagent_dispatched` / `subagent_waiting` / `subagent_finished`, and the ephemeral
 // `event: subagent_progress`. The components take plain rows; the mappers below turn the API
@@ -53,7 +52,7 @@ export type SubagentRowData = {
   agentType: string;
   /** The task name (the dispatch's `description`). */
   description: string;
-  /** The dispatch prompt (the `Agent` call's `prompt`), the call block's IN. */
+  /** The dispatch prompt (the `Agent` call's `prompt`), the row's task prompt. */
   prompt?: string;
   /** The child's current tool summary ("Bash 运行核对脚本"), from `subagent_progress`. */
   current?: string;
@@ -179,9 +178,9 @@ function endedMs(r: SubagentRowData): number | undefined {
   return r.finishedAt - r.startedAt;
 }
 
-// ── Agent call block ────────────────────────────────────────────────────────
+// ── Sub-agent row ───────────────────────────────────────────────────────────
 
-/** What the call block's status line shows (the tree and `subagent_progress` feed it). */
+/** What the row's end shows (the tree and `subagent_progress` feed it). */
 export type AgentCallState = {
   status: AgentMapStatus;
   /** The child's current tool summary while it works ("Bash 运行核对脚本"). */
@@ -196,159 +195,202 @@ export type AgentCallState = {
   refusal?: string;
 };
 
-export type AgentCallBlockProps = {
-  /** The task description (the header after `Agent`). */
+export type SubagentRowProps = {
+  /** The child's kind tag ("Explore"). */
+  agentType: string;
+  /** The task name (the dispatch's `description`). */
   description: string;
-  /** The dispatch prompt, the body's IN (none: no body). */
-  prompt: string;
+  /** The dispatch prompt (none: the name is a plain label, there is nothing to open). */
+  prompt?: string;
   state: AgentCallState;
-  /** Opens the child in the agent map (level 2); absent (no child): no action. */
+  /** Opens the child in the agent map (level 2); absent (no child): no button. */
   onOpen?: () => void;
-  /** The prompt starts expanded (uncontrolled). */
+  /** The prompt starts open (uncontrolled). */
   defaultExpanded?: boolean;
 };
 
+/** The row's end: the latest action while the child works, the end state words once it ended. */
+function stateText(
+  state: AgentCallState,
+  t: ReturnType<typeof useDesignT>,
+  locale: Locale,
+): ReactNode {
+  const { status } = state;
+  if (status === "running" || status === "waiting") {
+    const key = state.background === false ? (`${status}Fg` as const) : status;
+    return state.current !== undefined && state.current !== ""
+      ? fillCopy(t(`agentMap.call.${key}`), { current: state.current })
+      : t(`agentMap.call.${key}Idle`);
+  }
+  const word =
+    status === "failed" ? (
+      <span className="cb-fail-word" data-part="fail-word">
+        {t("tool.failed")}
+      </span>
+    ) : status === "limit" ? (
+      <span className="cb-warn-word" data-part="limit-word">
+        {t("agentMap.status.limit")}
+      </span>
+    ) : status === "aborted" ? (
+      t("subagent.stopped")
+    ) : (
+      t("agentMap.status.completed")
+    );
+  const rest =
+    state.refusal !== undefined
+      ? [state.refusal.split("\n")[0] ?? ""]
+      : [
+          ...(state.durationMs !== undefined ? [formatDuration(state.durationMs, locale)] : []),
+          ...(state.tokens !== undefined ? [agentMapTokens(state.tokens, locale)] : []),
+        ];
+  return (
+    <>
+      {word}
+      {rest.length > 0 ? ` · ${rest.join(" · ")}` : null}
+    </>
+  );
+}
+
 /**
- * One `Agent` call in the stream (§6.16.15, agent map spec §9.5, as Claude Code draws it): a tool
- * block whose header is `Agent` and the task description and whose body is IN with the prompt
- * (two lines with an ellipsis, expandable). Under it one status line: while the child works a
- * pulsing dot and "后台运行中：<current tool summary>", once it has ended its status dot and
- * "完成 · <time> · <tokens>" (failed and stopped say so); the action opens it in the agent map.
+ * One sub-agent in the stream as one row (§6.16.15): the status dot of the agent map, "kind · name"
+ * as the toggle of the task prompt (a chevron after it), the latest action at the end and a dense
+ * button opening the child in the agent map. Open, the prompt stands under the row in one `panel`
+ * box: its label, the text clamped to four lines (measured, again on resize) with "Show more /
+ * Show less", and the map link. Below 600 the action takes a second line under the name.
  */
-export function AgentCallBlock({
+export function SubagentRow({
+  agentType,
   description,
   prompt,
   state,
   onOpen,
   defaultExpanded,
-}: AgentCallBlockProps): JSX.Element {
+}: SubagentRowProps): JSX.Element {
   const t = useDesignT();
   const locale = useDesignLocale();
-  const [expanded, setExpanded] = useState(defaultExpanded === true);
+  const [open, setOpen] = useState(defaultExpanded === true);
+  const [more, setMore] = useState(false);
   const [overflows, setOverflows] = useState(false);
-  const promptRef = useRef<HTMLParagraphElement>(null);
-  const promptId = useId();
-  // The toggle shows only when the two clamped lines hide something (measured, and again on
+  const textRef = useRef<HTMLParagraphElement>(null);
+  const id = useId();
+  const hasPrompt = prompt !== undefined && prompt !== "";
+  const shown = hasPrompt && open;
+  // "Show more" appears only when the four clamped lines hide something (measured, and again on
   // resize); an expanded prompt keeps it so it can fold back.
   // biome-ignore lint/correctness/useExhaustiveDependencies: a new prompt must be measured again
   useLayoutEffect(() => {
-    const el = promptRef.current;
-    if (!el || expanded) return;
+    const el = textRef.current;
+    if (!el || more) return;
     const measure = () => setOverflows(el.scrollHeight > el.clientHeight + 1);
     measure();
     if (typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(measure);
     observer.observe(el);
     return () => observer.disconnect();
-  }, [prompt, expanded]);
+  }, [prompt, more, shown]);
 
   const { status } = state;
-  let text: ReactNode;
-  if (status === "running" || status === "waiting") {
-    const key = state.background === false ? (`${status}Fg` as const) : status;
-    text =
-      state.current !== undefined && state.current !== ""
-        ? fillCopy(t(`agentMap.call.${key}`), { current: state.current })
-        : t(`agentMap.call.${key}Idle`);
-  } else {
-    const word =
-      status === "failed" ? (
-        <span className="cb-fail-word" data-part="fail-word">
-          {t("tool.failed")}
-        </span>
-      ) : status === "limit" ? (
-        <span className="cb-warn-word" data-part="limit-word">
-          {t("agentMap.status.limit")}
-        </span>
-      ) : status === "aborted" ? (
-        t("subagent.stopped")
-      ) : (
-        t("agentMap.status.completed")
-      );
-    const rest =
-      state.refusal !== undefined
-        ? [state.refusal.split("\n")[0] ?? ""]
-        : [
-            ...(state.durationMs !== undefined ? [formatDuration(state.durationMs, locale)] : []),
-            ...(state.tokens !== undefined ? [agentMapTokens(state.tokens, locale)] : []),
-          ];
-    text = (
-      <>
-        {word}
-        {rest.length > 0 ? ` · ${rest.join(" · ")}` : null}
-      </>
-    );
-  }
-
+  const action = stateText(state, t, locale);
+  const label = (
+    <span className="cb-subline-text" data-part="subagent-name">
+      <span className="cb-subline-kind" data-part="subagent-kind">
+        {agentType}
+      </span>
+      <span className="cb-subline-sep"> · </span>
+      <span className="cb-subline-name" data-part="subagent-desc">
+        {description}
+      </span>
+    </span>
+  );
+  const openLabel = t("agentMap.call.open");
   return (
-    <div className="cb-agent-call" data-part="agent-call-block" data-status={status}>
-      <div className="cb-tool-box" data-part="tool-box">
-        <div className="cb-agent-call-head" data-part="agent-call-head">
-          <span className="cb-agent-call-label">
-            <span className="cb-tool-name" data-part="agent-call-name">
-              Agent
-            </span>{" "}
-            <span data-part="agent-call-desc">{description}</span>
-          </span>
-        </div>
-        {prompt !== "" ? (
-          <div className="cb-tool-detail" data-part="tool-detail">
-            <div className="cb-tool-io" data-part="tool-io" data-io="in">
-              <span className="cb-tool-io-label" data-part="tool-io-label">
-                {t("tool.in")}
-              </span>
-              <div className="cb-tool-io-body">
-                <p
-                  ref={promptRef}
-                  id={promptId}
-                  className="cb-agent-call-prompt"
-                  data-part="agent-call-prompt"
-                  data-expanded={expanded ? "true" : "false"}
-                >
-                  {prompt}
-                </p>
-                {expanded || overflows ? (
-                  <button
-                    type="button"
-                    className="cb-link-btn cb-agent-call-more"
-                    data-part="agent-call-more"
-                    aria-expanded={expanded}
-                    aria-controls={promptId}
-                    onClick={() => setExpanded((e) => !e)}
-                  >
-                    {t(expanded ? "agentMap.call.less" : "agentMap.call.more")}
-                  </button>
-                ) : null}
-              </div>
-            </div>
-          </div>
-        ) : null}
-      </div>
-      <div className="cb-agent-call-status" data-part="agent-call-status" data-status={status}>
+    <div
+      className="cb-subline-item"
+      data-part="subagent-row"
+      data-status={status}
+      data-open={shown ? "true" : undefined}
+    >
+      <div className="cb-subline" data-part="subagent-line" data-status={status}>
         <StatusDot status={status} />
-        <span
-          className="cb-agent-call-text"
-          data-part="agent-call-text"
-          {...(state.refusal !== undefined ? { title: state.refusal } : {})}
-        >
-          {text}
-        </span>
-        {onOpen ? (
+        {hasPrompt ? (
           <button
             type="button"
-            className="cb-link-btn cb-agent-call-open"
-            data-part="agent-call-open"
-            onClick={onOpen}
+            className="cb-subline-label cb-subline-toggle"
+            data-part="subagent-toggle"
+            aria-expanded={open}
+            aria-controls={open ? `${id}-prompt` : undefined}
+            onClick={() => setOpen((o) => !o)}
           >
-            {t("agentMap.call.open")}
+            {label}
+            <Icon name={open ? "chevron-up" : "chevron-down"} size={12} />
           </button>
+        ) : (
+          <span className="cb-subline-label">{label}</span>
+        )}
+        <span
+          className="cb-subline-action"
+          data-part="subagent-action"
+          {...(state.refusal !== undefined ? { title: state.refusal } : {})}
+        >
+          {action}
+        </span>
+        {onOpen ? (
+          <IconButton
+            part="subagent-open"
+            density="dense"
+            label={openLabel}
+            icon={<Icon name="file-text" size={14} />}
+            onClick={onOpen}
+          />
         ) : null}
       </div>
+      {shown ? (
+        <div id={`${id}-prompt`} className="cb-subline-prompt" data-part="subagent-prompt">
+          <span className="cb-subline-prompt-label" data-part="subagent-prompt-label">
+            {t("agentMap.call.prompt")}
+          </span>
+          <p
+            ref={textRef}
+            id={`${id}-text`}
+            className="cb-subline-prompt-text"
+            data-part="subagent-prompt-text"
+            data-clamped={more ? "false" : "true"}
+          >
+            {prompt}
+          </p>
+          <div className="cb-subline-prompt-foot">
+            {more || overflows ? (
+              <button
+                type="button"
+                className="cb-link-btn"
+                data-part="subagent-prompt-more"
+                aria-expanded={more}
+                aria-controls={`${id}-text`}
+                onClick={() => setMore((m) => !m)}
+              >
+                {t(more ? "agentMap.call.less" : "agentMap.call.more")}
+                <Icon name={more ? "chevron-up" : "chevron-down"} size={12} />
+              </button>
+            ) : null}
+            <span className="cb-grow" />
+            {onOpen ? (
+              <button
+                type="button"
+                className="cb-link-btn"
+                data-part="subagent-prompt-open"
+                onClick={onOpen}
+              >
+                {openLabel}
+              </button>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }
 
-/** A sub-agent row as its call block's state: a queued child already works in the background. */
+/** A sub-agent row as its state: a queued child already works in the background. */
 function callState(r: SubagentRowData): AgentCallState {
   const background = r.background === false ? { background: false } : {};
   if (active(r)) {
@@ -373,21 +415,21 @@ function callState(r: SubagentRowData): AgentCallState {
 export type SubagentGroupProps = {
   /** In child-creation order. */
   rows: SubagentRowData[];
-  /** Opens a sub-agent (its call block's action). */
+  /** Opens a sub-agent (its row's button). */
   onOpen(id: string): void;
   /** Controlled open state of a finished group; a running group is always open. */
   open?: boolean;
   defaultOpen?: boolean;
   onToggle?(): void;
-  /** Sub-agents whose prompt starts expanded (uncontrolled). */
+  /** Sub-agents whose prompt starts open (uncontrolled). */
   defaultExpanded?: string[];
   /** Opens the agent map (agent map spec §9.2): a link button at the end of the header. */
   onOpenMap?: () => void;
 };
 
 /**
- * The sub-agents of a turn (§6.16.15): a summary line like tool groups' over one Agent call block
- * per sub-agent.
+ * The sub-agents of a turn (§6.16.15): a summary line like tool groups' over one row per
+ * sub-agent.
  */
 export function SubagentGroup({
   rows,
@@ -420,10 +462,11 @@ export function SubagentGroup({
   const calls = (
     <div className="cb-agent-calls" data-part="agent-calls">
       {rows.map((r) => (
-        <AgentCallBlock
+        <SubagentRow
           key={r.id}
+          agentType={r.agentType}
           description={r.description}
-          prompt={r.prompt ?? ""}
+          {...(r.prompt !== undefined ? { prompt: r.prompt } : {})}
           state={callState(r)}
           defaultExpanded={defaultExpanded?.includes(r.id) === true}
           {...(r.openable === false ? {} : { onOpen: () => onOpen(r.id) })}

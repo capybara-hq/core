@@ -3369,57 +3369,140 @@ textarea {
 .r-acalls {
   display: flex;
   flex-direction: column;
-  gap: var(--cb-space-2);
 }
-.r-acall {
+.r-subline-item {
   display: flex;
   flex-direction: column;
 }
-.r-acall-head {
-  display: flex;
+.r-subline {
+  display: grid;
+  grid-template-columns: auto minmax(0, max-content) minmax(4em, 1fr) auto;
   align-items: center;
+  column-gap: var(--cb-space-2);
   min-height: var(--cb-row-dense);
-  padding: var(--cb-pad-default-y) var(--cb-pad-default-x);
+  padding-left: var(--cb-space-1);
+  color: var(--cb-muted);
+  font-size: var(--cb-type-small-size);
+  line-height: var(--cb-type-small-line);
+}
+.r-subline-label {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--cb-space-1);
+  min-width: 0;
+  color: inherit;
+}
+.r-subline-toggle {
+  margin: 0 calc(-1 * var(--cb-space-1));
+  padding: 0 var(--cb-space-1);
+  border: 0;
+  border-radius: var(--cb-radius-sm);
+  background: transparent;
+  font: inherit;
+  text-align: start;
+}
+.r-subline-toggle > svg {
+  flex: none;
+  color: var(--cb-faint);
+}
+.r-subline-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.r-subline-name {
   color: var(--cb-ink);
+  font-weight: 600;
 }
-.r-acall-head > .r-tlabel {
-  flex: 1;
+.r-subline-action {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: end;
+  color: var(--cb-faint);
 }
-.r-acall-io {
-  display: flex;
-  flex-direction: column;
-  gap: var(--cb-space-2);
+.r-subline-prompt {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  column-gap: var(--cb-space-3);
+  row-gap: var(--cb-space-1);
+  margin: var(--cb-space-1) 0 var(--cb-space-2) calc(var(--cb-space-2) + var(--cb-space-3));
+  padding: var(--cb-space-2) var(--cb-space-3);
+  border-radius: var(--cb-radius-md);
+  background: var(--cb-panel);
+  font-size: var(--cb-type-small-size);
+  line-height: var(--cb-type-small-line);
 }
-.r-acall-prompt {
+.r-subline-prompt-label {
+  color: var(--cb-faint);
+}
+.r-subline-prompt-text {
   margin: 0;
   color: var(--cb-ink);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-.r-acall-prompt:not([data-expanded]) {
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  line-clamp: 2;
-  overflow: hidden;
-}
-.r-acall-more {
-  align-self: flex-start;
-}
-.r-acall-status {
+.r-subline-prompt-foot {
+  grid-column: 1 / -1;
   display: flex;
   align-items: center;
-  gap: var(--cb-space-2);
-  min-height: var(--cb-row-dense);
-  padding: 0 var(--cb-pad-default-x);
-  color: var(--cb-muted);
+  gap: var(--cb-space-3);
+}
+
+/* ── The result table (§6.16.9) and the reply actions (§6.16.4) ── */
+.r-facts {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: var(--cb-space-1) var(--cb-space-4);
+  margin: var(--cb-space-1) 0 var(--cb-space-2);
+  padding: var(--cb-space-2) var(--cb-space-3);
+  border-radius: var(--cb-radius-md);
+  background: var(--cb-panel);
   font-size: var(--cb-type-small-size);
   line-height: var(--cb-type-small-line);
 }
-.r-acall-open {
-  flex: none;
-  margin-left: auto;
+.r-tbox .r-facts {
+  margin: 0 var(--cb-space-3) var(--cb-space-2);
+  background: var(--cb-panel-2);
+}
+.r-fact {
+  display: contents;
+}
+.r-fact > dt {
+  color: var(--cb-faint);
+}
+.r-fact > dd {
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
+  color: var(--cb-ink);
+  font-family: var(--cb-font-code);
+}
+.r-fact > dd > a {
+  color: var(--cb-ink);
+  text-decoration: underline;
+  text-decoration-color: var(--cb-line-strong);
+  text-underline-offset: 2px;
+}
+.r-reply {
+  display: flex;
+  flex-direction: column;
+}
+.r-reply-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--cb-space-1);
+  margin: var(--cb-space-1) 0 0 calc(-1 * var(--cb-space-1));
+  color: var(--cb-muted);
+}
+.r-reply-time {
+  color: var(--cb-faint);
+  font-size: var(--cb-type-small-size);
+  font-variant-numeric: tabular-nums;
 }
 
 /* ── Files ── */

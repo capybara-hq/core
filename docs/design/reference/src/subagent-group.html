@@ -10,7 +10,7 @@
 <body>
 <main class="r-page">
 <h1>Sub-agent group</h1>
-<p>Like tool groups: a summary line over one Agent call block per sub-agent (header Agent + task, IN with the prompt in two lines, then a status line: the dot, "后台运行中：&lt;current tool&gt;" or the final state, and "在智能体图中查看"). The map-link block: the header's link to the agent map ("智能体图").</p>
+<p>Like tool groups: a summary line over one row per sub-agent: the status dot, "kind · name" (the toggle of the task prompt, a chevron after it), the latest action (the running summary, or the end state, time and tokens) and a dense button that opens it in the agent map. Expanded: the prompt under the row in one panel box with its label 任务提示, the text and the map link. The map-link block: the header's link to the agent map ("智能体图").</p>
 <div class="r-blocks">
 <section data-ref-block="subagent-group-running" style="width:752px" data-pad>
   <template data-fixture="subagent-group" data-opts='{"state": "running"}'></template>

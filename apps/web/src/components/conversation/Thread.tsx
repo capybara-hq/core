@@ -22,6 +22,7 @@ import {
   RailStep,
   type RailStepProps,
   RailText,
+  Reply,
   RunDivider,
   RunRow,
   Stack,
@@ -902,24 +903,37 @@ function EntryNode({ e, c }: { e: ThreadEntry; c: EntryContext }): ReactNode {
           </>
         );
       }
-      case "prose":
+      case "prose": {
+        const prose = (
+          <Prose
+            markdown={e.text}
+            streaming={e.streaming}
+            {...(paths.size > 0 ? { paths } : {})}
+            {...(onOpenFile && filePaths
+              ? {
+                  onOpenPath: (p: string) => {
+                    const id = filePaths.get(p);
+                    if (id !== undefined) onOpenFile(id);
+                  },
+                }
+              : {})}
+          />
+        );
         return (
           <div data-cap-part="message.assistant" aria-busy={e.streaming ? "true" : undefined}>
-            <Prose
-              markdown={e.text}
-              streaming={e.streaming}
-              {...(paths.size > 0 ? { paths } : {})}
-              {...(onOpenFile && filePaths
-                ? {
-                    onOpenPath: (p: string) => {
-                      const id = filePaths.get(p);
-                      if (id !== undefined) onOpenFile(id);
-                    },
-                  }
-                : {})}
-            />
+            {
+              // an answer that is written (not narration, not streaming) has copy and its time
+              !e.narration && !e.streaming && e.at !== undefined && e.text.trim() !== "" ? (
+                <Reply markdown={e.text} at={e.at}>
+                  {prose}
+                </Reply>
+              ) : (
+                prose
+              )
+            }
           </div>
         );
+      }
       case "subagents":
         return (
           <SubagentGroup

@@ -231,11 +231,16 @@ export {
   type QuickActionsProps,
 } from "./quick-actions";
 export { registrableDomain } from "./registrable";
+export { Reply, ReplyActions, type ReplyActionsProps } from "./reply";
+export {
+  RESULT_FACTS_MAX_KEYS,
+  type ResultFact,
+  resultFacts,
+  ToolResultFacts,
+} from "./result-facts";
 export { useRightFull } from "./right-full";
 export { RunRow, type RunRowProps, type RunRowStatus } from "./run-row";
 export {
-  AgentCallBlock,
-  type AgentCallBlockProps,
   type AgentCallState,
   BackgroundFinishedList,
   type BackgroundFinishedListProps,
@@ -252,7 +257,9 @@ export {
   SubagentGroup,
   type SubagentGroupProps,
   type SubagentProgress,
+  SubagentRow,
   type SubagentRowData,
+  type SubagentRowProps,
   type SubagentStatus,
   SubagentTask,
   type SubagentViewLike,
@@ -311,6 +318,7 @@ export {
   type ToolAnswers,
   ToolBox,
   ToolDetail,
+  ToolFacts,
   ToolLabel,
   ToolLink,
   ToolMeta,

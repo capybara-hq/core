@@ -338,6 +338,7 @@ export const TOOL_FIXTURES: Record<
   | "exitCode"
   | "autoApproved"
   | "reviewApproved"
+  | "resultFacts"
   | "streaming"
   | "live",
   FixtureTool[]
@@ -662,6 +663,26 @@ export const TOOL_FIXTURES: Record<
       approvedBy: "review-model",
     },
   ],
+  // A finished connector call whose result is one small object: its key / value table (§6.16.9
+  // "Result table"), a link value and a nested value drawn as one line of JSON.
+  resultFacts: [
+    {
+      id: "t_facts",
+      kind: "connector",
+      name: "Slack",
+      tool: "send_message",
+      keyArg: "#finance",
+      extra: "[Q3 经营报告] 数据核对开始",
+      status: "done",
+      durationMs: 600,
+      input: [
+        ["channel", "#finance"],
+        ["text", "[Q3 经营报告] 数据核对开始"],
+      ],
+      output:
+        '{"message_link":"https://example.slack.com/archives/C0FIN/p1797315312428879","message_ts":"1797315312.428879","channel_id":"C0FIN"}',
+    },
+  ],
   // Calls whose input the model is still writing (§6.16.9): a Write against its base (+a −b of
   // the aligned part), a connector tool (the generic form) and a Write whose content came before
   // its path, drawn against a guessed base (the guessed path, no +a −b).
@@ -791,7 +812,15 @@ export const PROSE_FIXTURE: {
   thinkingLive: string;
   /** Prose that mentions file paths: chips only for paths naming a file output. */
   withPaths: string;
+  /** An answer with its reply actions (§6.16.4): the Markdown and the local wall-clock time. */
+  reply: { markdown: string; time: string; wallClock: string };
 } = {
+  reply: {
+    markdown:
+      "收到：先评估方案、估排期，不动数据。三路核对正在后台跑，结果回来后我给你一份评估：拆成几块、每块改哪里、风险点，以及按人天估的排期。",
+    time: "14:15",
+    wallClock: "2026-10-26T14:15",
+  },
   markdown: [
     "差异主要来自两笔**内部换汇**，都发生在 9 月 18 日，示例表只记了换出的一腿：",
     "",

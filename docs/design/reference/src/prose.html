@@ -10,7 +10,7 @@
 <body>
 <main class="r-page">
 <h1>Prose</h1>
-<p>Assistant text in the proportional face (prose 15/26), rendered Markdown with no raw HTML, a cursor while streaming, and file chips only for paths that name a file output.</p>
+<p>Assistant text in the proportional face (prose 15/26), rendered Markdown with no raw HTML, a cursor while streaming, and file chips only for paths that name a file output. Reply actions: under an answer, a dense Copy icon button and the reply's time (HH:mm, faint), hidden until the reply is hovered or has focus, always shown on touch (drawn here as shown).</p>
 <div class="r-blocks">
 <section data-ref-block="prose-markdown" style="width:752px" data-pad>
   <template data-fixture="prose" data-opts='{"state": "markdown"}'></template>
@@ -20,6 +20,9 @@
 </section>
 <section data-ref-block="prose-file-chip" style="width:752px" data-pad>
   <template data-fixture="prose" data-opts='{"state": "file-chip"}'></template>
+</section>
+<section data-ref-block="prose-reply-actions" style="width:752px" data-pad>
+  <template data-fixture="prose" data-opts='{"state": "reply-actions"}'></template>
 </section>
 </div>
 </main>

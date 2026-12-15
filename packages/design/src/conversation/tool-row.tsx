@@ -7,6 +7,7 @@ import { useDesignLocale, useDesignT } from "../provider";
 import { useClock } from "./clock";
 import { DiffBlock, type DiffBlockLive, type DiffData } from "./diff-block";
 import { Spinner } from "./prose";
+import { resultFacts, ToolResultFacts } from "./result-facts";
 import {
   fillCopy,
   streamProgressText,
@@ -381,6 +382,21 @@ export function WaitingWord({
       {`${lead ?? ""}${waitingText(row.waiting, row.waitingFor, locale)}`}
     </span>
   );
+}
+
+/**
+ * The facts table under a finished connector or extension tool's line (§6.16.9 "Result table"):
+ * the result's output when it is one small JSON object, else nothing. Never for a command, a
+ * read, an edit, a search, a question or a meta or task call, nor for a cut output.
+ */
+export function ToolFacts({ row }: { row: ToolRowData }): JSX.Element | null {
+  if (row.status !== "done" || (row.kind !== "connector" && row.kind !== "tool")) return null;
+  const d = row.detail;
+  if (d?.output === undefined) return null;
+  if (d.outputBytes !== undefined && d.outputBytes > (d.outputShownBytes ?? utf8(d.output)))
+    return null;
+  const facts = resultFacts(d.output);
+  return facts === null ? null : <ToolResultFacts facts={facts} />;
 }
 
 export function hasDetail(row: ToolRowData): boolean {
@@ -822,6 +838,7 @@ export function ToolRow({
           )}
           <ToolLink link={row.link} />
         </div>
+        <ToolFacts row={row} />
         {detail}
       </div>
     );
@@ -855,6 +872,7 @@ export function ToolRow({
           {inner}
         </div>
       )}
+      <ToolFacts row={row} />
       {detail}
     </div>
   );

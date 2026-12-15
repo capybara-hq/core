@@ -679,11 +679,11 @@ describe("the agent map's levels 2 and 3", () => {
     ).toBeTruthy();
   });
 
-  it("the Agent call block shows the child's current tool and opens level 2", async () => {
+  it("the sub-agent row shows the child's current tool and opens level 2", async () => {
     api(parentEvents());
     await renderChatRoute();
     const block = (await waitFor(() => {
-      const b = document.querySelector('[data-part="agent-call-block"]');
+      const b = document.querySelector('[data-part="subagent-row"]');
       expect(b).not.toBeNull();
       return b;
     })) as HTMLElement;
@@ -696,7 +696,7 @@ describe("the agent map's levels 2 and 3", () => {
       });
     });
     await waitFor(() =>
-      expect(block.querySelector('[data-part="agent-call-text"]')?.textContent).toBe(
+      expect(block.querySelector('[data-part="subagent-action"]')?.textContent).toBe(
         "Working in the background: Read",
       ),
     );
@@ -880,7 +880,7 @@ describe("the sub-agent right panel's own sub-agents (final review)", () => {
     ];
   };
 
-  it("an Agent call in the panel's record opens that agent in the map", async () => {
+  it("an Agent row in the panel's record opens that agent in the map", async () => {
     api(parentEvents(), undefined, {
       [`GET ${CHILD}/events`]: () => json(200, { events: withGrandchild() }),
     });
@@ -889,7 +889,7 @@ describe("the sub-agent right panel's own sub-agents (final review)", () => {
     // the record replaces the panel's loading state: read the panel again each time
     const block = await waitFor(() => {
       const panel = screen.getByRole("complementary", { name: "Scan docs" });
-      const b = panel.querySelector('[data-part="agent-call-block"]');
+      const b = panel.querySelector('[data-part="subagent-row"]');
       expect(b).not.toBeNull();
       return b as HTMLElement;
     });

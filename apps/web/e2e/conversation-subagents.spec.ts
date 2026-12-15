@@ -18,14 +18,14 @@ import { signIn } from "./support/sign-in";
 /**
  * Sub-agents on the conversation page (UI refresh B Task 21, phase C; agent map spec §9.5): model-fake
  * calls the tool a message names, and a general-purpose child answers its prompt the same way. Each
- * `Agent` call is a call block whose status line follows the child in the background; the child's
+ * `Agent` call is a row whose latest action follows the child in the background; the child's
  * end reaches the parent as a notice line with its reply; the properties panel lists the
  * sub-agents and opens one read-only on the right, where a running one can be stopped.
  */
 
 const group = (page: Page) => page.locator('[data-entry="subagents"]');
 const block = (page: Page, description: string) =>
-  page.locator('[data-part="agent-call-block"]').filter({ hasText: description });
+  page.locator('[data-part="subagent-row"]').filter({ hasText: description });
 const panel = (page: Page, description: string) =>
   page.getByRole("complementary", { name: description });
 
@@ -43,7 +43,7 @@ const unfold = async (page: Page, index: number, n: number) => {
 const dispatch = (description: string, prompt: string) =>
   `tool:Agent:${JSON.stringify({ description, prompt })}`;
 
-test("sub-agents: the call block, the finish notice, the record on the right, stop, and the properties panel", async ({
+test("sub-agents: the row, the finish notice, the record on the right, stop, and the properties panel", async ({
   page,
 }) => {
   await signIn(page);

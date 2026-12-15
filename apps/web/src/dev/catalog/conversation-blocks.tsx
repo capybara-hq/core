@@ -29,6 +29,7 @@ import {
   QuestionBlock,
   QueuedMessage,
   QueuePaused,
+  Reply,
   RunDivider,
   RunRow,
   Stack,
@@ -102,6 +103,12 @@ export function Block({
 
 const PATHS = new Set(FILE_FIXTURE.paths);
 
+/** "2026-10-26T14:15" as that wall-clock time in any zone (the time shows the same anywhere). */
+function wallClockOf(iso: string): Date {
+  const [y, mo, d, h, mi] = (iso.match(/\d+/g) ?? []).map(Number);
+  return new Date(y ?? 0, (mo ?? 1) - 1, d ?? 1, h ?? 0, mi ?? 0);
+}
+
 function proseBlocks(): ReactNode {
   return (
     <>
@@ -113,6 +120,15 @@ function proseBlocks(): ReactNode {
       </Block>
       <Block id="prose-file-chip">
         <Prose markdown={PROSE_FIXTURE.withPaths} paths={PATHS} onOpenPath={noop} />
+      </Block>
+      <Block id="prose-reply-actions">
+        <Reply
+          markdown={PROSE_FIXTURE.reply.markdown}
+          at={wallClockOf(PROSE_FIXTURE.reply.wallClock)}
+          shown
+        >
+          <Prose markdown={PROSE_FIXTURE.reply.markdown} />
+        </Reply>
       </Block>
     </>
   );
@@ -663,6 +679,9 @@ function toolRowBlocks(): ReactNode {
       <RowBlock id="tool-row-auto-granted" row={toRow(pick(T.autoGranted, 0))} />
       <RowBlock id="tool-row-auto-approved" row={toRow(pick(T.autoApproved, 0))} />
       <RowBlock id="tool-row-review-approved" row={toRow(pick(T.reviewApproved, 0))} />
+      <Block id="tool-row-result-facts">
+        <ToolGroup rows={[toRow(pick(T.resultFacts, 0))]} />
+      </Block>
       <RowBlock id="tool-row-streaming" row={toRow(pick(T.streaming, 0))} />
       <RowBlock id="tool-row-streaming-input" row={toRow(pick(T.streaming, 1))} />
       <RowBlock id="tool-row-streaming-guess" row={toRow(pick(T.streaming, 2))} />

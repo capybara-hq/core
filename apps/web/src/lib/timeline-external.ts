@@ -48,6 +48,7 @@ export function buildExternalTimeline(events: readonly ConversationEvent[]): Tim
           text: e.payload.text,
           streaming: false,
           narration: false,
+          at: Date.parse(e.createdAt),
         });
         break;
       case "external_activity": {

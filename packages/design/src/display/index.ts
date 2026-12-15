@@ -81,6 +81,7 @@ export {
   type DayBucket,
   dayBucket,
   daysAgo,
+  formatClockTime,
   formatDateTime,
   formatListTime,
   formatRelative,
