@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import {
   type DeviceProvider,
   parseDialInKernelFrame,
+  parseLowerCeilingAck,
   parseMachineConsent,
   staticManifestOf,
 } from "@capybara-hq/plugin-sdk";
@@ -15,13 +16,13 @@ import { DEVICE_DIAL_IN_PROTOCOL } from "@capybara-hq/plugin-sdk/device-protocol
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { getQueueToken } from "@nestjs/bullmq";
 import type { Queue } from "bullmq";
-import { sql } from "kysely";
+import { type Selectable, sql } from "kysely";
 import postgresDriver from "pg";
 import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 import WebSocket from "ws";
 import type { KernelExtensionContext } from "../../src/ctx/create-ctx.js";
 import { assertExtensionSchemaOwner, assertExtensionSession } from "../../src/db/extension-db.js";
-import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
+import type { KernelSchemaDb, OutboxTable } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { HostPlacements } from "../../src/device-access/host-placements.js";
 import { DevicesService } from "../../src/devices/devices.service.js";
@@ -38,13 +39,14 @@ import { DialInGateway } from "../../src/dial-in/gateway.js";
 import {
   deviceLeaseKey,
   deviceReqKey,
+  deviceResKey,
   deviceResTopic,
   deviceTakenKey,
   deviceTransportKey,
 } from "../../src/dial-in/keys.js";
 import { DialInMachines } from "../../src/dial-in/machines.js";
 import { DialInRelay, isDeviceRequestNotSent } from "../../src/dial-in/relay.js";
-import { CodecSinkBudget } from "../../src/extensions/isolated/codecs/index.js";
+import { CodecInvocation, CodecSinkBudget } from "../../src/extensions/isolated/codecs/index.js";
 import { IsolatedExtensionQuota } from "../../src/extensions/isolated/lanes.js";
 import { invokeDeviceFixture, isolatedRevision } from "../../src/extensions/isolated/revision.js";
 import * as sandboxLauncher from "../../src/extensions/isolated/sandbox.js";
@@ -202,6 +204,7 @@ async function enroll() {
         .execute();
       return {
         who,
+        connectedJobs: [] as { revision: number; suffix: string; row: Selectable<OutboxTable> }[],
         ...issued,
         consent: { epoch: randomUUID(), revision: 1, hostServices: true, outsideSandbox: true },
       };
@@ -277,7 +280,10 @@ async function connect(k: TestKernel, m: Enrollment, programRunId = randomUUID()
   expect(recorded.program_run_id).toBe(programRunId);
   const end = await clock();
   for (const pair of recorded.pending_ceiling_reductions) {
-    const job = required(await owed(m, pair.expected.revision, `-${ready.connectionId}`));
+    const revision = pair.expected.revision;
+    const suffix = `-${ready.connectionId}`;
+    const job = required(await owed(m, revision, suffix));
+    m.connectedJobs.push({ revision, suffix, row: job });
     expect(job.next_attempt_at.getTime()).toBeGreaterThanOrEqual(
       Math.floor(start) + OUTBOX_BACKOFF.baseMs,
     );
@@ -285,7 +291,7 @@ async function connect(k: TestKernel, m: Enrollment, programRunId = randomUUID()
       Math.ceil(end) + OUTBOX_BACKOFF.baseMs,
     );
   }
-  return { ws, ready, frames, programRunId };
+  return { ws, ready, frames, programRunId, gateway: k.app.get(DialInGateway) };
 }
 const clock = async () =>
   Number(
@@ -316,7 +322,12 @@ async function owed(m: Enrollment, revision: number, suffix = "") {
     return;
   }
   expect(rows).toHaveLength(1);
+  expect(rows[0]?.id).toMatch(/^[1-9][0-9]*$/);
+  expect(rows[0]?.data).toStrictEqual(data);
   expect(rows[0]).toMatchObject({
+    org_id: orgId,
+    queue,
+    job_id: id,
     job_name: "device-lower-ceiling",
     data,
     attempts: 1,
@@ -325,6 +336,12 @@ async function owed(m: Enrollment, revision: number, suffix = "") {
   });
   expect(job).toBeUndefined();
   return rows[0];
+}
+async function recheckConnections(m: Enrollment) {
+  await flush();
+  for (const { revision, suffix, row } of m.connectedJobs) {
+    expect(await owed(m, revision, suffix)).toStrictEqual(row);
+  }
 }
 async function lower(
   m: Enrollment,
@@ -414,6 +431,32 @@ function reply(socket: SocketFixture, id: string, body: unknown) {
   socket.ws.send(JSON.stringify({ type: "res", id, body }));
 }
 
+// Each socket message starts its own asynchronous handler. Observe the exact call
+// through isolated processing and any ordinary store, including on a successor.
+async function completedReply(socket: SocketFixture, id: string, body: unknown) {
+  const { connections } = socket.gateway as unknown as {
+    connections: ReadonlySet<{ connectionId: string; onFrame(text: string): Promise<void> }>;
+  };
+  const connection = required(
+    [...connections].find((c) => c.connectionId === socket.ready.connectionId),
+  );
+  const frames = vi.spyOn(connection, "onFrame");
+  try {
+    reply(socket, id, body);
+    const result = await waitFor(async () => {
+      const index = frames.mock.calls.findIndex(([text]) => {
+        const frame = JSON.parse(text);
+        return frame.type === "res" && frame.id === id;
+      });
+      return frames.mock.results[index];
+    });
+    if (result.type !== "return") throw Error("Frame handler failed");
+    await result.value;
+  } finally {
+    frames.mockRestore();
+  }
+}
+
 it("preserves the ordinary relay's same-run result after a socket reconnect", async () => {
   const m = await enroll();
   const first = await connect(a, m);
@@ -442,10 +485,13 @@ it("accounts for the original and connected jobs for both pending heads", async 
   const two = await lower(m, { hostServices: false });
   await closeSocket(first);
   const second = await connect(b, m);
-  const suffix = `-${second.ready.connectionId}`;
+  expect(m.connectedJobs.map(({ revision, suffix }) => [revision, suffix])).toEqual([
+    [2, `-${second.ready.connectionId}`],
+    [3, `-${second.ready.connectionId}`],
+  ]);
+  await recheckConnections(m);
   for (const { row, pair } of [one, two]) {
     expect(await owed(m, pair.expected.revision)).toEqual(row);
-    expect(await owed(m, pair.expected.revision, suffix)).toBeDefined();
   }
   expect((await machine(m)).pending_ceiling_reductions).toEqual([one.pair, two.pair]);
   await noConsumers();
@@ -738,11 +784,30 @@ it.each(["revocation", "instance", "owner", "program", "revision"] as const)(
 function requests(s: SocketFixture) {
   return s.frames.filter((f) => f.type === "req");
 }
-async function unchanged(x: Awaited<ReturnType<typeof setup>>) {
+async function unchanged(x: Awaited<ReturnType<typeof setup>>, socket = x.socket) {
+  const suffix = `-${socket.ready.connectionId}`;
+  expect(x.m.connectedJobs.map((job) => [job.revision, job.suffix])).toEqual(
+    socket === x.socket ? [] : [[2, suffix]],
+  );
+  await recheckConnections(x.m);
   await noConsumers();
   expect((await machine(x.m)).pending_ceiling_reductions).toEqual([x.debt.pair]);
   expect(await owed(x.m, 2)).toEqual(x.debt.row);
 }
+async function unanswered(x: Awaited<ReturnType<typeof setup>>, id: string, socket = x.socket) {
+  const current = isolatedKeys(x.deviceId, socket.ready.connectionId);
+  expect(await x.cache.hget(x.keys.state(id), "phase")).toBe("may-have-sent");
+  expect(
+    await x.cache.exists(
+      x.keys.result(id),
+      current.result(id),
+      deviceResKey(id),
+      deviceTakenKey(id),
+    ),
+  ).toBe(0);
+  if (socket !== x.socket) expect(await x.cache.exists(current.state(id))).toBe(0);
+}
+
 it("writes the exact isolated lower frame once and correlates a socket result", async () => {
   const x = await setup();
   const c = await x.capture();
@@ -1122,10 +1187,10 @@ it("never redirects a claimed attempt across a connection change", async () => {
   fresh.dispose();
   blocked.release();
   expect(isDeviceRequestNotSent(await sent)).toBe(true);
-  await expect(work(x.m)).rejects.toThrow();
+  const control = await controlBarrier(x, next);
   expect(requests(x.socket)).toEqual([]);
-  expect(requests(next)).toEqual([]);
-  await unchanged(x);
+  expect(requests(next).map((frame) => frame.id)).toEqual([control]);
+  await unchanged(x, next);
   c.dispose();
 });
 it.each(["abort", "same-run", "new-run", "generation"])(
@@ -1140,16 +1205,21 @@ it.each(["abort", "same-run", "new-run", "generation"])(
       kind === "same-run" || kind === "new-run"
         ? await connect(b, x.m, kind === "same-run" ? x.socket.programRunId : randomUUID())
         : x.socket;
-    if (kind !== "abort") reply(next, req.id, { ok: true, result: x.debt.pair.expected });
-    if (next === x.socket) {
-      await expect(work(x.m)).rejects.toThrow();
+    if (kind === "abort") {
+      c.dispose();
+      expect(await sent).toMatchObject({ message: "Isolated request outcome unknown" });
+    }
+    await completedReply(next, req.id, { ok: true, result: x.debt.pair.expected });
+    await unanswered(x, req.id, next);
+    if (kind === "generation") {
+      expect(c.signal.aborted).toBe(false);
+      expect(await x.cache.hexists(x.keys.state(req.id), "closed")).toBe(0);
       c.dispose();
     }
     expect(await sent).toMatchObject({ message: "Isolated request outcome unknown" });
-    expect(await x.cache.hget(x.keys.state(req.id), "phase")).toBe("may-have-sent");
-    expect(await x.cache.exists(x.keys.result(req.id))).toBe(0);
-    expect(requests(next)).toHaveLength(next === x.socket ? 1 : 0);
-    await unchanged(x);
+    expect(requests(x.socket).map((frame) => frame.id)).toEqual([req.id]);
+    if (next !== x.socket) expect(requests(next)).toEqual([]);
+    await unchanged(x, next);
     c.dispose();
   },
 );
@@ -1193,10 +1263,8 @@ it("does not convert absolute expiry into an unsent result after reservation", a
   const sent = transmit(c, 2000);
   const req = await waitFor(async () => requests(x.socket)[0]);
   expect(await sent).toMatchObject({ message: "Isolated request outcome unknown" });
-  reply(x.socket, req.id, { ok: true, result: x.debt.pair.expected });
-  await expect(work(x.m)).rejects.toThrow();
-  expect(await x.cache.hget(x.keys.state(req.id), "phase")).toBe("may-have-sent");
-  expect(await x.cache.exists(x.keys.result(req.id))).toBe(0);
+  await completedReply(x.socket, req.id, { ok: true, result: x.debt.pair.expected });
+  await unanswered(x, req.id);
   await unchanged(x);
   c.dispose();
 });
@@ -1424,7 +1492,7 @@ async function childRevision() {
   }
 }
 
-it.each(["original", "reconnect"])(
+it.each(["original", "reconnect", "epoch", "revision", "outsideSandbox", "hostServices"] as const)(
   "relays the real child reduction without clearing the head (%s)",
   async (mode) => {
     const x = await setup();
@@ -1442,13 +1510,16 @@ it.each(["original", "reconnect"])(
       expect(await x.cache.exists(x.keys.list, x.keys.pending)).toBe(0);
       if (mode === "reconnect") await closeSocket(x.socket);
       const socket = mode === "reconnect" ? await connect(a, x.m) : x.socket;
-      const id = socket.ready.connectionId,
-        suffix = mode === "reconnect" ? `-${id}` : "";
-      const connected = await owed(x.m, 2, suffix);
+      const id = socket.ready.connectionId;
       expect(x.holder.draining(id)).toBe(mode === "reconnect");
       await expect(work(x.m)).rejects.toThrow();
       const c = await x.capture();
-      const sent = child.invoke(c, "lowerCeiling");
+      const issued = vi.spyOn(CodecInvocation.prototype, "issueHandle");
+      const released = vi.spyOn(CodecInvocation.prototype, "releaseHandle");
+      const sent = child.invoke(c, "lowerCeiling").then(
+        (value) => ({ ok: true as const, value }),
+        (error) => ({ ok: false as const, error }),
+      );
       const req = await Promise.race([
         waitFor(async () => requests(socket)[0]),
         sent.then(() => {
@@ -1473,14 +1544,71 @@ it.each(["original", "reconnect"])(
         deadlineMs: original.request.deadlineMs,
         body: { op: "lowerCeiling", args: x.debt.pair.lower },
       });
-      reply(socket, req.id, { ok: true, result: x.debt.pair.expected });
-      expect(await sent).toEqual(x.debt.pair.expected);
+      // The broker spends its T10 ticket before the local transport issues the
+      // one-shot gateway grant. Observe both on this invocation before any reply.
+      const codec = issued.mock.contexts[0];
+      if (!(codec instanceof CodecInvocation)) throw Error("Missing codec invocation");
+      const ticket = issued.mock.calls[0]?.[0] as { bound?: BoundDeviceCall };
+      expect(ticket.bound?.deviceId).toBe(x.deviceId);
+      expect(ticket.bound?.orgId).toBe(orgId);
+      expect(ticket.bound?.method).toBe("lowerCeiling");
+      const spent = () => {
+        // A successful body can also issue a pull handle. Only one broker ticket
+        // is allowed and every handle must have its own successful release.
+        expect(
+          issued.mock.calls.filter(
+            ([value]) => value && typeof value === "object" && "bound" in value,
+          ),
+        ).toHaveLength(1);
+        expect(released).toHaveBeenCalledTimes(issued.mock.calls.length);
+        for (const [i, handle] of issued.mock.results.entries()) {
+          if (handle.type !== "return") throw Error("Missing handle");
+          expect(issued.mock.contexts[i] === codec && released.mock.contexts[i] === codec).toBe(
+            true,
+          );
+          expect(released.mock.calls[i]?.[0] === handle.value).toBe(true);
+          expect(released.mock.results[i]).toEqual({ type: "return", value: true });
+        }
+        expect(codec.referenceCount).toBe(0);
+      };
+      expect(issued).toHaveBeenCalledTimes(2);
+      spent();
+      const expected = x.debt.pair.expected;
+      const exact = mode === "original" || mode === "reconnect";
+      const receipt = parseMachineConsent(
+        exact
+          ? expected
+          : {
+              ...expected,
+              [mode]:
+                mode === "epoch"
+                  ? randomUUID()
+                  : mode === "revision"
+                    ? expected.revision + 1
+                    : true,
+            },
+      );
+      if (!exact) expect(() => parseLowerCeilingAck(receipt, expected)).toThrow();
+      const body = { ok: true, result: receipt };
+      await completedReply(socket, req.id, body);
+      const outcome = await sent;
+      const keys = isolatedKeys(x.deviceId, id);
+      expect(await x.cache.hget(state, "phase")).toBe("answered");
+      expect(JSON.parse(required(await x.cache.get(keys.result(req.id))))).toStrictEqual({
+        type: "res",
+        id: req.id,
+        body,
+      });
+      expect(await x.cache.exists(deviceResKey(req.id), deviceTakenKey(req.id), keys.list)).toBe(0);
+      expect(outcome.ok).toBe(exact);
+      if (outcome.ok) expect(parseLowerCeilingAck(outcome.value, expected)).toEqual(expected);
+      else expect(outcome.error).toBeInstanceOf(Error);
+      spent();
       expect(await x.cache.zcard(isolatedKeys(x.deviceId, id).pending)).toBe(0);
       expect(x.holder.draining(id)).toBe(mode === "reconnect");
       await expect(work(x.m)).rejects.toThrow();
       expect(requests(socket)).toHaveLength(1);
-      expect(await owed(x.m, 2, suffix)).toEqual(connected);
-      await unchanged(x);
+      await unchanged(x, socket);
     } finally {
       await child.close();
     }
@@ -1668,7 +1796,7 @@ it.each(["generation", "cancel", "expire", "lease", "program"])(
     expect(requests(next).map((f) => f.id)).toEqual([control]);
     if (next !== x.socket) expect(requests(x.socket)).toEqual([]);
     expect(await x.cache.hget(key, "phase")).toBe("refused");
-    await unchanged(x);
+    await unchanged(x, next);
     c.dispose();
   },
 );
@@ -1685,15 +1813,17 @@ it("does not treat an old id or a bus notification as a newer reply", async () =
   const fresh = await waitFor(async () => requests(x.socket)[1]);
   expect(fresh.id).not.toBe(old.id);
   const body = { ok: true, result: x.debt.pair.expected };
-  reply(x.socket, old.id, body);
+  await completedReply(x.socket, old.id, body);
   const bus = b.app.get<import("@capybara-hq/plugin-sdk").ExtensionContext["bus"]>(KERNEL_BUS);
   await bus.publish(deviceResTopic(fresh.id), { type: "res", id: fresh.id, body: { ok: false } });
   await controlBarrier(x);
-  expect(await x.cache.exists(x.keys.result(old.id))).toBe(0);
-  expect(await x.cache.hget(x.keys.state(fresh.id), "phase")).toBe("may-have-sent");
-  expect(await x.cache.exists(x.keys.result(fresh.id))).toBe(0);
-  reply(x.socket, fresh.id, body);
+  await unanswered(x, old.id);
+  await unanswered(x, fresh.id);
+  await completedReply(x.socket, fresh.id, body);
   expect(await next).toEqual({ type: "res", id: fresh.id, body });
+  expect(await x.cache.hget(x.keys.state(fresh.id), "phase")).toBe("answered");
+  expect(await x.cache.exists(deviceResKey(fresh.id))).toBe(0);
+  await unanswered(x, old.id);
   second.dispose();
   await unchanged(x);
 });
