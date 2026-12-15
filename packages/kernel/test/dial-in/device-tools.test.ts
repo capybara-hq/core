@@ -13,11 +13,13 @@ import { AutomationFirer } from "../../src/automations/fire.js";
 import { AUTOMATION_SCAN_JOB } from "../../src/automations/job-ids.js";
 import { AutomationStore } from "../../src/automations/store.js";
 import { EventLog } from "../../src/conversations/event-log.js";
+import { PermissionProfilesService } from "../../src/conversations/permission-profiles.service.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { ConversationDevices } from "../../src/devices/conversation-devices.js";
 import type { DeviceList, DeviceView } from "../../src/devices/devices.service.js";
 import { DevicesService } from "../../src/devices/devices.service.js";
+import { readEnrollment } from "../../src/devices/owner-consent.js";
 import { DialInMachines } from "../../src/dial-in/machines.js";
 import { DialInRelay } from "../../src/dial-in/relay.js";
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
@@ -261,6 +263,21 @@ describe("a dial-in device through the sandbox tools", () => {
       VALUES (${agentId}, ${orgId}, ${m.accountId}, 'org', 1)`.execute(raw);
     await sql`INSERT INTO capybara.conversations (id, org_id, agent_id, account_id, device_id)
       VALUES (${conversationId}, ${orgId}, ${agentId}, ${m.accountId}, ${m.deviceId})`.execute(raw);
+    await withOrgScope(orgId, async () => {
+      const enrollment = await readEnrollment(db, { orgId, ...m });
+      if (!enrollment) throw Error("Expected a connected machine with consent");
+      await k.app.get(PermissionProfilesService).set(orgId, conversationId, m.accountId, {
+        profile: "approve-for-me",
+        expectedRevision: 0,
+        deviceGrant: {
+          machineId: enrollment.machineId,
+          epoch: enrollment.ceiling.epoch,
+          ceilingRevision: enrollment.ceiling.revision,
+          expectedRevision: 0,
+          scope: { kinds: [], directories: [], hosts: [], services: [], serviceScopes: {} },
+        },
+      });
+    });
     const { runId, claim } = await startRun(k, raw, conversationId, m.accountId);
     const deps: SandboxToolDeps = {
       sandbox: k.app.get(SandboxService),
