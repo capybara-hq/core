@@ -450,6 +450,7 @@ async function approved() {
     controller: manifest.controller,
     volume: manifest.volume,
     configuration: manifest.configuration,
+    attempt: "attempt-one",
     handoff: null,
     generation: manifest.generation,
     publicKey: keys.publicKey,
@@ -814,10 +815,16 @@ it("boots only the offline maintenance graph", async () => {
     await app.close();
   }
 });
-it.each(["complete", "page", "final"] as const)(
+it.each(["complete", "page", "final", "database"] as const)(
   "returns only confirmed counts at %s and never opens sealed data",
   async (stage) => {
     const input = await batch();
+    if (stage !== "database") {
+      await pool.destroy();
+      pool = createDb(runtimeUrl, 2, undefined, { rls: "enforce" });
+      const tx = new TransactionHost(pool, logger);
+      guard = new DirectoryCutoverGuard(new KernelDb(pool, tx), tx);
+    }
     const block = vi.fn(() => {
       throw new Error("no sealed data");
     });
@@ -836,20 +843,43 @@ it.each(["complete", "page", "final"] as const)(
     const fail = vi
       .spyOn(DirectoryCutoverGuard.prototype, "read")
       .mockImplementation(async function (this: DirectoryCutoverGuard, ...args) {
-        if (++reads === 2 && stage === "final") throw new Error("postgres://redact-me");
+        const expected = `cap-cutover-${cutoverDigest(["lab", "generation", "attempt-one"]).slice(0, 48)}`;
+        const session = await sql<{
+          application_name: string;
+        }>`SELECT application_name FROM pg_stat_activity WHERE datname=current_database() AND usename='capybara_runtime'`.execute(
+          replica().raw,
+        );
+        expect(session.rows).toEqual([{ application_name: expected }]);
+        if (++reads === 2 && stage === "final") {
+          return replica()
+            .raw.transaction()
+            .execute(async (trx) => {
+              await sql`LOCK TABLE capybara.conversation_device_directories IN ACCESS EXCLUSIVE MODE`.execute(
+                trx,
+              );
+              return read.apply(this, args);
+            });
+        }
         return read.apply(this, args);
       });
+    const original = PermissionCeilingWrites.prototype.publishLocked;
     const publish = vi.spyOn(PermissionCeilingWrites.prototype, "publishLocked");
-    if (stage === "page") publish.mockRejectedValueOnce(new Error("postgres://redact-me"));
+    if (stage === "page")
+      publish.mockImplementationOnce(async function (this: PermissionCeilingWrites, ...args) {
+        await original.apply(this, args);
+        // A late competing runtime session must abort even after the first session check.
+        await sql`SELECT 1`.execute(pool);
+      });
     try {
       const result = await runDirectoryCutover({}, () => {
         throw new Error("watchdog");
       });
-      const pages = stage === "page" ? 0 : 2;
+      const pages = stage === "page" || stage === "database" ? 0 : 2;
       expect(result).toEqual({ stage, pages, revoked: pages ? 36 : 0 });
+      expect((await totals())?.revoked).toBe(pages ? 36 : 0);
       expect(spy).toHaveBeenCalled();
       expect(block).not.toHaveBeenCalled();
-      expect(reads).toBe(pages ? 2 : 1);
+      expect(reads).toBe(stage === "database" ? 0 : pages ? 2 : 1);
     } finally {
       spy.mockRestore();
       load.mockRestore();

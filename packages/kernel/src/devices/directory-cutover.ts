@@ -70,6 +70,7 @@ export type DirectoryApproval = {
 // Supplied by the controller independently of the signed file. The controller owns
 // exclusion and session termination. This synchronous check never waits on external I/O.
 export type Reservation = Binding & {
+  attempt: string;
   manifestDigest: string;
   handoff: string | null;
   publicKey: KeyObject;
@@ -394,6 +395,7 @@ export class DirectoryCutover {
   async run(
     request: CutoverInput,
     progress?: (stage: "page" | "final", pages: number, revoked: number) => void,
+    verifySession?: (db: KernelSchemaDb) => Promise<void>,
   ) {
     check(this.outbox instanceof DirectoryOutbox && !this.txHost.current(), "context");
     this.outbox.assertClean();
@@ -411,14 +413,16 @@ export class DirectoryCutover {
     progress?.("page", 0, 0);
     for (const page of pages.slice(start)) {
       check(input.reservation.assertHeld() === undefined, "reservation");
-      await withOrgScope(page.orgId, () => this.withdraw(page, input));
+      await withOrgScope(page.orgId, () => this.withdraw(page, input, verifySession));
       revoked += page.targets.length;
       progress?.("page", ++completed, revoked);
       check(input.reservation.assertHeld() === undefined, "reservation");
       await withOrgScope(page.orgId, () => this.recount(page));
     }
     progress?.("final", completed, revoked);
+    await verifySession?.(this.database.db);
     const final = await this.guard.read(roster, inventory);
+    await verifySession?.(this.database.db);
     assertDirectoryZero(final);
     reconcile(inventory, final, pages);
     authorize(input);
@@ -443,7 +447,11 @@ export class DirectoryCutover {
   }
 
   @Transactional()
-  private async withdraw(page: Page, input: CutoverInput) {
+  private async withdraw(
+    page: Page,
+    input: CutoverInput,
+    verifySession?: (db: KernelSchemaDb) => Promise<void>,
+  ) {
     const db = this.database.db;
     const { orgId, deviceId, targets } = page;
     const ids = targets.map((t) => t.id);
@@ -460,6 +468,7 @@ export class DirectoryCutover {
       .noWait()
       .executeTakeFirstOrThrow();
     await this.ceilings.lock({ orgId, deviceId }, "device");
+    await verifySession?.(db);
     authorize(input);
     const locked = await db
       .selectFrom("conversation_device_directories")
@@ -482,6 +491,7 @@ export class DirectoryCutover {
     await checkDevice(db, page, page.offset + ids.length);
     await verifyEpochs(db, page, page.after);
     await verifyEffects(db, page, ids, 3 - page.before.length, baseline);
+    await verifySession?.(db);
     check(input.reservation.assertHeld() === undefined, "reservation");
     this.outbox.assertClean();
   }
