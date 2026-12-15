@@ -283,6 +283,35 @@ describe("requestNetwork", () => {
     expect((await decide(net.id, { decision: "deny" })).statusCode).toBe(200);
     expect((await toolForCall())?.status).toBe("pending");
   });
+
+  it("includes the device display name in the approval view returned by GET /approvals/:id", async () => {
+    const named = await ask();
+    const namedRes = await s.req({
+      method: "GET",
+      url: `/api/v1/orgs/${orgId}/approvals/${named.id}`,
+    });
+    expect(namedRes.statusCode, namedRes.body).toBe(200);
+    expect((namedRes.json() as { approval: { device: unknown } }).approval.device).toEqual({
+      id: s.deviceId,
+      name: "Box",
+    });
+
+    await db
+      .updateTable("devices")
+      .set({ name: null })
+      .where("id", "=", s.deviceId)
+      .where("org_id", "=", orgId)
+      .execute();
+    const defaultRes = await s.req({
+      method: "GET",
+      url: `/api/v1/orgs/${orgId}/approvals/${named.id}`,
+    });
+    expect(defaultRes.statusCode, defaultRes.body).toBe(200);
+    expect((defaultRes.json() as { approval: { device: unknown } }).approval.device).toEqual({
+      id: s.deviceId,
+      name: null,
+    });
+  });
 });
 
 describe("decide", () => {

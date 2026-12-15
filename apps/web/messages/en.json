@@ -2903,7 +2903,8 @@
       "loopbackAllow": "Allow for this conversation",
       "loopbackOtherApprover": "Only the device's owner can open port {port} on the device.",
       "privateAsk": "Allow access to {host}?",
-      "privateHint": "Allow this run only, or remember this destination on this device until revoked or unlinked.",
+      "privateHint": "Allow this run only, or remember this destination on {device} until revoked or unlinked.",
+      "thisDevice": "this device",
       "remember": "Remember on this device"
     },
     "site": {
