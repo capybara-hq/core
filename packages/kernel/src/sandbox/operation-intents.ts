@@ -1108,6 +1108,53 @@ export class SandboxOperationIntents {
       .executeTakeFirst());
   }
 
+  // Called after the conditional journal update, in the same receipt transaction.
+  // Destruction closes the obligation without proving the command ever exited.
+  @Transactional({ propagation: "mandatory" })
+  async retireDestroyed(row: OperationIntent) {
+    if (!(await this.confirmedDestruction(row))) throw new Error("Destruction evidence changed");
+    const marker = await this.db
+      .selectFrom("device_provider_stop_evidence")
+      .select(["obligation_id", "allocation_id"])
+      .where("org_id", "=", row.org_id)
+      .where("device_id", "=", row.device_id)
+      .where("source_kind", "=", "operation")
+      .where("source_id", "=", row.operation_id)
+      .where("target_kind", "=", "tag")
+      .where("target_id", "=", row.tag)
+      .where("settled_at", "is", null)
+      .where("retired_at", "is", null)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!marker) return;
+    if (!marker.allocation_id || !row.instance_id) throw new Error("Missing original allocation");
+    await this.db
+      .selectFrom("device_provider_allocations")
+      .select("allocation_id")
+      .where("org_id", "=", row.org_id)
+      .where("device_id", "=", row.device_id)
+      .where("allocation_id", "=", marker.allocation_id)
+      .where("resource_role", "=", "instance")
+      .where("provider", "=", row.provider)
+      .where("engine_resource_id", "=", row.instance_id)
+      .where("state", "=", "retired")
+      .forShare()
+      .executeTakeFirstOrThrow();
+    await this.exact(row)
+      .set({ outcome_unknown: true })
+      .returning("operation_id")
+      .executeTakeFirstOrThrow();
+    await this.db
+      .updateTable("device_provider_stop_evidence")
+      .set({ retired_at: sql<Date>`clock_timestamp()` })
+      .where("org_id", "=", row.org_id)
+      .where("obligation_id", "=", marker.obligation_id)
+      .where("settled_at", "is", null)
+      .where("retired_at", "is", null)
+      .returning("obligation_id")
+      .executeTakeFirstOrThrow();
+  }
+
   async legacyEnrollment(row: OperationIntent) {
     return !!(await this.db
       .selectFrom("device_machines")

@@ -339,6 +339,22 @@ it.each([true, false])(
       .execute();
     await f.run();
     expect(await f.state()).toEqual({ acknowledged: matching, settled: false });
+    const marker = await kernelDb(raw)
+      .selectFrom("device_provider_stop_evidence")
+      .select("retired_at")
+      .where("obligation_id", "=", f.evidence.obligation_id)
+      .executeTakeFirstOrThrow();
+    expect(marker.retired_at !== null).toBe(matching);
+    if (matching)
+      expect(
+        (
+          await kernelDb(raw)
+            .selectFrom("sandbox_operation_intents")
+            .select("outcome_unknown")
+            .where("operation_id", "=", f.row.operation_id)
+            .executeTakeFirstOrThrow()
+        ).outcome_unknown,
+      ).toBe(true);
     expect(f.stop).not.toHaveBeenCalled();
     expect(f.observe).not.toHaveBeenCalledWith({ kind: "settled" });
   },

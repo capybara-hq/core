@@ -39,6 +39,7 @@ import {
 import { HostServiceAccess } from "../device-access/host-services.js";
 import { GrantRepair } from "../devices/grant-repair.js";
 import { GrantWorker } from "../devices/grant-worker.js";
+import { DialInRelayModule } from "../dial-in/relay.module.js";
 import { CLOUD_SWEEP } from "../erasure/cloud-schedule.js";
 import { DATA_ERASURE_JOB } from "../erasure/jobs.js";
 import { ErasureWorker, ErasureWorkerModule } from "../erasure/worker.js";
@@ -212,6 +213,7 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
     @Inject(ServiceNetworks)
     private readonly networks: Pick<ServiceNetworks, "flushAccessMinute" | "pruneHistory">,
     @Inject(GrantWorker) private readonly grants: Pick<GrantWorker, "process" | "lower">,
+    @Inject(ProviderEmergencyStop) private readonly emergency?: ProviderEmergencyStop,
   ) {
     super();
   }
@@ -478,7 +480,10 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
       // a switched-off extension's host services on the machines that run them (local agents
       // spec, call 5)
       case HOST_SERVICES_STOP_JOB:
-        await this.hostServices.deliverOwedStops(job.data as HostServicesStopJobData);
+        await this.hostServices.deliverOwedStops(
+          job.data as HostServicesStopJobData,
+          this.emergency,
+        );
         return;
       // a device provider switched off: every gateway closes its machines (4004)
       case DEVICE_PROVIDER_OFF_JOB:
@@ -554,6 +559,7 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
     FileLibraryJobsModule,
     RetentionWorkerModule,
     ErasureWorkerModule,
+    DialInRelayModule,
     // the platform icon object deletion
     PlatformIconObjectsModule,
     // a deleted conversation's notice to its device's services

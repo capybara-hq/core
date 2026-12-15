@@ -66,6 +66,7 @@ import { OutboxService } from "../../src/infra/outbox/outbox.service.js";
 import { createLogger } from "../../src/log.js";
 import { MAINTENANCE_QUEUE_NAME } from "../../src/runtime/maintenance-queue.js";
 import { DeviceServices } from "../../src/sandbox/device-services.js";
+import { ProviderEmergencyStop } from "../../src/sandbox/provider-emergency-stop.js";
 import { DeviceProviders } from "../../src/sandbox/providers.js";
 import { CommandReviewService } from "../../src/sandbox/review/review.service.js";
 import { SandboxService } from "../../src/sandbox/sandbox.service.js";
@@ -1853,17 +1854,83 @@ function spyOnDelivery(deviceId: string) {
   const host = k.app.get(HostServiceAccess);
   const seen: Awaited<ReturnType<typeof placements>>[] = [];
   const deliver = host.deliverOwedStops.bind(host);
-  vi.spyOn(host, "deliverOwedStops").mockImplementation(async (data) => {
+  vi.spyOn(host, "deliverOwedStops").mockImplementation(async (data, emergency) => {
     if (data.deviceId === deviceId || data.deviceId === undefined) {
       const snapshot = await placements(deviceId);
       if (snapshot.some((row) => row.stop_owed_at !== null)) seen.push(snapshot);
     }
-    return deliver(data);
+    return deliver(data, emergency);
   });
   return seen;
 }
 
 describe("owed host service stops", () => {
+  it.each(["epoch before send", "epoch before receipt", "revision before receipt"] as const)(
+    "ordinary dispatched host stop checks the enrollment on a change of %s",
+    async (change) => {
+      const sameEpoch = change === "revision before receipt";
+      const beforeSend = change === "epoch before send";
+      const update = async (
+        machineId: string,
+        epoch = sameEpoch ? hostCeiling.epoch : "epoch-2",
+      ) => {
+        const consent = consentOf({ epoch, revision: 2 });
+        await db
+          .updateTable("device_machines")
+          .set({ consent: JSON.stringify(consent), consent_revision: consent.revision })
+          .where("org_id", "=", orgId)
+          .where("id", "=", machineId)
+          .returning("id")
+          .executeTakeFirstOrThrow();
+      };
+      let stops = 0;
+      const { m } = await running({
+        wrap: (h) => async (body) => {
+          const reply = await h(body);
+          if ((body as { op?: string }).op === "service.stopHost") {
+            stops++;
+            if (!beforeSend && stops === 1) await update(m.machineId);
+          }
+          return reply;
+        },
+      });
+      const original = await db
+        .updateTable("device_host_services")
+        .set({ stop_owed_at: new Date() })
+        .where("org_id", "=", orgId)
+        .where("device_id", "=", m.deviceId)
+        .returningAll()
+        .executeTakeFirstOrThrow();
+      if (beforeSend) await update(m.machineId);
+      const delivery = inOrg(() =>
+        k.app.get(HostServiceAccess).deliverOwedStops({ orgId, deviceId: m.deviceId }),
+      );
+      if (sameEpoch) {
+        await delivery;
+        expect(await placements(m.deviceId)).toEqual([]);
+      } else {
+        await expect(delivery).rejects.toThrow("owed host service stop");
+        expect(
+          await db
+            .selectFrom("device_host_services")
+            .selectAll()
+            .where("org_id", "=", orgId)
+            .where("device_id", "=", m.deviceId)
+            .execute(),
+        ).toEqual([original]);
+      }
+      expect(stops).toBe(beforeSend ? 0 : 1);
+      expect(fakeHostServiceRunning(m.deviceId, KEY)).toBe(beforeSend);
+      if (!sameEpoch) {
+        // Restore the original enrollment and drain only this fixture before later org-wide jobs.
+        await update(m.machineId, hostCeiling.epoch);
+        await inOrg(() =>
+          k.app.get(HostServiceAccess).deliverOwedStops({ orgId, deviceId: m.deviceId }),
+        );
+        expect(await placements(m.deviceId)).toEqual([]);
+      }
+    },
+  );
   it("retires an unsent sealed install without contacting an offline machine", async () => {
     const me = await newMember();
     const { deviceId, machineId } = await machineOf(me, { connect: false });
@@ -2178,9 +2245,12 @@ describe("owed host service stops", () => {
     );
     // the platform-scoped job (no org) found the row owed and stopped it in the device's org
     expect(seen[0]).toEqual([expect.objectContaining({ stop_owed_at: expect.any(Date) })]);
-    expect(vi.mocked(k.app.get(HostServiceAccess).deliverOwedStops)).toHaveBeenCalledWith({
-      extension: EXT,
-    });
+    expect(vi.mocked(k.app.get(HostServiceAccess).deliverOwedStops)).toHaveBeenCalledWith(
+      {
+        extension: EXT,
+      },
+      k.app.get(ProviderEmergencyStop),
+    );
   });
 
   it("deleting a device closes the machine and preserves the original host debt", async () => {

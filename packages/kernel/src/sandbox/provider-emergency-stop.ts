@@ -3,6 +3,8 @@ import { deviceExecTagTime } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
 import { attemptStopControl } from "../devices/stop-control.js";
+import { DialInRelay } from "../dial-in/relay.js";
+import { DeviceTargets } from "../dial-in/targets.js";
 import { DeviceCleanupAllowance } from "../extensions/isolated/lanes.js";
 import { IsolatedRpcError } from "../extensions/isolated/rpc-frame.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
@@ -23,6 +25,12 @@ import type {
   StopTransport,
   TrackStop,
 } from "./provider-transports/contracts.js";
+import {
+  type LocalDebt,
+  type LocalStopWait,
+  sendLocalStop,
+} from "./provider-transports/local-stop.js";
+import { DeviceProviders, LOCAL_DEVICE_PROVIDER } from "./providers.js";
 
 type Route = DockerStopIdentity & { profileDigest: string; cleanupCredentialRef: string };
 type Cause = "unavailable" | "disabled" | "revoked" | "deadline" | "capacity" | "refused" | "crash";
@@ -47,10 +55,23 @@ export interface CommandStopBinding {
   readonly exited?: DockerExitVerifier;
 }
 
-// The test harness binds independently retained host routes here. No production
-// plugin, provider configuration or job payload can install a resolver.
+// Only the kernel can resolve an existing cleanup route. The isolated provider
+// overrides below remain confined to the test harness.
 @Injectable()
 export class DeviceStopHost {
+  constructor(
+    @Inject(KernelDb) private readonly db: KernelDb,
+    @Inject(DeviceTargets) private readonly targets: DeviceTargets,
+    @Inject(DialInRelay) private readonly relay: DialInRelay,
+    @Inject(DeviceProviders) private readonly providers: DeviceProviders,
+  ) {}
+  missingLocal(provider: string) {
+    return provider === LOCAL_DEVICE_PROVIDER && !this.providers.forDevice(provider);
+  }
+  local(debt: LocalDebt, signal: AbortSignal, active: () => void, wait: LocalStopWait) {
+    return sendLocalStop(this.db, this.targets, this.relay, debt, signal, active, wait);
+  }
+
   isolated?: (provider: string) => boolean;
   operation?: (operationId: string) => CommandStopBinding | undefined;
   observe?: (event: Event) => void;
@@ -352,9 +373,139 @@ export class ProviderEmergencyStop {
     }
   }
 
+  // Preserve time for the independent machine request. A takeover must not
+  // start another provider wait once the original cutoff has elapsed.
+  async control(
+    clock: Parameters<typeof attemptStopControl>[0],
+    send: (signal: AbortSignal) => Promise<void>,
+  ) {
+    try {
+      const result = await attemptStopControl(
+        clock,
+        clock.startedAt + 2000 - (clock.sampled_at.getTime() - clock.stop_owed_at.getTime()),
+        async (deadline) => {
+          const linked = linkSignals([]);
+          linked.deadline(deadline - performance.now());
+          try {
+            await untilAborted(send(linked.signal), linked.signal);
+            if (performance.now() >= deadline) throw new Error("Late device control");
+          } finally {
+            linked.abort();
+          }
+        },
+      );
+      return result === "delivered";
+    } catch {
+      return false;
+    }
+  }
+
+  async local(
+    clock: Parameters<typeof attemptStopControl>[0],
+    id: string,
+    reload: () => Promise<LocalDebt>,
+    settle: (active: () => void) => Promise<void>,
+  ) {
+    // Count queue and control time against the original deadline. Overdue
+    // retries still owe a bounded direct attempt, never a new control wait.
+    const remaining =
+      clock.startedAt +
+      5000 -
+      (clock.sampled_at.getTime() - clock.stop_owed_at.getTime()) -
+      performance.now();
+    await this.direct(
+      id,
+      async (signal, active, track) => {
+        // Charge the underlying I/O before racing the caller's deadline. The
+        // permit stays held until all outstanding requests actually finish.
+        const wait: LocalStopWait = (pending) => {
+          track(pending);
+          return untilAborted(pending, signal);
+        };
+        const original = await wait(reload());
+        active();
+        Object.freeze(original.obligation);
+        await this.host.local(Object.freeze(original), signal, active, wait);
+        active();
+        if (!isDeepStrictEqual(original, await wait(reload())))
+          throw new Error("Local stop changed");
+      },
+      (_, active) => settle(active),
+      remaining > 0 ? Math.min(4500, remaining) : 4500,
+    );
+  }
+
+  private async localCommand(row: OperationIntent, finish: () => Promise<void>) {
+    const debt = await this.clock(row);
+    const { machine_id: machineId, epoch } = debt;
+    const instanceId = row.instance_id;
+    requireStop(
+      machineId &&
+        epoch &&
+        machineId === row.instance_machine_id &&
+        instanceId &&
+        deviceExecTagTime(row.tag) !== null,
+    );
+    const binding = () =>
+      this.db
+        .selectFrom("device_work_bindings")
+        .select("id")
+        .where("org_id", "=", row.org_id)
+        .where("device_id", "=", row.device_id)
+        .where("account_id", "=", row.account_id)
+        .where("instance_id", "=", instanceId)
+        .where("machine_id", "=", machineId)
+        .where("epoch", "=", epoch)
+        .where("status", "=", "stopping")
+        .where("tag", "=", row.tag)
+        .executeTakeFirstOrThrow();
+    const original = await binding();
+    await this.local(
+      debt,
+      debt.obligation_id,
+      async () => {
+        await this.source(row, debt);
+        await this.intents.originalHandle(row);
+        requireStop((await binding()).id === original.id);
+        return {
+          orgId: row.org_id,
+          deviceId: row.device_id,
+          accountId: row.account_id,
+          machineId,
+          epoch,
+          obligation: {
+            kind: "kill",
+            tag: row.tag,
+            operationId: row.operation_id,
+            executionId: row.execution_id,
+          },
+        };
+      },
+      async (active) => {
+        active();
+        await this.intents.acknowledgeRevocation(
+          row,
+          "stopped",
+          async () => {
+            await finish();
+            active();
+          },
+          async () => {
+            active();
+            await this.confirm(row, debt, undefined, original.id);
+          },
+        );
+      },
+    );
+  }
+
   /** Return false only for the ordinary, non-isolated worker path. */
   async recover(row: OperationIntent, finish: () => Promise<void>) {
-    if (!this.host.isolated?.(row.provider)) return false;
+    if (!this.host.isolated?.(row.provider)) {
+      if (!this.host.missingLocal(row.provider)) return false;
+      await this.localCommand(row, finish);
+      return true;
+    }
     const debt = await this.clock(row);
     const selected = this.host.operation?.(row.operation_id);
     requireStop(selected);
@@ -455,23 +606,25 @@ export class ProviderEmergencyStop {
     obligationId: string,
     deliver: (signal: AbortSignal, active: () => void, track: TrackStop) => Promise<Receipt>,
     settle: (receipt: Receipt, active: () => void) => Promise<void>,
+    budgetMs = 10000,
   ) {
     // Normal delivery never holds this lease. A stuck lane cannot prevent a
     // second replica from taking the independent cutoff job.
+    const deadline = performance.now() + Math.min(10000, budgetMs);
     const lease = await this.locks.acquire(`device-stop-${obligationId}`, { ttlMs: 10000 });
     // Even an overdue takeover can race a crashing holder. Defer through the
     // existing retry outbox instead of silently consuming its last wake.
     if (!lease) throw new Error("Device stop already in progress");
     try {
-      const deadline = performance.now() + 10000;
       const linked = linkSignals([lease.lost]);
-      linked.deadline(10000);
+      linked.deadline(deadline - performance.now());
       const { signal } = linked;
       const active = () => {
         signal.throwIfAborted();
         requireStop(performance.now() < deadline);
       };
       try {
+        active();
         const pending = this.allowance.tryRun(
           (track) => deliver(signal, active, track),
           signal,
@@ -484,7 +637,7 @@ export class ProviderEmergencyStop {
         }
         const receipt = await pending;
         active();
-        await settle(receipt, active);
+        await untilAborted(settle(receipt, active), signal);
       } catch (error) {
         this.emit({ kind: "unverified" });
         throw error;

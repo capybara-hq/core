@@ -1,5 +1,10 @@
 import { isDeepStrictEqual } from "node:util";
-import { parseLowerCeilingAck, parseMachineConsent, parseTreeStop } from "@capybara-hq/plugin-sdk";
+import {
+  parseLowerCeilingAck,
+  parseMachineConsent,
+  parseTreeStop,
+  type SandboxHandle,
+} from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
 import { HostPlacements } from "../device-access/host-placements.js";
 import { assertDeviceSettled } from "../dial-in/settlement.js";
@@ -8,7 +13,8 @@ import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
 import { PermissionCeilingWrites } from "../sandbox/permission-ceiling-writes.js";
-import { DeviceProviders } from "../sandbox/providers.js";
+import { ProviderEmergencyStop } from "../sandbox/provider-emergency-stop.js";
+import { DeviceProviders, LOCAL_DEVICE_PROVIDER } from "../sandbox/providers.js";
 import {
   abandonedLaunch,
   type Binding,
@@ -20,7 +26,7 @@ import {
   withdrawnTree,
 } from "./grant-lifecycle.js";
 import { serverAllows } from "./owner-consent.js";
-import { settleStop, treeStopTarget } from "./stop-evidence.js";
+import { readStopClock, settleStop, treeStopTarget } from "./stop-evidence.js";
 import { type DatedJob, withdrawDatedPage, withdrawPage } from "./withdraw-authority.js";
 import type { WithdrawalPage } from "./withdrawal-fence.js";
 
@@ -36,6 +42,7 @@ export class GrantWorker {
     @Inject(PermissionCeilingWrites) private readonly ceilings: PermissionCeilingWrites,
     @Inject(DeviceProviders) private readonly providers: DeviceProviders,
     @Inject(HostPlacements) private readonly placements: HostPlacements,
+    @Inject(ProviderEmergencyStop) private readonly emergency?: ProviderEmergencyStop,
   ) {}
   private async lock({ orgId, deviceId }: Device) {
     const d = await this.db
@@ -93,12 +100,52 @@ export class GrantWorker {
         if (!result) return;
         const { b, handle, provider } = result;
         const impl = this.providers.forDevice(provider)?.impl;
-        if (!impl?.declarations.owner) throw deferred();
-        const signal = AbortSignal.timeout(15000);
-        if (!impl.stopTree || !b.service || !b.placement_id || !b.tree_id) throw deferred();
+        if (!b.service || !b.placement_id || !b.tree_id) throw deferred();
         const work = { service: b.service, placementId: b.placement_id, treeId: b.tree_id };
-        parseTreeStop(await impl.stopTree(handle, { ...work }, signal), work);
-        await this.receipt(job, b);
+        const target = treeStopTarget(b);
+        const stopTree = impl?.declarations.owner ? impl.stopTree?.bind(impl) : undefined;
+        const normal = stopTree
+          ? async (signal: AbortSignal) => {
+              parseTreeStop(await stopTree(structuredClone(handle), { ...work }, signal), work);
+            }
+          : undefined;
+        if (provider === LOCAL_DEVICE_PROVIDER && this.emergency && target) {
+          const clock = await readStopClock(this.db.db, target);
+          if (clock) {
+            if (normal && (await this.emergency.control(clock, normal)))
+              return this.receipt(job, b, handle);
+            return this.emergency.local(
+              clock,
+              `tree-${b.id}-${job.revision}`,
+              async () => {
+                const live = await this.prepare(job);
+                if (
+                  !live ||
+                  live.provider !== provider ||
+                  !isDeepStrictEqual(live.handle, handle) ||
+                  !isDeepStrictEqual(treeStopTarget(live.b), target) ||
+                  live.b.service !== work.service ||
+                  live.b.account_id !== b.account_id ||
+                  live.b.instance_id !== b.instance_id ||
+                  !(await readStopClock(this.db.db, target))
+                )
+                  throw deferred();
+                return {
+                  orgId: job.orgId,
+                  deviceId: job.deviceId,
+                  accountId: b.account_id,
+                  machineId: target.machine_id,
+                  epoch: target.epoch,
+                  obligation: { kind: "stopTree", ...work },
+                };
+              },
+              (active) => this.receipt(job, b, handle, active),
+            );
+          }
+        }
+        if (!normal) throw deferred();
+        await normal(AbortSignal.timeout(15000));
+        await this.receipt(job, b, handle);
       }
     }
   }
@@ -237,7 +284,12 @@ export class GrantWorker {
     };
   }
   @Transactional()
-  private async receipt(job: Extract<GrantJob, { kind: "stop" }>, sent: Binding) {
+  private async receipt(
+    job: Extract<GrantJob, { kind: "stop" }>,
+    sent: Binding,
+    handle: SandboxHandle,
+    active?: () => void,
+  ) {
     const { instance_id: instance, machine_id: machineId } = sent;
     // The provider call ran outside our transaction. Recheck the entire target
     // under lock before the reply can settle any stop evidence.
@@ -245,6 +297,7 @@ export class GrantWorker {
     if (!result) return;
     const { b } = result;
     if (
+      !isDeepStrictEqual(result.handle, handle) ||
       b.account_id !== sent.account_id ||
       b.instance_id !== instance ||
       b.machine_id !== machineId ||
@@ -254,6 +307,7 @@ export class GrantWorker {
       b.tree_id !== sent.tree_id
     )
       return;
+    active?.();
     const now = await databaseNow(this.db.db);
     await this.db
       .updateTable("device_work_bindings")
@@ -271,6 +325,7 @@ export class GrantWorker {
       .where("org_id", "=", job.orgId)
       .where("binding_id", "=", b.id)
       .execute();
+    active?.();
   }
   async lower(job: Reduction) {
     const pending = await this.reduction(job);

@@ -67,6 +67,14 @@ export class DeviceTargets {
     return !snapshot || snapshot.draining;
   }
 
+  // The socket owner stamps the enrollment. Keep it off the extension-facing transport.
+  async cleanup(deviceId: string, machineId: string) {
+    const current = await this.snapshot(deviceId);
+    if (!current || current.machineId !== machineId || !current.programRunId) return null;
+    const { connectionId, maxFrameBytes, programRunId } = current;
+    return { connectionId, maxFrameBytes, programRunId };
+  }
+
   private async snapshot(deviceId: string) {
     const lease = await this.locks.holderOf(deviceLeaseKey(deviceId));
     if (!lease) return null;
@@ -89,6 +97,7 @@ export class DeviceTargets {
       programRunId?: unknown;
     };
     return {
+      machineId: (cap as { machineId?: unknown }).machineId,
       draining: (cap as { draining?: unknown }).draining === true,
       connectionId,
       maxFrameBytes,
