@@ -31,6 +31,7 @@ export function tree(conversationId: string) {
   };
 }
 export function fixture(reset = false) {
+  const log = createLogger("error");
   let pg: TestContainer, raw: ReturnType<typeof createDb>;
   beforeAll(async () => {
     pg = await startTestPostgres();
@@ -43,7 +44,7 @@ export function fixture(reset = false) {
   });
   if (reset)
     beforeEach(async () => {
-      await sql`TRUNCATE capybara.accounts,capybara.orgs,capybara.outbox,capybara.device_service_placements,capybara.device_work_bindings,capybara.device_host_decisions CASCADE`.execute(
+      await sql`TRUNCATE capybara.accounts,capybara.orgs,capybara.outbox,capybara.sandbox_operation_intents,capybara.device_service_placements,capybara.device_work_bindings,capybara.device_host_decisions CASCADE`.execute(
         raw,
       );
       await seed();
@@ -96,7 +97,7 @@ export function fixture(reset = false) {
     await pg?.stop();
   });
   return () => {
-    const tx = new TransactionHost(raw, createLogger("error")),
+    const tx = new TransactionHost(raw, log),
       db = new KernelDb(raw, tx);
     const outbox = new OutboxService(tx, db, async () => {});
     const grant = async () => {

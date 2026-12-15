@@ -11,6 +11,7 @@ import { bindExec } from "../../src/devices/grant-exec.js";
 import {
   changeAuthority,
   confirmTree,
+  type GrantJob,
   reserveTree,
   sealPlacement,
   stopTreeBinding,
@@ -19,6 +20,9 @@ import { GrantRepair } from "../../src/devices/grant-repair.js";
 import { GrantWorker } from "../../src/devices/grant-worker.js";
 import { liveDelegation } from "../../src/devices/live-delegation.js";
 import { assertWithdrawalComplete, fenceWithdrawal } from "../../src/devices/withdrawal-fence.js";
+import { oweConnectedStops } from "../../src/dial-in/connected-stops.js";
+import { DialInMachines } from "../../src/dial-in/machines.js";
+import { sha256Hex } from "../../src/identity/hash.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { XactLock } from "../../src/infra/database/xact-lock.js";
 import {
@@ -514,3 +518,172 @@ it.each(["-1 hour", "1 hour"])(
       expect(await liveConversationDirectories(db.db, subject)).toEqual([next]);
     }),
 );
+
+it.each(["receipt", "replacement"])(
+  "replays a stopping tree on connect and verifies the %s",
+  (scenario) =>
+    withOrgScope("o", async () => {
+      const a = replica(),
+        b = replica();
+      const identity = { ...owner, machineId };
+      const credential = randomUUID();
+      const machines = new DialInMachines(
+        {} as never,
+        a.db,
+        a.tx,
+        {} as never,
+        {} as never,
+        {} as never,
+        ceilingWritesOver({ db: a.db, txHost: a.tx }),
+        a.outbox,
+        {} as never,
+      );
+      await a.db
+        .updateTable("device_machines")
+        .set({ credential_hash: sha256Hex(credential) })
+        .where("org_id", "=", "o")
+        .where("id", "=", machineId)
+        .execute();
+      const dispatch = () => machines.dispatchGeneration(identity, credential, false);
+      expect(await dispatch()).toBeDefined();
+      const key = { ...tree("one"), initiator: "person" as const };
+      const { bindingId } = await a.tx.run(async () => {
+        const reserved = await reserveTree(a.db.db, a.outbox, key);
+        expect(await confirmTree(a.db.db, key, 1)).toBe(true);
+        await stopTreeBinding(a.db.db, a.outbox, key, "withdrawn");
+        return reserved;
+      });
+      expect(await dispatch()).toBeUndefined();
+      expect(await machines.dispatchGeneration(identity, credential, true)).toBeDefined();
+      const socket = `node:${randomUUID()}`;
+      const replay = (who = identity, conn = socket) =>
+        b.tx.run(() => oweConnectedStops(b.db.db, b.outbox, who, conn));
+      const jobs = () =>
+        a.db
+          .selectFrom("outbox")
+          .select(["job_id", "data", "run_at"])
+          .where("org_id", "=", "o")
+          .where("job_name", "=", "device-grant")
+          .where("job_id", "like", "%connected%")
+          .execute();
+      await replay();
+      await replay();
+      const rows = await jobs();
+      expect(rows).toHaveLength(1);
+      const job = rows[0];
+      if (!job) throw Error("Missing reconnect job");
+      expect(job.run_at).toBeNull();
+      expect(job.job_id).not.toContain(":");
+      expect(job.data).toEqual({
+        kind: "stop",
+        id: bindingId,
+        orgId: "o",
+        deviceId: "d",
+        revision: 1,
+      });
+      const stopTree = vi.fn(async (_h: unknown, work: TreeStop) => {
+        expect(await dispatch()).toBeUndefined();
+        return work;
+      });
+      const worker = new GrantWorker(
+        b.db,
+        b.tx,
+        b.outbox,
+        ceilingWritesOver({ db: b.db, txHost: b.tx }),
+        { forDevice: () => ({ impl: { declarations: { owner: true }, stopTree } }) } as never,
+        {} as never,
+      );
+      if (scenario === "replacement") {
+        const replacement = { ...owner, machineId: randomUUID() };
+        const fresh = randomUUID();
+        await sql`UPDATE capybara.device_machines SET consent=jsonb_set(consent,'{epoch}','"other"') WHERE org_id='o' AND id=${machineId}`.execute(
+          a.db.db,
+        );
+        await replay(identity, randomUUID());
+        expect(await jobs()).toHaveLength(1);
+        await sql`UPDATE capybara.device_machines SET revoked_at=now() WHERE org_id='o' AND id=${machineId}`.execute(
+          a.db.db,
+        );
+        await sql`INSERT INTO capybara.device_machines(id,org_id,device_id,account_id,credential_hash,name,os,arch,consent_revision,consent)
+        VALUES (${replacement.machineId},'o','d','a',${sha256Hex(fresh)},'Test','linux','arm64',1,'{"epoch":"test","revision":1,"outsideSandbox":true,"hostServices":true}')`.execute(
+          a.db.db,
+        );
+        await replay(identity, randomUUID());
+        await replay(replacement, randomUUID());
+        expect(await jobs()).toHaveLength(1);
+        await worker.process(job.data as GrantJob);
+        expect(stopTree).not.toHaveBeenCalled();
+        expect(await machines.dispatchGeneration(replacement, fresh, true)).toBeDefined();
+        expect(await machines.dispatchGeneration(replacement, fresh, false)).toBeUndefined();
+        return;
+      }
+      await replay(identity, randomUUID());
+      expect(await jobs()).toHaveLength(2);
+      await worker.process(job.data as GrantJob);
+      await worker.process(job.data as GrantJob);
+      expect(stopTree).toHaveBeenCalledOnce();
+      expect(stopTree.mock.calls[0]?.[1]).toEqual({
+        service: key.service,
+        placementId,
+        treeId: key.treeId,
+      });
+      expect(await dispatch()).toBeDefined();
+      await replay(identity, randomUUID());
+      expect(await jobs()).toHaveLength(2);
+    }),
+);
+
+it("replays only unacknowledged command stops of the connected enrollment with the current attempt", () =>
+  withOrgScope("o", async () => {
+    const { db, tx, outbox } = replica();
+    const operationId = randomUUID();
+    const tag = deviceExecTag(Date.now(), randomUUID());
+    await sql`INSERT INTO capybara.sandbox_operation_intents
+      (operation_id,org_id,account_id,device_id,root_conversation_id,conversation_id,ordinal,method,input_hash,tag,rules,epochs,
+       provider,provider_version,instance_machine_id,instance_id,instance_handle,instance_created_at,deadline,retain_until,state,execution_id,revoke_attempt)
+      VALUES (${operationId},'o','a','d','one','one',0,'exec','input',${tag},'{}','{}',
+      'device-local','1',${machineId},'instance','{"id":"instance"}',now(),now()+interval '1 minute',now()+interval '1 day','revoked',${randomUUID()},4)`.execute(
+      db.db,
+    );
+    const socket = randomUUID();
+    const replay = (conn = socket) =>
+      tx.run(() => oweConnectedStops(db.db, outbox, { ...owner, machineId }, conn));
+    const jobs = () =>
+      db
+        .selectFrom("outbox")
+        .select(["data", "run_at"])
+        .where("org_id", "=", "o")
+        .where("job_name", "=", "sandbox-operation-revoke")
+        .execute();
+    await replay();
+    await replay();
+    expect(await jobs()).toEqual([{ data: { operationId, orgId: "o", attempt: 4 }, run_at: null }]);
+    await sql`INSERT INTO capybara.device_work_bindings
+      (id,org_id,device_id,account_id,instance_id,tag,required_scope,status,machine_id,epoch)
+      VALUES (${randomUUID()},'o','d','a','instance',${tag},'{}','stopping',${machineId},'wrong')`.execute(
+      db.db,
+    );
+    await replay(randomUUID());
+    expect(await jobs()).toHaveLength(1);
+    await db
+      .updateTable("device_work_bindings")
+      .set({ epoch: "test" })
+      .where("org_id", "=", "o")
+      .where("tag", "=", tag)
+      .execute();
+    await replay(randomUUID());
+    expect(await jobs()).toHaveLength(2);
+    for (const patch of [
+      { instance_machine_id: randomUUID() },
+      { instance_machine_id: machineId, revoke_acknowledged: true },
+    ]) {
+      await db
+        .updateTable("sandbox_operation_intents")
+        .set(patch)
+        .where("org_id", "=", "o")
+        .where("operation_id", "=", operationId)
+        .execute();
+      await replay(randomUUID());
+      expect(await jobs()).toHaveLength(2);
+    }
+  }));
