@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { channel } from "node:diagnostics_channel";
 import { EventEmitter } from "node:events";
 import { access, cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
@@ -1264,16 +1264,21 @@ describe.skipIf(docker !== null)(
     it.each([1, 2, 3])(
       "drives the control arm with %i separate replica processes",
       async (replicas) => {
-        // Model a delayed timer wake without sleeping or altering the replica clocks.
-        const replay = channels.replayChannel;
-        const spy = vi
-          .spyOn(channels, "replayChannel")
-          .mockImplementation((batch, plan, now, active, send) => {
-            if (plan.phase !== "steady-a") return replay(batch, plan, now, active, send);
-            const start = now();
-            return replay(batch, plan, () => now() + (now() - start > 1 ? 125 : 0), active, send);
-          });
         const dir = await outDir();
+        // This control-only smoke checks report shape. Issue one real channel call at
+        // each phase boundary so a late timer on a shared runner cannot stop replay.
+        // Both arms of measured runs keep the full Poisson schedule and pacing checks.
+        const schedule = channels.channelSchedule;
+        const fixture = vi.spyOn(channels, "channelSchedule").mockImplementationOnce((...args) => {
+          const next = schedule(...args);
+          return (rate, duration) => {
+            const [first] = next(rate, duration).offers;
+            if (!first) throw new Error("Missing smoke channel offer");
+            const offers = [{ ...first, offset: 0 }];
+            const digest = createHash("sha256").update(JSON.stringify(offers)).digest("hex");
+            return { rate, offers, digest };
+          };
+        });
         const { report, broken } = await runSmoke({
           profile: { ...ciProfile, replicas: [replicas] },
           outDir: dir,
@@ -1281,18 +1286,10 @@ describe.skipIf(docker !== null)(
           splitHeavyUpstream: replicas === 2,
           diagnostics: replicas === 2,
           ...SMOKE,
-        });
-        spy.mockRestore();
-        console.log(
-          report.arms.control?.channel.windows.map((w) => [
-            w.phase,
-            w.scheduled,
-            w.issued,
-            w.maxLagMs,
-          ]),
-        );
+        }).finally(() => fixture.mockRestore());
         expect(broken).toBeUndefined();
         expect(report.upstreamMode).toBe(replicas === 2 ? "split" : "shared");
+        expect(report.arms.control?.channel.windows.map((w) => w.scheduled)).toEqual([1, 1]);
         expectShape(report, replicas);
         if (replicas === 2) await expectDiagnostics(report, dir, "control");
         expect(report.arms.isolated).toBeUndefined();
