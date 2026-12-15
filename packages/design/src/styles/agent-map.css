@@ -201,6 +201,9 @@ button.cb-amap-row:hover {
   font-family: var(--cb-font-code);
   text-overflow: ellipsis;
 }
+.cb-amap-stats {
+  display: contents;
+}
 /* The time (line 1) and the tokens (line 2) stay whole at the end. */
 .cb-amap-row-end {
   grid-column: 3;
@@ -627,4 +630,42 @@ button.cb-amap-row:hover {
   flex: none;
   margin-left: auto;
   white-space: nowrap;
+}
+
+/* Keep two visible indentation steps. On phones the figures have their own wrapping line. */
+.cb-amap-branch[data-deep] {
+  padding-left: 0;
+}
+.cb-amap-branch[data-deep] > .cb-amap-item {
+  padding-left: 0;
+}
+.cb-amap-branch[data-deep] > .cb-amap-item::before,
+.cb-amap-branch[data-deep] > .cb-amap-item::after {
+  display: none;
+}
+@media not all and (min-width: 600px) {
+  .cb-amap-row {
+    grid-template-columns: var(--cb-space-4) minmax(0, 1fr) var(--cb-space-4);
+    column-gap: var(--cb-space-1);
+    padding-inline: var(--cb-space-1);
+  }
+  .cb-amap-row-chevron {
+    grid-column: 3;
+  }
+  .cb-amap-stats {
+    grid-column: 2 / -1;
+    grid-row: 3;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 var(--cb-space-2);
+  }
+  .cb-amap-branch:not([data-deep]) {
+    padding-left: var(--cb-space-3);
+  }
+  .cb-amap-branch:not([data-deep]) > .cb-amap-item {
+    padding-left: var(--cb-space-1);
+  }
+  .cb-amap-item::before {
+    width: var(--cb-space-2);
+  }
 }

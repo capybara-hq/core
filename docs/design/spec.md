@@ -3052,7 +3052,7 @@ dialog with no empty side gutters and going back and forth never jumps (maintain
 2026-12-15, conversation refresh B; the wide multi-column tree is gone). Levels 2 and 3 have fixed
 heights, 600 and 640 (at most the window less 32), so the dialog does not jump while an agent works;
 level 1 is as tall as its list and scrolls inside the dialog when it is long (the §6.7 frame:
-`panel`, `line-strong`, radius `md`, `shadow-2`, `scrim`). The frame has no padding at any level: the head,
+`raised`, `line-strong`, radius `md`, `shadow-2`, `scrim`). The frame has no padding at any level: the head,
 body and footer pad themselves in the compact dialog rhythm of §6.7, tightened for the map so a
 list of twenty agents reads at a glance (maintainer request 2026-11-19: compact and refined): head
 `space.2` `space.4` with 1px `line-soft` below, body `space.3` `space.4`, footer `space.2`
@@ -3096,7 +3096,8 @@ level or agent, `view`) it moves to the new head's back button, else its title.
   in prose `small`, at most half the line, with its own ellipsis; maintainer decision 2026-11-28
   stays: the model is news only where it changes, so an agent on the root's model shows none). The
   name and the action ellipsize (the model first, then the action); the time and the tokens always
-  stay whole. The row's tooltip is the full text: name, then model and action, then time and tokens.
+  stay whole. Indentation stops after two steps. On compact screens the time and tokens wrap
+  together below the action, leaving the full text column for the name and action. The row's tooltip is the full text: name, then model and action, then time and tokens.
   Activating a row opens that agent's level 2 (`onOpen`).
 - **Root row**: the conversation itself, the same grid without the end and chevron columns: the
   status dot, the conversation title (`body`, 600, `ink`, one line with an ellipsis) and under it

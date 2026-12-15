@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
 import { agentTreeNodes, liveStatus, logWord } from "../src/components/conversation/AgentMap";
 import type { AgentTreeNode, ConversationEvent } from "../src/lib/conversations";
+import { conversationFollowUps } from "../src/lib/query/conversation";
 import { TREE_PROGRESS_MS, TREE_TRAILING_READS } from "../src/lib/subagents";
 import { type Call, json, stubApi } from "./support/api";
 import {
@@ -307,17 +308,33 @@ describe("agentTreeNodes actions", () => {
 });
 
 describe("the agent map's entry points", () => {
-  it("a shared viewer has no map controls and cannot open the map by hash", async () => {
+  it.each([
+    ["viewer", { accountId: "other" }],
+    ["unknown owner", { accountId: undefined }],
+    ["external root", { kind: "external", agentId: null }],
+  ] as const)("%s cannot fetch the tree via a transcript hash", async (_, row) => {
     const calls = api(parentEvents(), undefined, {
-      [`GET ${PARENT}`]: () => json(200, CONV("c1", { accountId: "other" })),
+      [`GET ${PARENT}`]: () => json(200, CONV("c1", row)),
     });
-    window.history.replaceState(null, "", "/chat/c1#agents");
-    await renderChatRoute();
-    await waitFor(() => expect(document.querySelector('[data-entry="subagents"]')).not.toBeNull());
+    window.history.replaceState(null, "", "/chat/c1#agents=ch1/transcript");
+    const { calls: server } = await renderChatRoute();
     await waitFor(() => expect(window.location.hash).toBe(""));
     expect(agentsChip()).toBeNull();
     expect(screen.queryByRole("button", { name: MAP })).toBeNull();
+    expect(treeReads(server)).toBe(0);
     expect(treeReads(calls)).toBe(0);
+    expect([...calls, ...server].some((c) => c.url.startsWith(CHILD))).toBe(false);
+  });
+
+  it.each(["a1", undefined])("no session schedules no tree read for owner %s", (accountId) => {
+    const reads = conversationFollowUps(
+      "o1",
+      "c1",
+      parentEvents(),
+      CONV("c1", { accountId }).conversation,
+      undefined,
+    );
+    expect(reads.some((q) => q.queryKey.at(-1) === "agentTree")).toBe(false);
   });
 
   it("the group header action opens the tree", async () => {

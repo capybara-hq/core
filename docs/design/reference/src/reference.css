@@ -5167,7 +5167,7 @@ textarea {
   display: flex;
   flex-direction: column;
   width: calc(var(--cb-layout-chat) + 2 * var(--cb-space-4) + 2px);
-  background: var(--cb-panel);
+  background: var(--cb-raised);
   border: 1px solid var(--cb-line-strong);
   border-radius: var(--cb-radius-md);
   box-shadow: var(--cb-shadow-2);
@@ -5509,8 +5509,15 @@ textarea {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.r-amap-dfoot > .r-btn[data-variant="danger"]:disabled {
+  border-color: var(--cb-line);
+  color: var(--cb-disabled);
+}
+.r-amap-body > [role="alert"] {
+  display: flex;
+}
 .r-amap-prompt {
-  margin: 0;
+  margin: 0 0 var(--cb-space-1);
   padding-left: var(--cb-space-5);
   color: var(--cb-muted);
   font-family: var(--cb-font-prose);

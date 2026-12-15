@@ -451,6 +451,19 @@ export const mentionableConnectorsQuery = (orgId: string, agentId: string) =>
     freshness: "orgConfig",
   });
 
+/** Both route prefetch and hash navigation require a known owner of an internal root. */
+export function ownsAgentMap(
+  row: Conversation | undefined,
+  accountId: string | undefined,
+): boolean {
+  return (
+    accountId !== undefined &&
+    row?.accountId === accountId &&
+    row.kind !== "external" &&
+    !row.parentConversationId
+  );
+}
+
 /**
  * What the conversation page reads once it has the log and the row (the route's `then`, as
  * today's snapshot did): the tool info the events name, the sub-agents, usage and (a root
@@ -478,7 +491,7 @@ export function conversationFollowUps(
     add(usageQuery(orgId, id));
     // the composer's agents chip counts the whole tree from the first paint (AC3); a sub-agent
     // conversation has no tree of its own (the API answers 404)
-    if (!row.parentConversationId) add(agentTreeQuery(orgId, id));
+    if (ownsAgentMap(row, accountId)) add(agentTreeQuery(orgId, id));
   }
   if (hasBackgroundTasks(events)) add(backgroundTasksQuery(orgId, id));
   const stoppedByOther = events.some(

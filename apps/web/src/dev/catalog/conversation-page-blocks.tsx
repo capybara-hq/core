@@ -312,9 +312,41 @@ function agentMapThread(): ReactNode {
   );
 }
 
+function DeepAgentMap() {
+  const [open, setOpen] = useState(false);
+  const [selected, setSelected] = useState("");
+  function child(depth: number): AgentMapNode {
+    return {
+      ...agentMapSelected,
+      id: String(depth),
+      description: AM.root.description.repeat(6),
+      model: agentMapSelected.model.repeat(4),
+      action: agentMapSelected.description.repeat(8),
+      durationMs: 98_765_432,
+      tokens: 123_456_789,
+      children: depth < 5 ? [child(depth + 1)] : [],
+    };
+  }
+  return (
+    <>
+      <Button onClick={() => setOpen(true)}>{AM.root.description}</Button>
+      <AgentMapDialog open={open} onOpenChange={setOpen} level="tree">
+        <AgentMapTree
+          root={{ ...AM.root, children: [child(1)] }}
+          background={[]}
+          selectedId={selected}
+          onOpen={setSelected}
+          now={NOW}
+        />
+      </AgentMapDialog>
+    </>
+  );
+}
+
 function agentMapBlocks(): ReactNode {
   return (
     <>
+      <DeepAgentMap />
       <RefBlock id="agent-map-tree" width={786} height={600} pad>
         <AgentMapDialog open inline onOpenChange={noop} level="tree">
           <AgentMapTree

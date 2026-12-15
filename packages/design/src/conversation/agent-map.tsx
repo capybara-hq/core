@@ -368,9 +368,6 @@ export function AgentMapTree({
         <span className="cb-amap-row-name" data-part="agent-node-name">
           {n.description}
         </span>
-        <span className="cb-amap-row-end" data-part="agent-node-time">
-          {time}
-        </span>
         {/* the model and the action give way first: the tokens always stay whole */}
         <span className="cb-amap-row-sub" data-part="agent-node-meta">
           {showModel ? (
@@ -385,8 +382,13 @@ export function AgentMapTree({
             </span>
           ) : null}
         </span>
-        <span className="cb-amap-row-end" data-part="agent-node-tokens">
-          {tokens}
+        <span className="cb-amap-stats">
+          <span className="cb-amap-row-end" data-part="agent-node-time">
+            {time}
+          </span>
+          <span className="cb-amap-row-end" data-part="agent-node-tokens">
+            {tokens}
+          </span>
         </span>
         <span className="cb-amap-row-chevron" aria-hidden="true">
           <Icon name="chevron-right" size={14} />
@@ -396,7 +398,11 @@ export function AgentMapTree({
   };
 
   const branch = (nodes: AgentMapNode[], depth: number): JSX.Element => (
-    <ul className="cb-amap-branch" data-part="agent-branch">
+    <ul
+      className="cb-amap-branch"
+      data-part="agent-branch"
+      data-deep={depth > 2 ? "true" : undefined}
+    >
       {/* newest first: the agent dispatched last is on top */}
       {nodes.toReversed().map((n) => (
         <li key={n.id} className="cb-amap-item">
