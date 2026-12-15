@@ -34,7 +34,15 @@ export function resultFacts(output: string | undefined): ResultFact[] | null {
   if (!text.startsWith("{") || !text.endsWith("}")) return null;
   let parsed: unknown;
   try {
-    parsed = JSON.parse(text);
+    // Numeric identifiers can exceed safe integer precision. Keep each original token,
+    // or fall back to OUT on engines that cannot provide the source text.
+    parsed = JSON.parse(text, (_key: string, value: unknown, context?: { source?: string }) => {
+      if (typeof value !== "number") return value;
+      if (!context?.source || context.source.length > VALUE_MAX) {
+        throw new Error("Cannot display the complete JSON number");
+      }
+      return context.source;
+    });
   } catch {
     return null;
   }

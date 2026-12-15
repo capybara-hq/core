@@ -3000,7 +3000,7 @@ button.cb-file-card:focus-visible {
 /* ── Result table (§6.16.9): a structured tool result as key / value rows ── */
 .cb-result-facts {
   display: grid;
-  grid-template-columns: max-content minmax(0, 1fr);
+  grid-template-columns: fit-content(40%) minmax(0, 1fr);
   gap: var(--cb-space-1) var(--cb-space-4);
   margin: var(--cb-space-1) 0 var(--cb-space-2);
   padding: var(--cb-space-2) var(--cb-space-3);
@@ -3018,6 +3018,8 @@ button.cb-file-card:focus-visible {
   display: contents;
 }
 .cb-result-fact > dt {
+  min-width: 0;
+  overflow-wrap: anywhere;
   color: var(--cb-faint);
 }
 .cb-result-fact > dd {

@@ -19,6 +19,20 @@ describe("resultFacts (§6.16.9 result table)", () => {
     ]);
   });
 
+  it("preserves large identifiers, exponent notation and decimal precision verbatim", () => {
+    expect(
+      resultFacts('{"id":9007199254740993,"limit":1e400,"ratio":0.10000000000000001}'),
+    ).toEqual([
+      { key: "id", value: "9007199254740993" },
+      { key: "limit", value: "1e400" },
+      { key: "ratio", value: "0.10000000000000001" },
+    ]);
+  });
+
+  it("leaves numbers too long to show in full in the raw result", () => {
+    expect(resultFacts(`{"id":${"9".repeat(1001)}}`)).toBeNull();
+  });
+
   it("http(s) string values carry a link; other schemes do not", () => {
     expect(
       resultFacts('{"a":"https://example.com/x?y=1","b":"ftp://h/x","c":"see https://e.com"}'),

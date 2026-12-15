@@ -2824,7 +2824,7 @@ textarea {
 }
 .r-facts {
   display: grid;
-  grid-template-columns: max-content minmax(0, 1fr);
+  grid-template-columns: fit-content(40%) minmax(0, 1fr);
   column-gap: var(--cb-space-3);
   row-gap: var(--cb-space-1);
   margin: 0;
@@ -3471,6 +3471,8 @@ textarea {
   display: contents;
 }
 .r-fact > dt {
+  min-width: 0;
+  overflow-wrap: anywhere;
   color: var(--cb-faint);
 }
 .r-fact > dd {

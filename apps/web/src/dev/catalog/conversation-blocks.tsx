@@ -39,6 +39,7 @@ import {
   ThinkingRow,
   ToolBox,
   ToolGroup,
+  ToolResultFacts,
   ToolRow,
   type ToolRowData,
   UserBubble,
@@ -121,6 +122,14 @@ function proseBlocks(): ReactNode {
       <Block id="prose-file-chip">
         <Prose markdown={PROSE_FIXTURE.withPaths} paths={PATHS} onOpenPath={noop} />
       </Block>
+      <div data-testid="interactive-reply" data-markdown={PROSE_FIXTURE.reply.markdown}>
+        <Reply
+          markdown={PROSE_FIXTURE.reply.markdown}
+          at={wallClockOf(PROSE_FIXTURE.reply.wallClock)}
+        >
+          <Prose markdown={PROSE_FIXTURE.reply.markdown} />
+        </Reply>
+      </div>
       <Block id="prose-reply-actions">
         <Reply
           markdown={PROSE_FIXTURE.reply.markdown}
@@ -679,6 +688,11 @@ function toolRowBlocks(): ReactNode {
       <RowBlock id="tool-row-auto-granted" row={toRow(pick(T.autoGranted, 0))} />
       <RowBlock id="tool-row-auto-approved" row={toRow(pick(T.autoApproved, 0))} />
       <RowBlock id="tool-row-review-approved" row={toRow(pick(T.reviewApproved, 0))} />
+      <div data-testid="long-result-key">
+        <ToolResultFacts
+          facts={[{ key: "message_identifier_".repeat(16), value: "9007199254740993" }]}
+        />
+      </div>
       <Block id="tool-row-result-facts">
         <ToolGroup rows={[toRow(pick(T.resultFacts, 0))]} />
       </Block>
