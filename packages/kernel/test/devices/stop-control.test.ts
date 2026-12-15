@@ -1,4 +1,4 @@
-import { expect, it, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { attemptStopControl } from "../../src/devices/stop-control.js";
 import { IsolatedRpcError } from "../../src/extensions/isolated/rpc-frame.js";
 
@@ -10,7 +10,11 @@ it("translates only the remaining database interval to each worker's monotonic c
       deadline,
       control,
     );
-  const now = performance.now();
+  const now = 210;
+  const clock = vi.spyOn(performance, "now").mockReturnValue(now);
+  onTestFinished(() => {
+    clock.mockRestore();
+  });
   expect(await run(500, now)).toBe("delivered");
   expect(await run(1500, now + 1000)).toBe("delivered");
   expect(await run(2500, now, now + 1000)).toBe("delivered");
