@@ -116,6 +116,7 @@ function fixture(steps: Parameters<typeof capture<"e2b">>[1]) {
   });
   const host: E2bHost = {
     db: h.db,
+    recordFailure: vi.fn(),
     route: {
       ...route,
       apiOrigin: "https://api.example.invalid",
@@ -380,9 +381,9 @@ describe("bound allocation", () => {
       const { stop, host, endpoint } = fixture([
         "inspect",
         "inspect",
-        "signal",
-        "inspect",
         "tagStop",
+        "inspect",
+        "signal",
       ]);
       host.supervisor = async (target) => ({ target, pid: 78 });
       host.verifyStop = async () => null;
@@ -402,6 +403,7 @@ describe("bound allocation", () => {
       const { stop, host, endpoint } = fixture(["inspect", "pause", "paused"]);
       host.verifyStop = async () => null;
       await expect(stop({ ...target, obligation: { kind: "shutdown" } })).rejects.toThrow();
+      expect(host.recordFailure).toHaveBeenCalledExactlyOnceWith("verifyStop");
       endpoint.done();
     }));
 
@@ -441,22 +443,33 @@ describe("bound allocation", () => {
         { domain: "example.invalid.attacker.invalid" },
         { templateID: "tpl8" },
       ]) {
-        const { stop, send, endpoint } = fixture(["inspect"]);
+        const { stop, send, endpoint, host } = fixture(["inspect"]);
         send.mockImplementationOnce(async (wire) => ({
           body: { ...(endpoint.receiveJson(wire) as object), ...mismatch },
         }));
         await expect(stop()).rejects.toThrow();
+        expect(host.recordFailure).toHaveBeenCalledExactlyOnceWith(
+          "metadata" in mismatch ? "marker" : "inspect",
+        );
         endpoint.done();
       }
     }));
 
   it("never reconnects on a lost signal response, including on a paused retry", () =>
     scoped(async () => {
-      const { stop, host, send, endpoint } = fixture(["inspect", "inspect", "signal", "paused"]);
+      const { stop, host, send, endpoint } = fixture([
+        "inspect",
+        "inspect",
+        "tagStop",
+        "inspect",
+        "signal",
+        "paused",
+      ]);
       host.supervisor = async (target) => ({ target, pid: 78 });
+      host.verifyStop = async () => null;
       send.mockImplementation(async (wire) => {
         const body = endpoint.receiveJson(wire);
-        if (endpoint.requests.length === 3) throw new Error(secrets.apiKey);
+        if (endpoint.requests.length === 5) throw new Error(secrets.apiKey);
         return { body };
       });
       await expect(stop()).rejects.toThrow("E2B stop unverified");
@@ -578,5 +591,117 @@ describe("bound allocation", () => {
       };
       await expect(work(exec).dispatch()).rejects.toThrow();
       endpoint.done();
+    }));
+
+  it("stops the tree before escalating to a still-live recorded PID and verifies again", () =>
+    scoped(async () => {
+      const { stop, host, endpoint } = fixture([
+        "inspect",
+        "inspect",
+        "tagStop",
+        "inspect",
+        "signal",
+      ]);
+      const trace: string[] = [];
+      host.supervisor = async (target) => {
+        trace.push("binding");
+        return { target, pid: 78 };
+      };
+      host.verifyProcess = async (_binding, pid, actualTag) => {
+        trace.push("live");
+        return pid === 78 && actualTag === tag;
+      };
+      host.verifyStop = async (target) => {
+        trace.push("proof");
+        if (endpoint.requests.length === 3) return null;
+        return { target, descendantsExited: true, admissionFenced: true };
+      };
+      expect((await stop()).target).toBe(target);
+      expect(trace).toEqual(["binding", "proof", "binding", "live", "proof"]);
+      endpoint.done();
+    }));
+  it("skips PID fallback when the supervisor already proved exit", () =>
+    scoped(async () => {
+      const { stop, host, endpoint } = fixture(["inspect", "inspect", "tagStop"]);
+      host.supervisor = async (target) => ({ target, pid: 78 });
+      expect((await stop()).target).toBe(target);
+      endpoint.done();
+    }));
+  it.each(["paused", "rebound"] as const)("refuses PID fallback after the sandbox is %s", (mode) =>
+    scoped(async () => {
+      const { stop, host, endpoint } = fixture([
+        "inspect",
+        "inspect",
+        "tagStop",
+        ...(mode === "paused" ? ["paused" as const] : []),
+      ]);
+      host.supervisor = async (target) => ({
+        target,
+        pid: mode === "rebound" && endpoint.requests.length === 3 ? 79 : 78,
+      });
+      host.verifyStop = async () => null;
+      await expect(stop()).rejects.toThrow();
+      endpoint.done();
+    }),
+  );
+  it("limits the whole attempt to ten seconds even if verification ignores abort", () =>
+    scoped(async () => {
+      const { stop, host, endpoint } = fixture(["inspect", "inspect", "tagStop"]);
+      let entered!: () => void;
+      const started = new Promise<void>((resolve) => {
+        entered = resolve;
+      });
+      let received: AbortSignal | undefined;
+      host.verifyStop = async (_target, signal) => {
+        received = signal;
+        entered();
+        return new Promise(() => {});
+      };
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        host.supervisor = async (target) => {
+          vi.advanceTimersByTime(4000);
+          return { target };
+        };
+        const attempt = stop();
+        await Promise.race([started, attempt]);
+        vi.advanceTimersByTime(5999);
+        expect(received?.aborted).toBe(false);
+        vi.advanceTimersByTime(1);
+        expect(received?.aborted).toBe(true);
+        await expect(attempt).rejects.toThrow("E2B stop unverified");
+        expect(host.recordFailure).toHaveBeenCalledExactlyOnceWith("aborted");
+        endpoint.done();
+      } finally {
+        vi.useRealTimers();
+      }
+    }));
+  it("checks authority before serializing credentials and records only safe failure categories", () =>
+    scoped(async () => {
+      const { host, work, send } = fixture([]);
+      const stringify = vi.spyOn(JSON, "stringify");
+      try {
+        const { call, dispatch } = work(exec);
+        call.check.mockRejectedValue(new Error(secrets.apiKey));
+        await expect(dispatch()).rejects.toThrow("E2B dispatch failed");
+        const serialized = stringify.mock.calls.some(
+          ([x]) => x?.headers?.["X-API-Key"] === secrets.apiKey,
+        );
+        expect(serialized).toBe(false);
+      } finally {
+        stringify.mockRestore();
+      }
+      expect(host.recordFailure).toHaveBeenCalledExactlyOnceWith("check");
+      expect(send).not.toHaveBeenCalled();
+    }));
+  it("keeps inspection errors private even when recording fails", () =>
+    scoped(async () => {
+      const { host, stop, send } = fixture([]);
+      host.recordFailure = vi.fn(() => {
+        throw new Error(secrets.envdToken);
+      });
+      send.mockRejectedValue(new Error(secrets.apiKey));
+      await expect(stop()).rejects.toThrow("E2B stop unverified");
+      expect(host.recordFailure).toHaveBeenCalledExactlyOnceWith("inspect");
     }));
 });

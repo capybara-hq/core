@@ -3,6 +3,7 @@ import { deviceExecTagTime } from "@capybara-hq/plugin-sdk";
 import { z } from "zod";
 import type { KernelDb } from "../../infra/database/kernel-db.js";
 import { currentScope } from "../../infra/database/org-scope.js";
+import { linkSignals } from "../../linked-signal.js";
 import {
   assertE2bStopIdentity,
   type BoundDeviceCall,
@@ -17,11 +18,30 @@ import type {
 } from "./contracts.js";
 
 type Binding = CloudStopIdentity & { cleanupCredentialRef: string };
+type FailureStage =
+  | "check"
+  | "inspect"
+  | "marker"
+  | "send"
+  | "supervisor"
+  | "verifyStop"
+  | "aborted"
+  | "dispatch";
+type Attempt = { stage: FailureStage };
+function record(host: E2bHost, attempt: Attempt, signal: AbortSignal) {
+  try {
+    host.recordFailure(signal.aborted ? "aborted" : attempt.stage);
+  } catch {
+    /* Diagnostics must not replace a sanitized transport failure. */
+  }
+}
+
 type Response = { body: unknown; nextToken?: string };
 
 /** Private host adapter. The authenticated route owns the credentials, origin and
  * redirect-free sender together. No production registration until provider review. */
 export interface E2bHost {
+  recordFailure: (stage: FailureStage) => void;
   db: Pick<KernelDb, "selectFrom">;
   route: Pick<Binding, "engineId" | "deploymentId" | "cleanupCredentialRef"> & {
     apiOrigin: string;
@@ -41,6 +61,7 @@ export interface E2bHost {
   };
   /** Independent host readback of the deny-all policy and pinned supervisor. */
   verifyNetwork: (binding: Binding, signal: AbortSignal) => Promise<boolean>;
+  /** Confirm that the authenticated process is still live under this exact tag. */
   verifyProcess: (
     binding: Binding,
     pid: number,
@@ -103,6 +124,7 @@ function session(
   binding: Binding,
   authority: StopTarget | BoundDeviceCall<Method>,
   signal: AbortSignal,
+  attempt: Attempt,
 ) {
   const { db, route, profile } = host;
   const { apiOrigin, apiKey, domain, userAuth, send, engineId, deploymentId } = route;
@@ -151,6 +173,8 @@ function session(
     );
   }
   async function check(id = resourceId) {
+    const stage = attempt.stage;
+    attempt.stage = "check";
     active();
     await authority.check();
     active();
@@ -176,15 +200,20 @@ function session(
             row.engine_resource_id === id
           : creating && row.state === "reserved" && row.engine_resource_id === null),
     );
+    attempt.stage = stage;
     return row;
   }
   async function exchange(
     method: "GET" | "POST" | "PUT",
     path: string,
-    body?: unknown,
+    payload?: unknown,
     query: Record<string, string> = {},
     token?: string,
   ) {
+    await check();
+    active();
+    attempt.stage = method === "GET" ? "inspect" : "send";
+    const body = typeof payload === "function" ? payload() : payload;
     const upload = path === "/files";
     const headers: Record<string, string> = token
       ? { "X-Access-Token": token, ...(!upload && { Authorization: userAuth }) }
@@ -197,7 +226,6 @@ function session(
           : "application/json";
     const origin = token ? `https://49983-${resourceId}.${domain}` : apiOrigin;
     const wire = JSON.stringify({ origin, method, path, headers, query, body });
-    await check();
     active();
     const response = await send(wire, signal);
     await check();
@@ -207,6 +235,7 @@ function session(
   async function inspect() {
     const result = inspected.parse((await exchange("GET", path)).body);
     const row = await check();
+    attempt.stage = "marker";
     assertE2bStopIdentity(
       {
         orgId: row.org_id,
@@ -221,6 +250,7 @@ function session(
       binding,
       { engineId, deploymentId, sandboxID: result.sandboxID, metadata: result.metadata },
     );
+    attempt.stage = "inspect";
     requireMatch(result.templateID === profile.templateID && result.domain === domain);
     return result;
   }
@@ -238,12 +268,18 @@ function session(
     requireMatch((await inspect()).state === "paused");
   }
   async function start(token: string, args: string[], stdin = false, secret?: string) {
-    const envs = { LANG: "C.UTF-8", ...(secret !== undefined && { DEMO_KEY: secret }) };
-    const process = { cmd: "/opt/cap/supervisor", args, envs, cwd: "/workspace" };
     const response = await exchange(
       "POST",
       "/process.Process/Start",
-      { process, stdin },
+      () => ({
+        process: {
+          cmd: "/opt/cap/supervisor",
+          args,
+          envs: { LANG: "C.UTF-8", ...(secret !== undefined && { DEMO_KEY: secret }) },
+          cwd: "/workspace",
+        },
+        stdin,
+      }),
       {},
       token,
     );
@@ -379,28 +415,41 @@ function session(
         true,
         action.secretEnv,
       );
-      const input = async (method: "SendInput" | "CloseStdin", extra: object) => {
+      const input = async (method: "SendInput" | "CloseStdin") => {
         requireMatch((await host.verifyProcess(binding, pid, action.tag, signal)) === true);
         await running(token);
         const result = await exchange(
           "POST",
           `/process.Process/${method}`,
-          { process: { pid }, ...extra },
+          () => ({
+            process: { pid },
+            ...(method === "SendInput" && { input: { stdin: action.secureInput } }),
+          }),
           {},
           token,
         );
         z.strictObject({}).parse(result.body);
       };
-      if (action.secureInput !== undefined)
-        await input("SendInput", { input: { stdin: action.secureInput } });
-      await input("CloseStdin", {});
+      if (action.secureInput !== undefined) await input("SendInput");
+      await input("CloseStdin");
     } else requireMatch(false);
     return { state: "accepted" };
+  }
+  async function proven(target: StopTarget) {
+    attempt.stage = "verifyStop";
+    const proof = await host.verifyStop(target, signal);
+    await check();
+    if (proof === null) return false;
+    requireMatch(
+      proof.target === target && proof.admissionFenced === true && proof.descendantsExited === true,
+    );
+    return true;
   }
   async function stop(target: StopTarget): Promise<StopEvidence> {
     const { obligation } = target;
     if (obligation.kind === "shutdown") {
       if ((await inspect()).state === "running") await pause();
+      requireMatch(await proven(target));
     } else {
       requireMatch(
         obligation.kind === "kill" &&
@@ -409,12 +458,22 @@ function session(
           obligation.operationId,
       );
       const token = await running();
+      attempt.stage = "supervisor";
       const supervisor = await host.supervisor(target, signal);
       requireMatch(supervisor?.target === target);
       const { pid } = supervisor;
-      if (pid !== undefined) {
+      await running(token);
+      await start(token, ["kill", obligation.tag]);
+      // Preserve the supervisor's tree tracking. Escalate only for the original
+      // process still confirmed alive after the supervisor stop was requested.
+      if (!(await proven(target))) {
+        requireMatch(pid !== undefined && positive(pid));
+        attempt.stage = "supervisor";
+        const current = await host.supervisor(target, signal);
+        await check();
         requireMatch(
-          positive(pid) &&
+          current?.target === target &&
+            current.pid === pid &&
             (await host.verifyProcess(binding, pid, obligation.tag, signal)) === true,
         );
         await running(token);
@@ -426,17 +485,9 @@ function session(
           token,
         );
         z.strictObject({}).parse(reply.body);
+        requireMatch(await proven(target));
       }
-      await running(token);
-      await start(token, ["kill", obligation.tag]);
     }
-    const proof = await host.verifyStop(target, signal);
-    await check();
-    requireMatch(
-      proof?.target === target &&
-        proof.admissionFenced === true &&
-        proof.descendantsExited === true,
-    );
     return { target, admissionFenced: true, descendantsExited: true };
   }
   return { work, stop };
@@ -477,6 +528,7 @@ export function e2bTransport(
   let consumed = false;
   return {
     async dispatch(call, step) {
+      const attempt: Attempt = { stage: "dispatch" };
       try {
         requireMatch(
           !consumed &&
@@ -499,8 +551,9 @@ export function e2bTransport(
                 Object.getOwnPropertyDescriptor(ids, "0")?.value === localId),
         );
         consumed = true;
-        return await session(host, binding, call, call.signal).work(action);
+        return await session(host, binding, call, call.signal, attempt).work(action);
       } catch {
+        record(host, attempt, owner.signal);
         throw new Error("E2B dispatch failed");
       }
     },
@@ -511,13 +564,29 @@ export function e2bCleanup(source: E2bHost): StopTransport {
   const host = pin(source);
   return {
     async stop(target, signal) {
+      const attempt: Attempt = { stage: "check" };
+      const linked = linkSignals([signal]);
+      const { signal: bounded } = linked;
+      let onAbort!: () => void;
+      const aborted = new Promise<never>((_, reject) => {
+        onAbort = () => reject(new Error("E2B stop aborted"));
+      });
+
       try {
         const { transport, provider, deviceId, generation, orgId, instanceId } = target;
         requireMatch(transport.kind === "e2b" && instanceId === transport.resourceId);
         const binding = Object.freeze({ ...transport, provider, deviceId, generation, orgId });
-        return await session(host, binding, target, signal).stop(target);
+        bounded.throwIfAborted();
+        linked.deadline(10_000);
+        bounded.addEventListener("abort", onAbort);
+        const transportSession = session(host, binding, target, bounded, attempt);
+        return await Promise.race([aborted, transportSession.stop(target)]);
       } catch {
+        record(host, attempt, bounded);
         throw new Error("E2B stop unverified");
+      } finally {
+        bounded.removeEventListener("abort", onAbort);
+        linked.dispose();
       }
     },
   };
