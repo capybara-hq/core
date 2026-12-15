@@ -1581,6 +1581,13 @@ export interface DevicePersonModesTable extends DeviceOwnerDecision {
   root: string;
 }
 
+export interface DeviceWithdrawalsTable {
+  id: string;
+  org_id: string;
+  provider: string;
+  cursor: NullableText;
+}
+
 /** 0268: dispatch identity and outstanding delivery survive deletion of the grant or target. */
 export interface DeviceWorkBindingsTable {
   machine_id: NullableText;
@@ -2905,6 +2912,7 @@ export interface KernelDatabase {
   device_delegations: DeviceDelegationsTable;
   device_owner_consents: DeviceOwnerConsentsTable;
   device_person_modes: DevicePersonModesTable;
+  device_withdrawals: DeviceWithdrawalsTable;
   device_work_bindings: DeviceWorkBindingsTable;
   device_provider_allocations: DeviceProviderAllocationsTable;
   device_provider_stop_evidence: DeviceProviderStopEvidenceTable;
