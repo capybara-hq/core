@@ -378,7 +378,12 @@ class DeviceConnection {
       target,
     );
     if (!generation || !(await this.ownsLease())) return;
-    if (!cleanup && !target.network) this.draining = false;
+    if (!cleanup && !target.network && this.draining) {
+      this.draining = false;
+      // Clear the display hint without adding a yield between the lease check and send.
+      // The regular ping also refreshes it if this publication fails.
+      if (this.ready) void this.publishCapacity().catch(() => {});
+    }
     return generation;
   }
 
@@ -588,6 +593,7 @@ class DeviceConnection {
       JSON.stringify({
         connectionId: this.connectionId,
         maxFrameBytes: this.effectiveCap,
+        ...(this.draining && { draining: true }),
         ...(this.programRunId !== undefined && { programRunId: this.programRunId }),
       }),
       "PX",

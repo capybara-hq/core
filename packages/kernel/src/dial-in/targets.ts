@@ -55,6 +55,19 @@ export class DeviceTargets {
    * restarted since it sent a request. Never part of a frame.
    */
   async current(deviceId: string): Promise<DeviceConnectionInfo | null> {
+    const snapshot = await this.snapshot(deviceId);
+    if (!snapshot) return null;
+    const { connectionId, maxFrameBytes, programRunId } = snapshot;
+    return { connectionId, maxFrameBytes, ...(programRunId && { programRunId }) };
+  }
+
+  /** Presentation only. This hint never permits dispatch or a retry. */
+  async deliveryHeld(deviceId: string) {
+    const snapshot = await this.snapshot(deviceId);
+    return !snapshot || snapshot.draining;
+  }
+
+  private async snapshot(deviceId: string) {
     const lease = await this.locks.holderOf(deviceLeaseKey(deviceId));
     if (!lease) return null;
     const raw = await this.redis.get(deviceTransportKey(deviceId, lease));
@@ -76,6 +89,7 @@ export class DeviceTargets {
       programRunId?: unknown;
     };
     return {
+      draining: (cap as { draining?: unknown }).draining === true,
       connectionId,
       maxFrameBytes,
       ...(typeof programRunId === "string" && programRunId !== "" && { programRunId }),

@@ -39,6 +39,8 @@ import { ConversationDevices } from "../../devices/conversation-devices.js";
 import { DeviceProjectsService } from "../../devices/device-projects.service.js";
 import { DevicesModule } from "../../devices/devices.module.js";
 import { readEnrollment } from "../../devices/owner-consent.js";
+import { DialInRelayModule } from "../../dial-in/relay.module.js";
+import { DeviceTargets } from "../../dial-in/targets.js";
 import { ApiError } from "../../errors.js";
 import {
   CapabilityAvailability,
@@ -370,6 +372,7 @@ export class ExternalConversationsService {
     /** The owner's inbox item for each request (spec call 8). */
     @Inject(InboxItemsService)
     private readonly inbox: Pick<InboxItemsService, "post" | "resolveKernelItem">,
+    @Inject(DeviceTargets) private readonly targetsByDevice: DeviceTargets,
     @Inject(PermissionAuthorityLock) private readonly authority: PermissionAuthorityLock,
   ) {}
 
@@ -934,12 +937,16 @@ export class ExternalConversationsService {
     principal: Principal,
     requestId: string,
     optionId: string,
-  ): Promise<ConversationEvent> {
+  ): Promise<{ event: ConversationEvent; held: boolean }> {
     const accountId = decisionSessionAccountId(principal);
-    await this.writableExternal(orgId, conversationId, accountId);
+    const ext = await this.writableExternal(orgId, conversationId, accountId);
     const event = await this.answerIn(orgId, conversationId, accountId, requestId, optionId, "web");
     await this.eventLog.notify(conversationId, event.seq);
-    return event;
+    const held =
+      ext.extension === "local-agents" &&
+      !!ext.deviceId &&
+      (await this.targetsByDevice.deliveryHeld(ext.deviceId).catch(() => false));
+    return { event, held };
   }
 
   /** Channel ingress must reauthorize the bound identity before calling this denial-only path. */
@@ -2138,6 +2145,7 @@ const EXTERNAL_CALLS_QUEUE_MODULE = QueueModule.registerQueue(EXTERNAL_CALLS_QUE
 @Module({
   imports: [
     ExtensionsModule,
+    DialInRelayModule,
     PermissionCeilingWritesModule,
     CapabilityAvailabilityModule,
     EventLogModule,

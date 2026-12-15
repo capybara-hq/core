@@ -1290,9 +1290,13 @@ describe("protocol 10 admission", () => {
         f.gw.openStream(f.deviceId, {}, new AbortController().signal),
       ).rejects.toThrow();
       const { streamId } = await request;
+      // The ready socket may still be queuing recovery jobs. Give that reader
+      // a valid reduction even when it races this unannounced update.
+      const lower = { epoch: consent.epoch, revision: 2, outsideSandbox: false };
+      const pending = [{ lower, expected: { ...consent, ...lower } }];
       await db
         .updateTable("device_machines")
-        .set({ pending_ceiling_reductions: "[{}]" })
+        .set({ pending_ceiling_reductions: JSON.stringify(pending) })
         .where("id", "=", f.machineId)
         .execute();
       const close = c.frame();

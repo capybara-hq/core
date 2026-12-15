@@ -1150,6 +1150,7 @@ it("delivers the owner's exact local launch and answer across replicas and fence
   );
   await reconnect();
   const results = await Promise.all([answer(first), answer(second)]);
+  expect(results.find((r) => r.statusCode === 202)?.json()).toMatchObject({ held: true });
   expect(results.map((r) => r.statusCode).sort()).toEqual([202, 409]);
   await waitFor(
     async () =>
