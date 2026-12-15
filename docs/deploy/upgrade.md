@@ -4,6 +4,33 @@ Read the release notes of every version between yours and the target first. Whil
 0.x, the plugin SDK and the HTTP API may change in breaking ways, and the release notes say how to
 migrate.
 
+## Check database role access before rolling the kernel
+
+In enforce mode, startup refuses extra non-superuser members of the kernel schema owner or the
+serving role, including indirect members and read-only analytics logins. Run this check as the
+database administrator before rolling replicas. Substitute the actual serving role for
+`capybara_runtime` on custom installations.
+
+```sql
+WITH allowed AS (
+  SELECT nspowner AS id FROM pg_namespace WHERE nspname = 'capybara'
+  UNION SELECT 'capybara_runtime'::regrole::oid
+)
+SELECT r.rolname AS member, a.id::regrole AS privileged_role
+FROM pg_roles r CROSS JOIN allowed a
+WHERE NOT r.rolsuper AND r.oid NOT IN (SELECT id FROM allowed)
+  AND pg_has_role(r.oid, a.id, 'MEMBER');
+```
+
+Resolve every returned membership before the rollout. Review global owner defaults and
+`capybara` schema defaults with `\ddp`, device cleanup table and column grants with
+`\dp capybara.device_*`, and the seven routines created by migration 0282 with
+`\df+ capybara.*device*`. Only the schema owner and runtime role may have those grants.
+A null routine ACL includes PUBLIC EXECUTE. The standard split-role bootstrap in
+`docker/db-roles.sql` restricts existing routines and future defaults. Preserve the runtime
+role's execution rights when correcting custom grants. Cloud staging checks these privileges
+even with RLS enforcement off.
+
 ## Check existing grants after upgrading
 
 After migrations, run this once per deployment with the upgraded CLI and the deployment's

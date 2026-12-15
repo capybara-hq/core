@@ -140,6 +140,43 @@ async function loadDek(db: AnyDb, keyring: Keyring, orgId: string, create: boole
   return keyring.unwrap(row.master_key_id, Buffer.from(row.wrapped_key), dekAad(orgId));
 }
 
+/** Lengths are UTF-8 byte counts. Keep the four escrow fields in protocol order. */
+export function cleanupFields(...fields: string[]): string {
+  return fields.map((field) => `${Buffer.byteLength(field)}:${field}`).join("");
+}
+
+export function cleanupResourceAad(row: {
+  provider: string;
+  engine_id: string;
+  deployment_id: string;
+  engine_resource_id: string;
+}): string {
+  return cleanupFields(row.provider, row.engine_id, row.deployment_id, row.engine_resource_id);
+}
+
+export const cleanupDigestAad = (version: string) => `device_cleanup_digest_keys\0${version}`;
+export const cleanupPlatformAad = (route: string, version: string) =>
+  `device_cleanup_credentials\0${cleanupFields(route, version)}`;
+
+/** A retained org snapshot never resolves through mutable extension secret names. */
+export async function orgCleanupCipher(
+  db: AnyDb,
+  ring: Keyring,
+  pin: { org_id: string; allocation_id: string; route_version: string; org_version: string | null },
+  mode: "seal" | "open",
+  data: Buffer,
+): Promise<Buffer> {
+  if (!pin.org_version) throw new Error("Missing cleanup credential version");
+  const aad = `device_create_intents\0${cleanupFields(pin.org_id, pin.allocation_id, pin.route_version, pin.org_version)}`;
+  const dek = await loadDek(db, ring, pin.org_id, mode === "seal");
+  if (!dek) throw new Error("Missing cleanup data key");
+  try {
+    return mode === "seal" ? seal(dek, data, aad) : open(dek, data, aad);
+  } finally {
+    dek.fill(0);
+  }
+}
+
 /** 内核视角的 secrets：在 `ctx.secrets` 之上多一个 `delete`（插件契约不暴露）。 */
 export type KernelSecrets = Pick<ExtensionContext["secrets"], "get" | "set"> & {
   /** 删除一个值；不存在时无操作。 */
@@ -384,14 +421,17 @@ interface RewrapContext {
 /** One sealed column of a table whose rows are sealed directly with a master key. */
 interface MasterKeyedTable {
   table:
+    | "device_cleanup_digest_keys"
+    | "device_cleanup_credentials"
+    | "device_cleanup_recovery"
     | "org_data_keys"
     | "account_initial_passwords"
     | "platform_sealed_reveals"
     | "platform_sealed_inputs"
     | "push_registrations"
     | "extension_db_logins";
-  /** The row key column; also names the row in errors (an id, never key material). */
-  idColumn: "org_id" | "account_id" | "approval_id" | "id" | "name";
+  /** First key column. Cleanup recovery also requires the digest. */
+  idColumn: "version_id" | "key_version" | "org_id" | "account_id" | "approval_id" | "id" | "name";
   dataColumn:
     | "wrapped_key"
     | "ciphertext"
@@ -401,7 +441,13 @@ interface MasterKeyedTable {
   /** The column holding the id of the master key `dataColumn` is sealed with. */
   keyColumn: "master_key_id" | "password_master_key_id" | "pending_master_key_id";
   /** Columns besides the id that the AAD binds, read with each row and passed to `aad`. */
-  aadColumns?: readonly ("paths" | "password_revision" | "pending_revision")[];
+  aadColumns?: readonly (
+    | "route_version"
+    | "digest"
+    | "paths"
+    | "password_revision"
+    | "pending_revision"
+  )[];
   aad(id: string, row: Readonly<Record<string, unknown>>, context: RewrapContext): string;
   /**
    * The table has `expires_at`: expired rows are never read again, so they are left to their
@@ -411,6 +457,32 @@ interface MasterKeyedTable {
 }
 
 const MASTER_KEYED: MasterKeyedTable[] = [
+  {
+    table: "device_cleanup_digest_keys",
+    idColumn: "version_id",
+    dataColumn: "ciphertext",
+    keyColumn: "master_key_id",
+    aad: cleanupDigestAad,
+    hasExpiresAt: false,
+  },
+  {
+    table: "device_cleanup_credentials",
+    idColumn: "version_id",
+    dataColumn: "ciphertext",
+    keyColumn: "master_key_id",
+    aadColumns: ["route_version"],
+    aad: (id, row) => cleanupPlatformAad(row.route_version as string, id),
+    hasExpiresAt: false,
+  },
+  {
+    table: "device_cleanup_recovery",
+    idColumn: "key_version",
+    dataColumn: "ciphertext",
+    keyColumn: "master_key_id",
+    aadColumns: ["digest"],
+    aad: (_, row) => cleanupResourceAad(row.resource as Parameters<typeof cleanupResourceAad>[0]),
+    hasExpiresAt: false,
+  },
   {
     table: "org_data_keys",
     idColumn: "org_id",
@@ -488,6 +560,8 @@ function staleRows(db: AnyDb, t: MasterKeyedTable, keyring: Keyring) {
 function assertKnown(t: MasterKeyedTable, keyring: Keyring, rows: { id: string; mk: string }[]) {
   const unknown = rows.filter((r) => !keyring.has(r.mk));
   if (unknown.length === 0) return;
+  if (t.table.startsWith("device_cleanup_"))
+    throw new Error("secrets: missing master key for device cleanup");
   const shown = unknown.slice(0, 20).map((r) => `${r.id}(${t.keyColumn}=${r.mk})`);
   throw new Error(
     `secrets: master key not in keyring for ${t.table}.${t.idColumn}: ${shown.join(", ")}`,
@@ -497,9 +571,8 @@ function assertKnown(t: MasterKeyedTable, keyring: Keyring, rows: { id: string; 
 /**
  * Rewraps everything sealed with a master key other than the keyring's current one (org data keys,
  * unexpired initial passwords, sealed reveals and sealed inputs, push tokens, extension database
- * passwords) with the current key, `batchSize` rows per transaction, until none is left. Checks
- * first that the keyring holds every master key in use and throws (naming row ids and key ids,
- * never key material) before writing anything when it does not.
+ * passwords and device cleanup material) with the current key, `batchSize` rows per transaction.
+ * Check all key ids before the first write. Cleanup rows never identify themselves in errors.
  * Idempotent: a second run finds nothing; concurrent runs lock the same rows and skip the ones
  * already done.
  */
@@ -530,6 +603,14 @@ export async function rewrapToCurrentMasterKey(
     for (;;) {
       const done = await handles.txHost.run(async () => {
         const trx = db();
+        // Project immutable escrow AAD in the locked batch.
+        const escrow = t.table === "device_cleanup_recovery";
+        const resource = sql`(select json_build_object(
+          'provider', r.provider, 'engine_id', r.engine_id,
+          'deployment_id', r.deployment_id, 'engine_resource_id', r.engine_resource_id)
+          from capybara.device_cleanup_resources r
+          where r.key_version = device_cleanup_recovery.key_version
+            and r.digest = device_cleanup_recovery.digest)`.as("resource");
         const rows: ({ id: string; mk: string; data: Uint8Array } & Record<string, unknown>)[] =
           await staleRows(trx, t, keyring)
             .select([
@@ -537,31 +618,39 @@ export async function rewrapToCurrentMasterKey(
               `${t.keyColumn} as mk`,
               `${t.dataColumn} as data`,
               ...(t.aadColumns ?? []),
+              ...(escrow ? [resource] : []),
             ])
-            .orderBy(t.idColumn)
+            .orderBy(escrow ? [t.idColumn, "digest"] : [t.idColumn])
             .limit(batchSize)
             .forUpdate()
             .execute();
         // a row written meanwhile by a replica that runs an older config
         assertKnown(t, keyring, rows);
         for (const r of rows) {
-          let plain: Buffer;
+          let plain: Buffer | undefined;
+          let w: ReturnType<Keyring["wrap"]>;
           try {
-            plain = keyring.unwrap(r.mk, Buffer.from(r.data), t.aad(r.id, r, context));
+            const aad = t.aad(r.id, r, context);
+            plain = keyring.unwrap(r.mk, Buffer.from(r.data), aad);
+            w = keyring.wrap(plain, aad);
           } catch (e) {
+            if (t.table.startsWith("device_cleanup_"))
+              throw new Error("secrets: cannot unwrap device cleanup material");
             const why = e instanceof Error ? e.message : String(e);
             throw new Error(
               `secrets: cannot unwrap ${t.table}.${t.dataColumn} at ${t.idColumn}=${r.id}: ${why}`,
             );
+          } finally {
+            plain?.fill(0);
           }
-          const w = keyring.wrap(plain, t.aad(r.id, r, context));
-          plain.fill(0);
-          await trx
+          // Preserve both parts of the cleanup key during rotation.
+          let update = trx
             .withSchema("capybara")
             .updateTable(t.table)
             .set({ [t.dataColumn]: w.data, [t.keyColumn]: w.masterKeyId })
-            .where(t.idColumn, "=", r.id)
-            .execute();
+            .where(t.idColumn, "=", r.id);
+          if (escrow) update = update.where("digest", "=", r.digest);
+          await update.execute();
         }
         return rows.length;
       });

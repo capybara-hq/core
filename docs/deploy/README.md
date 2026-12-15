@@ -833,7 +833,38 @@ COMMIT;
 
 ### Org purge and account erasure
 
-Migration 0282 reserves storage for cloud device cleanup. Cloud activation remains disabled.
+Cloud activation remains disabled. Before enabling isolated cloud providers, verify independent
+create receipts, delayed-send fencing, endpoint pinning and exclusive ownership for every adapter.
+Use separate migration and runtime roles. Check schema and global default privileges for the owner,
+current relation grants and inherited memberships. Only the owner and kernel runtime may have
+cleanup storage access. The off dialect sends no scope settings, so any extra grant is unsafe.
+A role check failure must be resolved before staging. Do not bypass it by granting a worker ownership.
+
+The deletion dialog shows the number of unconfirmed resources. Confirm again if the set changes.
+Account erasure leaves unresolved personal-device work inside the org after retirement and the
+existing device checks. Org erasure waits out the recovery hold and locks the tombstone. It can
+then transfer the original resource to deployment cleanup. A confirmed stop and exclusive ownership
+are required before erasure can delete the resource and its filesystem. Ordinary stops never delete.
+
+An org credential for an identified resource may remain sealed solely for cleanup for up to seven
+days or 20 consecutive failed attempts, whichever comes first. A failed attempt backs off for one
+minute initially and doubles up to six hours. The original cutoff survives takeover. Platform keys
+belong to the deployment. Keep old E2B keys valid at the provider until dependent work drains.
+Revoking a key early can push that work to abandonment. Cloud resources that cannot be stopped
+within the cap are abandoned. Undeleted resources may retain content and incur charges.
+
+An unknown ID with an org credential is abandoned after the bounded terminal lookup pass.
+Deployment credentials permit read-only lookup until the same recovery cap. In **Admin → Audit**,
+a super admin can inspect abandoned unresolved candidates for 30 days. Each entry contains the
+allocation UUID, provider, deployment, engine, generation, role and original creation time.
+The UUID can correlate with an external provider. Check ownership in the provider console before
+manual cleanup. A copied marker cannot prove ownership. No action is available from this list.
+
+Monitor `capybara.device.cleanup_registry` (bytes including indexes), `capybara.device.cloud_erasure`
+(counts by outcome), `capybara.device.erasure_staging_rounds` (staging rounds per org erasure job)
+and `capybara.device.cleanup_attempts` (overdue and late callbacks).
+A deployment wakeup carries no tenant or resource identifier. The worker also scans for overdue
+work every minute, even while new org erasures are paused.
 The spent-digest registry has no TTL. It grows by one entry per distinct registered identity
 for the deployment lifetime. Budget 48 bytes of payload per entry (a 16-byte key version
 and a 32-byte digest), plus PostgreSQL row and index overhead. Monitor aggregate size and

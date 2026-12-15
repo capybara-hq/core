@@ -72,6 +72,15 @@ describe("audit action labels", () => {
     expect(auditActionScope("extension_point.availability_set")).toBe("both");
     const org = auditActionAreas("org");
     const platform = auditActionAreas("platform");
+    const devices = (log: typeof org) =>
+      log.find((area) => area.area === "device")?.actions.map((item) => item.action);
+    for (const action of ["device.cloud_erasure", "device.cloud_erasure_abandonment"]) {
+      expect(auditActionScope(action)).toBe("platform");
+      expect(devices(platform)).toContain(action);
+      expect(devices(org)).not.toContain(action);
+    }
+    expect(devices(platform)).not.toContain("device.created");
+    expect(devices(org)).toContain("device.created");
     const areas = (l: typeof org) => l.map((a) => a.area);
     // platform-only areas are not offered on an org's log, org-only ones not on the platform's
     expect(areas(org)).not.toContain("marketplace");

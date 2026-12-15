@@ -1,6 +1,6 @@
-import { Controller, Get, Inject } from "@nestjs/common";
-import type { z } from "zod";
-import { SuperAdmin } from "../identity/principal.js";
+import { Controller, Get, Header, Inject } from "@nestjs/common";
+import { z } from "zod";
+import { SessionOnly, SuperAdmin } from "../identity/principal.js";
 import { createZodDto } from "../infra/validation/create-zod-dto.js";
 import { ZQuery } from "../infra/validation/zod-params.js";
 import { CurrentOrg, OrgAction, type OrgContext } from "../orgs/org.guard.js";
@@ -12,6 +12,10 @@ import {
 } from "./audit.schemas.js";
 import { type AuditActors, AuditLogService, type AuditPage } from "./audit-log.service.js";
 
+class OrphanQueryDto extends createZodDto(
+  z.object({ page: z.coerce.number().int().min(1).max(1000000).default(1) }),
+  "OrphanQuery",
+) {}
 class AuditListQueryDto extends createZodDto(AuditListQuery, "AuditListQuery") {}
 class OrgAuditListQueryDto extends createZodDto(OrgAuditListQuery, "OrgAuditListQuery") {}
 class AuditActorsQueryDto extends createZodDto(AuditActorsQuery, "AuditActorsQuery") {}
@@ -27,6 +31,13 @@ class OrgAuditActorsQueryDto extends createZodDto(OrgAuditActorsQuery, "OrgAudit
 @SuperAdmin()
 export class AdminAuditController {
   constructor(@Inject(AuditLogService) private readonly audit: AuditLogService) {}
+
+  @Get("orphan-candidates")
+  @SessionOnly()
+  @Header("Cache-Control", "private, no-store")
+  orphanCandidates(@ZQuery(OrphanQueryDto) query: OrphanQueryDto) {
+    return this.audit.orphanCandidates(query.page);
+  }
 
   @Get()
   list(@ZQuery(AuditListQueryDto) q: z.infer<typeof AuditListQuery>): Promise<AuditPage> {

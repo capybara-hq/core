@@ -25,9 +25,15 @@ import {
   networkAllowanceView,
   OrgUpdateBody,
 } from "./orgs.schemas.js";
-import { type Org, OrgsService } from "./orgs.service.js";
+import { type DeletionPreview, type Org, OrgsService } from "./orgs.service.js";
 import type { OrgRole } from "./roles.js";
 
+const OrgDeletionBody = createZodDto(
+  z
+    .object({ count: z.number().int().nonnegative(), revision: z.string().regex(/^[a-f0-9]{64}$/) })
+    .optional(),
+  "OrgDeletionBody",
+);
 const CreateSchema = z.object({
   name: z.string().min(1).max(100),
   slug: z.string().min(1).max(40).optional(),
@@ -96,16 +102,24 @@ export class OrgsController {
     return { org: await this.orgs.update(org.orgId, body, p.account, patTokenId(p)) };
   }
 
+  @Get(":orgId/deletion-preview")
+  @SessionOnly()
+  @OrgAction("org.delete")
+  deletionPreview(@CurrentOrg() org: OrgContext): Promise<DeletionPreview> {
+    return this.orgs.deletionPreview(org.orgId);
+  }
+
   @Delete(":orgId")
   @SessionOnly()
   @OrgAction("org.delete")
   @HttpCode(204)
   async remove(
+    @ZBody(OrgDeletionBody) preview: DeletionPreview | undefined,
     @CurrentPrincipal() principal: Principal,
     @CurrentOrg() org: OrgContext,
   ): Promise<void> {
     const p = requireUser(principal);
-    await this.orgs.softDelete(org.orgId, p.account, patTokenId(p));
+    await this.orgs.softDelete(org.orgId, p.account, patTokenId(p), preview);
   }
 
   @Post(":orgId/transfer")
