@@ -63,7 +63,7 @@
           "op": "create",
           "args": {
             "limits": { "cpu": 1, "memoryMb": 512, "diskMb": 1024, "maxCommandSeconds": 30 },
-            "rules": { "writeRoots": ["/workspace"], "privateHosts": [], "publicNetwork": "open" }
+            "rules": { "writeRoots": [], "privateHosts": [], "publicNetwork": "open" }
           }
         }
       }
@@ -89,7 +89,7 @@
         "body": {
           "op": "resume",
           "args": {
-            "rules": { "writeRoots": ["/workspace"], "privateHosts": [], "publicNetwork": "open" }
+            "rules": { "writeRoots": [], "privateHosts": [], "publicNetwork": "open" }
           }
         }
       }
@@ -483,7 +483,7 @@
         "deadlineMs": 10000,
         "body": {
           "op": "service.ensure",
-          "rules": { "writeRoots": ["/workspace"], "privateHosts": [], "publicNetwork": "open" },
+          "rules": { "writeRoots": [], "privateHosts": [], "publicNetwork": "open" },
           "spec": {
             "name": "demo.echo",
             "entry": "main.js",
@@ -491,7 +491,7 @@
             "files": { "main.js": "b2sK" },
             "env": { "LANG": "C.UTF-8" }
           },
-          "filesDigest": "files7"
+          "filesDigest": "sha256:0ab7c8622b2f97623f605e4312bed49b95f756606f07466f71dc53e181704b79"
         }
       }
     },
@@ -506,7 +506,7 @@
           "startedAt": "2033-05-18T03:33:05.000Z",
           "stateDir": "/state",
           "codeDir": "/code",
-          "filesDigest": "files7"
+          "filesDigest": "sha256:0ab7c8622b2f97623f605e4312bed49b95f756606f07466f71dc53e181704b79"
         }
       }
     }
@@ -522,9 +522,9 @@
         "deadlineMs": 10000,
         "body": {
           "op": "service.ensure",
-          "rules": { "writeRoots": ["/workspace"], "privateHosts": [], "publicNetwork": "open" },
+          "rules": { "writeRoots": [], "privateHosts": [], "publicNetwork": "open" },
           "spec": { "name": "local-agents.agents", "entry": "main.js", "args": [] },
-          "filesDigest": "files8",
+          "filesDigest": "sha256:0ab7c8622b2f97623f605e4312bed49b95f756606f07466f71dc53e181704b79",
           "host": true,
           "placement": { "placementId": "p7", "generation": 7 }
         }
@@ -541,7 +541,7 @@
           "startedAt": "2033-05-18T03:33:05.000Z",
           "stateDir": "/state8",
           "codeDir": "/code8",
-          "filesDigest": "files8"
+          "filesDigest": "sha256:0ab7c8622b2f97623f605e4312bed49b95f756606f07466f71dc53e181704b79"
         }
       }
     }
@@ -557,7 +557,7 @@
         "deadlineMs": 10000,
         "body": {
           "op": "service.ensure",
-          "rules": { "writeRoots": ["/workspace"], "privateHosts": [], "publicNetwork": "open" },
+          "rules": { "writeRoots": [], "privateHosts": [], "publicNetwork": "open" },
           "spec": { "name": "demo.echo" },
           "ifRunning": true
         }
@@ -574,7 +574,7 @@
           "startedAt": "2033-05-18T03:33:05.000Z",
           "stateDir": "/state",
           "codeDir": "/code",
-          "filesDigest": "files7"
+          "filesDigest": "sha256:0ab7c8622b2f97623f605e4312bed49b95f756606f07466f71dc53e181704b79"
         }
       }
     }
