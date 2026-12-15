@@ -42,6 +42,7 @@ import { ExtensionRevisionGrants } from "../../src/extensions/revision-grants.js
 import { ReplicaStatusStore, replicaReportId } from "../../src/extensions/sources.js";
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { prepareKernelDatabase } from "../../src/kernel.js";
+import { KernelLifecycle } from "../../src/lifecycle/kernel-lifecycle.js";
 import { createLogger } from "../../src/log.js";
 import { untilAborted } from "../../src/until-aborted.js";
 import { pluginTgz } from "../helpers/plugin-packages.js";
@@ -278,6 +279,8 @@ it("serves warm policy requests through real child processes across an install b
     ids.set(app, index);
     return app;
   };
+  const beginJoin = gate();
+  let joiningApp: Promise<App> | undefined;
   await prepareKernelDatabase(config.db);
   const cli = await openExtensionCli(config, log);
   const store = cli.app.get(InstallAttempts);
@@ -582,6 +585,23 @@ it("serves warm policy requests through real child processes across an install b
         );
         return publish(...args);
       });
+    // All replicas share the driver's event loop. Building Nest and registering routes
+    // can stall a serving replica's 200 ms capacity read, unlike a separate process.
+    // Prepare only that wiring before baseline. Keep the whole kernel start sequence,
+    // including replica registration and lane warming, under the replacement load.
+    const wired = gate();
+    const bootstrap = KernelLifecycle.prototype.onApplicationBootstrap;
+    vi.spyOn(KernelLifecycle.prototype, "onApplicationBootstrap").mockImplementationOnce(
+      async function (this: KernelLifecycle) {
+        wired.open();
+        await beginJoin.promise;
+        return bootstrap.call(this);
+      },
+    );
+    const replacement = start(2);
+    joiningApp = replacement;
+    await Promise.race([wired.promise, replacement]);
+    expect(apps).toHaveLength(2);
     const report = await runRollingLoad({
       targetVersion: "4.0.0",
       rate: 40,
@@ -639,7 +659,8 @@ it("serves warm policy requests through real child processes across an install b
             return read(...args);
           });
         try {
-          await start(2);
+          beginJoin.open();
+          await replacement;
           expect(checks).toBeGreaterThanOrEqual(2);
         } finally {
           grant.mockRestore();
@@ -732,6 +753,8 @@ it("serves warm policy requests through real child processes across an install b
     finishLookup.open();
     release.open();
     releaseReceipts.open();
+    beginJoin.open();
+    await joiningApp?.catch(() => undefined);
     await Promise.allSettled(apps.map((app) => closeKernelApp(app)));
     await cli.close();
     await raw.destroy();
