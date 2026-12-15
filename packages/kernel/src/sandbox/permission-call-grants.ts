@@ -322,7 +322,7 @@ export class PermissionCallGrants {
   /**
    * The person's approval of a directory crossing on a device with an owner (device model
    * simplification design, §5.2): each approved directory becomes the conversation tree's
-   * directory for 24 h ({@link ConversationDirectories.grantLocked}: audited, the root epoch
+   * directory until revoked ({@link ConversationDirectories.grantLocked}: audited, the root epoch
    * bumped), not a grant of the one call, so later calls of the tree writing there need no ask.
    * False, with nothing written, when the candidate is no such crossing (a host, an escalation, a
    * device without an owner): the caller issues the per-call grant. The caller holds the root

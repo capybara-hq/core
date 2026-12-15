@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { validateSandboxPathShape } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
-import { sql } from "kysely";
+
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { assertDeviceAvailable } from "../devices/withdrawal-fence.js";
 import { ApiError } from "../errors.js";
@@ -12,47 +12,40 @@ import { Transactional } from "../infra/database/transactional.decorator.js";
 import { PermissionAuthorityEpochStore } from "./permission-authority-epochs.js";
 import { assertAuthorityWriteHeld } from "./permission-authority-lock.js";
 
-/** How long an approved directory stays writable for its conversation (spec §5.2: like `/add-dir`). */
-export const CONVERSATION_DIRECTORY_TTL_HOURS = 24;
-
 /** A live approved directory of a conversation tree on a device. */
 export interface ConversationDirectory {
   id: string;
   path: string;
-  expiresAt: Date;
 }
 
 /**
  * The live approved directories of the conversation tree rooted at `rootConversationId` on
- * `deviceId` (not revoked, not expired at `now`): the one read of these rows, by the owner rules
+ * `deviceId` (not revoked): the one read of these rows, by the owner rules
  * (`OperationRulesService`).
  */
 export async function liveConversationDirectories(
   db: KernelSchemaDb,
-  input: { orgId: string; rootConversationId: string; deviceId: string; now: Date },
+  input: { orgId: string; rootConversationId: string; deviceId: string },
 ): Promise<ConversationDirectory[]> {
   const rows = await db
     .selectFrom("conversation_device_directories")
-    .select(["id", "path", "expires_at"])
+    .select(["id", "path"])
     .where("org_id", "=", input.orgId)
     .where("root_conversation_id", "=", input.rootConversationId)
     .where("device_id", "=", input.deviceId)
     .where("revoked_at", "is", null)
-    .where("expires_at", ">", input.now)
-    .$narrowType<{ expires_at: Date }>()
     .orderBy("path")
     .execute();
   return rows.map((r) => ({
     id: r.id,
     path: r.path,
-    expiresAt: r.expires_at,
   }));
 }
 
 /**
  * The directories a conversation may write on a device with an owner beyond its project, approved
  * in the conversation (device model simplification design, §5.2 "Extra writable directory"): valid
- * for that conversation tree only, for {@link CONVERSATION_DIRECTORY_TTL_HOURS} hours, never a
+ * for that conversation tree only, until revoked, never a
  * project and never remembered on the device. A grant bumps the tree's root authority epoch in the
  * same transaction, so admissions and pending asks of that tree see it at once; the
  * owner rules read the rows under the same locks ({@link liveConversationDirectories}).
@@ -66,8 +59,8 @@ export class ConversationDirectories {
   ) {}
 
   /**
-   * Grants `path` to the tree rooted at `rootConversationId` on `deviceId` until 24 h from now
-   * (an existing live row of the same path is renewed), audits `device.directory_granted` and
+   * Grants `path` to the tree rooted at `rootConversationId` on `deviceId`
+   * (an existing live row of the same path keeps its id), audits `device.directory_granted` and
    * bumps the root epoch. The caller holds the root write lock of the subject. `grantedBy` is the
    * person who decided: only the device's owner, whom the ask was addressed to (anything else is
    * refused, so no other account's id is ever stored on the owner's rows).
@@ -97,7 +90,6 @@ export class ConversationDirectories {
       .executeTakeFirst();
     if (!owner || owner.owner_account_id !== input.grantedBy)
       throw new ApiError("forbidden", "Only the device's owner approves a directory on it");
-    const expires = sql<Date>`now() + make_interval(hours => ${CONVERSATION_DIRECTORY_TTL_HOURS})`;
     const row = await t
       .insertInto("conversation_device_directories")
       .values({
@@ -108,7 +100,6 @@ export class ConversationDirectories {
         path,
         approval_id: input.approvalId,
         granted_by: input.grantedBy,
-        expires_at: expires,
       })
       .onConflict((oc) =>
         oc
@@ -117,11 +108,9 @@ export class ConversationDirectories {
           .doUpdateSet({
             approval_id: input.approvalId,
             granted_by: input.grantedBy,
-            expires_at: expires,
           }),
       )
-      .returning(["id", "path", "expires_at"])
-      .$narrowType<{ expires_at: Date }>()
+      .returning(["id", "path"])
       .executeTakeFirstOrThrow();
     await audit(t, {
       actorAccountId: input.grantedBy,
@@ -134,12 +123,11 @@ export class ConversationDirectories {
         conversationId: rootConversationId,
         path,
         lifetime: "conversation",
-        expiresAt: row.expires_at,
         ...(input.approvalId !== null && { approvalId: input.approvalId }),
       },
     });
     await this.bumpRoot(subject);
-    return { id: row.id, path: row.path, expiresAt: row.expires_at };
+    return { id: row.id, path: row.path };
   }
 
   private async bumpRoot(subject: {

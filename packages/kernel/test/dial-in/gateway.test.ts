@@ -1401,7 +1401,7 @@ describe("protocol 9 admission", () => {
       f.cleanup();
     }
   });
-  it("binds grant timing to a matching pong while forwarding stops independently", async () => {
+  it("binds network lease timing to a matching pong while forwarding stops independently", async () => {
     const f = await fixture();
     try {
       const c = await f.dial(body, false);
@@ -1415,15 +1415,10 @@ describe("protocol 9 admission", () => {
         ),
       ).rejects.toThrow(/connection changed/);
       const ping = new Promise<Buffer>((resolve) => c.ws.once("ping", resolve));
-      const deadline = {
-        lineageId: "grant",
-        revision: 2,
-        expiresAt: Date.now() + 25000,
-        remainingMs: 26000,
-      };
+      const expiresAt = Date.now() + 25000;
       const reply = relay.request(
         f.deviceId,
-        { op: "exec", args: { deadline } },
+        { op: "service.network", expiresAt },
         { timeoutMs: 9000, expectedConnectionId: String(ready.connectionId) },
       );
       const token = await ping;
@@ -1439,7 +1434,7 @@ describe("protocol 9 admission", () => {
           throw new Error("Unexpected stop response");
         }),
         reply.then(() => {
-          throw new Error("Unexpected exec response");
+          throw new Error("Unexpected network response");
         }),
       ]);
       expect(kill.body).toMatchObject({ op: "kill" });
@@ -1453,12 +1448,10 @@ describe("protocol 9 admission", () => {
         }),
       ]);
       expect(token.toString()).toBe(
-        `cp9:${createHash("sha256").update(String(req.id)).digest("hex")}`,
+        `cp10:${createHash("sha256").update(String(req.id)).digest("hex")}`,
       );
       expect(req.transportBoundMs).toBe(5000);
-      expect(
-        (req.body as { args: { deadline: typeof deadline } }).args.deadline.remainingMs,
-      ).toBeLessThanOrEqual(25000);
+      expect(req.body).toEqual({ op: "service.network", expiresAt });
       c.ws.send(JSON.stringify({ type: "res", id: req.id, body: { ok: true } }));
       await expect(reply).resolves.toEqual({ ok: true });
     } finally {

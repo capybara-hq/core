@@ -585,7 +585,6 @@ describe("host device services", () => {
         instance_id: deviceId,
         required_scope: "{}",
         status: "running",
-        acked_revision: 1,
       })
       .execute();
     const recover = (outcome: string) =>
@@ -706,18 +705,32 @@ describe("host device services", () => {
         spec: "{}",
       })
       .execute();
+    const bindingId = randomUUID(),
+      modeId = randomUUID();
+    await db
+      .insertInto("device_person_modes")
+      .values({
+        ...owner,
+        conversation_id: conversationId,
+        id: modeId,
+        revision: 1,
+        agent: "claude",
+        mode: "manual",
+        root: "/work",
+        decision: "{}",
+      })
+      .execute();
     await db
       .insertInto("device_work_bindings")
       .values({
         ...binding,
-        id: randomUUID(),
+        id: bindingId,
         machine_id: machine.id,
         epoch: hostCeiling.epoch,
         service,
         instance_id: deviceId,
-        required_scope: "{}",
+        required_scope: JSON.stringify({ initiator: "person" }),
         status: "running",
-        acked_revision: 1,
       })
       .execute();
     await db
@@ -743,6 +756,18 @@ describe("host device services", () => {
     await expect(ask("bad", randomUUID())).rejects.toMatchObject({
       code: "conversation.request_closed",
     });
+    await expect(ask("unbound")).rejects.toThrow();
+    await db
+      .insertInto("device_work_dependencies")
+      .values({
+        org_id: orgId,
+        binding_id: bindingId,
+        authority_kind: "person-mode",
+        authority_id: modeId,
+        revision: 1,
+        required_scope: "{}",
+      })
+      .execute();
     await ask("one");
     await expect(
       decideAnswer(db, { ...who, accountId: ownerId }, "one", "yes", "web"),

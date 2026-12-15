@@ -51,7 +51,6 @@ export async function seedLoopbackProfile(
       conversation_id: who.conversationId,
       scope: JSON.stringify(scope),
       decision: "{}",
-      expires_at: new Date(Date.now() + 3600000),
     })
     .execute();
 }

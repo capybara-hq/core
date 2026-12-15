@@ -419,9 +419,21 @@ describe("kernel-schema.ts matches the migrated database", () => {
     expect(compareTables(declared, actual)).toEqual([]);
   });
 
-  it("declares every column with matching nullability", () => {
+  it("declares all current columns and identifies the exact pre-contract grant columns", () => {
     const { databaseOnly, problems } = compareColumns(declaredTables(), actual);
-    expect(databaseOnly).toEqual([]);
+    // D1 T12 removes these columns after old jobs and readers have drained.
+    expect(databaseOnly).toEqual([
+      "conversation_device_directories.expires_at",
+      "device_delegations.expires_at",
+      "device_delegations.reminded_revision",
+      "device_work_bindings.acked_revision",
+      "device_work_bindings.deadline",
+      "device_work_dependencies.expires_at",
+    ]);
+    for (const name of databaseOnly) {
+      const [table, column] = name.split(".");
+      expect(actual.get(table ?? "")?.get(column ?? "")?.nullable).toBe(true);
+    }
     expect(problems).toEqual([]);
     // Every declared column participates in the nullability comparison.
     expect(unclassified).toEqual([]);

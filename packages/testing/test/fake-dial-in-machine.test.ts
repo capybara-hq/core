@@ -131,7 +131,7 @@ it.each([true, false])(
     const machine = await FakeDialInMachine.connect({
       url,
       credential: "secret",
-      protocol: "capybara-device/9",
+      protocol: "capybara-device/10",
       hello: {},
       bootId,
       ...(ok && { settle: () => ({ proof: "sameBoot" as const, operationIds: ["old"] }) }),
@@ -151,7 +151,6 @@ it("matches host controls to the installed placement and echoes only application
     service = "local-agents.agents";
   const handle = fakeHostServiceHandler(device, "local-agents");
   const work = { service, placementId: "p", treeId: "tree" };
-  const deadline = { lineageId: "binding", revision: 2, expiresAt: 50000, remainingMs: 30000 };
   setFakeHostConsent(device, service, true);
   await handle({
     op: "service.ensure",
@@ -164,14 +163,9 @@ it("matches host controls to the installed placement and echoes only application
       op: "service.request",
       name: service,
       body: "AA==",
-      admission: { ...work, deadline },
+      admission: work,
     }),
   ).toEqual({ ok: true, result: { body: "AA==" } });
-  expect(await handle({ op: "refreshDeadline", args: { work, deadline } })).toEqual({
-    work,
-    lineageId: "binding",
-    revision: 2,
-  });
   expect(await handle({ op: "stopTree", args: work })).toEqual(work);
   expect(await handle({ op: "stopTree", args: { ...work, placementId: "future" } })).toMatchObject({
     error: { kind: "gone" },

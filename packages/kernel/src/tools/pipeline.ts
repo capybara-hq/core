@@ -4487,7 +4487,7 @@ export class ToolPipeline {
         ...(failPrivate && offer === PRIVATE_ASK_OFFER && { requireTaskGrant: true }),
       });
     } catch (error) {
-      // The delegation may expire or be revoked between planning and the transaction.
+      // The delegation may be revoked between planning and the transaction.
       if (
         failPrivate &&
         ctx.unattended &&

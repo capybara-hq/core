@@ -406,7 +406,7 @@ class DeviceConnection {
     });
   }
 
-  /** Detached v9 work is not a legacy admission gate. An unproven exit remains owed. */
+  /** Detached enrollment work is not a legacy admission gate. An unproven exit remains owed. */
   private async reconcileDebt(program: Extract<DialInMachineFrame, { type: "hello" }>["program"]) {
     const { debtOrigins, bootId, debtCommitment } = program;
     const cap = this.effectiveCap;
@@ -779,7 +779,7 @@ class DeviceConnection {
           frame.program.debtCommitment !== undefined ||
           frame.program.debtOrigins !== undefined
         ) {
-          throw new Error("Settlement requires protocol 9");
+          throw new Error("Settlement requires protocol 10");
         }
       } catch (e) {
         this.gw.log.warn("device sent an invalid hello", {
@@ -1331,7 +1331,7 @@ class DeviceConnection {
   }
 
   private probeKey(id: string): Buffer {
-    return Buffer.from(`cp9:${createHash("sha256").update(id, "utf8").digest("hex")}`, "ascii");
+    return Buffer.from(`cp10:${createHash("sha256").update(id, "utf8").digest("hex")}`, "ascii");
   }
 
   /** A delayed pong must never hold up the stop and cancellation lane. */
@@ -1341,7 +1341,8 @@ class DeviceConnection {
     const key = payload.toString("hex");
     const start = performance.now();
     const wall = Date.now();
-    const refuse = () => this.store({ id }, "Unable to establish a fresh device deadline; retry");
+    const refuse = () =>
+      this.store({ id }, "Unable to establish a fresh service network lease; retry");
     if (queuedAt === undefined || this.probes.size >= 32 || this.probes.has(key) || !this.serving) {
       void refuse();
       return;

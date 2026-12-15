@@ -530,7 +530,69 @@ export class DialInMachines {
       .where("m.org_id", "=", identity.orgId)
       .where("m.device_id", "=", identity.deviceId)
       .$if(!cleanup, (q) =>
-        q.where(sql<boolean>`jsonb_array_length(m.pending_ceiling_reductions) = 0`),
+        // Check committed debt at final dispatch on every replica, including the first request
+        // after takeover. Cleanup itself must still reach the original machine.
+        q.where(sql<boolean>`jsonb_array_length(m.pending_ceiling_reductions) = 0`).where((eb) =>
+          eb.and([
+            eb.not(
+              eb.exists(
+                eb
+                  .selectFrom("device_withdrawals as w")
+                  .select("w.id")
+                  .where("w.org_id", "=", identity.orgId)
+                  .where("w.state", "!=", "complete")
+                  .where((x) =>
+                    x.or([x("w.scope", "=", "org"), x("w.provider", "=", x.ref("e.provider"))]),
+                  ),
+              ),
+            ),
+            eb.not(
+              eb.exists(
+                eb
+                  .selectFrom("device_work_bindings as b")
+                  .select("b.id")
+                  .where("b.org_id", "=", identity.orgId)
+                  .where("b.device_id", "=", identity.deviceId)
+                  .where("b.status", "=", "stopping"),
+              ),
+            ),
+            eb.not(
+              eb.exists(
+                eb
+                  .selectFrom("device_host_services as h")
+                  .select("h.service")
+                  .where("h.org_id", "=", identity.orgId)
+                  .where("h.device_id", "=", identity.deviceId)
+                  .where("h.stop_owed_at", "is not", null),
+              ),
+            ),
+            eb.not(
+              eb.exists(
+                eb
+                  .selectFrom("device_private_hosts as p")
+                  .select("p.id")
+                  .where("p.org_id", "=", identity.orgId)
+                  .where("p.device_id", "=", identity.deviceId)
+                  .where("p.revoked_at", "is not", null)
+                  .where("p.kill_acked_at", "is", null),
+              ),
+            ),
+            eb.not(
+              eb.exists(
+                eb
+                  .selectFrom("sandbox_operation_intents as i")
+                  .select("i.operation_id")
+                  .where("i.org_id", "=", identity.orgId)
+                  .where("i.device_id", "=", identity.deviceId)
+                  .where("i.instance_machine_id", "=", identity.machineId)
+                  .where("i.state", "=", "revoked")
+                  .where("i.revoke_acknowledged", "=", false)
+                  .where("i.owner_acknowledged_uncertain", "=", false)
+                  .where("i.method", "in", ["exec", "background"]),
+              ),
+            ),
+          ]),
+        ),
       )
       .where("m.id", "=", identity.machineId)
       .where((eb) =>

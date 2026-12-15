@@ -69,7 +69,6 @@ export const DelegationInput = z
     conversationId: z.uuid().optional(),
     taskId: z.uuid().optional(),
     taskUpdatedAt: z.iso.datetime().optional(),
-    expiresAt: z.number().int().positive(),
     ...scopeFields.omit({ machineId: true, epoch: true, taskRevision: true }).shape,
   })
   .refine(

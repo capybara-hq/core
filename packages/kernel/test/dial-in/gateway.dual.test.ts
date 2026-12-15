@@ -250,6 +250,30 @@ describe("the dial-in channel across replicas (dual replica)", () => {
     expect(await onlineOnB(deviceId)).toBe(true);
   });
 
+  it("drains an offline stop before accepting new work after takeover", async () => {
+    const { deviceId, credential, machine: first } = await onA();
+    await first.close();
+    const id = randomUUID();
+    await sql`insert into capybara.device_work_bindings
+        (id,org_id,device_id,account_id,instance_id,machine_id,epoch,tag,required_scope,status)
+      select ${id},org_id,device_id,account_id,'test-instance',id,'test-epoch','test-tag','{}','stopping'
+        from capybara.device_machines where org_id=${orgId} and device_id=${deviceId} and revoked_at is null`.execute(
+      raw,
+    );
+    const second = await connect(1, credential, deviceId);
+    second.onRequest(() => "received");
+    expect(await requestOnB(deviceId, { op: "exec" })).toMatchObject({ ok: false });
+    expect(second.requests).toEqual([]);
+    const stop = { op: "kill", args: { tags: ["test-tag"] } };
+    expect(await requestOnB(deviceId, stop)).toMatchObject({ ok: true });
+    expect(await requestOnB(deviceId, { op: "exec" })).toMatchObject({ ok: false });
+    expect(second.requests).toEqual([stop]);
+    await sql`update capybara.device_work_bindings set status='stopped',stopped_at=now()
+      where org_id=${orgId} and id=${id}`.execute(raw);
+    expect(await requestOnB(deviceId, { op: "exec" })).toMatchObject({ ok: true });
+    expect(second.requests).toEqual([stop, { op: "exec" }]);
+  });
+
   it("fences an in-flight control after B takes over while A is still closing", async () => {
     const { deviceId, credential, machine: first } = await onA();
     const lease = await redis.get(deviceLeaseKey(deviceId));

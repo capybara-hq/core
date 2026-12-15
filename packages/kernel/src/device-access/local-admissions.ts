@@ -15,7 +15,6 @@ import { z } from "zod";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import {
   confirmTree,
-  installedTreeDeadline,
   reserveTree,
   sealPlacement,
   stopTreeBinding,
@@ -31,6 +30,7 @@ import { PermissionAuthorityLock } from "../sandbox/permission-authority-lock.js
 import {
   closed,
   closeTreeRequests,
+  currentTreeAuthority,
   currentTurn,
   LOCAL_SERVICE,
   type LocalOwner,
@@ -493,7 +493,7 @@ export class LocalAdmissions {
         !origin ||
         payload?.text !== req.text ||
         (req.op === "send" && payload.interrupt !== req.interrupt) ||
-        (b?.deadline
+        (b && scope?.initiator === "agent"
           ? origin.bindingId !== b.id || origin.revision !== b.revision
           : !person || origin.modeId !== person.id)
       )
@@ -574,8 +574,8 @@ export class LocalAdmissions {
         if (!retry) throw reject();
       }
     }
-    const { bindingId, deadline } = b
-      ? { bindingId: b.id, deadline: await installedTreeDeadline(this.db, key) }
+    const { bindingId } = b
+      ? { bindingId: b.id }
       : await reserveTree(this.db, this.outbox, {
           ...key,
           instanceId,
@@ -595,7 +595,6 @@ export class LocalAdmissions {
       root,
       cwd: root,
       action,
-      ...(deadline && { deadline }),
     });
     await audit(this.db, {
       orgId,
@@ -612,15 +611,18 @@ export class LocalAdmissions {
     if (!p) return;
     const a = p.admission;
     const b = await this.db
-      .selectFrom("device_work_bindings")
+      .selectFrom("device_work_bindings as b")
       .selectAll()
       .where("org_id", "=", w.orgId)
       .where("id", "=", p.bindingId)
       .where("status", "=", a.action.kind === "launch" ? "dispatching" : "running")
       .where("revision", "=", p.revision)
-      .where((eb) =>
-        eb.or([eb("deadline", "is", null), eb("deadline", ">", sql<Date>`clock_timestamp()`)]),
-      )
+      .where("device_id", "=", w.deviceId)
+      .where("account_id", "=", w.accountId)
+      .where("conversation_id", "=", a.conversationId)
+      .where("placement_id", "=", placementId)
+      .where("tree_id", "=", a.treeId)
+      .where(currentTreeAuthority)
       .forShare()
       .executeTakeFirst();
     if (!b) throw reject();
@@ -639,7 +641,7 @@ export class LocalAdmissions {
     )
       throw reject();
     if (
-      !b.deadline &&
+      (b.required_scope as { initiator: string }).initiator === "person" &&
       !(await this.db
         .selectFrom("device_person_modes as m")
         .innerJoin("device_work_dependencies as d", "d.authority_id", "m.id")

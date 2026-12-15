@@ -20,6 +20,7 @@ import { sql } from "kysely";
 import type { ExternalRef } from "../../db/kernel-schema.js";
 import {
   closed,
+  currentTreeAuthority,
   currentTurn,
   decideAnswer,
   mirrorDecision,
@@ -853,14 +854,13 @@ export class ExternalConversationsService {
       )
         throw closed();
       const active = await this.db
-        .selectFrom("device_work_bindings")
+        .selectFrom("device_work_bindings as b")
         .select([
           "id",
           "status",
-          "deadline",
-          "acked_revision",
           "revision",
-          sql<boolean>`deadline <= clock_timestamp()`.as("expired"),
+          currentTreeAuthority.as("authorized"),
+          sql<string>`b.required_scope->>'initiator'`.as("initiator"),
         ])
         .where("org_id", "=", orgId)
         .where("device_id", "=", live.device_id)
@@ -869,13 +869,9 @@ export class ExternalConversationsService {
         .where("service", "=", "local-agents.agents")
         .where("status", "!=", "stopped")
         .executeTakeFirst();
-      if (
-        active &&
-        (active.status === "stopping" ||
-          (active.deadline && (active.expired || active.acked_revision !== active.revision)))
-      )
-        throw closed();
-      if (active?.deadline) localAuthority = { bindingId: active.id, revision: active.revision };
+      if (active && (active.status !== "running" || !active.authorized)) throw closed();
+      if (active?.initiator === "agent")
+        localAuthority = { bindingId: active.id, revision: active.revision };
       else {
         const person = await this.db
           .selectFrom("device_person_modes")

@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
 import type { z } from "zod";
@@ -10,16 +11,11 @@ import { Transactional } from "../infra/database/transactional.decorator.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
 import { PermissionCeilingWrites } from "../sandbox/permission-ceiling-writes.js";
 import { ServiceNetworks } from "../sandbox/service-networks.js";
-import { changeAuthority, scheduleGrant } from "./grant-lifecycle.js";
+import { changeAuthority } from "./grant-lifecycle.js";
 import { ownedConversation, ownedTask } from "./live-delegation.js";
 import { type DeviceOwner, requireEnrollment, staleDecision } from "./owner-consent.js";
 import { type DelegationInput, GrantScope } from "./owner-decisions.dto.js";
 import { OwnerLock } from "./owner-lock.js";
-
-function requireExpiry(expiry: Date | null): Date {
-  if (!expiry) throw staleDecision();
-  return expiry;
-}
 
 @Injectable()
 export class Delegations {
@@ -42,7 +38,7 @@ export class Delegations {
   async list(who: DeviceOwner) {
     await this.owners.lock(who);
     const rows = await this.rows(who)
-      .select(["id", "revision", "scope", "conversation_id", "task_id", "expires_at", "revoked_at"])
+      .select(["id", "revision", "scope", "conversation_id", "task_id", "revoked_at"])
       .distinctOn(["conversation_id", "task_id"])
       .orderBy("conversation_id")
       .orderBy("task_id")
@@ -52,17 +48,14 @@ export class Delegations {
       .orderBy("id", "desc")
       .execute();
     return {
-      delegations: rows
-        .filter((r) => !r.revoked_at || r.expires_at !== null)
-        .map((r) => ({
-          id: r.id,
-          revision: r.revision,
-          scope: r.scope,
-          conversationId: r.conversation_id,
-          taskId: r.task_id,
-          expiresAt: requireExpiry(r.expires_at).getTime(),
-          revokedAt: r.revoked_at,
-        })),
+      delegations: rows.map((r) => ({
+        id: r.id,
+        revision: r.revision,
+        scope: r.scope,
+        conversationId: r.conversation_id,
+        taskId: r.task_id,
+        revokedAt: r.revoked_at,
+      })),
     };
   }
   @Transactional()
@@ -74,7 +67,6 @@ export class Delegations {
       conversationId,
       taskUpdatedAt,
       expectedRevision,
-      expiresAt,
       kinds,
       directories,
       hosts,
@@ -118,7 +110,7 @@ export class Delegations {
     )
       throw staleDecision();
     const prior = await this.rows(who)
-      .select(["id", "revision", "revoked_at", "expires_at", "scope"])
+      .select(["id", "revision", "revoked_at", "scope"])
       .where(taskId ? "task_id" : "conversation_id", "=", taskId ?? conversationId ?? "")
       .orderBy("revision", "desc")
       .orderBy(sql`revoked_at IS NULL`, "desc")
@@ -131,22 +123,20 @@ export class Delegations {
     const { now } = await this.db.db
       .selectNoFrom(sql<Date>`clock_timestamp()`.as("now"))
       .executeTakeFirstOrThrow();
-    if (expiresAt <= now.getTime() || expiresAt - now.getTime() > (taskId ? 30 : 1) * 86400000)
-      throw new ApiError("validation_failed", "Choose a future expiry within the grant limit.");
+
     const previous = GrantScope.safeParse(prior?.scope);
     const continuous =
       previous.success &&
       previous.data.machineId === machineId &&
       previous.data.epoch === ceiling.epoch &&
       previous.data.taskRevision === scope.taskRevision;
-    const active =
-      prior && !prior.revoked_at && requireExpiry(prior.expires_at) > now && continuous;
+    const active = prior && !prior.revoked_at && continuous;
+    if (active && isDeepStrictEqual(previous.data, scope))
+      return {
+        delegation: { id: prior.id, revision: prior.revision, scope, taskId, conversationId },
+      };
     if (prior && !prior.revoked_at && !active)
-      await this.retire(
-        who,
-        prior.id,
-        requireExpiry(prior.expires_at) <= now ? "expired" : "authority_changed",
-      );
+      await this.retire(who, prior.id, "authority_changed");
     const id = active ? prior.id : randomUUID(),
       revision = expectedRevision + 1;
     const detail = {
@@ -157,14 +147,12 @@ export class Delegations {
       taskId,
       revision,
       scope,
-      expiresAt,
       source: "session",
     };
     const values = {
       scope: JSON.stringify(scope),
       revision,
       starts_at: now,
-      expires_at: new Date(expiresAt),
       decision: JSON.stringify(detail),
     };
     if (active)
@@ -192,7 +180,6 @@ export class Delegations {
       id,
       scope,
       revision,
-      expiresAt: values.expires_at,
       ...(taskId ? { taskId } : { conversationId: conversationId ?? "" }),
     };
     if (active) {
@@ -207,16 +194,16 @@ export class Delegations {
       );
       await this.networks.invalidate(orgId, deviceId);
     }
-    await scheduleGrant(this.outbox, next);
+
     await this.ceilings.publishLocked({ orgId, deviceId }, "device", false);
     await audit(this.db.db, {
       orgId,
       actorAccountId: accountId,
-      action: active ? "device.delegation_renewed" : "device.delegation_granted",
+      action: active ? "device.delegation_updated" : "device.delegation_granted",
       target: id,
       detail,
     });
-    return { delegation: { id, revision, scope, expiresAt, taskId, conversationId } };
+    return { delegation: { id, revision, scope, taskId, conversationId } };
   }
   @Transactional()
   async revoke(who: DeviceOwner, id: string, expectedRevision: number) {
@@ -256,7 +243,7 @@ export class Delegations {
   private async retire({ orgId, accountId, deviceId }: DeviceOwner, id: string, reason: string) {
     await this.db
       .updateTable("device_delegations")
-      // A delayed renewal must fail against the last live revision after a withdrawal.
+      // A delayed update must fail against the last live revision after a withdrawal.
       // Expiry inside grant() already advances the revision on the new lineage.
       .set({
         revoked_at: sql`clock_timestamp()`,

@@ -544,7 +544,7 @@ export const CommandAskSchema = z
     workingRoot: z.string().max(4096).optional(),
     /**
      * A directory crossing: how long the approval makes the proposed directory writable.
-     * `conversation`: the conversation tree, 24 h (a person's approval on a device with an owner;
+     * `conversation`: the conversation tree until revoked (a person's approval on a device with an owner;
      * the card reads "Allow writing in {path} for this conversation?"); `call`: this one call (a
      * per-call grant). Absent: no directory crossing.
      */

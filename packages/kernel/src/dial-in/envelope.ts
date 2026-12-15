@@ -1,7 +1,5 @@
 import {
   type DialInKernelFrame,
-  deadlineBudgetMs,
-  parseDeadline,
   parseHostServiceStop,
   SERVICE_NETWORK_MAX_LEASE_MS,
 } from "@capybara-hq/plugin-sdk";
@@ -222,15 +220,7 @@ export type RequestFrame = Extract<DialInKernelFrame, { type: "req" }>;
 
 /** Only inspect protocol controls, never an application payload nested under body. */
 export function timedBody(body: unknown): boolean {
-  if (!isRecord(body)) return false;
-  if (body.op === "service.network" || body.op === "refreshDeadline") return true;
-  if (body.op === "service.request")
-    return isRecord(body.admission) && body.admission.deadline !== undefined;
-  return (
-    (body.op === "exec" || body.op === "backgroundStart") &&
-    isRecord(body.args) &&
-    body.args.deadline !== undefined
-  );
+  return isRecord(body) && body.op === "service.network";
 }
 
 export function cleanupBody(body: unknown): boolean {
@@ -268,14 +258,5 @@ export function timedFrame(req: RequestFrame, queuedAt: number, now: number): Re
       throw new Error("Invalid service network lease");
     return { ...req, transportBoundMs };
   }
-  const key = body.op === "service.request" ? "admission" : "args";
-  const control = body[key];
-  if (!isRecord(control)) throw new Error("Missing deadline control");
-  const prior = parseDeadline(control.deadline);
-  const deadline = {
-    ...prior,
-    remainingMs: Math.min(prior.remainingMs - (now - queuedAt), prior.expiresAt - now),
-  };
-  deadlineBudgetMs(deadline, transportBoundMs, now);
-  return { ...req, transportBoundMs, body: { ...body, [key]: { ...control, deadline } } };
+  throw new Error("Only service network leases require timing");
 }
