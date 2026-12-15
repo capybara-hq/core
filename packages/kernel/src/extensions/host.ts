@@ -1144,7 +1144,7 @@ export class ExtensionHost {
   private readonly isolatedLanes = new WeakMap<ExtensionInstance, IsolatedLanes>();
   private readonly isolatedWarmChecks = new WeakMap<
     ExtensionInstance,
-    (orgId?: string) => Promise<boolean>
+    (orgId?: string, startup?: AbortSignal) => Promise<boolean>
   >();
   private readonly isolatedCutovers = new Map<string, IsolatedCutover>();
   private readonly withdrawnCutovers = new Map<string, ExtensionInstance>();
@@ -4256,7 +4256,7 @@ export class ExtensionHost {
     }
   }
 
-  private async prepareStorage(inst: ExtensionInstance, recover = false, stop?: AbortSignal) {
+  private async prepareStorage(inst: ExtensionInstance, recover = false, startup?: AbortSignal) {
     const gate = this.storageGates.get(inst);
     if (!gate) return;
     const start = performance.now();
@@ -4267,16 +4267,16 @@ export class ExtensionHost {
       this.grantEpoch.start();
       await gate.verify(
         lanes,
-        async () => {
+        async (signal) => {
           await this.grantEpoch.ensureFresh();
-          return check(undefined);
+          return check(undefined, startup ? signal : undefined);
         },
         this.reloadSetupTimeoutMs(),
         // abort-any(rare): one per local storage verification
         AbortSignal.any([
           this.abort.signal,
           this.stopStorageProbes.signal,
-          ...(stop ? [stop] : []),
+          ...(startup ? [startup] : []),
         ]),
       );
       if (!gate.ready() || this.closed || this.stopping)
@@ -5191,7 +5191,7 @@ export class ExtensionHost {
     let active: ExtensionInstance | undefined;
     let startLease: (() => Promise<void>) | undefined;
     let lanes: IsolatedLanes | undefined;
-    let warmCheck: ((orgId?: string) => Promise<boolean>) | undefined;
+    let warmCheck: ((orgId?: string, startup?: AbortSignal) => Promise<boolean>) | undefined;
     const authority = spec.isolated ? new AbortController() : undefined;
     const storageGate =
       authority && spec.manifest.provides.includes(OBJECT_STORE_EXTENSION_POINT)
@@ -5273,9 +5273,20 @@ export class ExtensionHost {
             });
           return orgId === undefined ? read() : withOrgScope(orgId, read);
         };
-        const checkWarmGrant = async (orgId?: string): Promise<boolean> => {
+        const checkWarmGrant = async (orgId?: string, startup?: AbortSignal): Promise<boolean> => {
           const epoch = this.grantEpoch.fresh();
           if (authority.signal.aborted || this.closed || epoch === undefined) return false;
+          if (startup && storageGate && orgId === undefined) {
+            // A sibling publishing its status can advance the deployment epoch while
+            // the already published store is being checked before serving. Only a
+            // fresh, stable read of the same live store can confirm the new epoch.
+            const live = () => current() && !this.stopping && !startup.aborted;
+            if (!live() || !(await checkGrant()) || !live()) return false;
+            const observed = this.grantEpoch.fresh();
+            if (observed === undefined) return false;
+            if (observed === epoch) return true;
+            return (await checkGrant()) && live() && this.grantEpoch.fresh() === observed;
+          }
           return (
             (await (stage && !active
               ? orgId === undefined
