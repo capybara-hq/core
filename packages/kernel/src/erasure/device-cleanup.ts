@@ -203,6 +203,25 @@ export class AccountDeviceCleanup {
     }
     const proof = await this.verifyDevice(orgId, device);
     if (!proof.done) return proof;
+    // Unresolved requests must first be fenced and detached by the recovery
+    // owner. Only discard terminal rows whose original allocation is retired.
+    const owed = await sql`SELECT FROM capybara.device_create_intents i
+      JOIN capybara.device_provider_allocations a ON a.org_id=i.org_id AND a.allocation_id=i.source_id
+      WHERE i.org_id=${orgId} AND a.device_id=${device.id}
+        AND (i.phase IN ('pending','identified') OR a.state <> 'retired') LIMIT 1`.execute(
+      this.db.db,
+    );
+    if (owed.rows.length) return blocked("device-destruction-unverified");
+    const released = await sql`WITH page AS (
+      SELECT i.ctid FROM capybara.device_create_intents i
+      JOIN capybara.device_provider_allocations a ON a.org_id=i.org_id AND a.allocation_id=i.source_id
+      WHERE i.org_id=${orgId} AND a.device_id=${device.id} AND a.state='retired'
+        AND i.phase NOT IN ('pending','identified')
+      ORDER BY i.allocation_id LIMIT ${PURGE_BATCH_SIZE} FOR UPDATE OF i)
+      DELETE FROM capybara.device_create_intents i USING page WHERE i.ctid=page.ctid`.execute(
+      this.db.db,
+    );
+    if (Number(released.numAffectedRows)) return { done: false };
     if (
       await discardJournalBatch(
         this.db.db,

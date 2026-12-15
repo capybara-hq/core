@@ -2920,6 +2920,17 @@ export interface KernelDatabase {
   device_person_modes: DevicePersonModesTable;
   device_withdrawals: DeviceWithdrawalsTable;
   device_work_bindings: DeviceWorkBindingsTable;
+  device_cleanup_routes: DeviceCleanupRoutesTable;
+  device_cleanup_credentials: DeviceCleanupCredentialsTable;
+  device_create_intents: DeviceCreateIntentsTable;
+  device_erasure_passes: DeviceErasurePassesTable;
+  device_cleanup_digest_keys: DeviceCleanupDigestKeysTable;
+  device_cleanup_digests: DeviceCleanupDigestsTable;
+  device_cleanup_resources: DeviceCleanupResourcesTable;
+  device_cleanup_recovery: DeviceCleanupRecoveryTable;
+  device_cleanup_lookups: DeviceCleanupLookupsTable;
+  device_orphan_expiry: DeviceOrphanExpiryTable;
+  device_orphan_records: DeviceOrphanRecordsTable;
   device_provider_allocations: DeviceProviderAllocationsTable;
   device_provider_stop_evidence: DeviceProviderStopEvidenceTable;
   device_enrollment_debts: DeviceEnrollmentDebtsTable;
@@ -3797,6 +3808,109 @@ export interface DeviceHostDecisionsTable {
   created_at: Ts;
   closed_at: TsNullable;
   dispatched_at: TsNullable;
+}
+
+type CleanupOrigin = "org" | "platform" | "keyless";
+type CleanupCounter = ColumnType<string, number | string | undefined, number | string>;
+type CleanupFence = ColumnType<string, number | string, never>;
+
+interface CleanupEngine {
+  provider: "device-docker" | "device-e2b";
+  engine_id: string;
+  deployment_id: string;
+}
+
+export interface DeviceCleanupRoutesTable extends CleanupEngine {
+  route_version: string;
+  endpoint_digest: Buffer;
+  credential_origin: CleanupOrigin;
+}
+
+export interface DeviceCleanupDigestKeysTable {
+  version_id: string;
+  master_key_id: string;
+  ciphertext: Buffer;
+}
+
+export interface DeviceCleanupCredentialsTable extends DeviceCleanupDigestKeysTable {
+  route_version: string;
+  credential_origin: Generated<"platform">;
+}
+
+export interface DeviceOrphanExpiryTable {
+  allocation_id: string;
+  abandoned_at: Ts;
+}
+
+export interface DeviceOrphanRecordsTable extends CleanupEngine {
+  allocation_id: string;
+  instance_generation: string;
+  resource_role: "instance" | "workspace" | "skills" | "services" | "network";
+  created_at: Date;
+}
+
+export interface DeviceCreateIntentsTable extends DeviceOrphanRecordsTable {
+  org_id: string;
+  source_id: NullableText;
+  parent_fs_allocation_id: NullableText;
+  fence: CleanupFence;
+  route_version: string;
+  credential_origin: CleanupOrigin;
+  org_key_owner: NullableText;
+  org_version: NullableText;
+  org_ciphertext: Buffer | null;
+  platform_version: NullableText;
+  request_digest: Buffer;
+  dispatch_lease: string;
+  dispatch_until: Date;
+  dispatched_at: TsNullable;
+  engine_resource_id: NullableText;
+  phase: Generated<
+    "pending" | "identified" | "no_effect" | "transferred" | "deleted" | "abandoned_unresolved"
+  >;
+  claim_generation: CleanupCounter;
+  claim_until: TsNullable;
+  retry_at: Ts;
+}
+
+export interface DeviceErasurePassesTable {
+  org_id: string;
+  started_at: Ts;
+  deadline_at: Ts;
+  phase: Generated<"lookup" | "staging" | "cleanup" | "complete">;
+  owner_generation: CleanupCounter;
+}
+
+export interface DeviceCleanupDigestsTable {
+  key_version: string;
+  digest: Buffer;
+}
+
+export interface DeviceCleanupResourcesTable extends DeviceCleanupDigestsTable, CleanupEngine {
+  engine_resource_id: string;
+}
+
+interface CleanupAttempt extends DeviceCleanupDigestsTable {
+  route_version: string;
+  platform_version: NullableText;
+  fence: CleanupFence;
+  staged_at: Ts;
+  failures: Generated<number>;
+  retry_at: Ts;
+  claim_generation: CleanupCounter;
+  claim_until: TsNullable;
+}
+
+export interface DeviceCleanupRecoveryTable extends CleanupAttempt {
+  credential_origin: CleanupOrigin;
+  master_key_id: NullableText;
+  ciphertext: Buffer | null;
+  phase: Generated<"stop" | "stopped_verified" | "deleting">;
+}
+
+export interface DeviceCleanupLookupsTable extends CleanupAttempt, DeviceOrphanRecordsTable {
+  credential_origin: "platform" | "keyless";
+  phase: Generated<"lookup">;
 }
 
 export interface DeviceProviderAllocationsTable {

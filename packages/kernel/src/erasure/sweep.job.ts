@@ -26,6 +26,9 @@ export class ErasureSweep {
 
   @LockedCron("*/5 * * * *", { name: "data-erasure-sweep" })
   async run() {
+    // This privacy deadline also applies while new erasure work is paused.
+    // org-filter: deployment-wide candidate expiry cascades to the seven-field record.
+    await asPlatform("expire abandoned device candidates", () => this.expireCandidates());
     const settings = this.config.get().retention;
     if (!settings.erasureEnabled || !settings.destructiveEnabled) return;
     // org-filter: deployment-wide lookup of old tombstones and due erasure requests.
@@ -86,6 +89,24 @@ export class ErasureSweep {
     const request = await this.requests.claim(id, generation);
     if (request && request.stage !== "done")
       await this.requests.advance(request, request.stage, request.blocked_reason, new Date());
+  }
+
+  @Transactional()
+  private async expireCandidates() {
+    await this.db
+      .deleteFrom("device_orphan_expiry")
+      .where("allocation_id", "in", (query) =>
+        query
+          .selectFrom("device_orphan_expiry")
+          .select("allocation_id")
+          .where("abandoned_at", "<=", sql<Date>`statement_timestamp() - interval '720 hours'`)
+          .orderBy("abandoned_at")
+          .orderBy("allocation_id")
+          .limit(PAGE)
+          .forUpdate()
+          .skipLocked(),
+      )
+      .execute();
   }
 
   @Transactional()
