@@ -618,6 +618,18 @@ export class ServiceSupervisor {
     return !failed;
   }
 
+  private discardDispatchForHostStop() {
+    // The caller already owns host cleanup. Do not start the disconnect fallback again.
+    if (this.discardDispatch()) return;
+    try {
+      (this.o.warn ?? console.warn)(
+        "Cannot invalidate the service dispatch generation. Host service cleanup is in progress.",
+      );
+    } catch {
+      // A diagnostic must never prevent withdrawal.
+    }
+  }
+
   private readonly invalidateDispatch = () => {
     if (!this.discardDispatch()) {
       // The regular host stop records tree exits. A socket close alone is no proof.
@@ -1207,7 +1219,7 @@ export class ServiceSupervisor {
     }
   }
   async stopHosts(signal: AbortSignal) {
-    this.discardDispatch();
+    this.discardDispatchForHostStop();
     for (const { ctl, host } of this.startCtl.values()) if (host) ctl.abort();
     await Promise.allSettled([...this.starting.values()]);
     const results = await Promise.allSettled(
@@ -1312,7 +1324,7 @@ export class ServiceSupervisor {
    * suspension, a new generation or a machine stop never ends them (local agents spec, call 5).
    */
   async stopAll(opts: { includeHost: boolean; signal?: AbortSignal }): Promise<void> {
-    if (opts.includeHost) this.discardDispatch();
+    if (opts.includeHost) this.discardDispatchForHostStop();
     const signal = opts.signal ?? AbortSignal.timeout(30_000);
     for (const { ctl, host } of this.startCtl.values())
       if (opts.includeHost || !host) ctl.abort(new Error("Device services were stopped"));
