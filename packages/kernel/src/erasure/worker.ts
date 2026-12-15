@@ -2,8 +2,10 @@ import { Inject, Injectable, Module } from "@nestjs/common";
 import { z } from "zod";
 import { ConversationsModule } from "../conversations/conversations.module.js";
 import { DevicesModule } from "../devices/devices.module.js";
+import { DeviceCleanupAllowance } from "../extensions/isolated/lanes.js";
 import { BlobObjectsModule } from "../files/blob-objects.js";
 import { BlobSweepModule } from "../files/blob-sweep.job.js";
+import { SuperAdminLockModule } from "../identity/super-admin.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { asPlatform, withOrgScope } from "../infra/database/org-scope.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
@@ -12,6 +14,12 @@ import { OrgLockModule } from "../orgs/org-lock.js";
 import { RetentionReportObligationsModule } from "../retention/report-obligations.js";
 import { StorageModule } from "../storage/storage.module.js";
 import { AccountErasure } from "./account-worker.js";
+import { CloudKeys } from "./cloud-keys.js";
+import { CloudAbandonment } from "./cloud-outcomes.js";
+import { CloudErasureHost, CloudRecovery } from "./cloud-recovery.js";
+import { CloudSchedule } from "./cloud-schedule.js";
+import { CloudStaging } from "./cloud-staging.js";
+import { CloudSweep } from "./cloud-sweep.js";
 import { AccountDeviceCleanup } from "./device-cleanup.js";
 import { ErasureModule } from "./erasure.module.js";
 import { parseErasureGeneration } from "./jobs.js";
@@ -22,6 +30,7 @@ import { ErasureRequests } from "./requests.js";
 export class ErasureWorker {
   constructor(
     @Inject(KernelConfigService) private readonly config: KernelConfigService,
+    @Inject(CloudSweep) readonly cloud: Pick<CloudSweep, "run">,
     @Inject(ErasureRequests) private readonly requests: ErasureRequests,
     @Inject(TransactionHost) readonly txHost: TransactionHost,
     @Inject(OrgErasure) private readonly orgs: OrgErasure,
@@ -67,6 +76,7 @@ export class ErasureWorker {
 @Module({
   imports: [
     ErasureModule,
+    SuperAdminLockModule,
     DevicesModule,
     ConversationsModule,
     BlobObjectsModule,
@@ -75,7 +85,20 @@ export class ErasureWorker {
     OrgLockModule,
     StorageModule,
   ],
-  providers: [ErasureWorker, OrgErasure, AccountErasure, AccountDeviceCleanup],
-  exports: [ErasureWorker],
+  providers: [
+    CloudStaging,
+    DeviceCleanupAllowance,
+    CloudKeys,
+    CloudSchedule,
+    CloudRecovery,
+    CloudErasureHost,
+    CloudSweep,
+    CloudAbandonment,
+    ErasureWorker,
+    OrgErasure,
+    AccountErasure,
+    AccountDeviceCleanup,
+  ],
+  exports: [ErasureWorker, DeviceCleanupAllowance],
 })
 export class ErasureWorkerModule {}

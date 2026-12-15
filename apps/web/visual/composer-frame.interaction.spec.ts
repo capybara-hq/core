@@ -111,3 +111,37 @@ test("390: send is 6 from the pill's end and bottom edges", async ({ page }) => 
     .evaluate((el) => getComputedStyle(el).backgroundColor);
   expect(ground).toBe("rgba(0, 0, 0, 0)");
 });
+
+for (const width of [390, 720, 1280]) {
+  test(`effort belongs to the model at ${width}`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await openInteractive(page, "/dev/ui/reference/composer");
+    const b = block(
+      page,
+      width === 390 ? "compact-place" : width === 720 ? "place-medium" : "place",
+    );
+    const mode = b.locator('[data-part="mode-button"]');
+    if (width === 390) {
+      const options = b.locator('[data-part="composer-options"]');
+      await expect(options.locator('[data-part="options-effort"]')).toBeVisible();
+      await options.click();
+      const sheet = page.getByRole("dialog").filter({ has: page.locator('[data-group="effort"]') });
+      await expect(sheet.locator('[data-group="effort"]')).toBeVisible();
+      await expect(sheet.locator('[data-group="permission"]')).toHaveCount(0);
+    } else {
+      const model = b.locator('[data-part="composer-pickers"] button');
+      expect((await box(model)).right).toBeLessThanOrEqual((await box(mode)).left);
+      await model.click();
+      await expect(
+        page.locator('[role="menu"] [data-part="menu-segments"]:visible').first(),
+      ).toBeVisible();
+    }
+    await page.keyboard.press("Escape");
+    await mode.click();
+    const menu = page
+      .locator('[role="menu"]:visible')
+      .filter({ has: page.locator('[data-part="menu-item"]') });
+    await expect(menu.first()).toBeVisible();
+    await expect(menu.locator('[data-part="menu-segments"]')).toHaveCount(0);
+  });
+}

@@ -532,9 +532,9 @@ describe("the conversation page (ConversationPage)", () => {
     // an ongoing conversation's menu says the pick applies from the next message
     expect(await screen.findByText(en.chat.nextMessage)).toBeTruthy();
     await user.click(await screen.findByRole("menuitemradio", { name: /Fake 2/ }));
-    // the effort lives in the mode menu (its button names it); picking keeps the menu open
+    // the effort lives in the model menu (its button names it); picking keeps the menu open
     await user.click(
-      await screen.findByRole("button", { name: new RegExp(`: ${en.chat.pickEffort} Low$`) }),
+      await screen.findByRole("button", { name: `${en.chat.pickModel}: Fake 2 Low` }),
     );
     await user.click(await screen.findByRole("menuitemradio", { name: "High" }));
     await user.keyboard("{Escape}");
@@ -1048,10 +1048,10 @@ describe("the conversation page (ConversationPage)", () => {
     expect(screen.queryByRole("button", { name: new RegExp(`${en.chat.pickEffort}`) })).toBeNull();
     await user.click(model);
     await user.click(await screen.findByRole("menuitemradio", { name: /Fake 2/ }));
-    // fake-2 does: the model · effort chip, and the effort segments in the mode menu
-    await screen.findByRole("button", { name: `${en.chat.pickModel}: Fake 2 · Low` });
+    // fake-2 does: the model · effort chip, and the effort segments in the model menu
+    await screen.findByRole("button", { name: `${en.chat.pickModel}: Fake 2 Low` });
     await user.click(
-      await screen.findByRole("button", { name: new RegExp(`: ${en.chat.pickEffort} Low$`) }),
+      await screen.findByRole("button", { name: `${en.chat.pickModel}: Fake 2 Low` }),
     );
     await user.click(await screen.findByRole("menuitemradio", { name: "High" }));
     await user.keyboard("{Escape}");

@@ -10,6 +10,7 @@ import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
 import { GrantRepair } from "../../src/devices/grant-repair.js";
 import { GrantWorker } from "../../src/devices/grant-worker.js";
+import { ErasureWorkerModule } from "../../src/erasure/worker.js";
 import { DeviceCleanupAllowance } from "../../src/extensions/isolated/lanes.js";
 import { currentScope } from "../../src/infra/database/org-scope.js";
 import { LockService } from "../../src/infra/lock/lock.service.js";
@@ -153,6 +154,8 @@ describe("output-cleanup", () => {
     expect(imports(["api", "gateway"])).not.toContain(WorkerModule);
     expect(imports(["worker"])).toContain(WorkerModule);
     expect(WorkerModule.forRoot(config(["worker"])).imports).toContain(MaintenanceModule);
+    expect(Reflect.getMetadata("exports", ErasureWorkerModule)).toContain(DeviceCleanupAllowance);
+    expect(Reflect.getMetadata("providers", ErasureWorkerModule)).toContain(DeviceCleanupAllowance);
     expect(
       (Reflect.getMetadata("providers", MaintenanceModule) as { provide: unknown }[]).map(
         (p) => p.provide ?? p,
@@ -160,7 +163,6 @@ describe("output-cleanup", () => {
     ).toEqual([
       GrantRepair,
       GrantWorker,
-      DeviceCleanupAllowance,
       DeviceStopHost,
       ProviderEmergencyStop,
       SandboxOperationReconcileJob,
@@ -299,7 +301,10 @@ describe("MaintenanceProcessor (the one consumer)", () => {
         retryHostIntent: async (d) => void calls.push(["device-host-intent", d, currentScope()]),
       },
       { run: async (workId, jobId) => void calls.push(["retention", workId, jobId]) },
-      { run: async (requestId, jobId) => void calls.push(["data-erasure", requestId, jobId]) },
+      {
+        cloud: { run: async () => void calls.push(["cloud-recovery"]) },
+        run: async (requestId, jobId) => void calls.push(["data-erasure", requestId, jobId]),
+      },
       {
         writeFetchSummaries: async (runId) =>
           void calls.push(["git-fetch-audit", runId, currentScope()]),
@@ -321,6 +326,7 @@ describe("MaintenanceProcessor (the one consumer)", () => {
     );
     const job = (name: string, data: unknown) => ({ name, data, id: `${name}-1` }) as never;
     await processor.process(job("retention-batch", { workId: "row" }));
+    await processor.process(job("device-erasure-due", {}));
     await processor.process(job("data-erasure", { requestId: "erasure" }));
     await processor.process(job("wait-timeout", wait), "tok");
     await processor.process(job("sandbox-destroy-for", { deviceIds: ["c1"] }));
@@ -396,6 +402,7 @@ describe("MaintenanceProcessor (the one consumer)", () => {
     }
     expect(calls).toEqual([
       ["retention", "row", "retention-batch-1"],
+      ["cloud-recovery"],
       ["data-erasure", "erasure", "data-erasure-1"],
       ["wait", wait, "tok"],
       ["sandbox", "c1"],

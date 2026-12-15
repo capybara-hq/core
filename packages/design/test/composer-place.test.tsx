@@ -83,11 +83,6 @@ const mode: ModeMenuProps = {
     },
   ],
   onPickMode: vi.fn(),
-  effort: {
-    label: "思考档位",
-    items: [{ id: "high", label: "高", checked: true }],
-    onPick: vi.fn(),
-  },
 };
 
 function props(over: Partial<ComposerBoxProps> = {}): ComposerBoxProps {
@@ -112,7 +107,7 @@ function props(over: Partial<ComposerBoxProps> = {}): ComposerBoxProps {
         onPick: vi.fn(),
       },
       effort: {
-        label: "思考档位",
+        label: "思考程度",
         value: "高",
         groups: [{ items: [{ id: "high", label: "高", checked: true }] }],
         onPick: vi.fn(),
@@ -192,7 +187,7 @@ describe("the top strip", () => {
 });
 
 describe("the control row with the top strip", () => {
-  it("puts ＋ and the mode on the left, the model · effort before the meter and send", () => {
+  it("orders model, meter, mode and send", () => {
     wrap(<ComposerBox {...props({ context: { pct: 40, over: false } })} />);
     const bar = document.querySelector('[data-part="composer-bar"]') as HTMLElement;
     // the old control-row device picker is gone: the strip holds the device
@@ -201,7 +196,7 @@ describe("the control row with the top strip", () => {
       .filter((b) => !b.closest('[data-part="composer-options"]'))
       .filter((b) => b.getAttribute("data-part") !== "composer-options")
       .map((b) => b.getAttribute("aria-label"));
-    expect(shown).toEqual(["权限: 帮我批准: 思考档位 高", "切换模型: opus 5.5 · 高"]);
+    expect(shown).toEqual(["切换模型: opus 5.5 高", "权限: 帮我批准"]);
     // the frame's line: + first (the text box), then the row, then the meter and send
     const box = document.querySelector('[data-part="composer-box"]') as HTMLElement;
     const attach = within(box).getByRole("button", { name: "添加附件" });
@@ -210,8 +205,9 @@ describe("the control row with the top strip", () => {
     const mode = within(bar).getByRole("button", { name: /^权限/ });
     const model = within(bar).getByRole("button", { name: /^切换模型/ });
     expect(attach.compareDocumentPosition(meter) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(meter.compareDocumentPosition(send) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(mode.compareDocumentPosition(model) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(attach.compareDocumentPosition(send) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(model.compareDocumentPosition(meter) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(meter.compareDocumentPosition(mode) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   it("names the mode in its tooltip, so the icon alone on medium still says it", () => {
@@ -227,30 +223,30 @@ describe("the control row with the top strip", () => {
     const bar = document.querySelector('[data-part="composer-bar"]') as HTMLElement;
     expect(within(bar).getByRole("button", { name: /旧设备选择/ })).toBeTruthy();
     expect(screen.getByRole("button", { name: /^权限/ }).getAttribute("title")).toBe(
-      "审查模型替你批准。",
+      "帮我批准: 审查模型替你批准。",
     );
   });
 
-  it("hands the settings chip only the model when the mode menu has the effort", async () => {
+  it("hands the settings chip both model and effort", async () => {
     const user = userEvent.setup();
     wrap(<ComposerBox {...props()} />);
     const chip = document.querySelector('[data-part="composer-options"]') as HTMLElement;
-    expect(chip.closest('[data-part="composer-settings"]')).not.toBeNull();
-    expect(chip.querySelector('[data-part="options-effort"]')).toBeNull();
+    expect(chip.closest('[data-part="composer-bar"]')).not.toBeNull();
+    expect(chip.querySelector('[data-part="options-effort"]')).not.toBeNull();
     expect(chip.querySelector('[data-part="options-device"]')).toBeNull();
     await user.click(chip);
     const sheet = screen.getByRole("dialog", { name: "会话选项" });
     const groups = [...sheet.querySelectorAll('[data-part="options-group"]')].map((g) =>
       g.getAttribute("data-group"),
     );
-    expect(groups).toEqual(["model"]);
+    expect(groups).toEqual(["model", "effort"]);
   });
 });
 
 describe("the medium and compact forms", () => {
   it("hides the mode's label from 600 to 840 and in the forced medium form", () => {
     expect(css).toMatch(
-      /@media \(min-width: 600px\) and \(max-width: 840px\) \{\s*\.cb-composer\[data-place="true"\] \.cb-composer-mode \.cb-picker-value \{\s*display: none;/,
+      /@media \(min-width: 600px\) and \(max-width: 840px\) \{\s*\.cb-composer-mode \.cb-picker-value \{\s*display: none;/,
     );
     wrap(<ComposerBox {...props({ referenceForm: "medium" })} />);
     const frame = document.querySelector('[data-part="composer"]') as HTMLElement;
@@ -347,32 +343,61 @@ describe("review fixes", () => {
   });
 
   it("keeps the agent picker off the strip's row in the touch form", () => {
+    expect(css).toMatch(/\.cb-composer-bar > \.cb-picker\.cb-btn \{\s*grid-row: 7;/);
     expect(css).toMatch(
-      /\.cb-composer\[data-place="true"\] \.cb-composer-bar > \.cb-picker\.cb-btn \{\s*grid-row: 7;/,
-    );
-    expect(css).toMatch(
-      /\.cb-composer-settings > \.cb-composer-options\.cb-btn \{[^}]*max-width: 11em;/,
+      /\.cb-composer-bar > \.cb-composer-options\.cb-btn \{[^}]*max-width: 14em;/,
     );
   });
 
-  it("keeps the effort in the compact mode menu", async () => {
+  it("keeps the effort out of the compact mode menu", async () => {
     vi.stubGlobal("matchMedia", matchMediaFor(390).matchMedia);
     const user = userEvent.setup();
     wrap(<ComposerBox {...props()} />);
     const button = screen.getByRole("button", { name: /^权限/ });
-    expect(button.getAttribute("aria-label")).toBe("权限: 帮我批准: 思考档位 高");
+    expect(button.getAttribute("aria-label")).toBe("权限: 帮我批准");
     await user.click(button);
     const menu = screen.getByRole("menu");
     expect(menu.getAttribute("data-compact-sheet")).toBe("true");
-    expect(within(menu).getByRole("group", { name: "思考档位" })).toBeTruthy();
+    expect(within(menu).queryByRole("group", { name: "思考程度" })).toBeNull();
   });
 
-  it("keeps the effort in the mode menu from 600 up", async () => {
+  it("moves between declared effort segments by keyboard without closing the model menu", async () => {
+    const user = userEvent.setup();
+    const box = props();
+    const onPick = vi.fn();
+    box.pickers.effort = {
+      label: "思考程度",
+      value: "低",
+      onPick,
+      groups: [
+        {
+          items: [
+            { id: "low", label: "低", checked: true },
+            { id: "high", label: "高" },
+          ],
+        },
+      ],
+    };
+    wrap(<ComposerBox {...box} />);
+    const model = screen.getByRole("button", { name: "切换模型: opus 5.5 低" });
+    await user.click(model);
+    const group = screen.getByRole("group", { name: "思考程度" });
+    const choices = within(group).getAllByRole("menuitemradio");
+    expect(choices.map((el) => el.textContent)).toEqual(["低", "高"]);
+    choices[0]?.focus();
+    await user.keyboard("{ArrowRight}{Enter}");
+    expect(onPick).toHaveBeenCalledWith("high");
+    expect(screen.getByRole("menu")).toBeTruthy();
+    await user.keyboard("{Escape}");
+    expect(document.activeElement).toBe(model);
+  });
+
+  it("keeps the effort in the model menu from 600 up", async () => {
     vi.stubGlobal("matchMedia", matchMediaFor(1000).matchMedia);
     const user = userEvent.setup();
     wrap(<ComposerBox {...props()} />);
-    await user.click(screen.getByRole("button", { name: /^权限/ }));
-    expect(within(screen.getByRole("menu")).getByRole("group", { name: "思考档位" })).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: /^切换模型/ }));
+    expect(within(screen.getByRole("menu")).getByRole("group", { name: "思考程度" })).toBeTruthy();
   });
 
   it("joins both locked hints in the static chip's tooltip", () => {
@@ -432,7 +457,7 @@ describe("review fixes", () => {
     expect(hint.textContent).toBe("不能换设备; 不能换项目");
   });
 
-  it("keeps the effort in the mode menu on a touch device at 800", async () => {
+  it("keeps the effort in the model menu on a touch device at 800", async () => {
     const sized = matchMediaFor(800).matchMedia;
     vi.stubGlobal("matchMedia", (q: string) =>
       q === "(pointer: coarse)" || q === "(any-pointer: coarse)"
@@ -441,8 +466,8 @@ describe("review fixes", () => {
     );
     const user = userEvent.setup();
     wrap(<ComposerBox {...props()} />);
-    await user.click(screen.getByRole("button", { name: /^权限/ }));
-    expect(within(screen.getByRole("menu")).getByRole("group", { name: "思考档位" })).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: /^切换模型/ }));
+    expect(within(screen.getByRole("menu")).getByRole("group", { name: "思考程度" })).toBeTruthy();
   });
 
   it("keeps the project heading and its notice while the projects load", async () => {
@@ -523,7 +548,7 @@ describe("the place tray and the even inset", () => {
       padding: "0",
       "border-radius": "0",
       background: "transparent",
-      margin: "0 0 var(--cb-space-2)",
+      margin: "0 var(--cb-space-1) var(--cb-space-2) 0",
     });
   });
 
@@ -699,7 +724,7 @@ describe("the place tray and the even inset", () => {
     // the touch form keeps the chip row's own gap for a bare frame too
     expect(
       decl('.cb-composer[data-frame="bare"] > .cb-composer-place', MOBILE_SIZE_QUERY).margin,
-    ).toBe("0 0 var(--cb-space-2)");
+    ).toBe("0 var(--cb-space-1) var(--cb-space-2) 0");
   });
 
   it("keeps a locked value with a warning muted, with no hover pill", () => {

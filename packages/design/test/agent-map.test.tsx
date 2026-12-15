@@ -45,40 +45,125 @@ const rule = (selector: string) => {
   return css.slice(css.indexOf("{", at), css.indexOf("}", at));
 };
 
+const rowOf = (id: string) => nodes().find((n) => n.dataset.id === id) as HTMLElement;
+const part = (el: Element, name: string) =>
+  el.querySelector(`[data-part="${name}"]`)?.textContent ?? null;
+
 describe("AgentMapTree (§6.16.28)", () => {
-  it("every node has the same height and one meta line; the model only where it differs from the root's", () => {
+  it("lists the root, then the sub-agents nested under their parent, newest first", () => {
     wrap(<AgentMapTree root={root} background={[]} onOpen={() => {}} now={NOW} />);
-    const all = nodes();
-    expect(all).toHaveLength(7);
-    for (const n of all) {
-      const metas = n.querySelectorAll('[data-part="agent-node-meta"]');
-      expect(metas).toHaveLength(1);
-      expect(metas[0]?.textContent).toMatch(/^(\w+ 5\.5 · )?(\d+ 分 )?[\d.]+ 秒 · [\d.]+k tokens$/);
-    }
-    const metaOf = (id: string) =>
-      all.find((n) => n.dataset.id === id)?.querySelector('[data-part="agent-node-meta"]')
-        ?.textContent;
-    // the root keeps its model; a sub-agent on the root's model shows time and tokens only
-    expect(metaOf("am_root")).toBe("opus 5.5 · 42 分 18 秒 · 392.7k tokens");
-    expect(metaOf("am_sales")).toBe("12 分 04 秒 · 188.2k tokens");
-    expect(metaOf("am_appendix")).toMatch(/^haiku 5\.5 · /);
-    expect(metaOf("am_review")).toMatch(/^sonnet 5\.5 · /);
-    // Equal height: one compact row (row.roomy) for every node, both lines one line.
-    expect(rule(".cb-amap-node")).toMatch(/height: var\(--cb-row-roomy\);/);
-    expect(rule(".cb-amap-node")).toMatch(/width: 336px;/);
-    expect(rule(".cb-amap-node-name")).toMatch(/white-space: nowrap;/);
-    expect(rule(".cb-amap-node-name")).toMatch(/text-overflow: ellipsis;/);
-    expect(rule(".cb-amap-node-meta")).toMatch(/white-space: nowrap;/);
-    // The model gives way first: time and tokens never take the ellipsis.
-    const meta = all[0]?.querySelector('[data-part="agent-node-meta"]') as HTMLElement;
-    expect(meta.querySelector(".cb-amap-node-model")?.textContent).toMatch(/^\w+ 5\.5$/);
-    expect(meta.querySelector(".cb-amap-node-cost")?.textContent).toMatch(/^ · .+ tokens$/);
-    expect(rule(".cb-amap-node-model")).toMatch(/text-overflow: ellipsis;/);
-    expect(rule(".cb-amap-node-cost")).toMatch(/flex: none;/);
-    // The full text on hover.
-    expect(all[0]?.getAttribute("title")).toBe(
-      "整理季度经营报告\nopus 5.5 · 42 分 18 秒 · 392.7k tokens",
+    expect(nodes().map((n) => n.dataset.id)).toEqual([
+      "am_root",
+      // the root's children, newest dispatched first; am_invoice's child right under it
+      "am_appendix",
+      "am_chart",
+      "am_summary",
+      "am_invoice",
+      "am_review",
+      "am_sales",
+    ]);
+    const depth = (id: string) => rowOf(id).dataset.depth;
+    expect(depth("am_root")).toBe("0");
+    expect(depth("am_invoice")).toBe("1");
+    expect(depth("am_review")).toBe("2");
+    // the child sits inside its parent's item, in a nested list
+    const item = rowOf("am_invoice").closest("li") as HTMLElement;
+    expect(item.querySelector(':scope > ul [data-id="am_review"]')).toBeTruthy();
+    // a list, not a canvas of columns
+    expect(document.querySelector("[data-columns]")).toBeNull();
+    expect(document.querySelector('[data-part="agent-map"] ul')).toBeTruthy();
+  });
+
+  it("a sub-agent row has the name and time on line 1, the action and tokens on line 2", () => {
+    wrap(<AgentMapTree root={root} background={[]} onOpen={() => {}} now={NOW} />);
+    const invoiceRow = rowOf("am_invoice");
+    expect(part(invoiceRow, "agent-node-name")).toBe("核对供应商发票与付款记录");
+    expect(part(invoiceRow, "agent-node-time")).toBe("16 分 25 秒");
+    expect(part(invoiceRow, "agent-node-action")).toBe("Bash 运行核对脚本");
+    expect(part(invoiceRow, "agent-node-tokens")).toBe("266.5k tokens");
+    // a finished agent has no action line text
+    expect(part(rowOf("am_sales"), "agent-node-action")).toBeNull();
+    expect(part(rowOf("am_sales"), "agent-node-tokens")).toBe("188.2k tokens");
+    // the chevron marks a row that opens
+    expect(invoiceRow.querySelector(".cb-amap-row-chevron")).toBeTruthy();
+    // name and action ellipsize; time and tokens stay whole
+    expect(rule(".cb-amap-row-name")).toMatch(/text-overflow: ellipsis;/);
+    expect(rule(".cb-amap-row-action")).toMatch(/text-overflow: ellipsis;/);
+    expect(rule(".cb-amap-row-end")).toMatch(/white-space: nowrap;/);
+    expect(rule(".cb-amap-row-name")).toMatch(/font-weight: 500;/);
+  });
+
+  it("the model shows (before the action) only where it differs from the root's", () => {
+    wrap(<AgentMapTree root={root} background={[]} onOpen={() => {}} now={NOW} />);
+    expect(part(rowOf("am_invoice"), "agent-node-model")).toBeNull();
+    expect(part(rowOf("am_review"), "agent-node-model")).toBe("sonnet 5.5");
+    expect(part(rowOf("am_review"), "agent-node-meta")).toBe(
+      "sonnet 5.5 · Read out/invoice-diff.csv",
     );
+    expect(part(rowOf("am_appendix"), "agent-node-model")).toBe("haiku 5.5");
+    // the root names its model in its own line
+    expect(part(rowOf("am_root"), "agent-node-model")).toBeNull();
+  });
+
+  it("the root row is the title (600) and 'main agent · model · context tokens', not a button", async () => {
+    const onOpen = vi.fn();
+    wrap(
+      <AgentMapTree root={root} background={[]} selectedId="am_root" onOpen={onOpen} now={NOW} />,
+    );
+    const r = rowOf("am_root");
+    expect(r.tagName).not.toBe("BUTTON");
+    expect(r.dataset.root).toBe("true");
+    expect(r.getAttribute("aria-current")).toBeNull();
+    expect(r.querySelector(".cb-amap-row-chevron")).toBeNull();
+    expect(part(r, "agent-node-name")).toBe("整理季度经营报告");
+    expect(part(r, "agent-node-meta")).toBe("主智能体 · opus 5.5 · 上下文 392.7k tokens");
+    expect(rule('.cb-amap-row[data-root="true"] .cb-amap-row-name')).toMatch(/font-weight: 600;/);
+    await userEvent.click(r);
+    expect(onOpen).not.toHaveBeenCalled();
+    // hover and the pointer belong to the buttons only
+    expect(css).toMatch(/\nbutton\.cb-amap-row:hover \{/);
+    expect(nodes().filter((n) => n.tagName === "BUTTON")).toHaveLength(6);
+    cleanup();
+    wrap(<AgentMapTree root={root} background={[]} onOpen={onOpen} now={NOW} />, "en");
+    expect(part(rowOf("am_root"), "agent-node-meta")).toBe(
+      "Main agent · opus 5.5 · Context 392.7k tokens",
+    );
+  });
+
+  it("a row is a button that calls onOpen with its id, by pointer and by keyboard", async () => {
+    const onOpen = vi.fn();
+    wrap(
+      <AgentMapTree
+        root={root}
+        background={[]}
+        selectedId={F.selected}
+        onOpen={onOpen}
+        now={NOW}
+      />,
+    );
+    await userEvent.click(rowOf("am_review"));
+    expect(onOpen).toHaveBeenCalledWith("am_review");
+    rowOf("am_invoice").focus();
+    await userEvent.keyboard("{Enter}");
+    expect(onOpen).toHaveBeenLastCalledWith("am_invoice");
+  });
+
+  it("the open node has the selected ground", () => {
+    wrap(
+      <AgentMapTree
+        root={root}
+        background={[]}
+        selectedId={F.selected}
+        onOpen={() => {}}
+        now={NOW}
+      />,
+    );
+    expect(
+      nodes()
+        .filter((n) => n.getAttribute("aria-current") === "true")
+        .map((n) => n.dataset.id),
+    ).toEqual(["am_invoice"]);
+    expect(rule('.cb-amap-row[aria-current="true"]')).toMatch(/background: var\(--cb-selected\);/);
   });
 
   it("status is a dot with an accessible label, no status word", async () => {
@@ -91,10 +176,9 @@ describe("AgentMapTree (§6.16.28)", () => {
       const visible = (n.textContent ?? "").trim();
       for (const w of words) expect(visible).not.toContain(w);
     }
-    const waiting = nodes().find((n) => n.textContent?.includes("起草管理层摘要"));
-    expect(waiting?.querySelector('[data-part="agent-dot"]')?.getAttribute("data-status")).toBe(
-      "waiting",
-    );
+    expect(
+      rowOf("am_summary").querySelector('[data-part="agent-dot"]')?.getAttribute("data-status"),
+    ).toBe("waiting");
     // The legend is a tooltip on the count line's trigger and names every colour once.
     expect(screen.queryByRole("list", { name: "图例" })).toBeNull();
     await userEvent.hover(screen.getByRole("button", { name: "图例" }));
@@ -119,143 +203,63 @@ describe("AgentMapTree (§6.16.28)", () => {
     );
     expect(css).not.toMatch(/--cb-ok/);
     wrap(<AgentMapTree root={root} background={[]} onOpen={() => {}} now={NOW} />);
-    const dotOf = (id: string) =>
-      nodes()
-        .find((n) => n.dataset.id === id)
-        ?.querySelector('[data-part="agent-dot"]');
-    expect(dotOf("am_chart")?.getAttribute("data-status")).toBe("aborted");
-    expect(dotOf("am_chart")?.getAttribute("aria-label")).toBe("已停止");
+    const dot = rowOf("am_chart").querySelector('[data-part="agent-dot"]');
+    expect(dot?.getAttribute("data-status")).toBe("aborted");
+    expect(dot?.getAttribute("aria-label")).toBe("已停止");
   });
 
   it('the header counts the sub-agents, the root not counted, and names no running count ("6 个智能体 · 点击查看详情")', () => {
-    // three of them run: the dots say it, the line does not
-    const two = root;
-    wrap(<AgentMapTree root={two} background={[]} onOpen={() => {}} now={NOW} />);
+    wrap(<AgentMapTree root={root} background={[]} onOpen={() => {}} now={NOW} />);
     expect(screen.getByText("6 个智能体 · 点击查看详情")).toBeTruthy();
     cleanup();
-    wrap(<AgentMapTree root={two} background={[]} onOpen={() => {}} now={NOW} />, "en");
+    wrap(<AgentMapTree root={root} background={[]} onOpen={() => {}} now={NOW} />, "en");
     expect(screen.getByText("6 agents · Click a node for details")).toBeTruthy();
     cleanup();
-    // one sub-agent: the chip's singular
     const one: AgentMapNode = { ...root, children: [{ ...(root.children[0] as AgentMapNode) }] };
     wrap(<AgentMapTree root={one} background={[]} onOpen={() => {}} now={NOW} />, "en");
     expect(screen.getByText("1 agent · Click a node for details")).toBeTruthy();
   });
 
-  it("background tasks render under the root column", () => {
+  it("background tasks render under the list", () => {
     wrap(<AgentMapTree root={root} background={background} onOpen={() => {}} now={NOW} />);
     const section = screen.getByRole("region", { name: "后台任务 · 2" });
     const rows = within(section).getAllByRole("listitem");
     expect(rows).toHaveLength(2);
-    expect(rows[0]?.textContent).toBe("Bash启动本地预览服务8 分 02 秒");
-    expect(rows[0]?.querySelector('[data-part="agent-dot"]')?.getAttribute("data-status")).toBe(
-      "running",
-    );
-    expect(rows[1]?.querySelector('[data-part="agent-dot"]')?.getAttribute("data-status")).toBe(
-      "completed",
-    );
-    // Under the tree, as wide as a node (the root column), not inside the branches.
-    expect(section.closest('[data-part="agent-branch"]')).toBeNull();
-    expect(rule(".cb-amap-background")).toMatch(/width: 336px;/);
+    expect(rows[0]?.textContent).toContain("启动本地预览服务");
+    expect(rows[0]?.textContent).toContain("Bash");
+    // after the last agent row in the DOM
+    const lastRow = nodes().at(-1) as HTMLElement;
+    expect(
+      lastRow.compareDocumentPosition(section) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(rule(".cb-amap-background")).not.toMatch(/width: 336px;/);
     cleanup();
     wrap(<AgentMapTree root={root} background={[]} onOpen={() => {}} now={NOW} />);
     expect(screen.queryByRole("region", { name: /后台任务/ })).toBeNull();
   });
 
-  it("a node is a button that calls onOpen with its id", async () => {
-    const onOpen = vi.fn();
-    wrap(
-      <AgentMapTree
-        root={root}
-        background={[]}
-        selectedId={F.selected}
-        onOpen={onOpen}
-        now={NOW}
-      />,
-    );
-    const review = nodes().find((n) => n.textContent?.includes("复查发票核对结果"));
-    await userEvent.click(review as HTMLElement);
-    expect(onOpen).toHaveBeenCalledWith("am_review");
-    const selected = nodes().filter((n) => n.getAttribute("aria-current") === "true");
-    expect(selected.map((n) => n.dataset.id)).toEqual(["am_invoice"]);
-    const invoiceNode = nodes().find((n) => n.dataset.id === "am_invoice") as HTMLElement;
-    invoiceNode.focus();
-    await userEvent.keyboard("{Enter}");
-    expect(onOpen).toHaveBeenLastCalledWith("am_invoice");
-  });
-
-  it("the root opens nothing and is never the selected node", async () => {
-    const onOpen = vi.fn();
-    wrap(
-      <AgentMapTree root={root} background={[]} selectedId="am_root" onOpen={onOpen} now={NOW} />,
-    );
-    const rootNode = nodes().find((n) => n.dataset.root === "true") as HTMLElement;
-    expect(rootNode.tagName).not.toBe("BUTTON");
-    expect(rootNode.getAttribute("aria-current")).toBeNull();
-    await userEvent.click(rootNode);
-    expect(onOpen).not.toHaveBeenCalled();
-    // the other nodes stay buttons
-    expect(nodes().filter((n) => n.tagName === "BUTTON")).toHaveLength(6);
-    expect(rule('.cb-amap-node[data-root="true"]')).toMatch(/cursor: default;/);
-  });
-
-  it("the tree canvas is a labelled, keyboard-focusable scroll region", () => {
-    wrap(<AgentMapTree root={F.deep} background={[]} onOpen={() => {}} now={NOW} />);
+  it("the list is a labelled, keyboard-focusable scroll region", () => {
+    wrap(<AgentMapTree root={root} background={[]} onOpen={() => {}} now={NOW} />);
     const canvas = screen.getByRole("region", { name: "智能体树" });
     expect(canvas.dataset.part).toBe("agent-map");
     expect(canvas.getAttribute("tabindex")).toBe("0");
   });
 
-  it("three levels below the root lay out in four columns", () => {
-    wrap(<AgentMapTree root={F.deep} background={[]} onOpen={() => {}} now={NOW} />);
-    const canvas = document.querySelector('[data-part="agent-map"]');
-    expect(canvas?.getAttribute("data-columns")).toBe("4");
-    const depth = (text: string) =>
-      nodes()
-        .find((n) => n.textContent?.includes(text))
-        ?.getAttribute("data-depth");
-    expect(depth("整理季度经营报告")).toBe("0");
-    expect(depth("核对供应商发票与付款记录")).toBe("1");
-    expect(depth("汇总各区域销售数据")).toBe("1");
-    expect(depth("复查发票核对结果")).toBe("2");
-    expect(depth("抽查十张大额发票")).toBe("3");
-    // A branch is a node followed by its children's column.
-    const branch = document
-      .querySelector('[data-part="agent-node"][data-id="am_d1"]')
-      ?.closest('[data-part="agent-branch"]');
-    expect(branch?.querySelector(':scope > [data-part="agent-kids"]')).toBeTruthy();
-  });
-
-  it("anchors a parent level with its first child, the connectors at the rows' centre", () => {
-    // A long column of children never pushes its parent away from the first of them.
-    expect(rule(".cb-amap-branch")).toMatch(/align-items: flex-start;/);
-    const centre = "top: calc(var(--cb-row-roomy) / 2);";
-    for (const r of [
-      ".cb-amap-kids::before",
-      ".cb-amap-kid::before",
-      ".cb-amap-kid:first-child::after",
-    ]) {
-      expect(rule(r)).toContain(centre);
-    }
-    expect(rule(".cb-amap-kid:last-child::after")).toContain(
-      "height: calc(var(--cb-row-roomy) / 2);",
+  it("children indent under their parent on 1px line-strong elbows that meet each dot", () => {
+    expect(rule(".cb-amap-branch")).toMatch(
+      /padding: 0 0 0 calc\(var\(--cb-space-2\) \+ var\(--cb-space-4\) \/ 2\);/,
     );
-    // siblings space.1 apart, the gap under each but the last (so every node tops its box)
-    expect(rule(".cb-amap-kid")).not.toMatch(/padding/);
-    expect(rule(".cb-amap-kid:not(:last-child)")).toMatch(/padding-bottom: var\(--cb-space-2\);/);
-  });
-
-  it("draws siblings newest first: the agent dispatched last is on top", () => {
-    wrap(<AgentMapTree root={root} background={[]} onOpen={() => {}} now={NOW} />);
-    const kids = document.querySelector('[data-part="agent-kids"]') as HTMLElement;
-    const order = [
-      ...kids.querySelectorAll(
-        ':scope > .cb-amap-kid > [data-part="agent-branch"] > [data-part="agent-node"]',
-      ),
-    ].map((n) => n.getAttribute("data-id"));
-    // The fixture lists them in dispatch order, oldest first.
-    expect(order).toEqual(root.children.map((c) => c.id).reverse());
-    expect(order[0]).toBe("am_appendix");
+    const elbow = rule(".cb-amap-item::before");
+    expect(elbow).toMatch(/border-bottom: 1px solid var\(--cb-line-strong\);/);
+    expect(elbow).toMatch(/border-left: 1px solid var\(--cb-line-strong\);/);
+    // down to the centre of line 1, where the dot is
+    expect(elbow).toContain("height: calc(var(--cb-space-2) + var(--cb-type-body-line) / 2);");
+    expect(rule(".cb-amap-item:not(:last-child)::after")).toMatch(
+      /border-left: 1px solid var\(--cb-line-strong\);/,
+    );
+    // no fixed-width card nodes, no sideways canvas
+    expect(css).not.toMatch(/336px/);
+    expect(rule(".cb-amap-canvas")).not.toMatch(/align-items/);
   });
 
   it("formats tokens as the mockup does", () => {
@@ -274,7 +278,7 @@ describe("AgentMapDialog (§6.16.28)", () => {
       </AgentMapDialog>,
     );
     const dialog = screen.getByRole("dialog", { name: "智能体图" });
-    expect(dialog.getAttribute("data-size")).toBe("tree");
+    expect(dialog.getAttribute("data-size")).toBe("chat");
     for (const [level, size] of [
       ["detail", "chat"],
       ["transcript", "chat"],
@@ -399,24 +403,16 @@ describe("AgentMapDialog (§6.16.28)", () => {
     expect(document.activeElement?.getAttribute("data-part")).toBe("agent-map-title");
   });
 
-  it("the dialog follows its level's width: the tree as wide as its tree, levels 2 and 3 the column", () => {
+  it("every level is the conversation column's width: no tree-wide dialog, no sideways canvas", () => {
     const overlays = readFileSync(
       resolve(import.meta.dirname, "../src/styles/overlays.css"),
       "utf8",
     );
-    // The tree is as wide as its tree, between the levels 2 and 3 width and 1100 (acceptance
-    // 2026-11-07: a fixed 1100 left a two-column tree's dialog mostly empty); the canvas keeps
-    // the scrollbar's room, so a tall tree does not scroll sideways.
     expect(overlays).not.toContain('.cb-dialog[data-size="1100"]');
-    const tree = rule('.cb-amap-dialog[data-size="tree"]');
-    expect(tree).toContain("width: max-content;");
-    expect(tree).toContain(
-      "min-width: min(calc(var(--cb-layout-chat) + 2 * var(--cb-space-4) + 2px), calc(100vw - 32px));",
-    );
-    expect(tree).toContain("max-width: min(1100px, calc(100vw - 32px));");
+    expect(css).not.toContain('[data-size="tree"]');
+    expect(css).not.toMatch(/1100px/);
     expect(rule(".cb-amap-canvas")).toContain("overflow: auto;");
-    expect(rule(".cb-amap-canvas")).toContain("scrollbar-gutter: stable;");
-    // Levels 2 and 3: the conversation's column plus the body padding and the border (AC2).
+    // The conversation's column plus the body padding and the border (AC2), all three levels.
     expect(rule('.cb-amap-dialog[data-size="chat"]')).toContain(
       "width: min(calc(var(--cb-layout-chat) + 2 * var(--cb-space-4) + 2px), calc(100vw - 32px));",
     );
@@ -584,18 +580,29 @@ describe("AgentDetail (§6.16.28, level 2)", () => {
     expect(rule(".cb-amap-foot > .cb-btn")).toMatch(/flex: 1;/);
   });
 
-  it("the prompt and background sections are collapsible", async () => {
+  it("the task prompt section is titled 任务提示 and starts open; background starts closed", async () => {
     wrap(detail());
     const toggle = (name: RegExp) => screen.getByRole("button", { name });
-    // Collapsed at first; the tool calls are open.
-    expect(toggle(/^提示词/).getAttribute("aria-expanded")).toBe("false");
+    expect(toggle(/^任务提示/).getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByText(D.task)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^提示词/ })).toBeNull();
     expect(toggle(/^后台任务/).getAttribute("aria-expanded")).toBe("false");
     expect(toggle(/^工具调用/).getAttribute("aria-expanded")).toBe("true");
-    expect(screen.queryByText(D.task)).toBeNull();
     expect(screen.queryByText("同步 ERP 付款流水")).toBeNull();
+    cleanup();
+    wrap(detail(), "en");
+    expect(screen.getByRole("button", { name: /^Task prompt/ }).getAttribute("aria-expanded")).toBe(
+      "true",
+    );
+  });
 
-    await userEvent.click(toggle(/^提示词/));
-    expect(toggle(/^提示词/).getAttribute("aria-expanded")).toBe("true");
+  it("the sections are collapsible", async () => {
+    wrap(detail());
+    const toggle = (name: RegExp) => screen.getByRole("button", { name });
+    await userEvent.click(toggle(/^任务提示/));
+    expect(toggle(/^任务提示/).getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByText(D.task)).toBeNull();
+    await userEvent.click(toggle(/^任务提示/));
     expect(screen.getByText(D.task)).toBeTruthy();
 
     await userEvent.click(toggle(/^后台任务/));
@@ -605,8 +612,47 @@ describe("AgentDetail (§6.16.28, level 2)", () => {
 
     await userEvent.click(toggle(/^工具调用/));
     expect(screen.queryByText("运行核对脚本")).toBeNull();
-    await userEvent.click(toggle(/^提示词/));
-    expect(screen.queryByText(D.task)).toBeNull();
+  });
+
+  it("the current action tops the body while the agent runs: the running call, one mono line, full text as the tooltip", () => {
+    wrap(detail());
+    const current = document.querySelector('[data-part="agent-current"]') as HTMLElement;
+    expect(current.textContent).toBe("Bash · 运行核对脚本");
+    expect(current.getAttribute("title")).toBe("Bash · 运行核对脚本");
+    // first in the body, above the latest text
+    const body = document.querySelector('[data-part="agent-detail"]') as HTMLElement;
+    expect(body.firstElementChild).toBe(current);
+    const r = rule(".cb-amap-current");
+    expect(r).toMatch(/font-family: var\(--cb-font-code\);/);
+    expect(r).toMatch(/color: var\(--cb-muted\);/);
+    expect(r).toMatch(/white-space: nowrap;/);
+    expect(r).toMatch(/text-overflow: ellipsis;/);
+  });
+
+  it("no current action once the agent has finished, or while no call runs", () => {
+    const done: AgentMapNode = { ...invoice, status: "completed" };
+    wrap(
+      detail(
+        { node: done, toolCalls: calls.map((c) => ({ ...c, running: false })) },
+        { stop: false },
+      ),
+    );
+    expect(document.querySelector('[data-part="agent-current"]')).toBeNull();
+    cleanup();
+    // a stale running call on an ended agent is not shown either
+    wrap(detail({ node: done }, { stop: false }));
+    expect(document.querySelector('[data-part="agent-current"]')).toBeNull();
+    cleanup();
+    wrap(detail({ toolCalls: calls.map((c) => ({ ...c, running: false })) }));
+    expect(document.querySelector('[data-part="agent-current"]')).toBeNull();
+  });
+
+  it("Stop shows only while the agent runs", () => {
+    wrap(detail());
+    expect(screen.getByRole("button", { name: "停止" })).toBeTruthy();
+    cleanup();
+    wrap(detail({ node: { ...invoice, status: "completed" } }, { stop: false }));
+    expect(screen.queryByRole("button", { name: "停止" })).toBeNull();
   });
 
   it("an empty background section says there is none when opened", async () => {

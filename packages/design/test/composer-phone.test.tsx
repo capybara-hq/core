@@ -62,7 +62,7 @@ function modelPicker(
 
 function effortPicker(onPick: (id: string) => void = vi.fn(), value = "高"): PickerProps {
   return {
-    label: "思考档位",
+    label: "思考程度",
     value,
     groups: [
       {
@@ -307,9 +307,9 @@ describe("the composer's options button (phones, §6.16.2)", () => {
     ]);
     // the pickers stay for 640 and up; CSS shows one of the two
     const pickers = document.querySelector('[data-part="composer-pickers"]') as HTMLElement;
-    expect(within(pickers).getAllByRole("button")).toHaveLength(3);
-    expect(phoneCss).toMatch(/\.cb-composer-pickers,\s*\.cb-composer-mode \{\s*display: none;/);
-    expect(phoneCss).toMatch(
+    expect(within(pickers).getAllByRole("button")).toHaveLength(1);
+    expect(css).toMatch(/\.cb-composer-pickers \{\s*display: none;/);
+    expect(css).toMatch(
       /\.cb-composer-bar > \.cb-composer-options\.cb-btn \{\s*display: inline-flex;/,
     );
     expect(css).toMatch(/\.cb-composer-bar > \.cb-composer-options\.cb-btn \{\s*display: none;/);
@@ -327,7 +327,7 @@ describe("the composer's options button (phones, §6.16.2)", () => {
       within(sheet)
         .getAllByRole("heading", { level: 3 })
         .map((h) => h.textContent),
-    ).toEqual(["设备", "思考档位"]);
+    ).toEqual(["设备", "思考程度"]);
     // the model is one row: Model · the current model · chevron (§6.59 in-sheet drill-in)
     const row = within(sheet).getByRole("button", { name: /^模型/ });
     expect(row.getAttribute("data-part")).toBe("options-model");
@@ -412,7 +412,8 @@ describe("the effort label is never cut in half", () => {
     const pickers = [
       ...document.querySelectorAll('[data-part="composer-pickers"] [data-part="picker"]'),
     ];
-    expect(pickers.map((p) => p.getAttribute("data-short"))).toEqual([null, null, "true"]);
+    expect(pickers.map((p) => p.getAttribute("data-short"))).toEqual([null]);
+    expect(pickers[0]?.querySelector('[data-part="picker-detail"]')?.textContent).toBe("高");
     expect(css).toMatch(
       /\.cb-composer-bar \.cb-picker\.cb-btn\[data-short="true"\] \{\s*flex: none;/,
     );

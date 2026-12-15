@@ -280,3 +280,45 @@ for (const width of [1440, 1279, 959, 841, 840, 640, 600, 390, 382]) {
     }
   });
 }
+
+for (const width of [320, 360, 720, 1280]) {
+  test(`agent map at ${width}: deep rows fit and support keyboard selection`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 });
+    await openInteractive(page, "/dev/ui/reference/agent-map");
+    const title = await block(page, "agent-map-tree")
+      .locator('[data-depth="0"] [data-part="agent-node-name"]')
+      .innerText();
+    await page.locator('button[data-part="button"]').filter({ hasText: title }).click();
+    const dialog = page.locator('[data-part="agent-map-dialog"]:not([data-inline])');
+    const rows = dialog.locator('button[data-part="agent-node"]');
+    await expect(rows).toHaveCount(5);
+    await rows.first().focus();
+    for (let i = 0; i < 5; i++) {
+      const row = rows.nth(i);
+      await expect(row).toBeFocused();
+      const sizes = await row.evaluate((el) => {
+        const part = (name: string) =>
+          el.querySelector<HTMLElement>(`[data-part="agent-node-${name}"]`)!;
+        return {
+          name: part("name").clientWidth,
+          action: part("action").clientWidth,
+          fits: ["tokens", "time"].every(
+            (key) =>
+              part(key).scrollWidth <= part(key).clientWidth &&
+              part(key).getBoundingClientRect().right <= el.getBoundingClientRect().right + 1,
+          ),
+          overflow: el.scrollWidth - el.clientWidth,
+        };
+      });
+      expect(sizes.name).toBeGreaterThan(125);
+      expect(sizes.action).toBeGreaterThan(48);
+      expect(sizes.fits).toBe(true);
+      expect(sizes.overflow).toBeLessThanOrEqual(1);
+      await page.keyboard.press(i % 2 ? "Space" : "Enter");
+      await expect(row).toHaveAttribute("aria-current", "true");
+      if (i < 4) await page.keyboard.press("Tab");
+    }
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+  });
+}

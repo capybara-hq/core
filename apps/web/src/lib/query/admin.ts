@@ -12,6 +12,7 @@ import {
   listAdminAccounts,
   listAdminOrgDirectory,
   listAdminOrgs,
+  listOrphanCandidates,
   listOutboxDead,
   listPlatformAudit,
   listPlatformAuditActors,
@@ -141,6 +142,13 @@ export const platformAuditQuery = (args: PagedArgs<PlatformAuditFilters>) =>
 /** The first page of the platform's own log, unfiltered (the admin overview's Recent platform operations). */
 export const platformAuditFirstPage = (): PagedArgs<PlatformAuditFilters> =>
   pagedArgsOf(pagedUrlOf({}, PLATFORM_AUDIT_BLANK));
+
+export const orphanCandidatesQuery = (page: number) =>
+  defineQuery({
+    key: d().orphanCandidates(page),
+    fn: ({ signal }) => listOrphanCandidates(page, signal),
+    freshness: "unclassified",
+  });
 
 /** Who acted in the platform's log (`orgId` "") or an org's: the Actor filter's options. */
 export const platformAuditActorsQuery = (orgId: string) =>

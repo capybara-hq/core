@@ -4,9 +4,9 @@ import { Icon } from "../icons/icon";
 import type { IconName } from "../icons/paths";
 import { ConvMenu, type ConvMenuEntry } from "./menu";
 
-// The composer's mode menu (spec §6.16.3a): one button at the end of the control row showing the
-// current permission profile, opening a menu with the profiles and, under a hairline, the
-// reasoning effort. It replaces the separate permission and effort pickers from 640 up.
+// The composer's mode menu (spec §6.16.3a): one button at the end of the control row, before
+// send, showing the current permission profile and opening a menu with the profiles only (the
+// reasoning effort is the model menu's, §6.16.3). It replaces the separate permission picker.
 
 /** One mode (a permission profile) of the mode menu. */
 export type ModeMenuMode = {
@@ -32,15 +32,9 @@ export type ModeMenuProps = {
   onPickMode(id: string): void;
   /**
    * Read-only modes (a recorded or inherited profile): every mode is shown disabled, there is no
-   * key hint, and this sentence closes the modes as the menu's note. The effort stays choosable.
+   * key hint, and this sentence closes the modes as the menu's note.
    */
   locked?: string;
-  /** The reasoning effort, only when the selected model declares efforts. */
-  effort?: {
-    label: string;
-    items: { id: string; label: string; checked?: boolean }[];
-    onPick(id: string): void;
-  };
   /**
    * One muted line right after the head, before the profiles: a standing fact about the choice
    * ("This device's runtime can't enforce its sandbox"). Not focusable; `note` still closes the menu.
@@ -58,7 +52,7 @@ export type ModeMenuProps = {
   disabled?: boolean;
 };
 
-/** The modes as menu entries: the head, the described rows, the action, the effort segments. */
+/** The modes as menu entries: the head, the notice, the described rows, the note, the action. */
 export function modeMenuEntries(p: ModeMenuProps): ConvMenuEntry[] {
   const entries: ConvMenuEntry[] = [
     {
@@ -96,38 +90,28 @@ export function modeMenuEntries(p: ModeMenuProps): ConvMenuEntry[] {
         onSelect: p.action.onSelect,
       },
     );
-  if (p.effort !== undefined)
-    entries.push({
-      kind: "segments",
-      label: p.effort.label,
-      icon: "lightbulb",
-      items: p.effort.items,
-      onSelect: p.effort.onPick,
-    });
   return entries;
 }
 
 /**
  * The mode button and its menu (§6.16.3a): a ghost picker-styled button with the current mode's
- * icon and label and a `chevron-down`, opening above the composer. Arrow keys move through the
- * modes and the effort segments, Enter or Space picks, Escape closes; focus returns to the button.
+ * icon and label and a `chevron-down`, opening above the composer, aligned with its end. Arrow
+ * keys move through the modes and the action, Enter or Space picks, Escape closes; focus returns
+ * to the button.
  */
 export function ModeMenu(
   p: ModeMenuProps & {
     /**
-     * The tooltip names the mode before its sentence (the composer's top strip layout, where the
-     * button shows its icon alone on medium and compact, §6.16.2).
+     * The tooltip names the mode before its sentence (the composer, where the button shows its
+     * icon alone on medium and in the touch form, §6.16.2).
      */
     named?: boolean;
   },
 ): JSX.Element {
   const [open, setOpen] = useState(false);
   const current = p.modes.find((m) => m.checked) ?? p.modes[0];
-  const effort = p.effort?.items.find((i) => i.checked);
   const value = p.status ?? current?.label;
-  const name = [p.label, value, effort ? `${p.effort?.label} ${effort.label}` : undefined]
-    .filter((x) => x !== undefined)
-    .join(": ");
+  const name = [p.label, value].filter((x) => x !== undefined).join(": ");
   return (
     <ConvMenu
       inline={p.referenceOpen === true}
@@ -136,7 +120,7 @@ export function ModeMenu(
       prefer="top"
       compactSheet
       side="top"
-      align="start"
+      align="end"
       size="wide"
       open={open}
       onOpenChange={setOpen}

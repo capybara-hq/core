@@ -247,7 +247,7 @@ describe("the composer's settings sheet joins the back handling (Decision 25)", 
           onAttach={noop}
           pickers={{
             model: picker("模型", "DeepSeek", ["DeepSeek"]),
-            effort: picker("思考档位", "中", ["低", "中", "高"]),
+            effort: picker("思考程度", "中", ["低", "中", "高"]),
           }}
           send={{ mode: "send", onClick: noop }}
         />

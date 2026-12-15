@@ -6,10 +6,10 @@ groups:
         expr: |
           histogram_quantile(0.95, sum by (job, instance, plugin, le) (
             rate(capybara_isolation_call_overhead_seconds_bucket{temperature="warm"}[5m])
-          )) > 0.005
+          )) > 0.008
         for: 10m
         annotations:
-          summary: Warm host overhead p95 exceeds 5 ms
+          summary: Warm host overhead p95 exceeds 8 ms
       - alert: IsolationColdWaitRatioHigh
         expr: |
           sum by (job, instance, plugin) (rate(capybara_isolation_cold_wait_total[10m]))

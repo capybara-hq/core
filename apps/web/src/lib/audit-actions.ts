@@ -115,6 +115,8 @@ export const AUDIT_ACTION_KEYS: Readonly<Record<string, string>> = {
   "connector.tools_drifted": "connectorToolsDrifted",
   "connector.tools_refreshed": "connectorToolsRefreshed",
   "connector.updated": "connectorUpdated",
+  "device.cloud_erasure": "deviceCloudErasure",
+  "device.cloud_erasure_abandonment": "deviceCloudErasureAbandonment",
   "device.command_allowed": "deviceCommandAllowed",
   "device.command_denied": "deviceCommandDenied",
   "device.created": "deviceCreated",
@@ -262,7 +264,7 @@ export const auditActionKey = (action: string): string | null =>
 export type AuditActionScope = "platform" | "org" | "both";
 
 /**
- * The areas whose every action is written to one log (from the kernel's `audit()` calls: with no
+ * Default log for each area, subject to action-level overrides (from the kernel's `audit()` calls: with no
  * `orgId`, the platform's; with the org's id, the org's). An area not listed mixes both and its
  * actions are in {@link AUDIT_ACTION_SCOPES}.
  */
@@ -301,8 +303,10 @@ const AREA_SCOPES: Readonly<Record<string, AuditActionScope>> = {
   trajectory: "org",
 };
 
-/** The actions of the mixed areas: platform-only and org-only ones; the rest are written to both. */
+/** Action-level scopes take precedence over area defaults. */
 export const AUDIT_ACTION_SCOPES: Readonly<Record<string, AuditActionScope>> = {
+  "device.cloud_erasure": "platform",
+  "device.cloud_erasure_abandonment": "platform",
   "account.updated": "platform",
   "account.profile_updated": "platform",
   "account.reauthenticated": "platform",

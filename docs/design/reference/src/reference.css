@@ -2572,6 +2572,7 @@ textarea {
   background: var(--cb-ink);
 }
 .r-astrip {
+  align-items: center;
   display: flex;
   flex-wrap: wrap;
   gap: var(--cb-space-2);
@@ -2920,7 +2921,7 @@ textarea {
 .r-composer {
   display: flex;
   flex-direction: column;
-  padding: var(--cb-space-2) var(--cb-space-2) var(--cb-space-2) var(--cb-space-3);
+  padding: var(--cb-space-2);
   border: 1px solid var(--cb-line);
   border-radius: var(--cb-radius-md);
   background: var(--cb-raised);
@@ -2931,6 +2932,15 @@ textarea {
   box-shadow:
     0 0 0 3px var(--cb-focus-ring),
     var(--cb-shadow-float);
+}
+.r-composer > .r-composer-input,
+.r-composer > .r-composer-line {
+  margin-inline: var(--cb-space-2);
+  margin-top: var(--cb-space-1);
+  width: auto;
+}
+.r-composer > .r-astrip ~ .r-composer-input {
+  margin-top: 0;
 }
 .r-composer-input {
   display: block;
@@ -2954,7 +2964,7 @@ textarea {
 .r-composer-line {
   display: flex;
   align-items: flex-start;
-  gap: var(--cb-space-2);
+  gap: var(--cb-space-1);
 }
 .r-composer-line > .r-composer-input {
   flex: 1;
@@ -2965,9 +2975,9 @@ textarea {
   flex: none;
   align-items: center;
   gap: var(--cb-space-1);
-  height: var(--cb-control-dense);
-  margin-top: calc((var(--cb-type-prose-line) - var(--cb-control-dense)) / 2);
-  padding: 0 var(--cb-space-1) 0 var(--cb-space-2);
+  height: calc(var(--cb-type-prose-line) - 4px);
+  margin-block: 2px;
+  padding: 0 var(--cb-space-1);
   border-radius: var(--cb-radius-sm);
   background: var(--cb-accent-tint);
   color: var(--cb-accent);
@@ -3086,7 +3096,6 @@ textarea {
   display: flex;
   align-items: center;
   gap: var(--cb-space-1);
-  margin-left: calc(-1 * var(--cb-space-2));
 }
 .r-picker {
   color: var(--cb-muted);
@@ -3115,7 +3124,18 @@ textarea {
     display: inline;
   }
 }
-.r-picker[data-locked] {
+.r-agents-chip[data-narrow] .r-agents-chip-label {
+  display: none;
+}
+.r-agents-chip[data-narrow] .r-agents-chip-count {
+  display: inline;
+}
+/* The model picker's effort word (§6.16.2): faint after the model's name. */
+.r-picker-detail {
+  color: var(--cb-faint);
+  white-space: nowrap;
+}
+.r-picker[data-locked]:not([data-part="mode-button"]) {
   display: inline-flex;
   align-items: center;
   height: var(--cb-control-default);
@@ -3977,6 +3997,7 @@ textarea {
 /* §6.16.3: an anchored menu hangs from its trigger (above it here, the conversation page's
    case), at least the trigger's width, at most min(320px, 100vw − 16px). */
 .r-menu-stage > .r-anchored-menu {
+  background: var(--cb-raised);
   bottom: calc(anchor(top) + var(--cb-space-1));
   min-width: anchor-size(width);
   max-width: min(320px, calc(100vw - 16px));
@@ -4008,7 +4029,7 @@ textarea {
   height: var(--cb-control-dense);
   margin-bottom: var(--cb-space-1);
   padding: 0 var(--cb-pad-dense-x);
-  border: 1px solid var(--cb-accent);
+  border: 1px solid var(--cb-line);
   border-radius: var(--cb-radius-sm);
   background: var(--cb-bg);
   color: var(--cb-ink);
@@ -5247,14 +5268,12 @@ textarea {
 }
 
 /* ── Agent map (spec §6.16.28) ── */
-/* The tree level is as wide as its tree, at least levels 2 and 3's width, at most 1100. */
+/* Every level is the conversation's column plus the body padding and the border wide. */
 .r-amap-dialog {
   display: flex;
   flex-direction: column;
-  width: max-content;
-  min-width: calc(var(--cb-layout-chat) + 2 * var(--cb-space-4) + 2px);
-  max-width: 1100px;
-  background: var(--cb-panel);
+  width: calc(var(--cb-layout-chat) + 2 * var(--cb-space-4) + 2px);
+  background: var(--cb-raised);
   border: 1px solid var(--cb-line-strong);
   border-radius: var(--cb-radius-md);
   box-shadow: var(--cb-shadow-2);
@@ -5311,112 +5330,147 @@ textarea {
 .r-amap-canvas {
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
   gap: var(--cb-space-3);
   overflow: auto;
   scrollbar-gutter: stable;
 }
-.r-amap-branch {
-  display: flex;
-  align-items: flex-start;
-  width: max-content;
-}
-.r-amap-kids {
-  position: relative;
-  display: flex;
-  flex: none;
-  flex-direction: column;
-  padding-left: var(--cb-space-5);
-}
-.r-amap-kids::before {
-  content: "";
-  position: absolute;
-  top: calc(var(--cb-row-roomy) / 2);
-  left: 0;
-  width: var(--cb-space-2);
-  border-top: 1px solid var(--cb-line-strong);
-}
-.r-amap-kid {
-  position: relative;
-}
-.r-amap-kid:not(:last-child) {
-  padding-bottom: var(--cb-space-2);
-}
-.r-amap-kid::before {
-  content: "";
-  position: absolute;
-  top: calc(var(--cb-row-roomy) / 2);
-  left: calc(-1 * var(--cb-space-3));
-  width: var(--cb-space-3);
-  border-top: 1px solid var(--cb-line-strong);
-}
-.r-amap-kid::after {
-  content: "";
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  left: calc(-1 * var(--cb-space-3));
-  border-left: 1px solid var(--cb-line-strong);
-}
-.r-amap-kid:first-child::after {
-  top: calc(var(--cb-row-roomy) / 2);
-}
-.r-amap-kid:last-child::after {
-  bottom: auto;
-  height: calc(var(--cb-row-roomy) / 2);
-}
-.r-amap-kid:only-child::after {
-  display: none;
-}
-.r-amap-node {
-  display: flex;
-  flex: none;
-  flex-direction: column;
-  justify-content: center;
-  width: 336px;
-  height: var(--cb-row-roomy);
-  padding: 0 var(--cb-space-2);
-  border: 1px solid var(--cb-line);
+.r-amap-row {
+  display: grid;
+  grid-template-columns: var(--cb-space-4) minmax(0, 1fr) auto var(--cb-space-4);
+  grid-template-rows: auto auto;
+  column-gap: var(--cb-space-2);
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+  padding: var(--cb-space-2);
+  border: 0;
   border-radius: var(--cb-radius-sm);
-  background: var(--cb-raised);
+  background: transparent;
   color: var(--cb-ink);
   font: inherit;
-  text-align: left;
+  text-align: start;
 }
-.r-amap-node[aria-current="true"] {
-  border-color: var(--cb-accent);
+.r-amap-row[aria-current="true"] {
   background: var(--cb-selected);
 }
-.r-amap-line {
-  display: flex;
-  align-items: center;
-  gap: var(--cb-space-2);
-  min-width: 0;
+.r-amap-row-dot {
+  display: grid;
+  grid-row: 1;
+  grid-column: 1;
+  place-items: center;
 }
-.r-amap-name {
+.r-amap-row-name {
+  grid-row: 1;
+  grid-column: 2;
   min-width: 0;
   overflow: hidden;
+  font-size: var(--cb-type-body-size);
+  line-height: var(--cb-type-body-line);
   font-weight: 500;
   white-space: nowrap;
   text-overflow: ellipsis;
 }
-.r-amap-meta {
+.r-amap-row[data-root="true"] .r-amap-row-name {
+  font-weight: 600;
+}
+.r-amap-row-sub {
   display: flex;
+  grid-row: 2;
+  grid-column: 2;
   min-width: 0;
-  padding-left: var(--cb-space-4);
+  overflow: hidden;
   color: var(--cb-muted);
   font-size: var(--cb-type-small-size);
   line-height: var(--cb-type-small-line);
   white-space: nowrap;
 }
-.r-amap-model {
+.r-amap-row[data-root="true"] .r-amap-row-sub {
+  display: block;
+  text-overflow: ellipsis;
+}
+.r-amap-row-model {
+  flex: 0 1 auto;
   min-width: 0;
+  max-width: 50%;
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.r-amap-cost {
+.r-amap-row-sep {
   flex: none;
   white-space: pre;
+}
+.r-amap-row-action {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  font-family: var(--cb-font-code);
+  text-overflow: ellipsis;
+}
+.r-amap-row-end {
+  grid-column: 3;
+  justify-self: end;
+  color: var(--cb-muted);
+  font-size: var(--cb-type-small-size);
+  line-height: var(--cb-type-small-line);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.r-amap-row-end[data-part="agent-node-time"] {
+  grid-row: 1;
+}
+.r-amap-row-end[data-part="agent-node-tokens"] {
+  grid-row: 2;
+}
+.r-amap-row-chevron {
+  display: grid;
+  grid-row: 1 / 3;
+  grid-column: 4;
+  place-items: center;
+  color: var(--cb-faint);
+}
+.r-amap-branch {
+  margin: 0;
+  padding: 0 0 0 calc(var(--cb-space-2) + var(--cb-space-4) / 2);
+  list-style: none;
+}
+.r-amap-item {
+  position: relative;
+  padding-left: var(--cb-space-3);
+}
+.r-amap-item::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: calc(var(--cb-space-3) + var(--cb-space-2));
+  height: calc(var(--cb-space-2) + var(--cb-type-body-line) / 2);
+  border-bottom: 1px solid var(--cb-line-strong);
+  border-left: 1px solid var(--cb-line-strong);
+  border-bottom-left-radius: var(--cb-radius-sm);
+}
+.r-amap-item:not(:last-child)::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  border-left: 1px solid var(--cb-line-strong);
+}
+.r-amap-canvas > .r-amap-branch {
+  margin-top: calc(-1 * var(--cb-space-3));
+}
+.r-amap-item:first-child {
+  --r-amap-up: calc(
+    var(--cb-type-body-line) / 2 + var(--cb-type-small-line) + var(--cb-space-2) -
+    var(--cb-space-2) / 2 - var(--cb-space-1)
+  );
+}
+.r-amap-item:first-child::before {
+  top: calc(-1 * var(--r-amap-up));
+  height: calc(var(--r-amap-up) + var(--cb-space-2) + var(--cb-type-body-line) / 2);
+}
+.r-amap-item:first-child:not(:last-child)::after {
+  top: calc(-1 * var(--r-amap-up));
 }
 .r-amap-dot {
   flex: none;
@@ -5445,7 +5499,7 @@ textarea {
   background: var(--cb-fail);
 }
 .r-amap-bg {
-  width: 336px;
+  min-width: 0;
 }
 .r-amap-bg-head {
   margin: 0;
@@ -5550,6 +5604,32 @@ textarea {
   min-height: 0;
   overflow-y: auto;
   padding: var(--cb-space-3) var(--cb-space-4);
+}
+.r-amap-current {
+  margin: 0 0 var(--cb-space-2);
+  overflow: hidden;
+  color: var(--cb-muted);
+  font-family: var(--cb-font-code);
+  font-size: var(--cb-type-small-size);
+  line-height: var(--cb-type-small-line);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.r-amap-dfoot > .r-btn[data-variant="danger"]:disabled {
+  border-color: var(--cb-line);
+  color: var(--cb-disabled);
+}
+.r-amap-body > [role="alert"] {
+  display: flex;
+}
+.r-amap-prompt {
+  margin: 0 0 var(--cb-space-1);
+  padding-left: var(--cb-space-5);
+  color: var(--cb-muted);
+  font-family: var(--cb-font-prose);
+  font-size: var(--cb-type-prose-small-size);
+  line-height: var(--cb-type-prose-small-line);
+  white-space: pre-wrap;
 }
 .r-amap-latest {
   margin: 0 0 var(--cb-space-2);
@@ -8072,12 +8152,14 @@ span.r-scal-daynum {
   line-height: var(--cb-type-micro-line);
 }
 
-/* Model and effort pickers expand toward the start from the trigger's end edge. */
+/* The mode menu (and the permission picker standing in its place) at the row's end expands toward
+   the start from the trigger's end edge. */
 .r-menu-stage > .r-anchored-menu.r-anchored-end {
   left: auto;
   right: anchor(right);
 }
-/* §6.16.3a: the wider mode menu starts at the button's leading edge. */
+/* §6.16.3a, §6.16.3: the mode menu and the model menu holding the effort's segments are wide. */
+.r-menu-stage > .r-anchored-menu.r-menu-wide,
 .r-menu-stage > .r-anchored-menu.r-mode-menu {
   min-width: min(360px, calc(100vw - 16px));
   max-width: min(440px, calc(100vw - 16px));
@@ -8828,6 +8910,9 @@ span.r-scal-daynum {
   color: var(--cb-muted);
 }
 /* Compact: the bottom sheet's anatomy (§6.59), the search field over the sheet's grouped rows. */
+.r-cmm-sheet:is([data-part="composer-options-sheet"], [data-part="composer-place-sheet"]) {
+  background: var(--cb-raised);
+}
 .r-cmm-sheet {
   max-height: 85%;
 }
@@ -8858,13 +8943,8 @@ span.r-scal-daynum {
   background: var(--cb-hover);
   color: var(--cb-muted);
 }
-.r-model-page {
-  display: flex;
-  flex-direction: column;
-  gap: var(--cb-space-1);
-}
 .r-model-page .r-sheet-group + .r-sheet-heading {
-  margin-top: var(--cb-space-3);
+  margin-top: var(--cb-touch-sheet-inset);
 }
 /* A picker's unavailable rows in the sheet (§6.16.3): name and status, a real dense button. */
 .r-options-unavailable {
@@ -8899,6 +8979,7 @@ span.r-scal-daynum {
 }
 .r-options-unavailable-row > .r-btn {
   flex: none;
+  padding-inline: var(--cb-space-4);
 }
 .r-options-sheet-note {
   margin: var(--cb-space-3) 0 0;
@@ -9231,6 +9312,9 @@ span.r-scal-daynum {
   padding: 0 var(--cb-space-3);
   border-radius: var(--cb-radius-pill);
 }
+.r-cframe > .r-composer-place > .r-picker[data-locked] {
+  border: 1px solid transparent;
+}
 .r-cframe > .r-composer-place > .r-btn.r-picker {
   color: var(--cb-ink);
 }
@@ -9275,7 +9359,29 @@ span.r-scal-daynum {
 }
 .r-options-chip {
   flex: none;
-  max-width: 11em;
+  max-width: 14em;
+}
+/* the effort in the chip never gives way; the model's name does */
+.r-options-chip > .r-place-value[data-short] {
+  flex: none;
+}
+/* the touch form without the top strip: the chip row holds only the mode and the chip, at its end */
+.r-cpose-row[data-end] {
+  justify-content: flex-end;
+}
+/* the context meter inside the pill, before send, centred on its line like send */
+.r-cpill[data-meter] {
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+}
+.r-cpill > .r-context-meter {
+  margin-bottom: calc((var(--cb-touch-composer) - var(--cb-control-dense)) / 2 - 1px);
+}
+/* under the pill: the quick actions, then the agents chip, on one row */
+.r-cpose-under {
+  display: flex;
+  align-items: center;
+  gap: var(--cb-space-1);
+  margin-top: var(--cb-space-2);
 }
 .r-place-value {
   flex: none;

@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
 import { agentTreeNodes, liveStatus, logWord } from "../src/components/conversation/AgentMap";
 import type { AgentTreeNode, ConversationEvent } from "../src/lib/conversations";
+import { conversationFollowUps } from "../src/lib/query/conversation";
 import { TREE_PROGRESS_MS, TREE_TRAILING_READS } from "../src/lib/subagents";
 import { type Call, json, stubApi } from "./support/api";
 import {
@@ -195,8 +196,8 @@ function api(
     [`GET ${GRANDCHILD}/events`]: () =>
       json(200, { events: childEvents("gc1", "ch1", "Do Read the changelog") }),
     [`GET ${GRANDCHILD}/tools`]: () => json(200, { tools: [] }),
-    ...extra,
     [`GET ${PARENT}`]: () => json(200, CONV("c1")),
+    ...extra,
     [`GET ${PARENT}/events`]: () => json(200, { events }),
     [`GET ${PARENT}/queue`]: () => json(200, { items: [], paused: false }),
     [`GET ${PARENT}/tools`]: () => json(200, { tools: [] }),
@@ -260,7 +261,6 @@ describe("agentTreeNodes", () => {
           node({ id: "b", status: "aborted" }),
         ],
       }),
-      "en",
       { untitled: "Untitled" },
     );
     expect(root.status).toBe("completed");
@@ -273,7 +273,70 @@ describe("agentTreeNodes", () => {
   });
 });
 
+describe("agentTreeNodes actions", () => {
+  it("gives a working sub-agent its action; a finished agent and the root have none", () => {
+    const root = agentTreeNodes(
+      node({
+        id: "c1",
+        description: "Title",
+        status: "running",
+        children: [
+          node({ id: "a", status: "running" }),
+          node({ id: "b", status: "waiting" }),
+          node({ id: "c", status: "completed" }),
+          node({ id: "d", status: "running" }),
+        ],
+      }),
+      {
+        actions: new Map([
+          ["c1", "Bash root"],
+          ["a", "Read a.txt"],
+          ["b", "Write b.txt"],
+          ["c", "Read c.txt"],
+          ["d", ""],
+        ]),
+      },
+    );
+    expect(root.action).toBeUndefined();
+    expect(root.children.map((c) => [c.id, c.action])).toEqual([
+      ["a", "Read a.txt"],
+      ["b", "Write b.txt"],
+      ["c", undefined],
+      ["d", undefined],
+    ]);
+  });
+});
+
 describe("the agent map's entry points", () => {
+  it.each([
+    ["viewer", { accountId: "other" }],
+    ["unknown owner", { accountId: undefined }],
+    ["external root", { kind: "external", agentId: null }],
+  ] as const)("%s cannot fetch the tree via a transcript hash", async (_, row) => {
+    const calls = api(parentEvents(), undefined, {
+      [`GET ${PARENT}`]: () => json(200, CONV("c1", row)),
+    });
+    window.history.replaceState(null, "", "/chat/c1#agents=ch1/transcript");
+    const { calls: server } = await renderChatRoute();
+    await waitFor(() => expect(window.location.hash).toBe(""));
+    expect(agentsChip()).toBeNull();
+    expect(screen.queryByRole("button", { name: MAP })).toBeNull();
+    expect(treeReads(server)).toBe(0);
+    expect(treeReads(calls)).toBe(0);
+    expect([...calls, ...server].some((c) => c.url.startsWith(CHILD))).toBe(false);
+  });
+
+  it.each(["a1", undefined])("no session schedules no tree read for owner %s", (accountId) => {
+    const reads = conversationFollowUps(
+      "o1",
+      "c1",
+      parentEvents(),
+      CONV("c1", { accountId }).conversation,
+      undefined,
+    );
+    expect(reads.some((q) => q.queryKey.at(-1) === "agentTree")).toBe(false);
+  });
+
   it("the group header action opens the tree", async () => {
     api(parentEvents());
     await renderChatRoute();

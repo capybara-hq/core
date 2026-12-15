@@ -157,7 +157,7 @@ describe("live profile change of an interactive root (Task 10D)", () => {
     expect(editable()).toBeNull();
     expect(locked()?.textContent).toBe("Approve for me");
     expect(locked()?.getAttribute("title")).toBe(
-      "Last confirmed permissions. Refreshing before they can change again.",
+      "Approve for me: Last confirmed permissions. Refreshing before they can change again.",
     );
     expect(route.client.getQueryData(permissionsQuery("o1", "c1").queryKey)).toMatchObject({
       revision: 3,
@@ -397,7 +397,7 @@ describe("fix round 1 (10D review minors)", () => {
     expect(editable()).toBeNull();
     expect(locked()?.textContent).toBe("Approve for me");
     expect(locked()?.getAttribute("title")).toBe(
-      "Last confirmed permissions. Refreshing before they can change again.",
+      "Approve for me: Last confirmed permissions. Refreshing before they can change again.",
     );
     await user.click(await screen.findByRole("button", { name: "Refresh" }));
     await act(async () =>
@@ -618,7 +618,7 @@ describe("an owner's child follows its root's profile (Important 1)", () => {
     await waitFor(() => expect(lockedProfile("Request approval")).toBeTruthy());
     expect(reads(calls, "c2")).toHaveLength(1);
     expect(lockedProfile("Request approval")?.getAttribute("title")).toBe(
-      "Follows the main conversation's permissions",
+      "Request approval: Follows the main conversation's permissions",
     );
     // only the root's profile changes: the child's label follows, nothing else happens
     current = inherited({ profile: "full-access", revision: 4 });

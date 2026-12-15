@@ -517,6 +517,11 @@ export interface ApprovalView extends ApprovalPublicRecord {
   extension: { name: string; displayName: LocalizedName } | null;
   agent: { id: string; name: string };
   /**
+   * The live device of a private-host network ask (its id and display name); null for other
+   * approvals or when the device is unavailable.
+   */
+  device: { id: string; name: string | null } | null;
+  /**
    * 网页中该会话的路径（不含语言前缀）。A sub-agent's approval, at any depth, links to the root
    * conversation of its tree with the sub-agent open: `/chat/<root>?subagent=<child>` (agent map
    * spec §7).
@@ -4048,6 +4053,32 @@ export class ApprovalsService {
             .where("id", "in", connectorIds)
             .execute();
     const connectorById = new Map(apps.map((a) => [a.id, a]));
+    const privateDeviceIdOf = (r: ApprovalRecord): string | null =>
+      r.kind === "network" &&
+      r.detail !== null &&
+      "class" in r.detail &&
+      r.detail.class === "private"
+        ? r.detail.deviceId
+        : null;
+    const deviceIds = [
+      ...new Set(
+        recs.flatMap((r) => {
+          const id = privateDeviceIdOf(r);
+          return id === null ? [] : [id];
+        }),
+      ),
+    ];
+    // org-filter: device ids from approval rows the callers already read in their org
+    const deviceRows =
+      deviceIds.length === 0
+        ? []
+        : await db
+            .selectFrom("devices")
+            .select(["id", "name"])
+            .where("id", "in", deviceIds)
+            .where("deleted_at", "is", null)
+            .execute();
+    const deviceById = new Map(deviceRows.map((d) => [d.id, d]));
     const pluginOf = (r: ApprovalRecord): string | null => {
       if (r.connectorId !== null) return null;
       const p = parseToolKey(r.toolKey);
@@ -4081,6 +4112,12 @@ export class ApprovalsService {
               : { name: p, displayName: displayNames.get(p) ?? { zh: p, en: p } };
           })(),
           agent: { id: c.agent_id, name: names.get(c.agent_id) ?? "" },
+          device: (() => {
+            const id = privateDeviceIdOf(r);
+            if (id === null) return null;
+            const d = deviceById.get(id);
+            return d ? { id: d.id, name: d.name } : null;
+          })(),
           ...(c.parent_conversation_id !== null
             ? {
                 conversationPath: `/chat/${roots.get(c.parent_conversation_id) ?? c.parent_conversation_id}?subagent=${r.conversationId}`,

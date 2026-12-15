@@ -312,10 +312,42 @@ function agentMapThread(): ReactNode {
   );
 }
 
+function DeepAgentMap() {
+  const [open, setOpen] = useState(false);
+  const [selected, setSelected] = useState("");
+  function child(depth: number): AgentMapNode {
+    return {
+      ...agentMapSelected,
+      id: String(depth),
+      description: AM.root.description.repeat(6),
+      model: agentMapSelected.model.repeat(4),
+      action: agentMapSelected.description.repeat(8),
+      durationMs: 98_765_432,
+      tokens: 123_456_789,
+      children: depth < 5 ? [child(depth + 1)] : [],
+    };
+  }
+  return (
+    <>
+      <Button onClick={() => setOpen(true)}>{AM.root.description}</Button>
+      <AgentMapDialog open={open} onOpenChange={setOpen} level="tree">
+        <AgentMapTree
+          root={{ ...AM.root, children: [child(1)] }}
+          background={[]}
+          selectedId={selected}
+          onOpen={setSelected}
+          now={NOW}
+        />
+      </AgentMapDialog>
+    </>
+  );
+}
+
 function agentMapBlocks(): ReactNode {
   return (
     <>
-      <RefBlock id="agent-map-tree" width={1129} height={492} pad>
+      <DeepAgentMap />
+      <RefBlock id="agent-map-tree" width={786} height={600} pad>
         <AgentMapDialog open inline onOpenChange={noop} level="tree">
           <AgentMapTree
             root={AM.root}
@@ -324,11 +356,6 @@ function agentMapBlocks(): ReactNode {
             onOpen={noop}
             now={NOW}
           />
-        </AgentMapDialog>
-      </RefBlock>
-      <RefBlock id="agent-map-deep" width={1132} height={260} pad>
-        <AgentMapDialog open inline onOpenChange={noop} level="tree">
-          <AgentMapTree root={AM.deep} background={[]} onOpen={noop} now={NOW} />
         </AgentMapDialog>
       </RefBlock>
       {/* the page's own loading bars and error line, in the tree level's padded body */}
@@ -452,10 +479,10 @@ function modelLabel(provider: string, id: string): string {
   );
 }
 
-function pickers(
-  state: ComposerState,
-  open?: "agent" | "model" | "effort" | "long" | "permission" | "unavailable",
-) {
+/** A picker menu drawn open: `model-effort` is the model menu with the effort's segments. */
+type OpenMenu = "agent" | "model" | "model-effort" | "long" | "permission" | "unavailable";
+
+function pickers(state: ComposerState, open?: OpenMenu) {
   const model = state === "no-effort" ? C.noEffortModel : C.selected;
   const agent: PickerProps = {
     label: K.agent,
@@ -511,7 +538,7 @@ function pickers(
           })),
           note: K.modelHint,
           onPick: noop,
-          referenceOpen: open === "model" || open === "unavailable",
+          referenceOpen: open === "model" || open === "model-effort" || open === "unavailable",
         };
   const efforts = C.models[0]?.models[0]?.efforts ?? [];
   const effort: PickerProps = {
@@ -528,7 +555,6 @@ function pickers(
     ],
     note: K.modelHint,
     onPick: noop,
-    referenceOpen: open === "effort",
   };
   // the agent picker only in a new conversation: after the first message the title bar's path
   // names the agent (issue U)
@@ -570,15 +596,16 @@ function pickers(
           } satisfies PickerProps,
         }
       : {};
-  return state === "no-effort"
+  // the model menus of the picker-menu blocks other than `model-effort` show the models alone (a
+  // model declaring no effort); the composer blocks carry the effort on the model's button
+  const noEffort =
+    state === "no-effort" || open === "model" || open === "long" || open === "unavailable";
+  return noEffort
     ? { ...agentPart, ...devicePart, ...permissionPart, model: modelPicker }
     : { ...agentPart, ...devicePart, ...permissionPart, model: modelPicker, effort };
 }
 
-function composerProps(
-  state: ComposerState,
-  open?: "agent" | "model" | "effort" | "long" | "permission" | "unavailable",
-): ComposerBoxProps {
+function composerProps(state: ComposerState, open?: OpenMenu): ComposerBoxProps {
   const value =
     state === "attachments"
       ? "帮我对一下这几个文件"
@@ -654,7 +681,10 @@ function placeProps(locked: boolean): ComposerPlace {
   };
 }
 
-/** The composer with the top strip, the mode button after + and the model · effort at the end. */
+/**
+ * The composer with the top strip: the row as without it (+, the model with its effort, then the
+ * mode button before send), the device in the tray.
+ */
 function PlaceComposer({
   locked,
   form,
@@ -674,6 +704,29 @@ function PlaceComposer({
       mode={modeProps("closed")}
       {...(form ? { referenceForm: form } : {})}
       {...(bare ? { frame: false } : {})}
+    />
+  );
+}
+
+/** The fullest touch-form composer without the top strip (state `compact`). */
+function CompactComposer() {
+  const base = composerProps("idle");
+  const device = pickers("device").device;
+  return (
+    <ComposerBox
+      {...base}
+      pickers={{ ...base.pickers, ...(device ? { device } : {}) }}
+      mode={modeProps("closed")}
+      context={{ pct: 43, over: false }}
+      quickActions={<QuickActions items={NEW_CONVERSATION_FIXTURE.quickActions} onPick={noop} />}
+      agents={
+        <AgentsChip
+          count={AGENTS_CHIP_FIXTURE.count}
+          running={AGENTS_CHIP_FIXTURE.running}
+          waiting={AGENTS_CHIP_FIXTURE.waiting}
+          onOpen={noop}
+        />
+      }
     />
   );
 }
@@ -743,6 +796,12 @@ function composerBlocks(): ReactNode {
       </RefBlock>
       <RefBlock id="composer-compact-place-sheet" width={390} height={844}>
         <ComposerPlaceChip {...placeProps(false)} referenceSheet={{}} />
+      </RefBlock>
+      {/* The touch form without the top strip, in a phone window: the mode's icon button and the
+          settings chip (model · effort · device) above the pill, the meter in it, the quick
+          actions and the agents chip on one row under it. */}
+      <RefBlock id="composer-compact" width={390} pad>
+        <CompactComposer />
       </RefBlock>
       {/* the options sheet's model page: a provider's off models after its choices */}
       <RefBlock id="composer-compact-model-sheet" width={390} height={844}>
@@ -1033,7 +1092,7 @@ function QuickActionsComposer({ open }: { open?: boolean }) {
   );
 }
 
-/** The quick actions (§6.16.27): the zap button after the effort picker, and its menu above. */
+/** The quick actions (§6.16.27): the zap button after +, and its menu above. */
 function quickActionsBlocks(): ReactNode {
   return (
     <>
@@ -1054,7 +1113,7 @@ function quickActionsBlocks(): ReactNode {
   );
 }
 
-/** A conversation's composer with the agents chip after the effort picker (§6.16.29, AC3). */
+/** A conversation's composer with the agents chip after the quick actions (§6.16.29, AC3). */
 function AgentsChipComposer({
   running,
   waiting,
@@ -1119,8 +1178,9 @@ function agentsChipBlocks(): ReactNode {
 function pickerMenuBlocks(): ReactNode {
   return (
     <>
-      {(["model", "effort", "agent"] as const).map((m) => (
-        <Block key={m} id={`picker-menu-${m}`} offsetTop={220}>
+      {(["model", "model-effort", "agent"] as const).map((m) => (
+        // the model menu holding the effort's row is taller
+        <Block key={m} id={`picker-menu-${m}`} offsetTop={m === "model-effort" ? 300 : 220}>
           <ComposerBox {...composerProps(m === "agent" ? "new" : "idle", m)} />
         </Block>
       ))}
@@ -1141,10 +1201,10 @@ function pickerMenuBlocks(): ReactNode {
 }
 
 /**
- * The mode menu's fixture shows the keycaps, review-model action and effort segments; the
- * compact composer example uses the same props to open the live permissions sheet.
+ * The mode menu's fixture shows the keycaps and the review-model action; the compact composer
+ * example uses the same props to open the live permissions sheet.
  */
-function modeProps(state: "closed" | "open" | "no-effort" | "locked" | "notice"): ModeMenuProps {
+function modeProps(state: "closed" | "open" | "locked" | "notice"): ModeMenuProps {
   const M = MODE_MENU_FIXTURE;
   return {
     label: M.label,
@@ -1162,19 +1222,6 @@ function modeProps(state: "closed" | "open" | "no-effort" | "locked" | "notice")
     ...(state === "locked"
       ? { locked: M.locked }
       : { action: { ...PERMISSION_FIXTURE.action, onSelect: noop } }),
-    ...(state === "no-effort"
-      ? {}
-      : {
-          effort: {
-            label: M.effortLabel,
-            items: (C.models[0]?.models[0]?.efforts ?? []).map((e) => ({
-              id: e,
-              label: C.effortLabels[e] ?? e,
-              checked: e === C.selected.effort,
-            })),
-            onPick: noop,
-          },
-        }),
     ...(state === "closed" ? {} : { referenceOpen: true }),
   };
 }
@@ -1182,9 +1229,9 @@ function modeProps(state: "closed" | "open" | "no-effort" | "locked" | "notice")
 function modeMenuBlocks(): ReactNode {
   return (
     <>
-      {(["closed", "open", "no-effort", "locked", "notice"] as const).map((m) => {
-        // an ongoing conversation's row: the device, the model · effort chip, the mode button
-        const base = composerProps(m === "no-effort" ? "no-effort" : "idle");
+      {(["closed", "open", "locked", "notice"] as const).map((m) => {
+        // an ongoing conversation's row: the device, the model with its effort, the mode button
+        const base = composerProps("idle");
         const device = pickers("device").device;
         return (
           <Block key={m} id={`mode-menu-${m}`} {...(m === "closed" ? {} : { offsetTop: 380 })}>

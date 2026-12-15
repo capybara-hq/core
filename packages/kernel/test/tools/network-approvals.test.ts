@@ -3,6 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import type { DeviceProvider } from "@capybara-hq/plugin-sdk";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { Redis } from "ioredis";
 import { sql } from "kysely";
@@ -16,6 +17,7 @@ import { assistantIdemKey } from "../../src/runtime/model-call.js";
 import { Waits } from "../../src/runtime/waits.js";
 import { instanceLimitsJson } from "../../src/sandbox/modes.js";
 import { NetworkGrants } from "../../src/sandbox/network-grants.js";
+import { DeviceProviders } from "../../src/sandbox/providers.js";
 import { SandboxService } from "../../src/sandbox/sandbox.service.js";
 import {
   type ApprovalRecord,
@@ -103,6 +105,20 @@ beforeAll(async () => {
     payload: { deviceNetwork: { extraHosts: ["a.dev", "b.dev"] } },
   });
   expect(res.statusCode, res.body).toBe(200);
+  k.app.get(DeviceProviders).register({
+    plugin: "@owner-private",
+    version: "1",
+    impl: {
+      list: async () => [],
+      declarations: {
+        owner: true,
+        outsideSandbox: false,
+        privateHosts: true,
+        hostServices: false,
+        egressAllowlist: false,
+      },
+    } as unknown as DeviceProvider,
+  });
 });
 
 afterAll(async () => {
@@ -282,6 +298,111 @@ describe("requestNetwork", () => {
     // deciding the network ask leaves the tool approval as it was
     expect((await decide(net.id, { decision: "deny" })).statusCode).toBe(200);
     expect((await toolForCall())?.status).toBe("pending");
+  });
+
+  it("includes the live device display name only for private network asks", async () => {
+    const privateDeviceId = randomUUID();
+    await db
+      .insertInto("devices")
+      .values({
+        id: privateDeviceId,
+        org_id: orgId,
+        owner_kind: "personal",
+        owner_account_id: s.accountId,
+        name: "Work MacBook",
+        provider: "@owner-private",
+        report: JSON.stringify({
+          revision: "v1",
+          description: { en: "Work MacBook" },
+          home: "/home/owner",
+          limits: [],
+          reset: false,
+        }),
+      })
+      .execute();
+    await db
+      .insertInto("device_machines")
+      .values({
+        id: randomUUID(),
+        org_id: orgId,
+        account_id: s.accountId,
+        device_id: privateDeviceId,
+        credential_hash: randomUUID(),
+        os: "darwin",
+        arch: "arm64",
+        name: "Work MacBook",
+        consent: JSON.stringify({
+          epoch: randomUUID(),
+          revision: 1,
+          outsideSandbox: false,
+          hostServices: false,
+        }),
+        consent_revision: 1,
+      })
+      .execute();
+
+    const privateAsk = await ask({
+      toolKey: "browser_navigate",
+      scopes: ["once", "always"],
+      detail: {
+        kind: "service",
+        service: "browser",
+        class: "private",
+        deviceId: privateDeviceId,
+        hosts: ["db.internal:5432"],
+        attempt: 1,
+        url: null,
+        appliesAt: "next-command",
+        result: KEPT,
+      },
+    });
+    const namedRes = await s.req({
+      method: "GET",
+      url: `/api/v1/orgs/${orgId}/approvals/${privateAsk.id}`,
+    });
+    expect(namedRes.statusCode, namedRes.body).toBe(200);
+    expect((namedRes.json() as { approval: { device: unknown } }).approval.device).toEqual({
+      id: privateDeviceId,
+      name: "Work MacBook",
+    });
+
+    await db
+      .updateTable("devices")
+      .set({ name: null })
+      .where("id", "=", privateDeviceId)
+      .where("org_id", "=", orgId)
+      .execute();
+    const defaultRes = await s.req({
+      method: "GET",
+      url: `/api/v1/orgs/${orgId}/approvals/${privateAsk.id}`,
+    });
+    expect(defaultRes.statusCode, defaultRes.body).toBe(200);
+    expect((defaultRes.json() as { approval: { device: unknown } }).approval.device).toEqual({
+      id: privateDeviceId,
+      name: null,
+    });
+
+    await db
+      .updateTable("devices")
+      .set({ deleted_at: new Date() })
+      .where("id", "=", privateDeviceId)
+      .where("org_id", "=", orgId)
+      .execute();
+    const deletedRes = await s.req({
+      method: "GET",
+      url: `/api/v1/orgs/${orgId}/approvals/${privateAsk.id}`,
+    });
+    expect(deletedRes.statusCode, deletedRes.body).toBe(200);
+    expect((deletedRes.json() as { approval: { device: unknown } }).approval.device).toBeNull();
+
+    // An ordinary (non-private) network ask does not expose device metadata.
+    const ordinaryAsk = await ask();
+    const ordinaryRes = await s.req({
+      method: "GET",
+      url: `/api/v1/orgs/${orgId}/approvals/${ordinaryAsk.id}`,
+    });
+    expect(ordinaryRes.statusCode, ordinaryRes.body).toBe(200);
+    expect((ordinaryRes.json() as { approval: { device: unknown } }).approval.device).toBeNull();
   });
 });
 

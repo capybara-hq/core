@@ -78,15 +78,14 @@ async function newChat(page: Page, agentId: string): Promise<void> {
 }
 
 /**
- * The composer's mode button, named "Permissions: <profile>" (in the zh copy), then ": Effort <effort>" when the
- * model declares efforts.
+ * The composer's mode button, named "Permissions: <profile>" (in the zh copy).
  */
 const permissionButton = (page: Page, profile?: string): Locator =>
   page.getByRole("button", {
     name: new RegExp(`^${p.label}: ${profile === undefined ? "" : `${profile}(:|$)`}`),
   });
 
-/** The profile rows of the open mode menu (the effort segments are radios too). */
+/** The profile rows of the open mode menu. */
 const profileRows = (page: Page): Locator =>
   page.locator('[role="menu"] [data-part="menu-item"][role="menuitemradio"]');
 

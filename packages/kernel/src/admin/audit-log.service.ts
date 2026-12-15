@@ -3,6 +3,7 @@ import { type Expression, type ExpressionBuilder, type SqlBool, sql } from "kyse
 import type { KernelDatabase } from "../db/kernel-schema.js";
 import { avatarColumns, personAvatarUrl } from "../identity/account-avatar.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
+import { asPlatform } from "../infra/database/org-scope.js";
 import {
   assertReadablePage,
   cappedCount,
@@ -12,6 +13,16 @@ import {
   pageOffset,
 } from "../infra/paging/paged-read.js";
 import { type AuditTargetKind, auditKindActions, auditTargetKind } from "./audit-targets.js";
+
+export type OrphanCandidate = {
+  allocationId: string;
+  provider: string;
+  deploymentId: string;
+  engineId: string;
+  generation: string;
+  role: string;
+  createdAt: Date;
+};
 
 /**
  * One audit event (admin overview spec §5.2, §9): who, what, on what and when, and two flags.
@@ -156,6 +167,27 @@ const lookupKind = (kind: AuditTargetKind): AuditTargetKind =>
 @Injectable()
 export class AuditLogService {
   constructor(@Inject(KernelDb) private readonly kdb: KernelDb) {}
+
+  orphanCandidates(page: number) {
+    return asPlatform(
+      "super admin manual investigation of unconfirmed cloud resources",
+      async () => {
+        const { rows } = await sql<OrphanCandidate>`
+        select allocation_id as "allocationId", provider, deployment_id as "deploymentId",
+          engine_id as "engineId", instance_generation as generation, resource_role as role,
+          created_at as "createdAt"
+        from capybara.device_orphan_candidates
+        order by created_at desc, allocation_id limit 21 offset ${(page - 1) * 20}
+      `.execute(this.kdb.db);
+        return {
+          items: rows
+            .slice(0, 20)
+            .map((row) => ({ ...row, createdAt: row.createdAt.toISOString() })),
+          more: rows.length > 20,
+        };
+      },
+    );
+  }
 
   /** The scope's events (`audit_events_platform_idx` / `audit_events_org_id_idx`). */
   private events(scope: AuditScope) {

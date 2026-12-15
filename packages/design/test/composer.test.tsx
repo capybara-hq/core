@@ -381,12 +381,12 @@ describe("ComposerBox frame", () => {
 });
 
 describe("composer context meter", () => {
-  it("context meter sits right before the send button", () => {
+  it("context meter follows the flexible space", () => {
     wrap(<ComposerBox {...props({ context: { pct: 43, over: false } })} />);
     const meter = document.querySelector('[data-part="composer-context-meter"]');
     expect(meter).toBeTruthy();
-    const next = meter?.nextElementSibling;
-    expect(next?.getAttribute("data-part")).toBe("send");
+    const next = meter?.previousElementSibling;
+    expect(next?.classList.contains("cb-grow")).toBe(true);
   });
 
   it("no meter without context", () => {

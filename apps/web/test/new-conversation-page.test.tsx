@@ -47,6 +47,7 @@ import {
 } from "./support/query";
 import { renderPage } from "./support/render";
 import { expectNoFirstPaintFetch } from "./support/server";
+import { stubWindowWidth } from "./support/width";
 
 vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
 vi.mock("next/navigation", () => ({
@@ -202,13 +203,12 @@ describe("the new conversation page (agent profile design §4)", () => {
       "More +2",
     ]);
     expect(chips[0]?.getAttribute("aria-pressed")).toBe("true");
-    // Beta's quick actions: a zap button right after the mode and settings, its menu lists all five
+    // Beta's quick actions: a zap button before the model, its menu lists all five
     const bar = container.querySelector('[data-part="composer-bar"]') as HTMLElement;
     expect(bar.contains(quick())).toBe(true);
     const parts = [...bar.children].map((e) => e.getAttribute("data-part"));
-    // the top strip's row (composer menus spec §6): mode and settings, quick actions, the model
-    expect(parts.indexOf("quick-actions")).toBe(parts.indexOf("composer-settings") + 1);
-    expect(parts.indexOf("composer-pickers")).toBeGreaterThan(parts.indexOf("quick-actions"));
+    expect(quick()?.parentElement?.getAttribute("data-part")).toBe("composer-extras");
+    expect(parts.indexOf("composer-pickers")).toBeGreaterThan(parts.indexOf("composer-extras"));
     expect(await titles(userEvent.setup())).toEqual(["Plan", "Review", "Draft", "Polish", "Ship"]);
     // the composer has no agent picker; the model picker stays
     expect(bar.textContent).not.toContain("Beta");
@@ -1627,16 +1627,15 @@ describe("local agents on the new conversation page (local agents spec Part 2)",
     expect(model.textContent).toContain("Model One");
     await user.click(model);
     expect((await screen.findAllByRole("menuitemradio")).map((i) => i.textContent?.trim())).toEqual(
-      ["Model One", "Model Two"],
+      ["Model One", "Model Two", "Low", "High"],
     );
     await user.keyboard("{Escape}");
     const mode = picker(en.chat.pickMode) as HTMLElement;
     expect(mode.textContent).toContain("Plan only");
     await user.click(mode);
-    expect(
-      (await screen.findAllByRole("menuitemradio")).map((i) => i.textContent?.trim()),
-      // the mode menu also holds the efforts
-    ).toEqual(["Plan only", "Build", "Low", "High"]);
+    expect((await screen.findAllByRole("menuitemradio")).map((i) => i.textContent?.trim())).toEqual(
+      ["Plan only", "Build"],
+    );
     await user.keyboard("{Escape}");
     // the agent's permission picker is gone
     expect(picker(en.chat.permission.label)).toBeNull();
@@ -1732,6 +1731,49 @@ describe("local agents on the new conversation page (local agents spec Part 2)",
         confirmedLaunch: { deviceId: "e2", agent: "codex", mode, root: "~/.capybara/workspace/e2" },
       }),
     );
+  });
+
+  it.each([390, 720, 1280])("sends a target effort without models at %i px", async (width) => {
+    stubWindowWidth(width);
+    const calls = stubApi({ [FIRST]: created });
+    const options = deviceOptions("e2", true, {
+      models: [],
+      defaults: { effort: "low", mode: "plan" },
+    });
+    await renderRouteWithCache(
+      "/?agent=target%3Aagent-codex%3Acodex",
+      withTargets([targetItem("codex", "Codex CLI", [options])]),
+    );
+    await screen.findByText(en.chat.targetDeviceOnly);
+    const user = userEvent.setup();
+    if (width === 390) {
+      await user.click(document.querySelector('[data-part="composer-options"]') as HTMLElement);
+      const sheet = within(await screen.findByRole("dialog"));
+      expect(document.querySelector('[data-group="model"]')).toBeNull();
+      await user.click(sheet.getByText("High"));
+      await user.keyboard("{Escape}");
+    } else {
+      const trigger = picker(en.chat.pickModel) as HTMLButtonElement;
+      expect(trigger.disabled).toBe(false);
+      await user.click(trigger);
+      const menu = within(await screen.findByRole("menu"));
+      expect(menu.queryByRole("searchbox")).toBeNull();
+      expect(document.querySelector('[data-part="menu-empty"]')).toBeNull();
+      expect(menu.queryByRole("textbox")).toBeNull();
+      expect(menu.getAllByRole("menuitemradio").map((item) => item.textContent)).toEqual([
+        "Low",
+        "High",
+      ]);
+      await user.click(menu.getByRole("menuitemradio", { name: "High" }));
+      await user.keyboard("{Escape}");
+    }
+    await vi.waitFor(() => expect(picker(en.chat.pickMode)?.textContent).toContain("Plan only"));
+    sendComposer("go");
+    await vi.waitFor(() => expect(router.replace).toHaveBeenCalledWith("/chat/c9"));
+    const body = bodyOf(calls.find((c) => c.method === "POST"));
+    expect(body).toMatchObject({ effort: "high", mode: "plan", message: { text: "go" } });
+    expect(body).not.toHaveProperty("model");
+    expect(body).not.toHaveProperty("permission");
   });
 
   it("send posts a target first message", async () => {

@@ -1126,16 +1126,18 @@ describe("ApprovalCard: devices with an owner (device model simplification §6.8
     });
 
   it("allows a private browser destination once without remembering", async () => {
+    const deviceId = "550e8400-e29b-41d4-a716-446655440000";
     const calls = stubApi({
       "GET /api/v1/orgs/o1/approvals/ap1": () =>
         json(200, {
           approval: APPROVAL_PRIVATE({
             scopes: ["once", "always"],
+            device: { id: deviceId, name: "Work MacBook" },
             detail: {
               kind: "service",
               class: "private",
               service: "browser",
-              deviceId: "d1",
+              deviceId,
               url: null,
               hosts: ["db.internal:5432"],
             },
@@ -1144,16 +1146,122 @@ describe("ApprovalCard: devices with an owner (device model simplification §6.8
       "POST /api/v1/orgs/o1/approvals/ap1/decision": () =>
         json(200, { approval: APPROVAL_PRIVATE({ status: "approved", scope: "once" }) }),
     });
-    renderPage(<ApprovalCard orgId="o1" item={privateItem({ toolKey: "Browser" })} />, {
-      locale: "en",
-    });
+    const { container } = renderPage(
+      <ApprovalCard orgId="o1" item={privateItem({ toolKey: "Browser" })} />,
+      { locale: "en" },
+    );
     await userEvent.setup().click(await screen.findByRole("button", { name: /^Allow this time/ }));
+    expect(container.textContent).not.toContain(deviceId);
     expect(bodyOf(calls.find((c) => c.method === "POST"))).toEqual({
       decision: "approve",
       scope: "once",
       hosts: ["db.internal:5432"],
     });
   });
+
+  it.each([
+    ["en", "Work MacBook", "remember this destination on Work MacBook until revoked or unlinked"],
+    ["zh", "Work MacBook", "在 Work MacBook 上记住此目标，直至撤销或解除关联"],
+  ] as const)(
+    "private browser card shows the device display name and never the device UUID (%s)",
+    async (locale, name, expectedBody) => {
+      const deviceId = "550e8400-e29b-41d4-a716-446655440000";
+      stubApi({
+        "GET /api/v1/orgs/o1/approvals/ap1": () =>
+          json(200, {
+            approval: APPROVAL_PRIVATE({
+              scopes: ["once", "always"],
+              device: { id: deviceId, name },
+              detail: {
+                kind: "service",
+                class: "private",
+                service: "browser",
+                deviceId,
+                url: "http://db.internal:5432/",
+                hosts: ["db.internal:5432"],
+              },
+            }),
+          }),
+      });
+      const { container } = renderPage(
+        <ApprovalCard orgId="o1" item={privateItem({ toolKey: "Browser" })} />,
+        { locale },
+      );
+      await vi.waitFor(() =>
+        expect(container.querySelector('[data-part="network-body"]')?.textContent).toContain(
+          expectedBody,
+        ),
+      );
+      expect(container.textContent).not.toContain(deviceId);
+    },
+  );
+
+  it.each([
+    ["en", "Personal", "this device"],
+    ["zh", "个人设备", "这台设备"],
+  ] as const)(
+    "private card matches the device page for default devices and falls back when unavailable (%s)",
+    async (locale, personalLabel, fallbackLabel) => {
+      const deviceId = "550e8400-e29b-41d4-a716-446655440000";
+      stubApi({
+        "GET /api/v1/orgs/o1/approvals/ap1": () =>
+          json(200, {
+            approval: APPROVAL_PRIVATE({
+              scopes: ["once", "always"],
+              device: { id: deviceId, name: null },
+              detail: {
+                kind: "service",
+                class: "private",
+                service: "browser",
+                deviceId,
+                url: null,
+                hosts: ["db.internal:5432"],
+              },
+            }),
+          }),
+      });
+      const personalView = renderPage(
+        <ApprovalCard orgId="o1" item={privateItem({ toolKey: "Browser" })} />,
+        { locale },
+      );
+      await vi.waitFor(() =>
+        expect(
+          personalView.container.querySelector('[data-part="network-body"]')?.textContent,
+        ).toContain(personalLabel),
+      );
+      expect(personalView.container.textContent).not.toContain(deviceId);
+      personalView.unmount();
+
+      stubApi({
+        "GET /api/v1/orgs/o1/approvals/ap1": () =>
+          json(200, {
+            approval: APPROVAL_PRIVATE({
+              scopes: ["once", "always"],
+              device: null,
+              detail: {
+                kind: "service",
+                class: "private",
+                service: "browser",
+                deviceId,
+                url: null,
+                hosts: ["db.internal:5432"],
+              },
+            }),
+          }),
+      });
+      const missingView = renderPage(
+        <ApprovalCard orgId="o1" item={privateItem({ toolKey: "Browser" })} />,
+        { locale },
+      );
+      await vi.waitFor(() =>
+        expect(missingView.container.querySelector("button")?.disabled).toBe(false),
+      );
+      expect(
+        missingView.container.querySelector('[data-part="network-body"]')?.textContent,
+      ).toContain(fallbackLabel);
+      expect(missingView.container.textContent).not.toContain(deviceId);
+    },
+  );
 
   it("private access defaults to this run and remembers only by explicit choice", async () => {
     const calls = stubApi({

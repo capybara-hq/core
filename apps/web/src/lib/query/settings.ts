@@ -6,11 +6,18 @@ import { getModelsCatalog, listOrgPurposes, listPurposeAvailability } from "../m
 import { listOrgNetworkAllowances } from "../org-network";
 import { getOrgSecurity } from "../org-security";
 import { getOrgSettings } from "../org-settings";
-import { listOrgAudit, listOrgAuditActors, listServiceTokens } from "../orgs";
+import { getDeletionPreview, listOrgAudit, listOrgAuditActors, listServiceTokens } from "../orgs";
 import type { NoFilters, PagedArgs } from "../paged-url";
 import { getOrgFilePreviewers } from "../previewers";
 import { defineQuery } from "./define";
 import { keys } from "./keys";
+
+export const deletionPreviewQuery = (orgId: string) =>
+  defineQuery({
+    key: keys.org(orgId).deletionPreview(),
+    fn: () => getDeletionPreview(orgId),
+    freshness: "unclassified",
+  });
 
 /** The org's settings (`/settings/organization` and `/settings/sandbox` share it). */
 export const orgSettingsQuery = (orgId: string) =>

@@ -1,8 +1,19 @@
 "use client";
 
-import { ListPage } from "@capybara-hq/design";
+import {
+  Button,
+  DateTime,
+  ItemList,
+  ItemListItem,
+  KeyValue,
+  ListPage,
+  Sheet,
+  Stack,
+  Text,
+} from "@capybara-hq/design";
 import { useQuery } from "@tanstack/react-query";
 import { useTranslations } from "next-intl";
+import { useState } from "react";
 import {
   AuditTable,
   useAuditColumns,
@@ -16,6 +27,7 @@ import { PLATFORM_AUDIT_BLANK, type PlatformAuditFilters } from "../../../../lib
 import type { PagedUrl } from "../../../../lib/paged-url";
 import {
   adminOrgsQuery,
+  orphanCandidatesQuery,
   platformAuditActorsQuery,
   platformAuditQuery,
 } from "../../../../lib/query/admin";
@@ -42,6 +54,7 @@ function AdminAudit({ initial }: { initial: PagedUrl<PlatformAuditFilters> }) {
   const scope = usePagePath("admin");
   const pw = usePathWord("admin");
   const t = useTranslations("admin.audit");
+  const [showCandidates, setShowCandidates] = useState(false);
   const columns = useAuditColumns();
   const countOf = useAuditCount();
   const p = usePagedQuery(platformAuditQuery, initial);
@@ -62,6 +75,13 @@ function AdminAudit({ initial }: { initial: PagedUrl<PlatformAuditFilters> }) {
     title: t("title"),
     description: t("description"),
     search: bar.search,
+    actions: [
+      {
+        variant: "secondary" as const,
+        label: t("orphans.title"),
+        onSelect: () => setShowCandidates(true),
+      },
+    ],
     ...(count !== undefined ? { count } : {}),
   };
   if (p.state === "notFound") return <NotFound />;
@@ -79,19 +99,83 @@ function AdminAudit({ initial }: { initial: PagedUrl<PlatformAuditFilters> }) {
   // Nothing logged at all (no filter set): the page's empty state instead of an empty table
   const nothingYet = !p.filtered && p.rows.length === 0 && p.paging.page === 1;
   return (
-    <ListPage
-      header={header}
-      filters={bar.controls}
-      filterCount={bar.count}
-      {...(nothingYet ? { empty: { text: t("empty") } } : {})}
+    <>
+      <ListPage
+        header={header}
+        filters={bar.controls}
+        filterCount={bar.count}
+        {...(nothingYet ? { empty: { text: t("empty") } } : {})}
+      >
+        <AuditTable
+          label={t("listLabel")}
+          query={p}
+          columns={columns}
+          bar={bar}
+          empty={{ title: t("empty") }}
+        />
+      </ListPage>
+      {showCandidates && <Candidates onClose={() => setShowCandidates(false)} />}
+    </>
+  );
+}
+
+function Candidates({ onClose }: { onClose: () => void }) {
+  const [page, setPage] = useState(1);
+  const t = useTranslations("admin.audit.orphans");
+  const common = useTranslations("common");
+  const query = useQuery({ ...orphanCandidatesQuery(page), gcTime: 0 });
+  const data = query.isFetchedAfterMount && query.isSuccess ? query.data : undefined;
+  return (
+    <Sheet
+      open
+      onOpenChange={(open) => {
+        if (!open) onClose();
+      }}
+      title={t("title")}
+      width={720}
+      footer={
+        <>
+          {page > 1 && <Button onClick={() => setPage(page - 1)}>{t("previous")}</Button>}
+          {data?.more && <Button onClick={() => setPage(page + 1)}>{t("next")}</Button>}
+        </>
+      }
     >
-      <AuditTable
-        label={t("listLabel")}
-        query={p}
-        columns={columns}
-        bar={bar}
-        empty={{ title: t("empty") }}
-      />
-    </ListPage>
+      <Stack gap={12}>
+        <Text variant="prose">{t("hint")}</Text>
+        {query.isError ? (
+          <Button onClick={() => void query.refetch()}>{common("retry")}</Button>
+        ) : !data ? (
+          <Text>{common("loading")}</Text>
+        ) : (
+          <ItemList label={t("title")} empty={t("empty")}>
+            {data.items.map((item) => (
+              <ItemListItem
+                key={item.allocationId}
+                title={item.provider}
+                meta={<DateTime value={item.createdAt} />}
+              >
+                <KeyValue
+                  keyWidth="14ch"
+                  rows={[
+                    {
+                      k: t("marker"),
+                      v:
+                        item.provider === "device-e2b"
+                          ? `cap-alloc-${item.allocationId}`
+                          : item.allocationId,
+                      mono: true,
+                    },
+                    { k: t("deployment"), v: item.deploymentId, mono: true },
+                    { k: t("engine"), v: item.engineId, mono: true },
+                    { k: t("generation"), v: item.generation, mono: true },
+                    { k: t("role"), v: item.role },
+                  ]}
+                />
+              </ItemListItem>
+            ))}
+          </ItemList>
+        )}
+      </Stack>
+    </Sheet>
   );
 }

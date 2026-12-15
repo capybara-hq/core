@@ -170,6 +170,11 @@ export interface Approval {
   /** An extension tool's plugin and its display name. */
   extension?: { name: string; displayName: { zh: string; en: string } } | null;
   agent: { id: string; name: string };
+  /**
+   * The live device of a private-host network ask (its id and display name); null for other
+   * approvals or when the device is unavailable.
+   */
+  device?: { id: string; name: string | null } | null;
   input: unknown;
   /** The kernel-rendered summary of the call (Platform operations); null for other tools. */
   summary?: { zh: string; en: string } | null;
@@ -250,6 +255,7 @@ export type ApprovalPublic = Omit<
   | "connector"
   | "extension"
   | "agent"
+  | "device"
   | "conversationPath"
   | "parentConversationId"
   | "rootConversationId"

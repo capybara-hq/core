@@ -444,6 +444,7 @@
         "outside_ceiling": "The platform limits sandbox hosts to its list: ask a super admin to add the host to the platform's allowlist.",
         "open_not_allowed": "The platform limits sandbox networks to its allowlist: the open device network is not available."
       },
+      "deletion_preview_changed": "Cloud resources changed. Review the updated count before confirming organization deletion.",
       "last_owner": "An organization must keep at least one org owner.",
       "owner_required": "Only an org owner can do this.",
       "creation_disabled": "Creating organizations is turned off on this deployment.",
@@ -2741,7 +2742,8 @@
   "drawer": {
     "more": "Files, devices…",
     "switchOrg": "Switch organization",
-    "allConversations": "All conversations"
+    "allConversations": "All conversations",
+    "adminHint": "Open the admin console on a computer"
   },
   "shell": {
     "onboarding": {
@@ -2907,7 +2909,8 @@
       "loopbackAllow": "Allow for this conversation",
       "loopbackOtherApprover": "Only the device's owner can open port {port} on the device.",
       "privateAsk": "Allow access to {host}?",
-      "privateHint": "Allow this run only, or remember this destination on this device until revoked or unlinked.",
+      "privateHint": "Allow this run only, or remember this destination on {device} until revoked or unlinked.",
+      "thisDevice": "this device",
       "remember": "Remember on this device"
     },
     "site": {
@@ -5422,6 +5425,18 @@
       }
     },
     "audit": {
+      "orphans": {
+        "title": "Cloud resources to investigate",
+        "hint": "Records expire 30 days after abandonment. Use the marker to search the provider console. It cannot prove ownership.",
+        "empty": "No resources to investigate.",
+        "previous": "Previous",
+        "next": "Next",
+        "marker": "Search marker",
+        "deployment": "Deployment",
+        "engine": "Engine",
+        "generation": "Generation",
+        "role": "Resource role"
+      },
       "title": "Audit log",
       "description": "Platform-level actions, newest first. Pick an organization in the Organization filter to see the actions inside it.",
       "listLabel": "Platform actions",
@@ -5614,6 +5629,8 @@
         "connectorToolsDrifted": "Found changed connector tools",
         "connectorToolsRefreshed": "Refreshed a connector's tools",
         "connectorUpdated": "Updated a connector",
+        "deviceCloudErasure": "Recorded the result of device resource cleanup",
+        "deviceCloudErasureAbandonment": "Abandoned device resource cleanup",
         "deviceCommandAllowed": "Allowed a command",
         "deviceCommandDenied": "Denied a command",
         "deviceCreated": "Created a device",
@@ -7739,6 +7756,11 @@
       "title": "Danger zone"
     },
     "delete": {
+      "cloud": "Cleanup is unconfirmed for {count} cloud resources. Billable resources may remain in your own cloud account after the organization is deleted.",
+      "credentials": "An organization’s cloud credential may remain sealed solely for cleanup for up to 7 days or 20 consecutive failures, whichever comes first. Platform keys belong to the deployment. Resources that cannot be stopped by then are abandoned. Undeleted resources may retain content and incur charges.",
+      "candidates": "For a separate 30 days after abandonment, super admins can see the allocation UUID, provider, deployment and engine IDs, generation, resource role and creation time. The UUID can link to provider records.",
+      "unavailable": "Resource count unavailable. Close this dialog and try again.",
+      "changed": "Cloud resources changed. Review the new preview and enter the slug again.",
       "action": "Delete organization…",
       "item": "Delete organization",
       "hint": "Every member loses access to this organization; its agents, conversations and settings are no longer available.",

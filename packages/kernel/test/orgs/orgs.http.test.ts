@@ -945,3 +945,100 @@ describe("GET /api/v1/admin/audit?orgId=", () => {
     expect((await a({ method: "GET", url: "/api/v1/admin/audit/actors" })).statusCode).toBe(403);
   });
 });
+
+it("cloud cleanup counts reservations and rejects a changed set even at the same count", async () => {
+  const req = await session("owner");
+  const id = await createOrg(req);
+  const url = `/api/v1/orgs/${id}`;
+  const preview = { method: "GET", url: `${url}/deletion-preview` } as const;
+  expect((await (await memberAs(id, "admin", "adam")).req(preview)).statusCode).toBe(403);
+  const reserve = () =>
+    sql`INSERT INTO capybara.device_provider_allocations
+    (org_id,allocation_id,device_id,provider,deployment_id,engine_id,profile_digest,resource_role,instance_generation,fence)
+    VALUES (${id},gen_random_uuid(),'device','device-docker',gen_random_uuid(),gen_random_uuid(),repeat('a',64),'instance',gen_random_uuid(),9)`.execute(
+      db,
+    );
+  await reserve();
+  const original = (await req(preview)).json();
+  expect(original).toEqual({ count: 1, revision: expect.any(String) });
+  expect((await req({ method: "DELETE", url })).statusCode).toBe(409);
+  await reserve();
+  const stale = () => req({ method: "DELETE", url, payload: original });
+  expect((await stale()).statusCode).toBe(409);
+  await sql`UPDATE capybara.device_provider_allocations SET state='retired' WHERE org_id=${id}
+    AND allocation_id=(SELECT allocation_id FROM capybara.device_provider_allocations WHERE org_id=${id} ORDER BY created_at LIMIT 1)`.execute(
+    db,
+  );
+  expect((await stale()).statusCode).toBe(409);
+  const refreshed = (await req(preview)).json();
+  expect(refreshed.count).toBe(1);
+  expect(refreshed.revision).not.toBe(original.revision);
+  expect((await req({ method: "DELETE", url, payload: refreshed })).statusCode).toBe(204);
+});
+
+it("cloud cleanup counts the same request once before and after account detachment", async () => {
+  const req = await session("owner");
+  const id = await createOrg(req);
+  const url = `/api/v1/orgs/${id}/deletion-preview`;
+  await sql`INSERT INTO capybara.device_cleanup_routes VALUES
+    (gen_random_uuid(),'device-docker',gen_random_uuid(),gen_random_uuid(),repeat('a',32)::bytea,'keyless')`.execute(
+    db,
+  );
+  await sql`INSERT INTO capybara.device_provider_allocations
+    (org_id,allocation_id,device_id,provider,deployment_id,engine_id,profile_digest,resource_role,instance_generation,fence)
+    SELECT ${id},gen_random_uuid(),'device',provider,deployment_id,engine_id,repeat('a',64),'instance',gen_random_uuid(),9
+    FROM capybara.device_cleanup_routes WHERE credential_origin='keyless' LIMIT 1`.execute(db);
+  await sql`INSERT INTO capybara.device_create_intents
+    (org_id,allocation_id,source_id,provider,deployment_id,engine_id,instance_generation,resource_role,created_at,fence,
+     route_version,credential_origin,request_digest,dispatch_lease,dispatch_until)
+    SELECT org_id,allocation_id,allocation_id,a.provider,r.deployment_id,r.engine_id,instance_generation,resource_role,created_at,
+      fence,r.route_version,r.credential_origin,repeat('b',32)::bytea,gen_random_uuid(),now()+interval '1 hour'
+    FROM capybara.device_provider_allocations a JOIN capybara.device_cleanup_routes r ON a.engine_id=r.engine_id::text
+    WHERE a.org_id=${id}`.execute(db);
+  const read = async () => (await req({ method: "GET", url })).json();
+  expect(await read()).toMatchObject({ count: 1 });
+  await sql`UPDATE capybara.device_provider_allocations SET state='retired' WHERE org_id=${id}`.execute(
+    db,
+  );
+  await sql`UPDATE capybara.device_create_intents SET source_id=NULL WHERE org_id=${id}`.execute(
+    db,
+  );
+  await sql`DELETE FROM capybara.device_provider_allocations WHERE org_id=${id}`.execute(db);
+  expect(await read()).toMatchObject({ count: 1 });
+  await sql`UPDATE capybara.device_create_intents SET phase='no_effect' WHERE org_id=${id}`.execute(
+    db,
+  );
+  expect(await read()).toMatchObject({ count: 0 });
+});
+
+it("orphan candidates expose seven fields only to super admins, excluding expired rows", async () => {
+  await accounts.createLocal({
+    login: "root",
+    password: PW,
+    displayName: "Root",
+    superAdmin: true,
+  });
+  const root = await session("root");
+  const query = { method: "GET", url: "/api/v1/admin/audit/orphan-candidates" } as const;
+  expect((await (await session("owner"))(query)).statusCode).toBe(403);
+  await sql`INSERT INTO capybara.device_orphan_expiry (allocation_id, abandoned_at)
+    VALUES (gen_random_uuid(),now()),(gen_random_uuid(),now()-interval '31 days')`.execute(db);
+  await sql`INSERT INTO capybara.device_orphan_records
+    SELECT allocation_id,'device-e2b',gen_random_uuid(),gen_random_uuid(),gen_random_uuid(),'instance',now()
+    FROM capybara.device_orphan_expiry`.execute(db);
+  const response = await root(query);
+  expect(response.json()).toEqual({
+    items: [
+      {
+        allocationId: expect.any(String),
+        provider: "device-e2b",
+        deploymentId: expect.any(String),
+        engineId: expect.any(String),
+        generation: expect.any(String),
+        role: "instance",
+        createdAt: expect.any(String),
+      },
+    ],
+    more: false,
+  });
+});

@@ -221,6 +221,31 @@ describe("NavDrawer", () => {
     expect(document.querySelector('[data-part="account-sheet"]')).not.toBeNull();
   });
 
+  it("shows a non-interactive adminHint right above the account row when provided, and nothing otherwise", () => {
+    open();
+    expect(panel().querySelector('[data-part="drawer-admin-hint"]')).toBeNull();
+    cleanup();
+
+    render(
+      <DesignProvider locale="zh">
+        <NavDrawer
+          open
+          onOpenChange={() => {}}
+          data={{ ...data, adminHint: "管理后台请在电脑上打开" }}
+        />
+      </DesignProvider>,
+    );
+    const foot = panel().querySelector('[data-part="drawer-foot"]') as HTMLElement;
+    const hint = foot.querySelector('[data-part="drawer-admin-hint"]') as HTMLElement;
+    const account = foot.querySelector('[data-part="drawer-account"]') as HTMLElement;
+    expect(hint).not.toBeNull();
+    expect(hint.tagName).toBe("P");
+    expect(hint.textContent).toBe("管理后台请在电脑上打开");
+    expect(hint.querySelector("a, button")).toBeNull();
+    expect(hint.compareDocumentPosition(account) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(findNestedBoxes(document.body)).toEqual([]);
+  });
+
   it("the spec gives NavDrawer, AccountSheet and FloatingBar their sections", () => {
     const spec = readFileSync(resolve(import.meta.dirname, "../../../docs/design/spec.md"), "utf8");
     for (const h of ["### 6.54 NavDrawer", "### 6.55 AccountSheet", "### 6.56 FloatingBar"]) {

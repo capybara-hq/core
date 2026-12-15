@@ -84,7 +84,7 @@ function Harness({ initial = "ds/DeepSeek-V4-Pro", few = false, onPick = vi.fn()
       pickers={{
         model: few ? fewModels(pick) : manyModels(model, pick),
         effort: {
-          label: "思考档位",
+          label: "思考程度",
           value: "高",
           groups: [{ items: [{ id: "high", label: "高", checked: true }] }],
           onPick: () => {},

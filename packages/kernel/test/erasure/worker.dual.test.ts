@@ -770,3 +770,48 @@ it("skips an uncommitted expiry page on another replica and removes each ticket 
     expect(await sweep(b)).toBe(0n);
   });
 });
+
+it("commits lookup-only recovery before the original org disappears across replicas", async () => {
+  const f = await orgFixture();
+  const id = randomUUID(),
+    engine = randomUUID(),
+    deployment = randomUUID(),
+    route = randomUUID();
+  await sql`INSERT INTO capybara.device_cleanup_routes VALUES
+ (${route},'device-docker',${engine},${deployment},${Buffer.alloc(32, 5)},'keyless')`.execute(db);
+  await sql`INSERT INTO capybara.device_provider_allocations(org_id,allocation_id,device_id,provider,deployment_id,engine_id,profile_digest,resource_role,instance_generation,fence)
+ VALUES(${f.orgId},${id},${randomUUID()},'device-docker',${deployment},${engine},repeat('a',64),'instance',gen_random_uuid(),1)`.execute(
+    db,
+  );
+  await sql`INSERT INTO capybara.device_create_intents(org_id,allocation_id,source_id,provider,deployment_id,engine_id,instance_generation,resource_role,created_at,fence,route_version,credential_origin,request_digest,dispatch_lease,dispatch_until)
+ SELECT org_id,allocation_id,allocation_id,provider,deployment_id::uuid,engine_id::uuid,instance_generation,resource_role,created_at,fence,${route},'keyless',${Buffer.alloc(32)},gen_random_uuid(),now()+interval '1 hour'
+ FROM capybara.device_provider_allocations WHERE allocation_id=${id}`.execute(db);
+  await sql`UPDATE capybara.device_create_intents SET dispatched_at=now() WHERE allocation_id=${id}`.execute(
+    db,
+  );
+  const step = await stepUntil(f.id, "objects");
+  await run(first, f.id, step.generation);
+  await run(second, f.id, step.generation);
+  const done = await stepUntil(f.id, "done");
+  expect(done.progress).toBeNull();
+  expect(await db.selectFrom("orgs").select("id").where("id", "=", f.orgId).execute()).toEqual([]);
+  expect(
+    await db
+      .selectFrom("device_cleanup_lookups")
+      .select(["phase", "failures", "engine_id"])
+      .where("allocation_id", "=", id)
+      .execute(),
+  ).toEqual([{ phase: "lookup", failures: 1, engine_id: engine }]);
+  const outbox = await db
+    .selectFrom("outbox")
+    .select(["job_id", "data", "org_id"])
+    .where("job_name", "=", "device-erasure-due")
+    .execute();
+  expect(outbox.length).toBeGreaterThan(0);
+  for (const wake of outbox)
+    expect(wake).toEqual({
+      job_id: expect.stringMatching(/^device-erasure-due-[0-9]+$/),
+      data: {},
+      org_id: null,
+    });
+});

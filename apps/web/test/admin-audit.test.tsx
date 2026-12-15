@@ -365,3 +365,31 @@ describe("审计日志 in the admin sidebar", () => {
     expect(APP_PAGES).toContain("/admin/audit");
   });
 });
+
+it("orphan candidates load only when opened and derive the search marker for manual investigation", async () => {
+  const calls = stubApi({
+    ...routes(() => json(200, answer([]))),
+    [`GET ${A}/orphan-candidates`]: () =>
+      json(200, {
+        items: [
+          {
+            provider: "device-e2b",
+            allocationId: "uuid",
+            createdAt: T,
+            engineId: "engine-uuid",
+            deploymentId: "deployment-uuid",
+            generation: "generation-uuid",
+            role: "instance",
+          },
+        ],
+        more: false,
+      }),
+  });
+  await renderRouteWithCache("/admin/audit", lastStubRoutes(), { locale: "en" });
+  const button = await screen.findByRole("button", { name: en.admin.audit.orphans.title });
+  expect(calls.some((c) => c.url.includes("orphan-candidates"))).toBe(false);
+  await userEvent.setup().click(button);
+  expect(await screen.findByText("cap-alloc-uuid")).toBeTruthy();
+  expect(screen.getByText(en.admin.audit.orphans.hint)).toBeTruthy();
+  expect(screen.getByText("engine-uuid")).toBeTruthy();
+});

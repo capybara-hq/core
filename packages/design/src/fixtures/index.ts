@@ -594,7 +594,7 @@ export const FORM_PAGE_FIXTURE: {
         {
           kind: "segmented",
           id: "effort",
-          label: "思考档位",
+          label: "思考程度",
           options: ["低", "中等", "高", "最高"],
           selected: 1,
         },

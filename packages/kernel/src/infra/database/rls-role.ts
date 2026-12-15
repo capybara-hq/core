@@ -91,5 +91,31 @@ export async function rlsEnforceProblem(
       return `${name} org_scope policy must use the kernel rls_admits(org_id) predicate for USING and WITH CHECK`;
     if (table.nullableEventOrg) return "capybara.conversation_events.org_id must be NOT NULL";
   }
-  return undefined;
+  return cloudRoleProblem(pool);
+}
+
+/** The off dialect supplies no GUC. Only the owner and the serving login may
+ * receive cleanup data privileges, including through role inheritance. */
+export async function cloudRoleProblem(pool: QueryExecutorProvider): Promise<string | undefined> {
+  const {
+    rows: [row],
+  } = await sql<{ unsafe: boolean }>`
+ WITH ns AS (SELECT oid,nspowner FROM pg_namespace WHERE nspname='capybara'),
+ allowed AS (SELECT nspowner AS id FROM ns UNION SELECT current_user::regrole::oid),
+ grants AS (
+ SELECT (aclexplode(d.defaclacl)).grantee FROM pg_default_acl d,ns
+ WHERE d.defaclnamespace=ns.oid OR (d.defaclnamespace=0 AND d.defaclrole=ns.nspowner)
+ UNION ALL SELECT (aclexplode(c.relacl)).grantee FROM pg_class c,ns
+ WHERE c.relnamespace=ns.oid AND c.relname ~ '^device_(cleanup_|orphan_|create_intents$|erasure_passes$)'
+ UNION ALL SELECT (aclexplode(a.attacl)).grantee FROM pg_attribute a JOIN pg_class c ON a.attrelid=c.oid,ns
+ WHERE c.relnamespace=ns.oid AND c.relname ~ '^device_(cleanup_|orphan_|create_intents$|erasure_passes$)'
+ UNION ALL SELECT (aclexplode(coalesce(p.proacl,acldefault('f',p.proowner)))).grantee FROM pg_proc p,ns
+ WHERE p.pronamespace=ns.oid AND (p.proname LIKE '%device%cleanup%' OR p.proname IN (
+ 'guard_device_create_intent','guard_device_erasure_pass','issue_device_orphan_ticket'))
+ )
+ SELECT NOT EXISTS (SELECT FROM ns) OR EXISTS(SELECT FROM grants WHERE grantee NOT IN (SELECT id FROM allowed))
+ OR EXISTS(SELECT FROM pg_roles r,allowed a WHERE NOT r.rolsuper AND r.oid NOT IN (SELECT id FROM allowed)
+ AND pg_has_role(r.oid,a.id,'MEMBER')) AS unsafe`.execute(pool);
+  if (!row || row.unsafe)
+    return "unexpected default privileges or role access to cloud cleanup storage";
 }

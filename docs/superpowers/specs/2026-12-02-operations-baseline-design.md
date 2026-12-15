@@ -149,6 +149,16 @@ attribution from persisted data using the existing queue payload.
 
 ## 3. Retention and erasure
 
+After the recovery hold, terminal org erasure may transfer exact cloud-device obligations to
+deployment cleanup. Keep account-only cleanup in org scope. Preserve the original authenticated
+route and credential version. No further create or resume is authorized. Require verified stop,
+exclusive ownership and a separate deletion capability to remove the filesystem. Abandon after
+seven days or 20 consecutive failures, whichever comes first. Unresolved org-credential creates
+are abandoned at terminal handoff. Deployment-owned credentials permit bounded read-only lookup.
+An abandoned resource may retain data and incur charges. Display the count before confirmation.
+Ordinary telemetry is count-only. The super-admin audit view is a narrow exception for unresolved
+candidates, visible for 720 hours. See [cloud cleanup and role checks](../../deploy/README.md#org-purge-and-account-erasure).
+
 Automatic retention is off by default. Conversation expiry, audit age and standalone usage
 detail age are optional retention periods set at the platform or org layer within platform
 bounds. An unset org override inherits the platform policy. With no effective policy, the

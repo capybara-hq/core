@@ -444,6 +444,7 @@
         "outside_ceiling": "平台把沙箱主机限制在它的清单内：请超级管理员把这个主机加入平台的白名单。",
         "open_not_allowed": "平台把沙箱网络限制在它的白名单内：不能使用开放的设备网络。"
       },
+      "deletion_preview_changed": "云资源已变化。请重新核对待清理资源，再确认删除组织。",
       "last_owner": "组织至少要保留一个组织所有者。",
       "owner_required": "只有组织所有者可以执行这个操作。",
       "creation_disabled": "本部署关闭了新建组织。",
@@ -2074,7 +2075,7 @@
       "composerUnavailable": "项目未加载"
     },
     "deviceDeleted": "设备已删除",
-    "pickEffort": "思考档位",
+    "pickEffort": "思考程度",
     "pickMode": "模式",
     "targetNotReady": "此设备上未就绪",
     "targetDeviceOnly": "这个本地智能体只在这台设备上",
@@ -2729,7 +2730,8 @@
   "drawer": {
     "more": "文件、设备…",
     "switchOrg": "切换组织",
-    "allConversations": "全部会话"
+    "allConversations": "全部会话",
+    "adminHint": "管理后台请在电脑上打开"
   },
   "shell": {
     "onboarding": {
@@ -2895,7 +2897,8 @@
       "loopbackAllow": "允许本会话访问",
       "loopbackOtherApprover": "只有设备所有者可以开放该设备上的端口 {port}。",
       "privateAsk": "允许访问 {host}？",
-      "privateHint": "仅允许本次运行，或在此设备上记住此目标，直至撤销或解除关联。",
+      "privateHint": "仅允许本次运行，或在 {device} 上记住此目标，直至撤销或解除关联。",
+      "thisDevice": "这台设备",
       "remember": "在这台设备上记住"
     },
     "site": {
@@ -5410,6 +5413,18 @@
       }
     },
     "audit": {
+      "orphans": {
+        "title": "待核查的云资源",
+        "hint": "仅展示放弃清理后 30 天内的记录。标记仅供在云服务商控制台搜索，不能证明归属。",
+        "empty": "暂无待核查的资源。",
+        "previous": "上一页",
+        "next": "下一页",
+        "marker": "搜索标记",
+        "deployment": "部署",
+        "engine": "引擎",
+        "generation": "实例代次",
+        "role": "资源角色"
+      },
       "title": "审计日志",
       "description": "平台级操作的记录，最新的在前。在「组织」筛选中选一个组织，可查看该组织内的操作。",
       "listLabel": "平台操作",
@@ -5602,6 +5617,8 @@
         "connectorToolsDrifted": "发现连接器工具有变化",
         "connectorToolsRefreshed": "刷新了连接器工具",
         "connectorUpdated": "修改了连接器",
+        "deviceCloudErasure": "记录了设备资源清理结果",
+        "deviceCloudErasureAbandonment": "放弃了设备资源清理",
         "deviceCommandAllowed": "允许了命令",
         "deviceCommandDenied": "拒绝了命令",
         "deviceCreated": "创建了设备",
@@ -7727,6 +7744,11 @@
       "title": "危险操作"
     },
     "delete": {
+      "cloud": "尚有 {count} 个云资源未确认清理。删除组织后，可能残留在你自己云账号中的计费资源仍会产生费用。",
+      "credentials": "组织提供的云凭据仅用于清理，加密封存最长 7 天，或连续失败 20 次，以先到者为准。平台密钥归平台所有。到达上限后将放弃清理仍无法停止的资源。未删除的资源可能保留内容并继续计费。",
+      "candidates": "放弃清理后，超级管理员可在独立的 30 天内查看资源分配 UUID、提供方、部署和引擎标识、实例代次、资源角色及创建时间。UUID 可关联云服务商的记录。",
+      "unavailable": "无法获取资源数量。请关闭对话框后重试。",
+      "changed": "云资源已变化。请重新核对并输入组织标识。",
       "action": "删除组织…",
       "item": "删除组织",
       "hint": "所有成员都会失去这个组织的访问，智能体、会话与设置不再可用。",

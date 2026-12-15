@@ -74,18 +74,9 @@ export const ACCEPTED: string[] = [
   // #2083 C: inline prompts and agent detail actions.
   "subagent-group",
   "title-bar",
-  // composer menus phase B added states `place`, `place-locked`, `place-medium`, `compact-place`
-  // and `compact-place-sheet` (the top strip and control row, §6.16): accepted side by side in the
-  // Playwright Linux image with medium (720) and expanded (1280) window shots; the reference PNGs
-  // wait for the reference-update workflow
+  // #2083 A: one control order across forms, model effort segments and permission profiles.
   "composer",
-  // picker-menu: the anchored long-list state `long` (2026-11-07, issues N/N'/N'') has its block and
-  // size-table rows in place; its reference PNG and side-by-side review wait for the
-  // reference-update and visual-update workflows
   "picker-menu",
-  // the composer's mode menu (§6.16.3a, maintainer request 2026-11-19): blocks and size table in
-  // place; the reference PNGs and the side-by-side review wait for the reference-update and
-  // visual-update workflows
   "mode-menu",
   // the composer's +, / and @ menus and its project file picker (§6.16.30, §6.16.31; composer menus
   // plan Task 7): accepted side by side in the Playwright Linux image; the reference PNGs wait for
@@ -129,8 +120,7 @@ export const ACCEPTED: string[] = [
   "greeting",
   "agent-row",
   "quick-actions",
-  // the agent map (agent map spec §9, plan Task B1): blocks and size table in place; the reference
-  // PNGs and the side-by-side review wait for the reference-update and visual-update workflows
+  // #2083 B: indented agent list and detail with current action and expanded task prompt.
   "agent-map",
   // the agents chip (acceptance item AC3) and the user bubble's long / expanded states (AC4):
   // blocks and size tables in place; the reference PNGs and the side-by-side review wait for the

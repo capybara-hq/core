@@ -16,7 +16,7 @@ import {
   Text,
   useToast,
 } from "@capybara-hq/design";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslations } from "next-intl";
 import { useState } from "react";
 import { ErrorFrame } from "../../../../components/ErrorFrame";
@@ -38,6 +38,7 @@ import { useOrgSettingsNav } from "../../../../components/settings-nav";
 import { usePagePath, usePathWord } from "../../../../components/shell/path";
 import { useSession } from "../../../../components/shell/session";
 import { timeZoneOptions } from "../../../../lib/account-preferences";
+import { ApiClientError } from "../../../../lib/api";
 import { navigateBrowser } from "../../../../lib/browser";
 import { type CompactionSettingsPatch, effectiveCompaction } from "../../../../lib/compaction";
 import { myRole } from "../../../../lib/members";
@@ -59,7 +60,7 @@ import { deleteOrg } from "../../../../lib/orgs";
 import { browserQueryClient } from "../../../../lib/query/client";
 import { useAppMutation } from "../../../../lib/query/mutation";
 import { usePageQuery } from "../../../../lib/query/page-query";
-import { orgSettingsQuery } from "../../../../lib/query/settings";
+import { deletionPreviewQuery, orgSettingsQuery } from "../../../../lib/query/settings";
 import { resetSession, useWorkspace } from "../../../../lib/query/workspace";
 import {
   ORG_RETENTION_FIELDS,
@@ -622,6 +623,24 @@ function DeleteOrg({ orgId }: { orgId: string }) {
   const { me } = useSession();
   const errorMessage = useErrorMessage();
   const [open, setOpen] = useState(false);
+  const common = useTranslations("common");
+  const [changed, setChanged] = useState(0);
+  const previewQuery = useQuery({
+    ...deletionPreviewQuery(orgId),
+    enabled: open,
+    gcTime: 0,
+    refetchOnWindowFocus: false,
+  });
+  const data = previewQuery.data;
+  const preview =
+    previewQuery.isSuccess &&
+    !previewQuery.isFetching &&
+    data &&
+    Number.isSafeInteger(data.count) &&
+    data.count >= 0 &&
+    /^[0-9a-f]{64}$/.test(data.revision)
+      ? data
+      : undefined;
   // The cache is dropped as a whole after it (`resetSession`): nothing to invalidate.
   const remove = useAppMutation({ fn: deleteOrg, invalidates: () => [] });
   const org = me.memberships.find((m) => m.orgId === orgId);
@@ -632,20 +651,48 @@ function DeleteOrg({ orgId }: { orgId: string }) {
         <DangerZoneItem
           title={t("delete.item")}
           description={t("delete.hint")}
-          action={{ label: t("delete.action"), onSelect: () => setOpen(true) }}
+          action={{
+            label: t("delete.action"),
+            onSelect: () => {
+              setChanged(0);
+              setOpen(true);
+            },
+          }}
         />
       </DangerZone>
       <DangerConfirm
         open={open}
         onOpenChange={setOpen}
         title={t("delete.title")}
-        description={t("delete.description", { name: org.name })}
+        key={changed}
+        confirmDisabled={!preview}
+        description={
+          <Stack gap={8}>
+            <Text variant="prose">{t("delete.description", { name: org.name })}</Text>
+            {changed > 0 && <Text variant="prose">{t("delete.changed")}</Text>}
+            <Text variant="prose">
+              {preview
+                ? t("delete.cloud", { count: preview.count })
+                : previewQuery.isFetching
+                  ? common("loading")
+                  : t("delete.unavailable")}
+            </Text>
+            <Text variant="prose">{t("delete.credentials")}</Text>
+            <Text variant="prose">{t("delete.candidates")}</Text>
+          </Stack>
+        }
         confirmName={org.slug}
         confirmLabel={t("delete.confirm")}
         onConfirm={async () => {
           try {
-            await remove.mutateAsync(orgId);
+            if (!preview) return;
+            await remove.mutateAsync({ orgId, preview });
           } catch (e) {
+            if (e instanceof ApiClientError && e.code === "org.deletion_preview_changed") {
+              setChanged((value) => value + 1);
+              await previewQuery.refetch();
+              return;
+            }
             // DangerConfirm shows the message: the localized one, never the kernel's English
             throw new Error(errorMessage(e));
           }

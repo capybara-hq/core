@@ -390,6 +390,7 @@ export const keys = {
         "memberBudget",
         accountId,
       ],
+      deletionPreview: (): readonly unknown[] => [...all, "deletionPreview"],
       orgSettings: (): readonly unknown[] => [...all, "orgSettings"],
       /** The internal endpoints a super admin allowed the org's extension requests (org admins read). */
       networkAllowances: (): readonly unknown[] => [...all, "networkAllowances"],
@@ -827,6 +828,7 @@ export const keys = {
         tz,
       ],
       /** Every page of the platform audit log (an invalidation prefix). */
+      orphanCandidates: (page: number): readonly unknown[] => [...all, "orphanCandidates", page],
       platformAuditAll: (): readonly unknown[] => [...all, "platformAudit"],
       /** A page of the platform audit log: its number, size, snapshot and filters (`orgId` too). */
       platformAudit: (args: object): readonly unknown[] => [...all, "platformAudit", "page", args],

@@ -615,6 +615,9 @@ span.cb-title-btn {
   line-height: 17px;
   text-align: center;
 }
+.cb-cmenu[data-anchored="true"][data-size="wide"]:has(.cb-cmenu-segments) {
+  min-width: min(360px, calc(100vw - 16px));
+}
 .cb-cmenu[data-anchored="true"][data-size="wide"] {
   max-width: min(400px, calc(100vw - 16px));
   max-height: var(--radix-dropdown-menu-content-available-height, 520px);
@@ -772,7 +775,8 @@ span.cb-title-btn {
 }
 /* A picker's label gives way with an ellipsis when the row is short (a phone); the icon
  * buttons (＋, quick actions, send) keep their square. */
-.cb-composer-bar > .cb-icon-btn {
+.cb-composer-bar > .cb-icon-btn,
+.cb-composer-extras > .cb-icon-btn {
   flex: none;
 }
 .cb-composer-bar .cb-picker.cb-btn {
@@ -783,13 +787,22 @@ span.cb-title-btn {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* The model picker's effort word (§6.16.3): after the model's name in `faint`, never cut (the
+ * model's name gives way first). */
+.cb-picker-detail {
+  flex: none;
+  color: var(--cb-faint);
+  white-space: nowrap;
+}
 /* A short value (an effort, 「高」) never gives way: the long labels take the ellipsis, so one
  * glyph is never cut in half (acceptance 2026-11-09). */
 .cb-composer-bar .cb-picker.cb-btn[data-short="true"] {
   flex: none;
 }
-/* 600 and up the pickers sit in the row; the options button is a phone's (§6.16.2). */
-.cb-composer-pickers {
+/* 600 and up with a fine pointer the pickers sit in the row and the settings chip is hidden; the
+ * quick actions and the agents chip are the row's own items (§6.16.2). */
+.cb-composer-pickers,
+.cb-composer-extras {
   display: contents;
 }
 .cb-composer-bar > .cb-composer-options.cb-btn {
@@ -830,8 +843,8 @@ span.cb-title-btn {
 .cb-composer-bar > .cb-composer-suggestion-use.cb-btn {
   flex: none;
 }
-/* The mode menu's button (§6.16.3a): at the end of the row before send, its icon and the mode's
- * label; it keeps its size while the model's label gives way. */
+/* The mode menu's button (§6.16.3a): at the end of the row after the context meter, before send,
+ * its icon and the mode's label; it keeps its size while the model's label gives way. */
 .cb-composer-mode {
   display: contents;
 }
@@ -943,20 +956,9 @@ span.cb-title-btn {
 .cb-place-group + .cb-place-group {
   margin-top: var(--cb-touch-sheet-inset);
 }
-/* With the top strip the mode and the settings chip share one wrapper: in the row from 600 with a
- * fine pointer (the chip hidden), the row above the pill in the touch form. */
-.cb-composer-settings {
-  display: contents;
-}
-.cb-composer-settings > .cb-composer-options.cb-btn {
-  display: none;
-  min-width: 0;
-  padding: 0 var(--cb-space-2);
-  color: var(--cb-muted);
-}
 /* Medium (600 to 840): the mode shows its icon and chevron only; its tooltip names it. */
 @media (min-width: 600px) and (max-width: 840px) {
-  .cb-composer[data-place="true"] .cb-composer-mode .cb-picker-value {
+  .cb-composer-mode .cb-picker-value {
     display: none;
   }
 }
@@ -964,18 +966,11 @@ span.cb-title-btn {
   display: none;
 }
 @media not all and (min-width: 600px) {
-  .cb-composer-pickers,
-  .cb-composer-mode {
-    display: none;
-  }
   /* A prompt suggestion is one line on a phone, cut with an ellipsis (§6.16.2). */
   .cb-composer-editor[data-suggestion="true"] .cb-composer-editor-placeholder {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-  }
-  .cb-composer-bar > .cb-composer-options.cb-btn {
-    display: inline-flex;
   }
 }
 /* The options sheet (§6.16.2, phones): a bottom sheet over a scrim, the three picker groups.
@@ -2067,6 +2062,11 @@ button.cb-property-row {
   .cb-conv-new[data-quick="true"] .cb-composer-bar [data-part="quick-actions"] {
     display: none;
   }
+  /* nothing else under the pill: the empty row takes no space */
+  .cb-conv-new[data-quick="true"]
+  .cb-composer-extras:not(:has(> :not([data-part="quick-actions"]))) {
+    display: none;
+  }
   /* The agents row is one line scrolling sideways, bleeding to the window's edges. */
   .cb-conv-new .cb-agent-row {
     flex-wrap: nowrap;
@@ -2492,9 +2492,10 @@ button.cb-property-row {
  * The frame is a column grid and the field draws no box (`display: contents`, its parts take the
  * frame's cells); the text box (`.cb-composer-box`, part composer.box) is the pill in row 4,
  * itself a grid of ＋, the text and send. Rows: 1 token warning, 2 attachments, 3 the place strip
- * (no tray), chip and agent picker, 4 the pill, 5 quick actions, 6 the agents chip. The control
- * row's controls take their cells in the frame's grid (the bar is `display: contents`), outside
- * the pill.
+ * (no tray) at the start, the mode's icon button and the settings chip at the end, 4 the pill
+ * (the context meter laid over its reserved track before send), 5 the quick actions and the agents
+ * chip (the suggestion's button at its end), 7 an agent picker. The control row's controls take
+ * their cells in the frame's grid (the bar is `display: contents`), outside the pill.
  */
 @media (max-width: 599px), (pointer: coarse), (any-pointer: coarse) and (not (any-pointer: fine)) {
   /* Dock the same Radix menu at the viewport edge so focus and dismissal stay menu-native. */
@@ -2539,7 +2540,8 @@ button.cb-property-row {
 
   .cb-composer {
     display: grid;
-    grid-template-columns: auto minmax(0, 1fr) auto;
+    /* the strip's chip | the space | the mode | the settings chip */
+    grid-template-columns: auto minmax(0, 1fr) auto auto;
     /* no row gap: an empty row would still take it; the rows above and below the pill carry
        their own margin */
     row-gap: 0;
@@ -2641,56 +2643,106 @@ button.cb-property-row {
     background: var(--cb-selected);
     color: var(--cb-faint);
   }
-  /* the pickers fold into the chip and its sheet at every width; the suggestion button stays out */
-  .cb-composer-pickers,
+  /* the pickers fold into the settings chip and its sheet at every width */
+  .cb-composer-pickers {
+    display: none;
+  }
+  /* Row 3, at its end: the mode's icon button (its menu a bottom sheet), then the settings chip
+     ("<model> · <effort>", the device without the top strip), capped at 14em (the model's name
+     cut with an ellipsis, the effort never). */
   .cb-composer-mode {
+    display: block;
+    grid-row: 3;
+    grid-column: 3;
+    margin-bottom: var(--cb-space-2);
+  }
+  .cb-composer-mode .cb-mode-button.cb-btn {
+    justify-content: center;
+    width: var(--cb-touch-hit);
+    min-width: var(--cb-touch-hit);
+    padding: 0;
+  }
+  .cb-composer-mode .cb-mode-button .cb-picker-value,
+  .cb-composer-mode .cb-mode-button .cb-btn-body > .cb-icon:last-child {
     display: none;
   }
   .cb-composer-bar > .cb-composer-options.cb-btn {
     display: inline-flex;
     grid-row: 3;
-    grid-column: 1 / 3;
-    justify-self: start;
-    margin-bottom: var(--cb-space-2);
+    grid-column: 4;
+    justify-self: end;
+    min-width: 0;
+    max-width: 14em;
+    margin: 0 0 var(--cb-space-2) var(--cb-space-1);
     min-height: var(--cb-touch-hit);
-    max-width: 100%;
     padding: 0 var(--cb-space-3);
     border: 1px solid var(--cb-float-line);
     border-radius: var(--cb-radius-pill);
     background: var(--cb-float-ground);
     color: var(--cb-muted);
   }
-  .cb-composer-bar > .cb-picker.cb-btn {
-    grid-row: 3;
-    grid-column: 3;
-    margin-bottom: var(--cb-space-2);
+  /* The context meter: over the pill's own track before send (the pill reserves it), centred on
+     its last line like send. */
+  .cb-composer:has(.cb-composer-bar > .cb-context-meter) .cb-composer-box {
+    grid-template-columns: auto minmax(0, 1fr) var(--cb-control-dense) auto;
   }
-  .cb-composer-bar > [data-part="quick-actions"] {
+  .cb-composer:has(.cb-composer-bar > .cb-context-meter) .cb-composer-box > .cb-send.cb-btn,
+  .cb-composer:has(.cb-composer-bar > .cb-context-meter) .cb-composer-box > .cb-stop.cb-btn {
+    grid-column: 4;
+  }
+  .cb-composer-bar > .cb-context-meter {
+    position: relative;
+    z-index: 1;
+    grid-row: 4;
+    grid-column: 1 / -1;
+    justify-self: end;
+    align-self: end;
+    margin-block-end: calc((var(--cb-touch-composer) - var(--cb-control-dense)) / 2);
+    margin-inline-end: calc(
+      (var(--cb-touch-composer) - var(--cb-touch-float)) /
+      2 +
+      var(--cb-touch-float) +
+      var(--cb-space-1)
+    );
+  }
+  /* Row 5: the quick actions, then the agents chip, on one line under the pill */
+  .cb-composer-extras {
+    display: flex;
     grid-row: 5;
-    grid-column: 1 / -1;
+    grid-column: 1 / 4;
+    align-items: center;
+    gap: var(--cb-space-1);
+    min-width: 0;
     margin-top: var(--cb-space-2);
   }
-  .cb-composer-bar > .cb-agents-chip {
-    grid-row: 6;
-    grid-column: 1 / -1;
-    margin-top: var(--cb-space-2);
+  .cb-composer-extras > * {
+    flex: none;
   }
+  /* the suggestion's touch button at row 5's end */
   .cb-composer-bar > .cb-composer-suggestion-use.cb-btn {
-    grid-row: 3;
-    grid-column: 3;
+    grid-row: 5;
+    grid-column: 4;
+    justify-self: end;
+    margin-top: var(--cb-space-2);
+  }
+  /* the agent picker (no page passes it) gets its own row under the pill: row 3 is the strip's */
+  .cb-composer-bar > .cb-picker.cb-btn {
+    grid-row: 7;
+    grid-column: 1 / -1;
+    justify-self: start;
+    margin: var(--cb-space-2) 0 0;
   }
   .cb-composer-bar > .cb-grow {
     display: none;
   }
-  /* The top strip (§6.16.2 compact): no tray, row 3 above the pill, the strip (or its chip) at
-     the start, the mode and the settings chip at the end; the suggestion's button goes to row 5's
-     end. */
+  /* The top strip (§6.16.2 touch): no tray, row 3 above the pill at its start (the chip below
+     600), the mode and the settings chip at the end. */
   .cb-composer > .cb-composer-place {
     grid-row: 3;
     grid-column: 1 / 3;
     justify-self: start;
-    max-width: 100%;
-    margin: 0 0 var(--cb-space-2);
+    max-width: calc(100% - var(--cb-space-1));
+    margin: 0 var(--cb-space-1) var(--cb-space-2) 0;
     padding: 0;
     border-radius: 0;
     background: transparent;
@@ -2702,41 +2754,7 @@ button.cb-property-row {
   }
   /* bare: the chip row's own gap under the strip, not the bare frame's space.1 */
   .cb-composer[data-frame="bare"] > .cb-composer-place {
-    margin: 0 0 var(--cb-space-2);
-  }
-  .cb-composer[data-place="true"] .cb-composer-settings {
-    display: flex;
-    grid-row: 3;
-    grid-column: 3;
-    align-items: center;
-    gap: var(--cb-space-1);
-    min-width: 0;
-    margin-bottom: var(--cb-space-2);
-  }
-  .cb-composer[data-place="true"] .cb-composer-mode {
-    display: contents;
-  }
-  /* capped at 11em, the model's name then cut with an ellipsis (the reference's chip, equal) */
-  .cb-composer-settings > .cb-composer-options.cb-btn {
-    display: inline-flex;
-    max-width: 11em;
-    min-height: var(--cb-touch-hit);
-    padding: 0 var(--cb-space-3);
-    border: 1px solid var(--cb-float-line);
-    border-radius: var(--cb-radius-pill);
-    background: var(--cb-float-ground);
-  }
-  /* the agent picker (no page passes it) gets its own row under the pill: row 3 is the strip's */
-  .cb-composer[data-place="true"] .cb-composer-bar > .cb-picker.cb-btn {
-    grid-row: 7;
-    grid-column: 1 / -1;
-    justify-self: start;
-    margin: var(--cb-space-2) 0 0;
-  }
-  .cb-composer[data-place="true"] .cb-composer-bar > .cb-composer-suggestion-use.cb-btn {
-    grid-row: 5;
-    grid-column: 3;
-    margin-top: var(--cb-space-2);
+    margin: 0 var(--cb-space-1) var(--cb-space-2) 0;
   }
 
   /* The composer floats over the thread's bottom; the thread's padding clears it. The page lifts
@@ -2822,8 +2840,7 @@ button.cb-property-row {
 }
 
 /* The top strip below 600 (§6.16.2 compact): one chip 「<device> / <project>」 styled as the
- * settings chip, opening the place sheet; the mode is a touch.hit icon button (no label, no
- * chevron). */
+ * settings chip, opening the place sheet. */
 @media not all and (min-width: 600px) {
   .cb-composer-place-full {
     display: none;
@@ -2845,16 +2862,6 @@ button.cb-property-row {
   }
   .cb-composer-place-chip.cb-btn[aria-expanded="true"] {
     color: var(--cb-ink);
-  }
-  .cb-composer[data-place="true"] .cb-mode-button.cb-btn {
-    justify-content: center;
-    width: var(--cb-touch-hit);
-    min-width: var(--cb-touch-hit);
-    padding: 0;
-  }
-  .cb-composer[data-place="true"] .cb-mode-button .cb-picker-value,
-  .cb-composer[data-place="true"] .cb-mode-button .cb-btn-body > .cb-icon:last-child {
-    display: none;
   }
 }
 /* A row's status that took focus after its action went (useFocusFallback): the focus ring. */

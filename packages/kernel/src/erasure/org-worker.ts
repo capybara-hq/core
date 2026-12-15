@@ -8,6 +8,7 @@ import { KernelDb } from "../infra/database/kernel-db.js";
 import { asPlatform } from "../infra/database/org-scope.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
+import { kernelMeter } from "../infra/metrics/kernel-metrics.js";
 import { OrgLock } from "../orgs/org-lock.js";
 import { PURGE_BATCH_SIZE } from "../retention/purge-batch.js";
 import {
@@ -18,6 +19,7 @@ import { modelUsageJobId } from "../runtime/usage-report-jobs.js";
 import { revokeSharesIn } from "../shares/revoke.js";
 import { StorageService } from "../storage/storage.service.js";
 import { accountResidual } from "./account-residual.js";
+import { CloudStaging } from "./cloud-staging.js";
 import { AccountDeviceCleanup } from "./device-cleanup.js";
 import { hasExternalDisposition, hasOpaqueExtensionHistory } from "./external-evidence.js";
 import { eraseOrgBatch, orgCatalogDrift, orgResidual } from "./org-batches.js";
@@ -44,14 +46,30 @@ export class OrgErasure {
     @Inject(ErasureRequests) private readonly requests: ErasureRequests,
     @Inject(ConversationsService) private readonly conversations: ConversationsService,
     @Inject(BlobSweepJob) private readonly blobs: BlobSweepJob,
+    @Inject(CloudStaging) private readonly cloud: CloudStaging,
     @Inject(AccountDeviceCleanup) private readonly devices: AccountDeviceCleanup,
     @Inject(StorageService) private readonly storage: StorageService,
     @Inject(RetentionReportObligations) private readonly reports: RetentionReportObligations,
   ) {}
 
   async run(id: string, generation: number, orgId: string) {
-    const usage = await this.prepareUsage(id, generation, orgId);
-    const claimed = await this.runStage(id, generation, orgId, usage);
+    let claimed: Awaited<ReturnType<OrgErasure["runStage"]>>;
+    // I/O starts only after the claim or deployment handoff commits. The next
+    // transaction must reclaim this same generation and recheck the tombstone.
+    let rounds = 0;
+    try {
+      const usage = await this.prepareUsage(id, generation, orgId);
+      claimed = await this.runStage(id, generation, orgId, usage);
+      while (claimed && "cloud" in claimed) {
+        rounds++;
+        await claimed.cloud();
+        claimed = await this.runStage(id, generation, orgId, usage);
+      }
+    } finally {
+      kernelMeter()
+        .createHistogram("capybara.device.erasure_staging_rounds", { unit: "1" })
+        .record(rounds);
+    }
     if (!claimed) return;
 
     try {
@@ -125,8 +143,7 @@ export class OrgErasure {
         await this.roots(work, orgId, org.deleted_at);
         break;
       case "objects":
-        await this.objects(work, orgId, org.deleted_at);
-        break;
+        return this.objects(work, orgId, org.deleted_at);
       case "rows":
         if (!(await this.clearUsageBatch(work, orgId, usage))) {
           await this.removeRows(work, orgId, "rows");
@@ -244,7 +261,8 @@ export class OrgErasure {
       return;
     }
 
-    const devices = await this.devices.verifyOrgBatch(orgId);
+    const devices = await this.devices.verifyOrgBatch(orgId, this.cloud);
+    if (devices.cloud) return { cloud: devices.cloud };
     if (devices.blocked) {
       await this.defer(work, devices.blocked);
       return;
