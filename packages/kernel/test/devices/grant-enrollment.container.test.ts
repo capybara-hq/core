@@ -425,8 +425,15 @@ it("drains a dispatch reserved on another replica before the disable committed",
     const a = replica(),
       b = replica();
     const locks = new PermissionAuthorityLock(a.db, a.tx, new XactLock(a.db, a.tx));
-    const reserved = Promise.withResolvers<void>();
-    const release = Promise.withResolvers<void>();
+    function barrier() {
+      let resolve!: () => void;
+      const promise = new Promise<void>((ready) => {
+        resolve = ready;
+      });
+      return { promise, resolve };
+    }
+    const reserved = barrier();
+    const release = barrier();
     const dispatch = a.tx.run(async () => {
       await lockHostDevice(a.db.db, locks, owner);
       const result = await reserveTree(a.db.db, a.outbox, {
