@@ -1562,7 +1562,7 @@ export interface DeviceDelegationsTable extends DeviceOwnerDecision {
   task_id: NullableText;
   scope: ColumnType<unknown, string, string>;
   starts_at: Ts;
-  expires_at: ColumnType<Date, Date | string, Date | string>;
+  expires_at: TsNullable;
   reminded_revision: NullableCol<number>;
 }
 
@@ -1682,7 +1682,7 @@ export interface ConversationDeviceDirectoriesTable {
   /** The account that decided; null when no person did. */
   granted_by: ColumnType<string | null, string | null | undefined, string | null>;
   created_at: Ts;
-  expires_at: ColumnType<Date, Date | string, Date | string>;
+  expires_at: TsNullable;
   revoked_at: TsNullable;
 }
 

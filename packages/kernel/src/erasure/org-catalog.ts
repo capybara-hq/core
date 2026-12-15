@@ -70,6 +70,7 @@ import type { KernelSchemaDb } from "../db/kernel-schema.js";
 // audits and discards outstanding work before the device without claiming a confirmed stop.
 // 0278 adds display-only host containment to device_machines without changing ownership.
 // 0279 adds device cleanup evidence, erased before its allocations. Neither owns stop authority.
+// 0280 withdrawal progress belongs to the org and is independent of individual devices.
 // The fingerprint includes relation/column identities and ordered PK, UNIQUE and inbound/outbound FK
 // columns and actions, including FKs from outside the kernel schema.
 export async function orgCatalogDrift(db: KernelSchemaDb): Promise<string | undefined> {
@@ -101,5 +102,5 @@ WITH catalog AS (
 SELECT md5(string_agg(entry, chr(10) ORDER BY entry COLLATE "C")) AS fingerprint FROM catalog
 `.execute(db);
 
-  return rows[0]?.fingerprint === "4286c454361fc9fa7c04786592ba1a6c" ? undefined : "schema-drift";
+  return rows[0]?.fingerprint === "9c8e41075f3e49cd50adb709262d2679" ? undefined : "schema-drift";
 }
