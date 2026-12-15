@@ -214,13 +214,16 @@ export class AccountDeviceCleanup {
     if (!proof.done) return proof;
     // After the existing personal-device proof and source retirement, drop
     // only the link to the account. The sealed request stays in this org.
+    // A terminal pass owns the source link. Its first transaction may still
+    // be invisible, so skip contested rows and let the owed check defer us.
     const detached = await sql`WITH page AS (
       SELECT i.allocation_id FROM capybara.device_create_intents i
       JOIN capybara.device_provider_allocations a ON a.org_id=i.org_id AND a.allocation_id=i.source_id
       WHERE i.org_id=${orgId} AND a.device_id=${device.id} AND a.state='retired'
+        AND NOT EXISTS (SELECT FROM capybara.device_erasure_passes p WHERE p.org_id=i.org_id)
         AND i.phase IN ('pending','identified') AND i.engine_resource_id IS NOT DISTINCT FROM a.engine_resource_id
         AND (i.claim_until IS NULL OR i.claim_until<=clock_timestamp())
-      ORDER BY i.allocation_id LIMIT ${PURGE_BATCH_SIZE} FOR UPDATE OF i,a)
+      ORDER BY i.allocation_id LIMIT ${PURGE_BATCH_SIZE} FOR UPDATE OF i,a SKIP LOCKED)
       UPDATE capybara.device_create_intents i SET source_id=NULL,claim_generation=claim_generation+1,claim_until=NULL
       FROM page WHERE i.org_id=${orgId} AND i.allocation_id=page.allocation_id`.execute(this.db.db);
     if (Number(detached.numAffectedRows)) return { done: false };

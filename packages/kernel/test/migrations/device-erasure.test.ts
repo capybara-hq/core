@@ -191,6 +191,44 @@ it.each(["pending", "no_effect"])(
     await sql`UPDATE capybara.device_provider_allocations SET state='retired' WHERE allocation_id=${id}`.execute(
       db,
     );
+    if (phase === "pending") {
+      // A first pass may still be invisible while it owns the allocation lock.
+      await db.transaction().execute(async (tx) => {
+        await sql`SELECT FROM capybara.device_provider_allocations WHERE allocation_id=${id} FOR UPDATE`.execute(
+          tx,
+        );
+        await withOrgScope(org, () =>
+          h.txHost.run(async () => {
+            await sql`SET LOCAL lock_timeout='1s'`.execute(h.db.db);
+            expect(await cleanup.batch(org, owner)).toMatchObject({
+              blocked: "device-destruction-unverified",
+            });
+          }),
+        );
+      });
+      const rollback = new Error("rollback terminal pass");
+      await expect(
+        withOrgScope(org, () =>
+          h.txHost.run(async () => {
+            await sql`UPDATE capybara.orgs SET deleted_at=now() WHERE id=${org}`.execute(h.db.db);
+            await sql`INSERT INTO capybara.device_erasure_passes(org_id) VALUES (${org})`.execute(
+              h.db.db,
+            );
+            expect(await cleanup.batch(org, owner)).toMatchObject({
+              blocked: "device-destruction-unverified",
+            });
+            expect(
+              (
+                await sql`SELECT source_id FROM capybara.device_create_intents WHERE allocation_id=${id}`.execute(
+                  h.db.db,
+                )
+              ).rows,
+            ).toEqual([{ source_id: id }]);
+            throw rollback;
+          }),
+        ),
+      ).rejects.toBe(rollback);
+    }
     if (phase === "no_effect")
       await sql`UPDATE capybara.device_create_intents SET phase='no_effect' WHERE allocation_id=${id}`.execute(
         db,
@@ -662,4 +700,46 @@ it("rejects unrelated default grants, inherited runtime membership and direct cl
       }),
     ).rejects.toBe(done);
   }
+});
+
+it.each(["guard_device_create_intent", "guard_device_erasure_pass", "issue_device_orphan_ticket"])(
+  "refuses an explicit grant on %s",
+  async (name) => {
+    const { cloudRoleProblem } = await import("../../src/infra/database/rls-role.js");
+    const rollback = new Error("rollback routine grant");
+    await expect(
+      db.transaction().execute(async (tx) => {
+        await sql`GRANT EXECUTE ON FUNCTION capybara.${sql.id(name)}() TO PUBLIC`.execute(tx);
+        await sql`SET LOCAL ROLE capybara_runtime`.execute(tx);
+        expect(await cloudRoleProblem(tx)).toBeTruthy();
+        throw rollback;
+      }),
+    ).rejects.toBe(rollback);
+  },
+);
+
+it("recognizes implicit PUBLIC execution when a cleanup function has a null ACL", async () => {
+  const { cloudRoleProblem } = await import("../../src/infra/database/rls-role.js");
+  const rollback = new Error("rollback routine defaults");
+  await expect(
+    db.transaction().execute(async (tx) => {
+      // Use a new overload created with the bootstrap role's PostgreSQL defaults.
+      await sql`CREATE FUNCTION capybara.device_cleanup_platform_scope(integer) RETURNS boolean LANGUAGE sql AS 'SELECT false'`.execute(
+        tx,
+      );
+      await sql`ALTER FUNCTION capybara.device_cleanup_platform_scope(integer) OWNER TO capybara_owner`.execute(
+        tx,
+      );
+      expect(
+        (
+          await sql`SELECT proacl FROM pg_proc WHERE oid='capybara.device_cleanup_platform_scope(integer)'::regprocedure`.execute(
+            tx,
+          )
+        ).rows,
+      ).toEqual([{ proacl: null }]);
+      await sql`SET LOCAL ROLE capybara_runtime`.execute(tx);
+      expect(await cloudRoleProblem(tx)).toBeTruthy();
+      throw rollback;
+    }),
+  ).rejects.toBe(rollback);
 });

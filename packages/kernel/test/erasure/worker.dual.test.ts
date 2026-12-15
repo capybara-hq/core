@@ -772,6 +772,13 @@ it("skips an uncommitted expiry page on another replica and removes each ticket 
 });
 
 it("commits lookup-only recovery before the original org disappears across replicas", async () => {
+  // The disposable single-login database lacks the split bootstrap's routine ACLs.
+  await sql`REVOKE EXECUTE ON FUNCTION capybara.guard_device_create_intent(),
+    capybara.guard_device_erasure_pass(), capybara.register_device_cleanup_digest(),
+    capybara.guard_device_cleanup_work(), capybara.issue_device_orphan_ticket(),
+    capybara.device_cleanup_platform_scope(), capybara.guard_device_cleanup_identity() FROM PUBLIC`.execute(
+    db,
+  );
   const f = await orgFixture();
   const id = randomUUID(),
     engine = randomUUID(),

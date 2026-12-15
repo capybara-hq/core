@@ -109,8 +109,9 @@ export async function cloudRoleProblem(pool: QueryExecutorProvider): Promise<str
  WHERE c.relnamespace=ns.oid AND c.relname ~ '^device_(cleanup_|orphan_|create_intents$|erasure_passes$)'
  UNION ALL SELECT (aclexplode(a.attacl)).grantee FROM pg_attribute a JOIN pg_class c ON a.attrelid=c.oid,ns
  WHERE c.relnamespace=ns.oid AND c.relname ~ '^device_(cleanup_|orphan_|create_intents$|erasure_passes$)'
- UNION ALL SELECT (aclexplode(p.proacl)).grantee FROM pg_proc p,ns
- WHERE p.pronamespace=ns.oid AND p.proname LIKE '%device%cleanup%'
+ UNION ALL SELECT (aclexplode(coalesce(p.proacl,acldefault('f',p.proowner)))).grantee FROM pg_proc p,ns
+ WHERE p.pronamespace=ns.oid AND (p.proname LIKE '%device%cleanup%' OR p.proname IN (
+ 'guard_device_create_intent','guard_device_erasure_pass','issue_device_orphan_ticket'))
  )
  SELECT NOT EXISTS (SELECT FROM ns) OR EXISTS(SELECT FROM grants WHERE grantee NOT IN (SELECT id FROM allowed))
  OR EXISTS(SELECT FROM pg_roles r,allowed a WHERE NOT r.rolsuper AND r.oid NOT IN (SELECT id FROM allowed)

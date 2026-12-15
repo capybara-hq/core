@@ -19,6 +19,13 @@ beforeAll(async () => {
   pg = await startTestPostgres();
   await migrate(pg.url, { schema: "capybara", dir: KERNEL_MIGRATIONS_DIR });
   db = createDb(pg.url, 5);
+  // The disposable single-login database lacks the split bootstrap's routine ACLs.
+  await sql`REVOKE EXECUTE ON FUNCTION capybara.guard_device_create_intent(),
+    capybara.guard_device_erasure_pass(), capybara.register_device_cleanup_digest(),
+    capybara.guard_device_cleanup_work(), capybara.issue_device_orphan_ticket(),
+    capybara.device_cleanup_platform_scope(), capybara.guard_device_cleanup_identity() FROM PUBLIC`.execute(
+    db,
+  );
 });
 afterAll(async () => {
   await db?.destroy();
