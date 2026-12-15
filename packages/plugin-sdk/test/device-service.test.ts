@@ -190,6 +190,7 @@ describe("trusted service controls", () => {
     initiator: "person",
     agent: "claude",
     mode: "auto",
+    modeDigest: "a".repeat(64),
     orgId: "org",
     accountId: "owner",
     deviceId: "device",
@@ -199,6 +200,14 @@ describe("trusted service controls", () => {
     action: { kind: "launch", messageId: "m" },
   } as const;
   const json = (value: unknown) => bytes(JSON.stringify(value));
+
+  it("rejects pre-digest admissions and malformed mode digests", () => {
+    const { modeDigest, ...legacy } = admission;
+    expect(() => parseServiceAdmission(legacy)).toThrow(/modeDigest/);
+    for (const bad of [modeDigest.slice(1), modeDigest + "a", "x".repeat(64), [modeDigest], null])
+      expect(() => parseServiceAdmission({ ...admission, modeDigest: bad })).toThrow(/modeDigest/);
+    expect(parseServiceAdmission(admission)).toEqual(admission);
+  });
 
   it("admits only the kernel envelope and keeps plugin bodies separate", () => {
     const envelope = { kind: "request", admission } as const;

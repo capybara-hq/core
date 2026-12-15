@@ -65,6 +65,7 @@ const admission = {
   initiator: "person",
   agent: "claude",
   mode: "auto",
+  modeDigest: "a".repeat(64),
   root: "~/project",
   cwd: "~/project/work",
   action: { kind: "launch", messageId: "m" },

@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
   DeviceAccessError,
+  localAgentModeDigest,
   localAgentModePolicy,
   parseServiceAdmission,
   type ServiceAdmission,
@@ -589,6 +590,7 @@ export class LocalAdmissions {
       ...key,
       agent,
       mode,
+      modeDigest: localAgentModeDigest(agent, mode),
       initiator,
       root,
       cwd: root,
