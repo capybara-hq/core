@@ -467,10 +467,10 @@ describe("project refusals", () => {
       expect(() => parseDeviceFrame(res(bad), "res")).toThrow(DeviceProtocolError);
   });
 
-  it("the protocol version is the one this phase speaks; capybara-device/8 is refused", () => {
+  it("requires protocol 10 for owner devices", () => {
     expect(DEVICE_PROTOCOL_VERSION).toBe(10);
     expect(DEVICE_DIAL_IN_PROTOCOL).toBe("capybara-device/10");
     // the kernel admits a machine only when its protocol equals the provider's declared one
-    expect(DEVICE_DIAL_IN_PROTOCOL as string).not.toBe("capybara-device/8");
+    expect(DEVICE_DIAL_IN_PROTOCOL as string).not.toBe("capybara-device/9");
   });
 });

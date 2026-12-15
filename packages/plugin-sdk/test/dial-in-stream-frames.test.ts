@@ -106,7 +106,7 @@ describe("dial-in stream frames", () => {
   it("hello and ready may offer binary stream-data, nothing else", () => {
     const hello = {
       type: "hello",
-      protocol: "capybara-device/6",
+      protocol: "capybara-device/10",
       programRunId: "r1",
       program: { version: "1", os: "darwin", arch: "arm64" },
       transport: { maxFrameBytes: 4096, binaryStreamData: true },

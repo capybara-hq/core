@@ -107,7 +107,7 @@ describe("parseDialInMachineFrame", () => {
       expect(() => parseDialInMachineFrame(raw, 1024), raw).toThrow(DialInProtocolError);
   });
 
-  it("rejects a hello whose protocol does not match DIAL_IN_PROTOCOL_RE", () => {
+  it("rejects malformed protocols and obsolete owner device versions", () => {
     for (const protocol of [
       "capybara-device/9",
       "5",
