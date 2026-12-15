@@ -6,6 +6,10 @@ export const kernelMeter = (): Meter => metrics.getMeter(KERNEL_METER);
 
 function instruments(meter: Meter) {
   return {
+    orphanExpiryFailures: meter.createCounter("capybara.device.orphan_expiry_failures", {
+      description: "Failed batches of expired device orphan candidates",
+      unit: "{batch}",
+    }),
     runs: meter.createCounter("capybara.run.transitions", {
       description: "Committed run starts and terminal outcomes",
       unit: "{run}",
@@ -72,6 +76,10 @@ type TokenUsage = {
   cacheReadTokens?: number;
   cacheWriteTokens?: number;
 };
+
+export function recordOrphanExpiryFailure(): void {
+  counters().orphanExpiryFailures.add(1);
+}
 
 export function recordRun(outcome: "started" | "completed" | "failed" | "aborted"): void {
   counters().runs.add(1, { outcome });

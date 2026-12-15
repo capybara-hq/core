@@ -83,6 +83,7 @@ export const rowRules: OrgRule[] = [
   rule("device_person_modes", "id"),
   rule("device_withdrawals", "id"),
   rule("device_host_decisions", "id"),
+  rule("device_create_intents", "allocation_id"),
   rule("device_provider_stop_evidence", "obligation_id"),
   rule("device_provider_allocations", "parent_fs_allocation_id NULLS LAST, allocation_id"),
   rule("device_enrollment_debts", "machine_id, id"),
@@ -223,6 +224,14 @@ export const lateRules = [
 ];
 // These records belong to separate phases that verify external effects or preserve shared data.
 export const delegatedRules = [
+  // Only the staging owner can release live debt. The completed clock stays
+  // until the org row itself goes so a retried batch cannot buy another pass.
+  rule("device_erasure_passes", "org_id", `${directOrg} AND phase <> 'complete'`),
+  rule(
+    "device_create_intents",
+    "allocation_id",
+    `${directOrg} AND phase IN ('pending','identified')`,
+  ),
   rule("model_usage", "id"),
   rule(
     "account_initial_passwords",
