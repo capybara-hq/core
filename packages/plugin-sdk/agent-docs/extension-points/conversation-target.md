@@ -34,7 +34,7 @@ in `reason`. Optional `error` is a user-safe summary of at most 1,024 UTF-8 byte
 prompts, credentials and process output. Render sanitized text as plain text.
 
 Match the authenticated org, device, service, placement and conversation to an existing
-tree. Ignore stale and duplicate notices. End further turn admission and refreshes for
+tree. Ignore stale and duplicate notices. End further turn admission for
 that tree. A stop remains owed until the exact `stopTree` reply for the original binding.
 
 For local agents, use `TargetOption.launch` for an agent and mode. Check the pair with

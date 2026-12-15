@@ -284,7 +284,9 @@ only. Existing running processes use their own control and timeout signals.
 - [ ] Run `pnpm exec vitest run packages/device/test` on supported Linux and macOS hosts.
   Confirm proof replay rejection, 60 s network cutoff, independent RPC timeout, offline
   continuity, reconnect with and without revoke, and idempotent stop receipts.
-- [ ] Add device minor changeset and commit `feat(device): reconcile controls before protocol 10 dispatch`.
+- [ ] Per the coordinator’s release-order ruling, defer the device minor changeset to a
+  separate PR after the core SDK release, provider releases and T11 drain rehearsal.
+  Keep the device source in the integration PR. Commit `feat(device): reconcile controls before protocol 10 dispatch`.
 
 ## Wave 4 — UI, audit and guidance
 
