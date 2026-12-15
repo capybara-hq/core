@@ -724,6 +724,7 @@
             "cwd": "/workspace",
             "agent": "codex",
             "mode": "read-only",
+            "modeDigest": "1f02e8ecd58f89c06ff6ebac4885947bbace17e3da81851df5bd9d9df23b097e",
             "action": { "kind": "launch", "messageId": "m7" },
             "deadline": {
               "lineageId": "l7",

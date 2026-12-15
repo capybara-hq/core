@@ -1,0 +1,959 @@
+import { randomUUID } from "node:crypto";
+import * as sdk from "@capybara-hq/plugin-sdk";
+import { DEVICE_DIAL_IN_PROTOCOL } from "@capybara-hq/plugin-sdk/device-protocol";
+import { expect, it, vi } from "vitest";
+import { localCallbacks, receiveDeviceCallback } from "../../src/dial-in/control-callback.js";
+import { DialInStreams, isStreamFrame } from "../../src/dial-in/streams.js";
+import { CallbackScheduler } from "../../src/extensions/isolated/callback-scheduler.js";
+import {
+  DeviceControls,
+  readDeviceBody,
+} from "../../src/extensions/isolated/codecs/device-controls.js";
+import {
+  deviceProviderCodec,
+  parseDeviceDescriptor,
+} from "../../src/extensions/isolated/codecs/device-provider.js";
+import { CodecInvocation, CodecSinkBudget } from "../../src/extensions/isolated/codecs/index.js";
+import { RpcByteChunk } from "../../src/extensions/isolated/rpc-frame.js";
+import type { BoundDeviceCall } from "../../src/sandbox/provider-dispatch.js";
+import type { DeviceMethod, StopTarget } from "../../src/sandbox/provider-transports/contracts.js";
+import {
+  type LocalGateway,
+  localControl,
+  localStopTransport,
+  prepareLocal,
+} from "../../src/sandbox/provider-transports/local.js";
+import { capture } from "../fixtures/plugins/isolated-device-provider/capture.js";
+
+function gate() {
+  let open!: () => void;
+  const promise = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  return { promise, open };
+}
+
+const protocol = DEVICE_DIAL_IN_PROTOCOL;
+const descriptor = parseDeviceDescriptor(
+  "device-local",
+  {
+    declarations: {
+      owner: true,
+      privateHosts: true,
+      outsideSandbox: true,
+      hostServices: true,
+      egressAllowlist: false,
+    },
+    methods: Object.keys(deviceProviderCodec.methods).filter((m) => !m.endsWith(".leased")),
+  },
+  { protocol },
+);
+const machineId = "00000000-0000-4000-8000-000000000007";
+const connectionId = "8b5ba645-21fa-4528-9456-f2377cbe0349";
+const connection = { machineId, connectionId, leaseGeneration: "lease7" };
+const identity = {
+  orgId: "o7",
+  deviceId: "d7",
+  instanceId: "i7",
+  generation: "7",
+  ...connection,
+  epoch: "e7",
+  maxFrameBytes: 65536,
+};
+const h = { id: "i7" };
+const device = { orgId: "o7", deviceId: "d7", handle: h };
+const path = "/workspace/a.txt";
+const bytes = Buffer.from("ok\n");
+const rules = { writeRoots: ["/workspace"], privateHosts: [], publicNetwork: "open" };
+const baseline = { ...rules, writeRoots: [] };
+const tag = "01d1a949-e568-7000-8000-000000000008";
+const actor = { accountId: "a7", conversationId: "conv7", runId: "run7" };
+const deadline = { lineageId: "l7", revision: 1, expiresAt: 2000000000000, remainingMs: 15100 };
+const req = {
+  command: "printf ok",
+  cwd: "/workspace",
+  env: { LANG: "C.UTF-8" },
+  timeoutMs: 5000,
+  maxOutputBytes: 4096,
+  tag: "01d1a949-e568-7000-8000-000000000007",
+  actor,
+  rules,
+  deadline,
+};
+const tree = { service: "local-agents.agents", placementId: "p7", treeId: "t7" };
+const stop = { service: tree.service, placementId: "p7", machineId };
+const lower = { epoch: "e7", revision: 2, outsideSandbox: false, hostServices: false } as const;
+const name = "demo.echo";
+const spec = { name, runtime: "node", entry: "main.js", args: [], files: { "main.js": bytes } };
+const limits = { cpu: 1, memoryMb: 512, diskMb: 1024, maxCommandSeconds: 30 };
+const route = { conversationId: "conv7", scopeId: machineId };
+const service = { h, name, body: bytes, timeoutMs: 5000 };
+const admission = {
+  ...tree,
+  orgId: "o7",
+  accountId: "a7",
+  deviceId: "d7",
+  conversationId: "conv7",
+  initiator: "agent",
+  root: "/workspace",
+  cwd: "/workspace",
+  agent: "codex",
+  mode: "read-only",
+  modeDigest: "1f02e8ecd58f89c06ff6ebac4885947bbace17e3da81851df5bd9d9df23b097e",
+  action: { kind: "launch", messageId: "m7" },
+  deadline,
+};
+
+it("pins the local admission digest to the SDK mapping for Codex read-only mode", () => {
+  expect(admission.modeDigest).toBe(sdk.localAgentModeDigest("codex", "read-only"));
+});
+
+const cases = [
+  [
+    "create",
+    "create",
+    1,
+    {
+      name: "cap-device-d7",
+      limits,
+      fileSystem: { id: "d7" },
+      rules: baseline,
+      fence: { token: 1 },
+    },
+  ],
+  ["resume", "resume", 2, { h, rules: baseline }],
+  ["suspend", "suspend", 3, { h }],
+  ["destroy", "destroy", 4, { h, fence: null }],
+  ["exec", "exec", 5, { h, req }],
+  ["secretExec", "exec", 5, { h, req }],
+  [
+    "backgroundStart",
+    "startBackground",
+    6,
+    {
+      h,
+      req: {
+        ...req,
+        tag,
+        background: {
+          outputPath: "/workspace/output",
+          retainUntilMs: 2000000300000,
+          taskId: "bt_abcdef",
+        },
+      },
+    },
+  ],
+  ["backgroundStatus", "backgroundStatus", 7, { h, tag }],
+  ["backgroundTail", "backgroundTail", 8, { h, tag, fromByte: 0, maxBytes: 4096 }],
+  ["kill", "kill", 9, { h, tags: [tag] }],
+  ["readFile", "readFile", 10, { h, path, maxBytes: 3, rules }],
+  ["writeFile", "writeFile", 11, { h, path, bytes, rules }],
+  ["stat", "stat", 12, { h, path, rules }],
+  ["list", "list", 13, { h, path: "/workspace", limit: 8 }],
+  ["scan", "scan", 14, { h, base: "/workspace" }],
+  ["lowerCeiling", "lowerCeiling", 15, { device, lower }],
+  ["stopTree", "stopTree", 16, { h, tree }],
+  [
+    "refreshDeadline",
+    "refreshDeadline",
+    17,
+    {
+      h,
+      refresh: {
+        work: { tag },
+        deadline: { ...deadline, revision: 2, expiresAt: 2000000005000, remainingMs: 20100 },
+      },
+    },
+  ],
+  ["ensure", "ensureService", 18, { h, spec: { ...spec, env: req.env }, rules: baseline }],
+  [
+    "ensureHost",
+    "ensureService",
+    19,
+    {
+      h,
+      spec: { ...spec, name: tree.service, host: true },
+      placement: { placementId: "p7", generation: 7 },
+      rules: baseline,
+    },
+  ],
+  [
+    "probe",
+    "ensureService",
+    20,
+    { h, spec: { ...spec, entry: "", files: {} }, rules: baseline, ifRunning: true },
+  ],
+  ["stopService", "stopService", 21, { h, name }],
+  ["status", "serviceStatus", 22, { h, name }],
+  ["stopHost", "stopHostService", 23, { h, stop }],
+  [
+    "network",
+    "syncServiceNetwork",
+    24,
+    {
+      h,
+      snapshot: {
+        service: name,
+        epoch: "e7",
+        revision: 2,
+        expiresAt: deadline.expiresAt,
+        scopes: [],
+      },
+    },
+  ],
+  ["route", "serviceRequest", 25, { ...service, route }],
+  ["admission", "serviceRequest", 26, { ...service, name: tree.service, admission }],
+] as const;
+
+function setup(
+  method: DeviceMethod = "exec",
+  args: unknown = { h, req },
+  id = 5,
+  receive: (wire: string) => unknown = () => null,
+) {
+  const ac = new AbortController();
+  const call: BoundDeviceCall = {
+    ...identity,
+    connection,
+    method,
+    provider: "device-local",
+    point: sdk.DEVICE_PROVIDER_EXTENSION_POINT,
+    holder: "holder",
+    revision: "rev",
+    principal: { kind: "account", accountId: "a7", conversationId: "conv7" },
+    signal: ac.signal,
+    parentDeadline: performance.now() + 60000,
+    dispose: () => ac.abort(),
+    check: vi.fn(async () => {}),
+  };
+  const scope = {
+    mode: "org",
+    role: "gateway",
+    lane: "A",
+    revision: "rev",
+    orgId: "o7",
+    invocation: "test",
+  } as const;
+  const invocation = new CodecInvocation<unknown, unknown>(scope, {
+    parentDeadline: call.parentDeadline,
+    maxTimeoutMs: 60000,
+    maxReferences: 16,
+    signal: ac.signal,
+  });
+  const controls = new DeviceControls(invocation, {
+    ...identity,
+    provider: call.provider,
+    connection,
+    check: async () => true,
+    budget: new CodecSinkBudget(),
+  });
+  const send = vi.fn(async (wire: string) => receive(wire));
+  const current = vi.fn(async () => ({ ...identity }));
+  const gateway: LocalGateway = {
+    ...identity,
+    send,
+    current,
+    requestId: () => `r${id}`,
+    queuedAt: 1999999984900,
+    now: () => 1999999985000,
+  };
+  const options = {
+    controls,
+    descriptor,
+    protocol,
+    args,
+    gateway,
+    maxWriteBytes: 3,
+    timeoutMs: 10000,
+    ceiling: lower,
+  };
+  return { call, options, send, current, controls, invocation };
+}
+const digest = "sha256:0ab7c8622b2f97623f605e4312bed49b95f756606f07466f71dc53e181704b79";
+const running = {
+  name: "demo.echo",
+  state: "running",
+  startedAt: "2033-05-18T03:33:05.000Z",
+  stateDir: "/state",
+  codeDir: "/code",
+  filesDigest: digest,
+};
+it.each(cases)("sends only the admitted %s exchange", async (key, method, id, args) => {
+  const secretEnv = "synthetic-only";
+  const endpoint = capture("local", [key], { secretEnv });
+  const { call, options, controls, send } = setup(method, args, id, (w) => endpoint.receiveJson(w));
+  try {
+    const t = prepareLocal(call, {
+      ...options,
+      ...(key === "ensureHost" && { storedDigest: digest }),
+      ...(key === "secretExec" && { secretEnv: () => ({ DEMO_KEY: secretEnv }) }),
+    });
+    const result = await t.dispatch(call, t.step);
+    endpoint.done();
+    expect(send).toHaveBeenCalledOnce();
+    expect(result).toMatchObject({ method, ok: true });
+    expect(JSON.stringify(result)).not.toContain(secretEnv);
+    expect(controls.invocation.referenceCount).toBe(0);
+  } finally {
+    call.dispose();
+  }
+});
+
+it("rejects every extra child field and substituted reference before sending", async () => {
+  const { call, options, send } = setup();
+  try {
+    for (const key of [
+      "deviceId",
+      "machineId",
+      "expectedConnectionId",
+      "deadlineMs",
+      "timeoutMs",
+      "frame",
+      "body",
+      "route",
+      "admission",
+      "epoch",
+      "rules",
+      "actor",
+      "tag",
+      "env",
+      "command",
+      "cwd",
+      "background",
+      "placement",
+      "deadline",
+      "maxOutputBytes",
+      "reason",
+      "connection",
+      "maxFrameBytes",
+      "args",
+      "op",
+      "id",
+      "spec",
+      "tags",
+      "path",
+      "treeId",
+      "service",
+      "filesDigest",
+      "host",
+      "stdin",
+    ]) {
+      const t = prepareLocal(call, options);
+      await expect(
+        t.dispatch(call, { ...t.step, [key]: { args: { actor, deadline } } }),
+      ).rejects.toBeDefined();
+    }
+    const t = prepareLocal(call, options);
+    for (const step of [
+      { step: "kill", localIds: [] },
+      { ...t.step, localIds: ["other"] },
+      { ...t.step, localIds: [...t.step.localIds, ...t.step.localIds] },
+      { ...t.step, localIds: [{ ...route }] },
+    ]) {
+      await expect(t.dispatch(call, step as typeof t.step)).rejects.toBeDefined();
+    }
+    expect(send).not.toHaveBeenCalled();
+  } finally {
+    call.dispose();
+  }
+});
+it.each([
+  ["exec", { h, req: { ...req, actor: { ...actor, accountId: "other" } } }],
+  ["exec", { h, req: { ...req, deadline: { ...deadline, extra: true } } }],
+  ["exec", { h, req: { ...req, rules: { ...rules, host: true } } }],
+  ["exec", { h: { id: "other" }, req }],
+  ["lowerCeiling", { device, lower: { ...lower, epoch: "other" } }],
+  ["lowerCeiling", { device, lower: { ...lower, hostServices: true } }],
+  ["serviceRequest", { ...service, route: { ...route, conversationId: "other" } }],
+  ["serviceRequest", { ...service, admission, route }],
+  ["serviceRequest", { ...service, body: { route } }],
+  ["ensureService", { h, spec, rules }],
+  ["ensureService", { h, spec, rules: { ...baseline, privateHosts: ["x"] } }],
+  ["stopHostService", { h, stop: { ...stop, machineId: connectionId } }],
+] as const)("rejects invalid %s authority before send %#", async (method, args) => {
+  const { call, options, send } = setup(method, args);
+  try {
+    await expect(
+      (async () => {
+        const t = prepareLocal(call, options);
+        await t.dispatch(call, t.step);
+      })(),
+    ).rejects.toBeDefined();
+    expect(send).not.toHaveBeenCalled();
+  } finally {
+    call.dispose();
+  }
+});
+it.each([
+  ["kill", { h, tags: [tag] }, { killed: [], stopped: [tag, tag] }],
+  ["kill", { h, tags: [tag] }, { killed: [], stopped: [req.tag] }],
+  ["stopTree", { h, tree }, { ...tree, treeId: "other" }],
+  ["lowerCeiling", { device, lower }, { ...lower, outsideSandbox: true }],
+  ["stopHostService", { h, stop }, { ...stop, placementId: "other" }],
+] as const)("refuses a mismatched %s receipt %#", async (method, args, result) => {
+  const { call, options, send } = setup(method, args, 1, () => ({
+    type: "res",
+    id: "r1",
+    body: { ok: true, result },
+  }));
+  try {
+    const t = prepareLocal(call, options);
+    await expect(t.dispatch(call, t.step)).rejects.toBeDefined();
+    expect(send).toHaveBeenCalledOnce();
+  } finally {
+    call.dispose();
+  }
+});
+it("rejects a replaced connection during dispatch and prevents concurrent replay", async () => {
+  const entered = gate(),
+    release = gate();
+  const { call, options, current, send } = setup("suspend", { h }, 3, async () => {
+    entered.open();
+    await release.promise;
+    return { type: "res", id: "r3", body: { ok: true, result: null } };
+  });
+  try {
+    const t = prepareLocal(call, options);
+    const pending = t.dispatch(call, t.step);
+    await entered.promise;
+    await expect(t.dispatch(call, t.step)).rejects.toBeDefined();
+    current.mockResolvedValue({ ...identity, leaseGeneration: "other" });
+    release.open();
+    await expect(pending).rejects.toBeDefined();
+    expect(send).toHaveBeenCalledOnce();
+  } finally {
+    release.open();
+    call.dispose();
+  }
+});
+
+const processIdentity = { kind: "pid", pid: 77, startTime: "789" } as const;
+function emergency(obligation: StopTarget["obligation"], receive: (wire: string) => unknown) {
+  const { call, options, send } = setup("kill", {}, 9, receive);
+  const target: StopTarget = {
+    ...identity,
+    provider: "device-local",
+    obligation,
+    owedAtMs: 1,
+    transport: { kind: "local", ...connection, epoch: "e7", processIdentity },
+    check: vi.fn(async () => {}),
+  };
+  const current = vi.fn<LocalGateway["current"]>(async () => ({ ...identity, processIdentity }));
+  const direct = localStopTransport({ ...options.gateway, processIdentity, current });
+  return { target, call, send, current, run: () => direct.stop(target, call.signal) };
+}
+const kill = { kind: "kill", tag, operationId: "op", executionId: "ex" } as const;
+it("rejects an exact direct stop receipt when the PID start time changes in flight", async () => {
+  const sent = gate();
+  const reply = gate();
+  const { call, current, run, send } = emergency(kill, async () => {
+    sent.open();
+    await reply.promise;
+    return { type: "res", id: "r9", body: { ok: true, result: { killed: [], stopped: [tag] } } };
+  });
+  try {
+    const pending = run();
+    await Promise.race([sent.promise, pending]);
+    expect(send).toHaveBeenCalledOnce();
+    current.mockResolvedValue({
+      ...identity,
+      processIdentity: { ...processIdentity, startTime: "790" },
+    });
+    reply.open();
+    await expect(pending).rejects.toBeDefined();
+    expect(current).toHaveBeenCalledTimes(2);
+    expect(send).toHaveBeenCalledOnce();
+  } finally {
+    reply.open();
+    call.dispose();
+  }
+});
+
+it.each([
+  ["kill", kill, { killed: [], stopped: [tag] }, { op: "kill", args: { tags: [tag] } }],
+  ["tree", { kind: "stopTree", ...tree }, tree, { op: "stopTree", args: tree }],
+  ["host", { kind: "stopHostService", ...stop }, stop, { op: "service.stopHost", ...stop }],
+  ["service", { kind: "stopService", service: name }, null, { op: "service.stop", name }],
+] as const)(
+  "uses only the original direct %s stop and checks after receipt",
+  async (_, debt, result, body) => {
+    const { call, target, send, run } = emergency(debt, () => ({
+      type: "res",
+      id: "r9",
+      body: { ok: true, result },
+    }));
+    try {
+      await expect(run()).resolves.toEqual({
+        target,
+        descendantsExited: true,
+        admissionFenced: true,
+      });
+      expect(send).toHaveBeenCalledOnce();
+      expect(JSON.parse(send.mock.calls[0]?.[0] ?? "").frame.body).toStrictEqual(body);
+      expect(target.check).toHaveBeenCalledTimes(2);
+    } finally {
+      call.dispose();
+    }
+  },
+);
+it.each([
+  [kill, { killed: [tag], stopped: [] }],
+  [kill, { killed: [], stopped: [req.tag] }],
+  [kill, { killed: [], stopped: [tag, tag] }],
+  [
+    { kind: "stopTree", ...tree },
+    { type: "tree_ended", ...tree },
+  ],
+  [
+    { kind: "stopTree", ...tree },
+    { ...tree, placementId: "other" },
+  ],
+  [
+    { kind: "stopHostService", ...stop },
+    { ...stop, machineId: connectionId },
+  ],
+] as const)("never proves a stop from an unrelated receipt %#", async (debt, result) => {
+  const { call, run, send } = emergency(debt, () => ({
+    type: "res",
+    id: "r9",
+    body: { ok: true, result },
+  }));
+  try {
+    await expect(run()).rejects.toBeDefined();
+    expect(send).toHaveBeenCalledOnce();
+  } finally {
+    call.dispose();
+  }
+});
+it.each([
+  { epoch: "other" },
+  { connectionId: "other" },
+  { generation: "8" },
+  { machineId: "other" },
+  { leaseGeneration: "other" },
+  { processIdentity: { ...processIdentity, startTime: "790" } },
+])("refuses stale direct authority %#", async (change) => {
+  const { call, run, send, current } = emergency(kill, () => null);
+  try {
+    current.mockResolvedValue({ ...identity, processIdentity, ...change });
+    await expect(run()).rejects.toBeDefined();
+    expect(send).not.toHaveBeenCalled();
+  } finally {
+    call.dispose();
+  }
+});
+it.each(["online", "capacity", "drain", "stop"] as const)("pins the %s control", async (kind) => {
+  const endpoint = capture("local", [kind]);
+  const { call, options } = setup("suspend", { h }, 1, (w) => endpoint.receiveJson(w));
+  try {
+    await localControl(call, options.controls, options.gateway, kind);
+    endpoint.done();
+  } finally {
+    call.dispose();
+  }
+});
+
+const info = { orgId: "o7", machineId, connectionId };
+const hello = {
+  roots: { workspace: "/workspace", skills: "/skills", tmp: "/tmp" },
+  consent: lower,
+  sessionIsolation: false,
+};
+const event = { op: "service.event", name, seq: 1, body: "b2sK" };
+function callbacks() {
+  let released = false;
+  const calls: string[] = [];
+  const started = gate(),
+    commit = gate();
+  const controller = new AbortController();
+  const scheduler = new CallbackScheduler({ hardLimit: 2, target: () => 1 });
+  const handler = {
+    onHello: vi.fn(async () => ({ ok: true as const })),
+    onFrame: vi.fn(async () => {
+      calls.push("frame");
+    }),
+    onClose: vi.fn(async () => {
+      calls.push("close");
+    }),
+  };
+  const acks = vi.fn(async () => {
+    calls.push("ack");
+    return { ok: true, result: null };
+  });
+  const options = {
+    protocol,
+    scope: { mode: "org", role: "gateway", orgId: "o7", revision: "rev", lane: "lane" } as const,
+    binding: {
+      deviceId: "d7",
+      provider: "device-local",
+      generation: "7",
+      maxFrameBytes: 65536,
+      connection,
+      check: async () => !released,
+      budget: new CodecSinkBudget(),
+    },
+    signal: controller.signal,
+    released: async () => released,
+    scheduler,
+    devices: {
+      serviceEvent: vi.fn(async () => {
+        calls.push("store");
+        started.open();
+        await commit.promise;
+      }),
+      reportChanged: vi.fn(async () => {
+        calls.push("report");
+      }),
+    },
+    acknowledge: acks,
+    peer: (c: DeviceControls) => ({
+      call: async (_method: string, v: unknown, opts?: { signal?: AbortSignal }) =>
+        receiveDeviceCallback(v, opts?.signal ?? controller.signal, handler, (t) =>
+          c.dispatch(c.invocation.laneScope(), t),
+        ),
+    }),
+  };
+  const cb = localCallbacks(options);
+  return {
+    cb,
+    calls,
+    started,
+    commit,
+    controller,
+    handler,
+    acks,
+    options,
+    release() {
+      released = true;
+      controller.abort();
+    },
+  };
+}
+it("awaits event recording and handler in order before ack and closes only the released generation", async () => {
+  const { cb, controller, started, commit, calls, handler, acks, release } = callbacks();
+  await expect(cb.onHello("d7", hello, controller.signal, info)).resolves.toEqual({ ok: true });
+  const first = cb.onFrame("d7", event, info);
+  const next = cb.onFrame("d7", { type: "consent", consent: lower }, info);
+  await started.promise;
+  expect(calls).toEqual(["store"]);
+  commit.open();
+  await Promise.all([first, next]);
+  expect(calls).toEqual(["store", "frame", "ack", "report", "frame"]);
+  expect(acks).toHaveBeenCalledWith(
+    "d7",
+    { op: "service.event.ack", name, seq: 1 },
+    expect.objectContaining({ expectedConnectionId: connectionId }),
+  );
+  await expect(cb.onClose("d7", "replaced", info)).rejects.toBeDefined();
+  release();
+  await expect(
+    cb.onClose("d7", "replaced", { ...info, connectionId: machineId }),
+  ).rejects.toBeDefined();
+  await cb.onClose("d7", "replaced", info);
+  await expect(cb.onClose("d7", "replaced", info)).rejects.toBeDefined();
+  expect(handler.onClose).toHaveBeenCalledExactlyOnceWith("d7", "replaced", info);
+});
+it("refuses missing protocol, forged identity, proof material and an uncommitted event", async () => {
+  const { cb, options, controller, handler, acks } = callbacks();
+  expect(() => localCallbacks({ ...options, protocol: undefined })).toThrow();
+  await expect(cb.onHello("other", hello, controller.signal, info)).rejects.toBeDefined();
+  await expect(
+    cb.onHello("d7", { ...hello, debtProof: "private" }, controller.signal, info),
+  ).rejects.toBeDefined();
+  await cb.onHello("d7", hello, controller.signal, info);
+  await expect(cb.onFrame("d7", { type: "debt.settled" }, info)).rejects.toBeDefined();
+  options.devices.serviceEvent.mockRejectedValue(new Error("failed"));
+  await expect(cb.onFrame("d7", event, info)).rejects.toBeDefined();
+  expect(handler.onFrame).not.toHaveBeenCalled();
+  expect(acks).not.toHaveBeenCalled();
+});
+it("bounds the complete hello including authorization to ten seconds", async () => {
+  vi.useFakeTimers();
+  try {
+    const { options, controller, handler } = callbacks();
+    options.binding.check = async () => new Promise<boolean>(() => {});
+    const cb = localCallbacks(options);
+    const pending = cb.onHello("d7", hello, controller.signal, info);
+    const check = expect(pending).rejects.toBeDefined();
+    await vi.advanceTimersByTimeAsync(10000);
+    await check;
+    expect(handler.onHello).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+vi.mock("node:crypto", async (importOriginal) => {
+  const crypto = await importOriginal<typeof import("node:crypto")>();
+  return { ...crypto, randomUUID: vi.fn(crypto.randomUUID) };
+});
+it("uses gateway stream framing, credits and connection-pinned tickets", async () => {
+  const endpoint = capture("local", ["streamOpen", "streamData", "streamCredit", "streamClose"]);
+  const { call, options, controls, invocation } = setup("openStream", {
+    h,
+    target: { service: name },
+  });
+  let opened: sdk.DeviceStream | undefined;
+  const streams = new DialInStreams("d7", {
+    maxFrameBytes: () => 65536,
+    binaryStreamData: () => false,
+    send(text) {
+      if (typeof text !== "string") throw new Error("Expected JSON");
+      const answer = endpoint.receiveJson(
+        JSON.stringify({
+          deviceId: "d7",
+          expectedConnectionId: connectionId,
+          maxFrameBytes: 65536,
+          frame: JSON.parse(text),
+        }),
+      );
+      if (answer) {
+        const parsed = sdk.parseDialInMachineFrame(JSON.stringify(answer), 65536);
+        if (!isStreamFrame(parsed)) throw new Error("Expected stream answer");
+        streams.onFrame(parsed);
+      }
+      return true;
+    },
+  });
+  options.gateway.openStream = async (id, target, opts) => {
+    expect([id, opts.expectedConnectionId]).toEqual(["d7", connectionId]);
+    vi.mocked(randomUUID).mockReturnValueOnce("s7" as ReturnType<typeof randomUUID>);
+    opened = await streams.openStream(target, opts.signal, async () => true);
+    return opened;
+  };
+  try {
+    const t = prepareLocal(call, options);
+    await t.dispatch(call, t.step);
+    const tickets = t.takeStream();
+    expect(() => t.takeStream()).toThrow();
+    const run = (ticket: unknown) => controls.dispatch(invocation.laneScope(), ticket);
+    await run(new RpcByteChunk({ ...tickets.send, final: true }, bytes));
+    const pending = run(tickets.read);
+    streams.onData("s7", bytes);
+    const incoming = (await pending) as { body: unknown };
+    expect(await readDeviceBody(incoming.body, 65536, run)).toEqual("b2sK");
+    opened?.close("done");
+    await run(tickets.close);
+    endpoint.done();
+  } finally {
+    call.dispose();
+  }
+});
+
+it("keeps the baseline empty and rejects an opaque digest or stale stored code", async () => {
+  const { call, options, send } = setup("ensureService", { h, spec, rules: baseline }, 1, () => ({
+    type: "res",
+    id: "r1",
+    body: { ok: true, result: { ...running, filesDigest: "files7" } },
+  }));
+  try {
+    expect(() => prepareLocal(call, { ...options, storedDigest: "files8" })).toThrow();
+    expect(() => prepareLocal(call, { ...options, args: { h, spec, rules } })).toThrow();
+    expect(send).not.toHaveBeenCalled();
+    const t = prepareLocal(call, options);
+    await expect(t.dispatch(call, t.step)).rejects.toBeDefined();
+  } finally {
+    call.dispose();
+  }
+});
+
+it.each([
+  "deviceId",
+  "instanceId",
+  "generation",
+  "orgId",
+  "machineId",
+  "connectionId",
+  "leaseGeneration",
+  "epoch",
+  "maxFrameBytes",
+] as const)("refuses a changed authenticated %s before writing", async (key) => {
+  const { call, options, current, send } = setup();
+  try {
+    const t = prepareLocal(call, options);
+    current.mockResolvedValue({ ...identity, [key]: key === "maxFrameBytes" ? 1024 : "other" });
+    await expect(t.dispatch(call, t.step)).rejects.toBeDefined();
+    expect(send).not.toHaveBeenCalled();
+  } finally {
+    call.dispose();
+  }
+});
+it.each([
+  null,
+  { type: "res", id: "r2", body: { ok: true, result: null } },
+  { type: "event", body: { type: "tree_ended" } },
+  { type: "res", id: "r1", body: { ok: true, result: null }, notSent: true },
+])("requires a correlated response %#", async (reply) => {
+  const { call, options, send } = setup("suspend", { h }, 1, () => reply);
+  try {
+    const t = prepareLocal(call, options);
+    await expect(t.dispatch(call, t.step)).rejects.toBeDefined();
+    expect(send).toHaveBeenCalledOnce();
+  } finally {
+    call.dispose();
+  }
+});
+it("checks the final envelope including secret environment and refuses undeclared dial-in", async () => {
+  const { call, options, send } = setup();
+  try {
+    expect(() => prepareLocal(call, { ...options, protocol: "" })).toThrow();
+    const t = prepareLocal(call, {
+      ...options,
+      secretEnv: () => ({ DEMO_KEY: "x".repeat(65536) }),
+    });
+    await expect(t.dispatch(call, t.step)).rejects.toBeDefined();
+    expect(send).not.toHaveBeenCalled();
+  } finally {
+    call.dispose();
+  }
+});
+
+it.each([
+  [new sdk.DeviceOfflineError("d7"), "offline"],
+  [new sdk.DialInAnswerTimeoutError(10000), "answerTimeout"],
+  [new sdk.DeviceRequestNotSentError("gateway refusal"), "notSent"],
+] as const)("preserves trusted transport failures %#", async (error, kind) => {
+  const { call, options } = setup("exec", { h, req }, 5, () => {
+    throw error;
+  });
+  try {
+    const t = prepareLocal(call, options);
+    await expect(t.dispatch(call, t.step)).resolves.toMatchObject({
+      method: "exec",
+      ok: false,
+      error: { kind },
+    });
+  } finally {
+    call.dispose();
+  }
+});
+it("correlates host consent refusal to the exact reviewed service and digest", async () => {
+  const error = {
+    kind: "consent_needed",
+    message: "private",
+    key: tree.service,
+    digest,
+    reason: "disabled",
+  };
+  const args = {
+    h,
+    spec: { ...spec, name: tree.service, host: true },
+    placement: { placementId: "p7", generation: 7 },
+    rules: baseline,
+  };
+  const { call, options } = setup("ensureService", args, 19, () => ({
+    type: "res",
+    id: "r19",
+    body: { ok: false, error },
+  }));
+  try {
+    const t = prepareLocal(call, options);
+    const reply = await t.dispatch(call, t.step);
+    expect(reply).toMatchObject({
+      ok: false,
+      error: { kind: "access", code: "host_consent_missing", details: { reason: "disabled" } },
+    });
+    expect(JSON.stringify(reply)).not.toContain("private");
+    error.key = "other.service";
+    const next = prepareLocal(call, options);
+    await expect(next.dispatch(call, next.step)).rejects.toBeDefined();
+  } finally {
+    call.dispose();
+  }
+});
+it("does not acknowledge a failed recorder even for a typed offline failure", async () => {
+  const { cb, options, controller, acks } = callbacks();
+  await cb.onHello("d7", hello, controller.signal, info);
+  options.devices.serviceEvent.mockRejectedValue(new sdk.DeviceOfflineError("d7"));
+  await expect(cb.onFrame("d7", event, info)).rejects.toBeDefined();
+  expect(acks).not.toHaveBeenCalled();
+});
+
+it("bounds direct delivery including a stalled authority check and fences its late completion", async () => {
+  vi.useFakeTimers();
+  const release = gate();
+  const { call, run, current, send } = emergency(kill, () => null);
+  try {
+    current.mockImplementationOnce(async () => {
+      await release.promise;
+      return { ...identity, processIdentity };
+    });
+    let outcome = "pending";
+    const pending = run().then(
+      () => {
+        outcome = "accepted";
+      },
+      () => {
+        outcome = "refused";
+      },
+    );
+    await vi.advanceTimersByTimeAsync(10000);
+    expect(outcome).toBe("refused");
+    release.open();
+    await pending;
+    expect(send).not.toHaveBeenCalled();
+  } finally {
+    call.dispose();
+    release.open();
+    vi.useRealTimers();
+  }
+});
+it("retains the original service admission across a suspended authorization", async () => {
+  const original = structuredClone({ ...service, name: tree.service, admission });
+  const endpoint = capture("local", ["admission"]);
+  const { call, options, current } = setup("serviceRequest", original, 26, (w) =>
+    endpoint.receiveJson(w),
+  );
+  const entered = gate(),
+    release = gate();
+  try {
+    current.mockImplementationOnce(async () => {
+      entered.open();
+      await release.promise;
+      return identity;
+    });
+    const t = prepareLocal(call, options);
+    const result = t.dispatch(call, t.step);
+    await entered.promise;
+    original.admission.action.messageId = "changed";
+    original.admission.treeId = "other";
+    original.admission.deadline.remainingMs = 1;
+    original.body.fill(0);
+    release.open();
+    await result;
+    endpoint.done();
+  } finally {
+    release.open();
+    call.dispose();
+  }
+});
+it.each(cases)(
+  "rejects nested overrides throughout %s before authorization",
+  async (_, method, id, args) => {
+    const { call, options, send } = setup(method, args, id);
+    try {
+      const t = prepareLocal(call, options);
+      const visit = async (value: unknown, path: string[]): Promise<void> => {
+        if (
+          value &&
+          typeof value === "object" &&
+          !(value instanceof Uint8Array) &&
+          Object.keys(value).length
+        ) {
+          for (const [field, v] of Object.entries(value)) await visit(v, [...path, field]);
+          return;
+        }
+        let injected: unknown = "override";
+        for (const key of path.toReversed()) injected = { [key]: injected };
+        await expect(
+          t.dispatch(call, { ...t.step, args: injected } as typeof t.step),
+        ).rejects.toBeDefined();
+      };
+      await visit(args, []);
+      expect(call.check).not.toHaveBeenCalled();
+      expect(send).not.toHaveBeenCalled();
+    } finally {
+      call.dispose();
+    }
+  },
+);
