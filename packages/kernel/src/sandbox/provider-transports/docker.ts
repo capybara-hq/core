@@ -57,6 +57,7 @@ export interface DockerRoute extends Route {
     Route & {
       pid: string;
       uts: string;
+      cgroupns: string;
       userns: string;
       image: string;
       proxyRestricted: boolean;
@@ -176,6 +177,7 @@ function container(p: Profile) {
       NetworkMode: resource(p.network.resourceId),
       PidMode: "",
       IpcMode: "private",
+      CgroupnsMode: "private",
       UTSMode: "",
       UsernsMode: "",
       SecurityOpt: ["no-new-privileges", "seccomp=builtin", "apparmor=docker-default"],
@@ -413,6 +415,7 @@ export function dockerTransport(
             proof.origin === route.origin &&
             proof.pid === "private" &&
             proof.uts === "private" &&
+            proof.cgroupns === "private" &&
             proof.userns === "remapped" &&
             proof.image === p.image &&
             proof.proxyRestricted === true &&

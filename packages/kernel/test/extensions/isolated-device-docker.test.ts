@@ -46,6 +46,7 @@ const proof = {
   origin: "http://engine.invalid",
   pid: "private",
   uts: "private",
+  cgroupns: "private",
   userns: "remapped",
   image,
   proxyRestricted: true,
@@ -134,7 +135,7 @@ function overrides(method: "create" | "exec") {
           })),
           ...[
             ...fields(
-              "Privileged CapAdd CapDrop Devices NetworkMode PidMode IpcMode UTSMode UsernsMode SecurityOpt Binds Mounts PortBindings ReadonlyRootfs Tmpfs Runtime Init NanoCpus Memory MemorySwap PidsLimit ShmSize unknown",
+              "Privileged CapAdd CapDrop Devices NetworkMode PidMode IpcMode CgroupnsMode UTSMode UsernsMode SecurityOpt Binds Mounts PortBindings ReadonlyRootfs Tmpfs Runtime Init NanoCpus Memory MemorySwap PidsLimit ShmSize unknown",
             ),
             ...fields("Type Source Target ReadOnly unknown").flatMap((mount) =>
               [0, 1, 2].map((index) => ({
@@ -178,6 +179,7 @@ it("requires authenticated equivalent isolation on the selected daemon before an
   for (const key of [
     "pid",
     "uts",
+    "cgroupns",
     "userns",
     "proxyRestricted",
     "supervisor",
@@ -557,7 +559,7 @@ it("requires the original allocation and rechecks the daemon before container cr
   Object.assign(stale.call, { generation: id(8) });
   await expect(stale.run()).rejects.toThrow();
   unbound.endpoint.done();
-  for (const rejected of ["bind", "profile"]) {
+  for (const rejected of ["bind", "profile", "cgroupns"]) {
     const { route, work, endpoint } = harness([
       "pull",
       "image",
@@ -568,7 +570,9 @@ it("requires the original allocation and rechecks the daemon before container cr
     const done = supplemental(route, [], ["skills7", "services7"]);
     route.bind = async () => rejected !== "bind";
     route.attest = async () =>
-      endpoint.requests.length === 5 ? { ...proof, userns: "host" } : proof;
+      endpoint.requests.length === 5
+        ? { ...proof, [rejected === "cgroupns" ? "cgroupns" : "userns"]: "host" }
+        : proof;
     await expect(work({ method: "create" }).run()).rejects.toThrow();
     done();
     endpoint.done();
