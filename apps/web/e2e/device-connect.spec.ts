@@ -119,10 +119,9 @@ test("connect a machine: authorize → confirm on /devices/link → token → th
 
 /**
  * The bootstrap pin of `device-local` (packages/kernel/bootstrap.json, scope `all`): the e2e kernel
- * imports it through `capybara bootstrap` like a deployment does, so `/api/v1/meta` reports local
- * devices (fake-dial-in speaks another protocol and never counts), and the org, which never switched
- * it on, offers it to a program speaking `capybara-device` and creates a device on it. No real
- * `capybara-device` connects: the program's side is the public API, as in the case above.
+ * imports it through `capybara bootstrap` like a deployment does. Check the known incompatible
+ * pins during cutover. Every subsequent pin must offer sign-in and create a device without the
+ * org enabling it explicitly. No real machine connects. The program uses only the public API.
  */
 test("device-local reports a refused legacy pin or accepts a capybara-device sign-in", async ({
   page,
@@ -135,7 +134,7 @@ test("device-local reports a refused legacy pin or accepts a capybara-device sig
     readFileSync(new URL("../../../packages/kernel/bootstrap.json", import.meta.url), "utf8"),
   ) as { plugins: { name: string; version: string }[] };
   const pin = pins.plugins.find((p) => p.name === "device-local");
-  // Exercise the release window on the last @1 pin. Every new pin must pass actual sign-in.
+  // The last @1 pin fails at bootstrap.
   if (pin?.version === "0.1.0-rc.30") {
     const response = await page.request.get("/api/v1/admin/extensions");
     expect(response.status()).toBe(200);
@@ -156,51 +155,79 @@ test("device-local reports a refused legacy pin or accepts a capybara-device sig
   const meta = (await (await page.request.get("/api/v1/meta")).json()) as {
     protocols: { device: { min: number; max: number } };
   };
+  // The last /9 pin still loads as a provider, but the /10 gateway must never offer it,
+  // even to a program claiming the old protocol. A direct confirmation cannot bypass this.
+  const legacy = pin?.version === "0.1.0-rc.31";
+  if (legacy) {
+    expect(meta.protocols.device).toEqual({ min: 10, max: 10 });
+    const response = await page.request.get("/api/v1/admin/extensions");
+    expect(response.status()).toBe(200);
+    expect((await response.json()).extensions).toContainEqual(
+      expect.objectContaining({
+        name: pin.name,
+        version: pin.version,
+        permissions: expect.arrayContaining([
+          expect.objectContaining({ category: "dialIn", items: ["capybara-device/9"] }),
+        ]),
+      }),
+    );
+  }
   const protocol = `capybara-device/${meta.protocols.device.max}`;
   const name = `e2e-local-${Date.now().toString(36)}`;
   const program = await playwright.request.newContext({ baseURL: baseURL ?? "" });
   let deviceId: string | undefined;
   try {
-    const authorize = await program.post("/api/v1/device/authorize", {
-      headers: CSRF,
-      data: { name, os: "linux", arch: "x64", programVersion: "0.1.0", protocol },
-    });
-    expect(authorize.status(), await authorize.text()).toBe(200);
-    const { deviceCode, userCode } = (await authorize.json()) as {
-      deviceCode: string;
-      userCode: string;
-    };
-    const listed = await page.request.get(
-      `/api/v1/device/providers?orgId=${orgId}&userCode=${userCode}`,
-    );
-    expect(listed.status(), await listed.text()).toBe(200);
-    const { providers } = (await listed.json()) as { providers: { plugin: string }[] };
-    expect(providers.map((p) => p.plugin)).toContain("device-local");
+    for (const offered of legacy ? [protocol, "capybara-device/9"] : [protocol]) {
+      const authorize = await program.post("/api/v1/device/authorize", {
+        headers: CSRF,
+        data: { name, os: "linux", arch: "x64", programVersion: "0.1.0", protocol: offered },
+      });
+      expect(authorize.status(), await authorize.text()).toBe(200);
+      const { deviceCode, userCode } = (await authorize.json()) as {
+        deviceCode: string;
+        userCode: string;
+      };
+      const listed = await page.request.get(
+        `/api/v1/device/providers?orgId=${orgId}&userCode=${userCode}`,
+      );
+      expect(listed.status(), await listed.text()).toBe(200);
+      const { providers } = (await listed.json()) as { providers: { plugin: string }[] };
+      const plugins = providers.map((p) => p.plugin);
+      if (legacy) expect(plugins).not.toContain("device-local");
+      else expect(plugins).toContain("device-local");
 
-    const confirm = await page.request.post("/api/v1/device/confirm", {
-      headers: CSRF,
-      data: { userCode, orgId, provider: "device-local", name },
-    });
-    expect(confirm.status(), await confirm.text()).toBe(200);
-    // the program's first poll after the confirmation gets the credential
-    const token = await program.post("/api/v1/device/token", {
-      headers: CSRF,
-      data: { deviceCode },
-    });
-    expect(token.status(), await token.text()).toBe(200);
-    const granted = (await token.json()) as { credential: string; deviceId: string };
-    expect(granted.credential).toMatch(/^cap_dev_/);
-    deviceId = granted.deviceId;
-    const device = await page.request.get(`/api/v1/orgs/${orgId}/devices/${deviceId}`);
-    expect(device.status(), await device.text()).toBe(200);
-    expect(await device.json()).toMatchObject({
-      device: {
-        provider: {
-          id: "device-local",
-          declarations: { owner: true, hostServices: true },
+      const confirm = await page.request.post("/api/v1/device/confirm", {
+        headers: CSRF,
+        data: { userCode, orgId, provider: "device-local", name },
+      });
+      if (legacy) {
+        expect(confirm.status(), await confirm.text()).toBe(403);
+        expect(await confirm.json()).toMatchObject({
+          error: { code: "device.provider_unavailable" },
+        });
+        continue;
+      }
+      expect(confirm.status(), await confirm.text()).toBe(200);
+      // the program's first poll after the confirmation gets the credential
+      const token = await program.post("/api/v1/device/token", {
+        headers: CSRF,
+        data: { deviceCode },
+      });
+      expect(token.status(), await token.text()).toBe(200);
+      const granted = (await token.json()) as { credential: string; deviceId: string };
+      expect(granted.credential).toMatch(/^cap_dev_/);
+      deviceId = granted.deviceId;
+      const device = await page.request.get(`/api/v1/orgs/${orgId}/devices/${deviceId}`);
+      expect(device.status(), await device.text()).toBe(200);
+      expect(await device.json()).toMatchObject({
+        device: {
+          provider: {
+            id: "device-local",
+            declarations: { owner: true, hostServices: true },
+          },
         },
-      },
-    });
+      });
+    }
   } finally {
     if (deviceId !== undefined) {
       await page.request.delete(`/api/v1/orgs/${orgId}/devices/${deviceId}`, { headers: CSRF });
