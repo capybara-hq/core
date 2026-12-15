@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
   compareSemver,
@@ -22,6 +23,28 @@ const latestOf = (p: { build: { latest: boolean }[] }) => {
 };
 
 describe("IMAGES", () => {
+  it("ships the API role and one-shot CLI entrypoint required by directory cutover", () => {
+    const api = IMAGES.find((target) => target.image === "capybara-api");
+    if (!api) throw Error("Missing API release target");
+    expect(api.roles).toBe("api");
+    expect(api.target).toBeUndefined();
+    const root = new URL("../../../", import.meta.url);
+    const workflow = readFileSync(new URL(".github/workflows/release.yml", root), "utf8");
+    expect(workflow).toContain("format('ROLES={0}', matrix.target.roles)");
+    const dockerfile = readFileSync(new URL(api.dockerfile, root), "utf8");
+    const runtime = dockerfile.slice(dockerfile.lastIndexOf("\nFROM "));
+    expect(runtime).toMatch(/CAPYBARA_ROLES=\$\{ROLES\}/);
+    expect(runtime).toContain("ENV NODE_ENV=production");
+    expect(runtime).toContain("useradd --system --uid 10001");
+    expect(runtime).toContain("WORKDIR /var/lib/capybara");
+    expect(runtime).toContain("CAPYBARA_EXTENSION_HOST__DIR=/var/lib/capybara/plugins");
+    expect(runtime).toContain("CAPYBARA_BOOTSTRAP__DIR=/app/bootstrap");
+    expect(runtime).toContain("VOLUME /var/lib/capybara/plugins");
+    expect(runtime).toContain("USER capybara");
+    expect(runtime).toContain('ENTRYPOINT ["node", "/app/bin/capybara.mjs"]');
+    expect(runtime).toContain('CMD ["start"]');
+  });
+
   it("release the isolated runtime alongside the serving images", () => {
     expect(IMAGES).toEqual([
       {
