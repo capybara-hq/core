@@ -285,7 +285,7 @@ describe("bound allocation", () => {
     (...steps) =>
       scoped(async () => {
         const { endpoint, stop, host } = fixture(steps);
-        host.supervisor = async (target) => ({ target, pid: 78 });
+        host.supervisor = async (target) => ({ target, pid: 78, startId: "original" });
         await expect(stop()).rejects.toThrow();
         endpoint.done();
       }),
@@ -385,7 +385,7 @@ describe("bound allocation", () => {
         "inspect",
         "signal",
       ]);
-      host.supervisor = async (target) => ({ target, pid: 78 });
+      host.supervisor = async (target) => ({ target, pid: 78, startId: "original" });
       host.verifyStop = async () => null;
       await expect(stop()).rejects.toThrow();
       endpoint.done();
@@ -465,7 +465,7 @@ describe("bound allocation", () => {
         "signal",
         "paused",
       ]);
-      host.supervisor = async (target) => ({ target, pid: 78 });
+      host.supervisor = async (target) => ({ target, pid: 78, startId: "original" });
       host.verifyStop = async () => null;
       send.mockImplementation(async (wire) => {
         const body = endpoint.receiveJson(wire);
@@ -511,7 +511,7 @@ describe("bound allocation", () => {
     scoped(async () => {
       const other = { ...target, obligation: { kind: "shutdown" as const } };
       const { host, stop, endpoint } = fixture(["inspect", "inspect", "inspect", "tagStop"]);
-      host.supervisor = async () => ({ target: other, pid: 78 });
+      host.supervisor = async () => ({ target: other, pid: 78, startId: "original" });
       await expect(stop()).rejects.toThrow();
       host.supervisor = async () => ({ target });
       host.verifyStop = async () => ({
@@ -577,7 +577,7 @@ describe("bound allocation", () => {
       const changed = { ...target, obligation: { ...target.obligation } };
       host.supervisor = async (original) => {
         Object.assign(changed.obligation, { tag: randomUUID() });
-        return { target: original, pid: 78 };
+        return { target: original, pid: 78, startId: "original" };
       };
       await expect(stop(changed)).rejects.toThrow();
       endpoint.done();
@@ -605,11 +605,11 @@ describe("bound allocation", () => {
       const trace: string[] = [];
       host.supervisor = async (target) => {
         trace.push("binding");
-        return { target, pid: 78 };
+        return { target, pid: 78, startId: "original" };
       };
-      host.verifyProcess = async (_binding, pid, actualTag) => {
+      host.verifyProcess = async (_binding, pid, actualTag, _signal, expectedStart) => {
         trace.push("live");
-        return pid === 78 && actualTag === tag;
+        return pid === 78 && actualTag === tag && expectedStart === "original";
       };
       host.verifyStop = async (target) => {
         trace.push("proof");
@@ -620,29 +620,46 @@ describe("bound allocation", () => {
       expect(trace).toEqual(["binding", "proof", "binding", "live", "proof"]);
       endpoint.done();
     }));
+  it("refuses a reused PID with the same tag and a different process start identity", () =>
+    scoped(async () => {
+      const { stop, host, endpoint } = fixture(["inspect", "inspect", "tagStop"]);
+      host.supervisor = async (target) => ({ target, pid: 78, startId: "original" });
+      host.verifyStop = async () => null;
+      host.verifyProcess = async (_binding, pid, actualTag, _signal, expectedStart) =>
+        pid === 78 &&
+        actualTag === tag &&
+        (expectedStart === undefined || expectedStart === "replacement");
+      await expect(stop()).rejects.toThrow();
+      endpoint.done();
+    }));
+
   it("skips PID fallback when the supervisor already proved exit", () =>
     scoped(async () => {
       const { stop, host, endpoint } = fixture(["inspect", "inspect", "tagStop"]);
-      host.supervisor = async (target) => ({ target, pid: 78 });
+      host.supervisor = async (target) => ({ target, pid: 78, startId: "original" });
       expect((await stop()).target).toBe(target);
       endpoint.done();
     }));
-  it.each(["paused", "rebound"] as const)("refuses PID fallback after the sandbox is %s", (mode) =>
-    scoped(async () => {
-      const { stop, host, endpoint } = fixture([
-        "inspect",
-        "inspect",
-        "tagStop",
-        ...(mode === "paused" ? ["paused" as const] : []),
-      ]);
-      host.supervisor = async (target) => ({
-        target,
-        pid: mode === "rebound" && endpoint.requests.length === 3 ? 79 : 78,
-      });
-      host.verifyStop = async () => null;
-      await expect(stop()).rejects.toThrow();
-      endpoint.done();
-    }),
+  it.each(["paused", "rebound", "restarted"] as const)(
+    "refuses PID fallback after the sandbox is %s",
+    (mode) =>
+      scoped(async () => {
+        const { stop, host, endpoint } = fixture([
+          "inspect",
+          "inspect",
+          "tagStop",
+          ...(mode === "paused" ? ["paused" as const] : []),
+        ]);
+        host.supervisor = async (target) => ({
+          target,
+          startId:
+            mode === "restarted" && endpoint.requests.length === 3 ? "replacement" : "original",
+          pid: mode === "rebound" && endpoint.requests.length === 3 ? 79 : 78,
+        });
+        host.verifyStop = async () => null;
+        await expect(stop()).rejects.toThrow();
+        endpoint.done();
+      }),
   );
   it("limits the whole attempt to ten seconds even if verification ignores abort", () =>
     scoped(async () => {

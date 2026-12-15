@@ -61,18 +61,25 @@ export interface E2bHost {
   };
   /** Independent host readback of the deny-all policy and pinned supervisor. */
   verifyNetwork: (binding: Binding, signal: AbortSignal) => Promise<boolean>;
-  /** Confirm that the authenticated process is still live under this exact tag. */
+  /** Match the live PID against both the exact tag and the original process start
+   * identity recorded at launch. For escalation also require the pinned supervisor
+   * start identity. A PID or tag alone never proves continuity. */
   verifyProcess: (
     binding: Binding,
     pid: number,
     tag: string,
     signal: AbortSignal,
+    expectedStartId?: string,
   ) => Promise<boolean>;
   /** Verify the exact supervisor binding before dispatch and durable proof afterwards. */
   supervisor: (
     target: StopTarget,
     signal: AbortSignal,
-  ) => Promise<{ target: StopTarget; pid?: number } | null>;
+  ) => Promise<
+    | { target: StopTarget; pid?: undefined }
+    | { target: StopTarget; pid: number; startId: string }
+    | null
+  >;
   verifyStop: (target: StopTarget, signal: AbortSignal) => Promise<StopEvidence | null>;
 }
 
@@ -461,20 +468,24 @@ function session(
       attempt.stage = "supervisor";
       const supervisor = await host.supervisor(target, signal);
       requireMatch(supervisor?.target === target);
-      const { pid } = supervisor;
+      const pid = supervisor.pid;
+      const startId = supervisor.pid === undefined ? undefined : supervisor.startId;
       await running(token);
       await start(token, ["kill", obligation.tag]);
       // Preserve the supervisor's tree tracking. Escalate only for the original
       // process still confirmed alive after the supervisor stop was requested.
       if (!(await proven(target))) {
-        requireMatch(pid !== undefined && positive(pid));
+        requireMatch(
+          pid !== undefined && positive(pid) && typeof startId === "string" && startId.length > 0,
+        );
         attempt.stage = "supervisor";
         const current = await host.supervisor(target, signal);
         await check();
         requireMatch(
           current?.target === target &&
             current.pid === pid &&
-            (await host.verifyProcess(binding, pid, obligation.tag, signal)) === true,
+            current.startId === startId &&
+            (await host.verifyProcess(binding, pid, obligation.tag, signal, startId)) === true,
         );
         await running(token);
         const reply = await exchange(
