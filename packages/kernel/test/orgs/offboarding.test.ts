@@ -824,10 +824,8 @@ describe("offboarding and the leaver's devices", () => {
     const named = await env(f.orgId, f.leaver.id, "Repo");
     const gone = await env(f.orgId, f.leaver.id, "Old");
     await sql`UPDATE capybara.devices SET deleted_at = now() WHERE id = ${gone}`.execute(raw);
-    await sql`INSERT INTO capybara.conversation_device_directories(id,org_id,device_id,root_conversation_id,path,expires_at)
-      VALUES ('withdrawn',${f.orgId},${mine},${f.conversationId},'/extra',now()+interval '1 day')`.execute(
-      raw,
-    );
+    await sql`INSERT INTO capybara.conversation_device_directories(id,org_id,device_id,root_conversation_id,path)
+      VALUES ('withdrawn',${f.orgId},${mine},${f.conversationId},'/extra')`.execute(raw);
     const others = await env(f.orgId, f.bystander.id, null);
     const otherOrg = await env(f.otherOrgId, f.leaver.id, null);
     await sql`INSERT INTO capybara.device_defaults (org_id, account_id, device_id)

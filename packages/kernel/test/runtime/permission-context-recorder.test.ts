@@ -107,7 +107,6 @@ async function grantProfile(f: ContextFixture, taskId?: string) {
       ...(taskId ? { task_id: taskId } : { conversation_id: f.rootId }),
       scope: JSON.stringify({ machineId, epoch, taskRevision: task?.device_grant_revision }),
       decision: "{}",
-      expires_at: new Date(Date.now() + 3600000),
     })
     .execute();
 }

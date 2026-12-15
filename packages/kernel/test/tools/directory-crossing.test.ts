@@ -39,7 +39,7 @@ import {
  * The directory crossing at conversation scope on a device with an owner (device model
  * simplification design, §5.2 "Extra writable directory", §6.2): a `Write` outside the write roots
  * asks for its nearest git root; the person's approval makes that directory writable for the
- * conversation tree for 24 h (a `conversation_device_directories` row, audited), so later calls of
+ * conversation tree until withdrawn (a `conversation_device_directories` row, audited), so later calls of
  * the same conversation writing there are not asked, another conversation is, and a protected
  * path is refused instead of asked. Driven by model-fake and a `fake-dial-in` machine whose home
  * is `/home/ann` and which holds a repository at `/srv/app`.
@@ -333,8 +333,6 @@ describe("directory crossing at conversation scope", () => {
       granted_by: s.accountId,
       revoked_at: null,
     });
-    const hours = ((row?.expires_at?.getTime() ?? 0) - (row?.created_at.getTime() ?? 0)) / 3.6e6;
-    expect(Math.round(hours)).toBe(24);
     const audits = await db
       .selectFrom("audit_events")
       .select(["actor_account_id", "target", "detail"])
@@ -393,11 +391,18 @@ describe("directory crossing at conversation scope", () => {
     expect(written(`${REPO}/lib/b.txt`)).toEqual([]);
   });
 
-  it("expires after 24 h", async () => {
+  it("still covers writes after 31 days and asks again after withdrawal", async () => {
     await approveRepo();
     await sql`UPDATE capybara.conversation_device_directories
-      SET expires_at = now() - interval '1 second'
-      WHERE device_id = ${s.deviceId}`.execute(raw);
+      SET created_at = now() - interval '31 days'
+      WHERE org_id = ${orgId} AND device_id = ${s.deviceId}`.execute(raw);
+    await write(`${REPO}/lib/covered.txt`);
+    await waitForTerminal(db, s.conversationId, 2, 20_000);
+    expect(await commandAsks()).toHaveLength(1);
+    expect(written(`${REPO}/lib/covered.txt`)).toHaveLength(1);
+    await sql`UPDATE capybara.conversation_device_directories
+      SET revoked_at = now()
+      WHERE org_id = ${orgId} AND device_id = ${s.deviceId}`.execute(raw);
     await write(`${REPO}/lib/b.txt`);
     const ask = await nextAsk();
     expect(ask.detail).toMatchObject({ permissionScope: { writeDirectories: [REPO] } });

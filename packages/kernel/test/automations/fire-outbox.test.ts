@@ -632,10 +632,8 @@ it.each(["owner pause", "worker pause", "expired event", "ended timer"])(
       }),
     });
     await sql`INSERT INTO capybara.device_delegations
-      (id,org_id,device_id,account_id,task_id,scope,decision,expires_at)
-      VALUES (${grant},${orgId},${device},${ownerId},${task.id},'{}','{}',now()+interval '1 hour')`.execute(
-      raw,
-    );
+      (id,org_id,device_id,account_id,task_id,scope,decision)
+      VALUES (${grant},${orgId},${device},${ownerId},${task.id},'{}','{}')`.execute(raw);
     await sql`INSERT INTO capybara.device_work_bindings
       (id,org_id,device_id,account_id,task_id,instance_id,service,placement_id,tree_id,required_scope,status,machine_id,epoch)
       VALUES (${binding},${orgId},${device},${ownerId},${task.id},'instance','local-agents.agents',${randomUUID()},${randomUUID()},'{}','running',gen_random_uuid(),'current')`.execute(

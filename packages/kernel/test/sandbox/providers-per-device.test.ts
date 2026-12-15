@@ -518,10 +518,8 @@ describe("devices bound to their provider", () => {
       withOrgScope(orgId, () => h.txHost.run(() => cleanup.batch(orgId, accountId)));
     // a directory of the device approved in another account's conversation: a survivor
     await sql`INSERT INTO capybara.conversation_device_directories
-      (id, org_id, root_conversation_id, device_id, path, granted_by, expires_at)
-      VALUES (${randomUUID()}, ${orgId}, ${theirs}, ${b}, '/w/lib', ${other}, now() + interval '1 day')`.execute(
-      raw,
-    );
+      (id, org_id, root_conversation_id, device_id, path, granted_by)
+      VALUES (${randomUUID()}, ${orgId}, ${theirs}, ${b}, '/w/lib', ${other})`.execute(raw);
     expect(await batch()).toEqual({ done: false, blocked: "personal-device-dependency" });
     await sql`DELETE FROM capybara.conversation_device_directories WHERE device_id=${b}`.execute(
       raw,

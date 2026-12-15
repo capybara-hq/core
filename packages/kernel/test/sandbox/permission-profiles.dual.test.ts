@@ -645,7 +645,6 @@ describe("a dial-in device's project outside its fixed workspace", () => {
           conversationId: conv,
           expectedRevision: 0,
           kinds: [],
-          expiresAt: Date.now() + 3600000,
         },
       });
       expect(granted.statusCode, granted.body).toBe(201);

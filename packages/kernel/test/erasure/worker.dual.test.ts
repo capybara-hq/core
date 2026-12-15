@@ -696,7 +696,6 @@ it("clears owner decisions in bounded personal-device cleanup before deleting th
       conversation_id: conversationId,
       scope: "{}",
       decision: "{}",
-      expires_at: sql`now() + interval '1 day'`,
     })
     .execute();
   await db

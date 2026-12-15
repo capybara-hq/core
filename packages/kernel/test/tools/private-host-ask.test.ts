@@ -758,7 +758,6 @@ async function delegate(
       epoch: s.epoch,
       ceilingRevision: 1,
       expectedRevision: 0,
-      expiresAt: Date.now() + 3_600_000,
       kinds: ["private-host"],
       hosts: ["10.0.0.7"],
     },

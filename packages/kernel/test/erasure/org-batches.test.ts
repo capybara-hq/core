@@ -142,11 +142,9 @@ it("erases the deleted org's directories with their conversation and its private
       ('rules-host-a','rules-target','rules-dev-a','nas.local','rules-alice'),
       ('rules-host-b','rules-survivor','rules-dev-b','nas.local','rules-bob');
     insert into capybara.conversation_device_directories
-      (id, org_id, root_conversation_id, device_id, path, expires_at) values
-      ('rules-dir-a','rules-target','rules-conv-a','rules-dev-a','/a',now() + interval '1 day'),
-      ('rules-dir-b','rules-survivor','rules-conv-b','rules-dev-b','/b',now() + interval '1 day')`.execute(
-    db,
-  );
+      (id, org_id, root_conversation_id, device_id, path) values
+      ('rules-dir-a','rules-target','rules-conv-a','rules-dev-a','/a'),
+      ('rules-dir-b','rules-survivor','rules-conv-b','rules-dev-b','/b')`.execute(db);
   await withOrgScope("rules-target", async () => {
     expect(await orgResidual(db, "rules-target")).toBe("conversations");
     // the delegated conversation phase removes the conversation; its directories go with it
@@ -417,9 +415,9 @@ it("erases the deleted org's device decisions before it deletes the device", asy
       ('owner-task-b', 'owner-survivor', 'owner-admin', 'owner-agent-b',
       'Survivor', 'Prompt', '{"kind":"event"}', 'new');
     INSERT INTO capybara.device_delegations
-      (id, org_id, device_id, account_id, task_id, scope, decision, expires_at)
-    VALUES ('owner-delegation-a', 'owner-target', 'owner-dev-a', 'owner-admin', 'owner-task-a', '{}', '{}', now() + interval '1 day'),
-      ('owner-delegation-b', 'owner-survivor', 'owner-dev-b', 'owner-admin', 'owner-task-b', '{}', '{}', now() + interval '1 day');
+      (id, org_id, device_id, account_id, task_id, scope, decision)
+    VALUES ('owner-delegation-a', 'owner-target', 'owner-dev-a', 'owner-admin', 'owner-task-a', '{}', '{}'),
+      ('owner-delegation-b', 'owner-survivor', 'owner-dev-b', 'owner-admin', 'owner-task-b', '{}', '{}');
 INSERT INTO capybara.sandbox_operation_intents
   (operation_id,org_id,account_id,device_id,conversation_id,ordinal,method,input_hash,input,epochs,provider,provider_version,
    deadline,retain_until,state,execution_id,outcome_unknown,tag,rules,instance_id,instance_created_at)

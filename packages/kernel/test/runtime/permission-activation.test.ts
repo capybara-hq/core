@@ -346,7 +346,6 @@ describe("every path records a v2 permission context and replies", () => {
         expectedRevision: 0,
         conversationId: conv,
         kinds: [],
-        expiresAt: Date.now() + 3600000,
       },
     });
     expect(grant.statusCode, grant.body).toBe(201);

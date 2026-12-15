@@ -200,9 +200,9 @@ it("erases an account's device delegations while preserving other accounts' rows
     INSERT INTO capybara.conversations (id, org_id, account_id, kind, external)
     VALUES ('owner-conv', 'owner-org', 'owner-other', 'external', '{}');
     INSERT INTO capybara.device_delegations
-      (id, org_id, device_id, account_id, conversation_id, scope, decision, expires_at, revoked_at, revoked_reason)
-    VALUES ('owner-grant-erased', 'owner-org', 'erased-device', 'owner-erasure', 'owner-conv', '{}', '{}', now() + interval '1 day', now(), 'owner'),
-      ('owner-grant-kept', 'owner-org', 'owner-device', 'owner-other', 'owner-conv', '{}', '{}', now() + interval '1 day', null, null);
+      (id, org_id, device_id, account_id, conversation_id, scope, decision, revoked_at, revoked_reason)
+    VALUES ('owner-grant-erased', 'owner-org', 'erased-device', 'owner-erasure', 'owner-conv', '{}', '{}', now(), 'owner'),
+      ('owner-grant-kept', 'owner-org', 'owner-device', 'owner-other', 'owner-conv', '{}', '{}', null, null);
   `.execute(db);
 
   const residual = () =>
@@ -232,10 +232,8 @@ it("clears an erased account's decision on a directory of another person's conve
     INSERT INTO capybara.conversations (id, org_id, account_id, kind, external)
       VALUES ('dir-conv','dirs','dir-owner','external','{}');
     INSERT INTO capybara.conversation_device_directories
-      (id, org_id, root_conversation_id, device_id, path, granted_by, expires_at)
-    VALUES ('dir-kept','dirs','dir-conv','dir-dev','/kept','dir-decider',now() + interval '1 day')`.execute(
-    db,
-  );
+      (id, org_id, root_conversation_id, device_id, path, granted_by)
+    VALUES ('dir-kept','dirs','dir-conv','dir-dev','/kept','dir-decider')`.execute(db);
   expect(await asPlatform("Verify account cleanup", () => accountResidual(db, "dir-decider"))).toBe(
     "account-reference-conversation_device_directories",
   );
@@ -476,9 +474,9 @@ it("stops a personal automation and deletes its history only after the active ru
     INSERT INTO capybara.devices (id, org_id, owner_kind, owner_account_id)
     VALUES ('task-device', 'tasks', 'personal', 'task-owner');
     INSERT INTO capybara.device_delegations
-      (id, org_id, device_id, account_id, task_id, scope, decision, expires_at)
+      (id, org_id, device_id, account_id, task_id, scope, decision)
     VALUES ('task-delegation', 'tasks', 'task-device', 'task-owner', 'erase-task',
-      '{}', '{}', now() + interval '1 day');
+      '{}', '{}');
   `.execute(db);
   const batch = () =>
     withOrgScope("tasks", () =>

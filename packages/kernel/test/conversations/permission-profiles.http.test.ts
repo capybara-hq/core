@@ -241,7 +241,6 @@ async function delegate(req: Req, orgId: string, deviceId: string, conversationI
       conversationId,
       expectedRevision: 0,
       kinds: [],
-      expiresAt: Date.now() + 3_600_000,
     },
   });
   expect(grant.statusCode, grant.body).toBe(201);

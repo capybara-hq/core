@@ -1021,7 +1021,6 @@ it("system reset reaches scheduled child without lending interactive call author
       machineId: enrollment.machineId,
       epoch: enrollment.ceiling.epoch,
       ceilingRevision: enrollment.ceiling.revision,
-      expiresAt: Date.now() + 3600_000,
       kinds: [],
       directories: [],
       hosts: [],
