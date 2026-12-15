@@ -48,6 +48,7 @@ import { useErrorMessage } from "../lib/use-error-message";
 import { Person } from "./Person";
 import { SiteApprovalBody } from "./SiteApprovalBody";
 import { useSession } from "./shell/session";
+import { useDeviceName } from "./use-device-name";
 
 /**
  * A decided approval's outcome (from its `approval_decided` event or its detail). A superseded
@@ -256,6 +257,7 @@ export function ApprovalCard({
   fromRead?: boolean;
 }) {
   const t = useTranslations("approval");
+  const deviceName = useDeviceName();
   const locale = useLocale();
   const timeZone = useTimeZone();
   const { me } = useSession();
@@ -601,6 +603,12 @@ export function ApprovalCard({
   }
   const outside = view?.command?.outsideExec;
   const privateHost = netAsk?.variant === "private";
+  const privateDevice =
+    view?.device != null
+      ? view.device.name === null
+        ? deviceName(view.device)
+        : view.device.name.trim() || t("network.thisDevice")
+      : t("network.thisDevice");
   const approve = (choice: ApprovalScope, hosts?: string[]) => {
     void onDecide("approve", choice, undefined, hosts);
   };
@@ -641,12 +649,7 @@ export function ApprovalCard({
                 hosts: netAsk.hosts,
                 command: netAsk.command,
                 title: t("network.privateAsk", { host: netAsk.hosts.join(", ") }),
-                body: [
-                  view?.kind === "network" ? view.detail?.deviceId : null,
-                  t("network.privateHint"),
-                ]
-                  .filter(Boolean)
-                  .join(" · "),
+                body: t("network.privateHint", { device: privateDevice }),
               },
               scopeLabels: { always: t("network.remember") },
             }

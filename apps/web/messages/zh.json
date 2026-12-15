@@ -2896,7 +2896,8 @@
       "loopbackAllow": "允许本会话访问",
       "loopbackOtherApprover": "只有设备所有者可以开放该设备上的端口 {port}。",
       "privateAsk": "允许访问 {host}？",
-      "privateHint": "仅允许本次运行，或在此设备上记住此目标，直至撤销或解除关联。",
+      "privateHint": "仅允许本次运行，或在 {device} 上记住此目标，直至撤销或解除关联。",
+      "thisDevice": "这台设备",
       "remember": "在这台设备上记住"
     },
     "site": {
