@@ -498,3 +498,41 @@ it("counts cutover wait against the original control delivery budget", async () 
   expect(observed).toBe(1);
   expect(await pending).toBe("deadline");
 });
+
+it("limits erasure to one permit until the underlying work drains", async () => {
+  const pool = new DeviceCleanupAllowance();
+  const hold = gate();
+  const abort = new AbortController();
+  const attempt = () =>
+    pool.tryRunErasure(
+      async () => {
+        await hold.promise;
+        return true;
+      },
+      abort.signal,
+      performance.now() + 10000,
+      () => {},
+    );
+  const first = attempt();
+  await Promise.resolve();
+  expect(attempt()).toBeUndefined();
+  const emergency = pool.tryAcquire();
+  expect(emergency).toBeTypeOf("function");
+  expect(pool.tryAcquire()).toBeUndefined();
+  emergency?.();
+  abort.abort();
+  await expect(first).rejects.toBeDefined();
+  expect(attempt()).toBeUndefined();
+  hold.open();
+  const next = await vi.waitFor(() => {
+    const work = pool.tryRunErasure(
+      async () => true,
+      new AbortController().signal,
+      performance.now() + 10000,
+      () => {},
+    );
+    expect(work).toBeDefined();
+    return work;
+  });
+  expect(next).toBe(true);
+});

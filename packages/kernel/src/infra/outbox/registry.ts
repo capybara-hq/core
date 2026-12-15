@@ -50,6 +50,13 @@ export const OUTBOX_JOBS = {
       "Verifies the original signed effect and checks its durable receipt before applying it.",
     opts: {},
   },
+  "device-erasure-due": {
+    queue: "cap-kernel-maintenance",
+    idempotent:
+      "A wakeup only scans due work. The generation and database lease fence duplicate claims.",
+    processedIn: "packages/kernel/src/runtime/maintenance.ts",
+    opts: { attempts: 1, removeOnComplete: true, removeOnFail: true },
+  },
   "data-erasure": {
     queue: "cap-kernel-maintenance",
     idempotent:

@@ -151,6 +151,15 @@ export interface ModelLaneCall {
 }
 /** Host-only emergency transports share one pool per replica, independent of all child lanes. */
 export class DeviceCleanupAllowance {
+  private erasing = false;
+  tryRunErasure<T>(
+    work: (track: (pending: Promise<unknown>) => void) => Promise<T>,
+    signal: AbortSignal,
+    deadline: number,
+    observe: (event: "overdue" | "late") => void,
+  ): Promise<T> | undefined {
+    return this.run(work, signal, deadline, observe, true);
+  }
   private active = 0;
   /** The caller stops waiting at its deadline. A non-cooperative transport
    * still occupies its permit until completion, including after lease loss. */
@@ -160,8 +169,19 @@ export class DeviceCleanupAllowance {
     deadline: number,
     observe: (event: "overdue" | "late") => void,
   ): Promise<T> | undefined {
+    return this.run(work, signal, deadline, observe, false);
+  }
+  private run<T>(
+    work: (track: (pending: Promise<unknown>) => void) => Promise<T>,
+    signal: AbortSignal,
+    deadline: number,
+    observe: (event: "overdue" | "late") => void,
+    erasure: boolean,
+  ): Promise<T> | undefined {
+    if (erasure && this.erasing) return;
     const release = this.tryAcquire();
     if (!release) return;
+    if (erasure) this.erasing = true;
     let reported = false;
     const overdue = () => {
       if (reported) return;
@@ -178,6 +198,7 @@ export class DeviceCleanupAllowance {
       .finally(async () => {
         await Promise.allSettled(attempts);
         clearTimeout(timer);
+        if (erasure) this.erasing = false;
         release();
         if (reported || performance.now() >= deadline || signal.reason?.name === "TimeoutError") {
           overdue();
