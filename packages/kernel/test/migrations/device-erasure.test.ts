@@ -191,11 +191,7 @@ it.each(["pending", "no_effect"])(
     await sql`UPDATE capybara.device_provider_allocations SET state='retired' WHERE allocation_id=${id}`.execute(
       db,
     );
-    if (phase === "pending")
-      await sql`UPDATE capybara.device_create_intents SET source_id=NULL WHERE allocation_id=${id}`.execute(
-        db,
-      );
-    else
+    if (phase === "no_effect")
       await sql`UPDATE capybara.device_create_intents SET phase='no_effect' WHERE allocation_id=${id}`.execute(
         db,
       );
@@ -598,5 +594,72 @@ it("counts candidate cleanup failures without interrupting erasure enrollment", 
   } finally {
     count.mockRestore();
     failure.mockRestore();
+  }
+});
+
+it("enforces candidate_read age independently of expiry metadata and the public view", async () => {
+  const login = (await sql<{ login: string }>`SELECT current_user AS login`.execute(runtime))
+    .rows[0]?.login;
+  if (!login) throw new Error("Missing runtime role");
+  const rollback = new Error("rollback isolated policy fixture");
+  await expect(
+    db.transaction().execute(async (tx) => {
+      const good = randomUUID(),
+        expired = randomUUID();
+      await sql`INSERT INTO capybara.device_orphan_expiry(allocation_id,abandoned_at) VALUES (${good},now()),(${expired},now()-interval '720 hours')`.execute(
+        tx,
+      );
+      await sql`INSERT INTO capybara.device_orphan_records SELECT allocation_id,'device-e2b',gen_random_uuid(),gen_random_uuid(),gen_random_uuid(),'instance',abandoned_at FROM capybara.device_orphan_expiry WHERE allocation_id IN (${good},${expired})`.execute(
+        tx,
+      );
+      // Isolate the raw record policy. This transaction never commits the relaxed metadata policy.
+      await sql`ALTER POLICY expiry_read ON capybara.device_orphan_expiry USING (capybara.device_cleanup_platform_scope())`.execute(
+        tx,
+      );
+      await sql`SET LOCAL ROLE ${sql.id(login)}`.execute(tx);
+      await sql`SELECT set_config('capybara.scope','platform',true),set_config('capybara.rls','enforce',true)`.execute(
+        tx,
+      );
+      expect(
+        (
+          await sql`SELECT FROM capybara.device_orphan_expiry WHERE allocation_id IN (${good},${expired})`.execute(
+            tx,
+          )
+        ).rows,
+      ).toHaveLength(2);
+      expect(
+        (
+          await sql`SELECT allocation_id FROM capybara.device_orphan_records WHERE allocation_id IN (${good},${expired})`.execute(
+            tx,
+          )
+        ).rows,
+      ).toEqual([{ allocation_id: good }]);
+      throw rollback;
+    }),
+  ).rejects.toBe(rollback);
+});
+
+it("rejects unrelated default grants, inherited runtime membership and direct cleanup table grants", async () => {
+  const login = (await sql<{ login: string }>`SELECT current_user AS login`.execute(runtime))
+    .rows[0]?.login;
+  if (!login) throw new Error("Missing runtime role");
+  const { cloudRoleProblem } = await import("../../src/infra/database/rls-role.js");
+  expect(await cloudRoleProblem(runtime)).toBeUndefined();
+  const other = sql.id(`review_${randomUUID()}`);
+  for (const grant of [
+    sql`ALTER DEFAULT PRIVILEGES FOR ROLE capybara_owner IN SCHEMA capybara GRANT SELECT ON TABLES TO PUBLIC`,
+    sql`GRANT SELECT ON capybara.device_cleanup_recovery TO ${other}`,
+    sql`GRANT ${sql.id(login)} TO ${other}`,
+  ]) {
+    const done = new Error("rollback ACL");
+    await expect(
+      db.transaction().execute(async (tx) => {
+        await sql`CREATE ROLE ${other}`.execute(tx);
+        await grant.execute(tx);
+        await sql`SET LOCAL ROLE ${sql.id(login)}`.execute(tx);
+        expect(await cloudRoleProblem(tx)).toBeTruthy();
+        throw done;
+      }),
+    ).rejects.toBe(done);
   }
 });

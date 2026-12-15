@@ -272,7 +272,10 @@ describe("device access", () => {
       VALUES(${device},${org},'personal',${ownerId},'device-fake')`.execute(raw);
     const tx = k.app.get(TransactionHost);
     const cleanup = new AccountDeviceCleanup(k.app.get(KernelDb), tx, k.app.get(DevicesService));
-    const batch = () => withOrgScope(org, () => tx.run(() => cleanup.verifyOrgBatch(org)));
+    const batch = () =>
+      withOrgScope(org, () =>
+        tx.run(() => cleanup.verifyOrgBatch(org, { step: async () => undefined })),
+      );
     expect(await batch()).toEqual({ done: false });
     expect(await batch()).toMatchObject({ blocked: "device-destruction-unverified" });
     const rows = () =>

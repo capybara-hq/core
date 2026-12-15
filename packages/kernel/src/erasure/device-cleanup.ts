@@ -7,6 +7,7 @@ import { asPlatform, currentScope } from "../infra/database/org-scope.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { PURGE_BATCH_SIZE } from "../retention/purge-batch.js";
+import type { CloudStaging, CloudStep } from "./cloud-staging.js";
 import {
   auditDebtDiscard,
   type DiscardRow,
@@ -97,6 +98,14 @@ async function foreignDeviceReference(db: KernelSchemaDb, orgId: string) {
   });
 }
 
+// The request clears progress on completion. Never manufacture a provider
+// receipt or let a later instance inherit the earlier handoff.
+const handedOff = sql`EXISTS (
+  SELECT FROM capybara.data_erasure_requests r JOIN capybara.device_erasure_passes p ON p.org_id=r.org_id
+  WHERE r.org_id=d.org_id AND r.kind='org' AND r.target_id=d.org_id
+  AND r.stage IN ('objects','rows') AND p.phase='complete'
+  AND r.progress->'cloudHandoffs'->d.id=jsonb_build_array(d.provider,extract(epoch from d.created_at)))`;
+
 /** Recheck before bounded org row deletion while the admission fence is held. */
 export async function orgDeviceBlocker(
   db: KernelSchemaDb,
@@ -106,7 +115,7 @@ export async function orgDeviceBlocker(
   if (scope?.kind !== "org" || scope.orgId !== orgId) return "org-scope";
   if (await foreignDeviceReference(db, orgId)) return "shared-device-reference";
   const result =
-    await sql`SELECT FROM capybara.devices WHERE org_id=${orgId} AND files_destroyed_at IS NULL
+    await sql`SELECT FROM capybara.devices d WHERE d.org_id=${orgId} AND d.files_destroyed_at IS NULL AND NOT ${handedOff}
     UNION ALL SELECT FROM capybara.device_instances WHERE org_id=${orgId}
     UNION ALL SELECT FROM capybara.device_machines WHERE org_id=${orgId} AND revoked_at IS NULL
     UNION ALL SELECT FROM capybara.device_conversation_notices WHERE org_id=${orgId} LIMIT 1`.execute(
@@ -203,8 +212,18 @@ export class AccountDeviceCleanup {
     }
     const proof = await this.verifyDevice(orgId, device);
     if (!proof.done) return proof;
-    // Unresolved requests must first be fenced and detached by the recovery
-    // owner. Only discard terminal rows whose original allocation is retired.
+    // After the existing personal-device proof and source retirement, drop
+    // only the link to the account. The sealed request stays in this org.
+    const detached = await sql`WITH page AS (
+      SELECT i.allocation_id FROM capybara.device_create_intents i
+      JOIN capybara.device_provider_allocations a ON a.org_id=i.org_id AND a.allocation_id=i.source_id
+      WHERE i.org_id=${orgId} AND a.device_id=${device.id} AND a.state='retired'
+        AND i.phase IN ('pending','identified') AND i.engine_resource_id IS NOT DISTINCT FROM a.engine_resource_id
+        AND (i.claim_until IS NULL OR i.claim_until<=clock_timestamp())
+      ORDER BY i.allocation_id LIMIT ${PURGE_BATCH_SIZE} FOR UPDATE OF i,a)
+      UPDATE capybara.device_create_intents i SET source_id=NULL,claim_generation=claim_generation+1,claim_until=NULL
+      FROM page WHERE i.org_id=${orgId} AND i.allocation_id=page.allocation_id`.execute(this.db.db);
+    if (Number(detached.numAffectedRows)) return { done: false };
     const owed = await sql`SELECT FROM capybara.device_create_intents i
       JOIN capybara.device_provider_allocations a ON a.org_id=i.org_id AND a.allocation_id=i.source_id
       WHERE i.org_id=${orgId} AND a.device_id=${device.id}
@@ -268,7 +287,10 @@ export class AccountDeviceCleanup {
 
   /** The org admission fence is held and the org cannot be restored during this batch. */
   @Transactional({ propagation: "mandatory" })
-  async verifyOrgBatch(orgId: string): Promise<{ done: boolean; blocked?: string }> {
+  async verifyOrgBatch(
+    orgId: string,
+    staging: Pick<CloudStaging, "step">,
+  ): Promise<{ done: boolean; blocked?: string; cloud?: CloudStep }> {
     const scope = currentScope();
     if (scope?.kind !== "org" || scope.orgId !== orgId) return blocked("org-scope");
     const org = await this.db
@@ -279,6 +301,8 @@ export class AccountDeviceCleanup {
       .executeTakeFirst();
     if (!org?.deleted_at) return blocked("org-tombstone");
     if (await foreignDeviceReference(this.db.db, orgId)) return blocked("shared-device-reference");
+    const cloud = await staging.step(orgId);
+    if (cloud) return { done: false, cloud };
     if (await this.devices.revokeOrgMachine(orgId)) return { done: false };
     const device = await this.db
       .selectFrom("devices as d")
@@ -286,7 +310,7 @@ export class AccountDeviceCleanup {
       .where("d.org_id", "=", orgId)
       .where((eb) =>
         eb.or([
-          eb("d.files_destroyed_at", "is", null),
+          eb.and([eb("d.files_destroyed_at", "is", null), sql<boolean>`NOT ${handedOff}`]),
           eb.exists(
             eb
               .selectFrom("device_instances as i")

@@ -39,9 +39,9 @@ import {
 import { HostServiceAccess } from "../device-access/host-services.js";
 import { GrantRepair } from "../devices/grant-repair.js";
 import { GrantWorker } from "../devices/grant-worker.js";
+import { CLOUD_SWEEP } from "../erasure/cloud-schedule.js";
 import { DATA_ERASURE_JOB } from "../erasure/jobs.js";
 import { ErasureWorker, ErasureWorkerModule } from "../erasure/worker.js";
-import { DeviceCleanupAllowance } from "../extensions/isolated/lanes.js";
 import {
   BLOB_DELETE_JOB,
   type BlobDeleteData,
@@ -203,7 +203,7 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
       "deliverOwedStops" | "announceProviderOff" | "retryHostIntent"
     >,
     @Inject(RetentionWorker) private readonly retention: Pick<RetentionWorker, "run">,
-    @Inject(ErasureWorker) private readonly erasure: Pick<ErasureWorker, "run">,
+    @Inject(ErasureWorker) private readonly erasure: Pick<ErasureWorker, "run" | "cloud">,
     @Inject(GitRunEnd) private readonly gitRunEnd: Pick<GitRunEnd, "writeFetchSummaries">,
     @Inject(ClientKillJob) private readonly clientKill: Pick<ClientKillJob, "run">,
     @Inject(PrivateHostKills) private readonly privateHostKills: Pick<PrivateHostKills, "deliver">,
@@ -275,6 +275,8 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
 
   private async dispatch(job: Job, token: string | undefined): Promise<void> {
     switch (job.name) {
+      case CLOUD_SWEEP:
+        return this.erasure.cloud.run();
       case DATA_ERASURE_JOB:
         await this.erasure.run(job.data.requestId, job.id);
         return;
@@ -573,7 +575,6 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
   providers: [
     GrantRepair,
     GrantWorker,
-    DeviceCleanupAllowance,
     DeviceStopHost,
     ProviderEmergencyStop,
     SandboxOperationReconcileJob,
