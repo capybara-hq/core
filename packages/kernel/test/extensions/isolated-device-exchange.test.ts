@@ -14,6 +14,7 @@ import {
   type DeviceCredit,
   DeviceProviderExchange,
 } from "../../src/extensions/isolated/device-provider-exchange.js";
+import * as rpcFrame from "../../src/extensions/isolated/rpc-frame.js";
 import {
   jsonBytes,
   RpcByteChunk,
@@ -435,3 +436,83 @@ it("rejects aggregate message overflow and negotiated frame overflow before rese
   ).toThrow();
   empty(f);
 });
+
+const pullSize = CODEC_CREDIT_BYTES * 2;
+const pullBudget = pullSize + CODEC_CREDIT_BYTES;
+it.each(["replica", "lane"])("refuses a multi-page pull one byte below the %s budget", (budget) => {
+  const f = setup(
+    new CodecSinkBudget(pullBudget - Number(budget === "replica")),
+    new CodecSinkBudget(pullBudget - Number(budget === "lane")),
+  );
+  expect(() => f.exchange.open(pull(Buffer.alloc(pullSize)))).toThrow(
+    expect.objectContaining({ code: "overloaded" }),
+  );
+  empty(f);
+});
+
+it("validates pull pages without allocating an encoded binary frame", async () => {
+  const f = setup(new CodecSinkBudget(pullBudget), new CodecSinkBudget(pullBudget));
+  const t = f.exchange.open(pull(Buffer.alloc(pullSize)));
+  const scratch = vi.spyOn(Buffer, "allocUnsafe");
+  try {
+    const reply = await f.exchange.receive(scope, request(t.ticket));
+    expect(reply).toBeInstanceOf(RpcByteChunk);
+    expect(scratch.mock.calls.filter(([size]) => size >= CODEC_CREDIT_BYTES)).toEqual([]);
+  } finally {
+    scratch.mockRestore();
+    t.close();
+  }
+  empty(f);
+});
+
+it.each(["success", "abort", "invalid"])(
+  "holds multi-page pull budgets through validation and releases once on %s",
+  async (outcome) => {
+    const f = setup(new CodecSinkBudget(pullBudget), new CodecSinkBudget(pullBudget));
+    const replica = vi.spyOn(f.replica, "release");
+    const lane = vi.spyOn(f.lane, "release");
+    const snapshots: number[][] = [];
+    const measure = rpcFrame.jsonBytes;
+    const sizing = vi.spyOn(rpcFrame, "jsonBytes").mockImplementation((value, limit) => {
+      if (value && typeof value === "object" && "t" in value && value.t === "reply") {
+        snapshots.push([f.replica.usedBytes, f.lane.usedBytes]);
+        if (outcome === "invalid" && snapshots.length === 2) return limit + 1;
+      }
+      return measure(value, limit);
+    });
+    try {
+      const data = Buffer.alloc(pullSize, 1);
+      data.fill(2, CODEC_CREDIT_BYTES);
+      const t = f.exchange.open(pull(data));
+      const first = await f.exchange.receive(scope, request(t.ticket));
+      if (!(first instanceof RpcByteChunk) || !first.metadata.next)
+        throw Error("Missing pull continuation");
+      expect(Buffer.compare(first.bytes, data.subarray(0, CODEC_CREDIT_BYTES))).toBe(0);
+      expect(replica).not.toHaveBeenCalled();
+      expect(lane).not.toHaveBeenCalled();
+      if (outcome === "abort") {
+        f.controller.abort();
+        await expect(f.exchange.receive(scope, request(first.metadata.next))).rejects.toThrow();
+      } else {
+        const last = f.exchange.receive(scope, request(first.metadata.next));
+        if (outcome === "invalid") await expect(last).rejects.toThrow();
+        else {
+          const reply = await last;
+          if (!(reply instanceof RpcByteChunk)) throw Error("Missing final page");
+          expect(reply.metadata.next).toBeNull();
+          expect(Buffer.compare(reply.bytes, data.subarray(CODEC_CREDIT_BYTES))).toBe(0);
+        }
+      }
+      empty(f);
+      t.close();
+      f.exchange.close();
+      expect(replica.mock.calls).toEqual([[pullBudget]]);
+      expect(lane.mock.calls).toEqual([[pullBudget]]);
+      expect(snapshots).toEqual(Array(outcome === "abort" ? 1 : 2).fill([pullBudget, pullBudget]));
+    } finally {
+      sizing.mockRestore();
+      replica.mockRestore();
+      lane.mockRestore();
+    }
+  },
+);

@@ -7,6 +7,7 @@ import {
   CODEC_CREDIT_BYTES,
   checkControlReply,
   encodeCodecFrame,
+  validateCodecFrame,
 } from "./codecs/framing.js";
 import {
   type CodecInvocation,
@@ -15,7 +16,14 @@ import {
   type CodecSinkBudget,
   codecValue,
 } from "./codecs/index.js";
-import { IsolatedRpcError, RpcByteChunk, type RpcRequest } from "./rpc-frame.js";
+import {
+  HEADER_BYTES,
+  IsolatedRpcError,
+  jsonBytes,
+  RpcByteChunk,
+  type RpcRequest,
+  VERSION,
+} from "./rpc-frame.js";
 
 const field = z.enum(["bytes", "stdout", "stderr", "file", "body", "message", "frame", "metadata"]);
 const natural = z.number().int().nonnegative();
@@ -176,6 +184,20 @@ function validateMetadata(c: Cursor, data: Buffer, ordinal: number) {
   } catch {
     refuse();
   }
+}
+
+// Pull metadata is built locally from primitive credit fields. Measure the same
+// maximum-id envelope as checkControlReply without encoding a second binary page.
+function validatePull(reply: RpcByteChunk) {
+  const envelope = {
+    v: VERSION,
+    id: Number.MAX_SAFE_INTEGER,
+    t: "reply",
+    payload: reply.metadata,
+  } as const;
+  const binary = HEADER_BYTES + reply.bytes.byteLength;
+  const length = binary + jsonBytes(envelope, CODEC_CONTROL_BYTES - binary);
+  validateCodecFrame({ ...envelope, payload: reply }, length);
 }
 
 function verifyFiles(c: Cursor) {
@@ -413,8 +435,12 @@ export class DeviceProviderExchange {
       const response = count
         ? new RpcByteChunk(result, Uint8Array.from(p.data.subarray(start, start + count)))
         : result;
+      if (response instanceof RpcByteChunk) validatePull(response);
+      else checkControlReply(response);
+      // The RPC serving lane owns the validated page at handoff. Keep the store
+      // and page charged through validation, including the terminal reply.
       if (c.done) this.release(c);
-      return checkControlReply(response);
+      return response;
     } catch (error) {
       this.release(c);
       throw error;
