@@ -36,7 +36,7 @@ const receipt = { ...exact, proof: "ab".repeat(64) };
 const cap = 1 << 20;
 const hello = (debtOrigins: string[]) => ({
   type: "hello",
-  protocol: "capybara-device/9",
+  protocol: "capybara-device/10",
   programRunId: "run",
   program: { version: "1", os: "linux", arch: "arm", debtOrigins },
   transport: { maxFrameBytes: 4096 },
@@ -46,7 +46,7 @@ it("fixes UTF-8 proof bytes for a noncontiguous subset and a changed boot", () =
   const bytes = debtProofBytes(challenge, exact);
   expect(bytes).toEqual(
     new TextEncoder().encode(
-      '["capybara-device/9/debt.settled","00000000-0000-4000-8000-000000000001","00000000-0000-4000-8000-000000000002","00000000-0000-4000-8000-000000000003","abcdef00-0000-4000-8000-000000000004","ABCDEF00-0000-4000-8000-000000000004",["[\\"00000000-0000-7000-8000-000000000005\\"]","[\\"ext.agent\\",\\"p\\",\\"t\\"]","[\\"ext.agent\\",\\"p\\",null]"],"exact","ABCDEF00-0000-4000-8000-000000000004",["[\\"00000000-0000-7000-8000-000000000005\\"]","[\\"ext.agent\\",\\"p\\",null]"]]',
+      '["capybara-device/10/debt.settled","00000000-0000-4000-8000-000000000001","00000000-0000-4000-8000-000000000002","00000000-0000-4000-8000-000000000003","abcdef00-0000-4000-8000-000000000004","ABCDEF00-0000-4000-8000-000000000004",["[\\"00000000-0000-7000-8000-000000000005\\"]","[\\"ext.agent\\",\\"p\\",\\"t\\"]","[\\"ext.agent\\",\\"p\\",null]"],"exact","ABCDEF00-0000-4000-8000-000000000004",["[\\"00000000-0000-7000-8000-000000000005\\"]","[\\"ext.agent\\",\\"p\\",null]"]]',
     ),
   );
   expect(
@@ -58,7 +58,7 @@ it("fixes UTF-8 proof bytes for a noncontiguous subset and a changed boot", () =
   );
   expect(reboot).toEqual(
     new TextEncoder().encode(
-      '["capybara-device/9/debt.settled","00000000-0000-4000-8000-000000000001","00000000-0000-4000-8000-000000000002","00000000-0000-4000-8000-000000000003","abcdef00-0000-4000-8000-000000000004","00000000-0000-4000-8000-000000000001",[],"reboot","00000000-0000-4000-8000-000000000001",[]]',
+      '["capybara-device/10/debt.settled","00000000-0000-4000-8000-000000000001","00000000-0000-4000-8000-000000000002","00000000-0000-4000-8000-000000000003","abcdef00-0000-4000-8000-000000000004","00000000-0000-4000-8000-000000000001",[],"reboot","00000000-0000-4000-8000-000000000001",[]]',
     ),
   );
 });

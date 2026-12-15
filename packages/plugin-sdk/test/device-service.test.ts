@@ -105,13 +105,7 @@ describe("device service framing", () => {
     expect(DEVICE_SERVICE_PLACEMENT_ENV).toBe("CAPYBARA_SERVICE_PLACEMENT");
     expect(LOCAL_AGENT_PLACEMENT_TREE_LIMIT).toBe(4096);
     expect(DEVICE_SERVICE_MAX_MESSAGE).toBe(8 * 1024 * 1024);
-    expect(SERVICE_CONNECTION_KINDS).toEqual([
-      "request",
-      "stream",
-      "refreshDeadline",
-      "stopTree",
-      "network",
-    ]);
+    expect(SERVICE_CONNECTION_KINDS).toEqual(["request", "stream", "stopTree", "network"]);
   });
 
   it("accepts an ordinary request and refuses obsolete proof fields", () => {
@@ -235,10 +229,10 @@ describe("trusted service controls", () => {
       { action: { kind: "turn", messageId: "m", decision: "allow" } },
       { approval: {} },
       { taskId: "task" },
-      { initiator: "agent" },
-      { initiator: "agent", mode: "manual" },
+      { initiator: "agent", deadline },
+      { deadline },
       { action: { kind: "set-mode", messageId: "m" } },
-      { initiator: "agent", deadline, action: { kind: "set-mode", messageId: "m" } },
+      { initiator: "agent", action: { kind: "set-mode", messageId: "m" } },
     ])
       expect(
         parseServiceRequestEnvelope(json({ ...envelope, admission: { ...admission, ...bad } })),
@@ -248,9 +242,9 @@ describe("trusted service controls", () => {
   it("allows delegated agent launches and turns and preserves the binding on person turns", () => {
     const turn = { kind: "turn", messageId: "m" };
     for (const extra of [
-      { initiator: "agent", taskId: "task", deadline },
-      { initiator: "agent", deadline, action: turn },
-      { deadline, action: turn },
+      { initiator: "agent", taskId: "task" },
+      { initiator: "agent", action: turn },
+      { action: turn },
     ]) {
       const context = { ...admission, ...extra };
       expect(parseServiceAdmission(context)).toEqual(context);
@@ -273,9 +267,9 @@ describe("trusted service controls", () => {
       const im = { ...action, route: "im" };
       if (decision === "deny") expect(parse(im).action).toEqual(im);
       else expect(() => parse(im)).toThrow(TypeError);
-      expect(() =>
-        parseServiceAdmission({ ...admission, action, initiator: "agent", deadline }),
-      ).toThrow(TypeError);
+      expect(() => parseServiceAdmission({ ...admission, action, initiator: "agent" })).toThrow(
+        TypeError,
+      );
     }
     for (const bad of [
       { requestId: "" },
@@ -291,15 +285,13 @@ describe("trusted service controls", () => {
   it("round-trips only whole tree controls in a separate first message", () => {
     const refresh = { kind: "refreshDeadline", work: tree, deadline } as const;
     const stop = { kind: "stopTree", ...tree } as const;
-    for (const control of [refresh, stop]) {
-      const encoded = encodeServiceControlEnvelope(control);
-      expect(parseServiceControlEnvelope(encoded)).toEqual(control);
-      expect(parseServiceRequestEnvelope(encoded)).toBeNull();
-    }
+    const encoded = encodeServiceControlEnvelope(stop);
+    expect(parseServiceControlEnvelope(encoded)).toEqual(stop);
+    expect(parseServiceRequestEnvelope(encoded)).toBeNull();
     expect(parseServiceControlEnvelope(bytes("{"))).toBeNull();
     for (const bad of [
       { kind: "request", admission },
-      { ...refresh, admission },
+      refresh,
       { ...refresh, work: { tag: "019abcde-3456-7c2e-9f00-1234567890ab" } },
       { ...refresh, deadline: { ...deadline, remainingMs: 0 } },
       { ...stop, deadline },

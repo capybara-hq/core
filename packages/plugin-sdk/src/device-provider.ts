@@ -14,15 +14,7 @@
  */
 
 import { createHash } from "node:crypto";
-import {
-  type Deadline,
-  type HostServiceStop,
-  parseDeadline,
-  type Refresh,
-  type RefreshAck,
-  type ServicePlacement,
-  type TreeStop,
-} from "./device-controls.js";
+import type { HostServiceStop, ServicePlacement, TreeStop } from "./device-controls.js";
 import {
   type ExecNetworkReport,
   type LowerCeiling,
@@ -243,8 +235,8 @@ export interface ExecRequest {
   maxOutputBytes: number;
   tag: string;
   actor: ExecActor;
-  /** Required for grant-bound work. Install before launch, independently of the RPC timeout. */
-  deadline?: Deadline;
+  /** Required on owner devices only. Kernel provenance for logs and stop targeting, never permission. */
+  authoritySource?: "auto" | "once";
   rules: OperationRules;
   /**
    * Only for a managed background start. Retain output at this path until the deadline.
@@ -393,11 +385,17 @@ export function parseExecRequest(x: unknown): ExecRequest {
       "tag",
       "actor",
       "rules",
-      "deadline",
+      "authoritySource",
       "background",
     ],
     "exec request",
   );
+  let authoritySource: ExecRequest["authoritySource"];
+  if ("authoritySource" in x) {
+    if (x.authoritySource !== "auto" && x.authoritySource !== "once")
+      throw new TypeError("exec request authoritySource must be auto or once");
+    authoritySource = x.authoritySource;
+  }
   if (typeof x.command !== "string" || x.command === "")
     throw new TypeError("exec request command must be a non-empty string");
   let cwd: string | undefined;
@@ -467,7 +465,7 @@ export function parseExecRequest(x: unknown): ExecRequest {
     maxOutputBytes,
     tag: x.tag,
     actor: Object.freeze(actor),
-    ...(x.deadline !== undefined && { deadline: parseDeadline(x.deadline) }),
+    ...(authoritySource && { authoritySource }),
     ...(background && { background }),
     rules,
   });
@@ -1323,12 +1321,6 @@ export interface DeviceProvider {
     lower: LowerCeiling,
     signal: AbortSignal,
   ): Promise<MachineConsent>;
-  /**
-   * Required for owner devices. Refresh only a matching live binding at a newer revision.
-   * A retry acknowledges an installed revision without resetting the budget. A terminal stop
-   * wins over every delayed start and refresh. Compare the reply with the original request.
-   */
-  refreshDeadline?(h: SandboxHandle, refresh: Refresh, signal: AbortSignal): Promise<RefreshAck>;
   /**
    * Required for host services. Fence this placement and tree durably against late starts,
    * even when unseen. Track each tree individually. Require receipts for that exact placement

@@ -152,8 +152,8 @@ describe("device-provider@2", () => {
     expect(() => assertDeviceProviderDeclarations([])).toThrow(TypeError);
   });
 
-  it("protocol is 9 and has no scoped operations", () => {
-    expect(DEVICE_PROTOCOL_VERSION).toBe(9);
+  it("protocol is 10 and has no scoped operations", () => {
+    expect(DEVICE_PROTOCOL_VERSION).toBe(10);
     expect(() => parseDeviceFrame({ op: "prepareReadFile", args: {} }, "req")).toThrow();
   });
 

@@ -2,7 +2,7 @@
  * The device protocol: the WebSocket frames between the kernel and a `capybara-device` program
  * (a connected machine that serves as a device). Pure types and hand-written guards.
  *
- * Protocol 9 is the wire of an owner device's `device-provider@2` calls (only a dial-in provider,
+ * Protocol 10 is the wire of an owner device's `device-provider@2` calls (only a dial-in provider,
  * which declares `owner`, speaks it), and it is not one to one: the work calls and `create`,
  * `resume`, `suspend` and `destroy` are one request each ({@link DeviceOp}), every work request
  * carrying the call's {@link OperationRules}; `report`, `createFileSystem`,
@@ -14,13 +14,7 @@
  * argument and result guards are its value guards.
  */
 
-import {
-  parseRefresh,
-  parseRefreshAck,
-  parseTreeStop,
-  type RefreshAck,
-  type TreeStop,
-} from "./device-controls.js";
+import { parseTreeStop, type TreeStop } from "./device-controls.js";
 import {
   DEVICE_BACKGROUND_TAIL_MAX_BYTES,
   DEVICE_BACKGROUND_TAIL_MIN_BYTES,
@@ -51,12 +45,12 @@ import {
 } from "./device-rules.js";
 import { parseServiceNetworkAccess, type ServiceNetworkAccess } from "./service-network-access.js";
 /**
- * The major version of {@link DEVICE_DIAL_IN_PROTOCOL}. Protocol 9 is `device-provider@2` on the
+ * The major version of {@link DEVICE_DIAL_IN_PROTOCOL}. Protocol 10 is `device-provider@2` on the
  * wire: every work request carries its rules, and there are no operation scopes, no instance
  * binding and no permission support report. No reader of an older major is kept, so a machine of
  * an older protocol is refused and must be updated.
  */
-export const DEVICE_PROTOCOL_VERSION = 9;
+export const DEVICE_PROTOCOL_VERSION = 10;
 
 /**
  * The dial-in protocol `capybara-device` speaks (`<name>/<major>`, see `DIAL_IN_PROTOCOL_RE`): the
@@ -86,7 +80,7 @@ export const DEVICE_CLOSE_PROVIDER_OFF = 4004;
  * - by command tag: `backgroundStatus`, `backgroundTail`, `kill` (including unseen tags);
  * - browsing for the project picker: `list`, `scan`;
  * - lifecycle: `create`, `resume`, `suspend`, `destroy`;
- * - control: `settings` for keep-awake preferences, `refreshDeadline`, `stopTree` and `lowerCeiling`.
+ * - control: `settings` for keep-awake preferences, `stopTree` and `lowerCeiling`.
  *
  * The device services keep their own flat bodies ({@link DEVICE_SERVICE_OPS}).
  */
@@ -96,7 +90,6 @@ export type DeviceOp =
   | "backgroundStatus"
   | "backgroundTail"
   | "kill"
-  | "refreshDeadline"
   | "stopTree"
   | "lowerCeiling"
   | "readFile"
@@ -174,7 +167,7 @@ export type DeviceErrorKind = "gone" | "fs_gone" | "policy" | "error";
 const MAX_KILL_TAGS = 1000;
 
 /** `exec` and `backgroundStart`: the provider's {@link ExecRequest}. */
-export type DeviceExecArgs = ExecRequest;
+export type DeviceExecArgs = ExecRequest & { authoritySource: "auto" | "once" };
 /** `exec`: the provider's {@link ExecResult}. */
 export type DeviceExecResult = ExecResult;
 export type DeviceBackgroundStartResult = { startedAt: string };
@@ -275,7 +268,6 @@ export interface DeviceOpResults {
   backgroundStatus: ExecStatus;
   backgroundTail: ExecTail;
   kill: DeviceKillResult;
-  refreshDeadline: RefreshAck;
   stopTree: TreeStop;
   lowerCeiling: MachineConsent;
   readFile: DeviceReadFileResult;
@@ -510,6 +502,8 @@ function parseArgs(op: DeviceOp, a: Record<string, unknown>): Record<string, unk
     case "exec":
     case "backgroundStart": {
       const req = wire(() => parseExecRequest(a));
+      if (!req.authoritySource)
+        throw new DeviceProtocolError("An owner command requires authoritySource");
       checkOwnerRules(req.rules);
       if (op === "exec" && req.background)
         throw new DeviceProtocolError("Only backgroundStart accepts background fields");
@@ -530,8 +524,6 @@ function parseArgs(op: DeviceOp, a: Record<string, unknown>): Record<string, unk
           DEVICE_BACKGROUND_TAIL_MAX_BYTES,
         ),
       };
-    case "refreshDeadline":
-      return { ...wire(() => parseRefresh(a)) };
     case "stopTree":
       return { ...wire(() => parseTreeStop(a)) };
     case "lowerCeiling":
@@ -593,7 +585,6 @@ const DEVICE_OPS: readonly DeviceOp[] = [
   "backgroundStatus",
   "backgroundTail",
   "kill",
-  "refreshDeadline",
   "stopTree",
   "lowerCeiling",
   "readFile",
@@ -716,8 +707,6 @@ export function parseOpResult(op: DeviceOp, result: unknown): DeviceOpResults[De
         truncated: bool(r, "truncated"),
       };
     }
-    case "refreshDeadline":
-      return wire(() => parseRefreshAck(result));
     case "stopTree":
       return wire(() => parseTreeStop(result));
     case "lowerCeiling":
@@ -833,7 +822,7 @@ export interface KernelRequest extends DeviceRequestBody {
   type: "req";
   id: string;
   deadlineMs: number;
-  /** Kernel transport upper bound. Refuse deadline-bearing work when missing or uncertain. */
+  /** Kernel transport upper bound. Refuse service network leases when missing or uncertain. */
   transportBoundMs?: number;
 }
 /** A response body (the envelope's `res`): the result, or the typed failure. */
@@ -865,7 +854,7 @@ export type DeviceResponseBody =
     };
 /** A response as the device produces it: its body with the envelope's `id`. */
 export type DeviceResponse = { type: "res"; id: string } & DeviceResponseBody;
-/** The bodies of protocol 9, by the envelope frame that carries them. */
+/** The bodies of protocol 10, by the envelope frame that carries them. */
 export interface DeviceBodies {
   hello: DeviceHello;
   req: DeviceRequestBody;
@@ -972,7 +961,7 @@ function consent(value: unknown): MachineConsent {
 }
 
 /**
- * Strictly parses one protocol 9 body, as carried by the dial-in envelope frame of type `kind`
+ * Strictly parses one protocol 10 body, as carried by the dial-in envelope frame of type `kind`
  * (`hello`, `event` and `res` from the device, `req` from the kernel), and returns a frozen copy;
  * throws {@link DeviceProtocolError}. The envelope (its ids, deadline and size bound) is checked
  * before: `parseDialInMachineFrame` on the kernel, `parseDialInKernelFrame` on the machine. A

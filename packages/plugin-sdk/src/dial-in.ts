@@ -9,6 +9,7 @@
 
 import { z } from "zod";
 import { memberCount } from "./device-control-fields.js";
+import { DEVICE_DIAL_IN_PROTOCOL } from "./device-protocol.js";
 import { DEVICE_SERVICE_ID_RE, type DeviceStream, deviceExecTagTime } from "./device-provider.js";
 import {
   type ServiceNetworkAccessAck,
@@ -17,7 +18,7 @@ import {
 
 /**
  * A dial-in protocol: `<name>/<major>`, a lower-case name of 1 to 41 characters and a major
- * version from 1 to 9999 (for example `capybara-device/9`). A machine's hello must name exactly
+ * version from 1 to 9999 (for example `capybara-device/10`). A machine's hello must name exactly
  * the protocol of the provider serving its device.
  */
 export const DIAL_IN_PROTOCOL_RE = /^[a-z][a-z0-9-]{0,40}\/[1-9][0-9]{0,3}$/;
@@ -105,7 +106,7 @@ export type DialInMachineFrame =
       body: unknown;
     }
   /**
-   * Protocol 9 receipt for this connection's outstanding `settle` only. Echo both UUIDs.
+   * Protocol 10 receipt for this connection's outstanding `settle` only. Echo both UUIDs.
    * Reboot covers the original enrollment's exact snapshot. On the same boot,
    * report only individually verified exits from the challenged set. Never
    * resume legacy work. Missing or uncertain evidence cannot earn a positive receipt.
@@ -134,7 +135,7 @@ export type DialInKernelFrame =
   /** Only a final committed proof permits deleting the corresponding local key. */
   | { type: "debt.complete"; attempt: string; machineId: string; newMachineId: string }
   /**
-   * Protocol 9 only, after hello validation and before provider admission or `ready`.
+   * Protocol 10 only, after hello validation and before provider admission or `ready`.
    * The kernel supplies the enrollment fence and a fresh challenge for this attempt.
    * Failed, missing, late or mismatched replies keep the machine unavailable.
    */
@@ -151,7 +152,7 @@ export type DialInKernelFrame =
    */
   | {
       type: "ready";
-      /** Authenticated enrollment for the protocol 9 settlement key. */
+      /** Authenticated enrollment for the protocol 10 settlement key. */
       machineId?: string;
       connectionId: string;
       maxFrameBytes: number;
@@ -164,7 +165,7 @@ export type DialInKernelFrame =
   /**
    * A provider request. `deadlineMs` is the RPC timeout. Only the kernel sets
    * `transportBoundMs` at send from this connection's conservative timing bound.
-   * Refuse deadline-bearing work without a reliable bound or sufficient remaining budget.
+   * Refuse service network leases without a reliable bound or sufficient remaining budget.
    */
   | { type: "req"; id: string; deadlineMs: number; transportBoundMs?: number; body: unknown }
   /** The kernel no longer waits for request `id` (aborted or timed out). */
@@ -284,7 +285,7 @@ export function debtProofBytes(challenge: DebtChallenge, evidence: DebtEvidence)
   }
   return new TextEncoder().encode(
     JSON.stringify([
-      "capybara-device/9/debt.settled",
+      `${DEVICE_DIAL_IN_PROTOCOL}/debt.settled`,
       c.attempt,
       c.machineId,
       c.newMachineId,
@@ -334,7 +335,12 @@ const streamFrames = [
 const machineFrame = z.discriminatedUnion("type", [
   z.strictObject({
     type: z.literal("hello"),
-    protocol: z.string().regex(DIAL_IN_PROTOCOL_RE),
+    protocol: z
+      .string()
+      .regex(DIAL_IN_PROTOCOL_RE)
+      .refine(
+        (value) => !value.startsWith("capybara-device/") || value === DEVICE_DIAL_IN_PROTOCOL,
+      ),
     programRunId: id,
     program: z.strictObject({
       version: label,
