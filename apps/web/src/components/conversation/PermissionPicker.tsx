@@ -228,6 +228,7 @@ export type PermissionChoiceInput = {
    * (Auto then waits, as for the device check: the dialog never names a device "—").
    */
   deviceLabel: string | undefined;
+  conversationTitle?: string | null | undefined;
   /**
    * An existing conversation's revision on display and whether its picker may be used now: an
    * open Auto dialog closes for good when either changes (it never comes back by itself).
@@ -507,6 +508,7 @@ export function usePermissionChoice(input: PermissionChoiceInput): {
         orgId={orgId}
         id={deviceId}
         name={input.deviceLabel}
+        targetTitle={input.conversationTitle}
         profile={review.profile}
         target={input.conversationId ? { conversationId: input.conversationId } : null}
         close={() => setReview(undefined)}
@@ -729,14 +731,12 @@ export function useConversationPermission(o: {
     refreshPermissionViews(qc, orgId, conversationId);
   }, [accountId, orgId, conversationId, qc, grantRevision, view?.revision]);
   const grantMissing =
-    watchGrant &&
-    view?.profile !== "request-approval" &&
-    !grants.isPending &&
-    (!activeGrant(grant) || grants.isError);
+    watchGrant && view?.profile !== "request-approval" && grants.isSuccess && !activeGrant(grant);
   const changeMode = (selection: PermissionSelection, deviceGrant?: GrantInput) => {
     if (!view || !confirmed || patch.isPending) return;
     const off = watchGrant && selection.profile === "request-approval";
     if (off && !grants.isSuccess) {
+      toast.error(t("grantUnavailable"));
       void grants.refetch();
       return;
     }
@@ -755,6 +755,7 @@ export function useConversationPermission(o: {
     deviceId,
     project,
     deviceLabel: o.deviceLabel,
+    conversationTitle: row?.title,
     context: "existing",
     ownerDevice: watchGrant,
     grantMissing,
@@ -825,11 +826,25 @@ export function useConversationPermission(o: {
     picker: editable ? choice.picker : locked,
     dialog: editable ? choice.dialog : null,
     notice:
-      editable &&
-      watchGrant &&
-      deviceId &&
-      grant &&
-      (grant.stopPending || (!grantMissing && view.profile !== "request-approval")) ? (
+      editable && watchGrant && grants.isError ? (
+        <>
+          {notice}
+          <Stack direction="row" wrap gap={4}>
+            <Text tone="warn">{t("grantUnavailable")}</Text>
+            <Button
+              density="dense"
+              onClick={() => void grants.refetch()}
+              disabled={grants.isFetching}
+            >
+              {t("refresh")}
+            </Button>
+          </Stack>
+        </>
+      ) : editable &&
+        watchGrant &&
+        deviceId &&
+        grant &&
+        (grant.stopPending || (!grantMissing && view.profile !== "request-approval")) ? (
         <>
           {notice}
           <GrantControls
@@ -854,7 +869,8 @@ export function useConversationPermission(o: {
             }
             orgId={orgId}
             id={deviceId}
-            name={o.deviceLabel ?? deviceId}
+            name={o.deviceLabel ?? ""}
+            targetTitle={row?.title}
             target={{ conversationId }}
             grant={grant}
             profile={view.profile}

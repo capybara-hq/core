@@ -13,10 +13,13 @@ import {
   useToast,
 } from "@capybara-hq/design";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useTranslations } from "next-intl";
+import { useLocale, useTranslations } from "next-intl";
 import { useState } from "react";
+import { ApiClientError } from "../lib/api";
 import type { Device } from "../lib/devices";
+import { extensionLabel, labelLocale } from "../lib/extension-label";
 import type { PermissionProfile } from "../lib/permissions";
+import { orgExtensionsQuery } from "../lib/query/channels";
 import { keys } from "../lib/query/keys";
 import { useAppMutation } from "../lib/query/mutation";
 import {
@@ -33,7 +36,17 @@ import {
 } from "../lib/query/owner";
 import { useErrorMessage } from "../lib/use-error-message";
 
-export function GrantSummary({ grant }: { grant: Grant }) {
+export function useServiceName(orgId: string, enabled: boolean) {
+  const locale = labelLocale(useLocale());
+  const extensions = useQuery({ ...orgExtensionsQuery(orgId), enabled });
+  return (service: string) => {
+    const ext = extensions.data?.extensions.find((e) => e.plugin === service.split(".")[0]);
+    return extensionLabel({ name: service, displayName: ext?.displayName }, locale);
+  };
+}
+
+export function GrantSummary({ grant, orgId }: { grant: Grant; orgId: string }) {
+  const serviceName = useServiceName(orgId, activeGrant(grant) && !!grant.scope.services.length);
   const t = useTranslations("owner");
   const s = grant.scope;
   const profile = useTranslations("chat.permission.profile");
@@ -62,12 +75,15 @@ export function GrantSummary({ grant }: { grant: Grant }) {
               ...s.services.flatMap((key) => {
                 const scope = s.serviceScopes[key];
                 if (key !== "local-agents.agents" || !scope || typeof scope !== "object")
-                  return [key];
+                  return [serviceName(key)];
                 const fields = scope as Record<string, unknown>;
-                return (["agent", "mode", "root"] as const).map((label) => {
-                  const values = fields[`${label}s`];
-                  return [t(label), Array.isArray(values) ? values.join(", ") : "—"].join(" · ");
-                });
+                return [
+                  serviceName(key),
+                  ...(["agent", "mode", "root"] as const).map((label) => {
+                    const values = fields[`${label}s`];
+                    return [t(label), Array.isArray(values) ? values.join(", ") : "—"].join(" · ");
+                  }),
+                ];
               }),
             ].join(" · ")}
           </Text>
@@ -86,6 +102,7 @@ export function GrantDialog({
   id,
   name,
   target,
+  targetTitle,
   profile,
   close,
   confirm,
@@ -93,6 +110,7 @@ export function GrantDialog({
   orgId: string;
   id: string;
   name: string;
+  targetTitle?: string | null | undefined;
   target: Target | null;
   profile?: PermissionProfile;
   close: () => void;
@@ -128,6 +146,7 @@ export function GrantDialog({
   if (!reviewed && snapshot) setReviewed(snapshot);
   const stale = reviewed !== snapshot;
   const current = activeGrant(latest) ? latest : undefined;
+  const serviceName = useServiceName(orgId, !!current?.scope.services.length);
   const [removed, setRemoved] = useState<string[]>([]);
   const [outsideChoice, setOutside] = useState<boolean>();
   const outside = outsideChoice ?? current?.scope.kinds.includes("outside-sandbox") ?? false;
@@ -203,12 +222,14 @@ export function GrantDialog({
       }
     >
       <Stack gap={12}>
-        <Text>{t("identity", { device: name, id })}</Text>
+        <Text>
+          {name.trim() && name !== id ? t("identity", { device: name }) : t("personalDevice")}
+        </Text>
         <Text variant="prose">
           {target
-            ? "taskId" in target
-              ? t("task", { id: target.taskId })
-              : t("conversation", { id: target.conversationId })
+            ? targetTitle?.trim() ||
+              latest?.targetTitle?.trim() ||
+              t(task ? "task" : "conversation")
             : t("new")}
         </Text>
         <Text variant="prose">
@@ -222,14 +243,16 @@ export function GrantDialog({
         {current && (
           <Stack gap={4}>
             <Text tone="warn">{t("replace")}</Text>
-            <GrantSummary grant={current} />
+            <GrantSummary orgId={orgId} grant={current} />
             {(["directories", "hosts", "services"] as const).flatMap((group) =>
               current.scope[group].map((value) => {
                 const key = `${group}:${value}`;
                 return (
                   <Checkbox
                     key={key}
-                    label={t("include", { value })}
+                    label={t("include", {
+                      value: group === "services" ? serviceName(value) : value,
+                    })}
                     checked={!removed.includes(key)}
                     onChange={(checked) =>
                       setRemoved((old) => (checked ? old.filter((k) => k !== key) : [...old, key]))
@@ -321,6 +344,7 @@ export function GrantControls({
   id,
   name,
   target,
+  targetTitle,
   grant,
   profile,
   change,
@@ -329,6 +353,7 @@ export function GrantControls({
   orgId: string;
   id: string;
   name: string;
+  targetTitle?: string | null | undefined;
   target: Target;
   grant: Grant | undefined;
   change: (input?: GrantInput) => void;
@@ -341,7 +366,7 @@ export function GrantControls({
   return (
     <Stack gap={4}>
       {grant && (active || grant.stopPending) ? (
-        <GrantSummary grant={grant} />
+        <GrantSummary orgId={orgId} grant={grant} />
       ) : (
         <Text tone="warn">{t("taskBlocked")}</Text>
       )}
@@ -364,6 +389,7 @@ export function GrantControls({
           id={id}
           name={name}
           target={target}
+          targetTitle={targetTitle}
           {...(profile && { profile })}
           close={() => setOpen(false)}
           confirm={(v) => {
@@ -382,7 +408,7 @@ export function TaskGrant({
 }: {
   orgId: string;
   device: Device;
-  task: { id: string; updatedAt: string; deviceGrantRevision: number };
+  task: { id: string; name: string; updatedAt: string; deviceGrantRevision: number };
 }) {
   const read = useQuery({
     ...delegationsQuery(orgId, device.id),
@@ -391,6 +417,7 @@ export function TaskGrant({
   });
   const qc = useQueryClient();
   const toast = useToast();
+  const t = useTranslations("owner");
   const message = useErrorMessage();
   const target = {
     taskId: task.id,
@@ -406,7 +433,7 @@ export function TaskGrant({
         : issueTaskGrant(orgId, device.id, v, target),
     invalidates: () => reads,
     onError: (e) => {
-      toast.error(message(e));
+      toast.error(e instanceof ApiClientError && e.status === 409 ? t("stale") : message(e));
       for (const queryKey of reads) void qc.invalidateQueries({ queryKey });
     },
   });
@@ -415,7 +442,8 @@ export function TaskGrant({
       key={JSON.stringify([task.id, task.updatedAt, task.deviceGrantRevision, grant?.revision])}
       orgId={orgId}
       id={device.id}
-      name={device.name ?? device.id}
+      name={device.name ?? ""}
+      targetTitle={task.name}
       target={target}
       grant={grant}
       pending={action.isPending}

@@ -1,4 +1,8 @@
-import { findNestedBoxes } from "@capybara-hq/design/reference";
+import {
+  describeCompactViolation,
+  findCompactViolations,
+  findNestedBoxes,
+} from "@capybara-hq/design/reference";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -423,44 +427,75 @@ it("reviews the complete changed digest and decides only its pending intent", as
   );
 });
 
-it("shows scope and revision-bound off without a renewal action, then tracks offline stopping", async () => {
-  const grant = {
-    id: "g",
-    revision: 4,
-    conversationId: "c",
-    taskId: null,
-    profile: "full-access",
-    profileRevision: 7,
-    stopPending: false,
-    revokedAt: null,
-    scope: { kinds: [], directories: [], hosts: [], services: [], serviceScopes: {} },
-  };
-  let stopped = false;
-  await render(dev(true), {
-    routes: {
-      [`GET ${BASE}/e1/delegations`]: () =>
-        json(200, {
-          delegations: [stopped ? { ...grant, revokedAt: T, stopPending: true } : grant],
-        }),
-      [`DELETE ${BASE}/e1/delegations/g`]: () => {
-        stopped = true;
-        return noContent();
+it.each([390, 800, 1440])(
+  "shows the grant title, scope, revision-bound off and offline stopping at %i px",
+  async (width) => {
+    vi.stubGlobal("matchMedia", (media: string) => {
+      const features = [...media.matchAll(/\((min|max)-width:\s*(\d+)px\)/g)];
+      const matches =
+        features.length > 0 &&
+        features.every(([, k, n]) => (k === "min" ? width >= Number(n) : width <= Number(n)));
+      return {
+        media,
+        matches: media.startsWith("not all and") ? !matches : matches,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      };
+    });
+    const grant = {
+      id: "g",
+      revision: 4,
+      conversationId: "c",
+      taskId: null,
+      profile: "full-access",
+      profileRevision: 7,
+      stopPending: false,
+      revokedAt: null,
+      targetTitle: "Project notes",
+      scope: {
+        kinds: ["host-service"],
+        directories: [],
+        hosts: [],
+        services: ["browser.worker"],
+        serviceScopes: { "browser.worker": {} },
       },
-    },
-  });
-  expect(await screen.findByText(en.owner.baseline)).toBeTruthy();
-  expect(screen.queryByText(/renew|local time · .* left/i)).toBeNull();
-  expect(screen.getByText(en.owner.edit).closest("a")?.getAttribute("href")).toBe("/chat/c");
-  await userEvent.setup().click(screen.getByText(en.owner.turnOff));
-  await waitFor(() =>
-    expect(bodyOf(of("DELETE", `${BASE}/e1/delegations/g`)[0])).toEqual({
-      expectedRevision: 4,
-      expectedProfileRevision: 7,
-    }),
-  );
-  expect(await screen.findByText(en.owner.stopping)).toBeTruthy();
-  expect(screen.queryByText(en.owner.turnOff)).toBeNull();
-});
+    };
+    let stopped = false;
+    await render(dev(true), {
+      routes: {
+        "GET /api/v1/orgs/o1/extensions": () =>
+          json(200, {
+            extensions: [{ plugin: "browser", displayName: { en: "Browser", zh: "浏览器" } }],
+          }),
+        [`GET ${BASE}/e1/delegations`]: () =>
+          json(200, {
+            delegations: [stopped ? { ...grant, revokedAt: T, stopPending: true } : grant],
+          }),
+        [`DELETE ${BASE}/e1/delegations/g`]: () => {
+          stopped = true;
+          return noContent();
+        },
+      },
+    });
+    expect(await screen.findByText("Project notes")).toBeTruthy();
+    expect(await screen.findByText("Sandbox access · Browser")).toBeTruthy();
+    expect(screen.queryByText(/browser\.worker/)).toBeNull();
+    if (width === 390)
+      expect(findCompactViolations(document.body).map(describeCompactViolation)).toEqual([]);
+    expect(findNestedBoxes(document.body)).toEqual([]);
+    expect(screen.queryByText(/renew|local time · .* left/i)).toBeNull();
+    expect(screen.getByText(en.owner.edit).closest("a")?.getAttribute("href")).toBe("/chat/c");
+    await userEvent.setup().click(screen.getByText(en.owner.turnOff));
+    await waitFor(() =>
+      expect(bodyOf(of("DELETE", `${BASE}/e1/delegations/g`)[0])).toEqual({
+        expectedRevision: 4,
+        expectedProfileRevision: 7,
+      }),
+    );
+    expect(await screen.findByText(en.owner.stopping)).toBeTruthy();
+    expect(screen.queryByText(en.owner.turnOff)).toBeNull();
+  },
+);
 
 it.each(["zh", "en"] as const)(
   "an old reminder link only shows a timer for the pending host decision in %s",

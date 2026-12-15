@@ -622,9 +622,11 @@ describe("/automations/[id]", () => {
 
   beforeEach(() => resetNavigation("/automations/s1"));
 
-  it.each(["new", "conversation"])(
+  it.each(["new", "conversation", "conflict"])(
     "binds unattended access to the saved %s task revision and edits its scope",
-    async (mode) => {
+    async (scenario) => {
+      const mode = scenario === "conflict" ? "new" : scenario;
+      let stale = false;
       const base = `${ORG}/devices/d1`;
       const grant = {
         id: "old",
@@ -669,15 +671,22 @@ describe("/automations/[id]", () => {
             },
           ],
         }),
-        [`GET ${base}/delegations`]: ok({ delegations: [grant] }),
-        [`POST ${base}/delegations`]: ok({}),
+        [`GET ${base}/delegations`]: () =>
+          json(200, { delegations: [stale ? { ...grant, revision: 5, revokedAt: T } : grant] }),
+        [`POST ${base}/delegations`]: () => {
+          stale = scenario === "conflict";
+          return stale
+            ? json(409, { error: { code: "conflict", message: "Changed" } })
+            : json(200, {});
+        },
       };
       const calls = stubApi(api);
       await renderRouteWithCache("/automations/s1", api);
       const user = userEvent.setup();
       await user.click(await screen.findByRole("button", { name: en.owner.edit }));
       const dialog = within(await screen.findByRole("dialog"));
-      expect(dialog.queryByText(/duration|renew|expires/i)).toBeNull();
+      expect(dialog.getByText("Daily report")).toBeTruthy();
+      expect(dialog.queryByText(/duration|renew|expires|\bs1\b|\bd1\b/i)).toBeNull();
       await user.click(dialog.getByRole("button", { name: en.owner.details }));
       await user.type(dialog.getByRole("textbox", { name: en.owner.directory }), "/srv/docs");
       const submit = dialog.getByRole("button", { name: en.owner.grant });
@@ -695,6 +704,11 @@ describe("/automations/[id]", () => {
           hosts: ["printer:443"],
         }),
       );
+      if (scenario === "conflict") {
+        expect(await screen.findByText(en.owner.stale)).toBeTruthy();
+        expect(await screen.findByText(en.owner.taskBlocked)).toBeTruthy();
+        expect(screen.queryByRole("dialog")).toBeNull();
+      }
       expect(calls.filter((c) => c.method === "POST")).toHaveLength(1);
     },
   );

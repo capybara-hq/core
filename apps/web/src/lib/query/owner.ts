@@ -33,6 +33,7 @@ export interface Grant {
   taskId: string | null;
   profile: PermissionProfile | null;
   profileRevision: number | null;
+  targetTitle: string | null;
   stopPending: boolean;
   requiresConfirmation?: boolean;
   revokedAt: string | null;
@@ -89,7 +90,8 @@ export const revokeGrant = (org: string, id: string, grant: Grant) =>
     method: "DELETE",
     body: JSON.stringify({
       expectedRevision: grant.revision,
-      ...(grant.conversationId && { expectedProfileRevision: grant.profileRevision }),
+      ...(grant.conversationId &&
+        grant.profileRevision != null && { expectedProfileRevision: grant.profileRevision }),
     }),
   });
 export const enrollment = (m: Machine) =>

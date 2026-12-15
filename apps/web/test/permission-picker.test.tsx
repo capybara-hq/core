@@ -966,7 +966,7 @@ it.each(["revoked", "missing", "dated"])(
     };
     const calls = stubApi(routes);
     await renderRouteWithCache("/chat/c1", routes);
-    await waitFor(() => expect(modeButton().textContent).toContain("Automatic access off"));
+    await waitFor(() => expect(modeButton().textContent).toContain("Auto mode off"));
     const user = userEvent.setup();
     await user.click(modeButton());
     const menu = screen.getByRole("menu");
@@ -991,7 +991,7 @@ it.each(["revoked", "missing", "dated"])(
   },
 );
 
-it.each(["edit", "off", "revoked elsewhere", "conflict"])(
+it.each(["edit", "off", "revoked elsewhere", "conflict", "read failed"])(
   "uses the displayed grant and profile revisions on %s",
   async (action) => {
     resetNavigation("/chat/c1");
@@ -1029,19 +1029,21 @@ it.each(["edit", "off", "revoked elsewhere", "conflict"])(
       [`GET ${permissions}`]: () =>
         json(200, changed ? { ...view, profile: "request-approval", revision: 8 } : view),
       [`GET ${device}/delegations`]: () =>
-        json(200, {
-          delegations: [
-            changed
-              ? {
-                  ...grant,
-                  revision: 5,
-                  profileRevision: 8,
-                  revokedAt: "2026-12-15T00:00:00Z",
-                  stopPending: true,
-                }
-              : grant,
-          ],
-        }),
+        action === "read failed"
+          ? json(503, { error: { code: "unavailable", message: "Unavailable" } })
+          : json(200, {
+              delegations: [
+                changed
+                  ? {
+                      ...grant,
+                      revision: 5,
+                      profileRevision: 8,
+                      revokedAt: "2026-12-15T00:00:00Z",
+                      stopPending: true,
+                    }
+                  : grant,
+              ],
+            }),
       [`PATCH ${permissions}`]: () => {
         changed = true;
         return action === "conflict"
@@ -1059,6 +1061,19 @@ it.each(["edit", "off", "revoked elsewhere", "conflict"])(
           (c.method === "POST" && c.url.endsWith("/delegations")) ||
           c.method === "DELETE",
       );
+    if (action === "read failed") {
+      expect(await screen.findByText(en.chat.permission.grantUnavailable)).toBeTruthy();
+      const count = () => calls.filter((c) => c.url.endsWith("/delegations")).length;
+      const before = count();
+      await user.click(modeButton());
+      await user.click(
+        within(screen.getByRole("menu")).getByRole("menuitemradio", { name: "Request approval" }),
+      );
+      await waitFor(() => expect(count()).toBeGreaterThan(before));
+      expect(writes()).toEqual([]);
+      expect(modeButton().textContent).toContain("Auto");
+      return;
+    }
     if (action === "off") {
       await user.click(await screen.findByRole("button", { name: en.owner.turnOff }));
       await waitFor(() =>
@@ -1102,8 +1117,10 @@ it.each(["edit", "off", "revoked elsewhere", "conflict"])(
           },
         }),
       );
-      if (action === "conflict")
+      if (action === "conflict") {
         await waitFor(() => expect(modeButton().textContent).toContain("Request approval"));
+        expect(await screen.findByText(en.chat.permission.conflict)).toBeTruthy();
+      }
     }
     expect(writes()).toHaveLength(1);
   },

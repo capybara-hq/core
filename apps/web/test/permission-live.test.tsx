@@ -120,7 +120,7 @@ describe("live profile change of an interactive root (Task 10D)", () => {
     await renderRouteWithCache("/chat/c1", chatRoutes("c1", { deviceId: "e1" }, view), {
       locale: "en",
     });
-    await waitFor(() => expect(editable()?.textContent).toContain("Automatic access off"));
+    await waitFor(() => expect(editable()?.textContent).toContain("Auto mode off"));
     expect(calls.some((c) => c.url === url && c.method === "GET")).toBe(true);
     expect(calls.some((c) => c.url === url && c.method === "POST")).toBe(false);
   });
