@@ -1,10 +1,10 @@
-import { execFile } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import { promisify } from "node:util";
 import { onTestFinished, vi } from "vitest";
 import * as orphans from "../../src/exec/mac-orphans.js";
 
-// These fixture commands do not daemonize or change groups. Keep the runner, real launch
-// leader, group and tracked children visible. Unrelated PIDs exiting between ps and getsid
+// Keep the runner, real launch leader, group and known children visible. Include any
+// session-changing helper explicitly. Unrelated PIDs exiting between ps and getsid
 // must not decide a journal or filesystem assertion. A missing fixture SID still fails.
 const fixtureSnapshot = `
 import os, subprocess, sys
@@ -19,6 +19,23 @@ for line in table.splitlines():
         print(os.getsid(int(pid)), line)
 `;
 
+const snapshotArgs = (pids: number[]) => [
+  "-I",
+  "-S",
+  "-c",
+  fixtureSnapshot,
+  String(process.pid),
+  ...pids.map(String),
+];
+const options = { encoding: "utf8", env: { LC_ALL: "C", TZ: "UTC0" }, timeout: 10000 } as const;
+
+/** Host session observation is synchronous, as in the launcher. */
+export function macFixtureProcesses(...pids: number[]) {
+  const { stdout, stderr, status } = spawnSync("/usr/bin/python3", snapshotArgs(pids), options);
+  if (status !== 0 || stderr) throw Error("Incomplete fixture process snapshot");
+  return orphans.parseProcessTable(stdout, true);
+}
+
 /** Use the real completion verifier with the fixture's process table for this test only. */
 export function scopeMacFixtureProcesses() {
   const verify = orphans.verifyMacCompletion;
@@ -26,13 +43,12 @@ export function scopeMacFixtureProcesses() {
     verify(identity, forced, {
       ...orphans.macOrphanProcesses,
       async list() {
-        const pids = [process.pid, identity.pid, ...(identity.tracked ?? [])];
         const { stdout, stderr } = await promisify(execFile)(
           "/usr/bin/python3",
-          ["-I", "-S", "-c", fixtureSnapshot, ...pids.map(String)],
-          { env: { LC_ALL: "C", TZ: "UTC0" }, timeout: 10000 },
+          snapshotArgs([identity.pid, ...(identity.tracked ?? [])]),
+          options,
         );
-        if (stderr) throw Error("Incomplete process snapshot");
+        if (stderr) throw Error("Incomplete fixture process snapshot");
         return orphans.parseProcessTable(stdout, true);
       },
     }),

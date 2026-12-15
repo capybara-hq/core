@@ -27,6 +27,7 @@ import {
 import { serveServiceOp } from "../src/services/ops.js";
 import { Placements } from "../src/services/placements.js";
 import { ServiceSupervisor } from "../src/services/supervisor.js";
+import { macFixtureProcesses } from "./helpers/mac-fixture-processes.js";
 
 const visiblePids = vi.hoisted(() => new Set<string>());
 // Simulate procfs denying one file even on runners with permission to read it.
@@ -133,6 +134,14 @@ async function fixture(
             },
           }),
           ...(failure === "write" && {
+            // Exercise the write failure after a real observation of the detached helper.
+            ...(process.platform === "darwin" && {
+              observeSessions: () =>
+                macFixtureProcesses(
+                  JSON.parse(readFileSync(join(records, KEY + ".json"), "utf8")).pid,
+                  Number(readFileSync(join(root, "helper"), "utf8")),
+                ),
+            }),
             saveObservation: (_dir, _name, rec) => {
               lostObservation(rec.tracked);
               throw Error("disk full");

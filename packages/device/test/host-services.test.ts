@@ -49,6 +49,7 @@ import {
   serviceInstallRoot,
   serviceRoot,
 } from "../src/services/supervisor.js";
+import { macFixtureProcesses } from "./helpers/mac-fixture-processes.js";
 import { bytes, echoLauncher, text } from "./service-fixture.js";
 
 vi.mock("node:fs", async (importOriginal) => ({
@@ -878,9 +879,11 @@ it.runIf(process.platform === "darwin")(
       entry,
       token: TOKEN_B,
     });
-    expect(sweepHostLeftovers(records)).toEqual([pid]);
+    // This host is a single detached process. Keep the actual token scan and both real PIDs.
+    const sessions = () => macFixtureProcesses(pid);
+    expect(sweepHostLeftovers(records, { sessions })).toEqual([pid]);
     await gone;
-    expect(sweepHostLeftovers(records)).toEqual([]);
+    expect(sweepHostLeftovers(records, { sessions })).toEqual([]);
     expect(readdirSync(records)).toEqual([]);
   },
 );

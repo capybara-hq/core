@@ -8,6 +8,7 @@ import type { ExecNetworkReport, ExecResult, OperationRules } from "@capybara-hq
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { discardSpareWorker } from "../src/exec/operation-worker.js";
 import { type FixedRules, fixedRules } from "../src/rules/fixed.js";
+import { scopeMacFixtureProcesses } from "./helpers/mac-fixture-processes.js";
 import { skipUnlessRequired } from "./helpers/require-os-sandbox.js";
 import { createRuntimeBackend } from "./helpers/runtime-backend.js";
 import { removeTempParent, testDeviceId } from "./mac-temp-parent.js";
@@ -194,6 +195,7 @@ it.runIf(darwin)("loopback is open, directly and through the proxy", async () =>
 it.runIf(darwin)("the open network reaches a public address literal", async (context) => {
   if (!internet)
     skipUnlessRequired(context, "no internet: the public reach is covered by the guard tests only");
+  scopeMacFixtureProcesses();
   const result = await run(probes({ literal: "https://1.1.1.1/" }));
   expect(statuses(result.stdout).literal, result.stderr).toMatch(/^[23]\d\d$/);
 });
