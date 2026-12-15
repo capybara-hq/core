@@ -181,3 +181,20 @@ describe("protocol 10 network lease timing", () => {
     expect(timedBody({ op: "service.request", body: { admission: { deadline } } })).toBe(false);
   });
 });
+
+it("drops the isolated queue tag even though ordinary requests ignore extra fields", () => {
+  const body = { op: "lowerCeiling" };
+  const ordinary = { ...conn, type: "req", id: "r", deadlineMs: 1000, body };
+  const tagged = {
+    type: "isolated.req.v1",
+    id: "r",
+    pin: conn,
+    request: { deadlineMs: 1000, body },
+  };
+  expect(
+    wireFrameOf(JSON.stringify({ ...ordinary, pin: { connectionId: "other" } }), machine),
+  ).toMatchObject({ send: { type: "req", id: "r", deadlineMs: 1000, body } });
+  const legacy = wireFrameOf(JSON.stringify(tagged), machine);
+  expect(legacy).toEqual({ drop: "a queued item has an unknown type" });
+  expect(legacy).not.toHaveProperty("send");
+});
