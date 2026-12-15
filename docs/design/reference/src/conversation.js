@@ -787,7 +787,7 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
   function modelSheet() {
     const PU = F.PICKER_UNAVAILABLE_FIXTURE;
     const opt = (m, checked) =>
-      `<div class="r-sheet-option" data-part="option" role="radio" aria-checked="${checked}"><span class="r-sheet-option-check">${checked ? icon("check", 14) : ""}</span><span class="r-ellipsis">${esc(m.label)}</span></div>`;
+      `<div class="r-sheet-option" data-part="option" role="radio" aria-checked="${checked}"><span class="r-sheet-option-check">${checked ? icon("check", 14) : ""}</span><span class="r-ellipsis">${esc(m.label)}</span>${checked ? '<span class="r-tag">智能体默认</span>' : ""}</div>`;
     const off = (r) =>
       `<li class="r-options-unavailable-row" data-part="options-unavailable-row"><span class="r-options-body"><span class="r-ellipsis">${esc(r.label)}</span><span class="r-options-desc" data-part="options-desc">${esc(r.status)}</span></span>${r.action ? `<button class="r-btn" data-variant="default" data-step="dense" aria-label="${esc(`${r.action} · ${r.label}`)}">${esc(r.action)}</button>` : ""}</li>`;
     const groups = C.models
@@ -841,9 +841,9 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
     const meter = o.meter
       ? `<span class="r-context-meter" role="meter" data-part="composer-context-meter" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${o.meter}" aria-label="上下文已用 ${o.meter}%" title="上下文已用 ${o.meter}%"${o.meter >= 80 ? ' data-tone="fail"' : ""}><svg viewBox="0 0 24 24" aria-hidden="true"><circle class="r-ring-track" cx="12" cy="12" r="7"/><circle class="r-ring-arc" cx="12" cy="12" r="7" pathLength="100" stroke-dasharray="${o.meter} ${100 - o.meter}" transform="rotate(-90 12 12)"/></svg></span>`
       : "";
-    // phase D: the skill chip sits before the text on its first line
+    // The editor removes a skill token with the keyboard.
     const line = skill
-      ? `<div class="r-composer-line"><span class="r-composer-token"><span>${esc(skill.label)}</span><button class="r-composer-token-remove" aria-label="移除 ${esc(skill.label)}">${icon("x", 12)}</button></span>${textarea}</div>`
+      ? `<div class="r-composer-line"><span class="r-composer-token"><span>${esc(skill.label)}</span></span>${textarea}</div>`
       : textarea;
     // the agent's quick actions (§6.16.27): a zap button after + (and the device picker)
     const quick = o.quick
@@ -970,19 +970,14 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
       body += `<div class="r-menu-note">${esc(PM.note)}</div>`;
       return `<div class="r-menu-stage" data-tall>${composer({ state: "idle", menu: "permission", permission: true })}<div class="r-menu r-anchored-menu r-anchored-end" role="menu">${body}</div></div>`;
     } else if (o.menu === "long") {
-      // 100 models (§6.16.3 state long): the filter on top, the list capped and scrolled to the
-      // checked model (drawn as the rows in view), the note kept below
+      // The model picker pins the selected item above the first provider.
       const L = F.LONG_MODELS_FIXTURE;
       const all = L.groups.flatMap((g) => g.models.map((m) => ({ ...m, group: g.label })));
       const at = all.findIndex((m) => m.id === L.selected);
-      const view = all.slice(Math.max(0, at - 8), at + 1);
-      const rows = view
-        .map((m) => {
-          const sel = m.id === L.selected;
-          return `<div class="r-menu-item" role="menuitemradio" aria-checked="${sel}" title="${esc(m.label)}"><span class="r-ellipsis">${esc(m.label)}</span><span class="r-grow"></span>${sel ? icon("check", 14) : ""}</div>`;
-        })
-        .join("");
-      body = `<input class="r-menu-filter" placeholder="筛选" aria-label="筛选" value="${esc(L.query)}"><div class="r-menu-list">${rows}</div><div class="r-menu-note">${esc(K.modelHint)}</div>`;
+      const item = (m, selected) =>
+        `<div class="r-menu-item" role="menuitemradio" aria-checked="${selected}" title="${esc(m.label)}"><span class="r-ellipsis">${esc(m.label)}</span><span class="r-grow"></span>${selected ? icon("check", 14) : ""}</div>`;
+      const rows = `<div class="r-menu-label">当前与默认</div>${item(all[at], true)}<div class="r-menu-label">${esc(L.groups[0].label)}</div>${L.groups[0].models.map(m => item(m, false)).join("")}`;
+      body = `<input class="r-menu-filter" placeholder="搜索模型" aria-label="搜索模型"><div class="r-menu-list">${rows}</div><div class="r-menu-note">${esc(K.modelHint)}</div>`;
       const value = all[at]?.label ?? L.selected;
       return `<div class="r-menu-stage" data-tall>${composer({ state: "idle", menu: "model", modelValue: value })}<div class="r-menu r-anchored-menu r-menu-capped" role="menu">${body}</div></div>`;
     } else {

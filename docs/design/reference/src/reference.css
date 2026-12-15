@@ -2572,6 +2572,7 @@ textarea {
   background: var(--cb-ink);
 }
 .r-astrip {
+  align-items: center;
   display: flex;
   flex-wrap: wrap;
   gap: var(--cb-space-2);
@@ -2938,6 +2939,9 @@ textarea {
   margin-top: var(--cb-space-1);
   width: auto;
 }
+.r-composer > .r-astrip ~ .r-composer-input {
+  margin-top: 0;
+}
 .r-composer-input {
   display: block;
   width: 100%;
@@ -3131,7 +3135,7 @@ textarea {
   color: var(--cb-faint);
   white-space: nowrap;
 }
-.r-picker[data-locked] {
+.r-picker[data-locked]:not([data-part="mode-button"]) {
   display: inline-flex;
   align-items: center;
   height: var(--cb-control-default);
@@ -3940,7 +3944,7 @@ textarea {
   height: var(--cb-control-dense);
   margin-bottom: var(--cb-space-1);
   padding: 0 var(--cb-pad-dense-x);
-  border: 1px solid var(--cb-accent);
+  border: 1px solid var(--cb-line);
   border-radius: var(--cb-radius-sm);
   background: var(--cb-bg);
   color: var(--cb-ink);
@@ -8762,6 +8766,9 @@ span.r-scal-daynum {
   color: var(--cb-muted);
 }
 /* Compact: the bottom sheet's anatomy (§6.59), the search field over the sheet's grouped rows. */
+.r-cmm-sheet:is([data-part="composer-options-sheet"], [data-part="composer-place-sheet"]) {
+  background: var(--cb-raised);
+}
 .r-cmm-sheet {
   max-height: 85%;
 }
@@ -8798,7 +8805,7 @@ span.r-scal-daynum {
   gap: var(--cb-space-1);
 }
 .r-model-page .r-sheet-group + .r-sheet-heading {
-  margin-top: var(--cb-space-3);
+  margin-top: var(--cb-space-2);
 }
 /* A picker's unavailable rows in the sheet (§6.16.3): name and status, a real dense button. */
 .r-options-unavailable {
