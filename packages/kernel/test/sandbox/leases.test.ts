@@ -2,6 +2,7 @@ import { startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { Redis } from "ioredis";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "../../src/errors.js";
+import { LockService } from "../../src/infra/lock/lock.service.js";
 import {
   SANDBOX_LOCK_PREFIX,
   type SandboxLease,
@@ -52,6 +53,75 @@ async function expectAllKeysExpire(): Promise<void> {
 }
 
 describe("SandboxLeases", () => {
+  it.each([false, true])(
+    "idle stream count failure releases only the original grant (replacement=%s)",
+    async (replace) => {
+      const ttlMs = 30_000;
+      const key = `${SANDBOX_LOCK_PREFIX}c1`;
+      const a = leasesA({ ttlMs });
+      const failure = new Error("stream count failed");
+      const acquire = vi.spyOn(LockService.prototype, "tryExclusive");
+      const evals = vi.spyOn(redisA, "eval");
+      vi.useFakeTimers(LOCK_FAKE_CLOCK);
+      try {
+        const counting = new Promise<(error: Error) => void>((entered) => {
+          vi.spyOn(a, "streamHolds").mockImplementationOnce(
+            () => new Promise<number>((_, reject) => entered(reject)),
+          );
+        });
+        const attempt = a.tryExclusive("c1", { token: "a", unlessStreams: true });
+        const rejectCount = await counting;
+        const handle = await acquire.mock.results[0]?.value;
+        if (!handle) throw new Error("Expected an exclusive grant");
+        const release = vi.spyOn(handle, "release");
+        expect(await redisB.get(key)).toBe("a");
+        if (replace) await redisB.set(key, "b", "PX", ttlMs);
+        rejectCount(failure);
+        await expect(attempt).rejects.toBe(failure);
+        expect(await redisB.get(key)).toBe(replace ? "b" : null);
+        expect(release).toHaveBeenCalledTimes(1);
+        evals.mockClear();
+        await vi.advanceTimersByTimeAsync(ttlMs / 3 + 1);
+        expect(evals).not.toHaveBeenCalled();
+        if (!replace) {
+          const next = await leasesB().tryExclusive("c1");
+          expect(next).not.toBeNull();
+          await next?.release();
+        }
+      } finally {
+        const handle = await acquire.mock.results[0]?.value;
+        if (handle && (!vi.isMockFunction(handle.release) || !handle.release.mock.calls.length)) {
+          await handle.release();
+        }
+        acquire.mockRestore();
+        evals.mockRestore();
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it("idle acquisition preserves a live hold and hands off the lease once it ends", async () => {
+    const a = leasesA();
+    const b = leasesB();
+    const hold = await b.streamHold("c1");
+    expect(hold).not.toBeNull();
+    try {
+      expect(await a.tryExclusive("c1", { unlessStreams: true })).toBeNull();
+      expect(await b.streamHolds("c1")).toBe(1);
+      expect(await redisB.get(`${SANDBOX_LOCK_PREFIX}c1`)).toBeNull();
+    } finally {
+      await hold?.release();
+    }
+    const lease = await a.tryExclusive("c1", { unlessStreams: true });
+    expect(lease).not.toBeNull();
+    try {
+      expect(await b.tryExclusive("c1")).toBeNull();
+    } finally {
+      await lease?.release();
+    }
+    expect(await redisB.get(`${SANDBOX_LOCK_PREFIX}c1`)).toBeNull();
+  });
+
   it("a recovery worker sees only the live dispatcher token across replicas", async () => {
     const a = leasesA(),
       b = leasesB();

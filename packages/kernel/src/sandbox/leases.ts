@@ -336,19 +336,23 @@ export class SandboxLeases {
       o.intent ? this.intentTtlMs : undefined,
     );
     if (!h) return null;
-    // `unlessStreams` (the idle sweep): refused while the device has a live stream hold. Counted
-    // once the lock is held, when no new hold can be taken (a hold refuses a held lock)
-    if (o.unlessStreams && (await this.streamHolds(env)) > 0) {
-      await h.release();
-      return null;
+    // The watchdog is already running. Release it on every exit before handoff.
+    let handedOff = false;
+    try {
+      // Check under the lock so no new stream hold can race the idle sweep.
+      if (o.unlessStreams && (await this.streamHolds(env)) > 0) return null;
+      // A lifecycle change ends all stream holds on the device at their next renewal.
+      await this.redis
+        .eval("return redis.call('DEL', KEYS[1])", 1, `${STREAMS_PREFIX}${env}`)
+        .catch((err: unknown) =>
+          this.log.warn("cannot end the device's stream holds", { deviceId: env, err }),
+        );
+      const lease = this.held(env, h);
+      handedOff = true;
+      return lease;
+    } finally {
+      if (!handedOff) await h.release();
     }
-    // a lifecycle change: every stream hold of the device yields (its next renewal fails)
-    await this.redis
-      .eval("return redis.call('DEL', KEYS[1])", 1, `${STREAMS_PREFIX}${env}`)
-      .catch((err: unknown) =>
-        this.log.warn("cannot end the device's stream holds", { deviceId: env, err }),
-      );
-    return this.held(env, h);
   }
 
   /**
