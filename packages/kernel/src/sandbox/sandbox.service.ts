@@ -3438,6 +3438,7 @@ export class SandboxService {
       };
     }
     if (handle && row.status === "suspended") {
+      let goneResumeGeneration: number | undefined;
       const r = await this.lifecycleStep("resume", id, p, signal, async () => {
         try {
           const next = await runOutsideTransaction(() =>
@@ -3452,6 +3453,8 @@ export class SandboxService {
         try {
           const result = await p.impl.resume(forDispatch(handle, fence.gen), { rules }, signal);
           signal.throwIfAborted();
+          // Only a direct reply to this fenced resume identifies its pending publication.
+          if (result === "gone") goneResumeGeneration = fence.gen;
           return result;
         } catch (error) {
           if (!isSandboxGoneError(error)) await this.quarantine(row, p, held, fence, handle);
@@ -3491,7 +3494,16 @@ export class SandboxService {
         deviceId: id,
         reason: r,
       });
-      await this.destroyForReplacement(id, p, held, row, handle, fence, signal);
+      await this.destroyForReplacement(
+        id,
+        p,
+        held,
+        row,
+        handle,
+        fence,
+        signal,
+        goneResumeGeneration,
+      );
     }
     const created = await this.createSettled(ctx, p, held, row, fence, signal, want);
     // had_instance only ever becomes true: any earlier instance (even if a rebuild failed since)
@@ -3559,8 +3571,14 @@ export class SandboxService {
     handle: SandboxHandle,
     fence: Fence,
     signal: AbortSignal,
+    goneResumeGeneration?: number,
   ): Promise<void> {
     assertOwnRow(row, p);
+    const goneResume =
+      goneResumeGeneration === fence.gen &&
+      row.status === "suspended" &&
+      row.handle === handle &&
+      !hasPendingLimits(row.instance_limits);
     // still the holder (a fenced write), so the destroy's token is this holder's latest
     await this.fenced(held, id, fence, {});
     try {
@@ -3578,7 +3596,11 @@ export class SandboxService {
       ) {
         signal.throwIfAborted();
         if (!(await held.renew())) throw new SandboxLockLostError(id);
-        await this.fenced(held, id, fence, {});
+        // The provider claimed this paused snapshot for cold replacement on the same files.
+        // Retire only the current resume's network attempt before create can erase its handle.
+        // Neither the claim nor a later not-sent create confirms destruction or any stop.
+        if (goneResume) await this.networkWrite(row, held, fence, { instance_limits: null });
+        else await this.fenced(held, id, fence, {});
         return;
       }
       if (isStaleFenceError(err))

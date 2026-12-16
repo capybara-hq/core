@@ -258,7 +258,13 @@ describe("replacement on retained files", () => {
         await expect(svc.ensureRunning(use(), signal())).rejects.toMatchObject({
           code: "sandbox.busy",
         });
-        expect(await row()).toMatchObject({ fs_status: "ready", fs_handle: original?.fs_handle });
+        expect(await row()).toMatchObject({
+          fs_status: "ready",
+          fs_handle: original?.fs_handle,
+          status: "creating",
+          handle: null,
+          instance_limits: null,
+        });
         expect(record).not.toHaveBeenCalled();
       }
       await svc.ensureRunning(use(), signal());
@@ -274,7 +280,14 @@ describe("replacement on retained files", () => {
       );
       const notice = await redis.get(`capk:sandbox-notice:${deviceId}:${seed.conversationId}`);
       expect(JSON.parse(notice ?? "null")).toMatchObject({ restarted: true, filesReset: false });
-      if (state === "unverified") expect(record).not.toHaveBeenCalled();
+      if (state === "unverified") {
+        expect(record).not.toHaveBeenCalled();
+        const first = create.mock.calls[0]?.[0];
+        const second = create.mock.calls[1]?.[0];
+        expect(first?.fileSystem).toEqual(original?.fs_handle);
+        expect(second?.fileSystem).toEqual(original?.fs_handle);
+        expect(second?.fence.token).toBeGreaterThan(first?.fence.token ?? Infinity);
+      }
     },
   );
 

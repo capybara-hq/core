@@ -272,3 +272,79 @@ describe("instance network authority order", () => {
     });
   });
 });
+
+import { DeviceReplacementRequiredError, DeviceRequestNotSentError } from "@capybara-hq/plugin-sdk";
+
+describe("retained file replacement after a suspended provider reports gone", () => {
+  function replacement() {
+    const handle = { id: "paused" };
+    const row = {
+      org_id: "org",
+      device_id: "device",
+      provider: "fake",
+      status: "suspended",
+      handle,
+      fs_handle: { id: "kept" },
+      fs_status: "ready",
+      instance_limits: null as unknown,
+    };
+    const destroy = vi.fn(async () => {
+      throw new DeviceReplacementRequiredError("retirement claimed");
+    });
+    const provider = { plugin: "fake", impl: { declarations: { owner: false }, destroy } };
+    const signal = new AbortController().signal;
+    const renew = vi.fn(async () => true);
+    const lease = { signal, renew };
+    const fence = { gen: 10 };
+    const recordDestruction = vi.fn();
+    const fenced = vi.fn(async (..._args: unknown[]) => {
+      fence.gen++;
+    });
+    const service: SandboxService = Object.assign(Object.create(SandboxService.prototype), {
+      fenced,
+      recordDestruction,
+      log: { warn: vi.fn() },
+    });
+    const replace = (receipt?: number) =>
+      service["destroyForReplacement"](
+        row.device_id,
+        provider as never,
+        lease as never,
+        row as never,
+        handle,
+        fence,
+        signal,
+        receipt,
+      );
+    return { row, destroy, renew, lease, fence, replace, recordDestruction, fenced };
+  }
+  it("retires only this resume publication under the lease without acknowledging destruction", async () => {
+    const f = replacement();
+    await f.replace(f.fence.gen);
+    expect(f.fenced).toHaveBeenLastCalledWith(
+      f.lease,
+      "device",
+      f.fence,
+      { instance_limits: null },
+      "org",
+    );
+    expect(f.renew).toHaveBeenCalled();
+    expect(f.recordDestruction).not.toHaveBeenCalled();
+  });
+  it.each(["absent", "stale", "prior pending", "lease lost", "no retirement claim"])(
+    "preserves unconfirmed evidence for %s",
+    async (reason) => {
+      const f = replacement();
+      if (reason === "prior pending") f.row.instance_limits = { pending: {} };
+      if (reason === "lease lost") f.renew.mockResolvedValue(false);
+      if (reason === "no retirement claim")
+        f.destroy.mockRejectedValue(new DeviceRequestNotSentError("not sent"));
+      const result = f.replace(reason === "absent" ? undefined : reason === "stale" ? 9 : 10);
+      if (reason === "lease lost" || reason === "no retirement claim")
+        await expect(result).rejects.toThrow();
+      else await result;
+      for (const call of f.fenced.mock.calls) expect(call[3]).toEqual({});
+      expect(f.recordDestruction).not.toHaveBeenCalled();
+    },
+  );
+});
