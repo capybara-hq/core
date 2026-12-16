@@ -219,6 +219,32 @@ for (const width of [390, 768, 1280]) {
         expect(button.x + button.width).toBeLessThanOrEqual(bounds.x + bounds.width + 0.5);
         expect(bounds.width).toBeLessThanOrEqual(width - 32 + 1);
       }
+      const mixed = block(page, width === 390 ? "agents-chip-compact-mixed" : "agents-chip-mixed");
+      const picker =
+        width === 390
+          ? mixed.locator('button[data-part="composer-options"]')
+          : mixed.locator('button[data-part="picker"]:visible:enabled').first();
+      await picker.focus();
+      await page.keyboard.press("Enter");
+      const choice =
+        width === 390
+          ? page.getByRole("dialog").locator('button[data-part="options-model"]')
+          : page.locator('[data-part="menu-item"]:visible').first();
+      await expect(choice).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(choice).toBeHidden();
+      await expect(picker).toBeFocused();
+      // Stress the layout without changing the catalog's reviewed label or the menu selection.
+      await picker
+        .locator(width === 390 ? '[data-part="options-model"]' : '[data-part="picker-value"]')
+        .evaluate((el) => {
+          el.textContent = "Model-大模型-".repeat(24);
+        });
+      const composer = mixed.locator('[data-part="composer"]');
+      expect(await composer.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(
+        1,
+      );
+      await expect(mixed.locator('[data-part="send"]')).toBeVisible();
       await openInteractive(page, "/dev/ui/reference/agent-map");
       for (const [state, tasks] of [
         ["empty", 0],
@@ -247,6 +273,25 @@ for (const width of [390, 768, 1280]) {
 // check above failed whenever it sampled before that render under load).
 test.describe("before hydration (JS off)", () => {
   test.use({ javaScriptEnabled: false });
+  test("agent map entry and send fit together on the first compact paint", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto("/dev/ui/reference/agents-chip");
+    const mixed = block(page, "agents-chip-compact-mixed");
+    const composer = mixed.locator('[data-part="composer"]');
+    const chip = mixed.locator('[data-part="agents-chip"]');
+    const send = mixed.locator('[data-part="send"]');
+    await expect(chip).toBeVisible();
+    await expect(send).toBeVisible();
+    const [box, left, right] = await Promise.all([
+      composer.boundingBox(),
+      chip.boundingBox(),
+      send.boundingBox(),
+    ]);
+    if (!box || !left || !right) throw new Error("Missing server-rendered controls");
+    expect(left.x).toBeGreaterThanOrEqual(box.x);
+    expect(left.x + left.width).toBeLessThanOrEqual(right.x + 0.5);
+    expect(right.x + right.width).toBeLessThanOrEqual(box.x + box.width + 0.5);
+  });
   for (const width of [959, 640]) {
     test(`no horizontal page scroll at ${width}`, async ({ page }) => {
       await openTemplate(page, width, false);
