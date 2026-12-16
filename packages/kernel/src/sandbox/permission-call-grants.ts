@@ -295,9 +295,7 @@ export class PermissionCallGrants {
       holderConversationId: b.conversationId,
       deviceId: b.deviceId,
     });
-    // the device sandbox's per-call host ceiling, read live (`device-sandbox.ts`
-    // `hostGrantCeiling`): the one rule the candidate builder and admission read, so Full access
-    // never auto-grants beyond it
+    // Recheck the current device even for proposals created under an older policy.
     const { sandbox, hostCeiling, hostRefusal } = await this.facts.readDevice(b.orgId, b.deviceId);
     const refused = candidate.permissionScope.hosts.flatMap((host) =>
       hostGrantable(hostCeiling, host)

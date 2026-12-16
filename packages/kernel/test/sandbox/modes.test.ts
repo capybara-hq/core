@@ -29,7 +29,7 @@ describe("installed coverage against the ownerless target", () => {
   it("requires evidence and applies the wire cap only to the installation", () => {
     const target = list(
       "*.example.org",
-      ...Array.from({ length: 100 }, (_, i) => i + ".example.org"),
+      ...Array.from({ length: 100 }, (_, i) => `${i}.example.org`),
     );
     expect(sameAppliedCoverage(null, target)).toBe(false);
     expect(installedNetwork(target.network)).toBeNull();
