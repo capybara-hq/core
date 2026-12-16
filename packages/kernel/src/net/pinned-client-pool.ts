@@ -30,11 +30,13 @@ function measuredDispatcher(agent: Agent, observe: ObserveWait): Dispatcher {
     const accepted = dispatch(opts, {
       ...handler,
       onRequestStart(controller, context) {
-        if (!recorded) {
-          recorded = true;
-          observe(queued, queued ? (performance.now() - start) / 1000 : 0);
-        }
+        const first = !recorded;
+        recorded = true;
+        const wait = first && queued ? (performance.now() - start) / 1000 : 0;
+        // Undici can dequeue an already cancelled fetch. Its start handler
+        // aborts synchronously before sending anything in that case.
         handler.onRequestStart?.call(this, controller, context);
+        if (first && !controller.aborted) observe(queued, wait);
       },
     });
     if (!recorded) {
