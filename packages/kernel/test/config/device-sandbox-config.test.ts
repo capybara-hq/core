@@ -29,7 +29,6 @@ const service = (env: NodeJS.ProcessEnv = {}, raw = {}) =>
   new KernelConfigService({ env, config: resolveConfig({ ...base, ...raw }, env) }, log);
 const view = (svc: KernelConfigService, value?: unknown) =>
   resolveDeviceSandboxSettings(configuredDeviceSandbox(svc), {
-    outsideSandbox: {},
     network: parseStoredDevicesNetwork(value),
   }).network;
 const net = (network: unknown) => ({ ...base, devices: { network } });
@@ -129,13 +128,23 @@ it("denies corrupt stored policies without logging host values", () => {
     { mode: "open", hosts: [], extra: true },
   ]) {
     const network = parseStoredDevicesNetwork(value, { warn });
-    expect(
-      resolveDeviceSandboxSettings({ sources: {} }, { outsideSandbox: {}, network }).network,
-    ).toMatchObject({ mode: "allowlist", hosts: [] });
+    expect(resolveDeviceSandboxSettings({ sources: {} }, { network }).network).toMatchObject({
+      mode: "allowlist",
+      hosts: [],
+    });
   }
   expect(warn).toHaveBeenCalledTimes(5);
   expect(JSON.stringify(warn.mock.calls)).not.toContain("private.local");
 });
+it("exposes only current settings even when retired org choices are present", () => {
+  const current = { allowedProfiles: ["request-approval"], deviceNetwork: { hosts: [] } };
+  expect(orgDeviceSandboxOf({ ...current, outsideSandbox: "off", projectReach: "paths" })).toEqual(
+    current,
+  );
+  const resolved = resolveDeviceSandboxSettings({ sources: {} }, { network: undefined });
+  expect(Object.keys(resolved).sort()).toEqual(["allowedProfiles", "network"]);
+});
+
 it("distinguishes org delegation from an invalid or empty restriction", () => {
   for (const raw of [{}, { deviceNetwork: null }])
     expect(orgDeviceSandboxOf(raw).deviceNetwork).toBeUndefined();
