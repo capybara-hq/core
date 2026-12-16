@@ -24,6 +24,7 @@ afterEach(() => {
   for (const close of cleanup.splice(0)) close();
 });
 async function fixture(hosts: string[], address = "10.1.2.3", local?: () => string[]) {
+  const origins: Socket[] = [];
   const seen: string[] = [];
   const recorded: string[] = [];
   const target = createServer((req, res) => res.end(JSON.stringify(req.headers)));
@@ -43,13 +44,15 @@ async function fixture(hosts: string[], address = "10.1.2.3", local?: () => stri
     () => true,
     (ip, port) => {
       seen.push(`${ip}:${port}`);
-      return connect((target.address() as { port: number }).port, "127.0.0.1");
+      const socket = connect((target.address() as { port: number }).port, "127.0.0.1");
+      origins.push(socket);
+      return socket;
     },
     local,
     (authority) => ({ connected: () => recorded.push(authority), cancel: () => {} }),
   );
   cleanup.push(() => proxy.close());
-  return { proxy, seen, recorded };
+  return { proxy, seen, recorded, origins };
 }
 function auth(p: NetworkProxy) {
   return `Basic ${Buffer.from(`${p.proxy.username}:${p.proxy.password}`).toString("base64")}`;
@@ -387,6 +390,66 @@ it.each(["up", "down", "delayed HTTP"])(
     expect(received).toEqual([]);
   },
 );
+
+it("withdraws one Browser tunnel before acknowledging a ports-only revision", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "ports-"));
+  const service = "browser.browser";
+  const epoch = "enrolled";
+  const manager = new NetworkScopes(dir, service, () => epoch, vi.fn());
+  cleanup.push(() => {
+    manager.reset(true);
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const a = await fixture(["nas:443"]);
+  const b = await fixture(["nas:443"]);
+  const open = vi.fn().mockResolvedValueOnce(a.proxy).mockResolvedValueOnce(b.proxy);
+  const port = { port: 3999, expiresAt: Date.now() + 30000 };
+  const routes = ["one", "two"].map((conversationId) => ({
+    conversationId,
+    scopeId: randomUUID(),
+    idleExpiresAt: Date.now() + 1800000,
+    hosts: ["nas:443"],
+  }));
+  const sync = (revision: number, beforeAck: () => Promise<void>) => {
+    const scopes = routes.map((route, i) => ({
+      ...route,
+      loopbackPorts: revision === 2 && i === 0 ? [] : [port],
+    }));
+    return manager.sync(
+      { epoch, service, revision, expiresAt: Date.now() + 30000, scopes },
+      { receivedAt: performance.now(), wallAt: Date.now(), transportBoundMs: 5000 },
+      open,
+      async (frame) => {
+        expect(frame.scopes.map((s) => s.proxy)).toEqual([a.proxy.proxy, b.proxy.proxy]);
+        await beforeAck();
+        return { epoch, service, revision };
+      },
+    );
+  };
+  await sync(1, async () => {});
+  const withdrawn = await tunnel(a.proxy, a.proxy, "localhost:3999");
+  const retained = await tunnel(b.proxy, b.proxy, "[::1]:3999");
+  const intranet = await tunnel(a.proxy);
+  for (const t of [withdrawn, retained, intranet]) {
+    cleanup.push(() => t.socket.destroy());
+    expect(t.status).toBe(200);
+    t.socket.resume();
+  }
+  expect(a.origins.map((s) => s.destroyed)).toEqual([false, false]);
+  expect(b.origins.map((s) => s.destroyed)).toEqual([false]);
+  const closed = once(withdrawn.socket, "close");
+  await sync(2, async () => {
+    // Check the proxy end synchronously before waiting for the peer's close event.
+    expect(a.origins.map((s) => s.destroyed)).toEqual([true, false]);
+    expect(b.origins.map((s) => s.destroyed)).toEqual([false]);
+    await closed;
+    expect((await get(a.proxy, "127.0.0.1:3999")).status).toBe(403);
+    expect((await get(b.proxy, "localhost:3999")).status).toBe(200);
+  });
+  expect(open).toHaveBeenCalledTimes(2);
+  expect(intranet.socket.destroyed).toBe(false);
+  expect(retained.socket.destroyed).toBe(false);
+});
 
 it("authorizes only canonical loopback ports and closes each at its own deadline", async () => {
   const { proxy, seen } = await fixture(["nas:443", "localhost:80"]);
