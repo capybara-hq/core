@@ -136,7 +136,9 @@ Use an offline window even for a populated development database. Start with the
 use normal startup with the current configuration.
 
 1. Freeze configuration and admissions. Record the release, config sources, active
-   permission fingerprint and affected organizations. Remove the retired network
+   permission fingerprint and affected organizations. Prepare **separate offline
+   copies** of the new inputs. Leave live files and watched configuration unchanged.
+   In the copies, remove the retired network
    default and ceiling, sandbox egress and host lists, and administrative outside
    and project reach keys from **every** source, including environment overrides,
    files and Nacos. A higher-priority setting cannot hide an invalid lower one.
@@ -147,12 +149,17 @@ use normal startup with the current configuration.
    instances. Stop all old replicas, CLI writers and watchers and disable their
    restart. Record the process, queue, transaction and stop evidence. If any old
    writer or wider running work remains unaccounted for, stop here.
-3. Run the core migrator once. For a populated v3 deployment, verify the
+3. Switch shared sources to the reviewed inputs only after confirming the old
+   watchers and writers cannot restart. Run the core migrator once. For a populated
+   v3 deployment, verify the
    `permission_config_stage` row against the active `permission_config_publication`.
    Record the matching `previous_hash` and the verified v4 `baseline_hash`.
    Check that profiles survived and the database network baseline is an empty
-   allowlist. An organization with an old network choice or a restricted device
-   starts with an explicit empty list. Other organizations follow the platform.
+   allowlist. The organization gets an explicit empty list if its old
+   `deviceNetwork` key existed (even JSON null), or if any device, including a
+   deleted one, had a non-NULL `network_mode` (even `open`) or `network_hosts`
+   distinct from `[]`. Other organizations follow the platform. Run bootstrap
+   separately under the same fence after checking the migration.
 4. Keep admissions closed while starting the new code. Startup publishes the staged
    baseline and its obligations in one transaction before evaluating the configured
    candidate. If the stage remains valid after an interruption, retry with the new

@@ -81,6 +81,12 @@ Once all live replicas report catalog 12 or later, the kernel retires those reas
 server full access if no other reason remains. A rollback cannot restore retired authority
 automatically. Review again before returning to in-process execution.
 
+**Exception for migration 0286.** If this upgrade crosses 0286, use the
+[offline device network cutover](../development.md#public-network-cutover-for-devices-without-an-owner)
+in place of the rolling sequence below. Prepare the new configuration separately.
+Stop old writers and watchers before changing shared sources or migrating. Never
+run old and new versions together across this migration.
+
 1. **Pull the new images first.**
 2. **Migrate and bootstrap.** Run `capybara migrate`, then `capybara bootstrap` (the compose `init`
    container does both, or a Kubernetes Job; `capybara bootstrap` needs Redis as well as PostgreSQL)

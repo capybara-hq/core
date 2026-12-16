@@ -94,9 +94,11 @@ Who controls access depends on whether the device has an owner.
   Connected computers allow reads outside the deny list and writes in the workspace,
   project and temporary directory. Extra writable directories last one conversation.
 - **Device without an owner** follows the effective organization policy. On the device
-  page, compare the target with the network confirmed on the instance. A pending change
-  can require another use or a file reset, depending on the provider. Missing confirmation
-  or an unavailable provider does not establish access. A file reset discards workspace files.
+  page, compare the target with the network confirmed on the instance. The next use reconciles pending
+  changes. Replacing an instance for a network change preserves its files. If the
+  provider cannot apply the policy, keep the instance isolated. Missing confirmation
+  or an unavailable provider does not establish access. Rebuilding lost files is a
+  separate action that starts with an empty workspace.
 
 A crossing beyond a ceiling is unavailable under every profile, with an error naming who can
 change it (the device owner on the computer, an org admin, or the super admin). If the device
