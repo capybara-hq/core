@@ -30,11 +30,12 @@ export async function assertOutsideEnableSafe(
   db: KernelSchemaDb,
   who: DeviceOwner,
   { machineId, epoch }: ExpectedEnrollment,
+  except?: { id: string; revision: number },
 ) {
   assertAuthorityWriteHeld(who, "device");
   const grants = await db
     .selectFrom("device_delegations")
-    .select(["conversation_id", "task_id", "scope"])
+    .select(["id", "revision", "conversation_id", "task_id", "scope"])
     .where("org_id", "=", who.orgId)
     .where("device_id", "=", who.deviceId)
     .where("account_id", "=", who.accountId)
@@ -49,7 +50,8 @@ export async function assertOutsideEnableSafe(
       !scope.success ||
       Boolean(grant.conversation_id) === Boolean(grant.task_id) ||
       Boolean(grant.task_id) !== (scope.data.taskRevision !== undefined) ||
-      scope.data.kinds.includes("outside-sandbox")
+      (scope.data.kinds.includes("outside-sandbox") &&
+        !(grant.id === except?.id && grant.revision === except.revision))
     ) {
       throw new ApiError(
         "outside_grant_conflict",

@@ -16,7 +16,7 @@ import { PermissionCeilingWrites } from "../sandbox/permission-ceiling-writes.js
 import { ServiceNetworks } from "../sandbox/service-networks.js";
 import { changeAuthority } from "./grant-lifecycle.js";
 import { ownedConversation, ownedTask } from "./live-delegation.js";
-import { readOutsideSwitch } from "./outside-switch.js";
+import { assertOutsideEnableSafe, readOutsideSwitch } from "./outside-switch.js";
 import { type DeviceOwner, requireEnrollment, staleDecision } from "./owner-consent.js";
 import { type DelegationInput, type DeviceGrant, GrantScope } from "./owner-decisions.dto.js";
 import { OwnerLock } from "./owner-lock.js";
@@ -270,11 +270,6 @@ export class Delegations {
       (services.length && !ceiling.hostServices)
     )
       throw staleDecision();
-    if (
-      kinds.includes("outside-sandbox") &&
-      !(await readOutsideSwitch(this.db.db, who, input)).enabled
-    )
-      throw staleDecision();
     const prior = await this.rows(who)
       .select(["id", "revision", "revoked_at", "scope"])
       .select(sql<boolean>`expires_at IS NULL`.as("untimed"))
@@ -299,14 +294,60 @@ export class Delegations {
       previous.data.taskRevision === scope.taskRevision;
     // An explicit review can replace a dated decision, never continue its identity.
     const active = prior?.untimed && !prior.revoked_at && continuous;
-    if (active && isDeepStrictEqual(previous.data, scope))
-      return {
-        delegation: { id: prior.id, revision: prior.revision, scope, taskId, conversationId },
-      };
+    const unchanged = active && isDeepStrictEqual(previous.data, scope);
+    const id = active ? prior.id : randomUUID();
+    const revision = unchanged ? expectedRevision : expectedRevision + 1;
+    const review = input.outsideConsent;
+    if (review && !kinds.includes("outside-sandbox")) throw staleDecision();
+    if (kinds.includes("outside-sandbox")) {
+      const current = await readOutsideSwitch(this.db.db, who, input);
+      if (review && (review.enabled !== current.enabled || review.revision !== current.revision))
+        throw staleDecision();
+      if (!current.enabled) {
+        if (!review || review.enabled || !review.enable) throw staleDecision();
+        // Only the locked, continuous prior grant of this exact target was reviewed.
+        await assertOutsideEnableSafe(this.db.db, who, input, active ? prior : undefined);
+        const consentId = randomUUID();
+        const decision = {
+          deviceId,
+          machineId,
+          epoch: ceiling.epoch,
+          kind: "outsideSandbox",
+          enabled: true,
+          revision: current.revision + 1,
+          source: "session",
+          conversationId,
+          taskId,
+          grantId: id,
+          grantRevision: revision,
+        };
+        await this.db
+          .insertInto("device_owner_consents")
+          .values({
+            id: consentId,
+            org_id: orgId,
+            device_id: deviceId,
+            account_id: accountId,
+            machine_id: machineId,
+            epoch: ceiling.epoch,
+            kind: "outsideSandbox",
+            revision: decision.revision,
+            decision: JSON.stringify(decision),
+          })
+          .execute();
+        await audit(this.db.db, {
+          orgId,
+          actorAccountId: accountId,
+          action: "device.owner_consent_changed",
+          target: consentId,
+          detail: decision,
+        });
+        await this.ceilings.publishLocked({ orgId, deviceId }, "device", false);
+      }
+    }
+    if (unchanged) return { delegation: { id, revision, scope, taskId, conversationId } };
     if (prior && !prior.revoked_at && !active)
       await this.retire(who, prior.id, "authority_changed");
-    const id = active ? prior.id : randomUUID(),
-      revision = expectedRevision + 1;
     const detail = {
       deviceId,
       accountId,
@@ -363,7 +404,8 @@ export class Delegations {
       );
     }
     if (active || conversationId) await this.networks.invalidate(orgId, deviceId);
-    if (taskId) await this.ceilings.publishLocked({ orgId, deviceId }, "device", false);
+    if (taskId && review?.enabled !== false)
+      await this.ceilings.publishLocked({ orgId, deviceId }, "device", false);
     await audit(this.db.db, {
       orgId,
       actorAccountId: accountId,

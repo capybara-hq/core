@@ -37,7 +37,7 @@ import {
   userMsg,
 } from "./support/conversation";
 import { Link, resetNavigation, router } from "./support/navigation";
-import { ownerRoutes } from "./support/owner";
+import { grantRoutes } from "./support/owner";
 import {
   hydrateRouteWithCache,
   preloadRoute,
@@ -662,7 +662,9 @@ describe("the device picker (environments design §4.1)", () => {
     });
   });
 
-  it("starts with Request approval and confirms before switching a new owner conversation", async () => {
+  const outcomes = ["unchecked", "retry", "conflict"];
+  it.each(outcomes)("reviews outside consent on first send (%s)", async (scenario) => {
+    let attempts = 0;
     resetNavigation("/");
     const permission = `${ORG}/conversations/c9/permissions`;
 
@@ -671,7 +673,12 @@ describe("the device picker (environments design §4.1)", () => {
         ...DEVICES,
         items: [envView("e1", "Laptop", { dialIn: true, online: true })],
       }),
-      [`POST ${ORG}/conversations/first-message`]: createdAt,
+      [`POST ${ORG}/conversations/first-message`]: () => {
+        if (scenario === "conflict")
+          return json(409, { error: { code: "outside_grant_conflict", message: "Conflict" } });
+        if (scenario === "retry" && attempts++ === 0) throw new TypeError("Failed to fetch");
+        return createdAt();
+      },
       [`GET ${ORG}/conversations/c9`]: () => json(200, CONV("c9", { deviceId: "e1" })),
       [`GET ${permission}`]: () =>
         json(
@@ -686,11 +693,11 @@ describe("the device picker (environments design §4.1)", () => {
       [`PATCH ${permission}`]: () => json(200, { revision: 3 }),
       [`GET ${ORG}/conversation-permission-preview?deviceId=e1`]: () =>
         json(200, permissionPreview({ deviceId: "e1", owner: true })),
-      ...ownerRoutes(`${ORG}/devices/e1`),
+      ...grantRoutes(`${ORG}/devices/e1`),
       [`POST ${ORG}/devices/e1/delegations`]: () => json(201, {}),
     };
     const calls = stubApi(api);
-    await renderRouteWithCache("/", api);
+    const { client } = await renderRouteWithCache("/", api);
     const pickerUser = userEvent.setup();
     await pickerUser.click(
       await screen.findByRole("button", { name: /^Permissions: Request approval/ }),
@@ -698,10 +705,35 @@ describe("the device picker (environments design §4.1)", () => {
     await pickerUser.click(await screen.findByRole("menuitemradio", { name: /^Approve for me/ }));
     const grant = await screen.findByRole("button", { name: en.owner.grant });
     await vi.waitFor(() => expect(grant.hasAttribute("disabled")).toBe(false));
+    if (scenario !== "unchecked") {
+      await pickerUser.click(screen.getByRole("button", { name: en.owner.details }));
+      await pickerUser.click(screen.getByText(en.owner.outsideSandbox));
+      await pickerUser.click(screen.getByRole("button", { name: en.owner.details }));
+      expect(screen.getByText(en.owner.enableOutsideDevice)).toBeTruthy();
+    }
     await pickerUser.click(grant);
+    expect(calls.filter((c) => c.method !== "GET")).toEqual([]);
     await send("go");
+    const posts = () => calls.filter((c) => c.url.endsWith("first-message"));
+    if (scenario === "conflict") {
+      expect(await screen.findByText(en.errors.outside_grant_conflict)).toBeTruthy();
+      expect(
+        await screen.findByRole("button", { name: /^Permissions: Request approval/ }),
+      ).toBeTruthy();
+      expect(posts()).toHaveLength(1);
+      expect(calls.filter((c) => c.method !== "GET")).toEqual(posts());
+      expect(screen.queryByRole("button", { name: en.chat.firstSend.retryOriginal })).toBeNull();
+      return;
+    }
+    if (scenario === "retry") {
+      await vi.waitFor(() =>
+        expect(document.body.textContent).toContain(en.chat.firstSend.unconfirmed),
+      );
+      await pickerUser.click(input());
+      await pickerUser.keyboard("{Enter}");
+    }
     await vi.waitFor(() => expect(router.replace).toHaveBeenCalledWith("/chat/c9"));
-    expect(bodyOf(calls.find((c) => c.url.endsWith("first-message")))).toMatchObject({
+    expect(bodyOf(posts()[0])).toMatchObject({
       permission: {
         profile: "approve-for-me",
         deviceGrant: {
@@ -709,16 +741,26 @@ describe("the device picker (environments design §4.1)", () => {
           epoch: "enrolled",
           ceilingRevision: 1,
           expectedRevision: 0,
-          scope: { hosts: [], kinds: [] },
+          scope: { hosts: [], kinds: scenario === "unchecked" ? [] : ["outside-sandbox"] },
         },
       },
     });
-    expect(calls.filter((c) => c.url.endsWith("first-message"))).toHaveLength(1);
-    expect(
-      calls.filter(
-        (c) => c.method === "PATCH" || (c.method === "POST" && c.url.endsWith("delegations")),
-      ),
-    ).toEqual([]);
+    const sent = bodyOf(posts()[0]);
+    if (scenario === "unchecked")
+      expect(sent).not.toHaveProperty("permission.deviceGrant.outsideConsent");
+    else {
+      expect(sent).toHaveProperty("permission.deviceGrant.outsideConsent", {
+        enabled: false,
+        revision: 0,
+        enable: true,
+      });
+      expect(posts()[1]?.body).toBe(posts()[0]?.body);
+      expect(
+        client.getQueryState(keys.org("o1").deviceOwner("e1", "machine-consents"))?.isInvalidated,
+      ).toBe(true);
+    }
+    expect(posts()).toHaveLength(scenario === "retry" ? 2 : 1);
+    expect(calls.filter((c) => c.method !== "GET")).toEqual(posts());
   });
 
   it("new conversation sends the chosen device", async () => {

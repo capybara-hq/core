@@ -4,10 +4,12 @@ import { act, cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
+import zh from "../messages/zh.json";
 import {
   modeMenuFromPickers,
   usePermissionChoice,
 } from "../src/components/conversation/PermissionPicker";
+import { GrantDialog } from "../src/components/Grant";
 import type { PermissionPreview, PermissionProfile } from "../src/lib/permissions";
 import { keys } from "../src/lib/query/keys";
 import { bodyOf, json, stubApi } from "./support/api";
@@ -27,7 +29,7 @@ import {
 } from "./support/conversation";
 import { resetNavigation, router } from "./support/navigation";
 import { orgSettingsReply } from "./support/org-settings";
-import { ownerRoutes } from "./support/owner";
+import { grantRoutes, machine, outsideRow, ownerDevice } from "./support/owner";
 import { preloadRoute, renderRouteWithCache } from "./support/query";
 import { ME, pageElement, renderPage, testQueryClient } from "./support/render";
 import { expectNoFirstPaintFetch } from "./support/server";
@@ -113,7 +115,7 @@ function mount(
       : preview === null
         ? {}
         : {
-            ...ownerRoutes(`/api/v1/orgs/o1/devices/${where.deviceId}`),
+            ...grantRoutes(`/api/v1/orgs/o1/devices/${where.deviceId}`),
             [previewUrl(where.deviceId, where.project)]: () =>
               json(
                 200,
@@ -926,7 +928,7 @@ it.each(["revoked", "missing", "dated"])(
     const routes = {
       ...chatRoutes("c1", { deviceId: "e1" }, view),
       "GET /api/v1/orgs/o1/conversations/c1/device": () => json(200, { device: DEVICES.items[0] }),
-      ...ownerRoutes("/api/v1/orgs/o1/devices/e1"),
+      ...grantRoutes("/api/v1/orgs/o1/devices/e1"),
       "POST /api/v1/orgs/o1/devices/e1/delegations": () => json(201, {}),
       "GET /api/v1/orgs/o1/devices/e1/delegations": () =>
         json(200, {
@@ -979,7 +981,16 @@ it.each(["revoked", "missing", "dated"])(
   },
 );
 
-it.each(["edit", "off", "revoked elsewhere", "conflict", "read failed"])(
+const liveGrantScenarios = [
+  "edit",
+  "off",
+  "revoked elsewhere",
+  "conflict",
+  "outside conflict",
+  "outside edit",
+  "read failed",
+];
+it.each(liveGrantScenarios)(
   "uses the displayed grant and profile revisions on %s",
   async (action) => {
     resetNavigation("/chat/c1");
@@ -1013,7 +1024,7 @@ it.each(["edit", "off", "revoked elsewhere", "conflict", "read failed"])(
     const routes = {
       ...chatRoutes("c1", { deviceId: "e1" }, view),
       "GET /api/v1/orgs/o1/conversations/c1/device": () => json(200, { device: DEVICES.items[0] }),
-      ...ownerRoutes(device),
+      ...grantRoutes(device),
       [`GET ${permissions}`]: () =>
         json(200, changed ? { ...view, profile: "request-approval", revision: 8 } : view),
       [`GET ${device}/delegations`]: () =>
@@ -1034,6 +1045,8 @@ it.each(["edit", "off", "revoked elsewhere", "conflict", "read failed"])(
             }),
       [`PATCH ${permissions}`]: () => {
         changed = true;
+        if (action === "outside conflict")
+          return json(409, { error: { code: "outside_grant_conflict", message: "Conflict" } });
         return action === "conflict"
           ? json(409, { error: { code: "conflict", message: "Changed" } })
           : json(200, { revision: 8 });
@@ -1092,6 +1105,29 @@ it.each(["edit", "off", "revoked elsewhere", "conflict", "read failed"])(
         expect(writes()).toEqual([]);
         return;
       }
+      if (action === "outside conflict" || action === "outside edit") {
+        await user.click(dialog.getByRole("button", { name: en.owner.details }));
+        await user.click(dialog.getByText(en.owner.outsideSandbox));
+        expect(dialog.getByText(en.owner.enableOutsideDevice)).toBeTruthy();
+        await user.click(submit);
+        if (action === "outside conflict")
+          expect(await screen.findByText(en.errors.outside_grant_conflict)).toBeTruthy();
+        else {
+          expect(await screen.findByText(en.chat.permission.changed)).toBeTruthy();
+          expect(
+            client.getQueryState(keys.org("o1").deviceOwner("e1", "machine-consents"))
+              ?.isInvalidated,
+          ).toBe(true);
+        }
+        expect(bodyOf(writes()[0])).toMatchObject({
+          deviceGrant: {
+            outsideConsent: { enabled: false, revision: 0, enable: true },
+            scope: { kinds: ["outside-sandbox"] },
+          },
+        });
+        expect(calls.filter((c) => c.method !== "GET")).toHaveLength(1);
+        return;
+      }
       await user.click(submit);
       await waitFor(() =>
         expect(bodyOf(writes()[0])).toEqual({
@@ -1115,3 +1151,138 @@ it.each(["edit", "off", "revoked elsewhere", "conflict", "read failed"])(
     expect(writes()).toHaveLength(1);
   },
 );
+
+describe("outside consent in the grant dialog", () => {
+  const base = "/api/v1/orgs/o1/devices/e1";
+  async function review({
+    locale = "en",
+    provider = true,
+    ceiling = true,
+    active = false,
+    existing = false,
+  }: {
+    locale?: "en" | "zh";
+    provider?: boolean;
+    ceiling?: boolean;
+    active?: boolean;
+    existing?: boolean;
+  } = {}) {
+    const t = (locale === "en" ? en : zh).owner;
+    const client = testQueryClient();
+    const confirm = vi.fn(),
+      close = vi.fn();
+    const current = {
+      ...machine,
+      ceiling: { ...machine.ceiling, outsideSandbox: ceiling },
+      consents: [outsideRow(active ? 1 : 2, active ? null : "2026-12-15T00:00:00Z")],
+    };
+    const calls = stubApi({
+      ...grantRoutes(base),
+      [`GET ${base}`]: () => json(200, ownerDevice(provider)),
+      [`GET ${base}/machine-consents`]: () => json(200, current),
+      [`GET ${base}/delegations`]: () =>
+        json(200, {
+          delegations: [
+            {
+              id: "g",
+              revision: 1,
+              conversationId: "c1",
+              revokedAt: null,
+              scope: {
+                kinds: ["outside-sandbox"],
+                services: [],
+                serviceScopes: {},
+                hosts: [],
+                directories: [],
+              },
+            },
+          ],
+        }),
+    });
+    renderPage(
+      <GrantDialog
+        orgId="o1"
+        id="e1"
+        name="Laptop"
+        target={existing ? { conversationId: "c1" } : null}
+        confirm={confirm}
+        close={close}
+      />,
+      { client, locale },
+    );
+    const user = userEvent.setup();
+    const submit = screen.getByRole("button", { name: t.grant });
+    await user.click(screen.getByRole("button", { name: t.details }));
+    const checkbox = screen.getByRole("checkbox", { name: t.outsideSandbox }) as HTMLInputElement;
+    await waitFor(() =>
+      expect(
+        client.getQueryState(keys.org("o1").deviceOwner("e1", "machine-consents"))?.status,
+      ).toBe("success"),
+    );
+    return { user, t, submit, checkbox, close, confirm, calls, client, current };
+  }
+
+  it.each(["en", "zh"] as const)(
+    "discloses device scope outside the details and cancels in %s",
+    async (locale) => {
+      const { user, t, submit, checkbox, close, confirm, calls } = await review({ locale });
+      await waitFor(() => expect(checkbox.disabled).toBe(false));
+      expect(checkbox.checked).toBe(false);
+      await user.click(checkbox);
+      await user.click(screen.getByRole("button", { name: t.details }));
+      expect(screen.getByText(t.enableOutsideDevice)).toBeTruthy();
+      expect(submit.hasAttribute("disabled")).toBe(false);
+      await user.click(screen.getByRole("button", { name: t.cancel }));
+      expect(close).toHaveBeenCalledOnce();
+      expect(confirm).not.toHaveBeenCalled();
+      expect(calls.every((c) => c.method === "GET")).toBe(true);
+    },
+  );
+  it.each([true, false])("submits the displayed revision (active %s)", async (active) => {
+    const { user, t, submit, checkbox, confirm } = await review({ active });
+    await waitFor(() => expect(checkbox.disabled).toBe(false));
+    await user.click(checkbox);
+    expect(!!screen.queryByText(t.enableOutsideDevice)).toBe(!active);
+    await user.click(submit);
+    expect(confirm.mock.calls[0]?.[0].outsideConsent).toEqual(
+      active ? { enabled: true, revision: 1 } : { enabled: false, revision: 2, enable: true },
+    );
+  });
+  it.each(["switch", "provider"])("invalidates the review on a %s-only refresh", async (part) => {
+    const { user, t, submit, checkbox, confirm, client, current } = await review();
+    await waitFor(() => expect(checkbox.disabled).toBe(false));
+    await user.click(checkbox);
+    expect(submit.hasAttribute("disabled")).toBe(false);
+    await act(async () => {
+      const org = keys.org("o1");
+      if (part === "switch")
+        client.setQueryData(org.deviceOwner("e1", "machine-consents"), {
+          ...current,
+          consents: [outsideRow(4, "2026-12-16T00:00:00Z")],
+        });
+      else client.setQueryData(org.device("e1"), ownerDevice(false));
+    });
+    expect(await screen.findByText(t.stale)).toBeTruthy();
+    expect(submit.hasAttribute("disabled")).toBe(true);
+    await user.click(submit);
+    expect(confirm).not.toHaveBeenCalled();
+  });
+  it.each(["provider", "ceiling"])(
+    "allows only removal when blocked by the %s",
+    async (blocked) => {
+      const { user, submit, checkbox, confirm } = await review({
+        existing: true,
+        active: true,
+        provider: blocked !== "provider",
+        ceiling: blocked !== "ceiling",
+      });
+      await waitFor(() => expect(checkbox.checked).toBe(true));
+      expect(submit.hasAttribute("disabled")).toBe(true);
+      await user.click(checkbox);
+      expect(checkbox.disabled).toBe(true);
+      await user.click(submit);
+      expect(confirm.mock.calls[0]?.[0]).not.toHaveProperty("outsideConsent");
+      expect(confirm.mock.calls[0]?.[0].scope.kinds).toEqual([]);
+    },
+  );
+});

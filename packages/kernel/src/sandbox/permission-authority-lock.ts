@@ -10,7 +10,10 @@ import { Transactional } from "../infra/database/transactional.decorator.js";
 import { XactLock } from "../infra/database/xact-lock.js";
 export type AuthorityLevel = "platform" | "org" | "device" | "root";
 export type AuthoritySubject = { orgId?: string; deviceId?: string; rootConversationId?: string };
-export type AuthorityLockIntent = { kind: "admit" } | { kind: "write"; level: AuthorityLevel };
+export type AuthorityLockIntent =
+  | { kind: "admit"; deviceWrite?: never; reserveRoot?: never }
+  | { kind: "write"; level: AuthorityLevel; deviceWrite?: never; reserveRoot?: never }
+  | { kind: "write"; level: "root"; deviceWrite?: true; reserveRoot?: true };
 export const authorityEntries = (s: AuthoritySubject): [AuthorityLevel, string][] => [
   ["platform", "platform"],
   ...(s.orgId ? [["org", s.orgId] as [AuthorityLevel, string]] : []),
@@ -45,6 +48,8 @@ export class PermissionAuthorityLock {
   @Transactional({ propagation: "mandatory" })
   async acquire(subject: AuthoritySubject, intent: AuthorityLockIntent): Promise<void> {
     assertNotSharedAdmission("the permission authority lock");
+    if (intent.deviceWrite && (!subject.deviceId || !subject.rootConversationId))
+      throw new Error("Combined authority writes require both device and root IDs");
     if (intent.kind === "write" && intent.level === "platform") {
       if (subject.orgId || subject.deviceId || subject.rootConversationId)
         throw new Error("Platform writes cannot acquire descendant locks");
@@ -72,13 +77,15 @@ export class PermissionAuthorityLock {
     // Validate the whole acquisition before taking any locks; upgrading or reordering can deadlock.
     // Enabling device consent while deciding a call also validates the candidate at its
     // conversation root. Take that shared lock in the same ordered acquisition as the device
-    // writer. Device-wide changes without a root still end at the device.
+    // writer. A root change that also enables device consent needs both writers up front.
     const through =
       intent.kind === "write" && intent.level === "device" ? entries.length : stop + 1;
     const wanted = entries.slice(0, through).map(([level, id], index) => ({
       key: keyOf(level, id),
       mode:
-        intent.kind === "write" && index === stop ? ("exclusive" as const) : ("shared" as const),
+        intent.kind === "write" && (index === stop || (intent.deviceWrite && level === "device"))
+          ? ("exclusive" as const)
+          : ("shared" as const),
     }));
     for (const item of wanted) {
       const held = claims.get(item.key);
@@ -129,7 +136,7 @@ export class PermissionAuthorityLock {
       if (row && row.org_id !== subject.orgId)
         throw new ApiError("conversation.not_found", "Conversation not found");
       // A root-write may reserve the random ID before its first insert.
-      if (!row && !(intent.kind === "write" && intent.level === "root"))
+      if (!row && !(intent.kind === "write" && intent.level === "root" && intent.reserveRoot))
         throw new ApiError("conversation.not_found", "Conversation not found");
     }
   }

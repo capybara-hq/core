@@ -84,9 +84,15 @@ async function escalated(
   profile: "request-approval" | "approve-for-me" | "full-access",
   input: Record<string, unknown> = ESCALATED,
   support: Partial<DeviceProviderDeclarations> = {},
-  { delegateOutside = true } = {},
+  { delegateOutside = true, enableOutside = false } = {},
 ) {
   const f = await permissionFixture(k, raw, "Bash", input, true, support);
+  if (enableOutside)
+    await f.db
+      .deleteFrom("device_owner_consents")
+      .where("org_id", "=", f.orgId)
+      .where("device_id", "=", f.deviceId)
+      .execute();
   if (profile !== "request-approval") {
     const view = await withOrgScope(f.orgId, () =>
       k.app.get(PermissionProfilesService).get(f.orgId, f.conversationId, f.accountId),
@@ -97,6 +103,9 @@ async function escalated(
         expectedRevision: view.revision,
         deviceGrant: {
           ...f.enrollment,
+          ...(enableOutside && {
+            outsideConsent: { enabled: false as const, revision: 0, enable: true as const },
+          }),
           ceilingRevision: 1,
           expectedRevision: 0,
           scope: {
@@ -856,10 +865,15 @@ it("the platform outside-sandbox setting leaves owner approval with the person",
   }
 });
 
-it.each(["owner consent", "machine ceiling"] as const)(
+it.each(["owner consent", "machine ceiling", "auto mode"] as const)(
   "withdrawing %s revokes the running escalated command",
   async (writer) => {
-    const f = await escalated("approve-for-me");
+    const f = await escalated(
+      "approve-for-me",
+      ESCALATED,
+      {},
+      { enableOutside: writer === "auto mode" },
+    );
     reviewAllows();
     const who = { orgId: f.orgId, accountId: f.accountId, deviceId: f.deviceId };
     const enrollment = await withOrgScope(f.orgId, () => readEnrollment(f.db, who));
@@ -894,7 +908,18 @@ it.each(["owner consent", "machine ceiling"] as const)(
             { ...evidence, expectedRevision: 1, kind: "outsideSandbox" },
             false,
           );
-        else await decisions.lower(who, { ...evidence, outsideSandbox: false });
+        else if (writer === "auto mode") {
+          const profiles = k.app.get(PermissionProfilesService);
+          const view = await profiles.get(f.orgId, f.conversationId, f.accountId);
+          await profiles.set(f.orgId, f.conversationId, f.accountId, {
+            profile: "request-approval",
+            expectedRevision: view.revision,
+            expectedGrantRevision: 1,
+          });
+          expect((await decisions.list(who)).consents).toMatchObject([
+            { kind: "outsideSandbox", revision: 1, revokedAt: null },
+          ]);
+        } else await decisions.lower(who, { ...evidence, outsideSandbox: false });
       });
       expect((await intentsOf(f)).map((i) => i.state)).toEqual(["revoked"]);
     } finally {

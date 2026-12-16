@@ -15,7 +15,7 @@ import {
 } from "./support/api";
 import { enter } from "./support/input";
 import { resetNavigation, router } from "./support/navigation";
-import { ownerRoutes } from "./support/owner";
+import { grantRoutes } from "./support/owner";
 import { personAvatarSrc } from "./support/person";
 import { preloadRoute, renderRouteEmptyCache, renderRouteWithCache } from "./support/query";
 import { ME } from "./support/render";
@@ -622,10 +622,10 @@ describe("/automations/[id]", () => {
 
   beforeEach(() => resetNavigation("/automations/s1"));
 
-  it.each(["new", "conversation", "conflict"])(
+  it.each(["new", "conversation", "conflict", "outside conflict"])(
     "binds unattended access to the saved %s task revision and edits its scope",
     async (scenario) => {
-      const mode = scenario === "conflict" ? "new" : scenario;
+      const mode = scenario.endsWith("conflict") ? "new" : scenario;
       let stale = false;
       const base = `${ORG}/devices/d1`;
       const grant = {
@@ -660,7 +660,7 @@ describe("/automations/[id]", () => {
           },
         }),
         [`GET ${ORG}/conversations`]: ok({ conversations: [{ id: "c1", title: "Chat" }] }),
-        ...ownerRoutes(base),
+        ...grantRoutes(base),
         [`GET ${ORG}/devices`]: ok({
           items: [
             {
@@ -674,6 +674,8 @@ describe("/automations/[id]", () => {
         [`GET ${base}/delegations`]: () =>
           json(200, { delegations: [stale ? { ...grant, revision: 5, revokedAt: T } : grant] }),
         [`POST ${base}/delegations`]: () => {
+          if (scenario === "outside conflict")
+            return json(409, { error: { code: "outside_grant_conflict", message: "Conflict" } });
           stale = scenario === "conflict";
           return stale
             ? json(409, { error: { code: "conflict", message: "Changed" } })
@@ -688,6 +690,8 @@ describe("/automations/[id]", () => {
       expect(dialog.getByText("Daily report")).toBeTruthy();
       expect(dialog.queryByText(/duration|renew|expires|\bs1\b|\bd1\b/i)).toBeNull();
       await user.click(dialog.getByRole("button", { name: en.owner.details }));
+      await user.click(dialog.getByText(en.owner.outsideSandbox));
+      expect(dialog.getByText(en.owner.enableOutsideDevice)).toBeTruthy();
       await user.type(dialog.getByRole("textbox", { name: en.owner.directory }), "/srv/docs");
       await user.click(dialog.getByText(en.owner.local));
       const root = dialog.getByRole("textbox", { name: en.owner.root }) as HTMLInputElement;
@@ -706,6 +710,8 @@ describe("/automations/[id]", () => {
           taskId: "s1",
           taskUpdatedAt: T,
           expectedTaskRevision: 3,
+          outsideConsent: { enabled: false, revision: 0, enable: true },
+          kinds: expect.arrayContaining(["outside-sandbox"]),
           serviceScopes: {
             "local-agents.agents": {
               roots: [scenario === "conversation" ? "~/project" : "~/.capybara/workspace/d1"],
@@ -716,6 +722,8 @@ describe("/automations/[id]", () => {
           hosts: ["printer:443"],
         }),
       );
+      if (scenario === "outside conflict")
+        expect(await screen.findByText(en.errors.outside_grant_conflict)).toBeTruthy();
       if (scenario === "conflict") {
         expect(await screen.findByText(en.owner.stale)).toBeTruthy();
         expect(await screen.findByText(en.owner.taskBlocked)).toBeTruthy();

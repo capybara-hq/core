@@ -6,8 +6,9 @@ import { fileURLToPath } from "node:url";
 import type { OperationRules } from "@capybara-hq/plugin-sdk";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { sql } from "kysely";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { ConversationEvent } from "../../src/conversations/events.js";
+import { PermissionProfilesService } from "../../src/conversations/permission-profiles.service.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { DevicesService } from "../../src/devices/devices.service.js";
@@ -584,6 +585,312 @@ describe("a dial-in device's project outside its fixed workspace", () => {
       "the dependent database writer",
     );
   }
+
+  // Both requests must actually wait in PostgreSQL. The transaction releases the
+  // device on return or error, before we await any responses.
+  async function raceWriters(
+    deviceId: string,
+    first: () => ReturnType<Req>,
+    second: () => ReturnType<Req>,
+    beforeRelease?: () => void,
+  ) {
+    const pending: ReturnType<Req>[] = [];
+    try {
+      await db.transaction().execute(async (tx) => {
+        const { pid } = await tx
+          .selectFrom("devices")
+          .select(sql<number>`pg_backend_pid()`.as("pid"))
+          .where("org_id", "=", orgId)
+          .where("id", "=", deviceId)
+          .forUpdate()
+          .executeTakeFirstOrThrow();
+        const a = first();
+        pending.push(a);
+        const writer = await blockedWriter(pid, a);
+        const b = second();
+        pending.push(b);
+        await blockedWriter(writer, b);
+        beforeRelease?.();
+      });
+      return await Promise.all(pending);
+    } finally {
+      await Promise.allSettled(pending);
+    }
+  }
+
+  async function reviewedDevice(label: string) {
+    const { deviceId, conv, enrollment } = await homeProject(
+      label,
+      true,
+      machineAnswer(new Map(), new Set([PROJECT])),
+    );
+    const base = `/api/v1/orgs/${orgId}`;
+    const device = `${base}/devices/${deviceId}`;
+    const grant = {
+      ...enrollment,
+      expectedRevision: 0,
+      scope: { kinds: ["outside-sandbox"] },
+      outsideConsent: { enabled: false, revision: 0, enable: true },
+    };
+    const patch = (req: Req, id: string, edit = false) =>
+      req({
+        method: "PATCH",
+        url: `${base}/conversations/${id}/permissions`,
+        payload: {
+          profile: "approve-for-me",
+          expectedRevision: edit ? 1 : 0,
+          deviceGrant: edit
+            ? {
+                ...enrollment,
+                expectedRevision: 1,
+                outsideConsent: { enabled: true, revision: 1 },
+                scope: { kinds: ["outside-sandbox", "directory"], directories: ["/extra"] },
+              }
+            : grant,
+        },
+      });
+    const change = (method: "POST" | "DELETE") =>
+      ownerB({
+        method,
+        url: device + "/machine-consents",
+        payload: {
+          ...enrollment,
+          kind: "outsideSandbox",
+          expectedRevision: method === "POST" ? 0 : 1,
+        },
+      });
+    const state = async () => ({
+      consents: await db
+        .selectFrom("device_owner_consents")
+        .selectAll()
+        .where("org_id", "=", orgId)
+        .where("device_id", "=", deviceId)
+        .execute(),
+      grants: await db
+        .selectFrom("device_delegations")
+        .selectAll()
+        .where("org_id", "=", orgId)
+        .where("device_id", "=", deviceId)
+        .execute(),
+      audits: await db
+        .selectFrom("audit_events")
+        .select(["id", "action", "detail", "target"])
+        .where("org_id", "=", orgId)
+        .where(sql<boolean>`detail->>'deviceId' = ${deviceId}`)
+        .where("action", "in", [
+          "device.owner_consent_changed",
+          "device.delegation_granted",
+          "device.delegation_scope_changed",
+          "device.delegation_revoked",
+          "conversation.permission_profile_changed",
+        ])
+        .orderBy("id")
+        .execute(),
+    });
+    return { deviceId, conv, base, device, grant, patch, change, state };
+  }
+
+  for (const rival of ["root", "task", "settings"] as const) {
+    it.each([true, false])(
+      `serializes off confirmations against ${rival} on B (A first: %s)`,
+      async (aFirst) => {
+        const f = await reviewedDevice(`Confirm ${rival} ${aFirst}`);
+        const a = () => f.patch(ownerA, f.conv);
+        const other = rival === "root" ? await conversation(f.deviceId, "app") : undefined;
+        const task =
+          rival === "task"
+            ? await db
+                .insertInto("automations")
+                .values({
+                  id: randomUUID(),
+                  org_id: orgId,
+                  account_id: ownerId,
+                  agent_id: agentId,
+                  device_id: f.deviceId,
+                  name: "Concurrent task",
+                  prompt: "Check",
+                  trigger: JSON.stringify({ kind: "event" }),
+                  mode: "new",
+                })
+                .returning(["id", "device_grant_revision", "updated_at"])
+                .executeTakeFirstOrThrow()
+            : undefined;
+        const b = () => {
+          if (other) return f.patch(ownerB, other);
+          if (!task) return f.change("POST");
+          const { scope, ...flat } = f.grant;
+          return ownerB({
+            method: "POST",
+            url: f.device + "/delegations",
+            payload: {
+              ...flat,
+              kinds: scope.kinds,
+              taskId: task.id,
+              expectedTaskRevision: task.device_grant_revision,
+              taskUpdatedAt: task.updated_at.toISOString(),
+            },
+          });
+        };
+        const responses = await raceWriters(f.deviceId, aFirst ? a : b, aFirst ? b : a);
+        expect(
+          responses.map((r) => r.statusCode),
+          responses.map((r) => r.body).join("\n"),
+        ).toEqual([aFirst || other ? 200 : 201, 409]);
+        const { consents, grants, audits } = await f.state();
+        expect(consents).toMatchObject([{ kind: "outsideSandbox", revision: 1, revoked_at: null }]);
+        const settingsWon = !aFirst && rival === "settings";
+        expect(grants).toMatchObject(
+          settingsWon
+            ? []
+            : [
+                {
+                  revision: 1,
+                  revoked_at: null,
+                  conversation_id: aFirst ? f.conv : (other ?? null),
+                  task_id: aFirst ? null : (task?.id ?? null),
+                  scope: { kinds: ["outside-sandbox"] },
+                },
+              ],
+        );
+        expect(audits.filter((r) => r.action === "device.owner_consent_changed")).toMatchObject([
+          { target: consents[0]?.id, detail: { enabled: true, revision: 1 } },
+        ]);
+        expect(audits.filter((r) => r.action.startsWith("device.delegation"))).toHaveLength(
+          grants.length,
+        );
+        expect(await permissions(f.conv)).toMatchObject({
+          revision: aFirst ? 1 : 0,
+          profile: aFirst ? "approve-for-me" : "request-approval",
+        });
+        if (other)
+          expect(await permissions(other)).toMatchObject({
+            revision: aFirst ? 0 : 1,
+            profile: aFirst ? "request-approval" : "approve-for-me",
+          });
+      },
+    );
+  }
+
+  it.each([true, false])(
+    "withdrawal leaves no outside grant after an on-scope edit (edit first: %s)",
+    async (editFirst) => {
+      const f = await reviewedDevice(`Withdraw ${editFirst}`);
+      const initial = await f.patch(ownerA, f.conv);
+      expect(initial.statusCode, initial.body).toBe(200);
+      const edit = () => f.patch(ownerA, f.conv, true);
+      const withdraw = () => f.change("DELETE");
+      const responses = await raceWriters(
+        f.deviceId,
+        editFirst ? edit : withdraw,
+        editFirst ? withdraw : edit,
+      );
+      expect(
+        responses.map((r) => r.statusCode),
+        responses.map((r) => r.body).join("\n"),
+      ).toEqual(editFirst ? [200, 204] : [204, 409]);
+      const { consents, grants, audits } = await f.state();
+      expect(consents).toMatchObject([{ revision: 2, revoked_at: expect.any(Date) }]);
+      const revision = editFirst ? 3 : 2;
+      expect(grants).toMatchObject([{ revision, revoked_at: expect.any(Date) }]);
+      expect(await permissions(f.conv)).toMatchObject({ revision, profile: "request-approval" });
+      expect(audits.filter((r) => r.action === "device.owner_consent_changed")).toHaveLength(2);
+      expect(audits.filter((r) => r.action === "device.delegation_revoked")).toMatchObject([
+        { target: grants[0]?.id, detail: { revision } },
+      ]);
+      expect(audits.filter((r) => r.action === "device.delegation_scope_changed")).toHaveLength(
+        editFirst ? 1 : 0,
+      );
+    },
+  );
+
+  it("runs one first message across replicas without reopening withdrawn outside consent on replay", async () => {
+    const f = await reviewedDevice("First message");
+    const message = { text: "Hello", clientMessageId: randomUUID() };
+    const send = (req: Req, revision = 0) =>
+      req({
+        method: "POST",
+        url: f.base + "/conversations/first-message",
+        payload: {
+          agentId,
+          deviceId: f.deviceId,
+          message,
+          permission: {
+            profile: "approve-for-me",
+            deviceGrant: { ...f.grant, outsideConsent: { ...f.grant.outsideConsent, revision } },
+          },
+        },
+      });
+    // Both replicas must pass findCreated before the device barrier lets lockInitial finish.
+    const locks = [kA, kB].map((k) =>
+      vi.spyOn(k.app.get(PermissionProfilesService), "lockInitial"),
+    );
+    let responses: Awaited<ReturnType<Req>>[];
+    try {
+      responses = await raceWriters(
+        f.deviceId,
+        () => send(ownerA),
+        () => send(ownerB),
+        () => {
+          for (const lock of locks) expect(lock).toHaveBeenCalledOnce();
+        },
+      );
+    } finally {
+      for (const lock of locks) lock.mockRestore();
+    }
+    expect(
+      responses.map((r) => r.statusCode).sort(),
+      responses.map((r) => r.body).join("\n"),
+    ).toEqual([200, 201]);
+    const winner = responses.find((r) => r.statusCode === 201);
+    if (!winner) throw new Error("Missing first-message winner");
+    const {
+      conversation: { id },
+      event,
+    } = winner.json();
+    expect(event).toMatchObject({
+      conversationId: id,
+      type: "user_message",
+      seq: expect.any(Number),
+    });
+    expect(responses.find((r) => r.statusCode === 200)?.json()).toMatchObject({
+      conversation: { id },
+      event,
+    });
+    expect(await waitForTerminal(db, id)).toMatchObject([{ type: "run_finished" }]);
+    const enabled = await f.state();
+    expect(enabled.consents).toMatchObject([{ revision: 1, revoked_at: null }]);
+    expect(enabled.grants).toMatchObject([{ conversation_id: id, revision: 1, revoked_at: null }]);
+    expect(enabled.audits.map((a) => a.action).sort()).toEqual([
+      "conversation.permission_profile_changed",
+      "device.delegation_granted",
+      "device.owner_consent_changed",
+    ]);
+    const off = await f.change("DELETE");
+    expect(off.statusCode, off.body).toBe(204);
+    const withdrawn = await f.state();
+    expect(withdrawn.consents).toMatchObject([{ revision: 2, revoked_at: expect.any(Date) }]);
+    expect(withdrawn.grants).toMatchObject([{ revision: 2, revoked_at: expect.any(Date) }]);
+    const replay = await send(ownerB);
+    expect(replay.statusCode, replay.body).toBe(200);
+    expect(replay.json()).toMatchObject({ conversation: { id }, event });
+    const changed = await send(ownerA, 2);
+    expect(changed.statusCode, changed.body).toBe(409);
+    expect(await f.state()).toEqual(withdrawn);
+    expect(
+      await db
+        .selectFrom("conversations")
+        .select("id")
+        .where("org_id", "=", orgId)
+        .where("create_request_id", "=", message.clientMessageId)
+        .execute(),
+    ).toEqual([{ id }]);
+    const log = await eventsOf(db, id);
+    expect(log.filter((e) => e.type === "user_message")).toMatchObject([{ seq: event.seq }]);
+    expect(log.filter((e) => e.type === "run_finished")).toHaveLength(1);
+    expect(
+      await db.selectFrom("runs").select("trigger_seq").where("conversation_id", "=", id).execute(),
+    ).toEqual([{ trigger_seq: String(event.seq) }]);
+  });
 
   it.each(["profile off", "device revoke", "machine logout", "ceiling reduction"] as const)(
     "rejects a concurrent auto scope edit and late retry after %s on another replica",

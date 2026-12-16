@@ -4,6 +4,7 @@ import { Inject, Injectable } from "@nestjs/common";
 import { DeviceAccess } from "../devices/access.js";
 import { Delegations } from "../devices/delegations.service.js";
 import { DevicesService } from "../devices/devices.service.js";
+import { staleDecision } from "../devices/owner-consent.js";
 import { ApiError } from "../errors.js";
 import { audit } from "../identity/audit.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
@@ -75,7 +76,10 @@ export class PermissionProfilesService {
     id: string,
     deviceId: string | null,
     accountId?: string,
+    deviceWrite = false,
   ): Promise<void> {
+    if (deviceWrite && (!deviceId || !accountId))
+      throw new ApiError("validation_failed", "Select a personal device.");
     if (
       accountId &&
       deviceId &&
@@ -83,7 +87,12 @@ export class PermissionProfilesService {
     )
       throw new ApiError("device.not_found", "Device not found");
     const subject = { orgId, rootConversationId: id, ...(deviceId ? { deviceId } : {}) };
-    await this.locks.acquire(subject, { kind: "write", level: "root" });
+    await this.locks.acquire(subject, {
+      kind: "write",
+      level: "root",
+      reserveRoot: true,
+      ...(deviceWrite && { deviceWrite: true as const }),
+    });
   }
   @Transactional({ propagation: "mandatory" })
   async initialize(
@@ -102,6 +111,8 @@ export class PermissionProfilesService {
     const oldProfile = await this.defaultProfile(orgId, deviceId);
     const consent = await this.consent(orgId, accountId, deviceId, projectPath, project, selection);
     const personal = deviceId && (await this.deviceService.needsOwnerDecision(orgId, deviceId));
+    if (selection.deviceGrant && selection.deviceGrant.expectedRevision !== 0)
+      throw staleDecision();
     if (selection.deviceGrant && (!personal || selection.profile === "request-approval"))
       throw new ApiError("validation_failed", "Choose an automatic profile on a personal device.");
     if (deviceId && selection.profile !== "request-approval" && personal) {
@@ -241,7 +252,14 @@ export class PermissionProfilesService {
           });
           if (!binding.ownerLocked) throw new ApiError("device.not_found", "Device not found");
         }
-        await this.locks.acquire(subject, { kind: "write", level: "root" });
+        const enable = body.deviceGrant?.outsideConsent?.enabled === false;
+        if (enable && !binding.ownerLocked)
+          throw new ApiError("validation_failed", "Select a personal device.");
+        await this.locks.acquire(subject, {
+          kind: "write",
+          level: "root",
+          ...(enable && { deviceWrite: true as const }),
+        });
       },
       () => this.setLocked(orgId, id, accountId, body, binding, target),
     );
@@ -260,7 +278,7 @@ export class PermissionProfilesService {
     },
     target?: OwnerTarget,
   ) {
-    let row = await this.store.own(orgId, id, accountId);
+    const row = await this.store.own(orgId, id, accountId);
     if (row.parent_conversation_id || row.kind !== "chat" || row.automation_id)
       throw new ApiError(
         "forbidden",
@@ -271,7 +289,6 @@ export class PermissionProfilesService {
       rootConversationId: id,
       ...(binding.deviceId ? { deviceId: binding.deviceId } : {}),
     };
-    row = await this.store.own(orgId, id, accountId);
     // A binding writer may have won before root-write. Retry from a fresh subject instead of
     // validating another device under the old locks or acquiring a device lock after the root.
     if (
