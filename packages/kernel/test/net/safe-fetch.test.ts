@@ -625,6 +625,45 @@ it.each(["authority", "org fence", "instance retirement"])(
   },
 );
 
+it("counts the live successor but not a cancelled waiter as a pool start", async () => {
+  const reader = new PoolReader();
+  const provider = new MeterProvider({ readers: [reader] });
+  expect(metrics.setGlobalMeterProvider(provider)).toBe(true);
+  const dispatch = vi.spyOn(Agent.prototype, "dispatch");
+  const { life, net, held, request } = servingPool(2);
+  try {
+    const first = await Promise.all([request("a", "hold"), request("a", "hold")]);
+    expect(held).toHaveLength(2);
+    const stop = new AbortController();
+    const waiting = withOrgScope("a", () =>
+      net.fetch(`http://127.0.0.1:${port}/cancelled`, { signal: stop.signal }),
+    );
+    const cancelled = expect(waiting).rejects.toMatchObject({ name: "AbortError" });
+    await vi.waitFor(() => expect(dispatch).toHaveBeenCalledTimes(3));
+    stop.abort();
+    await cancelled;
+    // Let a real request behind the cancelled entry prove the queue drained past it.
+    const next = request("a", "queued").then((response) => response.text());
+    void next.catch(() => {});
+    await vi.waitFor(() => expect(dispatch).toHaveBeenCalledTimes(4));
+    for (const res of held) res.end();
+    expect(await next).toBe("ok");
+    expect(await Promise.all(first.map((response) => response.text()))).toEqual(["held", "held"]);
+    expect(seen.map((r) => r.url)).toEqual(["/hold", "/hold", "/queued"]);
+    const points = (await reader.collect()).resourceMetrics.scopeMetrics
+      .flatMap((scope) => scope.metrics)
+      .find((m) => m.descriptor.name === "capybara.extension.net.pool_wait_seconds")?.dataPoints;
+    expect(points).toHaveLength(2);
+    expect(points?.find((p) => p.attributes.queued === true)?.value).toMatchObject({ count: 1 });
+    expect(points?.find((p) => p.attributes.queued === false)?.value).toMatchObject({ count: 2 });
+  } finally {
+    life.abort();
+    dispatch.mockRestore();
+    metrics.disable();
+    await provider.shutdown();
+  }
+});
+
 it.each([1, 2])(
   "queues only the next H1 request at a configured cap of %i per org",
   async (limit) => {
