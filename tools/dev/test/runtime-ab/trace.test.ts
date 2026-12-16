@@ -162,9 +162,8 @@ it("censors unavailable or unrelated evidence without inventing omissions", () =
     [ack, consumed, answer, { ...terminal, run: "other" }],
     [ack, { ...consumed, userSeq: 6 }, answer, terminal],
     [ack, consumed, { ...answer, text: "one!" }, terminal],
-    [ack, consumed, answer, { ...terminal, producer: "server" }],
-  ]) {
-    expect(score(records as RecordV1[])).toMatchObject({
+  ] satisfies RecordV1[][]) {
+    expect(score(records)).toMatchObject({
       status: "locked",
       eligibleMs: null,
       blockedMs: null,
@@ -191,18 +190,23 @@ it("censors unavailable or unrelated evidence without inventing omissions", () =
   ).toMatchObject({ status: "locked", omissions: 0 });
 });
 
+const reply = { ...event, turn: 2, run: "second", userSeq: 9 } as const;
+const secondFrames = [
+  { ...reply, kind: "consumption", ms: 4850, seq: 7 },
+  { ...reply, kind: "answer", text: "two", ms: 4900, seq: 8 },
+  { ...reply, kind: "terminal", success: true, ms: 5000, seq: 9 },
+] as const;
+const completed = [
+  ...evidence,
+  send,
+  { ...reply, kind: "ack202", ms: 4800, seq: 6 } as const,
+  ...secondFrames,
+];
+
 it("counts a completed pair once and measures both second-turn latencies", () => {
-  const reply = { ...event, turn: 2, run: "second", userSeq: 9 } as const;
-  expect(
-    score([
-      ...evidence,
-      send,
-      { ...reply, kind: "ack202", ms: 4800, seq: 6 },
-      { ...reply, kind: "consumption", ms: 4850, seq: 7 },
-      { ...reply, kind: "answer", text: "two", ms: 4900, seq: 8 },
-      { ...reply, kind: "terminal", success: true, ms: 5000, seq: 9 },
-    ]),
-  ).toMatchObject({
+  expect(score(completed)).toMatchObject({
+    lateVerification: false,
+    timingSampleMs: 25,
     plannedSessions: 1,
     eligibleTurns: 1,
     blockedTurns: 1,
@@ -211,5 +215,135 @@ it("counts a completed pair once and measures both second-turn latencies", () =>
     successfulPairs: 1,
     nominalToTerminalMs: 3000,
     sendToTerminalMs: 275,
+  });
+});
+
+it("keeps premature physical sends even before the session starts", () => {
+  expect(score([{ ...send, ms: -1, seq: 0 }])).toMatchObject({
+    status: "early",
+    dispatches: 1,
+    premature: 1,
+    expired: 0,
+    omissions: 0,
+    errorMs: null,
+    lockedTurns: 1,
+  });
+  expect(score([{ ...send, ms: -1, seq: 0 }, ...evidence, send])).toMatchObject({
+    dispatches: 2,
+    premature: 1,
+    duplicates: 1,
+    admissions: [{ ms: -1 }, { ms: 4725 }],
+    errorMs: 25,
+  });
+});
+
+it("separates the last eligible millisecond from an expired dispatch", () => {
+  expect(score([...evidence, { ...send, ms: 59999 }])).toMatchObject({
+    dispatches: 1,
+    status: "late",
+    errorMs: 55299,
+    expired: 0,
+    omissions: 0,
+  });
+  for (const ms of [60000, 60001]) {
+    expect(score([...evidence, { ...send, ms }])).toMatchObject({
+      dispatches: 1,
+      status: "expired",
+      expired: 1,
+      missedDeadline: true,
+      omissions: 0,
+      errorMs: null,
+    });
+    expect(score([{ ...send, ms }])).toMatchObject({
+      status: "expired",
+      lockedTurns: 1,
+      expired: 1,
+      missedDeadline: false,
+    });
+    expect(score([...completed, { ...send, ms, seq: 10 }])).toMatchObject({
+      dispatches: 2,
+      duplicates: 1,
+      expired: 1,
+      missedDeadline: false,
+      omissions: 0,
+      errorMs: 25,
+      successfulPairs: 0,
+      sendToTerminalMs: 275,
+    });
+  }
+});
+
+it("retains second frames even without verification and labels late correlation", () => {
+  expect(score([...evidence, send, ...secondFrames])).toMatchObject({
+    secondTerminals: [{ ms: 5000 }],
+    completion: null,
+    sendToTerminalMs: null,
+  });
+  for (const ms of [60000, 60001]) {
+    expect(
+      score([...evidence, send, ...secondFrames, { ...reply, kind: "ack202", ms, seq: 10 }]),
+    ).toMatchObject({
+      completion: { terminalReceiptMs: 5000, firstVerifiedMs: ms },
+      lateVerification: true,
+      successfulPairs: 0,
+      nominalToTerminalMs: 3000,
+      sendToTerminalMs: 275,
+    });
+    expect(score([...buffered, { ...late, ms }])).toMatchObject({
+      first: null,
+      firstCorrelation: { terminalReceiptMs: 4700, firstVerifiedMs: ms },
+      status: "locked",
+      omissions: 0,
+    });
+  }
+});
+
+it("preserves a proven prefix but flags subsequent ambiguous order", () => {
+  const broken = [...completed, { ...send, ms: 5200, seq: 10 }, { ...send, ms: 5200, seq: 10 }];
+  expect(matchFirst(session, broken)).toEqual(matchFirst(session, evidence));
+  expect(score(broken)).toMatchObject({
+    orderInvalid: true,
+    eligibleMs: 4700,
+    errorMs: 25,
+    sendToTerminalMs: 275,
+    duplicates: 2,
+  });
+  expect(score([...evidence, send, send])).toMatchObject({
+    orderInvalid: true,
+    eligibleMs: 4700,
+    status: "unknown",
+    errorMs: null,
+    omissions: 0,
+  });
+});
+
+it("ignores server evidence with no client turn or client sequence", () => {
+  const durable: RecordV1 = {
+    version: 1,
+    producer: "server",
+    kind: "durable-terminal",
+    window: "w",
+    conversation: "c",
+    seq: 4,
+    ms: 4000,
+    run: "r",
+    success: true,
+  };
+  expect(score([ack, consumed, answer, durable])).toMatchObject({
+    status: "locked",
+    firstTerminals: [],
+  });
+  expect(score([...completed, durable])).toMatchObject({ orderInvalid: false, successfulPairs: 1 });
+});
+
+it("does not sample an expired duplicate after an out-of-window early send", () => {
+  expect(score([{ ...send, ms: -1, seq: 0 }, ...evidence, { ...send, ms: 60000 }])).toMatchObject({
+    dispatches: 2,
+    duplicates: 1,
+    expired: 1,
+    premature: 1,
+    errorMs: null,
+    timingSampleMs: null,
+    missedDeadline: true,
   });
 });

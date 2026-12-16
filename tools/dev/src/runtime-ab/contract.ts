@@ -30,7 +30,7 @@ export interface ClientObservation {
   seq: number;
 }
 
-export type RecordV1 = ClientObservation &
+export type ClientRecord = ClientObservation &
   (
     | { kind: "admission" }
     | { kind: "ack202"; userSeq: number }
@@ -38,3 +38,18 @@ export type RecordV1 = ClientObservation &
     | { kind: "answer"; run: string; text: string }
     | { kind: "terminal"; run: string; success: boolean }
   );
+
+// Server observations have their own sequence and cannot establish client eligibility.
+export interface DurableTerminal {
+  version: 1;
+  producer: "server";
+  window: string;
+  conversation: string;
+  seq: number;
+  ms: number;
+  kind: "durable-terminal";
+  run: string;
+  success: boolean;
+}
+
+export type RecordV1 = ClientRecord | DurableTerminal;

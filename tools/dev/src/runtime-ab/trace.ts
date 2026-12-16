@@ -1,4 +1,4 @@
-import type { FirstMatch, Limits, RecordV1, Session } from "./contract.ts";
+import type { ClientRecord, FirstMatch, Limits, RecordV1, Session } from "./contract.ts";
 
 export type Manifest = {
   version: 1;
@@ -109,27 +109,31 @@ export function second(firstPlanMs: number, firstVerifiedMs: number | null): Gat
 }
 
 function observations(session: Session, records: RecordV1[]) {
-  return records
+  const rows = records
     .filter(
-      (r) =>
+      (r): r is ClientRecord =>
         r.producer === "client" &&
         r.window === session.window &&
-        r.conversation === session.conversation &&
-        r.ms >= session.firstPlanMs &&
-        r.ms < session.cutoffMs,
+        r.conversation === session.conversation,
     )
     .sort((a, b) => a.seq - b.seq);
-}
-
-function ordered(rows: RecordV1[]) {
-  return rows.every((r, i) => {
+  // Neither side of a sequence tie has a proven position. Preserve earlier facts.
+  const bad = rows.findIndex((r, i) => {
     const prev = rows[i - 1];
-    return Number.isSafeInteger(r.seq) && (!prev || (prev.seq < r.seq && prev.ms <= r.ms));
+    return !Number.isSafeInteger(r.seq) || rows[i + 1]?.seq === r.seq || (prev && prev.ms > r.ms);
   });
+  const prefix = bad < 0 ? rows : rows.slice(0, bad);
+  const evidence = prefix.filter((r) => r.ms >= session.firstPlanMs);
+  const firstCorrelation = match(evidence, 1, session.firstAnswer);
+  const first =
+    firstCorrelation && firstCorrelation.firstVerifiedMs < session.cutoffMs
+      ? firstCorrelation
+      : null;
+  return { rows, prefix, evidence, first, firstCorrelation, orderInvalid: bad >= 0 };
 }
 
 // Only explicit client-observed consumption counts. A durable watermark is insufficient.
-function match(rows: RecordV1[], turn: 1 | 2, expected: string | null): FirstMatch | null {
+function match(rows: ClientRecord[], turn: 1 | 2, expected: string | null): FirstMatch | null {
   if (expected === null) return null;
   type Run = { userSeq?: number; exact?: boolean; receipt?: number };
   const runs = new Map<string, Run>();
@@ -166,56 +170,82 @@ function match(rows: RecordV1[], turn: 1 | 2, expected: string | null): FirstMat
 }
 
 export function matchFirst(session: Session, records: RecordV1[]): FirstMatch | null {
-  const rows = observations(session, records);
-  return ordered(rows) ? match(rows, 1, session.firstAnswer) : null;
+  return observations(session, records).first;
 }
 
 // Per-session contributions for the paired pass. Turn counts here refer to turn two.
 export function assessPair(session: Session, records: RecordV1[], limits: Limits) {
-  const rows = observations(session, records);
-  const known = ordered(rows);
-  const first = known ? match(rows, 1, session.firstAnswer) : null;
+  const { rows, prefix, evidence, first, firstCorrelation, orderInvalid } = observations(
+    session,
+    records,
+  );
   const gate = second(session.firstPlanMs, first?.firstVerifiedMs ?? null);
   const { nominalMs } = gate;
   const eligibleMs =
     gate.eligibleMs !== null && gate.eligibleMs < session.cutoffMs ? gate.eligibleMs : null;
   const admissions = rows.filter((r) => r.turn === 2 && r.kind === "admission");
-  const send = admissions[0];
-  const early = send && first && send.seq < first.verifiedSeq;
-  const errorMs = send && eligibleMs !== null ? send.ms - eligibleMs : null;
+  const lastKnown = prefix.at(-1);
+  function classifyAdmission(row: ClientRecord) {
+    if (row.ms >= session.cutoffMs) return "expired";
+    if (row.ms < nominalMs) return "early";
+    if (!lastKnown || row.seq > lastKnown.seq) return "unknown";
+    if (!first || eligibleMs === null || row.seq < first.verifiedSeq || row.ms < eligibleMs)
+      return "early";
+    return row.ms - eligibleMs > limits.maxLateMs ? "late" : "on-time";
+  }
+  const attempts = admissions.map((row) => ({ ...row, status: classifyAdmission(row) }));
+  const send = attempts.find((r) => r.status === "on-time" || r.status === "late");
+  const missedDeadline = eligibleMs !== null && !send && !orderInvalid;
   function classify() {
-    if (!known) return "unknown";
-    if (eligibleMs === null) return send ? "early" : "locked";
-    if (!send) return "omitted";
-    if (early || send.ms < eligibleMs) return "early";
-    return send.ms - eligibleMs > limits.maxLateMs ? "late" : "on-time";
+    if (send) return send.status;
+    if (orderInvalid) return "unknown";
+    if (attempts[0]) return attempts[0].status;
+    return eligibleMs === null ? "locked" : "omitted";
   }
   const status = classify();
-  const completion =
-    send && status !== "early" && known
-      ? match(
-          rows.filter((r) => r.seq > send.seq),
-          2,
-          session.secondAnswer,
-        )
-      : null;
+  // Preserve a signed early violation for diagnostics. Only send contributes a timing sample.
+  const timed =
+    send ??
+    (status === "early"
+      ? attempts.find((r) => r.status === "early" && r.ms >= session.firstPlanMs)
+      : undefined);
+  const errorMs = timed && eligibleMs !== null ? timed.ms - eligibleMs : null;
+  const completion = send
+    ? match(
+        evidence.filter((r) => r.seq > send.seq),
+        2,
+        session.secondAnswer,
+      )
+    : null;
+  const lateVerification = completion !== null && completion.firstVerifiedMs >= session.cutoffMs;
+  const locked = !orderInvalid && eligibleMs === null;
   return {
+    orderInvalid,
     first,
-    // Keep uncorrelated frames separate from verified latency samples.
+    firstCorrelation,
+    completion,
+    lateVerification,
     firstTerminals: rows.filter((r) => r.kind === "terminal" && r.turn === 1),
+    secondTerminals: rows.filter((r) => r.kind === "terminal" && r.turn === 2),
     nominalMs,
     eligibleMs,
     blockedMs: eligibleMs === null ? null : gate.blockedMs,
-    censoredMs: known && eligibleMs === null ? Math.max(0, session.cutoffMs - nominalMs) : null,
+    censoredMs: locked ? Math.max(0, session.cutoffMs - nominalMs) : null,
     status,
     errorMs,
+    timingSampleMs: send ? errorMs : null,
     plannedSessions: 1,
     eligibleTurns: Number(eligibleMs !== null),
     blockedTurns: Number(eligibleMs !== null && eligibleMs > nominalMs),
-    lockedTurns: Number(known && eligibleMs === null),
+    lockedTurns: Number(locked),
+    admissions: attempts,
     dispatches: admissions.length,
+    premature: attempts.filter((r) => r.status === "early").length,
+    expired: attempts.filter((r) => r.status === "expired").length,
+    duplicates: Math.max(0, attempts.length - 1),
+    missedDeadline,
     omissions: Number(status === "omitted"),
-    successfulPairs: Number(completion !== null && admissions.length === 1),
+    successfulPairs: Number(completion !== null && !lateVerification && admissions.length === 1),
     nominalToTerminalMs: completion ? completion.terminalReceiptMs - nominalMs : null,
     sendToTerminalMs: completion && send ? completion.terminalReceiptMs - send.ms : null,
   };
