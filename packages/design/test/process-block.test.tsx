@@ -649,6 +649,90 @@ describe("ProcessBlock rail list (#924, #925)", () => {
     expect(Number.parseFloat(spacer.style.height)).toBeGreaterThan(0);
   });
 
+  it("does not feed a reverse scroller's shifting top back into the same window update", () => {
+    const rows = stepRows(RAIL_VIRTUAL_MIN + 1);
+    const view = (expanded: boolean) => (
+      <DesignProvider locale="en">
+        <ProcessBlock
+          {...base({
+            open: true,
+            hiddenBefore: rows.length - 4,
+            earlierOpen: expanded,
+            rows: expanded ? rows : rows.slice(-4),
+          })}
+        />
+      </DesignProvider>
+    );
+    const { container, rerender } = render(view(false));
+    const fold = screen.getByRole("button", { name: "117 earlier steps" });
+    act(() => fold.focus());
+    const list = rail(container);
+    const mounted = (i: number) => list.querySelector(`[data-rail-key="s${i}"]`) !== null;
+    // With 32px estimates and 800px overscan, row 50 leaves the window at
+    // 51 * 32 + 800. Mounting it instead of its spacer adds two pixels above
+    // a fixed bottom edge. Reading again after every commit alternates forever.
+    const boundary = 51 * 32 + 800;
+    const bounds = vi.spyOn(list, "getBoundingClientRect").mockImplementation(() => {
+      const y = -(boundary + (mounted(50) ? 1 : -1));
+      return new DOMRect(0, y, 390, 3900 - y);
+    });
+    rerender(view(true));
+    expect(document.activeElement === fold).toBe(true);
+    expect(mounted(50)).toBe(true);
+    expect(mounted(49)).toBe(false);
+    expect(bounds).toHaveBeenCalledTimes(1);
+    bounds.mockReturnValue(new DOMRect(0, 0, 390, 3900));
+    const frame = vi.spyOn(window, "requestAnimationFrame").mockReturnValue(1);
+    try {
+      window.dispatchEvent(new Event("scroll"));
+      const scheduled = frame.mock.calls[0]?.[0];
+      if (!scheduled) throw new Error("scroll did not schedule the window update");
+      act(() => scheduled(0));
+      expect(mounted(0)).toBe(true);
+      expect(mounted(120)).toBe(false);
+      expect(document.activeElement === fold).toBe(true);
+    } finally {
+      frame.mockRestore();
+    }
+    rerender(view(false));
+    expect(document.activeElement === fold).toBe(true);
+    expect(list.querySelectorAll("[data-rail-key]")).toHaveLength(4);
+  });
+
+  it("recomputes the window only when an observed row changes height", () => {
+    type Measurement = { target: Element; contentRect: { height: number } };
+    let notify!: (entries: Measurement[]) => void;
+    class Observer {
+      constructor(callback: typeof notify) {
+        notify = callback;
+      }
+      observe() {}
+      disconnect() {}
+    }
+    vi.stubGlobal("ResizeObserver", Observer);
+    try {
+      const { container } = wrap(<ProcessBlock {...base({ open: true, rows: stepRows(121) })} />);
+      const list = rail(container);
+      const first = list.querySelector('[data-rail-key="s0"]');
+      if (!first) throw new Error("missing first row");
+      const count = () => list.querySelectorAll("[data-rail-key]").length;
+      const initial = count();
+      const bounds = vi.spyOn(list, "getBoundingClientRect");
+      const measure = (height: number) =>
+        act(() => notify([{ target: first, contentRect: { height } }]));
+      measure(160);
+      expect(count()).toBeLessThan(initial);
+      expect(bounds).toHaveBeenCalledTimes(1);
+      measure(160);
+      expect(bounds).toHaveBeenCalledTimes(1);
+      measure(32);
+      expect(count()).toBe(initial);
+      expect(bounds).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it.each(["step", "heading"])("keeps the active %s when planning starts windowing", (kind) => {
     const rows = stepRows(RAIL_VIRTUAL_MIN);
     if (kind === "heading")

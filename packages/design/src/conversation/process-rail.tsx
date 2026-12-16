@@ -7,7 +7,7 @@ import {
   useContext,
   useEffect,
   useLayoutEffect,
-  useReducer,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -79,30 +79,27 @@ export function RailList({ rows }: { rows: readonly RailRow[] }): JSX.Element {
   const n = rows.length;
   const virtual = n > RAIL_VIRTUAL_MIN;
   const list = useRef<HTMLDivElement | null>(null);
-  const heights = useRef(new Map<string, number>());
+  const [heights, setHeights] = useState(() => new Map<string, number>());
   const keyOf = useRef(new WeakMap<Element, string>());
   const observer = useRef<ResizeObserver | null>(null);
   const measures = useRef(new Map<string, (el: HTMLElement | null) => void>());
   const [range, setRange] = useState<readonly [number, number]>([0, Math.min(n, INITIAL)]);
   const [focused, setFocused] = useState<string | null>(null);
-  const [, remeasured] = useReducer((x: number) => x + 1, 0);
 
   // each row's top, from the measured heights (the measured average for the rest)
-  let sum = 0;
-  let count = 0;
-  for (const h of heights.current.values()) {
-    sum += h;
-    count++;
-  }
-  const estimate = count > 0 ? sum / count : ESTIMATE;
-  const tops = new Array<number>(n + 1);
-  tops[0] = 0;
-  for (let i = 0; i < n; i++) {
-    const key = rows[i]?.key ?? "";
-    tops[i + 1] = (tops[i] ?? 0) + (heights.current.get(key) ?? estimate);
-  }
+  const tops = useMemo(() => {
+    let sum = 0;
+    for (const height of heights.values()) sum += height;
+    const estimate = heights.size > 0 ? sum / heights.size : ESTIMATE;
+    const offsets = [0];
+    let top = 0;
+    for (const row of rows) {
+      top += heights.get(row.key) ?? estimate;
+      offsets.push(top);
+    }
+    return offsets;
+  }, [rows, heights]);
   const topsRef = useRef(tops);
-  topsRef.current = tops;
 
   const update = useCallback(() => {
     const el = list.current;
@@ -148,17 +145,22 @@ export function RailList({ rows }: { rows: readonly RailRow[] }): JSX.Element {
   useEffect(() => {
     if (!virtual || typeof ResizeObserver === "undefined") return;
     const ro = new ResizeObserver((entries) => {
-      let changed = false;
+      const measured = new Map<string, number>();
       for (const entry of entries) {
         const key = keyOf.current.get(entry.target);
         if (key === undefined) continue;
         const h = entry.borderBoxSize?.[0]?.blockSize ?? entry.contentRect.height;
-        if (h > 0 && heights.current.get(key) !== h) {
-          heights.current.set(key, h);
-          changed = true;
-        }
+        if (h > 0) measured.set(key, h);
       }
-      if (changed) remeasured();
+      setHeights((previous) => {
+        let next = previous;
+        for (const [key, height] of measured) {
+          if (previous.get(key) === height) continue;
+          if (next === previous) next = new Map(previous);
+          next.set(key, height);
+        }
+        return next;
+      });
     });
     observer.current = ro;
     for (const el of list.current?.querySelectorAll("[data-rail-key]") ?? []) ro.observe(el);
@@ -168,10 +170,13 @@ export function RailList({ rows }: { rows: readonly RailRow[] }): JSX.Element {
     };
   }, [virtual]);
 
-  // after every render: the window for the current heights and scroll position (settles at once)
+  // Measure before paint when the rows or their heights change. A range update
+  // alone can move the list top in a bottom-anchored scroller as spacers replace
+  // rows. Feeding that position back here can toggle a boundary row forever.
   useLayoutEffect(() => {
+    topsRef.current = tops;
     if (virtual) update();
-  });
+  }, [virtual, tops, update]);
 
   const measureOf = (key: string) => {
     let m = measures.current.get(key);
