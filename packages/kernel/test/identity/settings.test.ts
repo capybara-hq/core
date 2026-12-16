@@ -14,6 +14,7 @@ import {
   readClientExtensions,
   SettingsService,
 } from "../../src/identity/settings.js";
+import { assertAuthorityHeld } from "../../src/sandbox/permission-authority-lock.js";
 import { HTML_CDN_ALLOWLIST_DEFAULT } from "../../src/shares/settings.js";
 import {
   accountsFor,
@@ -530,7 +531,7 @@ describe("SettingsService devicesNetwork", () => {
   const serviceWith = (
     network: { mode?: "allowlist" | "open"; hosts?: string[] } = {},
     source: "env" | "file" | "nacos" = "file",
-    ceilings = ceilingWritesFor(db),
+    assertCurrent: () => Promise<void> = async () => {},
   ) => {
     const h = handlesFor(db);
     return new SettingsService(
@@ -546,8 +547,8 @@ describe("SettingsService devicesNetwork", () => {
             ? source
             : undefined,
       },
-      ceilings,
-      { assertCurrent: async () => {} },
+      ceilingWritesFor(db),
+      { assertCurrent },
     );
   };
   const adminFor = (login: string) =>
@@ -645,15 +646,51 @@ describe("SettingsService devicesNetwork", () => {
     ).rejects.toMatchObject({ code: "deployment.network_not_allowed" });
   });
 
-  it("rolls back publication, settings and audit when the writer fails after the epoch change", async () => {
+  it("checks current publication under authority on GET, Platform preview and write", async () => {
+    await db.deleteFrom("deployment_settings").execute();
+    const admin = await adminFor("network-stale");
+    let write = false;
+    const stale = serviceWith({ mode: "open" }, "file", async () => {
+      assertAuthorityHeld("platform", "platform", write);
+      if (!write) expect(() => assertAuthorityHeld("platform", "platform", true)).toThrow();
+      throw new Error("stale publication");
+    });
+    const patch = { devicesNetwork: { hosts: [] } };
+    await expect(stale.view()).rejects.toThrow("stale publication");
+    await expect(stale.checkDeviceSandbox(patch, { onlyNarrows: true })).rejects.toThrow(
+      "stale publication",
+    );
+    write = true;
+    await expect(stale.update(patch, admin.id)).rejects.toThrow("stale publication");
+    expect(await db.selectFrom("deployment_settings").selectAll().execute()).toEqual([]);
+  });
+
+  it("rolls back publication, settings and audit when the response fails after audit", async () => {
     await db.deleteFrom("deployment_settings").execute();
     const admin = await adminFor("network-rollback");
-    const ceilings = ceilingWritesFor(db);
-    const publish = ceilings.publishNetworkLocked.bind(ceilings);
-    ceilings.publishNetworkLocked = async (change) => {
-      await publish(change);
-      throw new Error("after publish");
-    };
+    let checks = 0;
+    const service = serviceWith({}, "file", async () => {
+      assertAuthorityHeld("platform", "platform", true);
+      if (++checks === 2) {
+        const tx = handlesFor(db).db;
+        expect(
+          await tx
+            .selectFrom("deployment_settings")
+            .select("key")
+            .where("key", "=", "devicesNetwork")
+            .execute(),
+        ).toHaveLength(1);
+        expect(
+          await tx
+            .selectFrom("audit_events")
+            .select("id")
+            .where("actor_account_id", "=", admin.id)
+            .where("action", "=", "deployment.settings.updated")
+            .execute(),
+        ).toHaveLength(1);
+        throw new Error("after audit");
+      }
+    });
     const snapshot = async () =>
       Promise.all([
         db.selectFrom("permission_authority_epochs").selectAll().orderBy("kind").execute(),
@@ -661,9 +698,9 @@ describe("SettingsService devicesNetwork", () => {
         db.selectFrom("audit_events").select("id").orderBy("id").execute(),
       ]);
     const before = await snapshot();
-    await expect(
-      serviceWith({}, "file", ceilings).update({ devicesNetwork: { mode: "open" } }, admin.id),
-    ).rejects.toThrow("after publish");
+    await expect(service.update({ devicesNetwork: { mode: "open" } }, admin.id)).rejects.toThrow(
+      "after audit",
+    );
     expect(await snapshot()).toEqual(before);
   });
 

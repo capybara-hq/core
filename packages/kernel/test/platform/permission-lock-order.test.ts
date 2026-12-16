@@ -322,30 +322,22 @@ describe("ceiling writers reached from a tool step lock in the ordered prelude",
     );
   });
 
-  it("admin.update-settings turning Full off: the platform write lock precedes the run's root row", async () => {
+  it("admin.update-settings narrowing the network takes platform write authority before the run root", async () => {
     const f = await seed();
+    const settings = k.app.get(SettingsService);
     try {
+      await settings.update({ devicesNetwork: { hosts: ["a.example.com"] } }, f.accountId);
       await againstReader(f, treeSubject(f), () =>
-        k.app
-          .get(SettingsService)
-          .update(
-            { devicesOutsideSandbox: { permission: "off" } },
-            f.accountId,
-            undefined,
-            undefined,
-            {
-              onlyNarrows: true,
-            },
-          ),
+        settings.update({ devicesNetwork: { hosts: [] } }, f.accountId, undefined, undefined, {
+          onlyNarrows: true,
+        }),
       );
-      expect((await k.app.get(SettingsService).view()).devicesOutsideSandbox).toMatchObject({
-        permission: "off",
+      expect((await settings.view()).devicesNetwork).toMatchObject({
+        mode: "allowlist",
+        hosts: [],
       });
     } finally {
-      await f.db
-        .deleteFrom("deployment_settings")
-        .where("key", "=", "devicesOutsideSandbox")
-        .execute();
+      await f.db.deleteFrom("deployment_settings").where("key", "=", "devicesNetwork").execute();
     }
   });
 });
@@ -494,9 +486,10 @@ describe("more fenced ceiling writes commit", () => {
     });
   });
 
-  it("admin.update-settings without a Full change takes no permission lock", async () => {
+  it("admin.update-settings takes only shared authority for the response to an unrelated change", async () => {
     const f = await seed();
     const ceilings = vi.spyOn(k.app.get(PermissionCeilingWrites), "lock");
+    const read = vi.spyOn(k.app.get(PermissionCeilingWrites), "lockPlatformRead");
     try {
       await k.app.get(RunExecution).withClaim(
         f.claim,
@@ -511,6 +504,7 @@ describe("more fenced ceiling writes commit", () => {
           ),
       );
       expect(ceilings).not.toHaveBeenCalled();
+      expect(read).toHaveBeenCalled();
       expect((await k.app.get(SettingsService).view()).orgMarketplaceBrowse).toBe(true);
     } finally {
       await f.db
