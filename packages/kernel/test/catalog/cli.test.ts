@@ -10,6 +10,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { KERNEL_FIXTURE_TRUST } from "../../src/app.js";
 import { loadCliObjectStore } from "../../src/catalog/cli.js";
 import { admissionGrantOf, planAdmission } from "../../src/extensions/admission.js";
+import * as bootstrap from "../../src/extensions/bootstrap-extra.js";
 import type { ExtensionCli } from "../../src/extensions/cli.js";
 import {
   ExtensionHost,
@@ -232,6 +233,80 @@ describe("loadCliObjectStore", () => {
     const r = await loadCliObjectStore(await cliOf([fixture("perm-a")]), log, syncDir);
     expect(r).toMatchObject({ reason: "no object-store extension is declared or installed" });
   });
+
+  it.each([
+    "matching",
+    "moved",
+    "changed bytes",
+    "moved with another candidate",
+    "unapproved",
+  ] as const)(
+    "checks the CLI bootstrap store before considering another install (%s)",
+    async (scenario) => {
+      const name = "store-held";
+      const held = await installedStore(
+        name,
+        {},
+        'ctx.provide("object-store@1", { kind: "held" });',
+      );
+      held.desired.source = "bootstrap";
+      held.desired.required = true;
+      delete held.desired.catalogEvidence;
+      const other = await installedStore("store-other");
+      const fallback = scenario === "moved with another candidate";
+      const moved = fallback || scenario === "moved";
+      const integrity = `sha512-${createHash("sha512")
+        .update(scenario === "changed bytes" ? other.bytes : held.bytes)
+        .digest("base64")}`;
+      const cli = await cliOf([], [], scenario !== "unapproved", fallback ? [held, other] : [held]);
+      const reads = vi.spyOn(cli, "readPackage");
+      const decisions = vi.spyOn(cli.revisionApprovals, "decideRevision");
+      const manifest = vi.spyOn(bootstrap, "loadBootstrapManifest").mockResolvedValue({
+        schemaVersion: 1,
+        plugins: [
+          {
+            name,
+            source: "npm",
+            npm: `@capybara-hq/plugin-${name}`,
+            version: moved ? "1.1.0" : "1.0.0",
+            integrity,
+            required: true,
+          },
+        ],
+      });
+      try {
+        const result = await loadCliObjectStore(cli, log, syncDir);
+        expect(manifest).toHaveBeenCalledWith({});
+        if (moved) {
+          expect(reads).not.toHaveBeenCalledWith(held.desired.sha256);
+        } else {
+          expect(reads).toHaveBeenCalledWith(held.desired.sha256);
+        }
+        const checked = decisions.mock.calls.map(([facts]) => facts.revision.plugin);
+        if (fallback) {
+          expect(checked).toEqual(["store-other"]);
+          expect(result.store).toEqual({ kind: "fake" });
+        } else if (scenario === "matching") {
+          expect(checked).toEqual([name]);
+          expect(result.store).toEqual({ kind: "held" });
+        } else {
+          expect(checked).toEqual(scenario === "unapproved" ? [name] : []);
+          expect(result.store).toBeUndefined();
+          expect("reason" in result && result.reason).toContain(
+            scenario === "unapproved"
+              ? "awaits permission approval"
+              : moved
+                ? "could not be verified"
+                : "did not pass trusted admission",
+          );
+        }
+      } finally {
+        manifest.mockRestore();
+        decisions.mockRestore();
+        reads.mockRestore();
+      }
+    },
+  );
 
   it("uses a verified official install record once its permissions are approved", async () => {
     const s3 = await installedStore("store-inst");
