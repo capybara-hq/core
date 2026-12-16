@@ -1562,15 +1562,23 @@ export class SandboxService {
 
   /** A lifecycle receipt belongs to the provider revision that produced it. */
   private assertNetworkProvider(p: DeviceProviderEntry): void {
-    const current = this.providers.forDevice(p.plugin);
+    this.assertProviderRevision(p.plugin, p.version, p.impl.declarations.egressAllowlist);
+  }
+
+  private assertProviderRevision(
+    plugin: string,
+    version: string,
+    egressAllowlist: DeviceProvider["declarations"]["egressAllowlist"],
+  ): void {
+    const current = this.providers.forDevice(plugin);
     if (
       !current ||
-      current.plugin !== p.plugin ||
-      current.version !== p.version ||
+      current.plugin !== plugin ||
+      current.version !== version ||
       current.impl.declarations.owner !== false ||
-      current.impl.declarations.egressAllowlist !== p.impl.declarations.egressAllowlist
+      current.impl.declarations.egressAllowlist !== egressAllowlist
     )
-      throw deviceUnavailable(p.plugin);
+      throw deviceUnavailable(plugin);
   }
 
   /** Capture before reading limits. Never hold an authority lock across provider I/O.
@@ -3228,9 +3236,15 @@ export class SandboxService {
     id: string,
     fence: Fence,
     set: Patch,
-    networkOrg?: string,
+    guard?: string | { confirmedDestroy: () => void },
   ): Promise<Date> {
     const write = async () => {
+      // A cleanup receipt must survive lease renewal and still belong to the same provider
+      // at the generation CAS. A superseded policy epoch must never prevent a stop.
+      if (typeof guard === "object") {
+        if (!(await lease.renew())) throw new SandboxLockLostError(id);
+        guard.confirmedDestroy();
+      }
       if (lease.signal.aborted) throw new SandboxLockLostError(id);
       // org-filter: fenced write on the device this holder leases after the org check or sweep
       return this.db
@@ -3251,8 +3265,8 @@ export class SandboxService {
       });
     };
     const result =
-      networkOrg !== undefined && verify
-        ? await guarded(networkOrg, verify)
+      typeof guard === "string" && verify
+        ? await guarded(guard, verify)
         : await runOutsideTransaction(write);
     if (!result) throw new SandboxLockLostError(id, "generation");
     fence.gen++;
@@ -3852,6 +3866,8 @@ export class SandboxService {
     suspensionRequired = false,
   ) {
     const id = row.device_id;
+    const { plugin, version } = p;
+    const { egressAllowlist } = p.impl.declarations;
     // A caller abort must not abort the stop. After lease loss reacquire and check the
     // committed generation before touching anything: a successor may have replaced it.
     const lease =
@@ -3885,12 +3901,18 @@ export class SandboxService {
         // proves nothing about running work and must not clear the old handle.
         await this.fenced(lease, id, fence, {});
         await p.impl.destroy(handle, opSignal(lease), { token: fence.gen });
-        await this.fenced(lease, id, fence, {
-          status: "destroyed",
-          instance_limits: null,
-          destroyed_at: sql<Date>`now()`,
-          running_since: null,
-        });
+        await this.fenced(
+          lease,
+          id,
+          fence,
+          {
+            status: "destroyed",
+            instance_limits: null,
+            destroyed_at: sql<Date>`now()`,
+            running_since: null,
+          },
+          { confirmedDestroy: () => this.assertProviderRevision(plugin, version, egressAllowlist) },
+        );
         return "destroyed" as const;
       }
       if (!p.impl.declarations.owner) this.assertNetworkProvider(p);

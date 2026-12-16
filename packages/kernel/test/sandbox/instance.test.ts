@@ -459,7 +459,7 @@ describe("a suspended instance with an earlier uncertain resume", () => {
       duringResume.push(row.instance_limits);
       return "gone";
     });
-    const destroy = vi.fn(async () => {
+    const destroy = vi.fn(async (): Promise<void> => {
       throw new DeviceReplacementRequiredError("retirement claimed");
     });
     const create = vi
@@ -498,7 +498,21 @@ describe("a suspended instance with an earlier uncertain resume", () => {
         signal,
         null,
       );
+    const obsoleteEpoch = vi.fn(async () => {
+      throw Error("epoch changed");
+    });
+    const quarantine = () =>
+      service["quarantine"](
+        { ...row } as never,
+        provider() as never,
+        lease as never,
+        { gen: row.generation, verifyNetworkLocked: obsoleteEpoch },
+        row.handle,
+      );
     return {
+      quarantine,
+      obsoleteEpoch,
+      declarations: impl.declarations,
       use,
       row,
       previous,
@@ -515,6 +529,66 @@ describe("a suspended instance with an earlier uncertain resume", () => {
       lease,
     };
   }
+  it.each([
+    "version",
+    "declaration",
+    "owner",
+    "lost lease",
+    "new generation",
+    "version during renewal",
+  ] as const)("preserves pending after a fallback destroy with %s", async (race) => {
+    const f = attempt();
+    f.suspend.mockRejectedValueOnce(Error("no suspension receipt"));
+    const successor = { pending: f.target };
+    f.destroy.mockImplementationOnce(async () => {
+      if (race === "version") f.change();
+      if (race === "declaration") f.declarations.egressAllowlist = false;
+      if (race === "owner") f.declarations.owner = true;
+      if (race === "lost lease") f.lease.renew.mockResolvedValue(false);
+      if (race === "new generation") {
+        f.row.generation++;
+        f.row.instance_limits = successor;
+      }
+      if (race === "version during renewal")
+        f.lease.renew.mockImplementationOnce(async () => {
+          f.change();
+          return true;
+        });
+    });
+    await expect(f.quarantine()).rejects.toMatchObject(
+      race === "lost lease"
+        ? { reason: "lock" }
+        : race === "new generation"
+          ? { reason: "generation" }
+          : { code: "device.unavailable" },
+    );
+    expect(f.destroy).toHaveBeenCalledOnce();
+    expect(f.row.status).toBe("suspended");
+    expect(f.row.instance_limits).toEqual(race === "new generation" ? successor : f.previous);
+    expect(f.row).not.toHaveProperty("destroyed_at");
+    expect(f.recordDestruction).not.toHaveBeenCalled();
+    expect(f.create).not.toHaveBeenCalled();
+  });
+  it("commits a confirmed fallback destroy independently of the old policy epoch", async () => {
+    const f = attempt();
+    f.suspend.mockRejectedValueOnce(Error("no suspension receipt"));
+    f.destroy.mockResolvedValueOnce(undefined);
+    await expect(f.quarantine()).resolves.toBe("destroyed");
+    expect(f.obsoleteEpoch).not.toHaveBeenCalled();
+    expect(f.lease.renew.mock.invocationCallOrder.at(-1)).toBeGreaterThan(
+      f.destroy.mock.invocationCallOrder[0] ?? Infinity,
+    );
+    expect(f.row).toMatchObject({
+      status: "destroyed",
+      generation: 8,
+      instance_limits: null,
+      fs_handle: f.kept,
+      destroyed_at: expect.anything(),
+    });
+    expect(f.recordDestruction).not.toHaveBeenCalled();
+    expect(f.create).not.toHaveBeenCalled();
+  });
+
   it("retries cold creation on the same files after confirmed suspension, gone and a not-sent create", async () => {
     const f = attempt();
     await expect(f.use()).rejects.toMatchObject({ code: "sandbox.busy" });
