@@ -221,7 +221,7 @@ describe("a dial-in device through the devices API", () => {
     expect(item?.machine).not.toHaveProperty("mode");
   });
 
-  it("the device network route refuses a dial-in device: a device with an owner has none", async () => {
+  it("a dial-in device rejects the retired network field and keeps its owner policy", async () => {
     const m = await member();
     const res = await m.req({
       method: "PATCH",
@@ -230,7 +230,11 @@ describe("a dial-in device through the devices API", () => {
     });
     expect(res.statusCode, res.body).toBe(400);
     expect(res.json()).toMatchObject({
-      error: { code: "device.network_not_allowed", message: expect.stringContaining("owner") },
+      error: { code: "validation_failed", message: "Request validation failed" },
+    });
+    expect(await viewOf(m.req, m.deviceId)).toMatchObject({
+      provider: { declarations: { owner: true } },
+      sandbox: { network: "open", hosts: [], appliedNetwork: null },
     });
   });
 

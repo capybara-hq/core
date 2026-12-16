@@ -697,16 +697,15 @@ describe("ctx.devices.reportChanged and the device authority epoch", () => {
       skills: "/skills",
       tmp: "/tmp",
     };
+    // Let seedInstalledEvidence use the current policy for each provider's ownership model.
     await sql`INSERT INTO capybara.device_instances
-        (device_id, org_id, provider, status, handle, created_at, fs_status, had_instance,
-         instance_limits)
+        (device_id, org_id, provider, status, handle, created_at, fs_status, had_instance)
       VALUES (${deviceId}, ${orgId}, ${provider}, 'running',
         ${JSON.stringify({ id: deviceId, roots })}::jsonb, ${new Date(1_700_000_000_000)},
-        'ready', true,
-        ${JSON.stringify({ mode: "auto", network: { kind: "open-public", hosts: [] } })}::jsonb)
+        'ready', true)
       ON CONFLICT (device_id) DO UPDATE SET provider = EXCLUDED.provider,
         status = EXCLUDED.status, handle = EXCLUDED.handle, created_at = EXCLUDED.created_at,
-        instance_limits = EXCLUDED.instance_limits`.execute(raw);
+        instance_limits = NULL`.execute(raw);
     const version = k.app.get(DeviceProviders).forDevice(provider)?.version;
     if (!version) throw new Error(`${provider} is not loaded`);
     await seedInstalledEvidence(k, raw, { orgId, deviceId, provider, version });
