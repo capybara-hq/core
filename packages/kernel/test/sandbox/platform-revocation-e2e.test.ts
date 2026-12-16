@@ -28,6 +28,7 @@ import { PermissionCeilingWrites } from "../../src/sandbox/permission-ceiling-wr
 import { PrivateHostKills } from "../../src/sandbox/private-host-kills.js";
 import { DeviceProviders } from "../../src/sandbox/providers.js";
 import { SandboxService } from "../../src/sandbox/sandbox.service.js";
+import { networkApplyJob } from "../../src/sandbox/service-network-jobs.js";
 import { runInBackgroundManaged } from "../../src/tools/builtins/sandbox/bash.js";
 import { truncateTables } from "../helpers/db.js";
 import { accountsFor } from "../helpers/identity.js";
@@ -118,11 +119,12 @@ beforeEach(async () => {
 });
 
 /** An instance provider supports both open and allowlisted egress. */
-async function fullAccessFixture() {
+async function fullAccessFixture(stat?: DeviceProvider["stat"]) {
   await platformNetwork("open");
   const provider = managedOutputProvider();
   provider.impl = {
     ...provider.impl,
+    ...(stat && { stat }),
     declarations: {
       ...provider.impl.declarations,
       owner: false,
@@ -161,15 +163,15 @@ const revokeJobId = (operationId: string, suffix = "") =>
   `sandbox-operation-revoke-${operationId}${suffix}`;
 
 /**
- * Waits until the revoke job `jobId` has run: its outbox row was relayed (the job added), then
+ * Waits until the maintenance job `jobId` has run: its outbox row was relayed (the job added), then
  * the BullMQ job is gone (it completed: maintenance jobs are removed on completion).
  */
-async function revokeJobRan(jobId: string): Promise<void> {
+async function maintenanceJobRan(jobId: string): Promise<void> {
   await drainOutbox(k.app, { jobId });
   await waitFor(
     async () => (await maintenance.getJob(jobId)) == null,
     30_000,
-    `the revoke job ${jobId} ran`,
+    `the maintenance job ${jobId} ran`,
   );
 }
 
@@ -185,7 +187,13 @@ const redeliver = (operationId: string, jobId: string) =>
   );
 
 it("the maintenance worker confirms the installed network only after a provider reply", async () => {
-  const f = await fullAccessFixture();
+  const release = barrier();
+  const replies: { token: number | undefined; network: unknown }[] = [];
+  const f = await fullAccessFixture(async (handle, args) => {
+    replies.push({ token: handle.networkFence?.token, network: args.rules.publicNetwork });
+    await release.promise;
+    return null;
+  });
   const sandbox = k.app.get(SandboxService);
   const target = { orgId: f.orgId, deviceId: f.deviceId };
   const limits = () => withOrgScope(f.orgId, () => sandbox.limitsState(target));
@@ -198,6 +206,7 @@ it("the maintenance worker confirms the installed network only after a provider 
       .executeTakeFirstOrThrow();
   const prior = await evidence();
   expect(prior.instance_limits).toMatchObject({ network: { kind: "open-public" } });
+  const deliveries = vi.spyOn(sandbox, "reconcileNetwork");
   holdMaintenance = true;
   try {
     await platformNetworkNarrowed();
@@ -207,19 +216,63 @@ it("the maintenance worker confirms the installed network only after a provider 
       .where("org_id", "=", f.orgId)
       .where("job_name", "=", "sandbox-network-apply")
       .executeTakeFirstOrThrow();
-    expect(job.data).toMatchObject({ ...target, level: "platform" });
+    const epoch = await f.db
+      .selectFrom("permission_authority_epochs")
+      .select("revision")
+      .where("kind", "=", "platform")
+      .where("id", "=", "platform")
+      .executeTakeFirstOrThrow();
+    const replay = networkApplyJob({ ...target, level: "platform", epoch: epoch.revision });
+    expect(job.data).toEqual(replay.data);
     expect(await evidence()).toEqual(prior);
     expect(await limits()).toMatchObject({
       pendingNextUse: true,
       effective: { network: { kind: "allowlist", hosts: registryHosts } },
     });
+    holdMaintenance = false;
+    await f.db
+      .updateTable("outbox")
+      .set({ next_attempt_at: new Date(0) })
+      .where("org_id", "=", f.orgId)
+      .where("job_id", "=", job.job_id)
+      .execute();
+    await drainOutbox(k.app, { jobId: job.job_id });
+    await waitFor(
+      async () => replies[0],
+      30_000,
+      "the provider receives the queued network update",
+    );
+    const pending = await evidence();
+    expect(replies).toEqual([{ token: pending.generation, network: { allowlist: registryHosts } }]);
+    expect(pending.instance_limits).toMatchObject({
+      network: { kind: "open-public" },
+      pending: { network: { kind: "allowlist", hosts: registryHosts } },
+    });
+    expect(await limits()).toMatchObject({ pendingNextUse: true });
+    expect(await (await maintenance.getJob(job.job_id))?.getState()).toBe("active");
+    release.resolve();
+    await maintenanceJobRan(job.job_id);
     const settled = await evidence();
+    expect(settled.generation).toBe(pending.generation + 1);
+    expect(settled.instance_limits).toMatchObject({ networkGeneration: settled.generation });
     expect(settled.instance_limits).toMatchObject({
       network: { kind: "allowlist", hosts: registryHosts },
     });
     expect(settled.instance_limits).not.toHaveProperty("pending");
     expect(await limits()).toMatchObject({ pendingNextUse: false });
+    // Replay the same wake-up after losing the worker acknowledgement.
+    expect(replay.jobId).toBe(job.job_id);
+    await k.app.get(TransactionHost).run(() => k.app.get(OutboxService).add(replay));
+    await maintenanceJobRan(job.job_id);
+    expect(await evidence()).toEqual(settled);
+    expect(replies).toHaveLength(1);
+    expect(deliveries.mock.calls.filter(([data]) => data.deviceId === f.deviceId)).toEqual([
+      [replay.data],
+      [replay.data],
+    ]);
   } finally {
+    deliveries.mockRestore();
+    release.resolve();
     holdMaintenance = false;
   }
 });
@@ -271,7 +324,7 @@ it("a platform network narrowing reaches the exact command tag through the outbo
   );
 
   // the relay hands it to the maintenance queue; only the worker's revoke acknowledges it
-  await revokeJobRan(revokeJobId(f.operationId));
+  await maintenanceJobRan(revokeJobId(f.operationId));
   expect(await f.intent()).toMatchObject({ revoke_acknowledged: true });
   expect(f.provider.calls.stop).toEqual([ref.tag]);
   expect(f.provider.only()).toMatchObject({ ref, cancelled: true });
@@ -281,7 +334,7 @@ it("a platform network narrowing reaches the exact command tag through the outbo
   // the same revoke delivered again (same job id) is harmless once it has run: no second stop,
   // no second finish
   await redeliver(f.operationId, revokeJobId(f.operationId));
-  await revokeJobRan(revokeJobId(f.operationId));
+  await maintenanceJobRan(revokeJobId(f.operationId));
   expect(f.provider.calls.stop).toHaveLength(1);
   expect(await f.finishedEvents()).toHaveLength(1);
   expect(await f.intent()).toMatchObject({ state: "revoked", revoke_acknowledged: true });
@@ -310,7 +363,7 @@ it.each(["beforeStart", "afterStart"] as const)(
       const before = await f.intent();
       expect(before.state).toBe("dispatching");
       await platformNetworkNarrowed();
-      await revokeJobRan(revokeJobId(f.operationId));
+      await maintenanceJobRan(revokeJobId(f.operationId));
       expect(f.provider.calls.stop).toEqual([before.tag]);
       expect(await f.intent()).toMatchObject({
         state: "revoked",
@@ -343,7 +396,7 @@ it("a network narrowing revokes only open-network work: an allowlist sibling kee
   await platformNetworkNarrowed();
   expect((await f.intent(await opOf(openTask))).state).toBe("revoked");
   expect((await f.intent(await opOf(allowlistTask))).state).toBe("background-running");
-  await revokeJobRan(revokeJobId(await opOf(openTask)));
+  await maintenanceJobRan(revokeJobId(await opOf(openTask)));
   expect(await f.intent(await opOf(openTask))).toMatchObject({ revoke_acknowledged: true });
   expect(f.provider.calls.stop).toEqual([open.tag]);
   expect(f.provider.executions.get(open.tag)?.cancelled).toBe(true);
@@ -424,7 +477,7 @@ it("narrowing the network again writes no new revocation", async () => {
     }),
   );
   await platformNetworkNarrowed();
-  await revokeJobRan(revokeJobId(f.operationId));
+  await maintenanceJobRan(revokeJobId(f.operationId));
   expect(await f.intent()).toMatchObject({ revoke_acknowledged: true });
   const before = await f.intent();
   const publish = vi.spyOn(k.app.get(PermissionCeilingWrites), "publishLocked");
@@ -972,7 +1025,7 @@ it("a limits replacement keeps the revoked start's instance until its destroy is
     expect(await destructionReceipts(f.deviceId)).toEqual([
       { provider: PROVIDER, instance_generation: generation, confirmed: true },
     ]);
-    await revokeJobRan(revokeJobId(op, "-destroyed"));
+    await maintenanceJobRan(revokeJobId(op, "-destroyed"));
     expect(await revokeAcknowledged(op)).toBe(true);
   } finally {
     destroy.mockRestore();
@@ -1025,7 +1078,7 @@ it("device deletion retries the previous handle and records destruction only for
   expect(await destructionReceipts(f.deviceId)).toEqual([
     { provider: PROVIDER, instance_generation: generation, confirmed: true },
   ]);
-  await revokeJobRan(revokeJobId(currentOp, "-destroyed"));
+  await maintenanceJobRan(revokeJobId(currentOp, "-destroyed"));
   expect(await revokeAcknowledged(currentOp)).toBe(true);
 
   await withOrgScope(f.orgId, () => sandbox.destroyDevice(f.deviceId));
@@ -1079,7 +1132,7 @@ it("a deleted device keeps owing its exact stop across destruction", async () =>
     await withOrgScope(f.orgId, () => sandbox.destroyDevice(f.deviceId));
     const wake = revokeJobId(op, "-destroyed");
     expect(owed).toContain(wake);
-    await revokeJobRan(wake);
+    await maintenanceJobRan(wake);
     expect(
       await db()
         .selectFrom("sandbox_operation_intents")
