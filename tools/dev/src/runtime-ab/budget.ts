@@ -86,10 +86,29 @@ export function transportEvidence(records: RecordV1[]) {
   const sockets = new Map<string, TransportRecord>();
   const seen = new Set<string>();
   const ambiguous = new Set<string>();
-  for (const row of records
+  const ordered = records
     .filter((r): r is TransportRecord => r.producer === "transport" && r.kind !== "footer")
-    .sort((a, b) => a.seq - b.seq)) {
+    .sort((a, b) => a.seq - b.seq || a.ms - b.ms);
+  // Inspect acquisitions at the same producer position before attributing
+  // any close. File order cannot distinguish release from socket reuse.
+  const concurrent = new Set<string>();
+  let next = 0;
+  for (const [index, row] of ordered.entries()) {
+    if (index === next) {
+      concurrent.clear();
+      for (; next < ordered.length; next++) {
+        const peer = ordered[next];
+        if (!peer || peer.seq !== row.seq || peer.ms !== row.ms) break;
+        if (peer.kind === "acquire") concurrent.add(JSON.stringify([peer.window, peer.socket]));
+      }
+    }
     const key = JSON.stringify([row.window, row.socket]);
+    if (row.kind === "close" && concurrent.has(key)) {
+      ambiguous.add(key);
+      disputed.add(row.socket);
+      error ??= "Ambiguous socket order";
+      continue;
+    }
     if (row.kind === "acquire") {
       if (seen.has(key)) {
         // A second acquisition before release makes subsequent closes

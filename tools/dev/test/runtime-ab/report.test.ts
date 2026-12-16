@@ -1348,3 +1348,81 @@ it("C1 never fills a gap to apply a terminal", () => {
     clientRun: null,
   });
 });
+
+// Keep producer sequence and timestamps fixed. Only physical file order changes.
+function tiedOrders(rows: Row[], left: Row, right: Row) {
+  order(rows);
+  expect(left.producer).toBe(right.producer);
+  expect(left.ms).toBe(right.ms);
+  left.seq = right.seq = Math.min(Number(left.seq), Number(right.seq));
+  return [rows, rows.map((r) => (r === left ? right : r === right ? left : r))];
+}
+
+it("C3 withholds release for tied reuse and close in either order", () => {
+  const m = manifest("first"),
+    rows = vector(m);
+  const held = rows.filter(
+    (r) => r !== pick(rows, "ack202") && r !== pick(rows, "footer", "transport"),
+  );
+  const post = held.filter((r) => r.socket === "post0"),
+    close = pick(post, "close");
+  close.ms = 17001;
+  const reuse = { ...pick(post, "acquire"), ms: close.ms };
+  held.push({ ...pick(post, "admission"), kind: "cancel", ms: 15000 }, reuse);
+  let reasons: string[] | undefined;
+  for (const permutation of tiedOrders(held, close, reuse)) {
+    const report = run(m, permutation);
+    reasons ??= report.data.invalid;
+    expect(report.data.invalid).toEqual(reasons);
+    expect(report.code).toBe(2);
+    expect(report.data.invalid).toContain("transport");
+    expect(report.data.foreground.timedOut).toBe(1);
+    expect(report.data.stops).toEqual(["chat"]);
+  }
+});
+
+it.each([false, true])(
+  "C4 excludes both sides of a client tie with independent failure=%s",
+  (failed) => {
+    const m = manifest(),
+      rows = vector(m);
+    const ack = pick(rows, "ack202"),
+      second = pick(
+        rows.filter((r) => r.turn === 2),
+        "admission",
+      );
+    second.ms = ack.ms;
+    pick(
+      rows.filter((r) => r.socket === second.socket),
+      "acquire",
+    ).ms = ack.ms;
+    rows.splice(rows.indexOf(second), 1);
+    rows.splice(rows.indexOf(ack) + 1, 0, second);
+    if (failed)
+      pick(
+        rows.filter((r) => r.run === "run1"),
+        "result",
+      ).outcome = "failed";
+    let reasons: string[] | undefined;
+    for (const permutation of tiedOrders(rows, ack, second)) {
+      const report = run(m, permutation);
+      reasons ??= report.data.invalid;
+      expect(report.data.invalid).toEqual(reasons);
+      expect(report.code).toBe(2);
+      expect(report.data.invalid).toContain("coverage:client");
+      expect(report.data.invalid).not.toContain("paired-admission");
+      expect(report.data.pairs[0]).toMatchObject({
+        first: null,
+        eligibleMs: null,
+        status: "unknown",
+        premature: 0,
+        omissions: 0,
+        lockedTurns: 0,
+      });
+      expect(report.data.pairs[0].rawGate).toBeDefined();
+      expect(report.data.items[0].receipt).toBe(4700);
+      expect(report.data.send.omissions).toBe(0);
+      expect(report.data.stops).toEqual(failed ? ["chat"] : []);
+    }
+  },
+);

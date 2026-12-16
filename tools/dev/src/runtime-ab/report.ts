@@ -273,6 +273,10 @@ function collect(
       else for (const s of states.values()) s.complete = false;
       continue;
     }
+    // The previous client row was only provisionally trusted. A tie at
+    // the first defect excludes both rows, even across interleaved producers.
+    if (state.complete && r.producer === "client" && r.seq === state.seq && r.ms === state.ms)
+      clientPrefix = Math.max(0, clientPrefix - 1);
     if (
       state.drops !== null ||
       state.seq + 1 !== r.seq ||
