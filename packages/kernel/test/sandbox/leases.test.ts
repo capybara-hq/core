@@ -107,7 +107,12 @@ describe("SandboxLeases", () => {
     expect(hold).not.toBeNull();
     try {
       expect(await a.streamHolds("c1")).toBe(1);
-      expect(await a.tryExclusive("c1", { unlessStreams: true })).toBeNull();
+      const idleAttempt = await a.tryExclusive("c1", { unlessStreams: true });
+      try {
+        expect(idleAttempt).toBeNull();
+      } finally {
+        await idleAttempt?.release();
+      }
       expect(await b.streamHolds("c1")).toBe(1);
       expect(await redisB.get(`${SANDBOX_LOCK_PREFIX}c1`)).toBeNull();
     } finally {
@@ -118,7 +123,12 @@ describe("SandboxLeases", () => {
     if (!lease) throw new Error("Expected an exclusive lease after stream release");
     try {
       expect(await b.holderLive("c1", lease.token)).toBe(true);
-      expect(await b.tryExclusive("c1")).toBeNull();
+      const contender = await b.tryExclusive("c1");
+      try {
+        expect(contender).toBeNull();
+      } finally {
+        await contender?.release();
+      }
       expect(await b.holderLive("c1", lease.token)).toBe(true);
     } finally {
       await lease.release();
