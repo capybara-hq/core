@@ -465,6 +465,11 @@ credentials design. The device page and `policy show` say which tier gives what.
 
 ### 7.1 `@capybara-hq/plugin-sdk` (public API: `pnpm gen:sdk-api` + changeset)
 
+> **Superseded in part (core#1556).** The SDK example below predates `device-provider@2`.
+> Providers now receive network rules in `OperationRules` on each work call.
+> The provider contract no longer uses `update` or `limitsApplyAt` for network changes.
+> See the [device model §6.4](2026-12-06-device-model-simplification-design.md#64-sdk-device-provider2-packagesplugin-sdk).
+
 ```ts
 export type SandboxTier = "strict" | "dev" | "open";
 export const DEV_HOSTS: readonly string[];       // §5.2.2

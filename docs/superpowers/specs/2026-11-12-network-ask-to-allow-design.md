@@ -154,6 +154,12 @@ to deny with a reason (§9).
 
 ### 5.1 Summary
 
+> **Superseded in part (core#1556).** For sandboxed commands on a device with an owner,
+> public internet access no longer requires a device allowlist approval. The table’s
+> `address` row also predates approvals for private destinations on providers
+> that declare `privateHosts`. Metadata stays blocked.
+> See the [device model §5.2](2026-12-06-device-model-simplification-design.md#52-one-rule-table).
+
 | Layer | Who can lift it | What the card offers |
 |---|---|---|
 | `device` | The device's owner, in a signed-in session (web, or an IM identity bound to their account) | 「这次允许」, 「这台设备一直允许」, 「拒绝」 |
