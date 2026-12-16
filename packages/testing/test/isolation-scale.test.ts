@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { mkdtemp, rm, stat, writeFile } from "node:fs/promises";
+import fs from "node:fs";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -1522,6 +1523,13 @@ function floor(row: PairRow) {
 function pair(size = 2) {
   const f = fixture("baseline", size);
   const events: string[] = [];
+  const cancel = new AbortController();
+  let artifact = "";
+  const reopen = async () => JSON.parse(await readFile(artifact, "utf8"));
+  const saved: unknown[] = [];
+  f.create.mockImplementation(async (path) => {
+    await mkdir(path);
+  });
   const snapshots: Scale400Snapshot[] = [];
   const peers = Array.from({ length: size }, (_, i) => {
     const writes: unknown[] = [];
@@ -1534,25 +1542,38 @@ function pair(size = 2) {
     };
     const stages = [...stages400];
     const beforeRow = vi.fn(async () => {});
+    const beforeRead = vi.fn(async (_stage: string) => {});
+    const beforeWrite = vi.fn(async (_value: unknown) => {});
+    const ack = vi.fn(async (): Promise<unknown> => "closed");
+    const close = vi.fn(() => {
+      events.push(`close-${i}`);
+    });
     let reading = false;
     const peer = new agent.Peer(new PassThrough(), new PassThrough(), () => {});
+    peer.close = close;
     peer.write = async (value) => {
-      events.push("write");
+      events.push(value && (value as { task?: string }).task === "stop" ? `stop-${i}` : "write");
       writes.push(value);
+      await beforeWrite(value);
     };
     peer.read = async <T>() => {
       if (reading) throw new Error("Concurrent read");
       reading = true;
       try {
-        if (writes.length === 1) return ready as T;
+        if ((writes.at(-1) as { task?: string })?.task === "stop") return (await ack()) as T;
+        if (writes.length === 1) {
+          await beforeRead("init");
+          return ready as T;
+        }
         const stage = stages.shift();
+        await beforeRead(present(stage));
         if (stage === "measured") await beforeRow();
         return { stage, value: stage === "measured" ? row : "private" } as T;
       } finally {
         reading = false;
       }
     };
-    return { peer, ready, row, stages, writes, beforeRow };
+    return { peer, ready, row, stages, writes, beforeRow, beforeRead, beforeWrite, ack, close };
   });
   const checkpoint = vi.fn(async (snapshot: Scale400Snapshot) => {
     snapshots.push(structuredClone(snapshot));
@@ -1562,20 +1583,26 @@ function pair(size = 2) {
     return present(peers["ABC".indexOf(alias)]).peer;
   });
   const run = async () => {
+    const root = await mkdtemp(join(tmpdir(), "scale400-fake-"));
+    const dir = join(root, "diagnostic");
+    f.argv[f.argv.indexOf("--out") + 1] = dir;
+    artifact = join(dir, "scale400-diagnostic.json");
     const spy = vi.spyOn(agent, "remoteAgent").mockImplementation(bootstrap);
     try {
-      return await measureScale400(...f.input(), {
-        checkpoint,
-        shutdown: async (slots) => {
-          for (const slot of slots) slot.peer.close();
-        },
-      });
+      const result = await measureScale400(...f.input(), { checkpoint, signal: cancel.signal });
+      saved.push(await reopen());
+      return result;
     } finally {
       spy.mockRestore();
+      await rm(root, { recursive: true, force: true });
     }
   };
   return {
     f,
+    cancel,
+    reopen,
+    saved,
+    path: () => artifact,
     peers,
     events,
     snapshots,
@@ -1598,6 +1625,7 @@ describe("scale400 synchronized pair", () => {
         { index, count: size, revision, ...(index && { ticket: fakeTicket }) },
         marked,
         ...stages400.slice(0, -1).map((stage) => ({ stage, value: "private" })),
+        stop,
       ]);
     }
     expect(result).toMatchObject({
@@ -1654,7 +1682,9 @@ describe("scale400 synchronized pair", () => {
     if (fault === "port") present(a.ticket).pgPort++;
     if (fault === "secondary ticket") b.ticket = fakeTicket;
     expect((await p.run()).classification).toBe("incomplete");
-    expect(p.peers.every((peer) => peer.writes.length <= 1)).toBe(true);
+    expect(p.peers.every((peer) => !peer.writes.some((w) => (w as Command).task === "ramp"))).toBe(
+      true,
+    );
   });
 
   it("refuses a duplicate transport before Init", async () => {
@@ -1979,5 +2009,391 @@ describe("scale400 synchronized pair", () => {
     expect((await p.run()).classification).toBe(
       kind === "lanes" || kind === "fenced" ? "observed within budgets" : "observed miss",
     );
+  });
+});
+
+function gate400() {
+  let release!: () => void;
+  const wait = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  return { release, wait };
+}
+
+describe("scale400 lifecycle", () => {
+  it.each([2, 3])(
+    "persists incomplete before bootstrap and closes %i slots in reverse",
+    async (size) => {
+      const p = pair(size);
+      let initial: unknown;
+      p.bootstrap.mockImplementationOnce(async () => {
+        initial = await p.reopen();
+        return p.first.peer;
+      });
+      const result = await p.run();
+      expect(initial).toMatchObject({
+        kind: "scale400-diagnostic",
+        status: "incomplete",
+        size,
+        revision,
+        reconciliationRequired: true,
+        rows: [],
+        manifestSha256: expect.stringMatching(/^[a-f0-9]{64}$/),
+        baselineSha256: expect.any(String),
+        controlSha256: expect.any(String),
+      });
+      expect(p.saved[0]).toEqual(JSON.parse(JSON.stringify(result)));
+      expect(result).toMatchObject({ status: "complete", reconciliationRequired: false });
+      expect(p.events.filter((event) => event.startsWith("stop-"))).toEqual(
+        size === 2 ? ["stop-1", "stop-0"] : ["stop-2", "stop-1", "stop-0"],
+      );
+      for (const peer of p.peers) {
+        expect(peer.ack).toHaveBeenCalledTimes(1);
+        expect(peer.close).toHaveBeenCalledTimes(1);
+      }
+      expect(JSON.stringify(p.saved)).not.toMatch(
+        /private|fixture-ca|[def]{64}|"(?:pass|ratio|S|sustainable|alias|identity|ticket|path|rating|stageValue|services)"\s*:/,
+      );
+    },
+  );
+
+  it("rejects the diagnostic in the formal loader before bootstrap", async () => {
+    const p = pair();
+    let rejected = false;
+    p.second.ack.mockImplementation(async () => {
+      const calls = p.bootstrap.mock.calls.length;
+      vi.stubEnv("CAPYBARA_SCALE_AGENTS", "A,B");
+      try {
+        await expect(runScale("unused", p.path())).rejects.toThrow();
+        rejected = p.bootstrap.mock.calls.length === calls;
+      } finally {
+        vi.unstubAllEnvs();
+      }
+      return "closed";
+    });
+    await p.run();
+    expect(rejected).toBe(true);
+  });
+
+  it("reopens an atomic partial checkpoint before a sibling failure", async () => {
+    const p = pair();
+    const seen = gate400();
+    let partial: unknown;
+    p.checkpoint.mockImplementation(async () => {
+      partial = await p.reopen();
+      seen.release();
+    });
+    p.second.beforeRow.mockImplementation(async () => {
+      await seen.wait;
+      throw new Error("private measurement");
+    });
+    p.first.ack.mockRejectedValue(new Error("private close"));
+    const result = await p.run();
+    expect(partial).toMatchObject({ status: "incomplete", rows: [{ slot: 0 }] });
+    expect(result).toMatchObject({
+      status: "incomplete",
+      reconciliationRequired: true,
+      rows: [{ slot: 0 }],
+      failure: { slot: 1, reason: "worker failure", stage: "workers-closed" },
+      cleanup: [
+        { slot: 0, acknowledged: false },
+        { slot: 1, acknowledged: false },
+      ],
+    });
+    expect(JSON.stringify(p.saved)).not.toContain("private");
+    expect(p.second.ack).not.toHaveBeenCalled();
+    expect(p.first.ack).toHaveBeenCalledTimes(1);
+  });
+
+  it("closes a bootstrap that resolves after cancellation without Init", async () => {
+    const p = pair();
+    const late = gate400();
+    const returned = gate400();
+    p.bootstrap.mockImplementationOnce(async () => {
+      p.cancel.abort();
+      p.cancel.abort();
+      await late.wait;
+      returned.release();
+      return p.first.peer;
+    });
+    const result = await p.run();
+    expect(result).toMatchObject({ status: "incomplete", reconciliationRequired: true });
+    late.release();
+    await returned.wait;
+    await Promise.resolve();
+    expect(p.first.writes).toEqual([]);
+    expect(p.first.close).toHaveBeenCalledTimes(1);
+    expect(p.bootstrap).toHaveBeenCalledTimes(1);
+  });
+
+  it("closes uninitialized slots on partial bootstrap", async () => {
+    const p = pair();
+    p.bootstrap.mockResolvedValueOnce(p.first.peer).mockRejectedValueOnce(new Error("private"));
+    expect(await p.run()).toMatchObject({
+      status: "incomplete",
+      failure: { slot: 1, stage: "bootstrap" },
+    });
+    expect(p.first.close).toHaveBeenCalledTimes(1);
+    expect(p.first.writes).toEqual([]);
+  });
+
+  it.each(["init", "steady-control", "workers-closed"])(
+    "disconnects blocked %s before draining",
+    async (stage) => {
+      const p = pair();
+      const disconnected = gate400();
+      p.second.close.mockImplementation(() => {
+        disconnected.release();
+      });
+      p.second.beforeRead.mockImplementation(async (current) => {
+        if (current !== stage) return;
+        p.cancel.abort();
+        await disconnected.wait;
+        throw new Error("private blocked read");
+      });
+      expect(await p.run()).toMatchObject({
+        status: "incomplete",
+        failure: { reason: "cancelled" },
+      });
+      expect(p.second.close).toHaveBeenCalledTimes(1);
+      expect(p.second.ack).not.toHaveBeenCalled();
+      expect(p.first.ack).toHaveBeenCalledTimes(stage === "init" ? 1 : 0);
+    },
+  );
+
+  it("disconnects a failed secondary while stopping the ready leader", async () => {
+    const p = pair(3);
+    p.second.beforeRead.mockRejectedValueOnce(new Error("private init"));
+    expect(await p.run()).toMatchObject({
+      status: "incomplete",
+      failure: { slot: 1, stage: "init" },
+    });
+    expect(p.events.slice(-4)).toEqual(["close-1", "close-2", "stop-0", "close-0"]);
+  });
+
+  it("retains a late measured row during cancellation without racing a closed read", async () => {
+    const p = pair();
+    const late = gate400();
+    p.second.beforeRow.mockImplementation(() => late.wait);
+    p.second.close.mockImplementation(() => {
+      late.release();
+    });
+    p.checkpoint.mockImplementationOnce(async () => {
+      p.cancel.abort();
+    });
+    const result = await p.run();
+    expect(result).toMatchObject({
+      status: "incomplete",
+      reconciliationRequired: true,
+      failure: { reason: "cancelled" },
+    });
+    expect(result.rows.map((r) => r.slot)).toEqual([0, 1]);
+    expect(p.second.ack).not.toHaveBeenCalled();
+    expect(p.second.close).toHaveBeenCalledTimes(1);
+  });
+
+  it("waits for removal and rejects cancellation during acknowledgement", async () => {
+    const p = pair();
+    let beforeAck: unknown;
+    p.second.ack.mockImplementation(async () => {
+      beforeAck = await p.reopen();
+      p.cancel.abort();
+      p.cancel.abort();
+      return "closed";
+    });
+    expect(await p.run()).toMatchObject({ status: "incomplete", reconciliationRequired: true });
+    expect(beforeAck).toMatchObject({ status: "incomplete", rows: [{ slot: 0 }, { slot: 1 }] });
+    for (const peer of p.peers) expect(peer.ack).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["duplicate measured", "missing ack", "stop rejected", "close throws"])(
+    "continues cleanup after %s",
+    async (fault) => {
+      const p = pair();
+      if (fault === "duplicate measured")
+        p.second.ack.mockResolvedValue({ stage: "measured", value: p.second.row });
+      if (fault === "missing ack") p.second.ack.mockRejectedValue(new Error("private ack"));
+      if (fault === "stop rejected")
+        p.second.beforeWrite.mockImplementation(async (v) => {
+          if ((v as Command | typeof stop).task === "stop") throw new Error("private stop");
+        });
+      if (fault === "close throws")
+        p.second.close.mockImplementation(() => {
+          throw new Error("private close");
+        });
+      const result = await p.run();
+      expect(result).toMatchObject({ status: "incomplete", reconciliationRequired: true });
+      expect(result.cleanup[1]?.errors.length).toBeGreaterThan(0);
+      expect(p.first.ack).toHaveBeenCalledTimes(1);
+      expect(p.first.close).toHaveBeenCalledTimes(1);
+      expect(p.second.close).toHaveBeenCalledTimes(1);
+      expect(JSON.stringify(result)).not.toContain("private");
+    },
+  );
+
+  it("never treats a rejected measurement write as command-ready", async () => {
+    const p = pair();
+    p.second.beforeWrite.mockImplementation(async (v) => {
+      if ((v as Command).task === "ramp") throw new Error("private write");
+    });
+    const result = await p.run();
+    expect(result).toMatchObject({
+      status: "incomplete",
+      failure: { slot: 1, reason: "worker failure" },
+    });
+    expect(p.second.ack).not.toHaveBeenCalled();
+    expect(p.second.close).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["initial", "row", "final"])(
+    "fails closed on %s atomic replacement failure",
+    async (point) => {
+      const p = pair();
+      const rename = fs.renameSync;
+      let injected = false;
+      const replace = vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
+        if (!injected && to === p.path()) {
+          const record = JSON.parse(fs.readFileSync(from, "utf8"));
+          if (
+            point === "initial" ||
+            (point === "row" && record.rows.length === 1) ||
+            (point === "final" && record.status === "complete")
+          ) {
+            injected = true;
+            throw new Error("private disk failure");
+          }
+        }
+        return rename(from, to);
+      });
+      try {
+        if (point === "initial") {
+          await expect(p.run()).rejects.toThrow(/checkpoint/);
+          expect(p.bootstrap).not.toHaveBeenCalled();
+        } else {
+          expect(await p.run()).toMatchObject({
+            status: "incomplete",
+            reconciliationRequired: true,
+          });
+          expect(p.saved[0]).toMatchObject({ status: "incomplete" });
+          expect(p.first.close).toHaveBeenCalledTimes(1);
+        }
+        expect(injected).toBe(true);
+      } finally {
+        replace.mockRestore();
+      }
+    },
+  );
+
+  it("never promotes after checkpoint failure", async () => {
+    const p = pair();
+    p.checkpoint.mockRejectedValueOnce(new Error("private storage"));
+    expect(await p.run()).toMatchObject({
+      status: "incomplete",
+      reconciliationRequired: true,
+      failure: { reason: "checkpoint failure" },
+    });
+    expect(p.first.close).toHaveBeenCalledTimes(1);
+    expect(p.second.close).toHaveBeenCalledTimes(1);
+  });
+
+  it("records each cleanup acknowledgement before the next stop", async () => {
+    const p = pair();
+    let partial: unknown;
+    p.first.ack.mockImplementation(async () => {
+      partial = await p.reopen();
+      return "closed";
+    });
+    await p.run();
+    expect(partial).toMatchObject({
+      status: "incomplete",
+      reconciliationRequired: true,
+      cleanup: [{ acknowledged: false }, { acknowledged: true, released: true }],
+      stages: [{ stage: "stopping" }, { stage: "closed" }],
+    });
+  });
+
+  it("drops the write timer on cancellation and ignores late completion", async () => {
+    const p = pair();
+    const late = gate400();
+    p.second.beforeWrite.mockImplementation(async (v) => {
+      if ((v as Command).task === "ramp") {
+        p.cancel.abort();
+        await late.wait;
+      }
+    });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const result = await p.run();
+      expect(result).toMatchObject({ status: "incomplete", cancelled: true, rows: [] });
+      expect(vi.getTimerCount()).toBe(0);
+      late.release();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(p.peers.every((peer) => peer.beforeRead.mock.calls.length === 1)).toBe(true);
+      expect(p.second.close).toHaveBeenCalledTimes(1);
+    } finally {
+      late.release();
+      vi.useRealTimers();
+    }
+  });
+
+  it("reopens the last checkpoint after simulated loss of all subsequent writes", async () => {
+    const p = pair();
+    const rename = fs.renameSync;
+    let lost = false;
+    let surviving: unknown;
+    const replace = vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
+      if (to === p.path()) {
+        if (lost) {
+          surviving = JSON.parse(fs.readFileSync(to, "utf8"));
+          throw new Error("private unavailable disk");
+        }
+        const record = JSON.parse(fs.readFileSync(from, "utf8"));
+        lost = record.rows.length === 1;
+      }
+      return rename(from, to);
+    });
+    try {
+      await expect(p.run()).rejects.toThrow(/checkpoint failed/);
+      expect(surviving).toMatchObject({
+        status: "incomplete",
+        reconciliationRequired: true,
+        rows: [{ slot: 0 }],
+      });
+    } finally {
+      replace.mockRestore();
+    }
+  });
+
+  it.each(["stop", "ack", "total"])("bounds %s stalls", async (fault) => {
+    const p = pair(3);
+    const started = gate400();
+    const stuck = gate400();
+    for (const peer of fault === "total" ? p.peers : [p.second]) {
+      if (fault === "stop")
+        peer.beforeWrite.mockImplementation(async (v) => {
+          if ((v as Command | typeof stop).task === "stop") {
+            started.release();
+            await stuck.wait;
+          }
+        });
+      else
+        peer.ack.mockImplementation(async () => {
+          started.release();
+          await stuck.wait;
+          return "closed";
+        });
+    }
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    try {
+      const run = p.run();
+      await started.wait;
+      await vi.advanceTimersByTimeAsync(300001);
+      expect(await run).toMatchObject({ status: "incomplete", reconciliationRequired: true });
+      for (const peer of p.peers) expect(peer.close).toHaveBeenCalledTimes(1);
+      if (fault !== "total") expect(p.first.ack).toHaveBeenCalledTimes(1);
+    } finally {
+      stuck.release();
+      vi.useRealTimers();
+    }
   });
 });

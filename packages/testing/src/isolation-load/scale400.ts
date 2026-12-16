@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import fs from "node:fs";
 import { mkdir, readFile, realpath } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -880,138 +881,379 @@ function validTicket(ticket: ServiceTicket | undefined): ticket is ServiceTicket
   );
 }
 
-// The lifecycle owner supplies serialized storage and teardown. No CLI or formal scale path.
+function syncDirectory(path: string) {
+  const fd = fs.openSync(path, "r");
+  try {
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+// Synchronous publication keeps the final cancellation check and rename in one turn.
+function publish(dir: string, record: unknown) {
+  const destination = join(dir, "scale400-diagnostic.json");
+  const temp = join(dir, ".scale400.tmp");
+  const fd = fs.openSync(temp, "wx", 0o600);
+  try {
+    try {
+      fs.writeFileSync(fd, `${JSON.stringify(record)}\n`);
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+    fs.renameSync(temp, destination);
+    syncDirectory(dir);
+  } finally {
+    fs.rmSync(temp, { force: true });
+  }
+}
+
+function bounded<T>(operation: Promise<T>, ms: number): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("Scale400 timeout")), ms);
+    operation.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (error) => {
+        clearTimeout(timer);
+        reject(error);
+      },
+    );
+  });
+}
+
+function cleanupState(slot: number) {
+  return { slot, acknowledged: false, released: false, errors: [] as string[] };
+}
+type CleanupState = ReturnType<typeof cleanupState>;
+
+function release(peer: Peer, state: CleanupState) {
+  try {
+    peer.close();
+    state.released = true;
+  } catch {
+    state.errors.push("transport close failed");
+  }
+}
+
+async function closeSlots(
+  slots: Slot[],
+  cleanup: CleanupState[],
+  progress: (state: CleanupState) => void,
+) {
+  const deadline = performance.now() + 300000;
+  const remaining = () => Math.max(0, deadline - performance.now());
+  const ready = new Set<Slot>();
+  for (const slot of slots) {
+    const state = cleanup[slot.index];
+    if (!state) continue;
+    if (slot.stage === "ready" || slot.stage === "measured") ready.add(slot);
+    else {
+      state.errors.push("disconnected before command loop");
+      release(slot.peer, state);
+      progress(state);
+    }
+  }
+  // All blocked transports have been disconnected before waiting for their readers.
+  const pending = slots.flatMap((s) => (s.pending ? [s.pending] : []));
+  if (pending.length) {
+    await bounded(Promise.allSettled(pending), Math.min(5000, remaining())).catch(() => {
+      for (const slot of slots) if (slot.pending) cleanup[slot.index]?.errors.push("drain timeout");
+    });
+  }
+  for (const slot of [...ready].reverse()) {
+    const state = cleanup[slot.index];
+    if (!state) continue;
+    try {
+      if (slot.pending || !remaining()) {
+        state.errors.push("stop unavailable");
+        continue;
+      }
+      slot.stage = "stopping";
+      progress(state);
+      if (!remaining()) throw new Error("Shutdown deadline");
+      await bounded(slot.peer.write({ task: "stop" }), Math.min(30000, remaining()));
+      if (!remaining()) throw new Error("Shutdown deadline");
+      const timeout = Math.min(120000, remaining());
+      const reading = slot.peer.read(timeout);
+      slot.pending = reading;
+      const reply = await bounded(reading, timeout);
+      delete slot.pending;
+      if (reply !== "closed") throw new Error("Wrong cleanup reply");
+      state.acknowledged = true;
+      slot.stage = "closed";
+    } catch {
+      state.errors.push("stop unconfirmed");
+    } finally {
+      release(slot.peer, state);
+      progress(state);
+    }
+  }
+}
+
+/** Separate local controller. Input approval and host reconciliation belong to the reservation. */
 export async function measureScale400(
   argv: string[],
   reservation: Scale400Reservation,
-  options: Parameters<typeof prepareScale400>[2],
-  owner: {
-    checkpoint: (snapshot: Scale400Snapshot) => Promise<void>;
-    shutdown: (slots: Slot[]) => Promise<void>;
-  },
+  options: Parameters<typeof prepareScale400>[2] = {},
+  {
+    signal,
+    checkpoint,
+  }: {
+    signal?: AbortSignal;
+    checkpoint?: (snapshot: Scale400Snapshot) => Promise<void>;
+  } = {},
 ) {
-  const plan = await prepareScale400(argv, reservation, options);
   const slots: Slot[] = [];
   const rows = new Map<number, Row>();
-  const size = plan.hosts.length;
   let failure: Scale400Snapshot["failure"];
-  const fail = (index: number, reason: string) => {
-    failure ??= { slot: index, stage: slots[index]?.stage ?? "bootstrap", reason };
+  let stopping = false;
+  let sealed = false;
+  let index = 0;
+  let interrupt!: () => void;
+  const interrupted = new Promise<void>((resolve) => {
+    interrupt = resolve;
+  });
+  const latch = (slot: number, reason: string) => {
+    failure ??= { slot, stage: slots[slot]?.stage ?? "bootstrap", reason };
+    stopping = true;
+    interrupt();
+  };
+  const fail = (slot: number, reason: string): never => {
+    latch(slot, reason);
     throw new Error("Incomplete scale400 measurement");
   };
-  const snapshot = (): Scale400Snapshot => ({
-    rows: [...rows.values()].sort((a, b) => a.slot - b.slot),
-    stages: slots.map(({ index, stage, barriers }) => ({
-      slot: index,
-      stage,
-      barriers: [...barriers],
-    })),
-    ...(failure && { failure }),
-  });
-  let saving = Promise.resolve();
-  const observe = (slot: Slot) => {
-    let next = 0;
-    const read = async () => {
-      const frame = await slot.peer.read<{ stage: string; value: Measurement }>();
-      if (!frame || next >= sequence.length || frame.stage !== sequence[next++])
-        return fail(slot.index, "barrier mismatch");
-      slot.stage = frame.stage;
-      if (frame.stage !== "measured") slot.barriers.push(frame.stage);
-      else {
-        if (rows.has(slot.index)) return fail(slot.index, "duplicate slot");
-        rows.set(slot.index, capture(slot.index, frame.value, plan.image));
-        const state = snapshot();
-        saving = saving.then(() => owner.checkpoint(state));
-        await saving.catch(() => fail(slot.index, "checkpoint failure"));
-      }
-      return frame;
-    };
-    // measureTogether needs only read/write. Forward the leader's barrier payload unchanged.
-    return {
-      async write(value: unknown) {
-        if (slot.stage === "ready") slot.stage = "command";
-        await slot.peer.write(value).catch(() => fail(slot.index, "worker failure"));
-      },
-      async read() {
-        if (slot.pending) return fail(slot.index, "concurrent read");
-        slot.pending = read();
-        try {
-          return await slot.pending;
-        } catch {
-          return fail(slot.index, "worker failure");
-        } finally {
-          delete slot.pending;
-        }
-      },
-    } as Peer;
+  const active = () => {
+    if (stopping) throw new Error("Scale400 stopped");
   };
-  let index = 0;
+  let cancelled = false;
+  const cancel = () => {
+    cancelled = true;
+    latch(index, "cancelled");
+  };
+  const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+  for (const name of signals) process.on(name, cancel);
+  signal?.addEventListener("abort", cancel);
+  if (signal?.aborted) cancel();
+  const timer = setTimeout(() => latch(index, "measurement timeout"), 45 * 60_000);
   try {
-    for (const host of plan.hosts) {
-      const peer = await remoteAgent(host.alias, index === 0);
-      if (slots.some((slot) => slot.peer === peer)) fail(index, "duplicate transport");
-      slots.push({ index, peer, stage: "bootstrap", barriers: [] });
-      index++;
-    }
-    let ticket: ServiceTicket | undefined;
-    for (const slot of slots) {
-      index = slot.index;
-      slot.stage = "init";
-      await slot.peer.write({
-        index,
-        count: size,
-        revision: plan.revision,
-        ...(ticket && { ticket }),
-      } satisfies Init);
-      const reading = slot.peer.read<Ready>(300000);
-      slot.pending = reading;
-      const ready = await reading.finally(() => {
-        delete slot.pending;
-      });
-      if (index === 0) ticket = ready.ticket;
-      if (
-        !validTicket(ticket) ||
-        (index !== 0 && ready.ticket !== undefined) ||
-        ready.identity !== plan.hosts[index]?.identity ||
-        ready.host.referenceClass !== true ||
-        !Number.isSafeInteger(ready.host.cpus) ||
-        !Number.isSafeInteger(ready.host.memoryBytes) ||
-        !referenceClass(ready.host) ||
-        !Number.isFinite(ready.pgRttMs) ||
-        ready.pgRttMs < 0
-      )
-        fail(index, "invalid ready");
-      slot.stage = "ready";
-    }
-    await measureTogether(slots.map(observe), {
-      task: "ramp",
-      members: 400,
-      evidence: "scale400-v1",
+    const plan = await prepareScale400(argv, reservation, options);
+    const size = plan.hosts.length;
+    const cleanup = plan.hosts.map((_, i) => cleanupState(i));
+    const snapshot = (): Scale400Snapshot => ({
+      rows: [...rows.values()].sort((a, b) => a.slot - b.slot),
+      stages: slots.map(({ index, stage, barriers }) => ({
+        slot: index,
+        stage,
+        barriers: [...barriers],
+      })),
+      ...(failure && { failure }),
     });
-  } catch {
-    failure ??= {
-      slot: index,
-      stage: slots[index]?.stage ?? "bootstrap",
-      reason: "worker failure",
+    let outputFailed = false;
+    const record = (final = false) => {
+      const state = snapshot();
+      const uncertain =
+        !final ||
+        !!failure ||
+        cancelled ||
+        outputFailed ||
+        rows.size !== size ||
+        cleanup.some((c) => !c.acknowledged || !c.released || c.errors.length);
+      const classification = uncertain
+        ? "incomplete"
+        : state.rows.some((r) => r.invalid.length)
+          ? "invalid"
+          : state.rows.some((r) => r.shortages.length)
+            ? "insufficient evidence"
+            : state.rows.some((r) => r.misses.length)
+              ? "observed miss"
+              : "observed within budgets";
+      return {
+        kind: "scale400-diagnostic",
+        size,
+        revision: plan.revision,
+        manifestSha256: plan.manifestSha256,
+        baselineSha256: plan.baseline.sha256,
+        controlSha256: plan.control.sha256,
+        status: uncertain ? "incomplete" : "complete",
+        classification,
+        reconciliationRequired: uncertain,
+        cancelled,
+        outputFailed,
+        streams: {
+          steady: size * offers.steady.modelStreams,
+          burst: size * offers.burst.modelStreams,
+        },
+        unmeasured: ["soak", "transition", "authority", "fairness"],
+        ...state,
+        cleanup: structuredClone(cleanup),
+      };
     };
+    const save = (slot: number) => {
+      if (sealed) return;
+      try {
+        publish(plan.out, record());
+      } catch {
+        outputFailed = true;
+        fail(slot, "checkpoint failure");
+      }
+    };
+    try {
+      syncDirectory(dirname(resolve(plan.out)));
+      publish(plan.out, record());
+    } catch {
+      throw new Error("Initial scale400 checkpoint failed");
+    }
+
+    // Racing the interrupt also releases the write timer if a transport never drains.
+    const send = (peer: Peer, value: unknown) =>
+      bounded(Promise.race([peer.write(value), interrupted]), 30000);
+    let saving = Promise.resolve();
+    const observe = (slot: Slot) => {
+      let next = 0;
+      const read = async () => {
+        const frame = await slot.peer.read<{ stage: string; value: Measurement }>();
+        if (sealed) throw new Error("Late frame");
+        if (!frame || next >= sequence.length || frame.stage !== sequence[next++])
+          return fail(slot.index, "barrier mismatch");
+        slot.stage = frame.stage;
+        if (frame.stage !== "measured") {
+          slot.barriers.push(frame.stage);
+          save(slot.index);
+        } else {
+          if (rows.has(slot.index)) return fail(slot.index, "duplicate slot");
+          rows.set(slot.index, capture(slot.index, frame.value, plan.image));
+          save(slot.index);
+          const state = snapshot();
+          saving = saving.then(async () => {
+            if (!sealed && checkpoint) await checkpoint(structuredClone(state));
+          });
+          await saving.catch(() => {
+            outputFailed = true;
+            fail(slot.index, "checkpoint failure");
+          });
+        }
+        return frame;
+      };
+      // Forward the leader's barrier data only to measureTogether.
+      return {
+        async write(value: unknown) {
+          active();
+          if (slot.stage === "ready") slot.stage = "command";
+          await send(slot.peer, value).catch(() => fail(slot.index, "worker failure"));
+        },
+        async read() {
+          active();
+          if (slot.pending) return fail(slot.index, "concurrent read");
+          slot.pending = read();
+          try {
+            return await slot.pending;
+          } catch {
+            return fail(slot.index, "worker failure");
+          } finally {
+            delete slot.pending;
+          }
+        },
+      } as Peer;
+    };
+    const execute = async () => {
+      for (const host of plan.hosts) {
+        active();
+        const peer = await remoteAgent(host.alias, index === 0);
+        if (slots.some((slot) => slot.peer === peer)) fail(index, "duplicate transport");
+        if (stopping) {
+          const state = cleanup[index];
+          if (state) release(peer, state);
+          return;
+        }
+        slots.push({ index, peer, stage: "bootstrap", barriers: [] });
+        save(index);
+        index++;
+      }
+      let ticket: ServiceTicket | undefined;
+      for (const slot of slots) {
+        active();
+        index = slot.index;
+        slot.stage = "init";
+        await send(slot.peer, {
+          index,
+          count: size,
+          revision: plan.revision,
+          ...(ticket && { ticket }),
+        } satisfies Init);
+        active();
+        const reading = slot.peer.read<Ready>(300000);
+        slot.pending = reading;
+        const ready = await reading.finally(() => {
+          delete slot.pending;
+        });
+        active();
+        if (index === 0) ticket = ready.ticket;
+        if (
+          !validTicket(ticket) ||
+          (index !== 0 && ready.ticket !== undefined) ||
+          ready.identity !== plan.hosts[index]?.identity ||
+          ready.host.referenceClass !== true ||
+          !Number.isSafeInteger(ready.host.cpus) ||
+          !Number.isSafeInteger(ready.host.memoryBytes) ||
+          !referenceClass(ready.host) ||
+          !Number.isFinite(ready.pgRttMs) ||
+          ready.pgRttMs < 0
+        )
+          fail(index, "invalid ready");
+        slot.stage = "ready";
+        save(index);
+      }
+      active();
+      await measureTogether(slots.map(observe), {
+        task: "ramp",
+        members: 400,
+        evidence: "scale400-v1",
+      });
+    };
+    let closing: Promise<void> | undefined;
+    const shutdown = () => {
+      stopping = true;
+      closing ??= closeSlots(slots, cleanup, (state) => {
+        try {
+          publish(plan.out, record());
+        } catch {
+          outputFailed = true;
+          state.errors.push("cleanup checkpoint failed");
+        }
+      });
+      return closing;
+    };
+    try {
+      await Promise.race([execute(), interrupted]);
+    } catch {
+      latch(index, "worker failure");
+    } finally {
+      clearTimeout(timer);
+      await shutdown();
+      sealed = true;
+    }
+    const result = record(true);
+    try {
+      publish(plan.out, result);
+      return result;
+    } catch {
+      outputFailed = true;
+      latch(index, "checkpoint failure");
+      const incomplete = record();
+      try {
+        publish(plan.out, incomplete);
+      } catch {
+        throw new Error("Scale400 checkpoint failed; reconcile independently");
+      }
+      return incomplete;
+    }
   } finally {
-    await owner.shutdown(slots);
-    await saving.catch(() => undefined);
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", cancel);
+    for (const name of signals) process.off(name, cancel);
   }
-  const state = snapshot();
-  const classification =
-    failure || rows.size !== size
-      ? "incomplete"
-      : state.rows.some((r) => r.invalid.length)
-        ? "invalid"
-        : state.rows.some((r) => r.shortages.length)
-          ? "insufficient evidence"
-          : state.rows.some((r) => r.misses.length)
-            ? "observed miss"
-            : "observed within budgets";
-  return {
-    ...state,
-    classification,
-    streams: { steady: size * offers.steady.modelStreams, burst: size * offers.burst.modelStreams },
-  };
 }
