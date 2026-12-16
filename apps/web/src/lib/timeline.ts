@@ -2018,7 +2018,7 @@ export function buildEventTimeline(
             tool.background = { taskId: null };
           if (TASK_TOOLS.has(b.name) && typeof rec.task_id === "string") {
             const description = taskDescriptions.get(rec.task_id);
-            if (description) row.keyArg = description;
+            if (description) row.keyArg = valueText(description);
           }
           group.rows.push(tool);
           calls.set(callKey(e.runId, b.id), {

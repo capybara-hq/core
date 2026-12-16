@@ -313,3 +313,15 @@ it.each(["TaskOutput", "TaskStop"])(
     }
   },
 );
+
+it("bounds a task id recovered from a matching launch without a description", () => {
+  const taskId = `bt_${"x".repeat(INPUT_VALUE_MAX_CHARS)}`;
+  const [, output] = rows(
+    build([
+      call(1, "a", "Bash", { command: "ls", run_in_background: true }),
+      result(2, "a", "Bash", `Started background task ${taskId} now`),
+      call(3, "b", "TaskOutput", { task_id: taskId }),
+    ]),
+  );
+  expect(output?.row.keyArg).toBe(`${taskId.slice(0, INPUT_VALUE_MAX_CHARS)}…`);
+});
