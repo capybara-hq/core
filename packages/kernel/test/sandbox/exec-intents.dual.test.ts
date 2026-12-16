@@ -1,4 +1,9 @@
-import { type DeviceProvider, deviceExecTagTime, type ExecStatus } from "@capybara-hq/plugin-sdk";
+import {
+  type DeviceProvider,
+  deviceExecTagTime,
+  type ExecStatus,
+  FileSystemGoneError,
+} from "@capybara-hq/plugin-sdk";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { Redis } from "ioredis";
 import { sql } from "kysely";
@@ -1523,13 +1528,20 @@ it("network delivery preserves viewer renewal while a duplicate waits for a read
   const { leasesA, leasesB, run } = await deliveryScene();
   await run();
   const viewer = required(await leasesA.streamHold(job.deviceId));
-  const reader = required(await leasesA.tryShared(job.deviceId, 1));
+  const reader = required(await leasesA.tryShared(job.deviceId, 2));
   const waiting = observeContention(leasesB);
   const replay = run();
   try {
     try {
       expect(await Promise.race([waiting.promise.then(() => "waiting"), replay])).toBe("waiting");
       expect(await viewer.renew()).toBe(true);
+      // A second reader would fit. The waiting writer must still block new admissions.
+      const next = await leasesA.tryShared(job.deviceId, 2);
+      await next?.release();
+      expect(next).toBeNull();
+      const nextViewer = await leasesA.streamHold(job.deviceId);
+      await nextViewer?.release();
+      expect(nextViewer).toBeNull();
     } finally {
       await reader.release();
       await replay;
@@ -1649,4 +1661,160 @@ it("network delivery leaves ordinary lifecycle intent invalidation intact", asyn
     await reader.release();
     await viewer.release();
   }
+});
+
+const pendingDestruction = {
+  ...emptyApplied,
+  pending: { mode: "sandbox", network: { kind: "allowlist", hosts: ["api.example.org"] } },
+};
+const afterInactivity = new Date("2100-01-01T00:00:00Z");
+
+it("network delivery clears pending evidence only after the inactivity sweep confirms destruction", async () => {
+  const { build, state, run, destroy, stat, suspend, forDevice } = await deliveryScene();
+  await installEvidence(pendingDestruction, "running");
+  const sweeper = build(a());
+  destroy.mockRejectedValueOnce(Error("unconfirmed destruction"));
+  expect(await sweeper.destroyInactive(afterInactivity)).toBe(0);
+  expect(await state()).toMatchObject({ status: "running", instance_limits: pendingDestruction });
+  expect(await sweeper.destroyInactive(afterInactivity)).toBe(1);
+  const stopped = await state();
+  expect(stopped).toMatchObject({ status: "destroyed", instance_limits: null });
+  expect(destroy).toHaveBeenCalledTimes(2);
+  forDevice.mockReturnValue(undefined);
+  await run();
+  await run();
+  expect(await state()).toEqual(stopped);
+  expect(stat).not.toHaveBeenCalled();
+  expect(suspend).not.toHaveBeenCalled();
+});
+
+it("network delivery refuses to infer destruction from a missing running handle", async () => {
+  const { build, state, destroy } = await deliveryScene();
+  await installEvidence(pendingDestruction, "running");
+  await sql`update capybara.device_instances set handle=null where device_id='device'`.execute(
+    required(pools[0]),
+  );
+  expect(await build(a()).destroyInactive(afterInactivity)).toBe(0);
+  expect(destroy).not.toHaveBeenCalled();
+  expect(await state()).toMatchObject({ status: "running", instance_limits: pendingDestruction });
+});
+
+async function historicalDestruction() {
+  const scene = await deliveryScene();
+  await installEvidence(pendingDestruction, "running");
+  expect(await scene.build(a()).destroyInactive(afterInactivity)).toBe(1);
+  // Reproduce the previous sweep's retained evidence on the actual destroyed generation.
+  await sql`update capybara.device_instances set instance_limits=${JSON.stringify(pendingDestruction)}::jsonb where device_id='device'`.execute(
+    required(pools[0]),
+  );
+  return scene;
+}
+
+it("network delivery drains the lease before clearing historical destroyed pending with exact proof", async () => {
+  const { state, run, build, leasesA, leasesB, forDevice, destroy, suspend, stat } =
+    await historicalDestruction();
+  const before = await state();
+  forDevice.mockReturnValue(undefined);
+  await expect(withOrgScope("org", () => build(b()).reconcileNetwork(closeJob))).rejects.toThrow(
+    "precedes its publication",
+  );
+  expect(await state()).toEqual(before);
+  const old = required(await leasesA.tryExclusive(job.deviceId));
+  const waiting = observeContention(leasesB);
+  const replay = run();
+  try {
+    expect(await Promise.race([waiting.promise.then(() => "waiting"), replay])).toBe("waiting");
+    expect(await state()).toEqual(before);
+  } finally {
+    await old.release();
+    await replay;
+  }
+  const clean = await state();
+  expect(clean).toEqual({ ...before, generation: before.generation + 1, instance_limits: null });
+  await run();
+  expect(await state()).toEqual(clean);
+  expect(destroy).toHaveBeenCalledOnce();
+  expect(suspend).not.toHaveBeenCalled();
+  expect(stat).not.toHaveBeenCalled();
+});
+
+it.each(["missing", "unconfirmed", "other generation", "other provider", "other device"] as const)(
+  "network delivery retains historical destroyed pending with %s proof",
+  async (reason) => {
+    const { state, run, destroy } = await historicalDestruction();
+    const pool = required(pools[0]);
+    if (reason === "missing")
+      await sql`delete from capybara.device_instance_destructions`.execute(pool);
+    else if (reason === "unconfirmed")
+      await sql`update capybara.device_instance_destructions set confirmed=false`.execute(pool);
+    else if (reason === "other generation")
+      await sql`update capybara.device_instance_destructions set instance_generation='2'`.execute(
+        pool,
+      );
+    else if (reason === "other provider")
+      await sql`update capybara.device_instance_destructions set provider='other'`.execute(pool);
+    else
+      await sql`update capybara.device_instance_destructions set device_id='other'`.execute(pool);
+    const before = await state();
+    await expect(run()).rejects.toThrow("Unconfirmed network instance state");
+    expect(await state()).toEqual(before);
+    expect(destroy).toHaveBeenCalledOnce();
+  },
+);
+
+it.each(["none", "creating", "suspended"] as const)(
+  "network delivery never uses previous destruction to settle a %s row with pending work",
+  async (status) => {
+    const { state, run, suspend, destroy } = await historicalDestruction();
+    await sql`update capybara.device_instances set status=${status}, destroyed_at=null,
+      handle=case when ${status}::text='suspended' then handle else null end where device_id='device'`.execute(
+      required(pools[0]),
+    );
+    const before = await state();
+    if (status === "suspended") {
+      await run();
+      expect(suspend).toHaveBeenCalledOnce();
+      expect(await state()).toMatchObject({ status, instance_limits: null });
+    } else {
+      await expect(run()).rejects.toThrow("Unconfirmed network instance state");
+      expect(await state()).toEqual(before);
+      expect(suspend).not.toHaveBeenCalled();
+    }
+    expect(destroy).toHaveBeenCalledOnce();
+  },
+);
+
+it("network delivery does not carry destroyed pending into a failed replacement on lost files", async () => {
+  const { build, state, run, destroy, resume, create } = await deliveryScene();
+  await installEvidence(emptyApplied, "suspended");
+  const first = build(a());
+  readStoredPolicy(first);
+  resume.mockResolvedValueOnce("gone");
+  create.mockRejectedValueOnce(new FileSystemGoneError("lost on rebuild"));
+  await expect(
+    withOrgScope("org", () => first.ensureRunning(ctx, new AbortController().signal)),
+  ).rejects.toMatchObject({ code: "device.files_lost" });
+  expect(destroy).toHaveBeenCalledOnce();
+  const lost = await state();
+  expect(lost).toMatchObject({ status: "none", instance_limits: null });
+  await run();
+  expect(await state()).toEqual(lost);
+});
+
+it("network delivery retains historical destroyed pending on stale publication or lease loss", async () => {
+  const { run, state, leasesB } = await historicalDestruction();
+  const before = await state();
+  const acquire = leasesB.acquireExclusive.bind(leasesB);
+  vi.spyOn(leasesB, "acquireExclusive").mockImplementationOnce(async (...args) => {
+    const lease = await acquire(...args);
+    await lease.release();
+    return lease;
+  });
+  await expect(run()).rejects.toThrow();
+  expect(await state()).toEqual(before);
+  await sql`update capybara.permission_config_publication set fingerprint=repeat('a',64)`.execute(
+    required(pools[0]),
+  );
+  await expect(run()).rejects.toThrow("current permission configuration");
+  expect(await state()).toEqual(before);
 });

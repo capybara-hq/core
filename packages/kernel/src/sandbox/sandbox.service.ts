@@ -1608,6 +1608,45 @@ export class SandboxService {
     );
   }
 
+  /** Older inactivity sweeps kept pending limits on the destroyed row. A previous
+   * incarnation's proof cannot settle a create, a failed rebuild or an uncertain resume. */
+  private async clearDestroyedLimits(
+    job: NetworkApplyJob,
+    row: Row,
+    provider: string | null,
+    lease: SandboxLease,
+  ) {
+    if (!(await lease.renew())) throw new SandboxLockLostError(job.deviceId);
+    await this.withNetworkAuthority(job, async () => {
+      if (lease.signal.aborted) throw new SandboxLockLostError(job.deviceId);
+      if (!provider || provider !== row.provider || !row.handle || !row.destroyed_at)
+        throw new Error("Unconfirmed network instance state");
+      const result = await this.db
+        .updateTable("device_instances")
+        .set({ instance_limits: null, generation: row.generation + 1 })
+        .where("org_id", "=", job.orgId)
+        .where("device_id", "=", job.deviceId)
+        .where("provider", "=", provider)
+        .where("generation", "=", row.generation)
+        .where("created_at", "=", row.created_at)
+        .where("status", "=", "destroyed")
+        .where((eb) =>
+          eb.exists(
+            eb
+              .selectFrom("device_instance_destructions")
+              .select("device_id")
+              .where("device_id", "=", job.deviceId)
+              .where("provider", "=", provider)
+              .where("instance_generation", "=", String(row.created_at.getTime()))
+              .where("confirmed", "=", true),
+          ),
+        )
+        .executeTakeFirstOrThrow();
+      if (result.numUpdatedRows !== 1n) throw new Error("Unconfirmed network instance state");
+      if (lease.signal.aborted) throw new SandboxLockLostError(job.deviceId);
+    });
+  }
+
   /** Both reads run in short authority transactions. Provider I/O is between them.
    * Commit the acknowledgement only while the observed epochs and lease still agree. */
   private async networkSnapshot(
@@ -1718,15 +1757,17 @@ export class SandboxService {
       if (!live) return "not_running";
       // read again under the lease: another holder may have applied, suspended or replaced it
       const row = await this.readRow(use);
-      // An older holder can still resume or rebuild until this lease drains it.
-      // Confirm stopped rows against the publication even when the provider is unloaded.
+      // Check stopped rows under the lease, even when the provider is unloaded.
       if (
         job &&
         (!row ||
-          (["none", "destroyed", "suspended"].includes(row.status) &&
+          row.status === "destroyed" ||
+          ((row.status === "none" || row.status === "suspended") &&
             !hasPendingLimits(row.instance_limits)))
       ) {
-        await this.withNetworkAuthority(job, async () => {});
+        if (row?.status === "destroyed" && hasPendingLimits(row.instance_limits))
+          await this.clearDestroyedLimits(job, row, live.provider, lease);
+        else await this.withNetworkAuthority(job, async () => {});
         if (!(await lease.renew())) throw new SandboxLockLostError(env);
         return "not_running";
       }
@@ -3546,6 +3587,15 @@ export class SandboxService {
     }
     if (!(await held.renew())) throw new SandboxLockLostError(id);
     await this.recordDestruction(row, p);
+    // The replacement can fail before publishing a new handle. Do not carry the
+    // destroyed cloud instance's pending request into creating or a lost filesystem.
+    if (row.provider === p.plugin && !servesDialIn(p) && !p.impl.declarations.owner)
+      await this.fenced(held, id, fence, {
+        status: "destroyed",
+        destroyed_at: sql<Date>`now()`,
+        running_since: null,
+        instance_limits: null,
+      });
   }
 
   private async createSettled(
@@ -4013,6 +4063,10 @@ export class SandboxService {
     mode: "instance" | "device",
   ): Promise<void> {
     const id = row.device_id;
+    // Only an interrupted create can be destroyed by name. A missing handle on
+    // a running or suspended row cannot count as a successful provider response.
+    if (mode === "instance" && !row.handle && row.status !== "creating")
+      throw new Error("Cannot confirm destruction without the instance handle");
     const fence = { gen: row.generation };
     // the fenced increment first, so the token the provider calls carry is this holder's own
     // (strictly higher than any earlier holder's, device update fencing design §3.2)
@@ -4026,6 +4080,7 @@ export class SandboxService {
         status: "destroyed",
         destroyed_at: sql<Date>`now()`,
         running_since: null,
+        instance_limits: null,
         sweep_failed_at: null,
         ...prev,
       });
