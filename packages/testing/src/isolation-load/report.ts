@@ -12,8 +12,10 @@ import type { DriverResult, HeavyRateStats, Phase, Sample } from "./driver.js";
 import type { ServiceDescription } from "./host.js";
 import {
   type BucketSummary,
+  type CallbackCoverage,
   type HostMetricsReport,
   hostMetricsReport,
+  type ModelPoolArm,
   principalDeferrals,
   type WindowBoundaries,
 } from "./host-metrics.js";
@@ -210,6 +212,9 @@ export interface IsolationLoadReport {
    * the burst window. The step passes only when both hold.
    */
   windows?: { steady: BudgetResult[]; burst: BudgetResult[] };
+  modelPoolWindows?: Partial<
+    Record<ArmKind, ModelPoolArm & { callbackCoverage?: CallbackCoverage }>
+  >;
   /** Callback counter deltas from the same boundaries as the two budget windows. */
   callbackWindows?: Record<"steady" | "burst", Record<string, number> | null>;
   /** The PostgreSQL and Redis versions and limits the run used (capacity spec §8). */

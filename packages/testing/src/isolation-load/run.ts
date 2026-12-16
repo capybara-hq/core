@@ -17,8 +17,14 @@ import {
   referenceHostProblem,
 } from "./environment.js";
 import { describeServices } from "./host.js";
-import { type MetricPoint, observedServingClasses } from "./host-metrics.js";
-import { type Infra, startInfra, upstreamUrls } from "./infra.js";
+import {
+  callbackCoverage,
+  type MetricPoint,
+  observedServingClasses,
+  type PoolCut,
+  reduceModelPool,
+} from "./host-metrics.js";
+import { type Infra, startInfra, upstreamUrls, WORKLOADS } from "./infra.js";
 import { joinMcpTraffic, type McpTraffic } from "./member-stages.js";
 import { startMonitor } from "./monitor.js";
 import { type Phase, type ProcessReport, processMeter } from "./process-metrics.js";
@@ -148,6 +154,7 @@ export interface RunOptions {
     members: number;
     heavyPrincipals: number;
     schedule: StepSchedule;
+    observeModelPool?: boolean;
     /** Cold-grant samples a window needs before its cold p99 is judged (else no data). */
     minColdSamples?: number;
   };
@@ -343,6 +350,10 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
   if (disconnected?.aborted) cancel();
   const services = await describeServices(infra.pgAdminUrl, infra.redisUrl);
   const arms: Partial<Record<ArmKind, ArmReport>> = {};
+  const modelPoolWindows: IsolationLoadReport["modelPoolWindows"] =
+    options.step?.observeModelPool && options.step.members === 500 && options.step.schedule.burst
+      ? {}
+      : undefined;
   // A ramp step judges the steady and the burst window separately (plan 2.7a).
   const windowArms: Partial<Record<ArmKind, { steady: ArmReport; burst: ArmReport }>> = {};
   let revocation: RevocationResult = {
@@ -398,7 +409,8 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
         let transition: Promise<void> | undefined;
         // One cumulative read at each transition. The middle read closes steady
         // and opens burst, so even a start between periodic ticks is counted once.
-        const boundaries: MetricPoint[][] = [];
+        const expected = modelPoolWindows && arm.replicas.map(({ index }) => index);
+        const boundaries: Array<PoolCut & { points: MetricPoint[] }> = [];
         const onPhase = async (phase: Phase | null) => {
           if (phase === "steady-a" && options.scale) {
             await options.scale.sync(`steady-${kind}`);
@@ -408,8 +420,14 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
             }
           }
           if (phase === "steady-b" && transition) await transition;
-          if (kind === "isolated" && options.step?.schedule.burst && phase !== "warmup") {
-            boundaries.push(await arm.metrics());
+          if (
+            (kind === "isolated" || expected) &&
+            options.step?.schedule.burst &&
+            phase !== "warmup"
+          ) {
+            const before = expected ? performance.now() : 0;
+            const points = await arm.metrics();
+            boundaries.push({ points, elapsedMs: expected ? performance.now() - before : 0 });
           }
           const local = meter.transition(phase);
           if (local) driver.phases.push(local);
@@ -539,9 +557,20 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
           // Each window's own time bounds, so its host metrics (rejections, cold waits, lane
           // starts) are that window's, not the whole step's (2.7a review L1).
           const burstAt = driven.heavyStartedAt ?? driven.window.end;
-          const [start, shared, end] = boundaries;
-          if (kind === "isolated" && (!start || !shared || !end))
-            throw new Error("Missing ramp metric boundary");
+          const [a, b, c] = boundaries;
+          if (kind === "isolated" || expected) {
+            if (!a || !b || !c) throw new Error("Missing ramp metric boundary");
+            if (modelPoolWindows && expected) {
+              const cuts = [a, b, c] as const;
+              modelPoolWindows[kind] = {
+                ...reduceModelPool(expected, cuts),
+                ...(kind === "isolated" && {
+                  callbackCoverage: callbackCoverage(expected, cuts, WORKLOADS.model.plugin),
+                }),
+              };
+            }
+          }
+          const [start, shared, end] = boundaries.map(({ points }) => points);
           windowArms[kind] = {
             steady: armReport(
               kind,
@@ -685,6 +714,7 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
       ...(fairnessChecks && { fairnessChecks }),
       ...(overhead && { overhead }),
       revocation,
+      ...(modelPoolWindows && { modelPoolWindows }),
       ...(windows && {
         windows,
         callbackWindows: {
