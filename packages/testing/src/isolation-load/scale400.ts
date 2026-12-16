@@ -22,9 +22,10 @@ import {
   stepMisses,
 } from "./report.js";
 import { COLD_P99_MIN_SAMPLES } from "./run.js";
-import { checkout } from "./scale.js";
-import { aliases } from "./scale-agent.js";
-import { rejectExternalServices } from "./scale-services.js";
+import { checkout, type Init, measureTogether, type Ready } from "./scale.js";
+import { aliases, type Peer, remoteAgent, scalePorts } from "./scale-agent.js";
+import { rejectExternalServices, type ServiceTicket } from "./scale-services.js";
+import type { Measurement } from "./scale-worker.js";
 
 // Supplied by the independent reservation, never derived from the evidence files.
 export interface Scale400Reservation {
@@ -534,5 +535,453 @@ export async function prepareScale400(
     manifestSha256: reservation.manifestSha256,
     baseline,
     control: single,
+  };
+}
+
+const phases = ["steady", "burst"] as const;
+const kinds = ["control", "isolated"] as const;
+const offers = mixLoad(400, "reference");
+type Window = NonNullable<Measurement["evidence"]>["control"]["steady"];
+type Phase = (typeof phases)[number];
+
+function count(n: number) {
+  requireEvidence(Number.isSafeInteger(n) && n >= 0, "count");
+  return n;
+}
+function metric(n: number) {
+  requireEvidence(Number.isFinite(n) && n >= 0, "metric");
+  return n;
+}
+
+function checkedWindow(w: Window, phase: Phase) {
+  same(w.offered, offers[phase], "offer");
+  requireEvidence(metric(w.durationMs) > 0, "duration");
+  const workload = ({ calls, failures, warm }: Window["workloads"]["model"]) => {
+    requireEvidence(count(failures) + count(warm) <= count(calls), "calls");
+    return { calls, failures, warm };
+  };
+  const connector = { ...workload(w.workloads.connector), cold: count(w.workloads.connector.cold) };
+  const model = workload(w.workloads.model);
+  const channel = workload(w.workloads.channel);
+  requireEvidence(
+    connector.warm &&
+      connector.cold &&
+      model.warm &&
+      connector.cold + connector.warm + connector.failures <= connector.calls,
+    "observations",
+  );
+  const { firstDelta, rateCount, meanRate } = w.model;
+  requireEvidence(
+    firstDelta === model.warm &&
+      rateCount === model.warm &&
+      meanRate !== null &&
+      metric(meanRate) > 0,
+    "model",
+  );
+  const { digest: hash, scheduled, issued, accepted, completed, eventual, failed } = w.channel;
+  requireEvidence(
+    digest(hash) &&
+      scheduled === issued &&
+      issued === channel.calls &&
+      failed === channel.failures &&
+      count(eventual) + failed === issued &&
+      count(accepted) <= issued &&
+      count(completed) > 0 &&
+      completed <= accepted &&
+      completed <= eventual &&
+      channel.warm <= completed,
+    "delivery",
+  );
+  return {
+    offered: { ...offers[phase] },
+    durationMs: w.durationMs,
+    fenced: count(w.fenced),
+    workloads: { connector, model, channel },
+    model: { firstDelta, rateCount, meanRate },
+    channel: { digest: hash, scheduled, issued, accepted, completed, eventual, failed },
+  };
+}
+
+function checkedArm(row: Measurement, kind: (typeof kinds)[number]) {
+  const source = row.evidence?.[kind];
+  requireEvidence(source, "arm");
+  const windows = {
+    steady: checkedWindow(source.steady, "steady"),
+    burst: checkedWindow(source.burst, "burst"),
+  };
+  let total = 0,
+    failed = 0,
+    fenced = 0,
+    successes = 0,
+    possibleColdFailures = 0;
+  for (const w of Object.values(windows)) {
+    const { connector, model, channel } = w.workloads;
+    const failures = connector.failures + model.failures + channel.failures;
+    // Late channel successes may be fenced. Completed calls outside warm must be fenced.
+    const fencedConnectors = connector.calls - connector.failures - connector.warm - connector.cold;
+    const fencedModels = model.calls - model.failures - model.warm;
+    const required = fencedConnectors + fencedModels + (w.channel.completed - channel.warm);
+    const extra = w.fenced - required;
+    requireEvidence(
+      extra >= 0 && extra <= failures + w.channel.eventual - w.channel.completed,
+      "fenced",
+    );
+    possibleColdFailures += Math.min(
+      connector.failures,
+      failures + w.channel.eventual - w.channel.completed - extra,
+    );
+    total += connector.calls + model.calls + channel.calls;
+    failed += failures;
+    fenced += w.fenced;
+    successes += connector.cold;
+  }
+  const cold = count(row[kind].cold);
+  requireEvidence(cold >= successes && cold <= successes + possibleColdFailures, "cold attempts");
+  const samples = { total: count(total), failed, ok: total - failed, fenced, cold };
+  same(row[kind], samples, "arm totals");
+  return { windows, samples };
+}
+
+function isFloor(row: BudgetResult) {
+  return (
+    row.id === "cold-p99" &&
+    row.value === null &&
+    row.nullPolicy === "cold-sample-floor" &&
+    row.status === "MISS"
+  );
+}
+
+function checkedBudgets(rows: BudgetResult[], control: Window, isolated: Window) {
+  requireEvidence(Array.isArray(rows), "budgets");
+  const applicable = rows.filter((b) => Object.hasOwn(thresholds, b.id));
+  same(applicable.map((b) => b.id).sort(), Object.keys(thresholds).sort(), "coverage");
+  for (const b of applicable) {
+    requireEvidence(b.status === "PASS" || b.status === "MISS", "comparison");
+    if (b.id === "cold-p99") {
+      same(isFloor(b), isolated.workloads.connector.cold < COLD_P99_MIN_SAMPLES, "floor");
+      if (isFloor(b)) continue;
+    }
+    if (b.value === null) {
+      requireEvidence(
+        b.id.startsWith("lane-start-") && b.status === "PASS" && b.nullPolicy === "no-lane-start",
+        "null",
+      );
+    }
+    if (b.id === "model-throughput") {
+      const baseline = control.model.meanRate;
+      requireEvidence(baseline && isolated.model.meanRate, "rates");
+      same(b.value, (baseline - isolated.model.meanRate) / baseline, "throughput");
+    }
+  }
+  compareWindow(applicable);
+  return applicable.map(({ id, status, value, nullPolicy }) => ({
+    id,
+    status,
+    value,
+    ...(nullPolicy && { nullPolicy }),
+  }));
+}
+
+function checkedResources(row: Measurement, slot: number) {
+  const usage = (kind: (typeof kinds)[number]) => {
+    const { kernel, processes } = row.usage[kind];
+    return {
+      kernel: {
+        cpuCores: metric(kernel.cpuCores),
+        rssPeakBytes: count(kernel.rssPeakBytes),
+        rssMeanBytes: metric(kernel.rssMeanBytes),
+      },
+      processes: processes?.map(({ role, phases }) => {
+        requireEvidence(["driver", "upstream", "heavy-upstream"].includes(role), "process");
+        return {
+          role,
+          phases: phases.map(({ phase, cpuCores, rssPeakBytes }) => {
+            requireEvidence(["warmup", "steady-a", "steady-b"].includes(phase), "phase");
+            return { phase, cpuCores: metric(cpuCores), rssPeakBytes: count(rssPeakBytes) };
+          }),
+        };
+      }),
+    };
+  };
+  const service = ({ cpuNs, memoryBytes }: { cpuNs: number; memoryBytes: number }) => ({
+    cpuNs: count(cpuNs),
+    memoryBytes: count(memoryBytes),
+  });
+  const { unavailable, samples } = row.hostResources;
+  requireEvidence(Array.isArray(samples) && samples.length >= 2, "resources");
+  return {
+    usage: { control: usage("control"), isolated: usage("isolated") },
+    hostResources: {
+      unavailable: count(unavailable),
+      samples: samples.map((sample) => {
+        const { elapsedMs, busyPercent, nonFreeBytes } = sample;
+        requireEvidence(busyPercent === null || metric(busyPercent) <= 100, "cpu");
+        const host = {
+          elapsedMs: metric(elapsedMs),
+          busyPercent,
+          nonFreeBytes: count(nonFreeBytes),
+        };
+        if (slot !== 0) {
+          requireEvidence(!("postgres" in sample || "valkey" in sample), "service host");
+          return host;
+        }
+        requireEvidence("postgres" in sample && "valkey" in sample, "services");
+        return { ...host, postgres: service(sample.postgres), valkey: service(sample.valkey) };
+      }),
+    },
+  };
+}
+
+function capture(slot: number, row: Measurement, image: string) {
+  const invalid: string[] = [],
+    warnings: string[] = [],
+    shortages: Phase[] = [],
+    misses: string[] = [];
+  const summary = { slot, invalid, warnings, shortages, misses };
+  try {
+    requireEvidence(
+      row.members === 400 && row.image === image && row.evidence?.version === "scale400-v1",
+      "measurement",
+    );
+    const control = checkedArm(row, "control"),
+      isolated = checkedArm(row, "isolated");
+    if (control.samples.failed) invalid.push("control failure");
+    const windows: Partial<Record<Phase, ReturnType<typeof checkedBudgets>>> = {};
+    for (const phase of phases) {
+      const a = control.windows[phase],
+        b = isolated.windows[phase];
+      if (a.channel.digest !== b.channel.digest || a.channel.scheduled !== b.channel.scheduled)
+        invalid.push(`${phase} schedule`);
+      for (const kind of kinds) {
+        const w = kind === "control" ? a : b;
+        if (w.workloads.connector.warm < 20) warnings.push(`${kind} ${phase} few warm samples`);
+      }
+      const shortage = b.workloads.connector.cold < COLD_P99_MIN_SAMPLES;
+      if (shortage) shortages.push(phase);
+      try {
+        const budgets = checkedBudgets(row.windows[phase], a, b);
+        windows[phase] = budgets;
+        for (const budget of budgets)
+          if (budget.status === "MISS") misses.push(`${budget.id} (${phase})`);
+      } catch {
+        invalid.push(`${phase} comparison`);
+        // A separate invalid comparison cannot erase the worker's cold-sample MISS.
+        const rows = row.windows?.[phase];
+        const cold = Array.isArray(rows) ? rows.filter((r) => r?.id === "cold-p99") : [];
+        if (shortage && cold.length === 1 && cold[0] && isFloor(cold[0]))
+          misses.push(`cold-p99 (${phase})`);
+      }
+    }
+    const { steady, burst } = isolated.windows;
+    const modelFailures = steady.workloads.model.failures + burst.workloads.model.failures;
+    const modelCalls = steady.workloads.model.calls + burst.workloads.model.calls;
+    const channelFailures = steady.channel.failed + burst.channel.failed;
+    const channelCalls = steady.channel.issued + burst.channel.issued;
+    requireEvidence(Array.isArray(row.misses), "misses");
+    const first = row.misses[0];
+    const backlog = ["steady-a", "steady-b"].some(
+      (phase) => first === `overloaded: ${ISOLATED_CHANNEL_BACKLOG} (${phase})`,
+    );
+    const overload = modelFailures
+      ? `overloaded: ${ISOLATED_MODEL_FAILURE} (${modelFailures} of ${modelCalls} steady calls failed)`
+      : backlog
+        ? first
+        : channelFailures
+          ? `overloaded: the isolated arm failed ${channelFailures} of ${channelCalls} channel deliveries`
+          : undefined;
+    const expected = overload ? [overload] : [...misses];
+    if (overload) misses.push("overload");
+    if (isolated.samples.failed || control.samples.failed) {
+      expected.push("failed calls");
+      misses.push("failed calls");
+    }
+    if (!isDeepStrictEqual(row.misses, expected)) invalid.push("stock misses");
+    return {
+      ...summary,
+      members: 400,
+      windows,
+      control: control.samples,
+      isolated: isolated.samples,
+      evidence: { version: "scale400-v1", control: control.windows, isolated: isolated.windows },
+      ...checkedResources(row, slot),
+    };
+  } catch {
+    invalid.push("invalid measurement");
+    return summary;
+  }
+}
+
+type Row = ReturnType<typeof capture>;
+interface Slot {
+  index: number;
+  peer: Peer;
+  stage: string;
+  barriers: string[];
+  pending?: Promise<unknown>;
+}
+export interface Scale400Snapshot {
+  rows: Row[];
+  stages: { slot: number; stage: string; barriers: string[] }[];
+  failure?: { slot: number; stage: string; reason: string };
+}
+const sequence = [
+  ...kinds.flatMap((kind) => [
+    "database",
+    "orgs",
+    `ready-${kind}`,
+    `steady-${kind}`,
+    `drained-${kind}`,
+    "workers-closed",
+  ]),
+  "measured",
+];
+
+function validTicket(ticket: ServiceTicket | undefined): ticket is ServiceTicket {
+  return (
+    !!ticket &&
+    Object.keys(ticket).length === 6 &&
+    ticket.pgPort === scalePorts.postgres &&
+    ticket.redisPort === scalePorts.valkey &&
+    digest(ticket.nonce) &&
+    digest(ticket.password) &&
+    digest(ticket.redisPassword) &&
+    typeof ticket.ca === "string" &&
+    !!ticket.ca.trim()
+  );
+}
+
+// The lifecycle owner supplies serialized storage and teardown. No CLI or formal scale path.
+export async function measureScale400(
+  argv: string[],
+  reservation: Scale400Reservation,
+  options: Parameters<typeof prepareScale400>[2],
+  owner: {
+    checkpoint: (snapshot: Scale400Snapshot) => Promise<void>;
+    shutdown: (slots: Slot[]) => Promise<void>;
+  },
+) {
+  const plan = await prepareScale400(argv, reservation, options);
+  const slots: Slot[] = [];
+  const rows = new Map<number, Row>();
+  const size = plan.hosts.length;
+  let failure: Scale400Snapshot["failure"];
+  const fail = (index: number, reason: string) => {
+    failure ??= { slot: index, stage: slots[index]?.stage ?? "bootstrap", reason };
+    throw new Error("Incomplete scale400 measurement");
+  };
+  const snapshot = (): Scale400Snapshot => ({
+    rows: [...rows.values()].sort((a, b) => a.slot - b.slot),
+    stages: slots.map(({ index, stage, barriers }) => ({
+      slot: index,
+      stage,
+      barriers: [...barriers],
+    })),
+    ...(failure && { failure }),
+  });
+  let saving = Promise.resolve();
+  const observe = (slot: Slot) => {
+    let next = 0;
+    const read = async () => {
+      const frame = await slot.peer.read<{ stage: string; value: Measurement }>();
+      if (!frame || next >= sequence.length || frame.stage !== sequence[next++])
+        return fail(slot.index, "barrier mismatch");
+      slot.stage = frame.stage;
+      if (frame.stage !== "measured") slot.barriers.push(frame.stage);
+      else {
+        if (rows.has(slot.index)) return fail(slot.index, "duplicate slot");
+        rows.set(slot.index, capture(slot.index, frame.value, plan.image));
+        const state = snapshot();
+        saving = saving.then(() => owner.checkpoint(state));
+        await saving.catch(() => fail(slot.index, "checkpoint failure"));
+      }
+      return frame;
+    };
+    // measureTogether needs only read/write. Forward the leader's barrier payload unchanged.
+    return {
+      async write(value: unknown) {
+        if (slot.stage === "ready") slot.stage = "command";
+        await slot.peer.write(value).catch(() => fail(slot.index, "worker failure"));
+      },
+      async read() {
+        if (slot.pending) return fail(slot.index, "concurrent read");
+        slot.pending = read();
+        try {
+          return await slot.pending;
+        } catch {
+          return fail(slot.index, "worker failure");
+        } finally {
+          delete slot.pending;
+        }
+      },
+    } as Peer;
+  };
+  let index = 0;
+  try {
+    for (const host of plan.hosts) {
+      const peer = await remoteAgent(host.alias, index === 0);
+      if (slots.some((slot) => slot.peer === peer)) fail(index, "duplicate transport");
+      slots.push({ index, peer, stage: "bootstrap", barriers: [] });
+      index++;
+    }
+    let ticket: ServiceTicket | undefined;
+    for (const slot of slots) {
+      index = slot.index;
+      slot.stage = "init";
+      await slot.peer.write({
+        index,
+        count: size,
+        revision: plan.revision,
+        ...(ticket && { ticket }),
+      } satisfies Init);
+      const reading = slot.peer.read<Ready>(300000);
+      slot.pending = reading;
+      const ready = await reading.finally(() => {
+        delete slot.pending;
+      });
+      if (index === 0) ticket = ready.ticket;
+      if (
+        !validTicket(ticket) ||
+        (index !== 0 && ready.ticket !== undefined) ||
+        ready.identity !== plan.hosts[index]?.identity ||
+        ready.host.referenceClass !== true ||
+        !Number.isSafeInteger(ready.host.cpus) ||
+        !Number.isSafeInteger(ready.host.memoryBytes) ||
+        !referenceClass(ready.host) ||
+        !Number.isFinite(ready.pgRttMs) ||
+        ready.pgRttMs < 0
+      )
+        fail(index, "invalid ready");
+      slot.stage = "ready";
+    }
+    await measureTogether(slots.map(observe), {
+      task: "ramp",
+      members: 400,
+      evidence: "scale400-v1",
+    });
+  } catch {
+    failure ??= {
+      slot: index,
+      stage: slots[index]?.stage ?? "bootstrap",
+      reason: "worker failure",
+    };
+  } finally {
+    await owner.shutdown(slots);
+    await saving.catch(() => undefined);
+  }
+  const state = snapshot();
+  const classification =
+    failure || rows.size !== size
+      ? "incomplete"
+      : state.rows.some((r) => r.invalid.length)
+        ? "invalid"
+        : state.rows.some((r) => r.shortages.length)
+          ? "insufficient evidence"
+          : state.rows.some((r) => r.misses.length)
+            ? "observed miss"
+            : "observed within budgets";
+  return {
+    ...state,
+    classification,
+    streams: { steady: size * offers.steady.modelStreams, burst: size * offers.burst.modelStreams },
   };
 }

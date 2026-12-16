@@ -21,7 +21,9 @@ import { DEFAULT_RAMP, stepMembers } from "../src/isolation-load/ramp.js";
 import {
   armReport,
   type BudgetResult,
+  brokenReason,
   evaluateBudgets,
+  type IsolationLoadReport,
   stepMisses,
 } from "../src/isolation-load/report.js";
 import * as load from "../src/isolation-load/run.js";
@@ -55,7 +57,11 @@ import {
   scaleWorker,
   transitionEvidence,
 } from "../src/isolation-load/scale-worker.js";
-import { prepareScale400 } from "../src/isolation-load/scale400.js";
+import {
+  measureScale400,
+  prepareScale400,
+  type Scale400Snapshot,
+} from "../src/isolation-load/scale400.js";
 
 // The worker normally reads a Linux host identity. Keep its serialization test portable.
 vi.mock("node:fs/promises", async (importOriginal) => {
@@ -623,7 +629,7 @@ function fixture(mode: Parameters<typeof series>[0] = "baseline", size = 2) {
   });
   const create = vi.fn(async (_path: string) => {});
   const canonical = vi.fn(async (dir: string) => dir);
-  async function run(
+  function input(
     change?: (manifest: {
       clean: boolean;
       revision: string;
@@ -646,13 +652,16 @@ function fixture(mode: Parameters<typeof series>[0] = "baseline", size = 2) {
     change?.(manifest);
     const manifestSha256 = put("base/scale400-manifest.json", manifest);
     tamper?.(files);
-    return prepareScale400(
+    return [
       argv,
       { manifestSha256, revision, clean: true },
       { env, read, create, canonical, localBuild: () => ({ revision, clean: true }) },
-    );
+    ] as const;
   }
-  return { baseline, control, argv, env, run, read, create, canonical };
+  async function run(...args: Parameters<typeof input>) {
+    return prepareScale400(...input(...args));
+  }
+  return { baseline, control, argv, env, run, read, create, canonical, input };
 }
 
 describe("scale400 admission", () => {
@@ -1441,4 +1450,449 @@ describe("scale400 worker protocol", () => {
       await workerFrames([marked], { fault });
     },
   );
+});
+
+const stages400 = [
+  "database",
+  "orgs",
+  "ready-control",
+  "steady-control",
+  "drained-control",
+  "workers-closed",
+  "database",
+  "orgs",
+  "ready-isolated",
+  "steady-isolated",
+  "drained-isolated",
+  "workers-closed",
+  "measured",
+];
+const fakeTicket = {
+  pgPort: 29451,
+  redisPort: 29452,
+  password: "d".repeat(64),
+  redisPassword: "e".repeat(64),
+  nonce: "f".repeat(64),
+  ca: "fixture-ca",
+};
+function pairRow(index: number) {
+  const report = referenceReport(400, "step");
+  const evidence = projected().evidence;
+  const offers = mixLoad(400, "reference");
+  for (const arm of ["control", "isolated"] as const) {
+    for (const phase of ["steady", "burst"] as const) {
+      const w = evidence[arm][phase];
+      w.offered = offers[phase];
+      w.workloads.connector = { calls: 101, failures: 0, cold: 100, warm: 1 };
+      w.workloads.model = { calls: 1, failures: 0, warm: 1 };
+      w.fenced = 0;
+      w.channel.digest = (phase === "steady" ? "a" : "b").repeat(64);
+    }
+  }
+  const totals = { total: 208, ok: 208, failed: 0, cold: 200, fenced: 0 };
+  const usage = { kernel: { cpuCores: 1, rssPeakBytes: 100, rssMeanBytes: 50 }, processes: [] };
+  return {
+    members: 400,
+    image: "image",
+    evidence,
+    windows: present(report.windows),
+    misses: [] as string[],
+    control: { ...totals },
+    isolated: { ...totals },
+    usage: { control: usage, isolated: usage },
+    hostResources: { samples: resourceSamples(index === 0), unavailable: 1 },
+    sustainable: { members: 400, secret: "private" },
+  };
+}
+type PairRow = ReturnType<typeof pairRow>;
+function floor(row: PairRow) {
+  const { steady, burst } = row.evidence.isolated;
+  steady.workloads.connector.calls++;
+  steady.workloads.connector.cold++;
+  burst.workloads.connector.calls--;
+  burst.workloads.connector.cold--;
+  Object.assign(present(row.windows.burst.find((b) => b.id === "cold-p99")), {
+    status: "MISS",
+    value: null,
+    nullPolicy: "cold-sample-floor",
+  });
+  row.misses.push("cold-p99 (burst)");
+}
+
+function pair(size = 2) {
+  const f = fixture("baseline", size);
+  const events: string[] = [];
+  const snapshots: Scale400Snapshot[] = [];
+  const peers = Array.from({ length: size }, (_, i) => {
+    const writes: unknown[] = [];
+    const row = pairRow(i);
+    const ready = {
+      identity: "abc".charAt(i).repeat(64),
+      host: { ...machine, referenceClass: true },
+      pgRttMs: 0,
+      ...(i === 0 && { ticket: { ...fakeTicket } }),
+    };
+    const stages = [...stages400];
+    const beforeRow = vi.fn(async () => {});
+    let reading = false;
+    const peer = new agent.Peer(new PassThrough(), new PassThrough(), () => {});
+    peer.write = async (value) => {
+      events.push("write");
+      writes.push(value);
+    };
+    peer.read = async <T>() => {
+      if (reading) throw new Error("Concurrent read");
+      reading = true;
+      try {
+        if (writes.length === 1) return ready as T;
+        const stage = stages.shift();
+        if (stage === "measured") await beforeRow();
+        return { stage, value: stage === "measured" ? row : "private" } as T;
+      } finally {
+        reading = false;
+      }
+    };
+    return { peer, ready, row, stages, writes, beforeRow };
+  });
+  const checkpoint = vi.fn(async (snapshot: Scale400Snapshot) => {
+    snapshots.push(structuredClone(snapshot));
+  });
+  const bootstrap = vi.fn(async (alias: string, owner: boolean) => {
+    events.push(alias + (owner ? "*" : ""));
+    return present(peers["ABC".indexOf(alias)]).peer;
+  });
+  const run = async () => {
+    const spy = vi.spyOn(agent, "remoteAgent").mockImplementation(bootstrap);
+    try {
+      return await measureScale400(...f.input(), {
+        checkpoint,
+        shutdown: async (slots) => {
+          for (const slot of slots) slot.peer.close();
+        },
+      });
+    } finally {
+      spy.mockRestore();
+    }
+  };
+  return {
+    f,
+    peers,
+    events,
+    snapshots,
+    bootstrap,
+    checkpoint,
+    run,
+    first: present(peers[0]),
+    second: present(peers[1]),
+  };
+}
+
+describe("scale400 synchronized pair", () => {
+  it.each([2, 3])("observes a single reference pair on %i hosts", async (size) => {
+    const p = pair(size);
+    const result = await p.run();
+    expect(p.events.slice(0, size)).toEqual(["A*", "B", "C"].slice(0, size));
+    expect(p.bootstrap).toHaveBeenCalledTimes(size);
+    for (const [index, peer] of p.peers.entries()) {
+      expect(peer.writes).toEqual([
+        { index, count: size, revision, ...(index && { ticket: fakeTicket }) },
+        marked,
+        ...stages400.slice(0, -1).map((stage) => ({ stage, value: "private" })),
+      ]);
+    }
+    expect(result).toMatchObject({
+      classification: "observed within budgets",
+      streams: { steady: size * 8, burst: size * 12 },
+    });
+    expect(result.stages.map((s) => s.barriers)).toEqual(p.peers.map(() => stages400.slice(0, -1)));
+    expect(result.rows.map((r) => r.slot)).toEqual(Array.from({ length: size }, (_, i) => i));
+    expect(result.rows[0]).toMatchObject({
+      evidence: {
+        control: {
+          steady: { offered: { modelStreams: 8 } },
+          burst: { offered: { modelStreams: 12 } },
+        },
+      },
+      hostResources: { unavailable: 1 },
+    });
+    expect(result.rows[0]?.warnings.length).toBeGreaterThan(0);
+    expect(JSON.stringify([result, p.snapshots])).not.toMatch(/private|sustainable|fixture-ca/);
+  });
+
+  it.each(["EEXIST", "bad input"])("never bootstraps after %s", async (failure) => {
+    const p = pair();
+    if (failure === "EEXIST")
+      p.f.create.mockRejectedValueOnce(Object.assign(new Error(), { code: failure }));
+    else p.f.argv.push("--extra", "1");
+    if (failure === "EEXIST") await expect(p.run()).rejects.toMatchObject({ code: failure });
+    else await expect(p.run()).rejects.toThrow(/arguments/);
+    expect(p.f.create).toHaveBeenCalledTimes(failure === "EEXIST" ? 1 : 0);
+    expect(p.bootstrap).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    "identity",
+    "duplicate",
+    "class",
+    "hardware",
+    "negative",
+    "NaN",
+    "ticket",
+    "port",
+    "secondary ticket",
+  ])("rejects bad Ready %s before command", async (fault) => {
+    const p = pair();
+    const a = p.first.ready,
+      b = p.second.ready;
+    if (fault === "identity") a.identity = "c".repeat(64);
+    if (fault === "duplicate") b.identity = a.identity;
+    if (fault === "class") b.host.referenceClass = false;
+    if (fault === "hardware") b.host.cpus = 8;
+    if (fault === "negative") b.pgRttMs = -1;
+    if (fault === "NaN") b.pgRttMs = NaN;
+    if (fault === "ticket") delete a.ticket;
+    if (fault === "port") present(a.ticket).pgPort++;
+    if (fault === "secondary ticket") b.ticket = fakeTicket;
+    expect((await p.run()).classification).toBe("incomplete");
+    expect(p.peers.every((peer) => peer.writes.length <= 1)).toBe(true);
+  });
+
+  it("refuses a duplicate transport before Init", async () => {
+    const p = pair();
+    p.bootstrap.mockResolvedValue(p.first.peer);
+    expect((await p.run()).classification).toBe("incomplete");
+    expect(p.first.writes).toHaveLength(0);
+  });
+
+  it("binds rows to their transport even when the last slot arrives first", async () => {
+    const p = pair();
+    let release!: () => void;
+    const arrived = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    p.first.beforeRow.mockImplementation(() => arrived);
+    p.checkpoint.mockImplementation(async (state) => {
+      if (state.rows[0]?.slot === 1) release();
+    });
+    floor(p.second.row);
+    const result = await p.run();
+    expect(result.rows.map((r) => [r.slot, r.shortages])).toEqual([
+      [0, []],
+      [1, ["burst"]],
+    ]);
+  });
+
+  it.each(["unilateral", "omit", "repeat", "reorder", "early"])(
+    "rejects %s barrier drift",
+    async (fault) => {
+      const p = pair();
+      for (const { stages } of fault === "unilateral" ? [p.second] : p.peers) {
+        if (fault === "early") stages.splice(0, 12);
+        else if (fault === "repeat") stages.splice(8, 0, "orgs");
+        else if (fault === "reorder") stages.splice(2, 2, "steady-control", "ready-control");
+        else stages.splice(5, 1);
+      }
+      expect(await p.run()).toMatchObject({ classification: "incomplete", rows: [] });
+    },
+  );
+
+  it("serializes simultaneous measured checkpoints without losing a row", async () => {
+    const p = pair(3);
+    let active = 0;
+    const sizes: number[] = [];
+    p.checkpoint.mockImplementation(async (snapshot) => {
+      expect(++active).toBe(1);
+      await Promise.resolve();
+      sizes.push(snapshot.rows.length);
+      active--;
+    });
+    expect((await p.run()).classification).toBe("observed within budgets");
+    expect(sizes.filter(Boolean)).toEqual([1, 2, 3]);
+  });
+
+  it.each(["saturation", "missing"])(
+    "retains a sibling row after stock %s disconnect",
+    async (fault) => {
+      const p = pair();
+      const report = referenceReport(400, "step");
+      const budget = present(
+        present(report.windows).burst.find((b) => b.id === "model-first-delta"),
+      );
+      if (fault === "saturation") budget.status = "invalid: host/harness saturated";
+      else budget.value = null;
+      expect(brokenReason(report as unknown as IsolationLoadReport)).toMatch(
+        /burst comparison unusable/,
+      );
+      p.second.beforeRow.mockImplementation(async () => {
+        throw new Error("private worker cause");
+      });
+      const result = await p.run();
+      expect(result).toMatchObject({
+        classification: "incomplete",
+        failure: { slot: 1, stage: "workers-closed", reason: "worker failure" },
+        rows: [{ slot: 0 }],
+      });
+      expect(p.snapshots.some((s) => s.rows[0]?.slot === 0)).toBe(true);
+      expect(JSON.stringify(result)).not.toContain("private");
+    },
+  );
+
+  const corrupt: Record<string, (r: PairRow) => void> = {
+    version: (r) => Object.assign(r.evidence, { version: "other" }),
+    members: (r) => r.members++,
+    image: (r) => {
+      r.image = "other";
+    },
+    window: (r) => Reflect.deleteProperty(r.evidence.control, "steady"),
+    offers: (r) => r.evidence.control.steady.offered.modelStreams++,
+    duration: (r) => {
+      r.evidence.control.burst.durationMs = 0;
+    },
+    empty: (r) => {
+      r.evidence.isolated.burst.channel.completed = 0;
+    },
+    digest: (r) => {
+      r.evidence.isolated.steady.channel.digest = "f".repeat(64);
+    },
+    issued: (r) => r.evidence.isolated.steady.channel.issued++,
+    counts: (r) => r.evidence.control.steady.workloads.model.calls++,
+    negative: (r) => r.evidence.control.steady.workloads.channel.failures--,
+    fractional: (r) => {
+      r.evidence.isolated.burst.fenced = 0.5;
+    },
+    model: (r) => r.evidence.isolated.burst.model.rateCount++,
+    rate: (r) => {
+      r.evidence.control.steady.model.meanRate = Infinity;
+    },
+    totals: (r) => r.isolated.total++,
+    fenced: (r) => r.isolated.fenced++,
+    attempts: (r) => r.control.cold++,
+    warm: (r) => r.evidence.control.steady.workloads.connector.warm--,
+    budget: (r) => r.windows.burst.shift(),
+    duplicate: (r) => r.windows.steady.push(present(r.windows.steady[0])),
+    null: (r) => {
+      present(r.windows.steady[0]).value = null;
+    },
+    saturation: (r) => {
+      present(r.windows.steady[0]).status = "invalid: host/harness saturated";
+    },
+    falseFloor: (r) => {
+      floor(r);
+      present(r.windows.burst.find((b) => b.id === "cold-p99")).value = 1;
+    },
+    missingFloor: (r) => {
+      const valid = structuredClone(r.windows.burst);
+      floor(r);
+      r.windows.burst = valid;
+      r.misses = [];
+    },
+    extraFloor: (r) => {
+      const valid = structuredClone(r.evidence.isolated);
+      floor(r);
+      r.evidence.isolated = valid;
+    },
+    forgedOverload: (r) =>
+      r.misses.push(
+        "overloaded: model samples incomplete in the isolated arm (1 of 2 steady calls failed)",
+      ),
+    falseRate: (r) => {
+      r.evidence.isolated.steady.model.meanRate = 10;
+    },
+    wrongServiceHost: (r) => {
+      r.hostResources.samples = resourceSamples(true);
+    },
+    noEvidence: (r) => Reflect.deleteProperty(r, "evidence"),
+    control: (r) => {
+      r.evidence.control.steady.workloads.connector.calls++;
+      r.evidence.control.steady.workloads.connector.failures++;
+      r.control.total++;
+      r.control.failed++;
+      r.misses.push("failed calls");
+    },
+  };
+  it.each(Object.keys(corrupt))("marks %s evidence invalid", async (key) => {
+    const p = pair();
+    present(corrupt[key])(p.second.row);
+    expect((await p.run()).classification).toBe("invalid");
+  });
+
+  it.each(["steady", "burst"] as const)(
+    "retains a floor MISS alongside an invalid %s comparison",
+    async (phase) => {
+      const p = pair();
+      floor(p.first.row);
+      const result = await p.run();
+      expect(result.classification).toBe("insufficient evidence");
+      expect(result.rows[0]?.misses).toContain("cold-p99 (burst)");
+      const other = pair();
+      floor(other.first.row);
+      present(other.first.row.windows[phase][0]).value = NaN;
+      const invalid = await other.run();
+      expect(invalid.classification).toBe("invalid");
+      expect(invalid.rows[0]?.shortages).toEqual(["burst"]);
+      expect(invalid.rows[0]?.misses).toContain("cold-p99 (burst)");
+      expect(invalid.rows[0]?.invalid.length).toBeGreaterThan(0);
+    },
+  );
+
+  it.each(["channel", "model"] as const)(
+    "retains ordinary misses under %s overload",
+    async (kind) => {
+      const p = pair();
+      const row = p.second.row;
+      const burst = row.evidence.isolated.burst;
+      if (kind === "channel") {
+        burst.channel.eventual--;
+        burst.channel.failed++;
+        row.misses.push("overloaded: the isolated arm failed 1 of 4 channel deliveries");
+        row.isolated.ok--;
+      } else {
+        burst.workloads.model.calls++;
+        row.isolated.total++;
+        row.misses.push(
+          "overloaded: model samples incomplete in the isolated arm (1 of 3 steady calls failed)",
+        );
+      }
+      row.misses.push("failed calls");
+      burst.workloads[kind].failures++;
+      row.isolated.failed++;
+      Object.assign(present(row.windows.steady.find((b) => b.id === "rejections")), {
+        value: 1,
+        status: "MISS",
+      });
+      const result = await p.run();
+      expect(result.classification).toBe("observed miss");
+      expect(result.rows[1]?.misses).toEqual(["rejections (steady)", "overload", "failed calls"]);
+    },
+  );
+
+  it.each(["lanes", "ordinary", "overload", "failed", "fenced"])("classifies %s", async (kind) => {
+    const p = pair();
+    const r = p.first.row;
+    if (kind === "lanes") {
+      for (const b of r.windows.steady.filter((b) => b.id.startsWith("lane-start-")))
+        Object.assign(b, { value: null, nullPolicy: "no-lane-start", status: "PASS" });
+    } else if (kind === "ordinary") {
+      Object.assign(present(r.windows.steady[0]), { value: 99999, status: "MISS" });
+      r.misses.push("warm-p95 (steady)");
+    } else if (kind === "overload") {
+      r.misses.push("overloaded: channel backlog persists in the isolated arm (steady-a)");
+    } else if (kind === "failed") {
+      r.evidence.isolated.burst.workloads.connector.calls++;
+      r.evidence.isolated.burst.workloads.connector.failures++;
+      r.isolated.total++;
+      r.isolated.failed++;
+      r.isolated.cold++;
+      r.misses.push("failed calls");
+    } else {
+      r.evidence.isolated.burst.workloads.model.calls++;
+      r.evidence.isolated.burst.fenced++;
+      r.isolated.total++;
+      r.isolated.ok++;
+      r.isolated.fenced++;
+    }
+    expect((await p.run()).classification).toBe(
+      kind === "lanes" || kind === "fenced" ? "observed within budgets" : "observed miss",
+    );
+  });
 });
