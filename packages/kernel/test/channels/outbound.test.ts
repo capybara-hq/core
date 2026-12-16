@@ -21,6 +21,7 @@ import {
   idempotencyKey,
   POISON_FAILURES,
 } from "../../src/channels/outbound.js";
+import { EventLog } from "../../src/conversations/event-log.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
@@ -1092,8 +1093,9 @@ describe("network asks in IM (network ask-to-allow spec §6.4, §6.5)", () => {
         provider: "local",
       })
       .execute();
-    const ask = await withOrgScope(orgId, () =>
-      k.app.get(ApprovalsService).requestNetwork({
+    // Restore a pre-cutover pending ask and its actual delivery event. New public asks are refused.
+    const ask = await withOrgScope(orgId, async () => {
+      const { record, toSeq } = await k.app.get(ApprovalsService)["requestNetworkIn"]({
         orgId,
         conversationId,
         runId,
@@ -1110,8 +1112,10 @@ describe("network asks in IM (network ask-to-allow spec §6.4, §6.5)", () => {
           result: { content: "curl: (56) CONNECT tunnel failed, response 403", isError: true },
         },
         scopes: ["once"],
-      }),
-    );
+      });
+      if (toSeq !== null) await k.app.get(EventLog).notify(conversationId, toSeq);
+      return record;
+    });
     const cardMsg = await waitFor(
       async () => sentTo(app, chat).find((s) => reviewLink(s)?.id === ask.id),
       10_000,
@@ -1160,20 +1164,90 @@ describe("network asks in IM (network ask-to-allow spec §6.4, §6.5)", () => {
     );
     const reply = await waitFor(async () => im.sent.slice(n)[0], 10_000, "explanation");
     expect(reply.message.text).toBe("You can't handle this request.");
-    await sleep(300);
     expect(await approvalStatus(askId)).toBe("pending");
     expect(updatesOf(cardMsg.messageId)).toHaveLength(updatesBefore);
 
-    expect(
-      (
-        await owner({
-          method: "POST",
-          url: `/api/v1/orgs/${orgId}/approvals/${askId}/decision`,
-          payload: { decision: "approve" },
-        })
-      ).statusCode,
-    ).toBe(200);
-    await waitFor(async () => (await approvalStatus(askId)) === "approved", 10_000, "approved");
+    const url = `/api/v1/orgs/${orgId}/approvals/${askId}/decision`;
+    const stale = await owner({ method: "POST", url, payload: { decision: "approve" } });
+    expect(stale.statusCode, stale.body).toBe(409);
+    expect(stale.json()).toMatchObject({ error: { code: "conflict" } });
+    expect(await approvalStatus(askId)).toBe("pending");
+    expect(updatesOf(cardMsg.messageId)).toHaveLength(updatesBefore);
+    const denied = await owner({ method: "POST", url, payload: { decision: "deny" } });
+    expect(denied.statusCode, denied.body).toBe(200);
+    expect(await approvalStatus(askId)).toBe("denied");
+    const decisions = await db
+      .selectFrom("audit_events")
+      .select(["action", "detail"])
+      .where("action", "in", ["device.network_allowed", "device.network_denied"])
+      .where(sql<boolean>`detail->>'approvalId' = ${askId}`)
+      .execute();
+    expect(decisions).toMatchObject([
+      {
+        action: "device.network_denied",
+        detail: {
+          via: "web",
+          by: ownerId,
+          scope: null,
+          outcome: "denied",
+          hosts: ["files.slack.com", "slack-edge.com"],
+        },
+      },
+    ]);
+    const up = await waitFor(
+      async () =>
+        updatesOf(cardMsg.messageId).find(
+          (u) => (cardOf(u) as { state?: string } | undefined)?.state === "denied",
+        ),
+      10_000,
+      "card denied",
+    );
+    expect(cardOf(up)).toMatchObject({ id: askId, state: "denied", decidedBy: "Owner" });
+    expect(JSON.stringify(up.message)).not.toContain("app-secret-1234567");
+    await finish(echoId);
+    await settled(conversationId);
+  });
+
+  it("renders a recorded public approval without making a new decision", async () => {
+    const chat = "grp-net-history";
+    const { conversationId, echoId, askId, cardMsg } = await networkAsk(
+      connId,
+      "cli_out",
+      chat,
+      group("net-history", "u-owner", ECHO, { chatId: chat }),
+      ownerId,
+      ["files.slack.com", "slack-edge.com"],
+    );
+    // Replay the historical row and event through the outbound worker.
+    const recorded = await db
+      .updateTable("approvals")
+      .set({
+        status: "approved",
+        scope: "once",
+        decided_by: ownerId,
+        decided_at: new Date(),
+        detail: sql`detail || '{"grantedHosts":["files.slack.com","slack-edge.com"],"outcome":"once"}'::jsonb`,
+      })
+      .where("org_id", "=", orgId)
+      .where("id", "=", askId)
+      .returning(["run_id", "call_id"])
+      .executeTakeFirstOrThrow();
+    await withOrgScope(orgId, () =>
+      k.app.get(EventLog).append(conversationId, [
+        {
+          type: "approval_decided",
+          runId: recorded.run_id,
+          idemKey: `approval_decided:${askId}`,
+          payload: {
+            approvalId: askId,
+            callId: recorded.call_id,
+            decision: "approved",
+            scope: "once",
+            byAccountId: ownerId,
+          },
+        },
+      ]),
+    );
     const a = await db
       .selectFrom("approvals")
       .select(["scope", "detail"])
@@ -1184,13 +1258,6 @@ describe("network asks in IM (network ask-to-allow spec §6.4, §6.5)", () => {
       grantedHosts: ["files.slack.com", "slack-edge.com"],
       outcome: "once",
     });
-    const audit = await db
-      .selectFrom("audit_events")
-      .select("detail")
-      .where("action", "=", "device.network_allowed")
-      .where(sql<boolean>`detail->>'approvalId' = ${askId}`)
-      .executeTakeFirstOrThrow();
-    expect(audit.detail).toMatchObject({ via: "web", by: ownerId });
     const up = await waitFor(
       async () =>
         updatesOf(cardMsg.messageId).find(
@@ -1257,8 +1324,6 @@ describe("network asks in IM (network ask-to-allow spec §6.4, §6.5)", () => {
     );
     const refused = await waitFor(async () => im.sent.slice(n)[0], 10_000, "refusal");
     expect(refused.message.text).toBe("You can't handle this request.");
-    await sleep(300);
-    expect(await approvalStatus(askId)).toBe("pending");
     expect(await approvalStatus(askId)).toBe("pending");
   });
 });
