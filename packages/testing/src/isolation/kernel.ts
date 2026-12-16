@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, open, readFile, rm, writeFile } from "node:fs/promises";
 import { isIP } from "node:net";
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
@@ -28,7 +28,12 @@ import {
   revisionReviewHash,
   startKernelApp,
 } from "@capybara-hq/kernel";
-import { type BootstrapManifest, bootstrapFileName, SDK_VERSION } from "@capybara-hq/plugin-sdk";
+import {
+  type BootstrapManifest,
+  bootstrapFileName,
+  extensionPointRefs,
+  SDK_VERSION,
+} from "@capybara-hq/plugin-sdk";
 import { createFreshDatabase, startTestRedis, startTestS3, type TestS3 } from "../containers.js";
 import { packFixture } from "../fixtures.js";
 import {
@@ -400,10 +405,80 @@ const brokeredStore = "isolation-object-store";
 /** The plugin name of the object store the `storage` option installs (in process, full access). */
 export const ISOLATION_STORAGE_PLUGIN = "fake-object-store";
 
+export interface RequiredStoreArchive {
+  file: string;
+  name: string;
+  packageName: string;
+  version: string;
+  integrity: string;
+}
+
+type SuppliedStore = Readonly<
+  RequiredStoreArchive & {
+    mode: "supplied";
+    s3: Omit<TestS3, "stop">;
+  }
+>;
+
+const archiveLimit = 64 * 1024 * 1024;
+
+/** Read a single open file, allowing one extra byte to detect growth after stat. */
+async function readSnapshot(path: string, maxBytes: number) {
+  const file = await open(path, "r");
+  try {
+    const { size } = await file.stat();
+    if (size > maxBytes) throw new Error(`Archive exceeds ${maxBytes} bytes`);
+    const buffer = Buffer.alloc(size + 1);
+    let length = 0;
+    while (length <= size) {
+      const { bytesRead } = await file.read(buffer, length, buffer.length - length);
+      if (!bytesRead) break;
+      length += bytesRead;
+    }
+    if (length !== size) throw new Error("Archive changed during read");
+    return buffer.subarray(0, length);
+  } finally {
+    await file.close();
+  }
+}
+
+async function readStoreSnapshot(pin: SuppliedStore, maxBytes: number) {
+  const bytes = await readSnapshot(pin.file, maxBytes);
+  const integrity = `sha512-${createHash("sha512").update(bytes).digest("base64")}`;
+  if (integrity !== pin.integrity) throw new Error("Required store integrity mismatch");
+  const pkg = await readExtensionPackage(bytes, { maxBytes, hostSdkVersion: SDK_VERSION });
+  if (pkg.packageJson.name !== pin.packageName)
+    throw new Error("Required store packageName mismatch");
+  if (pkg.section.name !== pin.name) throw new Error("Required store extension name mismatch");
+  if (pkg.section.version !== pin.version) throw new Error("Required store version mismatch");
+  if (!extensionPointRefs(pkg.section.manifest.provides).includes("object-store@1")) {
+    throw new Error("Required store must provide object-store@1");
+  }
+  return { bytes, version: pin.version, sha256: pkg.sha256, integrity };
+}
+
+async function generatedStore(
+  name: typeof brokeredStore | typeof ISOLATION_STORAGE_PLUGIN,
+  work: string,
+) {
+  const { bytes } = await packFixture(name, work);
+  const pkg = await readExtensionPackage(bytes, {
+    maxBytes: archiveLimit,
+    hostSdkVersion: SDK_VERSION,
+  });
+  return {
+    bytes,
+    sha256: pkg.sha256,
+    version: pkg.section.version,
+    integrity: `sha512-${createHash("sha512").update(bytes).digest("base64")}`,
+  };
+}
+
 /** What the `storage` option prepared: the bootstrap pin, its offline directory and its config. */
 interface PreparedStorage {
   name: string;
-  revision: { version: string; sha512: string };
+  mode: "supplied" | "generated" | "in-process";
+  revision: { version: string; sha512: string; sha256: string };
   dir: string;
   manifest: BootstrapManifest;
   config: Record<string, unknown>;
@@ -415,9 +490,11 @@ interface PreparedStorage {
  * a started S3. Undefined without the option.
  */
 async function prepareStorage(
-  storage: IsolatedTestKernelInput["storage"],
+  input: IsolatedTestKernelInput,
+  supplied: SuppliedStore | undefined,
   cleanups: (() => Promise<unknown>)[],
 ): Promise<PreparedStorage | undefined> {
+  const storage = supplied ? { isolated: true, s3: supplied.s3 } : input.storage;
   if (storage === undefined) return undefined;
   let s3: Omit<TestS3, "stop">;
   if (storage === true) {
@@ -429,19 +506,26 @@ async function prepareStorage(
   }
   const work = await mkdtemp(join(tmpdir(), "capybara-isolated-storage-"));
   cleanups.push(() => rm(work, { recursive: true, force: true }));
-  const name = storage !== true && storage.isolated ? brokeredStore : ISOLATION_STORAGE_PLUGIN;
-  const packed = await packFixture(name, work);
-  const pkg = await readExtensionPackage(packed.bytes, {
-    maxBytes: 64 * 1024 * 1024,
-    hostSdkVersion: SDK_VERSION,
-  });
+  const mode =
+    supplied?.mode ?? (storage !== true && storage.isolated ? "generated" : "in-process");
+  const fixture = mode === "generated" ? brokeredStore : ISOLATION_STORAGE_PLUGIN;
+  const name = supplied?.name ?? fixture;
+  const packed = supplied
+    ? await readStoreSnapshot(
+        supplied,
+        Math.min(
+          archiveLimit,
+          KernelConfigSchema.shape.packages.parse(input.config?.packages ?? {}).maxBytes,
+        ),
+      )
+    : await generatedStore(fixture, work);
   const entry = {
     name,
     source: "workspace" as const,
     // only check:bootstrap reads `path`; the kernel installs from the offline directory
     path: `plugins/${name}`,
-    version: pkg.section.version,
-    integrity: `sha512-${createHash("sha512").update(packed.bytes).digest("base64")}`,
+    version: packed.version,
+    integrity: packed.integrity,
     required: true,
   };
   const dir = join(work, "bootstrap");
@@ -449,8 +533,10 @@ async function prepareStorage(
   await writeFile(join(dir, bootstrapFileName(entry)), packed.bytes);
   return {
     name,
+    mode,
     revision: {
       version: entry.version,
+      sha256: packed.sha256,
       sha512: createHash("sha512").update(packed.bytes).digest("hex"),
     },
     dir,
@@ -493,10 +579,25 @@ async function approveStoragePin(
         declared: false,
       });
       const review = await service.review(inputs);
-      if (storage.name === brokeredStore) {
-        const display = review.entries.find((e) => e.name === storage.name)?.display;
-        if (!display || Object.keys(display.execution.realms).length !== 0)
-          throw new Error("Expected an isolated bootstrap review without full access");
+      if (storage.mode !== "in-process") {
+        const [entry] = review.entries;
+        if (
+          !review.complete ||
+          review.entries.length !== 1 ||
+          !entry ||
+          entry.origin !== "manifest" ||
+          !entry.required ||
+          entry.status !== "approvable" ||
+          entry.name !== storage.name ||
+          entry.version !== storage.revision.version ||
+          entry.sha512 !== storage.revision.sha512 ||
+          !entry.display ||
+          Object.keys(entry.display.execution.realms).length !== 0
+        ) {
+          throw new Error(
+            `Expected a complete isolated bootstrap review for ${storage.name} without full access`,
+          );
+        }
       }
       await service.approve(inputs, review.hash, "cli");
     });
@@ -505,13 +606,27 @@ async function approveStoragePin(
   }
 }
 
+/** Grants, config and revision reporting must use the exact declared bytes checked here. */
+async function stageDeclarations(paths: readonly string[], cleanups: (() => Promise<unknown>)[]) {
+  const dir = await mkdtemp(join(tmpdir(), "capybara-isolated-declared-"));
+  cleanups.push(() => rm(dir, { recursive: true, force: true }));
+  const staged: string[] = [];
+  // Finish each write before starting the next so cleanup never races a pending write.
+  for (const path of paths) {
+    const target = join(dir, `${staged.length}.tgz`);
+    await writeFile(target, await readSnapshot(path, archiveLimit));
+    staged.push(target);
+  }
+  return staged;
+}
+
 /** The plugin name in a packed archive's manifest. */
-export async function pluginNameOf(file: string): Promise<string> {
+async function declaredPlugin(file: string) {
   const pkg = await readExtensionPackage(new Uint8Array(await readFile(file)), {
     maxBytes: 64 * 1024 * 1024,
     hostSdkVersion: SDK_VERSION,
   });
-  return pkg.section.name;
+  return pkg.section;
 }
 
 /** The PostgreSQL an isolated kernel uses: the caller's, else the stack's (with its socket). */
@@ -546,7 +661,10 @@ export interface PreparedIsolatedKernel {
   logger: KernelLogger;
   /** Why archives got no grant (`plugin needs full access (realms)`), or "". */
   refusal: string;
-  installedRevision?: { name: string; version: string; sha512: string };
+  installedRevision?: PreparedStorage["revision"] & {
+    name: string;
+    mode: "supplied" | "generated";
+  };
   /** The `storage` option's bootstrap step (`startKernelApp` options), undefined without it. */
   bootstrap?: Pick<KernelAppOptions, "bootstrap" | "bootstrapManifest">;
 }
@@ -561,21 +679,36 @@ export async function prepareIsolatedKernel(
   input: IsolatedTestKernelInput,
   postgres: { adminUrl: string; socket: string },
   cleanups: (() => Promise<unknown>)[],
+  supplied?: SuppliedStore,
 ): Promise<PreparedIsolatedKernel> {
   assertArchivePaths(input.extensions);
-  const plugins = await Promise.all(input.extensions.map(pluginNameOf));
-  const storage = await prepareStorage(input.storage, cleanups);
+  const extensions = supplied
+    ? await stageDeclarations(input.extensions, cleanups)
+    : input.extensions;
+  const declared = await Promise.all(extensions.map(declaredPlugin));
+  const plugins = declared.map((section) => section.name);
+  if (supplied) {
+    const names = new Set([supplied.name]);
+    for (const { name, manifest } of declared) {
+      if (names.has(name)) throw new Error(`Duplicate isolated plugin ${name}`);
+      names.add(name);
+      if (extensionPointRefs(manifest.provides).includes("object-store@1")) {
+        throw new Error(`Second object-store@1 provider: ${name}`);
+      }
+    }
+  }
+  const storage = await prepareStorage(input, supplied, cleanups);
   if (storage && plugins.includes(storage.name)) {
     throw new Error(
       `the storage option installs ${storage.name} itself: do not pass it among the isolated archives`,
     );
   }
   const admission = { ...input.admission };
-  if (storage?.name === brokeredStore) {
+  if (storage && storage.mode !== "in-process") {
     plugins.push(storage.name);
     admission[storage.name] = { objectStoreFixture: true };
   }
-  const seams = isolationTestSeams({ ...input, admission }, plugins);
+  const seams = isolationTestSeams({ admission, ...(input.net && { net: input.net }) }, plugins);
   const cacheDir = await mkdtemp(join(tmpdir(), "capybara-isolated-kernel-"));
   cleanups.push(() => rm(cacheDir, { recursive: true, force: true }));
   let redisUrl = input.redisUrl;
@@ -588,7 +721,7 @@ export async function prepareIsolatedKernel(
   const fresh = await createFreshDatabase(postgres.adminUrl);
   cleanups.push(() => fresh.drop());
   await registerTestExtensionNames(
-    storage?.name === ISOLATION_STORAGE_PLUGIN ? [...plugins, storage.name] : plugins,
+    storage?.mode === "in-process" ? [...plugins, storage.name] : plugins,
   );
   const db = await prepareRlsTestDb({
     ...KernelConfigSchema.shape.db.parse({ url: fresh.url }),
@@ -607,7 +740,7 @@ export async function prepareIsolatedKernel(
     redisUrl,
     db,
     isolation: { ...input.stack.isolation, postgresSocket: postgres.socket },
-    extensions: input.extensions,
+    extensions,
     cacheDir,
     ...(overrides !== undefined && { overrides }),
   };
@@ -618,12 +751,7 @@ export async function prepareIsolatedKernel(
   const logger = createLogger(input.log?.level ?? "error", {
     write: input.log?.write ?? (() => {}),
   });
-  const ungranted = await grantIsolatedRevisions(
-    config,
-    input.extensions,
-    input.admission ?? {},
-    logger,
-  );
+  const ungranted = await grantIsolatedRevisions(config, extensions, input.admission ?? {}, logger);
   if (storage !== undefined) await approveStoragePin(config, storage, seams, logger);
   return {
     plugins,
@@ -638,8 +766,8 @@ export async function prepareIsolatedKernel(
       .map((u) => `${u.plugin} needs full access (${u.realms.join(", ")})`)
       .join("; "),
     ...(storage !== undefined && {
-      ...(storage.name === brokeredStore && {
-        installedRevision: { name: storage.name, ...storage.revision },
+      ...(storage.mode !== "in-process" && {
+        installedRevision: { name: storage.name, mode: storage.mode, ...storage.revision },
       }),
       bootstrap: { bootstrap: { dir: storage.dir }, bootstrapManifest: storage.manifest },
     }),

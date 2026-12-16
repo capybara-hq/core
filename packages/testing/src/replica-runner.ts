@@ -12,7 +12,7 @@ import {
 } from "@capybara-hq/kernel";
 import type { BootstrapManifest } from "@capybara-hq/plugin-sdk";
 import { type ChannelFixture, channelFixtureOptions } from "./channel-fixture.js";
-import { isolationTestSeams } from "./isolation/kernel.js";
+import { expectIsolated, isolationTestSeams } from "./isolation/kernel.js";
 import {
   type IsolatedReplicaStart,
   isolatedReplicaConfig,
@@ -93,7 +93,9 @@ function deepMerge(
  * the archives' plugin names), then every archive must run isolated.
  */
 async function startIsolatedKernel(c: RunnerConfig, iso: IsolatedReplicaStart): Promise<void> {
-  const config = KernelConfigSchema.parse(isolatedReplicaConfig(iso, c.replicaId, c.roles));
+  const config = KernelConfigSchema.parse(
+    isolatedReplicaConfig(iso, c.replicaId, c.roles, c.bootstrapManifest, c.bootstrap),
+  );
   const seams = isolationTestSeams(iso.seams, iso.plugins);
   const app = await startKernelApp(
     config,
@@ -107,14 +109,14 @@ async function startIsolatedKernel(c: RunnerConfig, iso: IsolatedReplicaStart): 
     },
     { signals, exit: (code) => process.exit(code) },
   );
-  const replica = replicaOps(app);
   try {
-    for (const plugin of iso.plugins) await replica.expectIsolated(plugin);
+    for (const plugin of iso.plugins) await expectIsolated({ app }, plugin);
+    // Observe the owner immediately before IPC readiness. Startup may already have listened.
+    ops = replicaOps(app, iso.requiredStore);
   } catch (error) {
     await closeKernelApp(app).catch(() => {});
     throw error;
   }
-  ops = replica;
   process.send?.({ type: "ready", port: kernelAppPort(app), stoppedCrons: [] });
 }
 

@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { resolve } from "node:path";
+import { isAbsolute, resolve } from "node:path";
 import { createDb, kernelDb, readExtensionPackage } from "@capybara-hq/kernel";
 import { SDK_VERSION } from "@capybara-hq/plugin-sdk";
 import { type Runner, requestReplica, startReplica } from "../dual-replica.js";
@@ -11,6 +11,7 @@ import {
   type IsolatedTestKernelInput,
   isolatedPostgresOf,
   prepareIsolatedKernel,
+  type RequiredStoreArchive,
   refusedStart,
   startedDespiteRefusal,
 } from "./kernel.js";
@@ -18,10 +19,55 @@ import type { IsolatedReplicaStart } from "./replica-ops.js";
 
 /** Options of {@link startIsolatedDualReplica}: those of `startIsolatedTestKernel`, plus roles. */
 export interface IsolatedDualReplicaInput extends IsolatedTestKernelInput {
+  /** Replace the generated isolated store with a pinned offline workspace archive. */
+  requiredStoreArchive?: RequiredStoreArchive;
   /** Route the second replica to a separate listener to measure backend probes independently. */
   secondReplicaNet?: IsolatedTestKernelInput["net"];
   /** Kernel roles per replica; default `api` and `worker` on both. */
   roles?: [string[], string[]];
+}
+
+function snapshotRequiredStore(archive: RequiredStoreArchive, input: IsolatedTestKernelInput) {
+  const { storage } = input;
+  if (!storage || storage === true || storage.isolated !== true || !storage.s3) {
+    throw new Error("A supplied required store needs isolated bootstrap storage with s3");
+  }
+  const { file, name, packageName, version, integrity } = archive;
+  if (
+    ![name, packageName, version].every((value) => typeof value === "string" && value.length > 0)
+  ) {
+    throw new Error("Expected required store name, packageName and version");
+  }
+  if (typeof file !== "string" || !isAbsolute(file) || !file.endsWith(".tgz")) {
+    throw new Error("Expected an absolute .tgz path for the required store");
+  }
+  // The last base64 character of a 64-byte digest has only two significant bits.
+  if (typeof integrity !== "string" || !/^sha512-[A-Za-z0-9+/]{85}[AQgw]==$/.test(integrity)) {
+    throw new Error("Expected canonical SHA-512 integrity for the required store");
+  }
+  if (name === "fake-object-store" || name === "isolation-object-store") {
+    throw new Error(`Reserved required store name: ${name}`);
+  }
+  for (const key of ["db", "redis"]) {
+    if (Object.hasOwn(input.config ?? {}, key)) {
+      throw new Error(`Supplied required storage does not accept config.${key}`);
+    }
+  }
+  if (Object.hasOwn(input.admission ?? {}, name)) {
+    throw new Error(`Conflicting admission for ${name}`);
+  }
+  if (Object.hasOwn(input.config?.extensionConfig ?? {}, name)) {
+    throw new Error(`Conflicting extensionConfig for ${name}`);
+  }
+  return {
+    mode: "supplied" as const,
+    file,
+    name,
+    packageName,
+    version,
+    integrity,
+    s3: { ...storage.s3 },
+  };
 }
 
 /** One isolated replica: a kernel in its own child process ({@link startIsolatedDualReplica}). */
@@ -60,7 +106,7 @@ export interface IsolatedReplica {
    * admin (created on the first call); resolves with the route's answer.
    */
   revokeGrant(plugin: string, opts?: { keys?: string[]; reason?: string }): Promise<unknown>;
-  /** Fixed operations on the isolation-object-store archive only. */
+  /** Supplied stores accept only installed, write and read. Other controls need the generated fixture. */
   storage(
     action: "installed" | "uri" | "write" | "read" | "throttle" | "crash" | "reload" | "recover",
   ): Promise<unknown>;
@@ -166,12 +212,23 @@ export async function expectStopsServing(
  * creates on its first call, with a random password only the harness holds.
  */
 export async function startIsolatedDualReplica(
-  input: IsolatedDualReplicaInput,
+  options: IsolatedDualReplicaInput,
 ): Promise<IsolatedDualReplica> {
+  const { requiredStoreArchive, ...input } = options;
+  if (requiredStoreArchive !== undefined) {
+    // Check and use the same paths and nested maps even if the caller changes them after entry.
+    input.extensions = [...input.extensions];
+    if (input.admission) input.admission = structuredClone(input.admission);
+    if (input.config) input.config = structuredClone(input.config);
+  }
   assertArchivePaths(input.extensions);
   if (input.storage === true || (input.storage && !input.storage.isolated)) {
     throw new Error("dual replicas only support isolated bootstrap storage");
   }
+  const supplied =
+    requiredStoreArchive === undefined
+      ? undefined
+      : snapshotRequiredStore(requiredStoreArchive, input);
   const postgres = isolatedPostgresOf(input);
   const cleanups: (() => Promise<unknown>)[] = [];
   const runners: Runner[] = [];
@@ -191,13 +248,13 @@ export async function startIsolatedDualReplica(
     return stopped;
   };
   try {
-    const prepared = await prepareIsolatedKernel(input, postgres, cleanups);
+    const prepared = await prepareIsolatedKernel(input, postgres, cleanups, supplied);
     const revisions: Record<string, { version: string; sha512: string }> = {};
     if (prepared.installedRevision) {
       const { name, version, sha512 } = prepared.installedRevision;
       revisions[name] = { version, sha512 };
     }
-    for (const file of input.extensions) {
+    for (const file of prepared.config.extensions) {
       const { name, version, sha512 } = await revisionOf(file);
       revisions[name] = { version, sha512 };
     }
@@ -227,6 +284,9 @@ export async function startIsolatedDualReplica(
         ...(net !== undefined && { net }),
       },
       plugins: prepared.plugins,
+      ...(prepared.installedRevision?.mode === "supplied" && {
+        requiredStore: { ...prepared.installedRevision, mode: "supplied" as const },
+      }),
     });
     const roles = input.roles ?? [
       ["api", "worker"],

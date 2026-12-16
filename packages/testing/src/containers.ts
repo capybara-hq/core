@@ -155,7 +155,7 @@ export async function closePublicConnect(adminUrl: string): Promise<void> {
  * plain `postgres:17` to test a server without pgvector). `tuned` is for the run-wide shared
  * instance: many files connect at once (raise `max_connections`), and durability is irrelevant for
  * tests (no fsync). `socketDir` binds a host directory (writable by the container's postgres
- * user) over the server's Unix socket directory, so host processes can also reach it through
+ * user) as an extra Unix socket directory, so host processes can also reach it through
  * `<socketDir>/.s.PGSQL.5432` (Linux hosts); local logins then need a password (SCRAM-SHA-256).
  * `tls` turns on `ssl=on` with that server certificate and key (PEM); clients may still connect
  * without TLS.
@@ -173,15 +173,19 @@ export async function startPostgresContainer(
     await writeFile(join(tlsDir, "server.key"), opts.tls.key, { mode: 0o600 });
     image.withSSL(join(tlsDir, "server.crt"), join(tlsDir, "server.key"));
   }
+  const command = ["postgres"];
   if (opts.socketDir !== undefined) {
-    image.withBindMounts([{ source: opts.socketDir, target: "/var/run/postgresql" }]);
+    // The image entrypoint changes ownership and mode on /var/run/postgresql.
+    // Keep that directory private so the runner can remove its own bind after stop.
+    const target = "/tmp/capybara-postgres";
+    image.withBindMounts([{ source: opts.socketDir, target }]);
+    command.push("-c", `unix_socket_directories=/var/run/postgresql,${target}`);
     // A socket host processes reach asks for passwords, as the isolation host requires; the
     // isolated gate refuses an upstream that trusts local logins.
     image.withEnvironment({ POSTGRES_INITDB_ARGS: "--auth-local=scram-sha-256" });
   }
   if (opts.tuned) {
-    image.withCommand([
-      "postgres",
+    command.push(
       "-c",
       "max_connections=2000",
       "-c",
@@ -190,8 +194,9 @@ export async function startPostgresContainer(
       "synchronous_commit=off",
       "-c",
       "full_page_writes=off",
-    ]);
+    );
   }
+  if (command.length > 1) image.withCommand(command);
   const container = await withStartSlot(() => image.start()).finally(async () => {
     if (tlsDir !== undefined) await rm(tlsDir, { recursive: true, force: true });
   });

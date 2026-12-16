@@ -1,3 +1,6 @@
+import { createHook } from "node:async_hooks";
+import dns from "node:dns";
+import dnsPromises from "node:dns/promises";
 import { once } from "node:events";
 import { chmod, mkdir, mkdtemp, readFile, realpath, rm, symlink } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
@@ -5,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ExtensionHost, ExtensionRegistry, KernelConfigSchema } from "@capybara-hq/kernel";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import { guardReference, pullStreamError, resolveRuntimeImage } from "../src/isolation/engine.js";
 import {
   admissionPoints,
@@ -17,9 +20,11 @@ import {
   ISOLATION_RUNTIME_IMAGE,
   isolatedKernelConfig,
   isolationTestSeams,
+  startIsolatedDualReplica,
   stateDirectoryProblem,
   ungrantedRealms,
 } from "../src/isolation/index.js";
+import * as preparation from "../src/isolation/kernel.js";
 
 // Unit tests of `@capybara-hq/testing/isolation`'s pure parts: the seams and the kernel config it
 // builds, the guard state directory layout, the runtime image resolution against a fake Engine, the
@@ -455,5 +460,128 @@ describe("the shipped Engine API policy", () => {
       new URL("../../../docker/extension-engine-proxy/haproxy.cfg", import.meta.url),
     );
     expect((await readFile(ENGINE_PROXY_CONFIG)).equals(await readFile(source))).toBe(true);
+  });
+});
+
+describe("supplied required store input", () => {
+  const s3 = {
+    endpoint: "https://storage.isolation.test",
+    region: "test",
+    bucket: "fixture",
+    accessKey: "test",
+    secretKey: "test",
+  };
+  const archive = {
+    file: "/fixture/store.tgz",
+    name: "supplied-store",
+    packageName: "@capybara-hq/test-plugin-supplied-store",
+    version: "0.2.0",
+    integrity: `sha512-${Buffer.alloc(64).toString("base64")}`,
+  };
+  // No PostgreSQL or files. Invalid scalar inputs must fail before acquiring either.
+  const base = {
+    stack: {
+      isolation: {
+        engineUrl: "http://127.0.0.1:9",
+        image: `sha256:${"0".repeat(64)}`,
+        socketDir: "/fixture",
+      },
+    },
+    extensions: ["/fixture/consumer.tgz"],
+    requiredStoreArchive: archive,
+  };
+  const isolated = { ...base, storage: { isolated: true as const, s3 } };
+
+  it("requires an explicit isolated storage configuration", async () => {
+    for (const input of [base, { ...base, storage: true as const }, { ...base, storage: { s3 } }]) {
+      await expect(startIsolatedDualReplica(input)).rejects.toThrow(/isolated.*storage/i);
+    }
+  });
+
+  it.each(["store.tgz", "/fixture/store.tar"])("rejects the path %s", async (file) => {
+    const input = { ...isolated, requiredStoreArchive: { ...archive, file } };
+    await expect(startIsolatedDualReplica(input)).rejects.toThrow(/absolute.*\.tgz/);
+  });
+
+  it.each([
+    "sha512-AA==",
+    archive.integrity.replace("sha512", "sha256"),
+    archive.integrity.slice(0, -2),
+    archive.integrity.replace(/A==$/, "B=="),
+  ])("requires canonical SHA-512 integrity (%s)", async (integrity) => {
+    const input = { ...isolated, requiredStoreArchive: { ...archive, integrity } };
+    await expect(startIsolatedDualReplica(input)).rejects.toThrow(/canonical.*sha-?512/i);
+  });
+
+  it.each(["fake-object-store", "isolation-object-store"])("reserves %s", async (name) => {
+    const input = { ...isolated, requiredStoreArchive: { ...archive, name } };
+    await expect(startIsolatedDualReplica(input)).rejects.toThrow(/reserved/i);
+  });
+
+  describe("service configuration ownership", () => {
+    // Stop at the private preparation boundary, before any service or client exists.
+    // Count native resolver work independently of the two intercepted lookup APIs.
+    async function withoutResolution(run: () => Promise<void>) {
+      let nativeRequests = 0;
+      const hook = createHook({
+        init(_, type) {
+          if (["GETADDRINFOREQWRAP", "GETNAMEINFOREQWRAP", "QUERYWRAP"].includes(type)) {
+            nativeRequests++;
+          }
+        },
+      });
+      const refuse = (): never => {
+        throw new Error("Unexpected name resolution during supplied input validation");
+      };
+      const lookup = vi.spyOn(dns, "lookup").mockImplementation(refuse);
+      const asyncLookup = vi.spyOn(dnsPromises, "lookup").mockImplementation(refuse);
+      hook.enable();
+      try {
+        await run();
+      } finally {
+        hook.disable();
+        const attempts = lookup.mock.calls.length + asyncLookup.mock.calls.length;
+        lookup.mockRestore();
+        asyncLookup.mockRestore();
+        console.info("Supplied input DNS counters", { attempts, nativeRequests });
+        expect({ attempts, nativeRequests }).toEqual({ attempts: 0, nativeRequests: 0 });
+      }
+    }
+
+    it.each(["db", "redis"])("rejects config.%s before service allocation", async (key) => {
+      await withoutResolution(async () => {
+        const config = { [key]: { synthetic: true } };
+        await expect(startIsolatedDualReplica({ ...isolated, config })).rejects.toThrow(
+          `config.${key}`,
+        );
+      });
+    });
+
+    it("ignores database and Redis overrides added after entry", async () => {
+      await withoutResolution(async () => {
+        const boundary = new Error("stopped before allocation");
+        const prepare = vi.spyOn(preparation, "prepareIsolatedKernel").mockRejectedValue(boundary);
+        try {
+          const config = {};
+          const postgres = { adminUrl: "synthetic", socket: "synthetic" };
+          const pending = startIsolatedDualReplica({ ...isolated, config, postgres });
+          Object.assign(config, { db: { synthetic: true }, redis: { synthetic: true } });
+          await expect(pending).rejects.toBe(boundary);
+          expect(prepare).toHaveBeenCalledOnce();
+          expect(prepare.mock.calls[0]?.[0].config).toEqual({});
+        } finally {
+          prepare.mockRestore();
+        }
+      });
+    });
+  });
+
+  it("refuses caller admission and deployment overrides for the supplied name", async () => {
+    const admission = { [archive.name]: { objectStoreFixture: true as const } };
+    const config = { extensionConfig: { [archive.name]: {} } };
+    await expect(startIsolatedDualReplica({ ...isolated, admission })).rejects.toThrow(/admission/);
+    await expect(startIsolatedDualReplica({ ...isolated, config })).rejects.toThrow(
+      /extensionConfig/,
+    );
   });
 });

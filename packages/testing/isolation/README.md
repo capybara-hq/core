@@ -148,6 +148,37 @@ await harness.stop();
 - `expectStopsServing(replica, plugin, { withinMs })` polls the replica until it serves no instance
   of `plugin` and resolves with the time it took, or rejects naming the tier it still has.
 
+### Supplying a required store archive
+
+With `storage: { isolated: true, s3 }`, the dual harness accepts an optional
+`requiredStoreArchive: { file, name, packageName, version, integrity }`. Use an absolute
+tgz path, the extension name, the npm package name, the exact version and a canonical
+SHA-512 SRI computed over the original bytes. A supplied archive replaces the generated
+brokered fixture. Declare only consumers in `extensions`. Leave admission and deployment
+config for the supplied name to the harness. The harness owns the database and Redis
+configuration and rejects `config.db` and `config.redis` in this mode.
+
+The harness stages private snapshots, reviews one required workspace pin offline and
+records its isolated operator grant. Each child checks the manifest and binding before
+kernel startup, then checks the elected install and SHA-256 before IPC readiness. The
+only supplied storage actions are `installed`, `write` and `read`. A change of owner
+during a read prevents the result from being returned. A rejected write may already
+have reached the store.
+
+The `supplied required store` group in `isolation-storage.container.test.ts` uses a renamed
+synthetic archive and two loopback TLS listeners with independent certificates. It checks
+the approved generation and PG bytes, both local owners and the first range read on B after
+A writes. Controls require an observed failed range GET on B, a missing workspace package
+after approval, and a failed readiness listing on B. The harness calls the host adapter
+directly. The checks establish no consumer tool call, official package provenance, CLI
+availability, startup callback order or surviving-peer service.
+
+Use the dedicated Linux profile below. In core, set `CAPYBARA_TEST_REQUIRE_ISOLATION_LOAD=1`
+and run the testing-container project with the filter
+`supplied required store|the isolation profile is required`, then run the entire file and
+the isolation workflow. Count all four named cases separately in each run. A skipped
+case supplies no evidence. Only the other storage cases use SeaweedFS.
+
 ## Push and the net seam
 
 `net.hosts` takes two kinds of entries: `hostname -> [ips]` (every port of that hostname) and
