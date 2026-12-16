@@ -168,7 +168,9 @@ function Detail({
   });
   const provider = providerLabel(e, lang) || t("none");
   const canReset =
-    e.report?.reset === true && e.available && (e.filesLost || e.sandbox.pendingFilesReset);
+    e.report?.reset === true &&
+    e.available &&
+    (e.filesLost || e.sandbox?.pendingFilesReset === true);
   const npState: DeviceNameplateState =
     state === "running"
       ? "running"

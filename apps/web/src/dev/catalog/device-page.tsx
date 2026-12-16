@@ -61,12 +61,9 @@ const DEVICE: Device = {
   },
   sandbox: {
     network: "open",
-    networkCeiling: "open",
+    appliedNetwork: null,
     hosts: [],
-    ownNetwork: null,
-    allowedDomains: [],
     outsideSandbox: true,
-    layer: { network: null, outsideSandbox: null },
     pendingNextUse: false,
     pendingFilesReset: false,
     recent: [],

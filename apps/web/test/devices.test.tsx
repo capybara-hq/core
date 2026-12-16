@@ -5,6 +5,7 @@ import en from "../messages/en.json";
 import zh from "../messages/zh.json";
 import { WAIT_POLL_MS } from "../src/components/DeviceCreateDialog";
 import { RESET_POLL_MS } from "../src/lib/devices";
+import { invalidateDeviceModes } from "../src/lib/query/admin";
 import { bodyOf, json, lastStubRoutes, stubApi } from "./support/api";
 import { resetNavigation, router } from "./support/navigation";
 import { ownerRoutes } from "./support/owner";
@@ -48,12 +49,9 @@ const LIMITS = {
 /** A device's sandbox (kernel `DeviceSandboxView`): a cloud device following its org's open network. */
 const SANDBOX = {
   network: "open",
-  networkCeiling: "open",
+  appliedNetwork: null,
   hosts: [],
-  ownNetwork: null,
-  allowedDomains: [],
   outsideSandbox: false,
-  layer: { network: null, outsideSandbox: "provider" },
   pendingNextUse: false,
   pendingFilesReset: false,
   recent: [],
@@ -296,6 +294,8 @@ describe("devices list", () => {
               env("e1", "Old box", {
                 available: false,
                 provider: { id: "sandbox-gone", displayName: null, declarations: null },
+                sandbox: null,
+                limits: null,
               }),
             ],
             {
@@ -452,6 +452,8 @@ describe("device detail", () => {
           device: env("e1", "Old box", {
             available: false,
             provider: { id: "sandbox-gone", displayName: null, declarations: null },
+            sandbox: null,
+            limits: null,
           }),
         }),
     });
@@ -566,37 +568,43 @@ describe("device detail", () => {
     });
   });
 
-  it("a cloud network change invalidates the list, the device and its previews", async () => {
+  it("an organization network change refreshes the visible device, list and cached previews", async () => {
+    let changed = false;
     const calls = stubApi({
       ...routes,
       ...NO_PROJECTS,
-      [`PATCH ${BASE}/e1`]: () => json(200, { device: env("e1", "Build box") }),
+      [`GET ${BASE}/e1`]: () =>
+        json(200, {
+          device: env("e1", "Build box", {
+            sandbox: changed
+              ? {
+                  ...SANDBOX,
+                  network: "allowlist",
+                  hosts: ["new.example.org"],
+                  pendingNextUse: true,
+                }
+              : SANDBOX,
+          }),
+        }),
     });
     const { client } = await renderDetail();
-    client.setQueryData(["org", "o1", "devices"], list([env("e1", "Build box")]));
-    // the composer's cached permission preview of this device
-    client.setQueryData(["org", "o1", "device", "e1", "permissionPreview", null], { cached: 1 });
-    const user = await openNetwork();
-    const group = await screen.findByRole("radiogroup", { name: E.network.title });
-    await user.click(
-      within(group).getByRole("radio", {
-        name: new RegExp(`^${E.network.allowlist}`),
-      }),
-    );
-    await user.click(screen.getByRole("button", { name: E.network.save }));
-    await vi.waitFor(() =>
-      expect(client.getQueryState(["org", "o1", "devices"])?.isInvalidated).toBe(true),
-    );
-    expect(
-      client.getQueryState(["org", "o1", "device", "e1", "permissionPreview", null])?.isInvalidated,
-    ).toBe(true);
-    expect(bodyOf(calls.find((c) => c.method === "PATCH"))).toEqual({
-      network: { mode: "allowlist", hosts: [] },
+    await openNetwork();
+    expect(screen.queryByText(E.network.pendingNextUse)).toBeNull();
+    const listKey = ["org", "o1", "devices"];
+    const preview = ["org", "o1", "device", "e1", "permissionPreview", null];
+    client.setQueryData(listKey, list([env("e1", "Build box")]));
+    client.setQueryData(preview, { cached: true });
+    const boundary = calls.length;
+    changed = true;
+    await act(async () => {
+      await invalidateDeviceModes(client, "o1");
     });
-    await vi.waitFor(() => {
-      const names = calls.map((c) => `${c.method} ${c.url}`);
-      expect(names.slice(names.indexOf(`PATCH ${BASE}/e1`))).toContain(`GET ${BASE}/e1`);
-    });
+    expect(await screen.findByText(E.network.pendingNextUse)).toBeTruthy();
+    expect(screen.getByText("new.example.org")).toBeTruthy();
+    expect(client.getQueryState(listKey)?.isInvalidated).toBe(true);
+    expect(client.getQueryState(preview)?.isInvalidated).toBe(true);
+    expect(calls.slice(boundary).map((c) => `${c.method} ${c.url}`)).toContain(`GET ${BASE}/e1`);
+    expect(calls.some((c) => c.method === "PATCH")).toBe(false);
   });
 
   it("delete invalidates devices and forgets the detail once the page is left", async () => {

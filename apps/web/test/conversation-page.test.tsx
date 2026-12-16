@@ -1416,9 +1416,7 @@ describe("the properties panel's device mark", () => {
       online: true,
       sandbox: {
         ...ENV_SANDBOX,
-        ownNetwork: "open",
         outsideSandbox: true,
-        layer: { network: null, outsideSandbox: null },
       },
     });
     api({

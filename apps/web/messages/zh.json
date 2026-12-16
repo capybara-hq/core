@@ -2409,34 +2409,17 @@
     },
     "network": {
       "title": "网络",
-      "description": "智能体在这台设备上的命令能连接到哪里。所有权限下、所有设备类型都一样，限于组织和平台的上限。",
       "follow": "跟随组织",
-      "followNow": "当前：{value}",
       "open": "开放互联网（内网除外）",
       "allowlist": "仅白名单",
       "none": "关闭（不联网）",
-      "limited": {
-        "platform": "平台已限定为白名单（超级管理员设置）",
-        "org": "组织已限定为白名单（组织管理员设置）",
-        "provider": "设备类型已限定为白名单"
-      },
-      "closed": {
-        "platform": "平台已关闭网络（超级管理员设置）",
-        "org": "组织已关闭网络（组织管理员设置）",
-        "provider": "设备类型已关闭网络"
-      },
-      "hosts": "这台设备的主机",
-      "hostsHelp": "设备自己的清单只能收窄组织的清单：不在组织清单里的主机会被拒绝。没有自己的主机时，使用组织的主机。",
-      "hostsEmpty": "没有自己的主机：使用组织的主机。",
-      "hostInput": "要添加的主机",
-      "addHost": "添加主机",
-      "remove": "移除",
-      "removeHost": "移除 {host}",
-      "invalidHost": "{host} 不是有效的主机：请使用小写名称，例如 files.example.com 或 *.example.com。",
-      "save": "保存网络",
-      "saved": "设备的网络已保存。",
       "pendingNextUse": "下次使用时生效，文件保留。",
-      "pendingFilesReset": "重建文件后生效。"
+      "pendingFilesReset": "重建文件后生效。",
+      "description": "平台和组织决定此设备的公网访问范围。设置变更可能尚未生效。",
+      "target": "设置的范围",
+      "applied": "已应用的范围",
+      "unknown": "尚未核实",
+      "blocked": "禁止访问公网"
     },
     "approvals": {
       "title": "批准",

@@ -2421,34 +2421,17 @@
     },
     "network": {
       "title": "Network",
-      "description": "Where an agent's commands on this device may connect, the same under every permission profile and for every kind of device, within the organization's and the platform's limits.",
       "follow": "Follow the organization",
-      "followNow": "Now: {value}",
       "open": "Open internet (private networks blocked)",
       "allowlist": "Allowlist",
       "none": "Closed (no network)",
-      "limited": {
-        "platform": "Limited to the allowlist by the platform (super admin)",
-        "org": "Limited to the allowlist by the organization (organization admin)",
-        "provider": "Limited to the allowlist by the device's provider"
-      },
-      "closed": {
-        "platform": "Closed by the platform (super admin)",
-        "org": "Closed by the organization (organization admin)",
-        "provider": "Closed by the device's provider"
-      },
-      "hosts": "This device's hosts",
-      "hostsHelp": "Its own list only narrows the organization's: a host outside the organization's list is refused. With none of its own, the organization's hosts apply.",
-      "hostsEmpty": "None of its own: the organization's hosts apply.",
-      "hostInput": "Host to add",
-      "addHost": "Add host",
-      "remove": "Remove",
-      "removeHost": "Remove {host}",
-      "invalidHost": "{host} is not a valid host: use a lowercase name such as files.example.com or *.example.com.",
-      "save": "Save network",
-      "saved": "The device's network is saved.",
-      "pendingNextUse": "Takes effect at the next use; files are kept.",
-      "pendingFilesReset": "Takes effect after the files are rebuilt."
+      "pendingNextUse": "The change applies on next use. Files are kept.",
+      "pendingFilesReset": "Takes effect after the files are rebuilt.",
+      "description": "The platform and organization set public access for this device. A change may still be waiting to take effect.",
+      "target": "Configured access",
+      "applied": "Installed access",
+      "unknown": "Installation unverified",
+      "blocked": "No public access"
     },
     "approvals": {
       "title": "Approvals",
