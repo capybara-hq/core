@@ -163,6 +163,7 @@ beforeAll(async () => {
       { pg: pgc.url, redis: rd.url },
       {
         roles: ["api", "worker"],
+        devices: { network: { mode: "allowlist", hosts: ["api.example.com"] } },
         extensions: [MODEL_FAKE, MODEL_SCRIPT, SANDBOX_FAKE],
         extensionConfig: { "model-script": { rules: RULES }, "device-fake": { root } },
       },
@@ -1047,7 +1048,7 @@ describe("exact background revocation through the outbox and the worker", () => 
     current = { account, login };
   });
 
-  it("the real org writer turning running outside the sandbox off keeps sandboxed Full work running", async () => {
+  it("the org network writer preserves existing owner tasks under both starting profiles", async () => {
     const f = await managedTaskFixture({
       kernels: [k],
       raw,
@@ -1097,11 +1098,14 @@ describe("exact background revocation through the outbox and the worker", () => 
     expect((await intentOf(fullTask)).profileRevision).toBe(revision);
     expect((await intentOf(restrictedTask)).profileRevision).toBe(revision + 1);
     await f.db.updateTable("runs").set({ status: "completed" }).where("id", "=", f.runId).execute();
-    await withOrgScope(f.orgId, () =>
-      k.app.get(OrgSettingsService).update(f.orgId, { outsideSandbox: "off" }, ownerAccount().id),
+    const settings = k.app.get(OrgSettingsService);
+    const before = await withOrgScope(f.orgId, () => settings.view(f.orgId, null));
+    expect(before.effectiveNetwork).toEqual({ mode: "allowlist", hosts: ["api.example.com"] });
+    const after = await withOrgScope(f.orgId, () =>
+      settings.updateAndView(f.orgId, { deviceNetwork: { hosts: [] } }, ownerAccount().id),
     );
-    // Full access never removed the sandbox: running outside it going off takes no sandboxed
-    // work, under any profile (only an escalated call needs it)
+    expect(after.effectiveNetwork).toEqual({ mode: "allowlist", hosts: [] });
+    // Public network settings govern providers without an owner. These tasks run on the owner's device.
     expect((await intentOf(fullTask)).state).toBe("background-running");
     expect((await intentOf(restrictedTask)).state).toBe("background-running");
     expect(f.provider.calls.stop).toEqual([]);

@@ -78,6 +78,7 @@ beforeAll(async () => {
       { pg: pgc.url, redis: rd.url },
       {
         roles: ["api"],
+        devices: { network: { mode: "open" } },
         extensions: [fixture("device-fake"), fixture("device-fake-b")],
         extensionPermissions: { autoApprove: true },
         extensionConfig: {
@@ -341,9 +342,12 @@ describe("a device's use follows its own provider's org switch", () => {
   it("allowlist org refuses a provider without egressAllowlist before Bash starts", async () => {
     await enableExtensions(raw, orgA, "device-fake-b");
     const deviceId = await deviceOn(orgA, "device-fake-b");
-    await withOrgScope(orgA, () =>
-      settings.update(orgA, { deviceNetwork: { ceiling: "allowlist" } }, ownerId),
+    const before = await withOrgScope(orgA, () => settings.view(orgA, null));
+    expect(before.effectiveNetwork).toEqual({ mode: "open", hosts: [] });
+    const after = await withOrgScope(orgA, () =>
+      settings.updateAndView(orgA, { deviceNetwork: { hosts: [] } }, ownerId),
     );
+    expect(after.effectiveNetwork).toEqual({ mode: "allowlist", hosts: [] });
     const conversationId = randomUUID();
     await expect(
       withOrgScope(orgA, () =>
