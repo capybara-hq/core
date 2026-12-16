@@ -47,6 +47,14 @@ procedures distinct. No application change is required by this plan.
   cleanup-controller and stream tests with the reason. Do not mark them passed.
 - [ ] Check links, run `git diff --check` and `pnpm check:agent-docs`, then run
   `pnpm verify --fast` before submitting the documentation change.
+- [ ] In the isolated test checkout run both T11 container suites separately from
+  fast verification. Require both suites to pass and verify a `killed` response
+  alone leaves the stop obligation outstanding.
+
+  ```sh
+  pnpm exec vitest run packages/kernel/test/devices/grant-debt.container.test.ts packages/kernel/test/devices/stop-evidence.container.test.ts
+  ```
+
 - [ ] Record source rc.218, schema through 0279, exact target digest, architecture,
   installed plugin versions and expected core, backfill and plugin journals.
   Check [migration inputs](../../deploy/device-grants-cutover.md#offline-migration-prerequisites-for-both-paths)
@@ -74,7 +82,10 @@ and the original org and device IDs. Preserve identities even after revocation.
   online and require all acknowledgements. A wrong receipt or an unresolved debt
   in a disposable control must block client shutdown and registration removal.
 - [ ] Save the remaining directory IDs and devices per org. Require the matching
-  live personal enrollment for each reset. Stop the old client, disable restart
+  live personal enrollment for each reset. After private-host acknowledgements,
+  recheck all original machines for zero pending reductions, active work, unresolved
+  stops, legacy fences, detached placements and enrollment debt.
+  Only then stop the old client, disable restart
   and preserve its state. Record the settled journal checksum for re-login.
   In reset only, use the owner session to POST
   `/api/v1/orgs/:orgId/devices/:id/machines/:machineId/revoke` once per target.
@@ -120,9 +131,11 @@ and the original org and device IDs. Preserve identities even after revocation.
 - [ ] Only after both checks pass, bootstrap the matching provider. Re-review
   installed local-agents and verify modeDigest. In the isolated trial test /9
   protocol refusal independently of old credential rejection. Re-login to the
-  original device, check journal continuity and no inherited authority, obtain
-  fresh consent and explicitly reselect auto. Run one controlled command once.
-  Verify disconnect and reconnect as in the [switch checks](../../deploy/device-grants-cutover.md#switch-and-reopen).
+  original device and verify journal continuity and no inherited authority.
+  On first reconnect require revocations, reductions and outstanding stops to
+  reconcile before any dispatch. Only then obtain fresh consent, explicitly
+  reselect auto and run one controlled command once.
+- [ ] Separately exercise a later disconnect and reconnect as in the [switch checks](../../deploy/device-grants-cutover.md#switch-and-reopen).
 - [ ] Submit the redacted checkpoint results and negative controls for independent
   review. Record any untested condition. Trial approval neither deploys production
   nor publishes the device. The core precedes the device, which ships last.
