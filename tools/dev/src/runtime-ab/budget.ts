@@ -7,7 +7,7 @@ interface Edge {
   account: string;
   replica: string;
 }
-interface Occupancy {
+export interface Occupancy {
   global: number;
   perAccount: number;
   perAccountReplica: number;
