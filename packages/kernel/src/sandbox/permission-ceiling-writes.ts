@@ -91,6 +91,9 @@ export class PermissionCeilingWrites {
   ): Promise<void> {
     await this.locks.acquire(subject, { kind: "write", level });
   }
+  async lockPlatformRead(): Promise<void> {
+    await this.locks.acquire({}, { kind: "platform-read" });
+  }
   /** The platform writer excludes every descendant; only these environments changed Full reach. */
   @Transactional({ propagation: "mandatory" })
   async invalidateDeviceConsentUnderPlatform(

@@ -10,7 +10,10 @@ import { Transactional } from "../infra/database/transactional.decorator.js";
 import { XactLock } from "../infra/database/xact-lock.js";
 export type AuthorityLevel = "platform" | "org" | "device" | "root";
 export type AuthoritySubject = { orgId?: string; deviceId?: string; rootConversationId?: string };
-export type AuthorityLockIntent = { kind: "admit" } | { kind: "write"; level: AuthorityLevel };
+export type AuthorityLockIntent =
+  | { kind: "platform-read" }
+  | { kind: "admit" }
+  | { kind: "write"; level: AuthorityLevel };
 export const authorityEntries = (s: AuthoritySubject): [AuthorityLevel, string][] => [
   ["platform", "platform"],
   ...(s.orgId ? [["org", s.orgId] as [AuthorityLevel, string]] : []),
@@ -45,9 +48,16 @@ export class PermissionAuthorityLock {
   @Transactional({ propagation: "mandatory" })
   async acquire(subject: AuthoritySubject, intent: AuthorityLockIntent): Promise<void> {
     assertNotSharedAdmission("the permission authority lock");
-    if (intent.kind === "write" && intent.level === "platform") {
+    if (
+      intent.kind === "platform-read" ||
+      (intent.kind === "write" && intent.level === "platform")
+    ) {
       if (subject.orgId || subject.deviceId || subject.rootConversationId)
-        throw new Error("Platform writes cannot acquire descendant locks");
+        throw new Error(
+          intent.kind === "platform-read"
+            ? "Platform reads cannot acquire descendant locks"
+            : "Platform writes cannot acquire descendant locks",
+        );
     } else {
       if (
         !subject.orgId ||
