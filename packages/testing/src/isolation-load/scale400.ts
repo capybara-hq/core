@@ -478,7 +478,7 @@ export async function prepareScale400(
     read?: (path: string, signal: AbortSignal) => Promise<Buffer>;
     create?: (path: string) => Promise<void>;
   } = {},
-  signal = new AbortController().signal,
+  signal: AbortSignal = new AbortController().signal,
 ) {
   signal.throwIfAborted();
   const read: Read = (path) =>
