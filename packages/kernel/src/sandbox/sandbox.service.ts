@@ -417,6 +417,36 @@ export interface DeviceLimitsState {
   pendingFilesReset: boolean;
 }
 
+function mustApply(row: Pick<Row, "generation" | "instance_limits">, want: AppliedLimits): boolean {
+  const rec = readInstanceLimits(row.instance_limits);
+  return (
+    networkGeneration(row) === undefined ||
+    rec.pending !== null ||
+    rec.unapplied !== null ||
+    !sameAppliedCoverage(rec.applied, want)
+  );
+}
+
+/** Compute both installation and pending state from the same instance generation as the view. */
+export function instanceLimitsState(
+  policy: EffectiveDevicePolicy,
+  row: Pick<Row, "status" | "handle" | "fs_status" | "generation" | "instance_limits"> | undefined,
+): DeviceLimitsState {
+  const effective = appliedOf(policy);
+  if (!row || row.handle === null || (row.status !== "running" && row.status !== "suspended")) {
+    return { effective, applied: null, pendingNextUse: false, pendingFilesReset: false };
+  }
+  return {
+    effective,
+    applied:
+      row.fs_status !== "lost" && confirmedPublication(row) !== undefined
+        ? readInstanceLimits(row.instance_limits).applied
+        : null,
+    pendingNextUse: mustApply(row, effective),
+    pendingFilesReset: false,
+  };
+}
+
 /** A holder ready to run `fn`: a shared lease, the running instance, the use info. */
 interface Entered {
   lease: SandboxLease;
@@ -927,42 +957,7 @@ export class SandboxService {
         .executeTakeFirst(),
       this.providerOf(device.deviceId, device.orgId),
     ]);
-    const effective = appliedOf({
-      mode: policy.mode,
-      network: policy.network,
-    });
-    if (p === undefined || row === undefined) {
-      return { applied: null, effective, pendingNextUse: false, pendingFilesReset: false };
-    }
-    const rec = readInstanceLimits(row.instance_limits);
-    const differs = row.provider === p.plugin && this.mustApply(row, effective);
-    const hasInstance =
-      row.handle !== null && (row.status === "running" || row.status === "suspended");
-    return {
-      applied:
-        hasInstance &&
-        row.provider === p.plugin &&
-        row.fs_status !== "lost" &&
-        confirmedPublication(row) !== undefined
-          ? rec.applied
-          : null,
-      effective,
-      pendingNextUse: differs && hasInstance,
-      pendingFilesReset: false,
-    };
-  }
-
-  private mustApply(
-    row: Pick<Row, "generation" | "instance_limits">,
-    want: AppliedLimits,
-  ): boolean {
-    const rec = readInstanceLimits(row.instance_limits);
-    return (
-      networkGeneration(row) === undefined ||
-      rec.pending !== null ||
-      rec.unapplied !== null ||
-      !sameAppliedCoverage(rec.applied, want)
-    );
+    return instanceLimitsState(policy, p && row?.provider === p.plugin ? row : undefined);
   }
 
   /** Run inside final admission, under the authority lock. An old holder may never
@@ -1725,7 +1720,7 @@ export class SandboxService {
     const env = use.deviceId;
     const needsApply = (p: DeviceProviderEntry, row: Row, want: DeviceLimits) =>
       unsupportedNetwork(p, want) ||
-      (this.mustApply(row, want) && (!narrowingOnly || narrowing(row, want)));
+      (mustApply(row, want) && (!narrowingOnly || narrowing(row, want)));
     const probe = job ? undefined : await this.require(env, use.orgId);
     if (probe) {
       const before = await this.readRow(use);
@@ -2471,7 +2466,7 @@ export class SandboxService {
         const row = await this.readRow(ctx);
         // an instance whose mode or network must change goes through the exclusive lease
         const ready = (r: Row | undefined): r is Row & { handle: SandboxHandle } =>
-          this.usable(r, p, gone) && !unsupportedNetwork(p, want) && !this.mustApply(r, want);
+          this.usable(r, p, gone) && !unsupportedNetwork(p, want) && !mustApply(r, want);
         if (ready(row) && !(await this.mustRetire(row, p))) {
           const lease = await this.leases.tryShared(env, this.cap, token);
           if (lease) {
@@ -3444,7 +3439,7 @@ export class SandboxService {
       return { ...created, fsResets, info: { fresh: true, restarted: true }, fence };
     }
     if (handle && row.status === "running") {
-      const refresh = this.mustApply(row, want);
+      const refresh = mustApply(row, want);
       if (refresh) {
         const created = await this.applyLimits(ctx, p, held, row, handle, fence, signal, want);
         if (created) return { ...created, fsResets, info: { fresh: true, restarted: true }, fence };

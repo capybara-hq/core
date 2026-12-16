@@ -40,7 +40,11 @@ import { PermissionCeilingWrites } from "../sandbox/permission-ceiling-writes.js
 import { PermissionConfigPublication } from "../sandbox/permission-config-publication.js";
 import { PermissionFacts } from "../sandbox/permission-facts.js";
 import { type DeviceProviderEntry, DeviceProviders, servesDialIn } from "../sandbox/providers.js";
-import { type DeviceLimitsState, SandboxService } from "../sandbox/sandbox.service.js";
+import {
+  type DeviceLimitsState,
+  instanceLimitsState,
+  SandboxService,
+} from "../sandbox/sandbox.service.js";
 import { DeviceAccess } from "./access.js";
 import { DeviceProviderSelection } from "./device-provider-selection.js";
 import { deviceNotFound } from "./errors.js";
@@ -1161,11 +1165,41 @@ export class DevicesService {
       .executeTakeFirst();
   }
 
-  /** The person's live devices (or the one `id`) as views. */
+  /** Read both revisions in one statement. Missing epoch rows start at zero. */
+  private async policyEpochs(orgId: string) {
+    const rows = await this.db
+      .selectFrom("permission_authority_epochs")
+      .select(["kind", "revision"])
+      .where((eb) =>
+        eb.or([eb.and({ kind: "platform", id: "platform" }), eb.and({ kind: "org", id: orgId })]),
+      )
+      .execute();
+    return {
+      platform: rows.find((r) => r.kind === "platform")?.revision ?? 0,
+      org: rows.find((r) => r.kind === "org")?.revision ?? 0,
+    };
+  }
+
+  /** Readers can already be inside a run fence. Avoid acquiring new authority locks after it.
+   * Both PG writers advance their revision in the same transaction as the policy change. */
   private async views(orgId: string, accountId: string, id?: string): Promise<DeviceView[]> {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const before = await this.policyEpochs(orgId);
+      await this.publication.assertCurrent();
+      const views = await this.readViews(orgId, accountId, id);
+      await this.publication.assertCurrent();
+      const after = await this.policyEpochs(orgId);
+      if (before.platform === after.platform && before.org === after.org) return views;
+    }
+    throw new ApiError("conflict", "Device access changed while reading. Refresh and try again.");
+  }
+
+  private async readViews(orgId: string, accountId: string, id?: string): Promise<DeviceView[]> {
     const all = await this.db
       .selectFrom("devices as e")
-      .leftJoin("device_instances as i", "i.device_id", "e.id")
+      .leftJoin("device_instances as i", (j) =>
+        j.onRef("i.device_id", "=", "e.id").onRef("i.org_id", "=", "e.org_id"),
+      )
       .leftJoin("device_machines as m", (j) =>
         j.onRef("m.device_id", "=", "e.id").on("m.revoked_at", "is", null),
       )
@@ -1186,6 +1220,8 @@ export class DevicesService {
         "m.last_seen_at as machine_last_seen_at",
 
         "i.provider as instance_provider",
+        "i.generation",
+        "i.instance_limits",
         "i.fs_status",
         "i.handle",
         "i.status",
@@ -1218,7 +1254,6 @@ export class DevicesService {
     );
     const providerNamesOf = await this.displayNames.many(providerNames);
     // Keep reports readable even if one provider cannot supply a policy.
-    await this.publication.assertCurrent();
     type ViewAccess = {
       owner: boolean;
       declarations: DeviceProviderDeclarations;
@@ -1245,10 +1280,22 @@ export class DevicesService {
               orgId,
               r.id,
             );
-            const [limits, state] = await Promise.all([
-              this.sandbox.deviceLimits(subject, { policy }),
-              this.sandbox.limitsState(subject, { policy }),
-            ]);
+            const limits = await this.sandbox.deviceLimits(subject, { policy });
+            const state = instanceLimitsState(
+              policy,
+              r.instance_provider === r.provider &&
+                r.status !== null &&
+                r.generation !== null &&
+                r.fs_status !== null
+                ? {
+                    status: r.status,
+                    handle: r.handle,
+                    fs_status: r.fs_status,
+                    generation: r.generation,
+                    instance_limits: r.instance_limits,
+                  }
+                : undefined,
+            );
             return [
               r.id,
               {
@@ -1270,7 +1317,6 @@ export class DevicesService {
         }),
       ),
     );
-    await this.publication.assertCurrent();
     // a dial-in device is online while a replica holds its machine's connection
     const dialIn = new Set(rows.filter((r) => this.isDialIn(r.provider)).map((r) => r.id));
     const online = new Map(
