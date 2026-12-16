@@ -435,84 +435,49 @@ describe("ApprovalCard: a network ask (network ask spec §6.5)", () => {
     decidedAt: decided ? "2026-10-19T10:41:00.000Z" : null,
   });
 
-  it("asks for the hosts and posts the checked ones with the scope", async () => {
-    const calls = stubApi({
-      "GET /api/v1/orgs/o1/approvals/ap1": () => json(200, { approval: NET }),
-      "POST /api/v1/orgs/o1/approvals/ap1/decision": () =>
-        json(200, {
-          approval: {
-            ...NET,
-            status: "approved",
-            scope: "once",
-            decidedBy: ME.account.id,
-            decidedAt: EXPIRES,
-            detail: { ...NET.detail, grantedHosts: ["registry.npmjs.org"], outcome: "once" },
-          },
-        }),
-    });
-    const { container } = renderPage(<ApprovalCard orgId="o1" item={netItem()} />, {
-      locale: "zh",
-    });
-    const once = await findEnabledButton("这次允许");
-    expect(once.getAttribute("data-variant")).toBe("primary");
-    // the ask offers only "once" here: no "add to this device's list" button
-    expect(screen.queryByRole("button", { name: /加入此设备的列表/ })).toBeNull();
-    expect(
-      screen.getByText("这条命令被这台设备的网络规则拦下了：Install the dependencies"),
-    ).toBeTruthy();
-    // the registrable domain is prominent: a lookalike shows evil.io
-    const registrable = [...container.querySelectorAll('[data-part="registrable"]')].map(
-      (e) => e.textContent,
-    );
-    expect(registrable).toEqual(["npmjs.org", "evil.io"]);
-    // no tool policy note on a network ask
-    expect(container.querySelector('[data-part="card-note"]')).toBeNull();
-    const user = userEvent.setup();
-    await user.click(screen.getByRole("checkbox", { name: "files.slack.com.evil.io" }));
-    await user.click(once);
-    expect(bodyOf(calls.find((c) => c.method === "POST"))).toEqual({
-      decision: "approve",
-      scope: "once",
-      hosts: ["registry.npmjs.org"],
-    });
-    expect(await screen.findByText(/已允许（这次）/)).toBeTruthy();
-  });
+  it.each(["once", "always"] as const)(
+    "keeps public %s requests readable and only posts a denial",
+    async (scope) => {
+      const calls = stubApi({
+        "GET /api/v1/orgs/o1/approvals/ap1": () =>
+          json(200, { approval: { ...NET, scopes: [scope] } }),
+        "POST /api/v1/orgs/o1/approvals/ap1/decision": () =>
+          json(200, {
+            approval: { ...NET, status: "denied", decidedAt: EXPIRES, decidedBy: ME.account.id },
+          }),
+      });
+      const { container } = renderPage(<ApprovalCard orgId="o1" item={netItem()} />, {
+        locale: "zh",
+      });
+      const deny = await findEnabledButton("拒绝");
+      expect(screen.queryByRole("button", { name: /这次允许|加入此设备的列表/ })).toBeNull();
+      expect(screen.queryByRole("checkbox")).toBeNull();
+      expect(
+        screen.getByText("这条命令被这台设备的网络规则拦下了：Install the dependencies"),
+      ).toBeTruthy();
+      expect(container.querySelector('[data-part="network-command"]')?.textContent).toBe(
+        "npm install",
+      );
+      expect(
+        [...container.querySelectorAll('[data-part="registrable"]')].map((e) => e.textContent),
+      ).toEqual(["npmjs.org", "evil.io"]);
+      expect(container.querySelector('[data-part="card-note"]')).toBeNull();
+      const user = userEvent.setup();
+      await user.click(deny);
+      await user.type(screen.getByRole("textbox"), "no");
+      await user.click(screen.getByRole("button", { name: "拒绝" }));
+      expect(calls.filter((c) => c.method === "POST").map((c) => bodyOf(c))).toEqual([
+        { decision: "deny", reason: "no" },
+      ]);
+    },
+  );
 
-  it("a list-only network ask offers add to this device's list and posts scope always", async () => {
-    const calls = stubApi({
-      "GET /api/v1/orgs/o1/approvals/ap1": () =>
-        json(200, {
-          approval: {
-            ...NET,
-            scopes: ["always"],
-            detail: { ...NET.detail, appliesAt: "next-use" },
-          },
-        }),
-      "POST /api/v1/orgs/o1/approvals/ap1/decision": () =>
-        json(200, { approval: { ...NET, status: "approved", scope: "always" } }),
-    });
-    const { container } = renderPage(<ApprovalCard orgId="o1" item={netItem()} />, {
-      locale: "en",
-    });
-    const add = await findEnabledButton("Add to this device's list");
-    expect(screen.queryByRole("button", { name: "Allow this time" })).toBeNull();
-    expect(container.querySelector('[data-part="network-on-machine"]')).toBeNull();
-    const user = userEvent.setup();
-    await user.click(add);
-    expect(bodyOf(calls.find((c) => c.method === "POST"))).toEqual({
-      decision: "approve",
-      scope: "always",
-      hosts: ["registry.npmjs.org", "files.slack.com.evil.io"],
-    });
-  });
-
-  // browser use spec §7.1: a device service's ask names the agent's browser, offers only always
   it.each([
-    ["zh", "智能体的浏览器想访问 example.org", "开放网络模式下不会再询问", "加入此设备的列表"],
+    ["zh", "智能体的浏览器想访问 example.org", "这条旧公网申请只能拒绝。", "加入此设备的列表"],
     [
       "en",
       "The agent's browser wants to reach example.org",
-      "Open network mode stops these asks",
+      "This older public network request can only be denied.",
       "Add to this device's list",
     ],
   ] as const)(
@@ -546,7 +511,8 @@ describe("ApprovalCard: a network ask (network ask spec §6.5)", () => {
         />,
         { locale },
       );
-      expect(await findEnabledButton(add)).toBeTruthy();
+      await findEnabledButton(locale === "zh" ? "拒绝" : "Deny");
+      expect(screen.queryByRole("button", { name: add })).toBeNull();
       expect(screen.getByText(title)).toBeTruthy();
       expect(screen.getByText(note)).toBeTruthy();
       // no command block, and "once" is never offered
@@ -554,38 +520,6 @@ describe("ApprovalCard: a network ask (network ask spec §6.5)", () => {
       expect(
         screen.queryByRole("button", { name: locale === "zh" ? "这次允许" : "Allow this time" }),
       ).toBeNull();
-    },
-  );
-
-  it.each(["en", "zh"] as const)(
-    "a stale list-only ask refused by the device names why and what to do (%s)",
-    async (locale) => {
-      const m = locale === "zh" ? zh : en;
-      stubApi({
-        "GET /api/v1/orgs/o1/approvals/ap1": () =>
-          json(200, {
-            approval: {
-              ...NET,
-              scopes: ["always"],
-              detail: { ...NET.detail, appliesAt: "next-use" },
-            },
-          }),
-        "POST /api/v1/orgs/o1/approvals/ap1/decision": () =>
-          json(400, {
-            error: {
-              code: "device.network_not_allowed",
-              message: "kernel text",
-              details: [{ reason: "follows_org" }],
-            },
-          }),
-      });
-      renderPage(<ApprovalCard orgId="o1" item={netItem()} />, { locale });
-      const add = await findEnabledButton(
-        locale === "zh" ? /加入此设备的列表/ : "Add to this device's list",
-      );
-      await userEvent.setup().click(add);
-      expect(await screen.findByText(m.errors.device.network_not_allowed.follows_org)).toBeTruthy();
-      expect(screen.queryByText(m.errors.device.network_not_allowed.default)).toBeNull();
     },
   );
 
@@ -635,7 +569,7 @@ describe("ApprovalCard: a network ask (network ask spec §6.5)", () => {
         }),
     });
     renderPage(<ApprovalCard orgId="o1" item={netItem()} />, { locale: "zh" });
-    await findEnabledButton("这次允许");
+    await findEnabledButton("拒绝");
     expect(screen.queryByText(/设备没有确认这次网络规则的修改/)).toBeNull();
   });
 

@@ -1766,6 +1766,37 @@ describe("a danger button of a personal item", () => {
   });
 });
 
+it("only offers denial for a historical public network request in the inbox", async () => {
+  const a = approval("old", {
+    kind: "network",
+    scopes: ["always", "once"],
+    detail: {
+      kind: "command",
+      deviceId: "d1",
+      command: "npm install",
+      description: null,
+      hosts: [{ host: "example.org", port: 443 }],
+    },
+  });
+  const { calls } = await renderInbox(
+    {
+      [LIST]: () => json(200, inbox([a])),
+      "POST /api/v1/orgs/o1/approvals/old/decision": () =>
+        json(200, { approval: { ...a, status: "denied" } }),
+    },
+    { locale: "en" },
+  );
+  const deny = await screen.findByRole("button", { name: en.approval.deny });
+  expect(screen.queryByRole("button", { name: en.approval.approve })).toBeNull();
+  expect(screen.queryByRole("radio")).toBeNull();
+  await userEvent.setup().click(deny);
+  await waitFor(() =>
+    expect(calls.filter((c) => c.method === "POST").map((c) => bodyOf(c))).toEqual([
+      { decision: "deny" },
+    ]),
+  );
+});
+
 it("reviews a site action in the inbox and submits only the chosen scope", async () => {
   const a = approval("site", {
     kind: "network",

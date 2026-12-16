@@ -450,7 +450,6 @@
       "owner_required": "Only an org owner can do this.",
       "creation_disabled": "Creating organizations is turned off on this deployment.",
       "slug_taken": "This slug is already used by another organization.",
-      "outside_sandbox_not_allowed": "Running outside the sandbox cannot be allowed: the platform has it off, or an org admin must allow it in the organization settings on the web.",
       "network_not_allowed": "The organization's device network cannot be wider than the platform allows, and an API token or the Platform tool can only narrow it; an org admin opens it in the organization settings on the web.",
       "network_allowance_invalid": "The internal endpoint is not valid: use a hostname, a *.domain wildcard, an IP address or CIDR, or an origin such as http://host:8080. Link-local, loopback (including localhost) and unspecified addresses are never allowed, nor wildcards over a public suffix.",
       "network_allowance_not_found": "The organization has no such internal endpoint (it may have been removed already).",
@@ -805,12 +804,9 @@
       "projects_unavailable": "The device could not be asked about this directory right now. Try again in a moment.",
       "not_running": "The device stopped before it could be read. Try again; it will be started first.",
       "network_not_allowed": {
-        "default": "This network is wider than your organization, the platform or the provider allows for this device, or a host is outside the organization's list.",
-        "network_closed": "The hosts can't be added: network access is now turned off for this device's sandbox. Deny the request, or turn the network on in the device's network settings first.",
-        "follows_org": "The hosts can't be added: this device no longer has a host list of its own and follows the organization's hosts instead. Deny the request; to allow a host outside them, an org admin adds it to the organization's device network list.",
-        "host_not_addable": "The hosts can't be added to this device's list: the organization's hosts no longer include them. Deny the request, or ask an org admin (or a super admin for a host outside the platform's list) to allow the host."
+        "default": "This device does not allow that public network access. Ask an org admin to check the network settings."
       },
-      "outside_sandbox_not_allowed": "Running outside the sandbox is not allowed for this device by your platform, your organization, its owner or its provider.",
+      "outside_sandbox_not_allowed": "Check that the device provider supports running outside the sandbox and the owner has allowed it.",
       "provider_unavailable": "This device's provider is off in this organization, paused by the platform, missing, or unable to accept machines. Ask a super admin to resume a paused provider or an org admin to check the organization settings.",
       "provider_required": "Choose a device provider. If none is offered, ask an org admin to switch one on or a super admin to resume a provider paused by the platform.",
       "provider_dial_in": "Devices of this type are created when the computer signs in: follow the guide in New device.",
@@ -1020,8 +1016,7 @@
     "deployment": {
       "security_widen_not_allowed": "A super admin can widen platform security ceilings in the web admin console.",
       "setting_readonly": "This setting is set in the deployment's startup config (environment, file or Nacos) and can only be changed there.",
-      "outside_sandbox_not_allowed": "An API token or the Platform tool can only turn running outside the sandbox off for the platform; a super admin allows it in the admin console.",
-      "network_not_allowed": "The platform's network default cannot be above its ceiling, and an API token or the Platform tool can only narrow the network; a super admin opens it in the admin console.",
+      "network_not_allowed": "An API token or the Platform tool can only restrict public network access. A super admin can expand it in the admin console.",
       "external_sharing_not_allowed": "An API token or the Platform tool can only turn external sharing off; a super admin allows it in the admin console.",
       "publisher_policy_requires_session": "A super admin must use an admin console session to switch to SHA-512 pins only.",
       "sharing_widen_not_allowed": "An API token or the Platform tool can only lower the share expiry maximum and remove CDN origins; a super admin raises or adds them in the admin console."
@@ -2888,7 +2883,7 @@
     "network": {
       "otherApprover": "The agent wants to reach {hosts}; waiting for the device owner.",
       "serviceTitle": "The agent's browser wants to reach {host}",
-      "serviceNote": "Open network mode stops these asks",
+      "retiredPublic": "This older public network request can only be denied.",
       "serviceOtherApprover": "The agent's browser wants to reach {hosts}; waiting for the device owner.",
       "loopbackTitle": "Allow the browser to reach port {port} on this device?",
       "loopbackDatabase": "This is a database port on the device.",

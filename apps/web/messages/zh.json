@@ -450,7 +450,6 @@
       "owner_required": "只有组织所有者可以执行这个操作。",
       "creation_disabled": "本部署关闭了新建组织。",
       "slug_taken": "该 slug 已被其他组织使用。",
-      "outside_sandbox_not_allowed": "无法允许在沙箱外运行：平台已关闭它，或者需要组织管理员在网页的组织设置中允许。",
       "network_not_allowed": "组织的设备网络不能比平台允许的更宽，通过 API 令牌或平台工具只能收窄；要放开，请组织管理员在网页的组织设置中修改。",
       "network_allowance_invalid": "内部端点无效：请填写主机名、*.domain 通配符、IP 地址或 CIDR，或 http://host:8080 这样的源。链路本地、回环（包括 localhost）和未指定地址始终不允许，覆盖整个公共后缀的通配符也不允许。",
       "network_allowance_not_found": "该组织没有这个内部端点（可能已被移除）。",
@@ -805,12 +804,9 @@
       "projects_unavailable": "现在无法向设备确认该目录，请稍后重试。",
       "not_running": "设备在读取前已停止。请重试，系统会先启动它。",
       "network_not_allowed": {
-        "default": "该网络比你的组织、平台或提供方对此设备允许的更宽，或有主机不在组织的清单里。",
-        "network_closed": "无法添加这些主机：这台设备的沙箱网络现已关闭。请拒绝这个请求，或先在设备的网络设置中打开网络。",
-        "follows_org": "无法添加这些主机：这台设备已没有自己的主机清单，改为跟随组织的主机。请拒绝这个请求；要允许清单外的主机，请组织管理员把它加入组织的设备网络清单。",
-        "host_not_addable": "无法把这些主机加入这台设备的清单：组织的主机清单已不包含它们。请拒绝这个请求，或请组织管理员（平台清单外的主机请超级管理员）允许该主机。"
+        "default": "此设备不允许该公网访问。请联系组织管理员核对公网设置。"
       },
-      "outside_sandbox_not_allowed": "平台、你的组织、设备所有者或该设备的提供方不允许此设备在沙箱外运行。",
+      "outside_sandbox_not_allowed": "请确认设备提供方支持在沙箱外运行，且设备所有者已同意。",
       "provider_unavailable": "这台设备的提供方可能在本组织未开启、未安装、不接受机器连接，或已被平台暂停。平台暂停请联系超级管理员恢复，其他情况请联系组织管理员。",
       "provider_required": "请选择一个设备提供方。如果没有可选的，请联系组织管理员开启。如果提供方已被平台暂停，请联系超级管理员恢复。",
       "provider_dial_in": "这种设备由那台电脑登录时创建：请按 新建设备 里的指南操作。",
@@ -1020,8 +1016,7 @@
     "deployment": {
       "security_widen_not_allowed": "超级管理员可以在网页管理台放宽平台安全上限。",
       "setting_readonly": "这项设置由部署的启动配置（环境变量、配置文件或 Nacos）设定，只能在那里修改。",
-      "outside_sandbox_not_allowed": "通过 API 令牌或平台工具只能关闭平台的沙箱外运行；要重新允许，请超级管理员在管理后台设置。",
-      "network_not_allowed": "平台的默认网络不能比上限更宽，通过 API 令牌或平台工具只能收窄网络；要放开，请超级管理员在管理后台设置。",
+      "network_not_allowed": "通过 API 令牌或平台工具只能收窄公网范围。要扩大范围，请超级管理员在管理后台设置。",
       "external_sharing_not_allowed": "通过 API 令牌或平台工具只能关闭对外分享；要允许，请超级管理员在后台设置。",
       "publisher_policy_requires_session": "仅超级管理员可在管理控制台切换为仅验证 SHA-512 固定值。",
       "sharing_widen_not_allowed": "通过 API 令牌或平台工具只能调低分享有效期上限、移除 CDN 来源；要调高或添加，请超级管理员在后台设置。"
@@ -2876,7 +2871,7 @@
     "network": {
       "otherApprover": "智能体想访问 {hosts}，等待设备所有者处理。",
       "serviceTitle": "智能体的浏览器想访问 {host}",
-      "serviceNote": "开放网络模式下不会再询问",
+      "retiredPublic": "这条旧公网申请只能拒绝。",
       "serviceOtherApprover": "智能体的浏览器想访问 {hosts}，等待设备所有者处理。",
       "loopbackTitle": "允许浏览器访问该设备上的端口 {port}？",
       "loopbackDatabase": "这是该设备上的数据库端口。",
