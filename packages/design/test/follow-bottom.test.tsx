@@ -499,21 +499,22 @@ describe("a resize is not a scroll (the keyboard opening, a sheet closing)", () 
     expect(onUnseen).toHaveBeenLastCalledWith(false);
   });
 
-  it("a role=log list inside the thread: its rows are the items, and its new rows count", async () => {
+  it.each([false, true])("observes new log rows with a nested stack: %s", async (stacked) => {
     mockPlainLayout({ h: 100 });
     mockRects();
     const fire = stubResizeObserver();
     const onUnseen = vi.fn();
     function Logged({ n }: { n: number }) {
       const ref = useFollowBottom<HTMLDivElement>(onUnseen);
+      const messages = Array.from({ length: n }, (_, i) => (
+        // biome-ignore lint/suspicious/noArrayIndexKey: static case
+        <p key={i}>m {i}</p>
+      ));
       return (
         <div ref={ref} data-testid="s">
           <div>
             <div role="log" data-testid="log">
-              {Array.from({ length: n }, (_, i) => (
-                // biome-ignore lint/suspicious/noArrayIndexKey: static case
-                <p key={i}>m {i}</p>
-              ))}
+              {stacked ? <div className="cb-stack">{messages}</div> : messages}
             </div>
           </div>
         </div>
@@ -538,7 +539,7 @@ describe("a resize is not a scroll (the keyboard opening, a sheet closing)", () 
       } as DOMRect;
     });
     fire();
-    const rows = [...r.getByTestId("log").children] as HTMLElement[];
+    const rows = r.getByTestId("log").querySelectorAll("p");
     expect(rows[0]?.style.getPropertyValue("content-visibility")).toBe("auto");
     expect((r.getByTestId("log") as HTMLElement).style.getPropertyValue("content-visibility")).toBe(
       "",

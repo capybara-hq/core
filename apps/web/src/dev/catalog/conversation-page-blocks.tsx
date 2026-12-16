@@ -99,7 +99,7 @@ import {
   SUGGESTION_FIXTURE,
   TOOL_FIXTURES,
 } from "@capybara-hq/design/fixtures";
-import { type ReactNode, useEffect, useState } from "react";
+import { lazy, type ReactNode, Suspense, useEffect, useState } from "react";
 import { FormError } from "../../components/form-error";
 import { replaceAddress } from "../../lib/address";
 import { Block, bytes, csvText, NEW_CONVERSATION_AGENTS, NOW, toRow } from "./conversation-blocks";
@@ -1711,7 +1711,9 @@ function TemplateBlock({
   state,
   live,
   shut,
+  flow,
 }: {
+  flow?: Pick<ConversationPageProps, "thread" | "latestPrompt">;
   state: TemplateState;
   live?: boolean;
   /** The right area shut at first (the live demo's `?state=thread`). */
@@ -1796,6 +1798,7 @@ function TemplateBlock({
     );
   return (
     <AppShell
+      chatSurface={!!flow}
       sidebar={sidebar}
       commands={COMMANDS}
       {...(state === "sheet" || state === "properties-sheet"
@@ -1821,12 +1824,19 @@ function TemplateBlock({
               },
             }
           : {})}
+        {...(flow?.latestPrompt ? { latestPrompt: flow.latestPrompt } : {})}
         thread={
-          isNew
-            ? null
-            : thread(
-                state === "subagent-panel" ? "subagent" : state === "properties" ? "main" : "file",
-              )
+          flow
+            ? flow.thread
+            : isNew
+              ? null
+              : thread(
+                  state === "subagent-panel"
+                    ? "subagent"
+                    : state === "properties"
+                      ? "main"
+                      : "file",
+                )
         }
         composer={({ sendDisabled }) => {
           const c = composerProps(isNew ? "new" : running ? "running" : "idle");
@@ -1896,6 +1906,10 @@ function templateConversationBlocks(): ReactNode {
   );
 }
 
+const ConversationFlow = lazy(async () => ({
+  default: (await import("./conversation-flow")).ConversationFlow,
+}));
+
 /**
  * `/dev/ui/templates/conversation`: the template live at the window's width (the right area becomes
  * a sheet below 1280), with the file panel open; the interaction spec drives it.
@@ -1903,13 +1917,29 @@ function templateConversationBlocks(): ReactNode {
 export function ConversationTemplateDemo() {
   // `?state=new`: the new conversation page; `?state=thread`: the thread with the right area shut
   // (the compact composer checks). Read after hydration, so the server render stays the file panel.
-  const [state, setState] = useState<"file-panel" | "new" | "thread">("file-panel");
+  const [state, setState] = useState<"file-panel" | "new" | "thread" | "flow">("file-panel");
   useEffect(() => {
     const q = new URLSearchParams(window.location.search).get("state");
-    if (q !== "new" && q !== "thread") return;
+    if (q !== "new" && q !== "thread" && q !== "flow") return;
     replaceAddress(window.location.pathname + window.location.search);
     setState(q);
   }, []);
+  if (state === "flow") {
+    return (
+      <Suspense fallback={null}>
+        <ConversationFlow>
+          {(thread, latestPrompt) => (
+            <TemplateBlock
+              state="file-panel"
+              live
+              shut
+              flow={{ thread, ...(latestPrompt ? { latestPrompt } : {}) }}
+            />
+          )}
+        </ConversationFlow>
+      </Suspense>
+    );
+  }
   return state === "thread" ? (
     <TemplateBlock key={state} state="file-panel" live shut />
   ) : (

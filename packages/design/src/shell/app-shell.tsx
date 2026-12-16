@@ -442,10 +442,22 @@ export function AppShell({
         if (window.scrollY !== 0 || window.scrollX !== 0) window.scrollTo(0, 0);
       });
     };
+    // The visual viewport can resize one frame before the shell's 100dvh settles.
+    // Recheck only a changed inset, so an initial resize cannot reset document scroll.
+    const shell = shellRef.current;
+    const observer =
+      vv && shell && typeof ResizeObserver !== "undefined"
+        ? new ResizeObserver(() => {
+            const rect = shell.getBoundingClientRect();
+            if (rect.height > 0 && keyboardInset(vv, rect.bottom) !== lastInset) update();
+          })
+        : null;
+    if (shell) observer?.observe(shell);
     document.addEventListener("focusout", update);
     vv?.addEventListener("resize", update);
     vv?.addEventListener("scroll", update);
     return () => {
+      observer?.disconnect();
       cancelAnimationFrame(frame);
       clearTimeout(settleTimer);
       document.documentElement.style.removeProperty("--cb-keyboard-inset");

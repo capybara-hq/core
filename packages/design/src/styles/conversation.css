@@ -2791,6 +2791,14 @@ button.cb-file-card:focus-visible {
 .cb-rail-body > .cb-thinking-row > .cb-tool-line {
   width: 100%;
 }
+/* Keep wrapped text clear of the expand control as the reader scrolls. */
+.cb-rail-body .cb-tool-io [data-viewport]:has(+ .cb-viewport-toggle) {
+  padding-inline-end: calc(var(--cb-control-dense) + var(--cb-space-2));
+}
+.cb-rail-body .cb-tool-io[data-io="in"] + .cb-tool-io[data-io="out"] {
+  border-top: 1px solid var(--cb-line-soft);
+  padding-top: var(--cb-space-2);
+}
 .cb-rail-say {
   margin: 0;
   /* Keep the first line centred on the dot at both dense and touch sizes. */

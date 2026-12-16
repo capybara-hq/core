@@ -90,6 +90,44 @@ describe("the keyboard inset (spec §4.3)", () => {
     Object.defineProperty(window, "scrollY", { configurable: true, value: 0 });
   });
 
+  it("clears a stale inset when the shell catches up after a viewport resize", () => {
+    const observers = new Map<Element, () => void>();
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(private readonly update: () => void) {}
+        observe(el: Element) {
+          observers.set(el, this.update);
+        }
+        unobserve(el: Element) {
+          observers.delete(el);
+        }
+        disconnect() {
+          for (const [el, cb] of observers) if (cb === this.update) observers.delete(el);
+        }
+      },
+    );
+    try {
+      const { container, unmount } = renderShell();
+      const shell = container.querySelector(".cb-shell");
+      if (!(shell instanceof HTMLElement)) throw new Error("Missing shell");
+      let height = 844;
+      vi.spyOn(shell, "getBoundingClientRect").mockImplementation(
+        () => new DOMRect(0, 0, 390, height),
+      );
+      act(() => vv.set(297, 0));
+      expect(shell.style.getPropertyValue("--cb-keyboard-inset")).toBe("547px");
+      height = 297;
+      act(() => observers.get(shell)?.());
+      expect(shell.style.getPropertyValue("--cb-keyboard-inset")).toBe("0px");
+      expect(shell.dataset.keyboard).toBeUndefined();
+      unmount();
+      expect(observers.has(shell)).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("follows the visual viewport's scroll too, and lets go of its listeners on unmount", () => {
     const remove = vi.spyOn(vv, "removeEventListener");
     const { container, unmount } = renderShell();
