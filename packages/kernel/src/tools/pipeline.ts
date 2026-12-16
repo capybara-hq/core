@@ -1366,6 +1366,19 @@ function withCarried(outcome: ExecOutcome, carried: QuestionCarried): ExecOutcom
   };
 }
 
+/** A pre-cutover worker could retry an approved public service call. Follow only an
+ * existing start event. This marker cannot advance input rounds or authorize dispatch. */
+function historicalPublicRetryAfter(ask: ApprovalRecord | null): number | null {
+  const d = ask?.detail;
+  return ask?.status === "approved" &&
+    ask.scope === "always" &&
+    d?.kind === "service" &&
+    d.class !== "private" &&
+    d.appliesAt === "next-command"
+    ? d.attempt
+    : null;
+}
+
 /** Only a confirmed private Browser decision authorizes another service attempt. */
 function serviceRerunAfter(ask: ApprovalRecord | null): number | null {
   const d = ask?.detail;
@@ -1953,7 +1966,11 @@ export class ToolPipeline {
     );
     // a call that ran again (after a loopback grant or an approved ask) is looked at in its latest
     // attempt: a re-run that asked a network ask of its own resumes from that ask
-    while (started?.type === "tool_call_started" && reruns.has(attempt)) {
+    const historicalRetry = historicalPublicRetryAfter(ask);
+    while (
+      started?.type === "tool_call_started" &&
+      (reruns.has(attempt) || historicalRetry === attempt)
+    ) {
       const next = await this.deps.eventLog.findByIdem(
         ctx.conversationId,
         idem.started(ctx.runId, call.id, attempt + 1),
@@ -1987,10 +2004,9 @@ export class ToolPipeline {
         if (notes === null) return approvalWait(ask as ApprovalRecord);
         const rerunsHere =
           !askedHere ||
-          serviceRerunAfter(ask) !== null ||
-          loopbackAskRerunAfter(ask) !== null ||
-          siteRerunHere ||
-          grant?.attempt === attempt;
+          (ask?.detail?.kind === "service"
+            ? serviceRerunAfter(ask) !== null
+            : loopbackAskRerunAfter(ask) !== null || siteRerunHere || grant?.attempt === attempt);
         if (askedHere && ask !== null && !rerunsHere) {
           const kept = ask.detail?.result;
           // the device code the command printed is carried in the kept result: write its

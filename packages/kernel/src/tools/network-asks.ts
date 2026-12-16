@@ -116,16 +116,9 @@ const APPLIES_TEXT: Record<NetworkAppliesAt, string> = {
   "files-reset": "after the files are rebuilt",
 };
 
-/** Asked, allowed this time (a run grant: "once"). */
-export const allowedOnceNote = (hosts: readonly string[]) =>
-  `${blockedLead(hosts)} The user allowed ${pron(hosts)} for the rest of this task. Run the command again.`;
-
-/**
- * Asked, added to the device's own network list ("always", device-provider spec §6.3): the hosts
- * apply at `appliesAt`, never to the command that asked, which is not run again.
- */
-export const addedToDeviceNote = (hosts: readonly string[], appliesAt: NetworkAppliesAt) =>
-  `${blockedLead(hosts)} The person added ${list(hosts)} to this device's network list; it applies ${APPLIES_TEXT[appliesAt]}. This command is not run again.`;
+/** Only for a newly written result. Recorded results retain their original wording. */
+export const historicalPublicNote = (hosts: readonly string[]) =>
+  `[network] The earlier approval for ${list(hosts)} grants no access now. Current public network policy determines access.`;
 
 /**
  * Not asked: a device service's call that already asked once (it ran again after the person added
@@ -495,11 +488,8 @@ export function planNetworkAsk(
 const NO_OFFER_WHY = "ask an administrator to review the public network policy";
 
 /**
- * The note of a settled network ask (spec §6.6): one line per outcome. An approval allows
- * `detail.grantedHosts` for the run (`once`) or added them to the device's own list (`always`,
- * applying at `detail.appliesAt`) and declines the hosts left unchecked; `hours` is the ask's own
- * wait (created to expiry). Null while it is pending. A loopback port ask's notes are
- * {@link settledLoopbackNotes}.
+ * A newly settled public ask describes the historical decision without granting access.
+ * Private and loopback decisions keep their own notes. Null while pending.
  */
 export function settledNetworkNotes(a: ApprovalRecord, hours: number): string[] | null {
   if (a.detail?.kind === "loopback") return settledLoopbackNotes(a, hours);
@@ -522,9 +512,7 @@ export function settledNetworkNotes(a: ApprovalRecord, hours: number): string[] 
             ? detail.decisionSource !== undefined
               ? privateRunGrantNote(granted, detail.decisionSource)
               : privateRememberedNote(granted)
-            : a.scope === "always" && detail !== null
-              ? addedToDeviceNote(granted, detail.appliesAt)
-              : allowedOnceNote(granted),
+            : historicalPublicNote(granted),
         );
       }
       if (rest.length > 0) notes.push(deniedNote(rest));
