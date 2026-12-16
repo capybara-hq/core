@@ -1818,3 +1818,124 @@ it("network delivery retains historical destroyed pending on stale publication o
   await expect(run()).rejects.toThrow("current permission configuration");
   expect(await state()).toEqual(before);
 });
+
+it("network delivery clears exact historical evidence before a rebuild loses its files", async () => {
+  const { build, run, state, create, destroy, stat } = await historicalDestruction();
+  const first = build(a());
+  readStoredPolicy(first);
+  let creating: Awaited<ReturnType<typeof state>> | undefined;
+  create.mockImplementationOnce(async () => {
+    creating = await state();
+    throw new FileSystemGoneError("files lost during historical rebuild");
+  });
+  await expect(
+    withOrgScope("org", () => first.ensureRunning(ctx, new AbortController().signal)),
+  ).rejects.toMatchObject({ code: "device.files_lost" });
+  expect(creating).toMatchObject({ status: "creating", instance_limits: null });
+  const lost = await state();
+  expect(lost).toMatchObject({ status: "none", instance_limits: null });
+  await run();
+  await run();
+  expect(await state()).toEqual(lost);
+  expect(create).toHaveBeenCalledOnce();
+  expect(destroy).toHaveBeenCalledOnce();
+  expect(stat).not.toHaveBeenCalled();
+});
+
+it.each(["unconfirmed", "sub-millisecond", "none", "creating"] as const)(
+  "network delivery refuses a historical rebuild with %s evidence",
+  async (reason) => {
+    const { build, create, destroy, state } = await historicalDestruction();
+    const pool = required(pools[0]);
+    if (reason === "unconfirmed")
+      await sql`update capybara.device_instance_destructions set confirmed=false`.execute(pool);
+    else if (reason === "sub-millisecond")
+      await sql`update capybara.device_instances set created_at=created_at+interval '1 microsecond' where device_id='device'`.execute(
+        pool,
+      );
+    else
+      await sql`update capybara.device_instances set status=${reason}, handle=null, destroyed_at=null where device_id='device'`.execute(
+        pool,
+      );
+    const first = build(a());
+    readStoredPolicy(first);
+    const before = await state();
+    create.mockRejectedValueOnce(new FileSystemGoneError("unexpected create"));
+    await expect(
+      withOrgScope("org", () => first.ensureRunning(ctx, new AbortController().signal)),
+    ).rejects.toThrow("Unconfirmed network instance state");
+    expect(await state()).toMatchObject({
+      status: before.status,
+      instance_limits: pendingDestruction,
+    });
+    expect(create).not.toHaveBeenCalled();
+    expect(destroy).toHaveBeenCalledOnce();
+  },
+);
+
+it("network delivery cannot clear a newer commitHandle after reading historical evidence", async () => {
+  const { build, create, destroy, state, run, leasesB } = await rebuildScene();
+  const first = build(a());
+  readStoredPolicy(first);
+  const use = () =>
+    withOrgScope("org", () =>
+      first.ensureRunning({ ...ctx, deviceId: rebuilding }, new AbortController().signal),
+    );
+  const pool = required(pools[0]);
+  const instance = () =>
+    a()
+      .db.selectFrom("device_instances")
+      .select(["status", "handle", "generation", "created_at", "instance_limits"])
+      .where("device_id", "=", rebuilding)
+      .executeTakeFirstOrThrow();
+  await installEvidence(null, "none", rebuilding);
+  create.mockResolvedValueOnce({ id: "old" }).mockResolvedValueOnce({ id: "successor" });
+  await use();
+  const original = await instance();
+  await sql`update capybara.device_instances set last_used_at=now()-interval '30 days' where device_id=${rebuilding}`.execute(
+    pool,
+  );
+  expect(await first.destroyInactive(new Date())).toBe(1);
+  await sql`update capybara.device_instances set instance_limits=${JSON.stringify(pendingDestruction)}::jsonb where device_id=${rebuilding}`.execute(
+    pool,
+  );
+  expect(await state()).toMatchObject({ status: "destroyed", instance_limits: pendingDestruction });
+  const paused = barrier(),
+    resume = barrier();
+  const acquire = leasesB.acquireExclusive.bind(leasesB);
+  vi.spyOn(leasesB, "acquireExclusive").mockImplementationOnce(async (...args) => {
+    const held = await acquire(...args);
+    const renew = held.renew.bind(held);
+    // Deliver a previously successful renewal late. The old reader still has the
+    // original row, but another replica can acquire the real lease and commit first.
+    vi.spyOn(held, "renew").mockImplementationOnce(async () => {
+      const renewed = await renew();
+      await held.release();
+      paused.resolve();
+      await resume.promise;
+      return renewed;
+    });
+    return held;
+  });
+  const old = run();
+  try {
+    expect(await Promise.race([paused.promise.then(() => "paused"), old])).toBe("paused");
+    await use();
+    const successor = await instance();
+    expect(successor.created_at.getTime()).toBeGreaterThan(original.created_at.getTime());
+    expect(successor).toMatchObject({
+      status: "running",
+      handle: { id: "successor" },
+      instance_limits: { network: { hosts: ["api.example.org"] } },
+    });
+    resume.resolve();
+    await expect(old).rejects.toThrow("Unconfirmed network instance state");
+    expect(await instance()).toEqual(successor);
+    await run();
+    expect(await instance()).toEqual(successor);
+    expect(destroy).toHaveBeenCalledOnce();
+  } finally {
+    resume.resolve();
+    await old.catch(() => {});
+  }
+});

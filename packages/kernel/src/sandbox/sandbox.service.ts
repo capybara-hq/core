@@ -271,6 +271,7 @@ type UseRoute<T> =
     };
 
 type Row = Selectable<DeviceInstancesTable>;
+type NetworkTarget = NetworkApplyJob | Pick<NetworkApplyJob, "orgId" | "deviceId">;
 type Patch = UpdateObject<KernelDatabase, "device_instances">;
 /** Tokens are assigned only by the kernel. They are never part of durable instance identity. */
 function bareHandle({ networkFence: _ignored, ...handle }: SandboxHandle): SandboxHandle {
@@ -1587,19 +1588,19 @@ export class SandboxService {
   }
 
   private async withNetworkAuthority<T>(
-    job: NetworkApplyJob,
+    target: NetworkTarget,
     read: (vector: AuthorityEpochVector) => Promise<T>,
   ) {
     const { publication, networkLock, networkEpochs } = this;
     if (!publication || !networkLock || !networkEpochs)
       throw new Error("Missing network authority");
-    const subject = { orgId: job.orgId, deviceId: job.deviceId };
+    const subject = { orgId: target.orgId, deviceId: target.deviceId };
     return publication.txHost.run(
       async () => {
         await networkLock.acquire(subject, { kind: "admit" });
         await publication.assertCurrent();
         const vector = await networkEpochs.readLocked(subject);
-        if ((vector[job.level] ?? 0) < job.epoch)
+        if ("level" in target && (vector[target.level] ?? 0) < target.epoch)
           throw new Error("Network job precedes its publication");
 
         return read(vector);
@@ -1611,21 +1612,21 @@ export class SandboxService {
   /** Older inactivity sweeps kept pending limits on the destroyed row. A previous
    * incarnation's proof cannot settle a create, a failed rebuild or an uncertain resume. */
   private async clearDestroyedLimits(
-    job: NetworkApplyJob,
+    target: NetworkTarget,
     row: Row,
     provider: string | null,
     lease: SandboxLease,
   ) {
-    if (!(await lease.renew())) throw new SandboxLockLostError(job.deviceId);
-    await this.withNetworkAuthority(job, async () => {
-      if (lease.signal.aborted) throw new SandboxLockLostError(job.deviceId);
+    if (!(await lease.renew())) throw new SandboxLockLostError(target.deviceId);
+    return this.withNetworkAuthority(target, async (vector) => {
+      if (lease.signal.aborted) throw new SandboxLockLostError(target.deviceId);
       if (!provider || provider !== row.provider || !row.handle || !row.destroyed_at)
         throw new Error("Unconfirmed network instance state");
       const result = await this.db
         .updateTable("device_instances")
         .set({ instance_limits: null, generation: row.generation + 1 })
-        .where("org_id", "=", job.orgId)
-        .where("device_id", "=", job.deviceId)
+        .where("org_id", "=", target.orgId)
+        .where("device_id", "=", target.deviceId)
         .where("provider", "=", provider)
         .where("generation", "=", row.generation)
         .where("created_at", "=", row.created_at)
@@ -1635,15 +1636,17 @@ export class SandboxService {
             eb
               .selectFrom("device_instance_destructions")
               .select("device_id")
-              .where("device_id", "=", job.deviceId)
+              .where("device_id", "=", target.deviceId)
               .where("provider", "=", provider)
               .where("instance_generation", "=", String(row.created_at.getTime()))
               .where("confirmed", "=", true),
           ),
         )
-        .executeTakeFirstOrThrow();
-      if (result.numUpdatedRows !== 1n) throw new Error("Unconfirmed network instance state");
-      if (lease.signal.aborted) throw new SandboxLockLostError(job.deviceId);
+        .returning("generation")
+        .executeTakeFirst();
+      if (!result) throw new Error("Unconfirmed network instance state");
+      if (lease.signal.aborted) throw new SandboxLockLostError(target.deviceId);
+      return { generation: result.generation, vector };
     });
   }
 
@@ -3365,7 +3368,7 @@ export class SandboxService {
     // bring the device's provider resources back.
     const live = await this.db
       .selectFrom("devices")
-      .select("id")
+      .select("provider")
       .where("id", "=", id)
       .where("org_id", "=", ctx.orgId)
       .where("deleted_at", "is", null)
@@ -3380,10 +3383,21 @@ export class SandboxService {
       .executeTakeFirst();
     if (!row) throw deviceNotFound();
     if (row.org_id !== ctx.orgId) throw this.foreign(ctx);
-    const fence = await this.lifecycleFence(row, p);
-    // Every acquisition first does a fenced increment: an old holder whose lease expired while it
-    // kept running (a stalled sweep) then fails its next write.
-    await this.fenced(held, id, fence, {});
+    // The first fenced increment also retires a proven historical request before
+    // any rebuild can erase its handle and destruction timestamp.
+    const pending = !p.impl.declarations.owner && hasPendingLimits(row.instance_limits);
+    const cleared =
+      pending && row.status === "destroyed"
+        ? await this.clearDestroyedLimits(
+            { orgId: ctx.orgId, deviceId: id },
+            row,
+            live.provider === p.plugin ? live.provider : null,
+            held,
+          )
+        : undefined;
+    const fence = await this.lifecycleFence(row, p, cleared?.vector);
+    if (cleared) fence.gen = cleared.generation;
+    else await this.fenced(held, id, fence, {});
     signal.throwIfAborted();
     if (row.fs_status === "lost") throw deviceFilesLost();
     // a device is bound to its provider for life: an instance row of another provider (never
@@ -3391,6 +3405,8 @@ export class SandboxService {
     if (row.provider !== null && row.provider !== p.plugin) {
       throw deviceInstanceForeign(p.plugin, row.provider);
     }
+    if (pending && (row.status === "none" || row.status === "creating" || !row.handle))
+      throw new Error("Unconfirmed network instance state");
     // read under the lease, after the fence moved: a value read before the wait may be stale
     // (another replica may have changed the mode meanwhile)
     const want = await this.wantedLimits(ctx);
