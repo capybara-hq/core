@@ -586,11 +586,26 @@ describe("profile × crossing on a dial-in device: approvals through replica B, 
       );
     }
 
+    const decisions = () =>
+      db
+        .selectFrom("approvals")
+        .select(["id", "status"])
+        .where("conversation_id", "=", conv)
+        .orderBy("id")
+        .execute();
+    const beforePublic = {
+      approvals: await decisions(),
+      grants: await grantsOf(conv),
+      execs: d.reqs("exec").length,
+    };
     const publicCall = crossings.host;
     const fetched = await call(s, conv, publicCall.key, publicCall.input, ++n);
     expect(fetched.payload.isError, fetched.payload.content).toBe(false);
-    expectRanOnce(d, "host", profile, "auto");
+    expectRanOnce(d, "host", profile, profile === "request-approval" ? "once" : "auto");
+    expect(d.reqs("exec")).toHaveLength(beforePublic.execs + 1);
+    expect(await decisions()).toEqual(beforePublic.approvals);
     const grants = await grantsOf(conv);
+    expect(grants).toEqual(beforePublic.grants);
     expect(grants.map((g) => [g.scope_kind, g.source])).toEqual([["sandbox-escalation", "human"]]);
     const directories = await db
       .selectFrom("conversation_device_directories")
@@ -599,11 +614,7 @@ describe("profile × crossing on a dial-in device: approvals through replica B, 
       .execute();
     expect(directories).toEqual([{ path: `/srv/cap-${profile}`, granted_by: ownerId }]);
     expect(await autoGrantAudits(d.deviceId)).toEqual([]);
-    const approvals = await db
-      .selectFrom("approvals")
-      .select("status")
-      .where("conversation_id", "=", conv)
-      .execute();
+    const approvals = await decisions();
     expect(approvals.map((a) => a.status)).toEqual(
       profile === "request-approval"
         ? ["approved", "approved", "approved"]
