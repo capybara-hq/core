@@ -78,6 +78,8 @@ No output prefetch or new map actions for stopping.
 
 ## AGENTS.md rules touched
 
+- A format replaced before 0.1.0 gets no reader, job, CLI or upgrade note.
+
 - Web UI and shells. Use design components, token CSS and responsive first paint in design.
   Reuse query keys and mutations. No kernel, API or permission changes.
 - Language and tests. Localize English and Chinese including accessible names. Verify keyboard,
