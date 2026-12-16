@@ -1,4 +1,4 @@
-import type { SandboxLimits } from "@capybara-hq/plugin-sdk";
+import { OPERATION_RULES_MAX_ALLOWLIST, type SandboxLimits } from "@capybara-hq/plugin-sdk";
 import type { KernelConfig } from "../config/schema.js";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import type { KernelConfigService } from "../infra/config/kernel-config.service.js";
@@ -237,8 +237,8 @@ export function sameAppliedCoverage(
   a: AppliedLimits | null | undefined,
   b: AppliedLimits,
 ): boolean {
-  const installed = appliedFrom(a);
-  const target = appliedFrom(b);
+  const installed = appliedFrom(a, "installed");
+  const target = appliedFrom(b, "target");
   return (
     installed !== null &&
     target !== null &&
@@ -286,26 +286,43 @@ export function installedWider(
   const against = recorded ?? target;
   if (typeof installed !== "object" || installed === null) return true;
   const { kind, hosts } = installed as { kind?: unknown; hosts?: unknown };
-  if (kind === "open-public") return against.network.kind !== "open-public";
+  if (kind === "open-public")
+    return !Array.isArray(hosts) || hosts.length !== 0 || against.network.kind !== "open-public";
   if (kind !== "allowlist" || !Array.isArray(hosts)) return true;
   if (!hosts.every((h): h is string => typeof h === "string")) return true;
-  const network = normalizeNetwork({ kind: "allowlist", hosts });
+  const network = installedNetwork({ kind, hosts: hosts.map((h) => h.toLowerCase()) });
+  if (!network) return true;
   return appliedWider({ mode: against.mode, network }, against);
 }
 
 const isMode = (v: unknown): v is SandboxMode => v === "auto" || v === "sandbox";
 
-function appliedFrom(v: unknown): AppliedLimits | null {
+/** The wire limit constrains an installation, never the target awaiting reconciliation. */
+export function installedNetwork(value: unknown): DeviceNetwork | null {
+  return readNetwork(value, "installed");
+}
+
+function readNetwork(value: unknown, source: "installed" | "target"): DeviceNetwork | null {
+  if (typeof value !== "object" || value === null) return null;
+  const net = value as Record<string, unknown>;
+  if (net.kind !== "open-public" && net.kind !== "allowlist") return null;
+  if (
+    source === "installed" &&
+    Array.isArray(net.hosts) &&
+    net.hosts.length > OPERATION_RULES_MAX_ALLOWLIST
+  )
+    return null;
+  const hosts = PlatformNetworkHostsSchema.safeParse(net.hosts);
+  if (!hosts.success || (net.kind === "open-public" && hosts.data.length)) return null;
+  return { kind: net.kind, hosts: hosts.data };
+}
+
+function appliedFrom(v: unknown, source: "installed" | "target"): AppliedLimits | null {
   if (typeof v !== "object" || v === null) return null;
   const o = v as Record<string, unknown>;
   if (!isMode(o.mode)) return null;
-  const n = o.network;
-  if (typeof n !== "object" || n === null) return null;
-  const net = n as Record<string, unknown>;
-  if (net.kind !== "open-public" && net.kind !== "allowlist") return null;
-  const hosts = PlatformNetworkHostsSchema.safeParse(net.hosts);
-  if (!hosts.success || (net.kind === "open-public" && hosts.data.length)) return null;
-  return { mode: o.mode, network: { kind: net.kind, hosts: hosts.data } };
+  const network = readNetwork(o.network, source);
+  return network ? { mode: o.mode, network } : null;
 }
 
 /** Even an unreadable pending target may have reached the provider. */
@@ -328,11 +345,11 @@ export function readInstanceLimits(v: unknown): {
 } {
   if (typeof v !== "object" || v === null) return { applied: null, unapplied: null, pending: null };
   const raw = v as Record<string, unknown>;
-  const pending = appliedFrom(raw.pending);
-  const unapplied = appliedFrom(raw.unapplied);
+  const pending = appliedFrom(raw.pending, "target");
+  const unapplied = appliedFrom(raw.unapplied, "target");
   const damaged =
     (hasPendingLimits(v) && !pending) || (Object.hasOwn(v, "unapplied") && !unapplied);
-  return { applied: damaged ? null : appliedFrom(v), unapplied, pending };
+  return { applied: damaged ? null : appliedFrom(v, "installed"), unapplied, pending };
 }
 
 /** The JSON written to `device_instances.instance_limits`. */

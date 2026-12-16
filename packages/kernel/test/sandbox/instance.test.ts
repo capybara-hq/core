@@ -124,8 +124,10 @@ it("withholds a stream when authority changes while confirming a running service
 
 import {
   hasPendingLimits,
+  installedWider,
   networkGeneration,
   readInstanceLimits,
+  sameAppliedCoverage,
 } from "../../src/sandbox/modes.js";
 
 it.each(
@@ -741,6 +743,29 @@ describe("service publication evidence", () => {
       pendingNextUse: true,
       pendingFilesReset: false,
     });
+  });
+  it("caps installed evidence independently of a redundant 101-host policy or pending target", async () => {
+    const hosts = [...wildcard, ...Array.from({ length: 100 }, (_, i) => `h${i}.example.org`)];
+    const over = limits(hosts);
+    const evidence = { ...over, networkGeneration: 4 };
+    const svc = fixture(evidence);
+    await expect(svc.verifiedNetwork("org", "device", held)).rejects.toMatchObject({
+      code: "not_running",
+    });
+    expect(await svc.limitsState(subject)).toEqual({
+      applied: null,
+      effective: limits(wildcard),
+      pendingNextUse: true,
+      pendingFilesReset: false,
+    });
+    expect(networkGeneration({ instance_limits: evidence, generation: 5 })).toBeUndefined();
+    expect(sameAppliedCoverage(over, installed)).toBe(false);
+    expect(sameAppliedCoverage(installed, over)).toBe(true);
+    expect(sameAppliedCoverage(limits(hosts.slice(0, 100)), installed)).toBe(true);
+    expect(installedWider(over.network, installed, installed)).toBe(true);
+    const pending = readInstanceLimits({ ...installed, pending: over });
+    expect(pending.applied).toEqual(limits(wildcard));
+    expect(pending.pending?.network.hosts).toEqual([...hosts].sort());
   });
   it("requires the installed token and exact handle despite equivalent policy", async () => {
     const svc = fixture(installed, redundant);

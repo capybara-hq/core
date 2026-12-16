@@ -6,11 +6,9 @@ import {
   type PermissionProfile,
   rootsOf,
   type SandboxHandle,
-  validateAllowHost,
 } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
-import { permissionCodePointCompare } from "../conversations/events.js";
 import type { PermissionRoot } from "../conversations/permission-profile-store.js";
 import { DeviceAccess, deviceUnavailable } from "../devices/access.js";
 import { deviceNotFound, projectsUnsupported } from "../devices/errors.js";
@@ -50,6 +48,7 @@ import {
   coversHost,
   type DeviceNetwork,
   type EffectiveDevicePolicy,
+  installedNetwork,
   networkGeneration,
   readInstanceLimits,
 } from "./modes.js";
@@ -742,11 +741,12 @@ export class PermissionFacts {
  * recorded context hosts (a host that is not a normalized authority host, or more than the cap).
  */
 export function instanceOuterNetwork(network: DeviceNetwork): AppliedOuterNetwork | null {
-  if (network.kind === "open-public") return { kind: "open-public" };
-  const hosts = [...new Set(network.hosts)].sort(permissionCodePointCompare);
-  if (hosts.length === 0) return { kind: "none" };
-  if (hosts.length > 100 || hosts.some((host) => validateAllowHost(host).length > 0)) return null;
-  return { kind: "allowlist", hosts };
+  const current = installedNetwork(network);
+  if (!current) return null;
+  if (current.kind === "open-public") return { kind: "open-public" };
+  return current.hosts.length === 0
+    ? { kind: "none" }
+    : { kind: "allowlist", hosts: current.hosts };
 }
 
 /**
