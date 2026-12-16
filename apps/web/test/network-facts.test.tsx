@@ -14,19 +14,20 @@ const MEMBER = {
   account: { ...ME.account, isSuperAdmin: false },
   memberships: [{ orgId: "o1", slug: "acme", name: "Acme", role: "member" }],
 };
-// `off` is the platform's kill switch (`sandbox.limits.egress: none`, egress ceiling spec §D4);
-// otherwise the org's own list is what blocks the command.
+const deviceRoute = {
+  [`GET ${ORG}/conversations/c1/device`]: () =>
+    json(200, {
+      device: { id: "d1", available: true, provider: { declarations: { owner: false } } },
+    }),
+};
 const settings = (platformOff: boolean) => ({
   settings: { toolSearch: "on" },
   deployment: {
-    outsideSandbox: { permission: "allowed", source: "default" },
     deviceNetwork: {
-      default: "open",
-      ceiling: "open",
-      sources: { default: "default", ceiling: "default" },
-      allowHosts: [],
-      orgHosts: "extend",
-      off: platformOff,
+      mode: platformOff ? "allowlist" : "open",
+      hosts: [],
+      sources: { mode: "default", hosts: "default" },
+      locked: { mode: false, hosts: false },
     },
   },
   effectiveNetwork: { mode: platformOff ? "allowlist" : "open", hosts: [] },
@@ -46,6 +47,7 @@ afterEach(() => {
 describe("org-layer network facts (network ask spec §5.3)", () => {
   it("shows blocked hosts to a member without a filing action", async () => {
     const calls = stubApi({
+      ...deviceRoute,
       [`GET ${ORG}/settings`]: () => json(200, settings(false)),
     });
     const { container } = renderFacts();
@@ -57,7 +59,7 @@ describe("org-layer network facts (network ask spec §5.3)", () => {
   });
 
   it("an org admin gets a link to the org settings without host parameters", async () => {
-    stubApi({ [`GET ${ORG}/settings`]: () => json(200, settings(false)) });
+    stubApi({ ...deviceRoute, [`GET ${ORG}/settings`]: () => json(200, settings(false)) });
     renderFacts(ME);
     const link = await screen.findByRole("link", { name: N.openSettings });
     expect(link.getAttribute("href")).toBe("/settings/sandbox");
@@ -65,13 +67,23 @@ describe("org-layer network facts (network ask spec §5.3)", () => {
   });
 
   it("with the platform's sandbox network off, only a super admin can turn it on: no request", async () => {
-    stubApi({ [`GET ${ORG}/settings`]: () => json(200, settings(true)) });
+    stubApi({ ...deviceRoute, [`GET ${ORG}/settings`]: () => json(200, settings(true)) });
     renderFacts();
     expect(await screen.findByText(N.platformOff)).toBeTruthy();
     expect(screen.queryByRole("button")).toBeNull();
   });
 });
 
+it("does not offer a policy action when a provider is unavailable", async () => {
+  const calls = stubApi({
+    [`GET ${ORG}/conversations/c1/device`]: () =>
+      json(200, { device: { id: "d", available: false, provider: null } }),
+  });
+  const { container } = renderFacts(ME);
+  await vi.waitFor(() => expect(container.textContent).toContain("10.0.0.2"));
+  expect(screen.queryByRole("link")).toBeNull();
+  expect(calls.some((c) => c.url.endsWith(`${ORG}/settings`))).toBe(false);
+});
 describe("devices with an owner (device model simplification §6.8)", () => {
   it("omits the org layer and settings read when the provider declares an owner", async () => {
     const calls = stubApi({
@@ -107,6 +119,7 @@ describe("devices with an owner (device model simplification §6.8)", () => {
             device: {
               id: "d1",
               name: "Build box",
+              available: true,
               dialIn,
               provider: { declarations: { owner: false } },
             },

@@ -11,21 +11,13 @@ import {
 } from "@capybara-hq/design";
 import { useQuery } from "@tanstack/react-query";
 import { useTranslations } from "next-intl";
-import { deviceHasOwner } from "../../lib/devices";
 import { canUpdateOrg } from "../../lib/org-settings";
 import { retryOnMountOf } from "../../lib/query/client";
 import { conversationDeviceQuery } from "../../lib/query/conversation";
 import { orgSettingsQuery } from "../../lib/query/settings";
 import { useSession } from "../shell/session";
 
-/**
- * Only org admins can edit the list. The platform kill switch takes precedence.
- *
- * A device with an owner has no org layer (device model simplification §5.2: no platform or org
- * writer reaches its rules): its org-layer hosts are not drawn and the org settings are not read.
- * The org layer waits for the conversation's device read, drawn as a loading line meanwhile so
- * the settings link never flashes (a failed read is a device without one).
- */
+/** Only an available provider declaring no owner can use the organization settings. */
 export function NetworkFacts({
   orgId,
   conversationId,
@@ -48,8 +40,9 @@ export function NetworkFacts({
   });
   const orgLayer =
     anyOrg &&
-    (device.isError ||
-      (device.isSuccess && (device.data === null || !deviceHasOwner(device.data))));
+    device.isSuccess &&
+    device.data?.available === true &&
+    device.data.provider?.declarations?.owner === false;
   const shown = orgLayer ? hosts : hosts.filter((h) => h.layer !== "org");
   const settingsQ = orgSettingsQuery(orgId);
   const settings = useQuery({
@@ -57,10 +50,10 @@ export function NetworkFacts({
     enabled: orgLayer,
     retryOnMount: retryOnMountOf(settingsQ.queryKey),
   }).data;
-  // The platform's network kill switch (`sandbox.limits.egress: none`).
-  const platformOff = settings?.deployment.deviceNetwork.off === true;
+  const policy = settings?.deployment.deviceNetwork;
+  const platformOff = policy?.mode === "allowlist" && policy.hosts.length === 0;
   const action: CalloutAction | undefined =
-    admin && orgLayer && !platformOff
+    admin && orgLayer && policy && !platformOff
       ? { label: t("openSettings"), href: "/settings/sandbox" }
       : undefined;
   if (anyOrg && device.isPending) {

@@ -24,14 +24,11 @@ export const ORG_SETTINGS: OrgSettingsResponse = {
       source: "default",
     },
     projectReach: { ceiling: "machine", source: { ceiling: "default" } },
-    outsideSandbox: { permission: "allowed", source: "default" },
     deviceNetwork: {
-      default: "open",
-      ceiling: "open",
-      sources: { default: "default", ceiling: "default" },
-      allowHosts: [],
-      orgHosts: "extend",
-      off: false,
+      mode: "allowlist",
+      hosts: [],
+      sources: { mode: "default", hosts: "default" },
+      locked: { mode: false, hosts: false },
     },
     attribution: attributionDefaults("Capybara"),
     publicUrl: false,
@@ -42,7 +39,7 @@ export const ORG_SETTINGS: OrgSettingsResponse = {
     promptSuggestions: "on",
   },
   sandboxLimits: { cpu: 1, memoryMb: 2048, source: "deployment" },
-  effectiveNetwork: { mode: "open", hosts: [] },
+  effectiveNetwork: { mode: "allowlist", hosts: [] },
 };
 
 /** Build a complete kernel response with the fields a fixture specifies overridden. */

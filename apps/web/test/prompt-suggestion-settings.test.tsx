@@ -26,14 +26,11 @@ const COMPACTION = {
 };
 
 const deployment = (promptSuggestions: "on" | "off") => ({
-  outsideSandbox: { permission: "allowed", source: "default" },
   deviceNetwork: {
-    default: "open",
-    ceiling: "open",
-    sources: { default: "default", ceiling: "default" },
-    allowHosts: [] as string[],
-    orgHosts: "extend" as const,
-    off: false,
+    mode: "open",
+    hosts: [],
+    sources: { mode: "default", hosts: "default" },
+    locked: { mode: false, hosts: false },
   },
   compaction: COMPACTION,
   promptSuggestions,

@@ -25,15 +25,12 @@ import { ApiClientError } from "../../../../lib/api";
 import { allowHostProblem } from "../../../../lib/network-hosts";
 import {
   canUpdateOrg,
-  type DeviceNetworkMode,
   deviceNetworkToSave,
-  narrowerNetwork,
   type OrgSettingsPatch,
   type OrgSettingsResponse,
-  parseHostList,
   updateOrgSettings,
 } from "../../../../lib/org-settings";
-import { keys } from "../../../../lib/query/keys";
+import { invalidateDeviceModes } from "../../../../lib/query/admin";
 import { useAppMutation } from "../../../../lib/query/mutation";
 import { usePageQuery } from "../../../../lib/query/page-query";
 import { orgSettingsQuery } from "../../../../lib/query/settings";
@@ -41,31 +38,11 @@ import { useWorkspace } from "../../../../lib/query/workspace";
 import { useErrorMessage } from "../../../../lib/use-error-message";
 import NotFound from "../../not-found";
 
-/**
- * `/settings/sandbox`: the organization's sandbox settings (SettingsPage): the default policy of the
- * sandbox tools (run directly / ask for approval), whether calls may run outside the sandbox
- * (`outsideSandbox`: the org may follow the platform or turn it off; the platform's off locks it,
- * naming the super admin) and its device network (approval-only profiles design, "Settings model"):
- * a ceiling and a default (open internet or the allowlist; never above the platform's ceiling, the
- * default never above the ceiling) and the host editor, which starts from the effective hosts and
- * saves a delta over the platform's list. The kill switch makes the network read-only. An org with
- * a stored network gets "follow the platform" (after a confirmation: `deviceNetwork: null`, which drops its own
- * default, ceiling, additions and removals). Plus
- * the sandbox resources (cpu / memory, read-only: super admins
- * override them per organization in the deployment settings, C19). Members can see, admins can
- * change; changes show an ActionRow. The org-settings PATCH is shared with the general page: this
- * page sends only its own fields. From the query cache (the layout prefetched it on a first load;
- * the general page shares it); a save writes the answer into the cache.
- */
-
-const sameList = (a: readonly string[], b: readonly string[]) =>
-  a.length === b.length && a.every((v, i) => v === b[i]);
-
 export default function SandboxSettingsView() {
   const ws = useWorkspace({ min: "member", setup: "step" });
   if (ws.kind === "pending" || ws.kind === "noOrg") return null;
   if (ws.kind === "noAccess") return <NoAccess need={ws.need} />;
-  return <SandboxSettings orgId={ws.orgId} />;
+  return <SandboxSettings key={ws.orgId} orgId={ws.orgId} />;
 }
 
 function SandboxSettings({ orgId }: { orgId: string }) {
@@ -81,20 +58,14 @@ function SandboxSettings({ orgId }: { orgId: string }) {
   const manage = canUpdateOrg(me);
   const qc = useQueryClient();
   const read = usePageQuery(orgSettingsQuery(orgId));
-  const [draft, setDraft] = useState<{
-    outsideSandbox?: "allowed" | "off";
-    networkDefault?: DeviceNetworkMode;
-    networkCeiling?: DeviceNetworkMode;
-    hostsText?: string;
-  }>({});
-  // PATCH updates the settings and effective values. The storage count comes from GET.
+  const [draft, setDraft] = useState<string>();
   const update = useAppMutation({
-    fn: (patch: OrgSettingsPatch) => updateOrgSettings(orgId, patch),
-    // both change every device's effective sandbox
-    invalidates: (patch) =>
-      patch.outsideSandbox !== undefined || patch.deviceNetwork !== undefined
-        ? [keys.org(orgId).devices(), keys.org(orgId).deviceAll()]
-        : [],
+    fn: async (patch: OrgSettingsPatch) => {
+      const response = await updateOrgSettings(orgId, patch);
+      await invalidateDeviceModes(qc, orgId);
+      return response;
+    },
+    invalidates: () => [],
     onSuccess: (res) =>
       qc.setQueryData<OrgSettingsResponse>(orgSettingsQuery(orgId).queryKey, (old) => ({
         ...old,
@@ -117,13 +88,8 @@ function SandboxSettings({ orgId }: { orgId: string }) {
         loading={{
           sections: [
             {
-              fields: [{ control: "radio-cards", options: 2 }],
-              title: t("outsideSandbox.title"),
-              description: t("outsideSandbox.description"),
-            },
-            {
               fields: [
-                { control: "radio-cards", options: 2 },
+                { control: "key-value", rows: 2, keyWidth: "10ch" },
                 { control: "radio-cards", options: 2 },
                 { control: "textarea", rows: 8 },
               ],
@@ -141,73 +107,37 @@ function SandboxSettings({ orgId }: { orgId: string }) {
     );
   }
   const { settings: saved, deployment, effectiveNetwork, sandboxLimits } = read.data;
-  // Running outside the sandbox: the platform's off wins; the org may narrow it, never widen it
-  const platformOff = deployment.outsideSandbox.permission === "off";
-  const savedOutside: "allowed" | "off" = platformOff
-    ? "off"
-    : (saved.outsideSandbox ?? deployment.outsideSandbox.permission);
-  const outsideSandbox = platformOff ? "off" : (draft.outsideSandbox ?? savedOutside);
-  const outsideChanged =
-    !platformOff && draft.outsideSandbox !== undefined && draft.outsideSandbox !== savedOutside;
-  // The device network: the kill switch (`off`) makes it read-only (an empty allowlist) and it is
-  // never sent; the platform's allowlist ceiling disables open in both groups; the default never
-  // goes above the ceiling. A host outside the platform list under `within` is the kernel's to refuse.
-  const platformNetwork = deployment.deviceNetwork;
-  const networkOff = platformNetwork.off;
-  const within = platformNetwork.orgHosts === "within";
-  const platformAllowlist = networkOff || platformNetwork.ceiling === "allowlist";
-  const storedNetwork = saved.deviceNetwork;
-  const ceilingOf = (choice: DeviceNetworkMode | undefined): DeviceNetworkMode =>
-    platformAllowlist ? "allowlist" : (choice ?? platformNetwork.ceiling);
-  const defaultOf = (choice: DeviceNetworkMode | undefined, ceiling: DeviceNetworkMode) =>
-    narrowerNetwork(choice ?? platformNetwork.default, ceiling);
-  const savedCeiling = ceilingOf(storedNetwork?.ceiling);
-  const savedDefault = defaultOf(storedNetwork?.default, savedCeiling);
-  const networkCeiling = ceilingOf(draft.networkCeiling ?? storedNetwork?.ceiling);
-  const networkDefault = defaultOf(draft.networkDefault ?? storedNetwork?.default, networkCeiling);
-  const ceilingChanged = !networkOff && networkCeiling !== savedCeiling;
-  const defaultChanged = !networkOff && networkDefault !== savedDefault;
-  const baseHosts = effectiveNetwork.hosts;
-  const hostsText = draft.hostsText ?? baseHosts.join("\n");
-  const hosts = parseHostList(hostsText);
-  const hostsChanged = !networkOff && draft.hostsText !== undefined && !sameList(hosts, baseHosts);
-  const networkChanged = ceilingChanged || defaultChanged || hostsChanged;
-  // PATCH replaces the stored value whole: the stored value with the edited fields changed
-  const networkValue = deviceNetworkToSave(storedNetwork, platformNetwork.allowHosts, hosts, {
-    ...(ceilingChanged ? { ceiling: networkCeiling } : {}),
-    ...(defaultChanged ? { default: networkDefault } : {}),
-  });
-  const badHost = networkOff
-    ? undefined
-    : hosts.find((h) => allowHostProblem(h, { wildcard: true }) !== null);
-  const hostsInvalid =
-    badHost !== undefined ||
-    (networkValue.extraHosts?.length ?? 0) > 200 ||
-    (networkValue.excludedHosts?.length ?? 0) > 200;
-  // Only the changed fields
-  const patch: OrgSettingsPatch = {
-    ...(outsideChanged ? { outsideSandbox } : {}),
-    ...(networkChanged ? { deviceNetwork: networkValue } : {}),
-  };
-  const unsaved = Object.keys(patch).length;
-  const dirty = unsaved > 0;
-
+  const platform = deployment.deviceNetwork;
+  const stored = saved.deviceNetwork;
+  const editing = manage && (stored !== undefined || draft !== undefined);
+  const hostsText = draft ?? stored?.hosts.join("\n") ?? "";
+  const network = deviceNetworkToSave(stored, draft);
+  const badHost = network?.hosts.find((h) => allowHostProblem(h, { wildcard: true }) !== null);
+  const hostsInvalid = badHost !== undefined || (network?.hosts.length ?? 0) > 200;
+  const dirty = manage && network !== undefined;
+  const describe = (n: typeof effectiveNetwork) =>
+    n.mode === "open"
+      ? t("deviceNetwork.open")
+      : n.hosts.length === 0
+        ? t("deviceNetwork.blocked")
+        : n.hosts.join(", ");
   async function save() {
-    if (hostsInvalid) return;
+    if (!manage || !network || hostsInvalid) return;
+    const patch = { deviceNetwork: network };
     try {
       await update.mutateAsync(patch);
-      setDraft({});
+      setDraft(undefined);
       toast.success(ts("saved"));
     } catch (e) {
       toast.error(saveError(e));
     }
   }
 
-  // 跟随平台: clears the stored network (and any unsaved network draft); other drafts stay.
   async function followPlatform() {
+    if (!manage || !stored) return;
     try {
       await update.mutateAsync({ deviceNetwork: null });
-      setDraft(({ networkDefault: _d, networkCeiling: _c, hostsText: _h, ...rest }) => rest);
+      setDraft(undefined);
       setConfirmingFollow(false);
       toast.success(t("deviceNetwork.followPlatformDone"));
     } catch (e) {
@@ -216,14 +146,9 @@ function SandboxSettings({ orgId }: { orgId: string }) {
     }
   }
 
-  // A host outside the platform ceiling: the kernel's refusal names it (spec §D2).
   function saveError(e: unknown): string {
-    if (e instanceof ApiClientError && e.code === "org.sandbox_egress_not_allowed") {
-      const d = e.rawDetails[0] as { reason?: unknown; hosts?: unknown } | undefined;
-      if (d?.reason === "outside_ceiling" && Array.isArray(d.hosts) && d.hosts.length > 0) {
-        return t("deviceNetwork.outsideCeiling", { hosts: d.hosts.join(", ") });
-      }
-    }
+    if (e instanceof ApiClientError && e.code === "org.sandbox_egress_not_allowed")
+      return t("deviceNetwork.outsideCeiling");
     return errorMessage(e);
   }
 
@@ -235,11 +160,11 @@ function SandboxSettings({ orgId }: { orgId: string }) {
       {...(dirty
         ? {
             actionRow: {
-              unsaved,
+              unsaved: 1,
               ...(hostsInvalid ? { errors: 1 } : {}),
               cancel: {
                 label: tc("cancel"),
-                onSelect: () => setDraft({}),
+                onSelect: () => setDraft(undefined),
               },
               primary: {
                 label: t("save"),
@@ -252,126 +177,62 @@ function SandboxSettings({ orgId }: { orgId: string }) {
         : {})}
     >
       <FormSection
-        id="outside-sandbox"
-        title={t("outsideSandbox.title")}
-        description={t("outsideSandbox.description")}
-      >
-        <Stack gap={8}>
-          <RadioGroup
-            label={t("outsideSandbox.title")}
-            variant="card"
-            value={outsideSandbox}
-            disabled={!manage || platformOff}
-            onChange={(v) => setDraft((d) => ({ ...d, outsideSandbox: v as "allowed" | "off" }))}
-            options={(["allowed", "off"] as const).map((v) => {
-              const closed = v === "allowed" && platformOff;
-              return {
-                value: v,
-                label: t(`outsideSandbox.${v}`),
-                description: closed
-                  ? t("outsideSandbox.platformClosed")
-                  : t(`outsideSandbox.${v}Hint`),
-                ...(closed ? { disabled: true } : {}),
-              };
-            })}
-          />
-          {!manage && (
-            <Text variant="small" tone="muted">
-              {t("readonly")}
-            </Text>
-          )}
-        </Stack>
-      </FormSection>
-      <FormSection
         id="device-network"
         title={t("deviceNetwork.title")}
         description={t("deviceNetwork.description")}
       >
         <Stack gap={8}>
-          <Field label={t("deviceNetwork.ceiling")}>
+          <KeyValue
+            keyWidth="10ch"
+            rows={[
+              { k: t("deviceNetwork.platform"), v: describe(platform) },
+              { k: t("deviceNetwork.effective"), v: describe(effectiveNetwork) },
+            ]}
+          />
+          {manage && !stored && (
             <RadioGroup
-              label={t("deviceNetwork.ceiling")}
+              label={t("deviceNetwork.choice")}
+              disabled={update.isPending}
               variant="card"
-              value={networkCeiling}
-              disabled={!manage || networkOff}
-              onChange={(v) => setDraft((d) => ({ ...d, networkCeiling: v as DeviceNetworkMode }))}
-              options={(["open", "allowlist"] as const).map((v) => {
-                const closed = v === "open" && platformAllowlist && !networkOff;
-                return {
-                  value: v,
-                  label: t(`deviceNetwork.${v}`),
-                  description: closed
-                    ? t("deviceNetwork.platformAllowlist")
-                    : t(`deviceNetwork.${v}Hint`),
-                  ...(closed ? { disabled: true } : {}),
-                };
-              })}
+              value={editing ? "restrict" : "follow"}
+              onChange={(v) => setDraft(v === "follow" ? undefined : "")}
+              options={[
+                { value: "follow", label: t("deviceNetwork.followPlatform") },
+                { value: "restrict", label: t("deviceNetwork.restrict") },
+              ]}
             />
-          </Field>
-          <Field label={t("deviceNetwork.default")}>
-            <RadioGroup
-              label={t("deviceNetwork.default")}
-              variant="card"
-              value={networkDefault}
-              disabled={!manage || networkOff}
-              onChange={(v) => setDraft((d) => ({ ...d, networkDefault: v as DeviceNetworkMode }))}
-              options={(["open", "allowlist"] as const).map((v) => {
-                const closed = v === "open" && networkCeiling === "allowlist" && !networkOff;
-                return {
-                  value: v,
-                  label: t(`deviceNetwork.${v}`),
-                  description: !closed
-                    ? t(`deviceNetwork.${v}Hint`)
-                    : platformAllowlist
-                      ? t("deviceNetwork.platformAllowlist")
-                      : t("deviceNetwork.ceilingAllowlist"),
-                  ...(closed ? { disabled: true } : {}),
-                };
-              })}
-            />
-          </Field>
-          {networkOff && (
-            <Text variant="small" tone="muted">
-              {t("deviceNetwork.platformClosed")}
-            </Text>
           )}
-          <Field
-            label={t("deviceNetwork.hosts")}
-            help={t("deviceNetwork.hostsHelp")}
-            {...(badHost !== undefined
-              ? { error: t("deviceNetwork.invalidHost", { host: badHost }) }
-              : {})}
-          >
-            <Textarea
-              code
-              rows={8}
-              value={hostsText}
-              disabled={!manage || networkOff}
-              onChange={(e) => setDraft((d) => ({ ...d, hostsText: e.target.value }))}
-            />
-          </Field>
-          {within && !networkOff && (
-            <Text variant="small" tone="muted">
-              {t("deviceNetwork.withinNote")}
-            </Text>
+          {editing && (
+            <Field
+              label={t("deviceNetwork.hosts")}
+              help={t("deviceNetwork.hostsHelp")}
+              {...(badHost !== undefined
+                ? { error: t("deviceNetwork.invalidHost", { host: badHost }) }
+                : hostsInvalid
+                  ? { error: t("deviceNetwork.limit") }
+                  : {})}
+            >
+              <Textarea
+                code
+                rows={8}
+                value={hostsText}
+                disabled={update.isPending}
+                onChange={(e) => setDraft(e.target.value)}
+              />
+            </Field>
           )}
-          {manage && !networkOff && storedNetwork !== undefined && (
-            <Stack gap={4}>
-              <Text variant="prose" tone="muted">
-                {t("deviceNetwork.ownNetwork")}
-              </Text>
-              <Stack direction="row" gap={8}>
-                <Button
-                  density="dense"
-                  disabled={update.isPending}
-                  onClick={() => setConfirmingFollow(true)}
-                >
-                  {t("deviceNetwork.followPlatform")}
-                </Button>
-              </Stack>
+          {manage && stored && (
+            <Stack direction="row" gap={8}>
+              <Button
+                density="dense"
+                disabled={update.isPending}
+                onClick={() => setConfirmingFollow(true)}
+              >
+                {t("deviceNetwork.followPlatform")}
+              </Button>
             </Stack>
           )}
-          {confirmingFollow && (
+          {manage && stored && confirmingFollow && (
             <Dialog
               open
               onOpenChange={(o) => {
@@ -398,9 +259,6 @@ function SandboxSettings({ orgId }: { orgId: string }) {
               <Text variant="prose">{t("deviceNetwork.followPlatformBody")}</Text>
             </Dialog>
           )}
-          <Text variant="small" tone="muted">
-            {t("deviceNetwork.publicOnly")}
-          </Text>
           {!manage && (
             <Text variant="small" tone="muted">
               {t("readonly")}

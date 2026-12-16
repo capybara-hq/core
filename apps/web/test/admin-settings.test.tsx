@@ -21,30 +21,13 @@ vi.mock("next/navigation", () => ({
   },
 }));
 
-/**
- * The device sandbox settings on the admin settings page: running outside the sandbox
- * (`devicesOutsideSandbox`, allowed or off) and the device network (`devicesNetwork`, a default and
- * a ceiling, each open or allowlist), each with its source line (env / file / nacos / db /
- * default; a startup-config value is read-only), and a save that invalidates every org's settings
- * and devices. A signed-in super admin may set them either way; only an API token or the Platform
- * tool may narrow alone (a kernel rule, tested there).
- */
-
-const A = en.admin.settings.outsideSandbox;
 const N = en.admin.settings.deviceNetwork;
-
-type Source = "env" | "file" | "nacos" | "db" | "default";
-type Outside = { permission: "allowed" | "off"; source: Source };
-type Network = {
-  default: "open" | "allowlist";
-  ceiling: "open" | "allowlist";
-  sources: { default: Source; ceiling: Source };
-};
-
+type Network = import("../src/lib/org-settings").DevicesNetworkView;
 const NETWORK: Network = {
-  default: "open",
-  ceiling: "open",
-  sources: { default: "default", ceiling: "default" },
+  mode: "allowlist",
+  hosts: ["a.example.org"],
+  sources: { mode: "default", hosts: "db" },
+  locked: { mode: false, hosts: false },
 };
 
 const SETTINGS = {
@@ -56,39 +39,27 @@ const SETTINGS = {
   customConnectors: "allow",
   customSkills: "allow",
   clientExtensions: { enabled: true, disabled: [] as string[] },
-  devicesOutsideSandbox: { permission: "allowed", source: "default" } as Outside,
   devicesNetwork: NETWORK,
 };
 
-const routeMap = (
-  outside: Outside = SETTINGS.devicesOutsideSandbox,
-  network: Network = NETWORK,
-) => ({
+const routeMap = (network: Network = NETWORK) => ({
   "GET /api/v1/admin/platform/icons": () => json(200, { icons: [] }),
   "GET /api/v1/platform/theme": () => json(200, null),
-  "GET /api/v1/admin/settings": () =>
-    json(200, { ...SETTINGS, devicesOutsideSandbox: outside, devicesNetwork: network }),
+  "GET /api/v1/admin/settings": () => json(200, { ...SETTINGS, devicesNetwork: network }),
   "GET /api/v1/admin/components?kind=theme": () => json(200, { components: [] }),
   "GET /api/v1/admin/login-sources": () => json(200, { items: [] }),
   "GET /api/v1/admin/ui/arrangement": () => json(200, { slots: [] }),
   "GET /api/v1/admin/extensions": () => json(200, { extensions: [], drainSeconds: 30 }),
   "PUT /api/v1/admin/settings": (c: Call) => {
-    const body = bodyOf(c) as {
-      devicesOutsideSandbox?: { permission?: string };
-      devicesNetwork?: { default?: string; ceiling?: string };
-    };
+    const body = bodyOf(c) as { devicesNetwork?: Partial<Network> };
     return json(200, {
       ...SETTINGS,
-      devicesOutsideSandbox: {
-        permission: body.devicesOutsideSandbox?.permission ?? outside.permission,
-        source: "db",
-      },
       devicesNetwork: { ...network, ...body.devicesNetwork },
     });
   },
 });
 
-const routes = (outside?: Outside, network?: Network) => stubApi(routeMap(outside, network));
+const routes = (network?: Network) => stubApi(routeMap(network));
 
 const sectionOf = async (title: string) =>
   (await screen.findByRole("heading", { name: title })).closest("section") as HTMLElement;
@@ -108,128 +79,93 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe("Run outside the sandbox on /admin/settings", () => {
-  it("turning it off saves devicesOutsideSandbox and invalidates every org's settings and devices", async () => {
+describe("Public access for devices without an owner", () => {
+  it("sends an explicit empty list and invalidates the affected views across organizations", async () => {
     const calls = routes();
     const { client } = await renderRouteWithCache("/admin/settings", lastStubRoutes());
-    client.setQueryData(keys.org("o1").orgSettings(), { settings: {} });
-    client.setQueryData(keys.org("o1").devices(), { devices: [] });
-    const section = await sectionOf(A.title);
+    const watched = ["o1", "o2"].flatMap((id) => {
+      const k = keys.org(id);
+      return [
+        k.orgSettings(),
+        k.orgSecurity(),
+        k.devices(),
+        k.device("d"),
+        k.permissionPreview("d", "p"),
+        k.conversation("c").device(),
+        k.conversation("c").permissions(),
+      ];
+    });
+    for (const key of watched) client.setQueryData(key, {});
+    const section = await sectionOf(N.title);
+    expect(document.getElementById("outside-sandbox")).toBeNull();
     const user = userEvent.setup();
-    expect(radioIn(section, A.allowed).checked).toBe(true);
-    expect(within(section).getByText(`Source: ${A.sources.default}`)).toBeTruthy();
-    await user.click(radioIn(section, A.off));
+    await user.clear(within(section).getByRole("textbox"));
     await user.click(screen.getByRole("button", { name: en.admin.settings.save }));
     await waitFor(() => expect(calls.some((c) => c.method === "PUT")).toBe(true));
     expect(bodyOf(calls.find((c) => c.method === "PUT"))).toEqual({
-      devicesOutsideSandbox: { permission: "off" },
+      devicesNetwork: { hosts: [] },
     });
     await waitFor(() =>
-      expect(client.getQueryState(keys.org("o1").orgSettings())?.isInvalidated).toBe(true),
+      expect(watched.every((key) => client.getQueryState(key)?.isInvalidated)).toBe(true),
     );
-    expect(client.getQueryState(keys.org("o1").devices())?.isInvalidated).toBe(true);
     expect(findNestedBoxes(document.body).map(describeNestedBox)).toEqual([]);
   });
 
-  it.each(["env", "file", "nacos", "db", "default"] as const)(
-    "the source line names where the switch comes from (%s)",
+  it.each(["env", "file", "nacos"] as const)(
+    "locks hosts from %s independently and sends only the mode",
     async (source) => {
-      const locked = source === "env" || source === "file" || source === "nacos";
-      routes({ permission: locked ? "off" : "allowed", source });
+      const calls = routes({
+        ...NETWORK,
+        sources: { mode: "db", hosts: source },
+        locked: { mode: false, hosts: true },
+      });
       await renderRouteWithCache("/admin/settings", lastStubRoutes());
-      const section = await sectionOf(A.title);
-      for (const radio of within(section).getAllByRole("radio")) {
-        expect((radio as HTMLInputElement).disabled).toBe(locked);
-      }
-      const expected = locked
-        ? `${A.sources[source]} · devices.outsideSandbox`
-        : `Source: ${A.sources[source]}`;
-      expect(within(section).getByText(expected)).toBeTruthy();
-      expect(findNestedBoxes(document.body).map(describeNestedBox)).toEqual([]);
+      const section = await sectionOf(N.title);
+      expect(section.textContent).toContain("devices.network.hosts");
+      expect(within(section).getByRole("textbox")).toHaveProperty("disabled", true);
+      const user = userEvent.setup();
+      await user.click(radioIn(section, N.open));
+      await user.click(screen.getByRole("button", { name: en.admin.settings.save }));
+      await waitFor(() => expect(calls.some((c) => c.method === "PUT")).toBe(true));
+      expect(bodyOf(calls.find((c) => c.method === "PUT"))).toEqual({
+        devicesNetwork: { mode: "open" },
+      });
     },
   );
 
-  it("a startup-config value is read-only with its source in Chinese too", async () => {
-    routes({ permission: "off", source: "file" });
-    await renderRouteWithCache("/admin/settings", lastStubRoutes(), { locale: "zh" });
-    const z = zh.admin.settings.outsideSandbox;
-    const section = await sectionOf(z.title);
-    for (const radio of within(section).getAllByRole("radio")) {
-      expect((radio as HTMLInputElement).disabled).toBe(true);
-    }
-    expect(within(section).getByText(`${z.sources.file} · devices.outsideSandbox`)).toBeTruthy();
-  });
-
-  it("a signed-in super admin may raise it: the page sends permission allowed", async () => {
-    const calls = routes({ permission: "off", source: "db" });
-    await renderRouteWithCache("/admin/settings", lastStubRoutes());
-    const section = await sectionOf(A.title);
-    const user = userEvent.setup();
-    expect(radioIn(section, A.off).checked).toBe(true);
-    // The narrow-only rule (an API token or the Platform tool may only turn it off) lives in the
-    // kernel; a session PUT may raise, and this asserts the real write the page makes.
-    await user.click(radioIn(section, A.allowed));
-    await user.click(screen.getByRole("button", { name: en.admin.settings.save }));
-    await waitFor(() => expect(calls.some((c) => c.method === "PUT")).toBe(true));
-    expect(bodyOf(calls.find((c) => c.method === "PUT"))).toEqual({
-      devicesOutsideSandbox: { permission: "allowed" },
-    });
-  });
-});
-
-describe("Device network on /admin/settings", () => {
-  it("narrowing the ceiling to the allowlist takes the default with it; one PUT", async () => {
-    const calls = routes();
-    await renderRouteWithCache("/admin/settings", lastStubRoutes());
-    const section = await sectionOf(N.title);
-    const ceiling = within(section).getByRole("radiogroup", { name: N.ceiling });
-    const def = within(section).getByRole("radiogroup", { name: N.default });
-    expect(radioIn(ceiling, N.open).checked).toBe(true);
-    expect(radioIn(def, N.open).checked).toBe(true);
-    const user = userEvent.setup();
-    await user.click(radioIn(ceiling, N.allowlist));
-    expect(radioIn(def, N.allowlist).checked).toBe(true);
-    expect(radioIn(def, N.open).disabled).toBe(true);
-    await user.click(screen.getByRole("button", { name: en.admin.settings.save }));
-    await waitFor(() => expect(calls.some((c) => c.method === "PUT")).toBe(true));
-    expect(bodyOf(calls.find((c) => c.method === "PUT"))).toEqual({
-      devicesNetwork: { default: "allowlist", ceiling: "allowlist" },
-    });
-    expect(findNestedBoxes(document.body).map(describeNestedBox)).toEqual([]);
-  });
-
-  it("a default change sends only the default", async () => {
-    const calls = routes();
-    await renderRouteWithCache("/admin/settings", lastStubRoutes());
-    const section = await sectionOf(N.title);
-    const def = within(section).getByRole("radiogroup", { name: N.default });
-    await userEvent.setup().click(radioIn(def, N.allowlist));
-    await userEvent.setup().click(screen.getByRole("button", { name: en.admin.settings.save }));
-    await waitFor(() => expect(calls.some((c) => c.method === "PUT")).toBe(true));
-    expect(bodyOf(calls.find((c) => c.method === "PUT"))).toEqual({
-      devicesNetwork: { default: "allowlist" },
-    });
-  });
-
-  it("a ceiling set in the startup config is read-only with its source; the default stays editable", async () => {
-    routes(undefined, {
-      default: "allowlist",
-      ceiling: "allowlist",
-      sources: { default: "db", ceiling: "env" },
+  it("keeps a locked mode fixed and edits the stored hosts in Chinese", async () => {
+    const calls = routes({
+      ...NETWORK,
+      mode: "open",
+      sources: { mode: "file", hosts: "db" },
+      locked: { mode: true, hosts: false },
     });
     await renderRouteWithCache("/admin/settings", lastStubRoutes(), { locale: "zh" });
-    const z = zh.admin.settings.deviceNetwork;
-    const section = await sectionOf(z.title);
-    const ceiling = within(section).getByRole("radiogroup", { name: z.ceiling });
-    for (const radio of within(ceiling).getAllByRole("radio"))
-      expect((radio as HTMLInputElement).disabled).toBe(true);
-    expect(
-      within(section).getByText(`${z.ceiling}：${z.sources.env} · devices.network.ceiling`),
-    ).toBeTruthy();
-    const def = within(section).getByRole("radiogroup", { name: z.default });
-    // the default may not be above the ceiling
-    expect(radioIn(def, z.open).disabled).toBe(true);
-    expect(radioIn(def, z.allowlist).disabled).toBe(false);
+    const section = await sectionOf(zh.admin.settings.deviceNetwork.title);
+    expect(section.textContent).toContain("devices.network.mode");
+    expect(radioIn(section, zh.admin.settings.deviceNetwork.allowlist).disabled).toBe(true);
+    const input = within(section).getByRole("textbox");
+    expect(input).toHaveProperty("value", "a.example.org");
+    const user = userEvent.setup();
+    await enter(user, input, "\nB.example.org, a.example.org");
+    await user.click(screen.getByRole("button", { name: zh.admin.settings.save }));
+    await waitFor(() => expect(calls.some((c) => c.method === "PUT")).toBe(true));
+    expect(bodyOf(calls.find((c) => c.method === "PUT"))).toEqual({
+      devicesNetwork: { hosts: ["a.example.org", "b.example.org"] },
+    });
+  });
+  it("blocks invalid platform hosts", async () => {
+    const calls = routes();
+    await renderRouteWithCache("/admin/settings", lastStubRoutes());
+    const user = userEvent.setup();
+    const input = within(await sectionOf(N.title)).getByRole("textbox");
+    await user.clear(input);
+    await enter(user, input, "127.0.0.1");
+    expect(screen.getByRole("button", { name: en.admin.settings.save })).toHaveProperty(
+      "disabled",
+      true,
+    );
+    expect(calls.some((c) => c.method === "PUT")).toBe(false);
   });
 });
 

@@ -9,31 +9,11 @@ import type { UiArrangementEntry } from "./ui";
 /** A device sandbox network: the open public internet (private networks blocked) or an allowlist. */
 export type DeviceNetworkMode = "open" | "allowlist";
 
-/**
- * The org's stored device network (approval-only profiles design, "Settings model"; kernel
- * `DeviceNetworkSettingSchema`), for local and cloud devices alike; every field optional (absent
- * follows the platform):
- * - `default`: the network a device gets when its owner chooses none;
- * - `ceiling`: the widest network a device of the org may choose (never above the platform's; a
- *   default never above the ceiling);
- * - `base`: `platform` (absent: the platform's `sandbox.limits.allowHosts` minus `excludedHosts`)
- *   or `none` (only `extraHosts`);
- * - `extraHosts`: hosts the org adds; `excludedHosts`: platform entries the org drops (base
- *   platform only; may name entries the platform dropped since).
- */
+/** An omitted list follows the platform. An empty list denies public access. */
 export interface DeviceNetworkSetting {
-  default?: DeviceNetworkMode;
-  ceiling?: DeviceNetworkMode;
-  base?: "platform" | "none";
-  extraHosts?: string[];
-  excludedHosts?: string[];
+  hosts: string[];
 }
 
-/**
- * The org's effective allowlist network (kernel `OrgEffectiveNetwork`): `allowlist` when the kill
- * switch, the platform host ceiling or the org's own default or ceiling says so, and the hosts
- * (platform list with the org's delta applied; empty under the kill switch).
- */
 export interface OrgEffectiveNetwork {
   mode: DeviceNetworkMode;
   hosts: string[];
@@ -46,33 +26,17 @@ export type DeviceSandboxSource = "env" | "file" | "nacos" | "db" | "default";
 export const lockedSource = (source: DeviceSandboxSource | undefined): boolean =>
   source === "env" || source === "file" || source === "nacos";
 
-/** The platform's outside-sandbox ceiling in effect (kernel `DevicesOutsideSandboxView`). */
-export interface DevicesOutsideSandboxView {
-  /** `allowed`: a call may be granted running outside the sandbox where the org and owner allow it. */
-  permission: "allowed" | "off";
-  /** `env` / `file` / `nacos` are the startup config (read-only); `db` the admin console; `default`. */
-  source: DeviceSandboxSource;
+/** Startup configuration can lock the mode and hosts independently. */
+export interface DevicesNetworkView extends OrgEffectiveNetwork {
+  sources: { mode: DeviceSandboxSource; hosts: DeviceSandboxSource };
+  locked: { mode: boolean; hosts: boolean };
 }
-
-/** The platform's device network in effect (kernel `DevicesNetworkView`): the default within the ceiling. */
-export interface DevicesNetworkView {
-  default: DeviceNetworkMode;
-  ceiling: DeviceNetworkMode;
-  sources: { default: DeviceSandboxSource; ceiling: DeviceSandboxSource };
-}
-
-/** The narrower of two networks (`allowlist` is narrower than `open`). */
-export const narrowerNetwork = (a: DeviceNetworkMode, b: DeviceNetworkMode): DeviceNetworkMode =>
-  a === "allowlist" || b === "allowlist" ? "allowlist" : "open";
 
 /**
  * Members read organization settings and admins change them (`orgs/settings.controller.ts`).
  * - `toolSearch`: load tools on demand through the catalog and `ToolSearch` (default on).
  * - `locale`: the org's default language for IM messages (default en).
- * - `outsideSandbox`: whether a call on the org's devices may be granted running outside the
- *   sandbox; absent follows the platform;
- * - `deviceNetwork`: the org's device network (default, ceiling and hosts as a delta over the
- *   platform's list); absent follows the platform;
+ * - `deviceNetwork`: optional public host restriction for devices without an owner.
  * - `platformTool`: the `Platform` builtin for the whole org (`on` / `read-only` / `off`, default on).
  */
 export interface OrgSettings {
@@ -81,8 +45,6 @@ export interface OrgSettings {
   memberRunConcurrency?: number;
   toolSearch: "on" | "off";
   locale: "zh" | "en";
-  /** The org's outside-sandbox ceiling; absent = follow the platform. */
-  outsideSandbox?: "allowed" | "off";
   /** The org's device network; absent = follow the platform. */
   deviceNetwork?: DeviceNetworkSetting;
   /** The org's default device provider (an extension name); absent = follow the platform. */
@@ -149,19 +111,7 @@ export interface OrgSettingsDeployment {
   memberRunConcurrency?: number;
   allowedProfiles?: { value: PermissionProfile[]; source: DeviceSandboxSource };
   projectReach?: { ceiling: DeviceProjectReach; source: { ceiling: DeviceSandboxSource } };
-  /** The platform's outside-sandbox ceiling and where it comes from. */
-  outsideSandbox: DevicesOutsideSandboxView;
-  /**
-   * The platform's device network: its default and ceiling with their sources, its allowlist
-   * (what an org's delta applies to), whether orgs may go beyond it (`orgHosts`,
-   * `sandbox.limits.orgHosts`: `within` keeps the hosts within the list) and the kill switch
-   * (`off`: `sandbox.limits.egress` is `none`).
-   */
-  deviceNetwork: DevicesNetworkView & {
-    allowHosts: string[];
-    orgHosts: "extend" | "within";
-    off: boolean;
-  };
+  deviceNetwork: DevicesNetworkView;
   /**
    * The platform's effective attribution defaults for agent-created commits and pull requests
    * (spec 2026-11-14-agent-attribution).
@@ -215,7 +165,6 @@ export type OrgSettingsPatch = Partial<
     OrgSettings,
     | "modelBudgets"
     | "memberRunConcurrency"
-    | "outsideSandbox"
     | "allowedProfiles"
     | "projectReach"
     | "deviceNetwork"
@@ -239,8 +188,6 @@ export type OrgSettingsPatch = Partial<
   automations?: Partial<AutomationsSettings>;
   /** null clears the theme setting (follow the platform, allowed). */
   theme?: OrgThemeSetting | null;
-  /** null clears it (follow the platform). */
-  outsideSandbox?: "allowed" | "off" | null;
   /** Replaces the stored value whole (send it with the edited fields); null follows the platform. */
   deviceNetwork?: DeviceNetworkSetting | null;
   /** An extension name on in the org; null follows the platform. */
@@ -268,48 +215,21 @@ export const updateOrgSettings = (orgId: string, patch: OrgSettingsPatch) =>
     body: JSON.stringify(patch),
   });
 
-/**
- * The value to PATCH when the settings page saves the device network: the stored value whole with
- * the edited fields changed. `default` and `ceiling` stay the stored ones (absent stays absent)
- * unless `modes` gives them; `base` stays the stored one. With base platform the edited list
- * `edited` becomes `extraHosts = edited − platform` and `excludedHosts = (platform − edited) ∪
- * (stored exclusions − platform)` (an exclusion of an entry the platform dropped survives in case it
- * comes back); with base none `extraHosts = edited`. Empty lists are left out.
- */
+/** Only send a restriction when it differs from the stored choice. */
 export function deviceNetworkToSave(
-  stored: DeviceNetworkSetting | undefined,
-  platformHosts: readonly string[],
-  edited: readonly string[],
-  modes: { default?: DeviceNetworkMode; ceiling?: DeviceNetworkMode } = {},
-): DeviceNetworkSetting {
-  const value: DeviceNetworkSetting = {};
-  const def = modes.default ?? stored?.default;
-  const ceiling = modes.ceiling ?? stored?.ceiling;
-  if (def !== undefined) value.default = def;
-  if (ceiling !== undefined) value.ceiling = ceiling;
-  if (stored?.base !== undefined) value.base = stored.base;
-  if (stored?.base === "none") {
-    if (edited.length > 0) value.extraHosts = [...edited];
-    return value;
-  }
-  const platform = new Set(platformHosts);
-  const kept = new Set(edited);
-  // an extra the org stored is kept while the list holds it, even when the platform lists it too
-  // now: the org keeps it when the platform drops it later
-  const storedExtra = new Set(stored?.extraHosts ?? []);
-  const extra = edited.filter((h) => !platform.has(h) || storedExtra.has(h));
-  const excluded = [
-    ...new Set([
-      ...platformHosts.filter((h) => !kept.has(h)),
-      ...(stored?.excludedHosts ?? []).filter((h) => !platform.has(h)),
-    ]),
-  ];
-  if (extra.length > 0) value.extraHosts = extra;
-  if (excluded.length > 0) value.excludedHosts = excluded;
-  return value;
+  saved: DeviceNetworkSetting | undefined,
+  text: string | undefined,
+): DeviceNetworkSetting | undefined {
+  if (text === undefined) return undefined;
+  const hosts = parseHostList(text).sort();
+  return saved &&
+    hosts.length === saved.hosts.length &&
+    hosts.every((host, i) => host === saved.hosts[i])
+    ? undefined
+    : { hosts };
 }
 
-/** 主机清单文本（每行一个）→ 去空白、转小写、去空行、去重后的数组。 */
+/** Normalize and deduplicate host names before saving. */
 export function parseHostList(text: string): string[] {
   return [
     ...new Set(
