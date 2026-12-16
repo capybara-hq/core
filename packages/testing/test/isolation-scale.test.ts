@@ -1,12 +1,28 @@
+import { createHash } from "node:crypto";
 import { once } from "node:events";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { resolveCapacity } from "@capybara-hq/kernel";
 import { ModelError } from "@capybara-hq/plugin-sdk";
 import pg from "pg";
 import { describe, expect, it, vi } from "vitest";
 import { parseCli } from "../src/isolation-load/cli.js";
+import { mixLoad } from "../src/isolation-load/load-model.js";
 import { remoteError } from "../src/isolation-load/process-protocol.js";
+import { capacityProfile } from "../src/isolation-load/profiles/capacity.js";
 import { profileNamed } from "../src/isolation-load/profiles/index.js";
-import { measureTogether, runScale, scaleRamp } from "../src/isolation-load/scale.js";
+import { DEFAULT_RAMP, stepMembers } from "../src/isolation-load/ramp.js";
+import { type BudgetResult, evaluateBudgets, stepMisses } from "../src/isolation-load/report.js";
+import {
+  type Command,
+  checkout,
+  measureTogether,
+  runScale,
+  scaleRamp,
+} from "../src/isolation-load/scale.js";
+import * as agent from "../src/isolation-load/scale-agent.js";
 import {
   agentTarget,
   agentToken,
@@ -22,7 +38,9 @@ import {
   cleanup,
   rejectExternalServices,
 } from "../src/isolation-load/scale-services.js";
+import type { Measurement } from "../src/isolation-load/scale-worker.js";
 import { transitionEvidence } from "../src/isolation-load/scale-worker.js";
+import { prepareScale400 } from "../src/isolation-load/scale400.js";
 
 describe("scale", () => {
   it.each([
@@ -366,4 +384,551 @@ it("refuses deployment database settings at scale entry before any SSH or file a
     if (prior === undefined) delete process.env.CAPYBARA_DB__URL;
     else process.env.CAPYBARA_DB__URL = prior;
   }
+});
+
+function present<T>(item: T | undefined): T {
+  if (item === undefined) throw new Error("Missing fixture value");
+  return item;
+}
+
+const revision = "a".repeat(40);
+const machine = { cpus: 4, memoryBytes: 16 * 1024 ** 3, node: "v24" };
+const standard = { laneClass: "standard" } as const;
+const ramp = { ...DEFAULT_RAMP, steadyMs: 300000, burstMs: 60000 };
+function referenceReport(members: number, mode: "step" | "on" | "off", miss = false) {
+  const fair = mode !== "step";
+  const { steady, burst } = mixLoad(members, "reference");
+  const config =
+    mode === "off" ? { ...standard, adaptiveCapLoopTargetPercent: 100 } : { ...standard };
+  const arm = (kind: string) => ({
+    kind,
+    replicas: 1,
+    window: {
+      start: new Date(0).toISOString(),
+      end: new Date(fair ? 600003 : 360002).toISOString(),
+    },
+    samples: { ok: 10, failed: 0, total: 10, cold: 2, fenced: 0 },
+    heavy: { calls: fair ? 2 : 0, failures: 0 },
+    fairness: {
+      withoutHeavyP95: 100,
+      withHeavyP95: mode === "off" && kind === "isolated" ? 145 : 120,
+      rise: mode === "off" && kind === "isolated" ? 0.45 : 0.2,
+    },
+    workloads: {
+      channel: { calls: 2, failures: 0 },
+      model: { calls: 2, failures: 0, warm: { count: 2 } },
+      connector: { calls: fair ? 4 : 6, failures: 0 },
+    },
+    model: { firstDelta: { count: 2 }, deltasPerSecond: { count: 2 } },
+    channel: {
+      callbacks: 2,
+      sends: 2,
+      updates: 4,
+      windows: ["steady-a", "steady-b"].map((phase, i) => ({
+        phase,
+        start: 300000 * i,
+        end: i ? (fair ? 600000 : 360000) : 300000,
+        rate: steady.inboundEventsPerSecond,
+        scheduled: 1,
+        issued: 1,
+        accepted: 1,
+        eventual: 1,
+        completed: 1,
+        failed: 0,
+        updates: 2,
+        editCounts: [2],
+        digest: "same",
+        pressure: { persistent: false },
+        driverSaturated: false,
+      })),
+    },
+  });
+  const budgets = (): BudgetResult[] =>
+    evaluateBudgets({
+      budgets: capacityProfile.budgets,
+      tokensPerSecond: 20,
+      revocation: { status: "skipped", reason: "fixture" },
+    }).map((row) => ({
+      ...row,
+      status: "PASS" as const,
+      value: row.id === "heavy-principal" ? 0.2 : 0,
+    }));
+  const windows = { steady: budgets(), burst: budgets() };
+  if (miss) Object.assign(present(windows.steady[0]), { value: 9, status: "MISS" });
+  return {
+    harness: "isolation-load",
+    version: 1,
+    status: "completed",
+    profile: "capacity",
+    host: { ...machine },
+    source: { checkout: revision },
+    isolation: { available: true, image: "image" },
+    capacity: { config, resolved: resolveCapacity(config) },
+    diagnosticsEnabled: fair,
+    load: {
+      org: "capacity",
+      members,
+      replicas: 1,
+      heavyPrincipals: fair ? 1 : 0,
+      durationMs: fair ? 600000 : 360000,
+      warmupMs: 30000,
+      offered: { ...steady, modelStreams: fair ? 7 : steady.modelStreams, heavyConcurrency: 12 },
+      ...(!fair && { burstOffered: burst }),
+      model: { tokensPerSecond: 20, streamLength: 40 },
+      channel: { updatesPerInbound: 2 },
+      cold: { bursts: fair ? 40 : 86, burstSize: 8 },
+      seed: 1,
+    },
+    arms: { isolated: arm("isolated"), control: arm("control") },
+    windows: fair ? undefined : windows,
+    budgets: budgets().map((row) =>
+      row.id === "heavy-principal" && mode === "off"
+        ? { ...row, value: 0.45, status: "MISS" }
+        : row,
+    ),
+  };
+}
+function series(mode: "baseline" | "control" | "midpoint" | "capped" = "baseline") {
+  const control = mode === "control";
+  const counts = control
+    ? [400]
+    : mode === "capped"
+      ? Array.from({ length: 12 }, (_, i) => stepMembers(ramp, i))
+      : [500, 625, 563];
+  const members = mode === "midpoint" ? 563 : present(counts[mode === "capped" ? 11 : 0]);
+  const reports = counts.map((n) =>
+    referenceReport(
+      n,
+      "step",
+      (n === 625 && mode !== "capped") || (n === 563 && mode === "baseline"),
+    ),
+  );
+  const steps = reports.map(({ load, windows }, i) => {
+    const misses = stepMisses(present(windows), load);
+    return {
+      dir: `reference/step-${String(i + 1).padStart(2, "0")}-${load.members}`,
+      members: load.members,
+      offered: mixLoad(load.members, "reference"),
+      budgets: present(windows),
+      misses,
+      pass: !misses.length,
+      durationMs: 790000,
+    };
+  });
+  const lowerBound = control || mode === "capped";
+  const mix = {
+    mix: "reference",
+    steps,
+    stop: lowerBound ? "max-steps" : "miss",
+    sustainable: { members, lowerBound },
+    fairness: { members, memberRise: 0.2, controlRise: 0.2, overBudget: false },
+  };
+  const summary = {
+    kind: "capacity",
+    profile: "capacity",
+    harness: "isolation-load",
+    status: "completed",
+    capacity: { ...standard },
+    replicas: 1,
+    host: { ...machine, referenceClass: true, source: { checkout: revision }, image: "image" },
+    mixes: [mix],
+    ramp: control ? { ...ramp, startMembers: 400, maxSteps: 1 } : { ...ramp },
+  };
+  return {
+    summary,
+    firstWindows: present(present(reports[0]).windows),
+    mix,
+    reports,
+    on: referenceReport(members, "on"),
+    off: referenceReport(members, "off"),
+  };
+}
+function fixture(mode: Parameters<typeof series>[0] = "baseline", size = 2) {
+  const baseline = series(mode),
+    control = series("control");
+  const files = new Map<string, Buffer>();
+  const put = (name: string, value: unknown) => {
+    const bytes = Buffer.from(JSON.stringify(value));
+    files.set(name, bytes);
+    return createHash("sha256").update(bytes).digest("hex");
+  };
+  function bind(role: string, s: ReturnType<typeof series>) {
+    const reports: Record<string, string> = {};
+    function support(dir: string, value: unknown) {
+      reports[dir] = put(`${role}/${dir}/report.json`, value);
+    }
+    s.reports.forEach((report, i) => {
+      support(present(s.mix.steps[i]).dir, report);
+    });
+    support("reference/fairness-cap-on", s.on);
+    support("reference/fairness-cap-off", s.off);
+    return { sha256: put(`${role}/capacity-report.json`, s.summary), reports };
+  }
+  const hosts = ["A", "B", "C"]
+    .slice(0, size)
+    .map((alias) => ({ alias, identity: alias.toLowerCase().repeat(64) }));
+  const env: NodeJS.ProcessEnv = { CAPYBARA_SCALE_AGENTS: hosts.map((h) => h.alias).join(",") };
+  const argv = [
+    "--size",
+    String(size),
+    "--baseline",
+    "base/capacity-report.json",
+    "--control",
+    "ctrl/capacity-report.json",
+    "--out",
+    "fresh",
+  ];
+  const read = vi.fn(async (path: string) => {
+    const bytes = files.get(path);
+    if (!bytes) throw new Error("Missing");
+    return bytes;
+  });
+  const create = vi.fn(async (_path: string) => {});
+  const remote = vi.fn();
+  async function run(
+    change?: (manifest: {
+      clean: boolean;
+      revision: string;
+      baseline: ReturnType<typeof bind>;
+      control: ReturnType<typeof bind>;
+      hosts: typeof hosts;
+      a: string;
+    }) => void,
+    tamper?: (files: Map<string, Buffer>) => void,
+  ) {
+    const manifest = {
+      revision,
+      clean: true,
+      image: "image",
+      a: "a".repeat(64),
+      hosts,
+      baseline: bind("base", baseline),
+      control: bind("ctrl", control),
+    };
+    change?.(manifest);
+    const manifestSha256 = put("base/scale400-manifest.json", manifest);
+    tamper?.(files);
+    const result = await prepareScale400(
+      argv,
+      { manifestSha256, revision, clean: true },
+      { env, read, create, localBuild: () => ({ revision, clean: true }) },
+    );
+    remote(result);
+    return result;
+  }
+  return { baseline, control, argv, env, run, read, create, remote };
+}
+
+describe("scale400 admission", () => {
+  it.each(["baseline", "midpoint", "capped"] as const)(
+    "replays %s and preserves elapsed time",
+    async (mode) => {
+      const f = fixture(mode, mode === "midpoint" ? 3 : 2);
+      expect(await f.run()).toMatchObject({
+        baseline: {
+          ...f.baseline.mix.sustainable,
+          elapsedMs: expect.arrayContaining([{ control: 360002, isolated: 360002 }]),
+          capOffRise: 0.45,
+        },
+        control: { members: 400, lowerBound: true },
+      });
+      expect(f.create).toHaveBeenCalledWith("fresh");
+    },
+  );
+  it("keeps the formal CLI and default ladder fixed", () => {
+    for (const option of ["--start-members", "--max-steps", "--steady", "--burst", "--growth"]) {
+      expect(() => parseCli(["--profile", "scale", "--baseline", "one", option, "400"])).toThrow();
+    }
+    expect(profileNamed("scale").ramp).toEqual({
+      startMembers: 500,
+      growth: 1.25,
+      maxSteps: 12,
+      bisect: true,
+      steadyMs: 300000,
+      burstMs: 60000,
+      mixes: ["reference"],
+    });
+  });
+  it.each([625, 626])(
+    "keeps formal command order and ratio at S=%i with fake peers",
+    async (members) => {
+      const dir = await mkdtemp(join(tmpdir(), "scale400-test-"));
+      const file = join(dir, "baseline.json");
+      const commands: Command[] = [];
+      const bootstrap = vi.spyOn(agent, "remoteAgent").mockImplementation(async (identity) => {
+        let last: Command | { task: "stop" } | undefined;
+        return {
+          async write(command: Command | { task: "stop" }) {
+            if ("task" in command) {
+              last = command;
+              if (identity === "A" && command.task !== "stop") commands.push(command);
+            }
+          },
+          async read() {
+            if (!last) return { identity, pgRttMs: 0, ticket: {}, host: { referenceClass: true } };
+            if (last.task === "stop") return "closed";
+            return {
+              stage: "measured",
+              value: { members: last.members, misses: last.members > 500 ? ["miss"] : [] },
+            };
+          },
+          close() {},
+        } as unknown as agent.Peer;
+      });
+      try {
+        vi.stubEnv("CAPYBARA_SCALE_AGENTS", "A,B");
+        const { summary, mix } = series();
+        summary.host.source.checkout = checkout();
+        mix.sustainable.members = members;
+        await writeFile(file, JSON.stringify(summary));
+        expect(await runScale(dir, file)).toBe(members === 625);
+        expect(commands).toEqual([
+          { task: "ramp", members: 500 },
+          { task: "ramp", members: 625 },
+          { task: "ramp", members: 563 },
+          { task: "soak", members: 500 },
+          { task: "fairness", members: 500 },
+        ]);
+      } finally {
+        bootstrap.mockRestore();
+        vi.unstubAllEnvs();
+        await rm(dir, { recursive: true, force: true });
+      }
+    },
+  );
+  it("pins ordinary command and measurement keys", () => {
+    const command: Record<keyof Command, true> = { task: true, members: true };
+    const reply: Record<keyof Measurement, true> = {
+      members: true,
+      misses: true,
+      windows: true,
+      services: true,
+      image: true,
+      sustainable: true,
+      usage: true,
+      control: true,
+      isolated: true,
+      overhead: true,
+      fairness: true,
+      transitions: true,
+      authority: true,
+      hostResources: true,
+    };
+    expect(Object.keys(command)).toEqual(["task", "members"]);
+    expect(Object.keys(reply)).toEqual([
+      "members",
+      "misses",
+      "windows",
+      "services",
+      "image",
+      "sustainable",
+      "usage",
+      "control",
+      "isolated",
+      "overhead",
+      "fairness",
+      "transitions",
+      "authority",
+      "hostResources",
+    ]);
+  });
+  type Fixture = ReturnType<typeof fixture>;
+  async function rejected(f: Fixture, ...args: Parameters<Fixture["run"]>) {
+    await expect(f.run(...args)).rejects.toThrow();
+    expect(f.remote).not.toHaveBeenCalled();
+  }
+  const badInputs: Record<string, (f: Fixture) => unknown> = {
+    count: (f) => (f.argv[1] = "3"),
+    size: (f) => (f.argv[1] = "02"),
+    duplicate: (f) => (f.env.CAPYBARA_SCALE_AGENTS = "A,A"),
+    malformed: (f) => (f.env.CAPYBARA_SCALE_AGENTS = "A,b:22"),
+    external: (f) => (f.env.PGHOST = "host"),
+    extra: (f) => f.argv.push("--steady", "2"),
+    repeat: (f) => f.argv.push("--size", "2"),
+  };
+  it.each(Object.keys(badInputs))("rejects %s before reading", async (name) => {
+    const f = fixture();
+    present(badInputs[name])(f);
+    await rejected(f);
+    expect(f.read).not.toHaveBeenCalled();
+  });
+  it("requires exclusive output creation", async () => {
+    const f = fixture();
+    f.create.mockRejectedValueOnce(new Error("EEXIST"));
+    await rejected(f);
+  });
+  it.each([
+    "base/scale400-manifest.json",
+    "base/capacity-report.json",
+    "ctrl/capacity-report.json",
+    "base/reference/step-03-563/report.json",
+    "ctrl/reference/fairness-cap-on/report.json",
+    "base/reference/fairness-cap-off/report.json",
+  ])("pins raw bytes of %s", async (path) => {
+    await rejected(fixture(), undefined, (files) =>
+      files.set(path, Buffer.concat([present(files.get(path)), Buffer.from(" ")])),
+    );
+  });
+  it("requires separate approved roles, ordered inventory and all support", async () => {
+    await rejected(fixture(), (m) => {
+      m.baseline.sha256 = m.control.sha256;
+    });
+    await rejected(fixture(), (m) => {
+      [m.baseline, m.control] = [m.control, m.baseline];
+    });
+    await rejected(fixture(), (m) => {
+      m.hosts.reverse();
+    });
+    await rejected(fixture(), (m) => {
+      m.a = "b".repeat(64);
+    });
+    await rejected(fixture(), (m) => {
+      delete m.control.reports["reference/fairness-cap-off"];
+    });
+    await rejected(fixture(), undefined, (files) => files.clear());
+    await rejected(fixture(), (m) => {
+      m.clean = false;
+    });
+    await rejected(fixture(), (m) => {
+      m.revision = "b".repeat(40);
+    });
+    await rejected(fixture(), (m) => {
+      present(m.hosts[1]).identity = m.a;
+    });
+    const f = fixture();
+    f.argv[3] = "ctrl/capacity-report.json";
+    f.argv[5] = "base/capacity-report.json";
+    await rejected(f);
+  });
+  const invalid: Record<string, (s: ReturnType<typeof series>) => unknown> = {
+    kind: (s) => (s.summary.kind = "scale400"),
+    skipped: (s) => (s.summary.status = "skipped"),
+    class: (s) => (s.summary.host.referenceClass = false),
+    replicas: (s) => s.summary.replicas++,
+    lane: (s) => Object.assign(s.summary.capacity, { preset: "standard" }),
+    "duplicate mix": (s) => s.summary.mixes.push(s.mix),
+    growth: (s) => s.summary.ramp.growth++,
+    stop: (s) => (s.mix.stop = "wrong"),
+    bound: (s) => (s.mix.sustainable.lowerBound = !s.mix.sustainable.lowerBound),
+    "last pass": (s) => s.mix.sustainable.members++,
+    "wrong count": (s) => present(s.mix.steps[0]).members++,
+    "summary offer": (s) => present(s.mix.steps[0]).offered.steady.modelStreams++,
+    "extra step": (s) => s.mix.steps.push(present(s.mix.steps[0])),
+    "false pass": (s) =>
+      Object.assign(present(s.firstWindows.steady[0]), { value: 9, status: "MISS" }),
+    "wrong verdict": (s) => (present(s.firstWindows.steady[0]).value = 9),
+    "wrong limit": (s) => (present(s.firstWindows.steady[0]).target = "<= 9 ms"),
+    "wrong unit": (s) => (present(s.firstWindows.steady[0]).unit = "count"),
+    "missing budget": (s) => s.firstWindows.burst.pop(),
+    "duplicate budget": (s) => s.firstWindows.burst.push(present(s.firstWindows.burst[0])),
+    "lane mismatch": (s) =>
+      (present(s.firstWindows.steady[8]).status = "invalid: lane start count mismatch"),
+    "invalid control": (s) =>
+      (present(s.firstWindows.steady[10]).status = "invalid: host/harness saturated"),
+    null: (s) => (present(s.firstWindows.steady[0]).value = null),
+    divergence: (s) => (present(s.mix.steps[0]).budgets = { steady: [], burst: [] }),
+    instrumentation: (s) => (present(s.reports[0]).diagnosticsEnabled = true),
+    probe: (s) => present(s.reports[0]).load.cold.bursts--,
+    warmup: (s) => present(s.reports[0]).load.warmupMs--,
+    "phase split": (s) => {
+      const [a, b] = present(s.reports[0]).arms.control.channel.windows;
+      present(a).end--;
+      present(b).start--;
+    },
+    offer: (s) => present(present(s.reports[0]).load.burstOffered).modelStreams++,
+    arm: (s) => Reflect.deleteProperty(present(s.reports[0]).arms, "control"),
+    "support status": (s) => (present(s.reports[0]).status = "skipped"),
+    "support config": (s) =>
+      Object.assign(present(s.reports[0]).capacity.config, { preset: "standard" }),
+    "on control": (s) =>
+      Object.assign(s.on.arms.control.fairness, { rise: 0.201, withHeavyP95: 120.1 }),
+    "off control": (s) =>
+      Object.assign(s.off.arms.control.fairness, { rise: 0.201, withHeavyP95: 120.1 }),
+    "on isolated": (s) => {
+      Object.assign(s.on.arms.isolated.fairness, { rise: 0.201, withHeavyP95: 120.1 });
+      Object.assign(present(s.on.budgets.find((b) => b.id === "heavy-principal")), {
+        value: 0.201,
+        status: "MISS",
+      });
+      Object.assign(s.mix.fairness, { memberRise: 0.201, overBudget: true });
+    },
+    "incomplete arm": (s) => present(s.reports[0]).arms.isolated.samples.total++,
+    "inconsistent failure": (s) => present(s.reports[0]).arms.isolated.workloads.model.failures++,
+    "missing fairness model budget": (s) => s.off.budgets.pop(),
+    "null rise": (s) => Object.assign(s.off.arms.isolated.fairness, { rise: null }),
+    nonfinite: (s) => (s.off.arms.control.fairness.rise = Number.POSITIVE_INFINITY),
+    "summary rise": (s) => (s.mix.fairness.controlRise = 0.19),
+    "summary flag": (s) => (s.mix.fairness.overBudget = true),
+    heavy: (s) => (s.off.arms.isolated.heavy.calls = 0),
+    "missing fairness": (s) => Reflect.deleteProperty(s.on.arms, "control"),
+    diagnostics: (s) => (s.off.diagnosticsEnabled = false),
+    override: (s) => (s.off.capacity.config = standard),
+    "fairness image": (s) => (s.off.isolation.image = "old"),
+    "fairness invalid": (s) =>
+      (present(s.on.budgets[10]).status = "invalid: host/harness saturated"),
+  };
+  it.each(Object.keys(invalid))("rejects inconsistent %s in either role", async (name) => {
+    for (const role of ["baseline", "control"] as const) {
+      const f = fixture();
+      present(invalid[name])(f[role]);
+      await rejected(f);
+    }
+  });
+  it("requires complete provenance, a positive pass and exact ladder exhaustion", async () => {
+    for (const mutate of [
+      (f: Fixture) => (present(f.baseline.reports[2]).source.checkout = "old"),
+      (f: Fixture) => (present(f.baseline.reports[1]).isolation.image = "old"),
+      (f: Fixture) => f.baseline.mix.steps.pop(),
+      (f: Fixture) => f.control.summary.ramp.maxSteps++,
+      (f: Fixture) => f.control.summary.ramp.startMembers++,
+      (f: Fixture) => {
+        const s = f.baseline;
+        s.mix.steps.length = s.reports.length = 1;
+        Object.assign(present(s.firstWindows.steady[0]), { value: 9, status: "MISS" });
+        Object.assign(present(s.mix.steps[0]), { pass: false, misses: ["warm-p95 (steady)"] });
+      },
+    ]) {
+      const f = fixture();
+      mutate(f);
+      await rejected(f);
+    }
+  });
+  it("retains stock zero-start and cold floor policy", async () => {
+    const f = fixture();
+    for (const row of present(present(f.control.reports[0]).windows).burst.filter((r) =>
+      r.id.startsWith("lane-start-"),
+    ))
+      Object.assign(row, { value: null, nullPolicy: "no-lane-start" });
+    Object.assign(present(present(present(f.baseline.reports[1]).windows).steady[3]), {
+      value: null,
+      status: "MISS",
+      nullPolicy: "cold-sample-floor",
+    });
+    present(f.baseline.mix.steps[1]).misses.push("cold-p99 (steady)");
+    await f.run();
+  });
+  it("replays model loss as the sole miss even alongside a warm miss", async () => {
+    const f = fixture();
+    const arm = present(f.baseline.reports[1]).arms.isolated;
+    arm.workloads.model.failures++;
+    arm.workloads.model.calls++;
+    arm.samples.failed++;
+    arm.samples.total++;
+    present(f.baseline.mix.steps[1]).misses = [
+      "overloaded: model samples incomplete in the isolated arm (1 of 3 steady calls failed)",
+    ];
+    await f.run();
+  });
+  it("requires stock isolated overload evidence and replaces ordinary misses", async () => {
+    const f = fixture();
+    const step = present(f.baseline.mix.steps[1]);
+    step.misses = ["overloaded: channel backlog persists in the isolated arm (steady-a)"];
+    await rejected(f);
+    present(present(f.baseline.reports[1]).arms.isolated.channel.windows[0]).pressure.persistent =
+      true;
+    await f.run();
+    step.misses.push("warm-p95 (steady)");
+    f.remote.mockClear();
+    await rejected(f);
+  });
 });
