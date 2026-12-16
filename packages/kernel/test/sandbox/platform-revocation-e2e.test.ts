@@ -184,6 +184,46 @@ const redeliver = (operationId: string, jobId: string) =>
     }),
   );
 
+it("the maintenance worker confirms the installed network only after a provider reply", async () => {
+  const f = await fullAccessFixture();
+  const sandbox = k.app.get(SandboxService);
+  const target = { orgId: f.orgId, deviceId: f.deviceId };
+  const limits = () => withOrgScope(f.orgId, () => sandbox.limitsState(target));
+  const evidence = () =>
+    f.db
+      .selectFrom("device_instances")
+      .select(["generation", "instance_limits", "status"])
+      .where("org_id", "=", f.orgId)
+      .where("device_id", "=", f.deviceId)
+      .executeTakeFirstOrThrow();
+  const prior = await evidence();
+  expect(prior.instance_limits).toMatchObject({ network: { kind: "open-public" } });
+  holdMaintenance = true;
+  try {
+    await platformNetworkNarrowed();
+    const job = await f.db
+      .selectFrom("outbox")
+      .select(["job_id", "data"])
+      .where("org_id", "=", f.orgId)
+      .where("job_name", "=", "sandbox-network-apply")
+      .executeTakeFirstOrThrow();
+    expect(job.data).toMatchObject({ ...target, level: "platform" });
+    expect(await evidence()).toEqual(prior);
+    expect(await limits()).toMatchObject({
+      pendingNextUse: true,
+      effective: { network: { kind: "allowlist", hosts: registryHosts } },
+    });
+    const settled = await evidence();
+    expect(settled.instance_limits).toMatchObject({
+      network: { kind: "allowlist", hosts: registryHosts },
+    });
+    expect(settled.instance_limits).not.toHaveProperty("pending");
+    expect(await limits()).toMatchObject({ pendingNextUse: false });
+  } finally {
+    holdMaintenance = false;
+  }
+});
+
 it("a platform network narrowing reaches the exact command tag through the outbox and the worker", async () => {
   const f = await fullAccessFixture();
   await withOrgScope(f.orgId, async () =>
