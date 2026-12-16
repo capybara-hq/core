@@ -233,41 +233,6 @@ describe("the upgraded request catalog", () => {
     mia = await session(kernel, "mia");
   });
 
-  it("rejects retired and malformed targets and keeps valid enable targets unique", async () => {
-    const insert = (kind: string, detail: object | null = null, item: string | null = null) =>
-      sql`insert into capybara.catalog_requests (id,org_id,stage,kind,detail,item_id)
-      values (gen_random_uuid(),'one','org',${kind},${detail === null ? null : JSON.stringify(detail)}::jsonb,${item})`.execute(
-        db,
-      );
-    await expect(insert("network_allowlist", { hosts: ["retired.example"] })).rejects.toMatchObject(
-      {
-        code: "23514",
-      },
-    );
-    for (const attempt of [
-      () => insert("import"),
-      () => insert("connector_setup"),
-      () => insert("enable", { target: { kind: "plugin", id: randomUUID() } }, plugin),
-    ])
-      await expect(attempt()).rejects.toMatchObject({
-        code: "23514",
-        constraint: "catalog_requests_target_check",
-      });
-    const detail = { target: { kind: "skill", id: randomUUID() } };
-    // Leave the shared upgraded fixture unchanged when checking uniqueness.
-    await expect(
-      db.transaction().execute(async (trx) => {
-        const add = () =>
-          sql`insert into capybara.catalog_requests (id,org_id,stage,kind,detail)
-      values (gen_random_uuid(),'one','org','enable',${JSON.stringify(detail)}::jsonb)`.execute(
-            trx,
-          );
-        await add();
-        await add();
-      }),
-    ).rejects.toMatchObject({ code: "23505", constraint: "catalog_requests_pending_enable_uq" });
-  });
-
   it("refuses filing and stale decisions without changing settings, requests or audits", async () => {
     const before = await evidence();
     const filed = await mia({
@@ -331,6 +296,45 @@ describe("the upgraded request catalog", () => {
         expected,
       );
     }
+  });
+
+  it("rejects retired and malformed targets and keeps valid enable targets unique", async () => {
+    const insert = (kind: string, detail: object | null = null, item: string | null = null) =>
+      sql`insert into capybara.catalog_requests (id,org_id,stage,kind,detail,item_id)
+      values (gen_random_uuid(),'one','org',${kind},${detail === null ? null : JSON.stringify(detail)}::jsonb,${item})`.execute(
+        db,
+      );
+    await expect(insert("network_allowlist", { hosts: ["retired.example"] })).rejects.toMatchObject(
+      {
+        code: "23514",
+      },
+    );
+    for (const attempt of [
+      () => insert("import"),
+      () => insert("connector_setup"),
+      () => insert("enable", { target: { kind: "plugin", id: randomUUID() } }, plugin),
+    ])
+      await expect(attempt()).rejects.toMatchObject({
+        code: "23514",
+        constraint: "catalog_requests_target_check",
+      });
+    const detail = { target: { kind: "skill", id: randomUUID() } };
+    // Leave the shared upgraded fixture unchanged when checking uniqueness.
+    let firstInsertSucceeded = false;
+    await expect(
+      db.transaction().execute(async (trx) => {
+        const add = () =>
+          sql`insert into capybara.catalog_requests (id,org_id,stage,kind,detail)
+      values (gen_random_uuid(),'one','org','enable',${JSON.stringify(detail)}::jsonb)`.execute(
+            trx,
+          );
+        await add();
+        firstInsertSucceeded = true;
+        await add();
+        throw new Error("Unexpectedly inserted a duplicate pending enable request");
+      }),
+    ).rejects.toMatchObject({ code: "23505", constraint: "catalog_requests_pending_enable_uq" });
+    expect(firstInsertSucceeded).toBe(true);
   });
 });
 
