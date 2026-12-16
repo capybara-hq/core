@@ -226,8 +226,6 @@ it("keeps a tombstoned tree while a device acknowledgement or run is outstanding
       owner_account_id: seed.accountId,
       name: "Box",
       provider: "device-fake",
-      network_mode: "allowlist",
-      network_hosts: "[]",
       report: "{}",
     })
     .execute();
