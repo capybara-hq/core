@@ -106,3 +106,10 @@ export function largeV3(size: 65536 | 65537) {
       : "7eaaf5318be5958594b327f3ad61c9c73c751b4f323cab272c87c41c39d251b6";
   return { bytes, hash };
 }
+
+// Both raw counts normalize to this single host. Only the pre-normalization limit differs.
+export const singleHostV3 = {
+  bytes:
+    '{"version":3,"outsideSandbox":{"kind":"deployment-setting"},"network":{"default":{"kind":"deployment-setting"},"ceiling":{"kind":"configured","value":"allowlist"}},"egress":"none","orgHosts":"extend","allowHosts":["x.example"]}',
+  hash: "5c555a9d5255d9f221813e2147baebddcd535e8d036e51cb08da1fca87cfa971",
+} as const;

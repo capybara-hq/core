@@ -3,7 +3,8 @@ import { readFile } from "node:fs/promises";
 import { startTestPostgres } from "@capybara-hq/testing";
 import pg from "pg";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it } from "vitest";
-import { activeV4, conversions, largeV3 } from "./fixtures/device-public-network.js";
+import { authorityCases } from "./fixtures/device-authority.js";
+import { activeV4, conversions, largeV3, singleHostV3 } from "./fixtures/device-public-network.js";
 import { migrateThrough } from "./migrate-through.js";
 
 // Provisional until the cutover lands. Read the target before acquiring a database.
@@ -55,13 +56,21 @@ async function publish(projection: unknown, hash: string) {
 async function seedLegacy() {
   await client.query(`
     INSERT INTO orgs(id,slug,name,settings) VALUES
-      ('device','device','Device','{"locale":"en","allowedProfiles":["request-approval"]}'),
+      ('device','device','Device','{"locale":"en"}'),
+      ('hosts','hosts','Hosts','{}'),
+      ('malformed','malformed','Malformed','{}'),
+      ('profiles','profiles','Profiles','{"allowedProfiles":["request-approval"]}'),
+      ('unchanged','unchanged','Unchanged','{}'),
       ('follow','follow','Follow','{"outsideSandbox":"off","projectReach":"paths","locale":"en"}'),
       ('invalid','invalid','Invalid','{"deviceNetwork":{"extraHosts":[42]}}'),
       ('org','org','Org','{"deviceNetwork":{"base":"none"},"locale":"en"}');
     INSERT INTO accounts(id,display_name) VALUES ('a','Alice');
     INSERT INTO devices(id,org_id,owner_kind,owner_account_id,network_mode)
       VALUES ('d','device','personal','a','none');
+    INSERT INTO devices(id,org_id,owner_kind,owner_account_id,network_mode,network_hosts) VALUES
+      ('hosts','hosts','personal','a',NULL,'["a.example.com"]'),
+      ('malformed','malformed','personal','a',NULL,'[42]'),
+      ('unchanged','unchanged','personal','a',NULL,'[]');
     INSERT INTO device_instances(org_id,device_id,provider,status,handle,generation,instance_limits)
       VALUES ('device','d','device-docker','suspended','{"id":"preserve"}',7,
         '{"mode":"sandbox","network":{"kind":"open-public","hosts":[]},"networkGeneration":6}');
@@ -119,11 +128,15 @@ it.each(conversions)(
       expect(await settings()).toEqual([
         {
           id: "device",
-          settings: { locale: "en", allowedProfiles: ["request-approval"], deviceNetwork: deny },
+          settings: { locale: "en", deviceNetwork: deny },
         },
         { id: "follow", settings: { locale: "en" } },
+        { id: "hosts", settings: { deviceNetwork: deny } },
         { id: "invalid", settings: { deviceNetwork: deny } },
+        { id: "malformed", settings: { deviceNetwork: deny } },
         { id: "org", settings: { locale: "en", deviceNetwork: deny } },
+        { id: "profiles", settings: { allowedProfiles: ["request-approval"] } },
+        { id: "unchanged", settings: {} },
       ]);
     }
   },
@@ -138,7 +151,7 @@ it("leaves a fresh install unpublished on replay", async () => {
   expect(await choices()).toEqual([]);
 });
 
-it.each(Object.values(activeV4))(
+it.each([...Object.values(activeV4), conversions[0].baseline, conversions[2].baseline])(
   "preserves later PG choices on v4 replay ($hash)",
   async ({ bytes, hash }) => {
     await apply();
@@ -208,7 +221,6 @@ it.each([
   ["missing mandatory profile", { allowedProfiles: ["full-access"] }],
   ["duplicate profile", { allowedProfiles: ["request-approval", "request-approval"] }],
   ["internal host", { allowHosts: ["router.local"] }],
-  ["too many hosts", { allowHosts: Array(4097).fill("x.example") }],
 ] as const)("rejects %s even with a matching raw digest", async (_, patch) => {
   const invalid = { ...original, ...patch };
   await publish(invalid, createHash("sha256").update(JSON.stringify(invalid)).digest("hex"));
@@ -246,3 +258,83 @@ it.each([false, true])(
     expect(await stage()).toEqual(changed);
   },
 );
+
+it.each(authorityCases)("refuses to seed over a lone authority witness: %s", async (_, seed) => {
+  await client.query(seed);
+  await expectRefusal();
+});
+
+it.each(["[]", "null", "42"])(
+  "rejects non-object org settings %s before discarding siblings",
+  async (settings) => {
+    await seedLegacy();
+    await publish(conversions[0].input, conversions[0].v3.hash);
+    await client.query("UPDATE orgs SET settings=$1::jsonb WHERE id='org'", [settings]);
+    await expectRefusal();
+  },
+);
+
+it.each([
+  [
+    "missing active",
+    "DELETE FROM permission_config_publication; DELETE FROM deployment_settings WHERE key='devicesNetwork'",
+  ],
+  ["active v4", "UPDATE permission_config_publication SET projection=$1::jsonb, fingerprint=$2"],
+  ["wrong previous_hash", "UPDATE permission_config_stage SET previous_hash=repeat('0',64)"],
+  ["wrong baseline_hash", "UPDATE permission_config_stage SET baseline_hash=repeat('0',64)"],
+] as const)("refuses a pending stage with %s", async (name, change) => {
+  const { input, v3, baseline } = conversions[0];
+  await publish(input, v3.hash);
+  await apply();
+  await client.query(change, name === "active v4" ? [baseline.bytes, baseline.hash] : []);
+  const pending = await stage();
+  expect(pending).toHaveLength(1);
+  await expectRefusal();
+  expect(await stage()).toEqual(pending);
+});
+
+it.each([
+  ["missing mandatory profile", { allowedProfiles: ["full-access"] }],
+  ["duplicate profiles", { allowedProfiles: ["request-approval", "request-approval"] }],
+  [
+    "configured mode without value",
+    { network: { mode: { kind: "configured" }, hosts: { kind: "deployment-setting" } } },
+  ],
+  [
+    "invalid hosts",
+    {
+      network: {
+        mode: { kind: "deployment-setting" },
+        hosts: { kind: "configured", value: ["router.local"] },
+      },
+    },
+  ],
+] as const)("rejects v4 with %s even with a matching digest", async (_, patch) => {
+  await apply();
+  const invalid = { ...JSON.parse(conversions[0].baseline.bytes), ...patch };
+  await publish(invalid, createHash("sha256").update(JSON.stringify(invalid)).digest("hex"));
+  await expectRefusal();
+});
+
+it.each([3, 4])(
+  "rejects extra keys in v%i even if stripping restores the hash",
+  async (version) => {
+    if (version === 4) await apply();
+    const { bytes, hash } = version === 3 ? conversions[0].v3 : conversions[0].baseline;
+    await publish({ ...JSON.parse(bytes), unexpected: true }, hash);
+    await expectRefusal();
+  },
+);
+
+it.each([4096, 4097])("checks %i raw hosts before deduplication", async (count) => {
+  const input = { ...conversions[1].input, allowHosts: Array(count).fill("x.example") };
+  await publish(input, singleHostV3.hash);
+  if (count === 4097) return expectRefusal();
+  await apply();
+  expect(await stage()).toEqual([
+    expect.objectContaining({
+      previous_hash: singleHostV3.hash,
+      baseline_hash: conversions[1].baseline.hash,
+    }),
+  ]);
+});

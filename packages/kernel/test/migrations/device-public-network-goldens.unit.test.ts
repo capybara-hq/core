@@ -4,7 +4,7 @@ import {
   parsePermissionConfigProjection,
   permissionProjectionFingerprint,
 } from "../../src/sandbox/permission-config-publication.js";
-import { activeV4, conversions, largeV3 } from "./fixtures/device-public-network.js";
+import { activeV4, conversions, largeV3, singleHostV3 } from "./fixtures/device-public-network.js";
 
 const sha = (bytes: string) => createHash("sha256").update(bytes, "utf8").digest("hex");
 
@@ -55,4 +55,16 @@ it("bounds the compact projection at exactly 64 KiB before publication", () => {
   ).toBe(limit.hash);
   expect(sha(overflow.bytes)).toBe(overflow.hash);
   expect(() => parsePermissionConfigProjection(JSON.parse(overflow.bytes))).toThrow(/64 KiB/);
+});
+
+it("checks host count before deduplication against a fixed one-host digest", () => {
+  const repeated = (count: number) => ({
+    ...conversions[1].input,
+    allowHosts: Array(count).fill("x.example"),
+  });
+  const parsed = parsePermissionConfigProjection(repeated(4096));
+  expect(JSON.stringify(parsed)).toBe(singleHostV3.bytes);
+  expect(sha(singleHostV3.bytes)).toBe(singleHostV3.hash);
+  expect(permissionProjectionFingerprint(parsed)).toBe(singleHostV3.hash);
+  expect(() => parsePermissionConfigProjection(repeated(4097))).toThrow();
 });
