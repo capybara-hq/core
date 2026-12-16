@@ -1,5 +1,26 @@
 import { describe, expect, it, vi } from "vitest";
-import { isInstance, SandboxService } from "../../src/sandbox/sandbox.service.js";
+import { isInstance, providerRefusal, SandboxService } from "../../src/sandbox/sandbox.service.js";
+
+it.each(["create", "update"] as const)(
+  "explains an open network refusal on %s without leaking provider details",
+  (op) => {
+    const warn = vi.fn();
+    const err = new Error("provider-private-setting");
+    const result = providerRefusal(
+      { warn },
+      err,
+      { deviceId: "device", provider: "provider", op },
+      { network: { kind: "open-public", hosts: [] } },
+      new AbortController().signal,
+    );
+    expect(result).toMatchObject({
+      code: "sandbox.open_network_refused",
+      message:
+        "The provider refused open public network access. Ask an organization admin to restrict public access to an allowlist or a super admin to check the provider's network settings.",
+    });
+    expect(warn).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ err, op }));
+  },
+);
 
 /** Rebuild detection compares handles independent of key order (final review m9). */
 describe("isInstance", () => {

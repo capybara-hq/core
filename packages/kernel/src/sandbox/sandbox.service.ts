@@ -444,15 +444,13 @@ export const deviceFilesLost = (): ApiError =>
   );
 
 /**
- * A cloud sandbox provider refused to make (or move) an instance with the open public network
- * (409; auto mode spec §4.2): a provider that cannot or is set not to offer it. The text is
- * provider-neutral (hardening spec K5); the provider's own error goes only to the log: it may name
- * the provider's settings.
+ * Keep provider-specific details in the log when open public access is refused on create
+ * or update. The public response only describes policy and provider remedies.
  */
 export const sandboxOpenNetworkRefused = (): ApiError =>
   new ApiError(
     "sandbox.open_network_refused",
-    "The cloud sandbox provider refused to give this device the open network, so its sandbox was not created. An org admin can switch the organization's cloud network to an allowlist, with the device in sandbox mode (its owner switches it, or the org turns auto mode off), or a super admin can use a sandbox provider that offers the open network.",
+    "The provider refused open public network access. Ask an organization admin to restrict public access to an allowlist or a super admin to check the provider's network settings.",
   );
 
 /**
@@ -500,13 +498,8 @@ export function providerRefusal(
   ) {
     return err;
   }
-  // a provider that refuses the open network fails on it in either mode: auto always has it, a
-  // narrowed cloud device has it while the org's network is open
   if (limits.network.kind === "open-public") {
-    log.warn(
-      "the sandbox provider refused an instance with the open public network; check the provider's network settings or switch the org's cloud network to the allowlist",
-      { ...facts, err },
-    );
+    log.warn("the provider refused open public access for this instance", { ...facts, err });
     return sandboxOpenNetworkRefused();
   }
   if (facts.op === "update") return err;
