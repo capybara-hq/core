@@ -53,7 +53,8 @@ import { serviceProbes } from "./service-probes.js";
 const CALL_SHAPE = { agentId: "isolation-load-agent", conversationId: "isolation-load" };
 
 export async function startReplica(config: Extract<WorkerStart, { role: "replica" }>) {
-  const metrics = installHostMetrics();
+  const metrics = installHostMetrics(WORKLOADS.model.plugin);
+  const poolCap = config.config.net.maxConnectionsPerOrigin;
   const members = modelLoadMembers();
   const { official, ...marketplaces } = config.config.marketplaces;
   const app = await startKernelApp(
@@ -185,6 +186,7 @@ export async function startReplica(config: Extract<WorkerStart, { role: "replica
     },
     async metrics() {
       const points = await metrics.collect();
+      points.push({ name: "harness.model_pool_cap", attributes: {}, value: poolCap });
       for (const [key, value] of counts)
         points.push({ name: "harness.callback_pressure", attributes: { key }, value });
       return points;

@@ -57,7 +57,7 @@ export function observedServingClasses(snapshots: readonly HostSnapshot[]) {
 let installed: { reader: InMemoryReader } | undefined;
 
 /** Installs the in-memory reader as the global meter provider, once per process. */
-export function installHostMetrics(): { collect(): Promise<MetricPoint[]> } {
+export function installHostMetrics(modelPlugin?: string): { collect(): Promise<MetricPoint[]> } {
   if (!installed) {
     const reader = new InMemoryReader();
     const provider = new MeterProvider({ readers: [reader] });
@@ -69,8 +69,11 @@ export function installHostMetrics(): { collect(): Promise<MetricPoint[]> } {
   const { reader } = installed;
   return {
     async collect() {
-      const { resourceMetrics } = await reader.collect();
-      const out: MetricPoint[] = [];
+      const { resourceMetrics, errors } = await reader.collect();
+      const out: MetricPoint[] =
+        modelPlugin === undefined
+          ? []
+          : decodeModelPool({ scopeMetrics: resourceMetrics.scopeMetrics, errors }, modelPlugin);
       for (const scope of resourceMetrics.scopeMetrics) {
         for (const metric of scope.metrics) {
           if (!metric.descriptor.name.startsWith("capybara.isolation.")) continue;
@@ -697,5 +700,111 @@ export function reduceModelPool(
     cuts: snapshots.map((s) => s.record),
     steady: poolWindow(steady, [...continuity, ...a.issues, ...b.issues]),
     burst: poolWindow(burst, [...continuity, ...b.issues, ...c.issues]),
+  };
+}
+
+type CallbackMethod = "net.fetch" | "net.read";
+type CallbackIssue = {
+  replica: number | null;
+  cut: CutName;
+  reason:
+    | "invalid_worker"
+    | "missing_worker"
+    | "invalid_counter"
+    | "disappeared"
+    | "reset"
+    | "no_admissions";
+};
+type MethodCoverage = { status: "covered" | "inconclusive"; reasons: CallbackIssue[] };
+type CallbackWindow = Record<CallbackMethod, MethodCoverage>;
+export interface CallbackCoverage {
+  steady: CallbackWindow;
+  burst: CallbackWindow;
+}
+
+/** Check cumulative pressure keys before the positive-only report combines replicas. */
+export function callbackCoverage(
+  expected: readonly number[],
+  cuts: readonly [PoolCut, PoolCut, PoolCut],
+  plugin: string,
+): CallbackCoverage {
+  const workers = new Set(expected.map(String));
+  function snapshot(input: PoolCut, cut: CutName) {
+    const issues: CallbackIssue[] = [];
+    const counters = new Map<string, Map<string, number>>();
+    if (!workers.size || workers.size !== expected.length)
+      issues.push({ replica: null, cut, reason: "invalid_worker" });
+    for (const point of input.points) {
+      const tag = point.attributes["harness.replica"];
+      if (!tag || !workers.has(tag)) {
+        issues.push({ replica: null, cut, reason: "invalid_worker" });
+        continue;
+      }
+      const values = counters.get(tag) ?? new Map<string, number>();
+      counters.set(tag, values);
+      if (point.name !== "harness.callback_pressure") continue;
+      const key = point.attributes.key;
+      if (!key) continue;
+      const value = point.value;
+      values.set(
+        key,
+        !values.has(key) && typeof value === "number" && Number.isSafeInteger(value) && value >= 0
+          ? value
+          : NaN,
+      );
+    }
+    for (const replica of expected)
+      if (!counters.has(String(replica))) issues.push({ replica, cut, reason: "missing_worker" });
+    return { counters, issues };
+  }
+  const a = snapshot(cuts[0], "A"),
+    b = snapshot(cuts[1], "B"),
+    c = snapshot(cuts[2], "C");
+  function methodCoverage(method: CallbackMethod) {
+    const steady = [...a.issues, ...b.issues],
+      burst = [...b.issues, ...c.issues];
+    for (const replica of expected) {
+      for (const source of ["admitted", "hard_limit"]) {
+        const key = [plugin, method, source].join("/");
+        const value = (s: typeof a) => s.counters.get(String(replica))?.get(key);
+        const first = value(a),
+          middle = value(b),
+          last = value(c);
+        function check(
+          before: number | undefined,
+          after: number | undefined,
+          cut: "B" | "C",
+        ): CallbackIssue | undefined {
+          if (Number.isNaN(before))
+            return { replica, cut: cut === "B" ? "A" : "B", reason: "invalid_counter" };
+          if (Number.isNaN(after)) return { replica, cut, reason: "invalid_counter" };
+          if (before !== undefined && after === undefined)
+            return { replica, cut, reason: "disappeared" };
+          const delta = (after ?? 0) - (before ?? 0);
+          if (delta < 0) return { replica, cut, reason: "reset" };
+          if (source === "admitted" && delta === 0)
+            return { replica, cut, reason: "no_admissions" };
+        }
+        const intoB = check(first, middle, "B");
+        if (intoB) {
+          steady.push(intoB);
+          // A reset or disappearance at the shared baseline also compromises C minus B.
+          if (intoB.reason === "reset" || intoB.reason === "disappeared") burst.push(intoB);
+        }
+        const intoC = check(middle, last, "C");
+        if (intoC) burst.push(intoC);
+      }
+    }
+    const result = (reasons: CallbackIssue[]): MethodCoverage => ({
+      status: reasons.length ? "inconclusive" : "covered",
+      reasons,
+    });
+    return { steady: result(steady), burst: result(burst) };
+  }
+  const fetch = methodCoverage("net.fetch"),
+    read = methodCoverage("net.read");
+  return {
+    steady: { "net.fetch": fetch.steady, "net.read": read.steady },
+    burst: { "net.fetch": fetch.burst, "net.read": read.burst },
   };
 }

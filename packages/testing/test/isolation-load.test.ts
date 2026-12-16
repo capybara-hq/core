@@ -45,6 +45,7 @@ import { probeIsolationProfile } from "../src/isolation-load/environment.js";
 import { guardState } from "../src/isolation-load/guard-state.js";
 import {
   bucketSummary,
+  callbackCoverage,
   decodeModelPool,
   type HostSnapshot,
   hostMetricsReport,
@@ -2637,13 +2638,15 @@ describe("model pool", () => {
     }
   });
   it("detects even caught attempts", () => {
-    try {
-      blockConnection();
-    } catch {
-      /* Simulate a swallowed probe failure. */
-    }
-    expect(connections).toBe(1);
-    connections = 0;
+    const connect = Socket.prototype.connect;
+    const spawn = childProcess.spawn;
+    expect(vi.isMockFunction(connect) && connect.getMockImplementation()).toBe(blockConnection);
+    expect(vi.isMockFunction(spawn) && spawn.getMockImplementation()).toBe(blockLaunch);
+    expect(() => Reflect.apply(connect, {}, [])).toThrow("offline connection");
+    expect(() => Reflect.apply(spawn, {}, [])).toThrow("offline launch");
+    expect({ connections, launches }).toEqual({ connections: 1, launches: 1 });
+    connections--;
+    launches--;
   });
 
   const plugin = "isolation-load-model";
@@ -2737,6 +2740,257 @@ describe("model pool", () => {
   const fleet = [40, 10, 6.5, 0.25, 650, 162.5];
   const immediate = [2, 0, 0, 0, null, 0];
   const total = [20, 12, 7, 0.6, 7000 / 12, 350];
+  it("preserves existing worker metrics", async () => {
+    const isolation = { name: "capybara.isolation.lanes", attributes: { workers: "2" }, value: 3 };
+    const errors: Error[] = [];
+    const collect = vi.fn(async () => ({
+      errors,
+      resourceMetrics: {
+        scopeMetrics: [
+          {
+            metrics: [
+              {
+                descriptor: { name },
+                dataPointType: DataPointType.HISTOGRAM,
+                dataPoints: fixture()[0][0],
+              },
+              {
+                descriptor: { name: isolation.name },
+                dataPointType: DataPointType.SUM,
+                dataPoints: [{ attributes: { workers: 2 }, value: 3 }],
+              },
+            ],
+          },
+        ],
+      },
+    }));
+    vi.resetModules();
+    vi.doMock("@opentelemetry/sdk-metrics", () => ({
+      DataPointType,
+      MetricReader: class {
+        collect = collect;
+      },
+      MeterProvider: class {},
+    }));
+    vi.doMock("@opentelemetry/api", () => ({ metrics: { setGlobalMeterProvider: () => true } }));
+    const closeKernelApp = vi.fn();
+    vi.doMock("@capybara-hq/kernel", () => ({
+      startKernelApp: async () => ({ get: () => ({}) }),
+      closeKernelApp,
+      createLogger: vi.fn(),
+      ExtensionHost: class {},
+      ExtensionRegistry: class {},
+      ProviderRegistry: class {},
+      KERNEL_FIXTURE_TRUST: Symbol(),
+      ISOLATED_SERVING_DIAGNOSTICS: "fixture.serving",
+      ISOLATED_PG_ACQUIRE_DIAGNOSTICS: "fixture.pg",
+      ISOLATED_CALLBACK_DIAGNOSTICS: "fixture.callback",
+      ISOLATED_PREFLIGHT_DIAGNOSTICS: "fixture.preflight",
+      ISOLATED_PRESSURE_DIAGNOSTICS: "fixture.pressure",
+    }));
+    vi.doMock("../src/kernel-helpers.js", () => ({ waitFor: vi.fn() }));
+    vi.doMock("../src/isolation-load/infra.js", () => ({
+      WORKLOADS: infrastructure.WORKLOADS,
+      modelLoadMembers: () => [],
+    }));
+    vi.doMock("../src/isolation-load/channel-session.js", () => ({ openChannel: blockConnection }));
+    vi.doMock("../src/isolation-load/provider-stream.js", () => ({
+      runModelStream: blockConnection,
+    }));
+    vi.doMock("../src/isolation-load/service-probes.js", () => ({
+      serviceProbes: blockConnection,
+    }));
+    try {
+      const { installHostMetrics } = await import("../src/isolation-load/host-metrics.js");
+      const { startReplica } = await import("../src/isolation-load/replica-worker.js");
+      const plain = installHostMetrics();
+      expect(await plain.collect()).toEqual([isolation]);
+      for (const limit of [32, 48]) {
+        const worker = await startReplica({
+          role: "replica",
+          kind: "control",
+          config: { marketplaces: { official: {} }, net: { maxConnectionsPerOrigin: limit } },
+        } as Parameters<typeof startReplica>[0]);
+        try {
+          const points = await worker.metrics();
+          expect(points.filter((p) => p.name === cap)).toMatchObject([{ value: limit }]);
+          expect(points.filter((p) => p.name === status)).toMatchObject([{ value: 1 }]);
+          expect(points.filter((p) => p.name === name).map((p) => p.attributes.queued)).toEqual([
+            "false",
+            "true",
+          ]);
+          expect(points).toContainEqual(isolation);
+          errors.push(new Error("partial"));
+          const partial = await worker.metrics();
+          expect(partial).toContainEqual(isolation);
+          expect(partial.filter((p) => p.name === status)).toMatchObject([
+            { value: 0, attributes: { reason: "collection_error" } },
+          ]);
+          errors.pop();
+          collect.mockRejectedValueOnce(new Error("explicit read"));
+          await expect(worker.metrics()).rejects.toThrow("explicit read");
+          expect(await plain.collect()).toEqual([isolation]);
+        } finally {
+          await worker.stop();
+        }
+      }
+      expect(closeKernelApp).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.doUnmock("@opentelemetry/sdk-metrics");
+      vi.doUnmock("@opentelemetry/api");
+      vi.doUnmock("@capybara-hq/kernel");
+      vi.doUnmock("../src/kernel-helpers.js");
+      vi.doUnmock("../src/isolation-load/infra.js");
+      vi.doUnmock("../src/isolation-load/channel-session.js");
+      vi.doUnmock("../src/isolation-load/provider-stream.js");
+      vi.doUnmock("../src/isolation-load/service-probes.js");
+      vi.resetModules();
+    }
+  });
+
+  it("checks callback continuity before aggregation", () => {
+    const keys = [
+      "net.fetch/admitted",
+      "net.read/admitted",
+      "net.fetch/hard_limit",
+      "net.read/hard_limit",
+    ];
+    function sample(values: number[], replica = 0) {
+      return {
+        elapsedMs: 1,
+        points: values.map((value, i) => ({
+          name: "harness.callback_pressure",
+          value,
+          attributes: { key: `${plugin}/${keys[i]}`, "harness.replica": String(replica) },
+        })),
+      };
+    }
+    const a = sample([10, 40, 5, 2]),
+      b = sample([110, 4040, 5, 2]),
+      t = sample([1100, 43640, 350, 82]),
+      c = sample([1110, 44040, 356, 83]);
+    const report = (start: typeof a, end: typeof a) =>
+      required(
+        hostMetricsReport(
+          [start, end].map(({ points }, at) => ({ points, at })),
+          { start: 0, end: 1 },
+        )?.callbackPressure,
+      );
+    const fetch = `${plugin}/net.fetch/hard_limit`,
+      read = `${plugin}/net.read/hard_limit`;
+    expect(report(a, b)).toEqual({
+      [`${plugin}/net.fetch/admitted`]: 100,
+      [`${plugin}/net.read/admitted`]: 4000,
+    });
+    for (const [end, total] of [
+      [t, 425],
+      [c, 432],
+    ] as const) {
+      const delta = report(b, end);
+      expect(required(delta[fetch]) + required(delta[read])).toBe(total);
+    }
+    const coverage = () => callbackCoverage([0], [a, b, c], plugin);
+    const covered = { status: "covered" };
+    const methods = { "net.fetch": covered, "net.read": covered };
+    expect(coverage()).toMatchObject({ steady: methods, burst: methods });
+    const noRefusals = [a, b, c].map((cut) => ({ ...cut, points: cut.points.slice(0, 2) }));
+    expect(
+      callbackCoverage(
+        [0],
+        [required(noRefusals[0]), required(noRefusals[1]), required(noRefusals[2])],
+        plugin,
+      ),
+    ).toMatchObject({ steady: methods, burst: methods });
+    const refusal = required(b.points.pop());
+    expect(report(b, c)[read]).toBe(83);
+    for (const window of Object.values(coverage())) {
+      expect(window["net.read"]).toEqual({
+        status: "inconclusive",
+        reasons: [{ replica: 0, cut: "B", reason: "disappeared" }],
+      });
+      expect(window["net.fetch"]).toMatchObject(covered);
+    }
+    expect(report(b, c)[read]).toBe(83);
+    b.points.push(refusal);
+    const fleet = () => callbackCoverage([0, 1], [a, b, c], plugin);
+    for (const [i, cut] of [a, b, c].entries())
+      cut.points.push(...sample([1 + i, 1 + i, i * 20, i * 20], 1).points);
+    refusal.value = 1;
+    expect(fleet().steady["net.read"].status).toBe("inconclusive");
+    expect(fleet().burst["net.read"].reasons).toContainEqual({
+      replica: 0,
+      cut: "B",
+      reason: "reset",
+    });
+    refusal.value = 2;
+    required(c.points[1]).value = 4040;
+    expect(fleet().steady["net.read"].status).toBe("covered");
+    expect(fleet().burst["net.read"].status).toBe("inconclusive");
+    for (const cut of [a, b, c]) cut.points.splice(1, 1);
+    expect(fleet().steady["net.read"].status).toBe("inconclusive");
+  });
+
+  it("separates monitor stop from the final cut", async () => {
+    const end = vi.fn(async () => {});
+    vi.doMock("pg", () => ({
+      default: {
+        Client: class {
+          connect = async () => {};
+          query = async () => ({ rows: [] });
+          end = end;
+        },
+      },
+    }));
+    vi.doMock("../src/isolation-load/environment.js", () => ({ engineGet: blockConnection }));
+    vi.doMock("../src/isolation-load/lane-cpu.js", () => ({ createLaneCpuSampler: blockLaunch }));
+    vi.doMock("../src/isolation-load/resource-diagnostics.js", () => ({
+      readCpuPressure: blockLaunch,
+      readSchedulerWait: blockLaunch,
+    }));
+    vi.useFakeTimers();
+    let release!: (points: MetricPoint[]) => void;
+    const pending = new Promise<MetricPoint[]>((resolve) => {
+      release = resolve;
+    });
+    try {
+      const { startMonitor } = await vi.importActual<
+        typeof import("../src/isolation-load/monitor.js")
+      >("../src/isolation-load/monitor.js");
+      const periodic = vi.fn(async (): Promise<MetricPoint[]> => []);
+      const explicit = vi.fn(async (): Promise<MetricPoint[]> => []);
+      const monitor = startMonitor({
+        adminUrl: "postgresql://fixture.invalid/db",
+        database: "fixture",
+        hostMetrics: { collect: periodic },
+        intervalMs: 1000,
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      await explicit();
+      await vi.advanceTimersByTimeAsync(1000);
+      await explicit();
+      periodic.mockReturnValueOnce(pending);
+      await vi.advanceTimersByTimeAsync(2000);
+      await explicit();
+      const stopped = monitor.stop({ cpuCores: 0, rssPeakBytes: 0, rssMeanBytes: 0 });
+      await vi.advanceTimersByTimeAsync(1000);
+      const endedEarly = end.mock.calls.length;
+      release([]);
+      expect((await stopped).host).toHaveLength(3);
+      expect(endedEarly).toBe(0);
+      expect(periodic).toHaveBeenCalledTimes(3);
+      expect(explicit).toHaveBeenCalledTimes(3);
+      expect(end).toHaveBeenCalledOnce();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      release([]);
+      vi.useRealTimers();
+      vi.doUnmock("pg");
+      vi.doUnmock("../src/isolation-load/environment.js");
+      vi.doUnmock("../src/isolation-load/lane-cpu.js");
+      vi.doUnmock("../src/isolation-load/resource-diagnostics.js");
+      vi.resetModules();
+    }
+  });
   it("validates raw points before conversion", () => {
     const i = raw(false, 7, 0, [7, 0, 0, 0]);
     const q = raw(true, 10, 7.5, [0, 0, 10, 0]);
@@ -2749,6 +3003,7 @@ describe("model pool", () => {
       expect(points).toMatchObject([{ name: status, value: 1 }]);
     for (const points of [
       read([q, q]),
+      read([{ ...q, value: { sum: q.value.sum, buckets: q.value.buckets } }]),
 
       read([q], [], name, DataPointType.SUM),
       ...[{ queued: "true", plugin }, { queued: true }].map((attributes) =>
