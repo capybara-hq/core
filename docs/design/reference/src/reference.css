@@ -3102,8 +3102,7 @@ textarea {
   gap: var(--cb-space-1);
   padding: 0 var(--cb-space-2);
 }
-/* The agents chip (§6.16.29): a picker whose status dot leads the label, space.2 before it;
- * on compact (below 600) the dot and the count alone. */
+/* Compact map controls use separate icons for agents and tasks. */
 .r-agents-chip {
   gap: var(--cb-space-2);
   flex: none;
@@ -3121,14 +3120,18 @@ textarea {
     display: none;
   }
   .r-agents-chip-count {
-    display: inline;
+    display: inline-flex;
+    align-items: center;
+    gap: var(--cb-space-1);
   }
 }
 .r-agents-chip[data-narrow] .r-agents-chip-label {
   display: none;
 }
 .r-agents-chip[data-narrow] .r-agents-chip-count {
-  display: inline;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--cb-space-1);
 }
 /* The model picker's effort word (§6.16.2): faint after the model's name. */
 .r-picker-detail {
@@ -5520,6 +5523,12 @@ textarea {
   flex-direction: column;
 }
 .r-amap-task {
+  width: 100%;
+  text-align: start;
+  color: inherit;
+  background: transparent;
+  border: 0;
+  cursor: pointer;
   display: flex;
   align-items: center;
   gap: var(--cb-space-2);

@@ -932,19 +932,18 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
     return `<div class="r-menu-effort"><div class="r-menu-effort-label" data-part="menu-effort-label">${icon("lightbulb", 20)}${esc(K.effort)}</div><div class="r-menu-segments" data-part="menu-segments" role="group" aria-label="${esc(K.effort)}">${C.models[0].models[0].efforts.map((e) => `<div class="r-menu-segment" data-part="menu-segment" role="menuitemradio" aria-checked="${e === C.selected.effort}">${esc(C.effortLabels[e])}</div>`).join("")}</div></div>`;
   }
 
-  /**
-   * The agents chip (§6.16.29): a ghost picker without a chevron; a dot (running accent, waiting
-   * warn, else faint) before the label "N agents", whose number is ink at 500.
-   */
+  // Agent activity excludes the root and its background tasks.
   function agentsChip(a) {
+    const tasks = a.tasks || 0;
     const dot = a.running > 0 ? "running" : a.waiting > 0 ? "waiting" : null;
-    const word = { running: "运行中", waiting: "等待" };
-    const name = `${a.count} 个智能体，${a.running} 个运行中${a.waiting > 0 ? `，${a.waiting} 个等待中` : ""}`;
-    const lead = dot
-      ? `<span class="r-amap-dot" data-part="agent-dot" data-status="${dot}" role="img" aria-label="${word[dot]}"></span>`
-      : `<span class="r-amap-dot" data-part="agent-dot" aria-hidden="true"></span>`;
-    const num = (n, part) => `<span class="r-agents-chip-number" data-part="${part}">${n}</span>`;
-    return `<button class="r-btn r-picker r-agents-chip" data-variant="ghost" data-part="agents-chip"${state(a.state)}${a.narrow ? " data-narrow" : ""} aria-haspopup="dialog" aria-label="${esc(name)}" title="${esc(name)}">${lead}<span class="r-agents-chip-label" data-part="agents-chip-label">${num(a.count, "agents-chip-number")} 个智能体</span><span class="r-agents-chip-count" data-part="agents-chip-count" aria-hidden="true">${a.count}</span></button>`;
+    const name = ["智能体图", a.count && a.count + " 个智能体", tasks && tasks + " 个任务",
+      a.count && a.running + " 个运行中", a.waiting && a.waiting + " 个等待中"].filter(Boolean).join("，");
+    const lead = a.count ? '<span class="r-amap-dot" data-part="agent-dot" aria-hidden="true"' + (dot ? ' data-status="' + dot + '"' : "") + '></span>' : "";
+    const num = (n) => '<span class="r-agents-chip-number" data-part="agents-chip-number">' + n + '</span>';
+    const label = [a.count && num(a.count) + " 个智能体", tasks && num(tasks) + " 个任务"].filter(Boolean).join(" · ");
+    const compact = (a.count || "") + (tasks ? icon("list-checks", 14) + tasks : "");
+    return '<button class="r-btn r-picker r-agents-chip" data-variant="ghost" data-part="agents-chip"' + state(a.state) + (a.narrow ? " data-narrow" : "") + ' aria-haspopup="dialog" aria-label="' + esc(name) + '" title="' + esc(name) + '">' +
+      icon("agent", 16) + lead + (label ? '<span class="r-agents-chip-label" data-part="agents-chip-label">' + label + '</span><span class="r-agents-chip-count" data-part="agents-chip-count" aria-hidden="true">' + compact + '</span>' : "") + '</button>';
   }
 
   function pickerMenu(o) {
@@ -1674,7 +1673,7 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
       const A = F.AGENTS_CHIP_FIXTURE;
       const active = { running: [A.running, A.waiting], waiting: [0, A.waiting], narrow: [A.running, A.waiting] }[o.state] ?? [0, 0];
       // narrow: the fullest control row (with the quick actions) in a 390 window
-      return col(composer({ state: "idle", quick: o.state === "narrow", agents: { count: A.count, running: active[0], waiting: active[1], state: o.state === "hover" ? "hover" : undefined } }));
+      return col(composer({ state: "idle", quick: o.state === "narrow", agents: { count: ["empty", "tasks"].includes(o.state) ? 0 : A.count, tasks: o.state === "tasks" ? 1 : o.state === "mixed" ? 2 : 0, running: active[0], waiting: active[1], state: o.state === "hover" ? "hover" : undefined } }));
     },
     "command-palette": (o) => col(palette(o)),
     prose: (o) => col(proseBlock(o)),
