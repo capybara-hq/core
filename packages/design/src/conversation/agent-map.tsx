@@ -245,31 +245,62 @@ export function AgentMapDialog({
 }
 
 /** Background task rows (level 1 under the root column, level 2 in its section). */
-function TaskRows({ tasks, now }: { tasks: AgentMapBackground[]; now: number }): JSX.Element {
+function TaskRows({
+  tasks,
+  now,
+  onOpenTask,
+}: {
+  tasks: AgentMapBackground[];
+  now: number;
+  onOpenTask: ((id: string) => void) | undefined;
+}): JSX.Element {
   const locale = useDesignLocale();
   return (
     <ul className="cb-amap-background-list">
-      {tasks.map((b) => (
-        <li key={b.id} className="cb-amap-task" data-part="agent-task">
-          <StatusDot status={taskDot(b.status)} />
-          <span className="cb-amap-task-tag" data-part="agent-task-tag">
-            Bash
-          </span>
-          <span className="cb-amap-task-name">{b.description}</span>
-          <span className="cb-amap-task-time" data-part="agent-task-time">
-            {formatDuration(
-              (b.status === "running" ? now : (b.finishedAt ?? now)) - b.startedAt,
-              locale,
-              { live: b.status === "running" },
+      {tasks.map((b) => {
+        const body = (
+          <>
+            <StatusDot status={taskDot(b.status)} />
+            <span className="cb-amap-task-tag" data-part="agent-task-tag">
+              Bash
+            </span>
+            <span className="cb-amap-task-name">{b.description}</span>
+            <span className="cb-amap-task-time" data-part="agent-task-time">
+              {formatDuration(
+                (b.status === "running" ? now : (b.finishedAt ?? now)) - b.startedAt,
+                locale,
+                { live: b.status === "running" },
+              )}
+            </span>
+          </>
+        );
+        return (
+          <li key={b.id}>
+            {onOpenTask ? (
+              <button
+                type="button"
+                className="cb-amap-task"
+                data-part="agent-task"
+                onClick={() => onOpenTask(b.id)}
+              >
+                {body}
+                <Icon name="chevron-right" size={14} />
+              </button>
+            ) : (
+              <div className="cb-amap-task" data-part="agent-task">
+                {body}
+              </div>
             )}
-          </span>
-        </li>
-      ))}
+          </li>
+        );
+      })}
     </ul>
   );
 }
 
 export type AgentMapTreeProps = {
+  onOpenTask?: (id: string) => void;
+  unstarted?: boolean;
   root: AgentMapNode;
   /** The root's own background tasks, drawn under the root column. */
   background: AgentMapBackground[];
@@ -290,6 +321,8 @@ const countNodes = (n: AgentMapNode): number =>
  * line.
  */
 export function AgentMapTree({
+  onOpenTask,
+  unstarted,
   root,
   background,
   selectedId,
@@ -327,9 +360,7 @@ export function AgentMapTree({
       data-root="true"
       title={`${root.description}\n${rootMeta}`}
     >
-      <span className="cb-amap-row-dot">
-        <StatusDot status={root.status} />
-      </span>
+      <span className="cb-amap-row-dot">{!unstarted && <StatusDot status={root.status} />}</span>
       <span className="cb-amap-row-name" data-part="agent-node-name">
         {root.description}
       </span>
@@ -417,33 +448,39 @@ export function AgentMapTree({
   const backgroundLabel = fillCopy(t("agentMap.background"), { n: background.length });
   return (
     <div className="cb-amap" data-part="agent-map-body">
-      <div className="cb-amap-count-line">
-        <p className="cb-amap-count" data-part="agent-map-count">
-          {count}
-        </p>
-        {/* the status colours, on demand: every dot also carries its word as its label */}
-        <Tooltip
-          side="bottom"
-          content={
-            <ul
-              className="cb-amap-legend"
-              data-part="agent-legend"
-              aria-label={t("agentMap.legend")}
+      {agents > 0 && (
+        <div className="cb-amap-count-line">
+          <p className="cb-amap-count" data-part="agent-map-count">
+            {count}
+          </p>
+          {/* the status colours, on demand: every dot also carries its word as its label */}
+          <Tooltip
+            side="bottom"
+            content={
+              <ul
+                className="cb-amap-legend"
+                data-part="agent-legend"
+                aria-label={t("agentMap.legend")}
+              >
+                {STATUSES.map((s) => (
+                  <li key={s} className="cb-amap-legend-item">
+                    <span className="cb-amap-dot" data-status={s} aria-hidden="true" />
+                    {t(`agentMap.status.${s}`)}
+                  </li>
+                ))}
+              </ul>
+            }
+          >
+            <button
+              type="button"
+              className="cb-amap-legend-trigger"
+              data-part="agent-legend-trigger"
             >
-              {STATUSES.map((s) => (
-                <li key={s} className="cb-amap-legend-item">
-                  <span className="cb-amap-dot" data-status={s} aria-hidden="true" />
-                  {t(`agentMap.status.${s}`)}
-                </li>
-              ))}
-            </ul>
-          }
-        >
-          <button type="button" className="cb-amap-legend-trigger" data-part="agent-legend-trigger">
-            {t("agentMap.legend")}
-          </button>
-        </Tooltip>
-      </div>
+              {t("agentMap.legend")}
+            </button>
+          </Tooltip>
+        </div>
+      )}
       <section
         className="cb-amap-canvas"
         data-part="agent-map"
@@ -462,7 +499,7 @@ export function AgentMapTree({
             <h3 className="cb-amap-background-head" id={backgroundId}>
               {backgroundLabel}
             </h3>
-            <TaskRows tasks={background} now={clock} />
+            <TaskRows onOpenTask={onOpenTask} tasks={background} now={clock} />
           </section>
         ) : null}
       </section>
@@ -618,6 +655,7 @@ function StopButton({
 }
 
 export type AgentDetailProps = {
+  onOpenTask?: (id: string) => void;
   node: AgentMapNode;
   agentType: string;
   /**
@@ -658,6 +696,7 @@ export type AgentDetailProps = {
  * running, Stop.
  */
 export function AgentDetail({
+  onOpenTask,
   node,
   agentType,
   inBackground = true,
@@ -733,7 +772,7 @@ export function AgentDetail({
           defaultOpen={false}
         >
           {background.length > 0 ? (
-            <TaskRows tasks={background} now={clock} />
+            <TaskRows onOpenTask={onOpenTask} tasks={background} now={clock} />
           ) : (
             <EmptyState size="compact" text={t("agentMap.backgroundEmpty")} />
           )}

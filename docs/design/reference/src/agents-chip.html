@@ -10,10 +10,19 @@
 <body>
 <main class="r-page">
 <h1>Agents chip</h1>
-<p>The agent map's entry (spec §6.16.29, acceptance item AC3): a ghost picker-styled chip in the composer's control row after the effort picker and the quick actions, "N 个智能体" and nothing more, its number in ink at 500 and its words muted, led by a dot that carries the state: the agent map's status dot while a sub-agent runs (accent, pulsing) or waits for a person (warn), else faint (all settled). The counts live in its name and tooltip. It replaces the title bar's agent map icon. Below 640 (the narrow block, drawn in a 390 window) it is the dot and the count; the full text stays its name and tooltip.</p>
+<p>One map button for the owner of a root conversation (§6.16.29). Count agents and root tasks separately, including finished tasks. Keep the full name on compact screens.</p>
 <div class="r-blocks">
 <section data-ref-block="agents-chip-default" style="width:752px" data-pad>
   <template data-fixture="agents-chip" data-opts='{"state": "default"}'></template>
+</section>
+<section data-ref-block="agents-chip-empty" style="width:752px" data-pad>
+  <template data-fixture="agents-chip" data-opts='{"state": "empty"}'></template>
+</section>
+<section data-ref-block="agents-chip-tasks" style="width:752px" data-pad>
+  <template data-fixture="agents-chip" data-opts='{"state": "tasks"}'></template>
+</section>
+<section data-ref-block="agents-chip-mixed" style="width:752px" data-pad>
+  <template data-fixture="agents-chip" data-opts='{"state": "mixed"}'></template>
 </section>
 <section data-ref-block="agents-chip-running" style="width:752px" data-pad>
   <template data-fixture="agents-chip" data-opts='{"state": "running"}'></template>
@@ -24,8 +33,11 @@
 <section data-ref-block="agents-chip-hover" style="width:752px" data-pad>
   <template data-fixture="agents-chip" data-opts='{"state": "hover"}'></template>
 </section>
-<section data-ref-block="agents-chip-narrow" style="width:390px" data-pad>
+<section data-ref-block="agents-chip-narrow" style="width:390px" data-pad data-mobile-sizes>
   <template data-fixture="agents-chip" data-opts='{"state": "narrow"}'></template>
+</section>
+<section data-ref-block="agents-chip-compact-mixed" style="width:390px" data-pad data-mobile-sizes>
+  <template data-fixture="agents-chip" data-opts='{"state": "compact-mixed"}'></template>
 </section>
 </div>
 </main>

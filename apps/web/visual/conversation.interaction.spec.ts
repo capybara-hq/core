@@ -175,9 +175,97 @@ test("390: with the agents chip the send button stays inside the composer", asyn
   await expect(chip.locator('[data-part="agents-chip-label"]')).toBeHidden();
   await expect(chip.locator('[data-part="agents-chip-count"]')).toHaveText("3");
   await expect(chip.locator('[data-part="agent-dot"]')).toBeVisible();
-  await expect(chip).toHaveAttribute("aria-label", "3 个智能体，1 个运行中，1 个等待中");
+  await expect(chip).toHaveAttribute("aria-label", "智能体图，3 个智能体，1 个运行中，1 个等待中");
   await expect(b.locator('[data-part="quick-actions"]')).toBeVisible();
 });
+
+for (const width of [390, 768, 1280]) {
+  for (const locale of ["zh", "en"]) {
+    test(`agent map entry states and task rows at ${width} in ${locale}`, async ({
+      page,
+      context,
+      baseURL,
+    }) => {
+      if (!baseURL) throw new Error("Missing catalog origin");
+      await page.setViewportSize({ width, height: 844 });
+      const url = new URL(baseURL).origin;
+      await context.addCookies([
+        { name: "NEXT_LOCALE", value: locale, url },
+        { name: "cb-theme", value: locale === "zh" ? "dark" : "light", url },
+      ]);
+      await openInteractive(page, "/dev/ui/reference/agents-chip");
+      for (const [state, zh, en] of [
+        ["empty", "智能体图", "Agent map"],
+        ["tasks", "智能体图，1 个任务", "Agent map, 1 task"],
+        [
+          "mixed",
+          "智能体图，3 个智能体，2 个任务，0 个运行中",
+          "Agent map, 3 agents, 2 tasks, 0 running",
+        ],
+        ["default", "智能体图，3 个智能体，0 个运行中", "Agent map, 3 agents, 0 running"],
+      ] as const) {
+        const chip = block(page, `agents-chip-${state}`).locator('[data-part="agents-chip"]');
+        await expect(chip).toHaveAccessibleName(locale === "zh" ? zh : en);
+        await expect(chip).toBeEnabled();
+      }
+      if (width === 390) {
+        const mixed = block(page, "agents-chip-compact-mixed");
+        const composer = mixed.locator('[data-part="composer"]');
+        const send = mixed.locator('[data-part="send"]');
+        await expect(send).toBeVisible();
+        const bounds = await composer.boundingBox();
+        const button = await send.boundingBox();
+        if (!bounds || !button) throw new Error("Missing compact controls");
+        expect(button.x + button.width).toBeLessThanOrEqual(bounds.x + bounds.width + 0.5);
+        expect(bounds.width).toBeLessThanOrEqual(width - 32 + 1);
+      }
+      const mixed = block(page, width === 390 ? "agents-chip-compact-mixed" : "agents-chip-mixed");
+      const picker =
+        width === 390
+          ? mixed.locator('button[data-part="composer-options"]')
+          : mixed.locator('button[data-part="picker"]:visible:enabled').first();
+      await picker.focus();
+      await page.keyboard.press("Enter");
+      const choice =
+        width === 390
+          ? page.getByRole("dialog").locator('button[data-part="options-model"]')
+          : page.locator('[data-part="menu-item"]:visible').first();
+      await expect(choice).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(choice).toBeHidden();
+      await expect(picker).toBeFocused();
+      // Stress the layout without changing the catalog's reviewed label or the menu selection.
+      await picker
+        .locator(width === 390 ? '[data-part="options-model"]' : '[data-part="picker-value"]')
+        .evaluate((el) => {
+          el.textContent = "Model-大模型-".repeat(24);
+        });
+      const composer = mixed.locator('[data-part="composer"]');
+      expect(await composer.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(
+        1,
+      );
+      await expect(mixed.locator('[data-part="send"]')).toBeVisible();
+      await openInteractive(page, "/dev/ui/reference/agent-map");
+      for (const [state, tasks] of [
+        ["empty", 0],
+        ["agents", 0],
+        ["tasks", 2],
+        ["tree", 2],
+        ["child-task", 1],
+      ] as const) {
+        const view = block(page, `agent-map-${state}`);
+        await expect(view.locator('button[data-part="agent-task"]')).toHaveCount(tasks);
+        await expect(view.locator('button[data-root="true"]')).toHaveCount(0);
+      }
+      await expect(
+        block(page, "agent-map-empty").locator('[data-root="true"] [data-part="agent-dot"]'),
+      ).toHaveCount(0);
+      await expect(
+        block(page, "agent-map-child-task").locator('[data-part="agent-task"]'),
+      ).toContainText("同步 ERP 付款流水");
+    });
+  }
+}
 
 // The server render and hydration cannot know the window: `useMediaQuery` reads false there, so
 // the right area is drawn inline until the first client render makes it a sheet below 1280. The
@@ -185,6 +273,25 @@ test("390: with the agents chip the send button stays inside the composer", asyn
 // check above failed whenever it sampled before that render under load).
 test.describe("before hydration (JS off)", () => {
   test.use({ javaScriptEnabled: false });
+  test("agent map entry and send fit together on the first compact paint", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto("/dev/ui/reference/agents-chip");
+    const mixed = block(page, "agents-chip-compact-mixed");
+    const composer = mixed.locator('[data-part="composer"]');
+    const chip = mixed.locator('[data-part="agents-chip"]');
+    const send = mixed.locator('[data-part="send"]');
+    await expect(chip).toBeVisible();
+    await expect(send).toBeVisible();
+    const [box, left, right] = await Promise.all([
+      composer.boundingBox(),
+      chip.boundingBox(),
+      send.boundingBox(),
+    ]);
+    if (!box || !left || !right) throw new Error("Missing server-rendered controls");
+    expect(left.x).toBeGreaterThanOrEqual(box.x);
+    expect(left.x + left.width).toBeLessThanOrEqual(right.x + 0.5);
+    expect(right.x + right.width).toBeLessThanOrEqual(box.x + box.width + 0.5);
+  });
   for (const width of [959, 640]) {
     test(`no horizontal page scroll at ${width}`, async ({ page }) => {
       await openTemplate(page, width, false);

@@ -771,7 +771,7 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
    * icon button and the settings chip with the device at its end), the pill (+, the text, the
    * context meter, send), then the quick actions and the agents chip on one row under it.
    */
-  function compactComposer() {
+  function compactComposer(tasks = 0, basic = false) {
     const E = F.DEVICE_FIXTURE;
     const M = F.MODE_MENU_FIXTURE;
     const P = F.PERMISSION_FIXTURE.items.find((i) => i.id === M.selected);
@@ -784,8 +784,8 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
     const meter = `<span class="r-context-meter" role="meter" data-part="composer-context-meter" aria-valuemin="0" aria-valuemax="100" aria-valuenow="43" aria-label="上下文已用 43%" title="上下文已用 43%"><svg viewBox="0 0 24 24" aria-hidden="true"><circle class="r-ring-track" cx="12" cy="12" r="7"/><circle class="r-ring-arc" cx="12" cy="12" r="7" pathLength="100" stroke-dasharray="43 57" transform="rotate(-90 12 12)"/></svg></span>`;
     const send = `<button class="r-icon-btn r-send r-pill-send" aria-label="${esc(K.send)}" disabled>${icon("arrow-up", 16)}</button>`;
     const quick = `<button class="r-icon-btn r-touch-icon" data-part="quick-actions" aria-label="${esc(QUICK_LABEL)}">${icon("zap", 16)}</button>`;
-    const chip = agentsChip({ count: A.count, running: A.running, waiting: A.waiting, narrow: true });
-    return `<div class="r-cpose"><div class="r-cpose-row" data-end>${mode}${optionsChip([model, effort, device])}</div><div class="r-cpill" data-part="composer-box" data-meter><button class="r-icon-btn r-touch-icon r-muted" aria-label="${esc(K.attach)}">${icon("plus", 16)}</button><label class="r-sr" for="msg">消息</label>${textarea}${meter}${send}</div><div class="r-cpose-under">${quick}${chip}</div></div>`;
+    const chip = agentsChip({ count: A.count, running: A.running, waiting: A.waiting, tasks, narrow: true });
+    return `<div class="r-cpose"><div class="r-cpose-row" data-end>${basic ? "" : mode}${optionsChip(basic ? [model, effort] : [model, effort, device])}</div><div class="r-cpill" data-part="composer-box"${basic ? "" : " data-meter"}><button class="r-icon-btn r-touch-icon r-muted" aria-label="${esc(K.attach)}">${icon("plus", 16)}</button><label class="r-sr" for="msg">消息</label>${textarea}${basic ? "" : meter}${send}</div><div class="r-cpose-under">${quick}${chip}</div></div>`;
   }
 
   /**
@@ -932,19 +932,18 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
     return `<div class="r-menu-effort"><div class="r-menu-effort-label" data-part="menu-effort-label">${icon("lightbulb", 20)}${esc(K.effort)}</div><div class="r-menu-segments" data-part="menu-segments" role="group" aria-label="${esc(K.effort)}">${C.models[0].models[0].efforts.map((e) => `<div class="r-menu-segment" data-part="menu-segment" role="menuitemradio" aria-checked="${e === C.selected.effort}">${esc(C.effortLabels[e])}</div>`).join("")}</div></div>`;
   }
 
-  /**
-   * The agents chip (§6.16.29): a ghost picker without a chevron; a dot (running accent, waiting
-   * warn, else faint) before the label "N agents", whose number is ink at 500.
-   */
+  // Agent activity excludes the root and its background tasks.
   function agentsChip(a) {
+    const tasks = a.tasks || 0;
     const dot = a.running > 0 ? "running" : a.waiting > 0 ? "waiting" : null;
-    const word = { running: "运行中", waiting: "等待" };
-    const name = `${a.count} 个智能体，${a.running} 个运行中${a.waiting > 0 ? `，${a.waiting} 个等待中` : ""}`;
-    const lead = dot
-      ? `<span class="r-amap-dot" data-part="agent-dot" data-status="${dot}" role="img" aria-label="${word[dot]}"></span>`
-      : `<span class="r-amap-dot" data-part="agent-dot" aria-hidden="true"></span>`;
-    const num = (n, part) => `<span class="r-agents-chip-number" data-part="${part}">${n}</span>`;
-    return `<button class="r-btn r-picker r-agents-chip" data-variant="ghost" data-part="agents-chip"${state(a.state)}${a.narrow ? " data-narrow" : ""} aria-haspopup="dialog" aria-label="${esc(name)}" title="${esc(name)}">${lead}<span class="r-agents-chip-label" data-part="agents-chip-label">${num(a.count, "agents-chip-number")} 个智能体</span><span class="r-agents-chip-count" data-part="agents-chip-count" aria-hidden="true">${a.count}</span></button>`;
+    const name = ["智能体图", a.count && a.count + " 个智能体", tasks && tasks + " 个任务",
+      a.count && a.running + " 个运行中", a.waiting && a.waiting + " 个等待中"].filter(Boolean).join("，");
+    const lead = a.count ? '<span class="r-amap-dot" data-part="agent-dot" aria-hidden="true"' + (dot ? ' data-status="' + dot + '"' : "") + '></span>' : "";
+    const num = (n) => '<span class="r-agents-chip-number" data-part="agents-chip-number">' + n + '</span>';
+    const label = [a.count && num(a.count) + " 个智能体", tasks && num(tasks) + " 个任务"].filter(Boolean).join(" · ");
+    const compact = (a.count || "") + (tasks ? icon("list-checks", 14) + tasks : "");
+    return '<button class="r-btn r-picker r-agents-chip" data-variant="ghost" data-part="agents-chip"' + state(a.state) + (a.narrow ? " data-narrow" : "") + ' aria-haspopup="dialog" aria-label="' + esc(name) + '" title="' + esc(name) + '">' +
+      lead + icon("agent", 16) + (label ? '<span class="r-agents-chip-label" data-part="agents-chip-label">' + label + '</span><span class="r-agents-chip-count" data-part="agents-chip-count" aria-hidden="true">' + compact + '</span>' : "") + '</button>';
   }
 
   function pickerMenu(o) {
@@ -1671,10 +1670,11 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
     "mode-menu": (o) => col(modeMenu(o)),
     "quick-actions": (o) => col(quickMenu({ open: o.state === "menu", state: o.state === "hover" ? "hover" : undefined })),
     "agents-chip": (o) => {
+      if (o.state === "compact-mixed") return col(compactComposer(2));
+      if (o.state === "narrow") return col(compactComposer(0, true));
       const A = F.AGENTS_CHIP_FIXTURE;
-      const active = { running: [A.running, A.waiting], waiting: [0, A.waiting], narrow: [A.running, A.waiting] }[o.state] ?? [0, 0];
-      // narrow: the fullest control row (with the quick actions) in a 390 window
-      return col(composer({ state: "idle", quick: o.state === "narrow", agents: { count: A.count, running: active[0], waiting: active[1], state: o.state === "hover" ? "hover" : undefined } }));
+      const active = { running: [A.running, A.waiting], waiting: [0, A.waiting] }[o.state] ?? [0, 0];
+      return col(composer({ state: "idle", agents: { count: ["empty", "tasks"].includes(o.state) ? 0 : A.count, tasks: o.state === "tasks" ? 1 : o.state === "mixed" ? 2 : 0, running: active[0], waiting: active[1], state: o.state === "hover" ? "hover" : undefined } }));
     },
     "command-palette": (o) => col(palette(o)),
     prose: (o) => col(proseBlock(o)),

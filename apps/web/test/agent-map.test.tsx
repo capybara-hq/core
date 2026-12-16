@@ -4,7 +4,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
 import { agentTreeNodes, liveStatus, logWord } from "../src/components/conversation/AgentMap";
 import type { AgentTreeNode, ConversationEvent } from "../src/lib/conversations";
-import { conversationFollowUps } from "../src/lib/query/conversation";
+import {
+  agentTreeQuery,
+  conversationFollowUps,
+  conversationQuery,
+} from "../src/lib/query/conversation";
 import { TREE_PROGRESS_MS, TREE_TRAILING_READS } from "../src/lib/subagents";
 import { type Call, json, stubApi } from "./support/api";
 import {
@@ -21,8 +25,7 @@ import { resetNavigation } from "./support/navigation";
 
 /**
  * Agent map spec §9.2 (Task C1): the agent map's level 1 opened from the conversation page, from
- * the sub-agent group's header and from the composer's agents chip shown while the conversation
- * has sub-agents (AC3; the title-bar icon is gone); the dialog lives in the URL hash (`#agents`)
+ * the sub-agent group's header and from the owner's composer button (AC3; the title-bar icon is gone); the dialog lives in the URL hash (`#agents`)
  * and reads `GET …/agent-tree`, again when a sub-agent event or progress arrives.
  */
 
@@ -197,7 +200,6 @@ function api(
       json(200, { events: childEvents("gc1", "ch1", "Do Read the changelog") }),
     [`GET ${GRANDCHILD}/tools`]: () => json(200, { tools: [] }),
     [`GET ${PARENT}`]: () => json(200, CONV("c1")),
-    ...extra,
     [`GET ${PARENT}/events`]: () => json(200, { events }),
     [`GET ${PARENT}/queue`]: () => json(200, { items: [], paused: false }),
     [`GET ${PARENT}/tools`]: () => json(200, { tools: [] }),
@@ -205,6 +207,7 @@ function api(
     [`GET ${PARENT}/device`]: () => json(200, { device: null }),
     [`GET ${PARENT}/subagents`]: () => json(200, { subagents: [], next: null }),
     [`GET ${PARENT}/background-tasks`]: () => json(200, { tasks: [] }),
+    ...extra,
     [`GET ${PARENT}/usage`]: () =>
       json(200, {
         usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 },
@@ -317,7 +320,10 @@ describe("the agent map's entry points", () => {
       [`GET ${PARENT}`]: () => json(200, CONV("c1", row)),
     });
     window.history.replaceState(null, "", "/chat/c1#agents=ch1/transcript");
-    const { calls: server } = await renderChatRoute();
+    const { calls: server, client } = await renderChatRoute();
+    await act(async () => {
+      client.setQueryData(agentTreeQuery("o1", "c1").queryKey, tree("running").root);
+    });
     await waitFor(() => expect(window.location.hash).toBe(""));
     if (scenario === "viewer") {
       const task = await screen.findByRole("button", { name: /Scan docs/ });
@@ -332,6 +338,50 @@ describe("the agent map's entry points", () => {
     expect(treeReads(server)).toBe(0);
     expect(treeReads(calls)).toBe(0);
     expect([...calls, ...server].some((c) => c.url.startsWith(CHILD))).toBe(false);
+  });
+
+  it("prefetches a partial log's tree only for its root owner", () => {
+    const events = [userMsg(50, "later")];
+    for (const [overrides, owner, expected] of [
+      [{}, "a1", true],
+      [{}, "other", false],
+      [{}, undefined, false],
+      [{ parentConversationId: "other" }, "a1", false],
+      [{ kind: "external", agentId: null }, "a1", false],
+    ] as const) {
+      const queries = conversationFollowUps(
+        "o1",
+        "c1",
+        events,
+        CONV("c1", overrides).conversation,
+        owner,
+      );
+      expect(queries.some((q) => q.queryKey.at(-1) === "agentTree")).toBe(expected);
+    }
+  });
+
+  it("hides an open cached tree when the mounted conversation changes ownership", async () => {
+    const calls = api([userMsg(1, "go")], () =>
+      json(200, { root: { ...tree("running").root, children: [] } }),
+    );
+    window.history.replaceState(null, "", "/chat/c1#agents");
+    const { client } = await renderChatRoute();
+    const dialog = await mapDialog();
+    await within(dialog).findByText("Release notes");
+    const row = conversationQuery("o1", "c1").queryKey;
+    const initial = treeReads(calls);
+    expect(initial).toBe(1);
+    await act(async () => {
+      client.setQueryData(row, CONV("c1", { accountId: "other" }).conversation);
+    });
+    await waitFor(() => expect(window.location.hash).toBe(""));
+    expect(screen.queryByRole("dialog", { name: MAP })).toBeNull();
+    expect(agentsChip()).toBeNull();
+    await act(async () => {
+      client.setQueryData(row, CONV("c1").conversation);
+    });
+    await screen.findByRole("button", { name: MAP });
+    expect(treeReads(calls)).toBe(initial);
   });
 
   it.each(["a1", undefined])("no session schedules no tree read for owner %s", (accountId) => {
@@ -365,11 +415,12 @@ describe("the agent map's entry points", () => {
     expect(window.location.hash).toBe("");
   });
 
-  it("the composer's agents chip shows only while the conversation has sub-agents; no title-bar icon", async () => {
+  it("the owner's map button starts as an icon and grows with the tree without a title-bar icon", async () => {
     api([userMsg(1, "go"), runStarted(2)]);
     await renderChatRoute();
     await screen.findByText("go");
-    expect(agentsChip()).toBeNull();
+    expect(agentsChip()?.textContent).toBe("");
+    expect(agentsChip()?.getAttribute("aria-label")).toBe(MAP);
     cleanup();
 
     const calls = api(parentEvents());
@@ -407,8 +458,8 @@ describe("the agent map's entry points", () => {
     // the whole tree from the first paint (the grandchild too), before any open of the map
     const label = () => agentsChip()?.querySelector('[data-part="agents-chip-label"]')?.textContent;
     expect(label()).toBe("2 agents");
-    expect(chip.getAttribute("aria-label")).toBe("2 agents, 2 running");
-    expect(chip.title).toBe("2 agents, 2 running");
+    expect(chip.getAttribute("aria-label")).toBe("Agent map, 2 agents, 2 running");
+    expect(chip.title).toBe("Agent map, 2 agents, 2 running");
     expect(chip.querySelector('[data-part="agent-dot"]')?.getAttribute("data-status")).toBe(
       "running",
     );
@@ -437,7 +488,7 @@ describe("the agent map's entry points", () => {
       );
     });
     await waitFor(() =>
-      expect(agentsChip()?.getAttribute("aria-label")).toBe("2 agents, 0 running"),
+      expect(agentsChip()?.getAttribute("aria-label")).toBe("Agent map, 2 agents, 0 running"),
     );
     expect(
       agentsChip()?.querySelector('[data-part="agent-dot"]')?.hasAttribute("data-status"),
@@ -490,7 +541,7 @@ describe("the agent map's entry points", () => {
     await advance(TREE_PROGRESS_MS * 2);
     expect(treeReads(calls)).toBe(1);
     // the stream's progress counts the new agent at once
-    expect(agentsChip()?.getAttribute("aria-label")).toMatch(/^3 agents, /);
+    expect(agentsChip()?.getAttribute("aria-label")).toMatch(/^Agent map, 3 agents, /);
   });
 
   it("open properties, open the map, close the map: the properties stay under it and are back", async () => {
@@ -512,15 +563,73 @@ describe("the agent map's entry points", () => {
     expect(await screen.findByRole("complementary", { name: "Properties" })).toBeTruthy();
   });
 
-  it("#agents on a conversation without sub-agents is dropped from the hash", async () => {
-    const calls = api([userMsg(1, "go"), runStarted(2)]);
-    window.history.replaceState(null, "", "/chat/c1#agents");
-    await renderChatRoute();
-    await screen.findByText("go");
-    await waitFor(() => expect(window.location.hash).toBe(""));
-    expect(screen.queryByRole("dialog", { name: MAP })).toBeNull();
-    expect(treeReads(calls)).toBe(0);
-  });
+  it.each([
+    ["hash", false],
+    ["chip", false],
+    ["hash", true],
+    ["chip", true],
+  ] as const)(
+    "opens a childless map by %s and shows completion only after a successful run (%s)",
+    async (source, completed) => {
+      const calls = api([userMsg(1, "go")], () =>
+        json(200, {
+          root: {
+            ...tree("running").root,
+            children: [],
+            startedAt: completed ? "2026-10-26T06:00:04.000Z" : null,
+            finishedAt: completed ? "2026-10-26T06:00:05.000Z" : null,
+          },
+        }),
+      );
+      if (source === "hash") window.history.replaceState(null, "", "/chat/c1#agents");
+      await renderChatRoute();
+      if (source === "chip") {
+        await screen.findByText("go");
+        const entry = await screen.findByRole("button", { name: MAP });
+        expect(treeReads(calls)).toBe(0);
+        await userEvent.setup().click(entry);
+      }
+      const dialog = await mapDialog();
+      expect(await within(dialog).findByText("Release notes")).toBeTruthy();
+      expect(within(dialog).queryAllByRole("img", { name: "Completed" })).toHaveLength(
+        completed ? 1 : 0,
+      );
+      expect(within(dialog).queryByRole("button", { name: /Release notes/ })).toBeNull();
+      expect(treeReads(calls)).toBe(1);
+      expect(window.location.hash).toBe("#agents");
+    },
+  );
+
+  it.each(["empty", "task-only"] as const)(
+    "opens from a complete %s log without prefetching the tree",
+    async (kind) => {
+      const calls = api(
+        kind === "empty"
+          ? []
+          : [
+              ev(1, "background_task_finished", {
+                taskId: "t1",
+                description: "Build docs",
+                status: "completed",
+                exitCode: 0,
+                elapsedMs: 3000,
+              }),
+            ],
+        () => json(200, { root: { ...tree("running").root, children: [] } }),
+      );
+      const { calls: server } = await renderChatRoute();
+      const entry = await screen.findByRole("button", { name: MAP });
+      expect(treeReads(server)).toBe(0);
+      expect(treeReads(calls)).toBe(0);
+      const user = userEvent.setup();
+      await user.click(entry);
+      const dialog = await mapDialog();
+      expect(await within(dialog).findByText("Release notes")).toBeTruthy();
+      expect(treeReads(calls)).toBe(1);
+      await user.keyboard("{Escape}");
+      await waitFor(() => expect(document.activeElement).toBe(entry));
+    },
+  );
 
   it("a sub-agent conversation's own page has no map entries and reads no tree", async () => {
     params.conversationId = "ch1";
@@ -1056,6 +1165,63 @@ describe("the agent map's statuses and keys (final review)", () => {
     expect(await within(await mapDialog()).findByText("Read the changelog")).toBeTruthy();
     await user.keyboard("{Escape}");
     await waitFor(() => expect(window.location.hash).toBe(""));
+  });
+
+  it("opens a child task by id without preloading its output", async () => {
+    const events = [
+      ...childEvents(),
+      c(
+        9,
+        "background_task_finished",
+        {
+          taskId: "bt_child1",
+          status: "completed",
+          description: "Make docs",
+          exitCode: 0,
+          elapsedMs: 3000,
+          lastLines: "ok",
+          outputPath: "test",
+          reported: false,
+        },
+        null,
+      ),
+    ];
+    const task = {
+      id: "bt_child1",
+      conversationId: "ch1",
+      subagentId: null,
+      description: "Make docs",
+      command: "make docs",
+      status: "completed",
+      exitCode: 0,
+      startedAt: "2026-10-26T06:00:00Z",
+      finishedAt: "2026-10-26T06:00:03Z",
+    };
+    const calls = api(parentEvents(), undefined, {
+      [`GET ${CHILD}/events`]: () => json(200, { events }),
+      [`GET ${CHILD}/background-tasks`]: () => json(200, { tasks: [task] }),
+      [`GET ${PARENT}/background-tasks`]: () =>
+        json(200, { tasks: [{ ...task, subagentId: "ch1" }] }),
+      [`GET ${PARENT}/background-tasks/bt_child1/output`]: () =>
+        json(200, {
+          text: "completed on child",
+          truncated: true,
+          source: "event",
+          unavailable: { reason: "suspended", provider: "sandbox-docker" },
+        }),
+    });
+    window.history.replaceState(null, "", "/chat/c1#agents=ch1");
+    await renderChatRoute();
+    const detail = within(await detailDialog());
+    const user = userEvent.setup();
+    await user.click(await detail.findByRole("button", { name: /Background tasks/ }));
+    const button = await detail.findByRole("button", { name: /Make docs/ });
+    expect(calls.some((c) => c.url.includes("/bt_child1/output"))).toBe(false);
+    await user.click(button);
+    expect(window.location.hash).toBe("#bg-bt_child1");
+    const output = await screen.findByRole("complementary", { name: "Make docs" });
+    expect(await within(output).findByText("completed on child")).toBeTruthy();
+    expect(calls.filter((c) => c.url.includes("/bt_child1/output"))).toHaveLength(1);
   });
 
   it("a background task's notice in a transcript opens the task", async () => {

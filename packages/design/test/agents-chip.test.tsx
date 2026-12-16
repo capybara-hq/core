@@ -15,27 +15,45 @@ const dot = () => chip()?.querySelector('[data-part="agent-dot"]') ?? null;
 const label = () => chip()?.querySelector('[data-part="agents-chip-label"]')?.textContent;
 
 describe("AgentsChip (§6.16.29, acceptance item AC3)", () => {
-  it("is nothing without sub-agents", () => {
-    wrap(<AgentsChip count={0} running={0} onOpen={() => {}} />);
-    expect(chip()).toBeNull();
+  it("opens the empty map by keyboard with an icon alone", async () => {
+    const onOpen = vi.fn();
+    wrap(<AgentsChip count={0} running={0} onOpen={onOpen} />);
+    const button = screen.getByRole("button", { name: "智能体图" });
+    expect(button.textContent).toBe("");
+    expect(button.querySelector("svg")).not.toBeNull();
+    expect(dot()).toBeNull();
+    button.focus();
+    await userEvent.keyboard("{Enter}");
+    expect(onOpen).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    [0, 1, "1 task", "Agent map, 1 task"],
+    [3, 2, "3 agents · 2 tasks", "Agent map, 3 agents, 2 tasks, 0 running"],
+  ] as const)("separates %i agents and %i tasks", (count, taskCount, text, name) => {
+    wrap(<AgentsChip count={count} taskCount={taskCount} running={0} onOpen={() => {}} />, "en");
+    expect(label()).toBe(text);
+    expect(screen.getByRole("button", { name }).title).toBe(name);
+    expect(screen.getAllByRole("button")).toHaveLength(1);
+    if (!count) expect(dot()).toBeNull();
   });
 
   it("names the total; the accessible name and tooltip add the running count", () => {
     wrap(<AgentsChip count={3} running={1} onOpen={() => {}} />);
     const c = chip() as HTMLElement;
     expect(label()).toBe("3 个智能体");
-    expect(c.getAttribute("aria-label")).toBe("3 个智能体，1 个运行中");
-    expect(c.getAttribute("title")).toBe("3 个智能体，1 个运行中");
+    expect(c.getAttribute("aria-label")).toBe("智能体图，3 个智能体，1 个运行中");
+    expect(c.getAttribute("title")).toBe("智能体图，3 个智能体，1 个运行中");
     expect(c.getAttribute("aria-haspopup")).toBe("dialog");
-    expect(screen.getByRole("button", { name: "3 个智能体，1 个运行中" })).toBe(c);
+    expect(screen.getByRole("button", { name: "智能体图，3 个智能体，1 个运行中" })).toBe(c);
     cleanup();
     wrap(<AgentsChip count={1} running={0} onOpen={() => {}} />, "en");
     expect(label()).toBe("1 agent");
-    expect(chip()?.getAttribute("aria-label")).toBe("1 agent, 0 running");
+    expect(chip()?.getAttribute("aria-label")).toBe("Agent map, 1 agent, 0 running");
     cleanup();
     wrap(<AgentsChip count={4} running={0} waiting={2} onOpen={() => {}} />, "en");
     expect(label()).toBe("4 agents");
-    expect(chip()?.getAttribute("aria-label")).toBe("4 agents, 0 running, 2 waiting");
+    expect(chip()?.getAttribute("aria-label")).toBe("Agent map, 4 agents, 0 running, 2 waiting");
   });
 
   it("the status dot is the agent map's: accent pulse while one runs, warn while one waits, faint when settled", () => {
@@ -72,7 +90,7 @@ describe("AgentsChip (§6.16.29, acceptance item AC3)", () => {
     expect(count.textContent).toBe("3");
     expect(count.getAttribute("aria-hidden")).toBe("true");
     expect(dot()).not.toBeNull();
-    expect(chip()?.getAttribute("aria-label")).toBe("3 个智能体，0 个运行中");
+    expect(chip()?.getAttribute("aria-label")).toBe("智能体图，3 个智能体，0 个运行中");
     const css = readFileSync(
       resolve(import.meta.dirname, "../src/styles/conversation-page.css"),
       "utf8",
@@ -81,7 +99,7 @@ describe("AgentsChip (§6.16.29, acceptance item AC3)", () => {
       css.indexOf("@media not all and (min-width: 600px) {\n  .cb-agents-chip-label"),
     );
     expect(phone).toMatch(/\.cb-agents-chip-label \{\s*display: none;/);
-    expect(phone).toMatch(/\.cb-agents-chip-count \{\s*display: inline;/);
+    expect(phone).toMatch(/\.cb-agents-chip-count \{\s*display: inline-flex;/);
     // wide: the count alone is hidden
     expect(css).toMatch(/\n\.cb-agents-chip-count \{\s*display: none;/);
     // the pickers' labels give way with an ellipsis; the icon buttons and the chip keep their size
@@ -110,14 +128,16 @@ describe("AgentsChip (§6.16.29, acceptance item AC3)", () => {
       </DesignProvider>,
     );
     expect(visibleText()).toBe("27 个智能体");
-    expect(chip()?.getAttribute("aria-label")).toBe("27 个智能体，3 个运行中，1 个等待中");
+    expect(chip()?.getAttribute("aria-label")).toBe(
+      "智能体图，27 个智能体，3 个运行中，1 个等待中",
+    );
     rerender(
       <DesignProvider locale="en">
         <AgentsChip count={27} running={0} waiting={2} onOpen={() => {}} />
       </DesignProvider>,
     );
     expect(visibleText()).toBe("27 agents");
-    expect(chip()?.getAttribute("aria-label")).toBe("27 agents, 0 running, 2 waiting");
+    expect(chip()?.getAttribute("aria-label")).toBe("Agent map, 27 agents, 0 running, 2 waiting");
     const css = readFileSync(
       resolve(import.meta.dirname, "../src/styles/conversation-page.css"),
       "utf8",
@@ -182,6 +202,8 @@ describe("AgentsChip (§6.16.29, acceptance item AC3)", () => {
     );
     expect(parts.indexOf("composer-pickers")).toBe(parts.indexOf("composer-extras") + 1);
     expect(parts[parts.indexOf("composer-pickers") + 1]).toBe("cb-grow");
-    expect(within(bar).getByRole("button", { name: "2 个智能体，0 个运行中" })).toBeTruthy();
+    expect(
+      within(bar).getByRole("button", { name: "智能体图，2 个智能体，0 个运行中" }),
+    ).toBeTruthy();
   });
 });

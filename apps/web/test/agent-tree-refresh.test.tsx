@@ -60,7 +60,12 @@ function mount(initial: Props) {
     <QueryClientProvider client={qc}>{children}</QueryClientProvider>
   );
   return renderHook(
-    (p: Props) => useAgentTree("o1", "c1", p.events, p.progress, { enabled: true, open: true }),
+    (p: Props) =>
+      useAgentTree("o1", "c1", p.events, p.progress, {
+        enabled: true,
+        hasSubagents: p.events.some((e) => e.type === "subagent_dispatched"),
+        open: true,
+      }),
     {
       wrapper,
       initialProps: initial,
@@ -157,12 +162,57 @@ describe("useAgentTree with the map closed (the agents chip, AC3 fix round 1)", 
     );
     return renderHook(
       (p: ClosedProps) =>
-        useAgentTree("o1", "c1", p.events, p.progress, { enabled: true, open: p.open }),
+        useAgentTree("o1", "c1", p.events, p.progress, {
+          enabled: true,
+          hasSubagents: p.events.some((e) => e.type === "subagent_dispatched"),
+          open: p.open,
+        }),
       { wrapper, initialProps: initial },
     );
   }
   const step = async () =>
     await act(async () => await vi.advanceTimersByTimeAsync(TREE_PROGRESS_MS));
+
+  it.each([false, true])(
+    "refreshes a map when the chip kept an older root request alive (initially open: %s)",
+    async (initiallyOpen) => {
+      let release = () => {};
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      calls = stubApi({
+        [`GET ${TREE}`]: async () => {
+          const old = reads() === 1;
+          if (old) await held;
+          const root = {
+            ...ROOT,
+            status: old ? "running" : "completed",
+            tokens: old ? 4 : 72,
+            children: [{ ...ROOT, id: "ch1", status: "completed" }],
+          };
+          return json(200, { root });
+        },
+      });
+      const start = [dispatched, finished, ev(3, "run_started", {})];
+      const end = [...start, ev(4, "run_finished", {})];
+      const { rerender, result } = mountClosed({
+        events: start,
+        progress: {},
+        open: initiallyOpen,
+      });
+      await settle();
+      rerender({ events: start, progress: {}, open: false });
+      rerender({ events: end, progress: {}, open: false });
+      rerender({ events: end, progress: {}, open: true });
+      await settle();
+      expect(reads()).toBe(1);
+      release();
+      await settle();
+      await settle();
+      expect(reads()).toBe(2);
+      expect(result.current.root).toMatchObject({ status: "completed", tokens: 72 });
+    },
+  );
 
   it("reads once and on each sub-agent event; known agents' steps and re-renders read nothing", async () => {
     calls = stubApi({ [`GET ${TREE}`]: () => json(200, { root: deepTree("running") }) });
@@ -281,3 +331,158 @@ describe("useTreeLookup", () => {
     expect(result.current).toBeUndefined();
   });
 });
+
+it.each(["run_finished", "run_failed", "run_aborted"] as const)(
+  "refreshes a childless map after %s during the first read",
+  async (kind) => {
+    let release = () => {};
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    calls = stubApi({
+      [`GET ${TREE}`]: async () => {
+        await pending;
+        return json(200, { root: { ...ROOT, tokens: reads() === 1 ? 0 : 67 } });
+      },
+    });
+    const first = ev(1, "user_message", { content: "test" });
+    const start = ev(2, "run_started", {});
+    const { rerender, result } = mount({ events: [first], progress: {} });
+    await settle();
+    expect(reads()).toBe(1);
+    rerender({ events: [first, start], progress: {} });
+    rerender({ events: [first, start, ev(3, kind, {})], progress: {} });
+    await settle();
+    expect(reads()).toBe(1);
+    release();
+    await settle();
+    await settle();
+    expect(reads()).toBe(2);
+    expect(result.current.root?.tokens).toBe(67);
+  },
+);
+
+it.each(["closed", "revoked"] as const)(
+  "discards a pending root refresh when %s",
+  async (reason) => {
+    let release = () => {};
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    calls = stubApi({
+      [`GET ${TREE}`]: async () => {
+        await pending;
+        return json(200, { root: ROOT });
+      },
+    });
+    const qc = makeQueryClient();
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={qc}>{children}</QueryClientProvider>
+    );
+    const first = ev(1, "user_message", {});
+    const { rerender, result } = renderHook(
+      ({
+        open,
+        enabled,
+        events,
+      }: {
+        open: boolean;
+        enabled: boolean;
+        events: ConversationEvent[];
+      }) => useAgentTree("o1", "c1", events, {}, { open, enabled, hasSubagents: false }),
+      { wrapper, initialProps: { open: true, enabled: true, events: [first] } },
+    );
+    await settle();
+    const events = [first, ev(2, "run_started", {})];
+    rerender({ open: true, enabled: true, events });
+    rerender({ open: reason !== "closed", enabled: reason !== "revoked", events });
+    release();
+    await settle();
+    await settle();
+    expect(reads()).toBe(1);
+    expect(result.current.root).toBeUndefined();
+  },
+);
+
+it("reads each new root transition while open but ignores background task completion", async () => {
+  const events = [ev(1, "user_message", {})];
+  const { rerender } = mount({ events, progress: {} });
+  await settle();
+  for (const [kind, count] of [
+    ["run_started", 2],
+    ["background_task_finished", 2],
+    ["run_finished", 3],
+  ] as const) {
+    events.push(ev(events.length + 1, kind, {}));
+    rerender({ events: [...events], progress: {} });
+    await settle();
+    expect(reads()).toBe(count);
+  }
+});
+
+function mountRootMap(nested = false) {
+  const qc = makeQueryClient();
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={qc}>{children}</QueryClientProvider>
+  );
+  const wait = ev(3, "subagent_waiting", {
+    subagentId: "gc1",
+    childRunId: "run-gc1",
+    path: ["ch1", "gc1"],
+    kind: "approval",
+    toolKey: "Bash",
+  });
+  return renderHook(
+    ({ open, enabled, finished }: { open: boolean; enabled: boolean; finished: boolean }) => {
+      const events = [ev(1, "run_started", {})];
+      if (finished) events.push(ev(2, "run_finished", {}));
+      const map = useAgentTree("o1", "c1", events, {}, { open, enabled, hasSubagents: false });
+      useTreeLookup("o1", "c1", nested ? [dispatched, wait] : [], enabled);
+      return map;
+    },
+    { wrapper, initialProps: { open: true, enabled: true, finished: false } },
+  );
+}
+
+it("reopens a childless map without accepting the previous opening's late running snapshot", async () => {
+  let release = () => {};
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  calls = stubApi({
+    [`GET ${TREE}`]: async () => {
+      const old = reads() === 1;
+      if (old) await held;
+      return json(200, { root: old ? ROOT : { ...ROOT, status: "completed", tokens: 72 } });
+    },
+  });
+  const { rerender, result } = mountRootMap();
+  await settle();
+  expect(reads()).toBe(1);
+  rerender({ open: false, enabled: true, finished: false });
+  rerender({ open: false, enabled: true, finished: true });
+  rerender({ open: true, enabled: true, finished: true });
+  release();
+  await settle();
+  await settle();
+  expect(reads()).toBe(2);
+  expect(result.current.root?.tokens).toBe(72);
+});
+
+it.each(["close", "revoke", "nested"] as const)(
+  "only retries an authorized tree read after %s",
+  async (reason) => {
+    calls = stubApi({
+      [`GET ${TREE}`]: () =>
+        reads() === 1
+          ? json(503, { error: { code: "upstream_unavailable" } })
+          : json(200, { root: ROOT }),
+    });
+    const { rerender } = mountRootMap(reason === "nested");
+    await settle();
+    expect(reads()).toBe(1);
+    rerender({ open: reason === "revoke", enabled: reason !== "revoke", finished: false });
+    await act(async () => await vi.advanceTimersByTimeAsync(2000));
+    expect(reads()).toBe(reason === "nested" ? 2 : 1);
+  },
+);

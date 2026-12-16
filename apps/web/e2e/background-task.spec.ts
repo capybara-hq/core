@@ -90,4 +90,39 @@ test("background Bash: the running task, its output, the finished notice and the
   expect(starts).toHaveLength(2);
   expect(starts[1]?.payload).toMatchObject({ trigger: "background_task" });
   expect(events.filter((e) => e.type === "user_message")).toHaveLength(1);
+
+  // A tasks-only map must preserve the finished-list return path when dismissed.
+  await page.setViewportSize({ width: 1280, height: 844 });
+  await page.evaluate(() => {
+    window.location.hash = "bg";
+  });
+  const finishedList = page.getByRole("complementary", { name: zh.background.finishedTitle });
+  await finishedList.getByRole("button", { name: DESCRIPTION, exact: true }).click();
+  const chip = page.locator('[data-part="agents-chip"]');
+  const map = page.locator('[data-part="agent-map-dialog"]');
+  const task = map.locator('[data-part="agent-task"]').filter({ hasText: DESCRIPTION });
+  await chip.click();
+  await expect(task).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(chip).toBeFocused();
+  await panel.getByRole("button", { name: designZh("panel.back"), exact: true }).click();
+  await expect(finishedList).toBeVisible();
+
+  // At medium width the task opens in a sheet. On a phone it is a pushed page.
+  for (const width of [768, 390]) {
+    const previous = width === 768 ? finishedList : panel;
+    await previous.getByRole("button", { name: designZh("overlay.close"), exact: true }).click();
+    await expect(previous).toBeHidden();
+    await page.setViewportSize({ width, height: 844 });
+    await chip.click();
+    await task.click();
+    await expect(map).toHaveCount(0);
+    const target = page.locator(width === 768 ? '[data-part="sheet"]' : '[data-part="pushed"]');
+    await expect(target.locator('[data-part="task-output"]')).toContainText("ready");
+    if (width === 768) {
+      await expect
+        .poll(() => target.evaluate((el) => el.contains(document.activeElement)))
+        .toBe(true);
+    }
+  }
 });

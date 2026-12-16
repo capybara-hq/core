@@ -1647,7 +1647,7 @@ States: `default`, `untitled`, `rename-menu`, `panel-active`, `overflow`, `long-
   - **Expanded** (841 and up): the tray with device and project in full; the control row is the one order of every composer (below), without the device picker.
   - **Medium** (600 to 840, by window width only; state `place-medium`): the tray as in expanded; the control row's mode button shows its icon and `chevron-down` only, as on every composer at medium (below); the project truncates first.
   - **Compact** (below 600; states `compact-place`, `compact-place-sheet`) and **touch** (a touch device at any width): no tray, the strip sits on the chip row above the pill (no ground, no padding); below 600 it is one picker, the **place chip** (`composer-place-chip`, styled as the settings chip: `touch.hit` high, pill radius, `float-ground`, 1px `float-line`, `muted`, padding 0 `space.3`) reading 「<device> / <project>」 (the device without a trailing 「设备」 and kept whole up to 8em, the project giving way first with an ellipsis) with `chevron-down` 12, named 「运行位置: <device> / <project>」 / "Where it runs: <device> / <project>". It opens the **place sheet** (`composer-place-sheet`, §6.59, titled 「运行位置」 / "Where it runs"): a `SheetGroup` per picker under its heading, 设备 / Device (the device picker's items as `SheetOptionList` radios, a disabled item with its reason tag, its badge, the device action as a dense ghost button under the group, the picker's note), then 项目 / Project (that device's projects; while it has none to offer, a disabled picker with no items, the heading stays and the picker's `notice` says why under it, such as the projects loading). The permission menu docks at the bottom wherever the touch form draws (`MOBILE_SIZE_QUERY`: compact, or a touch device at any width). Picking a device calls the device picker's `onPick` and keeps the sheet open (the project group follows the new device); picking a project calls the project picker's `onPick` and closes it. A tap, Space or Enter picks; the arrow keys move the focus between a group's options without picking. When neither picker can change (each locked, disabled or absent) the chip is static text with no chevron and no sheet, its tooltip 「<value>: <hint>; <hint>」 and the hints also its visually hidden text, so they are announced; a locked picker's warning (`locked.warning`, a project no longer there) keeps it a button: the chip shows the warning's `circle-alert` mark and label after the value and a tap calls the warning's `onInspect`; a locked group in the sheet is its value read-only with the hint. The chip sits on the chip row above the pill at its start, sharing it with the mode button and the settings chip at its end (the touch form above); the settings chip then reads `<model> · <effort>` (the strip holds the device), the model's name cut with an ellipsis first. An agent picker (no page passes one) takes a row of its own under the quick actions' row.
-- **Control row**, gap `space.1`, on the field's padding like every row (＋ in its bottom start corner, send in its bottom end corner), **one order whether or not the page passes `place`** (maintainer decision 2026-12-15, issue #2083): on the left ＋ (ghost `IconButton`, `plus`, "添加附件" / "Attach files"; it opens the ＋ menu, §6.16.30, when the page passes `attachOpen`: then `aria-haspopup="menu"` and `aria-expanded`; without it ＋ opens the file picker) · agent picker (only when passed) · device picker (only without `place`) · quick actions · agents chip · model picker (with the effort); then the flexible space; on the right the context meter · the mode button · send. The same order is the DOM order, so the focus follows it. The agent picker is optional (`pickers.agent`) and neither page passes it: the new conversation page's agents row chooses the agent (§5.4), and on a conversation the title bar's path names it (§6.16.1; maintainer decision U, 2026-11-07), so the control row repeats no agent label. The quick actions (`quickActions`, §6.16.27) are a ghost `zap` icon button, given only when the agent has some. The agents chip (`agents`, §6.16.29) is the agent map's entry, given once the conversation has a sub-agent (never on the new conversation page).
+- **Control row**, gap `space.1`, on the field's padding like every row (＋ in its bottom start corner, send in its bottom end corner), **one order whether or not the page passes `place`** (maintainer decision 2026-12-15, issue #2083): on the left ＋ (ghost `IconButton`, `plus`, "添加附件" / "Attach files"; it opens the ＋ menu, §6.16.30, when the page passes `attachOpen`: then `aria-haspopup="menu"` and `aria-expanded`; without it ＋ opens the file picker) · agent picker (only when passed) · device picker (only without `place`) · quick actions · agents chip · model picker (with the effort); then the flexible space; on the right the context meter · the mode button · send. The same order is the DOM order, so the focus follows it. The agent picker is optional (`pickers.agent`) and neither page passes it: the new conversation page's agents row chooses the agent (§5.4), and on a conversation the title bar's path names it (§6.16.1; maintainer decision U, 2026-11-07), so the control row repeats no agent label. The quick actions (`quickActions`, §6.16.27) are a ghost `zap` icon button, given only when the agent has some. The agents chip (`agents`, §6.16.29) is the agent map's entry, available to the owner of an internal root conversation, even before a first run.
   - **Classes**: **expanded** (841 and up) the row as listed, the mode button with its icon and label; **medium** (600 to 840 by window width, and `referenceForm="medium"`) the same row, the mode button its icon and `chevron-down` only, the label hidden, its tooltip naming the mode (「<mode>: <sentence>」); **touch** (`MOBILE_SIZE_QUERY`: compact whatever the pointer, or touch at any width; states `compact`, `compact-place`) the touch form above: the pickers fold into the settings chip, the mode becomes an icon button on the chip row, the meter moves into the pill and the quick actions with the agents chip go under it. A separate effort picker never shows in the row.
   - Pickers are ghost `default`-step buttons in `muted`: label + `chevron-down` 12, padding 0 `space.2`, opening a picker menu (§6.16.3) anchored to them (above, or below when the room above is short). When the row is short a picker's label gives way with an ellipsis, the whole value in its tooltip; the model picker's effort word (`picker-detail`) and a value of at most three characters (`data-short`) never give way, so one glyph is never cut in half (acceptance 2026-11-09); the icon buttons, the mode button and the agents chip keep their size (AC3 fix round 1).
   - **Settings chip** (the touch form, maintainer decision 2026-11-09; on the chip row since 2026-12-15): the device (without `place`), permission (without a mode button), model and effort pickers collapse into one **settings chip** (`ComposerOptions`, `composer-options`; the pickers stay in the DOM for 600 and up with a fine pointer, CSS shows one of the two): the chip row's pill chip reading `<model> · <effort> · <device>` with `chevron-down` 12, each part shortened (the model without a vendor path or a date / `latest` suffix, the device without a trailing 「设备」 / "device", the model then cut with an ellipsis, the effort never), the whole values in its name ("会话选项: …" / "Conversation options: …") and tooltip. It opens a **bottom sheet** (`composer-options-sheet`, §6.59: `panel` ground, a `line-strong` top border, radius `md` at the top, over a `scrim`; titled "会话选项" / "Conversation options") with one group per picker, 设备 / 权限 / 模型 / 思考程度 (Device / Permissions / Model / Effort), hairlines between them; under the mobile sizes the effort group is a `Segmented` of the efforts the model declares. The **model** is not a list there (maintainer decision 2026-11-23, many models made the sheet a long scroll): its group is one `SheetRow` in a `SheetGroup` (`options-model`: the `cpu` icon, the label 模型 / Model, the current model as the muted value, a `chevron-right`) that drills into the **model page** inside the same sheet (§6.59 "In-sheet drill-in"; titled 模型 / Model, its back named 「返回会话选项」 / "Back to conversation options"). The model page lists the picker's items as `SheetOptionList`s, one `SheetGroup` per provider under its heading (`SheetGroup heading`); with more than eight models (`LONG_PICKER_THRESHOLD`) a search field heads it (`options-model-search`, the menu filter's look, `touch.hit` high under the mobile sizes, sticky at the body's top; named and placeholder 「搜索模型」 / "Search models") that keeps the models whose name or provider name holds the text (case-insensitive), a search with no match the quiet line 「没有匹配的模型」 / "No matching models" in an always-mounted live region, and the current model and the agent's default (`PickerItem.pinned`, tagged 智能体默认) lead in a group of their own, 「当前与默认」 / "Current and default", moved out of their providers. A tap, Space or Enter picks the model and goes back to the options; ↑/↓ move between the models across the groups (and up into the field) without picking; Enter in the field picks the first match. The page's notice, action and note are the picker's. The page always opens on the options again. A group reuses its picker's props: the items as radios 40 high (provider labels, the checked item on the `selected` ground with a `check`, a disabled item with its reason tag), the note under them, a standing `notice` as one `small` `muted` line under the group's title on the rows' text column (for every pointer); a `locked` picker (a conversation's device) is its value read-only with the hint. Choosing calls the picker's `onPick` and keeps the sheet open; Esc, × or the scrim close it. An existing conversation's composer uses the same chip, its device read-only. The agent picker (no page passes it), the quick actions and the agents chip stay outside it.
@@ -3094,8 +3094,9 @@ Levels 1 and 2 are a dialog box (§1: what they hold draws its unboxed form); le
 pane, like `RightPanel`, so it renders exactly as in the main chat. Esc closes the tree and goes back one level
 from levels 2 and 3 (`onBack`); focus is trapped and returned, and when the view changes (another
 level or agent, `view`) it moves to the new head's back button, else its title.
-`AgentMapTree({ root, background, selectedId, onOpen })` is level 1:
+`AgentMapTree({ root, background, selectedId, onOpen, onOpenTask, unstarted })` is level 1:
 
+- Keep the root informational. Omit its status dot before its first run. Hide the count line and legend when there are no children.
 - **Count line** at the top of the body (prose `small`, `muted`, `space.2` above the list): "N 个智能体 · 点击查看详情" /
   "N agents · Click a node for details" ("1 agent"); N counts the sub-agents, every node but the
   root (the conversation itself): the same number as the composer's agents chip (§6.16.29; AC3
@@ -3149,7 +3150,8 @@ level or agent, `view`) it moves to the new head's back button, else its title.
   with the rows' dots) and one compact row per task (`row.dense`, padding 0
   `space.2`, no ground or border, `small`): the dot, a `Bash` tag
   (the picker-menu tag: `micro` `muted` on `selected`), the description with an ellipsis and the
-  duration in `faint`. None: nothing. A child's background tasks show only in its level 2.
+  duration in `faint`. With a selection handler each row is one button ending in a chevron.
+  It opens the existing task detail. A child’s background tasks show only in its level 2.
 - **Scroll region**: the list and the background tasks sit in one scroll region, a labelled region
   ("智能体树" / "Agent tree") the keyboard can focus (`tabindex="0"`, the focus ring inset), so a
   long list scrolls inside the dialog without a pointer. It scrolls vertically only.
@@ -3157,7 +3159,7 @@ level or agent, `view`) it moves to the new head's back button, else its title.
   the name, the model and the action ellipsize, the time and the tokens stay whole.
 
 `AgentDetail({ node, agentType, inBackground?, spawnedBy, latestText, task, background, toolCalls,
-onBack, onClose, onOpenParent, onOpenTranscript, onStop?, stopping?, now? })` is level 2, one agent's summary, live at
+onBack, onClose, onOpenParent, onOpenTranscript, onOpenTask?, onStop?, stopping?, now? })` is level 2, one agent's summary, live at
 the granularity of tool summaries. The dialog is 600 high (at most the window less 32), so it does
 not jump while the agent works; head, body and footer pad themselves (compact, as level 1):
 
@@ -3183,6 +3185,7 @@ not jump while the agent works; head, body and footer pad themselves (compact, a
   pulses), the tool name (500, at least 44 wide), its display summary (`muted`; the running one
   `ink`) with an ellipsis, and at the end in `faint` a range ("第 1–180 行") or the running call's
   clock. The section content starts under its title, `space.1` above the next section.
+- Selecting a task opens its detail and focuses the destination sheet when present. Dismissing the map returns focus to its opener and preserves the underlying Back destination.
 - **Footer** (padding `space.2` `space.4`, 1px `line-soft` above): "打开完整记录" / "Open transcript"
   and, while the agent runs (`onStop` given), "停止" / "Stop" (`danger`; stops its descendants too).
   The buttons share the row; a finished agent's "Open transcript" fills it.
@@ -3206,11 +3209,15 @@ transcript with neither (a finished agent whose context use is unknown) has no s
 dialog is 640 high.
 
 <!-- states: agent-map -->
-States: `tree`, `loading`, `failed`, `detail`, `finished`, `stopping`, `transcript`
+States: `tree`, `agents`, `child-task`, `empty`, `tasks`, `loading`, `failed`, `detail`, `finished`, `stopping`, `transcript`
 
 <!-- size-table: agent-map -->
 | Part | State | Property | Value |
 |---|---|---|---|
+| agent-map-dialog | agents | width | 754 |
+| agent-map-dialog | child-task | width | 754 |
+| agent-map-dialog | empty | width | 754 |
+| agent-map-dialog | tasks | width | 754 |
 | agent-map-dialog | tree | width | 754 |
 | agent-map-dialog | loading | width | 754 |
 | agent-map-dialog | tree | background-color | color.raised |
@@ -3290,49 +3297,38 @@ States: `tree`, `loading`, `failed`, `detail`, `finished`, `stopping`, `transcri
 
 #### 6.16.29 Agents chip
 
-`AgentsChip({ count, running, waiting?, onOpen })` is the agent map's entry (acceptance item AC3,
-maintainer ruling 2026-11-07, like Claude Code's "● 3 agents" chip). It sits in the composer's control
-row (`ComposerBox.agents`, §6.16.2) after the quick actions and before the model picker, whether or
-not the composer has the top strip; in the touch form it shares the row under the pill with the
-quick actions, after them (maintainer decision 2026-12-15, issue #2083). It replaces the title
-bar's agent map icon (§6.16.1).
+The owner of an internal root conversation opens the agent map with one ghost button
+(`AgentsChip`, AC3). Place it after quick actions and before the model picker. On touch
+screens keep it on the row below the composer pill. Omit it on new, external, child and
+non-owner views. See §6.16.28 for the dialog.
 
-- **Shown** once the conversation has a sub-agent (a root conversation whose log dispatched one);
-  never on the new conversation page or a sub-agent's own page (the tree is its root's). `count`
-  0: nothing, and nothing takes its place.
-- **Look**: a ghost picker (§6.16.2: `default`-step button, padding 0 `space.2`, `muted`, `hover`
-  ground and `ink` on hover), no chevron (it opens a dialog, not a menu): the label "N 个智能体" /
-  "N agents" ("1 agent") and nothing more, its number (`agents-chip-number`) in `ink` at weight 500
-  with tabular figures and its words `muted`, so the count is what reads first. A dot leads it
-  `space.2` before the label and carries the state (maintainer decision 2026-11-28, as Claude
-  Code's chip, green while any runs and grey once all are done): the agent map's status dot
-  (§6.16.28: 8, round) in `accent`, pulsing every `motion.pulse`, while a sub-agent is active
-  (running, queued included); else `warn` while one waits for a person; else `faint` (every
-  sub-agent settled; this dot is `aria-hidden`). The running and waiting counts are not drawn: the
-  accessible name says them, and the dot alone carries the color. It draws no box of its own
-  inside the composer (one box is enough, §1). (Maintainer, 2026-11-07: "稍微来点设计感".)
-- **Count**: N is every sub-agent of the conversation's tree, at every depth, at all times (the
-  root is not counted; the map's count line shows the same N, §6.16.28). The page reads the agent
-  tree with the conversation (the server prefetches it for the first paint) and again on every
-  sub-agent event of the root's log and on the progress of an agent the tree lacks; the stream's
-  progress and the log's waits count an agent at once. The dot says whether any runs; the running
-  count goes into the accessible name and the tooltip: "3 个智能体，1 个运行中" / "3 agents,
-  1 running", then "，N 个等待中" / ", N waiting" while some wait. A child of the conversation that
-  is active with nothing below it that counts is working itself (a stale tree never drops the
-  dot).
-- **Below 600** (state `narrow`): the dot and the count alone ("● 3"), without the label; the
-  full text stays its accessible name and tooltip, on the row under the pill after the quick
-  actions (the touch form, §6.16.2). The chip and the icon buttons keep their size.
+- Use the `agent` icon even before the first run. At zero show the icon alone.
+- Count all descendants as agents. Count only listed background tasks owned directly by the
+  root, including finished tasks. Hide each zero count. Keep the counts separate, for example
+  “3 agents · 2 tasks” or “3 个智能体 · 2 个任务”. A child’s tasks appear only on that child.
+- Use a default ghost picker with horizontal padding `space.2`, gap `space.2` and muted
+  text. Set the numbers in ink at weight 500 with tabular figures. Retain the status dot
+  when agents exist. Running takes precedence over waiting, then settled. Task status
+  belongs to the individual rows.
+- In compact layouts use the agent icon and the task list icon with their respective counts.
+  Keep the full localized name and tooltip beginning with “Agent map” or “智能体图”, including
+  counts and agent activity. Preserve all adjacent controls.
+- Opening the authorized map may fetch the tree. Neither the button nor task events alone
+  trigger tree reads. Preserve existing authorized agent prefetch.
 - **Open**: activating it (click, Enter, Space) opens the agent map at its root level (`#agents`;
-  `aria-haspopup="dialog"`); the map keeps its keyboard and Esc behaviour, and focus returns to the
-  chip when it closes. The sub-agent group's "智能体图" / "Agent map" link (§6.16.15) stays.
+  `aria-haspopup="dialog"`); the map keeps its keyboard and Esc behaviour, and direct dismissal restores
+  the chip when it opened the map. At either level, task selection focuses the destination sheet when present. The sub-agent group's "智能体图" / "Agent map" link (§6.16.15) stays.
 
 <!-- states: agents-chip -->
-States: `default`, `running`, `waiting`, `hover`, `narrow`
+States: `default`, `running`, `waiting`, `hover`, `narrow`, `compact-mixed`, `empty`, `tasks`, `mixed`
 
 <!-- size-table: agents-chip -->
 | Part | State | Property | Value |
 |---|---|---|---|
+| agents-chip | compact-mixed | height | control.default |
+| agents-chip | empty | height | control.default |
+| agents-chip | tasks | height | control.default |
+| agents-chip | mixed | height | control.default |
 | agents-chip | default | height | control.default |
 | agents-chip | default | padding-left | space.2 |
 | agents-chip | default | color | color.muted |

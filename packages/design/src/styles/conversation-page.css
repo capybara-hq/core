@@ -760,7 +760,7 @@ span.cb-title-btn {
   color: var(--cb-ink);
 }
 /* The agents chip (§6.16.29): a picker-styled ghost button whose status dot leads the label;
- * below 600 the dot (or the agent icon) and the count alone. */
+ * below 600 the icons distinguish the two counts without labels. */
 .cb-agents-chip.cb-btn .cb-btn-body {
   gap: var(--cb-space-2);
 }
@@ -1415,7 +1415,9 @@ span.cb-title-btn {
     display: none;
   }
   .cb-agents-chip-count {
-    display: inline;
+    display: inline-flex;
+    align-items: center;
+    gap: var(--cb-space-1);
   }
 }
 .cb-picker[data-locked="true"] {

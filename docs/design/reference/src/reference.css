@@ -3102,8 +3102,7 @@ textarea {
   gap: var(--cb-space-1);
   padding: 0 var(--cb-space-2);
 }
-/* The agents chip (§6.16.29): a picker whose status dot leads the label, space.2 before it;
- * on compact (below 600) the dot and the count alone. */
+/* Compact map controls use separate icons for agents and tasks. */
 .r-agents-chip {
   gap: var(--cb-space-2);
   flex: none;
@@ -3121,14 +3120,18 @@ textarea {
     display: none;
   }
   .r-agents-chip-count {
-    display: inline;
+    display: inline-flex;
+    align-items: center;
+    gap: var(--cb-space-1);
   }
 }
 .r-agents-chip[data-narrow] .r-agents-chip-label {
   display: none;
 }
 .r-agents-chip[data-narrow] .r-agents-chip-count {
-  display: inline;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--cb-space-1);
 }
 /* The model picker's effort word (§6.16.2): faint after the model's name. */
 .r-picker-detail {
@@ -5519,7 +5522,18 @@ textarea {
   display: flex;
   flex-direction: column;
 }
+/* Level two starts under the section title and leaves space before the next header (§6.16.28). */
+.r-amap-dialog[data-level="detail"] .r-amap-bg-list {
+  margin: 0;
+  padding: 0 0 var(--cb-space-1) var(--cb-space-5);
+}
 .r-amap-task {
+  width: 100%;
+  text-align: start;
+  color: inherit;
+  background: transparent;
+  border: 0;
+  cursor: pointer;
   display: flex;
   align-items: center;
   gap: var(--cb-space-2);
@@ -9426,7 +9440,9 @@ span.r-scal-daynum {
 .r-cpill > .r-pill-send {
   width: var(--cb-touch-float);
   height: var(--cb-touch-float);
-  margin: 0 calc(var(--cb-space-2) - 1px) calc((var(--cb-touch-composer) - var(--cb-touch-float)) / 2 - 1px) 0;
+  /* Keep the button concentric with the pill end (§6.16.2). */
+  --r-send-inset: calc((var(--cb-touch-composer) - var(--cb-touch-float)) / 2 - 1px);
+  margin: 0 var(--r-send-inset) var(--r-send-inset) 0;
   border-radius: var(--cb-radius-pill);
 }
 /* The place sheet (§6.59): a heading over each group, the options 40 high on the group's ground. */

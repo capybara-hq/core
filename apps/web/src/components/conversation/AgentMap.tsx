@@ -20,7 +20,6 @@ import type { ProviderModels } from "../../lib/agents";
 import {
   type AgentTreeNode,
   abortRun,
-  type BackgroundTaskView,
   type ConversationEvent,
   type ModelRef,
 } from "../../lib/conversations";
@@ -161,7 +160,6 @@ function agentTypes(root: AgentTreeNode): ReadonlyMap<string, string> {
   return m;
 }
 
-const NO_TASKS: AgentMapBackground[] = [];
 const NO_KEYS: readonly string[] = [];
 const NONE_STOPPING: ReadonlySet<string> = new Set();
 
@@ -177,7 +175,7 @@ export function AgentMap({
   target,
   root,
   failed,
-  tasks,
+  background,
   untitled,
   finishes,
   progress,
@@ -191,8 +189,8 @@ export function AgentMap({
   root: AgentTreeNode | undefined;
   /** The tree's read failed (and nothing is cached). */
   failed: boolean;
-  /** The background tasks of the conversation and its sub-agents (the root's are drawn). */
-  tasks: readonly BackgroundTaskView[] | undefined;
+  /** The same root tasks counted by the composer. */
+  background: AgentMapBackground[];
   /** The root's name while the conversation has no title. */
   untitled: string;
   /** How the root's own children's latest runs ended, by id (the stream's words). */
@@ -243,13 +241,6 @@ export function AgentMap({
   );
   const types = useMemo(() => (root ? agentTypes(root) : new Map<string, string>()), [root]);
   const names = useMemo(() => (nodes ? nodeNames(nodes) : new Map<string, string>()), [nodes]);
-  const background = useMemo(
-    () =>
-      tasks
-        ? tasks.filter((t) => t.subagentId === null).map((t) => taskItem(t, NONE_STOPPING))
-        : NO_TASKS,
-    [tasks],
-  );
   const close = (open: boolean) => {
     if (!open) onNavigate(null);
   };
@@ -288,7 +279,9 @@ export function AgentMap({
       {nodes ? (
         <AgentMapTree
           root={nodes}
+          unstarted={root?.status === "idle" && root.startedAt === null && root.finishedAt === null}
           background={background}
+          onOpenTask={(taskId) => onNavigate({ kind: "background", taskId })}
           // the root opens nothing and is never selected
           {...(target.id !== undefined && target.id !== nodes.id ? { selectedId: target.id } : {})}
           onOpen={(id) => onNavigate({ kind: "agents", id })}
@@ -621,6 +614,7 @@ function AgentLevel({
           ?.text ?? ""
       }
       background={background}
+      onOpenTask={(taskId) => onNavigate({ kind: "background", taskId })}
       toolCalls={toolCallRows(entries, (lines) => t("toolLines", lines))}
       onBack={() => onNavigate({ kind: "agents" })}
       onClose={close}

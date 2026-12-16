@@ -52,6 +52,7 @@ const GROUPS = [
       "queued-message",
       "subagent-group",
       "agent-map",
+      "agents-chip",
       "inline-card",
       "property-section",
       "right-panel",

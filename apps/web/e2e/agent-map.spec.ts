@@ -1,5 +1,13 @@
 import { expect, type Page, test } from "@playwright/test";
-import { createAgent, currentOrg, designZh, send, startChat, zh } from "./support/chat";
+import {
+  createAgent,
+  currentOrg,
+  designZh,
+  openConversation,
+  send,
+  startChat,
+  zh,
+} from "./support/chat";
 import { signIn } from "./support/sign-in";
 
 /**
@@ -27,6 +35,25 @@ const DISPATCH = `tools:${JSON.stringify([
   },
   { name: "Agent", input: { description: SLOW, prompt: `slow:500:${WORDS}` } },
 ])}`;
+
+test("the owner can inspect a new root before any dispatch", async ({ page }) => {
+  await signIn(page);
+  const orgId = await currentOrg(page);
+  const agentId = await createAgent(page, orgId, "Map before dispatch");
+  const conversationId = await openConversation(page, orgId, agentId);
+  const path = `/api/v1/orgs/${orgId}/conversations/${conversationId}/agent-tree`;
+  const response = page.waitForResponse((r) => new URL(r.url()).pathname === path);
+  await page.locator('[data-part="agents-chip"]').click();
+  const tree = await response;
+  expect(tree.status()).toBe(200);
+  expect(await tree.json()).toMatchObject({
+    root: { id: conversationId, startedAt: null, finishedAt: null, children: [] },
+  });
+  const map = dialog(page, designZh("agentMap.title"));
+  await expect(map.locator('[data-part="agent-node"]')).toHaveCount(1);
+  await expect(map.locator('[data-part="agent-dot"]')).toHaveCount(0);
+  await expect(map.locator('[data-part="agent-node"]')).not.toHaveRole("button");
+});
 
 test("agent map: open a child from its row, its transcript, back to the tree, stop the other", async ({
   page,

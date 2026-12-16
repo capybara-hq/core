@@ -48,6 +48,7 @@ const PAGES = [
   "subagent-group",
   // the agent map: tree, one agent's summary, its transcript
   "agent-map",
+  "agents-chip",
   "inline-card",
   "property-section",
   "right-panel",
