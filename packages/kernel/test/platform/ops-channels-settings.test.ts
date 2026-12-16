@@ -8,7 +8,6 @@ import {
   type TestContainer,
 } from "@capybara-hq/testing";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { DEFAULT_SANDBOX_ALLOW_HOSTS } from "../../src/config/schema.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { ApiTokenService } from "../../src/identity/api-tokens.js";
@@ -33,8 +32,7 @@ import {
   type TestKernel,
 } from "../helpers/runs.js";
 
-/** The default platform allowlist without pypi.org (what an exclusion of it leaves). */
-const WITHOUT_PYPI = DEFAULT_SANDBOX_ALLOW_HOSTS.filter((h) => h !== "pypi.org");
+const WITHOUT_PYPI = ["registry.npmjs.org"];
 
 /**
  * Task 10 of the Platform tool: channel connection and org settings operations against PG with
@@ -66,6 +64,7 @@ beforeAll(async () => {
       { pg: pgc.url, redis: rd.url },
       {
         extensions: [MODEL_FAKE, CHAN_MINI],
+        devices: { network: { mode: "allowlist", hosts: [...WITHOUT_PYPI, "pypi.org"] } },
         http: { port: 0, publicUrl: "https://cap.example" },
         auth: { cookieSecure: false },
       },

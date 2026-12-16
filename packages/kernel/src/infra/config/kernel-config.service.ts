@@ -8,6 +8,12 @@ import { configSourceKind } from "../../config/sources.js";
 import type { KernelLogger } from "../../log.js";
 import { KERNEL_CONFIG_INPUT, KERNEL_LOGGER } from "../tokens.js";
 
+const PERMISSION_CONFIG_PATHS = [
+  "devices.allowedProfiles",
+  "devices.network.mode",
+  "devices.network.hosts",
+];
+
 /**
  * Appliers of the hot-reloadable fields: the key is a dotted path marked `hot` in the schema. A
  * hot field without an applier here makes the service refuse to start, so "marked hot but never
@@ -63,11 +69,7 @@ const HOT_APPLIERS: Record<string, (k: { log: KernelLogger }, value: unknown) =>
   "sandbox.review.messageTokens": () => {},
   // The device sandbox settings reader reads these at every device use and settings read; a
   // change is published first (`PERMISSION_CONFIG_PATHS`).
-  "devices.outsideSandbox": () => {},
-  "devices.allowedProfiles": () => {},
-  "devices.projectReach.ceiling": () => {},
-  "devices.network.default": () => {},
-  "devices.network.ceiling": () => {},
+  ...Object.fromEntries(PERMISSION_CONFIG_PATHS.map((path) => [path, () => {}])),
   // The default device provider is read live at every default device creation and settings read.
   "devices.defaultProvider": () => {},
   // The devices service reads the personal limit at every create.
@@ -116,21 +118,18 @@ const HOT_APPLIERS: Record<string, (k: { log: KernelLogger }, value: unknown) =>
   "metrics.orgLabelMaxOrgs": () => {},
 };
 
-/**
- * The hot fields the permission configuration publication covers: a change to any of them is
- * published (fingerprint compare-and-set) before this replica applies it.
- */
-const PERMISSION_CONFIG_PATHS: readonly string[] = [
-  "devices.outsideSandbox",
-  "devices.allowedProfiles",
-  "devices.projectReach.ceiling",
-  "devices.network.default",
-  "devices.network.ceiling",
-];
-
-const HOT_PATHS = configFields(KernelConfigSchema)
-  .filter((f) => f.meta?.hot)
-  .map((f) => f.path);
+const fields = configFields(KernelConfigSchema);
+// Keep provenance with the applied values, without retaining an extra copy of environment secrets.
+function fieldSources(env: NodeJS.ProcessEnv) {
+  const overrides = envOverrides(env);
+  return {
+    kind: configSourceKind(env),
+    envPaths: new Set(
+      fields.filter((f) => getPath(overrides, f.path) !== undefined).map((f) => f.path),
+    ),
+  };
+}
+const HOT_PATHS = fields.filter((f) => f.meta?.hot).map((f) => f.path);
 
 const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -147,6 +146,7 @@ export type ConfigChangeListener = (next: KernelConfig, changed: string[]) => vo
 @Injectable()
 export class KernelConfigService {
   private current: KernelConfig;
+  private sources: ReturnType<typeof fieldSources>;
   private readonly env: NodeJS.ProcessEnv;
   private readonly listeners = new Set<ConfigChangeListener>();
   /** The fallbacks of the config in use: see {@link configFallbacks}. */
@@ -161,6 +161,7 @@ export class KernelConfigService {
     }
     this.current = input.config;
     this.env = input.env ?? process.env;
+    this.sources = fieldSources(this.env);
     log.setLevel(input.config.log.level);
     log.addSecrets(secretValues(KernelConfigSchema, input.config));
     this.fallbacks = this.takeFallbacks();
@@ -197,12 +198,11 @@ export class KernelConfigService {
    * Where the current value of a field without a schema default comes from: `env` when an
    * environment variable sets it, else the config source (`file` / `nacos`) when it is set at all;
    * undefined when nothing sets it (a layer below the startup config decides, e.g. the deployment
-   * settings for `devices.outsideSandbox`). Such fields are read-only in the admin console.
+   * settings for `devices.network.mode`). Such fields are read-only in the admin console.
    */
   fieldSource(path: string): "env" | "file" | "nacos" | undefined {
     if (getPath(this.current, path) === undefined) return undefined;
-    const fromEnv = getPath(envOverrides(this.env), path) !== undefined;
-    return fromEnv ? "env" : configSourceKind(this.env);
+    return this.sources.envPaths.has(path) ? "env" : this.sources.kind;
   }
 
   /** Subscribes to applied changes (hot fields only); returns the unsubscribe function. */
@@ -223,17 +223,23 @@ export class KernelConfigService {
   ): Promise<void> {
     const log = this.log;
     let next: KernelConfig;
+    const env = { ...this.env };
     try {
-      next = resolveConfig(raw, this.env, this.current);
+      next = resolveConfig(raw, env);
     } catch (e) {
       this.takeFallbacks();
       log.error("config reload rejected; keeping current config", { error: errMsg(e) });
       return;
     }
-    this.fallbacks = this.takeFallbacks();
+    const sources = fieldSources(env);
+    const fallbacks = this.takeFallbacks();
     log.addSecrets(secretValues(KernelConfigSchema, next));
     const changed = changedPaths(KernelConfigSchema, this.current, next);
-    if (changed.length === 0) return;
+    if (changed.length === 0) {
+      this.sources = sources;
+      this.fallbacks = fallbacks;
+      return;
+    }
     const hot = changed.filter((p) => HOT_PATHS.includes(p));
     const restart = changed.filter((p) => !HOT_PATHS.includes(p));
     const updated = structuredClone(this.current);
@@ -269,6 +275,8 @@ export class KernelConfigService {
       }
     }
     this.current = updated;
+    this.sources = sources;
+    this.fallbacks = fallbacks;
     if (applied.length > 0) {
       log.info("config reloaded", { applied });
       for (const l of [...this.listeners]) {

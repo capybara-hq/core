@@ -35,3 +35,19 @@ describe("envOverrides 冲突检测的边界", () => {
     ).toThrow(ConfigError);
   });
 });
+
+it("rejects overlapping parent JSON and normalized aliases in either order", () => {
+  for (const pair of [
+    [
+      ["CAPYBARA_DEVICES__NETWORK", '{"default":"open"}'],
+      ["CAPYBARA_DEVICES__NETWORK__MODE", "open"],
+    ],
+    [
+      ["CAPYBARA_DEVICES__NETWORK__MODE", "invalid"],
+      ["CAPYBARA_devices__network__mode", "open"],
+    ],
+  ]) {
+    expect(() => envOverrides(Object.fromEntries(pair))).toThrow(ConfigError);
+    expect(() => envOverrides(Object.fromEntries(pair.reverse()))).toThrow(ConfigError);
+  }
+});

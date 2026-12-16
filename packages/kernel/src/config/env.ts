@@ -64,16 +64,20 @@ function toPath(key: string): string[] {
  * 同时存在 `CAPYBARA_X`（标量）与 `CAPYBARA_X__Y`（嵌套）时抛 ConfigError。
  */
 export function envOverrides(env: NodeJS.ProcessEnv): Record<string, unknown> {
-  const entries: { key: string; path: string[]; raw: string }[] = [];
+  const entries: { key: string; path: string[]; value: unknown }[] = [];
   for (const [key, raw] of Object.entries(env)) {
     if (raw === undefined || !key.startsWith(PREFIX)) continue;
     if (IGNORED.some((p) => key.startsWith(p))) continue;
     const path = toPath(key);
     if (path.some((s) => s === "")) continue;
-    entries.push({ key, path, raw });
+    const value = parseValue(raw);
+    rejectRetiredPaths(value, path);
+    entries.push({ key, path, value });
   }
   for (const a of entries) {
     for (const b of entries) {
+      if (a !== b && a.path.length === b.path.length && a.path.every((s, i) => s === b.path[i]))
+        throw new ConfigError(`conflicting environment variables: ${a.key} and ${b.key}`);
       if (a.path.length < b.path.length && a.path.every((s, i) => s === b.path[i])) {
         throw new ConfigError(
           `conflicting environment variables: ${a.key} sets a scalar but ${b.key} sets a nested value under it`,
@@ -82,7 +86,7 @@ export function envOverrides(env: NodeJS.ProcessEnv): Record<string, unknown> {
     }
   }
   const out: Record<string, unknown> = {};
-  for (const { path, raw } of entries) {
+  for (const { path, value } of entries) {
     let node = out;
     for (const seg of path.slice(0, -1)) {
       const next = node[seg];
@@ -94,7 +98,40 @@ export function envOverrides(env: NodeJS.ProcessEnv): Record<string, unknown> {
         node = created;
       }
     }
-    node[path[path.length - 1] as string] = parseValue(raw);
+    node[path[path.length - 1] as string] = value;
   }
   return out;
+}
+
+// Check each variable before building the tree, including JSON-valued ancestors.
+const retiredPaths = [
+  "devices.network.default",
+  "devices.network.ceiling",
+  "devices.outsideSandbox",
+  "devices.projectReach.ceiling",
+  "devices.projectReach",
+  "sandbox.limits.egress",
+  "sandbox.limits.allowHosts",
+  "sandbox.limits.orgHosts",
+];
+export function rejectRetiredPaths(value: unknown, prefix: string[] = []): void {
+  for (const path of retiredPaths) {
+    const parts = path.split(".");
+    if (!parts.slice(0, prefix.length).every((part, i) => prefix[i] === part)) continue;
+    let node = value;
+    for (const part of parts.slice(prefix.length)) {
+      if (!node || typeof node !== "object" || !Object.hasOwn(node, part)) {
+        node = undefined;
+        break;
+      }
+      node = (node as Record<string, unknown>)[part];
+    }
+    if (node !== undefined) {
+      const hint =
+        path.startsWith("sandbox.limits.") || path.startsWith("devices.network.")
+          ? ". Review devices.network and org deviceNetwork before enabling public access."
+          : "";
+      throw new ConfigError(`retired config key ${path}${hint}`);
+    }
+  }
 }

@@ -11,24 +11,14 @@ import type { KernelLogger } from "../log.js";
 import {
   DeviceNetworkSettingSchema,
   invalidDeviceNetwork,
+  NetworkModeSchema,
+  PlatformNetworkHostsSchema,
 } from "../orgs/device-network-setting.js";
 import {
   type DeviceNetworkMode,
   type DeviceProjectReach,
-  type DeviceSandboxSettings,
   narrowerProjectReach,
 } from "./device-sandbox.js";
-
-/**
- * The platform's device sandbox settings (approval-only profiles design, "Settings model"): the
- * outside-sandbox ceiling (`devices.outsideSandbox`) and the sandbox network's default and ceiling
- * (`devices.network.default`, `devices.network.ceiling`). Each is both a startup config field and
- * a deployment setting ({@link DEVICES_OUTSIDE_SANDBOX_SETTING}, {@link DEVICES_NETWORK_SETTING}),
- * read live at every use: environment > config file / Nacos > the super admin's choice in the admin
- * console > {@link DEVICE_SANDBOX_DEFAULTS}. A field set in the startup config is read-only in the
- * admin console. An invalid stored value reads narrower with a warning (fail closed): `off`, and
- * the allowlist.
- */
 
 export { AllowedProfilesSchema };
 export const ProjectReachSchema = z.enum(["workspace", "paths", "machine"]);
@@ -51,13 +41,12 @@ export const DEVICES_OUTSIDE_SANDBOX_SETTING = "devicesOutsideSandbox";
 export const DEVICES_NETWORK_SETTING = "devicesNetwork";
 
 /** What a deployment with neither the startup config nor the stored choice says. */
-export const DEVICE_SANDBOX_DEFAULTS: DeviceSandboxSettings = {
+export const DEVICE_SANDBOX_DEFAULTS = {
   outsideSandbox: "allowed",
-  network: { default: "open", ceiling: "open" },
-};
+  network: { mode: "allowlist", hosts: [] as string[] },
+} as const;
 
 const Permission = z.enum(["allowed", "off"]);
-const Mode = z.enum(["open", "allowlist"]) satisfies z.ZodType<DeviceNetworkMode>;
 
 /** The stored outside-sandbox choice: `permission` absent follows the default. */
 export const DevicesOutsideSandboxStoredSchema = z
@@ -65,16 +54,18 @@ export const DevicesOutsideSandboxStoredSchema = z
   .strict();
 export type DevicesOutsideSandboxStored = z.infer<typeof DevicesOutsideSandboxStoredSchema>;
 
-/** The stored network choice: a field absent follows the default. */
-export const DevicesNetworkStoredSchema = z
-  .object({ default: Mode.optional(), ceiling: Mode.optional() })
-  .strict();
+/** A stored policy must contain both leaves, even when a configured winner masks one. */
+export const DevicesNetworkStoredSchema = z.strictObject({
+  mode: NetworkModeSchema,
+  hosts: PlatformNetworkHostsSchema,
+});
 export type DevicesNetworkStored = z.infer<typeof DevicesNetworkStoredSchema>;
 
 /** Both stored choices. */
 export interface StoredDeviceSandbox {
   outsideSandbox: DevicesOutsideSandboxStored;
-  network: DevicesNetworkStored;
+  /** Missing delegates to defaults. Null marks a corrupt stored policy. */
+  network: DevicesNetworkStored | null | undefined;
   allowedProfiles?: PermissionProfile[] | undefined;
   projectReach?: DeviceProjectReach | undefined;
 }
@@ -88,16 +79,10 @@ export const DEVICES_OUTSIDE_SANDBOX_PATCH = z
   .strict();
 export type DevicesOutsideSandboxPatch = z.infer<typeof DEVICES_OUTSIDE_SANDBOX_PATCH>;
 
-/**
- * A change of the stored network choice (`devicesNetwork`): each given field replaces the stored
- * one, null clears it (back to the default `open`); at least one field.
- */
-export const DEVICES_NETWORK_PATCH = z
-  .object({ default: Mode.nullable().optional(), ceiling: Mode.nullable().optional() })
-  .strict()
-  .refine((p) => p.default !== undefined || p.ceiling !== undefined, {
-    message: "give default, ceiling or both",
-  });
+export const DEVICES_NETWORK_PATCH = DevicesNetworkStoredSchema.partial().refine(
+  (p) => p.mode !== undefined || p.hosts !== undefined,
+  { message: "Give mode, hosts or both" },
+);
 export type DevicesNetworkPatch = z.infer<typeof DEVICES_NETWORK_PATCH>;
 
 /** Where an effective value comes from. */
@@ -110,11 +95,9 @@ export interface DevicesOutsideSandboxView {
   source: DeviceSandboxSource;
 }
 
-/** The admin console's view of the network: effective values (the default within the ceiling). */
-export interface DevicesNetworkView {
-  default: DeviceNetworkMode;
-  ceiling: DeviceNetworkMode;
-  sources: { default: DeviceSandboxSource; ceiling: DeviceSandboxSource };
+export interface DevicesNetworkView extends DevicesNetworkStored {
+  sources: { mode: DeviceSandboxSource; hosts: DeviceSandboxSource };
+  locked: { mode: boolean; hosts: boolean };
 }
 
 export interface AllowedProfilesView {
@@ -136,17 +119,13 @@ export interface DeviceSandboxSettingsView {
 
 /** The startup config's values and where each comes from (undefined: not set there). */
 export interface ConfiguredDeviceSandbox {
-  outsideSandbox?: OutsideSandboxPermission | undefined;
-  networkDefault?: DeviceNetworkMode | undefined;
-  networkCeiling?: DeviceNetworkMode | undefined;
+  networkMode?: DeviceNetworkMode | undefined;
+  networkHosts?: string[] | undefined;
   allowedProfiles?: PermissionProfile[] | undefined;
-  projectReach?: DeviceProjectReach | undefined;
   sources: {
-    outsideSandbox?: ConfigSource | undefined;
-    networkDefault?: ConfigSource | undefined;
-    networkCeiling?: ConfigSource | undefined;
+    networkMode?: ConfigSource | undefined;
+    networkHosts?: ConfigSource | undefined;
     allowedProfiles?: ConfigSource | undefined;
-    projectReach?: ConfigSource | undefined;
   };
 }
 
@@ -167,21 +146,17 @@ export function parseStoredDevicesOutsideSandbox(
   return { permission: "off" };
 }
 
-/**
- * Parses a stored network choice: missing -> `{}`; invalid -> the allowlist for both with a
- * warning, narrower, never wider.
- */
 export function parseStoredDevicesNetwork(
   value: unknown,
   log?: Pick<KernelLogger, "warn">,
-): DevicesNetworkStored {
-  if (value === undefined) return {};
+): StoredDeviceSandbox["network"] {
+  if (value === undefined) return undefined;
   const parsed = DevicesNetworkStoredSchema.safeParse(value);
   if (parsed.success) return parsed.data;
-  log?.warn("invalid deployment setting; it reads as the allowlist", {
+  log?.warn("Invalid deployment network policy, denying public access", {
     key: DEVICES_NETWORK_SETTING,
   });
-  return { default: "allowlist", ceiling: "allowlist" };
+  return null;
 }
 
 /** The stored outside-sandbox choice with `patch` applied (`permission: null` clears it). */
@@ -192,26 +167,17 @@ export function applyDevicesOutsideSandboxPatch(
   return patch.permission === null ? {} : { permission: patch.permission };
 }
 
-/** The stored network choice with `patch` applied (a null field clears it). */
 export function applyDevicesNetworkPatch(
-  stored: DevicesNetworkStored,
+  stored: StoredDeviceSandbox["network"],
   patch: DevicesNetworkPatch,
 ): DevicesNetworkStored {
-  const next: DevicesNetworkStored = { ...stored };
-  for (const field of ["default", "ceiling"] as const) {
-    const value = patch[field];
-    if (value === null) delete next[field];
-    else if (value !== undefined) next[field] = value;
-  }
-  return next;
+  return DevicesNetworkStoredSchema.parse({
+    ...(stored ?? DEVICE_SANDBOX_DEFAULTS.network),
+    ...patch,
+  });
 }
 
-/**
- * The effective settings and their sources, pure (the reader below adds the database read). The
- * startup config fields are optional with no schema default, so a defined value with a source
- * means the config sets it: it wins over the stored choice. The effective default never exceeds
- * the effective ceiling (the narrower of the two is shown and applied).
- */
+/** Resolve both network leaves from the same locked snapshot. */
 export function resolveDeviceSandboxSettings(
   configured: ConfiguredDeviceSandbox,
   stored: StoredDeviceSandbox,
@@ -228,55 +194,54 @@ export function resolveDeviceSandboxSettings(
         ? { value: fromDb, source: "db" }
         : { value: fallback, source: "default" };
   const outside = pick(
-    configured.outsideSandbox,
-    configured.sources.outsideSandbox,
+    undefined,
+    undefined,
     stored.outsideSandbox.permission,
     DEVICE_SANDBOX_DEFAULTS.outsideSandbox,
   );
-  const ceiling = pick(
-    configured.networkCeiling,
-    configured.sources.networkCeiling,
-    stored.network.ceiling,
-    DEVICE_SANDBOX_DEFAULTS.network.ceiling,
+  const defaults = DEVICE_SANDBOX_DEFAULTS.network;
+  const mode = pick(
+    configured.networkMode,
+    configured.sources.networkMode,
+    stored.network?.mode,
+    defaults.mode,
   );
-  const def = pick(
-    configured.networkDefault,
-    configured.sources.networkDefault,
-    stored.network.default,
-    DEVICE_SANDBOX_DEFAULTS.network.default,
+  const hosts = pick(
+    configured.networkHosts,
+    configured.sources.networkHosts,
+    stored.network?.hosts,
+    defaults.hosts,
   );
+  const corrupt = stored.network === null;
   const profiles = pick(
     configured.allowedProfiles,
     configured.sources.allowedProfiles,
     stored.allowedProfiles,
     [...DEFAULT_ALLOWED_PROFILES],
   );
-  const reach = pick<DeviceProjectReach>(
-    configured.projectReach,
-    configured.sources.projectReach,
-    stored.projectReach,
-    "machine",
-  );
+  const reach = pick<DeviceProjectReach>(undefined, undefined, stored.projectReach, "machine");
   return {
     allowedProfiles: profiles,
     projectReach: { ceiling: reach.value, source: { ceiling: reach.source } },
     outsideSandbox: { permission: outside.value, source: outside.source },
     network: {
-      default: ceiling.value === "allowlist" ? "allowlist" : def.value,
-      ceiling: ceiling.value,
-      sources: { default: def.source, ceiling: ceiling.source },
+      mode: corrupt ? defaults.mode : mode.value,
+      hosts: corrupt ? [] : [...hosts.value],
+      sources: corrupt ? { mode: "db", hosts: "db" } : { mode: mode.source, hosts: hosts.source },
+      locked: {
+        mode: configured.networkMode !== undefined,
+        hosts: configured.networkHosts !== undefined,
+      },
     },
   };
 }
 
 /** The plain settings of a view. */
-export const deviceSandboxSettingsOf = (
-  view: DeviceSandboxSettingsView,
-): DeviceSandboxSettings => ({
+export const deviceSandboxSettingsOf = (view: DeviceSandboxSettingsView) => ({
   outsideSandbox: view.outsideSandbox.permission,
   allowedProfiles: view.allowedProfiles.value,
   projectReach: view.projectReach.ceiling,
-  network: { default: view.network.default, ceiling: view.network.ceiling },
+  network: { mode: view.network.mode, hosts: view.network.hosts },
 });
 
 /** The startup config's values and sources. */
@@ -286,17 +251,13 @@ export function configuredDeviceSandbox(
   // optional chaining: partial config stubs (tests, the CLI) may leave the section out
   const d = config.get().devices as Partial<KernelConfig["devices"]> | undefined;
   return {
-    outsideSandbox: d?.outsideSandbox,
-    networkDefault: d?.network?.default,
-    networkCeiling: d?.network?.ceiling,
+    networkMode: d?.network?.mode,
+    networkHosts: d?.network?.hosts,
     allowedProfiles: d?.allowedProfiles,
-    projectReach: d?.projectReach?.ceiling,
     sources: {
-      outsideSandbox: config.fieldSource("devices.outsideSandbox"),
-      networkDefault: config.fieldSource("devices.network.default"),
-      networkCeiling: config.fieldSource("devices.network.ceiling"),
+      networkMode: config.fieldSource("devices.network.mode"),
+      networkHosts: config.fieldSource("devices.network.hosts"),
       allowedProfiles: config.fieldSource("devices.allowedProfiles"),
-      projectReach: config.fieldSource("devices.projectReach.ceiling"),
     },
   };
 }
@@ -367,25 +328,26 @@ export async function readDeviceSandboxSettings(
   db: KernelSchemaDb,
   config: Pick<KernelConfigService, "get" | "fieldSource">,
   log?: Pick<KernelLogger, "warn">,
-): Promise<DeviceSandboxSettings> {
+) {
   return deviceSandboxSettingsOf(await readDeviceSandboxSettingsView(db, config, log));
 }
-
-const asObject = (v: unknown): Record<string, unknown> =>
-  v !== null && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
 
 export const OrgDeviceSandboxStoredSchema = z.object({
   allowedProfiles: AllowedProfilesSchema.optional().catch(["request-approval"]),
   projectReach: ProjectReachSchema.optional().catch("workspace"),
   outsideSandbox: Permission.optional().catch("off"),
-  deviceNetwork: DeviceNetworkSettingSchema.catch(invalidDeviceNetwork)
-    .transform((network) => (Object.keys(network).length > 0 ? network : undefined))
+  deviceNetwork: DeviceNetworkSettingSchema.nullish()
+    .transform((v) => v ?? undefined)
+    .catch(invalidDeviceNetwork)
     .optional(),
 });
 
 /** Read the org's current choices. A missing choice follows the platform. */
 export function orgDeviceSandboxOf(raw: unknown): z.infer<typeof OrgDeviceSandboxStoredSchema> {
-  return OrgDeviceSandboxStoredSchema.parse(asObject(raw));
+  if (raw === undefined) return {};
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw))
+    return { deviceNetwork: invalidDeviceNetwork() };
+  return OrgDeviceSandboxStoredSchema.parse(raw);
 }
 
 export function effectiveAllowedProfiles(

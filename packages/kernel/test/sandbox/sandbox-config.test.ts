@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { KernelConfigSchema } from "../../src/config/schema.js";
-import { SANDBOX_LOCK_TTL_MS } from "../../src/sandbox/sandbox.service.js";
+import { SANDBOX_LOCK_TTL_MS, sandboxConfigWarnings } from "../../src/sandbox/sandbox.service.js";
 
 const base = {
   db: { url: "postgres://x" },
@@ -25,24 +25,11 @@ describe("配置 sandbox", () => {
       suspendAfterIdleMinutes: 10,
       destroyAfterInactiveDays: 7,
       maxRunningMinutes: 120,
-      egress: "allowlist",
-      allowHosts: [
-        "registry.npmjs.org",
-        "pypi.org",
-        "files.pythonhosted.org",
-        "github.com",
-        "codeload.github.com",
-        "raw.githubusercontent.com",
-        "objects.githubusercontent.com",
-        "release-assets.githubusercontent.com",
-      ],
-      orgHosts: "extend",
     });
-    // unset in the config: the deployment setting `devicesOutsideSandbox` decides (default: allowed)
-    expect(c.devices.outsideSandbox).toBeUndefined();
+    expect(c.devices.network).toEqual({});
   });
 
-  it("allowHosts 每项用 validateAllowHost 校验：IP、单段名、带协议 / 端口都拒绝", () => {
+  it("validates public host entries with the SDK", () => {
     for (const bad of [
       "10.0.0.1",
       "localhost",
@@ -52,25 +39,68 @@ describe("配置 sandbox", () => {
     ]) {
       const r = KernelConfigSchema.safeParse({
         ...base,
-        sandbox: { limits: { allowHosts: [bad] } },
+        devices: { network: { hosts: [bad] } },
       });
       expect(r.success, bad).toBe(false);
-      expect(JSON.stringify(r.error?.issues)).toContain("allowHosts");
+      expect(JSON.stringify(r.error?.issues)).toContain("hosts");
     }
     const ok = KernelConfigSchema.parse({
       ...base,
-      sandbox: { limits: { allowHosts: ["*.example.com"], egress: "none" } },
+      devices: { network: { hosts: ["*.example.com"] } },
     });
-    expect(ok.sandbox.limits.allowHosts).toEqual(["*.example.com"]);
-    expect(ok.sandbox.limits.egress).toBe("none");
+    expect(ok.devices.network.hosts).toEqual(["*.example.com"]);
   });
+});
 
-  it('egress takes only none / allowlist; "open" points to auto mode', () => {
+it("warns only for an explicitly open network and refusing providers", () => {
+  const cfg = KernelConfigSchema.parse(base);
+  const openConfig = { ...cfg, devices: { ...cfg.devices, network: { mode: "open" as const } } };
+  const refusing = {
+    ...openConfig,
+    extensionConfig: { "sandbox-docker": { refuseOpenNetwork: true } },
+  };
+  const [warning, ...rest] = sandboxConfigWarnings(refusing, ["sandbox-docker"]);
+  expect(rest).toEqual([]);
+  expect(warning?.level).toBe("warn");
+  expect(warning?.message).toContain('extensionConfig."sandbox-docker".refuseOpenNetwork');
+  expect(warning?.message).toContain("devices.network.mode");
+  for (const network of [{}, { mode: "allowlist" as const }])
     expect(
-      KernelConfigSchema.safeParse({ ...base, sandbox: { limits: { egress: "all" } } }).success,
-    ).toBe(false);
-    const open = KernelConfigSchema.safeParse({ ...base, sandbox: { limits: { egress: "open" } } });
-    expect(open.success).toBe(false);
-    expect(open.error?.issues[0]?.message).toMatch(/devices\.network.*deviceNetwork/);
-  });
+      sandboxConfigWarnings({ ...refusing, devices: { ...cfg.devices, network } }, [
+        "sandbox-docker",
+      ]),
+    ).toEqual([]);
+  // the provider does not refuse, or no provider
+  for (const refuseOpenNetwork of [false, undefined]) {
+    expect(
+      sandboxConfigWarnings(
+        { ...openConfig, extensionConfig: { "sandbox-docker": { refuseOpenNetwork } } },
+        ["sandbox-docker"],
+      ),
+    ).toEqual([]);
+  }
+  // the removed setting no longer means anything
+  expect(
+    sandboxConfigWarnings(
+      { ...openConfig, extensionConfig: { "sandbox-docker": { openEgress: "off" } } },
+      ["sandbox-docker"],
+    ),
+  ).toEqual([]);
+  expect(sandboxConfigWarnings(refusing)).toEqual([]);
+  // one line per loaded provider that refuses, none for one that does not
+  const two = sandboxConfigWarnings(
+    {
+      ...openConfig,
+      extensionConfig: {
+        "device-a": { refuseOpenNetwork: true },
+        "device-b": {},
+        "device-c": { refuseOpenNetwork: true },
+      },
+    },
+    ["device-a", "device-b", "device-c"],
+  );
+  expect(two.map((w) => w.message.slice(0, 30))).toEqual([
+    'extensionConfig."device-a".ref',
+    'extensionConfig."device-c".ref',
+  ]);
 });

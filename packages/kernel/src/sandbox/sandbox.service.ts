@@ -513,13 +513,7 @@ export const isInstance = (
  * Sandbox config problems to tell operators at startup (English log lines):
  * - `runtime.maxRunSeconds` below `sandbox.limits.maxCommandSeconds`: long commands are cut by the
  *   run time limit (Ruling M20);
- * - a loaded provider plugin refuses the open public network (`refuseOpenNetwork: true` in its
- *   startup config; one line per such provider) while an org can be on it: auto mode always is, and a sandbox-mode cloud device
- *   keeps its org's cloud network, open by default, so turning auto mode off does not avoid it
- *   (auto mode hardening spec K3). Only the kill switch (`sandbox.limits.egress: none`) does.
- * - `sandbox.limits.orgHosts: within` while the startup config does not turn auto mode off: the
- *   ceiling limits sandbox mode only, and auto mode (the default of every device) keeps the open
- *   network (org egress ceiling spec §D2). The admin console's runtime choice is not seen here.
+ * - a configured open network conflicts with a loaded provider that refuses it.
  * No run duration limit (`runtime.maxRunSeconds` 0, the default) cuts no command, so there is
  * nothing to tell.
  */
@@ -529,25 +523,14 @@ export function sandboxConfigWarnings(
   providerPlugins: readonly string[] = [],
 ): { level: "warn"; message: string }[] {
   const out: { level: "warn"; message: string }[] = [];
-  for (const providerPlugin of cfg.sandbox.limits.egress !== "none" ? providerPlugins : []) {
+  for (const providerPlugin of cfg.devices?.network?.mode === "open" ? providerPlugins : []) {
     const pc = cfg.extensionConfig[providerPlugin] as { refuseOpenNetwork?: unknown } | undefined;
     if (pc?.refuseOpenNetwork === true) {
       out.push({
         level: "warn",
-        message: `extensionConfig."${providerPlugin}".refuseOpenNetwork is true: the ${providerPlugin} plugin refuses cloud devices on the open public network, which every device uses whose network is open (devices.network.default, open by default, and an organization's deviceNetwork); set refuseOpenNetwork to false, or set devices.network.ceiling to allowlist`,
+        message: `extensionConfig."${providerPlugin}".refuseOpenNetwork conflicts with devices.network.mode open. Choose allowlist or use a provider that supports open public access.`,
       });
     }
-  }
-  if (
-    cfg.sandbox.limits.orgHosts === "within" &&
-    cfg.sandbox.limits.egress !== "none" &&
-    cfg.devices?.network?.ceiling !== "allowlist"
-  ) {
-    out.push({
-      level: "warn",
-      message:
-        "sandbox.limits.orgHosts is within but devices.network.ceiling is not allowlist: the platform allowlist limits the hosts of the allowlist only; devices on the open network (the default) still reach any public host. Set devices.network.ceiling to allowlist (or in the admin console) for a hard ceiling",
-    });
   }
   const run = cfg.runtime.maxRunSeconds;
   const cmd = cfg.sandbox.limits.maxCommandSeconds;
