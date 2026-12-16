@@ -11,15 +11,12 @@ import { asPlatform } from "../infra/database/org-scope.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
-import { type DeviceProjectReach, narrowerProjectReach } from "./device-sandbox.js";
 import {
   effectiveAllowedProfiles,
-  effectiveProjectReach,
   orgDeviceSandboxOf,
   readDeviceSandboxSettingsView,
 } from "./device-sandbox-settings.js";
 import { oweLoopbackRefreshes } from "./loopback-grant-records.js";
-import { coversHost } from "./modes.js";
 import { PermissionAuthorityEpochStore } from "./permission-authority-epochs.js";
 import { type AuthoritySubject, PermissionAuthorityLock } from "./permission-authority-lock.js";
 import { PermissionTransitions } from "./permission-transitions.js";
@@ -444,36 +441,6 @@ export class PermissionCeilingWrites {
     return new Set(rows.flatMap((r) => (r.device_id === null ? [] : [r.device_id])));
   }
 
-  /** Full access consent only grows where the org inherits the widened platform reach. */
-  @Transactional({ propagation: "mandatory" })
-  async invalidateProjectReachWideningLocked(
-    before: DeviceProjectReach,
-    after: DeviceProjectReach,
-    platformProfiles?: readonly PermissionProfile[],
-  ): Promise<void> {
-    if (narrowerProjectReach(before, after) === after) return;
-    this.locks.assertHeld("platform", "platform", true);
-    // org-filter: deployment-wide: the platform reach ceiling applies to devices of every org.
-    await asPlatform("invalidate consent for wider project reach", async () => {
-      const rows = await this.db
-        .selectFrom("devices as d")
-        .innerJoin("orgs as o", "o.id", "d.org_id")
-        .select(["d.id", "o.settings"])
-        .where("o.deleted_at", "is", null)
-        .where("d.deleted_at", "is", null)
-        .execute();
-      await this.invalidateDeviceConsentUnderPlatform(
-        rows
-          .filter(({ settings }) => {
-            const reach = orgDeviceSandboxOf(settings).projectReach;
-            return effectiveProjectReach(before, reach) !== effectiveProjectReach(after, reach);
-          })
-          .map(({ id }) => id),
-        platformProfiles,
-      );
-    });
-  }
-
   /** Selected profiles removed by an org or platform ceiling reset before the writer commits. */
   @Transactional({ propagation: "mandatory" })
   async reconcileAllowedProfilesLocked(
@@ -598,63 +565,4 @@ export class PermissionCeilingWrites {
     );
     return profiles.includes("approve-for-me") ? "approve-for-me" : "request-approval";
   }
-}
-/**
- * The narrowings a ceiling write publishes (approval-only profiles design, "Ceiling writes"), each
- * bumping its epoch and revoking, in the same transaction, the admitted or started work it takes:
- * - `outside-sandbox-off`: escalated work ({@link needsFullCeiling});
- * - `network-allowlist`: work on the open public network ({@link needsOpenNetwork});
- * - `hosts-removed`: allowlist work naming a host the new list no longer covers (the writer's own
- *   host check, which keeps hosts an independent grant still holds).
- * Widening any of them resets Full consent instead (`invalidateFullConsent`); a profile change
- * alone never revokes started work.
- */
-export type CeilingNarrowing = "outside-sandbox-off" | "network-allowlist" | "hosts-removed";
-
-/** Work on the open public network: what a network ceiling narrowed to `allowlist` takes away. */
-export const needsOpenNetwork = (scope: OperationRules): boolean =>
-  scope.writeRoots === "instance" && scope.publicNetwork === "open";
-
-/** Running outside the sandbox: an escalated call (`outside-sandbox-off` takes it). */
-export const requiresFullExecution = (scope: OperationRules): boolean =>
-  scope.outsideSandbox === true;
-/** Owner calls follow the machine's consent. Deployment ceilings apply only to instance rules. */
-export const needsFullCeiling = (scope: OperationRules): boolean =>
-  scope.writeRoots === "instance" && requiresFullExecution(scope);
-
-/**
- * Whether an allowlist execution names a host the new ceilings no longer allow (`hosts-removed`):
- * a host neither in the org's effective hosts nor held by an independent run or task grant the new
- * per-call ceiling still allows (`grantable`). Native methods and other networks reach no host.
- */
-export function hostsNarrowed(
-  scope: OperationRules,
-  row: Pick<Selectable<SandboxOperationIntentsTable>, "method" | "granted_hosts">,
-  orgHosts: readonly string[],
-  grantable: (host: string) => boolean,
-): boolean {
-  if ((row.method !== "exec" && row.method !== "background") || scope.publicNetwork === "open")
-    return false;
-  return scope.publicNetwork.allowlist.some(
-    (host) =>
-      !orgHosts.some((pattern) => coversHost(pattern.toLowerCase(), host.toLowerCase())) &&
-      !(row.granted_hosts.includes(host) && grantable(host)),
-  );
-}
-
-/**
- * Whether a project reach setting narrowed to `next` takes this admitted work: every scope of a
- * device without an owner (no scope records the reach it ran under, so each one counts as admitted
- * at `machine`), never work on a device with an owner, which no platform or org setting reaches
- * (device model simplification design, §5.2): an operation carrying `rules`, or an owner browse,
- * whose intent binds no org epoch (`authorityVectorFor`; every other intent binds its org's).
- */
-export function reachNarrowed(
-  scope: OperationRules,
-  row: Pick<Selectable<SandboxOperationIntentsTable>, "epochs">,
-  next: DeviceProjectReach,
-): boolean {
-  if (scope.writeRoots !== "instance") return false;
-  if (row.epochs.org === null) return false;
-  return next !== "machine";
 }

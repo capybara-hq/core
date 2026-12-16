@@ -52,21 +52,18 @@ import {
   readPlatformRetention,
   resolveRetention,
 } from "../retention/policy.js";
-import { narrowerProjectReach } from "../sandbox/device-sandbox.js";
 import {
   AllowedProfilesSchema,
   type DeviceSandboxSettingsView,
   type DevicesNetworkView,
   effectiveAllowedProfiles,
-  effectiveProjectReach,
   OrgDeviceSandboxStoredSchema,
   orgDeviceSandboxOf,
-  ProjectReachSchema,
   readDeviceSandboxSettingsView,
 } from "../sandbox/device-sandbox-settings.js";
 import { PermissionAuthorityModule } from "../sandbox/permission-authority.module.js";
 import { PermissionAuthorityLock } from "../sandbox/permission-authority-lock.js";
-import { PermissionCeilingWrites, reachNarrowed } from "../sandbox/permission-ceiling-writes.js";
+import { PermissionCeilingWrites } from "../sandbox/permission-ceiling-writes.js";
 import { PermissionConfigPublication } from "../sandbox/permission-config-publication.js";
 import { resolvePublicNetwork, within } from "../sandbox/public-network.js";
 import {
@@ -266,7 +263,6 @@ export const OrgSettingsSchema = z.object({
   /** Absent = `allow`; an invalid stored value reads as `ask` (narrower, never wider). */
   platformTool: z.enum(["on", "read-only", "off"]).default("on").catch("on"),
   allowedProfiles: OrgDeviceSandboxStoredSchema.shape.allowedProfiles,
-  projectReach: OrgDeviceSandboxStoredSchema.shape.projectReach,
   /** The org's device sandbox network; absent follows the platform. */
   deviceNetwork: OrgDeviceSandboxStoredSchema.shape.deviceNetwork,
   /** The org's default device provider; absent follows the platform. */
@@ -317,7 +313,6 @@ export const OrgSettingsSchema = z.object({
 
 export const OrgSecurityCeilingsPatchSchema = z.object({
   allowedProfiles: AllowedProfilesSchema.nullable().optional(),
-  projectReach: ProjectReachSchema.nullable().optional(),
 });
 export type OrgSecurityCeilingsPatch = z.infer<typeof OrgSecurityCeilingsPatchSchema>;
 
@@ -430,7 +425,6 @@ export interface OrgEffectiveNetwork {
 /** The deployment defaults the settings page shows for "follow the platform" (`GET` returns them). */
 export interface OrgSettingsDeployment {
   allowedProfiles: DeviceSandboxSettingsView["allowedProfiles"];
-  projectReach: DeviceSandboxSettingsView["projectReach"];
   deviceNetwork: DevicesNetworkView;
   /** The platform's effective attribution defaults for agent-created commits and pull requests. */
   attribution: PlatformAttribution;
@@ -648,7 +642,6 @@ export class OrgSettingsService {
     ]);
     return {
       allowedProfiles: deviceSandbox.allowedProfiles,
-      projectReach: deviceSandbox.projectReach,
       deviceNetwork: deviceSandbox.network,
       attribution,
       modelBudgets,
@@ -664,6 +657,15 @@ export class OrgSettingsService {
   }
 
   async securityCeilings(orgId: string) {
+    return withOrderedLocks(
+      () => this.authority.acquire({ orgId }, { kind: "admit" }),
+      () => this.securityCeilingsLocked(orgId),
+    );
+  }
+
+  @Transactional()
+  private async securityCeilingsLocked(orgId: string) {
+    await this.publication.assertCurrent();
     const [settings, platform] = await Promise.all([
       this.get(orgId),
       readDeviceSandboxSettingsView(this.db.db, this.config, this.log),
@@ -678,18 +680,6 @@ export class OrgSettingsService {
         ),
         source: platform.allowedProfiles.source,
       },
-      projectReach: {
-        configured: settings.projectReach ?? null,
-        platform: platform.projectReach.ceiling,
-        effective: effectiveProjectReach(platform.projectReach.ceiling, settings.projectReach),
-        source: platform.projectReach.source.ceiling,
-        limitingLayer:
-          settings.projectReach !== undefined &&
-          narrowerProjectReach(platform.projectReach.ceiling, settings.projectReach) !==
-            platform.projectReach.ceiling
-            ? ("org" as const)
-            : ("platform" as const),
-      },
     };
   }
 
@@ -702,17 +692,11 @@ export class OrgSettingsService {
     onlyNarrows: boolean,
     auditDetail: Record<string, unknown> | undefined,
   ): Promise<void> {
-    if (patch.allowedProfiles === undefined && patch.projectReach === undefined) return;
-    const before = await this.securityCeilings(orgId);
+    if (patch.allowedProfiles === undefined) return;
+    const before = await this.securityCeilingsLocked(orgId);
     const nextProfiles = patch.allowedProfiles ?? before.allowedProfiles.platform;
-    const nextReach = patch.projectReach ?? before.projectReach.platform;
     if (
-      patch.allowedProfiles?.some(
-        (profile) => !before.allowedProfiles.platform.includes(profile),
-      ) ||
-      (patch.projectReach != null &&
-        narrowerProjectReach(patch.projectReach, before.projectReach.platform) !==
-          patch.projectReach)
+      patch.allowedProfiles?.some((profile) => !before.allowedProfiles.platform.includes(profile))
     )
       throw new ApiError(
         "org.security_ceiling_not_allowed",
@@ -720,35 +704,26 @@ export class OrgSettingsService {
       );
     if (
       onlyNarrows &&
-      ((patch.allowedProfiles !== undefined &&
-        nextProfiles.some((profile) => !before.allowedProfiles.effective.includes(profile))) ||
-        (patch.projectReach !== undefined &&
-          narrowerProjectReach(nextReach, before.projectReach.effective) !== nextReach))
+      nextProfiles.some((profile) => !before.allowedProfiles.effective.includes(profile))
     )
       throw new ApiError(
         "org.security_widening_not_allowed",
         "Open /settings/security on the web to widen the organization security settings",
       );
-    await this.updateIn(orgId, patch, actor, token, auditDetail, undefined);
-    if (patch.allowedProfiles !== undefined)
-      await this.ceilings.reconcileAllowedProfilesLocked(
-        { orgId },
-        "org",
-        before.allowedProfiles.effective,
-        nextProfiles,
-      );
-    const previousReach = before.projectReach.effective;
-    const reachChanged = patch.projectReach !== undefined && nextReach !== previousReach;
-    const reachTightened = narrowerProjectReach(previousReach, nextReach) !== previousReach;
-    if (reachChanged) {
-      await this.ceilings.publishLocked(
-        { orgId },
-        "org",
-        (scope, row) => reachTightened && reachNarrowed(scope, row, nextReach),
-        !reachTightened,
-        reachTightened,
-      );
-    }
+    await this.updateIn(
+      orgId,
+      { allowedProfiles: patch.allowedProfiles },
+      actor,
+      token,
+      auditDetail,
+      undefined,
+    );
+    await this.ceilings.reconcileAllowedProfilesLocked(
+      { orgId },
+      "org",
+      before.allowedProfiles.effective,
+      nextProfiles,
+    );
   }
 
   /** Whether prompt suggestions run for the org now: one read of the platform and of the org. */
@@ -1043,7 +1018,6 @@ export class OrgSettingsService {
     if (after.memberRunConcurrency === undefined) delete after.memberRunConcurrency;
     if (after.modelBudgets === undefined) delete after.modelBudgets;
     if (after.allowedProfiles === undefined) delete after.allowedProfiles;
-    if (after.projectReach === undefined) delete after.projectReach;
     if (after.deviceNetwork === undefined) delete after.deviceNetwork;
     if (after.deviceDefaultProvider === undefined) delete after.deviceDefaultProvider;
     if (after.wakeOnBackgroundTask === undefined) delete after.wakeOnBackgroundTask;
