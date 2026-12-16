@@ -151,6 +151,31 @@ it("leaves a fresh install unpublished on replay", async () => {
   expect(await choices()).toEqual([]);
 });
 
+it("allows ordinary data without a publication or any device authority", async () => {
+  await client.query(`
+    INSERT INTO orgs(id,slug,name,settings) VALUES ('plain','plain','Plain','{"locale":"en"}');
+    INSERT INTO accounts(id,display_name) VALUES ('member','Member');
+    INSERT INTO conversations(id,org_id,account_id,kind,external)
+      VALUES ('chat','plain','member','external','{}');
+    INSERT INTO deployment_settings(key,value) VALUES ('unrelated','{"preserve":true}');
+  `);
+  const snapshot = async () => ({
+    orgs: await settings(),
+    conversations: await rows("SELECT * FROM conversations ORDER BY id"),
+    deployment: await rows("SELECT * FROM deployment_settings ORDER BY key"),
+  });
+  const before = await snapshot();
+  expect(before.conversations).toMatchObject([
+    { permission_profile: "approve-for-me", permission_consent: null },
+  ]);
+  await apply();
+  await apply();
+  expect(await snapshot()).toEqual(before);
+  expect(await active()).toEqual([]);
+  expect(await stage()).toEqual([]);
+  expect(await columns()).toEqual([]);
+});
+
 it.each([...Object.values(activeV4), conversions[0].baseline, conversions[2].baseline])(
   "preserves later PG choices on v4 replay ($hash)",
   async ({ bytes, hash }) => {
