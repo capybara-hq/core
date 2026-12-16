@@ -281,7 +281,8 @@ function collect(
       r.ms > end
     )
       state.complete = false;
-    if (r.producer === "client" && r.kind !== "footer" && state.complete) clientPrefix = r.seq;
+    if (r.producer === "client" && r.kind !== "footer" && state.complete)
+      clientPrefix = rows.length + 1;
     state.seq = r.seq;
     state.ms = r.ms;
     if (r.kind === "footer") {
@@ -481,7 +482,18 @@ function same(a: Binding, b: Binding, allowRetry = false) {
     (allowRetry || a.attempt === b.attempt)
   );
 }
-function indexRows(rows: RecordV1[], offers: Offer[], invalid: Set<string>) {
+function isStreamInput(row: RecordV1) {
+  return (
+    row.producer === "client" &&
+    row.kind !== "footer" &&
+    row.kind !== "cancel" &&
+    row.kind !== "cancel-ack"
+  );
+}
+function indexRows(rows: RecordV1[], offers: Offer[], invalid: Set<string>, clientPrefix: number) {
+  // Physical membership is fixed at ingestion. A later duplicate sequence
+  // must never move a row across the first coverage defect.
+  const prefixLengths = new Map<string, number>();
   const conversations = new Map(offers.map((o) => [o.conversation, [] as RecordV1[]]));
   const transport = transportEvidence(rows);
   if (transport.error) invalid.add("transport");
@@ -494,7 +506,7 @@ function indexRows(rows: RecordV1[], offers: Offer[], invalid: Set<string>) {
     disputedJobs = new Set<string>();
   const runs = new Set<string>(),
     jobs = new Set<string>();
-  for (const r of rows) {
+  for (const [index, r] of rows.entries()) {
     if (r.kind === "footer") continue;
     if ("conversation" in r) {
       const bucket = conversations.get(r.conversation);
@@ -514,6 +526,8 @@ function indexRows(rows: RecordV1[], offers: Offer[], invalid: Set<string>) {
           jobs.add(r.job);
         }
       }
+      if (index < clientPrefix && isStreamInput(r))
+        prefixLengths.set(r.conversation, (prefixLengths.get(r.conversation) ?? 0) + 1);
       bucket?.push(r);
     }
   }
@@ -535,11 +549,19 @@ function indexRows(rows: RecordV1[], offers: Offer[], invalid: Set<string>) {
   }
   if (disputedRuns.size || disputedJobs.size) invalid.add("identity");
   const undisputed = (r: Binding) => !disputedRuns.has(r.run) && !disputedJobs.has(r.job);
-  return { conversations, socket, used, sockets, undisputed, observed: transport.peak };
+  return {
+    conversations,
+    prefixLengths,
+    socket,
+    used,
+    sockets,
+    undisputed,
+    observed: transport.peak,
+  };
 }
 
-// Both checks consume records in order. A later parse failure cannot undo
-// an earlier verified admission. Search only on the exceptional path.
+// Recover the longest validated prefix only on the exceptional path.
+// A complete SSE frame is a unit of proof even inside a larger byte row.
 function readPrefix(first: Offer, input: RecordV1[]) {
   function read(rows: RecordV1[]) {
     const origins = inspectFrames(rows, first, rows === input);
@@ -548,43 +570,63 @@ function readPrefix(first: Offer, input: RecordV1[]) {
   try {
     return { ...read(input), damaged: false };
   } catch {
-    let good = 0,
-      bad = input.length,
-      state = read([]);
-    while (good + 1 < bad) {
-      const n = Math.floor((good + bad) / 2);
-      try {
-        state = read(input.slice(0, n));
-        good = n;
-      } catch {
-        bad = n;
+    let state = read([]);
+    function recover(count: number, candidate: (n: number) => RecordV1[]) {
+      let good = 0,
+        bad = count + 1;
+      while (good + 1 < bad) {
+        const n = Math.floor((good + bad) / 2);
+        try {
+          state = read(candidate(n));
+          good = n;
+        } catch {
+          bad = n;
+        }
+      }
+      return good;
+    }
+    const index = recover(input.length - 1, (n) => input.slice(0, n));
+    const row = input[index];
+    if (row?.kind === "stream-bytes") {
+      const bytes = Buffer.from(row.base64, "base64");
+      if (bytes.toString("base64") === row.base64) {
+        // Include a delimiter completed by a leading LF or CRLF when the
+        // preceding fragment already contains the first line ending.
+        const ends: number[] = [];
+        for (let i = 0; i < bytes.length - 1; i++) {
+          if (bytes[i] !== 10) continue;
+          const prev = bytes[i - 1] === 13 ? i - 2 : i - 1;
+          if (prev < 0 || bytes[prev] === 10) ends.push(i + 1);
+        }
+        recover(ends.length, (n) => [
+          ...input.slice(0, index),
+          { ...row, base64: bytes.subarray(0, ends[n - 1]).toString("base64") },
+        ]);
       }
     }
     return { ...state, damaged: true };
   }
 }
 
-// Check only the contiguous durable prefix. A replay has no new sequence
-// and an out-of-order receipt cannot advance the run lifecycle.
+// Missing IDs may hide prerequisites, but can never reverse two observed
+// stages. Only the stream reducer applies events and grants consumption.
 function invalidLifecycles(state: ReturnType<typeof reconcileStream>) {
-  const stages = new Map<string, "called" | "answered" | "ended">();
+  const stages = new Map<string, { stage: number; holes: number }>();
   const invalid = new Set<string>();
-  for (let seq = 1; seq <= state.cursor; seq++) {
-    const event = state.seen.get(seq);
-    if (!event || typeof event.runId !== "string") continue;
-    const run = event.runId,
-      stage = stages.get(run);
-    if (event.type === "model_call") {
-      if (stage !== undefined) invalid.add(run);
-      stages.set(run, "called");
-    } else if (event.type === "assistant_message") {
-      if (stage !== "called") invalid.add(run);
-      stages.set(run, "answered");
-    } else {
-      if (stage === "ended" || (event.type === "run_finished" && stage !== "answered"))
-        invalid.add(run);
-      stages.set(run, "ended");
-    }
+  let previous = 0,
+    holes = 0;
+  for (const [seq, event] of [...state.seen].sort(([a], [b]) => a - b)) {
+    holes += seq - previous - 1;
+    previous = seq;
+    if (typeof event.runId !== "string") continue;
+    const run = event.runId;
+    const prior = stages.get(run) ?? { stage: 0, holes: 0 };
+    const stage = event.type === "model_call" ? 1 : event.type === "assistant_message" ? 2 : 3;
+    const failure = event.type === "run_failed" || event.type === "run_aborted";
+    // A successful step needs a call and an answer. An abort may skip either.
+    const missingStages = stage - prior.stage - 1;
+    if (stage <= prior.stage || (!failure && missingStages > holes - prior.holes)) invalid.add(run);
+    stages.set(run, { stage, holes });
   }
   return invalid;
 }
@@ -599,10 +641,11 @@ function chat(
   stops: Set<string>,
 ) {
   const runs = new Set<string>();
-  const { conversations, socket, used, sockets, observed, undisputed } = indexRows(
+  const { conversations, prefixLengths, socket, used, sockets, observed, undisputed } = indexRows(
     rows,
     offers,
     invalid,
+    clientPrefix,
   );
   const opens: (number | null)[] = [],
     sends: (number | null)[] = [],
@@ -616,9 +659,7 @@ function chat(
   for (const first of offers) {
     if (first.turn !== 1) continue;
     const group = conversations.get(first.conversation) ?? [];
-    const input = group.filter(
-      (r) => r.producer === "client" && r.kind !== "cancel" && r.kind !== "cancel-ack",
-    );
+    const input = group.filter(isStreamInput);
     const { state, damaged, origins } = readPrefix(first, input);
     if (damaged) invalid.add("wire");
     const badRuns = invalidLifecycles(state);
@@ -659,7 +700,9 @@ function chat(
     // The reducer renumbers each conversation. Restore the global observation
     // boundary before judging a missing unlock or a missing dispatch.
     const coverageKnown = complete("client") && !damaged;
-    const prefix = coverageKnown ? input : input.filter((r) => r.seq <= clientPrefix);
+    const prefix = coverageKnown
+      ? input
+      : input.slice(0, prefixLengths.get(first.conversation) ?? 0);
     const proven =
       prefix.length === input.length
         ? rawGate
@@ -1121,18 +1164,24 @@ export function summarize(m: Manifest, records: Iterable<RecordV1 | null>) {
   if ((scheduled.percent ?? 0) > 1) stops.add("scheduled");
   if ((foreground.percent ?? 0) > 1) stops.add("chat");
   const depth = rows.filter((r) => r.kind === "depth");
-  const samples = new Map(depth.map((r) => [r.ms, r.outstanding]));
-  if (samples.size !== depth.length) invalid.add("depth");
+  // Keep every observation. Repetition is invalid and disagreement
+  // withholds only the decisions that depend on this timestamp.
+  const samples = new Map<number, number | null>();
+  for (const { ms, outstanding } of depth) {
+    const prior = samples.get(ms);
+    if (prior !== undefined) invalid.add("depth");
+    samples.set(ms, prior === undefined || prior === outstanding ? outstanding : null);
+  }
   let growth = 0;
   for (let t = 0; t <= p.last + 120000; t += 30000) {
     const n = samples.get(t),
       prev = samples.get(t - 30000);
     if (n === undefined) invalid.add("depth");
-    growth = n !== undefined && prev !== undefined && n - prev >= 5 ? growth + 1 : 0;
+    growth = n != null && prev != null && n - prev >= 5 ? growth + 1 : 0;
     if (growth >= 3) stops.add("growth");
   }
   const drain = samples.get(p.last + 120000);
-  if (drain === undefined) invalid.add("drain");
+  if (drain == null) invalid.add("drain");
   else if (drain) stops.add("backlog");
   const cohorts =
     "rate" in m

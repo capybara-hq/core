@@ -85,12 +85,16 @@ export function transportEvidence(records: RecordV1[]) {
   const edges = { post: [] as Edge[], sse: [] as Edge[] };
   const sockets = new Map<string, TransportRecord>();
   const seen = new Set<string>();
+  const ambiguous = new Set<string>();
   for (const row of records
     .filter((r): r is TransportRecord => r.producer === "transport" && r.kind !== "footer")
     .sort((a, b) => a.seq - b.seq)) {
     const key = JSON.stringify([row.window, row.socket]);
     if (row.kind === "acquire") {
       if (seen.has(key)) {
+        // A second acquisition before release makes subsequent closes
+        // ambiguous. Reuse after a bound close cannot undo that evidence.
+        if (sockets.has(key)) ambiguous.add(key);
         error ??= "Duplicate socket";
         disputed.add(row.socket);
         continue;
@@ -112,7 +116,7 @@ export function transportEvidence(records: RecordV1[]) {
       disputed.add(row.socket);
       continue;
     }
-    if (row.kind === "close") {
+    if (row.kind === "close" && !ambiguous.has(key)) {
       lifetimes.set(start, row);
       sockets.delete(key);
       if (start.ms !== row.ms) edges[row.pool].push({ ...start, delta: 1 }, { ...row, delta: -1 });

@@ -1138,3 +1138,213 @@ it("R2 accepts an exact prior-turn replay split across the next admission", () =
   ).toString("base64");
   expect(run(m, order(rows)).code).toBe(0);
 });
+
+// Keep the same durable history while varying physical arrival order and chunking.
+it.each([false, true])("C1 checks known IDs across gaps, reversed=%s", (reverse) => {
+  const m = manifest("first");
+  for (const id of [2, 5, 6, 9]) {
+    const rows = vector(m),
+      f = fragments(rows);
+    const call = f.body.split("\n\n")[1];
+    if (!call) throw Error();
+    const extra = `${call.replace("id: 2", `id: ${id}`).replace('"seq":2', `"seq":${id}`)}\n\n`;
+    f.write(reverse ? extra + f.body : f.body + extra);
+    const report = run(m, rows);
+    expect(report.code).toBe(id === 2 ? 0 : 2);
+    expect(report.data.stops).toEqual([]);
+    if (id !== 2) {
+      expect(report.data.invalid).toContain("wire-lifecycle");
+      expect(report.data.items[1].useful).toBeNull();
+    }
+  }
+});
+function corruptAfterTerminal(rows: Row[], runId: string, split: boolean, reverse: boolean) {
+  const result = pick(
+    rows.filter((r) => r.run === runId),
+    "result",
+  );
+  const group = rows.filter((r) => r.conversation === result.conversation);
+  pick(group, "ack202").ms = 4600;
+  const chunks = group.filter((r) => r.kind === "stream-bytes");
+  const last = chunks.at(-1);
+  if (!last) throw Error();
+  const body = chunks.map((r) => Buffer.from(String(r.base64), "base64").toString()).join("");
+  const frames = body.trimEnd().split("\n\n");
+  const ordered = reverse ? frames.reverse() : frames;
+  const prefix = `${ordered.join("\n\n")}\n\n`;
+  const suffix = "bad\n\n";
+  const rest = rows.filter((r) => r !== result && !chunks.includes(r));
+  const event = (text: string) => ({ ...last, base64: Buffer.from(text).toString("base64") });
+  rest.push(event(prefix + (split ? "" : suffix)));
+  if (split) rest.push(event(suffix));
+  return order(rest);
+}
+it.each([
+  [false, false],
+  [true, false],
+  [false, true],
+  [true, true],
+])("C2 retains bound evidence with split=%s reversed=%s", (split, reverse) => {
+  const m = manifest("first"),
+    rows = vector(m),
+    f = fragments(rows);
+  f.write(f.body.replace("AB-000002-1".padEnd(160, "x"), "AB-000003-1".padEnd(160, "x")));
+  const report = run(m, corruptAfterTerminal(rows, "run1", split, reverse));
+  expect(report.code).toBe(2);
+  expect(report.data.invalid).toContain("wire");
+  expect(report.data.stops).toEqual(["integrity", "chat"]);
+  expect(report.data.foreground.failed).toBe(1);
+  expect(report.data.items[1]).toMatchObject({ receipt: 4700, clientRun: "run1" });
+  const b = small(),
+    ledger = corruptAfterTerminal(vector(b), "run0", split, reverse);
+  const e = pick(ledger, "effect").effect as import("../../src/runtime-ab/occurrence.ts").Effect;
+  if (!e.consumer) throw Error();
+  e.owningRunId = e.taskRunLink.owningRunId = e.consumer.runId = "run0";
+  e.consumer.outcome = "aborted";
+  const disputed = run(b, ledger);
+  expect(disputed.data.scheduled).toMatchObject({ unknown: 1, failed: 0 });
+  expect(disputed.data.stops).toEqual([]);
+  e.settlement = "failed";
+  expect(run(b, ledger).data.stops).toEqual(["scheduled"]);
+});
+it.each([null, 16000, 17002])("C3 attributes close only before reuse at %s", (reuse) => {
+  const m = manifest("first"),
+    rows = vector(m);
+  const held = rows.filter(
+    (r) => r !== pick(rows, "ack202") && r !== pick(rows, "footer", "transport"),
+  );
+  const post = held.filter((r) => r.socket === "post0"),
+    a = pick(post, "admission");
+  pick(post, "close").ms = 17001;
+  held.push({ ...a, kind: "cancel", ms: 15000 }, { ...a, kind: "cancel-ack", ms: 15001 });
+  if (reuse !== null) held.push({ ...pick(post, "acquire"), ms: reuse });
+  const report = run(m, order(held));
+  expect(report.code).toBe(2);
+  if (reuse !== null) expect(report.data.invalid).toContain("transport");
+  expect(report.data.foreground.timedOut).toBe(1);
+  expect(report.data.stops).toEqual(reuse === 16000 ? ["chat"] : ["release", "chat"]);
+});
+it.each([0, 1])("C4 excludes post-gap rows despite sequence regression by %i", (offset) => {
+  const m = manifest(),
+    rows = vector(m),
+    ack = pick(rows, "ack202");
+  const previous = rows
+    .slice(0, rows.indexOf(ack))
+    .filter((r) => r.producer === "client")
+    .at(-1);
+  const second = pick(
+    rows.filter((r) => r.turn === 2),
+    "admission",
+  );
+  second.seq = Number(previous?.seq) - offset;
+  const report = run(
+    m,
+    rows.filter((r) => r !== ack),
+  );
+  expect(report.code).toBe(2);
+  expect(report.data.invalid).toContain("coverage:client");
+  expect(report.data.invalid).not.toContain("paired-admission");
+  expect(report.data.pairs[0]).toMatchObject({
+    status: "unknown",
+    premature: 0,
+    omissions: 0,
+    lockedTurns: 0,
+  });
+});
+function pressure(rows: Row[]) {
+  const depth = rows.filter((r) => r.kind === "depth");
+  for (const [i, r] of depth.entries()) r.outstanding = i < 4 ? i * 5 : 0;
+  const last = depth.at(-1);
+  if (!last) throw Error();
+  last.outstanding = 1;
+  return depth;
+}
+it.each([90000, 120000])("C5 isolates contradictory depth at %i in either order", (ms) => {
+  const m = manifest("first");
+  for (const offset of [0, 1]) {
+    const rows = vector(m),
+      depth = pressure(rows);
+    const row = pick(
+      depth.filter((r) => r.ms === ms),
+      "depth",
+    );
+    rows.splice(rows.indexOf(row) + offset, 0, { ...row, outstanding: ms === 90000 ? 10 : 0 });
+    const report = run(m, order(rows));
+    expect(report.code).toBe(2);
+    expect(report.data.invalid).toContain("depth");
+    expect(report.data.depth).toHaveLength(6);
+    expect(report.data.stops).toEqual(ms === 90000 ? ["backlog"] : ["growth"]);
+  }
+});
+it("retains all three independent stops across exit precedence", () => {
+  const m = small(),
+    rows = vector(m);
+  expect(run(m, rows).code).toBe(0);
+  pressure(rows);
+  Object.assign(pick(rows, "effect").effect as object, { settlement: "failed" });
+  for (const loss of [false, true]) {
+    const report = run(m, loss ? rows.filter((r) => r !== pick(rows, "footer", "provider")) : rows);
+    expect(report.code).toBe(loss ? 2 : 1);
+    expect(report.data.stops).toEqual(["scheduled", "growth", "backlog"]);
+    expect(report.data.scheduled).toMatchObject({ planned: 12, failed: 1 });
+    if (loss) expect(report.data.invalid).toEqual(["coverage:provider"]);
+  }
+});
+it.each(["\n", "\r\n"])("C2 preserves a terminal delimiter split at %j", (eol) => {
+  const m = manifest("first"),
+    rows = vector(m),
+    f = fragments(rows);
+  const group = member(rows, 1);
+  pick(group, "ack202").ms = 4600;
+  const body = f.body
+    .replace("AB-000002-1".padEnd(160, "x"), "AB-000003-1".padEnd(160, "x"))
+    .replaceAll("\n", eol);
+  for (const split of [body.length - 1, body.length - eol.length, body.length - 2 * eol.length]) {
+    f.write(`${body}bad\n\n`, split);
+    const report = run(m, order(rows.filter((r) => r !== pick(group, "result"))));
+    expect(report.data.items[1]).toMatchObject({ receipt: 4700, clientRun: "run1" });
+    expect(report.data.stops).toEqual(["integrity", "chat"]);
+  }
+});
+it.each([0, 1])("C3 respects tied release and acquisition order %i", (offset) => {
+  const m = manifest("first"),
+    rows = vector(m);
+  const held = rows.filter(
+    (r) => r !== pick(rows, "ack202") && r !== pick(rows, "footer", "transport"),
+  );
+  const post = held.filter((r) => r.socket === "post0"),
+    a = pick(post, "admission"),
+    close = pick(post, "close");
+  held.push({ ...a, kind: "cancel", ms: 15000 });
+  close.ms = 17001;
+  held.splice(held.indexOf(close) + offset, 0, { ...pick(post, "acquire"), ms: 17001 });
+  const report = run(m, order(held));
+  expect(report.data.stops).toEqual(offset ? ["release", "chat"] : ["chat"]);
+});
+it("C5 retains earlier growth and leaves a disputed drain unresolved", () => {
+  const m = small(),
+    rows = vector(m),
+    depth = pressure(rows);
+  const last = depth.at(-1);
+  if (!last) throw Error();
+  rows.push({ ...last, outstanding: 0 }, { ...last });
+  const report = run(m, order(rows));
+  expect(report.code).toBe(2);
+  expect(report.data.drain).toBeNull();
+  expect(report.data.stops).toEqual(["growth"]);
+});
+it("C1 never fills a gap to apply a terminal", () => {
+  const m = manifest("first"),
+    rows = vector(m),
+    f = fragments(rows);
+  f.write(f.body.replace("id: 4", "id: 6").replace('"seq":4', '"seq":6'));
+  const report = run(m, rows);
+  expect(report.data.invalid).not.toContain("wire-lifecycle");
+  expect(report.data.items[1]).toMatchObject({
+    outcome: "success",
+    receipt: 4700,
+    verifiedMs: null,
+    gaps: 1,
+    clientRun: null,
+  });
+});
