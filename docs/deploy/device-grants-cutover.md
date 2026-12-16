@@ -1,16 +1,19 @@
 # Device grants and protocol 10 cutover
 
-The initial device coordinator request covered feasibility only. At 17:48 CST on
+For the **2026-12-16 pre-release single-host outage**, follow the
+[single-host exception](#pre-release-single-host-exception) and the shared steps below.
+Record the route before A. Keep the original registration and continuous observation
+rules for the historical procedures. Never switch routes to bypass a failed check.
+
+**Historical nonzero path.** At 17:48 CST on
 2026-12-15 the coordinator relayed the maintainer's direct approval of the nonzero
 path. Drain /9 work and host services, fence all admissions and revoke remaining dated
 directories through a standalone one-shot maintenance entry in the official pin image.
 Ordinary workers are prohibited in the fenced window. Require zero in every org before
 reopening.
 
-The revised design and plan require independent review and a Ready report before
-the coordinator assigns implementation. The ruling does not approve credentials,
-execution, a release cut or deployment. Formal isolated rehearsal and independent
-review of its evidence remain mandatory.
+For every route require a formal isolated rehearsal and independent review of its
+evidence. Route selection grants no credentials, deployment or release authority.
 Keep the maintenance window closed to new work until the operator signs off.
 **Never deploy rc.219.** It carries SDK rc.134 and kernel rc.190 but pins a /9 provider.
 Wait for the matching provider pin images before the isolated rehearsal. The release owner
@@ -18,25 +21,32 @@ controls production. The device release requires separate approval after the pro
 
 ## Prepare the isolated rehearsal
 
-Use fresh synthetic accounts, a private network, disposable volumes, dedicated PostgreSQL
-and Valkey, and disposable device homes. Do not import deployment settings, credentials,
+Use fresh synthetic accounts, a private network, disposable volumes and device homes.
+Use dedicated PostgreSQL and the matching queue engine. Do not import deployment settings, credentials,
 queue keys or data. Record image digests, package integrities and Git revisions.
 
 | Checkpoint | Expected |
 | --- | --- |
 | Released /9 reference | v0.1.0-rc.218 (5af4c4bdf), kernel rc.189, SDK rc.133, device rc.69, device-local rc.31, journal through 0279 |
-| Expansion | Only the official pin migrator may apply 0280 and later migrations after the old replicas are fenced. |
-| Target | Pin release digest, marketplace commit and matching device-local and local-agents SHA-512 values from the release record |
+| Expansion | Only the official target migrator may apply 0280 and later migrations after the old replicas are fenced. |
+| Target | Official target digest, marketplace commit and matching device-local and local-agents SHA-512 values from the release record |
 
 Do not run a custom build or inject a script into an image. Capture original dates and
 identities. At the migration checkpoint verify the journal checksum for 0280 is
 `4dda65f1ae350d90b74164ff5c5a418fcd3257196d4f402f856cfeb9ebcae5e3`.
 Both expiry columns now allow NULL. Old timestamps must match exactly. Do not edit data,
-retire work, revoke machines or use elapsed time to clear a gate.
+retire work or use elapsed time to clear a gate. Only the single-host reset below
+permits targeted machine revocation.
 
 ### Rehearsal inputs
 
-Prepare **Z**, **TWO** and a separate nonzero maintenance fixture, each with a control org.
+For the single-host rehearsal use independent **Z**, **TWO** and **reset** fixtures.
+Follow the workload below with reset in place of nonzero maintenance. Include an
+empty org, an unaffected org, unrelated jobs and files with known checksums. Add
+remembered private hosts to reset. Record the control org before and after targeted
+withdrawal and reset, then drain it separately. Never convert TWO into reset.
+
+For the historical rehearsal prepare **Z**, **TWO** and a separate nonzero maintenance fixture, each with a control org.
 Letters A through E below identify checkpoints only. In **Z**, use only workspace
 access and never approve a directory. In **TWO**, preserve the two-directory sample as a
 blocking control. Recreate the two dates independently for maintenance. Never derive
@@ -47,9 +57,9 @@ IDs from the responses. Do not import a SQL fixture into a live stack.
 
 | Target | Setup | Expected before withdrawal |
 | --- | --- | --- |
-| Chat | Grant directory access in TWO and maintenance only and outside execution in all three for one hour. Start one cancellable background command that writes a heartbeat only in the lab workspace. | A live tag, matching operation and background-running binding |
+| Chat | Grant directory access in TWO, reset and nonzero maintenance. Grant outside execution in every fixture for one hour. Start one cancellable background command that writes a heartbeat only in the lab workspace. | A live tag, matching operation and background-running binding |
 | Automation | Grant a service scope for two hours. Trigger once, then disable the trigger source. | A confirmed running tree with service, placement and tree IDs |
-| Elapsed directory (TWO and maintenance) | Retain an already elapsed directory decision on a different root. | Past date with no revocation, counted alongside the future directory |
+| Elapsed directory (TWO, reset and nonzero maintenance) | Retain an already elapsed directory decision on a different root. | Past date with no revocation, counted alongside the future directory |
 | Timers | Observe the original grants and change one scope without removing the running target. | Delayed reminder and expiry, plus the superseded revision or refresh record if still pending |
 | Control | Record an independent device and its counts. | No cross-org change during chat and automation withdrawal. Drain it separately before the global gate. |
 
@@ -60,7 +70,7 @@ old local deadline can stop the work.
 
 ## Inventory before and after each barrier
 
-Use the [common isolation procedure](#external-isolation-for-both-paths) for all three fixtures.
+Use the [common isolation procedure](#external-isolation-for-both-paths) for every fixture.
 For each checkpoint start a new read-only snapshot and save the timestamp and org roster.
 
 Run in psql with `-X -v ON_ERROR_STOP=1 -v org=<org-id>` for every org under an authorized
@@ -136,6 +146,13 @@ GROUP BY 1,2,3 ORDER BY 1,2,3;
 COMMIT;
 ```
 
+For reset the two queries using live directories cannot find revoked targets.
+At B through E also count **all** directory dependencies by the frozen org and
+directory IDs, including retained references. Apply the same browser network
+predicate to the frozen org and device IDs without the live-directory join.
+Require both counts to be zero. Include private-host IDs, revocation times and
+`kill_acked_at` in the restricted inventory, including previously revoked rows.
+
 ### Restricted checkpoint ledger
 
 The queries above are summaries. At A–E also export the following projections under
@@ -147,9 +164,9 @@ expected migration. Unknown schema or missing evidence blocks progression.
 | Source | Required restricted comparison |
 | --- | --- |
 | Platform roster and org visibility | Compare every `orgs.id`, including deleted and empty orgs, with an independently signed deployment inventory. In each scope verify the effective role has no RLS bypass, enforced org context, table privileges and a known visible scoped row such as a membership. Check a foreign control row is hidden. For a genuinely empty scope require an independent authorized read-only census proving emptiness and a positive same-policy control in a populated scope. If visibility cannot be established, stop. |
-| Registration, grants and directories | Match device, machine ID, account and revocation state to A. Export org, device, decision ID, root or task, original expiry and revocation time for both decision tables. Join dependencies by authority and binding ID. No pending machine ceiling reductions from B. On 0281+ require no noncomplete `device_withdrawals` by org, ID, scope, provider and generation. |
+| Registration, grants and directories | Match device, machine ID, account and revocation state to A, allowing only documented reset revocations before B. Export org, device, decision ID, root or task, original expiry and revocation time for both decision tables. Join dependencies by authority and binding ID. No pending machine ceiling reductions from B. On 0281+ require no noncomplete `device_withdrawals` by org, ID, scope, provider and generation. |
 | Work and receipts | Match operation and binding IDs to the original tag or tree, service and placement. In `device_provider_stop_evidence` retain obligation ID, source kind and ID, target kind and ID, machine, epoch, allocation and settlement or retirement time. Require the exact committed receipts below. Compare placement, host and detached debt identities separately. |
-| Networks | Veto only qualifying browser rows on directory target devices. Freeze the target device set at C and query that same set again at D and E, even after revocation removes the live join. A second unrelated device must not veto or change. |
+| Networks | Veto only qualifying browser rows on directory target devices. Freeze the target device set before revocation for reset and at C otherwise and query that same set again at D and E, even after revocation removes the live join. A second unrelated device must not veto or change. |
 | Outbox and queues | Record every outbox ID, org (including platform NULL), queue, job ID, kind, due and dead state. Match delivery history to the complete queue ledger below. No outstanding device action, fresh obligation or unexplained delta. |
 | Audits and epochs | Capture `audit_events` identities, affected decision, reason and time, plus `permission_authority_epochs` kind, ID, revision and full revision for the locked vector. From C allow only reviewed migration effects, then for nonzero maintenance one `duration_removed` directory revocation audit per ID, missing epoch initialization and one device revision increment per committed page. No profile widening or other changes. |
 
@@ -179,7 +196,7 @@ baseline. Never run it against /9 or substitute the group totals above for the l
    `fd8718c29e742ce2b6ac72b4cf1e7c2fc67492f51a8bdba97a6379464d2f00c9`.
    Reconcile C to D by exact identity and multiplicity, allowing only reviewed
    migration effects. Missing read access, unknown changes or skips block D.
-4. Compare D to E exactly on Z. For maintenance allow only signed directory revocations,
+4. Compare D to E exactly on Z and reset. For maintenance allow only signed directory revocations,
    matching audits and the specified epoch changes. `assertSameInventory` checks
    unchanged migrated snapshots only. Independently reconcile approved differences
    and reject any other drift, including unrelated networks or profile changes.
@@ -187,8 +204,8 @@ baseline. Never run it against /9 or substitute the group totals above for the l
 The guard blocks org outbox entries in both `cap-kernel-maintenance` and
 `cap-device-service-events`, including delayed and dead rows. The independent
 operator must separately read platform `org_id IS NULL` outbox identities under
-authorized platform read access, reconcile **every** queue against the continuous
-observer and require zero outstanding device deliveries through E. An org snapshot
+authorized platform read access, reconcile **every** queue against the selected
+observation records and require zero outstanding device deliveries through E. An org snapshot
 cannot see platform rows. Missing platform evidence blocks the next step.
 
 ## Quiesce and withdraw on /9
@@ -232,7 +249,70 @@ cannot see platform rows. Missing platform evidence blocks the next step.
    Never replay the command. Reconcile historical rows against receipts and separately
    recorded historical outcomes. No new retirement is permitted.
 
+### Pre-release single-host exception
+
+The [approved reset sequence](../superpowers/specs/2026-12-16-device-prerelease-reset-design.md#supported-sequence)
+changes registration handling only for reset. Its
+[observation decision](../superpowers/specs/2026-12-16-device-prerelease-reset-design.md#single-host-observation-decision)
+applies only to this single-host outage and its isolated rehearsal. Keep all other
+checks. Use a separate restricted ledger per case. Preserve business data, logical
+devices, local workspaces, journals, unrelated jobs, audit and stop evidence.
+
+1. **Before A** verify rc.218 through 0279 and the
+   [offline inputs](#offline-migration-prerequisites-for-both-paths). Use rc.220
+   only as the provider pin baseline. Require the official target release to include
+   that pin and subsequent merged fixes. Check its platform digest and architecture,
+   installed plugin versions, core, backfill and plugin manifest and approved /10 test
+   artifact. Take A before closing ingress. Keep replacement logins closed from
+   [withdrawal](#quiesce-and-withdraw-on-9) until controlled re-login.
+2. **Drain on /9** using steps 1–5 above. After the disconnect control, reconnect
+   for original command, tree and separate host receipts. Stay online. Check for pending ceiling reductions. As owner
+   under `/api/v1/orgs/:orgId`, list `GET devices/:id/private-hosts` and revoke
+   each live permission with `DELETE devices/:id/private-hosts/:hostId`. Keep
+   control and maintenance reachable until no private host remains authorized and
+   every revoked row has `kill_acked_at`. Retries depend on a recently seen active
+   machine. A missing acknowledgement blocks shutdown.
+3. **Before stopping any client** freeze remaining directory IDs and target devices
+   per org. Require the original active personal enrollment and matching owner for
+   each reset target. Recheck every original machine for empty
+   `pending_ceiling_reductions`, no active work, unresolved stops, legacy fences,
+   detached placements or enrollment debt. Require stopped placements and no host
+   rows. On success stop the old clients, prevent restart and record settled journal
+   checksums. Keep local state intact.
+4. **Reset only** revalidate each target and use the owner's session to
+   `POST /api/v1/orgs/:orgId/devices/:id/machines/:machineId/revoke` once per
+   affected machine. Verify the exact machine revocation, device `logged_out_at`
+   and revoked directories by ID. A stale target can return 204. Missing or changed
+   enrollment, local logout or a successful response alone cannot clear this gate.
+   Retain clean registrations. Preserve TWO unchanged.
+5. **At B** repeat the stop, private-host acknowledgement and reduction checks
+   on the original identities. Settle resulting jobs before freezing workers.
+   Require zero residual grants and directories in every expiry bucket and org,
+   and zero dependencies and network invalidations on frozen targets. TWO alone
+   keeps its two directories and stops at C. Follow [queue reconciliation](#reconcile-jobs-and-fence-writers)
+   and [external isolation](#external-isolation-for-both-paths).
+6. **At C, D and E** repeat B's checks and record actual processes, restart policies,
+   both stores' sessions, writer exclusion, full org roster and scoped inventory.
+   Compare every queue, schedule and outbox entry including platform rows by identity
+   and state. Account for elapsed timers. Keep isolation through E. At C verify the
+   paired backup by isolated restore before any /10 write. At D verify the standalone
+   migration against C and the expected manifest. Take a fresh E before bootstrap.
+   Neither Z nor reset runs directory cleanup.
+
+In separate disposable controls require refusal on wrong receipts, missing private-host
+acknowledgement, unresolved debt, absent registration, stale 204, unexpected writer,
+missing org, equal-count job substitution, incomplete restore or skipped plugin.
+Never inject probes into the measured interval. Record stream continuity, offset and
+transient-write tests as **not applicable** because checkpoint comparisons can miss
+writes reversed between scans. Mark dedicated cleanup controller, permit and page
+recovery tests **not applicable** because this route has no cleanup writer. Give none
+of these tests pass credit. Missing checks, a restart, lost isolation or unexplained
+changes stop progress. Apply [partial-write recovery](#partial-write-recovery) if
+a /10 write was possible.
+
 ### Production path — retain the enrollment
+
+This historical requirement applies outside the single-host exception.
 
 Through drain and cutover verification, do not revoke the machine, sign it out, unlink it,
 delete its state or replace its credential. Verify the original registration at each barrier.
@@ -261,11 +341,11 @@ must satisfy `unrevoked = past + future + untimed`.
 | A | Before closing /9 ingress and scheduled triggers |
 | B | After admission freeze, owner withdrawals and verified command, tree and host stops |
 | C | After queue reconciliation and the external isolation checks below, before any /10 write |
-| D | After the standalone pin migrator exits, before cleanup, bootstrap or serving |
+| D | After the standalone target migrator exits, before cleanup, bootstrap or serving |
 | E | Fresh final read after D and any separately approved cleanup, before bootstrap |
 
 At B and C require zero unrevoked grants, active work, unresolved stops and detached debts.
-Keep the original registration. Reject untimed rows in either table and any directory
+Keep the original registration except for the verified resets before B. Reject untimed rows in either table and any directory
 dependencies, including retained references. Stop if the roster or decision set changes
 between B and C.
 
@@ -302,7 +382,11 @@ shard, database, prefix, client identities, state totals and job IDs. Include re
 schedules, paused and delayed jobs, timers, repair, relay and external publishers.
 Reconcile all PostgreSQL outbox scopes. An unmapped client, keyspace or schedule fails.
 
-Require an independent read-only observer of a loss-detecting store audit stream
+For the [single-host exception](#pre-release-single-host-exception), retain full
+queue coverage above and use the C, D and E comparisons in place of the following
+stream checks. Still prove denial for existing clients and reconnects to both stores.
+
+For historical paths require an independent read-only observer of a loss-detecting store audit stream
 covering every shard and prefix, including new keys, scripts, transactions, removals
 and client or server restarts. At source retain metadata only, never payloads. Record
 store and boot IDs, monotonic offsets, heartbeat continuity, queue and job identity,
@@ -320,7 +404,7 @@ are possible.
 ## External isolation for both paths
 
 **These checks apply to Z even when every directory count is zero.** Before C, pre-stage
-the approved official pin digest and all required local inputs. Check availability without
+the approved official target digest and all required local inputs. Check availability without
 starting any process. Missing artifacts or evidence block the transition.
 
 1. Disable automatic restarts, schedulers, deployment reconciliation and scaling. Block
@@ -334,17 +418,18 @@ starting any process. Missing artifacts or evidence block the transition.
    Check PostgreSQL sessions, including idle
    and pooled connections, against the deployment inventory. Require zero old sessions.
    Identify every remaining connection. Restrict the one-shot processes to database
-   access and verify that Valkey and external services are unreachable from them.
-3. Before C, start independent continuous observation of **all** internal and extension
-   queues, including delayed work. Keep observing through completion of E. Record workers,
+   access and verify that queue stores and external services are unreachable from them.
+3. For the single-host exception use the checkpoint comparisons above while keeping
+   steps 1 and 2 enforced through E. For historical paths start independent continuous
+   observation before C of **all** internal and extension queues, including delayed work. Keep observing through completion of E. Record workers,
    producer activity, job IDs and states, pending outbox and stop evidence IDs. Require
    no active consumers, producers, new enqueues or unexplained changes. An empty queue
    or two matching endpoint snapshots cannot establish this. A monitoring gap blocks
    progress. Keep the isolation controls in place through E.
 4. Take C now. Compare all orgs against B. No migration or other /10 write may precede C.
    Under this fence seal a coordinated post-drain recovery point. Include DB data and
-   journals for core and extensions, outbox, queue data and schedules at recorded offsets,
-   registration, device journal checksum and exact receipts. Verify a restore in an
+   journals for core and extensions, outbox, queue data and schedules at C (include
+   offsets on historical paths), registration, device journal checksum and exact receipts. Verify a restore in an
    isolated non-serving copy outside the fenced deployment against C before migration. Never restore queued
    launches or withdrawn authority.
 
@@ -356,6 +441,8 @@ Repeat B and C on the recovered deployment.
 
 ## Select the path at C
 
+- **Reset** requires the verified B revocations and zero residual authority at C.
+  Proceed to standalone migration only. Keep the reset ledger distinct from Z.
 - **Z** requires zero unrevoked directories in every org. Proceed to standalone migration.
 - **TWO** preserves one past and one future directory after both independent service
   receipts. Stop at C and keep this control intact.
@@ -426,8 +513,8 @@ gate. Any discrepancy stops execution. For possible writes follow
 
 ## Standalone migration and final checks
 
-1. **C to D on either path permits only standalone `capybara migrate`** from the pre-staged
-   official pin image by verified digest. Use its CLI entrypoint with the single argument
+1. **C to D permits only standalone `capybara migrate`** from the pre-staged
+   official target image by verified digest. Use its CLI entrypoint with the single argument
    `migrate` (`docker/kernel.Dockerfile:134–135`). Disable image pulls, dependency
    startup, health probes and automatic restart. Do not fetch packages, start services,
    run cleanup or use Compose `up` or the default `init` service. Its shell entrypoint
@@ -441,8 +528,8 @@ gate. Any discrepancy stops execution. For possible writes follow
    and the C decision set.
    Before D passes, compare the entire restricted ledger against C, including work,
    registrations, queue history, evidence IDs and expected migration effects.
-   Z must still have zero directories. Halt on any failure.
-3. **Z skips cleanup entirely.** For nonzero maintenance only, after D
+   Z and reset must still have zero directories. Halt on any failure.
+3. **Z and reset skip cleanup entirely.** For nonzero maintenance only, after D
    require zero network invalidations and dependencies on the frozen target devices.
    Run only the `capybara devices withdraw-dated-directories` entry under
    the [exclusive execution rules](#exclusive-maintenance-runner) with
@@ -450,12 +537,13 @@ gate. Any discrepancy stops execution. For possible writes follow
    provisioner, conversion or plugin credentials or migration keyring mounts. If the
    approved command cannot boot with this separation, stop. Never start a worker.
    Match each prior directory ID to its revocation and `duration_removed` audit.
-4. Take E in a fresh transaction, including on Z. Require zero grants and directories
+4. Take E in a fresh transaction, including on Z and reset. Require zero grants and directories
    across all three buckets in every org. Compare registrations, queue observations,
    outbox and evidence identities against C and D. Reject even a newly issued stop
-   settled during the window. E stays provisional under the fence until the closing
-   scan reconciles with observer offsets. Record D and E separately. If either check fails
-   or evidence is incomplete, keep bootstrap, approval and all serving roles closed.
+   settled during the window. Reconcile the closing scan under the fence
+   against C and D for the single-host exception or observer offsets otherwise.
+   Record D and E separately. If either check fails or evidence is incomplete, keep
+   bootstrap, approval and all serving roles closed.
 
 ### Exclusive maintenance runner
 
@@ -594,18 +682,19 @@ review of obsolete jobs and every revocation before any role resumes.
 | Bootstrap or later | Fence any new processes. Inventory plugin grants, logins, new decisions, external actions and queue effects. Require a separate compatible recovery plan and proof of settlement. Never replay starts or run /9 over untimed data. |
 
 Any /9 restart voids C onward. Repeat B, isolation and C. In separate disposable
-controls prove recovery after a committed migration and after a committed withdrawal
-page, including loss of the success response.
+controls prove recovery after a committed migration including loss of the success response.
+Only nonzero maintenance also requires recovery after a committed withdrawal page.
 
 ## Switch and reopen
 
 1. **Only after both D and E pass**, hand off to the separately authorized bootstrap,
    review, approval and login reconciliation steps. Keep admissions closed. Verify the
    provider and marketplace revision before review and activation.
-   Upgrade optional local-agents only where installed. Require super-admin re-review and
-   owner re-consent. Check the matching kernel, daemon and device agree on modeDigest.
+   Upgrade optional local-agents only where installed. Require super-admin re-review.
+   Obtain owner re-consent only after reconnect reconciliation. Check the matching kernel, daemon and device agree on modeDigest.
    Do not preinstall local-agents.
-2. Confirm /9 refusal before dispatch. Use only approved official artifacts.
+2. In the isolated trial verify an actual /9 handshake is refused before dispatch
+   separately from rejection of the old credential. Use only approved official artifacts.
    After cutover verification, install the matching binary. A /9 credential must elicit
    the login prompt. Run `capybara-device login --url <deployment-url>` with the same
    OS account and state directory. In the web confirmation select the existing device
@@ -616,7 +705,9 @@ page, including loss of the success response.
    protocol number. Restart the program with the new login. Verify reconnect applies revocations, reductions
    and pending stops before accepting new starts. Keep cleanup reachable. A replacement
    enrollment with old debt stays blocked until exact proof arrives.
-3. Confirm old grants do not return. Choose a fresh scope and enter auto explicitly.
+3. After first reconnect reconciliation, verify the settled journal and retained files,
+   confirm old grants do not return, obtain fresh consent and explicitly select a new
+   auto scope. Keep general admission closed during the controlled test.
    Verify one new command runs once. Disconnect again. Running /10 work continues,
    new launches stay blocked and offline withdrawal shows stop pending until reconnect
    and proof. Verify an unrelated service retains its network lease while connected.
@@ -627,8 +718,11 @@ page, including loss of the success response.
 
 In the restricted ledger record UTC, operator, path, digests, sanitized launch, journal checksums,
 per-org A–E counts, exact receipt references and historical unconfirmed outcomes.
-Attach the restart policy, process and DB session evidence, continuous queue observations
-through E, separate D and E verdicts, bootstrap start time, /9 refusal, reconnect and
-fresh auto result. For a blocked case record the last checkpoint and reason. Any missing gate blocks sign-off.
+Attach restart, process and store session evidence. Include C, D and E comparisons
+for the single-host exception or continuous observations through E otherwise. Record
+separate D and E verdicts, bootstrap time, handshake and credential refusals, reconnect
+and fresh auto result. Submit redacted results, negative controls and untested conditions
+for independent review. For a blocked case record the last checkpoint and reason. Any missing gate blocks sign-off.
 
-The isolated rehearsal awaits official artifacts and authorization. No cut or READY status.
+Record trial authorization and artifact provenance separately. Trial results alone
+grant no production cut or device release approval.
