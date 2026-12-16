@@ -1816,6 +1816,91 @@ describe("scale400 synchronized pair", () => {
     expect((await p.run()).classification).toBe("invalid");
   });
 
+  it.each([
+    ["cold-wait", -0.1],
+    ["cold-wait", 1.01],
+    ["lane-start-p95", -1],
+    ["lane-start-p99", -1],
+  ] as const)("rejects out-of-domain %s value %s despite matching status", async (id, value) => {
+    const p = pair();
+    const row = p.first.row;
+    const budget = present(row.windows.steady.find((b) => b.id === id));
+    budget.value = value;
+    if (value > 1) {
+      budget.status = "MISS";
+      row.misses.push("cold-wait (steady)");
+    }
+    expect((await p.run()).classification).toBe("invalid");
+  });
+
+  it("allows signed added latencies and throughput improvements at valid wait bounds", async () => {
+    const p = pair();
+    const row = p.first.row;
+    for (const b of row.windows.steady) {
+      if (["warm-p95", "warm-p99", "cold-p95", "cold-p99", "model-first-delta"].includes(b.id))
+        b.value = -1;
+      if (b.id === "model-throughput") b.value = -0.25;
+    }
+    row.evidence.isolated.steady.model.meanRate = 25;
+    expect((await p.run()).classification).toBe("observed within budgets");
+    const edge = pair();
+    Object.assign(present(edge.first.row.windows.burst.find((b) => b.id === "cold-wait")), {
+      value: 1,
+      status: "MISS",
+    });
+    edge.first.row.misses.push("cold-wait (burst)");
+    expect((await edge.run()).classification).toBe("observed miss");
+  });
+
+  it.each(["control total", "zero cold and missing p95"])(
+    "preserves a valid floor despite invalid %s",
+    async (fault) => {
+      const p = pair();
+      const row = p.first.row;
+      floor(row);
+      if (fault === "control total") row.control.total++;
+      else {
+        const connector = row.evidence.isolated.burst.workloads.connector;
+        row.isolated.total -= connector.cold;
+        row.isolated.ok -= connector.cold;
+        row.isolated.cold -= connector.cold;
+        connector.calls -= connector.cold;
+        connector.cold = 0;
+        Object.assign(present(row.windows.burst.find((b) => b.id === "cold-p95")), {
+          value: null,
+          status: "MISS",
+        });
+        row.misses.unshift("cold-p95 (burst)");
+      }
+      const result = await p.run();
+      expect(result.classification).toBe("invalid");
+      expect(result.rows[0]?.shortages).toEqual(["burst"]);
+      expect(result.rows[0]?.misses).toContain("cold-p99 (burst)");
+      expect(result.rows[0]?.invalid).toContain(
+        fault === "control total" ? "control arm" : "burst comparison",
+      );
+      expect(p.snapshots[0]?.rows[0]?.misses).toContain("cold-p99 (burst)");
+    },
+  );
+
+  it.each(["duplicate", "negative", "fraction", "bad tag", "wrong version"])(
+    "does not retain an unverified floor for %s",
+    async (fault) => {
+      const p = pair();
+      const row = p.first.row;
+      floor(row);
+      const b = present(row.windows.burst.find((r) => r.id === "cold-p99"));
+      if (fault === "duplicate") row.windows.burst.push(b);
+      if (fault === "negative") row.evidence.isolated.burst.workloads.connector.cold = -1;
+      if (fault === "fraction") row.evidence.isolated.burst.workloads.connector.cold = 0.5;
+      if (fault === "bad tag") delete b.nullPolicy;
+      if (fault === "wrong version") Object.assign(row.evidence, { version: "other" });
+      const result = await p.run();
+      expect(result.classification).toBe("invalid");
+      expect(result.rows[0]?.misses).not.toContain("cold-p99 (burst)");
+    },
+  );
+
   it.each(["steady", "burst"] as const)(
     "retains a floor MISS alongside an invalid %s comparison",
     async (phase) => {

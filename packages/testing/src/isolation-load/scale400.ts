@@ -92,6 +92,9 @@ function compareWindow(rows: BudgetResult[]) {
     same(row.target, target, "target");
     if (row.value === null) continue;
     requireEvidence(row.nullPolicy === undefined && Number.isFinite(row.value), "value");
+    if (row.id === "cold-wait")
+      requireEvidence(row.value >= 0 && row.value <= 1, "cold wait fraction");
+    if (row.id.startsWith("lane-start-")) requireEvidence(row.value >= 0, "lane latency");
     if (unit === "count")
       requireEvidence(Number.isSafeInteger(row.value) && row.value >= 0, "count");
     same(row.status, row.value <= limit ? "PASS" : "MISS", "comparison");
@@ -565,7 +568,6 @@ function checkedWindow(w: Window, phase: Phase) {
   const channel = workload(w.workloads.channel);
   requireEvidence(
     connector.warm &&
-      connector.cold &&
       model.warm &&
       connector.cold + connector.warm + connector.failures <= connector.calls,
     "observations",
@@ -648,6 +650,24 @@ function isFloor(row: BudgetResult) {
     row.value === null &&
     row.nullPolicy === "cold-sample-floor" &&
     row.status === "MISS"
+  );
+}
+
+// A valid local floor survives unrelated arm, comparison and resource errors.
+function verifiedFloor(row: Measurement, phase: Phase) {
+  const cold = row.evidence?.isolated?.[phase]?.workloads?.connector?.cold;
+  if (cold === undefined || !Number.isSafeInteger(cold) || cold < 0 || cold >= COLD_P99_MIN_SAMPLES)
+    return false;
+  const rows = row.windows?.[phase];
+  if (!Array.isArray(rows)) return false;
+  const matches = rows.filter((r) => r?.id === "cold-p99");
+  const [budget] = matches;
+  return (
+    matches.length === 1 &&
+    budget !== undefined &&
+    isFloor(budget) &&
+    budget.unit === "ms" &&
+    budget.target === `<= ${limits.coldP99Ms} ms`
   );
 }
 
@@ -743,8 +763,23 @@ function capture(slot: number, row: Measurement, image: string) {
       row.members === 400 && row.image === image && row.evidence?.version === "scale400-v1",
       "measurement",
     );
-    const control = checkedArm(row, "control"),
-      isolated = checkedArm(row, "isolated");
+    for (const phase of phases) {
+      if (verifiedFloor(row, phase)) shortages.push(phase);
+    }
+    const arm = (kind: (typeof kinds)[number]) => {
+      try {
+        return checkedArm(row, kind);
+      } catch {
+        invalid.push(`${kind} arm`);
+        return undefined;
+      }
+    };
+    const control = arm("control"),
+      isolated = arm("isolated");
+    if (!control || !isolated) {
+      misses.push(...shortages.map((phase) => `cold-p99 (${phase})`));
+      return summary;
+    }
     if (control.samples.failed) invalid.push("control failure");
     const windows: Partial<Record<Phase, ReturnType<typeof checkedBudgets>>> = {};
     for (const phase of phases) {
@@ -754,10 +789,9 @@ function capture(slot: number, row: Measurement, image: string) {
         invalid.push(`${phase} schedule`);
       for (const kind of kinds) {
         const w = kind === "control" ? a : b;
+        if (w.workloads.connector.cold === 0) invalid.push(`${kind} ${phase} missing cold samples`);
         if (w.workloads.connector.warm < 20) warnings.push(`${kind} ${phase} few warm samples`);
       }
-      const shortage = b.workloads.connector.cold < COLD_P99_MIN_SAMPLES;
-      if (shortage) shortages.push(phase);
       try {
         const budgets = checkedBudgets(row.windows[phase], a, b);
         windows[phase] = budgets;
@@ -765,11 +799,7 @@ function capture(slot: number, row: Measurement, image: string) {
           if (budget.status === "MISS") misses.push(`${budget.id} (${phase})`);
       } catch {
         invalid.push(`${phase} comparison`);
-        // A separate invalid comparison cannot erase the worker's cold-sample MISS.
-        const rows = row.windows?.[phase];
-        const cold = Array.isArray(rows) ? rows.filter((r) => r?.id === "cold-p99") : [];
-        if (shortage && cold.length === 1 && cold[0] && isFloor(cold[0]))
-          misses.push(`cold-p99 (${phase})`);
+        if (shortages.includes(phase)) misses.push(`cold-p99 (${phase})`);
       }
     }
     const { steady, burst } = isolated.windows;
