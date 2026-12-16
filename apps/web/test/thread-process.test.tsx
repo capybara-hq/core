@@ -182,6 +182,85 @@ describe("the thread draws process blocks", () => {
     expect(within(block).getByText("echo 0")).toBeTruthy();
   });
 
+  it("retains the focused step on arrival of a fifth until focus leaves it", async () => {
+    const events = [userMsg(1, "go"), runStarted(2)];
+    for (let i = 0; i < 4; i++)
+      events.push(step(3 + i * 2, i, [bash(`t${i}`, `echo ${i}`)]), result(4 + i * 2, `t${i}`));
+    api(events);
+    await renderChatRoute();
+    const block = await vi.waitFor(theBlock);
+    const first = within(block).getByRole("button", { name: /Bash.*echo 0/ });
+    const user = userEvent.setup();
+    act(() => first.focus());
+    await user.keyboard("{Enter}");
+    const es = FakeEventSource.instances[0] as FakeEventSource;
+    act(() => es.emit("event", step(11, 4, [bash("t4", "echo 4")])));
+    await within(block).findByText("echo 4", { selector: '[data-part="key-arg"]' });
+    expect(document.activeElement).toBe(first);
+    await user.tab();
+    expect(first.isConnected).toBe(false);
+    expect(railSteps(block)).toHaveLength(4);
+    const fold = within(block).getByRole("button", { name: "1 earlier step" });
+    act(() => fold.focus());
+    await user.keyboard("{Enter}");
+    expect(document.activeElement).toBe(fold);
+    expect(fold.getAttribute("aria-expanded")).toBe("true");
+    expect(fold.textContent).toBe("Hide 1 earlier step");
+    act(() => {
+      es.emit("event", result(12, "t4"));
+      es.emit("event", step(13, 5, [bash("t5", "echo 5")]));
+    });
+    await within(block).findByRole("button", { name: "Hide 2 earlier steps" });
+    expect(document.activeElement).toBe(fold);
+    expect(railSteps(block)).toHaveLength(6);
+    expect(
+      within(block)
+        .getByRole("button", { name: /Bash.*echo 0/ })
+        .getAttribute("aria-expanded"),
+    ).toBe("false");
+    await user.keyboard(" ");
+    expect(document.activeElement).toBe(fold);
+    expect(fold.getAttribute("aria-expanded")).toBe("false");
+    expect(railSteps(block)).toHaveLength(4);
+  });
+
+  it.each(["running", "waiting"])("exposes a folded error while %s", async (state) => {
+    const events = [userMsg(1, "go"), runStarted(2)];
+    for (let i = 0; i < 5; i++) {
+      events.push(step(3 + i * 2, i, [bash(`t${i}`, `echo ${i}`)]));
+      if (i < 4)
+        events.push(
+          result(4 + i * 2, `t${i}`, {
+            isError: i === 0,
+            content: i === 0 ? "early failure" : "ok",
+          }),
+        );
+    }
+    if (state === "waiting")
+      events.push(
+        ev(12, "approval_requested", {
+          step: 4,
+          callId: "t4",
+          approvalId: "ap1",
+          toolKey: "Bash",
+          expiresAt: "2099-01-01T00:00:00.000Z",
+        }),
+      );
+    api(events, {
+      [`GET ${ORG}/approvals/ap1`]: () => json(404, { error: { code: "not_found" } }),
+    });
+    await renderChatRoute();
+    const block = await vi.waitFor(theBlock);
+    expect(block.getAttribute("data-state")).toBe(state);
+    expect(railSteps(block)).toHaveLength(4);
+    expect(block.textContent).not.toContain("early failure");
+    const head = block.querySelector('[data-part="process-head"]') as HTMLElement;
+    expect(within(head).getByRole("img", { name: "1 call returned an error" })).toBeTruthy();
+    expect(head.querySelector('[data-part="tool-errors"]')?.textContent).toBe("1");
+    await userEvent.click(within(block).getByRole("button", { name: "1 earlier step" }));
+    expect(block.textContent).toContain("early failure");
+  });
+
   it("pending actions link to the handoff target", async () => {
     api(
       [
@@ -741,14 +820,17 @@ describe("the thread draws process blocks", () => {
       ...todo(7, 2, "td2", "- [x] Read the spec\n- [ ] **Writing the code** (in progress)"),
       step(9, 3, [bash("t2", "make")]),
       result(10, "t2"),
-      step(11, 4, [{ type: "text", text: "Done." }], "end_turn"),
-      finished(12),
+      step(11, 4, [bash("t3", "test")]),
+      result(12, "t3"),
+      step(13, 5, [{ type: "text", text: "Done." }], "end_turn"),
+      finished(14),
     ]);
     await renderChatRoute();
     await screen.findByText("Done.");
     const block = theBlock();
     const user = userEvent.setup();
     await user.click(within(block).getByRole("button", { name: /Worked/ }));
+    const fold = within(block).getByRole("button", { name: "1 earlier step" });
     const sections = [...block.querySelectorAll<HTMLElement>('[data-part="rail-section"]')];
     expect(sections.map((x) => x.textContent)).toEqual([
       expect.stringContaining("Read the spec"),
@@ -761,11 +843,15 @@ describe("the thread draws process blocks", () => {
     expect(write?.getAttribute("aria-expanded")).toBe("true");
     expect(within(block).queryByText("cat spec.md")).toBeNull();
     expect(within(block).getByText("make", { selector: '[data-part="key-arg"]' })).toBeTruthy();
-    // the rail's ends: the first write (before any list) starts the rule, the last step ends it
+    // The first section starts the rule while the initial list write is folded.
     const rows = [...block.querySelectorAll<HTMLElement>("[data-edge]")];
     expect(rows.map((r) => r.getAttribute("data-edge"))).toEqual(["first", "mid", "mid", "last"]);
     if (read === undefined) throw new Error("no section");
     await user.click(read);
+    await user.click(fold);
+    expect(railSteps(block)).toHaveLength(5);
+    await user.click(fold);
+    expect(railSteps(block)).toHaveLength(4);
     expect(read.getAttribute("aria-expanded")).toBe("true");
     expect(
       within(block).getByText("cat spec.md", { selector: '[data-part="key-arg"]' }),
@@ -786,8 +872,8 @@ describe("the thread draws process blocks", () => {
     await screen.findByText("All done.");
     const block = theBlock();
     await userEvent.setup().click(within(block).getByRole("button", { name: /Worked/ }));
-    // no fold row: the whole rail is there, windowed
-    expect(within(block).queryByRole("button", { name: /earlier step/ })).toBeNull();
+    expect(railSteps(block)).toHaveLength(4);
+    await userEvent.click(within(block).getByRole("button", { name: "396 earlier steps" }));
     const mounted = railSteps(block).length;
     expect(mounted).toBeGreaterThan(0);
     expect(mounted).toBeLessThan(n);
@@ -1118,6 +1204,9 @@ it("previews only recent standalone commands and remembers a keyboard close", as
   const head = await screen.findByRole("button", { name: /Worked/ });
   await user.click(head);
   await screen.findByText("latest-result");
+  expect(railSteps(theBlock())).toHaveLength(4);
+  await user.click(screen.getByRole("button", { name: "1 earlier step" }));
+  expect(railSteps(theBlock())).toHaveLength(5);
   expect(theBlock().textContent).not.toMatch(/old-result|parallel-result/);
   screen.getByRole("button", { name: /Bash.*five/ }).focus();
   await user.keyboard("{Enter}");
@@ -1188,11 +1277,37 @@ it("keeps a manual command and output expansion when a 121-step rail remounts", 
   const block = await vi.waitFor(theBlock);
   const head = within(block).getByRole("button", { name: /Worked/ });
   await user.click(head);
+  const fold = within(block).getByRole("button", { name: "117 earlier steps" });
+  await user.click(fold);
   expect(block.querySelector('[data-part="rail-list"]')?.getAttribute("data-virtual")).toBe("true");
   const first = within(block).getByRole("button", { name: /Bash.*command-0$/ });
   expect(first.getAttribute("aria-expanded")).toBe("false");
   await user.click(first);
   await user.click(within(block).getByRole("button", { name: "Show 1 hidden output line" }));
+  act(() => fold.focus());
+  const list = block.querySelector('[data-part="rail-list"]') as HTMLElement;
+  const rect = vi
+    .spyOn(list, "getBoundingClientRect")
+    .mockReturnValue(new DOMRect(0, -3200, 400, 4000));
+  fireEvent.scroll(window);
+  await vi.waitFor(() => expect(first.isConnected).toBe(false));
+  expect(block.textContent).not.toContain("restored-middle");
+  const last = within(block).getByRole("button", { name: /Bash.*command-120$/ });
+  expect(last.getAttribute("aria-expanded")).toBe("true");
+  await user.click(last);
+  act(() => fold.focus());
+  rect.mockRestore();
+  fireEvent.scroll(window);
+  await vi.waitFor(() => expect(block.textContent).toContain("restored-middle"));
+  await user.click(fold);
+  expect(railSteps(block)).toHaveLength(4);
+  expect(
+    within(block)
+      .getByRole("button", { name: /Bash.*command-120$/ })
+      .getAttribute("aria-expanded"),
+  ).toBe("false");
+  await user.click(fold);
+  expect(block.textContent).toContain("restored-middle");
   await user.click(head);
   expect(first.isConnected).toBe(false);
   await user.click(head);

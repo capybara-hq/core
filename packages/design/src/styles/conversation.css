@@ -2727,9 +2727,9 @@ button.cb-file-card:focus-visible {
 .cb-rail-step:last-of-type::after {
   display: none;
 }
-/* Steps sit space.1 apart; the padding (not a gap) keeps the rule continuous. */
+/* Steps sit space.2 apart; the padding (not a gap) keeps the rule continuous. */
 .cb-rail-step:not(:last-of-type) {
-  padding-bottom: var(--cb-space-1);
+  padding-bottom: var(--cb-space-2);
 }
 .cb-rail-gutter {
   position: relative;
@@ -2793,7 +2793,8 @@ button.cb-file-card:focus-visible {
 }
 .cb-rail-say {
   margin: 0;
-  padding: var(--cb-space-1) 0;
+  /* Keep the first line centred on the dot at both dense and touch sizes. */
+  padding-block: calc((var(--cb-row-dense) - var(--cb-type-prose-small-line)) / 2);
   color: var(--cb-muted);
   font-family: var(--cb-font-prose);
   font-size: var(--cb-type-prose-small-size);
@@ -2847,7 +2848,7 @@ button.cb-file-card:focus-visible {
   display: none;
 }
 .cb-rail-step[data-edge] {
-  padding-bottom: var(--cb-space-1);
+  padding-bottom: var(--cb-space-2);
 }
 .cb-rail-step[data-edge="last"],
 .cb-rail-step[data-edge="only"] {

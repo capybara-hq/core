@@ -1578,10 +1578,13 @@ function ProcessView({ b, c }: { b: ProcessEntry; c: EntryContext }): ReactNode 
   const announced = useThrottled(current, ANNOUNCE_MS);
   const pinnedSummary = usePinnedSummary(c.orgId, c.conversationId, b.pinned[0]);
 
-  // what the rail draws: a live (or stopped) block its last steps, the rest behind the fold row;
-  // the steps cut into sections by the task list item that was current when they ran (#924)
-  const from =
-    b.state === "finished" || ui?.all === true ? 0 : Math.max(0, items.length - LIVE_STEPS);
+  // Keep the reader's row mounted if a new step pushes it past the cutoff. RailList
+  // protects focus during windowing, but can only do so for rows we still pass it.
+  const [focused, setFocused] = useState<string | null>(null);
+  if (!open && focused !== null) setFocused(null);
+  const earlier = Math.max(0, items.length - LIVE_STEPS);
+  const from = ui?.all ? 0 : earlier;
+  const held = focused === null ? -1 : items.findIndex((item) => item.key === focused);
   const sections = useMemo(() => sectionRail(items, b.taskLists), [items, b.taskLists]);
 
   // a step's kind icon, live or not: the head spins, a live row says its state in words (§1.3)
@@ -1653,13 +1656,15 @@ function ProcessView({ b, c }: { b: ProcessEntry; c: EntryContext }): ReactNode 
   };
 
   // the rail's rows: each section's header (when it ran under a task list item) and, while the
-  // section is open, its steps; only the steps from `from` on (a header with any of them)
+  // section is open, its recent or revealed steps plus any row still holding focus
   const rows: RailRow[] = [];
   for (const sec of sections) {
     const end = sec.start + sec.items.length;
-    if (end <= from) continue;
+    const hasFocus = held >= sec.start && held < end;
+    const keepStep = hasFocus && held < from;
+    if (end <= from && !keepStep && sec.key !== focused) continue;
     const task = sec.task;
-    const secOpen = task === null || (ui?.sections?.[sec.key] ?? !task.done);
+    const secOpen = task === null || (ui?.sections?.[sec.key] ?? (hasFocus || !task.done));
     if (task !== null) {
       const steps = sec.items.length;
       rows.push({
@@ -1681,7 +1686,10 @@ function ProcessView({ b, c }: { b: ProcessEntry; c: EntryContext }): ReactNode 
       });
     }
     if (!secOpen) continue;
-    for (const it of sec.items.slice(Math.max(0, from - sec.start))) {
+    const visible = sec.items.slice(Math.max(0, from - sec.start));
+    const retained = keepStep ? items[held] : undefined;
+    if (retained) visible.unshift(retained);
+    for (const it of visible) {
       rows.push({
         key: it.key,
         render: () => <RailStep icon={stepIcon(it)}>{stepBody(it)}</RailStep>,
@@ -1716,8 +1724,10 @@ function ProcessView({ b, c }: { b: ProcessEntry; c: EntryContext }): ReactNode 
       kinds={kinds.slice(0, MAX_PROCESS_CHIPS)}
       open={open}
       onToggle={toggle}
-      hiddenBefore={from}
-      onShowEarlier={() => c.setBlockUi(b.key, (u) => ({ ...u, all: true }))}
+      hiddenBefore={earlier}
+      earlierOpen={ui?.all === true}
+      onRailFocusChange={setFocused}
+      onShowEarlier={() => c.setBlockUi(b.key, (u) => ({ ...u, all: !u.all }))}
       {...(pinned !== undefined ? { pinned } : {})}
       backgroundRunning={b.backgroundRunning}
       rows={rows}

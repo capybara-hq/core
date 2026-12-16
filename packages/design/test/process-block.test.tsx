@@ -163,7 +163,20 @@ describe("ProcessBlock rail", () => {
   it("fold row opens earlier steps", async () => {
     const onShowEarlier = vi.fn();
     wrap(<ProcessBlock {...base({ open: true, hiddenBefore: 3, onShowEarlier })} />);
-    await userEvent.click(screen.getByRole("button", { name: "前 3 步" }));
+    const fold = screen.getByRole("button", { name: "前 3 步" });
+    expect(fold.getAttribute("aria-expanded")).toBe("false");
+    await userEvent.click(fold);
+    expect(onShowEarlier).toHaveBeenCalledTimes(1);
+  });
+
+  it("names the expanded history in Chinese and accepts Space", async () => {
+    const onShowEarlier = vi.fn();
+    wrap(
+      <ProcessBlock {...base({ open: true, hiddenBefore: 3, earlierOpen: true, onShowEarlier })} />,
+    );
+    const fold = screen.getByRole("button", { name: "收起前 3 步", expanded: true });
+    fold.focus();
+    await userEvent.keyboard(" ");
     expect(onShowEarlier).toHaveBeenCalledTimes(1);
   });
 
@@ -264,11 +277,11 @@ describe("ProcessBlock rail", () => {
     expect(of(".cb-working-mark").height).toBe("var(--cb-space-5)");
   });
 
-  it("rail steps sit space.1 apart by padding", () => {
+  it("rail steps sit space.2 apart by padding", () => {
     const r = parseCss(css("conversation.css")).find(
       (x) => x.selector === ".cb-rail-step:not(:last-of-type)",
     );
-    expect(r?.decls["padding-bottom"]).toBe("var(--cb-space-1)");
+    expect(r?.decls["padding-bottom"]).toBe("var(--cb-space-2)");
   });
 
   it("a step draws its icon in the gutter: kind icon, image, dot; never a spinner", () => {
