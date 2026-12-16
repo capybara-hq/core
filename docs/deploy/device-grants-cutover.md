@@ -10,7 +10,8 @@ rules for the historical procedures. Never switch routes to bypass a failed chec
 path. Drain /9 work and host services, fence all admissions and revoke remaining dated
 directories through a standalone one-shot maintenance entry in the official pin image.
 Ordinary workers are prohibited in the fenced window. Require zero in every org before
-reopening.
+reopening. For this historical nonzero path, the revised design and plan require
+independent review and a Ready report before the coordinator assigns implementation.
 
 For every route require a formal isolated rehearsal and independent review of its
 evidence. Route selection grants no credentials, deployment or release authority.
@@ -368,6 +369,7 @@ disposition per job and schedule. No pending start may run on reopening. Halt on
 | device-grant expiry, reminder, refresh | Only after the withdrawal and proof gates, remove individually verified obsolete pending jobs by ID using BullMQ. Never remove active jobs. |
 | device-grant stop, abandoned, rotate, withdraw | Preserve cleanup. Resolve outstanding work through its worker. |
 | sandbox-operation-revoke, sandbox-operation-reconcile, device-lower-ceiling, device-host-services-stop | Preserve and verify settlement independently. |
+| `device-private-host-revoke` (rc.218) | Preserve the job and retries. Let the /9 maintenance worker settle it while the original machine is online. Match org, device and host ID to the revoked row and verify `kill_acked_at` before shutdown and again after any reset. Job completion alone is insufficient. |
 | Unknown kind, mismatched org or duplicate with different contents | Halt and investigate. |
 
 Require zero old producers, pending obsolete jobs and undelivered timed outbox rows. Keep
@@ -478,14 +480,17 @@ Missing inputs stop the rehearsal. Do not download or install anything inside Câ
   keys or passwords. No registry, object store or Redis dependency is allowed for this
   isolated run. Bootstrap archives do not substitute for configured migration inputs.
 - Freeze a reviewed manifest by extension name, revision, package digest, schema,
-  expected journal before and after, expected applied files or no-op, and any permitted
-  skip with exact reason. Include kernel backfills and their expected effects.
-  `capybara migrate` applies kernel SQL and backfill before processing configured extensions.
-  Pending permission reviews and unready split logins can skip migrations with exit code
-  zero. Require exact manifest equality at D, including all identities, checksums,
-  skips and reasons. Missing required work,
-  unexplained skips or partial failure fail D and block E. Never bootstrap, approve or reconcile
-  logins to make the migration gate pass.
+  expected journal before and after, and expected applied files or verified no-op.
+  Include kernel backfills and their expected effects. `capybara migrate` applies
+  kernel SQL and backfill before processing configured extensions. Pending permission
+  reviews and unready split logins can skip migrations with exit code zero.
+  **The single-host route forbids all plugin migration skips.** A no-op requires
+  proof that the expected journal was already complete. A skipped plugin fails D
+  and blocks E even if the skip has a known reason. Only historical paths may list
+  a permitted skip and its exact reason in the reviewed manifest. On every route
+  require exact manifest equality at D, including identities, checksums and outcomes.
+  Missing work, unexplained differences or partial failure block progression.
+  Never bootstrap, approve or reconcile logins to make the migration gate pass.
 
 ## Maintenance configuration gate
 
