@@ -13,6 +13,7 @@ import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { OutboxDispatcher } from "../../src/infra/outbox/outbox.dispatcher.js";
 import { OutboxService } from "../../src/infra/outbox/outbox.service.js";
 import { createLogger } from "../../src/log.js";
+import { OrgSettingsService } from "../../src/orgs/settings.service.js";
 import { SandboxOperationAuthority } from "../../src/sandbox/operation-authority.js";
 import { PermissionCeilingWrites } from "../../src/sandbox/permission-ceiling-writes.js";
 import {
@@ -393,6 +394,28 @@ it("startup races two replicas on committed migration and rejects a legacy expec
   expect(await state()).toEqual(after);
   await candidate(b).assertCurrent();
 });
+it("startup replay leaves future orgs closed when every migrated org has an override", async () => {
+  const before = await restoreMigration();
+  expect(before.orgs).toHaveLength(1);
+  expect(before.orgs[0]?.settings).toMatchObject({ deviceNetwork: { hosts: [] } });
+  const delegated = cfg();
+  delegated.devices.network = {};
+  const config = a.app.get(KernelConfigService);
+  expect((await candidate(a).initialize(startup())).outcome).toBe("matching");
+  checkConversion(before, await state());
+  await config.apply(delegated, (old, next) => pub(a).publish(old, next));
+  const future = await consent();
+  const view = await withOrgScope(future.orgId, () =>
+    a.app.get(OrgSettingsService).view(future.orgId, null),
+  );
+  expect(view.settings).not.toHaveProperty("deviceNetwork");
+  expect(view.effectiveNetwork).toEqual({ mode: "allowlist", hosts: [] });
+  expect((await future.admit(a)).rules.publicNetwork).toEqual({ allowlist: [] });
+  const stable = await state();
+  expect((await candidate(b).initialize(startup())).outcome).toBe("matching");
+  expect(await state()).toEqual(stable);
+});
+
 it("startup commits configured profiles before rejecting a different candidate", async () => {
   const before = await restoreMigration();
   const { v3, baseline } = conversions[2];
