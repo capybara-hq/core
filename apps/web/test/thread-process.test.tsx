@@ -90,6 +90,17 @@ const result = (seq: number, callId: string, extra: Record<string, unknown> = {}
     isError: false,
     ...extra,
   });
+const todo = (seq: number, s: number, id: string, text: string) => [
+  step(seq, s, [{ type: "tool_call", id, name: "plugin__todo__write", input: {} }]),
+  ev(seq + 1, "tool_result", {
+    step: s,
+    callId: id,
+    toolKey: "plugin__todo__write",
+    content: "ok",
+    isError: false,
+    card: { plugin: "todo", view: "tasks-card", placement: "pinned", key: id, text },
+  }),
+];
 const finished = (seq: number) =>
   ev(seq, "run_finished", { reason: "end_turn", consumedUpToSeq: 1 });
 
@@ -833,17 +844,6 @@ describe("the thread draws process blocks", () => {
   });
 
   it("the rail is sectioned by todo item; a done item's section starts closed", async () => {
-    const todo = (seq: number, s: number, id: string, text: string) => [
-      step(seq, s, [{ type: "tool_call", id, name: "plugin__todo__write", input: {} }]),
-      ev(seq + 1, "tool_result", {
-        step: s,
-        callId: id,
-        toolKey: "plugin__todo__write",
-        content: "ok",
-        isError: false,
-        card: { plugin: "todo", view: "tasks-card", placement: "pinned", key: id, text },
-      }),
-    ];
     api([
       userMsg(1, "plan it"),
       runStarted(2),
@@ -1471,6 +1471,10 @@ it.each([false, true])(
   "keeps rail and tool choices across history prepend (finished %s)",
   async (done) => {
     let page = 0;
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
     api([], {
       [`GET ${BASE}/agent-tree`]: () =>
         json(200, {
@@ -1488,62 +1492,81 @@ it.each([false, true])(
             children: [],
           },
         }),
-      [`GET ${BASE}/events`]: () =>
-        json(200, {
+      [`GET ${BASE}/events`]: async () => {
+        const first = page++ === 0;
+        if (!first) await pending;
+        return json(200, {
           turnsBefore: 0,
           people: {},
-          events:
-            page++ === 0
-              ? [
-                  step(5, 1, [bash("x", "alpha")]),
-                  result(6, "x"),
-                  step(7, 2, [bash("y", "beta")]),
-                  result(8, "y"),
-                  step(9, 3, [bash("z", "gamma")]),
-                  result(10, "z"),
-                  step(11, 4, [bash("a", "closed")]),
-                  result(12, "a"),
-                  step(13, 5, [bash("b", "first\n2\n3\nexpanded-command")]),
-                  result(14, "b", { content: "1\n2\n3\nexpanded-output\n5\n6\n7\n8\n9" }),
-                  ...(done
-                    ? [
-                        ev(15, "subagent_delivery", {
-                          subagentId: "reviewer",
-                          childRunId: "child",
-                          description: "Review",
-                          kind: "report",
-                          text: "Review complete.",
-                        }),
-                        ...Array.from({ length: 5 }, (_, i) => [
-                          step(16 + i * 2, 6 + i, [bash(`other-${i}`, `other ${i}`)]),
-                          result(17 + i * 2, `other-${i}`),
-                        ]).flat(),
-                        finished(26),
-                      ]
-                    : []),
-                ]
-              : [
-                  userMsg(1, "go"),
-                  runStarted(2),
-                  step(3, 0, [bash("old", "prepended")]),
-                  result(4, "old"),
-                ],
-        }),
+          events: first
+            ? [
+                ...(done
+                  ? todo(5, 1, "x", "- [ ] Read the spec\n- [ ] Write the code")
+                  : [step(5, 1, [bash("x", "alpha")]), result(6, "x")]),
+                step(7, 2, [bash("y", "beta")]),
+                result(8, "y"),
+                ...(done
+                  ? todo(9, 3, "z", "- [x] Read the spec\n- [ ] Write the code")
+                  : [step(9, 3, [bash("z", "gamma")]), result(10, "z")]),
+                step(11, 4, [bash("a", "closed")]),
+                result(12, "a"),
+                step(13, 5, [bash("b", "first\n2\n3\nexpanded-command")]),
+                result(14, "b", { content: "1\n2\n3\nexpanded-output\n5\n6\n7\n8\n9" }),
+                ...(done
+                  ? [
+                      ev(15, "subagent_delivery", {
+                        subagentId: "reviewer",
+                        childRunId: "child",
+                        description: "Review",
+                        kind: "report",
+                        text: "Review complete.",
+                      }),
+                      ...Array.from({ length: 5 }, (_, i) => [
+                        step(16 + i * 2, 6 + i, [bash(`other-${i}`, `other ${i}`)]),
+                        result(17 + i * 2, `other-${i}`),
+                      ]).flat(),
+                      finished(26),
+                    ]
+                  : []),
+              ]
+            : [
+                userMsg(1, "go"),
+                runStarted(2),
+                step(3, 0, [bash("old", "prepended")]),
+                result(4, "old"),
+              ],
+        });
+      },
     });
     await renderChatRoute();
     const firstBlock = await vi.waitFor(theBlock);
     if (done) fireEvent.click(within(firstBlock).getByRole("button", { name: /Worked/ }));
     const fold = await screen.findByRole("button", { name: "1 earlier step" });
     fireEvent.click(fold);
+    const section = done
+      ? within(firstBlock).getByRole("button", { name: /Read the spec/, expanded: false })
+      : null;
+    if (section) fireEvent.click(section);
     const closed = await screen.findByRole("button", { name: /Bash.*closed/ });
     fireEvent.click(closed);
     fireEvent.click(screen.getByRole("button", { name: "Show full command" }));
     fireEvent.click(screen.getByRole("button", { name: "Show 1 hidden output line" }));
     fireEvent.click(screen.getByRole("button", { name: "Load earlier messages" }));
+    await vi.waitFor(() => expect(page).toBe(2));
+    const disclosure = within(firstBlock).getByRole("button", { name: "Collapse output" });
+    act(() => disclosure.focus());
+    expect(document.activeElement === disclosure).toBe(true);
+    release();
     await vi.waitFor(() =>
       expect(theBlock().getAttribute("data-tool-keys")?.split(" ")).toHaveLength(6),
     );
     expect(fold.isConnected).toBe(true);
+    if (section) {
+      expect(section.isConnected).toBe(true);
+      expect(section.getAttribute("aria-expanded")).toBe("true");
+      expect(firstBlock.textContent).toContain("beta");
+    }
+    expect(document.activeElement === disclosure).toBe(true);
     expect(fold.textContent).toBe("Hide 2 earlier steps");
     if (done) {
       const second = processEntries()[1];

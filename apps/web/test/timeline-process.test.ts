@@ -1082,6 +1082,20 @@ describe("rail sections by task list item (#924)", () => {
       steps: s.items.length,
     }));
 
+  it("keeps overlapping rail steps stable across pages and separates reused call IDs across runs", () => {
+    const keys = (events: ConversationEvent[]) =>
+      railItems(block(build(events)), () => true).items.map((item) => item.key);
+    const shared = [...work(5, "shared"), ...work(7, "next")];
+    const before = keys(shared);
+    const after = keys([...work(3, "old"), ...shared]);
+    expect(before).toHaveLength(2);
+    expect(after.slice(1)).toEqual(before);
+    expect(new Set(after).size).toBe(3);
+    const other = keys(shared.map((event) => ({ ...event, runId: "r2" })));
+    expect(other).toHaveLength(2);
+    expect(other.some((key) => before.includes(key))).toBe(false);
+  });
+
   it("parses a Markdown task list, emphasis and the in-progress suffix removed", () => {
     expect(parseTaskList(list(["Read", "done"], ["Write", "doing"], ["Ship", "open"]))).toEqual([
       { label: "Read", done: true },
