@@ -226,12 +226,10 @@ it.each(["root", "task"] as const)(
     expect(ask.command?.enableOutsideSandbox).toBe(true);
     const approve = () =>
       withOrgScope(f.orgId, () =>
-        k.app
-          .get(ApprovalsService)
-          .decide(f.orgId, ask.id, sessionPrincipal(f.accountId), {
-            decision: "approve",
-            scope: "once",
-          }),
+        k.app.get(ApprovalsService).decide(f.orgId, ask.id, sessionPrincipal(f.accountId), {
+          decision: "approve",
+          scope: "once",
+        }),
       );
     const before = await decisionState(f.db, f.orgId, f.deviceId);
     await expect(approve()).rejects.toMatchObject({ code: "outside_grant_conflict" });
