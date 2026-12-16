@@ -81,8 +81,12 @@ export function DetailViewport({
   const wrap = useRef<HTMLDivElement>(null);
   const [own, setOwn] = useState<boolean>();
   const [paused, setPaused] = useState(false);
-  const expanded = choice ?? own ?? (paused && !!preview);
+  // A reader who paused the stream keeps both the full text and their chosen height.
+  const tall = choice ?? own ?? false;
+  const expanded = tall || (paused && !!preview);
+  const gap = preview?.tail !== undefined;
   const toggle = () => {
+    setPaused(false);
     setOwn(!expanded);
     onChoice?.(!expanded);
   };
@@ -109,13 +113,13 @@ export function DetailViewport({
   }, [measure]);
   const Tag = as;
   // an expanded box keeps its control when its content fits the tall cap, so it can be folded
-  const control = overflow || expanded;
+  const control = overflow || expanded || !!preview;
   return (
     <div
       ref={wrap}
       className="cb-viewport"
       data-part="detail-viewport"
-      data-expanded={expanded ? "true" : undefined}
+      data-expanded={tall ? "true" : undefined}
     >
       <Tag
         ref={ref as RefObject<HTMLDivElement & HTMLPreElement>}
@@ -123,7 +127,7 @@ export function DetailViewport({
         className={className}
         data-part={part}
         data-viewport=""
-        data-expanded={expanded ? "" : undefined}
+        data-expanded={tall ? "" : undefined}
         data-live={live ? "" : undefined}
         onScroll={(event) => {
           onScroll();
@@ -134,7 +138,7 @@ export function DetailViewport({
         }}
       >
         {preview && !expanded ? preview.head : children}
-        {preview ? (
+        {preview && gap ? (
           <button
             className="cb-tool-fold cb-link-btn"
             type="button"
@@ -147,7 +151,7 @@ export function DetailViewport({
         ) : null}
         {preview && !expanded ? preview.tail : null}
       </Tag>
-      {control && !preview ? (
+      {control && !gap ? (
         <IconButton
           className="cb-viewport-toggle"
           part="detail-expand"

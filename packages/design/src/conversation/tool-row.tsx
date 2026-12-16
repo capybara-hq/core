@@ -493,6 +493,8 @@ function ToolImages({
 
 export type CommandChoices = Partial<Record<"open" | "command" | "output", boolean>>;
 export type CommandPreview = {
+  /** Unknown metadata and special results require a manual open, even during streaming. */
+  manual?: boolean;
   choices?: CommandChoices | undefined;
   onChange?: ((patch: CommandChoices) => void) | undefined;
 };
@@ -523,6 +525,7 @@ export function plainCommand(row: ToolRowData) {
     !row.approvedBy &&
     !row.autoGranted &&
     !row.outsideSandbox &&
+    !d.input?.length &&
     !d.errorText &&
     !d.diff &&
     !d.live &&
@@ -646,7 +649,7 @@ export function ToolDetail({
   if ((!large || d.partial) && row.durationMs !== undefined && onCopy && out !== undefined) {
     foot.push(
       <button key="copy" type="button" className="cb-link-btn" onClick={onCopy}>
-        {t("tool.copyOutput")}
+        {d.partial ? t("tool.copyPartial") : t("tool.copyOutput")}
       </button>,
     );
   }

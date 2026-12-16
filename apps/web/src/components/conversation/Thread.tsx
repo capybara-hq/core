@@ -222,6 +222,8 @@ type EntryContext = {
   sizes: ReadonlyMap<string, number>;
   openSummaries: ReadonlySet<string>;
   toggleSummary(key: string): void;
+  toolChoices: ReadonlyMap<string, ToolChoices>;
+  setToolChoice(key: string, patch: ToolChoices): void;
   /** The person's choices per process block (by its key): open or closed, steps drawn. */
   blockUi: ReadonlyMap<string, BlockUi>;
   setBlockUi(key: string, f: (u: BlockUi) => BlockUi): void;
@@ -311,6 +313,11 @@ export function Thread({
       }),
     [],
   );
+  // Prepending history can change a process block key without changing any call identity.
+  const [toolChoices, setToolChoices] = useState<ReadonlyMap<string, ToolChoices>>(new Map());
+  const setToolChoice = useCallback((key: string, patch: ToolChoices) => {
+    setToolChoices((m) => new Map(m).set(key, { ...m.get(key), ...patch }));
+  }, []);
   const [blockUi, setBlockUiMap] = useState<ReadonlyMap<string, BlockUi>>(new Map());
   const setBlockUi = useCallback(
     (key: string, f: (u: BlockUi) => BlockUi) =>
@@ -379,6 +386,8 @@ export function Thread({
       sizes,
       openSummaries,
       toggleSummary,
+      toolChoices,
+      setToolChoice,
       blockUi,
       setBlockUi,
       retried,
@@ -411,6 +420,8 @@ export function Thread({
       sizes,
       openSummaries,
       toggleSummary,
+      toolChoices,
+      setToolChoice,
       blockUi,
       setBlockUi,
       retried,
@@ -1227,12 +1238,10 @@ function ToolStep({
   tools,
   c,
   recent,
-  block,
 }: {
   tools: TimelineTool[];
   c: EntryContext;
   recent: boolean;
-  block: string;
 }): ReactNode {
   const t = useTranslations("chat");
   const tb = useTranslations("background");
@@ -1256,15 +1265,16 @@ function ToolStep({
         inRail
         key={key}
         recent={
-          recent && !single?.background && !single?.ask && single?.review?.decision !== "deny"
+          recent &&
+          single?.preview === "command" &&
+          !single.background &&
+          !single.ask &&
+          single.review?.decision !== "deny"
         }
         commandPreview={{
-          choices: c.blockUi.get(block)?.tools?.[key],
-          onChange: (patch) =>
-            c.setBlockUi(block, (u) => ({
-              ...u,
-              tools: { ...u.tools, [key]: { ...u.tools?.[key], ...patch } },
-            })),
+          manual: single?.preview === "manual",
+          choices: c.toolChoices.get(key),
+          onChange: (patch) => c.setToolChoice(key, patch),
         }}
         rows={tools.map((r) => rowOf(r, c, t, tb))}
         onViewAll={(rowId) => {
@@ -1323,7 +1333,6 @@ function ToolStep({
 type ToolChoices = NonNullable<NonNullable<ToolGroupProps["commandPreview"]>["choices"]>;
 /** The person's choices for one process block. */
 type BlockUi = {
-  tools?: Readonly<Record<string, ToolChoices>>;
   /** Their open toggle, kept while the block's state is the one it was made in. */
   open?: { value: boolean; state: ProcessEntry["state"] };
   /** "N earlier steps" was opened: the whole rail is drawn, not only its last steps. */
@@ -1610,7 +1619,6 @@ function ProcessView({ b, c }: { b: ProcessEntry; c: EntryContext }): ReactNode 
         return (
           <>
             <ToolStep
-              block={b.key}
               recent={recentTools.has(it.key) && !it.extras.length}
               tools={it.tools}
               c={c}

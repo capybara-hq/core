@@ -86,8 +86,12 @@ export function ToolGroup({
   const single = rows.length === 1 ? rows[0] : undefined;
   // a single call's line: open while its detail is live until the person toggles it
   const line = useRowOpen(single);
-  const railCommand = inRail && recent !== undefined && single?.kind === "command";
-  const eligible = railCommand && plainCommand(single);
+  const railCommand =
+    inRail &&
+    recent !== undefined &&
+    single !== undefined &&
+    (single.kind === "command" || commandPreview?.manual === true);
+  const eligible = railCommand && !commandPreview?.manual && plainCommand(single);
   const [local, setLocal] = useState<boolean>();
   const lineOpen = railCommand
     ? (commandPreview?.choices?.open ?? local ?? (recent && eligible))

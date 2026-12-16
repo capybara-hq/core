@@ -1,4 +1,4 @@
-import { act, cleanup, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
@@ -1109,7 +1109,7 @@ it("previews only recent standalone commands and remembers a keyboard close", as
     result(9, "c"),
     step(10, 3, [bash("d", "four")]),
     result(11, "d"),
-    step(12, 4, [{ ...bash("e", "five"), input: { command: "five", extra: "sentinel" } }]),
+    step(12, 4, [bash("e", "five")]),
     result(13, "e", { content: "latest-result" }),
     finished(14),
   ]);
@@ -1198,4 +1198,239 @@ it("keeps a manual command and output expansion when a 121-step rail remounts", 
   expect(first.isConnected).toBe(false);
   await user.click(head);
   expect(block.textContent).toContain("restored-middle");
+});
+
+const commandInfo = {
+  ...BASH_INFO,
+  inputView: { kind: "command", command: "command", description: "description" },
+};
+function streamFirst(input: string) {
+  const es = FakeEventSource.instances[0] as FakeEventSource;
+  act(() => {
+    es.emit("delta", { runId: "r1", step: 0, delta: "tool_start", callId: "x", name: "Bash" });
+    es.emit("delta", {
+      runId: "r1",
+      step: 0,
+      delta: "tool_input",
+      callId: "x",
+      text: input,
+      offset: 0,
+    });
+  });
+  return es;
+}
+
+it.each([true, false])(
+  "keeps the first call choice across late metadata and settlement (closed %s)",
+  async (closed) => {
+    let resolve!: (response: Response) => void;
+    const response = new Promise<Response>((done) => {
+      resolve = done;
+    });
+    api([userMsg(1, "go"), runStarted(2)], {
+      [`GET ${BASE}/tools`]: () => response,
+      [`GET ${BASE}/outputs/archive`]: () => json(200, { output: { totalChars: 2 } }),
+    });
+    await renderChatRoute();
+    const es = streamFirst('{"extra":"sentinel","command":"safe');
+    const line = await screen.findByRole("button", { name: /Bash/ });
+    const user = userEvent.setup();
+    const check = () => {
+      expect(theBlock().textContent).not.toContain("sentinel");
+      expect(theBlock().querySelector('[data-part="process-head"]')?.textContent).not.toContain(
+        "sentinel",
+      );
+      expect(screen.queryByRole("button", { name: /sentinel/ })).toBeNull();
+    };
+    check();
+    expect(line.getAttribute("aria-expanded")).toBe("false");
+    await user.click(line);
+    expect(theBlock().textContent).toContain("sentinel");
+    if (closed) await user.click(line);
+    resolve(json(200, { tools: [commandInfo] }));
+    await screen.findByText("safe", { selector: '[data-part="key-arg"]' });
+    check();
+    expect(line.getAttribute("aria-expanded")).toBe(String(!closed));
+    act(() => es.emit("event", step(3, 0, [bash("x", "safe")])));
+    act(() =>
+      es.emit(
+        "event",
+        ev(4, "tool_call_started", { step: 0, callId: "x", toolKey: "Bash", specHash: "h" }),
+      ),
+    );
+    act(() =>
+      es.emit(
+        "event",
+        result(
+          5,
+          "x",
+          closed ? { content: "plain" } : { outputId: "archive", content: "partial-result" },
+        ),
+      ),
+    );
+    expect(line.isConnected).toBe(true);
+    expect(line.getAttribute("aria-expanded")).toBe(String(!closed));
+    if (!closed) {
+      expect(theBlock().textContent).toContain("partial-result");
+      expect(screen.getByRole("button", { name: "Copy partial output" })).toBeTruthy();
+    }
+  },
+);
+
+it("never promotes a command's unrelated string to the row or running head", async () => {
+  api([
+    userMsg(1, "go"),
+    runStarted(2),
+    step(3, 0, [{ ...bash("x", ""), input: { other: "sentinel" } }]),
+  ]);
+  await renderChatRoute();
+  const line = await screen.findByRole("button", { name: /Bash/ });
+  expect(theBlock().textContent).not.toContain("sentinel");
+  expect(screen.queryByRole("button", { name: /sentinel/ })).toBeNull();
+  fireEvent.click(line);
+  expect(theBlock().textContent).toContain("sentinel");
+});
+
+it("keeps a separate result card outside the preview and preserves explicit access", async () => {
+  api(
+    [
+      userMsg(1, "go"),
+      runStarted(2),
+      step(3, 0, [bash("x", "list")]),
+      result(4, "x", {
+        content: "sentinel",
+        contentTypes: ["text"],
+        card: { plugin: "todo", view: "tasks-card" },
+      }),
+    ],
+    {
+      [`GET ${ORG}/ui/contributions`]: () => json(200, { items: [TODO_CARD] }),
+      [`GET ${ORG}/ui/views/todo/tasks-card`]: () =>
+        json(200, {
+          view: {
+            blocks: [{ type: "checklist", items: [{ text: "Separate card", status: "pending" }] }],
+          },
+        }),
+    },
+  );
+  await renderChatRoute();
+  await screen.findByText("Separate card");
+  expect(theBlock().textContent).not.toContain("sentinel");
+  fireEvent.click(screen.getByRole("button", { name: /Bash/ }));
+  expect(theBlock().textContent).toContain("sentinel");
+});
+
+it("keeps all three choices when history changes a process block's first step", async () => {
+  let page = 0;
+  api([], {
+    [`GET ${BASE}/agent-tree`]: () =>
+      json(200, {
+        root: {
+          id: "c1",
+          description: "",
+          agentType: null,
+          status: "running",
+          model: null,
+          startedAt: null,
+          finishedAt: null,
+          durationMs: 0,
+          tokens: 0,
+          toolCalls: 0,
+          children: [],
+        },
+      }),
+    [`GET ${BASE}/events`]: () =>
+      json(200, {
+        turnsBefore: 0,
+        people: {},
+        events:
+          page++ === 0
+            ? [
+                step(5, 1, [bash("a", "closed")]),
+                result(6, "a"),
+                step(7, 2, [bash("b", "first\n2\n3\nexpanded-command")]),
+                result(8, "b", { content: "1\n2\n3\nexpanded-output\n5\n6\n7\n8\n9" }),
+              ]
+            : [
+                userMsg(1, "go"),
+                runStarted(2),
+                step(3, 0, [bash("old", "prepended")]),
+                result(4, "old"),
+              ],
+      }),
+  });
+  await renderChatRoute();
+  const closed = await screen.findByRole("button", { name: /Bash.*closed/ });
+  fireEvent.click(closed);
+  fireEvent.click(screen.getByRole("button", { name: "Show full command" }));
+  fireEvent.click(screen.getByRole("button", { name: "Show 1 hidden output line" }));
+  fireEvent.click(screen.getByRole("button", { name: "Load earlier messages" }));
+  await screen.findByText("prepended", { selector: '[data-part="key-arg"]' });
+  expect(screen.getByRole("button", { name: /Bash.*closed/ }).getAttribute("aria-expanded")).toBe(
+    "false",
+  );
+  expect(theBlock().textContent).toContain("expanded-command");
+  expect(theBlock().textContent).toContain("expanded-output");
+});
+
+it.each([true, false])(
+  "preserves live command focus and paused text through logging (paused %s)",
+  async (paused) => {
+    api([userMsg(1, "go"), runStarted(2)], {}, [commandInfo]);
+    await renderChatRoute();
+    const command = "one\ntwo\nthree\nreading\nfive";
+    const inputText = JSON.stringify({ command }).slice(0, -2);
+    const es = streamFirst(inputText);
+    const el = await vi.waitFor(() => {
+      const input = theBlock().querySelector<HTMLElement>('[data-part="tool-command"]');
+      if (!input) throw new Error("waiting for live command");
+      return input;
+    });
+    Object.defineProperties(el, { scrollHeight: { value: 600 }, clientHeight: { value: 200 } });
+    act(() =>
+      es.emit("delta", {
+        runId: "r1",
+        step: 0,
+        delta: "tool_input",
+        callId: "x",
+        text: '"}',
+        offset: inputText.length,
+      }),
+    );
+    const button = await screen.findByRole("button", { name: "Show full command" });
+    button.focus();
+    if (paused) {
+      fireEvent.click(button);
+      fireEvent.click(button);
+      el.scrollTop = 42;
+      fireEvent.scroll(el);
+    }
+    act(() => es.emit("event", step(3, 0, [bash("x", command)])));
+    act(() => es.emit("event", result(4, "x")));
+    expect(document.activeElement).toBe(button);
+    expect(document.activeElement).toBe(
+      screen.getByRole("button", { name: paused ? "Collapse command" : "Show full command" }),
+    );
+    if (paused) {
+      expect(el.hasAttribute("data-expanded")).toBe(false);
+      expect(el.textContent).toContain("reading");
+      expect(el.scrollTop).toBe(42);
+    }
+  },
+);
+
+it("requires explicit access even when the extra parameter follows a safe command", async () => {
+  api([
+    userMsg(1, "go"),
+    runStarted(2),
+    step(3, 0, [{ ...bash("x", "safe"), input: { command: "safe", extra: "sentinel" } }]),
+    result(4, "x", { content: "manual-result", contentTypes: ["text"] }),
+  ]);
+  await renderChatRoute();
+  const line = await screen.findByRole("button", { name: /Bash.*safe/ });
+  expect(line.getAttribute("aria-expanded")).toBe("false");
+  expect(theBlock().textContent).not.toMatch(/sentinel|manual-result/);
+  fireEvent.click(line);
+  expect(theBlock().textContent).toContain("manual-result");
+  expect(theBlock().textContent).not.toContain("sentinel");
 });

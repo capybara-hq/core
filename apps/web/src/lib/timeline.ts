@@ -232,6 +232,8 @@ export function approverOf(a: Approver): Waiter | undefined {
 
 /** A tool row plus what the container needs to act on it. */
 export interface TimelineTool {
+  /** Decided before result cards and actions leave the rail. Other known kinds keep their live renderer. */
+  preview?: "command" | "manual";
   row: ToolRowData;
   callId: string;
   toolKey: string;
@@ -984,8 +986,58 @@ const asRecord = (v: unknown): Record<string, unknown> =>
 /** An input value as text, bounded (`INPUT_VALUE_MAX_CHARS`: a value can be 512 KB). */
 const valueText = (v: unknown): string => inputValue(v);
 
+/** A placeholder returned for an unknown key has no trusted input view or label fields. */
+function knownTool(info: ToolInfo | undefined) {
+  return info?.source && info.source.kind !== "unknown" ? info : undefined;
+}
+
+/** Only a declared command and its display description are safe to open by default. */
+function commandFields(info: ToolInfo | undefined) {
+  if (info?.kind !== "command") return undefined;
+  const v = info.inputView;
+  if (v?.kind === "command") return v;
+  if (v == null && info.keyArgs.includes("command"))
+    return { command: "command", description: "description" };
+  return undefined;
+}
+
+function callPreview(
+  info: ToolInfo | undefined,
+  input: Record<string, unknown>,
+  row: ToolRowData,
+): Pick<TimelineTool, "preview"> {
+  if (!info) return { preview: "manual" };
+  if (row.kind !== "command") return {};
+  const fields = commandFields(info);
+  return {
+    preview:
+      fields &&
+      row.detail?.command?.trim() &&
+      Object.keys(input).every(
+        (k) => (k === fields.command || k === fields.description) && typeof input[k] === "string",
+      )
+        ? "command"
+        : "manual",
+  };
+}
+
+/** Legacy text results have no contentTypes. Any reported types must be plain text only. */
+function plainResult(p: Extract<ConversationEvent, { type: "tool_result" }>["payload"]) {
+  return (
+    p.isError === false &&
+    typeof p.content === "string" &&
+    p.outputId === undefined &&
+    p.card === undefined &&
+    !p.media?.length &&
+    p.loadedTools === undefined &&
+    (p.view === undefined ||
+      (p.view.kind === "command" && p.view.exitCode === 0 && p.view.timedOut === false)) &&
+    (p.contentTypes === undefined || (p.contentTypes.length === 1 && p.contentTypes[0] === "text"))
+  );
+}
+
 /**
- * The key argument: the tool's first declared key argument, else the first string input. A
+ * Unknown tools have no key argument. Commands use only their declared command field. A
  * streaming call whose tool declares its key arguments (or a path / command in its input view)
  * never falls back: a model often streams `content` before `file_path`, and the content is no
  * key argument. It shows none until a declared one has parsed.
@@ -996,7 +1048,13 @@ function keyArgOf(
   streaming = false,
 ): string | undefined {
   const rec = asRecord(input);
-  for (const k of info?.keyArgs ?? []) {
+  if (!info) return undefined;
+  if (info.kind === "command") {
+    const fields = commandFields(info);
+    const value = fields && rec[fields.command];
+    return typeof value === "string" ? valueText(value) : undefined;
+  }
+  for (const k of info.keyArgs) {
     if (Object.hasOwn(rec, k) && rec[k] !== undefined) return valueText(rec[k]);
   }
   if (streaming) {
@@ -1099,7 +1157,7 @@ function streamingTool(
   info: ReadonlyMap<string, ToolInfo>,
   locale: "zh" | "en",
 ): TimelineTool {
-  const ti = info.get(t.name);
+  const ti = knownTool(info.get(t.name));
   const memo = streamingRows.get(t);
   if (
     memo &&
@@ -1139,6 +1197,7 @@ function streamingTool(
   };
   // the step too: a process block draws a step's calls as one rail step, as it will once logged
   const tool: TimelineTool = {
+    ...callPreview(ti, input, row),
     row,
     callId: t.id,
     toolKey: t.name,
@@ -1872,7 +1931,7 @@ export function buildEventTimeline(
           });
         for (const b of e.payload.content) {
           if (b.type !== "tool_call") continue;
-          const ti = info.get(b.name);
+          const ti = knownTool(info.get(b.name));
           if (b.name === AGENT_TOOL) {
             const rec = asRecord(b.input);
             const sub: TimelineSubagent = {
@@ -1900,7 +1959,13 @@ export function buildEventTimeline(
           const question = b.name === QUESTION_TOOL;
           const keyArg = question ? questionPreview(input, ti) : keyArgOf(input, ti);
           const kind: ToolRowData["kind"] = question ? "question" : (ti?.kind ?? "tool");
-          const command = kind === "command" && typeof rec.command === "string";
+          const fields = commandFields(ti);
+          const command = fields && rec[fields.command];
+          const description = fields?.description
+            ? rec[fields.description]
+            : kind === "command"
+              ? undefined
+              : rec.description;
           // Claude Code's look: "Bash", "CRM [search]"; before the info arrives, from the key
           const label = ti ? toolLabel(ti, locale) : toolLabelOfKey(b.name);
           // a call counts from when it was logged until its `tool_call_started` says when it
@@ -1915,9 +1980,7 @@ export function buildEventTimeline(
             ...(label.tool !== undefined ? { tool: label.tool } : {}),
             ...(label.tooltip !== undefined ? { tooltip: label.tooltip } : {}),
             ...(keyArg !== undefined && keyArg !== "" ? { keyArg } : {}),
-            ...(typeof rec.description === "string" && rec.description !== ""
-              ? { description: rec.description }
-              : {}),
+            ...(typeof description === "string" && description !== "" ? { description } : {}),
             // a question row never shows its input: its card draws the question, and once
             // answered the detail is the answers (§6.16.9)
             ...(question
@@ -1925,13 +1988,20 @@ export function buildEventTimeline(
               : {
                   detail: {
                     input: Object.entries(rec)
-                      .filter(([k]) => !(command && (k === "command" || k === "description")))
+                      .filter(
+                        ([k]) =>
+                          !(
+                            typeof command === "string" &&
+                            (k === fields?.command || k === fields?.description)
+                          ),
+                      )
                       .map(([k, v]): [string, string] => [k, valueText(v)]),
-                    ...(command ? { command: rec.command as string } : {}),
+                    ...(typeof command === "string" ? { command } : {}),
                   },
                 }),
           };
           const tool: TimelineTool = {
+            ...callPreview(ti, rec, row),
             row,
             callId: b.id,
             toolKey: b.name,
@@ -2067,6 +2137,8 @@ export function buildEventTimeline(
             ...(failed ? { errorText: p.content } : {}),
           };
         else if (failed) row.detail = { ...row.detail, errorText: p.content };
+        if (c.tool.preview === "command" && (p.toolKey !== c.tool.toolKey || !plainResult(p)))
+          c.tool.preview = "manual";
         c.tool.outputId = p.outputId ?? null;
         if (c.tool.background && !failed) {
           const taskId = unconfirmed ?? STARTED_TASK.exec(p.content)?.[1];
@@ -2185,6 +2257,7 @@ export function buildEventTimeline(
         };
         const c = calls.get(callKey(e.runId, e.payload.callId));
         if (c) {
+          c.tool.preview = "manual";
           const list = groupDeviceCodes.get(c.group) ?? [];
           list.push(entry);
           groupDeviceCodes.set(c.group, list);
@@ -2669,7 +2742,7 @@ export function buildEventTimeline(
       const row = c.tool.row;
       const live = loggedLiveView(
         asRecord(c.tool.input),
-        info.get(c.tool.toolKey)?.inputView ?? null,
+        knownTool(info.get(c.tool.toolKey))?.inputView ?? null,
         lastBases.get(row.id),
         c.tool.callId,
       );
