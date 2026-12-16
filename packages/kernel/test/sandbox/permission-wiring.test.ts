@@ -63,6 +63,8 @@ beforeAll(async () => {
       redis: { url: rd.url },
       masterKey: Buffer.alloc(32, 7).toString("base64"),
       marketplaces: { official: { enabled: false } },
+      // Match the installed open-public generation in operationFixture before observing dispatch.
+      devices: { network: { mode: "open" } },
       http: { port: 0 },
       // API-only app: worker execution must not race the HTTP assertions.
       roles: ["api"],
