@@ -784,8 +784,16 @@ function EntryNode({ e, c }: { e: ThreadEntry; c: EntryContext }): ReactNode {
         const pictures = e.files.filter((f) => f.kind === "image");
         const zoomIndex = pictures.findIndex((f) => f.attachmentId === zoomId);
         const shown = pictures[zoomIndex];
+        const status =
+          e.waitsFor !== undefined
+            ? t("skillWaits", { skill: e.waitsFor })
+            : e.interjection === "included"
+              ? t("interjectionIncluded")
+              : e.interjection === "uncovered"
+                ? t(e.pending ? "interjectionPending" : "interjectionUncovered")
+                : undefined;
         const details =
-          e.instructions !== undefined || e.waitsFor !== undefined || e.pending ? (
+          e.instructions !== undefined || status !== undefined ? (
             <>
               {e.instructions !== undefined ? (
                 <Disclosure summary={t("skillInstructions")}>
@@ -794,14 +802,9 @@ function EntryNode({ e, c }: { e: ThreadEntry; c: EntryContext }): ReactNode {
                   </Text>
                 </Disclosure>
               ) : null}
-              {e.waitsFor !== undefined ? (
-                <Text variant="small" tone="faint">
-                  {t("skillWaits", { skill: e.waitsFor })}
-                </Text>
-              ) : null}
-              {e.pending && e.waitsFor === undefined ? (
-                <Text variant="small" tone="faint">
-                  {t("interjectionPending")}
+              {status !== undefined ? (
+                <Text variant="small" tone="muted">
+                  {status}
                 </Text>
               ) : null}
             </>
@@ -838,7 +841,7 @@ function EntryNode({ e, c }: { e: ThreadEntry; c: EntryContext }): ReactNode {
                   }
                 : { text: e.text })}
               {...(author !== undefined ? { author } : {})}
-              {...(e.pending ? { queued: true } : {})}
+              {...(e.interjection ? { interjection: e.interjection } : {})}
               {...(e.sender ? { sender: e.sender.name ?? t("parentAgent") } : {})}
               {...(e.skill ? { skill: e.skill.label } : {})}
               {...(details !== undefined ? { details } : {})}

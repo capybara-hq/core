@@ -1969,6 +1969,8 @@
     "templateSkill": "Skill {skill} for this sub-agent",
     "skillReport": "Report",
     "skillWaits": "Answered after the sub-agent running {skill} finishes.",
+    "interjectionUncovered": "Not yet included in a model request",
+    "interjectionIncluded": "Included in a model request",
     "interjectionPending": "Pending",
     "queuePaused": {
       "author_cannot_send": "Queue paused: the first message's author can no longer use this conversation.",

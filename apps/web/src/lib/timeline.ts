@@ -515,6 +515,8 @@ export type TimelineEntry =
        * streaming drafts, at the bottom, until a model call takes it in or the run ends.
        */
       pending?: true;
+      /** Only a later recorded request proves inclusion, independently of row placement. */
+      interjection?: "uncovered" | "included";
       /**
        * Sent by another agent, not a person: a parent's `SendMessage` in a sub-agent's log (agent
        * map spec §9.4), its conversation id and name when known.
@@ -1480,6 +1482,9 @@ export function buildEventTimeline(
    * {@link current} was going, held until a model call takes it in or its run ends.
    */
   const held: Extract<TimelineEntry, { kind: "user" }>[] = [];
+  // A terminal event or fork dispatch can place messages before any request covers them.
+  const interjections: typeof held = [];
+  let nextUncovered = 0;
   /** Places the held interjections with a seq up to `upTo` (taken in there). */
   const placeHeld = (upTo: number) => {
     let n = 0;
@@ -1668,6 +1673,13 @@ export function buildEventTimeline(
       case "model_call":
         // the interjections this request took in stand before its output
         placeHeld(e.payload.request.absorbedUpToSeq);
+        for (
+          let message = interjections[nextUncovered];
+          message && message.seq <= e.payload.request.absorbedUpToSeq;
+          message = interjections[++nextUncovered]
+        ) {
+          message.interjection = "included";
+        }
         absorbed = Math.max(absorbed, e.payload.request.absorbedUpToSeq);
         if (e.runId !== null) {
           const k = stepKey(e.runId, e.payload.step);
@@ -1776,8 +1788,11 @@ export function buildEventTimeline(
             plainUsers.push(entry);
           }
           // sent while a run goes: it stands where a model call takes it in (spec D4)
-          if (current !== null) held.push(entry);
-          else out.push(entry);
+          if (current !== null) {
+            entry.interjection = "uncovered";
+            interjections.push(entry);
+            held.push(entry);
+          } else out.push(entry);
         }
         if (skill?.mode === "fork") {
           forks.set(e.seq, { label: `/${skill.name}`, dispatched: false, reported: false });

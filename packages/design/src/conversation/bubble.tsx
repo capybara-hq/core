@@ -32,6 +32,8 @@ export type UserBubbleProps = {
   attachments?: ReactNode;
   /** The queued form (§6.16.14): dashed border, translucent. */
   queued?: boolean;
+  /** Inclusion of a logged interjection in a recorded model request. */
+  interjection?: "uncovered" | "included";
   /**
    * A skill invocation (phase D): the skill chip ("/fix-issue") before the text, which is then
    * the invocation's arguments.
@@ -148,6 +150,7 @@ export function UserBubble({
   segments,
   attachments,
   queued,
+  interjection,
   skill,
   details,
   sender,
@@ -180,7 +183,7 @@ export function UserBubble({
     return () => observer.disconnect();
   }, [text, segments, skill, expanded, referenceLong]);
   return (
-    <div className="cb-user-msg" data-cap-part="message.user">
+    <div className="cb-user-msg" data-cap-part="message.user" data-interjection={interjection}>
       {sender !== undefined ? (
         <div className="cb-bubble-sender" data-part="bubble-sender">
           {fillCopy(t("bubble.from"), { name: sender })}

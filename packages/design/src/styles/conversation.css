@@ -507,6 +507,19 @@ button.cb-tool-line:focus-visible {
   gap: var(--cb-space-2);
   max-width: 75%;
 }
+/* Attachment-only messages have no text bubble. Keep the same border width in both states. */
+.cb-user-msg[data-interjection]:not(:has(.cb-bubble)) > .cb-bubble-atts {
+  padding: var(--cb-space-1);
+  border-radius: var(--cb-radius-bubble);
+}
+.cb-user-msg[data-interjection] .cb-bubble,
+.cb-user-msg[data-interjection]:not(:has(.cb-bubble)) > .cb-bubble-atts {
+  border: 1px solid var(--cb-muted);
+}
+.cb-user-msg[data-interjection="uncovered"] .cb-bubble,
+.cb-user-msg[data-interjection="uncovered"]:not(:has(.cb-bubble)) > .cb-bubble-atts {
+  border-style: dashed;
+}
 .cb-bubble-thumbs {
   display: flex;
   flex-wrap: wrap;
