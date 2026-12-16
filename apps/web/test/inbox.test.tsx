@@ -8,7 +8,7 @@ import { requesterOf as catalogRequester } from "../src/lib/catalog";
 import { keys } from "../src/lib/query/keys";
 import { bodyOf, json, lastStubRoutes, noContent, stubApi } from "./support/api";
 import { resetNavigation, router } from "./support/navigation";
-import { personAvatarSrc, personInitial } from "./support/person";
+import { personAvatarSrc } from "./support/person";
 import { renderRouteEmptyCache, renderRouteWithCache } from "./support/query";
 import { ME, type renderPage } from "./support/render";
 import { expectNoFirstPaintFetch } from "./support/server";
@@ -845,6 +845,43 @@ describe("inbox: my decided requests", () => {
     truncated: false,
   });
 
+  it("keeps the pending request visible after dismissing a decision", async () => {
+    let open = true;
+    const pending = {
+      ...request("approved"),
+      id: "r2",
+      status: "pending",
+      decidedAt: null,
+      decidedBy: null,
+      item: { id: "22222222-2222-4222-8222-222222222222", name: "docs", displayName: null },
+    };
+    await renderInbox({
+      [LIST]: () =>
+        json(200, {
+          items: [
+            ...withDecided(open ? request("approved") : null).items,
+            { type: "catalog_request", id: pending.id, createdAt: T, request: pending },
+          ],
+          truncated: false,
+        }),
+      "POST /api/v1/orgs/o1/catalog-requests/r1/dismiss": () => {
+        open = false;
+        return noContent();
+      },
+    });
+    const list = await screen.findByRole("list", { name: en.inbox.listLabel });
+    const names = () =>
+      Array.from(list.querySelectorAll('[data-part="list-title"]'), (el) => el.textContent);
+    expect(names()).toEqual(["crm", "docs"]);
+    await userEvent
+      .setup()
+      .click(await screen.findByRole("button", { name: en.inbox.requestDecided.dismiss }));
+    await vi.waitFor(() => expect(names()).toEqual(["docs"]));
+    expect(
+      screen.queryByText(en.inbox.requestDecided.titleApproved.replace("{name}", "crm")),
+    ).toBeNull();
+  });
+
   it.each(LOCALES)("an approved request shows and is dismissed (%s)", async (locale) => {
     const m = msgs[locale];
     let open: ReturnType<typeof request> | null = request("approved");
@@ -1363,88 +1400,6 @@ describe("inbox: my automation needs me", () => {
       0,
     );
     expect(screen.getByText("The model is not available")).toBeTruthy();
-  });
-});
-
-describe("inbox: network requests (network ask spec §5.3)", () => {
-  const NR = en.inbox.network;
-  const request = (over: Record<string, unknown> = {}) => ({
-    id: "r9",
-    orgId: "o1",
-    orgName: "Acme",
-    kind: "network_allowlist",
-    item: null,
-    entry: null,
-    agent: null,
-    connectors: null,
-    network: { hosts: ["files.slack.com"], conversationId: "c7", agentId: "ag1" },
-    status: "pending",
-    note: "For the weekly export",
-    reason: null,
-    requestedBy: "a3",
-    requestedByName: "Mia",
-    requestedByAvatarUrl: null,
-    decidedBy: null,
-    decidedAt: null,
-    stagingId: null,
-    createdAt: T,
-    ...over,
-  });
-  const inbox = (type: string, r: ReturnType<typeof request> | null) => ({
-    items: r === null ? [] : [{ type, id: r.id, createdAt: T, request: r }],
-    truncated: false,
-  });
-
-  it("a requester who left is titled a former member, never a dash or an id", async () => {
-    const r = request({ requestedBy: "gone", requestedByName: null });
-    await renderInbox({ [LIST]: () => json(200, inbox("catalog_request", r)) });
-    expect(await screen.findByText(NR.title.replace("{name}", en.people.departed))).toBeTruthy();
-    expect(document.body.textContent).not.toContain("gone");
-  });
-
-  it("an org admin sees the hosts, who asked, the note and the conversation; approving decides it", async () => {
-    let open: ReturnType<typeof request> | null = request();
-    const { calls } = await renderInbox({
-      [LIST]: () => json(200, inbox("catalog_request", open)),
-      "POST /api/v1/orgs/o1/catalog-requests/r9/decide": () => {
-        const r = request({ status: "approved" });
-        open = null;
-        return json(200, { request: r });
-      },
-      "GET /api/v1/orgs/o1/inbox/count": () => json(200, { count: 0, more: false }),
-    });
-    const table = await screen.findByRole("list", { name: en.inbox.listLabel });
-    expect(within(table).getByText("files.slack.com", { selector: '[data-part="list-title"]' }));
-    expect(within(table).getByText(`${NR.label} · Mia`)).toBeTruthy();
-    expect(await screen.findByText(NR.title.replace("{name}", "Mia"))).toBeTruthy();
-    expect(screen.getByText("For the weekly export")).toBeTruthy();
-    // the requester without an avatar draws the initial
-    expect(personAvatarSrc(document.body)).toBeNull();
-    expect(personInitial(document.body)).toBe("M");
-    expect(screen.getByRole("link", { name: en.inbox.openConversation }).getAttribute("href")).toBe(
-      "/chat/c7",
-    );
-    await userEvent.setup().click(screen.getByRole("button", { name: NR.approve }));
-    await vi.waitFor(() =>
-      expect(bodyOf(calls.find((c) => c.url.endsWith("/catalog-requests/r9/decide")))).toEqual({
-        approve: true,
-      }),
-    );
-    expect(await screen.findByText(NR.approved)).toBeTruthy();
-  });
-
-  it("the requester's decided notice says the domains are allowed and links the conversation", async () => {
-    await renderInbox({
-      [LIST]: () =>
-        json(200, inbox("catalog_request_decided", request({ status: "approved", decidedAt: T }))),
-    });
-    expect(
-      await screen.findByText(NR.titleApproved.replace("{hosts}", "files.slack.com")),
-    ).toBeTruthy();
-    expect(screen.getByText(NR.hintApproved)).toBeTruthy();
-    expect(screen.getByRole("link", { name: en.inbox.openConversation }).getAttribute("href")).toBe(
-      "/chat/c7",
-    );
   });
 });
 

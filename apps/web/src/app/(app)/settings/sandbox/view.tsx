@@ -15,7 +15,7 @@ import {
 } from "@capybara-hq/design";
 import { useQueryClient } from "@tanstack/react-query";
 import { useTranslations } from "next-intl";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { ErrorFrame } from "../../../../components/ErrorFrame";
 import { NoAccess } from "../../../../components/NoAccess";
 import { useOrgSettingsNav } from "../../../../components/settings-nav";
@@ -61,14 +61,14 @@ import NotFound from "../../not-found";
 const sameList = (a: readonly string[], b: readonly string[]) =>
   a.length === b.length && a.every((v, i) => v === b[i]);
 
-export default function SandboxSettingsView({ allowHosts = [] }: { allowHosts?: string[] }) {
+export default function SandboxSettingsView() {
   const ws = useWorkspace({ min: "member", setup: "step" });
   if (ws.kind === "pending" || ws.kind === "noOrg") return null;
   if (ws.kind === "noAccess") return <NoAccess need={ws.need} />;
-  return <SandboxSettings orgId={ws.orgId} allowHosts={allowHosts} />;
+  return <SandboxSettings orgId={ws.orgId} />;
 }
 
-function SandboxSettings({ orgId, allowHosts }: { orgId: string; allowHosts: string[] }) {
+function SandboxSettings({ orgId }: { orgId: string }) {
   const scope = usePagePath("org");
   const pw = usePathWord("org");
   const t = useTranslations("orgSettings");
@@ -101,23 +101,7 @@ function SandboxSettings({ orgId, allowHosts }: { orgId: string; allowHosts: str
         ...res,
       })),
   });
-  // `?allowHost=`: once the settings are in, an org admin's host editor gets the hosts appended
-  // (those not listed yet); the modes are left alone; nothing is saved until the person saves.
-  const [prefilled, setPrefilled] = useState<string[] | null>(null);
   const [confirmingFollow, setConfirmingFollow] = useState(false);
-  const loaded = read.kind === "ready" ? read.data : null;
-  useEffect(() => {
-    if (prefilled !== null || loaded === null || !manage || allowHosts.length === 0) return;
-    if (loaded.deployment.deviceNetwork.off) return;
-    const base = loaded.effectiveNetwork.hosts;
-    const added = allowHosts.filter((h) => !base.includes(h));
-    if (added.length === 0) {
-      setPrefilled([]);
-      return;
-    }
-    setPrefilled(added);
-    setDraft((d) => ({ ...d, hostsText: [...base, ...added].join("\n") }));
-  }, [loaded, manage, allowHosts, prefilled]);
   const header = {
     path: [...scope, pw("settings", "/settings/organization"), pw("sandbox")],
     title: ts("title"),
@@ -213,7 +197,6 @@ function SandboxSettings({ orgId, allowHosts }: { orgId: string; allowHosts: str
     try {
       await update.mutateAsync(patch);
       setDraft({});
-      setPrefilled([]);
       toast.success(ts("saved"));
     } catch (e) {
       toast.error(saveError(e));
@@ -225,7 +208,6 @@ function SandboxSettings({ orgId, allowHosts }: { orgId: string; allowHosts: str
     try {
       await update.mutateAsync({ deviceNetwork: null });
       setDraft(({ networkDefault: _d, networkCeiling: _c, hostsText: _h, ...rest }) => rest);
-      setPrefilled([]);
       setConfirmingFollow(false);
       toast.success(t("deviceNetwork.followPlatformDone"));
     } catch (e) {
@@ -257,10 +239,7 @@ function SandboxSettings({ orgId, allowHosts }: { orgId: string; allowHosts: str
               ...(hostsInvalid ? { errors: 1 } : {}),
               cancel: {
                 label: tc("cancel"),
-                onSelect: () => {
-                  setDraft({});
-                  setPrefilled([]);
-                },
+                onSelect: () => setDraft({}),
               },
               primary: {
                 label: t("save"),
@@ -418,11 +397,6 @@ function SandboxSettings({ orgId, allowHosts }: { orgId: string; allowHosts: str
             >
               <Text variant="prose">{t("deviceNetwork.followPlatformBody")}</Text>
             </Dialog>
-          )}
-          {prefilled !== null && prefilled.length > 0 && (
-            <Text variant="small" tone="muted">
-              {t("deviceNetwork.prefilled", { hosts: prefilled.join(", ") })}
-            </Text>
           )}
           <Text variant="small" tone="muted">
             {t("deviceNetwork.publicOnly")}

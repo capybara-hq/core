@@ -3111,22 +3111,6 @@
       "hintRejected": "An organization admin didn't configure these connectors. You can request again on the agent's Tools section.",
       "openAgent": "Open the agent's Tools section"
     },
-    "network": {
-      "label": "Network request",
-      "decidedLabel": "Network request decided",
-      "title": "{name} asks to allow domains",
-      "hosts": "Domains",
-      "hint": "Approving adds these domains to the organization's sandbox network; the rest of its list does not change.",
-      "approve": "Allow",
-      "reasonLabel": "Reason",
-      "reasonHelp": "Sent to the member if you reject the request.",
-      "approved": "Domains allowed",
-      "rejected": "Network request rejected",
-      "titleApproved": "Allowed · {hosts}",
-      "titleRejected": "Not allowed · {hosts}",
-      "hintApproved": "The organization allows these domains now. Run the command again.",
-      "hintRejected": "Your request to allow these domains was not approved."
-    },
     "item": {
       "platform": "Platform",
       "source": "From",
@@ -3638,7 +3622,6 @@
       "hosts": "Allowed hosts",
       "hostsHelp": "The hosts a device reaches while its network is the allowlist; a device only narrows this list. Starts from the platform's list with this organization's changes; one host per line, such as registry.npmjs.org or *.example.com (subdomains only). No IP addresses, ports or internal names.",
       "invalidHost": "{host} is not a valid host: lowercase, no scheme, port or path, and not an internal-only name.",
-      "prefilled": "Added {hosts} from a blocked command. Save to allow it.",
       "ownNetwork": "This organization keeps its own device network settings.",
       "followPlatform": "Follow the platform",
       "followPlatformBody": "The organization's default, ceiling and its own added and removed hosts are dropped. It then follows the platform's device network and host list, including later changes a super admin makes.",
@@ -9030,16 +9013,8 @@
     "addDomain": "Add to allowed domains"
   },
   "networkAsk": {
-    "ask": "Ask an admin to add it",
     "openSettings": "Add it in organization settings",
-    "platformOff": "The platform turned sandbox network off; only a super admin can turn it on.",
-    "dialogTitle": "Ask an admin to allow a domain",
-    "dialogBody": "Your organization's admins get a request to add {hosts} to the organization's sandbox network. The command stays blocked until they do; run it again after that.",
-    "note": "Note",
-    "noteHelp": "Why the agent needs it, for the admins.",
-    "send": "Send request",
-    "sent": "Request sent to the organization's admins.",
-    "refused": "The request can't be sent."
+    "platformOff": "The platform turned sandbox network off; only a super admin can turn it on."
   },
   "orgAudit": {
     "title": "Audit log",

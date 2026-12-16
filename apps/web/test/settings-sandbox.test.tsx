@@ -617,26 +617,18 @@ describe("沙箱设置（SettingsPage）", () => {
       deviceNetwork: { ...DEPLOYMENT.deviceNetwork, allowHosts: ["registry.npmjs.org"] },
     };
 
-    it("appends the host to the editor without changing the mode; saving sends it as an extra", async () => {
-      const o = en.orgSettings;
+    it("ignores repeated and comma-separated hosts in stale links", async () => {
       const calls = stub({ toolSearch: "on" }, DEPLOYMENT_ALLOW);
       await renderRouteWithCache(
-        "/settings/sandbox?allowHost=Files.Slack.com,bad_host",
+        "/settings/sandbox?allowHost=one.example,two.example&allowHost=three.example",
         lastStubRoutes(),
       );
-      const open = await ceilingOpen(o.deviceNetwork);
-      const hosts = screen.getByRole("textbox", {
-        name: o.deviceNetwork.hosts,
-      }) as HTMLTextAreaElement;
-      await vi.waitFor(() => expect(hosts.value).toBe("registry.npmjs.org\nfiles.slack.com"));
-      expect(open).toHaveProperty("checked", true);
+      await ceilingOpen(en.orgSettings.deviceNetwork);
       expect(
-        screen.getByText(o.deviceNetwork.prefilled.replace("{hosts}", "files.slack.com")),
-      ).toBeTruthy();
-      await save("en");
-      expect(bodyOf(calls.find((c) => c.method === "PATCH"))).toEqual({
-        deviceNetwork: { extraHosts: ["files.slack.com"] },
-      });
+        screen.getByRole("textbox", { name: en.orgSettings.deviceNetwork.hosts }),
+      ).toHaveProperty("value", "registry.npmjs.org");
+      expect(actionRow("en")).toBeNull();
+      expect(calls.some((c) => c.method === "PATCH")).toBe(false);
     });
 
     it("a host already allowed changes nothing", async () => {

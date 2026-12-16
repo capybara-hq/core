@@ -3099,22 +3099,6 @@
       "hintRejected": "组织管理员没有配置这些连接器。可以在智能体的工具页重新申请。",
       "openAgent": "打开智能体的工具页"
     },
-    "network": {
-      "label": "网络申请",
-      "decidedLabel": "网络申请已处理",
-      "title": "{name} 申请允许域名",
-      "hosts": "域名",
-      "hint": "批准后，这些域名会加入组织的沙箱网络；清单其余部分不变。",
-      "approve": "允许",
-      "reasonLabel": "原因",
-      "reasonHelp": "驳回时发给申请的成员。",
-      "approved": "已允许这些域名",
-      "rejected": "已驳回网络申请",
-      "titleApproved": "已允许 · {hosts}",
-      "titleRejected": "未允许 · {hosts}",
-      "hintApproved": "组织现在允许这些域名，再运行一次命令即可。",
-      "hintRejected": "你允许这些域名的申请没有通过。"
-    },
     "item": {
       "platform": "平台",
       "source": "来自",
@@ -3626,7 +3610,6 @@
       "hosts": "允许的主机",
       "hostsHelp": "设备网络是白名单时能访问的主机，设备只会在这份清单内再收窄。从平台的清单加上本组织的改动开始；每行一个，如 registry.npmjs.org 或 *.example.com（只匹配子域）。不能填 IP、端口或内网名称。",
       "invalidHost": "{host} 不是有效的主机：小写，不带协议、端口或路径，也不是内网名称。",
-      "prefilled": "已从被拦截的命令添加 {hosts}，保存后生效。",
       "ownNetwork": "本组织保留了自己的设备网络设置。",
       "followPlatform": "跟随平台",
       "followPlatformBody": "本组织的默认、上限以及自己添加和移除的主机都会被丢弃，之后跟随平台的设备网络和主机清单，包括超级管理员以后的改动。",
@@ -9018,16 +9001,8 @@
     "addDomain": "加入允许的域名"
   },
   "networkAsk": {
-    "ask": "请管理员添加",
     "openSettings": "去组织设置添加",
-    "platformOff": "平台关闭了沙箱网络，只有超级管理员能开启",
-    "dialogTitle": "请管理员允许域名",
-    "dialogBody": "组织管理员会收到一个请求，把 {hosts} 加入组织的沙箱网络。在他们添加之前命令仍被拦截，添加后再运行一次。",
-    "note": "说明",
-    "noteHelp": "告诉管理员智能体为什么需要它。",
-    "send": "发送请求",
-    "sent": "已把请求发给组织管理员。",
-    "refused": "无法发送这个请求。"
+    "platformOff": "平台关闭了沙箱网络，只有超级管理员能开启"
   },
   "orgAudit": {
     "title": "审计日志",

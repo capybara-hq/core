@@ -230,7 +230,7 @@ const PAGES: [string, ComponentType | RoutePage, "member" | "admin", string][] =
   ],
   [
     "/settings/sandbox",
-    route("/settings/sandbox", () => SandboxPage({ searchParams: Promise.resolve({}) })),
+    route("/settings/sandbox", () => SandboxPage()),
     "member",
     zh.roles.need.member,
   ],
