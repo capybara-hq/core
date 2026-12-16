@@ -219,7 +219,7 @@ const rules = new Map<string, Rule>([
       ...binding,
       startMs: time,
       uncertaintyMs: count,
-      name: one("providerWait", "processor", "lock", "lease", "maintenance"),
+      name: one("pickup", "providerWait", "processor", "lock", "lease", "maintenance"),
     }),
   ],
 ]);
@@ -230,7 +230,12 @@ for (const kind of ["acquire", "idle", "close"])
   );
 
 // Validate raw order before conversation filtering or derived client sequence numbering.
-function collect(m: Manifest, source: Iterable<RecordV1>, end: number, invalid: Set<string>) {
+function collect(
+  m: Manifest,
+  source: Iterable<RecordV1 | null>,
+  end: number,
+  invalid: Set<string>,
+) {
   const producers: Producer[] = ["client", "transport", "server", "provider", "queue"];
   if ("rate" in m) producers.push("scanner", "tracker");
   const states = new Map(
@@ -248,7 +253,12 @@ function collect(m: Manifest, source: Iterable<RecordV1>, end: number, invalid: 
   );
   const rows: RecordV1[] = [];
   for (const r of source) {
-    const state = states.get(r?.producer);
+    if (!r) {
+      invalid.add("input");
+      for (const s of states.values()) s.complete = false;
+      continue;
+    }
+    const state = states.get(r.producer);
     // Quarantine malformed input without erasing independent failures.
     if (
       !state ||
@@ -259,6 +269,7 @@ function collect(m: Manifest, source: Iterable<RecordV1>, end: number, invalid: 
     ) {
       invalid.add("input");
       if (state) state.complete = false;
+      else for (const s of states.values()) s.complete = false;
       continue;
     }
     if (
@@ -345,16 +356,46 @@ const transient = new Map<string, Rule>([
   ["error", shape({ reason: id })],
   ["heartbeat", shape({})],
 ]);
-function inspectFrames(rows: RecordV1[], o: Offer) {
+// A truncated synthetic header is allowed on disconnect. Never discard arbitrary data.
+function truncatedHeader(buffer: string) {
+  if (!buffer) return true;
+  if ("id: ".startsWith(buffer) || /^id: [1-9]\d*$/.test(buffer)) return true;
+  const head = /^id: [1-9]\d*\n/.exec(buffer);
+  if (head) return "event: event\ndata: ".startsWith(buffer.slice(head[0].length));
+  return [...transient.keys()].some((k) => `event: ${k}\ndata: `.startsWith(buffer));
+}
+function inspectFrames(rows: RecordV1[], o: Offer, final: boolean) {
+  const admitted = new Set<number>();
+  const seen = new Set<number>();
+  const origins: {
+    turn: number;
+    seq: number;
+    position: number;
+    run: string | null;
+    ms: number;
+    type: string;
+    userSeq: number | null;
+  }[] = [];
+  let interrupted: string | null = null;
   let buffer = "";
   for (const r of rows) {
-    if (r.kind === "connection-end") buffer = "";
+    if (r.kind === "admission") admitted.add(r.turn);
+    if (r.kind === "connection-end") {
+      valid(interrupted === null);
+      if (!truncatedHeader(buffer)) {
+        // Only an exact prefix of a validated resumed event can justify a
+        // partial data line. Never feed that prefix into the next decoder.
+        valid(r.attempt === 1 && buffer.startsWith("id: "));
+        interrupted = buffer;
+      }
+      buffer = "";
+    }
     if (r.kind !== "stream-bytes") continue;
     buffer += Buffer.from(r.base64, "base64").toString("latin1");
     const frames = buffer.replaceAll("\r\n", "\n").split("\n\n");
     buffer = frames.pop() ?? "";
     valid(buffer.length <= 262144);
-    for (const frame of frames) {
+    for (const [position, frame] of frames.entries()) {
       if (!frame || frame === ": heartbeat") continue;
       const parts = /^(?:id: *(\d+)\n)?event: *(\w+)\ndata: *([^\n]+)$/.exec(frame);
       valid(parts?.[2] && parts[3]);
@@ -369,14 +410,36 @@ function inspectFrames(rows: RecordV1[], o: Offer) {
             payload: () => true,
           })(data) && payloads.get(data.type)?.(data.payload),
         );
+        if (interrupted !== null && r.attempt === 2 && frame.startsWith(interrupted))
+          interrupted = null;
+        // Task 3 verifies structural equality before applying any duplicate.
+        if (seen.has(data.seq)) continue;
+        seen.add(data.seq);
         if (data.type === "user_message")
-          valid(data.payload.text === `AB-${o.marker.slice(3, 9)}-${r.turn}`);
+          valid(
+            data.runId === null && data.payload.text === `AB-${o.marker.slice(3, 9)}-${r.turn}`,
+          );
+        else valid(data.runId !== null);
       } else valid(transient.get(parts[2])?.(data));
+      if (parts[2] === "event" || data.runId) {
+        valid(admitted.has(r.turn));
+        origins.push({
+          turn: r.turn,
+          seq: r.seq,
+          position,
+          ms: r.ms,
+          run: data.runId,
+          type: data.type ?? parts[2],
+          userSeq: data.type === "user_message" ? data.seq : null,
+        });
+      }
     }
   }
+  if (final) valid(interrupted === null);
+  return origins;
 }
 type Kind<K extends string> = Extract<RecordV1, { kind: K }>;
-function same(a: Binding, b: Binding) {
+function same(a: Binding, b: Binding, allowRetry = false) {
   return (
     a.id === b.id &&
     a.account === b.account &&
@@ -385,7 +448,7 @@ function same(a: Binding, b: Binding) {
     a.userSeq === b.userSeq &&
     a.run === b.run &&
     a.job === b.job &&
-    a.attempt === b.attempt
+    (allowRetry || a.attempt === b.attempt)
   );
 }
 function indexRows(rows: RecordV1[], offers: Offer[], invalid: Set<string>) {
@@ -393,6 +456,8 @@ function indexRows(rows: RecordV1[], offers: Offer[], invalid: Set<string>) {
   const sockets = new Map<string, RecordV1[]>();
   const ids = new Map(offers.map((o) => [o.id, o]));
   const used = new Set<string>();
+  const disputedRuns = new Set<string>(),
+    disputedJobs = new Set<string>();
   const runs = new Set<string>(),
     jobs = new Set<string>();
   for (const r of rows) {
@@ -405,18 +470,22 @@ function indexRows(rows: RecordV1[], offers: Offer[], invalid: Set<string>) {
     if ("conversation" in r) {
       const bucket = conversations.get(r.conversation);
       if (!bucket) invalid.add("conversation");
-      else bucket.push(r);
+
       if ("turn" in r && !ids.has(`${r.conversation}/${r.turn}`)) invalid.add("turn");
       if ("id" in r) {
         const o = ids.get(r.id);
-        if (!o || o.account !== r.account || o.org !== r.org || o.conversation !== r.conversation)
+        if (!o || o.account !== r.account || o.org !== r.org || o.conversation !== r.conversation) {
           invalid.add("binding");
+          continue;
+        }
         if (r.kind === "result") {
-          if (runs.has(r.run) || jobs.has(r.job)) invalid.add("identity");
+          if (runs.has(r.run)) disputedRuns.add(r.run);
+          if (jobs.has(r.job)) disputedJobs.add(r.job);
           runs.add(r.run);
           jobs.add(r.job);
         }
       }
+      bucket?.push(r);
     }
   }
   function socket(key: string, o: Offer, pool: string) {
@@ -437,18 +506,20 @@ function indexRows(rows: RecordV1[], offers: Offer[], invalid: Set<string>) {
     if (!close) invalid.add("unreleased");
     return { start: start.ms, end: close?.ms ?? Infinity };
   }
-  return { conversations, socket, used, sockets, runs };
+  if (disputedRuns.size || disputedJobs.size) invalid.add("identity");
+  const undisputed = (r: Binding) => !disputedRuns.has(r.run) && !disputedJobs.has(r.job);
+  return { conversations, socket, used, sockets, runs, undisputed };
 }
 
 // Both checks consume records in order. A later parse failure cannot undo
 // an earlier verified admission. Search only on the exceptional path.
 function readPrefix(first: Offer, input: RecordV1[]) {
   function read(rows: RecordV1[]) {
-    inspectFrames(rows, first);
-    return reconcileStream(first, rows);
+    const origins = inspectFrames(rows, first, rows === input);
+    return { state: reconcileStream(first, rows), origins };
   }
   try {
-    return { state: read(input), damaged: false };
+    return { ...read(input), damaged: false };
   } catch {
     let good = 0,
       bad = input.length,
@@ -462,7 +533,7 @@ function readPrefix(first: Offer, input: RecordV1[]) {
         bad = n;
       }
     }
-    return { state, damaged: true };
+    return { ...state, damaged: true };
   }
 }
 
@@ -474,7 +545,11 @@ function chat(
   invalid: Set<string>,
   stops: Set<string>,
 ) {
-  const { conversations, socket, used, sockets, runs } = indexRows(rows, offers, invalid);
+  const { conversations, socket, used, sockets, runs, undisputed } = indexRows(
+    rows,
+    offers,
+    invalid,
+  );
   const opens: (number | null)[] = [],
     sends: (number | null)[] = [],
     reconnects: number[] = [];
@@ -484,6 +559,16 @@ function chat(
   for (const first of offers) {
     if (first.turn !== 1) continue;
     const group = conversations.get(first.conversation) ?? [];
+    const input = group.filter(
+      (r) => r.producer === "client" && r.kind !== "cancel" && r.kind !== "cancel-ack",
+    );
+    const { state, damaged, origins } = readPrefix(first, input);
+    if (damaged) invalid.add("wire");
+    const finalTurn = first.secondAnswer ? 2 : 1;
+    const terminal = state.records.find((r) => r.turn === finalTurn && r.kind === "terminal");
+    const appliedMs =
+      terminal?.kind === "terminal" ? state.appliedTerminals.get(terminal.run) : undefined;
+    const horizon = Math.min(first.cutoffMs, appliedMs ?? first.cutoffMs);
     const wire = group.filter((r): r is StreamRecord => "connection" in r);
     let previousEnd: number | null = null;
     let lifetime: null | { start: number; end: number } = null;
@@ -492,7 +577,7 @@ function chat(
       if (r.kind === "connection-open") {
         lifetime = socket(r.connection, first, "sse");
         if (lifetime) {
-          if (lifetime.start > r.ms || r.ms >= first.cutoffMs) invalid.add("open-horizon");
+          if (lifetime.start > r.ms || r.ms >= horizon) invalid.add("open-horizon");
           if (r.attempt === 1) initial = lifetime.start - (first.firstPlanMs - 1000);
           else if (previousEnd !== null) {
             if (lifetime.start < previousEnd) invalid.add("reconnect-order");
@@ -503,24 +588,16 @@ function chat(
       if (!lifetime || r.ms > lifetime.end) invalid.add("stream-lifetime");
       if (r.kind === "connection-end") {
         previousEnd = r.ms;
-        if (
-          r.ms > first.cutoffMs ||
-          (lifetime && lifetime.end > Math.min(first.cutoffMs, r.ms) + 2000)
-        )
+        if (r.ms > horizon + 2000 || (lifetime && lifetime.end > Math.min(horizon, r.ms) + 2000))
           invalid.add("linger");
         lifetime = null;
       } else if (r.ms >= first.cutoffMs) invalid.add("stream-cutoff");
     }
     if (lifetime) invalid.add("missing-end");
     opens.push(initial);
-    const input = group.filter(
-      (r) => r.producer === "client" && r.kind !== "cancel" && r.kind !== "cancel-ack",
-    );
-    const { state, damaged } = readPrefix(first, input);
-    if (damaged) invalid.add("wire");
     const pair = assessPair(first, state.records, m.limits);
+    const startIndex = items.length;
     if (first.secondAnswer) {
-      pairs.push({ conversation: first.conversation, ...pair });
       if (
         pair.orderInvalid ||
         pair.premature ||
@@ -548,27 +625,41 @@ function chat(
       if (ack && a && ack.ms < a.ms) invalid.add("client-order");
       if (o.turn === 1) sends.push(a ? a.ms - o.plannedMs : null);
       else if (pair.eligibleMs !== null) sends.push(pair.timingSampleMs);
-      const results = group.filter(
+      if (a && a.ms < o.plannedMs) invalid.add("early-send");
+      const frames = origins.filter((f) => f.turn === o.turn);
+      const rawResults = group.filter(
         (r): r is Kind<"result"> => r.kind === "result" && r.id === o.id,
       );
+      const consumed = state.records.filter((r) => r.kind === "consumption" && r.turn === o.turn);
+      const results = rawResults.filter(
+        (r) =>
+          undisputed(r) &&
+          !consumed.some(
+            (c) => c.kind === "consumption" && c.userSeq === r.userSeq && c.run !== r.run,
+          ) &&
+          (!ack || ack.userSeq === r.userSeq) &&
+          (!a || r.ms >= a.ms) &&
+          !frames.some((f) => f.userSeq !== null && f.userSeq !== r.userSeq),
+      );
+      if (results.length !== rawResults.length) invalid.add("result-binding");
       const result = results[0];
       const scripts = group.filter(
         (r): r is Kind<"script"> => r.kind === "script" && r.id === o.id,
       );
       const script = scripts[0];
-      const spans = group.filter((r): r is Kind<"span"> => r.kind === "span" && r.id === o.id);
+      const rawSpans = group.filter((r): r is Kind<"span"> => r.kind === "span" && r.id === o.id);
       if (results.length > 1) stops.add("duplicate");
       if (result?.outcome === "refused" && ack) invalid.add("refused-ack");
       if (result?.outcome === "success" && result.answer === null) stops.add("integrity");
       if (
-        (!a && (result || script || spans.length)) ||
+        (!a && (result || script || rawSpans.length)) ||
         (a && !result) ||
         results.length > 1 ||
         (ack && ack.userSeq !== result?.userSeq)
       )
         invalid.add("result");
       if (result && a && result.ms < a.ms) invalid.add("result-time");
-      if (
+      const scriptInvalid =
         scripts.length > 1 ||
         (result?.outcome === "success" && !script) ||
         (script &&
@@ -580,16 +671,49 @@ function chat(
             script.initialMs !== 0 ||
             script.gapMs !== 50 ||
             script.ms > result.ms ||
-            script.ms < (a?.ms ?? 0)))
-      )
-        invalid.add("script");
-      for (const span of spans)
-        if (!result || !same(span, result) || span.ms < span.startMs) invalid.add("span");
+            frames.some(
+              (f) =>
+                f.run === script.run &&
+                (f.type === "assistant_message" || f.type === "run_finished") &&
+                f.ms < script.ms,
+            ) ||
+            script.ms < (a?.ms ?? 0)));
+      if (scriptInvalid) invalid.add("script");
+      const spans = rawSpans.filter(
+        (span) =>
+          result &&
+          same(span, result, true) &&
+          span.ms >= span.startMs &&
+          span.startMs >= (a?.ms ?? 0),
+      );
+      if (spans.length !== rawSpans.length) invalid.add("span");
       const expected = o.turn === 1 ? first.firstAnswer : first.secondAnswer;
       if (results.some((r) => r.answer !== null && r.answer !== expected)) stops.add("integrity");
-      const timedOut = !!a && (!ack || ack.ms > a.ms + 15000) && result?.outcome !== "refused";
+      const life = a ? socket(a.socket ?? "", o, "post") : null;
+      const admitted = !!a && life?.start === a.ms;
+      const observedThrough = (ms: number) =>
+        !!life && life.end >= ms && (Number.isFinite(life.end) || complete("transport"));
       const cancels = turn.filter((r) => r.kind === "cancel" || r.kind === "cancel-ack");
       const [cancel, confirmation] = cancels;
+      const timedOut =
+        !!a &&
+        admitted &&
+        result?.outcome !== "refused" &&
+        (!ack || ack.ms > a.ms + 15000) &&
+        ((cancel?.kind === "cancel" &&
+          cancel.socket === a.socket &&
+          cancel.ms === a.ms + 15000 &&
+          life &&
+          life.end >= cancel.ms) ||
+          ((!!ack || complete("client")) && observedThrough(a.ms + 15000))) === true;
+      const earlyLoss =
+        !!a &&
+        admitted &&
+        !ack &&
+        complete("client") &&
+        life !== null &&
+        life.end < a.ms + 15000 &&
+        result?.outcome !== "refused";
       if (
         cancel &&
         (!a ||
@@ -602,7 +726,6 @@ function chat(
       )
         invalid.add("cancel");
       if (a) {
-        const life = socket(a.socket ?? "", o, "post");
         if (!life || life.start !== a.ms || a.ms >= o.cutoffMs || (ack && life.end < ack.ms))
           invalid.add("post-lifetime");
         if (
@@ -611,11 +734,13 @@ function chat(
             (confirmation?.ms ?? cancel?.ms ?? life.start) > life.end)
         )
           invalid.add("cancel");
-        if (life && timedOut && life.end > a.ms + 17000) {
+        if (timedOut && observedThrough(a.ms + 17001)) {
           invalid.add("release");
           stops.add("release");
         }
       }
+      const unbound = frames.some((f) => f.run !== null && f.run !== result?.run);
+      if (unbound) invalid.add("wire-binding");
       const facts = state.records.filter((r) => r.turn === o.turn && "run" in r);
       if (
         facts.some(
@@ -634,24 +759,41 @@ function chat(
       )
         invalid.add("terminal-conflict");
       const answers = facts.filter((r) => r.kind === "answer");
-      if (answers.some((r) => r.text !== expected)) stops.add("integrity");
+      if (answers.some((r) => r.run === result?.run && r.text !== expected)) stops.add("integrity");
       const match = o.turn === 1 ? pair.firstCorrelation : pair.completion;
       const receipt =
         match?.terminalReceiptMs ?? facts.find((r) => r.kind === "terminal")?.ms ?? null;
+      // Absence requires its own intact observer. Positive evidence can
+      // survive a gap elsewhere, but cannot borrow a disputed identity.
+      const clientKnown =
+        admitted &&
+        complete("client") &&
+        !damaged &&
+        !unbound &&
+        admissions.length === 1 &&
+        acks.length <= 1;
+      const censored =
+        clientKnown && receipt === null && !earlyLoss && !timedOut && result?.outcome !== "refused";
+      const witnessed =
+        timedOut ||
+        earlyLoss ||
+        results.some((r) => r.outcome !== "success" || r.answer !== expected) ||
+        facts.some((r) => r.kind === "terminal" && r.run === result?.run && !r.success) ||
+        (clientKnown && (!match || match.firstVerifiedMs >= o.cutoffMs));
       const success =
+        clientKnown &&
         !!match &&
         match.firstVerifiedMs < o.cutoffMs &&
+        results.length === 1 &&
         result?.outcome === "success" &&
         result.answer === expected &&
-        !timedOut;
-      const witnessed =
-        (timedOut && complete("client")) ||
-        results.some((r) => r.outcome !== "success") ||
-        facts.some((r) => r.kind === "terminal" && !r.success);
-      const known =
-        (!damaged || !!match) &&
-        complete("client") &&
-        (!a || (!!result && complete("server") && complete("provider") && complete("transport")));
+        !scriptInvalid &&
+        complete("server") &&
+        complete("provider") &&
+        complete("transport");
+      const eligible = o.turn === 1 || pair.eligibleMs !== null;
+      const attempts = new Set(spans.map((s) => s.attempt));
+      if (result) attempts.add(result.attempt);
       const step = result ? state.runs.get(result.run)?.get(1) : undefined;
       items.push({
         id: o.id,
@@ -673,9 +815,20 @@ function chat(
         receipt,
         verifiedMs: match?.firstVerifiedMs ?? null,
         answers: answers.length,
-        replays: state.replays,
-        superseded: state.superseded,
-        gaps: state.pending.size,
+        // Publish conversation totals once on the first item.
+        ...(o.turn === 1
+          ? { replays: state.replays, superseded: state.superseded, gaps: state.pending.size }
+          : {}),
+        readyAtSend: a ? state.readyAtAdmission.has(o.turn) : null,
+        admissionSeq: a?.seq ?? null,
+        frames,
+        earlyLoss,
+        censored,
+        omitted: !a && eligible && complete("client"),
+        locked: !a && !eligible && complete("client") && !damaged,
+        resultMs: result?.ms ?? null,
+        lateDurable: result?.outcome === "success" && result.ms >= o.cutoffMs,
+        retries: Math.max(0, attempts.size - 1),
         firstText: step?.first ?? null,
         largestGapMs: step?.largestGapMs ?? null,
         finalMs: step?.finalReceipt?.ms ?? null,
@@ -691,9 +844,27 @@ function chat(
         actualMs: script?.actualMs ?? null,
         spans: spans.map((s) => ({
           name: s.name,
+          attempt: s.attempt,
+          job: s.job,
+          startMs: s.startMs,
+          endMs: s.ms,
+          uncertaintyMs: s.uncertaintyMs,
           ms: s.uncertaintyMs <= 100 ? s.ms - s.startMs : null,
         })),
-        useful: witnessed ? false : known ? success : null,
+        useful: witnessed ? false : success ? true : null,
+      });
+    }
+    if (first.secondAnswer) {
+      const successfulPairs = Number(
+        pair.successfulPairs === 1 &&
+          items[startIndex]?.useful === true &&
+          items[startIndex + 1]?.useful === true,
+      );
+      pairs.push({
+        conversation: first.conversation,
+        ...pair,
+        clientMatches: pair.successfulPairs,
+        successfulPairs,
       });
     }
   }
@@ -725,7 +896,12 @@ function stats(items: Item[], end: number, start = 0) {
     ...counts(items),
     sent: items.filter((i) => i.sendMs !== null).length,
     accepted: items.filter((i) => i.ackMs !== null).length,
-    censored: items.filter((i) => i.receipt === null).length,
+    censored: items.filter((i) => i.censored).length,
+    omitted: items.filter((i) => i.omitted).length,
+    locked: items.filter((i) => i.locked).length,
+    earlyLoss: items.filter((i) => i.earlyLoss).length,
+    lateDurable: items.filter((i) => i.lateDurable).length,
+    retries: items.reduce((n, i) => n + i.retries, 0),
     refused: items.filter((i) => i.outcome === "refused").length,
     aborted: items.filter((i) => i.outcome === "aborted").length,
     unfinished: items.filter((i) => i.outcome === "pending").length,
@@ -739,7 +915,7 @@ function stats(items: Item[], end: number, start = 0) {
   };
 }
 
-export function summarize(m: Manifest, records: Iterable<RecordV1>) {
+export function summarize(m: Manifest, records: Iterable<RecordV1 | null>) {
   const p = plan(m);
   const invalid = new Set<string>(),
     stops = new Set<string>();
@@ -755,7 +931,9 @@ export function summarize(m: Manifest, records: Iterable<RecordV1>) {
   if (p.exit) invalid.add("budget");
   const { runs, ...client } = chat(m, p.offers, rows, complete, invalid, stops);
   const scans = rows.flatMap((r) => (r.kind === "scan" ? [r.scan] : []));
-  const effects = rows.flatMap((r) => (r.kind === "effect" ? [r.effect] : []));
+  const effects: Kind<"effect">["effect"][] = [];
+  const disputedEffects = new Set<number>();
+  const disputes: { index: number; trackerSeq: number; reasons: string[] }[] = [];
   for (const r of rows) {
     if (
       r.kind === "scan" &&
@@ -769,20 +947,28 @@ export function summarize(m: Manifest, records: Iterable<RecordV1>) {
       const claim = scans
         .find((s) => s.invocationId === e.invocationId)
         ?.acquired.find((a) => a.taskRunId === e.taskRunId);
+      const index = effects.push(e) - 1;
+      const reasons = [];
       if (
         claim &&
         (r.ms < claim.committedMs || (e.fireMs !== null && e.fireMs < claim.committedMs))
       )
-        invalid.add("effect-binding");
+        reasons.push("before-commit");
       if (e.consumer && (!e.messageSeq || e.admissionMs === null || e.fireMs === null))
-        invalid.add("effect-binding");
+        reasons.push("missing-link");
       if (
         (e.fireMs ?? 0) > r.ms ||
         (e.admissionMs ?? 0) > r.ms ||
-        (e.fireMs !== null && e.admissionMs !== null && e.admissionMs < e.fireMs) ||
-        (e.consumer && runs.has(e.consumer.runId))
+        (e.admissionMs !== null && (e.fireMs === null || e.admissionMs < e.fireMs))
       )
+        reasons.push("fire-order");
+      if ((e.owningRunId && runs.has(e.owningRunId)) || (e.consumer && runs.has(e.consumer.runId)))
+        reasons.push("foreground-run");
+      if (reasons.length) {
         invalid.add("effect-binding");
+        disputedEffects.add(index);
+        disputes.push({ index, trackerSeq: r.seq, reasons });
+      }
     }
   }
   const assessment =
@@ -792,6 +978,7 @@ export function summarize(m: Manifest, records: Iterable<RecordV1>) {
           originMs: m.tickOriginMs,
           scansComplete: complete("scanner"),
           effectsComplete: complete("tracker"),
+          disputedEffects,
         })
       : null;
   if (assessment) {
@@ -804,6 +991,7 @@ export function summarize(m: Manifest, records: Iterable<RecordV1>) {
   const scheduled = {
     ...counts(assessment?.items ?? []),
     settlements,
+    disputes,
     latency: tails(
       assessment?.items.map((i) => {
         const index = i.effectIndices[0],
@@ -871,6 +1059,7 @@ export function summarize(m: Manifest, records: Iterable<RecordV1>) {
     drainAtMs: p.last + 120000,
     sessions: {
       planned: client.pairs.length,
+      incomplete: client.pairs.filter((i) => !i.successfulPairs).length,
       successful: client.pairs.filter((i) => i.successfulPairs).length,
       blocked: client.pairs.filter((i) => i.blockedTurns).length,
       locked: client.pairs.filter((i) => i.lockedTurns).length,
@@ -895,6 +1084,6 @@ export function summarize(m: Manifest, records: Iterable<RecordV1>) {
     drain,
   };
 }
-export function evaluate(manifest: Manifest, records: Iterable<RecordV1>): Report {
+export function evaluate(manifest: Manifest, records: Iterable<RecordV1 | null>): Report {
   return summarize(manifest, records);
 }

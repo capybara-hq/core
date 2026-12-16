@@ -3,6 +3,8 @@ export interface WindowContext {
   originMs: number;
   scansComplete: boolean;
   effectsComplete: boolean;
+  // External conflicts affect consumption, not an independently bound settlement.
+  disputedEffects?: ReadonlySet<number>;
 }
 export interface Occurrence {
   id: string;
@@ -131,6 +133,7 @@ function validExposure(
 }
 
 type Rejection =
+  | "external-conflict"
   | "unexpected-control"
   | "unknown-id"
   | "key-mismatch"
@@ -328,6 +331,11 @@ export function assessOccurrence(
         const skipReason = effect.skipReason ?? "unknown";
         skipped.set(skipReason, (skipped.get(skipReason) ?? 0) + 1);
       }
+    }
+    if (context.disputedEffects?.has(index) && (!reason || reason === "answer-mismatch")) {
+      unassigned.push({ index, reason: "external-conflict" });
+      rejected.push(effect);
+      return;
     }
     if (!reason) {
       candidates.push({ index, effect });

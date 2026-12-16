@@ -52,6 +52,8 @@ export class StreamState {
   users = new Set<number>();
   runs = new Map<string, Map<number, Step>>();
   answeredRuns = new Set<string>();
+  // Application may lag receipt while an earlier durable event is missing.
+  appliedTerminals = new Map<string, number>();
   terminals = new Map<string, { ms: number; success: boolean }>();
   records: ClientRecord[] = [];
   // Server-only terminal evidence never enters the client timeline.
@@ -173,6 +175,8 @@ function apply(s: StreamState, event: Event, now: StreamRecord) {
   const { type, run, payload: p } = event;
   if (type === "user_message") s.users.add(s.cursor);
   if (!run) return;
+  if (type === "run_finished" || type === "run_failed" || type === "run_aborted")
+    s.appliedTerminals.set(run, now.ms);
   if (type === "model_call") {
     const request = fields(p.request);
     const user = index(request.absorbedUpToSeq);

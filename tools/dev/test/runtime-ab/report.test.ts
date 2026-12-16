@@ -334,7 +334,10 @@ it("separates locked pairs from eligible omissions", () => {
       r.kind === "connection-end" ||
       !(r.turn === 2 || String(r.id).endsWith("/2") || /^post[5-9]$/.test(String(r.socket))),
   );
-  expect(run(m, order(unsent)).data.send.omissions).toBe(5);
+  const omissions = run(m, order(unsent));
+  expect(omissions.data.send.omissions).toBe(5);
+  expect(omissions.data.foreground).toMatchObject({ failed: 0, censored: 0, omitted: 5 });
+  expect(omissions.data.sessions.incomplete).toBe(5);
   const locked = run(m, order(unsent.filter((r) => r.kind !== "ack202")));
   expect(locked.data.send.omissions).toBe(0);
   expect(locked.data.pairs[0].censoredMs).toBe(58000);
@@ -566,4 +569,316 @@ it("retains the verified prefix without claiming delivery after corrupt bytes", 
   expect(report.output).not.toContain("SECRET!");
   expect(report.data.pairs[0].first?.firstVerifiedMs).toBe(4900);
   expect(report.data.items[5].useful).toBeNull();
+});
+
+function member(rows: Row[], n: number) {
+  return rows.filter((r) => r.conversation === `w1/first/${String(n + 1).padStart(6, "0")}`);
+}
+it.each(["foreign", "missing"] as const)(
+  "withholds a %s result without manufacturing a failure",
+  (kind) => {
+    const m = manifest("first"),
+      rows = vector(m),
+      result = pick(rows, "result");
+    if (kind === "foreign") Object.assign(result, { account: "member3", outcome: "failed" });
+    else rows.splice(rows.indexOf(result), 1);
+    const report = run(m, order(rows));
+    expect(report.code).toBe(2);
+    expect(report.data.foreground).toMatchObject({ failed: 0, unknown: 1 });
+    expect(report.data.stops).not.toContain("chat");
+  },
+);
+it("counts client loss independently of provider coverage and late backend completion", () => {
+  const m = manifest("first"),
+    rows = vector(m);
+  pick(rows, "result").ms = 70000;
+  const report = run(
+    m,
+    order(
+      rows.filter(
+        (r) =>
+          !(r.kind === "stream-bytes" && r.ms === 4700) && r !== pick(rows, "footer", "provider"),
+      ),
+    ),
+  );
+  expect(report.code).toBe(2);
+  expect(report.data.stops).toContain("chat");
+  expect(report.data.foreground).toMatchObject({ failed: 5, lateDurable: 1, censored: 5 });
+  expect(report.data.items[0].resultMs).toBe(70000);
+});
+it("rejects early first dispatch independently of jitter", () => {
+  const m = manifest("first"),
+    rows = vector(m);
+  for (const r of rows) if (r.socket === "post1" && r.ms === 0) r.ms = -1;
+  expect(run(m, order(rows)).code).toBe(2);
+});
+it("orders same-time frames relative to usable admission", () => {
+  const m = manifest("first"),
+    rows = vector(m),
+    group = member(rows, 1);
+  const bytes = group.filter((r) => r.kind === "stream-bytes");
+  for (const r of [...bytes, pick(group, "script"), pick(group, "result")]) r.ms = 0;
+  pick(group, "connection-end").ms = 1;
+  pick(
+    rows.filter((r) => r.socket === "sse0000021"),
+    "close",
+  ).ms = 2;
+  const after = order(rows);
+  expect(run(m, after).code).toBe(0);
+  const before = after.filter((r) => !bytes.includes(r));
+  before.splice(before.indexOf(pick(group, "admission")), 0, ...bytes);
+  expect(run(m, order(before)).code).toBe(2);
+});
+it("rejects provider completion after the final answer", () => {
+  const m = manifest("first"),
+    rows = vector(m),
+    group = member(rows, 1);
+  pick(group, "script").ms = 10000;
+  pick(group, "result").ms = 10001;
+  expect(run(m, order(rows)).code).toBe(2);
+});
+it.each(["success", "aborted", "early"])(
+  "withholds disputed scheduled consumption (%s) but keeps settlement",
+  (outcome) => {
+    const m = small(),
+      rows = vector(m);
+    const e = pick(rows, "effect").effect as import("../../src/runtime-ab/occurrence.ts").Effect;
+    if (outcome === "early") e.fireMs = 119999;
+    else if (e.consumer) {
+      e.owningRunId = e.taskRunLink.owningRunId = e.consumer.runId = "run0";
+      if (outcome === "aborted") e.consumer.outcome = "aborted";
+    }
+    const report = run(m, rows);
+    expect(report.code).toBe(2);
+    expect(report.data.scheduled).toMatchObject({ unknown: 1, failed: 0, successful: 11 });
+    expect(report.data.scheduled.disputes).toEqual([
+      {
+        index: 0,
+        trackerSeq: pick(rows, "effect").seq,
+        reasons: [outcome === "early" ? "before-commit" : "foreground-run"],
+      },
+    ]);
+    expect(report.data.assessment.unassigned).toEqual([{ index: 0, reason: "external-conflict" }]);
+    expect(report.data.assessment.effects[0]).toEqual(e);
+    expect(report.data.stops).not.toContain("scheduled");
+    e.settlement = "failed";
+    expect(run(m, rows).data.stops).toContain("scheduled");
+  },
+);
+it("does not infer expiry from a lost acknowledgement or early close", () => {
+  const m = manifest("first"),
+    rows = vector(m);
+  const without = rows.filter((r) => r !== pick(rows, "ack202"));
+  const report = run(m, without);
+  expect(report.data.foreground.timedOut).toBe(0);
+  expect(report.data.items[0].useful).toBeNull();
+  expect(run(m, order(without)).data.items[0].earlyLoss).toBe(true);
+});
+it("requires coverage or physical evidence for a release overrun", () => {
+  const m = manifest("first"),
+    rows = vector(m);
+  const held = rows.filter(
+    (r) => r !== pick(rows, "ack202") && !(r.socket === "post0" && r.kind === "close"),
+  );
+  held.push({ ...pick(rows, "admission"), kind: "cancel", ms: 15000 });
+  expect(run(m, order(held)).data.stops).toContain("release");
+  expect(
+    run(
+      m,
+      held.filter((r) => r !== pick(held, "footer", "transport")),
+    ).data.stops,
+  ).not.toContain("release");
+});
+it("does not count an expired first turn as a successful session", () => {
+  const m = manifest(),
+    rows = vector(m);
+  for (const r of rows)
+    if (
+      (r.conversation === "w1/paired/000001" && r.ms >= 4900) ||
+      (r.socket === "post0" && r.kind === "close") ||
+      r.socket === "post5" ||
+      (r.socket === "sse0000012" && r.kind === "close")
+    )
+      r.ms += 10101;
+  rows.push({ ...pick(rows, "admission"), ms: 15000, kind: "cancel" });
+  const report = run(m, order(rows));
+  expect(report.data.pairs[0].first.firstVerifiedMs).toBe(15001);
+  expect(report.data.sessions.successful).toBe(4);
+  expect(report.data.foreground.timedOut).toBe(1);
+});
+it("retains independent stops around malformed JSONL", () => {
+  const m = small(),
+    rows = vector(m);
+  Object.assign(pick(rows, "effect").effect as object, { settlement: "failed" });
+  const body = rows.map((r) => JSON.stringify(r)).join("\n");
+  for (const raw of [`${body}\n{`, `{SECRET\n${body}`]) {
+    const report = run(m, rows, undefined, raw);
+    expect(report.code).toBe(2);
+    expect(report.data.stops).toContain("scheduled");
+    expect(report.data.scheduled.percent.toFixed(2)).toBe("8.33");
+    expect(report.output).not.toContain("SECRET");
+  }
+});
+it("bounds SSE linger from application, not a delayed logical close", () => {
+  const m = manifest("first"),
+    rows = vector(m);
+  pick(member(rows, 1), "connection-end").ms = 59000;
+  pick(
+    rows.filter((r) => r.socket === "sse0000021"),
+    "close",
+  ).ms = 59001;
+  expect(run(m, order(rows)).code).toBe(2);
+});
+it("attributes replay to the conversation once across turns", () => {
+  const m = manifest(),
+    rows = vector(m);
+  const frames = rows.filter(
+    (r) => r.kind === "stream-bytes" && r.conversation === "w1/paired/000002",
+  );
+  const [first, second] = [1, 2].map((turn) =>
+    frames
+      .filter((r) => r.turn === turn)
+      .map((r) => Buffer.from(String(r.base64), "base64").toString())
+      .join(""),
+  );
+  const user = first?.split("\n\n")[0];
+  const row = pick(
+    frames.filter((r) => r.turn === 2),
+    "stream-bytes",
+  );
+  row.base64 = Buffer.from(`${user}\n\n${second?.slice(0, 17)}`).toString("base64");
+  const report = run(m, rows);
+  expect(report.code).toBe(0);
+  expect(
+    report.data.items.reduce((n: number, i: { replays?: number }) => n + (i.replays ?? 0), 0),
+  ).toBe(2);
+  row.base64 = Buffer.from(
+    `${user?.replace("000002-1", "000002-2")}\n\n${second?.slice(0, 17)}`,
+  ).toString("base64");
+  expect(run(m, rows).code).toBe(2);
+});
+it.each(["foreign", "unfinished"])("rejects %s stream evidence", (kind) => {
+  const m = manifest("first"),
+    rows = vector(m);
+  const text =
+    kind === "foreign"
+      ? 'event: delta\ndata: {"runId":"foreignRun","step":1,"offset":0,"delta":"text","text":"A"}\n\n'
+      : "data: SECRET";
+  rows.push({
+    ...pick(member(rows, 1), "stream-bytes"),
+    ms: kind === "foreign" ? 100 : 4700,
+    base64: Buffer.from(text).toString("base64"),
+  });
+  const report = run(m, order(rows));
+  expect(report.code).toBe(2);
+  expect(report.output).not.toContain("SECRET");
+});
+it("retains separate pickup and lease intervals per attempt and org", () => {
+  const m = manifest("first"),
+    rows = vector(m);
+  const { answer, outcome, ...key } = pick(rows, "result");
+  for (const attempt of [1, 2])
+    for (const name of ["pickup", "lease"])
+      rows.push({
+        ...key,
+        attempt,
+        kind: "span",
+        name,
+        startMs: 100 * attempt,
+        ms: 150 * attempt,
+        uncertaintyMs: 0,
+      });
+  const report = run(m, order(rows));
+  expect(report.code).toBe(0);
+  expect(report.data.items[0]).toMatchObject({ readyAtSend: true, retries: 1 });
+  expect(report.data.items[0].spans[3]).toMatchObject({
+    attempt: 2,
+    startMs: 200,
+    endMs: 300,
+    ms: 100,
+  });
+  expect(report.data.orgs[0].chat).toMatchObject({ retries: 1, successful: 3 });
+  expect(report.data.orgs[1].chat).toMatchObject({ retries: 0, successful: 2 });
+});
+it("keeps a foreign run out of failure counts and rejects unbound attempts", () => {
+  const m = manifest("first"),
+    rows = vector(m);
+  const result = pick(rows, "result");
+  const { answer, outcome, ...key } = result;
+  rows.push({
+    ...key,
+    kind: "span",
+    name: "pickup",
+    startMs: 1,
+    attempt: 2,
+    job: "other",
+    uncertaintyMs: 0,
+  });
+  Object.assign(result, { run: "foreign", outcome: "failed" });
+  const report = run(m, order(rows));
+  expect(report.code).toBe(2);
+  expect(report.data.foreground).toMatchObject({ unknown: 1, failed: 0, retries: 0 });
+  expect(report.data.stops).not.toContain("chat");
+});
+it("retains a positive server failure under unrelated wire noise", () => {
+  const m = manifest("first"),
+    rows = vector(m);
+  pick(rows, "result").outcome = "failed";
+  rows.push({
+    ...pick(member(rows, 0), "stream-bytes"),
+    attempt: 2,
+    connection: "sse0000012",
+    ms: 100,
+    base64: Buffer.from(
+      'event: delta\ndata: {"runId":"foreignRun","step":1,"offset":0,"delta":"text","text":"A"}\n\n',
+    ).toString("base64"),
+  });
+  const report = run(m, order(rows));
+  expect(report.code).toBe(2);
+  expect(report.data.stops).toContain("chat");
+});
+it("accepts a truncated synthetic body only when it matches the resumed frame", () => {
+  const m = manifest("first"),
+    rows = vector(m);
+  const fragment = pick(member(rows, 0), "stream-bytes");
+  const truncated = `${Buffer.from(String(fragment.base64), "base64").toString()}nt\ndata: {"seq":2,"conversationId":"w1/`;
+  fragment.base64 = Buffer.from(truncated).toString("base64");
+  expect(run(m, rows).code).toBe(0);
+  fragment.base64 = Buffer.from(`${truncated}SECRET`).toString("base64");
+  expect(run(m, rows).code).toBe(2);
+});
+it("bounds linger on a contiguous failed terminal even without consumption", () => {
+  const m = manifest("first"),
+    rows = vector(m),
+    group = member(rows, 1);
+  const frame = pick(
+    group.filter((r) => r.ms === 4700),
+    "stream-bytes",
+  );
+  frame.base64 = Buffer.from(
+    Buffer.from(String(frame.base64), "base64")
+      .toString()
+      .replace("run_finished", "run_failed")
+      .replace('"reason":"completed","consumedUpToSeq":1', '"reason":"failed"'),
+  ).toString("base64");
+  pick(group, "result").outcome = "failed";
+  expect(run(m, rows).code).toBe(1);
+  pick(group, "connection-end").ms = 59000;
+  pick(
+    rows.filter((r) => r.socket === "sse0000021"),
+    "close",
+  ).ms = 59001;
+  expect(run(m, order(rows)).data.invalid).toContain("linger");
+});
+it("rejects an unverified data suffix on a final first connection", () => {
+  const m = manifest("first"),
+    rows = vector(m);
+  rows.push({
+    ...pick(member(rows, 1), "stream-bytes"),
+    ms: 4700,
+    base64: Buffer.from("id: 5\nevent: event\ndata: SECRET").toString("base64"),
+  });
+  const report = run(m, order(rows));
+  expect(report.code).toBe(2);
+  expect(report.output).not.toContain("SECRET");
 });

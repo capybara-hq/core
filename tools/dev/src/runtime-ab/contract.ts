@@ -102,6 +102,8 @@ export interface Binding {
   job: string;
   attempt: number;
 }
+// ms is event time on the mapped synthetic clock. A script records provider
+// completion, a result records backend reconciliation and a span records its end.
 type Evidence = { version: 1; window: string; ms: number; seq: number } & (
   | { producer: Producer; kind: "footer"; fromMs: number; drops: number; conversation?: never }
   | { producer: "queue"; kind: "depth"; outstanding: number }
@@ -126,7 +128,7 @@ type Evidence = { version: 1; window: string; ms: number; seq: number } & (
   | ({
       producer: "server";
       kind: "span";
-      name: "providerWait" | "processor" | "lock" | "lease" | "maintenance";
+      name: "pickup" | "providerWait" | "processor" | "lock" | "lease" | "maintenance";
       startMs: number;
       uncertaintyMs: number;
     } & Binding)

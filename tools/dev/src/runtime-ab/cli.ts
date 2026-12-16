@@ -42,13 +42,20 @@ const local: LocalIO = {
   },
   write: (s) => process.stdout.write(s),
 };
-function* ledger(source: string): Iterable<RecordV1> {
+function* ledger(source: string): Iterable<RecordV1 | null> {
   let start = 0;
   while (start < source.length) {
     const next = source.indexOf("\n", start);
     const line = source.slice(start, next < 0 ? source.length : next);
     requireInput(Buffer.byteLength(line) <= mib / 4);
-    yield JSON.parse(line);
+    // Keep processing bounded lines. A parse error has no trustworthy producer.
+    let value: RecordV1 | null;
+    try {
+      value = JSON.parse(line);
+    } catch {
+      value = null;
+    }
+    yield value;
     start += line.length + 1;
   }
 }
