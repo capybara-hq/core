@@ -1,22 +1,33 @@
 # Capybara
 
-**The open-source enterprise AI agent platform your teams build together.** Employees create
-agents with company models and tools, share what works as skills and templates, and use it in the
-web app, Slack or Lark. Administrators decide what gets installed and who can act, with approvals
-for sensitive actions and records for audit.
+**An open-source, self-hosted AI agent platform for teams.** Run agents on your infrastructure
+and talk to Claude Code or Codex on your computer from the same workspace. Connect internal
+tools, share skills and decide which actions need approval.
 
-[Website](https://capybarahq.com) · [Quickstart](#quickstart) ·
-[Deployment guide](docs/deploy/README.md) · [Plugins](https://github.com/capybara-hq/plugins)
+[Quickstart](#quickstart) · [Deployment guide](docs/deploy/README.md) ·
+[Official plugins](https://github.com/capybara-hq/plugins) ·
+[Desktop and mobile](https://github.com/capybara-hq/clients) · [Website](https://www.capybarahq.com/)
 
-## What it does
+![Capybara workspace showing Grant reviewing hotel claims and highlighting two exceptions](docs/images/workspace.png)
 
-- **Build and reuse.** Create agents with their own instructions, models, tools and skills. Share
-  agents and skills within the organization, or use templates to give another team a starting point.
-- **Connect the systems you already use.** Bring your own models, connect internal APIs through
-  MCP or OpenAPI, and use shared or per-person credentials. Run work on Docker or E2B sandboxes,
-  or connect an employee's machine with `capybara-device`.
-- **Govern and audit.** Review extension permissions, set tool approval policies and inspect audit
-  records. Use conversation event logs to see what the model saw, then replay and evaluate runs.
+Two sub-agents check hotel rates and receipts. [View the agent map](docs/images/agent-map.png).
+
+*Captured in the Capybara web app with sample claims and scripted model responses.*
+
+## What you can do
+
+- **Use local coding agents from your phone.** With the
+  [local agents plugin](https://github.com/capybara-hq/plugins/tree/main/plugins/local-agents),
+  start a Claude Code or Codex session from the web or mobile app. The CLI runs on your
+  connected computer and sends permission requests back to you.
+- **Give agents the tools your team uses.** Bring your own models and connect internal APIs via
+  [MCP or OpenAPI](docs/guide/tools-and-connectors.md). Run tasks in Docker or E2B sandboxes,
+  or connect a personal device with [`capybara-device`](docs/guide/sandbox.md).
+- **Turn a workflow into a shared skill.** Ask an agent to check travel expenses against your
+  policy. Once the process works, submit the [skill](docs/guide/skills.md) for review so
+  teammates can use it with their own agents.
+- **Coordinate and review work.** Delegate parts of a task to sub-agents. Set approval policies,
+  inspect audit records and [replay runs](docs/guide/evals.md) to compare model behavior.
 - **Run it on your infrastructure.** Self-host for one company or operate a deployment serving
   multiple organizations. The API, worker and gateway roles can scale independently across
   replicas. Use local models and dependencies for an offline deployment.
