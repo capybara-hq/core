@@ -357,6 +357,57 @@ starts during the phase is therefore not charged for its own start-up burst. The
 shows the whole-phase values for reference, and the loaded replica's handler p95 rise minus the
 unloaded replica's rise. The raw cgroup counters go to `lane-cpu-<arm>.jsonl` beside the samples.
 
+## Fixed 400-member diagnostic
+
+The [approved diagnostic design](../../../../docs/superpowers/specs/2026-12-16-scale400-design.md)
+covers one reference pair at 400 members per host. Review the formal two-host result first,
+then the corresponding supplement if independently approved. Reconcile and review before
+advancing to three hosts. Repeat the formal run and review before a separate three-host
+supplement. Keep the formal 500 start, 0.8 ratio, soak and fairness gates unchanged. The
+diagnostic awards no scale rating. It is outside scheduled workflows.
+
+Use the local TypeScript entry `measureScale400(argv, reservation)` in `scale400.ts` only
+under a separate exclusive reservation. This document grants no run authorization.
+Supply exactly `--size 2` or `--size 3`, `--baseline <formal capacity report>`,
+`--control <single-host 400 capacity report>` and `--out <fresh directory>`. The output
+parent must exist. Keep the control and diagnostic outside formal artifact directories.
+The control never supplies the formal denominator. Use the approved ordered
+`CAPYBARA_SCALE_AGENTS` inventory with A first and no external service settings.
+
+The reservation supplies the independently pinned `manifestSha256`, clean checkout
+`revision` and `clean: true`. Keep the reviewed `scale400-manifest.json` beside the
+baseline. The read-only bundle binds A provenance, ordered identities, image, revision,
+both report digests and the supporting step and fairness report digests. Budget 55 scheduled
+minutes for the single-host 400 control with both fairness probes. Each separately approved
+size takes 13 scheduled minutes for control then isolated, plus preparation, drain,
+export and cleanup. The two sizes offer 16/24 and 24/36 steady/burst streams respectively.
+
+### Confirming a diagnostic observation
+
+`scale400-diagnostic.json` always remains an incomplete checkpoint, even on success.
+`scale400-candidate.json` contains only a commitment to its exact bytes. After all rows
+and acknowledged releases, the controller syncs each file, renames it and syncs the
+directory. The commit point is the successful return of `measureScale400` with a fresh
+`confirmation` after the last directory sync. Keep that value independently with the
+reservation, outside the output directory. Never log it or serialize the entire return
+value. Retain the files byte for byte.
+
+Use `readScale400(out, confirmation)` with the confirmation from that invocation.
+It verifies the commitment and collection and cleanup requirements before deriving
+the classification. A missing or mismatched confirmation, a lost candidate, or a
+controller failure after a visible rename leaves the observation unconfirmed.
+If reading fails or the result is incomplete, retain the evidence for reconciliation.
+A complete result can still classify the measurements as invalid.
+
+Cancellation and the 45-minute deadline cover asynchronous admission as well as the
+measurement. A directory creation already issued may finish late. Treat an interrupted
+reservation as uncertain even if no checkpoint exists. A local transport close or
+measured frame cannot confirm remote cleanup. Require a `closed` acknowledgement
+from each worker, with A stopped last. After cancellation, timeout, interrupted output,
+missing acknowledgement or abrupt loss, independently reconcile the reservation,
+workers, tunnels, listeners, services, storage and temporary directories before reuse
+or escalation. Never retry automatically.
+
 ## Capacity ramp
 
 `--profile capacity` (plan 2.7a, capacity spec §8) finds the sustainable load of one replica on one

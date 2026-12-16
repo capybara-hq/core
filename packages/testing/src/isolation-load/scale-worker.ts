@@ -57,7 +57,8 @@ export function transitionEvidence(
   };
 }
 
-async function measure(round: ScaleRound, members: number, index: number) {
+async function measure(round: ScaleRound, command: Command, index: number) {
+  const { members, evidence } = command;
   const { heavy, soak, dir } = round;
   const reports: RunResult[] = [];
   const duration = soak ? scaleProfile.durationMs : (capacityProfile.ramp?.steadyMs ?? 300000);
@@ -85,6 +86,7 @@ async function measure(round: ScaleRound, members: number, index: number) {
         ...options,
         engineCheck: index === 0 ? "strict" : "running",
         scale: round,
+        ...(evidence && { evidence }),
       });
       reports.push(result);
       return result;
@@ -106,6 +108,8 @@ async function measure(round: ScaleRound, members: number, index: number) {
     !report.services.redis
   )
     throw new Error("Missing scale evidence");
+  const projection = reports[0]?.evidence;
+  if (evidence && projection?.version !== evidence) throw new Error("Missing scale400 evidence");
   const misses = [...step.misses];
   if (isolated.samples.failed || control.samples.failed) misses.push("failed calls");
   if (
@@ -161,16 +165,17 @@ async function measure(round: ScaleRound, members: number, index: number) {
       : undefined,
     transitions,
     authority: round.results,
+    ...(evidence && projection && { evidence: projection }),
   };
 }
 async function measuredStep(
   round: ScaleRound,
-  members: number,
+  command: Command,
   index: number,
   containers: Parameters<typeof sampleStep>[0],
 ) {
   const { value, samples, unavailable } = await sampleStep(containers, () =>
-    measure(round, members, index),
+    measure(round, command, index),
   );
   return { ...value, hostResources: { samples, unavailable } };
 }
@@ -207,8 +212,23 @@ async function run(peer: Peer, stack: Cleanup, serviceHost: boolean) {
     pgRttMs: services.pgRttMs,
     ...(init.index === 0 && { ticket }),
   } satisfies Ready);
+  let diagnostic = false;
   for (let i = 0; ; i++) {
     const command = await peer.read<Command | { task: "stop" }>();
+    if (!command || typeof command !== "object") throw new Error("Invalid scale command");
+    if (diagnostic && (command.task !== "stop" || Object.keys(command).length !== 1))
+      throw new Error("Invalid scale command after diagnostic");
+    if ("evidence" in command) {
+      if (
+        i !== 0 ||
+        command.task !== "ramp" ||
+        command.members !== 400 ||
+        command.evidence !== "scale400-v1" ||
+        Object.keys(command).length !== 3
+      )
+        throw new Error("Invalid scale diagnostic");
+      diagnostic = true;
+    }
     if (command.task === "stop") return;
     if (
       i >= 14 ||
@@ -229,7 +249,7 @@ async function run(peer: Peer, stack: Cleanup, serviceHost: boolean) {
       command.task === "fairness",
     );
     try {
-      const value = await measuredStep(round, command.members, i, owned?.containers);
+      const value = await measuredStep(round, command, i, owned?.containers);
       await peer.write({ stage: "measured", value });
     } finally {
       await rm(dir, { recursive: true, force: true });

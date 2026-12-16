@@ -2849,6 +2849,7 @@ describe("model pool", () => {
   }
 
   type Scenario = {
+    channelPlans?: Record<Kind, ChannelPlan[]>;
     controlOnly?: boolean;
     skip?: "probe" | "docker";
     damage?: "partial" | "missing" | "callback" | "isolated" | "rpc";
@@ -3069,6 +3070,7 @@ describe("model pool", () => {
           await required(onPhase)(phase);
         events.push(`${arm.kind} driven`);
         return {
+          ...(scenario.channelPlans && { channelPlans: scenario.channelPlans[arm.kind] }),
           samples: [],
           fences: [],
           window: { start: 0, end: 10000 },
@@ -3202,7 +3204,7 @@ describe("model pool", () => {
           expect(!!report.callbackWindows).toBe(!!report.windows);
           expect(result.broken).toBeTruthy();
         }
-        return { report, broken: result.broken };
+        return { ...result, report };
       },
       selected ? 3 : 0,
     );
@@ -3254,6 +3256,64 @@ describe("model pool", () => {
     }
     return enabled.report;
   }
+  guardedIt(
+    "projects only marked scale400 windows without changing the reference run",
+    async () => {
+      const options = await offline({}, () => capture("reference", 400));
+      expect(options).not.toHaveProperty("evidence");
+      const step = required(options.step);
+      expect(step.members).toBe(400);
+      expect(step.observeModelPool).toBeUndefined();
+      const steady = step.schedule.offered;
+      const burst = required(step.schedule.burst).offered;
+      // Distinct digests expose a swapped arm or window even with no completed samples.
+      const plans = (kind: Kind): ChannelPlan[] => [
+        {
+          phase: "steady-a",
+          start: 0,
+          end: 4900,
+          rate: steady.inboundEventsPerSecond,
+          scheduled: 3,
+          digest: `${kind}-a`,
+        },
+        {
+          phase: "steady-b",
+          start: 5000,
+          end: 9900,
+          rate: burst.inboundEventsPerSecond,
+          scheduled: 7,
+          digest: `${kind}-b`,
+        },
+      ];
+      const scenario = { channelPlans: { control: plans("control"), isolated: plans("isolated") } };
+      const plain = await runCase(options, false, scenario);
+      const marked = await runCase({ ...options, evidence: "scale400-v1" }, false, scenario);
+      expect(plain).not.toHaveProperty("evidence");
+      expect(marked.broken).toBe(plain.broken);
+      const comparable = ({
+        startedAt: _start,
+        finishedAt: _finish,
+        ...rest
+      }: IsolationLoadReport) => rest;
+      expect(comparable(marked.report)).toStrictEqual(comparable(plain.report));
+      expect(marked.report).not.toHaveProperty("evidence");
+      const evidence = required(marked.evidence);
+      expect(evidence.version).toBe("scale400-v1");
+      for (const kind of ["control", "isolated"] as const) {
+        expect(evidence[kind].steady).toMatchObject({
+          offered: steady,
+          durationMs: 5000,
+          channel: { digest: `${kind}-a`, scheduled: 3, issued: 0 },
+        });
+        expect(evidence[kind].burst).toMatchObject({
+          offered: burst,
+          durationMs: 5000,
+          channel: { digest: `${kind}-b`, scheduled: 7, issued: 0 },
+        });
+      }
+    },
+  );
+
   guardedIt("selects only the intended capacity burst", async () => {
     const selected = await offline({}, () => capture());
     expect(selected.step?.observeModelPool).toBe(true);
