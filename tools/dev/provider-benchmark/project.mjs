@@ -11,18 +11,21 @@ import {
 } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, relative, resolve } from "node:path";
-import { checkPackage, factories, hashFile, inventory, json, sha } from "./identity.mjs";
+import {
+  checkPackage,
+  expected,
+  expectedLinks,
+  factories,
+  hashFile,
+  inventory,
+  json,
+  sha,
+} from "./identity.mjs";
 
 const providers = Object.keys(factories);
 const workspace = ["plugin-sdk", "kernel", "testing", "plugin-tools", "plugin-client"];
 const tools = ["typescript", "@types/node", "vitest"];
 const arms = ["A", "B", "C"];
-const expected = {
-  ark: "df44c9ff0c03721284ee9b34417db9263d7b6bf5af65c284fa341f10cea21c7b",
-  bailian: "80435edb7240bf0e5f23e332c936926b8b380e49eabc353de24838ad39bd1236",
-  deepseek: "8be17f5b60b25fe00c3b6a1f245833db26e8b1ab24977369074b225c2179852d",
-  helper: "5edc549591033f83d7d739578c3fa82648bfba7372c121406ee668bcc0378a5c",
-};
 const groups = ["dependencies", "optionalDependencies", "devDependencies"];
 function digest(value) {
   assert.match(value, /^sha512-[A-Za-z0-9+/]{86}==$/);
@@ -169,6 +172,10 @@ function materialize(build, g) {
   // TypeScript resolves kernel module augmentations from the vendor tree.
   for (const name of ["fastify", "@types/ws"])
     link(`vendor/node_modules/${name}`, g.links["local/packages/kernel"][name]);
+  for (const provider of providers) {
+    const key = `local/plugins/${provider}`;
+    paths[key] = arms.map((arm) => join(arm, paths[key]));
+  }
   return paths;
 }
 
@@ -335,6 +342,7 @@ function stage() {
       ]),
     ),
   };
+  publish(build, "module-links.json", JSON.stringify(expectedLinks(runtime)));
   const identity = {
     schema: "provider-build-v1",
     node: process.version,

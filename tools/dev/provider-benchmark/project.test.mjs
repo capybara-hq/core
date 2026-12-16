@@ -11,7 +11,18 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { checkBinding, checkPackage, hashFile, inventory, sha, verifyBuild } from "./identity.mjs";
+import {
+  checkBinding,
+  checkPackage,
+  hashFile,
+  inventory,
+  loadClient,
+  loadFixture,
+  resolutions,
+  sha,
+  verifyBuild,
+  verifyLinks,
+} from "./identity.mjs";
 import { graph, publish, rewrite, vendorFile } from "./project.mjs";
 
 function fixture(t) {
@@ -112,7 +123,7 @@ test("duplicate outputs, missing or changed vendor files and wrong versions stop
   assert.throws(() => checkPackage(root, "undici@8.12.4"));
 });
 
-test("inventory binds relocated links, extra patches, removed binaries and duplicate SDKs", async (t) => {
+test("inventory binds relocated links, extra patches, removed binaries and duplicate SDKs", (t) => {
   const root = fixture(t);
   for (const name of ["sdk", "other"]) mkdirSync(join(root, name));
   const link = join(root, "alias");
@@ -127,14 +138,6 @@ test("inventory binds relocated links, extra patches, removed binaries and dupli
   unlinkSync(join(root, "sdk/package.json"));
   publish(root, "binary", "test");
   const built = inventory(root);
-  const identity = {
-    schema: "provider-build-v1",
-    nodeSha256: hashFile(process.execPath),
-    graph: {},
-    graphSha256: sha("{}"),
-    inventory: first,
-  };
-  await assert.rejects(verifyBuild(root, identity), /deep-equal/);
   unlinkSync(join(root, "binary"));
   assert.notDeepEqual(inventory(root), built);
   writeFileSync(join(root, "extra.patch"), "");
@@ -147,10 +150,31 @@ test("inventory binds relocated links, extra patches, removed binaries and dupli
   }
 });
 
-test("preflight checks actual ESM namespaces in all arms and refuses checkout fallback", async (t) => {
+test("loader checks actual ESM namespaces in all arms and refuses checkout fallback", async (t) => {
   const parent = fixture(t);
   const build = join(parent, "build");
   const sdk = "@capybara-hq/plugin-sdk";
+  publish(
+    build,
+    "module-links.json",
+    JSON.stringify({
+      "node_modules/@capybara-hq/plugin-sdk": "packages/plugin-sdk",
+      "node_modules/undici": "expected",
+      "node_modules/openai": "node_modules/openai",
+      "node_modules/openai/node_modules/undici": "node_modules/openai/node_modules/undici",
+      "packages/kernel/node_modules/undici": "packages/kernel/node_modules/undici",
+    }),
+  );
+  for (const name of [
+    "packages/kernel/node_modules/undici",
+    "node_modules/openai",
+    "node_modules/openai/node_modules/undici",
+  ]) {
+    publish(build, `${name}/package.json`, '{"type":"commonjs","main":"./index.js"}');
+    publish(build, `${name}/index.js`, "module.exports={};");
+  }
+  for (const name of ["proxy", "safe-fetch"])
+    publish(build, `packages/kernel/dist/net/${name}.js`, 'import "undici";');
   const declarations = "export function configUrlFetch() {}";
   publish(build, "package.json", '{"type":"module"}');
   publish(
@@ -167,7 +191,7 @@ test("preflight checks actual ESM namespaces in all arms and refuses checkout fa
   publish(
     build,
     "packages/kernel/dist/ctx/net.js",
-    'import { currentScope } from "../infra/database/org-scope.js"; export function createExtensionNet() {}',
+    'import "../net/safe-fetch.js"; import "../net/proxy.js"; import { currentScope } from "../infra/database/org-scope.js"; export function createExtensionNet() {}',
   );
   mkdirSync(join(build, "node_modules/@capybara-hq"), { recursive: true });
   symlinkSync("../../packages/plugin-sdk", join(build, "node_modules", sdk));
@@ -179,8 +203,10 @@ test("preflight checks actual ESM namespaces in all arms and refuses checkout fa
     for (const arm of ["A", "B", "C"]) {
       const dir = `${arm}/plugins/${provider}/dist/`;
       if (arm === "A") publish(build, `${dir}historical-fetch.js`, declarations);
-      const source = `import { configUrlFetch } from "${arm === "A" ? "./historical-fetch.js" : sdk}";`;
-      if (provider === "bailian") publish(build, `${dir}config.js`, source);
+      if (provider !== "bailian") publish(build, `${dir}openai-client.js`, 'import "openai";');
+      const source = `import "./openai-client.js"; import { configUrlFetch } from "${arm === "A" ? "./historical-fetch.js" : sdk}";`;
+      if (provider === "bailian")
+        publish(build, `${dir}config.js`, source.replace('import "./openai-client.js";', ""));
       publish(
         build,
         `${dir}index.js`,
@@ -194,15 +220,86 @@ test("preflight checks actual ESM namespaces in all arms and refuses checkout fa
     );
   }
   publish(build, "packages/testing/dist/media-samples.js", "export const sample=0;");
-  const identity = {
-    schema: "provider-build-v1",
-    nodeSha256: hashFile(process.execPath),
-    graph: {},
-    graphSha256: sha("{}"),
-    inventory: inventory(build),
-  };
-  await verifyBuild(build, identity);
+  for (const p of ["ark", "bailian", "deepseek"]) {
+    for (const arm of ["A", "B", "C"]) await loadClient(build, arm, p);
+    await loadFixture(build, p);
+  }
+  const result = resolutions(build, {
+    paths: {
+      "core/undici@8.12.3": "packages/kernel/node_modules/undici",
+      "plugins/undici@8.12.4": "node_modules/openai/node_modules/undici",
+      client: "node_modules/openai",
+    },
+    nodes: {
+      "core/undici@8.12.3": { actual: "undici@8.12.3" },
+      "plugins/undici@8.12.4": { actual: "undici@8.12.4" },
+      client: { actual: "openai@7.36.0" },
+    },
+    links: {
+      "local/plugins/ark": { openai: "client" },
+      "local/plugins/deepseek": { openai: "client" },
+    },
+  });
+  assert.equal(result.resolved.length, 14);
+  assert.equal(result.observed.filter((edge) => edge.specifier === "undici").length, 2);
   publish(parent, "outside.mjs", "export const old=true;");
   publish(build, "leak.mjs", 'import "../outside.mjs";');
   await assert.rejects(import(join(build, "leak.mjs")), /outside projection/);
+  publish(build, "node_modules/undici/index.js", "export const version=0;");
+  publish(build, "wrong.mjs", 'import "undici";');
+  await assert.rejects(import(join(build, "wrong.mjs")), /wrong runtime slot/);
+});
+
+test("production preflight rejects empty and relabeled graphs even when rehashed", async (t) => {
+  const root = fixture(t);
+  const identity = {
+    schema: "provider-build-v1",
+    inventory: inventory(root),
+    nodeSha256: hashFile(process.execPath),
+  };
+  for (const graph of [{}, graphFixture()]) {
+    Object.assign(identity, { graph, graphSha256: sha(JSON.stringify(graph)) });
+    await assert.rejects(
+      verifyBuild(root, identity, sha(`${JSON.stringify(identity)}\n`)),
+      /frozen graph/,
+    );
+    await assert.rejects(verifyBuild(root, identity, sha("wrong handoff")), /handoff/);
+  }
+  function graphFixture() {
+    const result = graph(locks("C"), "C");
+    result.links["local/plugins/ark"].lib = "plugins/native@1";
+    return result;
+  }
+});
+
+test("wrong in-build Undici cannot be certified by refreshing inventory", (t) => {
+  const build = fixture(t);
+  const versions = ["8.12.3", "8.12.4"];
+  const g = {
+    nodes: {},
+    links: { "local/packages/kernel": { undici: "core/undici@8.12.3" } },
+    paths: { "local/packages/kernel": "packages/kernel" },
+    aliases: {},
+  };
+  for (const [i, version] of versions.entries()) {
+    const key = `${i ? "plugins" : "core"}/undici@${version}`;
+    const dir = `vendor/${i}/node_modules/undici`;
+    g.nodes[key] = { actual: `undici@${version}` };
+    g.links[key] = {};
+    g.paths[key] = dir;
+    publish(build, `${dir}/package.json`, JSON.stringify({ name: "undici", version }));
+  }
+  publish(
+    build,
+    "packages/kernel/package.json",
+    '{"name":"@capybara-hq/kernel","version":"0.1.0-rc.192"}',
+  );
+  const path = join(build, "packages/kernel/node_modules");
+  mkdirSync(path);
+  const link = join(path, "undici");
+  symlinkSync("../../../vendor/0/node_modules/undici", link);
+  verifyLinks(build, g, inventory(build));
+  unlinkSync(link);
+  symlinkSync("../../../vendor/1/node_modules/undici", link);
+  assert.throws(() => verifyLinks(build, g, inventory(build)), /physical links/);
 });
