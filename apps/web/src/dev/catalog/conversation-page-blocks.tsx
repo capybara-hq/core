@@ -104,7 +104,7 @@ import { FormError } from "../../components/form-error";
 import { replaceAddress } from "../../lib/address";
 import { Block, bytes, csvText, NEW_CONVERSATION_AGENTS, NOW, toRow } from "./conversation-blocks";
 import { COMMANDS } from "./fixtures";
-import { RefBlock } from "./ref-block";
+import { RefBlock, RefPending } from "./ref-block";
 import { sidebarProps } from "./shell-fixture";
 
 // The conversation-page frames of the reference set (docs/design/reference/src/conversation.js):
@@ -262,6 +262,7 @@ function AgentMapDetailBlock({ finished, stopping }: { finished?: boolean; stopp
         latestText={AD.latestText}
         task={AD.task}
         background={agentMapDetailBackground}
+        onOpenTask={noop}
         toolCalls={calls}
         onBack={noop}
         onClose={noop}
@@ -343,6 +344,27 @@ function DeepAgentMap() {
   );
 }
 
+/** Exercise the same disclosure as the interactive detail. Keep it usable after hydration. */
+function ChildTaskDetail() {
+  const [pending, setPending] = useState(true);
+  useEffect(() => {
+    const frame = requestAnimationFrame(() => {
+      const toggle = document.querySelectorAll<HTMLButtonElement>(
+        '[data-ref-block="agent-map-child-task"] [data-part="agent-section-head"]',
+      )[1];
+      if (toggle?.getAttribute("aria-expanded") === "false") toggle.click();
+      setPending(false);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, []);
+  return (
+    <>
+      <AgentMapDetailBlock />
+      {pending ? <RefPending /> : null}
+    </>
+  );
+}
+
 function agentMapBlocks(): ReactNode {
   return (
     <>
@@ -352,7 +374,41 @@ function agentMapBlocks(): ReactNode {
           <AgentMapTree
             root={AM.root}
             background={agentMapBackground}
+            onOpenTask={noop}
             selectedId={AM.selected}
+            onOpen={noop}
+            now={NOW}
+          />
+        </AgentMapDialog>
+      </RefBlock>
+      <RefBlock id="agent-map-agents" width={786} height={600} pad>
+        <AgentMapDialog open inline onOpenChange={noop} level="tree">
+          <AgentMapTree
+            root={AM.root}
+            background={[]}
+            selectedId={AM.selected}
+            onOpen={noop}
+            now={NOW}
+          />
+        </AgentMapDialog>
+      </RefBlock>
+      <RefBlock id="agent-map-empty" width={786} height={190} pad>
+        <AgentMapDialog open inline onOpenChange={noop} level="tree">
+          <AgentMapTree
+            root={{ ...AM.root, children: [], tokens: 0 }}
+            unstarted
+            background={[]}
+            onOpen={noop}
+            now={NOW}
+          />
+        </AgentMapDialog>
+      </RefBlock>
+      <RefBlock id="agent-map-tasks" width={786} height={300} pad>
+        <AgentMapDialog open inline onOpenChange={noop} level="tree">
+          <AgentMapTree
+            root={{ ...AM.root, children: [], status: "completed" }}
+            background={agentMapBackground}
+            onOpenTask={noop}
             onOpen={noop}
             now={NOW}
           />
@@ -371,6 +427,9 @@ function agentMapBlocks(): ReactNode {
       </RefBlock>
       <RefBlock id="agent-map-detail" width={786} height={632} pad>
         <AgentMapDetailBlock />
+      </RefBlock>
+      <RefBlock id="agent-map-child-task" width={786} height={680} pad>
+        <ChildTaskDetail />
       </RefBlock>
       <RefBlock id="agent-map-finished" width={786} height={632} pad>
         <AgentMapDetailBlock finished />
@@ -709,7 +768,7 @@ function PlaceComposer({
 }
 
 /** The fullest touch-form composer without the top strip (state `compact`). */
-function CompactComposer() {
+function CompactComposer({ taskCount = 0 }: { taskCount?: number }) {
   const base = composerProps("idle");
   const device = pickers("device").device;
   return (
@@ -722,6 +781,7 @@ function CompactComposer() {
       agents={
         <AgentsChip
           count={AGENTS_CHIP_FIXTURE.count}
+          taskCount={taskCount}
           running={AGENTS_CHIP_FIXTURE.running}
           waiting={AGENTS_CHIP_FIXTURE.waiting}
           onOpen={noop}
@@ -1115,10 +1175,14 @@ function quickActionsBlocks(): ReactNode {
 
 /** A conversation's composer with the agents chip after the quick actions (§6.16.29, AC3). */
 function AgentsChipComposer({
+  count = AGENTS_CHIP_FIXTURE.count,
+  taskCount = 0,
   running,
   waiting,
   quick,
 }: {
+  count?: number;
+  taskCount?: number;
   running: number;
   waiting: number;
   /** The quick actions too (the narrow block's fullest control row). */
@@ -1136,7 +1200,8 @@ function AgentsChipComposer({
         : {})}
       agents={
         <AgentsChip
-          count={AGENTS_CHIP_FIXTURE.count}
+          count={count}
+          taskCount={taskCount}
           running={running}
           waiting={waiting}
           onOpen={noop}
@@ -1154,6 +1219,18 @@ function agentsChipBlocks(): ReactNode {
       <Block id="agents-chip-default">
         <AgentsChipComposer running={0} waiting={0} />
       </Block>
+      <Block id="agents-chip-empty">
+        <AgentsChipComposer count={0} running={0} waiting={0} />
+      </Block>
+      <Block id="agents-chip-tasks">
+        <AgentsChipComposer count={0} taskCount={1} running={0} waiting={0} />
+      </Block>
+      <Block id="agents-chip-mixed">
+        <AgentsChipComposer taskCount={2} running={0} waiting={0} />
+      </Block>
+      <RefBlock id="agents-chip-compact-mixed" width={390} pad>
+        <CompactComposer taskCount={2} />
+      </RefBlock>
       <Block id="agents-chip-running">
         <AgentsChipComposer running={A.running} waiting={A.waiting} />
       </Block>

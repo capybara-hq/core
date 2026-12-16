@@ -175,9 +175,71 @@ test("390: with the agents chip the send button stays inside the composer", asyn
   await expect(chip.locator('[data-part="agents-chip-label"]')).toBeHidden();
   await expect(chip.locator('[data-part="agents-chip-count"]')).toHaveText("3");
   await expect(chip.locator('[data-part="agent-dot"]')).toBeVisible();
-  await expect(chip).toHaveAttribute("aria-label", "3 个智能体，1 个运行中，1 个等待中");
+  await expect(chip).toHaveAttribute("aria-label", "智能体图，3 个智能体，1 个运行中，1 个等待中");
   await expect(b.locator('[data-part="quick-actions"]')).toBeVisible();
 });
+
+for (const width of [390, 768, 1280]) {
+  for (const locale of ["zh", "en"]) {
+    test(`agent map entry states and task rows at ${width} in ${locale}`, async ({
+      page,
+      context,
+      baseURL,
+    }) => {
+      if (!baseURL) throw new Error("Missing catalog origin");
+      await page.setViewportSize({ width, height: 844 });
+      const url = new URL(baseURL).origin;
+      await context.addCookies([
+        { name: "NEXT_LOCALE", value: locale, url },
+        { name: "cb-theme", value: locale === "zh" ? "dark" : "light", url },
+      ]);
+      await openInteractive(page, "/dev/ui/reference/agents-chip");
+      for (const [state, zh, en] of [
+        ["empty", "智能体图", "Agent map"],
+        ["tasks", "智能体图，1 个任务", "Agent map, 1 task"],
+        [
+          "mixed",
+          "智能体图，3 个智能体，2 个任务，0 个运行中",
+          "Agent map, 3 agents, 2 tasks, 0 running",
+        ],
+        ["default", "智能体图，3 个智能体，0 个运行中", "Agent map, 3 agents, 0 running"],
+      ] as const) {
+        const chip = block(page, `agents-chip-${state}`).locator('[data-part="agents-chip"]');
+        await expect(chip).toHaveAccessibleName(locale === "zh" ? zh : en);
+        await expect(chip).toBeEnabled();
+      }
+      if (width === 390) {
+        const mixed = block(page, "agents-chip-compact-mixed");
+        const composer = mixed.locator('[data-part="composer"]');
+        const send = mixed.locator('[data-part="send"]');
+        await expect(send).toBeVisible();
+        const bounds = await composer.boundingBox();
+        const button = await send.boundingBox();
+        if (!bounds || !button) throw new Error("Missing compact controls");
+        expect(button.x + button.width).toBeLessThanOrEqual(bounds.x + bounds.width + 0.5);
+        expect(bounds.width).toBeLessThanOrEqual(width - 32 + 1);
+      }
+      await openInteractive(page, "/dev/ui/reference/agent-map");
+      for (const [state, tasks] of [
+        ["empty", 0],
+        ["agents", 0],
+        ["tasks", 2],
+        ["tree", 2],
+        ["child-task", 1],
+      ] as const) {
+        const view = block(page, `agent-map-${state}`);
+        await expect(view.locator('button[data-part="agent-task"]')).toHaveCount(tasks);
+        await expect(view.locator('button[data-root="true"]')).toHaveCount(0);
+      }
+      await expect(
+        block(page, "agent-map-empty").locator('[data-root="true"] [data-part="agent-dot"]'),
+      ).toHaveCount(0);
+      await expect(
+        block(page, "agent-map-child-task").locator('[data-part="agent-task"]'),
+      ).toContainText("同步 ERP 付款流水");
+    });
+  }
+}
 
 // The server render and hydration cannot know the window: `useMediaQuery` reads false there, so
 // the right area is drawn inline until the first client render makes it a sheet below 1280. The
