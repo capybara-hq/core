@@ -5522,6 +5522,11 @@ textarea {
   display: flex;
   flex-direction: column;
 }
+/* Level two starts under the section title and leaves space before the next header (§6.16.28). */
+.r-amap-dialog[data-level="detail"] .r-amap-bg-list {
+  margin: 0;
+  padding: 0 0 var(--cb-space-1) var(--cb-space-5);
+}
 .r-amap-task {
   width: 100%;
   text-align: start;
