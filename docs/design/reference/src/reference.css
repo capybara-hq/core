@@ -9440,7 +9440,9 @@ span.r-scal-daynum {
 .r-cpill > .r-pill-send {
   width: var(--cb-touch-float);
   height: var(--cb-touch-float);
-  margin: 0 calc(var(--cb-space-2) - 1px) calc((var(--cb-touch-composer) - var(--cb-touch-float)) / 2 - 1px) 0;
+  /* Keep the button concentric with the pill end (§6.16.2). */
+  --r-send-inset: calc((var(--cb-touch-composer) - var(--cb-touch-float)) / 2 - 1px);
+  margin: 0 var(--r-send-inset) var(--r-send-inset) 0;
   border-radius: var(--cb-radius-pill);
 }
 /* The place sheet (§6.59): a heading over each group, the options 40 high on the group's ground. */
