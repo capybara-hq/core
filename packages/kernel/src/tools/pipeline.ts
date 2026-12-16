@@ -1952,6 +1952,9 @@ export class ToolPipeline {
     if (rounds.length > 0) {
       for (const p of [...reruns].sort((a, b) => a - b)) if (attempt > p) attempt += 1;
     }
+    // A worker may have asked for input during a retry that is no longer permitted.
+    // The answered question identifies the actual attempt; the old approval cannot advance it.
+    if (last?.status === "answered") attempt = Math.max(attempt, last.attempt + 1);
     const resume: ToolResume | undefined = last
       ? {
           state: last.state,
