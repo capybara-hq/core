@@ -368,19 +368,25 @@ describe("device services", () => {
 
   it("does not open a device call if the machine ceiling narrowed before final admission", async () => {
     const dispatch = vi.fn(async () => "opened");
-    afterAdmission = publishNarrowing;
-    await expect(
-      services.withConfirmedReach(
-        seed.orgId,
-        deviceId,
-        "fake-ext.echo",
-        { id: "generation" },
-        { declarations: provider.declarations },
-        signal(),
-        dispatch,
-      ),
-    ).rejects.toThrow("Device service authority changed");
-    expect(dispatch).not.toHaveBeenCalled();
+    await services.ensure(use(), spec(), signal());
+    const h = await svc.holdForStream(deviceId, seed.orgId, signal());
+    try {
+      afterAdmission = publishNarrowing;
+      await expect(
+        services.withConfirmedReach(
+          seed.orgId,
+          deviceId,
+          spec().name,
+          h.h,
+          h.p,
+          h.signal,
+          dispatch,
+        ),
+      ).rejects.toThrow("Device service authority changed");
+      expect(dispatch).not.toHaveBeenCalled();
+    } finally {
+      await h.release();
+    }
   });
 
   it("files are written into the service state dir, not the project root", async () => {
@@ -518,10 +524,13 @@ describe("device services", () => {
 });
 
 describe("refresh after an allowlist change", () => {
-  const setHosts = (extraHosts: string[]) =>
+  beforeEach(() => {
+    config.devices.network = { mode: "open" };
+  });
+  const setHosts = (hosts: string[]) =>
     sql`UPDATE capybara.orgs SET settings = ${JSON.stringify({
       outsideSandbox: "off",
-      deviceNetwork: { ceiling: "allowlist", extraHosts },
+      deviceNetwork: { hosts },
     })}::jsonb WHERE id = ${seed.orgId}`.execute(raw);
   const updates = async () => (await readFakeSandboxOps(root)).filter((o) => o[0] === "stat");
   const appliedNetwork = async () =>
@@ -532,9 +541,7 @@ describe("refresh after an allowlist change", () => {
     "quarantines an open instance without allowlist support on %s",
     async (path) => {
       provider.declarations.egressAllowlist = false;
-      await sql`UPDATE capybara.orgs SET settings = '{"deviceNetwork":{"ceiling":"open"}}'::jsonb WHERE id = ${seed.orgId}`.execute(
-        raw,
-      );
+      await open();
       await services.ensure(use(), spec(), signal());
       const id = await instanceId();
       await setHosts([]);
@@ -586,11 +593,12 @@ describe("refresh after an allowlist change", () => {
         generation: seen.fence,
         limits: { pending: { network: { kind: "allowlist" } } },
       });
-      expect(after?.instance_limits).toMatchObject({
+      expect(seen.limits).toMatchObject({
         ...(before?.instance_limits as object),
         pending: expect.anything(),
       });
       expect(after?.status).toBe("suspended");
+      expect(after?.instance_limits).toBeNull();
       expect(await fakeSandboxState(root, id)).toBe("suspended");
       const resume = vi.spyOn(provider, "resume");
       await svc.ensureRunning(use(), signal());
@@ -617,7 +625,7 @@ describe("refresh after an allowlist change", () => {
   });
 
   const open = () =>
-    sql`UPDATE capybara.orgs SET settings = '{"deviceNetwork":{"ceiling":"open"}}'::jsonb WHERE id = ${seed.orgId}`.execute(
+    sql`UPDATE capybara.orgs SET settings = '{"deviceNetwork":null}'::jsonb WHERE id = ${seed.orgId}`.execute(
       raw,
     );
 
@@ -721,7 +729,9 @@ describe("refresh after an allowlist change", () => {
     await svc.ensureRunning(use(), signal());
     await svc.suspendIdle(new Date(Date.now() + DAY));
     const resume = provider.resume.bind(provider);
+    let inFlight: unknown;
     vi.spyOn(provider, "resume").mockImplementationOnce(async (...args) => {
+      inFlight = (await row())?.instance_limits;
       await resume(...args);
       throw new Error("resume reply lost");
     });
@@ -729,8 +739,13 @@ describe("refresh after an allowlist change", () => {
     const instance = await row();
     const id = await instanceId();
     expect(await fakeSandboxState(root, id)).toBe("suspended");
-    expect(instance?.instance_limits).toHaveProperty("pending");
+    expect(instance?.instance_limits).toBeNull();
+    expect(inFlight).toHaveProperty("pending");
     // Model interruption after a remote resume but before its running commit or stop.
+    await sql`UPDATE capybara.device_instances SET instance_limits = ${JSON.stringify(inFlight)}::jsonb WHERE device_id = ${deviceId}`.execute(
+      raw,
+    );
+    expect((await row())?.instance_limits).toHaveProperty("pending");
     await resume(
       { id, networkFence: { token: instance?.generation ?? 0 } },
       { rules: { writeRoots: "instance", privateHosts: [], publicNetwork: "open" } },
@@ -1142,10 +1157,11 @@ describe("stream holds", () => {
   });
 
   it("a hold yields to a limits change: its signal aborts and the change completes", async () => {
-    const setHosts = (extraHosts: string[]) =>
+    config.devices.network = { mode: "open" };
+    const setHosts = (hosts: string[]) =>
       sql`UPDATE capybara.orgs SET settings = ${JSON.stringify({
         outsideSandbox: "off",
-        deviceNetwork: { ceiling: "allowlist", extraHosts },
+        deviceNetwork: { hosts },
       })}::jsonb WHERE id = ${seed.orgId}`.execute(raw);
     await setHosts([]);
     await services.ensure(use(), spec(), signal());

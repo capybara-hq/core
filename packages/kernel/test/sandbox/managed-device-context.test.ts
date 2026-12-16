@@ -86,6 +86,7 @@ beforeAll(async () => {
       marketplaces: { official: { enabled: false } },
       http: { port: 0 },
       roles: ["api"],
+      devices: { network: { mode: "open" } },
       ...MODEL_PLUGINS_CONFIG,
     }),
     { env: {}, logger: createLogger("error", { write: () => {} }) },
@@ -703,10 +704,12 @@ describe("cloud installed evidence in the real lifecycle", () => {
     holderConversationId: f.conversationId,
     actor: { accountId: f.accountId, conversationId: f.conversationId, runId: f.runId },
   });
-  const admission = (f: Fixture) =>
+  const resolveAdmission = (f: Fixture) =>
     withOrgScope(f.orgId, () =>
       k.app.get(SandboxOperationAuthority).resolve(use(f), "exec", new AbortController().signal),
-    ).then(
+    );
+  const admission = (f: Fixture) =>
+    resolveAdmission(f).then(
       () => "admitted",
       (e: unknown) => (e instanceof Error ? e.message : String(e)),
     );
@@ -792,29 +795,12 @@ describe("cloud installed evidence in the real lifecycle", () => {
     expect(await evidence(f)).not.toBeNull();
   });
 
-  /** The org's allowlist names the hosts these tests narrow to (beside the platform's). */
-  const orgHosts = (f: Fixture) =>
+  const setOuter = (f: Fixture, hosts: string[]) =>
     f.db
       .updateTable("orgs")
-      .set({
-        settings: JSON.stringify({ deviceNetwork: { extraHosts: ["a.example", "b.example"] } }),
-      })
+      .set({ settings: JSON.stringify({ deviceNetwork: { hosts } }) })
       .where("id", "=", f.orgId)
       .execute();
-  /**
-   * The device's own sandbox network: an allowlist of `hosts`, which narrows its org's hosts and caps the desired network.
-   */
-  const setOuter = async (f: Fixture, hosts: string[]) => {
-    await orgHosts(f);
-    await f.db
-      .updateTable("devices")
-      .set({
-        network_mode: "allowlist",
-        network_hosts: JSON.stringify(hosts),
-      })
-      .where("id", "=", f.deviceId)
-      .execute();
-  };
   const appliedLimits = async (f: Fixture) =>
     (
       await f.db
@@ -845,8 +831,15 @@ describe("cloud installed evidence in the real lifecycle", () => {
     await call(f);
     expect(await admission(f)).toBe("admitted");
     await setOuter(f, ["a.example"]);
-    expect(await admission(f)).toMatch(/not verified yet/);
-    await expect(call(f)).rejects.toThrow();
+    await expect(resolveAdmission(f)).rejects.toMatchObject({
+      code: "device.provider_no_allowlist",
+    });
+    await expect(call(f)).rejects.toMatchObject({
+      name: "ToolError",
+      kind: "unavailable",
+      message:
+        "This device provider cannot enforce the organization's network allowlist. Use a device that supports allowlists or ask an org admin to review the device network settings.",
+    });
     expect(await evidence(f)).toBeNull();
     expect(await admission(f)).not.toBe("admitted");
   });

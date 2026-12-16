@@ -227,7 +227,7 @@ describe("没有提供方", () => {
   });
 });
 
-describe("organization cloud network settings", () => {
+describe("organization network settings for ownerless instances", () => {
   const setOrg = (value: unknown, org = orgId) =>
     sql`UPDATE capybara.orgs SET settings = ${JSON.stringify(value)}::jsonb
       WHERE id = ${org}`.execute(raw);
@@ -235,26 +235,27 @@ describe("organization cloud network settings", () => {
     fakeNetwork(root, (await use(s, id)).h.id);
 
   it("new instances receive the effective host list for each organization setting", async () => {
+    config.devices.network = { mode: "allowlist", hosts: ["example.com", "other.example.com"] };
     const s = service();
     await setOrg({
       outsideSandbox: "off",
-      deviceNetwork: { ceiling: "allowlist", base: "none", extraHosts: ["example.com"] },
+      deviceNetwork: { hosts: ["example.com", "outside.example"] },
     });
     expect(await networkOf(s, await newDevice())).toMatchObject({
       allowlist: ["example.com"],
     });
-    await setOrg({ outsideSandbox: "off", deviceNetwork: { ceiling: "allowlist" } });
+    await setOrg({ outsideSandbox: "off", deviceNetwork: null });
     expect(await networkOf(s, await newDevice())).toMatchObject({
-      allowlist: config.sandbox.limits.allowHosts,
+      allowlist: ["example.com", "other.example.com"],
     });
   });
 
   it("a host addition and network kind change reach the same instance on its next use", async () => {
     const s = service();
-    // a cloud device has no outside: the org's allowlist ceiling is its sandbox network
+    config.devices.network = { mode: "open" };
     await setOrg({
       outsideSandbox: "allowed",
-      deviceNetwork: { ceiling: "allowlist", base: "none", extraHosts: ["example.com"] },
+      deviceNetwork: { hosts: ["example.com"] },
     });
     const first = await use(s);
     expect(fakeNetwork(root, first.h.id)).toMatchObject({
@@ -263,9 +264,7 @@ describe("organization cloud network settings", () => {
     await setOrg({
       outsideSandbox: "allowed",
       deviceNetwork: {
-        ceiling: "allowlist",
-        base: "none",
-        extraHosts: ["example.com", "other.example.com"],
+        hosts: ["example.com", "other.example.com"],
       },
     });
     const added = await use(s);
@@ -284,13 +283,18 @@ describe("organization cloud network settings", () => {
 });
 
 describe("lazy creation", () => {
+  it("denies public access on an unconfigured platform and organization", async () => {
+    const first = await use(service());
+    expect(fakeNetwork(root, first.h.id)).toEqual({ allowlist: [] });
+  });
+
   it("the first use creates the file system, then the instance on it (name cap-device-<device>, no image by default, limits from config); later uses reuse them", async () => {
+    config.devices.network = { mode: "open" };
     const s = service();
     expect(await s.availableFor(envId, orgId)).toBe(true);
     expect(await ops()).toEqual([]);
     const a = await use(s);
     expect(a.info).toEqual({ fresh: true, restarted: false, roots: DEFAULT_SANDBOX_ROOTS });
-    // the default mode is auto: the open public network
     const limits = {
       cpu: 1,
       memoryMb: 2048,
@@ -400,9 +404,9 @@ describe("lazy creation", () => {
       },
     };
     const s = service(() => flaky);
-    // sandbox mode: the deployment allowlist, so a failure is not attributed to the open network
+    // Deny public access so the failure is not attributed to an open network.
     await sql`UPDATE capybara.orgs SET settings =
-      '{"outsideSandbox":"off","deviceNetwork":{"ceiling":"allowlist"}}'::jsonb
+      '{"outsideSandbox":"off","deviceNetwork":{"hosts":[]}}'::jsonb
       WHERE id = ${orgId}`.execute(raw);
     // the provider's own message stays in the log
     await expect(use(s)).rejects.toMatchObject({ code: "sandbox.create_failed" });
@@ -1044,9 +1048,9 @@ describe("restarted is sticky (fix round 1)", () => {
       },
     };
     const s = service(() => flaky);
-    // sandbox mode: the deployment allowlist, so a failure is not attributed to the open network
+    // Deny public access so the failure is not attributed to an open network.
     await sql`UPDATE capybara.orgs SET settings =
-      '{"outsideSandbox":"off","deviceNetwork":{"ceiling":"allowlist"}}'::jsonb
+      '{"outsideSandbox":"off","deviceNetwork":{"hosts":[]}}'::jsonb
       WHERE id = ${orgId}`.execute(raw);
     await use(s);
     expect(await s.destroyInactive(later(8 * DAY))).toBe(1);
