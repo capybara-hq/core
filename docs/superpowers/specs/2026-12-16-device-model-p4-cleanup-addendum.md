@@ -61,8 +61,8 @@ Keep grant repair and worker paths. Never renumber applied SQL or reserve a numb
 
 ## Proposed review scope for T3–5
 
-Review the following changes independently. A maintainer can take the first without
-deciding how to migrate settings. Keep the existing writer and module names throughout.
+Review A independently. B and C share one cutover because they reuse setting names.
+Keep the existing writer and module names throughout.
 
 ### A. Retire the public host catalog request
 
@@ -92,9 +92,11 @@ baselines, previews, model context and the web. Respect the applied outer bounda
 A stale wider instance must be reconciled or withheld before use. An older narrower
 instance must never be advertised as already widened.
 
-Carry forward §6.5 and the plan's proposed API shape. Hot platform-only
-`devices.network.mode` (default open) and `devices.network.hosts` (default empty)
+Use §6.5 with a conservative fallback. Hot platform-only
+`devices.network.mode` and `devices.network.hosts`
 override stored admin `devicesNetwork: { mode, hosts }` by normal config precedence.
+Resolve each field from env, file or Nacos, PG, then default, in that order.
+Default to allowlist with zero hosts platform-wide, including future orgs.
 Expose source and locked fields. Org `deviceNetwork: { hosts } | null` follows the
 platform when absent or null. Use canonical validated public host patterns.
 
@@ -147,10 +149,10 @@ unaffected owners and other orgs. An epoch alone cannot stop running work.
   list only within current authority. Reject clearing, adding latent hosts or widening
   stored or effective coverage. Only an authorized interactive admin may widen within
   the platform bound or choose follow-platform.
-- In fresh numbered contract SQL after consumers move, target only
+- In fresh numbered SQL for the joint cutover, remove only
   `devices.network_mode/network_hosts`, obsolete JSON keys and the corresponding
-  deployment rows. Resolve old `devicesNetwork` and `deviceNetwork` shapes before
-  reusing their names. Preserve sibling keys, applied instance evidence, profiles,
+  deployment rows after capturing the inputs below. Preserve sibling keys,
+  applied instance evidence, profiles,
   grants, withdrawals, erasure data and unrelated queue records. Test fresh and
   populated databases and idempotence. Remove helpers and error codes only after
   their last use, including isolated codecs and provider refusals.
@@ -160,6 +162,58 @@ unaffected owners and other orgs. An epoch alone cannot stop running work.
   Keep unrelated controls and resource information. Test role-specific saves, locked
   fields, stale links and retained Browser cards. Refresh config docs and exercise
   Platform parity, org isolation, web UI and i18n checks in the relevant changes.
+
+### B/C publication and startup
+
+Fence old replicas and writers before changing shared storage. Drain or stop wider
+work before the switch. Never restart an old binary against the new shape. Ship
+schema, config, API, Platform and web together. Reject retired keys in each external
+source, including nested env JSON, individual env paths and shadowed file or Nacos
+keys. Invalid startup input fails before publication. Reject an invalid reload as a
+unit and retain the last good config. No alias or silent fallback.
+
+1. In the one-time migration validate the `permission_config_publication` row with
+   `id = 'platform'` before discarding inputs. Rebuild strict v3 in the order
+   `version, outsideSandbox, allowedProfiles?, projectReach?, network, egress, orgHosts, allowHosts`. Preserve source tags (`kind`, then configured `value`) and network
+   `default, ceiling`. Sort and deduplicate hosts. Match
+   `AllowedProfilesSchema` exactly. Require request-approval, reject duplicates and
+   order as request-approval, approve-for-me, full-access, omitting unselected entries. Verify
+   lowercase SHA-256 of compact UTF-8 JSON within 64 KiB, never JSONB display text.
+   Abort on corruption, unknown versions or missing publication with legacy authority.
+   A valid v4 replay skips all conversion, including PG resets.
+2. Stage only the verified old hash and the canonical v4 baseline for first publication
+   in the migration transaction. Keep the active row intact until replaced. V4 hashes
+   `version, allowedProfiles?, network` by the same rules with network `mode, hosts`
+   independently tagged configured or deployment-setting. Carry configured profiles
+   forward exactly. Absence stays absent, preserving PG `devicesAllowedProfiles` and
+   org restrictions. Exclude PG values from the hash. Set both network sources to
+   deployment-setting and replace PG `devicesNetwork` with `{mode:"allowlist",hosts:[]}`.
+   Set explicit empty org lists wherever old org or device restrictions are discarded.
+   Empty never follows. No automatic opening even if every existing org has an override.
+3. Before normal initialization or explicit activation, consume the staged conversion
+   under the platform writer lock in a separate committed transaction. CAS the
+   verified v3 hash to the baseline v4 projection and fingerprint,
+   publish the effects below and clear staging atomically. Failure leaves
+   conversion pending and admission closed. Retry or a
+   concurrent starter observes one commit. Never delete and reseed the active row.
+   Only migration SQL handles v3. Runtime validation accepts v4 alone.
+4. A fresh database initializes normally without activation. Matching startup or
+   same-target replay repeats no effects. A different candidate reports mismatch and
+   `assertCurrent` denies stale authority. Explicit `--activate-permission-config`
+   requires the current v4 hash for a change. Reject a stale expected hash for a
+   change or activation without a row. Rejection cannot undo conversion. A different external policy needs a separate
+   intentional change. Include both new network fields and allowed profiles in
+   `PERMISSION_CONFIG_PATHS`. Publish by CAS before exposing a reload locally.
+
+Use `PermissionCeilingWrites` even when PG alone changes. For conversion treat every
+ownerless device as potentially narrowed. In the publication transaction advance
+authority, revoke affected intents, record audit and owe stops and instance/service
+reconciliation. Invalidate affected Full consent on widening or uncertain scope,
+reconcile profiles and preserve owner decisions. Withhold reuse until the applied
+boundary agrees. A crash after commit resumes durable work. Test populated v3 with
+configured and absent profiles, hash tampering, retired keys in each source,
+empty versus absent, future orgs,
+stale replicas, concurrent activation, rollback and replay through convergence.
 
 ## Permission publication inventory
 
@@ -213,11 +267,9 @@ grant lifecycle, directory cutover and dual-replica tests when changing callers.
 2. For B, accept coverage intersection and empty allowlist as the replacement for public
    egress off, including refusal on incapable providers? Confirm removal of per-device
    narrowing and the old admin controls in C.
-3. The December plan proposes discarding RC settings. That can reopen restricted devices
-   by default. Confirm that reset consequence or choose an empty allowlist for
-   affected orgs until explicitly configured. The latter can restrict sibling devices.
-   Neither option needs a legacy reader. The machine reset decision does
-   not settle network settings.
+3. Accept the platform-wide empty fallback and conservative B/C conversion? This
+   can restrict previously open devices. The machine reset decision does not settle
+   network policy.
 
 These choices concern only the affected changes. No new release procedure, provider
 contract, D1 contraction or publication-service rewrite is proposed.
