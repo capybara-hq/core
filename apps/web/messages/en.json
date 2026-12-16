@@ -2398,7 +2398,7 @@
       "tabOverview": "Overview",
       "deleteDanger": "Deleting {name} also deletes its files and ends its processes, with no way back.",
       "deleteDangerDefault": "Deleting {name} also deletes its files and ends its processes, with no way back. A new empty device is created the next time one is needed.",
-      "filesLostNoReset": "This device’s files are missing. The provider doesn’t support rebuilding them here. Check with the provider about recovery.",
+      "filesLostNoReset": "This device’s files are missing. “Rebuild files” is currently unavailable on this page. Check with the device provider about recovery.",
       "tabProjects": "Projects"
     },
     "sandbox": {

@@ -2386,7 +2386,7 @@
       "tabOverview": "概览",
       "deleteDanger": "删除 {name} 会同时删除它的文件并结束其中的进程，且无法恢复。",
       "deleteDangerDefault": "删除 {name} 会同时删除它的文件并结束其中的进程，且无法恢复。下次需要时会新建一个空的设备。",
-      "filesLostNoReset": "设备文件已丢失，提供方不支持在这里重建文件。请向设备提供方咨询恢复方法。",
+      "filesLostNoReset": "设备文件已丢失。此页面当前无法重建文件，请向设备提供方咨询恢复方法。",
       "tabProjects": "项目"
     },
     "sandbox": {
