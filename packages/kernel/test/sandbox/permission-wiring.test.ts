@@ -906,6 +906,14 @@ it("authority is read after waiting for the shared lease", async () => {
       if (!r && args[0] === f.deviceId) blocked.resolve();
       return r;
     });
+  const authority = k.app.get(SandboxOperationAuthority);
+  const resolve = authority.resolveInvocation.bind(authority);
+  const results: Awaited<ReturnType<typeof resolve>>[] = [];
+  const reads = vi.spyOn(authority, "resolveInvocation").mockImplementation(async (...args) => {
+    const resolved = await resolve(...args);
+    results.push(resolved);
+    return resolved;
+  });
   const service = k.app.get(SandboxService),
     work = withOrgScope(f.orgId, () =>
       service.withOperations(
@@ -923,6 +931,7 @@ it("authority is read after waiting for the shared lease", async () => {
         work.then(() => "finished early"),
       ]),
     ).toBe("waiting for shared");
+    expect(reads).not.toHaveBeenCalled();
     await withOrgScope(f.orgId, () =>
       k.app.get(TransactionHost).run(async () => {
         const lock = k.app.get(PermissionAuthorityLock);
@@ -942,9 +951,19 @@ it("authority is read after waiting for the shared lease", async () => {
   } finally {
     spy.mockRestore();
     writer.mockRestore();
-    await exclusive?.release();
-    await work;
+    try {
+      await exclusive?.release();
+      await work;
+    } finally {
+      reads.mockRestore();
+    }
   }
+  expect(results).toHaveLength(1);
+  expect(results[0]).toMatchObject({
+    rootConversationId: f.root.id,
+    profileRevision: 1,
+    profile: "request-approval",
+  });
   expect(f.scopes[0]?.writeRoots).toBe("instance");
 });
 
