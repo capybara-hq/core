@@ -895,7 +895,7 @@ export class ApprovalsService {
     @Inject(DevicesService)
     private readonly devices: Pick<
       DevicesService,
-      "lockNetworkAddSubject" | "needsOwnerDecision" | "supportsOwnerOperation"
+      "lockSiteApprovalSubject" | "needsOwnerDecision" | "supportsOwnerOperation"
     >,
     /** Every insert and status change publishes `inbox` to whoever the approval asks. */
     @Inject(InvalidationHints) private readonly hints: HintPublisher,
@@ -1863,7 +1863,7 @@ export class ApprovalsService {
           if (body.decision === "approve") {
             if (!this.orgLock) throw new ApiError("conflict", "Site approval is unavailable");
             await this.orgLock.lock(orgId);
-            await this.devices.lockNetworkAddSubject(orgId, accountId, detail.deviceId);
+            await this.devices.lockSiteApprovalSubject(orgId, accountId, detail.deviceId);
           }
         },
         () => this.decideSiteIn(orgId, ask, detail, accountId, body, via),

@@ -117,12 +117,12 @@ export function approvalsFor(
         throw new Error("no sealed person inputs in a hand-built approvals service");
       },
     },
-    // no network ask is added to a device's list here
+    // no site approvals in this fixture
     {
       needsOwnerDecision: async () => false,
       supportsOwnerOperation: async () => false,
-      lockNetworkAddSubject: async () => {
-        throw new Error("no device list in a hand-built approvals service");
+      lockSiteApprovalSubject: async () => {
+        throw new Error("no site approvals in a hand-built approvals service");
       },
     },
     // no invalidation hints from a hand-built approvals service

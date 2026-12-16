@@ -961,6 +961,9 @@ describe("device providers (device-provider spec §6.1)", () => {
       expect(l.items.find((e) => e.id === onB.id)).toMatchObject({
         provider: { id: "device-fake-b" },
         available: false,
+        sandbox: null,
+        limits: null,
+        keepAwake: null,
         report: stored,
       });
       expect(l.items.find((e) => e.id === onB.id)).not.toHaveProperty("demotedFrom");

@@ -6,7 +6,6 @@ import { DevicesService, type DeviceView } from "../../devices/devices.service.j
 import {
   DeviceCreateBody,
   DeviceNameBody,
-  DeviceNetworkBody,
   DeviceParams,
   DevicePrivateHostParams,
   DeviceProjectAddBody,
@@ -157,7 +156,7 @@ export class DevicesOperations implements OnModuleInit {
       defineOperation({
         id: "devices.get",
         description:
-          "Read one of your devices with its provider, whether it is a dial-in device (its machine and whether that is online), state, instance, its provider's report (a description of what it allows, its home, its own limits, whether it offers a file reset), limits, its sandbox (the network in effect and its ceiling: open, allowlist or none, with the allowlist hosts; the device's own network setting and host list; whether a call may run outside the sandbox; which layer set each ceiling; a pending change that applies on its next use; its recent setting changes), for a device with an owner what its machine's owner allowed for host services (on, off or never, and the services allowed; null state before the machine reported it), and creation time. Takes the id from devices.list. Its network can be narrowed with devices.set-network.",
+          "Read one of your devices with its provider, whether it is a dial-in device (its machine and whether that is online), state, instance, its provider's report (a description of what it allows, its home, its own limits, whether it offers a file reset), limits, its sandbox (target public access, confirmed installed access when known, pending changes and history, or null if unavailable), for a device with an owner what its machine's owner allowed for host services (on, off or never, and the services allowed; null state before the machine reported it), and creation time. Takes the id from devices.list.",
         input: DeviceId,
         example: { deviceId: "4e8a0c1d-6b2f-4a37-8d19-3c5e7f9a1b20" },
         authz: { orgAction: "agents.use" },
@@ -173,7 +172,7 @@ export class DevicesOperations implements OnModuleInit {
         run: async (input, ctx) => {
           const e = await this.devices.get(ctx.orgId, ctx.actorAccountId, input.deviceId);
           // the model sees who changed a setting by name only, never their avatar (spec §3)
-          const sandbox = {
+          const sandbox = e.sandbox && {
             ...e.sandbox,
             recent: e.sandbox.recent.map((c) => ({ ...c, by: c.by?.name ?? null })),
           };
@@ -354,8 +353,8 @@ export class DevicesOperations implements OnModuleInit {
         authz: { orgAction: "agents.use" },
         mirrors: ["PATCH /api/v1/orgs/:orgId/devices/:id"],
         renames: { deviceId: "id" },
-        // the network is devices.set-network's (narrow only); keep awake is set on the device page
-        omits: ["network", "keepAwake"],
+        // The owner manages keepAwake on the device page.
+        omits: ["keepAwake"],
         confirm: "personal",
         errors: [
           {
@@ -394,85 +393,6 @@ export class DevicesOperations implements OnModuleInit {
             ),
           ),
         }),
-      }),
-      defineOperation({
-        id: "devices.set-network",
-        description:
-          "Narrow the sandbox network of one of your devices: mode allowlist (its organization's allowed hosts, optionally narrowed to hosts: a device's list never adds a host) or none (no network). Only narrowing is allowed here, in its stored setting and in effect: opening the network, adding a host, dropping its own host list or following the organization again (mode null) is refused and needs the person on the device's page. Takes the id from devices.list; devices.get shows the network in effect.",
-        input: DeviceId.extend({ network: DeviceNetworkBody }).strict(),
-        example: {
-          deviceId: "4e8a0c1d-6b2f-4a37-8d19-3c5e7f9a1b20",
-          network: { mode: "allowlist", hosts: ["registry.npmjs.org"] },
-        },
-        authz: { orgAction: "agents.use" },
-        mirrors: ["PATCH /api/v1/orgs/:orgId/devices/:id"],
-        renames: { deviceId: "id" },
-        omits: ["name", "keepAwake"],
-        confirm: "personal",
-        errors: [
-          {
-            code: "device.not_found",
-            next: "Check the id with devices.list: you only see your own devices.",
-          },
-          {
-            code: "device.network_not_allowed",
-            next: "Through this tool a device's network may only narrow, within its organization's hosts: pick allowlist or none, or hosts its organization allows (devices.get shows them). To open it, ask the person to change it on the device's page; a host outside the organization's list needs an org admin.",
-          },
-        ],
-        precheck: (i, ctx) =>
-          precheckBy(() =>
-            this.devices.checkNetwork(ctx.orgId, ctx.actorAccountId, i.deviceId, i.network, true),
-          ),
-        summary: async (i, ctx) => {
-          const name = await orElse(
-            async () =>
-              named(labelOf(await this.devices.get(ctx.orgId, ctx.actorAccountId, i.deviceId))),
-            i.deviceId,
-          );
-          const hosts = i.network.hosts?.length ? i.network.hosts.join(", ") : null;
-          const zh =
-            i.network.mode === "none"
-              ? "关闭网络"
-              : i.network.mode === "allowlist"
-                ? `仅白名单${hosts ? `（${hosts}）` : ""}`
-                : i.network.mode === "open"
-                  ? "开放互联网"
-                  : "跟随组织";
-          const en =
-            i.network.mode === "none"
-              ? "no network"
-              : i.network.mode === "allowlist"
-                ? `the allowlist only${hosts ? ` (${hosts})` : ""}`
-                : i.network.mode === "open"
-                  ? "the open internet"
-                  : "follow the organization";
-          // neutral wording: the precheck and the run refuse anything but a narrowing
-          return {
-            zh: `将设备「${name}」的沙箱网络设为：${zh}`,
-            en: `Set the sandbox network of device "${name}" to ${en}`,
-          };
-        },
-        run: async (input, ctx) => {
-          const e = await this.devices.update(
-            ctx.orgId,
-            ctx.actorAccountId,
-            input.deviceId,
-            {
-              network: {
-                mode: input.network.mode,
-                ...(input.network.hosts !== undefined && { hosts: input.network.hosts }),
-              },
-            },
-            undefined,
-            { narrowOnly: true, auditDetail: viaAgent("devices.set-network", ctx) },
-          );
-          return {
-            device: {
-              ...row(e),
-              sandbox: { network: e.sandbox.network, hosts: e.sandbox.hosts },
-            },
-          };
-        },
       }),
       defineOperation({
         id: "devices.list-projects",

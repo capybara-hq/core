@@ -1411,14 +1411,6 @@ export interface DevicesTable {
   demoted_from_provider: ColumnType<string | null, string | null | undefined, string | null>;
   /** 0131: a cloud device's narrowing switch (`sandbox`); null follows the platform and the org. */
   mode: ColumnType<"sandbox" | null, "sandbox" | null | undefined, "sandbox" | null>;
-  /** 0165: a cloud device's sandbox network choice; null follows the org, `none` is closed. */
-  network_mode: ColumnType<
-    "open" | "allowlist" | "none" | null,
-    "open" | "allowlist" | "none" | null | undefined,
-    "open" | "allowlist" | "none" | null
-  >;
-  /** 0165: a cloud device's allowlist hosts (a JSON array), used while the mode is `allowlist`. */
-  network_hosts: ColumnType<string[], string | undefined, string>;
   /**
    * 0176: what the device's provider last reported (a `DeviceReport` as JSON, with the instance's
    * permission support under the key `support` or null; read back through `parseDeviceReport`,

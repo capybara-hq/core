@@ -771,24 +771,6 @@ export function networkOfSandbox(box: DeviceSandbox): DeviceNetwork {
 }
 
 /**
- * A device's own sandbox network, whatever its provider: its stored choice (`network_mode`,
- * `network_hosts`; null follows the org).
- */
-export function ownNetwork(row: { network_mode?: unknown; network_hosts?: unknown } | undefined): {
-  networkMode: "open" | "allowlist" | "none" | null;
-  networkHosts: string[];
-} {
-  const hosts = row?.network_hosts;
-  const mode = row?.network_mode;
-  if (mode === "open" || mode === "allowlist" || mode === "none")
-    return {
-      networkMode: mode,
-      networkHosts: Array.isArray(hosts) && hosts.every((h) => typeof h === "string") ? hosts : [],
-    };
-  return { networkMode: null, networkHosts: [] };
-}
-
-/**
  * A stored Full access consent (`conversations.permission_consent`): the displayed scope revision
  * the person confirmed, and what it covered, so a narrowing keeps it and only a widening needs a new
  * one (approval-only profiles design, "Profiles" and "Consent fingerprint").

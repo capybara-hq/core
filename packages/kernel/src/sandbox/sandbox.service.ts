@@ -292,7 +292,9 @@ function publishedLimits(want: DeviceLimits, fence: Fence) {
   return instanceLimitsJson(appliedOf(want), undefined, undefined, fence.gen + 1);
 }
 
-function confirmedPublication(row: Row): number | undefined {
+function confirmedPublication(
+  row: Pick<Row, "instance_limits" | "generation">,
+): number | undefined {
   const rec = readInstanceLimits(row.instance_limits);
   return rec.pending || rec.unapplied ? undefined : networkGeneration(row);
 }
@@ -844,8 +846,8 @@ export class SandboxService {
    * The device's effective sandbox limits (spec §8.4; auto mode spec §4.2), the same for every
    * provider: the deployment's `sandbox.limits` resources, cpu / memory per the super admin's org
    * override (C19 / Ruling M16), the effective mode and the device's sandbox network
-   * ({@link devicePolicy}: its own `devices.network_*` within the platform's and the org's
-   * ceilings). An operation-boundary provider also gets each operation's network in its scope.
+   * ({@link devicePolicy}: public access for ownerless devices is the intersection of platform
+   * and org coverage). An operation-boundary provider also gets each operation's network in its scope.
    * `opts.policy`: what the caller already read (avoids the policy queries).
    */
   async deviceLimits(
@@ -937,7 +939,13 @@ export class SandboxService {
     const hasInstance =
       row.handle !== null && (row.status === "running" || row.status === "suspended");
     return {
-      applied: rec.applied,
+      applied:
+        hasInstance &&
+        row.provider === p.plugin &&
+        row.fs_status !== "lost" &&
+        confirmedPublication(row) !== undefined
+          ? rec.applied
+          : null,
       effective,
       pendingNextUse: differs && hasInstance,
       pendingFilesReset: false,

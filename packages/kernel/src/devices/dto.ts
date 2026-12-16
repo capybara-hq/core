@@ -2,7 +2,6 @@ import {
   EXTENSION_NAME_RE,
   isDeviceProjectName,
   MAX_DEVICE_PROJECT_NAME_LENGTH,
-  validateAllowHost,
 } from "@capybara-hq/plugin-sdk";
 import { z } from "zod";
 import { createZodDto } from "../infra/validation/create-zod-dto.js";
@@ -27,46 +26,16 @@ export const DeviceCreateBody = z
   .strict();
 export const DeviceParams = z.object({ id: z.string().min(1).max(100) });
 
-/** One host of a device's network allowlist (`validateAllowHost`: lowercase, `*.` allowed). */
-const PolicyHost = z
-  .string()
-  .max(253)
-  .superRefine((h, ctx) => {
-    for (const message of validateAllowHost(h)) ctx.addIssue({ code: "custom", message });
-  });
-
-/**
- * A device's sandbox network (approval-only profiles design, "Settings model"): `open` (the
- * public internet), `allowlist` (its org's hosts, narrowed to `hosts` when given: a device list
- * never adds a host, and an empty one follows the org's), `none` (closed), or `null` to follow its
- * org again. `hosts` only with `allowlist`.
- */
-export const DeviceNetworkBody = z
-  .object({
-    mode: z.enum(["open", "allowlist", "none"]).nullable(),
-    hosts: z.array(PolicyHost).max(100).optional(),
-  })
-  .strict()
-  .refine((n) => n.hosts === undefined || n.hosts.length === 0 || n.mode === "allowlist", {
-    message: "Give hosts only with the allowlist network",
-  });
-
-/**
- * `PATCH /devices/:id`: a new name, and the device's sandbox `network` ({@link DeviceNetworkBody}),
- * within its org's and the platform's ceilings (`device.network_not_allowed` above them), the
- * same for every provider. Through an API token or the Platform tool (`devices.set-network`) the
- * network may only narrow.
- */
+/** The public network policy is read-only on individual devices. */
 export const DevicePatchBody = z
   .object({
     name: DeviceName.optional(),
-    network: DeviceNetworkBody.optional(),
     /** When the machine of a device with an owner keeps itself awake (a device setting). */
     keepAwake: z.enum(["off", "while-busy", "connected"]).optional(),
   })
   .strict()
-  .refine((b) => b.name !== undefined || b.network !== undefined || b.keepAwake !== undefined, {
-    message: "Give at least one of name, network or keepAwake",
+  .refine((b) => b.name !== undefined || b.keepAwake !== undefined, {
+    message: "Give at least one of name or keepAwake",
   });
 
 /**

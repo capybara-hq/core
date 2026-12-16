@@ -698,7 +698,7 @@ describe("service publication evidence", () => {
   const installed = { ...limits(wildcard), networkGeneration: 4 };
   const held = { id: "box", networkFence: { token: 4 } };
   const subject = { orgId: "org", deviceId: "device" };
-  function fixture(evidence: unknown, hosts = wildcard) {
+  function fixture(evidence: unknown, hosts = wildcard, overrides: Record<string, unknown> = {}) {
     const row = {
       instance_limits: evidence,
       generation: 6,
@@ -706,6 +706,7 @@ describe("service publication evidence", () => {
       status: "running",
       handle: { id: "box" },
       fs_status: "ready",
+      ...overrides,
     };
     const query = {
       innerJoin: () => query,
@@ -755,6 +756,21 @@ describe("service publication evidence", () => {
       applied: null,
       pendingNextUse: true,
     });
+  });
+  it.each([
+    { status: "none" },
+    { status: "destroyed" },
+    { status: "creating" },
+    { handle: null },
+    { fs_status: "lost" },
+    { provider: "other" },
+  ])("withholds detached installation evidence %#", async (overrides) => {
+    expect((await fixture(installed, wildcard, overrides).limitsState(subject)).applied).toBeNull();
+  });
+  it("keeps confirmed evidence on a suspended instance", async () => {
+    expect(
+      (await fixture(installed, wildcard, { status: "suspended" }).limitsState(subject)).applied,
+    ).toEqual(limits(wildcard));
   });
   it("displays the confirmed narrower installation separately from the target", async () => {
     const previous = limits(["api.example.org"]);

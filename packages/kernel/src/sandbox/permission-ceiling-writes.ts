@@ -2,7 +2,7 @@ import type { OperationRules, PermissionProfile } from "@capybara-hq/plugin-sdk"
 import { parseOperationRules } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable, Optional } from "@nestjs/common";
 import { type Selectable, sql } from "kysely";
-import type { KernelSchemaDb, SandboxOperationIntentsTable } from "../db/kernel-schema.js";
+import type { SandboxOperationIntentsTable } from "../db/kernel-schema.js";
 import { trackExec } from "../devices/grant-exec.js";
 import { audit } from "../identity/audit.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
@@ -621,25 +621,6 @@ export const requiresFullExecution = (scope: OperationRules): boolean =>
 /** Owner calls follow the machine's consent. Deployment ceilings apply only to instance rules. */
 export const needsFullCeiling = (scope: OperationRules): boolean =>
   scope.writeRoots === "instance" && requiresFullExecution(scope);
-
-/**
- * The devices that follow their org's network default (no network choice of their own), with their org, whatever their provider: what narrowing a default
- * (`devices.network.default` or an org's `deviceNetwork.default`, open to allowlist) moves to the
- * allowlist, so their running open-network work is revoked.
- */
-export async function devicesFollowingDefault(
-  db: KernelSchemaDb,
-  orgId?: string,
-): Promise<Map<string, string>> {
-  let q = db
-    .selectFrom("devices")
-    .select(["id", "org_id"])
-    .where("network_mode", "is", null)
-    .where("deleted_at", "is", null);
-  if (orgId !== undefined) q = q.where("org_id", "=", orgId);
-  const rows = await q.execute();
-  return new Map(rows.map((r) => [r.id, r.org_id]));
-}
 
 /**
  * Whether an allowlist execution names a host the new ceilings no longer allow (`hosts-removed`):
