@@ -469,6 +469,7 @@ describe("permission reads before an operation", () => {
 });
 
 import { vi } from "vitest";
+import { PermissionContextV2Schema } from "../../src/conversations/events.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { SandboxOperationAuthority } from "../../src/sandbox/operation-authority.js";
 import { PermissionAuthorityLock } from "../../src/sandbox/permission-authority-lock.js";
@@ -480,7 +481,7 @@ describe("provider availability under operation authority", () => {
   const ctx = { orgId: "org", deviceId, holderConversationId: conversationId, actor: input };
   const signal = new AbortController().signal;
 
-  function fixture(facts: PermissionFacts) {
+  function fixture(facts: PermissionFacts, profile = "approve-for-me") {
     const tx = new TransactionHost(
       {
         transaction: () => ({ execute: (fn: (trx: object) => unknown) => fn({}) }),
@@ -505,7 +506,7 @@ describe("provider availability under operation authority", () => {
     const root = {
       id: conversationId,
       device_id: deviceId,
-      permission_profile: "approve-for-me",
+      permission_profile: profile,
       permission_revision: 1,
       project_name: null,
       project_path: null,
@@ -560,6 +561,42 @@ describe("provider availability under operation authority", () => {
       publicNetwork: { allowlist: applied.hosts },
     });
     expect((await f.context()).scope).toMatchObject({ network: applied, outerNetwork: applied });
+  });
+
+  it("records Full falling back to Request approval only with evidence of the restricted profiles", async () => {
+    const allowedProfiles = ["request-approval", "full-access"];
+    const facts = permissionReader(undefined, undefined, { allowedProfiles });
+    const f = fixture(facts, "full-access");
+    const recorded = await f.context();
+    expect(recorded).toMatchObject({
+      selectedProfile: "full-access",
+      effectiveProfile: "request-approval",
+      allowedProfiles,
+      execution: "interactive",
+      availability: { state: "unsupported" },
+      scope: null,
+      sandbox: null,
+    });
+    for (const change of [
+      { allowedProfiles: undefined },
+      { allowedProfiles: ["request-approval"] },
+      { allowedProfiles: ["request-approval", "approve-for-me", "full-access"] },
+      { selectedProfile: "approve-for-me" },
+      { availability: { state: "unprobed", reason: "not installed" } },
+      { allowedProfiles: ["full-access"] },
+    ]) {
+      expect(PermissionContextV2Schema.safeParse({ ...recorded, ...change }).success).toBe(false);
+    }
+    const ordinary = await fixture(
+      permissionReader(undefined, undefined, {}),
+      "full-access",
+    ).context();
+    expect(ordinary.effectiveProfile).toBe("approve-for-me");
+    expect(PermissionContextV2Schema.parse(ordinary)).toEqual(ordinary);
+    expect(PermissionContextV2Schema.parse(recorded)).toEqual(recorded);
+    await expect(f.authority.resolve(ctx, "exec", signal)).rejects.toMatchObject({
+      code: "device.unavailable",
+    });
   });
 
   it("records an unavailable provider without a second scope lookup or any usable authority", async () => {
