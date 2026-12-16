@@ -1,5 +1,11 @@
 import { metrics } from "@opentelemetry/api";
-import { DataPointType, MeterProvider, MetricReader } from "@opentelemetry/sdk-metrics";
+import {
+  AggregationTemporality,
+  DataPointType,
+  InstrumentType,
+  MeterProvider,
+  MetricReader,
+} from "@opentelemetry/sdk-metrics";
 import { round } from "./stats.js";
 
 /**
@@ -8,6 +14,14 @@ import { round } from "./stats.js";
  * reports the gauges collected inside it. */
 
 class InMemoryReader extends MetricReader {
+  // Cumulative collection retains vanished attribute sets, counting a lane in both its
+  // previous and current states. Only observable gauges describe the current snapshot.
+  override selectAggregationTemporality(type: InstrumentType): AggregationTemporality {
+    return type === InstrumentType.OBSERVABLE_GAUGE
+      ? AggregationTemporality.DELTA
+      : super.selectAggregationTemporality(type);
+  }
+
   protected async onShutdown(): Promise<void> {}
   protected async onForceFlush(): Promise<void> {}
 }
