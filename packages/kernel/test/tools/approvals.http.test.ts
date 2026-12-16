@@ -827,10 +827,7 @@ describe("network asks: only the device owner decides, in a signed-in session", 
   };
 
   /** Seed a pre-cutover public ask through the transactional history writer on replica A. */
-  const historicalAsk = async (
-    scopes: "once"[] = ["once"],
-    deviceOwner: string = initiator.account.id,
-  ) => {
+  const ask = async (scopes: "once"[] = ["once"], deviceOwner: string = initiator.account.id) => {
     const deviceId = await deviceOf(deviceOwner);
     return withOrgScope(orgId, () =>
       svc()
@@ -870,7 +867,7 @@ describe("network asks: only the device owner decides, in a signed-in session", 
 
   it("the run's starter who does not own the device → 403 approval.not_yours naming the owner", async () => {
     // the conversation's run is the initiator's; the device is another member's
-    const a = await historicalAsk(["once"], other.account.id);
+    const a = await ask(["once"], other.account.id);
     const res = await initiator.req({
       method: "POST",
       url: `${base()}/${a.id}/decision`,
@@ -887,7 +884,7 @@ describe("network asks: only the device owner decides, in a signed-in session", 
   });
 
   it("any other member, an org admin and the org owner → 404 approval.not_found", async () => {
-    const a = await historicalAsk();
+    const a = await ask();
     const ownerSession = await login("owner");
     for (const u of [other.req, admin.req, ownerSession.req]) {
       const res = await u({
@@ -902,7 +899,7 @@ describe("network asks: only the device owner decides, in a signed-in session", 
   });
 
   it("the device's owner now decides: after a transfer the asked account is refused", async () => {
-    const a = await historicalAsk();
+    const a = await ask();
     await sql`UPDATE capybara.devices SET owner_account_id = ${other.account.id}
       WHERE id = ${a.detail?.deviceId}`.execute(raw);
     const res = await initiator.req({
@@ -940,7 +937,7 @@ describe("network asks: only the device owner decides, in a signed-in session", 
     };
     await expect(
       withOrgScope(orgId, () =>
-        svc()["requestNetworkIn"]({
+        svc().requestNetwork({
           ...base,
           callId: "c-not-owner",
           requestedFor: other.account.id,
@@ -950,7 +947,7 @@ describe("network asks: only the device owner decides, in a signed-in session", 
     await sql`UPDATE capybara.devices SET deleted_at = now() WHERE id = ${deviceId}`.execute(raw);
     await expect(
       withOrgScope(orgId, () =>
-        svc()["requestNetworkIn"]({
+        svc().requestNetwork({
           ...base,
           callId: "c-deleted",
           requestedFor: initiator.account.id,
@@ -963,7 +960,7 @@ describe("network asks: only the device owner decides, in a signed-in session", 
   });
 
   it("the owner's personal access token → 403 auth.session_required; a service token → 403", async () => {
-    const a = await historicalAsk();
+    const a = await ask();
     const pat = await tokens.createPersonal(initiator.account.id, { name: "cli" });
     const viaPat = await ka.http.inject({
       method: "POST",
@@ -989,7 +986,7 @@ describe("network asks: only the device owner decides, in a signed-in session", 
   });
 
   it("hosts: a subset of those asked; another host → 400; with deny → 400; session → 409", async () => {
-    const a = await historicalAsk();
+    const a = await ask();
     const decide = (payload: Record<string, unknown>) =>
       initiator.req({ method: "POST", url: `${base()}/${a.id}/decision`, payload });
     const unknown = await decide({ decision: "approve", hosts: ["evil.example.com"] });
@@ -1022,7 +1019,7 @@ describe("network asks: only the device owner decides, in a signed-in session", 
   });
 
   it("reads a historical subset decision on replica B without exposing the stored result", async () => {
-    const a = await historicalAsk();
+    const a = await ask();
     await sql`UPDATE capybara.approvals SET status='approved',scope='once',decided_at=now(),
       decided_by=${initiator.account.id},detail=detail || '{"grantedHosts":["api.github.com"],"outcome":"once"}'::jsonb
       WHERE id=${a.id}`.execute(raw);
