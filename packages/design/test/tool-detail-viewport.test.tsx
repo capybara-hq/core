@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { DesignProvider, IoBlock, ToolGroup, ToolRow, type ToolRowData } from "../src/index";
 
 afterEach(cleanup);
@@ -358,6 +358,54 @@ describe("recent standalone command previews", () => {
       expect(button.getAttribute("aria-expanded")).toBe("true");
     }
   });
+  it.each(["", "prior\nprior\n"])(
+    "anchors a paused source line across internal cuts and prefix %j",
+    (prefix) => {
+      const lines = Array.from({ length: 50 }, (_, i) => `line ${i + 1}`).join("\n");
+      // A second cut below the anchor makes the total height change an incorrect correction.
+      const clipped = `${"x".repeat(2000)}\n${lines}\n${"y".repeat(2000)}`;
+      const complete = `${prefix}${"x".repeat(12000)}\n${lines}\n${"y".repeat(5000)}\nappended`;
+      const view = (live: boolean) => {
+        const row = commandRow(complete, "ok");
+        if (live) {
+          row.status = "streaming";
+          row.detail = { command: clipped, commandStart: prefix.length };
+        }
+        return <ToolGroup inRail recent rows={[row]} />;
+      };
+      const { container, rerender } = wrap(view(true));
+      const box = container.querySelector('[data-part="tool-command"]') as HTMLElement;
+      overflow(box);
+      Object.defineProperty(box, "scrollHeight", { configurable: true, value: 4000 });
+      // Simulate 100 characters per visual line. The target line is five pixels above the edge.
+      const y = (text: string, offset: number) =>
+        text
+          .slice(0, offset)
+          .split("\n")
+          .slice(0, -1)
+          .reduce((sum, line) => sum + Math.max(1, Math.ceil(line.length / 100)) * 16, 0);
+      const create = vi.spyOn(document, "createRange").mockImplementation(() => {
+        const range = new Range();
+        range.getBoundingClientRect = () =>
+          new DOMRect(
+            0,
+            y(range.startContainer.textContent ?? "", range.startOffset) - box.scrollTop,
+            1,
+            16,
+          );
+        return range;
+      });
+      try {
+        box.scrollTop = y(clipped, clipped.indexOf("line 15")) + 5;
+        fireEvent.scroll(box);
+        rerenderIn(rerender, view(false));
+        expect(box.textContent).toContain(complete);
+        expect(y(complete, complete.indexOf("line 15")) - box.scrollTop).toBe(-5);
+      } finally {
+        create.mockRestore();
+      }
+    },
+  );
   it("keeps a paused live prefix intact on completion", () => {
     const row = commandRow("run", "a\nb\nc\npaused\ne\nf\ng\nh\ni");
     const { container, rerender } = wrap(
