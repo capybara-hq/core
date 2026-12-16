@@ -193,13 +193,17 @@ describe("network asks for extension service calls", () => {
     ["approved", "next-command", 2, "none"],
     ["approved", "next-command", 2, "answered"],
     ["approved", "next-command", 3, "answered"],
+    ["approved", "next-command", 2, "woken"],
+    ["approved", "next-command", 3, "woken"],
+    ["approved", "next-command", 2, "expired"],
+    ["approved", "next-command", 3, "expired"],
     ["approved", "next-use", 1, "none"],
     ["denied", "next-use", 1, "none"],
   ] as const)(
     "recovers a historical %s service call (%s, %i started, input %s)",
     async (status, appliesAt, attempts, input) => {
-      const answered = input === "answered";
-      const shouldResume = answered && attempts === 2;
+      const hasInput = input !== "none";
+      const shouldResume = hasInput && attempts === 2;
       const log = k.app.get(EventLog);
       const lookup = vi.spyOn(log, "findByIdem");
       const pipeline = k.app.get(ToolPipeline) as unknown as {
@@ -271,7 +275,7 @@ describe("network asks for extension service calls", () => {
                 },
               ]);
             await start(2);
-            if (answered) {
+            if (hasInput) {
               const questions = k.app.get(QuestionsService);
               const question = await questions.ask({
                 orgId,
@@ -282,6 +286,17 @@ describe("network asks for extension service calls", () => {
                 attempt: 2,
                 toolKey: key,
                 state: null,
+                ...(input === "woken" && {
+                  watch: {
+                    deadlineMs: 60000,
+                    accountId: s.accountId,
+                    facts: {
+                      role: ctx.role,
+                      rootConversationId: s.conversationId,
+                      unattended: false,
+                    },
+                  },
+                }),
                 form: {
                   title: "Finish in the browser",
                   fields: [
@@ -289,7 +304,19 @@ describe("network asks for extension service calls", () => {
                   ],
                 },
               });
-              await questions.answer(question.id, s.accountId, { done: true }, orgId);
+              if (input === "answered") {
+                await questions.answer(question.id, s.accountId, { done: true }, orgId);
+              } else if (input === "woken") {
+                await questions.wake(question.id);
+              } else {
+                await db
+                  .updateTable("questions")
+                  .set({ expires_at: sql<Date>`now() - interval '1 second'` })
+                  .where("org_id", "=", orgId)
+                  .where("id", "=", question.id)
+                  .executeTakeFirstOrThrow();
+                await questions.expire(question.id);
+              }
               if (attempts === 3) await start(3);
             }
           }
@@ -318,15 +345,30 @@ describe("network asks for extension service calls", () => {
           .where("action", "=", "tool.called")
           .where("target", "=", s.conversationId)
           .execute();
-        if (answered) {
-          expect(ofType(events, "question_answered")).toHaveLength(1);
+        if (hasInput) {
+          expect(ofType(events, "question_answered")).toMatchObject([
+            {
+              payload: {
+                callId,
+                outcome: input,
+                answer: input === "answered" ? { done: true } : null,
+              },
+            },
+          ]);
+          if (input === "woken")
+            expect(ofType(events, "question_asked")).toMatchObject([{ payload: { watch: true } }]);
           expect(lookup).toHaveBeenCalledWith(
             s.conversationId,
             `tool_started:${started[0]?.runId}:${callId}:3`,
           );
           if (shouldResume) {
             expect(await results()).toMatchObject([
-              { callId, toolKey: NAVIGATE, content: "done: true", isError: false },
+              {
+                callId,
+                toolKey: NAVIGATE,
+                content: input === "answered" ? "done: true" : "done: null",
+                isError: false,
+              },
             ]);
             expect(audits.map((a) => a.detail)).toMatchObject([
               { callId, toolKey: NAVIGATE, durationMs: expect.any(Number), isError: false },
