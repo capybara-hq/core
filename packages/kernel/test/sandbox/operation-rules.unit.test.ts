@@ -3,11 +3,7 @@ import {
   OPERATION_RULES_MAX_WRITE_ROOTS,
 } from "@capybara-hq/plugin-sdk";
 import { describe, expect, it } from "vitest";
-import {
-  effectiveDeviceSandbox,
-  ownerDeviceSandbox,
-  providerLayerOf,
-} from "../../src/sandbox/device-sandbox.js";
+import { ownerDeviceSandbox, ownerlessDeviceSandbox } from "../../src/sandbox/device-sandbox.js";
 import { operationRulesFor } from "../../src/sandbox/operation-authority.js";
 import {
   type OwnerWriteFacts,
@@ -129,24 +125,8 @@ describe("owner operation rules", () => {
     ]);
   });
 
-  it("org outsideSandbox off does not change an owner device's rules", () => {
-    const platform = {
-      settings: {
-        outsideSandbox: "allowed" as const,
-        network: { default: "open" as const, ceiling: "open" as const },
-      },
-      allowHosts: [],
-      orgHosts: "extend" as const,
-      egress: "allowlist" as const,
-    };
-    const device = { networkMode: null, networkHosts: [] };
-    // a device without an owner follows the org: running outside the sandbox is off
-    const ownerless = effectiveDeviceSandbox(
-      platform,
-      { outsideSandbox: "off", projectReach: "workspace", deviceNetwork: { ceiling: "allowlist" } },
-      device,
-      providerLayerOf(),
-    );
+  it("an org public restriction does not change an owner device's rules", () => {
+    const ownerless = ownerlessDeviceSandbox({ mode: "open", hosts: [] }, { hosts: [] });
     expect(ownerless).toMatchObject({ outsideSandbox: false, networkMode: "allowlist" });
     // a device with an owner reads no platform, org or device layer at all
     const box = ownerDeviceSandbox(owner);

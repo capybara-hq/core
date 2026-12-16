@@ -597,92 +597,55 @@ describe("candidate building under every profile", () => {
 });
 
 import { sql } from "kysely";
-import {
-  type DeviceSandboxOrgLayer,
-  type DeviceSandboxPlatformLayer,
-  hostGrantCeiling,
-  hostGrantRefusal,
-} from "../../src/sandbox/device-sandbox.js";
 
-// The per-call host ceiling (approval-only profiles design, "Per-call host grant"): the candidate
-// builder and grant issuance read the device sandbox's one rule, under every profile
-describe("per-call hosts within the device sandbox's host ceiling", () => {
+describe("public hosts in permission candidates", () => {
   const profiles = ["request-approval", "approve-for-me", "full-access"] as const;
-  const platform: Pick<DeviceSandboxPlatformLayer, "egress" | "allowHosts" | "orgHosts"> = {
-    egress: "allowlist",
-    allowHosts: ["example.com"],
-    orgHosts: "extend",
-  };
-  const ceilingFacts = (
-    profile: (typeof profiles)[number],
-    ceiling: "open" | "allowlist",
-    org: DeviceSandboxOrgLayer = {},
-    network: "allowlist" | "open-public" = "allowlist",
-  ): PermissionReviewSnapshot => {
-    const box = {
-      boundary: "operation" as const,
-      networkMode: network === "allowlist" ? ("allowlist" as const) : ("open" as const),
-      networkCeiling: ceiling,
-      layer: { network: ceiling === "allowlist" ? ("org" as const) : null },
-    };
-    return {
-      ...facts,
+  const build = (host: string, f: PermissionReviewSnapshot) =>
+    candidate("Bash", { command: `curl https://${host}/x` }, f);
+
+  it.each(profiles)("%s cannot extend the effective allowlist with a per-call grant", (profile) => {
+    const f: PermissionReviewSnapshot = {
+      ...allowlistFacts,
       profile,
-      network,
-      hostCeiling: hostGrantCeiling(box, platform, org),
-      hostRefusal: (host) => hostGrantRefusal(host, box, platform, org),
+      baseHosts: ["*.example.com"],
+      hostCeiling: { kind: "hosts", hosts: [] },
     };
-  };
-  const curl = (url: string) => ({ command: `curl ${url}` });
-  const build = (input: unknown, f: PermissionReviewSnapshot) =>
-    buildPermissionCandidate(
-      { toolKey: "Bash", specHash: "spec", rawInput: input, validatedInput: input },
-      f,
-    );
-
-  it.each(profiles)("%s: an org allowlist ceiling is hard and names the org admin", (p) => {
-    const f = ceilingFacts(p, "allowlist", { deviceNetwork: { ceiling: "allowlist" } });
-    const result = build(curl("https://evil.test/x"), f);
-    expect(result).toMatchObject({ kind: "unsupported", code: "unbounded-scope" });
-    expect((result as { message: string }).message).toContain(
-      "an organization admin adds evil.test to the organization's device network list",
-    );
-    expect((result as { message: string }).message).not.toMatch(/limits do not allow/);
-    // within the org's hosts it is a proposal
-    expect(build(curl("https://example.com/x"), f)).toMatchObject({
-      kind: "proposal",
-      candidate: { permissionScope: { hosts: ["example.com"] } },
-    });
+    expect(build("api.example.com", f)).toEqual({ kind: "in-scope" });
+    for (const host of ["example.com", "evil.test"])
+      expect(build(host, f)).toMatchObject({ kind: "unsupported", code: "unbounded-scope" });
+    expect(
+      build("evil.test", { ...facts, profile, hostCeiling: { kind: "hosts", hosts: [] } }),
+    ).toEqual({ kind: "in-scope" });
   });
 
-  it.each(profiles)("%s: an org's excluded host is never grantable", (p) => {
-    const f = ceilingFacts(p, "open", { deviceNetwork: { excludedHosts: ["bad.test"] } });
-    expect(build(curl("https://bad.test/x"), f)).toMatchObject({ kind: "unsupported" });
-    // under an open ceiling any other host is a proposal
-    expect(build(curl("https://other.test/x"), f)).toMatchObject({ kind: "proposal" });
-  });
-
-  // R3 final review m1: an excluded entry is a pattern, as the allowlist entries are
-  it.each(profiles)("%s: an org's excluded wildcard makes its subdomains ungrantable", (p) => {
-    const f = ceilingFacts(p, "open", { deviceNetwork: { excludedHosts: ["*.example.com"] } });
-    expect(build(curl("https://api.example.com/x"), f)).toMatchObject({ kind: "unsupported" });
-    expect(build(curl("https://deep.api.example.com/x"), f)).toMatchObject({ kind: "unsupported" });
-    // the apex is no subdomain, and other hosts stay grantable
-    expect(build(curl("https://example.com/x"), f)).toMatchObject({ kind: "proposal" });
-    expect(build(curl("https://other.test/x"), f)).toMatchObject({ kind: "proposal" });
-  });
-
-  it.each(profiles)("%s: an open-public sandbox network proposes no host", (p) => {
-    for (const ceiling of ["open", "allowlist"] as const)
-      expect(
-        build(curl("https://evil.test/x"), ceilingFacts(p, ceiling, {}, "open-public")),
-      ).toEqual({ kind: "in-scope" });
-  });
+  it.each(profiles)(
+    "%s retains the exact historical host limits when reconstructing a proposal",
+    (profile) => {
+      const f: PermissionReviewSnapshot = {
+        ...allowlistFacts,
+        profile,
+        hostCeiling: { kind: "any", excluded: ["bad.test", "*.example.com"] },
+      };
+      for (const host of ["bad.test", "api.example.com", "deep.api.example.com"])
+        expect(build(host, f)).toMatchObject({ kind: "unsupported" });
+      for (const host of ["example.com", "other.test"])
+        expect(build(host, f)).toMatchObject({
+          kind: "proposal",
+          candidate: { permissionScope: { hosts: [host] } },
+        });
+      const limited: PermissionReviewSnapshot = {
+        ...f,
+        hostCeiling: { kind: "hosts", hosts: ["example.com"] },
+      };
+      expect(build("other.test", limited)).toMatchObject({ kind: "unsupported" });
+      expect(build("example.com", limited)).toMatchObject({ kind: "proposal" });
+    },
+  );
 
   it("issuance refuses a stale per-call host proposal on an owner device even under an org allowlist", async () => {
     const f = await fixture("Bash", { command: "curl https://evil.test/x" });
-    await sql`UPDATE capybara.orgs SET settings = ${JSON.stringify({
-      deviceNetwork: { ceiling: "allowlist" },
+    await sql`UPDATE capybara.orgs SET settings = settings || ${JSON.stringify({
+      deviceNetwork: { hosts: ["example.com"] },
     })}::jsonb WHERE id = ${f.orgId}`.execute(raw);
     const grants = k.app.get(PermissionCallGrants);
     await orgKernelTransaction(k, f.orgId, async () => {
@@ -749,7 +712,7 @@ describe("per-call hosts within the device sandbox's host ceiling", () => {
           approvalId: randomUUID(),
           decidedBy: f.accountId,
         }),
-      ).rejects.toThrow("evil.test needs no grant on this device: its internet is open");
+      ).rejects.toThrow("evil.test needs no public network grant on this device");
     });
     expect(
       await f.db
