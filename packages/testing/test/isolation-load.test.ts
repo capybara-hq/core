@@ -2603,7 +2603,32 @@ describe("model pool", () => {
     launches++;
     throw new Error("offline launch");
   }
+  // A Vitest timeout stops waiting for the test, but its later imports and finally blocks
+  // still share the module registry. Keep the entire case guarded across offline calls.
+  let active: Promise<void> | undefined;
+  function guardedIt(title: string, body: () => Promise<void>) {
+    it(title, () => {
+      active = body();
+      return active;
+    });
+  }
+
+  async function drain(body: Promise<void> | undefined, restore: () => void) {
+    try {
+      await body;
+    } catch (failure) {
+      try {
+        restore();
+      } catch (guardFailure) {
+        throw new AggregateError([failure, guardFailure], "Case and guard checks both failed");
+      }
+      throw failure;
+    }
+    restore();
+  }
+
   beforeEach(() => {
+    if (active) throw new Error("Previous model pool case is still draining");
     connections = launches = 0;
     vi.spyOn(infrastructure, "startInfra").mockImplementation(blockLaunch);
     vi.doMock("../src/isolation-load/arm.js", () => ({ startArm: blockLaunch }));
@@ -2626,7 +2651,7 @@ describe("model pool", () => {
     ] as const)
       vi.spyOn(childProcess, key).mockImplementation(blockLaunch);
   });
-  afterEach(() => {
+  function restoreGuards() {
     try {
       expect({ connections, launches }).toEqual({ connections: 0, launches: 0 });
     } finally {
@@ -2635,8 +2660,36 @@ describe("model pool", () => {
       vi.doUnmock("../src/isolation-load/monitor.js");
       vi.doUnmock("../src/isolation-load/arm.js");
       vi.restoreAllMocks();
+      active = undefined;
     }
+  }
+  afterEach(() => drain(active, restoreGuards));
+
+  guardedIt("keeps guards through delayed cleanup and propagates a late failure", async () => {
+    const events: string[] = [];
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const failure = new Error("late fixture failure");
+    const body = (async () => {
+      try {
+        await Promise.resolve();
+        events.push("second call");
+        throw failure;
+      } finally {
+        await gate;
+        events.push("cleanup");
+      }
+    })();
+    // Enter teardown while the case is still running, without a real timeout or I/O.
+    const finished = drain(body, () => events.push("restore"));
+    await Promise.resolve();
+    release();
+    await expect(finished).rejects.toBe(failure);
+    expect(events).toEqual(["second call", "cleanup", "restore"]);
   });
+
   it("detects even caught attempts", () => {
     const connect = Socket.prototype.connect;
     const spawn = childProcess.spawn;
@@ -3201,26 +3254,9 @@ describe("model pool", () => {
     }
     return enabled.report;
   }
-  it("selects only the intended capacity burst", async () => {
+  guardedIt("selects only the intended capacity burst", async () => {
     const selected = await offline({}, () => capture());
     expect(selected.step?.observeModelPool).toBe(true);
-    const short = await offline({}, () => capture("model-heavy", 500, 1000));
-    expect(short.step?.observeModelPool).toBe(true);
-    await compare(short);
-    for (const mix of ["channel-heavy", "connector-heavy", "reference", "model-heavy"] as const) {
-      const other = await offline({}, () => capture(mix, mix === "model-heavy" ? 1000 : 500));
-      expect(other.step?.observeModelPool).toBeUndefined();
-      await runCase(other, false);
-      if (mix === "reference")
-        await runCase(
-          {
-            ...other,
-            step: { ...required(other.step), schedule: required(selected.step).schedule },
-          },
-          false,
-        );
-      if (mix === "model-heavy") await runCase(withFlag(other, true), false);
-    }
     const lookalike = structuredClone(required(selected.step));
     delete lookalike.observeModelPool;
     await runCase({ ...selected, step: lookalike }, false);
@@ -3229,30 +3265,65 @@ describe("model pool", () => {
     await runCase({ ...selected, step: noBurst }, false);
   });
 
-  it("keeps paired revocation offline", async () => {
-    const selected = await offline({}, () => capture());
-    expect(selected.profile.replicas).toEqual([1]);
-    for (const replicas of [[1], [2]])
-      await compare({ ...selected, profile: { ...selected.profile, replicas } });
+  guardedIt("selects a shortened capacity burst", async () => {
+    const short = await offline({}, () => capture("model-heavy", 500, 1000));
+    expect(short.step?.observeModelPool).toBe(true);
+    await compare(short);
   });
-  it("retains programmatic control-only evidence", async () => {
+
+  for (const mix of ["channel-heavy", "connector-heavy", "reference", "model-heavy"] as const) {
+    const members = mix === "model-heavy" ? 1000 : 500;
+    guardedIt(`excludes ${mix} with ${members} members`, async () => {
+      const other = await offline({}, () => capture(mix, members));
+      expect(other.step?.observeModelPool).toBeUndefined();
+      await runCase(other, false);
+      if (mix === "model-heavy") await runCase(withFlag(other, true), false);
+    });
+  }
+
+  guardedIt("excludes reference even with the selected schedule", async () => {
     const selected = await offline({}, () => capture());
-    for (const scenario of [
-      { controlOnly: true },
-      { controlOnly: true, damage: "missing" },
-    ] as const) {
+    const other = await offline({}, () => capture("reference"));
+    await runCase(
+      {
+        ...other,
+        step: { ...required(other.step), schedule: required(selected.step).schedule },
+      },
+      false,
+    );
+  });
+
+  for (const replicas of [[1], [2]]) {
+    guardedIt(`keeps paired revocation offline with replicas [${replicas}]`, async () => {
+      const selected = await offline({}, () => capture());
+      expect(selected.profile.replicas).toEqual([1]);
+      await compare({ ...selected, profile: { ...selected.profile, replicas } });
+    });
+  }
+
+  for (const scenario of [
+    { controlOnly: true },
+    { controlOnly: true, damage: "missing" },
+  ] as const) {
+    const label = "damage" in scenario ? "missing" : "complete";
+    guardedIt(`retains programmatic control-only evidence (${label})`, async () => {
+      const selected = await offline({}, () => capture());
       const report = await compare(selected, scenario);
       expect(report.isolation).toEqual({
         available: false,
         reason: "control arm only (--control-only)",
       });
       expect(Object.keys(report.arms)).toEqual(["control"]);
-    }
+    });
+  }
+
+  guardedIt("skips model pool reads for control-only reference", async () => {
     await runCase(await offline({}, () => capture("reference")), false, { controlOnly: true });
   });
-  it("skips before infrastructure or reads", async () => {
-    const selected = await offline({}, () => capture());
-    for (const skip of ["probe", "docker"] as const) {
+
+  for (const skip of ["probe", "docker"] as const) {
+    guardedIt(`skips before infrastructure or reads (${skip})`, async () => {
+      const selected = await offline({}, () => capture());
       const reason = skip === "probe" ? "fixture unavailable" : "fixture docker unavailable";
       const { report } = await runCase(selected, false, { skip, controlOnly: skip === "docker" });
       expect(report).toMatchObject({
@@ -3261,17 +3332,24 @@ describe("model pool", () => {
         isolation: { available: false, reason },
       });
       expect(report.arms).toEqual({});
-    }
-  });
-  it("preserves independent arm evidence", async () => {
-    const selected = await offline({}, () => capture());
-    for (const damage of ["partial", "isolated", "callback"] as const)
+    });
+  }
+
+  for (const damage of ["partial", "isolated", "callback"] as const) {
+    guardedIt(`preserves independent arm evidence (${damage})`, async () => {
+      const selected = await offline({}, () => capture());
       await compare(selected, { damage });
+    });
+  }
+
+  guardedIt("propagates an explicit RPC rejection", async () => {
+    const selected = await offline({}, () => capture());
     await expect(runCase(selected, true, { damage: "rpc" })).rejects.toThrow(
       "fixture RPC rejected",
     );
   });
-  it("keeps ramp selection out of direct CLI runs", async () => {
+
+  guardedIt("keeps ramp selection out of direct CLI runs", async () => {
     await offline({}, async (outDir) => {
       const runner = await import("../src/isolation-load/run.js");
       expect(() => runner.assertRunnable(capacityProfile)).toThrow(/is a ramp/);
@@ -3291,7 +3369,7 @@ describe("model pool", () => {
       return options;
     });
   });
-  it("preserves existing worker metrics", async () => {
+  guardedIt("preserves existing worker metrics", async () => {
     const isolation = { name: "capybara.isolation.lanes", attributes: { workers: "2" }, value: 3 };
     const errors: Error[] = [];
     const collect = vi.fn(async () => ({
@@ -3516,7 +3594,7 @@ describe("model pool", () => {
     }
   });
 
-  it("separates monitor stop from the final cut", async () => {
+  guardedIt("separates monitor stop from the final cut", async () => {
     const end = vi.fn(async () => {});
     vi.doMock("pg", () => ({
       default: {
