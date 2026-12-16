@@ -93,6 +93,74 @@ afterEach(() => {
 });
 
 describe("the conversation page (ConversationPage)", () => {
+  it("pins only rendered labels as logged users replace each other at the same position", async () => {
+    api({ [`GET ${BASE}/events`]: () => json(200, { events: [userMsg(1, "hi"), runStarted(2)] }) });
+    await renderChat();
+    await screen.findByText("hi");
+    const geometry = vi
+      .spyOn(Element.prototype, "getBoundingClientRect")
+      .mockImplementation(function (this: Element) {
+        if (this.matches(".cb-conv-scroll")) return new DOMRect(0, 100, 300, 400);
+        if (this.matches(".cb-conv-prompt")) return new DOMRect(0, 100, 300, 32);
+        if (this.matches(".cb-conv-composer")) return new DOMRect(0, 500, 300, 40);
+        return new DOMRect(0, 0, 300, 50);
+      });
+    const receive = (event: ReturnType<typeof userMsg>) => {
+      act(() => {
+        FakeEventSource.instances[0]?.emit("event", event);
+      });
+      return document.querySelector(".cb-conv-prompt")?.textContent;
+    };
+    try {
+      const source = "read [resource: Handbook from Docs]";
+      expect(
+        receive(
+          userMsg(3, source, {
+            inline: [
+              {
+                kind: "resource",
+                start: 5,
+                end: source.length,
+                label: "Handbook",
+                ref: { connectorId: "a1", uri: "docs://handbook" },
+              },
+            ],
+          }),
+        ),
+      ).toBe("read Handbook");
+      expect(
+        receive(
+          userMsg(4, "lead", {
+            skill: { name: "review", arguments: "", mode: "fork", agentType: "general-purpose" },
+          }),
+        ),
+      ).toBe("/review");
+      expect(
+        receive(
+          userMsg(5, "", {
+            content: [
+              {
+                type: "file",
+                name: "notes.txt",
+                mediaType: "text/plain",
+                source: { kind: "ref", fileId: "f1" },
+              },
+            ],
+          }),
+        ),
+      ).toBe("notes.txt");
+      expect(
+        receive(
+          userMsg(6, "dispatch", { dispatch: { kind: "message", parentConversationId: "c2" } }),
+        ),
+      ).toBe("notes.txt");
+      expect(receive(userMsg(7, " "))).toBeUndefined();
+      expect(document.querySelector("[data-prompt-key]")).toBeNull();
+    } finally {
+      geometry.mockRestore();
+    }
+  });
+
   it("renders the template with the untitled placeholder, the run state and the thread", async () => {
     const calls = api({
       [`GET ${BASE}/events`]: () => json(200, { events: [userMsg(1, "hi"), runStarted(2)] }),
@@ -699,8 +767,12 @@ describe("the conversation page (ConversationPage)", () => {
       await screen.findByText("hi");
       sendComposer("next");
       await vi.waitFor(() => expect(posts(d.calls, `${BASE}/messages`)).toHaveLength(1));
+      const marker = "[data-prompt-key]";
+      expect(document.querySelector(marker)?.textContent).toContain("hi");
       const event = userMsg(2, "next", { clientMessageId: d.cmid() });
       act(() => FakeEventSource.instances[0]?.emit("event", event));
+      expect(document.querySelectorAll(marker)).toHaveLength(1);
+      expect(bubbles("next")[0]?.closest(marker)).toBeTruthy();
       expect(bubbles("next")).toHaveLength(1);
       expect(bubbles("next")[0]?.closest("[data-pending]")).toBeNull();
       expect(bubbles("next")[0]?.closest("[data-entry]")?.getAttribute("data-entry")).toBe("user");
@@ -2306,6 +2378,7 @@ describe("an external conversation (a local agent's, local agents spec Part 2)",
     apiExternal();
     const { container } = await renderChat("en");
     await screen.findByText("fix the bug");
+    expect(document.querySelector("[data-prompt-key]")).toBeNull();
     expect(
       screen.getByText("fix the bug").closest("[data-entry]")?.getAttribute("data-entry"),
     ).toBe("user");

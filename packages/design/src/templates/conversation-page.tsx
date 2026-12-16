@@ -95,6 +95,8 @@ export type ConversationPageProps = {
   };
   /** The thread; it follows the bottom while the reader is at the bottom. */
   thread?: ReactNode;
+  /** Plain display text and the conversation-scoped data-prompt-key of its original row. */
+  latestPrompt?: { key: string; text: string };
   /**
    * The thread's top edge while its history loads in pages (`ThreadHistory`, §5.4 "Thread
    * scrolling"): above the thread, absent when the whole history is shown without paging.
@@ -216,10 +218,86 @@ function useInlineFocus(
   }, [root, shown]);
 }
 
+function PromptPreview({
+  prompt,
+  scroll,
+}: {
+  prompt: NonNullable<ConversationPageProps["latestPrompt"]>;
+  scroll: { current: HTMLDivElement | null };
+}) {
+  const box = useRef<HTMLDivElement>(null);
+  const [visible, setVisible] = useState(false);
+  useLayoutEffect(() => {
+    const el = scroll.current;
+    const preview = box.current;
+    const row = el?.querySelector("[data-prompt-key]");
+    if (!el || !preview || !row || row.getAttribute("data-prompt-key") !== prompt.key) return;
+    let disposed = false;
+    let frame: number | undefined;
+    const measure = () => {
+      if (disposed) return;
+      const view = el.getBoundingClientRect();
+      const source = row.getBoundingClientRect();
+      const strip = preview.getBoundingClientRect();
+      const composer = el.nextElementSibling?.getBoundingClientRect();
+      const end =
+        composer && composer.height > 0 ? Math.min(view.bottom, composer.top) : view.bottom;
+      const focus = document.activeElement;
+      const target = focus && el.contains(focus) ? focus.getBoundingClientRect() : null;
+      setVisible(
+        el.contains(row) &&
+          source.height > 0 &&
+          source.width > 0 &&
+          source.bottom <= view.top &&
+          view.width > 0 &&
+          strip.width > 0 &&
+          strip.height > 0 &&
+          end - strip.top >= strip.height * 2 &&
+          !(target && target.top < strip.bottom && target.bottom > strip.top),
+      );
+    };
+    const schedule = () => {
+      if (frame === undefined)
+        frame = requestAnimationFrame(() => {
+          frame = undefined;
+          measure();
+        });
+    };
+    // A jump can skip the viewport entirely. Observe the wrapper too for history and rail growth.
+    const resize = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(measure);
+    for (const node of [el, el.firstElementChild, el.nextElementSibling, row, preview])
+      if (node) resize?.observe(node);
+    const crossing =
+      typeof IntersectionObserver === "undefined"
+        ? undefined
+        : new IntersectionObserver(measure, { root: el });
+    crossing?.observe(row);
+    el.addEventListener("scroll", schedule);
+    el.addEventListener("focusin", measure);
+    el.addEventListener("focusout", schedule);
+    measure();
+    return () => {
+      disposed = true;
+      resize?.disconnect();
+      crossing?.disconnect();
+      el.removeEventListener("scroll", schedule);
+      el.removeEventListener("focusin", measure);
+      el.removeEventListener("focusout", schedule);
+      if (frame !== undefined) cancelAnimationFrame(frame);
+    };
+  }, [scroll, prompt.key]);
+  return (
+    <div ref={box} className="cb-conv-prompt" aria-hidden="true">
+      {visible ? prompt.text : null}
+    </div>
+  );
+}
+
 export function ConversationPage({
   titleBar,
   newConversation,
   thread,
+  latestPrompt,
   history,
   working,
   queue,
@@ -404,6 +482,9 @@ export function ConversationPage({
         ) : null}
         {composerNode}
       </div>
+      {latestPrompt && !loading?.thread ? (
+        <PromptPreview key={latestPrompt.key} prompt={latestPrompt} scroll={scrollEl} />
+      ) : null}
     </div>
   );
 

@@ -130,6 +130,7 @@ export type ThreadProps = {
   conversationId: string;
   /** The timeline after `groupProcess` (lib/process.ts): a run's process is one `process` entry. */
   entries: ThreadEntry[];
+  latestPrompt?: { key: string; rowKey: string };
   info: ReadonlyMap<string, ToolInfo>;
   reasoningOf(m: ModelRef): boolean | undefined;
   /** Retry on the failed run row (the last failure only, while no run is going). */
@@ -264,6 +265,7 @@ export function Thread({
   orgId,
   conversationId,
   entries,
+  latestPrompt,
   info,
   reasoningOf,
   onRetry,
@@ -453,7 +455,14 @@ export function Thread({
       <div role="log" aria-live={live ? "polite" : "off"} aria-label={t("timeline")}>
         <Stack gap={12}>
           {entries.map((e) => (
-            <EntryView key={e.key} e={e} c={ctx} />
+            <EntryView
+              key={e.key}
+              e={e}
+              c={ctx}
+              promptKey={
+                e.kind === "user" && latestPrompt?.rowKey === e.key ? latestPrompt.key : undefined
+              }
+            />
           ))}
           {compaction ? <CompactingRow progress={compaction} idle={compactionIdle} /> : null}
         </Stack>
@@ -469,13 +478,22 @@ export function Thread({
  * changed ({@link sameBlock}), so a delta frame re-renders only the block that streams.
  */
 const EntryView = memo(
-  function EntryView({ e, c }: { e: ThreadEntry; c: EntryContext }) {
+  function EntryView({
+    e,
+    c,
+    promptKey,
+  }: {
+    e: ThreadEntry;
+    c: EntryContext;
+    promptKey: string | undefined;
+  }) {
     const node = <EntryNode e={e} c={c} />;
     const rows =
       e.kind === "process" ? e.steps.flatMap((s) => (s.kind === "tools" ? s.rows : [])) : [];
     return (
       <div
         data-entry={e.kind}
+        data-prompt-key={promptKey}
         {...(e.kind === "divider" ? { "data-divider": e.divider } : {})}
         {...(e.kind === "run" ? { "data-run-status": e.status } : {})}
         {...(e.kind === "prose" && e.streaming
@@ -499,6 +517,7 @@ const EntryView = memo(
     );
   },
   (a, b) =>
+    a.promptKey === b.promptKey &&
     a.c === b.c &&
     (a.e === b.e || sameBlock(a.e, b.e)) &&
     a.e.kind !== "card" &&

@@ -369,6 +369,9 @@ span.cb-title-btn {
     background: var(--cb-float-ground);
     box-shadow: var(--cb-shadow-float-touch);
   }
+  .cb-shell .cb-conv-center {
+    --cb-prompt-top: var(--cb-float-row);
+  }
   .cb-shell .cb-conv-scroll:not([data-center="true"]),
   .cb-shell .cb-conv-pushed[data-shell="true"] {
     padding-top: var(--cb-float-row);
@@ -1777,12 +1780,36 @@ button.cb-property-row {
 }
 .cb-conv-center {
   /* The thread centers on this column (100cqw), the composer's box, not on its own scroll area. */
+  position: relative;
   container-type: inline-size;
+  --cb-prompt-height: calc(var(--cb-type-small-line) + 2 * var(--cb-space-2));
   --cb-conv-thread-pad: var(--cb-layout-gutter);
   display: flex;
   flex: 1;
   flex-direction: column;
   min-width: 0;
+}
+.cb-conv-prompt {
+  position: absolute;
+  z-index: 1;
+  top: var(--cb-prompt-top, 0px);
+  inset-inline-start: max(var(--cb-conv-thread-pad), (100cqw - var(--cb-layout-chat)) / 2);
+  inset-inline-end: calc(var(--cb-conv-thread-pad) + var(--cb-inset-right));
+  max-width: var(--cb-layout-chat);
+  height: var(--cb-prompt-height);
+  padding: var(--cb-space-2) var(--cb-space-3);
+  border-radius: var(--cb-radius-md);
+  background: var(--cb-panel);
+  color: var(--cb-ink);
+  font-size: var(--cb-type-small-size);
+  line-height: var(--cb-type-small-line);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+}
+.cb-conv-prompt:empty {
+  visibility: hidden;
 }
 .cb-conv-scroll {
   /* The containing block of what the thread holds: an absolutely positioned descendant (a
@@ -1847,6 +1874,9 @@ button.cb-property-row {
   flex: none;
   margin: 0 0 auto;
   margin-inline-start: max(0px, (100cqw - var(--cb-layout-chat)) / 2 - var(--cb-conv-thread-pad));
+}
+.cb-conv-center:has(> .cb-conv-prompt:not(:empty)) > .cb-conv-scroll {
+  scroll-padding-top: calc(var(--cb-prompt-top, 0px) + var(--cb-prompt-height));
 }
 .cb-conv-composer {
   flex: none;

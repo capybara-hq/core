@@ -14,6 +14,7 @@ import { useFollowBottom } from "../src/templates/follow-bottom";
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 const css = readFileSync(
@@ -295,7 +296,12 @@ function stubResizeObserver() {
       live.delete(this);
     }
     fire() {
-      this.cb([...this.targets].map((target) => ({ target })));
+      this.cb(
+        [...this.targets].map((target) => ({
+          target,
+          contentRect: target.getBoundingClientRect(),
+        })),
+      );
     }
   }
   vi.stubGlobal("ResizeObserver", RO);
@@ -616,4 +622,109 @@ describe("ConversationPage latest button", () => {
     fireEvent.scroll(scroll);
     await vi.waitFor(() => expect(screen.queryByRole("button", { name: "Latest" })).toBeNull());
   });
+});
+
+it("pins only a fully departed prompt without moving a detached reader or covering focus", () => {
+  const resize = stubResizeObserver();
+  // Model a reversed viewport with native anchoring. jsdom has no layout or negative scroll range.
+  vi.stubGlobal("CSS", { supports: () => true });
+  render(<style>{".cb-conv-scroll { display: flex; flex-direction: column-reverse; }"}</style>);
+  const long = "very long prompt ".repeat(500);
+  let bottom = 101;
+  let height = 400;
+  let focusTop = 105;
+  vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+    if (this.hasAttribute("data-prompt-key")) return new DOMRect(0, bottom - 800, 300, 800);
+    if (this.matches(".cb-conv-scroll")) return new DOMRect(0, 100, 300, height);
+    if (this.matches(".cb-conv-composer")) return new DOMRect(0, 500, 300, 40);
+    if (this.matches("button")) return new DOMRect(0, focusTop, 50, 20);
+    return new DOMRect(0, 100, 300, 32);
+  });
+  let frame: FrameRequestCallback = () => {};
+  vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => {
+    frame = cb;
+    return 123;
+  });
+  const cancel = vi.fn();
+  vi.stubGlobal("cancelAnimationFrame", cancel);
+  const page = (key: string, text: string, loading = false, history = false) => (
+    <DesignProvider locale="en">
+      <ConversationPage
+        titleBar={titleBar}
+        latestPrompt={{ key, text }}
+        loading={{ thread: loading }}
+        thread={
+          <div role="log">
+            {history ? <div>earlier</div> : null}
+            <div data-prompt-key={key}>original</div>
+            <button type="button">action</button>
+          </div>
+        }
+        composer={<div>composer</div>}
+        right="none"
+        onCloseRight={() => {}}
+      />
+    </DesignProvider>
+  );
+  const { container, rerender, unmount } = render(page("a:e1", long));
+  const scroll = container.querySelector(".cb-conv-scroll") as HTMLElement;
+  Object.defineProperty(scroll, "scrollTop", { value: 0, writable: true });
+  scroll.scrollTop = -210;
+  const move = (y: number) => {
+    bottom = y;
+    fireEvent.scroll(scroll);
+    act(() => frame(0));
+  };
+  const pinned = () => container.querySelector(".cb-conv-prompt")?.textContent;
+  expect(pinned()).toBeFalsy();
+  move(100);
+  expect(pinned()).toBe(long);
+  const overlay = container.querySelector(".cb-conv-prompt") as HTMLElement;
+  expect(overlay.getAttribute("aria-hidden")).toBe("true");
+  expect(overlay.children).toHaveLength(0);
+  expect(scroll.contains(overlay)).toBe(false);
+  expect(decls(".cb-conv-prompt")).toMatch(/white-space:\s*nowrap/);
+  expect(decls(".cb-conv-prompt")).toMatch(/text-overflow:\s*ellipsis/);
+  bottom = 150;
+  rerender(page("a:e1", long, false, true));
+  act(() => resize());
+  expect(pinned()).toBeFalsy();
+  move(100);
+  expect(pinned()).toBe(long);
+  move(1500);
+  expect(pinned()).toBeFalsy();
+  move(0);
+  const button = screen.getByRole("button", { name: "action" });
+  act(() => button.focus());
+  expect(pinned()).toBeFalsy();
+  focusTop = 200;
+  act(() => resize());
+  expect(pinned()).toBe(long);
+  expect(document.activeElement).toBe(button);
+  height = 40;
+  act(() => resize());
+  expect(pinned()).toBeFalsy();
+  height = 400;
+  move(0);
+  expect(scroll.scrollTop).toBe(-210);
+  expect(container.querySelector('[data-part="latest"]')).toBeNull();
+  fireEvent.scroll(scroll);
+  const stale = frame;
+  bottom = 110;
+  rerender(page("b:e1", "replacement"));
+  act(() => stale(0));
+  expect(pinned()).toBeFalsy();
+  move(0);
+  expect(pinned()).toBe("replacement");
+  rerender(page("b:e2", "newest"));
+  expect(pinned()).toBe("newest");
+  expect(scroll.scrollTop).toBe(-210);
+  height = 0;
+  act(() => resize());
+  expect(pinned()).toBeFalsy();
+  fireEvent.scroll(scroll);
+  rerender(page("b:e2", "newest", true));
+  expect(pinned()).toBeFalsy();
+  expect(cancel).toHaveBeenCalledWith(123);
+  unmount();
 });

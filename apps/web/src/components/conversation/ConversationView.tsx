@@ -410,6 +410,33 @@ export function useConversationPage(
         : groupProcess(entries, windowStats, planningInThread),
     [entries, windowStats, planningInThread, isExternal, externalState],
   );
+  const latestUser =
+    conv.loading || isExternal || conv.conversation?.id !== conversationId
+      ? undefined
+      : threadEntries.findLast((e) => e.kind === "user" && !e.sender);
+  const latestPrompt = useMemo(() => {
+    const entry = latestUser;
+    if (entry?.kind !== "user") return;
+    // Use the bubble's display runs, never the placeholder source, instructions or reference IDs.
+    const body =
+      entry.segments
+        ?.map((part) => {
+          if (typeof part === "string") return part;
+          return part.kind === "skill" && !part.label.startsWith("/")
+            ? `/${part.label}`
+            : part.label;
+        })
+        .join("") ?? entry.text;
+    const attachment = entry.attachments[0];
+    const text =
+      [entry.skill?.label, body].filter(Boolean).join(" ").trim() ||
+      entry.files[0]?.name ||
+      entry.projectFiles?.[0] ||
+      entry.conversationRefs?.[0]?.title ||
+      (attachment && `@${attachment.name} · ${attachment.appName}`);
+    if (!text?.trim()) return;
+    return { key: `${orgId}:${conversationId}:${entry.key}`, rowKey: entry.key, text };
+  }, [latestUser, conversationId, orgId]);
   // a local agent's conversation runs by the state it reported (`external_state`), not by runs
   const externalWorking = isExternal && externalState === "running";
   const externalWaiting = isExternal && externalState === "waiting";
@@ -616,6 +643,7 @@ export function useConversationPage(
   });
 
   const page: ConversationPageProps = {
+    ...(latestPrompt ? { latestPrompt } : {}),
     titleBar: {
       path: titlePath,
       title: conv.conversation?.title ?? null,
@@ -652,6 +680,7 @@ export function useConversationPage(
           orgId={orgId}
           conversationId={conversationId}
           entries={threadEntries}
+          {...(latestPrompt ? { latestPrompt } : {})}
           info={info}
           reasoningOf={selection.reasoningOf}
           compaction={conv.compaction}
