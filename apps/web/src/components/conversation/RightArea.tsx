@@ -38,7 +38,7 @@ import { useErrorMessage } from "../../lib/use-error-message";
 import { useOfferedContributions } from "../extension-ui/ClientComponentBlock";
 import { ExtensionSlot, useSlotContributions } from "../extension-ui/ExtensionSlot";
 import { AgentMap } from "./AgentMap";
-import { BackgroundListPanel, BackgroundTaskPanel } from "./BackgroundSection";
+import { BackgroundListPanel, BackgroundTaskPanel, taskItem } from "./BackgroundSection";
 import type { RightAreaSlot } from "./ConversationView";
 import { FilePanel } from "./FilePanel";
 import { PropertiesSections } from "./PropertiesSections";
@@ -115,7 +115,14 @@ export function useRightArea(): {
           beforeMap.current = current.current;
           setBeneath(current.current);
         }
-      } else if (t?.kind === "subagent") {
+        show(t);
+        return;
+      }
+      if (current.current?.kind === "agents") {
+        beforeMap.current = null;
+        setBeneath(null);
+      }
+      if (t?.kind === "subagent") {
         if (current.current?.kind !== "subagent") previous.current = current.current;
       } else if (t?.kind === "background") {
         // Back from a task's output returns to the finished list it was opened from
@@ -418,6 +425,13 @@ export function useRightAreaSlot(p: {
   const listed = (p.subagents?.length ?? 0) > 0;
   const hasSubagents = (dispatched || listed) && p.root === true;
   const eligible = p.root === true;
+  const rootTasks = useMemo(
+    () =>
+      (background.tasks ?? NO_TASKS)
+        .filter((task) => task.subagentId === null)
+        .map((task) => taskItem(task, background.stopping)),
+    [background.tasks, background.stopping],
+  );
   const openMap = useCallback(() => open({ kind: "agents" }), [open]);
   const openAgent = useCallback(
     (id: string, transcript?: boolean) =>
@@ -678,7 +692,7 @@ export function useRightAreaSlot(p: {
         target={mapTarget}
         root={tree.root}
         failed={tree.failed}
-        tasks={background.tasks}
+        background={rootTasks}
         untitled={p.untitled}
         finishes={finishes}
         progress={p.progress}
@@ -747,7 +761,16 @@ export function useRightAreaSlot(p: {
     ...(panelNode ? { panelNode } : {}),
     ...(agentMap ? { agentMap } : {}),
     ...(eligible
-      ? { agents: { count: 0, running: 0, waiting: 0, ...agents, onOpen: openMap } }
+      ? {
+          agents: {
+            count: 0,
+            running: 0,
+            waiting: 0,
+            ...agents,
+            taskCount: rootTasks.length,
+            onOpen: openMap,
+          },
+        }
       : {}),
     ...(loading !== undefined ? { loading } : {}),
     onCloseRight: close,

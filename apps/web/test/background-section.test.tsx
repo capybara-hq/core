@@ -1,4 +1,4 @@
-import { act, cleanup, screen, within } from "@testing-library/react";
+import { act, cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
@@ -587,6 +587,22 @@ describe("the finished list", () => {
   const done = (id: string, description: string, finishedAt: string, status = "completed") =>
     task({ id, description, status, exitCode: 0, finishedAt });
 
+  it("counts only root tasks, including completed ones, and opens output on selection", async () => {
+    const calls = api({
+      tasks: [task(), childTask, done("bt_older1", "Older task", "2026-10-26T06:01:00Z")],
+    });
+    await renderChatRoute();
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: /Agent map.*2 tasks/ }));
+    const map = await screen.findByRole("dialog", { name: "Agent map" });
+    expect(within(map).queryByText("Watch the tests")).toBeNull();
+    expect(within(map).getByRole("button", { name: /Older task/ })).toBeTruthy();
+    expect(outputReads(calls)).toBe(0);
+    await user.click(within(map).getByRole("button", { name: /Start the dev server/ }));
+    expect(window.location.hash).toBe(`#bg-${TASK}`);
+    expect(await screen.findByText("ready in 412 ms")).toBeTruthy();
+  });
+
   it("N completed opens #bg: the finished tasks newest first; a row opens it, Back returns", async () => {
     api({
       tasks: [
@@ -611,6 +627,10 @@ describe("the finished list", () => {
     await user.click(within(panel).getByRole("button", { name: "Older task" }));
     expect(window.location.hash).toBe("#bg-bt_older1");
     const out = await screen.findByRole("complementary", { name: "Older task" });
+    await user.click(await screen.findByRole("button", { name: /Agent map/ }));
+    await screen.findByRole("dialog", { name: "Agent map" });
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(window.location.hash).toBe("#bg-bt_older1"));
     await user.click(within(out).getByRole("button", { name: "Back" }));
     expect(window.location.hash).toBe("#bg");
     expect(

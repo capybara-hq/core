@@ -149,7 +149,7 @@ export type RightAreaSlot = {
    * The composer's agents chip (design spec §6.16.29, AC3): every sub-agent of the tree, how many
    * run and wait, and the map's opener; absent until the conversation has a sub-agent.
    */
-  agents?: AgentsSummary & { onOpen(): void };
+  agents?: AgentsSummary & { taskCount: number; onOpen(): void };
   onCloseRight(): void;
   /** The open panel is maximised inside the page (its full-screen button; Esc restores). */
   rightFull?: boolean;
@@ -805,6 +805,7 @@ export function useConversationPage(
                 agents: (
                   <AgentsChip
                     count={slot.agents.count}
+                    taskCount={slot.agents.taskCount}
                     running={slot.agents.running}
                     waiting={slot.agents.waiting}
                     onOpen={slot.agents.onOpen}

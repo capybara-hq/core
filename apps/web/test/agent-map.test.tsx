@@ -1167,6 +1167,55 @@ describe("the agent map's statuses and keys (final review)", () => {
     await waitFor(() => expect(window.location.hash).toBe(""));
   });
 
+  it("opens a child task by id without preloading its output", async () => {
+    const events = [
+      ...childEvents(),
+      c(
+        9,
+        "background_task_finished",
+        {
+          taskId: "bt_child1",
+          status: "completed",
+          description: "Make docs",
+          exitCode: 0,
+          elapsedMs: 3000,
+          lastLines: "ok",
+          outputPath: "test",
+          reported: false,
+        },
+        null,
+      ),
+    ];
+    const calls = api(parentEvents(), undefined, {
+      [`GET ${CHILD}/events`]: () => json(200, { events }),
+      [`GET ${CHILD}/background-tasks`]: () =>
+        json(200, {
+          tasks: [
+            {
+              id: "bt_child1",
+              conversationId: "ch1",
+              subagentId: null,
+              description: "Make docs",
+              command: "make docs",
+              status: "completed",
+              exitCode: 0,
+              startedAt: "2026-10-26T06:00:00Z",
+              finishedAt: "2026-10-26T06:00:03Z",
+            },
+          ],
+        }),
+    });
+    window.history.replaceState(null, "", "/chat/c1#agents=ch1");
+    await renderChatRoute();
+    const detail = within(await detailDialog());
+    const user = userEvent.setup();
+    await user.click(await detail.findByRole("button", { name: /Background tasks/ }));
+    const button = await detail.findByRole("button", { name: /Make docs/ });
+    expect(calls.some((c) => c.url.includes("/bt_child1/output"))).toBe(false);
+    await user.click(button);
+    expect(window.location.hash).toBe("#bg-bt_child1");
+  });
+
   it("a background task's notice in a transcript opens the task", async () => {
     const withTask = [
       ...childEvents(),
