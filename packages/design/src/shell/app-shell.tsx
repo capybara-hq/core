@@ -396,7 +396,8 @@ export function AppShell({
   // column by. While the keyboard is open the document is not scrolled; the inset does the work.
   const shellRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    if (reference !== undefined) return;
+    // Catalog shells stack down the page. Their distance below the viewport is not a keyboard.
+    if (reference !== undefined || shellRef.current?.closest("[data-ref-block]")) return;
     const vv = window.visualViewport;
     let frame = 0;
     let settleTimer: ReturnType<typeof setTimeout> | undefined;

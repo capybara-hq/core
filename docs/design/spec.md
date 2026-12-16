@@ -2156,7 +2156,7 @@ States: `running`, `live-commands`, `live-thinking`, `planning`, `waiting`, `fin
 | error-dot | finished | background-color | color.fail |
 | rail-gutter | open | width | 20 |
 | rail-gutter | open | height | row.dense |
-| rail-step | open | padding-bottom | space.1 |
+| rail-step | open | padding-bottom | space.2 |
 | rail-dot | open | width | 5 |
 | rail-dot | open | background-color | color.line-strong |
 | key-arg | open | color | color.faint |

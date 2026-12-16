@@ -64,6 +64,24 @@ const renderShell = () =>
   );
 
 describe("the keyboard inset (spec §4.3)", () => {
+  it("does not mistake a reference block below the fold for a keyboard", () => {
+    const { container } = render(
+      <DesignProvider locale="zh">
+        <section data-ref-block="template-conversation-loading">
+          <AppShell sidebar={sidebar}>
+            <textarea aria-label="Message" />
+          </AppShell>
+        </section>
+      </DesignProvider>,
+    );
+    const shell = container.querySelector(".cb-shell");
+    if (!(shell instanceof HTMLElement)) throw new Error("Missing shell");
+    vi.spyOn(shell, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 852, 1280, 820));
+    act(() => vv.set(844, 0));
+    expect(shell.dataset.keyboard).toBeUndefined();
+    expect(shell.style.getPropertyValue("--cb-keyboard-inset")).toBe("");
+  });
+
   it("is the keyboard's height over the shell's bottom, never below 0", () => {
     expect(keyboardInset({ height: 500, offsetTop: 0 }, 844)).toBe(344);
     // iOS panned the visual viewport: the part it still shows is not covered
