@@ -18,6 +18,67 @@ import {
 } from "../../src/sandbox/device-sandbox.js";
 import { loopbackRefusal } from "../../src/sandbox/loopback-grant-records.js";
 import { ownNetwork } from "../../src/sandbox/permission-facts.js";
+import {
+  networkDelta,
+  type PublicNetwork,
+  resolvePublicNetwork,
+  sameCoverage,
+  within,
+} from "../../src/sandbox/public-network.js";
+
+describe("ownerless public network", () => {
+  const a = "a.example.com";
+  const b = "b.example.com";
+  const c = "c.example.com";
+  const wildcard = "*.example.com";
+  const nested = "*.a.example.com";
+  const open: PublicNetwork = { mode: "open", hosts: [] };
+  const list = (...hosts: string[]): PublicNetwork => ({ mode: "allowlist", hosts });
+
+  it.each<[string, PublicNetwork, readonly string[] | null | undefined, PublicNetwork]>([
+    ["follows an open platform", open, null, open],
+    ["ignores dormant hosts while open", { ...open, hosts: [a] }, undefined, open],
+    ["restricts open access", open, [b, a], list(a, b)],
+    ["denies all on an explicit empty list", open, [], list()],
+    ["follows a platform list", list(b, a, b), undefined, list(a, b)],
+    ["follows a platform list on null", list(a), null, list(a)],
+    ["intersects lists", list(a, b), [b, c], list(b)],
+    ["denies disjoint lists", list(a), [b], list()],
+    ["keeps an empty platform closed", list(), [a], list()],
+    ["excludes the wildcard apex", list(wildcard), [a, "example.com"], list(a)],
+    ["keeps a concrete platform host", list(a), [wildcard], list(a)],
+    ["keeps the narrower org wildcard", list(wildcard), [nested], list(nested)],
+    ["keeps the narrower platform wildcard", list(nested), [wildcard], list(nested)],
+  ])("%s", (_, policy, hosts, expected) => {
+    const org = hosts == null ? hosts : { hosts };
+    expect(resolvePublicNetwork(policy, org)).toEqual(expected);
+  });
+
+  it.each<[string, PublicNetwork, PublicNetwork, boolean, boolean]>([
+    ["closing open access", open, list(), true, false],
+    ["opening public access", list(a), open, false, true],
+    ["removing the last host", list(a), list(), true, false],
+    ["replacing one host", list(a, b), list(b, c), true, true],
+    ["restricting a wildcard", list(wildcard), list(a), true, false],
+    ["widening a nested wildcard", list(nested), list(wildcard), false, true],
+    ["reordering hosts", list(a, b), list(b, a), false, false],
+    ["adding a covered host", list(wildcard), list(wildcard, a), false, false],
+    ["removing a covered host", list(wildcard, a), list(wildcard), false, false],
+    ["changing dormant hosts", open, { ...open, hosts: [a] }, false, false],
+  ])("compares coverage when %s", (_, before, after, narrowed, widened) => {
+    expect(within(before, after)).toBe(!narrowed);
+    expect(within(after, before)).toBe(!widened);
+    expect(sameCoverage(before, after)).toBe(!narrowed && !widened);
+    expect(networkDelta(before, after)).toEqual({ narrowed, widened });
+  });
+
+  it("preserves configured inputs when resolving effective hosts", () => {
+    const hosts = Object.freeze([b, a, a]);
+    const policy = { ...open, hosts };
+    expect(resolvePublicNetwork(policy, { hosts })).toEqual(list(a, b));
+    expect(policy.hosts).toEqual([b, a, a]);
+  });
+});
 
 const HOSTS = ["example.com", "registry.npmjs.org"];
 
