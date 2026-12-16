@@ -25,6 +25,7 @@ import {
   reduceModelPool,
 } from "./host-metrics.js";
 import { type Infra, startInfra, upstreamUrls, WORKLOADS } from "./infra.js";
+import type { OfferedLoad } from "./load-model.js";
 import { joinMcpTraffic, type McpTraffic } from "./member-stages.js";
 import { startMonitor } from "./monitor.js";
 import { type Phase, type ProcessReport, processMeter } from "./process-metrics.js";
@@ -118,6 +119,7 @@ export function judgeWindow(
 
 export interface RunOptions {
   scale?: ScaleRound;
+  evidence?: "scale400-v1";
   profile: IsolationLoadProfile;
   /** Directory for report.json, report.md, the per-arm samples and the kernel logs. */
   outDir: string;
@@ -166,7 +168,57 @@ export interface RunOptions {
   log?: (line: string) => void;
 }
 
+type WindowArms = Partial<Record<ArmKind, { steady: ArmReport; burst: ArmReport }>>;
+
+function projectWindow(arm: ArmReport, phase: Phase, offer: OfferedLoad) {
+  const [plan] = arm.channel.windows;
+  if (arm.channel.windows.length !== 1 || plan?.phase !== phase)
+    throw new Error("Missing scale400 channel window");
+  const { digest, scheduled, issued, accepted, completed, eventual, failed } = plan;
+  const { modelStreams, toolInvocationsPerSecond, inboundEventsPerSecond } = offer;
+  const counts = ({ calls, failures, warm }: ArmReport["workloads"]["connector"]) => ({
+    calls,
+    failures,
+    warm: warm.count,
+  });
+  const { connector, model, channel } = arm.workloads;
+  return {
+    offered: { modelStreams, toolInvocationsPerSecond, inboundEventsPerSecond },
+    durationMs: Date.parse(arm.window.end) - Date.parse(arm.window.start),
+    workloads: {
+      connector: { ...counts(connector), cold: connector.cold.count },
+      model: counts(model),
+      channel: counts(channel),
+    },
+    fenced: arm.samples.fenced,
+    model: {
+      firstDelta: arm.model.firstDelta.count,
+      rateCount: arm.model.deltasPerSecond.count,
+      meanRate: arm.model.deltasPerSecond.mean,
+    },
+    channel: { digest, scheduled, issued, accepted, completed, eventual, failed },
+  };
+}
+
+// Use the classified reports judged by judgeWindow. Both arms run the same burst schedule.
+export function projectScale400(arms: WindowArms, offers: Record<ArmKind | "burst", OfferedLoad>) {
+  const project = (kind: ArmKind) => {
+    const arm = arms[kind];
+    if (!arm) throw new Error("Missing scale400 arm");
+    return {
+      steady: projectWindow(arm.steady, "steady-a", offers[kind]),
+      burst: projectWindow(arm.burst, "steady-b", offers.burst),
+    };
+  };
+  return {
+    version: "scale400-v1" as const,
+    control: project("control"),
+    isolated: project("isolated"),
+  };
+}
+
 export interface RunResult {
+  evidence?: ReturnType<typeof projectScale400>;
   report: IsolationLoadReport;
   /** Set when the harness itself failed to produce data: the CLI exits non-zero. */
   broken?: string;
@@ -355,7 +407,7 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
       ? {}
       : undefined;
   // A ramp step judges the steady and the burst window separately (plan 2.7a).
-  const windowArms: Partial<Record<ArmKind, { steady: ArmReport; burst: ArmReport }>> = {};
+  const windowArms: WindowArms = {};
   let revocation: RevocationResult = {
     status: "skipped",
     reason: isolationReason ?? "the isolated arm did not run",
@@ -641,13 +693,14 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
     };
 
     const offered = await runArm("control");
+    let isolatedOffer: OfferedLoad | undefined;
     if (isolation) {
       if (options.scale) {
         const target = new URL(infra.redisUrl);
         target.pathname = `/${Number(target.pathname.slice(1)) + 1}`;
         infra.redisUrl = target.href;
       } else await withRedis(infra.redisUrl, (redis) => redis.flushall());
-      await runArm("isolated");
+      isolatedOffer = await runArm("isolated");
     }
     const overhead =
       arms.isolated && arms.control ? overheadOf(arms.isolated, arms.control) : undefined;
@@ -738,7 +791,16 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
     await writeReport(options.outDir, report);
     infra.processes.signal.throwIfAborted();
     const broken = brokenReason(report);
-    return { report, ...(broken !== undefined && { broken }) };
+    const burst = options.step?.schedule.burst;
+    const evidence =
+      options.evidence === "scale400-v1" && isolatedOffer && burst
+        ? projectScale400(windowArms, {
+            control: offered,
+            isolated: isolatedOffer,
+            burst: burst.offered,
+          })
+        : undefined;
+    return { report, ...(broken !== undefined && { broken }), ...(evidence && { evidence }) };
   } finally {
     disconnected?.removeEventListener("abort", cancel);
     await infra.stop();

@@ -59,10 +59,9 @@ export interface Ready {
   pgRttMs: number;
   ticket?: ServiceTicket;
 }
-export interface Command {
-  task: Task;
-  members: number;
-}
+export type Command =
+  | { task: Task; members: number; evidence?: never }
+  | { task: "ramp"; members: 400; evidence: "scale400-v1" };
 export async function measureTogether(peers: Peer[], command: Command) {
   await Promise.all(peers.map((peer) => peer.write(command)));
   for (;;) {

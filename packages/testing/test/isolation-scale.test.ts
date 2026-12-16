@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,13 +11,19 @@ import pg from "pg";
 import { describe, expect, it, vi } from "vitest";
 import * as capacity from "../src/isolation-load/capacity.js";
 import { parseCli } from "../src/isolation-load/cli.js";
+import type { Sample } from "../src/isolation-load/driver.js";
 import * as host from "../src/isolation-load/host.js";
 import { mixLoad } from "../src/isolation-load/load-model.js";
 import { remoteError } from "../src/isolation-load/process-protocol.js";
 import { capacityProfile } from "../src/isolation-load/profiles/capacity.js";
 import { profileNamed } from "../src/isolation-load/profiles/index.js";
 import { DEFAULT_RAMP, stepMembers } from "../src/isolation-load/ramp.js";
-import { type BudgetResult, evaluateBudgets, stepMisses } from "../src/isolation-load/report.js";
+import {
+  armReport,
+  type BudgetResult,
+  evaluateBudgets,
+  stepMisses,
+} from "../src/isolation-load/report.js";
 import * as load from "../src/isolation-load/run.js";
 import {
   type Command,
@@ -726,84 +732,6 @@ describe("scale400 admission", () => {
       }
     },
   );
-  it.each(["ramp", "fairness"] as const)(
-    "serializes ordinary %s frames through a fake worker session",
-    async (task) => {
-      const requests = new PassThrough();
-      const replies = new PassThrough();
-      const controller = new agent.Peer(replies, requests, () => requests.destroy());
-      const worker = new agent.Peer(requests, replies, () => replies.destroy());
-      const report = {
-        ...referenceReport(500, "step"),
-        services: { postgres: {}, redis: {} },
-        overhead: { modelThroughputLoss: 0 },
-      };
-      const { summary } = series();
-      const mocks = [
-        vi.spyOn(services, "preflight").mockResolvedValue(undefined),
-        vi
-          .spyOn(services, "startServices")
-          .mockRejectedValue(new Error("Unexpected service owner")),
-        vi
-          .spyOn(services, "attachServices")
-          .mockResolvedValue({ pgRttMs: 1, redisUrl: "fake", pgAdminUrl: "fake" }),
-        vi
-          .spyOn(host, "describeHost")
-          .mockReturnValue({ ...machine, referenceClass: true, os: "fixture" }),
-        vi.spyOn(resources, "sampleStep").mockImplementation(async (_containers, measure) => ({
-          value: await measure(),
-          samples: [],
-          unavailable: 0,
-        })),
-        vi
-          .spyOn(load, "runIsolationLoad")
-          .mockResolvedValue({ report } as unknown as load.RunResult),
-        vi.spyOn(capacity, "runCapacity").mockImplementation(async (options) => {
-          const runner = present(options.runner);
-          await runner({ step: { schedule: { burst: {} } } } as load.RunOptions);
-          return summary as unknown as capacity.CapacityReport;
-        }),
-      ];
-      try {
-        const command: Command = { task, members: 500 };
-        await controller.write({ index: 1, count: 2, revision: checkout(), ticket: {} });
-        await controller.write(command);
-        await controller.write({ task: "stop" });
-        requests.end();
-        const frames = vi.spyOn(worker, "read");
-        await scaleWorker(worker, false);
-        replies.end();
-        await expect(frames.mock.results[1]?.value).resolves.toEqual({ task, members: 500 });
-        const ready = await controller.read<object>();
-        expect(Object.keys(ready).sort()).toEqual(["host", "identity", "pgRttMs"]);
-        const measured = await controller.read<{ stage: string; value: Measurement }>();
-        expect(Object.keys(measured)).toEqual(["stage", "value"]);
-        expect(measured.stage).toBe("measured");
-        expect(Object.keys(measured.value)).toEqual([
-          "members",
-          "misses",
-          "windows",
-          "services",
-          "image",
-          "sustainable",
-          "usage",
-          "control",
-          "isolated",
-          "overhead",
-          ...(task === "fairness" ? ["fairness"] : []),
-          "transitions",
-          "authority",
-          "hostResources",
-        ]);
-        expect(Object.keys(measured.value.usage.control)).toEqual(["kernel"]);
-        expect(await controller.read()).toBe("closed");
-      } finally {
-        for (const mock of mocks) mock.mockRestore();
-        controller.close();
-        worker.close();
-      }
-    },
-  );
   type Fixture = ReturnType<typeof fixture>;
   async function rejected(f: Fixture, ...args: Parameters<Fixture["run"]>) {
     const bootstrap = vi
@@ -1146,4 +1074,371 @@ describe("scale400 admission", () => {
 
     await rejected(f);
   });
+});
+
+const marked = { task: "ramp", members: 400, evidence: "scale400-v1" } as const;
+const ordinary = { task: "ramp", members: 400 } as const;
+const stop = { task: "stop" } as const;
+
+function classifiedWindow(arm: Sample["arm"], phase: "steady-a" | "steady-b", cold: number) {
+  const start = phase === "steady-a" ? 0 : 300005;
+  const end = start + (phase === "steady-a" ? 300000 : 60000);
+  const base: Sample = {
+    arm,
+    phase,
+    workload: "connector",
+    principal: "member",
+    member: 0,
+    replica: 0,
+    kind: "warm",
+    issuedAt: start + 1,
+    endedAt: start + 11,
+    latencyMs: 10,
+    ok: true,
+  };
+  const channel: Sample = {
+    ...base,
+    workload: "channel",
+    channelDueAt: base.issuedAt,
+    replicaAcceptedAt: base.issuedAt,
+    replicaCompletedAt: base.endedAt,
+    channelUpdates: 2,
+  };
+  const samples: Sample[] = [
+    base,
+    ...Array.from({ length: cold }, () => ({ ...base, kind: "cold" as const })),
+    { ...base, kind: "cold", ok: false },
+    { ...base, kind: "cold", phase: "warmup" },
+    { ...base, workload: "model", firstDeltaMs: 1, deltas: 2, latencyMs: 100 },
+    { ...base, workload: "model", kind: "fenced" },
+    { ...base, workload: "model", kind: "fenced", ok: false },
+    channel,
+    { ...channel, replicaCompletedAt: end + 1, endedAt: end + 2 },
+  ];
+  return armReport(
+    arm,
+    1,
+    {
+      samples,
+      fences: [],
+      window: { start, end: end + (start ? 7 : 5) },
+      channelPlans: [{ phase, start, end, scheduled: 2, rate: 1, digest: phase }],
+      offered: { ...mixLoad(400, "reference").steady, heavyConcurrency: 0 },
+    },
+    samples,
+    {
+      kernel: { cpuCores: 1, rssPeakBytes: 1, rssMeanBytes: 1 },
+      postgres: { peakBackends: 1, meanBackends: 1, peakByLogin: {} },
+      host: [],
+    },
+  );
+}
+
+function projected(steadyCold = 100) {
+  const windows = (arm: Sample["arm"], count: number) => ({
+    steady: classifiedWindow(arm, "steady-a", count),
+    burst: classifiedWindow(arm, "steady-b", 200 - count),
+  });
+  const { steady, burst } = mixLoad(400, "reference");
+  const offers = { control: steady, isolated: { ...steady, modelStreams: 11 }, burst };
+  offers.burst.modelStreams++;
+  const arms = { control: windows("control", 100), isolated: windows("isolated", steadyCold) };
+  return { arms, offers, evidence: load.projectScale400(arms, offers) };
+}
+
+describe("scale400 window projection", () => {
+  it("keeps pool collection exclusive to model-heavy 500 in the stock scheduler", async () => {
+    for (const mix of ["reference", "model-heavy"] as const) {
+      for (const members of [400, 500]) {
+        const halt = new Error("Stop before driving or writing reports");
+        const runner = vi.fn(async (_options: load.RunOptions): Promise<load.RunResult> => {
+          throw halt;
+        });
+        await expect(
+          capacity.runCapacity({
+            profile: capacityProfile,
+            outDir: "unused",
+            mixes: [mix],
+            ramp: { startMembers: members, maxSteps: 1 },
+            runner,
+          }),
+        ).rejects.toBe(halt);
+        const options = present(runner.mock.calls[0])[0];
+        expect(options.step?.observeModelPool).toBe(
+          mix === "model-heavy" && members === 500 ? true : undefined,
+        );
+        expect(options).not.toHaveProperty("evidence");
+      }
+    }
+  });
+
+  it.each([100, 101])("keeps the actual %i steady successes at equal arm totals", (count) => {
+    const { arms, offers, evidence } = projected(count);
+    expect(evidence.version).toBe("scale400-v1");
+    for (const arm of ["control", "isolated"] as const) {
+      const { steady, burst } = arms[arm];
+      expect(steady.samples.total + burst.samples.total).toBe(214);
+      expect(steady.samples.cold + burst.samples.cold).toBe(202);
+      for (const phase of ["steady", "burst"] as const) {
+        const first = phase === "steady";
+        const cold = arm === "control" ? 100 : first ? count : 200 - count;
+        const row = evidence[arm][phase];
+        expect(row).toStrictEqual({
+          offered: first ? offers[arm] : offers.burst,
+          durationMs: first ? 300005 : 60007,
+          workloads: {
+            connector: { calls: cold + 2, failures: 1, warm: 1, cold },
+            model: { calls: 3, failures: 1, warm: 1 },
+            channel: { calls: 2, failures: 0, warm: 1 },
+          },
+          fenced: 2,
+          model: { firstDelta: 1, rateCount: 1, meanRate: 20 },
+          channel: {
+            digest: first ? "steady-a" : "steady-b",
+            scheduled: 2,
+            issued: 2,
+            accepted: 2,
+            completed: 1,
+            eventual: 2,
+            failed: 0,
+          },
+        });
+        if (arm === "isolated") {
+          const budgets = present(referenceReport(400, "step").windows)[phase];
+          const judged = load.judgeWindow(budgets, {
+            cold: row.workloads.connector.cold,
+            minimum: load.COLD_P99_MIN_SAMPLES,
+            laneStarts: 0,
+            laneObservations: 0,
+          });
+          expect(judged.find((b) => b.id === "cold-p99")).toMatchObject(
+            cold < 100 ? { status: "MISS", nullPolicy: "cold-sample-floor" } : { status: "PASS" },
+          );
+        }
+        const totals = arms[arm][phase].samples;
+        const calls = Object.values(row.workloads).reduce((n, w) => n + w.calls, 0);
+        const failures = Object.values(row.workloads).reduce((n, w) => n + w.failures, 0);
+        expect(totals).toEqual({
+          total: calls,
+          failed: failures,
+          ok: calls - failures,
+          cold: cold + 1,
+          fenced: 2,
+        });
+      }
+    }
+  });
+});
+
+const containers = { postgres: "pg", valkey: "cache" };
+function resourceSamples(owner: boolean) {
+  const service = { cpuNs: 912345678901, memoryBytes: 123456789 };
+  return Array.from({ length: 90 }, (_, i) => ({
+    elapsedMs: i * 10000,
+    busyPercent: 67.125,
+    nonFreeBytes: 9123456789,
+    ...(owner && { postgres: service, valkey: service }),
+  }));
+}
+
+async function workerFrames(
+  commands: object[],
+  {
+    owner = false,
+    fault,
+    accepted = commands.length,
+  }: {
+    owner?: boolean;
+    fault?: "missing" | "wrong version";
+    accepted?: number;
+  } = {},
+) {
+  const requests = new PassThrough();
+  const replies = new PassThrough({ highWaterMark: 2 ** 22 });
+  const controller = new agent.Peer(replies, requests, () => requests.destroy());
+  const worker = new agent.Peer(requests, replies, () => replies.destroy());
+  const index = owner ? 0 : 1;
+  const ticket = { pgPort: 1, redisPort: 2, password: "", redisPassword: "", nonce: "", ca: "" };
+  const sample = vi
+    .spyOn(resources, "sampleStep")
+    .mockImplementation(async (_containers, measure) => ({
+      value: await measure(),
+      samples: resourceSamples(owner),
+      unavailable: 1,
+    }));
+  const run = vi.spyOn(load, "runIsolationLoad").mockImplementation(async (options) => {
+    const report = {
+      ...referenceReport(present(options.step).members, "step"),
+      services: { postgres: {}, redis: {} },
+      overhead: { modelThroughputLoss: 0 },
+    };
+    return {
+      report,
+      ...(options.evidence &&
+        fault !== "missing" && {
+          evidence: { ...projected().evidence, ...(fault && { version: "scale400-v2" }) },
+        }),
+    } as unknown as load.RunResult;
+  });
+  const schedule = vi.spyOn(capacity, "runCapacity").mockImplementation(async (options) => {
+    const members = present(options.ramp?.startMembers);
+    const offered = mixLoad(members, "reference");
+    await present(options.runner)({
+      step: { members, schedule: { offered: offered.steady, burst: { offered: offered.burst } } },
+    } as load.RunOptions);
+    return series(members === 400 ? "control" : "baseline")
+      .summary as unknown as capacity.CapacityReport;
+  });
+  const start = vi.spyOn(services, "startServices").mockResolvedValue({ ticket, containers });
+  const mocks = [
+    start,
+    run,
+    schedule,
+    sample,
+    vi.spyOn(services, "preflight").mockResolvedValue(undefined),
+    vi
+      .spyOn(services, "attachServices")
+      .mockResolvedValue({ pgRttMs: 1, redisUrl: "fake", pgAdminUrl: "fake" }),
+    vi
+      .spyOn(host, "describeHost")
+      .mockReturnValue({ ...machine, referenceClass: true, os: "fixture" }),
+  ];
+  try {
+    await controller.write({ index, count: 2, revision: checkout(), ...(!owner && { ticket }) });
+    for (const command of commands) await controller.write(command);
+    await controller.write(stop);
+    requests.end();
+    const frames = vi.spyOn(worker, "read");
+    const result = scaleWorker(worker, owner);
+    if (fault) await expect(result).rejects.toThrow(/evidence/i);
+    else if (accepted < commands.length) await expect(result).rejects.toThrow(/invalid scale/i);
+    else await result;
+    replies.end();
+    expect(start).toHaveBeenCalledTimes(owner ? 1 : 0);
+    expect(run).toHaveBeenCalledTimes(accepted);
+    expect(sample).toHaveBeenCalledTimes(accepted);
+    expect(schedule).toHaveBeenCalledTimes(accepted);
+    const ready = await controller.read<object>();
+    expect(Object.keys(ready).sort()).toEqual([
+      "host",
+      "identity",
+      "pgRttMs",
+      ...(owner ? ["ticket"] : []),
+    ]);
+    const rows: Measurement[] = [];
+    for (const [i, command] of commands.slice(0, accepted).entries()) {
+      await expect(frames.mock.results[i + 1]?.value).resolves.toEqual(command);
+      const opts = present(run.mock.calls[i])[0];
+      expect(opts.engineCheck).toBe(i ? "running" : "strict");
+      expect(opts.step?.observeModelPool).toBeUndefined();
+      if ("evidence" in command) expect(opts.evidence).toBe(marked.evidence);
+      else expect(opts).not.toHaveProperty("evidence");
+      expect(sample.mock.calls[i]?.[0]).toEqual(owner ? containers : undefined);
+      expect(schedule.mock.calls[i]?.[0]).toMatchObject({
+        seed: index + 1,
+        mixes: ["reference"],
+        referenceHost: true,
+        skipFairness: true,
+        ramp: { startMembers: opts.step?.members, maxSteps: 1 },
+      });
+      await expect(stat(present(opts.scale).dir)).rejects.toMatchObject({ code: "ENOENT" });
+      if (fault) continue;
+      const frame = await controller.read<{ stage: string; value: Measurement }>();
+      expect(Object.keys(frame)).toEqual(["stage", "value"]);
+      expect(frame.stage).toBe("measured");
+      expect(Buffer.byteLength(JSON.stringify(frame)) + 1).toBeLessThan(2 ** 20);
+      expect(frame.value.hostResources).toEqual({
+        samples: resourceSamples(owner),
+        unavailable: 1,
+      });
+      expect(Object.keys(frame.value.usage.control)).toEqual(["kernel"]);
+      rows.push(frame.value);
+    }
+    if (accepted === commands.length && !fault) expect(await controller.read()).toBe("closed");
+    else await expect(controller.read()).rejects.toThrow(/closed/);
+    return rows;
+  } finally {
+    for (const mock of mocks) mock.mockRestore();
+    controller.close();
+    worker.close();
+  }
+}
+
+describe("scale400 worker protocol", () => {
+  async function checkOrdinary(command: Command) {
+    const [row] = await workerFrames([command]);
+    expect(Object.keys(present(row))).toEqual([
+      "members",
+      "misses",
+      "windows",
+      "services",
+      "image",
+      "sustainable",
+      "usage",
+      "control",
+      "isolated",
+      "overhead",
+      ...(command.task === "fairness" ? ["fairness"] : []),
+      "transitions",
+      "authority",
+      "hostResources",
+    ]);
+    expect(row?.members).toBe(command.members);
+    return row;
+  }
+
+  it("keeps unmarked 400 frames unchanged across separate marked sessions", async () => {
+    const before = await checkOrdinary(ordinary);
+    for (const owner of [false, true]) {
+      const [row] = await workerFrames([marked], { owner });
+      expect(row).toStrictEqual({
+        ...before,
+        hostResources: { samples: resourceSamples(owner), unavailable: 1 },
+        evidence: projected().evidence,
+      });
+    }
+    expect(await checkOrdinary(ordinary)).toStrictEqual(before);
+  });
+
+  it.each(["ramp", "fairness"] as const)("preserves ordinary %s frames", async (task) => {
+    await checkOrdinary({ task, members: 500 });
+  });
+
+  it("keeps the fourteen-command limit for unmarked sessions", async () => {
+    const commands = Array.from({ length: 14 }, () => ordinary);
+    await workerFrames(commands);
+    await workerFrames([...commands, ordinary], { accepted: 14 });
+  });
+
+  it.each([
+    { ...marked, evidence: null },
+    { ...marked, evidence: "scale400-v2" },
+    { ...marked, task: "stop" },
+    { ...stop, evidence: null },
+    { ...marked, task: "soak" },
+    { ...marked, task: "fairness" },
+    { ...marked, members: 500 },
+    { ...marked, members: "400" },
+    { ...marked, extra: true },
+  ])("rejects malformed first command %j before scheduling", async (command) => {
+    await workerFrames([command], { accepted: 0 });
+  });
+
+  it("rejects a late marker", async () => {
+    await workerFrames([ordinary, marked], { accepted: 1 });
+  });
+
+  it.each([ordinary, marked, { ...stop, extra: true }, { ...stop, evidence: marked.evidence }])(
+    "allows only plain stop after a diagnostic and rejects %j",
+    async (command) => {
+      await workerFrames([marked, command], { accepted: 1 });
+    },
+  );
+
+  it.each(["missing", "wrong version"] as const)(
+    "fails before measured on %s projection",
+    async (fault) => {
+      await workerFrames([marked], { fault });
+    },
+  );
 });
