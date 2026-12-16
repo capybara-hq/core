@@ -136,7 +136,8 @@ daemons together with the kernel and device program for the
 [mode digest contract](https://github.com/capybara-hq/core/pull/2065). Require super
 admin re-review and owner consent for the new daemon files on each device.
 
-Rehearse the drain on an isolated stack with the official pin images and obtain
+Use rc.220 as the provider pin baseline. Verify the official target includes the pin
+and subsequent merged fixes. Rehearse its exact platform digest in isolation and obtain
 independent review before scheduling the [cutover](#device-provider-and-protocol-cutover).
 Release `capybara-device` last.
 
@@ -442,7 +443,8 @@ Publish both hashes in the release notes for operators who preseed them themselv
 
 ### Device provider and protocol cutover
 
-Rehearse the drain on an isolated stack before the maintenance window. Stop new work,
+Rehearse the drain on an isolated stack and obtain independent review before scheduling
+the maintenance window. Announce protocol 9 downtime before the outage. Stop new work,
 drain old jobs and commands, withdraw dated decisions and verify stops. Fence old replicas
 and back up the deployment. Preserve audit history and outstanding stop obligations.
 Ask owners to reconfirm projects and Auto mode scopes before use.
@@ -453,22 +455,36 @@ deadline timers. Drain and stop the old program before replacement. Preserve the
 for orphan recovery. Treat any missing exit proof as an outstanding stop, even after a
 successful reinstall. Owner retirement records uncertainty and cannot certify a stop.
 
+For the [pre-release single-host exception](device-grants-cutover.md#pre-release-single-host-exception)
+only, keep /9 online through exact command, tree and independent host settlement,
+private-host withdrawal and all acknowledgements and ceiling reductions. Stop the
+original clients and prevent restart before revoking only registrations with remaining
+directories. Verify the revocations and zero residual authority and debt before
+isolating the stores. Preserve clean registrations. Keep the historical procedures
+separate. C, D and E comparisons replace continuous observation only for this exception.
+
 1. Skip the SDK release images. Follow the [device cutover runbook](device-grants-cutover.md)
-   for the pin release. This bootstrap update pins `device-local` only. It does not
-   change Browser or preinstall `local-agents`. If `local-agents` is installed, upgrade
+   for the official target. Verify the paired restore against C, run standalone migration
+   and pass D and a fresh E before bootstrap. This bootstrap update pins `device-local`
+   only. It does not change Browser or preinstall `local-agents`. If `local-agents` is installed, upgrade
    it together with the kernel, `device-local` and the device program for the same
    [mode admission contract](https://github.com/capybara-hq/core/pull/2065).
    Verify the loaded `device-local` reports only major 10
    in `GET /api/v1/meta` under `protocols.device`.
-2. Release `@capybara-hq/device` **last**, after the rehearsal and pin release.
-   Announce downtime for protocol 9 devices. They cannot reconnect to the new provider.
-   Reinstall the matching device program during the upgrade window using the
-   [connected device instructions](README.md#connected-devices).
-3. Where `local-agents` is installed, have the super admin review its pending revision
-   ([#1940](https://github.com/capybara-hq/core/issues/1940)). Each release changes the daemon
-   files. Every new digest also needs fresh owner consent on **each device** in the owner's
-   signed-in session, within the local host services limit. Include both steps in release notes.
-4. Verify owner login, project confirmation, first host access and selective revocation.
+2. Where `local-agents` is installed, have the super admin review its pending revision
+   ([#1940](https://github.com/capybara-hq/core/issues/1940)). Verify the matching
+   mode digest. In the isolated trial use approved test artifacts to check actual
+   /9 handshake refusal independently of old credential rejection.
+3. After the approved core switch, release `@capybara-hq/device` **last** under separate
+   approval. Keep general admission closed. Reinstall the matching device program
+   using the [connected device instructions](README.md#connected-devices).
+4. Use the same OS account, state directory, org and logical device at login. Verify
+   journal continuity and no inherited authority. Reconcile stops, revocations and
+   reductions before first dispatch. Each new daemon digest needs fresh owner consent
+   on **each device** in the owner's signed-in session, within the local host services
+   limit. Include both review and consent in release notes. Require explicit Auto mode
+   selection. Verify one controlled command runs once, then check project confirmation,
+   first host access and selective revocation.
    Auto mode has no renewal or expiry. Disconnect a device and confirm running work
    continues while new and queued launches stay blocked. Revoke while offline. Check
    that the UI shows a pending stop until proof arrives. On reconnect, apply revocations,
