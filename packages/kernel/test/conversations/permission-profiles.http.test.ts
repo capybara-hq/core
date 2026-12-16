@@ -19,6 +19,8 @@ import { createLogger } from "../../src/log.js";
 import type { MembersService } from "../../src/orgs/members.service.js";
 import { PlatformOperations } from "../../src/platform/registry.js";
 import { RunControl as RunControlService } from "../../src/runtime/run-control.js";
+import { ensureRunJobId } from "../../src/runtime/run-jobs.js";
+import { RunQueue } from "../../src/runtime/run-queue.js";
 import { SandboxOperationAuthority } from "../../src/sandbox/operation-authority.js";
 import { PermissionAuthorityLock } from "../../src/sandbox/permission-authority-lock.js";
 import { PermissionCeilingWrites } from "../../src/sandbox/permission-ceiling-writes.js";
@@ -289,7 +291,7 @@ async function outsideFixture() {
     scope: { kinds: ["outside-sandbox"] },
     outsideConsent: { enabled: false, revision: 0, enable: true },
   };
-  const first = (deviceGrant = grant) =>
+  const first = (deviceGrant = grant, clientMessageId = randomUUID()) =>
     req({
       method: "POST",
       url: base + "/conversations/first-message",
@@ -297,7 +299,7 @@ async function outsideFixture() {
         agentId,
         deviceId,
         permission: { profile: "approve-for-me", deviceGrant },
-        message: { text: "Hi", clientMessageId: randomUUID() },
+        message: { text: "Hi", clientMessageId },
       },
     });
   const conversationId = randomUUID();
@@ -562,13 +564,153 @@ describe("outside consent with auto mode", () => {
   it("enables an unchanged reviewed grant without increasing its revision", async () => {
     const f = await outsideFixture();
     const id = await seedDormant(f, "root");
+    await f.db
+      .updateTable("conversations")
+      .set({ permission_profile: "approve-for-me" })
+      .where("org_id", "=", f.orgId)
+      .where("id", "=", f.conversationId)
+      .execute();
+    const before = await f.state();
     const result = await f.patch({ ...f.grant, expectedRevision: 1 });
     expect(result.statusCode, result.body).toBe(200);
     expect(result.json().delegation).toMatchObject({ id, revision: 1 });
     const after = await f.state();
     expect(after.consents).toHaveLength(1);
     expect(after.epochs[0]?.revision).toBe(1);
+    expect(after.grants).toEqual(before.grants);
+    expect(after.modes).toEqual(before.modes);
+    expect(after.audits).toHaveLength(before.audits.length + 1);
+    expect(await grantAudits(f)).toEqual([
+      {
+        action: "device.owner_consent_changed",
+        target: after.consents[0]?.id,
+        detail: expect.objectContaining({
+          conversationId: f.conversationId,
+          grantId: id,
+          grantRevision: 1,
+        }),
+      },
+    ]);
   });
+
+  async function grantAudits(f: Awaited<ReturnType<typeof outsideFixture>>) {
+    return f.db
+      .selectFrom("audit_events")
+      .select(["action", "target", "detail"])
+      .where("org_id", "=", f.orgId)
+      .where("action", "in", [
+        "device.owner_consent_changed",
+        "device.delegation_scope_changed",
+        "device.delegation_granted",
+      ])
+      .orderBy("action")
+      .execute();
+  }
+
+  it("enables a dormant task through a reviewed edit of that same task revision", async () => {
+    const f = await outsideFixture();
+    const id = await seedDormant(f, "task");
+    const task = await f.db
+      .selectFrom("automations")
+      .select(["id", "updated_at", "device_grant_revision"])
+      .where("org_id", "=", f.orgId)
+      .executeTakeFirstOrThrow();
+    const edited = await f.post({
+      ...f.enrollment,
+      taskId: task.id,
+      taskUpdatedAt: task.updated_at.toISOString(),
+      expectedTaskRevision: task.device_grant_revision,
+      expectedRevision: 1,
+      outsideConsent: f.grant.outsideConsent,
+      kinds: ["outside-sandbox", "directory"],
+      directories: ["/extra"],
+    });
+    expect(edited.statusCode, edited.body).toBe(201);
+    const after = await f.state();
+    expect(after.grants).toMatchObject([
+      {
+        id,
+        task_id: task.id,
+        revision: 2,
+        revoked_at: null,
+        scope: { directories: ["/extra"], taskRevision: task.device_grant_revision },
+      },
+    ]);
+    expect(after.consents).toMatchObject([{ revision: 1, revoked_at: null }]);
+    expect(after.epochs).toMatchObject([{ revision: 1 }]);
+    expect(await grantAudits(f)).toMatchObject([
+      { action: "device.delegation_scope_changed", target: id, detail: { revision: 2 } },
+      {
+        action: "device.owner_consent_changed",
+        target: after.consents[0]?.id,
+        detail: { taskId: task.id, grantId: id, grantRevision: 2 },
+      },
+    ]);
+  });
+
+  it("recovers a missed first start on replay after withdrawal with the ensure-run outbox still pending", async () => {
+    const f = await outsideFixture();
+    const key = randomUUID();
+    const send = () => f.first(f.grant, key);
+    const start = vi
+      .spyOn(k.app.get(RunQueue), "ensureRun")
+      .mockRejectedValueOnce(new Error("Missed direct start"));
+    try {
+      const first = await send();
+      expect(first.statusCode, first.body).toBe(201);
+      const { conversation, event } = first.json();
+      const runs = () =>
+        f.db
+          .selectFrom("runs")
+          .select(["id", "trigger_seq"])
+          .where("conversation_id", "=", conversation.id)
+          .execute();
+      const pending = () =>
+        f.db
+          .selectFrom("outbox")
+          .select(["id", "job_id"])
+          .where("org_id", "=", f.orgId)
+          .where("job_name", "=", "ensure-run")
+          .execute();
+      expect(start).toHaveBeenCalledWith(conversation.id);
+      expect(await runs()).toEqual([]);
+      const owed = await pending();
+      expect(owed).toMatchObject([{ job_id: ensureRunJobId(conversation.id, event.seq) }]);
+      const off = await f.req({
+        method: "DELETE",
+        url: f.device + "/machine-consents",
+        payload: { ...f.enrollment, kind: "outsideSandbox", expectedRevision: 1 },
+      });
+      expect(off.statusCode, off.body).toBe(204);
+      // Recovery may owe new run work. Only the original backstop must stay untouched.
+      const decisions = async () => {
+        const { consents, grants, modes, epochs, audits } = await f.state();
+        return { consents, grants, modes, epochs, audits };
+      };
+      const withdrawn = await decisions();
+      expect(withdrawn.consents).toMatchObject([{ revision: 2, revoked_at: expect.any(Date) }]);
+      expect(withdrawn.grants).toMatchObject([{ revision: 2, revoked_at: expect.any(Date) }]);
+      start.mockClear();
+      const replay = await send();
+      expect(replay.statusCode, replay.body).toBe(200);
+      expect(replay.json()).toMatchObject({ conversation: { id: conversation.id }, event });
+      expect(start).toHaveBeenCalledWith(conversation.id);
+      const recovered = await runs();
+      expect(recovered.map((r) => Number(r.trigger_seq))).toEqual([event.seq]);
+      expect((await send()).statusCode).toBe(200);
+      const changed = await f.first(
+        { ...f.grant, outsideConsent: { ...f.grant.outsideConsent, revision: 2 } },
+        key,
+      );
+      expect(changed.statusCode, changed.body).toBe(409);
+      expect(await decisions()).toEqual(withdrawn);
+      expect(await runs()).toEqual(recovered);
+      expect(await pending()).toEqual(owed);
+    } finally {
+      start.mockRestore();
+    }
+  });
+
   it("rejects stale off evidence after an enable and withdrawal", async () => {
     const f = await outsideFixture();
     for (const [expectedRevision, method] of [
