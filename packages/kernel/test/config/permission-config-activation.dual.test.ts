@@ -835,22 +835,21 @@ function assertMixedEffects(
 ) {
   const platform = before.epochs.find((row) => row.kind === "platform");
   if (!platform) throw new Error("Missing platform epoch fixture");
-  expect(after.epochs.find((row) => row.kind === "platform")).toEqual({
-    ...platform,
-    revision: platform.revision + 1,
-  });
   // Both changes remove a.example. Only replacing it with b.example widens coverage.
   const targetIds = before.intents
     .filter((i) => i.operation_id !== intents.owner)
     .map((i) => i.device_id);
-  for (const row of before.epochs.filter((row) => row.kind !== "platform")) {
-    expect(after.epochs.find((next) => next.kind === row.kind && next.id === row.id)).toEqual({
+  // Both snapshots are ordered by (kind, id). Compare every row, including unchanged epochs.
+  expect(after.epochs).toHaveLength(before.epochs.length);
+  expect(after.epochs).toEqual(
+    before.epochs.map((row) => ({
       ...row,
+      revision: row.revision + Number(row === platform),
       full_revision:
         row.full_revision +
         Number(changesNetwork && row.kind === "device" && targetIds.includes(row.id)),
-    });
-  }
+    })),
+  );
   const owner = before.intents.find((op) => op.operation_id === intents.owner);
   expect(before.roots.find((row) => row.id === owner?.root_conversation_id)).toMatchObject({
     permission_profile: "full-access",
