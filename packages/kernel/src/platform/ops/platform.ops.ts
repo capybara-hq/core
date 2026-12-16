@@ -16,7 +16,6 @@ import {
   type PushCategory,
   PushPreferencesPatchSchema,
 } from "../../push/push.schemas.js";
-import { effectiveDevicePolicy, readDeploymentDevicePolicy } from "../../sandbox/modes.js";
 import { resolveEffectiveSkills } from "../../skills/catalog.js";
 import { ThemesService } from "../../themes/themes.service.js";
 import { SANDBOX_TOOL_NAMES } from "../../tools/builtin-names.js";
@@ -156,7 +155,7 @@ export class PlatformOperationsProvider implements OnModuleInit {
       defineOperation({
         id: "platform.me",
         description:
-          "Show this agent as configured: its model, the tools it has now by the keys you call them by (every tool the org offers unless the agent turns it off; connector tools as mcp__<connector>__<tool>, with those that cannot load now and why), the tools it turns off (disabledTools), the skills in its catalog now by name with their plugin (every skill on in the org unless the agent turns it off, its own and builtin plugins' skills always; manual-only skills are not in the catalog), the skills it turns off (disabledSkills), sub-agents, whether it runs in a sandbox, the mode (auto or sandbox) and network of a new device, and its profile (avatar, description, quick actions). Secrets are never shown.",
+          "Show this agent as configured: its model, the tools it has now by the keys you call them by (every tool the org offers unless the agent turns it off; connector tools as mcp__<connector>__<tool>, with those that cannot load now and why), the tools it turns off (disabledTools), the skills in its catalog now by name with their plugin (every skill on in the org unless the agent turns it off, its own and builtin plugins' skills always; manual-only skills are not in the catalog), the skills it turns off (disabledSkills), sub-agents, whether it has sandbox tools and the sandbox mode and public network policy for a new device without an owner, and its profile (avatar, description, quick actions). Secrets are never shown.",
         input: EMPTY,
         example: {},
         authz: { orgAction: "agents.use" },
@@ -172,13 +171,9 @@ export class PlatformOperationsProvider implements OnModuleInit {
           const sandbox = toolKeys.some((k) =>
             (SANDBOX_TOOL_NAMES as readonly string[]).includes(k),
           );
-          // a new device's mode and network (auto mode spec §4.3): the one derivation the
-          // devices use, so a sandbox-mode device on the open network reads as open
-          const policy = effectiveDevicePolicy(
-            await readDeploymentDevicePolicy(this.db.db, this.config),
-            await this.settings.get(ctx.orgId),
-            null,
-          );
+          const network = sandbox
+            ? (await this.settings.view(ctx.orgId, null)).effectiveNetwork
+            : undefined;
           return {
             id: agent.id,
             name: d.name,
@@ -193,8 +188,12 @@ export class PlatformOperationsProvider implements OnModuleInit {
             skills,
             disabledSkills: d.disabledSkills ?? [],
             subagents: d.subagents ?? null,
-            sandbox: sandbox
-              ? { enabled: true, mode: policy.mode, network: policy.network.kind }
+            sandbox: network
+              ? {
+                  enabled: true,
+                  mode: "sandbox",
+                  network: network.mode === "open" ? "open-public" : "allowlist",
+                }
               : { enabled: false },
             profile: {
               avatar: agent.profile.avatar,
