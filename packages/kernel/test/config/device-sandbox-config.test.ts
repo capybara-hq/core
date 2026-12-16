@@ -255,3 +255,31 @@ it("fails closed on malformed org settings and corrupt PG even with a configured
     hosts: [],
   });
 });
+
+it("serializes competing reloads and keeps the first committed fields if the next CAS fails", async () => {
+  const svc = service();
+  const changed = vi.fn();
+  svc.onChange(changed);
+  let release!: () => void;
+  const blocked = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const seen: unknown[] = [];
+  const first = svc.apply({ ...net({ mode: "open" }), log: { level: "debug" } }, async (before) => {
+    seen.push(before.devices.network.mode);
+    await blocked;
+  });
+  const second = svc.apply({ ...base, log: { level: "warn" } }, async (before) => {
+    seen.push(before.devices.network.mode);
+    throw new Error("lost CAS");
+  });
+  await Promise.resolve();
+  expect(changed).not.toHaveBeenCalled();
+  expect(svc.fieldSource("devices.network.mode")).toBeUndefined();
+  release();
+  await Promise.all([first, second]);
+  expect(seen).toEqual([undefined, "open"]);
+  expect(changed).toHaveBeenCalledTimes(1);
+  expect(svc.get().log.level).toBe("debug");
+  expect(svc.fieldSource("devices.network.mode")).toBe("file");
+});

@@ -476,16 +476,10 @@ export class KernelLifecycle
       this.checkpoint();
     }
     if (opts.source?.watch) {
-      // 热更新：重新校验；只应用 hot 字段，其余变化 warn 并列出需重启的键；校验失败保持原配置
-      let reload = Promise.resolve();
       this.unwatchConfig = opts.source.watch(
         (raw) => {
-          reload = reload
-            .then(() =>
-              this.configService.apply(raw, (before, next) =>
-                this.permissionConfig.publish(before, next),
-              ),
-            )
+          void this.configService
+            .apply(raw, (before, next) => this.permissionConfig.publish(before, next))
             .catch((error: unknown) =>
               this.log.error("config reload failed", { error: errMsg(error) }),
             );

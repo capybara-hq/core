@@ -37,7 +37,7 @@ let rd: TestContainer;
 let k: TestKernel;
 let db: KernelDb;
 const log = createLogger("error", { write: () => {} });
-const config = (fullAccess: "allowed" | "off" = "allowed", allowHosts = ["a.example"]) =>
+const config = (mode: "allowlist" | "open" = "allowlist", hosts = ["a.example"]) =>
   KernelConfigSchema.parse({
     db: { url: pgc.url },
     redis: { url: rd.url },
@@ -45,8 +45,7 @@ const config = (fullAccess: "allowed" | "off" = "allowed", allowHosts = ["a.exam
     roles: ["api"],
     http: { port: 0 },
     marketplaces: { official: { enabled: false } },
-    devices: { outsideSandbox: fullAccess },
-    sandbox: { limits: { egress: "allowlist", allowHosts } },
+    devices: { network: { mode, hosts } },
   });
 const publisher = (cfg = config()) =>
   new PermissionConfigPublication(
@@ -70,7 +69,26 @@ beforeAll(async () => {
 });
 beforeEach(async () => {
   await db.deleteFrom("permission_config_publication").execute();
-  await db.deleteFrom("deployment_settings").where("key", "=", "devicesOutsideSandbox").execute();
+  await asPlatform("reset authority fixtures across activation test organizations", async () => {
+    await db.deleteFrom("sandbox_operation_intents").execute();
+    await db.deleteFrom("outbox").execute();
+    await db.deleteFrom("conversation_events").execute();
+    await db.deleteFrom("conversations").execute();
+    await db.deleteFrom("device_instances").execute();
+    await db.deleteFrom("devices").execute();
+    await db.deleteFrom("orgs").execute();
+    await db.deleteFrom("permission_authority_epochs").execute();
+    await db.deleteFrom("permission_config_stage").execute();
+    await db
+      .deleteFrom("deployment_settings")
+      .where("key", "in", [
+        "devicesNetwork",
+        "devicesAllowedProfiles",
+        "devicesProjectReach",
+        "devicesOutsideSandbox",
+      ])
+      .execute();
+  });
 });
 afterAll(async () => {
   await k?.close();
@@ -79,7 +97,7 @@ afterAll(async () => {
 
 it("ordinary initialization, matching and mismatch cannot overwrite authority", async () => {
   const a = publisher();
-  const b = publisher(config("off"));
+  const b = publisher(config("open"));
   expect(await a.initialize()).toEqual({
     outcome: "initialized",
     activeHash: permissionConfigFingerprint(config()),
@@ -91,7 +109,7 @@ it("ordinary initialization, matching and mismatch cannot overwrite authority", 
 });
 it("explicit CAS refuses absence/stale expectation and same candidate is idempotent", async () => {
   const a = publisher();
-  const b = publisher(config("off"));
+  const b = publisher(config("open"));
   const expectedActiveHash = permissionConfigFingerprint(config());
   await expect(b.initialize({ activation: { expectedActiveHash } })).rejects.toThrow(
     /first startup/i,
@@ -169,7 +187,9 @@ function readers(cfg = config(), env: NodeJS.ProcessEnv = {}) {
   );
   return { service, facts, publication, authority };
 }
-async function consentFixture(network: "open" | "allowlist" = "open") {
+async function rootFixture(network: "excluded" | "allowlist" = "allowlist") {
+  const a = readers();
+  await a.publication.initialize();
   const accountId = randomUUID(),
     orgId = randomUUID(),
     agentId = randomUUID(),
@@ -181,7 +201,13 @@ async function consentFixture(network: "open" | "allowlist" = "open") {
     .execute();
   await db
     .insertInto("orgs")
-    .values({ id: orgId, slug: orgId, name: "Activation test", created_by: accountId })
+    .values({
+      id: orgId,
+      slug: orgId,
+      name: "Activation test",
+      created_by: accountId,
+      ...(network === "excluded" && { settings: JSON.stringify({ deviceNetwork: { hosts: [] } }) }),
+    })
     .execute();
   await withOrgScope(orgId, async () => {
     await db
@@ -206,8 +232,6 @@ async function consentFixture(network: "open" | "allowlist" = "open") {
         owner_kind: "personal",
         owner_account_id: accountId,
         provider: "@activation-test",
-        network_mode: network === "allowlist" ? network : null,
-        network_hosts: JSON.stringify(network === "allowlist" ? ["a.example"] : []),
       })
       .execute();
     await db
@@ -223,6 +247,10 @@ async function consentFixture(network: "open" | "allowlist" = "open") {
       })
       .execute();
   });
+  return { a, orgId, accountId, agentId, conversationId, deviceId };
+}
+async function consentFixture(network: "excluded" | "allowlist" = "allowlist") {
+  const { a, orgId, accountId, conversationId, deviceId } = await rootFixture(network);
   k.app.get(DeviceProviders).register({
     plugin: "@activation-test",
     version: "test",
@@ -256,13 +284,11 @@ async function consentFixture(network: "open" | "allowlist" = "open") {
       network:
         network === "allowlist"
           ? { kind: "allowlist", hosts: ["a.example"] }
-          : { kind: "open-public", hosts: [] },
+          : { kind: "allowlist", hosts: [] },
     },
   });
-  const a = readers();
-  await a.publication.initialize();
   const preview = await withOrgScope(orgId, () => a.facts.preview(orgId, accountId, deviceId));
-  // a cloud device has no outside of its sandbox; Full access needs none (it keeps the sandbox)
+  // An ownerless provider keeps its sandbox under Full access.
   expect(preview.outsideSandboxCeiling).toBe(false);
   const consent = { deviceId, scopeRevision: preview.scopeRevision };
   await withOrgScope(orgId, () =>
@@ -329,7 +355,7 @@ it("unrelated-config-preserves-full-consent", async () => {
 
 it("restricted-network-activation-preserves-full-consent", async () => {
   const f = await consentFixture();
-  const b = readers(config("allowed", []));
+  const b = readers(config("allowlist", []));
   const before = await f.row();
   const fullScope = await withOrgScope(f.orgId, () =>
     f.a.facts.scope(f.orgId, f.deviceId, null, null),
@@ -337,8 +363,8 @@ it("restricted-network-activation-preserves-full-consent", async () => {
   expect(
     (await withOrgScope(f.orgId, () => f.a.facts.readDevice(f.orgId, f.deviceId))).policy.network,
   ).toEqual({
-    kind: "open-public",
-    hosts: [],
+    kind: "allowlist",
+    hosts: ["a.example"],
   });
   expect(
     (
@@ -367,19 +393,22 @@ it("restricted-network-activation-preserves-full-consent", async () => {
 
 it("source labels normalize while delegated identity resolves current DB semantics", async () => {
   const f = await consentFixture();
-  const same = config("allowed", ["a.example", "a.example"]);
+  const same = config("allowlist", ["a.example", "a.example"]);
   expect(permissionConfigFingerprint(same)).toBe(permissionConfigFingerprint(config()));
-  const env = { CAPYBARA_DEVICES__OUTSIDE_SANDBOX: "allowed" };
-  const winning = resolveConfig({ ...config("off"), log: { level: "error" } }, env);
+  const env = { CAPYBARA_DEVICES__NETWORK__MODE: "allowlist" };
+  const winning = resolveConfig({ ...config("open"), log: { level: "error" } }, env);
   const envReader = readers(winning, env);
   expect((await envReader.publication.initialize()).outcome).toBe("matching");
   expect((await f.view(envReader)).profile).toBe("full-access");
   const delegated = config();
-  delete delegated.devices.outsideSandbox;
+  delete delegated.devices.network.hosts;
   expect(permissionConfigFingerprint(delegated)).not.toBe(permissionConfigFingerprint(config()));
   await db
     .insertInto("deployment_settings")
-    .values({ key: "devicesOutsideSandbox", value: JSON.stringify({ permission: "allowed" }) })
+    .values({
+      key: "devicesNetwork",
+      value: JSON.stringify({ mode: "allowlist", hosts: ["a.example"] }),
+    })
     .execute();
   const d = readers(delegated);
   await d.publication.initialize({
@@ -387,12 +416,11 @@ it("source labels normalize while delegated identity resolves current DB semanti
   });
   expect((await f.view(d)).profile).toBe("full-access");
   expect((await f.view(d)).scopeRevision).toBe(f.consent.scopeRevision);
-  // A delegated candidate reads the current DB choice under authority; flattening to allowed
-  // would miss the actual transition to off here.
+  // Restoring the explicit host now widens the delegated empty list.
   await db
     .updateTable("deployment_settings")
-    .set({ value: JSON.stringify({ permission: "off" }) })
-    .where("key", "=", "devicesOutsideSandbox")
+    .set({ value: JSON.stringify({ mode: "allowlist", hosts: [] }) })
+    .where("key", "=", "devicesNetwork")
     .execute();
   const explicit = readers(config());
   await explicit.publication.initialize({
@@ -414,7 +442,7 @@ it("abort-after-authority-before-commit rolls back the complete authority write"
     staged.resolve();
     await resume.promise;
   });
-  const run = publisher(config("off")).initialize({
+  const run = publisher(config("open")).initialize({
     activation: { expectedActiveHash: permissionConfigFingerprint(config()) },
     startup: { signal: abort.signal, remainingMs: () => 30_000 },
   });
@@ -443,13 +471,14 @@ it("shutdown-after-commit-dispatch-lost-ack resolves by idempotent authoritative
   const abort = new AbortController();
   const committed = deferred();
   const ack = deferred();
+  let commits = 0;
   const original = pg.Client.prototype.query;
   const spy = vi.spyOn(pg.Client.prototype, "query").mockImplementation(function (
     this: pg.Client,
     ...args: unknown[]
   ) {
     const result = Reflect.apply(original, this, args);
-    if (args[0] === "commit")
+    if (args[0] === "commit" && ++commits === 2)
       return (result as Promise<unknown>).then(async (value) => {
         committed.resolve();
         await ack.promise;
@@ -457,7 +486,7 @@ it("shutdown-after-commit-dispatch-lost-ack resolves by idempotent authoritative
       });
     return result;
   } as typeof original);
-  const b = publisher(config("off"));
+  const b = publisher(config("open"));
   const activation = { expectedActiveHash: permissionConfigFingerprint(config()) };
   const run = b.initialize({
     activation,
@@ -528,10 +557,10 @@ it.each(["exec", "backgroundStart"] as const)(
   async (method) => {
     const full = await consentFixture("allowlist"),
       restricted = await consentFixture("allowlist"),
-      open = await consentFixture();
+      excluded = await consentFixture("excluded");
     const fullId = await intent(full, false, method),
       restrictedId = await intent(restricted, true, method),
-      openId = await intent(open, false, method);
+      excludedId = await intent(excluded, false, method);
     const operation = (orgId: string, id: string) =>
       withOrgScope(orgId, () =>
         db
@@ -548,13 +577,15 @@ it.each(["exec", "backgroundStart"] as const)(
       expect((await operation(orgId, id)).rules.publicNetwork).toEqual({
         allowlist: ["a.example"],
       });
-    expect((await operation(open.orgId, openId)).rules.publicNetwork).toBe("open");
+    expect((await operation(excluded.orgId, excludedId)).rules.publicNetwork).toEqual({
+      allowlist: [],
+    });
     const epoch = await db
       .selectFrom("permission_authority_epochs")
       .selectAll()
       .where("kind", "=", "platform")
       .executeTakeFirstOrThrow();
-    await publisher(config("allowed", [])).initialize({
+    await publisher(config("allowlist", [])).initialize({
       activation: { expectedActiveHash: permissionConfigFingerprint(config()) },
     });
     const after = await db
@@ -572,7 +603,7 @@ it.each(["exec", "backgroundStart"] as const)(
         outcome_unknown: false,
       });
     }
-    expect((await operation(open.orgId, openId)).state).toBe("admitted");
+    expect((await operation(excluded.orgId, excludedId)).state).toBe("admitted");
     const jobs = await asPlatform("Read the deployment-wide operation revocation fixture", () =>
       db
         .selectFrom("outbox")
@@ -580,7 +611,7 @@ it.each(["exec", "backgroundStart"] as const)(
         .where(
           "job_id",
           "in",
-          [fullId, restrictedId, openId].map((id) => `sandbox-operation-revoke-${id}`),
+          [fullId, restrictedId, excludedId].map((id) => `sandbox-operation-revoke-${id}`),
         )
         .execute(),
     );
@@ -604,7 +635,7 @@ it.each(["before-outbox", "before-commit"])(
     });
     try {
       await expect(
-        publisher(config("off")).initialize({
+        publisher(config("open")).initialize({
           activation: { expectedActiveHash: permissionConfigFingerprint(config()) },
         }),
       ).rejects.toThrow("injected activation fault");
@@ -617,7 +648,7 @@ it.each(["before-outbox", "before-commit"])(
 );
 it("candidate remains frozen when the source changes after load and before authority", async () => {
   await publisher().initialize();
-  const next = config("off", ["b.example"]);
+  const next = config("open", ["b.example"]);
   const r = readers(next);
   const acquired = deferred(),
     resume = deferred();
@@ -633,9 +664,9 @@ it("candidate remains frozen when the source changes after load and before autho
   });
   try {
     await acquired.promise;
-    next.sandbox.limits.allowHosts = ["future.example"];
+    next.devices.network.hosts = ["future.example"];
     resume.resolve();
-    expect((await run).activeHash).toBe(permissionConfigFingerprint(config("off", ["b.example"])));
+    expect((await run).activeHash).toBe(permissionConfigFingerprint(config("open", ["b.example"])));
   } finally {
     resume.resolve();
     spy.mockRestore();
@@ -644,7 +675,7 @@ it("candidate remains frozen when the source changes after load and before autho
 
 it("activation conflict diagnostics expose only fingerprints and the command template", async () => {
   await publisher().initialize();
-  const candidate = config("off", ["secret-host-sentinel.example"]);
+  const candidate = config("open", ["secret-host-sentinel.example"]);
   candidate.db.url = "postgres://secret-user:secret-password@secret-host/secret-database";
   const result = await publisher(candidate)
     .initialize({ activation: { expectedActiveHash: "0".repeat(64) } })
@@ -680,13 +711,7 @@ it.each(["exec", "backgroundStart"] as const)(
     const fullId = await intent(f, false, method);
     const restrictedId = await intent(f, true, method);
     await withOrgScope(f.orgId, () =>
-      k.app
-        .get(OrgSettingsService)
-        .update(
-          f.orgId,
-          { deviceNetwork: { ceiling: "allowlist", excludedHosts: ["a.example"], extraHosts: [] } },
-          f.accountId,
-        ),
+      k.app.get(OrgSettingsService).update(f.orgId, { deviceNetwork: { hosts: [] } }, f.accountId),
     );
     const rows = await withOrgScope(f.orgId, () =>
       db
@@ -703,13 +728,13 @@ it.each(["exec", "backgroundStart"] as const)(
 
 it("a platform host list that grows resets Full consent; one that only shrinks keeps it", async () => {
   const f = await consentFixture();
-  await publisher(config("allowed", [])).initialize({
+  await publisher(config("allowlist", [])).initialize({
     activation: { expectedActiveHash: permissionConfigFingerprint(config()) },
   });
   expect((await f.row()).permission_profile).toBe("full-access");
   expect((await f.view()).profile).toBe("full-access");
-  await publisher(config("allowed", ["b.example"])).initialize({
-    activation: { expectedActiveHash: permissionConfigFingerprint(config("allowed", [])) },
+  await publisher(config("allowlist", ["b.example"])).initialize({
+    activation: { expectedActiveHash: permissionConfigFingerprint(config("allowlist", [])) },
   });
   expect((await f.row()).permission_profile).toBe("approve-for-me");
   const changed = await withOrgScope(f.orgId, () =>
@@ -723,55 +748,53 @@ it("a platform host list that grows resets Full consent; one that only shrinks k
   expect(changed.at(-1)?.payload).toMatchObject({ newProfile: "approve-for-me" });
 });
 
-it("lifting the kill switch and widening the platform reach keep a Full access consent given as an owner", async () => {
-  // no platform setting reaches a device with an owner (device model simplification design,
-  // §6.2): its Full access consent carries the owner marker and survives both widenings
-  const f = await consentFixture();
-  const cfg = (egress: "allowlist" | "none", reach: "workspace" | "machine") => {
-    const c = config();
-    c.sandbox.limits.egress = egress;
-    c.devices.projectReach = { ...c.devices.projectReach, ceiling: reach };
-    return c;
-  };
+it("a widening preserves owner consent and resets ownerless consent", async () => {
+  const f = await rootFixture();
+  const row = () =>
+    withOrgScope(f.orgId, () =>
+      db
+        .selectFrom("conversations")
+        .select(["permission_profile", "permission_consent"])
+        .where("id", "=", f.conversationId)
+        .executeTakeFirstOrThrow(),
+    );
   const activate = (from: ReturnType<typeof config>, to: ReturnType<typeof config>) =>
     publisher(to).initialize({
       activation: { expectedActiveHash: permissionConfigFingerprint(from) },
     });
-  const fullRevision = () =>
-    asPlatform("read the device's Full access revision", () =>
-      db
-        .selectFrom("permission_authority_epochs")
-        .select("full_revision")
-        .where("kind", "=", "device")
-        .where("id", "=", f.deviceId)
-        .executeTakeFirst(),
-    );
   const markOwner = (owner: boolean) =>
     withOrgScope(f.orgId, () =>
       db
         .updateTable("conversations")
         .set({
           permission_profile: "full-access",
-          permission_consent: JSON.stringify({ ...f.consent, ...(owner && { owner: true }) }),
+          permission_consent: JSON.stringify({
+            deviceId: f.deviceId,
+            scopeRevision: "test",
+            ...(owner && { owner: true }),
+          }),
         })
         .where("id", "=", f.conversationId)
         .execute(),
     );
+  const fullRevision = async () =>
+    (
+      await db
+        .selectFrom("permission_authority_epochs")
+        .select("full_revision")
+        .where("kind", "=", "device")
+        .where("id", "=", f.deviceId)
+        .executeTakeFirst()
+    )?.full_revision ?? 0;
   await markOwner(true);
-  await activate(config(), cfg("none", "workspace"));
   const revision = await fullRevision();
-  // the kill switch lifted, then the platform reach widened: the owner's consent stays
-  await activate(cfg("none", "workspace"), cfg("allowlist", "workspace"));
-  await activate(cfg("allowlist", "workspace"), cfg("allowlist", "machine"));
-  expect((await f.row()).permission_profile).toBe("full-access");
-  expect(await fullRevision()).toEqual(revision);
-  // the same widenings reset a consent given without the owner marker
+  const consent = await row();
+  await activate(config(), config("open"));
+  expect(await row()).toEqual(consent);
+  expect(await fullRevision()).toBe(revision);
+  await activate(config("open"), config());
   await markOwner(false);
-  await activate(cfg("allowlist", "machine"), cfg("allowlist", "workspace"));
-  await activate(cfg("allowlist", "workspace"), cfg("allowlist", "machine"));
-  expect((await f.row()).permission_profile).not.toBe("full-access");
-  await markOwner(false);
-  await activate(cfg("allowlist", "machine"), cfg("none", "machine"));
-  await activate(cfg("none", "machine"), cfg("allowlist", "machine"));
-  expect((await f.row()).permission_profile).not.toBe("full-access");
+  await activate(config(), config("open"));
+  expect(await row()).toEqual({ permission_profile: "approve-for-me", permission_consent: null });
+  expect(await fullRevision()).toBe(revision + 1);
 });

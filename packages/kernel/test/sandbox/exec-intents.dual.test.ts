@@ -169,6 +169,12 @@ function replica(
     ),
   };
 }
+const initialConfig = () =>
+  KernelConfigSchema.parse({
+    db: { url: "postgres://unused/test" },
+    redis: { url: "redis://unused" },
+    masterKey: Buffer.alloc(32, 1).toString("base64"),
+  });
 beforeAll(async () => {
   pg = await startTestPostgres();
   cache = await startTestRedis({ shared: true });
@@ -177,6 +183,14 @@ beforeAll(async () => {
   pools.push(createDb(pg.url, 5), createDb(pg.url, 5));
   const pool = required(pools[0]);
   await migrate(pg.url, { schema: "capybara", dir: KERNEL_MIGRATIONS_DIR });
+  replicas.push(...pools.map((pool) => replica(pool)));
+  const first = required(replicas[0]);
+  await new PermissionConfigPublication(
+    first.db,
+    first.host,
+    new KernelConfigService({ config: initialConfig(), env: {} }, testLogger()),
+    first.ceilings,
+  ).initialize();
   await sql`
     insert into capybara.orgs(id,name,slug) values ('org','Org','org');
     insert into capybara.accounts(id,display_name) values ('owner','Owner');
@@ -186,7 +200,6 @@ beforeAll(async () => {
     insert into capybara.conversation_events(conversation_id,org_id,run_id,type,payload,seq) values ('root','org','run','tool_call_started','{"callId":"call"}',1);
     insert into capybara.device_instances(device_id,org_id,provider,created_at,handle,status) values ('device','org','fake',to_timestamp(0.001),'{"id":"original"}','running');
   `.execute(pool);
-  replicas.push(...pools.map((pool) => replica(pool)));
 });
 afterAll(async () => {
   await Promise.all(pools.map((p) => p.destroy()));
@@ -209,11 +222,7 @@ import { KernelConfigService } from "../../src/infra/config/kernel-config.servic
 import { PermissionConfigPublication } from "../../src/sandbox/permission-config-publication.js";
 
 it("publishes config by CAS and rejects stale replicas and stale publication order", async () => {
-  const config = KernelConfigSchema.parse({
-    db: { url: "postgres://unused/test" },
-    redis: { url: "redis://unused" },
-    masterKey: Buffer.alloc(32, 1).toString("base64"),
-  });
+  const config = initialConfig();
   const c1 = new KernelConfigService({ config, env: {} }, testLogger()),
     c2 = new KernelConfigService({ config, env: {} }, testLogger());
   const p1 = new PermissionConfigPublication(a().db, a().host, c1, a().ceilings),

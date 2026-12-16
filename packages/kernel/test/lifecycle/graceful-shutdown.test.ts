@@ -28,6 +28,7 @@ import { Waits } from "../../src/runtime/waits.js";
 import {
   PermissionConfigPublication,
   permissionConfigFingerprint,
+  permissionConfigProjection,
 } from "../../src/sandbox/permission-config-publication.js";
 import { SLOW_GATES_KEY, type SlowGates } from "../fixtures/plugins/slow/index.js";
 import { asUser, cookieJar } from "../helpers/http.js";
@@ -391,7 +392,7 @@ it("shutdown-while-authority-blocked drains activation before closing infra", as
   });
   await closeKernelApp(seed);
   const next = structuredClone(initial);
-  next.devices.outsideSandbox = "off";
+  next.devices.network.mode = "open";
   const app = await buildKernelApp(await prepareRlsTestConfig(next), {
     env: {},
     logger: silent(),
@@ -469,17 +470,24 @@ it.each(["staged", "commit-ack"])(
     );
     const initial = runConfig(
       { pg: pgc.url, redis: rd.url },
-      { extensions: [], roles: ["api"], devices: { outsideSandbox: "allowed" } },
+      { extensions: [], roles: ["api"], devices: { network: { mode: "allowlist" } } },
     );
     const seed = await createKernelApp(await prepareRlsTestConfig(initial), {
       env: {},
       logger: silent(),
     });
-    await seed.get(KernelDb).deleteFrom("permission_config_publication").execute();
-    await seed.get(PermissionConfigPublication).initialize();
+    await seed
+      .get(KernelDb)
+      .updateTable("permission_config_publication")
+      .set({
+        projection: JSON.stringify(permissionConfigProjection(initial)),
+        fingerprint: permissionConfigFingerprint(initial),
+      })
+      .where("id", "=", "platform")
+      .execute();
     await closeKernelApp(seed);
     const next = structuredClone(initial);
-    next.devices.outsideSandbox = "off";
+    next.devices.network.mode = "open";
     const app = await buildKernelApp(await prepareRlsTestConfig(next), {
       env: {},
       logger: silent(),

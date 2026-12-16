@@ -146,6 +146,7 @@ export type ConfigChangeListener = (next: KernelConfig, changed: string[]) => vo
 @Injectable()
 export class KernelConfigService {
   private current: KernelConfig;
+  private reload: Promise<void> | undefined;
   private sources: ReturnType<typeof fieldSources>;
   private readonly env: NodeJS.ProcessEnv;
   private readonly listeners = new Set<ConfigChangeListener>();
@@ -234,61 +235,74 @@ export class KernelConfigService {
     const sources = fieldSources(env);
     const fallbacks = this.takeFallbacks();
     log.addSecrets(secretValues(KernelConfigSchema, next));
-    const changed = changedPaths(KernelConfigSchema, this.current, next);
-    if (changed.length === 0) {
-      this.sources = sources;
-      this.fallbacks = fallbacks;
-      return;
-    }
-    const hot = changed.filter((p) => HOT_PATHS.includes(p));
-    const restart = changed.filter((p) => !HOT_PATHS.includes(p));
-    const updated = structuredClone(this.current);
-    const applied: string[] = [];
-    for (const p of hot) {
-      setPath(updated as unknown as Record<string, unknown>, p, getPath(next, p));
-      applied.push(p);
-    }
-    if (applied.some((p) => PERMISSION_CONFIG_PATHS.includes(p))) {
-      if (!publish) {
-        log.error("permission config reload rejected: durable publication is required");
+    // Parse each source event immediately. Compare and publish against the last committed event.
+    const previous = this.reload;
+    let release!: () => void;
+    const turn = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    this.reload = turn;
+    try {
+      if (previous) await previous;
+      const changed = changedPaths(KernelConfigSchema, this.current, next);
+      if (changed.length === 0) {
+        this.sources = sources;
+        this.fallbacks = fallbacks;
         return;
       }
-      try {
-        await publish(this.current, updated);
-      } catch (error) {
-        log.error("permission config publication failed; keeping current config", {
-          error: errMsg(error),
-        });
-        return;
+      const hot = changed.filter((p) => HOT_PATHS.includes(p));
+      const restart = changed.filter((p) => !HOT_PATHS.includes(p));
+      const updated = structuredClone(this.current);
+      const applied: string[] = [];
+      for (const p of hot) {
+        setPath(updated as unknown as Record<string, unknown>, p, getPath(next, p));
+        applied.push(p);
       }
-    }
-    for (const p of [...applied]) {
-      try {
-        (HOT_APPLIERS[p] as (typeof HOT_APPLIERS)[string])({ log }, getPath(updated, p));
-      } catch (error) {
-        setPath(updated as unknown as Record<string, unknown>, p, getPath(this.current, p));
-        applied.splice(applied.indexOf(p), 1);
-        log.error("config reload: cannot apply field; keeping current value", {
-          key: p,
-          error: errMsg(error),
-        });
-      }
-    }
-    this.current = updated;
-    this.sources = sources;
-    this.fallbacks = fallbacks;
-    if (applied.length > 0) {
-      log.info("config reloaded", { applied });
-      for (const l of [...this.listeners]) {
+      if (applied.some((p) => PERMISSION_CONFIG_PATHS.includes(p))) {
+        if (!publish) {
+          log.error("permission config reload rejected: durable publication is required");
+          return;
+        }
         try {
-          l(updated, applied);
-        } catch (e) {
-          log.error("config change listener threw", { error: errMsg(e) });
+          await publish(this.current, updated);
+        } catch (error) {
+          log.error("permission config publication failed; keeping current config", {
+            error: errMsg(error),
+          });
+          return;
         }
       }
-    }
-    if (restart.length > 0) {
-      log.warn("config changed but requires restart to take effect", { keys: restart });
+      for (const p of [...applied]) {
+        try {
+          (HOT_APPLIERS[p] as (typeof HOT_APPLIERS)[string])({ log }, getPath(updated, p));
+        } catch (error) {
+          setPath(updated as unknown as Record<string, unknown>, p, getPath(this.current, p));
+          applied.splice(applied.indexOf(p), 1);
+          log.error("config reload: cannot apply field; keeping current value", {
+            key: p,
+            error: errMsg(error),
+          });
+        }
+      }
+      this.current = updated;
+      this.sources = sources;
+      this.fallbacks = fallbacks;
+      if (applied.length > 0) {
+        log.info("config reloaded", { applied });
+        for (const l of [...this.listeners]) {
+          try {
+            l(updated, applied);
+          } catch (e) {
+            log.error("config change listener threw", { error: errMsg(e) });
+          }
+        }
+      }
+      if (restart.length > 0) {
+        log.warn("config changed but requires restart to take effect", { keys: restart });
+      }
+    } finally {
+      if (this.reload === turn) this.reload = undefined;
+      release();
     }
   }
 }

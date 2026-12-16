@@ -126,10 +126,14 @@ beforeAll(async () => {
   vi.spyOn(k.app.get(OutboxDispatcher), "dispatchOwn").mockResolvedValue();
 });
 beforeEach(async () => {
+  await db.deleteFrom("permission_config_stage").execute();
+  await db.deleteFrom("permission_authority_epochs").execute();
   await db.deleteFrom("permission_config_publication").execute();
   await db
     .deleteFrom("deployment_settings")
     .where("key", "in", [
+      "devicesAllowedProfiles",
+      "devicesProjectReach",
       "devicesAutoMode",
       "devicesFullAccess",
       "devicesOutsideSandbox",
@@ -229,6 +233,8 @@ it("rejects a current publication whose fingerprint does not match its contents"
 });
 
 it("startup and profile activation leave retired settings and device identity untouched", async () => {
+  const initial = await publisher().initialize();
+  expect(initial.outcome).toBe("initialized");
   const o = await org({ fullAccess: "off", cloudNetwork: { mode: "allowlist" } });
   const id = randomUUID();
   await withOrgScope(o.id, () =>
@@ -244,8 +250,6 @@ it("startup and profile activation leave retired settings and device identity un
       .execute(),
   );
   await store("devicesFullAccess", { permission: "off" });
-  const initial = await publisher().initialize();
-  expect(initial.outcome).toBe("initialized");
   const cfg = config({ allowedProfiles: ["request-approval"] });
   expect(
     (await publisher(cfg).initialize({ activation: { expectedActiveHash: initial.activeHash } }))

@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { SandboxScopeDeniedError } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable, Optional } from "@nestjs/common";
+import { sql } from "kysely";
 import { z } from "zod";
 import type { KernelConfig } from "../config/schema.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
@@ -14,10 +15,14 @@ import { NetworkModeSchema, PlatformNetworkHostsSchema } from "../orgs/device-ne
 import {
   AllowedProfilesSchema,
   type ConfiguredDeviceSandbox,
+  DEFAULT_ALLOWED_PROFILES,
+  orgDeviceSandboxOf,
   readStoredDeviceSandbox,
   resolveDeviceSandboxSettings,
 } from "./device-sandbox-settings.js";
+import { assertAuthorityHeld } from "./permission-authority-lock.js";
 import { PermissionCeilingWrites } from "./permission-ceiling-writes.js";
+import { resolvePublicNetwork } from "./public-network.js";
 
 /** Whether a field comes from the startup config (with its value) or the deployment setting. */
 const SettingSource = <T extends z.ZodType>(value: T) =>
@@ -123,25 +128,97 @@ export class PermissionConfigPublication {
     options: PermissionConfigInitializeOptions = {},
   ): Promise<PermissionConfigInitialization> {
     validatePermissionConfigActivation(options.activation);
-    const projection = permissionConfigProjection(this.config.get());
-    const initialize = () => this.initializeLocked(projection, options.activation);
-    if (options.startup) {
-      const { url, connectTimeoutMs, rls } = this.config.get().db;
-      return this.txHost.runStartupActivation(initialize, {
-        connectionString: url,
-        connectTimeoutMs,
-        rls,
-        ...options.startup,
-      });
-    }
-    return this.txHost.run(initialize, { propagation: "requires_new" });
+    const activation = options.activation && {
+      expectedActiveHash: options.activation.expectedActiveHash,
+    };
+    const config = this.config.get();
+    const projection = permissionConfigProjection(config);
+    const { url, connectTimeoutMs, rls } = config.db;
+    const startup = options.startup && {
+      connectionString: url,
+      connectTimeoutMs,
+      rls,
+      ...options.startup,
+    };
+    const run = <T>(work: () => Promise<T>) =>
+      startup
+        ? this.txHost.runStartupActivation(work, startup)
+        : this.txHost.run(work, { propagation: "requires_new" });
+    // A candidate conflict or shutdown must never undo a committed conversion.
+    await run(() => this.consumeStageLocked());
+    return run(() => this.initializeLocked(projection, activation));
   }
+
+  @Transactional({ propagation: "mandatory" })
+  private async consumeStageLocked(): Promise<void> {
+    await this.ceilings.lock({}, "platform");
+    const stage = await this.db
+      .selectFrom("permission_config_stage")
+      .selectAll()
+      .where("id", "=", "platform")
+      .forUpdate()
+      .executeTakeFirst();
+    if (!stage) return;
+    const baseline = parsePermissionConfigProjection(stage.baseline);
+    if (
+      baseline.network.mode.kind !== "deployment-setting" ||
+      baseline.network.hosts.kind !== "deployment-setting" ||
+      permissionProjectionFingerprint(baseline) !== stage.baseline_hash
+    )
+      throw new SandboxScopeDeniedError("Invalid staged permission configuration");
+    await this.replaceLocked(stage.previous_hash, baseline);
+    await this.publishEffectsLocked(undefined, baseline);
+    const deleted = await this.db
+      .deleteFrom("permission_config_stage")
+      .where("id", "=", "platform")
+      .where("previous_hash", "=", stage.previous_hash)
+      .where("baseline_hash", "=", stage.baseline_hash)
+      .executeTakeFirstOrThrow();
+    if (deleted.numDeletedRows !== 1n)
+      throw new SandboxScopeDeniedError("Permission conversion changed during startup");
+  }
+
+  @Transactional({ propagation: "mandatory" })
+  private async assertUnstagedLocked(): Promise<void> {
+    assertAuthorityHeld("platform", "platform", true);
+    const pending = await this.db
+      .selectFrom("permission_config_stage")
+      .select("id")
+      .where("id", "=", "platform")
+      .executeTakeFirst();
+    if (pending) throw new SandboxScopeDeniedError("Permission conversion is pending");
+  }
+
+  @Transactional({ propagation: "mandatory" })
+  private async assertFreshLocked(): Promise<void> {
+    assertAuthorityHeld("platform", "platform", true);
+    // org-filter: deployment-wide absence must hold even for deleted devices and hidden orgs.
+    await asPlatform("check surviving permission authority before first publication", async () => {
+      // Mirror the migration witnesses before any epoch can be lazily created.
+      const result = await sql<{ fresh: boolean }>`select not (
+        exists (select from capybara.devices)
+        or exists (select from capybara.device_instances)
+        or exists (select from capybara.permission_authority_epochs)
+        or exists (select from capybara.sandbox_operation_intents)
+        or exists (select from capybara.conversations where permission_consent is not null
+          or permission_profile is distinct from 'approve-for-me')
+        or exists (select from capybara.deployment_settings where key in
+          ('devicesNetwork','devicesAllowedProfiles','devicesOutsideSandbox','devicesProjectReach'))
+        or exists (select from capybara.orgs where jsonb_typeof(settings) is distinct from 'object'
+          or settings ?| array['deviceNetwork','allowedProfiles','outsideSandbox','projectReach'])
+      ) as fresh`.execute(this.db.db);
+      if (result.rows[0]?.fresh !== true)
+        throw new SandboxScopeDeniedError("Missing permission publication with existing authority");
+    });
+  }
+
   @Transactional({ propagation: "mandatory" })
   private async initializeLocked(
     projection: PermissionConfigProjection,
     activation?: Readonly<{ expectedActiveHash: string }>,
   ): Promise<PermissionConfigInitialization> {
     await this.ceilings.lock({}, "platform");
+    await this.assertUnstagedLocked();
     const candidateHash = permissionProjectionFingerprint(projection);
     const row = await this.db
       .selectFrom("permission_config_publication")
@@ -162,6 +239,7 @@ export class PermissionConfigPublication {
         return { outcome: "matching", activeHash: candidateHash };
       return { outcome: "mismatch", activeHash: row.fingerprint, candidateHash };
     }
+    await this.assertFreshLocked();
     await this.db
       .insertInto("permission_config_publication")
       .values({
@@ -169,21 +247,14 @@ export class PermissionConfigPublication {
         fingerprint: candidateHash,
         projection: JSON.stringify(projection),
       })
-      .onConflict((oc) => oc.column("id").doNothing())
-      .execute();
-    const inserted = await this.db
-      .selectFrom("permission_config_publication")
-      .select("fingerprint")
-      .where("id", "=", "platform")
       .executeTakeFirstOrThrow();
-    if (inserted.fingerprint !== candidateHash)
-      return { outcome: "mismatch", activeHash: inserted.fingerprint, candidateHash };
     return { outcome: "initialized", activeHash: candidateHash };
   }
   /** CAS publication precedes exposing the new local config. Same-next replicas converge idempotently. */
   @Transactional({ propagation: "requires_new" })
   async publish(before: KernelConfig, next: KernelConfig): Promise<void> {
     await this.ceilings.lock({}, "platform");
+    await this.assertUnstagedLocked();
     try {
       await this.publishLocked(
         permissionConfigFingerprint(before),
@@ -246,34 +317,72 @@ export class PermissionConfigPublication {
       if (row.fingerprint === fingerprint) return "matching";
       if (row.fingerprint !== previous)
         throw new PermissionConfigActivationConflict(row.fingerprint, fingerprint);
-      // Network changes require the scoped revocation writer before the CAS can commit.
-      if (JSON.stringify(before.network) !== JSON.stringify(next.network))
-        throw new SandboxScopeDeniedError("Network changes require scoped network publication");
       await this.replaceLocked(previous, next);
-      const storedChoice = await readStoredDeviceSandbox(this.db.db, this.log);
-      const effective = (projection: PermissionConfigProjection) =>
-        resolveDeviceSandboxSettings(configuredView(projection), storedChoice);
-      const beforeView = effective(before),
-        nextView = effective(next);
-      await this.ceilings.reconcileAllowedProfilesLocked(
-        {},
-        "platform",
-        beforeView.allowedProfiles.value,
-        nextView.allowedProfiles.value,
-      );
-      await this.ceilings.publishLocked({}, "platform", false);
+      await this.publishEffectsLocked(before, next);
       return "activated";
     });
   }
+
+  @Transactional({ propagation: "mandatory" })
+  private async publishEffectsLocked(
+    before: PermissionConfigProjection | undefined,
+    next: PermissionConfigProjection,
+  ): Promise<void> {
+    assertAuthorityHeld("platform", "platform", true);
+    // org-filter: deployment-wide publication uses one locked snapshot of all org overrides.
+    await asPlatform("resolve effective permission changes across organizations", async () => {
+      const stored = await readStoredDeviceSandbox(this.db.db, this.log);
+      const effective = (projection: PermissionConfigProjection) =>
+        resolveDeviceSandboxSettings(configuredView(projection), stored);
+      const nextView = effective(next);
+      const beforeView = before && effective(before);
+      const profiles = nextView.allowedProfiles.value;
+      if (!before || JSON.stringify(before.network) !== JSON.stringify(next.network)) {
+        const orgs = await this.db.selectFrom("orgs").select(["id", "settings"]).execute();
+        const policies = new Map(
+          orgs.map(({ id, settings }) => {
+            const org = orgDeviceSandboxOf(settings).deviceNetwork;
+            const after = resolvePublicNetwork(nextView.network, org);
+            // Conversion has no comparable prior coverage. The writer forces both directions.
+            return [
+              id,
+              { before: beforeView ? resolvePublicNetwork(beforeView.network, org) : after, after },
+            ] as const;
+          }),
+        );
+        await this.ceilings.publishNetworkLocked({
+          policies,
+          conversion: !before,
+          origin: before ? "config" : "conversion",
+          profiles,
+        });
+      } else {
+        await this.ceilings.publishLocked({}, "platform", false);
+      }
+      await this.ceilings.reconcileAllowedProfilesLocked(
+        {},
+        "platform",
+        beforeView?.allowedProfiles.value ?? DEFAULT_ALLOWED_PROFILES,
+        profiles,
+      );
+    });
+  }
+
   async assertCurrent(): Promise<void> {
     const row = await this.db
-      .selectFrom("permission_config_publication")
-      .select("fingerprint")
-      .where("id", "=", "platform")
+      .selectFrom("permission_config_publication as active")
+      .leftJoin("permission_config_stage as stage", "stage.id", "active.id")
+      .select(["active.fingerprint", "active.projection", "stage.id as pending"])
+      .where("active.id", "=", "platform")
       .executeTakeFirst();
-    if (!row || row.fingerprint !== permissionConfigFingerprint(this.config.get()))
+    if (
+      !row ||
+      row.pending !== null ||
+      row.fingerprint !== permissionConfigFingerprint(this.config.get())
+    )
       throw new SandboxScopeDeniedError(
         "This replica has not applied the current permission configuration",
       );
+    this.validateStored(row);
   }
 }
