@@ -167,13 +167,14 @@ describe("the thread's bottom reserve follows the floating composer", () => {
   it("--cb-composer-h is the composer's measured height, kept current by a ResizeObserver", () => {
     let height = 120;
     const observers: (() => void)[] = [];
+    const observe = vi.fn();
     vi.stubGlobal(
       "ResizeObserver",
       class {
         constructor(cb: (entries: unknown[]) => void) {
           observers.push(() => cb([]));
         }
-        observe() {}
+        observe = observe;
         unobserve() {}
         disconnect() {}
       },
@@ -192,6 +193,15 @@ describe("the thread's bottom reserve follows the floating composer", () => {
     );
     const center = document.querySelector(".cb-conv-composer")?.parentElement as HTMLElement;
     expect(center.style.getPropertyValue("--cb-composer-h")).toBe("120px");
+    expect(observe).toHaveBeenCalledWith(document.querySelector(".cb-conv-composer"), {
+      box: "border-box",
+    });
+    // Closing the keyboard restores only the bottom inset, leaving the editor size unchanged.
+    height = 154;
+    act(() => {
+      for (const o of observers) o();
+    });
+    expect(center.style.getPropertyValue("--cb-composer-h")).toBe("154px");
     // the textarea grew to eight lines
     height = 268.4;
     act(() => {
