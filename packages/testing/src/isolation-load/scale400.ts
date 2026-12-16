@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdir, readFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { mkdir, readFile, realpath } from "node:fs/promises";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { resolveCapacity } from "@capybara-hq/kernel";
 import type { CapacityReport } from "./capacity.js";
@@ -11,13 +11,17 @@ import { D3_BUDGETS as limits } from "./profile.js";
 import { capacityProfile as profile } from "./profiles/capacity.js";
 import { runRamp } from "./ramp.js";
 import {
+  type ArmReport,
   type BudgetResult,
   brokenReason,
+  evaluateBudgets,
   ISOLATED_CHANNEL_BACKLOG,
   ISOLATED_MODEL_FAILURE,
   type IsolationLoadReport,
+  overheadOf,
   stepMisses,
 } from "./report.js";
+import { COLD_P99_MIN_SAMPLES } from "./run.js";
 import { checkout } from "./scale.js";
 import { aliases } from "./scale-agent.js";
 import { rejectExternalServices } from "./scale-services.js";
@@ -121,6 +125,96 @@ function completed(report: CapacityReport | IsolationLoadReport, approval: Appro
     same(report.isolation.image, approval.image, "image");
   }
 }
+
+// Whole-arm distributions can disprove a window verdict but cannot recover the split.
+function checkConnectors(arm: ArmReport, windows: IsolationLoadReport["windows"]) {
+  const { calls, failures, warm, cold } = arm.workloads.connector;
+  const attempts = arm.samples.cold;
+  const successes = calls - failures;
+  const fenced = arm.samples.fenced;
+  requireEvidence(
+    [warm.count, cold.count, attempts, fenced].every((n) => Number.isSafeInteger(n) && n >= 0) &&
+      fenced + attempts <= arm.samples.total &&
+      attempts <= calls &&
+      cold.count <= attempts &&
+      attempts - cold.count <= failures &&
+      warm.count + cold.count <= successes &&
+      successes - warm.count - cold.count <= fenced,
+    "connector counts",
+  );
+  const phases = windows ? 2 : 1;
+  for (const summary of [warm, cold]) {
+    const { count, p95, p99 } = summary;
+    requireEvidence(
+      count >= phases &&
+        typeof p95 === "number" &&
+        Number.isFinite(p95) &&
+        p95 >= 0 &&
+        typeof p99 === "number" &&
+        Number.isFinite(p99) &&
+        p99 >= p95,
+      "connector comparisons",
+    );
+  }
+  if (!windows || arm.kind !== "isolated") return;
+  const finite = [windows.steady, windows.burst].filter((rows) =>
+    rows.some((r) => r.id === "cold-p99" && Number.isFinite(r.value)),
+  ).length;
+  // A floor only waives p99. The other window still needs at least one success for p95.
+  const minimum = finite * COLD_P99_MIN_SAMPLES + (2 - finite);
+  requireEvidence(
+    cold.count >= minimum && (finite > 0 || cold.count <= 2 * (COLD_P99_MIN_SAMPLES - 1)),
+    "cold sample floor",
+  );
+}
+
+function checkFairnessModels(report: IsolationLoadReport) {
+  const { isolated, control } = report.arms;
+  requireEvidence(isolated && control, "fairness arms");
+  for (const arm of [isolated, control]) {
+    const { firstDelta, deltasPerSecond } = arm.model;
+    requireEvidence(
+      arm.modelWindows === undefined &&
+        Number.isSafeInteger(firstDelta.count) &&
+        firstDelta.count > 0 &&
+        typeof firstDelta.p95 === "number" &&
+        Number.isFinite(firstDelta.p95) &&
+        firstDelta.p95 >= 0 &&
+        typeof deltasPerSecond.mean === "number" &&
+        Number.isFinite(deltasPerSecond.mean) &&
+        deltasPerSecond.mean > 0,
+      "fairness model metrics",
+    );
+  }
+  const expected = evaluateBudgets({
+    profile: profile.name,
+    budgets: limits,
+    tokensPerSecond: profile.load.model.tokensPerSecond,
+    isolated,
+    control,
+    overhead: overheadOf(isolated, control),
+    revocation: { status: "skipped", reason: "single replica" },
+  });
+  for (const id of ["model-first-delta", "model-throughput"]) {
+    const comparison = expected.find((row) => row.id === id);
+    const rows = report.budgets.filter((row) => row.id === id);
+    const actual = rows[0];
+    requireEvidence(
+      comparison &&
+        Number.isFinite(comparison.value) &&
+        (comparison.status === "PASS" || comparison.status === "MISS") &&
+        rows.length === 1 &&
+        actual &&
+        actual.unit === comparison.unit &&
+        actual.target === comparison.target &&
+        actual.value === comparison.value &&
+        actual.status === comparison.status &&
+        actual.nullPolicy === undefined,
+      "fairness model control",
+    );
+  }
+}
+
 function checkReport(
   report: IsolationLoadReport,
   host: CapacityReport["host"],
@@ -189,6 +283,7 @@ function checkReport(
         arm.workloads.model.warm.count <= arm.workloads.model.calls - arm.workloads.model.failures,
       "model counts",
     );
+    checkConnectors(arm, report.windows);
     if (kind === "control" || fair) requireEvidence(ok > 0 && !failed, "failed calls");
     const ms = Date.parse(arm.window.end) - Date.parse(arm.window.start);
     requireEvidence(ms > 0, "elapsed");
@@ -241,14 +336,7 @@ function checkReport(
       !report.windows && !report.budgets.some((row) => row.status.startsWith("invalid")),
       "fairness comparison",
     );
-    for (const id of ["model-first-delta", "model-throughput"]) {
-      const modelRows = report.budgets.filter((row) => row.id === id);
-      requireEvidence(
-        modelRows.length === 1 && modelRows[0] && Number.isFinite(modelRows[0].value),
-        "fairness model control",
-      );
-      compareWindow(modelRows);
-    }
+    checkFairnessModels(report);
     const rows = report.budgets.filter((row) => row.id === "heavy-principal");
     const rise = report.arms.isolated?.fairness.rise;
     requireEvidence(typeof rise === "number", "isolated rise");
@@ -268,6 +356,10 @@ async function replay(read: Read, path: string, approval: Approval, role: "basel
   same(summary.kind, "capacity", "summary");
   completed(summary, approval);
   requireEvidence(summary.host.referenceClass === true && summary.replicas === 1, "single host");
+  requireEvidence(
+    typeof summary.host.node === "string" && summary.host.node.trim(),
+    "Node version",
+  );
   same(summary.capacity, standard, "standard lane");
   const ramp = role === "baseline" ? formal : controlRamp;
   same(summary.ramp, ramp, "ramp");
@@ -327,6 +419,11 @@ async function replay(read: Read, path: string, approval: Approval, role: "basel
     "cap-on summary",
   );
   return {
+    machine: {
+      node: summary.host.node,
+      cpus: summary.host.cpus,
+      memoryBytes: summary.host.memoryBytes,
+    },
     sha256: binding.sha256,
     members,
     lowerBound,
@@ -351,8 +448,10 @@ export async function prepareScale400(
     read = readFile,
     create = mkdir,
     localBuild = currentBuild,
+    canonical = realpath,
   }: {
     localBuild?: typeof currentBuild;
+    canonical?: (dir: string) => Promise<string>;
     env?: NodeJS.ProcessEnv;
     read?: Read;
     create?: (path: string) => Promise<void>;
@@ -417,8 +516,15 @@ export async function prepareScale400(
     "A",
   );
   requireEvidence(approval.baseline.sha256 !== approval.control.sha256, "distinct roles");
-  const baseline = await replay(read, base, approval, "baseline");
-  const single = await replay(read, control, approval, "control");
+  const { machine, ...baseline } = await replay(read, base, approval, "baseline");
+  const { machine: other, ...single } = await replay(read, control, approval, "control");
+  same(machine, other, "A hardware and Node");
+  // mkdir is nonrecursive. Resolve the existing parent before checking for symlink aliases.
+  const destination = resolve(await canonical(dirname(out)), basename(out));
+  for (const file of [base, control]) {
+    const path = relative(await canonical(dirname(file)), destination);
+    requireEvidence(path === ".." || path.startsWith(`..${sep}`), "output separation");
+  }
   await create(out);
   return {
     out,

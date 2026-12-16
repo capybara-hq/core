@@ -4,17 +4,21 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { PassThrough } from "node:stream";
 import { resolveCapacity } from "@capybara-hq/kernel";
 import { ModelError } from "@capybara-hq/plugin-sdk";
 import pg from "pg";
 import { describe, expect, it, vi } from "vitest";
+import * as capacity from "../src/isolation-load/capacity.js";
 import { parseCli } from "../src/isolation-load/cli.js";
+import * as host from "../src/isolation-load/host.js";
 import { mixLoad } from "../src/isolation-load/load-model.js";
 import { remoteError } from "../src/isolation-load/process-protocol.js";
 import { capacityProfile } from "../src/isolation-load/profiles/capacity.js";
 import { profileNamed } from "../src/isolation-load/profiles/index.js";
 import { DEFAULT_RAMP, stepMembers } from "../src/isolation-load/ramp.js";
 import { type BudgetResult, evaluateBudgets, stepMisses } from "../src/isolation-load/report.js";
+import * as load from "../src/isolation-load/run.js";
 import {
   type Command,
   checkout,
@@ -30,17 +34,34 @@ import {
   connectAgent,
   listenAgent,
 } from "../src/isolation-load/scale-agent.js";
+import * as resources from "../src/isolation-load/scale-resources.js";
 import { sampleStep } from "../src/isolation-load/scale-resources.js";
 import { ScaleRound } from "../src/isolation-load/scale-round.js";
+import * as services from "../src/isolation-load/scale-services.js";
 import {
   attachServices,
   type Cleanup,
   cleanup,
   rejectExternalServices,
 } from "../src/isolation-load/scale-services.js";
-import type { Measurement } from "../src/isolation-load/scale-worker.js";
-import { transitionEvidence } from "../src/isolation-load/scale-worker.js";
+import {
+  type Measurement,
+  scaleWorker,
+  transitionEvidence,
+} from "../src/isolation-load/scale-worker.js";
 import { prepareScale400 } from "../src/isolation-load/scale400.js";
+
+// The worker normally reads a Linux host identity. Keep its serialization test portable.
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const fs = await importOriginal<typeof import("node:fs/promises")>();
+  return {
+    ...fs,
+    readFile: (...args: Parameters<typeof fs.readFile>) =>
+      args[0] === "/etc/machine-id"
+        ? Promise.resolve(Buffer.from("fixture"))
+        : fs.readFile(...args),
+  };
+});
 
 describe("scale", () => {
   it.each([
@@ -400,6 +421,9 @@ function referenceReport(members: number, mode: "step" | "on" | "off", miss = fa
   const { steady, burst } = mixLoad(members, "reference");
   const config =
     mode === "off" ? { ...standard, adaptiveCapLoopTargetPercent: 100 } : { ...standard };
+  const cold = fair ? 320 : 688;
+  const warm = fair ? 1200 : 720;
+  const total = warm + cold + 4 + (fair ? 2 : 0);
   const arm = (kind: string) => ({
     kind,
     replicas: 1,
@@ -407,7 +431,9 @@ function referenceReport(members: number, mode: "step" | "on" | "off", miss = fa
       start: new Date(0).toISOString(),
       end: new Date(fair ? 600003 : 360002).toISOString(),
     },
-    samples: { ok: 10, failed: 0, total: 10, cold: 2, fenced: 0 },
+    samples: { ok: total, failed: 0, total, cold, fenced: 0 },
+    rejections: { total: 0, byReason: {} },
+    resources: { kernel: { cpuCores: 1 } },
     heavy: { calls: fair ? 2 : 0, failures: 0 },
     fairness: {
       withoutHeavyP95: 100,
@@ -415,11 +441,17 @@ function referenceReport(members: number, mode: "step" | "on" | "off", miss = fa
       rise: mode === "off" && kind === "isolated" ? 0.45 : 0.2,
     },
     workloads: {
-      channel: { calls: 2, failures: 0 },
-      model: { calls: 2, failures: 0, warm: { count: 2 } },
-      connector: { calls: fair ? 4 : 6, failures: 0 },
+      channel: { calls: 2, failures: 0, warm: { count: 2 }, dispatch: {} },
+      model: { calls: 2, failures: 0, warm: { count: 2 }, dispatch: {} },
+      connector: {
+        calls: warm + cold,
+        failures: 0,
+        warm: { count: warm, p95: 5, p99: 8 },
+        cold: { count: cold, p95: 20, p99: 30 },
+        dispatch: {},
+      },
     },
-    model: { firstDelta: { count: 2 }, deltasPerSecond: { count: 2 } },
+    model: { firstDelta: { count: 2, p95: 200 }, deltasPerSecond: { count: 2, mean: 20 } },
     channel: {
       callbacks: 2,
       sends: 2,
@@ -584,7 +616,7 @@ function fixture(mode: Parameters<typeof series>[0] = "baseline", size = 2) {
     return bytes;
   });
   const create = vi.fn(async (_path: string) => {});
-  const remote = vi.fn();
+  const canonical = vi.fn(async (dir: string) => dir);
   async function run(
     change?: (manifest: {
       clean: boolean;
@@ -608,15 +640,13 @@ function fixture(mode: Parameters<typeof series>[0] = "baseline", size = 2) {
     change?.(manifest);
     const manifestSha256 = put("base/scale400-manifest.json", manifest);
     tamper?.(files);
-    const result = await prepareScale400(
+    return prepareScale400(
       argv,
       { manifestSha256, revision, clean: true },
-      { env, read, create, localBuild: () => ({ revision, clean: true }) },
+      { env, read, create, canonical, localBuild: () => ({ revision, clean: true }) },
     );
-    remote(result);
-    return result;
   }
-  return { baseline, control, argv, env, run, read, create, remote };
+  return { baseline, control, argv, env, run, read, create, canonical };
 }
 
 describe("scale400 admission", () => {
@@ -649,7 +679,7 @@ describe("scale400 admission", () => {
       mixes: ["reference"],
     });
   });
-  it.each([625, 626])(
+  it.each([400, 625, 626])(
     "keeps formal command order and ratio at S=%i with fake peers",
     async (members) => {
       const dir = await mkdtemp(join(tmpdir(), "scale400-test-"));
@@ -677,11 +707,11 @@ describe("scale400 admission", () => {
       });
       try {
         vi.stubEnv("CAPYBARA_SCALE_AGENTS", "A,B");
-        const { summary, mix } = series();
+        const { summary, mix } = series(members === 400 ? "control" : "baseline");
         summary.host.source.checkout = checkout();
         mix.sustainable.members = members;
         await writeFile(file, JSON.stringify(summary));
-        expect(await runScale(dir, file)).toBe(members === 625);
+        expect(await runScale(dir, file)).toBe(members <= 625);
         expect(commands).toEqual([
           { task: "ramp", members: 500 },
           { task: "ramp", members: 625 },
@@ -696,46 +726,97 @@ describe("scale400 admission", () => {
       }
     },
   );
-  it("pins ordinary command and measurement keys", () => {
-    const command: Record<keyof Command, true> = { task: true, members: true };
-    const reply: Record<keyof Measurement, true> = {
-      members: true,
-      misses: true,
-      windows: true,
-      services: true,
-      image: true,
-      sustainable: true,
-      usage: true,
-      control: true,
-      isolated: true,
-      overhead: true,
-      fairness: true,
-      transitions: true,
-      authority: true,
-      hostResources: true,
-    };
-    expect(Object.keys(command)).toEqual(["task", "members"]);
-    expect(Object.keys(reply)).toEqual([
-      "members",
-      "misses",
-      "windows",
-      "services",
-      "image",
-      "sustainable",
-      "usage",
-      "control",
-      "isolated",
-      "overhead",
-      "fairness",
-      "transitions",
-      "authority",
-      "hostResources",
-    ]);
-  });
+  it.each(["ramp", "fairness"] as const)(
+    "serializes ordinary %s frames through a fake worker session",
+    async (task) => {
+      const requests = new PassThrough();
+      const replies = new PassThrough();
+      const controller = new agent.Peer(replies, requests, () => requests.destroy());
+      const worker = new agent.Peer(requests, replies, () => replies.destroy());
+      const report = {
+        ...referenceReport(500, "step"),
+        services: { postgres: {}, redis: {} },
+        overhead: { modelThroughputLoss: 0 },
+      };
+      const { summary } = series();
+      const mocks = [
+        vi.spyOn(services, "preflight").mockResolvedValue(undefined),
+        vi
+          .spyOn(services, "startServices")
+          .mockRejectedValue(new Error("Unexpected service owner")),
+        vi
+          .spyOn(services, "attachServices")
+          .mockResolvedValue({ pgRttMs: 1, redisUrl: "fake", pgAdminUrl: "fake" }),
+        vi
+          .spyOn(host, "describeHost")
+          .mockReturnValue({ ...machine, referenceClass: true, os: "fixture" }),
+        vi.spyOn(resources, "sampleStep").mockImplementation(async (_containers, measure) => ({
+          value: await measure(),
+          samples: [],
+          unavailable: 0,
+        })),
+        vi
+          .spyOn(load, "runIsolationLoad")
+          .mockResolvedValue({ report } as unknown as load.RunResult),
+        vi.spyOn(capacity, "runCapacity").mockImplementation(async (options) => {
+          const runner = present(options.runner);
+          await runner({ step: { schedule: { burst: {} } } } as load.RunOptions);
+          return summary as unknown as capacity.CapacityReport;
+        }),
+      ];
+      try {
+        const command: Command = { task, members: 500 };
+        await controller.write({ index: 1, count: 2, revision: checkout(), ticket: {} });
+        await controller.write(command);
+        await controller.write({ task: "stop" });
+        requests.end();
+        const frames = vi.spyOn(worker, "read");
+        await scaleWorker(worker, false);
+        replies.end();
+        await expect(frames.mock.results[1]?.value).resolves.toEqual({ task, members: 500 });
+        const ready = await controller.read<object>();
+        expect(Object.keys(ready).sort()).toEqual(["host", "identity", "pgRttMs"]);
+        const measured = await controller.read<{ stage: string; value: Measurement }>();
+        expect(Object.keys(measured)).toEqual(["stage", "value"]);
+        expect(measured.stage).toBe("measured");
+        expect(Object.keys(measured.value)).toEqual([
+          "members",
+          "misses",
+          "windows",
+          "services",
+          "image",
+          "sustainable",
+          "usage",
+          "control",
+          "isolated",
+          "overhead",
+          ...(task === "fairness" ? ["fairness"] : []),
+          "transitions",
+          "authority",
+          "hostResources",
+        ]);
+        expect(Object.keys(measured.value.usage.control)).toEqual(["kernel"]);
+        expect(await controller.read()).toBe("closed");
+      } finally {
+        for (const mock of mocks) mock.mockRestore();
+        controller.close();
+        worker.close();
+      }
+    },
+  );
   type Fixture = ReturnType<typeof fixture>;
   async function rejected(f: Fixture, ...args: Parameters<Fixture["run"]>) {
-    await expect(f.run(...args)).rejects.toThrow();
-    expect(f.remote).not.toHaveBeenCalled();
+    const bootstrap = vi
+      .spyOn(agent, "remoteAgent")
+      .mockRejectedValue(new Error("Unexpected bootstrap"));
+    f.create.mockClear();
+    try {
+      await expect(f.run(...args)).rejects.toThrow();
+      expect(bootstrap).not.toHaveBeenCalled();
+      expect(f.create).not.toHaveBeenCalled();
+    } finally {
+      bootstrap.mockRestore();
+    }
   }
   const badInputs: Record<string, (f: Fixture) => unknown> = {
     count: (f) => (f.argv[1] = "3"),
@@ -755,7 +836,8 @@ describe("scale400 admission", () => {
   it("requires exclusive output creation", async () => {
     const f = fixture();
     f.create.mockRejectedValueOnce(new Error("EEXIST"));
-    await rejected(f);
+    await expect(f.run()).rejects.toThrow("EEXIST");
+    expect(f.create).toHaveBeenCalledExactlyOnceWith("fresh");
   });
   it.each([
     "base/scale400-manifest.json",
@@ -800,7 +882,140 @@ describe("scale400 admission", () => {
     f.argv[5] = "base/capacity-report.json";
     await rejected(f);
   });
+  it("rejects a correctly pinned 400 as S even with rebound role paths", async () => {
+    const f = fixture();
+    Object.assign(f.baseline, series("control"));
+    Object.assign(f.control, series());
+    await rejected(f);
+  });
+  it("keeps the diagnostic output outside both artifact trees", async () => {
+    for (const path of ["base/fresh", "ctrl/reference/fresh", "other/../base/fresh"]) {
+      const f = fixture();
+      f.argv[7] = path;
+      await rejected(f);
+    }
+    const f = fixture();
+    f.argv[7] = "link/fresh";
+    f.canonical.mockImplementation(async (path) => path.replace(/link$/, "base"));
+    await rejected(f);
+  });
+  it("checks stable A fields across the two complete series", async () => {
+    for (const node of ["v25", ""]) {
+      const f = fixture();
+      for (const report of [f.control.summary, ...f.control.reports, f.control.on, f.control.off])
+        report.host.node = node;
+      await rejected(f);
+    }
+  });
+  function counts(
+    arm: ReturnType<typeof referenceReport>["arms"]["isolated"],
+    cold: number,
+    warm = 720,
+  ) {
+    const connector = arm.workloads.connector;
+    const change = cold + warm - connector.calls;
+    arm.samples.total += change;
+    arm.samples.ok += change;
+    arm.samples.cold = cold;
+    connector.calls = cold + warm;
+    connector.warm.count = warm;
+    connector.cold.count = cold;
+  }
+  it.each(["baseline", "control"] as const)(
+    "bounds aggregate cold successes for %s",
+    async (role) => {
+      const f = fixture();
+      const arm = present(f[role].reports[0]).arms.isolated;
+      counts(arm, 199);
+      await rejected(f);
+      counts(arm, 200);
+      await f.run();
+      arm.samples.cold = 199;
+      await rejected(f);
+      counts(arm, 200, 0);
+      await rejected(f);
+      counts(arm, 0, 0);
+      await rejected(f);
+    },
+  );
+  it("checks one and two floor tags without assuming a window split", async () => {
+    const f = fixture();
+    const report = present(f.baseline.reports[1]);
+    const misses = present(f.baseline.mix.steps[1]).misses;
+    for (const phase of ["steady", "burst"] as const) {
+      Object.assign(present(present(report.windows)[phase].find((b) => b.id === "cold-p99")), {
+        value: null,
+        status: "MISS",
+        nullPolicy: "cold-sample-floor",
+      });
+      misses.push(`cold-p99 (${phase})`);
+      counts(report.arms.isolated, phase === "steady" ? 100 : 199);
+      await rejected(f);
+      counts(report.arms.isolated, phase === "steady" ? 101 : 198);
+      await f.run();
+    }
+  });
+  it("keeps signed model overhead and applies saturation only to the fairness model basis", async () => {
+    const f = fixture();
+    present(f.baseline.reports[0]).arms.control.model.firstDelta.p95 = 201;
+    const report = f.control.off;
+    report.arms.isolated.model.firstDelta.p95 = 190;
+    report.arms.isolated.model.deltasPerSecond.mean = 21;
+    present(report.budgets.find((r) => r.id === "model-first-delta")).value = -10;
+    present(report.budgets.find((r) => r.id === "model-throughput")).value = -0.05;
+    await f.run();
+  });
+  it.each(["on", "off"] as const)(
+    "derives %s model saturation and genuine isolated misses",
+    async (cap) => {
+      for (const role of ["baseline", "control"] as const) {
+        const f = fixture();
+        const report = f[role][cap];
+        const { control, isolated } = report.arms;
+        control.model.firstDelta.p95 = 201;
+        isolated.model.firstDelta.p95 = 201;
+        await rejected(f);
+        control.model.firstDelta.p95 = 200;
+        isolated.model.firstDelta.p95 = 211;
+        await rejected(f);
+        Object.assign(present(report.budgets.find((r) => r.id === "model-first-delta")), {
+          value: 11,
+          status: "MISS",
+        });
+        await f.run();
+        isolated.model.deltasPerSecond.mean = 18;
+        await rejected(f);
+        Object.assign(present(report.budgets.find((r) => r.id === "model-throughput")), {
+          value: 0.1,
+          status: "MISS",
+        });
+        await f.run();
+      }
+    },
+  );
   const invalid: Record<string, (s: ReturnType<typeof series>) => unknown> = {
+    "missing cold percentile": (s) =>
+      Object.assign(present(s.reports[0]).arms.control.workloads.connector.cold, { p95: null }),
+    "missing warm percentile": (s) =>
+      Object.assign(present(s.reports[0]).arms.isolated.workloads.connector.warm, { p99: null }),
+    "control cold": (s) => counts(present(s.reports[0]).arms.control, 1),
+    "control warm": (s) => counts(present(s.reports[0]).arms.control, 688, 1),
+    "fractional cold": (s) =>
+      (present(s.reports[0]).arms.isolated.workloads.connector.cold.count -= 0.5),
+    "missing warm": (s) =>
+      Reflect.deleteProperty(present(s.reports[0]).arms.control.workloads.connector, "warm"),
+    "cold failures": (s) => {
+      const arm = present(s.reports[0]).arms.isolated;
+      arm.workloads.connector.failures++;
+      arm.samples.failed++;
+      arm.samples.ok--;
+    },
+    "missing model p95": (s) => Reflect.deleteProperty(s.on.arms.control.model.firstDelta, "p95"),
+    "missing rate": (s) =>
+      Reflect.deleteProperty(s.off.arms.isolated.model.deltasPerSecond, "mean"),
+    "zero rate": (s) => (s.off.arms.control.model.deltasPerSecond.mean = 0),
+    "wrong basis": (s) =>
+      Object.assign(s.off.arms.control, { modelWindows: { preHeavy: s.off.arms.control.model } }),
     kind: (s) => (s.summary.kind = "scale400"),
     skipped: (s) => (s.summary.status = "skipped"),
     class: (s) => (s.summary.host.referenceClass = false),
@@ -928,7 +1143,7 @@ describe("scale400 admission", () => {
       true;
     await f.run();
     step.misses.push("warm-p95 (steady)");
-    f.remote.mockClear();
+
     await rejected(f);
   });
 });
