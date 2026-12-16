@@ -41,7 +41,9 @@ export const rowFields = Object.freeze([
   "request",
   "slot",
   "previous",
-  "immediate",
+  "admitSeq",
+  "endSeq",
+  "endTurnUs",
   "admitUs",
   "firstUs",
   "endUs",
@@ -126,6 +128,81 @@ function sameBlock(item, row) {
   return Object.keys(item).every((k) => item[k] === row[k]);
 }
 
+// The measured worker must call finish at iterator EOF. start must initiate its request
+// synchronously. No callback or await intervenes between observing EOF and stamping admission.
+// The replay checks ordering and the clock bracket, not OS preemption or dishonest producers.
+export function createPhaseClock(phase, nowUs, start) {
+  requireProof(phase === "warmup" || phase === "measured", "unknown phase");
+  const count = phase === "warmup" ? 64 : 192;
+  let request = 0;
+  let sequence = 0;
+  function admit(slot, previous) {
+    return start({
+      phase,
+      request: request++,
+      slot,
+      previous,
+      admitSeq: sequence++,
+      admitUs: nowUs(),
+    });
+  }
+  return Object.freeze({
+    begin(slot) {
+      return admit(slot, null);
+    },
+    finish(row) {
+      row.endUs = nowUs();
+      row.endSeq = sequence++;
+      try {
+        if (request < count) return admit(row.slot, row.request);
+      } finally {
+        row.endTurnUs = nowUs();
+      }
+    },
+  });
+}
+
+// A phase has a full initial fan-out, alternating EOF/admission pairs, and a final drain.
+// Sequence numbers break ties on a microsecond clock.
+function verifyTurns(window, concurrency, lowerBound) {
+  const events = new Array(2 * window.length);
+  const drain = 2 * window.length - concurrency;
+  for (const row of window) {
+    const { request, admitSeq, endSeq, endTurnUs, endUs } = row;
+    const expected = request < concurrency ? request : 2 * request - concurrency + 1;
+    requireProof(
+      admitSeq === expected &&
+        Number.isInteger(endSeq) &&
+        endSeq > admitSeq &&
+        endSeq < 2 * window.length &&
+        Number.isSafeInteger(endTurnUs) &&
+        endTurnUs >= endUs,
+      "invalid event stamp",
+    );
+    if (endSeq < drain) {
+      const next = window[(endSeq + concurrency) / 2];
+      requireProof(
+        next?.previous === request && next.slot === row.slot && next.admitUs <= endTurnUs,
+        "missing synchronous replacement",
+      );
+    }
+    events[admitSeq] = row.admitUs;
+    events[endSeq] = endUs;
+  }
+  for (const time of events) {
+    requireProof(time >= lowerBound, "noncontiguous or backwards events");
+    lowerBound = time;
+  }
+  for (const row of window) {
+    const next = row.endSeq + (row.endSeq < drain ? 2 : 1);
+    requireProof(
+      next === events.length || row.endTurnUs <= events[next],
+      "overlapping completion turns",
+    );
+  }
+  return Math.max(...window.map((row) => row.endTurnUs));
+}
+
 export function validateBlock(item, rows, close) {
   requireProof(
     rows.length === 256 &&
@@ -146,16 +223,16 @@ export function validateBlock(item, rows, close) {
   const first = [];
   const eof = [];
   const gapsUs = [];
-  let phaseEnd = 0;
+  let lowerBound = 0;
   let rate;
   for (const [phase, window] of [
     ["warmup", rows.slice(0, 64)],
     ["measured", rows.slice(64)],
   ]) {
     const slots = new Map();
-    let lastAdmission = phaseEnd;
+    let phaseEnd = 0;
     let firstEnd = Infinity;
-    let lastReplacementEnd = -1;
+
     for (const [request, row] of window.entries()) {
       const { slot, admitUs, firstUs, endUs } = row;
       requireProof(
@@ -179,31 +256,25 @@ export function validateBlock(item, rows, close) {
       );
       requireProof(
         [admitUs, firstUs, endUs].every(Number.isSafeInteger) &&
-          lastAdmission <= admitUs &&
           admitUs <= firstUs &&
           firstUs <= endUs &&
           admitUs < endUs,
         "invalid timing",
       );
       const previous = slots.get(slot);
-      requireProof(
-        row.previous === (previous?.request ?? null) && row.immediate === true,
-        "missing replacement proof",
-      );
+      requireProof(row.previous === (previous?.request ?? null), "missing replacement proof");
       if (!previous) {
         requireProof(request < item.concurrency && admitUs < firstEnd, "missing overlap");
       } else {
         requireProof(
-          request >= item.concurrency &&
-            previous.endUs <= admitUs &&
-            previous.endUs >= lastReplacementEnd,
+          request >= item.concurrency && previous.endUs <= admitUs,
           "wrong replacement order",
         );
-        lastReplacementEnd = previous.endUs;
+
         gapsUs.push(admitUs - previous.endUs);
       }
       slots.set(slot, row);
-      lastAdmission = admitUs;
+
       firstEnd = Math.min(firstEnd, endUs);
       phaseEnd = Math.max(phaseEnd, endUs);
       if (phase === "measured") {
@@ -211,10 +282,7 @@ export function validateBlock(item, rows, close) {
         eof.push(endUs - admitUs);
       }
     }
-    requireProof(
-      [...slots.values()].every((row) => row.endUs >= lastReplacementEnd),
-      "idle slot",
-    );
+    lowerBound = verifyTurns(window, item.concurrency, lowerBound);
     if (phase === "measured")
       rate = (deltas * window.length * 1e6) / (phaseEnd - window[0].admitUs);
   }
@@ -387,30 +455,40 @@ function analyze(dir, expected) {
   });
   const valid = blocks.filter(Boolean).length;
   complete &&= valid === 162;
+  const parityFailures = [];
   for (const provider of providers) {
     const parity = new Set(
       blocks.flatMap((block, i) =>
         block && schedule[i].provider === provider ? [JSON.stringify(block.parity)] : [],
       ),
     );
+    if (parity.size > 1) {
+      complete = false;
+      parityFailures.push(provider);
+    }
     for (const concurrency of [1, 8, 32]) {
       const arms = {};
       for (const arm of "ABC") {
         const key = { provider, concurrency, arm };
         const group = blocks.filter((block, i) => block && sameBlock(key, schedule[i]));
-        const valid = group.length === 6 && parity.size === 1;
+        const parityMismatch = group.some((block) => !sameBlock(group[0].parity, block.parity));
+        const valid = group.length === 6 && !parityMismatch;
         cells.push({
           ...key,
           valid,
           covered: group.length,
-          parityMismatch: parity.size > 1,
+          parityMismatch,
           ...(valid ? summarize(group) : {}),
         });
         if (valid) arms[arm] = group;
         else complete = false;
       }
       for (const [reference, candidate] of ["AB", "BC"]) {
-        const valid = Boolean(arms[reference] && arms[candidate]);
+        const valid = Boolean(
+          arms[reference] &&
+            arms[candidate] &&
+            sameBlock(arms[reference][0].parity, arms[candidate][0].parity),
+        );
         comparisons.push({
           provider,
           concurrency,
@@ -429,6 +507,7 @@ function analyze(dir, expected) {
     indexHash: sha256(raw),
     stopReason: index.stopReason,
     invalid,
+    parityFailures,
     measured: valid * 192,
     warmups: valid * 64,
     cells,

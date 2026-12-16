@@ -5,7 +5,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { compare, createRecorder, replay, schedule, validateBlock } from "./results.mjs";
+import {
+  compare,
+  createPhaseClock,
+  createRecorder,
+  replay,
+  schedule,
+  validateBlock,
+} from "./results.mjs";
 
 const identity = {
   runId: "123",
@@ -15,33 +22,44 @@ const identity = {
   inputs: { build: "b".repeat(64) },
 };
 
-function samples(item, duration = 19000) {
-  return ["warmup", "measured"].flatMap((phase, i) =>
-    Array.from({ length: i ? 192 : 64 }, (_, request) => {
-      const admitUs =
-        ((64 * i + request - (request % item.concurrency)) / item.concurrency) * duration;
-      return {
-        ...item,
-        phase,
-        request,
-        slot: request % item.concurrency,
-        previous: request < item.concurrency ? null : request - item.concurrency,
-        immediate: true,
-        admitUs,
-        firstUs: admitUs + 5,
-        endUs: admitUs + duration,
-        deltas: 2,
-        payloadHash: "a".repeat(64),
-        eventHash: "b".repeat(64),
-        usageHash: "c".repeat(64),
-        role: "assistant",
-        attempts: 1,
-        terminal: true,
-        closed: true,
-        outcome: "ok",
-      };
-    }),
-  );
+function samples(item, duration = 19000, gap = 0) {
+  let time = 0;
+  return ["warmup", "measured"].flatMap((phase) => {
+    const rows = [];
+    const clock = createPhaseClock(
+      phase,
+      () => {
+        const stamp = time;
+        time += gap;
+        return stamp;
+      },
+      (stamp) => {
+        rows.push({
+          ...item,
+          ...stamp,
+          firstUs: stamp.admitUs + 5,
+          deltas: 2,
+          payloadHash: "a".repeat(64),
+          eventHash: "b".repeat(64),
+          usageHash: "c".repeat(64),
+          role: "assistant",
+          attempts: 1,
+          terminal: true,
+          closed: true,
+          outcome: "ok",
+        });
+      },
+    );
+    for (let slot = 0; slot < item.concurrency; slot++) {
+      time += slot ? gap : 0;
+      clock.begin(slot);
+    }
+    for (const row of rows) {
+      time = row.admitUs + duration;
+      clock.finish(row);
+    }
+    return rows;
+  });
 }
 
 function close(item) {
@@ -95,15 +113,19 @@ test("require exact block and phase coverage, proof, overlap and immediate slot 
     assert.throws(verify, JSON.stringify(change));
     rows[0] = first;
   }
-  rows[127].admitUs++;
-  assert.equal(verify().maxGapUs, 1);
-  rows[127].admitUs--;
+  const staggered = samples(item, 19000, 2);
+  assert.equal(validateBlock(item, staggered, close(item)).maxGapUs, 2);
+  staggered[64].endTurnUs = staggered[64].endUs;
+  assert.throws(() => validateBlock(item, staggered, close(item)));
   rows[96].admitUs--;
   assert.throws(verify);
   rows[96].admitUs++;
-  rows[96].immediate = false;
+  rows[96].admitSeq++;
   assert.throws(verify);
-  rows[96].immediate = true;
+  rows[96].admitSeq--;
+  rows.at(-1).endSeq--;
+  assert.throws(verify);
+  rows.at(-1).endSeq++;
   rows[64].endUs = rows[64].firstUs;
   rows[65].admitUs = rows[64].endUs;
   assert.throws(verify);
@@ -194,4 +216,88 @@ test("fresh process accepts a complete matrix exactly at five percent loss", (t)
   );
   assert.equal(child.status, 0);
   assert.equal(JSON.parse(child.stdout).comparisons[0].loss.value, 0.05);
+});
+
+test("drained batches cannot be certified as immediate replenishment", () => {
+  const item = schedule[108];
+  const rows = samples(item);
+  for (const row of rows.slice(64)) {
+    const gap = Math.floor(row.request / 32) * 1000000;
+    for (const key of ["admitUs", "firstUs", "endUs"]) row[key] += gap;
+  }
+  assert.throws(() => validateBlock(item, rows, close(item)));
+});
+
+test("one contradictory block cannot erase unrelated flags from the same provider", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "results-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const recorder = createRecorder(dir, identity);
+  for (const item of schedule) {
+    for (const row of samples(item, item.arm === "B" ? 21000 : 19000)) {
+      if (item === schedule[2]) row.usageHash = "d".repeat(64);
+      recorder.append(row);
+    }
+    recorder.close(close(item));
+  }
+  recorder.finish();
+  const result = replay(dir, identity);
+  assert.equal(result.exitCode, 2);
+  assert.deepEqual(
+    result.comparisons
+      .filter((x) => x.provider === "ark" && x.reference === "A" && x.flagged)
+      .map((x) => x.concurrency),
+    [1, 8, 32],
+  );
+  assert.deepEqual(result.parityFailures, ["ark"]);
+  assert.equal(result.comparisons[1].valid, false);
+});
+
+test("pooled rank 1095 switches at 58 high samples, not 57", () => {
+  const reference = Array.from({ length: 6 }, () => ({
+    first: Array(192).fill(1),
+    eof: Array(192).fill(100),
+    rate: 100,
+  }));
+  const candidate = structuredClone(reference);
+  for (let i = 0; i < 57; i++) candidate[i % 6].first[Math.floor(i / 6)] = 60;
+  assert.equal(compare(reference, candidate).firstUs.value, 0);
+  candidate[3].first[9] = 60;
+  assert.equal(compare(reference, candidate).firstUs.value, 59);
+});
+
+test("seeded interval agrees with expanded paired draws", () => {
+  const reference = Array.from({ length: 6 }, (_, i) => ({
+    first: Array(192).fill(i * 3),
+    eof: Array(192).fill(100),
+    rate: 100 + i * 13,
+  }));
+  const candidate = reference.map((block, i) => ({
+    ...block,
+    first: Array(192).fill(20 - i),
+    rate: 150 - i * i,
+  }));
+  let state = 1519;
+  const latency = [];
+  const loss = [];
+  for (let i = 0; i < 10000; i++) {
+    const indices = [];
+    while (indices.length < 6) {
+      state = (1664525 * state + 1013904223) % 2 ** 32;
+      if (state < 4294967292) indices.push(Math.floor(state / 715827882));
+    }
+    // Each block contributes 192 identical latencies, so p95 must be in the largest block.
+    const rank = (blocks) => Math.max(...indices.map((j) => blocks[j].first[0]));
+    const sum = (blocks) => indices.reduce((n, j) => n + blocks[j].rate, 0);
+    latency.push(rank(candidate) - rank(reference));
+    loss.push(1 - sum(candidate) / sum(reference));
+  }
+  const result = compare(reference, candidate);
+  for (const [values, metric] of [
+    [latency, result.firstUs],
+    [loss, result.loss],
+  ]) {
+    values.sort((a, b) => a - b);
+    assert.ok(Math.abs(metric.interval[0] - values[249]) < 1e-12);
+    assert.ok(Math.abs(metric.interval[1] - values[9749]) < 1e-12);
+  }
 });
