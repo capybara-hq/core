@@ -633,7 +633,11 @@ describe("outside consent with auto mode", () => {
         task_id: task.id,
         revision: 2,
         revoked_at: null,
-        scope: { directories: ["/extra"], taskRevision: task.device_grant_revision },
+        scope: {
+          kinds: ["directory", "outside-sandbox"],
+          directories: ["/extra"],
+          taskRevision: task.device_grant_revision,
+        },
       },
     ]);
     expect(after.consents).toMatchObject([{ revision: 1, revoked_at: null }]);

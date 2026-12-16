@@ -592,6 +592,7 @@ describe("a dial-in device's project outside its fixed workspace", () => {
     deviceId: string,
     first: () => ReturnType<Req>,
     second: () => ReturnType<Req>,
+    beforeRelease?: () => void,
   ) {
     const pending: ReturnType<Req>[] = [];
     try {
@@ -609,6 +610,7 @@ describe("a dial-in device's project outside its fixed workspace", () => {
         const b = second();
         pending.push(b);
         await blockedWriter(writer, b);
+        beforeRelease?.();
       });
       return await Promise.all(pending);
     } finally {
@@ -828,8 +830,10 @@ describe("a dial-in device's project outside its fixed workspace", () => {
         f.deviceId,
         () => send(ownerA),
         () => send(ownerB),
+        () => {
+          for (const lock of locks) expect(lock).toHaveBeenCalledOnce();
+        },
       );
-      for (const lock of locks) expect(lock).toHaveBeenCalledOnce();
     } finally {
       for (const lock of locks) lock.mockRestore();
     }
