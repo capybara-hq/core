@@ -70,6 +70,7 @@ import {
   PermissionContextSubjectChanged,
 } from "./permission-context-types.js";
 import { hostsWithinOuter, PermissionFacts, permissionScopeHash } from "./permission-facts.js";
+import { resolvePublicNetwork } from "./public-network.js";
 import {
   ESCALATION_UNATTENDED_WHY,
   escalationCeilingWhy,
@@ -88,6 +89,20 @@ export type SandboxAuthorityOperation =
   | "list"
   | "scan"
   | "backgroundStart";
+/** A desired wildcard can still cover a narrower installed hostname. Keep the target
+ * separate from the actual intersection shared by admission and recorded context. */
+function installedNetwork(
+  target: PermissionReviewSnapshot["policy"]["network"],
+  outer: AppliedEnvironment["outerNetwork"] | undefined,
+) {
+  if (!outer || outer.kind === "host-environment" || outer.kind === "open-public") return target;
+  const resolved = resolvePublicNetwork(
+    { mode: target.kind === "open-public" ? "open" : "allowlist", hosts: target.hosts },
+    { hosts: outer.kind === "none" ? [] : outer.hosts },
+  );
+  return { kind: "allowlist" as const, hosts: [...resolved.hosts] };
+}
+
 const UNPROVED_ENVIRONMENT =
   "The device's installed environment is not verified yet; it is checked when the device starts";
 /**
@@ -784,7 +799,7 @@ export class SandboxOperationAuthority {
     });
     // admission's hosts, as the recorded context names them: within an instance's applied outer
     // boundary
-    const allowedHosts = hostsWithinOuter(base.allowedHosts, applied?.outerNetwork);
+    const installed = installedNetwork(base.policy.network, applied?.outerNetwork);
     const grantHosts = hostsWithinOuter(base.grantHosts, applied?.outerNetwork);
     captureGrant?.(
       grant
@@ -853,7 +868,7 @@ export class SandboxOperationAuthority {
         : sandbox.boundary === "instance"
           ? instanceRoots(workingRoot)
           : [workingRoot],
-      baseHosts: allowedHosts,
+      baseHosts: installed.hosts,
       ...(base.rules && {
         owner: true,
         privateHosts:
@@ -864,7 +879,7 @@ export class SandboxOperationAuthority {
             : [],
       }),
       ...(base.projectWriteAuthority && { projectWriteAuthority: base.projectWriteAuthority }),
-      network: sandbox.networkMode === "none" ? "none" : policy.network.kind,
+      network: sandbox.networkMode === "none" ? "none" : installed.kind,
       outsideSandboxCeiling: view.outsideSandboxCeiling,
       // the view keeps Full access only while its consent covers the device's ceilings
       fullConsent: view.profile === "full-access",
@@ -876,16 +891,8 @@ export class SandboxOperationAuthority {
       admissionRefusal: withheld?.reason ?? null,
       outerNetwork: applied?.outerNetwork ?? null,
       escalationRefusal,
-      // the host ceiling a per-call grant is checked against, the one rule the candidate builder,
-      // grant issuance and admission read (`policy.network` is its network form: `open-public`
-      // for the kernel's bounds; `hostCeiling` keeps the org's exclusions, `hostRefusal` the text)
-      policy: {
-        ...policy,
-        network:
-          base.hostCeiling.kind === "any"
-            ? { kind: "open-public", hosts: [] }
-            : { kind: "allowlist", hosts: [...base.hostCeiling.hosts] },
-      },
+      // The target is not a grant. A separate ceiling controls per-call additions.
+      policy,
       hostCeiling: base.hostCeiling,
       hostRefusal: base.hostRefusal,
     };
@@ -933,10 +940,14 @@ export class SandboxOperationAuthority {
     runId: string | undefined;
     /** A kernel read of the bound project: its root as the working root it becomes once read. */
     projectUsable?: true;
+    admission?: true;
   }) {
     const { orgId, deviceId } = input;
-    const { policy, sandbox, hostCeiling, hostRefusal, description, owner } =
+    const { policy, sandbox, hostCeiling, hostRefusal, description, owner, declarations } =
       await this.facts.readDevice(orgId, deviceId);
+    // An incapable provider cannot enforce even an empty allowlist. Refuse before consulting
+    // the workspace or installed evidence, while previews retain the unsupported verdict.
+    if (input.admission) baselineRules(declarations, policy.network);
     // Resolve once under the authority locks, even on a run's first command.
     const delegation = owner
       ? await liveDelegation(this.db.db, {
@@ -970,9 +981,6 @@ export class SandboxOperationAuthority {
     // the run's or task's explicit host grants within the per-call ceiling: carried as the exec's
     // grants under any open network too (redundant there, so a later narrowing keeps them working)
     const grantHosts = (grant?.hosts ?? []).filter((host) => hostGrantable(hostCeiling, host));
-    // the device sandbox's allowlist plus those grants; an open or closed network names no hosts
-    const allowedHosts =
-      sandbox.networkMode !== "allowlist" ? [] : [...new Set([...sandbox.hosts, ...grantHosts])];
     return {
       policy,
       description,
@@ -985,7 +993,6 @@ export class SandboxOperationAuthority {
       delegation,
       grant,
       grantHosts,
-      allowedHosts,
       sandbox,
       hostCeiling,
       hostRefusal,
@@ -1137,10 +1144,11 @@ export class SandboxOperationAuthority {
         scope: null,
       });
     const deviceId = root.device_id;
+    // An unsupported context still identifies the selected binding. This marker cannot match
+    // a consent fingerprint and obtaining it never needs the unavailable provider's scope.
     const scopeRevision =
       access === "provider-unavailable"
-        ? (await this.facts.scope(input.orgId, deviceId, root.project_path, root.project_name))
-            .scopeRevision
+        ? permissionScopeHash({ access, deviceId, projectPath: root.project_path })
         : view.scopeRevision;
     if (!scopeRevision) throw new Error("Device permission scope revision is missing");
     const vector = authorityVectorFor(
@@ -1195,7 +1203,7 @@ export class SandboxOperationAuthority {
       deviceId,
     });
     // the hosts admission uses: within an instance's applied outer boundary (B-15)
-    const allowedHosts = hostsWithinOuter(base.allowedHosts, applied?.outerNetwork);
+    const installed = installedNetwork(base.policy.network, applied?.outerNetwork);
     // the verdict admission refuses with (B-16)
     const withheld = withheldScope({
       availability,
@@ -1216,9 +1224,9 @@ export class SandboxOperationAuthority {
     if (effectiveProfile === "full-access" && view.consentScope?.deviceId !== deviceId)
       throw new Error("Full access lost its consent inside one authority read");
     const box = base.sandbox;
-    const kind = box.networkMode === "none" ? "none" : base.policy.network.kind;
+    const kind = box.networkMode === "none" ? "none" : installed.kind;
     const hosts =
-      kind === "allowlist" ? [...new Set(allowedHosts)].sort(permissionCodePointCompare) : [];
+      kind === "allowlist" ? [...new Set(installed.hosts)].sort(permissionCodePointCompare) : [];
     // the same scope admission builds for every profile ({@link operationRulesFor})
     const network =
       kind === "open-public"

@@ -467,3 +467,141 @@ describe("permission reads before an operation", () => {
     );
   });
 });
+
+import { vi } from "vitest";
+import { TransactionHost } from "../../src/infra/database/transaction-host.js";
+import { SandboxOperationAuthority } from "../../src/sandbox/operation-authority.js";
+import { PermissionAuthorityLock } from "../../src/sandbox/permission-authority-lock.js";
+
+describe("provider availability under operation authority", () => {
+  const conversationId = "00000000-0000-4000-8000-000000000001";
+  const deviceId = "00000000-0000-4000-8000-000000000002";
+  const input = { conversationId, orgId: "org", accountId: "creator", runId: "run" };
+  const ctx = { orgId: "org", deviceId, holderConversationId: conversationId, actor: input };
+  const signal = new AbortController().signal;
+
+  function fixture(facts: PermissionFacts) {
+    const tx = new TransactionHost(
+      {
+        transaction: () => ({ execute: (fn: (trx: object) => unknown) => fn({}) }),
+      } as never,
+      {} as never,
+    );
+    const query = {
+      innerJoin: () => query,
+      select: () => query,
+      where: () => query,
+      execute: async () => [{ payload: { content: [{ type: "tool_call", id: "call" }] } }],
+      executeTakeFirst: async () => ({
+        org_id: "org",
+        conversation_id: conversationId,
+        trigger_account_id: "creator",
+        automation_run_id: null,
+        status: "running",
+      }),
+    };
+    const db = { selectFrom: () => query } as unknown as KernelDb;
+    const locks = new PermissionAuthorityLock(db, tx, { shared: async () => {} } as never);
+    const root = {
+      id: conversationId,
+      device_id: deviceId,
+      permission_profile: "approve-for-me",
+      permission_revision: 1,
+      project_name: null,
+      project_path: null,
+      automation_id: null,
+    };
+    const epochs = { platform: 1, org: 1, device: 1, root: 1 };
+    const publication = vi.fn(async () => locks.assertHeld("device", deviceId));
+    const authority = new SandboxOperationAuthority(
+      {} as never,
+      { assertCurrent: publication } as never,
+      db,
+      tx,
+      { readOwnedRoot: async () => root } as never,
+      facts,
+      { forExec: async () => undefined } as never,
+      locks,
+      { readLocked: async () => ({ ...epochs }) } as never,
+      { workingPlace: async () => ({ workingRoot: "/work", projectRoot: null }) } as never,
+    );
+    const applied = vi.spyOn(facts, "readAppliedEnvironmentLocked").mockResolvedValue(null);
+    const context = () =>
+      tx.run(async () => {
+        await locks.acquire(
+          { orgId: "org", deviceId, rootConversationId: conversationId },
+          { kind: "admit" },
+        );
+        return authority.readContextLocked(input, signal);
+      });
+    return { authority, epochs, applied, context, publication };
+  }
+
+  it("keeps the resolved policy separate from grants and records only installed access", async () => {
+    const policy = { mode: "allowlist", hosts: ["*.example.com"] };
+    const f = fixture(permissionReader(instance, policy, {}));
+    const applied = { kind: "allowlist" as const, hosts: ["api.example.com"] };
+    f.applied.mockResolvedValue({
+      revision: "revision",
+      boundary: "instance",
+      provider: "fake",
+      instanceId: "instance",
+      instanceGeneration: "1",
+      roots: { workspace: "/work", skills: "/skills", tmp: "/tmp" },
+      outerNetwork: applied,
+    });
+    const preview = await f.authority.previewCall(ctx, { runId: "run", callId: "call" }, signal);
+    expect(preview.policy.network).toEqual({ kind: "allowlist", hosts: policy.hosts });
+    expect(preview.hostCeiling).toEqual({ kind: "hosts", hosts: [] });
+    expect(preview.baseHosts).toEqual(applied.hosts);
+    expect((await f.authority.resolve(ctx, "exec", signal)).rules).toEqual({
+      writeRoots: "instance",
+      privateHosts: [],
+      publicNetwork: { allowlist: applied.hosts },
+    });
+    expect((await f.context()).scope).toMatchObject({ network: applied, outerNetwork: applied });
+  });
+
+  it("records an unavailable provider without a second scope lookup or any usable authority", async () => {
+    const facts = permissionReader(undefined, undefined, {});
+    const scope = vi.spyOn(facts, "scope");
+    const f = fixture(facts);
+    const first = await f.context();
+    expect(scope).toHaveBeenCalledOnce();
+    expect(first).toMatchObject({
+      deviceId,
+      availability: { state: "unsupported" },
+      scope: null,
+      sandbox: null,
+    });
+    expect(await f.context()).toEqual(first);
+    f.epochs.device++;
+    expect((await f.context()).authorityRevision).not.toEqual(first.authorityRevision);
+    expect(f.applied).not.toHaveBeenCalled();
+    await expect(f.authority.resolve(ctx, "exec", signal)).rejects.toMatchObject({
+      code: "device.unavailable",
+    });
+  });
+
+  it.each([[], ["api.example.com"]].map((hosts) => ({ hosts })))(
+    "refuses incapable provider admission for $hosts before relying on applied evidence",
+    async ({ hosts }) => {
+      const f = fixture(
+        permissionReader({ ...instance, egressAllowlist: false }, { mode: "allowlist", hosts }, {}),
+      );
+      expect(await f.context()).toMatchObject({
+        availability: { state: "unsupported" },
+        scope: null,
+        sandbox: null,
+      });
+      await expect(f.authority.resolve(ctx, "exec", signal)).rejects.toMatchObject({
+        code: "device.provider_no_allowlist",
+      });
+      await expect(
+        f.authority.resolveInvocation(ctx, "exec", { runId: "run", callId: "call" }, signal),
+      ).rejects.toMatchObject({ code: "device.provider_no_allowlist" });
+      expect(f.applied).not.toHaveBeenCalled();
+      expect(f.publication).toHaveBeenCalledTimes(3);
+    },
+  );
+});

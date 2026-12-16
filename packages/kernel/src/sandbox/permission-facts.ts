@@ -110,6 +110,7 @@ export class PermissionFacts {
     const facts = await this.deviceSandboxFacts(orgId, deviceId);
     return {
       policy: facts.policy,
+      declarations: facts.declarations,
       owner: facts.owner,
       sandbox: facts.box,
       hostCeiling: facts.hostCeiling,
@@ -207,6 +208,7 @@ export class PermissionFacts {
     return {
       box,
       policy,
+      declarations,
       availability,
       hostCeiling,
       orgHosts: [...box.hosts],
