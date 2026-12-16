@@ -12,13 +12,12 @@ import {
   NETWORK_ASK_CANCELLED_NOTE,
 } from "../../src/tools/approvals.service.js";
 import {
-  addedToDeviceNote,
   addressEscalationHint,
-  allowedOnceNote,
   clipKept,
   denialHintFor,
   deniedNote,
   deviceAskTerms,
+  historicalPublicNote,
   NETWORK_ASK_CLIPPED_NOTE,
   NETWORK_ASK_KEPT_MAX_BYTES,
   type NetworkAskOffer,
@@ -54,9 +53,9 @@ const unattended = (mode: "fail" | "wait", trial = false): UnattendedRun => ({
 });
 
 describe("note texts (spec §6.6, §8.3)", () => {
-  it("are exactly the spec's for one host", () => {
-    expect(allowedOnceNote(["files.slack.com"])).toBe(
-      "[network] files.slack.com was blocked by this device's network policy. The user allowed it for the rest of this task. Run the command again.",
+  it("distinguish an earlier approval from a denial for one host", () => {
+    expect(historicalPublicNote(["files.slack.com"])).toBe(
+      "[network] The earlier approval for files.slack.com grants no access now. Current public network policy determines access.",
     );
     expect(deniedNote(["files.slack.com"], "not for work")).toBe(
       "[network] files.slack.com was blocked by this device's network policy. The user declined access to files.slack.com. Do not try to reach it another way; continue without it or ask the user. Reason: not for work",
@@ -64,8 +63,8 @@ describe("note texts (spec §6.6, §8.3)", () => {
   });
 
   it("group several hosts on one line", () => {
-    expect(allowedOnceNote(["a.com", "b.com"])).toBe(
-      "[network] a.com, b.com were blocked by this device's network policy. The user allowed them for the rest of this task. Run the command again.",
+    expect(historicalPublicNote(["a.com", "b.com"])).toBe(
+      "[network] The earlier approval for a.com, b.com grants no access now. Current public network policy determines access.",
     );
   });
 });
@@ -406,38 +405,31 @@ describe("settledNetworkNotes", () => {
     expect(settledNetworkNotes(rec({}), 24)).toBeNull();
     const d = rec({}).detail;
     if (d?.kind !== "command") throw new Error("missing command detail");
-    expect(
-      settledNetworkNotes(
-        rec({ status: "approved", detail: { ...d, grantedHosts: ["a.com"], outcome: "once" } }),
-        24,
-      ),
-    ).toEqual([allowedOnceNote(["a.com"]), deniedNote(["b.com"])]);
+    for (const scope of ["once", "always"] as const) {
+      for (const appliesAt of ["next-command", "next-use", "files-reset"] as const) {
+        expect(
+          settledNetworkNotes(
+            rec({
+              status: "approved",
+              scope,
+              detail: { ...d, appliesAt, grantedHosts: ["a.com"], outcome: scope },
+            }),
+            24,
+          ),
+        ).toEqual([
+          "[network] The earlier approval for a.com grants no access now. Current public network policy determines access.",
+          deniedNote(["b.com"]),
+        ]);
+      }
+    }
     expect(
       settledNetworkNotes(
         rec({ status: "approved", detail: { ...d, grantedHosts: ["a.com", "b.com"] } }),
         24,
       ),
-    ).toEqual([allowedOnceNote(["a.com", "b.com"])]);
-    // "add to this device's list": the hosts were added, said when they apply; never run again
-    expect(
-      settledNetworkNotes(
-        rec({
-          status: "approved",
-          scope: "always",
-          detail: { ...d, appliesAt: "files-reset", grantedHosts: ["a.com"], outcome: "always" },
-        }),
-        24,
-      ),
-    ).toEqual([addedToDeviceNote(["a.com"], "files-reset"), deniedNote(["b.com"])]);
-    expect(addedToDeviceNote(["a.com"], "files-reset")).toBe(
-      "[network] a.com was blocked by this device's network policy. The person added a.com to this device's network list; it applies after the files are rebuilt. This command is not run again.",
-    );
-    expect(addedToDeviceNote(["a.com", "b.com"], "next-command")).toBe(
-      "[network] a.com, b.com were blocked by this device's network policy. The person added a.com, b.com to this device's network list; it applies from the next command. This command is not run again.",
-    );
-    expect(addedToDeviceNote(["a.com"], "next-use")).toMatch(
-      /it applies the next time the device is used\. This command is not run again\.$/,
-    );
+    ).toEqual([
+      "[network] The earlier approval for a.com, b.com grants no access now. Current public network policy determines access.",
+    ]);
     expect(settledNetworkNotes(rec({ status: "denied", denyReason: "no" }), 24)).toEqual([
       deniedNote(["a.com", "b.com"], "no"),
     ]);

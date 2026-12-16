@@ -6,19 +6,16 @@ import { fileURLToPath } from "node:url";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { sql } from "kysely";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { EventLog } from "../../src/conversations/event-log.js";
 import type { ConversationEvent } from "../../src/conversations/events.js";
 import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
+import { UNKNOWN_RESULT_TEXT } from "../../src/runtime/context/pairing.js";
 import { ExecutionRevoked } from "../../src/runtime/run-execution.js";
 import { DeviceServices } from "../../src/sandbox/device-services.js";
 import { CommandReviewService } from "../../src/sandbox/review/review.service.js";
-import {
-  addedToDeviceNote,
-  addressLayerNote,
-  deniedNote,
-  onListNote,
-} from "../../src/tools/network-asks.js";
+import { addressLayerNote, deniedNote, onListNote } from "../../src/tools/network-asks.js";
 import { ToolPipeline, type ToolStepContext } from "../../src/tools/pipeline.js";
 import {
   fakeDeviceAccessCalls,
@@ -191,12 +188,13 @@ describe("network asks for extension service calls", () => {
   });
 
   it.each([
-    ["approved", "next-command"],
-    ["approved", "next-use"],
-    ["denied", "next-use"],
+    ["approved", "next-command", 1],
+    ["approved", "next-command", 2],
+    ["approved", "next-use", 1],
+    ["denied", "next-use", 1],
   ] as const)(
-    "recovers a historical %s service result (%s) without a second attempt",
-    async (status, appliesAt) => {
+    "recovers a historical %s service call (%s, %i started) without dispatching again",
+    async (status, appliesAt, attempts) => {
       const pipeline = k.app.get(ToolPipeline) as unknown as {
         networkBlocked: (
           ctx: ToolStepContext,
@@ -252,6 +250,19 @@ describe("network asks for extension service calls", () => {
               }),
             })
             .execute();
+          if (attempts === 2) {
+            // An older worker already started the approved retry and lost its result.
+            const [first] = ofType(await eventsOf(db, s.conversationId), "tool_call_started");
+            if (!first || first.payload.callId !== callId) throw new Error("Missing first attempt");
+            await k.app.get(EventLog).append(s.conversationId, [
+              {
+                type: "tool_call_started",
+                runId: ctx.runId,
+                idemKey: `tool_started:${ctx.runId}:${callId}:2`,
+                payload: first.payload,
+              },
+            ]);
+          }
           throw new ExecutionRevoked();
         });
       try {
@@ -261,7 +272,7 @@ describe("network asks for extension service calls", () => {
         expect(cut).toHaveBeenCalledOnce();
         const events = await eventsOf(db, s.conversationId);
         const started = ofType(events, "tool_call_started");
-        expect(started).toHaveLength(1);
+        expect(started).toHaveLength(attempts);
         const callId = started[0]?.payload.callId;
         expect(await invocations()).toEqual({ keys: 1, counts: [1] });
         expect(await networkAsks()).toMatchObject([
@@ -271,7 +282,27 @@ describe("network asks for extension service calls", () => {
             detail: { attempt: 1, appliesAt, result: { content: original, isError: false } },
           },
         ]);
-        const note = approved ? addedToDeviceNote(hosts, appliesAt) : deniedNote(hosts);
+        const audits = await db
+          .selectFrom("audit_events")
+          .select("detail")
+          .where("action", "=", "tool.called")
+          .where("target", "=", s.conversationId)
+          .execute();
+        if (attempts === 2) {
+          expect(started[1]?.payload).toEqual(started[0]?.payload);
+          expect(await results()).toMatchObject([
+            { callId, toolKey: NAVIGATE, content: UNKNOWN_RESULT_TEXT, isError: true },
+          ]);
+          expect(audits.map((a) => a.detail)).toMatchObject([
+            { callId, toolKey: NAVIGATE, durationMs: null, isError: true },
+          ]);
+          return;
+        }
+        // The fixture interrupted before the first audit. Recovery must not invent a retry.
+        expect(audits).toEqual([]);
+        const note = approved
+          ? "[network] The earlier approval for example.org grants no access now. Current public network policy determines access."
+          : deniedNote(hosts);
         expect(await results()).toMatchObject([
           { callId, toolKey: NAVIGATE, content: `${original}\n\n${note}`, isError: false },
         ]);
