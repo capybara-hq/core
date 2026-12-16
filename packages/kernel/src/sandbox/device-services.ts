@@ -301,7 +301,9 @@ export class DeviceServices {
     const initial = await this.atServiceAdmission(orgId, deviceId, () =>
       this.readReachAdmission(orgId, deviceId),
     );
-    if (initial.ceiling !== "machine") {
+    // A live instance does not prove that an already running service installed its
+    // new public rules. Confirm the baseline before reusing a non-owner service.
+    if (!p.declarations.owner || initial.ceiling !== "machine") {
       if (!p.ensureService)
         throw new DeviceAccessError(
           "capability_missing",

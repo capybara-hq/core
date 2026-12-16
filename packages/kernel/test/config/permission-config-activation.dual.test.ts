@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { DeviceProvider } from "@capybara-hq/plugin-sdk";
 import { DEFAULT_SANDBOX_ROOTS, deviceExecTag } from "@capybara-hq/plugin-sdk";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
@@ -11,42 +11,72 @@ import { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { OutboxDispatcher } from "../../src/infra/outbox/outbox.dispatcher.js";
+import { OutboxService } from "../../src/infra/outbox/outbox.service.js";
 import { createLogger } from "../../src/log.js";
 import { SandboxOperationAuthority } from "../../src/sandbox/operation-authority.js";
 import { PermissionCeilingWrites } from "../../src/sandbox/permission-ceiling-writes.js";
 import {
   PermissionConfigPublication,
+  parsePermissionConfigProjection,
   permissionConfigFingerprint,
   permissionConfigProjection,
 } from "../../src/sandbox/permission-config-publication.js";
 import { PermissionFacts } from "../../src/sandbox/permission-facts.js";
 import { DeviceProviders } from "../../src/sandbox/providers.js";
+import { SandboxService } from "../../src/sandbox/sandbox.service.js";
+import type { NetworkApplyJob } from "../../src/sandbox/service-network-jobs.js";
 import { seedCloudInstance } from "../helpers/installed-evidence.js";
-import { startKernel, type TestKernel } from "../helpers/runs.js";
+import {
+  buildKernel,
+  prepareRlsTestConfig,
+  startKernel,
+  type TestKernel,
+} from "../helpers/runs.js";
+import { authorityCases } from "../migrations/fixtures/device-authority.js";
+import { activeV4, conversions } from "../migrations/fixtures/device-public-network.js";
+import { migrateThrough } from "../migrations/migrate-through.js";
 
 let pgc: TestContainer, rd: TestContainer, a: TestKernel, b: TestKernel, db: KernelDb;
 const log = createLogger("error", { write: () => {} });
-const cfg = (mode: "allowed" | "off", hosts = ["a.example"]) =>
+const cfg = (hosts = ["a.example"]) =>
   KernelConfigSchema.parse({
-    db: { url: pgc.url },
+    db: { url: pgc.url, rls: "enforce" },
     redis: { url: rd.url },
     masterKey: Buffer.alloc(32, 4).toString("base64"),
     roles: ["api"],
     http: { port: 0 },
     log: { level: "error" },
     marketplaces: { official: { enabled: false } },
-    devices: { outsideSandbox: mode },
-    sandbox: { limits: { egress: "allowlist", allowHosts: hosts } },
+    devices: { network: { mode: "allowlist", hosts } },
   });
 const pub = (replica: TestKernel) => replica.app.get(PermissionConfigPublication);
-const hashA = () => permissionConfigFingerprint(cfg("allowed"));
-const hashB = () => permissionConfigFingerprint(cfg("off", ["b.example"]));
+const hashA = () => permissionConfigFingerprint(cfg());
+const hashB = () => permissionConfigFingerprint(cfg(["b.example"]));
 const activation = () => ({
   activation: { expectedActiveHash: hashA() },
   startup: { signal: new AbortController().signal, remainingMs: () => 30_000 },
 });
 const state = () =>
   asPlatform("read the deployment-wide activation test snapshot", async () => ({
+    stage: await db.selectFrom("permission_config_stage").selectAll().execute(),
+    pg: await db
+      .selectFrom("deployment_settings")
+      .selectAll()
+      .where("key", "in", [
+        "devicesNetwork",
+        "devicesAllowedProfiles",
+        "devicesOutsideSandbox",
+        "devicesProjectReach",
+      ])
+      .orderBy("key")
+      .execute(),
+    orgs: await db.selectFrom("orgs").select(["id", "settings"]).orderBy("id").execute(),
+    audit: await db
+      .selectFrom("audit_events")
+      .selectAll()
+      .where("action", "=", "device.network_published")
+      .orderBy("id")
+      .execute(),
     publication: await db.selectFrom("permission_config_publication").selectAll().execute(),
     epochs: await db
       .selectFrom("permission_authority_epochs")
@@ -76,30 +106,476 @@ function gate() {
 }
 beforeAll(async () => {
   [pgc, rd] = await Promise.all([startTestPostgres(), startTestRedis()]);
-  a = await startKernel(cfg("allowed"), { env: {}, logger: log });
-  b = await startKernel(cfg("off", ["b.example"]), { env: {}, logger: log });
+  await migrateFixture();
+  a = await startKernel(cfg(), { env: {}, logger: log });
+  b = await startKernel(cfg(["b.example"]), { env: {}, logger: log });
   db = a.app.get(KernelDb);
   // Drop only the after-commit delivery hint; durable rows and admission gates remain real.
   for (const replica of [a, b])
     vi.spyOn(replica.app.get(OutboxDispatcher), "dispatchOwn").mockResolvedValue();
 });
 beforeEach(async () => {
-  await asPlatform("clear operation fixture rows across the test organizations", async () => {
-    await db.deleteFrom("sandbox_operation_intents").execute();
-    await db.deleteFrom("outbox").where("job_name", "=", "sandbox-operation-revoke").execute();
-  });
-  await db.deleteFrom("permission_config_publication").execute();
-  await db.deleteFrom("deployment_settings").where("key", "=", "devicesOutsideSandbox").execute();
-  await pub(a).initialize();
-  await a.app
-    .get(KernelConfigService)
-    .apply(cfg("allowed"), (old, next) => pub(a).publish(old, next));
-  await b.app.get(KernelConfigService).apply(cfg("off", ["b.example"]));
-  await db.deleteFrom("permission_config_publication").execute();
+  await admin.query(`DELETE FROM sandbox_operation_intents; DELETE FROM outbox;
+    DELETE FROM conversation_events; DELETE FROM conversations; DELETE FROM device_instances;
+    DELETE FROM devices; DELETE FROM orgs; DELETE FROM accounts WHERE id='a';
+    DELETE FROM permission_config_stage; DELETE FROM permission_config_publication;
+    DELETE FROM permission_authority_epochs;
+    DELETE FROM deployment_settings WHERE key IN ('devicesNetwork','devicesAllowedProfiles','devicesOutsideSandbox','devicesProjectReach')`);
+  // Restore only this replica's source. Each test starts with no publication or authority.
+  await a.app.get(KernelConfigService).apply(cfg(), async () => {});
 });
 afterAll(async () => {
+  await admin?.end();
   await Promise.all([a?.close(), b?.close()]);
   await Promise.all([pgc?.stop(), rd?.stop()]);
+});
+
+let admin: pg.Client;
+const legacy = conversions[1];
+const digest = (bytes: string) => createHash("sha256").update(bytes).digest("hex");
+async function migrateFixture() {
+  await migrateThrough(pgc.url, "0285");
+  admin = new pg.Client({ connectionString: pgc.url });
+  await admin.connect();
+  await admin.query("SET search_path TO capybara,public; SET capybara.scope='platform'");
+  await admin.query(
+    "INSERT INTO permission_config_publication(id,projection,fingerprint) VALUES ('platform',$1,$2)",
+    [legacy.input, legacy.v3.hash],
+  );
+  await admin.query(`INSERT INTO deployment_settings(key,value) VALUES ('devicesNetwork','{"default":"open"}'),
+    ('devicesAllowedProfiles','{"value":["request-approval","full-access"]}');
+    INSERT INTO orgs(id,slug,name,settings) VALUES ('other','other','Other','{"allowedProfiles":["request-approval","full-access"]}');
+    INSERT INTO accounts(id,display_name) VALUES ('a','Alice');
+    INSERT INTO devices(id,org_id,owner_kind,owner_account_id,network_hosts) VALUES ('d','other','personal','a','["legacy.example"]');
+    INSERT INTO device_instances(org_id,device_id,provider,status) VALUES ('other','d','device-docker','suspended');
+    INSERT INTO conversations(id,org_id,account_id,kind,external,device_id,permission_profile,permission_consent)
+    VALUES ('c','other','a','external','{}','d','full-access','{"deviceId":"d","scopeRevision":"legacy"}')`);
+  // The split-role fixture takes ownership of the existing schema and applies the remaining SQL.
+  const runtime = await prepareRlsTestConfig(cfg());
+  expect(runtime.db.rls).toBe("enforce");
+  for (const table of [...tables].reverse()) {
+    // Bootstrap owns unrelated settings such as uiTheme across test cases.
+    const filter =
+      table === "deployment_settings"
+        ? "WHERE key IN ('devicesNetwork','devicesAllowedProfiles')"
+        : "";
+    await admin.query(
+      `CREATE TEMP TABLE saved_${table} AS SELECT * FROM ${table} ${filter}; DELETE FROM ${table} ${filter}`,
+    );
+  }
+}
+const tables = [
+  "permission_config_publication",
+  "permission_config_stage",
+  "deployment_settings",
+  "orgs",
+  "accounts",
+  "devices",
+  "device_instances",
+  "conversations",
+];
+async function restoreMigration() {
+  for (const table of tables)
+    await admin.query(`INSERT INTO ${table} SELECT * FROM saved_${table}`);
+  const snapshot = await state();
+  expect(snapshot.stage).toEqual([
+    {
+      id: "platform",
+      previous_hash: legacy.v3.hash,
+      baseline: JSON.parse(legacy.baseline.bytes),
+      baseline_hash: legacy.baseline.hash,
+    },
+  ]);
+  expect(snapshot.pg).toContainEqual(
+    expect.objectContaining({ key: "devicesNetwork", value: { mode: "allowlist", hosts: [] } }),
+  );
+  expect(snapshot.orgs[0]?.settings).toMatchObject({ deviceNetwork: { hosts: [] } });
+  return snapshot;
+}
+const startup = () => ({ startup: activation().startup });
+function candidate(
+  replica: TestKernel,
+  network: { mode?: "open" | "allowlist"; hosts?: string[] } = {},
+  allowedProfiles?: ("request-approval" | "full-access")[],
+) {
+  const config = structuredClone(replica.app.get(KernelConfigService).get());
+  config.devices.network = network;
+  if (allowedProfiles) config.devices.allowedProfiles = allowedProfiles;
+  return new PermissionConfigPublication(
+    replica.app.get(KernelDb),
+    replica.app.get(TransactionHost),
+    new KernelConfigService({ config, env: {} }, log),
+    replica.app.get(PermissionCeilingWrites),
+  );
+}
+async function rejectMissing() {
+  const before = await state();
+  const results = await Promise.allSettled([pub(a).initialize(), pub(b).initialize()]);
+  expect(results.map((r) => r.status)).toEqual(["rejected", "rejected"]);
+  await expect(pub(a).initialize(activation())).rejects.toThrow();
+  await expect(pub(b).assertCurrent()).rejects.toThrow();
+  expect(await state()).toEqual(before);
+}
+it.each(authorityCases)("startup refuses missing publication with %s", async (_name, sql) => {
+  await admin.query(sql);
+  await rejectMissing();
+});
+it("startup refuses missing publication with non-object org settings", async () => {
+  await admin.query(
+    "INSERT INTO orgs(id,slug,name,settings) VALUES ('other','other','Other','[]')",
+  );
+  await rejectMissing();
+});
+it("startup refuses loss of both publication rows after migration", async () => {
+  await restoreMigration();
+  await admin.query(
+    "DELETE FROM permission_config_stage; DELETE FROM permission_config_publication",
+  );
+  expect(
+    await withOrgScope("unrelated", () => db.selectFrom("devices").select("id").execute()),
+  ).toEqual([]);
+  await rejectMissing();
+});
+it("startup serializes two matching fresh replicas without seeding an epoch", async () => {
+  const results = await Promise.all([
+    candidate(a).initialize(startup()),
+    candidate(b).initialize(startup()),
+  ]);
+  expect(results.map((r) => r.outcome).sort()).toEqual(["initialized", "matching"]);
+  expect((await state()).epochs).toEqual([]);
+});
+it.each([
+  "profiles",
+  "absent",
+  "hash",
+  "configured",
+  "previous",
+  "missing active",
+  "changed active",
+])("startup rejects staged tampering: %s", async (kind) => {
+  await restoreMigration();
+  if (kind === "profiles") {
+    const narrow = (bytes: string) => bytes.replace(',"full-access"', "");
+    const old = narrow(conversions[2].v3.bytes),
+      baseline = narrow(conversions[2].baseline.bytes);
+    await admin.query("UPDATE permission_config_publication SET projection=$1,fingerprint=$2", [
+      old,
+      digest(old),
+    ]);
+    await admin.query(
+      "UPDATE permission_config_stage SET previous_hash=$1,baseline=$2,baseline_hash=$3",
+      [digest(old), baseline, digest(baseline)],
+    );
+  }
+  if (kind === "profiles" || kind === "absent")
+    await admin.query(
+      "UPDATE permission_config_stage SET baseline=jsonb_set(baseline,'{allowedProfiles}',$1)",
+      [JSON.stringify(["request-approval", "full-access"])],
+    );
+  if (kind === "configured")
+    await admin.query("UPDATE permission_config_stage SET baseline=$1,baseline_hash=$2", [
+      activeV4.modeOnly.bytes,
+      activeV4.modeOnly.hash,
+    ]);
+  if (kind === "hash")
+    await admin.query("UPDATE permission_config_stage SET baseline_hash=repeat('0',64)");
+  if (kind === "previous")
+    await admin.query("UPDATE permission_config_stage SET previous_hash=repeat('0',64)");
+  if (kind === "missing active") await admin.query("DELETE FROM permission_config_publication");
+  if (kind === "changed active")
+    await admin.query("UPDATE permission_config_publication SET fingerprint=repeat('0',64)");
+  const before = await state();
+  expect(parsePermissionConfigProjection(before.stage[0]?.baseline)).toEqual(
+    before.stage[0]?.baseline,
+  );
+  const effects = vi.spyOn(a.app.get(PermissionCeilingWrites), "publishNetworkLocked");
+  try {
+    await expect(pub(a).initialize(startup())).rejects.toThrow();
+    await expect(pub(a).initialize(activation())).rejects.toThrow();
+    await expect(pub(a).assertCurrent()).rejects.toThrow();
+    expect(effects).not.toHaveBeenCalled();
+    expect(await state()).toEqual(before);
+  } finally {
+    effects.mockRestore();
+  }
+});
+it("startup closes admission and hot publication even with a matching v4 while staged", async () => {
+  await restoreMigration();
+  await admin.query("UPDATE permission_config_publication SET projection=$1, fingerprint=$2", [
+    legacy.baseline.bytes,
+    legacy.baseline.hash,
+  ]);
+  const p = candidate(a);
+  const before = await state();
+  await expect(p.assertCurrent()).rejects.toThrow();
+  const config = cfg();
+  config.devices.network = {};
+  await expect(p.publish(config, config)).rejects.toThrow();
+  expect(await state()).toEqual(before);
+});
+it("startup rejects a corrupt matching v4 on admission and reload", async () => {
+  await pub(a).initialize();
+  await admin.query("UPDATE permission_config_publication SET projection=$1", [
+    legacy.baseline.bytes,
+  ]);
+  const before = await state();
+  await expect(pub(a).assertCurrent()).rejects.toThrow();
+  await expect(pub(a).initialize(activation())).rejects.toThrow();
+  await expect(pub(a).publish(cfg(), cfg())).rejects.toThrow();
+  expect(await state()).toEqual(before);
+});
+it("startup rolls back conversion after CAS on outbox failure", async () => {
+  const before = await restoreMigration();
+  const outbox = a.app.get(OutboxService),
+    add = outbox.add.bind(outbox);
+  let sawBaseline = false;
+  const spy = vi.spyOn(outbox, "add").mockImplementation(async (job) => {
+    if (job.name === "sandbox-network-apply") {
+      expect(
+        (
+          await db
+            .selectFrom("permission_config_publication")
+            .select("fingerprint")
+            .executeTakeFirstOrThrow()
+        ).fingerprint,
+      ).toBe(legacy.baseline.hash);
+      sawBaseline = true;
+      throw new Error("conversion outbox fault");
+    }
+    return add(job);
+  });
+  try {
+    await expect(candidate(a).initialize(startup())).rejects.toMatchObject({
+      outcome: "rolled-back",
+    });
+    expect(sawBaseline).toBe(true);
+    expect(await state()).toEqual(before);
+    await expect(candidate(b).assertCurrent()).rejects.toThrow();
+  } finally {
+    spy.mockRestore();
+  }
+  expect((await candidate(b).initialize(startup())).outcome).toBe("matching");
+});
+function checkConversion(
+  before: Awaited<ReturnType<typeof state>>,
+  after: Awaited<ReturnType<typeof state>>,
+) {
+  expect(after.stage).toEqual([]);
+  expect(after.publication[0]?.fingerprint).toBe(legacy.baseline.hash);
+  expect(after.pg).toEqual(before.pg);
+  expect(after.orgs).toEqual(before.orgs);
+  expect(after.roots).toMatchObject([
+    { permission_consent: null, permission_profile: "request-approval" },
+  ]);
+  expect(after.epochs.find((row) => row.kind === "platform")?.revision).toBe(1);
+  expect(after.audit.length).toBe(before.audit.length + 1);
+  expect(after.outbox.filter((job) => job.job_name === "sandbox-network-apply")).toHaveLength(1);
+}
+it("startup races two replicas on committed migration and rejects a legacy expected hash", async () => {
+  const before = await restoreMigration();
+  const local = candidate(a, { mode: "open" });
+  const [mismatch, match] = await Promise.all([
+    local.initialize(startup()),
+    candidate(b).initialize(startup()),
+  ]);
+  expect(mismatch).toEqual({
+    outcome: "mismatch",
+    activeHash: legacy.baseline.hash,
+    candidateHash: activeV4.modeOnly.hash,
+  });
+  expect(match.outcome).toBe("matching");
+  const after = await state();
+  checkConversion(before, after);
+  await expect(local.assertCurrent()).rejects.toThrow();
+  await expect(
+    local.initialize({ activation: { expectedActiveHash: legacy.v3.hash } }),
+  ).rejects.toThrow(/active=/);
+  expect(await state()).toEqual(after);
+  await candidate(b).assertCurrent();
+});
+it("startup commits configured profiles before rejecting a different candidate", async () => {
+  const before = await restoreMigration();
+  const { v3, baseline } = conversions[2];
+  await admin.query("UPDATE permission_config_publication SET projection=$1,fingerprint=$2", [
+    v3.bytes,
+    v3.hash,
+  ]);
+  await admin.query(
+    "UPDATE permission_config_stage SET previous_hash=$1,baseline=$2,baseline_hash=$3",
+    [v3.hash, baseline.bytes, baseline.hash],
+  );
+  await expect(
+    pub(a).initialize({ ...startup(), activation: { expectedActiveHash: v3.hash } }),
+  ).rejects.toThrow(/active=/);
+  const committed = await state();
+  expect(committed.publication[0]?.fingerprint).toBe(baseline.hash);
+  expect(committed.stage).toEqual([]);
+  expect(committed.pg).toEqual(before.pg);
+  expect((await candidate(b, {}, ["request-approval", "full-access"]).initialize()).outcome).toBe(
+    "matching",
+  );
+  expect(await state()).toEqual(committed);
+});
+it.each(["lost commit acknowledgement", "before candidate"])(
+  "startup retries only forward after %s",
+  async (phase) => {
+    const before = await restoreMigration();
+    const abort = new AbortController();
+    const original = pg.Client.prototype.query;
+    const spy = vi.spyOn(pg.Client.prototype, "query").mockImplementation(function (
+      this: pg.Client,
+      ...args: unknown[]
+    ) {
+      const result = Reflect.apply(original, this, args);
+      if (phase === "lost commit acknowledgement" && args[0] === "commit")
+        return (result as Promise<unknown>).then((value) => {
+          abort.abort();
+          return value;
+        });
+      return result;
+    } as typeof original);
+    const ceilings = a.app.get(PermissionCeilingWrites),
+      lock = ceilings.lock.bind(ceilings);
+    let locks = 0;
+    const fault = vi.spyOn(ceilings, "lock").mockImplementation(async (...args) => {
+      await lock(...args);
+      if (phase === "before candidate" && ++locks === 2) throw new Error("between commits");
+    });
+    try {
+      const result = candidate(a, { mode: "open" }).initialize({
+        startup: { signal: abort.signal, remainingMs: () => 30000 },
+        activation: { expectedActiveHash: legacy.baseline.hash },
+      });
+      if (phase === "before candidate") {
+        await expect(result).rejects.toMatchObject({ outcome: "rolled-back" });
+        expect(locks).toBe(2);
+      } else await expect(result).rejects.toMatchObject({ outcome: "uncertain" });
+    } finally {
+      spy.mockRestore();
+      fault.mockRestore();
+    }
+    const committed = await state();
+    checkConversion(before, committed);
+    expect((await candidate(b).initialize(startup())).outcome).toBe("matching");
+    expect(await state()).toEqual(committed);
+  },
+);
+it("startup allows only one of two different activations and replays its target", async () => {
+  await candidate(a).initialize();
+  const options = { ...startup(), activation: { expectedActiveHash: legacy.baseline.hash } };
+  const results = await Promise.allSettled([
+    pub(a).initialize(options),
+    pub(b).initialize(options),
+  ]);
+  expect(results.map((r) => r.status).sort()).toEqual(["fulfilled", "rejected"]);
+  const after = await state();
+  const winner = results[0]?.status === "fulfilled" ? a : b;
+  const loser = winner === a ? b : a;
+  expect((await pub(winner).initialize(options)).outcome).toBe("already-active");
+  await expect(pub(loser).assertCurrent()).rejects.toThrow();
+  expect(await state()).toEqual(after);
+});
+
+it("startup delivers migration work and replays a lost acknowledgement on a restarted replica", async () => {
+  const before = await restoreMigration();
+  const config = cfg();
+  config.devices.network = {};
+  const stat = vi.fn(async () => {});
+  await admin.query(`UPDATE devices SET provider='@activation-replay';
+    UPDATE device_instances SET provider='@activation-replay',status='running',handle='{"id":"h"}',created_at=now()`);
+  const boot = async () => {
+    const kernel = await buildKernel(config, { env: {}, logger: log });
+    vi.spyOn(kernel.app.get(OutboxDispatcher), "dispatchOwn").mockResolvedValue();
+    await kernel.start();
+    kernel.app.get(DeviceProviders).register({
+      plugin: "@activation-replay",
+      version: "1",
+      impl: {
+        declarations: {
+          owner: false,
+          privateHosts: false,
+          outsideSandbox: false,
+          hostServices: false,
+          egressAllowlist: true,
+        },
+        stat,
+      } as unknown as DeviceProvider,
+    });
+    return kernel;
+  };
+  const installed = () =>
+    withOrgScope("other", () =>
+      db
+        .selectFrom("device_instances")
+        .select(["generation", "instance_limits", "status"])
+        .where("device_id", "=", "d")
+        .executeTakeFirstOrThrow(),
+    );
+  const deliver = (kernel: TestKernel, job: NetworkApplyJob) =>
+    withOrgScope(job.orgId, () => kernel.app.get(SandboxService).reconcileNetwork(job));
+  const first = await boot();
+  const job: NetworkApplyJob = { orgId: "other", deviceId: "d", level: "platform", epoch: 1 };
+  try {
+    const after = await state();
+    checkConversion(before, after);
+    expect(after.outbox.find((j) => j.job_name === "sandbox-network-apply")?.data).toEqual(job);
+    await deliver(first, job);
+    expect(stat).toHaveBeenCalledTimes(1);
+    expect((await installed()).instance_limits).toMatchObject({
+      network: { kind: "allowlist", hosts: [] },
+    });
+  } finally {
+    await first.close();
+  }
+  const stable = await installed();
+  const committed = await state();
+  const restart = await boot();
+  try {
+    await deliver(restart, job);
+    expect(await installed()).toEqual(stable);
+    expect(stat).toHaveBeenCalledTimes(1);
+    expect(await state()).toEqual(committed);
+  } finally {
+    await restart.close();
+  }
+});
+
+it("startup reload compares the verified old publication against locked PG and org choices", async () => {
+  const before = await restoreMigration();
+  await candidate(a).initialize();
+  const current = cfg();
+  current.devices.network = {};
+  const service = new KernelConfigService({ config: current, env: {} }, log);
+  const changed = vi.fn();
+  service.onChange(changed);
+  const next = cfg(["a.example"]);
+  const reload = (raw: unknown) =>
+    service.apply(raw, (old, updated) => pub(a).publish(old, updated));
+  // The singleton on A already contains a.example. The durable baseline still delegates both leaves.
+  await admin.query(`INSERT INTO orgs(id,slug,name) VALUES ('new','new','New')`);
+  const spy = vi.spyOn(a.app.get(PermissionCeilingWrites), "publishNetworkLocked");
+  try {
+    await reload(next);
+    const policies = spy.mock.calls[0]?.[0].policies;
+    const empty = { mode: "allowlist", hosts: [] };
+    expect(policies?.get("other")).toEqual({ before: empty, after: empty });
+    expect(policies?.get("new")).toEqual({
+      before: empty,
+      after: { mode: "allowlist", hosts: ["a.example"] },
+    });
+    expect(changed).toHaveBeenCalledTimes(1);
+    await pub(b).initialize(activation());
+    const stable = await state();
+    expect(stable.pg).toEqual(before.pg);
+    const prior = service.get();
+    await reload({ ...current, log: { level: "debug" } });
+    expect(service.get()).toBe(prior);
+    expect(service.fieldSource("devices.network.hosts")).toBe("file");
+    expect(changed).toHaveBeenCalledTimes(1);
+    expect(await state()).toEqual(stable);
+  } finally {
+    spy.mockRestore();
+  }
 });
 
 it("concurrent different ordinary initializers establish one winner without overwriting", async () => {
@@ -119,16 +595,15 @@ it("B holds authority before duplicate B and competing C enter: one CAS transiti
     release = gate();
   const ceilings = b.app.get(PermissionCeilingWrites);
   const original = ceilings.lock.bind(ceilings);
-  let first = true;
+  let locks = 0;
   const spy = vi.spyOn(ceilings, "lock").mockImplementation(async (...args) => {
     await original(...args);
-    if (first) {
-      first = false;
+    if (++locks === 2) {
       held.resolve();
       await release.promise;
     }
   });
-  const cConfig = cfg("allowed", ["c.example"]);
+  const cConfig = cfg(["c.example"]);
   const c = new PermissionConfigPublication(
     db,
     a.app.get(TransactionHost),
@@ -201,8 +676,6 @@ async function consent(kind: "instance" | "owner" = "instance") {
         owner_kind: "personal",
         owner_account_id: accountId,
         provider,
-        network_mode: owner ? null : "allowlist",
-        network_hosts: JSON.stringify(owner ? [] : ["a.example"]),
       })
       .execute();
     await db
@@ -337,8 +810,8 @@ it("full-scope-a-b-a-does-not-resurrect-consent", async () => {
   expect((await f.row()).permission_consent).toBeNull();
   expect((await f.view(a)).scopeRevision).not.toBe(f.scopeRevision);
   const afterA = await state();
-  expect(afterA.epochs.find((r) => r.kind === "platform")?.full_revision).toBe(
-    (afterB.epochs.find((r) => r.kind === "platform")?.full_revision ?? 0) + 1,
+  expect(afterA.epochs.find((r) => r.kind === "device" && r.id === f.deviceId)?.full_revision).toBe(
+    (afterB.epochs.find((r) => r.kind === "device" && r.id === f.deviceId)?.full_revision ?? 0) + 1,
   );
   await pub(a).initialize({ activation: { expectedActiveHash: hashB() } });
   expect(await state()).toEqual(afterA);
@@ -362,30 +835,27 @@ function assertMixedEffects(
 ) {
   const platform = before.epochs.find((row) => row.kind === "platform");
   if (!platform) throw new Error("Missing platform epoch fixture");
+  // Both changes remove a.example. Only replacing it with b.example widens coverage.
+  const targetIds = before.intents
+    .filter((i) => i.operation_id !== intents.owner)
+    .map((i) => i.device_id);
+  // Both snapshots are ordered by (kind, id). Compare every row, including unchanged epochs.
+  expect(after.epochs).toHaveLength(before.epochs.length);
   expect(after.epochs).toEqual(
-    before.epochs.map((row) =>
-      row.kind === "platform"
-        ? // outside the sandbox allowed -> off is a narrowing: it bumps the epoch but keeps Full
-          // consent; only a widening resets it (approval-only profiles, "Consent fingerprint"),
-          // here the platform host list gaining b.example (N0 -> N1)
-          {
-            ...row,
-            revision: row.revision + 1,
-            full_revision: row.full_revision + (changesNetwork ? 1 : 0),
-          }
-        : row,
-    ),
+    before.epochs.map((row) => ({
+      ...row,
+      revision: row.revision + Number(row === platform),
+      full_revision:
+        row.full_revision +
+        Number(changesNetwork && row.kind === "device" && targetIds.includes(row.id)),
+    })),
   );
-  // Every profile is sandboxed: H0 allowed -> H1 off revokes only escalated work, and the Full
-  // access exec here is a sandboxed a.example scope like the restricted one. N0 -> N1 removes both
-  // a.example exec scopes; the restricted writeFile remains valid.
-  // The owner's open network and Full consent survive both changes (§5.2).
   const owner = before.intents.find((op) => op.operation_id === intents.owner);
   expect(before.roots.find((row) => row.id === owner?.root_conversation_id)).toMatchObject({
     permission_profile: "full-access",
     permission_consent: { owner: true },
   });
-  const revoked: string[] = changesNetwork ? [intents.full, intents.network] : [];
+  const revoked: string[] = [intents.full, intents.network];
   for (const row of after.intents) {
     const previous = before.intents.find((entry) => entry.operation_id === row.operation_id);
     expect(previous).toBeDefined();
@@ -402,6 +872,14 @@ function assertMixedEffects(
   const oldOutboxIds = new Set(before.outbox.map((row) => row.id));
   expect(after.outbox.filter((row) => oldOutboxIds.has(row.id))).toEqual(before.outbox);
   const added = after.outbox.filter((row) => !oldOutboxIds.has(row.id));
+  expect(
+    added
+      .filter((job) => job.job_name === "sandbox-network-apply")
+      .map((job) => job.job_id)
+      .sort(),
+  ).toEqual(
+    targetIds.map((id) => `sandbox-network-apply-platform-${platform.revision + 1}-${id}`).sort(),
+  );
   const root = before.roots.find((row) => row.id === intents.rootConversationId);
   if (!root) throw new Error("Missing Full root fixture");
   expect(root.permission_profile).toBe("full-access");
@@ -445,6 +923,7 @@ function assertMixedEffects(
   ];
   expect(
     added
+      .filter((job) => job.job_name !== "sandbox-network-apply")
       .map(({ job_id, queue, job_name, data, org_id }) => ({
         job_id,
         queue,
@@ -461,19 +940,19 @@ it("mixed-hot-restart-payload-keeps-effective-network", async () => {
   const f = await consent();
   const effects = await mixedIntents(f);
   const beforeMixed = await state();
-  const mixed = cfg("off", ["b.example"]);
+  const mixed = cfg([]);
+  mixed.http.port = 4321;
   const config = a.app.get(KernelConfigService);
   await config.apply(mixed, (before, next) => pub(a).publish(before, next));
   assertMixedEffects(beforeMixed, await state(), effects, false);
-  const effective = cfg("off");
-  expect(config.get().sandbox.limits.allowHosts).toEqual(["a.example"]);
+  const effective = cfg([]);
+  expect(config.get().devices.network.hosts).toEqual([]);
+  expect(config.get().http.port).toBe(0);
   expect((await state()).publication[0]).toMatchObject({
     fingerprint: permissionConfigFingerprint(effective),
     projection: permissionConfigProjection(effective),
   });
-  // Outside the sandbox turned off only narrows: Full consent holds (approval-only profiles).
-  // A real newly started replica with (H1,N0) can admit work immediately. The existing B
-  // carries the frozen startup (H1,N1) and stays fenced until explicit activation.
+  // A matching replica admits under the narrower list. B still has its startup list.
   const matching = await startKernel(effective, { env: {}, logger: log });
   try {
     const provider = a.app.get(DeviceProviders).forDevice("@activation-dual");
@@ -486,7 +965,9 @@ it("mixed-hot-restart-payload-keeps-effective-network", async () => {
   await expect(f.admit(b)).rejects.toThrow(/current permission configuration/);
   expect((await f.admit(a)).profile).toBe("full-access");
   const before = await state();
-  await config.apply(cfg("off", ["future.example"]), (old, next) => pub(a).publish(old, next));
+  await config.apply({ ...cfg([]), http: { port: 4322 } }, (old, next) =>
+    pub(a).publish(old, next),
+  );
   expect(await state()).toEqual(before);
   expect((await f.admit(a)).profile).toBe("full-access");
 });
@@ -505,11 +986,10 @@ it.each(["watch", "activation"])(
     const owner = first === "watch" ? a : b;
     const ceilings = owner.app.get(PermissionCeilingWrites);
     const original = ceilings.lock.bind(ceilings);
-    let intercepted = false;
+    let acquired = 0;
     const spy = vi.spyOn(ceilings, "lock").mockImplementation(async (...args) => {
       await original(...args);
-      if (!intercepted) {
-        intercepted = true;
+      if (++acquired === (first === "watch" ? 1 : 2)) {
         held.resolve();
         await release.promise;
       }
@@ -522,9 +1002,7 @@ it.each(["watch", "activation"])(
       await loserRelease.promise;
     });
     const watch = () =>
-      a.app
-        .get(KernelConfigService)
-        .apply(cfg("off", ["b.example"]), (old, next) => pub(a).publish(old, next));
+      a.app.get(KernelConfigService).apply(cfg([]), (old, next) => pub(a).publish(old, next));
     const activate = () => pub(b).initialize(activation());
     let losing: Promise<unknown> | undefined;
     const winning = first === "watch" ? watch() : activate();
@@ -548,12 +1026,14 @@ it.each(["watch", "activation"])(
         expect((await f.admit(b)).profile).toBe("approve-for-me");
         await expect(f.admit(a)).rejects.toThrow();
       }
-      const expected = first === "watch" ? cfg("off") : cfg("off", ["b.example"]);
+      const expected = first === "watch" ? cfg([]) : cfg(["b.example"]);
       expect((await state()).publication[0]).toMatchObject({
         fingerprint: permissionConfigFingerprint(expected),
         projection: permissionConfigProjection(expected),
       });
-      expect(a.app.get(KernelConfigService).get().sandbox.limits.allowHosts).toEqual(["a.example"]);
+      expect(a.app.get(KernelConfigService).get().devices.network.hosts).toEqual(
+        first === "watch" ? [] : ["a.example"],
+      );
     } finally {
       release.resolve();
       loserRelease.resolve();
@@ -621,13 +1101,14 @@ it("lost COMMIT acknowledgment across replicas preserves exactly one semantic an
   const abort = new AbortController(),
     committed = gate(),
     ack = gate();
+  let commits = 0;
   const original = pg.Client.prototype.query;
   const spy = vi.spyOn(pg.Client.prototype, "query").mockImplementation(function (
     this: pg.Client,
     ...args: unknown[]
   ) {
     const result = Reflect.apply(original, this, args);
-    if (args[0] === "commit")
+    if (args[0] === "commit" && ++commits === 2)
       return (result as Promise<unknown>).then(async (value) => {
         committed.resolve();
         await ack.promise;
@@ -663,8 +1144,11 @@ it("lost COMMIT acknowledgment across replicas preserves exactly one semantic an
 it("delegated DB writer serializes before frozen startup activation using current stored semantics", async () => {
   await pub(a).initialize();
   const config = a.app.get(KernelConfigService);
-  const delegated = cfg("allowed");
-  delete delegated.devices.outsideSandbox;
+  const delegated = cfg();
+  delete delegated.devices.network.hosts;
+  await admin.query(
+    'INSERT INTO deployment_settings(key,value) VALUES (\'devicesNetwork\',\'{"mode":"allowlist","hosts":["a.example"]}\')',
+  );
   await config.apply(delegated, (old, next) => pub(a).publish(old, next));
   const f = await consent();
   await db
@@ -683,9 +1167,7 @@ it("delegated DB writer serializes before frozen startup activation using curren
     await release.promise;
   });
   const setting = asPlatform("apply the delegated deployment setting as super admin", () =>
-    a.app
-      .get(SettingsService)
-      .update({ devicesOutsideSandbox: { permission: "off" } }, f.accountId),
+    a.app.get(SettingsService).update({ devicesNetwork: { hosts: [] } }, f.accountId),
   );
   const settingResult = setting.catch((e: unknown) => e);
   try {
@@ -698,8 +1180,11 @@ it("delegated DB writer serializes before frozen startup activation using curren
     await setting;
     expect((await starting).outcome).toBe("activated");
     const after = await state();
-    expect(after.epochs.find((r) => r.kind === "platform")?.full_revision).toBe(
-      (before.epochs.find((r) => r.kind === "platform")?.full_revision ?? 0) + 1,
+    expect(
+      after.epochs.find((r) => r.kind === "device" && r.id === f.deviceId)?.full_revision,
+    ).toBe(
+      (before.epochs.find((r) => r.kind === "device" && r.id === f.deviceId)?.full_revision ?? 0) +
+        1,
     );
     expect(after.epochs.find((r) => r.kind === "platform")?.revision).toBe(
       (before.epochs.find((r) => r.kind === "platform")?.revision ?? 0) + 2,

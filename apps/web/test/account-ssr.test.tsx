@@ -99,16 +99,13 @@ const ROUTES: Routes = {
     json(
       200,
       orgSettingsReply({
-        settings: { toolSearch: "off", locale: "en", outsideSandbox: "off" },
+        settings: { toolSearch: "off", locale: "en", deviceNetwork: { hosts: [] } },
         deployment: {
-          outsideSandbox: { permission: "allowed", source: "default" },
           deviceNetwork: {
-            default: "open",
-            ceiling: "open",
-            sources: { default: "default", ceiling: "default" },
-            allowHosts: [],
-            orgHosts: "extend",
-            off: true,
+            mode: "allowlist",
+            hosts: [],
+            sources: { mode: "default", hosts: "default" },
+            locked: { mode: false, hosts: false },
           },
         },
         sandboxLimits: { cpu: 2, memoryMb: 4096, source: "deployment" },

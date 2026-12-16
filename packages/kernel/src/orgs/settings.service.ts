@@ -53,38 +53,19 @@ import {
   resolveRetention,
 } from "../retention/policy.js";
 import {
-  type DeviceNetworkMode,
-  hostGrantable,
-  hostGrantCeiling,
-  narrowerProjectReach,
-} from "../sandbox/device-sandbox.js";
-import {
   AllowedProfilesSchema,
   type DeviceSandboxSettingsView,
   type DevicesNetworkView,
-  type DevicesOutsideSandboxView,
   effectiveAllowedProfiles,
-  effectiveProjectReach,
   OrgDeviceSandboxStoredSchema,
-  type OutsideSandboxPermission,
-  ProjectReachSchema,
+  orgDeviceSandboxOf,
   readDeviceSandboxSettingsView,
 } from "../sandbox/device-sandbox-settings.js";
-import {
-  coversHost,
-  orgCloudMode,
-  orgEffectiveHosts,
-  orgHostOutsideCeiling,
-} from "../sandbox/modes.js";
 import { PermissionAuthorityModule } from "../sandbox/permission-authority.module.js";
-import {
-  devicesFollowingDefault,
-  hostsNarrowed,
-  needsFullCeiling,
-  needsOpenNetwork,
-  PermissionCeilingWrites,
-  reachNarrowed,
-} from "../sandbox/permission-ceiling-writes.js";
+import { PermissionAuthorityLock } from "../sandbox/permission-authority-lock.js";
+import { PermissionCeilingWrites } from "../sandbox/permission-ceiling-writes.js";
+import { PermissionConfigPublication } from "../sandbox/permission-config-publication.js";
+import { resolvePublicNetwork, within } from "../sandbox/public-network.js";
 import {
   type ExternalSharingView,
   readExternalSharing,
@@ -111,13 +92,8 @@ import { can, type OrgRole } from "./roles.js";
  *   follow it.
  * - `wakeOnBackgroundTask`: the org's override of `runtime.wakeOnBackgroundTask` (absent follows
  *   the deployment), see {@link effectiveWakeOnBackgroundTask}.
- * - `outsideSandbox`: whether devices of the org may be granted running a call outside their
- *   sandbox. An absent value follows the platform's `devices.outsideSandbox`, and an invalid
- *   stored value reads as `off`.
- *   Setting `allowed` while the platform is `off` is refused.
- * - `deviceNetwork`: the org's device sandbox network, its default and ceiling and its hosts as a
- *   delta over the platform's allowlist ({@link DeviceNetworkSettingSchema}). An invalid value
- *   reads as the empty allowlist. A default or ceiling above the platform's ceiling is refused.
+ * - `deviceNetwork`: a restriction on the platform's public hosts for ownerless devices.
+ *   Missing or null follows the platform. Malformed data denies public access.
  * - `deviceDefaultProvider`: the org's override of the platform's default device provider (the
  *   `device-provider@2` extension that makes a member's default device); absent follows the
  *   platform, an invalid stored value reads as absent. Only a provider that is on in the org may
@@ -142,15 +118,6 @@ export {
   invalidDeviceNetwork,
   ORG_SANDBOX_ALLOW_HOSTS_MAX,
 } from "./device-network-setting.js";
-/**
- * The org's outside-sandbox ceiling: `allowed` or `off`; absent follows the platform's
- * `devices.outsideSandbox`. An invalid stored value reads as `off` (narrower, never wider).
- */
-export const OutsideSandboxSetting = z.enum([
-  "allowed",
-  "off",
-]) satisfies z.ZodType<OutsideSandboxPermission>;
-
 /**
  * The org's theme setting (themes spec §7): `id` a theme on in the org (a `platform_themes` id),
  * null = follow the platform's default; `personal: "locked"` hides the personal picker in the org
@@ -295,10 +262,7 @@ export const OrgSettingsSchema = z.object({
   locale: z.enum(["zh", "en"]).default("en").catch("en"),
   /** Absent = `allow`; an invalid stored value reads as `ask` (narrower, never wider). */
   platformTool: z.enum(["on", "read-only", "off"]).default("on").catch("on"),
-  /** The org's outside-sandbox ceiling; absent follows the platform. */
   allowedProfiles: OrgDeviceSandboxStoredSchema.shape.allowedProfiles,
-  projectReach: OrgDeviceSandboxStoredSchema.shape.projectReach,
-  outsideSandbox: OrgDeviceSandboxStoredSchema.shape.outsideSandbox,
   /** The org's device sandbox network; absent follows the platform. */
   deviceNetwork: OrgDeviceSandboxStoredSchema.shape.deviceNetwork,
   /** The org's default device provider; absent follows the platform. */
@@ -349,7 +313,6 @@ export const OrgSettingsSchema = z.object({
 
 export const OrgSecurityCeilingsPatchSchema = z.object({
   allowedProfiles: AllowedProfilesSchema.nullable().optional(),
-  projectReach: ProjectReachSchema.nullable().optional(),
 });
 export type OrgSecurityCeilingsPatch = z.infer<typeof OrgSecurityCeilingsPatchSchema>;
 
@@ -374,16 +337,7 @@ export const OrgSettingsPatchSchema = z
     modelBudgets: OrgModelBudgetsSchema.nullable().optional(),
     memberRunConcurrency: z.number().int().nonnegative().nullable().optional(),
     wakeOnBackgroundTask: z.boolean().nullable().optional(),
-    /**
-     * The org's outside-sandbox ceiling; null clears it (follow the platform). `allowed` while the
-     * platform is `off` -> 400 `org.outside_sandbox_not_allowed`.
-     */
-    outsideSandbox: OutsideSandboxSetting.nullable().optional(),
-    /**
-     * The org's device sandbox network, replaced whole (fields left out follow the platform); null
-     * clears it. A default or ceiling above the platform's ceiling -> 400 `org.network_not_allowed`.
-     * Through the Platform tool or an API token it may only narrow.
-     */
+    /** Replace the entire restriction. Only a person can clear it to follow the platform. */
     deviceNetwork: DeviceNetworkSettingSchema.nullable().optional(),
     /** The org's default time zone (IANA); null clears it (UTC). */
     timeZone: IanaTimeZone.nullable().optional(),
@@ -471,19 +425,7 @@ export interface OrgEffectiveNetwork {
 /** The deployment defaults the settings page shows for "follow the platform" (`GET` returns them). */
 export interface OrgSettingsDeployment {
   allowedProfiles: DeviceSandboxSettingsView["allowedProfiles"];
-  projectReach: DeviceSandboxSettingsView["projectReach"];
-  /** The platform's outside-sandbox ceiling and where it comes from. */
-  outsideSandbox: DevicesOutsideSandboxView;
-  /**
-   * The platform's device network: its default and ceiling with their sources, its allowlist
-   * (what an org's delta applies to), whether orgs may go beyond it (`sandbox.limits.orgHosts`)
-   * and the kill switch (`off`: `sandbox.limits.egress` is `none`).
-   */
-  deviceNetwork: DevicesNetworkView & {
-    allowHosts: string[];
-    orgHosts: "extend" | "within";
-    off: boolean;
-  };
+  deviceNetwork: DevicesNetworkView;
   /** The platform's effective attribution defaults for agent-created commits and pull requests. */
   attribution: PlatformAttribution;
   /**
@@ -523,12 +465,24 @@ export interface OrgSettingsResponse {
 const sameSettings = (a: OrgSettings, b: OrgSettings): boolean =>
   JSON.stringify(OrgSettingsSchema.parse(a)) === JSON.stringify(OrgSettingsSchema.parse(b));
 
-const asObject = (v: unknown): Record<string, unknown> =>
-  v !== null && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
+const isSettingsObject = (v: unknown): v is Record<string, unknown> =>
+  v !== null && typeof v === "object" && !Array.isArray(v);
 
-/** Parse the stored settings using the field-specific fallbacks in {@link OrgSettingsSchema}. */
+const asObject = (v: unknown): Record<string, unknown> => (isSettingsObject(v) ? v : {});
+
+/** A non-object root cannot be merged safely, even for a change unrelated to networking. */
+function writableSettings(raw: unknown): Record<string, unknown> {
+  if (!isSettingsObject(raw))
+    throw new ApiError(
+      "conflict",
+      "Stored organization settings are invalid. Ask a super admin to repair them before editing.",
+    );
+  return raw;
+}
+
+/** Use the same closed network as admission for corrupt JSON roots. Undefined means no row. */
 export function parseOrgSettings(raw: unknown): OrgSettings {
-  return OrgSettingsSchema.parse(asObject(raw));
+  return OrgSettingsSchema.parse(isSettingsObject(raw) ? raw : orgDeviceSandboxOf(raw));
 }
 
 /** The org's stored settings jsonb, read live; undefined when the org is missing or deleted. */
@@ -546,12 +500,6 @@ export async function readStoredOrgSettings(db: KernelSchemaDb, orgId: string): 
 export async function readOrgSettings(db: KernelSchemaDb, orgId: string): Promise<OrgSettings> {
   return parseOrgSettings(await readStoredOrgSettings(db, orgId));
 }
-
-const outsideSandboxNotAllowed = (message: string): ApiError =>
-  new ApiError("org.outside_sandbox_not_allowed", message);
-
-const networkNotAllowed = (message: string, field: "default" | "ceiling"): ApiError =>
-  new ApiError("org.network_not_allowed", message, [{ path: `deviceNetwork.${field}` }]);
 
 const externalSharingNotAllowed = (message: string): ApiError =>
   new ApiError("org.external_sharing_not_allowed", message);
@@ -575,74 +523,47 @@ export function invalidStoredPromptSuggestions(raw: unknown): boolean {
   return v !== undefined && !PromptSuggestionsSetting.safeParse(v).success;
 }
 
-/** Whether a stored settings object holds an `outsideSandbox` this version reads as `off`. */
-export function invalidStoredOutsideSandbox(raw: unknown): boolean {
-  const v = asObject(raw).outsideSandbox;
-  return v !== undefined && !OutsideSandboxSetting.safeParse(v).success;
-}
-
 /** Whether a stored settings object holds a `deviceNetwork` this version reads as an empty allowlist. */
 export function invalidStoredDeviceNetwork(raw: unknown): boolean {
-  const v = asObject(raw).deviceNetwork;
-  return v !== undefined && !DeviceNetworkSettingSchema.safeParse(v).success;
+  if (!isSettingsObject(raw)) return raw !== undefined;
+  const v = raw.deviceNetwork;
+  return v != null && !DeviceNetworkSettingSchema.safeParse(v).success;
 }
 
-/**
- * Whether `next`'s default or ceiling (absent: follow the platform, read as open, the widest the
- * platform may relax to) opens where `prev`'s is the allowlist.
- */
-export function deviceNetworkModeWidens(
-  prev: DeviceNetworkSetting | undefined,
-  next: DeviceNetworkSetting | undefined,
-): "default" | "ceiling" | null {
-  const mode = (v: DeviceNetworkMode | undefined) => v ?? "open";
-  if (mode(next?.ceiling) === "open" && mode(prev?.ceiling) !== "open") return "ceiling";
-  if (mode(next?.default) === "open" && mode(prev?.default) !== "open") return "default";
-  return null;
-}
-
-/** The org's effective network default and ceiling: its own, within the platform's. */
-export function effectiveOrgNetwork(
-  platform: { default: DeviceNetworkMode; ceiling: DeviceNetworkMode },
-  org: DeviceNetworkSetting | undefined,
-): { default: DeviceNetworkMode; ceiling: DeviceNetworkMode } {
-  const ceiling =
-    platform.ceiling === "allowlist" || org?.ceiling === "allowlist" ? "allowlist" : "open";
-  const def = ceiling === "allowlist" ? "allowlist" : (org?.default ?? platform.default);
-  return { default: def, ceiling };
-}
-
-/** Which effective field opens from `a` to `b`, if any. */
-export function effectiveNetworkWidens(
-  a: { default: DeviceNetworkMode; ceiling: DeviceNetworkMode },
-  b: { default: DeviceNetworkMode; ceiling: DeviceNetworkMode },
-): "default" | "ceiling" | null {
-  if (a.ceiling === "allowlist" && b.ceiling === "open") return "ceiling";
-  if (a.default === "allowlist" && b.default === "open") return "default";
-  return null;
-}
-
-/**
- * Whether `next`'s hosts (absent: follow the platform) widen `prev`'s (org egress ceiling spec
- * §D3), both normalized (base platform, empty lists): base none to platform; with base platform,
- * dropping one of the stored exclusions; an extra host no stored extra covers. Over-strict on
- * purpose: moving to base none with a platform entry as an extra is a narrowing these rules refuse
- * (a token cannot pin a platform host the platform may drop later).
- */
-export function deviceNetworkHostsWiden(
-  prev: DeviceNetworkSetting | undefined,
-  next: DeviceNetworkSetting | undefined,
-): boolean {
-  const base = (v: DeviceNetworkSetting | undefined) => v?.base ?? "platform";
-  if (base(next) === "platform" && base(prev) === "none") return true;
-  if (base(next) === "platform") {
-    const kept = new Set(next?.excludedHosts ?? []);
-    if ((prev?.excludedHosts ?? []).some((h) => !kept.has(h))) return true;
+/** Validate stored coverage as well as current reach. A platform restriction can hide a
+ * widening that would become active when the platform changes. */
+function checkNetwork(
+  platform: DevicesNetworkView,
+  current: DeviceNetworkSetting | undefined,
+  next: DeviceNetworkSetting | null,
+  onlyNarrows: boolean,
+): void {
+  if (next === null) {
+    if (onlyNarrows)
+      throw new ApiError(
+        "org.network_not_allowed",
+        "Following the platform requires a person in the organization settings.",
+        [{ path: "deviceNetwork" }],
+      );
+    return;
   }
-  const prevExtra = (prev?.extraHosts ?? []).map((h) => h.toLowerCase());
-  return (next?.extraHosts ?? []).some(
-    (h) => !prevExtra.some((p) => coversHost(p, h.toLowerCase())),
-  );
+  const requested = { mode: "allowlist" as const, hosts: next.hosts };
+  if (!within(requested, platform))
+    throw new ApiError(
+      "org.sandbox_egress_not_allowed",
+      "The requested public hosts exceed the platform allowlist. Ask a super admin to review it.",
+      [{ path: "deviceNetwork.hosts" }],
+    );
+  if (
+    onlyNarrows &&
+    ((current !== undefined && !within(requested, { mode: "allowlist", hosts: current.hosts })) ||
+      !within(resolvePublicNetwork(platform, next), resolvePublicNetwork(platform, current)))
+  )
+    throw new ApiError(
+      "org.sandbox_egress_not_allowed",
+      "Widening public access needs a person in the organization settings.",
+      [{ path: "deviceNetwork.hosts" }],
+    );
 }
 
 /** Org settings: read and update (an update needs `org.update`, re-checks the role under the lock and is audited). */
@@ -652,13 +573,12 @@ export class OrgSettingsService {
     @Inject(KernelDb) private readonly db: KernelDb,
     @Inject(TransactionHost) readonly txHost: TransactionHost,
     @Inject(OrgLock) private readonly orgLock: OrgLock,
-    /**
-     * The deployment config: `sandbox.limits` and the platform's device sandbox settings
-     * (`devices.outsideSandbox`, `devices.network`; the org may follow them, never exceed them).
-     */
     @Inject(KernelConfigService)
     private readonly config: Pick<KernelConfigService, "get" | "fieldSource">,
     @Inject(PermissionCeilingWrites) private readonly ceilings: PermissionCeilingWrites,
+    @Inject(PermissionAuthorityLock) private readonly authority: PermissionAuthorityLock,
+    @Inject(PermissionConfigPublication)
+    private readonly publication: Pick<PermissionConfigPublication, "assertCurrent">,
     @Optional() @Inject(KERNEL_LOGGER) private readonly log?: KernelLogger,
     /**
      * Finds {@link DeviceProviderSelection} (`deviceDefaultProvider` is checked against the
@@ -678,9 +598,6 @@ export class OrgSettingsService {
 
   /** Parses stored settings and warns when malformed network or capability fields narrow. */
   private parseStored(orgId: string, raw: unknown): OrgSettings {
-    if (invalidStoredOutsideSandbox(raw)) {
-      this.log?.warn("org settings: stored outsideSandbox is invalid; it reads as off", { orgId });
-    }
     if (invalidStoredExternalSharing(raw)) {
       this.log?.warn("org settings: stored externalSharing is invalid; it reads as off", { orgId });
     }
@@ -702,7 +619,6 @@ export class OrgSettingsService {
 
   /** The deployment defaults (what "follow the platform" means on the settings page). */
   async deployment(): Promise<OrgSettingsDeployment> {
-    const lim = this.config.get().sandbox.limits;
     const [
       deviceSandbox,
       attribution,
@@ -725,15 +641,8 @@ export class OrgSettingsService {
       readPlatformRetention(this.db.db),
     ]);
     return {
-      outsideSandbox: deviceSandbox.outsideSandbox,
       allowedProfiles: deviceSandbox.allowedProfiles,
-      projectReach: deviceSandbox.projectReach,
-      deviceNetwork: {
-        ...deviceSandbox.network,
-        allowHosts: [...lim.allowHosts],
-        orgHosts: lim.orgHosts,
-        off: lim.egress === "none",
-      },
+      deviceNetwork: deviceSandbox.network,
       attribution,
       modelBudgets,
       retention: resolveRetention(retention),
@@ -748,6 +657,15 @@ export class OrgSettingsService {
   }
 
   async securityCeilings(orgId: string) {
+    return withOrderedLocks(
+      () => this.authority.acquire({ orgId }, { kind: "admit" }),
+      () => this.securityCeilingsLocked(orgId),
+    );
+  }
+
+  @Transactional()
+  private async securityCeilingsLocked(orgId: string) {
+    await this.publication.assertCurrent();
     const [settings, platform] = await Promise.all([
       this.get(orgId),
       readDeviceSandboxSettingsView(this.db.db, this.config, this.log),
@@ -762,18 +680,6 @@ export class OrgSettingsService {
         ),
         source: platform.allowedProfiles.source,
       },
-      projectReach: {
-        configured: settings.projectReach ?? null,
-        platform: platform.projectReach.ceiling,
-        effective: effectiveProjectReach(platform.projectReach.ceiling, settings.projectReach),
-        source: platform.projectReach.source.ceiling,
-        limitingLayer:
-          settings.projectReach !== undefined &&
-          narrowerProjectReach(platform.projectReach.ceiling, settings.projectReach) !==
-            platform.projectReach.ceiling
-            ? ("org" as const)
-            : ("platform" as const),
-      },
     };
   }
 
@@ -786,17 +692,11 @@ export class OrgSettingsService {
     onlyNarrows: boolean,
     auditDetail: Record<string, unknown> | undefined,
   ): Promise<void> {
-    if (patch.allowedProfiles === undefined && patch.projectReach === undefined) return;
-    const before = await this.securityCeilings(orgId);
+    if (patch.allowedProfiles === undefined) return;
+    const before = await this.securityCeilingsLocked(orgId);
     const nextProfiles = patch.allowedProfiles ?? before.allowedProfiles.platform;
-    const nextReach = patch.projectReach ?? before.projectReach.platform;
     if (
-      patch.allowedProfiles?.some(
-        (profile) => !before.allowedProfiles.platform.includes(profile),
-      ) ||
-      (patch.projectReach != null &&
-        narrowerProjectReach(patch.projectReach, before.projectReach.platform) !==
-          patch.projectReach)
+      patch.allowedProfiles?.some((profile) => !before.allowedProfiles.platform.includes(profile))
     )
       throw new ApiError(
         "org.security_ceiling_not_allowed",
@@ -804,35 +704,26 @@ export class OrgSettingsService {
       );
     if (
       onlyNarrows &&
-      ((patch.allowedProfiles !== undefined &&
-        nextProfiles.some((profile) => !before.allowedProfiles.effective.includes(profile))) ||
-        (patch.projectReach !== undefined &&
-          narrowerProjectReach(nextReach, before.projectReach.effective) !== nextReach))
+      nextProfiles.some((profile) => !before.allowedProfiles.effective.includes(profile))
     )
       throw new ApiError(
         "org.security_widening_not_allowed",
         "Open /settings/security on the web to widen the organization security settings",
       );
-    await this.updateIn(orgId, patch, actor, token, auditDetail, undefined);
-    if (patch.allowedProfiles !== undefined)
-      await this.ceilings.reconcileAllowedProfilesLocked(
-        { orgId },
-        "org",
-        before.allowedProfiles.effective,
-        nextProfiles,
-      );
-    const previousReach = before.projectReach.effective;
-    const reachChanged = patch.projectReach !== undefined && nextReach !== previousReach;
-    const reachTightened = narrowerProjectReach(previousReach, nextReach) !== previousReach;
-    if (reachChanged) {
-      await this.ceilings.publishLocked(
-        { orgId },
-        "org",
-        (scope, row) => reachTightened && reachNarrowed(scope, row, nextReach),
-        !reachTightened,
-        reachTightened,
-      );
-    }
+    await this.updateIn(
+      orgId,
+      { allowedProfiles: patch.allowedProfiles },
+      actor,
+      token,
+      auditDetail,
+      undefined,
+    );
+    await this.ceilings.reconcileAllowedProfilesLocked(
+      { orgId },
+      "org",
+      before.allowedProfiles.effective,
+      nextProfiles,
+    );
   }
 
   /** Whether prompt suggestions run for the org now: one read of the platform and of the org. */
@@ -848,18 +739,6 @@ export class OrgSettingsService {
     ]);
     if (!row) return false;
     return effectivePromptSuggestions(platform, parseOrgSettings(row.settings).promptSuggestions);
-  }
-
-  /**
-   * The org's effective sandbox network (spec §D3): its mode and the hosts, from the platform's
-   * `sandbox.limits` and the org's stored delta.
-   */
-  effectiveNetwork(settings: Pick<OrgSettings, "deviceNetwork">): OrgEffectiveNetwork {
-    const lim = this.config.get().sandbox.limits;
-    return {
-      mode: orgCloudMode(lim, settings.deviceNetwork),
-      hosts: orgEffectiveHosts(lim, settings.deviceNetwork),
-    };
   }
 
   /** 组织实际生效的沙箱 cpu / 内存（只读；由超级管理员在部署设置里覆盖）。 */
@@ -881,14 +760,24 @@ export class OrgSettingsService {
   }
 
   async view(orgId: string, role: OrgRole | null): Promise<OrgSettingsResponse> {
+    return withOrderedLocks(
+      () => this.authority.acquire({ orgId }, { kind: "admit" }),
+      () => this.viewLocked(orgId, role),
+    );
+  }
+
+  @Transactional()
+  private async viewLocked(orgId: string, role: OrgRole | null): Promise<OrgSettingsResponse> {
+    await this.publication.assertCurrent();
     const settings = await this.get(orgId);
     const deployment = await this.deployment();
+    const effective = resolvePublicNetwork(deployment.deviceNetwork, settings.deviceNetwork);
     return {
       settings,
       deployment,
       effectiveRetention: resolveRetention(deployment.retention, settings.retention),
       effectiveModelBudgets: resolveModelBudgets(deployment.modelBudgets, settings),
-      effectiveNetwork: this.effectiveNetwork(settings),
+      effectiveNetwork: { mode: effective.mode, hosts: [...effective.hosts] },
       sandboxLimits: await this.sandboxLimits(orgId),
       ...(role !== null && can(role, "org.update")
         ? {
@@ -921,30 +810,8 @@ export class OrgSettingsService {
     return this.parseStored(orgId, row.settings);
   }
 
-  /**
-   * The refusals of {@link update} that need no read of the org (the Platform tool's precheck):
-   * running outside the sandbox where the platform turned it off, a network default or ceiling
-   * above the platform's ceiling, external sharing where the platform denies it.
-   */
+  /** Checks independent of the stored network restriction. */
   async check(patch: OrgSettingsPatch): Promise<void> {
-    if (patch.outsideSandbox === "allowed" || patch.deviceNetwork != null) {
-      const platform = await readDeviceSandboxSettingsView(this.db.db, this.config, this.log);
-      // allowing outside-sandbox runs where the platform turned them off is wider than it allows
-      if (patch.outsideSandbox === "allowed" && platform.outsideSandbox.permission === "off") {
-        throw outsideSandboxNotAllowed(
-          "The platform does not allow running outside the sandbox; a super admin must allow it in the admin console settings first",
-        );
-      }
-      const net = patch.deviceNetwork;
-      if (net != null && platform.network.ceiling === "allowlist") {
-        for (const field of ["ceiling", "default"] as const)
-          if (net[field] === "open")
-            throw networkNotAllowed(
-              `The platform limits device networks to the allowlist, so the organization's network ${field} cannot be open; a super admin sets devices.network.ceiling`,
-              field,
-            );
-      }
-    }
     const primary = patch.navigation?.pluginPages.filter((e) => e.section === "primary").length;
     if (primary !== undefined && primary > NAV_PRIMARY_MAX) {
       throw new ApiError(
@@ -963,31 +830,6 @@ export class OrgSettingsService {
     }
   }
 
-  /**
-   * Under `sandbox.limits.orgHosts: within` (spec §D2), refuses an extra host outside the
-   * platform's allowlist that the org did not store. Stored values are sent back as they are (the
-   * PATCH replaces `deviceNetwork` whole) and have no effect under the ceiling (they are filtered on
-   * read), so they never block a write. Whether the network may be open is the network ceiling's
-   * (`devices.network.ceiling`, {@link check}), not `orgHosts`'.
-   */
-  assertWithinCeiling(before: OrgSettings, patch: OrgSettingsPatch): void {
-    const cn = patch.deviceNetwork;
-    if (cn == null) return;
-    const lim = this.config.get().sandbox.limits;
-    if (lim.orgHosts !== "within") return;
-    const stored = new Set(before.deviceNetwork?.extraHosts ?? []);
-    const outside = (cn.extraHosts ?? []).filter(
-      (h) => !stored.has(h) && orgHostOutsideCeiling(lim, h),
-    );
-    if (outside.length > 0) {
-      throw new ApiError(
-        "org.sandbox_egress_not_allowed",
-        `The platform limits sandbox hosts to its allowlist; ask a super admin to add ${outside.join(", ")} to sandbox.limits.allowHosts`,
-        [{ reason: "outside_ceiling", hosts: outside }],
-      );
-    }
-  }
-
   async update(
     orgId: string,
     patch: OrgSettingsPatch,
@@ -996,7 +838,7 @@ export class OrgSettingsService {
     /** Merged into the audit detail (the Platform tool's `via: "agent"`). */
     auditDetail?: Record<string, unknown>,
     /**
-     * `onlyNarrows` (the Platform tool, API tokens): refuse an `outsideSandbox`, `deviceNetwork` or
+     * `onlyNarrows` (the Platform tool, API tokens): refuse a `deviceNetwork` or
      * `externalSharing` change that widens (see {@link assertOnlyNarrows}); only a person in a
      * session widens.
      */
@@ -1010,6 +852,23 @@ export class OrgSettingsService {
     return withOrderedLocks(
       () => this.lockFor(orgId, patch, actorAccountId),
       () => this.updateIn(orgId, patch, actorAccountId, actorTokenId, auditDetail, opts),
+    );
+  }
+
+  /** HTTP and Platform return the policy from the same transaction as the edit. */
+  async updateAndView(
+    ...args: Parameters<OrgSettingsService["update"]>
+  ): Promise<OrgSettingsResponse> {
+    const [orgId, patch, actor, token, detail, opts] = args;
+    await this.check(patch);
+    await this.assertDeviceProviderOn(orgId, patch);
+    return withOrderedLocks(
+      () => this.lockFor(orgId, patch, actor, true),
+      () =>
+        this.txHost.run(async () => {
+          await this.updateIn(orgId, patch, actor, token, detail, opts);
+          return this.viewLocked(orgId, null);
+        }),
     );
   }
 
@@ -1038,61 +897,28 @@ export class OrgSettingsService {
     orgId: string,
     patch: OrgSettingsPatch,
     actorAccountId: string,
+    readNetwork = false,
   ): Promise<void> {
     await this.orgLock.lockAndAuthorize(orgId, actorAccountId, "org.update");
-    if (patch.outsideSandbox !== undefined || patch.deviceNetwork !== undefined)
-      await this.ceilings.lock({ orgId }, "org");
+    if (patch.deviceNetwork !== undefined) await this.ceilings.lock({ orgId }, "org");
+    else if (readNetwork) await this.authority.acquire({ orgId }, { kind: "admit" });
     if (patch.retention !== undefined) await platformRetentionRow(this.db.db, "share");
   }
 
-  /**
-   * Refuses a patch that widens the org's sandbox (only a person widens it, never the Platform tool
-   * or an API token):
-   * - `outsideSandbox`: `allowed` where the organization runs `off` (an absent value follows the
-   *   platform); clearing it follows the platform too, never wider than the platform allows
-   *   (`org.outside_sandbox_not_allowed`);
-   * - `deviceNetwork`: compared as stored deltas, never as effective values (under the kill switch
-   *   or a platform ceiling the effective values hide a widening that takes effect when the
-   *   platform relaxes, org egress ceiling spec §D3): a default or ceiling opened
-   *   ({@link deviceNetworkModeWidens}, `org.network_not_allowed`) or wider hosts
-   *   ({@link deviceNetworkHostsWiden}, `org.sandbox_egress_not_allowed`);
-   * - `externalSharing`: `on` where the org is off (absent = off).
-   * - `channelsMemberConnect`: `on` or cleared (on) where the org has it off.
-   */
-  async assertOnlyNarrows(before: OrgSettings, patch: OrgSettingsPatch): Promise<void> {
-    if (patch.outsideSandbox !== undefined) {
-      const platform = await readDeviceSandboxSettingsView(this.db.db, this.config, this.log);
-      const was = before.outsideSandbox ?? platform.outsideSandbox.permission;
-      const next =
-        patch.outsideSandbox === null ? platform.outsideSandbox.permission : patch.outsideSandbox;
-      if (was !== "allowed" && next === "allowed") {
-        throw outsideSandboxNotAllowed(
-          "Allowing devices to run outside the sandbox needs a person in the organization settings.",
-        );
-      }
-    }
+  /** Platform precheck. The writer repeats these checks under the authority lock. */
+  async assertOnlyNarrows(orgId: string, patch: OrgSettingsPatch): Promise<void> {
+    const raw = await readStoredOrgSettings(this.db.db, orgId);
+    if (raw === undefined) throw new ApiError("org.not_found", "Organization not found");
+    const before = this.parseStored(orgId, writableSettings(raw));
     if (patch.deviceNetwork !== undefined) {
-      const next = patch.deviceNetwork ?? undefined;
-      // the stored delta (a widening that takes effect when the platform relaxes) and the
-      // effective value (an absent field follows the platform's) must both not open
+      await this.publication.assertCurrent();
       const platform = await readDeviceSandboxSettingsView(this.db.db, this.config, this.log);
-      const field =
-        deviceNetworkModeWidens(before.deviceNetwork, next) ??
-        effectiveNetworkWidens(
-          effectiveOrgNetwork(platform.network, before.deviceNetwork),
-          effectiveOrgNetwork(platform.network, next),
-        );
-      if (field !== null)
-        throw networkNotAllowed(
-          `Opening the organization's network ${field} needs a person in the organization settings.`,
-          field,
-        );
-      if (deviceNetworkHostsWiden(before.deviceNetwork, next))
-        throw new ApiError(
-          "org.sandbox_egress_not_allowed",
-          "Widening the organization's device network hosts needs a person in the organization settings.",
-        );
+      checkNetwork(platform.network, before.deviceNetwork, patch.deviceNetwork, true);
     }
+    this.checkOtherRestrictions(before, patch);
+  }
+
+  private checkOtherRestrictions(before: OrgSettings, patch: OrgSettingsPatch): void {
     if (patch.externalSharing === "on" && before.externalSharing !== "on") {
       throw externalSharingNotAllowed(
         "Turning external sharing on needs a person in the organization settings on the web; an API token or the Platform tool may only turn it off.",
@@ -1125,17 +951,22 @@ export class OrgSettingsService {
       .select("settings")
       .where("id", "=", orgId)
       .executeTakeFirstOrThrow();
-    const stored = asObject(row.settings);
+    const stored = writableSettings(row.settings);
     const before = this.parseStored(orgId, stored);
     // again under the org lock: a hot config reload may have lowered the platform since
     await this.check(patch);
-    // under the org lock, so the comparison is with the value the write replaces
-    this.assertWithinCeiling(before, patch);
-    if (opts?.onlyNarrows) await this.assertOnlyNarrows(before, patch);
+    const onlyNarrows = actorTokenId !== undefined || opts?.onlyNarrows === true;
+    if (onlyNarrows) this.checkOtherRestrictions(before, patch);
+    let platform: DeviceSandboxSettingsView | undefined;
+    if (patch.deviceNetwork !== undefined) {
+      await this.publication.assertCurrent();
+      platform = await readDeviceSandboxSettingsView(this.db.db, this.config, this.log);
+      checkNetwork(platform.network, before.deviceNetwork, patch.deviceNetwork, onlyNarrows);
+    }
     const changes = Object.fromEntries(
       Object.entries(patch)
         .filter(([key, v]) => key !== "confirmRetentionShortening" && v !== undefined)
-        // null clears outsideSandbox / deviceNetwork / wakeOnBackgroundTask (follow the deployment
+        // null clears deviceNetwork / wakeOnBackgroundTask (follow the deployment
         // again), externalSharing (off) and promptSuggestions (follow the platform)
         .map(([k, v]) => [k, v === null ? undefined : v]),
     ) as Partial<OrgSettings>;
@@ -1187,8 +1018,6 @@ export class OrgSettingsService {
     if (after.memberRunConcurrency === undefined) delete after.memberRunConcurrency;
     if (after.modelBudgets === undefined) delete after.modelBudgets;
     if (after.allowedProfiles === undefined) delete after.allowedProfiles;
-    if (after.projectReach === undefined) delete after.projectReach;
-    if (after.outsideSandbox === undefined) delete after.outsideSandbox;
     if (after.deviceNetwork === undefined) delete after.deviceNetwork;
     if (after.deviceDefaultProvider === undefined) delete after.deviceDefaultProvider;
     if (after.wakeOnBackgroundTask === undefined) delete after.wakeOnBackgroundTask;
@@ -1267,52 +1096,16 @@ export class OrgSettingsService {
       target: orgId,
       detail: { before, after, ...retentionAudit, ...auditDetail },
     });
-    if (patch.outsideSandbox !== undefined || patch.deviceNetwork !== undefined) {
-      // the consent reset follows the effective values as every reader sees them (re-read from
-      // what was written, within the platform), so a widening the platform hides resets nothing
-      const platform = await readDeviceSandboxSettingsView(this.db.db, this.config, this.log);
-      const effOutside = (o: OrgSettings) =>
-        platform.outsideSandbox.permission === "off" ? "off" : (o.outsideSandbox ?? "allowed");
-      const reread = parseOrgSettings(written);
-      const prevNet = effectiveOrgNetwork(platform.network, before.deviceNetwork);
-      const nextNet = effectiveOrgNetwork(platform.network, reread.deviceNetwork);
-      // only a widening resets Full consent (running outside allowed again, a network or host
-      // list opening): a narrowing keeps what the consent covered
-      const resetConsent =
-        (effOutside(before) === "off" && effOutside(reread) === "allowed") ||
-        effectiveNetworkWidens(prevNet, nextNet) !== null ||
-        deviceNetworkHostsWiden(before.deviceNetwork, reread.deviceNetwork);
-      // a network ceiling narrowed to the allowlist takes running open-network work; a default
-      // narrowed to the allowlist takes it from the devices that follow the default
-      const networkNarrowed = prevNet.ceiling === "open" && nextNet.ceiling === "allowlist";
-      const following =
-        !networkNarrowed && prevNet.default === "open" && nextNet.default === "allowlist"
-          ? await devicesFollowingDefault(this.db.db, orgId)
-          : null;
-      // the per-call hosts the org's new ceiling still allows (its hard allowlist ceiling and its
-      // exclusions): an independent grant keeps a removed host only within it
-      const lim = this.config.get().sandbox.limits;
-      const grantCeiling = hostGrantCeiling(
-        { boundary: "operation", networkMode: "allowlist", networkCeiling: nextNet.ceiling },
-        lim,
-        reread.deviceNetwork === undefined ? {} : { deviceNetwork: reread.deviceNetwork },
-      );
-      const orgHosts = orgEffectiveHosts(lim, reread.deviceNetwork);
-      await this.ceilings.publishLocked(
-        { orgId },
-        "org",
-        (scope, row) => {
-          if (
-            needsOpenNetwork(scope) &&
-            (networkNarrowed || following?.has(row.device_id) === true)
-          )
-            return true;
-          // outside off takes escalated work; anything else still goes through the host check
-          if (needsFullCeiling(scope)) return after.outsideSandbox === "off";
-          return hostsNarrowed(scope, row, orgHosts, (host) => hostGrantable(grantCeiling, host));
-        },
-        resetConsent,
-      );
+    if (platform) {
+      const previous = resolvePublicNetwork(platform.network, before.deviceNetwork);
+      const next = resolvePublicNetwork(platform.network, parseOrgSettings(written).deviceNetwork);
+      await this.ceilings.publishNetworkLocked({
+        orgId,
+        origin: "org",
+        conversion: false,
+        profiles: platform.allowedProfiles.value,
+        policies: new Map([[orgId, { before: previous, after: next }]]),
+      });
     }
     return after;
   }

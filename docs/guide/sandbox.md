@@ -76,17 +76,12 @@ See the [release sequence](../deploy/release.md#device-provider-and-protocol-cut
 its network, which the sandbox extension enforces, is the sandbox network. There are no directory
 crossings and nothing runs outside it; the profiles differ only in who approves. Only providers that declare private host support can offer an individual host approval.
 
-Who sets the sandbox (each layer can only narrow the one above):
+Who controls access depends on whether the device has an owner.
 
-- **Super admin**: `devices.outsideSandbox` (`CAPYBARA_DEVICES__OUTSIDE_SANDBOX`, `allowed` by
-  default, or `off`), `devices.network.default` and `devices.network.ceiling` (`open` by default,
-  or `allowlist`), the host list `sandbox.limits.allowHosts` and the kill switch
-  `sandbox.limits.egress: none`. They can be set in the startup config (environment, file or Nacos,
-  which wins) or in the admin console.
-- **Org admin**: the org settings `outsideSandbox` (follow the platform, or off) and
-  `deviceNetwork` (`default`, `ceiling`, and the host list as a delta over the platform's:
-  `base`, `extraHosts`, `excludedHosts`). Only a person widens them in the web, never an API token
-  or the Platform tool. An org that needs egress control sets `deviceNetwork.ceiling: allowlist`.
+- **Super admin** sets the public network policy for devices without an owner. The
+  [network settings](#sandbox-networks-org-settings) start with no public hosts allowed.
+- **Org admin** can restrict that policy for the organization. Removing an organization
+  restriction requires interactive confirmation in the web app.
 - **Device owner.** At `capybara-device login`, choose whether this deployment may run
   outside-sandbox commands and whether it may start host services. Both default to off.
   Each allows native code to run as you. Connect only to a server you trust. You can turn
@@ -98,15 +93,12 @@ Who sets the sandbox (each layer can only narrow the one above):
   The super admin's deployment-wide revision review (#1940) cannot supply that consent.
   Connected computers allow reads outside the deny list and writes in the workspace,
   project and temporary directory. Extra writable directories last one conversation.
-- **Device without an owner**: follows its org's network until its owner picks one on the device page
-  (`PATCH /api/v1/orgs/:orgId/devices/:id` with `network: { mode: open | allowlist | none | null,
-  hosts? }`; `null` follows the org again). The choice stays within the org's and the platform's
-  ceilings (`device.network_not_allowed` above them), and its hosts only narrow the org's list,
-  never add one. Through an API token or the Platform tool (`devices.set-network`) it only narrows.
-  The change applies on the device's next use (files kept), or after a file reset where the
-  provider applies limits to the file system; the page says which, and lists recent changes.
-  The platform's and org's outside-sandbox setting never touches such a device (it has no outside
-  of its sandbox), so toggling it updates no running instance.
+- **Device without an owner** follows the effective organization policy. On the device
+  page, compare the target with the network confirmed on the instance. The next use reconciles pending
+  changes. Replacing an instance for a network change preserves its files. If the
+  provider cannot apply the policy, keep the instance isolated. Missing confirmation
+  or an unavailable provider does not establish access. Rebuilding lost files is a
+  separate action that starts with an empty workspace.
 
 A crossing beyond a ceiling is unavailable under every profile, with an error naming who can
 change it (the device owner on the computer, an org admin, or the super admin). If the device
@@ -227,11 +219,18 @@ interactive session. A changed path needs fresh confirmation.
 
 ## Sandbox networks (org settings)
 
-The org setting `deviceNetwork` applies to provider-run devices. An org admin can restrict
-the org to an allowlist with `deviceNetwork.ceiling: allowlist`. The host list starts from
-`sandbox.limits.allowHosts`, minus `excludedHosts` plus `extraHosts`. Only an interactive
-admin can widen it. A device list can only narrow the org list. The platform can disable
-sandbox egress with `sandbox.limits.egress: none`.
+The super admin sets `devices.network.mode` to `open` or `allowlist` and configures
+`devices.network.hosts` (up to 4,096 entries). The default is an empty allowlist.
+Environment, file or Nacos values lock the corresponding controls in the admin console.
+Open mode retains the list for later use.
+
+In **Settings → Sandbox**, an organization follows the platform unless an org admin
+sets `deviceNetwork.hosts` (up to 200 entries). The effective list contains only hosts
+covered by both policies. For example, `*.example.org` covers `api.example.org` and
+excludes `example.org`. An empty list blocks all public hosts. To follow the platform
+again, an interactive administrator confirms the change, which sends `deviceNetwork: null`.
+An API token or the Platform tool can only narrow access. Historical approvals and task
+grants cannot extend this public list.
 
 An open network allows public hosts.
 An allowlist restricts access to the effective host list. The provider must support the required policy. The instance can reach its own loopback. Private hosts require provider support
@@ -243,8 +242,8 @@ metadata service reachable, returns 401 without a token; full isolation not clai
 Once you add the builtin tools `Bash` / `Read` / `Write` / `Edit` / `Glob` / `Grep` / `Deliver` to
 an agent, it can use the conversation's device (not included by default). A command can send readable data to any host it can reach.
 Attachments, the files of the device's other conversations and any data the agent
-can read may flow out. For orgs that handle sensitive data, admins should set
-`deviceNetwork.ceiling: allowlist`, turn `outsideSandbox` off, or set fixed asks for tools such as
+can read may flow out. For orgs that handle sensitive data, admins should restrict the public host list
+for devices without an owner and set fixed asks for tools such as
 `Bash`, `Write`, `Edit` and `Deliver` under **Settings → Security**.
 Delivered files appear in the "Artifacts" tab on the right of the conversation page. For the
 lifetime and resource settings see `sandbox.*` and `devices.*` in `docs/config.md`; to write sandbox

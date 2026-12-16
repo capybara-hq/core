@@ -1,7 +1,6 @@
 import { apiFetch } from "./api";
 
 /** The existing conversation permission HTTP contract, mirrored without kernel or SDK imports. */
-export type DeviceProjectReach = "machine" | "paths" | "workspace";
 export type PermissionProfile = "request-approval" | "approve-for-me" | "full-access";
 export interface PermissionSelection {
   profile: PermissionProfile;

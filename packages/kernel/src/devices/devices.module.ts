@@ -2,7 +2,7 @@ import { Module } from "@nestjs/common";
 import { DialInModule } from "../dial-in/dial-in.module.js";
 import { ExtensionsModule } from "../extensions/extensions.module.js";
 import { OrgLockModule } from "../orgs/org-lock.js";
-import { PermissionCeilingWritesModule } from "../sandbox/permission-authority.module.js";
+import { PermissionAuthorityModule } from "../sandbox/permission-authority.module.js";
 import { PermissionFactsModule } from "../sandbox/permission-facts.module.js";
 import { PrivateHostsModule } from "../sandbox/private-hosts.module.js";
 import { SandboxProviderRegistryModule } from "../sandbox/providers.module.js";
@@ -39,7 +39,7 @@ import { OwnerLock } from "./owner-lock.js";
     PermissionFactsModule,
     PrivateHostsModule,
     OrgLockModule,
-    PermissionCeilingWritesModule,
+    PermissionAuthorityModule,
     ServiceNetworksModule,
   ],
   // SandboxFileReader lives here, not in SandboxModule: it needs ConversationDevices, and this

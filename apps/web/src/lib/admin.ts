@@ -4,14 +4,9 @@ import { auditSearchOf, type PlatformAuditFilters } from "./audit-filters";
 import type { LocalizedName } from "./catalog";
 import type { CompactionSettings, CompactionSettingsPatch } from "./compaction";
 import type { PlatformBudgets } from "./model-budgets";
-import type {
-  DeviceNetworkMode,
-  DeviceSandboxSource,
-  DevicesNetworkView,
-  DevicesOutsideSandboxView,
-} from "./org-settings";
+import type { DeviceNetworkMode, DeviceSandboxSource, DevicesNetworkView } from "./org-settings";
 import { type NoFilters, type Page, type PagedArgs, pageQueryOf } from "./paged-url";
-import type { DeviceProjectReach, PermissionProfile } from "./permissions";
+import type { PermissionProfile } from "./permissions";
 import { DEFAULT_PLATFORM_NAME } from "./platform-icons";
 import type { PlatformRetention } from "./retention";
 import type { UiArrangementEntry } from "./ui";
@@ -395,15 +390,9 @@ export interface DeploymentSettings {
    * from a kernel before client extensions (read as everything on).
    */
   clientExtensions?: ClientExtensionsSetting;
-  /**
-   * The platform's outside-sandbox ceiling and device network in effect, each with where it comes
-   * from (kernel `DevicesOutsideSandboxView`, `DevicesNetworkView`): `env` / `file` / `nacos` are
-   * the startup config (read-only here), `db` the admin console's choice, `default`.
-   */
-  devicesOutsideSandbox?: DevicesOutsideSandboxView;
+  /** Public access for devices without an owner, with independent field locks. */
   devicesNetwork?: DevicesNetworkView;
   devicesAllowedProfiles?: { value: PermissionProfile[]; source: DeviceSandboxSource };
-  devicesProjectReach?: { ceiling: DeviceProjectReach; source: { ceiling: DeviceSandboxSource } };
   /**
    * The device provider that makes a person's default device (kernel `DevicesDefaultProviderView`;
    * null: none) with where it comes from.
@@ -514,15 +503,9 @@ export interface DevicesDefaultProviderPatch {
   provider: string | null;
 }
 
-/** A change of the platform's outside-sandbox ceiling: `permission` replaced, null clears it. */
-export interface DevicesOutsideSandboxPatch {
-  permission: "allowed" | "off" | null;
-}
-
-/** A change of the platform's device network: each given field replaced, null clears it (open). */
 export interface DevicesNetworkPatch {
-  default?: DeviceNetworkMode | null;
-  ceiling?: DeviceNetworkMode | null;
+  mode?: DeviceNetworkMode;
+  hosts?: string[];
 }
 
 /** The kill switch as stored (kernel `ClientExtensionsSetting`). */
@@ -544,10 +527,8 @@ export type DeploymentSettingsPatch = Partial<
     | "sandboxLimitOverrides"
     | "subagentLimitOverrides"
     | "clientExtensions"
-    | "devicesOutsideSandbox"
     | "devicesNetwork"
     | "devicesAllowedProfiles"
-    | "devicesProjectReach"
     | "devicesDefaultProvider"
     | "attribution"
     | "compaction"
@@ -573,12 +554,8 @@ export type DeploymentSettingsPatch = Partial<
   clientExtensions?: Partial<ClientExtensionsSetting>;
   /** Each given field replaces the stored one; null clears it (back to the default). */
   attribution?: AttributionPatch;
-  /** The platform's outside-sandbox ceiling: `permission` replaced, null clears it (the default). */
-  devicesOutsideSandbox?: DevicesOutsideSandboxPatch;
-  /** The platform's device network: each given field replaced, null clears it (the default). */
   devicesNetwork?: DevicesNetworkPatch;
   devicesAllowedProfiles?: { value: PermissionProfile[] | null };
-  devicesProjectReach?: { ceiling: DeviceProjectReach | null };
   /** The platform's default device provider: `provider` replaced, null clears it (none). */
   devicesDefaultProvider?: DevicesDefaultProviderPatch;
   /** Each given field replaces the stored one; fields left out keep their value. */

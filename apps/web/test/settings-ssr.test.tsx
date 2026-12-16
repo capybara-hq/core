@@ -87,21 +87,18 @@ const ROUTES: Routes = {
     json(
       200,
       orgSettingsReply({
-        settings: { toolSearch: "off", locale: "en", outsideSandbox: "off" },
+        settings: { toolSearch: "off", locale: "en", deviceNetwork: { hosts: [] } },
         deployment: {
-          outsideSandbox: { permission: "allowed", source: "default" },
           deviceNetwork: {
-            default: "open",
-            ceiling: "open",
-            sources: { default: "default", ceiling: "default" },
-            allowHosts: [],
-            orgHosts: "extend",
-            off: false,
+            mode: "open",
+            hosts: [],
+            sources: { mode: "default", hosts: "default" },
+            locked: { mode: false, hosts: false },
           },
         },
         sandboxLimits: { cpu: 2, memoryMb: 4096, source: "deployment" },
         fileLibraryBytes: 1536,
-        effectiveNetwork: { mode: "open", hosts: [] },
+        effectiveNetwork: { mode: "allowlist", hosts: [] },
       }),
     ),
   [`GET ${O}/ui/contributions`]: () => json(200, { items: [] }),
@@ -203,9 +200,7 @@ describe("first paint comes from the hydrated cache (no browser read)", () => {
     await settle();
     cleanup();
     await renderRouteWithCache("/settings/sandbox", ROUTES);
-    expect(
-      screen.getByRole("radio", { name: new RegExp(`^${en.orgSettings.outsideSandbox.off}`) }),
-    ).toHaveProperty("checked", true);
+    expect(screen.getByText(en.orgSettings.deviceNetwork.blocked)).toBeTruthy();
     expect(screen.getByText(en.orgSettings.limits.title)).toBeTruthy();
     await settle();
     expect(browser).toEqual([]);
@@ -213,7 +208,7 @@ describe("first paint comes from the hydrated cache (no browser read)", () => {
 
   it.each([
     ["/settings/organization", en.orgSettings.toolSearch.offHint],
-    ["/settings/sandbox", en.orgSettings.outsideSandbox.offHint],
+    ["/settings/sandbox", en.orgSettings.deviceNetwork.blocked],
   ])("%s: an empty cache shows the template's loading state, then the data", async (path, text) => {
     const { release } = await renderHeld(path, `GET ${O}/settings`);
     await expectLoading("SettingsPage", text);
@@ -232,12 +227,12 @@ describe("first paint comes from the hydrated cache (no browser read)", () => {
       `GET ${O}/settings`,
       { radios: 1, kv: 0, items: 0, switches: 6, groups: 0, hints: 1 },
     ],
-    // the outside-sandbox and device network ceiling and default radios, and the
+    // the organization policy selector, the access summary and the
     // resources' key-value
     [
       "/settings/sandbox",
       `GET ${O}/settings`,
-      { radios: 3, kv: 1, items: 0, switches: 0, groups: 0, hints: 0 },
+      { radios: 1, kv: 2, items: 0, switches: 0, groups: 0, hints: 0 },
     ],
     // the purposes tab: the kernel's ten purposes, each its own section over its model select
     [
@@ -380,19 +375,16 @@ describe("first paint comes from the hydrated cache (no browser read)", () => {
     const { client } = await renderRouteWithCache("/settings/sandbox", ROUTES);
     const user = userEvent.setup();
     const tools = (
-      await screen.findByRole("heading", { name: en.orgSettings.outsideSandbox.title })
+      await screen.findByRole("heading", { name: en.orgSettings.deviceNetwork.title })
     ).closest("section") as HTMLElement;
-    await user.click(
-      within(tools).getByRole("radio", {
-        name: new RegExp(`^${en.orgSettings.outsideSandbox.allowed}`),
-      }),
-    );
+    await user.click(within(tools).getByRole("textbox"));
+    await user.paste("example.com");
     const row = screen.getByRole("region", { name: "Pending changes" });
     await user.click(within(row).getByRole("button", { name: en.orgSettings.save }));
     expect(await screen.findByText(en.sandboxSettings.saved)).toBeTruthy();
     expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual([`PATCH ${O}/settings`]);
     const cached = client.getQueryData<OrgSettingsResponse>(["org", "o1", "orgSettings"]);
-    expect(cached?.settings).toMatchObject({ outsideSandbox: "allowed" });
+    expect(cached?.settings).toMatchObject({ deviceNetwork: { hosts: ["example.com"] } });
     expect(cached?.sandboxLimits).toEqual({ cpu: 3, memoryMb: 8192, source: "override" });
     expect(cached?.effectiveNetwork).toEqual({ mode: "allowlist", hosts: ["example.com"] });
     expect(cached?.fileLibraryBytes).toBe(1536);

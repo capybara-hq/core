@@ -109,16 +109,6 @@ export function approvalsFor(
     new AutomationStore(),
     registry,
     undefined as never,
-    // no sandbox config here: an org's egress is open (a trial's network grants are kept)
-    {
-      ceilingLimits: async () => ({
-        cpu: 1,
-        memoryMb: 512,
-        diskMb: 1024,
-        maxCommandSeconds: 60,
-        network: { kind: "open-public" as const, hosts: [] },
-      }),
-    },
     noResume,
     new ConversationLeakCheck(h.db),
     // no person field approval is decided here
@@ -127,15 +117,12 @@ export function approvalsFor(
         throw new Error("no sealed person inputs in a hand-built approvals service");
       },
     },
-    // no network ask is added to a device's list here
+    // no site approvals in this fixture
     {
       needsOwnerDecision: async () => false,
       supportsOwnerOperation: async () => false,
-      lockNetworkAddSubject: async () => {
-        throw new Error("no device list in a hand-built approvals service");
-      },
-      addNetworkHostsIn: async () => {
-        throw new Error("no device list in a hand-built approvals service");
+      lockSiteApprovalSubject: async () => {
+        throw new Error("no site approvals in a hand-built approvals service");
       },
     },
     // no invalidation hints from a hand-built approvals service

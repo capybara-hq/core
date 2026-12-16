@@ -46,12 +46,6 @@ export interface DeviceSettingChange {
 /** A device sandbox network: the open internet (private networks blocked), an allowlist or closed. */
 export type DeviceNetworkMode = "open" | "allowlist" | "none";
 
-/**
- * The layer that set a sandbox ceiling: the platform (super admin), the organization (its
- * admins), the device (its own network choice) or the provider.
- */
-export type DeviceSandboxLayer = "platform" | "org" | "device" | "provider";
-
 /** When the computer of a device with an owner keeps itself awake (kernel `devices.keep_awake`). */
 export type DeviceKeepAwake = "off" | "while-busy" | "connected";
 
@@ -60,19 +54,12 @@ export type DeviceKeepAwake = "off" | "while-busy" | "connected";
  * the same under every permission profile.
  */
 export interface DeviceSandboxView {
-  network: DeviceNetworkMode;
-  /** The widest network the platform, the org and the provider leave this device. */
-  networkCeiling: DeviceNetworkMode;
-  /** The allowlist hosts in effect (empty unless `network` is `allowlist`). */
+  network: "open" | "allowlist";
   hosts: string[];
-  /** The device's own network: its stored choice (null follows its org). */
-  ownNetwork: DeviceNetworkMode | null;
-  /** The device's own host list, which only narrows the org's (empty: it follows its org's hosts). */
-  allowedDomains: string[];
+  /** The verified installation, absent for personal devices or without evidence. */
+  appliedNetwork: { mode: "open" | "allowlist"; hosts: string[] } | null;
   /** Whether a call may be granted running outside the sandbox (its provider decides it). */
   outsideSandbox: boolean;
-  /** The layer that set each ceiling (a disabled option names it), null when nothing did. */
-  layer: { network: DeviceSandboxLayer | null; outsideSandbox: DeviceSandboxLayer | null };
   /** A cloud device's instance runs another network: its next use applies this one. */
   pendingNextUse: boolean;
   /** Its provider applies limits at a file reset, so only that applies the new network. */
@@ -123,11 +110,11 @@ export interface Device {
    */
   machine: DeviceMachine | null;
   /** Its sandbox in effect (approval-only profiles design, "Settings model"). */
-  sandbox: DeviceSandboxView;
+  sandbox: DeviceSandboxView | null;
   /** Its file system is gone at the provider; resetting the files makes it usable again. */
   filesLost: boolean;
   instance: { status: "running" | "suspended"; lastUsedAt: string } | null;
-  limits: DeviceLimits;
+  limits: DeviceLimits | null;
   /**
    * A device with an owner: when its computer keeps itself awake (`while-busy` until set); null for
    * a device without an owner.
@@ -216,7 +203,7 @@ export const RESET_POLL_DEADLINE_MS = 120_000;
 export function resetPollInterval(
   d:
     | (Pick<Device, "filesLost"> & {
-        sandbox: Pick<DeviceSandboxView, "pendingFilesReset">;
+        sandbox: Pick<DeviceSandboxView, "pendingFilesReset"> | null;
       })
     | undefined,
   startedAt: number | null,
@@ -224,7 +211,7 @@ export function resetPollInterval(
 ): number | false {
   if (d === undefined || startedAt === null || now - startedAt >= RESET_POLL_DEADLINE_MS)
     return false;
-  return d.filesLost || d.sandbox.pendingFilesReset ? RESET_POLL_MS : false;
+  return d.filesLost || d.sandbox?.pendingFilesReset ? RESET_POLL_MS : false;
 }
 
 /**
@@ -242,8 +229,10 @@ export const deviceName = (e: Pick<Device, "name">, personal: string): string =>
  * The one mark a device carries in lists, its page and a conversation's properties: whether a
  * call may be granted running outside its sandbox there (neutral), never a daily mode.
  */
-export const deviceCeilingMark = (e: Pick<Device, "sandbox">): "outside" | "sandbox" =>
-  e.sandbox.outsideSandbox ? "outside" : "sandbox";
+export const deviceCeilingMark = (
+  e: Pick<Device, "sandbox" | "available">,
+): "outside" | "sandbox" | null =>
+  !e.available || !e.sandbox ? null : e.sandbox.outsideSandbox ? "outside" : "sandbox";
 
 /**
  * Whether a new conversation can be bound to it now: its provider is there, its files are not
@@ -326,22 +315,6 @@ export const revokeDeviceMachine = (orgId: string, id: string, machineId: string
 
 export const resetDeviceFiles = (orgId: string, id: string) =>
   apiFetch<void>(`${org(orgId)}/${enc(id)}/files/reset`, { method: "POST" });
-
-/**
- * A device's network (`PATCH …/devices/:id`), by its owner only, in either direction within the
- * platform and org ceilings (`device.network_not_allowed` above them): `none` closes it, an
- * allowlist's hosts only narrow the organization's list (empty follows it), `mode: null` follows the
- * organization.
- */
-export const setDeviceNetwork = (
-  orgId: string,
-  id: string,
-  network: { mode: DeviceNetworkMode | null; hosts?: string[] },
-) =>
-  apiFetch<{ device: Device }>(`${org(orgId)}/${enc(id)}`, {
-    method: "PATCH",
-    body: JSON.stringify({ network }),
-  });
 
 /**
  * When the computer of a device with an owner keeps itself awake (`PATCH …/devices/:id`); any

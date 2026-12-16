@@ -6,7 +6,18 @@ import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
 
 export async function migrateThrough(
   url: string,
-  version: "0264" | "0268" | "0269" | "0276" | "0277" | "0279" | "0280" | "0281" | "0282",
+  version:
+    | "0264"
+    | "0268"
+    | "0269"
+    | "0276"
+    | "0277"
+    | "0279"
+    | "0280"
+    | "0281"
+    | "0282"
+    | "0285"
+    | "0286",
 ) {
   const dir = await mkdtemp(join(tmpdir(), `cap-${version}-`));
   try {

@@ -40,3 +40,21 @@ export async function invalidateServiceNetwork(
     .executeTakeFirst();
   if (row) await outbox.add(networkJob({ orgId, deviceId, generation }));
 }
+
+export interface NetworkApplyJob {
+  orgId: string;
+  deviceId: string;
+  level: "platform" | "org";
+  epoch: number;
+}
+
+/** A wake-up only. The worker reads current policy, even on replay. */
+export function networkApplyJob(data: NetworkApplyJob): OutboxJob<NetworkApplyJob> {
+  return {
+    queue: "cap-kernel-maintenance",
+    name: "sandbox-network-apply",
+    orgId: data.orgId,
+    jobId: `sandbox-network-apply-${data.level}-${data.epoch}-${data.deviceId}`,
+    data,
+  };
+}

@@ -662,6 +662,19 @@ export const OUTBOX_JOBS = {
       removeOnFail: true,
     },
   },
+  "sandbox-network-apply": {
+    queue: "cap-kernel-maintenance",
+    processedIn: "packages/kernel/src/runtime/maintenance.ts",
+    idempotent:
+      "Re-read current permission publication and installed evidence under the device lease. Replays never start an instance or install a captured policy.",
+    opts: {
+      // Retry for three days, retaining failed jobs and pending installation evidence for recovery.
+      attempts: 8_640,
+      backoff: { type: "fixed", delay: 30000 },
+      removeOnComplete: true,
+      removeOnFail: false,
+    },
+  },
   "service-network": {
     queue: "cap-kernel-maintenance",
     idempotent:

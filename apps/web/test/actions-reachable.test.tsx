@@ -117,12 +117,9 @@ const DEVICE = {
   report: null,
   sandbox: {
     network: "open",
-    networkCeiling: "open",
+    appliedNetwork: null,
     hosts: [],
-    ownNetwork: null,
-    allowedDomains: [],
     outsideSandbox: false,
-    layer: { network: null, outsideSandbox: "provider" },
     pendingNextUse: false,
     pendingFilesReset: false,
     recent: [],

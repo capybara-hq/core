@@ -73,14 +73,11 @@ const routes = (
         json(200, {
           settings: { toolSearch: "on", locale: "en" },
           deployment: {
-            outsideSandbox: { permission: "allowed", source: "default" },
             deviceNetwork: {
-              default: "open",
-              ceiling: "open",
-              sources: { default: "default", ceiling: "default" },
-              allowHosts: [],
-              orgHosts: "extend",
-              off: false,
+              mode: "open",
+              hosts: [],
+              sources: { mode: "default", hosts: "default" },
+              locked: { mode: false, hosts: false },
             },
             attribution: {
               commit: PLATFORM_COMMIT,

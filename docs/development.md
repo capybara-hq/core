@@ -128,6 +128,53 @@ ghcr.io on the first device; `--profile sandbox-build` builds them locally inste
 stop it with `docker compose -p capybara-dev -f docker/compose.dev.yaml --profile sandbox stop
 sandbox-proxy`. More in [docs/guide/sandbox.md](guide/sandbox.md#docker).
 
+## Public network cutover for devices without an owner
+
+Migration 0286 and the new kernel, workers, gateway, CLI and web app ship together.
+Use an offline window even for a populated development database. Start with the
+[policy model](guide/sandbox.md#sandbox-networks-org-settings). For a fresh database,
+use normal startup with the current configuration.
+
+1. Freeze configuration and admissions. Record the release, config sources, active
+   permission fingerprint and affected organizations. Prepare **separate offline
+   copies** of the new inputs. Leave live files and watched configuration unchanged.
+   In the copies, remove the retired network
+   default and ceiling, sandbox egress and host lists, and administrative outside
+   and project reach keys from **every** source, including environment overrides,
+   files and Nacos. A higher-priority setting cannot hide an invalid lower one.
+   Review the intended `devices.network.mode` and `devices.network.hosts` together.
+2. Resolve pending public list approvals that could still change a device.
+   Block new work, drain old jobs and in-flight writes, and verify that work with
+   broader access has stopped, including background commands, services and external
+   instances. Stop all old replicas, CLI writers and watchers and disable their
+   restart. Record the process, queue, transaction and stop evidence. If any old
+   writer or wider running work remains unaccounted for, stop here.
+3. Switch shared sources to the reviewed inputs only after confirming the old
+   watchers and writers cannot restart. Run the core migrator once. For a populated
+   v3 deployment, verify the
+   `permission_config_stage` row against the active `permission_config_publication`.
+   Record the matching `previous_hash` and the verified v4 `baseline_hash`.
+   Check that profiles survived and the database network baseline is an empty
+   allowlist. The organization gets an explicit empty list if its old
+   `deviceNetwork` key existed (even JSON null), or if any device, including a
+   deleted one, had a non-NULL `network_mode` (even `open`) or `network_hosts`
+   distinct from `[]`. Other organizations follow the platform. Run bootstrap
+   separately under the same fence after checking the migration.
+4. Keep admissions closed while starting the new code. Startup publishes the staged
+   baseline and its obligations in one transaction before evaluating the configured
+   candidate. If the stage remains valid after an interruption, retry with the new
+   code. If already committed, verify the active v4 fingerprint and absence of the
+   stage. Never restart the old binary, rescan dropped columns or reset the settings.
+   A corrupt projection or missing publication with existing authority requires
+   investigation under the fence. Do not reseed or replace a digest. For a verified
+   v4 mismatch, align sources or deliberately [activate the intended configuration](deploy/upgrade.md#permission-configuration-rollout)
+   against the current active hash.
+5. Before reopening, record the final fingerprint on every replica, the affected
+   epochs and durable outbox obligations, and the worker acknowledgements and
+   installed policies that prove convergence. Keep unresolved devices isolated.
+   Preserve independent owner, private destination and Browser port decisions.
+   This procedure does not remove dated directory records or authorize a device reset.
+
 ## Checks
 
 ```bash

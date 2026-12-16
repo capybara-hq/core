@@ -51,16 +51,7 @@ import {
   waitFor,
 } from "../helpers/runs.js";
 
-/**
- * Network asks (network ask-to-allow spec §5.2, §6.1–§6.8, P1.6; device-provider spec §6.3):
- * approvals of kind `network` the device owner decides, offering what the device's provider
- * enforces. "Allow this time" is a run grant, offered only with per-operation hosts; "Add to this
- * device's list" adds the hosts to the device's own network list (no run grant, the command is
- * not run again), applying from the next command, the next use, or the next time the device is used
- * (a `device-fake` with `limitsApplyAt: "fileSystem"` here). A reply skips the ask, expiry and
- * abort settle it, and the call's tool approvals are left alone.
- */
-
+/** Public decisions remain readable and deniable. Only private requests are live. */
 let pgc: TestContainer;
 let rd: TestContainer;
 let raw: ReturnType<typeof createDb>;
@@ -84,13 +75,15 @@ beforeAll(async () => {
       { pg: pgc.url, redis: rd.url },
       {
         roles: ["api", "gateway"],
-        // limits fixed at the file system: a host added to a device's list waits for a files reset
         extensions: [
           MODEL_FAKE,
           fileURLToPath(new URL("../fixtures/plugins/device-fake/index.ts", import.meta.url)),
         ],
         extensionConfig: { "device-fake": { root: sandboxRoot, limitsApplyAt: "fileSystem" } },
-        devices: { dialIn: { reconnectGraceSeconds: 2, leaseTtlMs: 6000 } },
+        devices: {
+          network: { mode: "allowlist", hosts: ["a.dev", "b.dev"] },
+          dialIn: { reconnectGraceSeconds: 2, leaseTtlMs: 6000 },
+        },
       },
     ),
   );
@@ -98,13 +91,15 @@ beforeAll(async () => {
     .id;
   owner = await session(k, "owner");
   orgId = await createOrgWithProviders(k, owner);
-  // the org's effective hosts take a.dev and b.dev; x.dev stays outside them
-  const res = await owner({
-    method: "PATCH",
-    url: `/api/v1/orgs/${orgId}/settings`,
-    payload: { deviceNetwork: { extraHosts: ["a.dev", "b.dev"] } },
+  // Seed the stored restriction before creating devices. Exercise the settings API separately
+  // so a failed settings write cannot skip all of the decision tests.
+  const seeded = await sql<{ settings: unknown }>`UPDATE capybara.orgs
+    SET settings = COALESCE(settings, '{}'::jsonb) || '{"deviceNetwork":{"hosts":["a.dev"]}}'::jsonb
+    WHERE id = ${orgId} RETURNING settings`.execute(raw);
+  expect(seeded.rows[0]?.settings).toMatchObject({
+    deviceDefaultProvider: "device-fake",
+    deviceNetwork: { hosts: ["a.dev"] },
   });
-  expect(res.statusCode, res.body).toBe(200);
   k.app.get(DeviceProviders).register({
     plugin: "@owner-private",
     version: "1",
@@ -181,32 +176,42 @@ async function run(conversationId: string, accountId: string, budgetRunId: strin
 
 const KEPT = { content: "curl: (56) CONNECT tunnel failed, response 403", isError: true };
 
-function ask(over: Partial<NetworkAskInput> = {}): Promise<ApprovalRecord> {
-  return withOrgScope(over.orgId ?? orgId, () =>
-    approvals().requestNetwork({
-      orgId,
-      conversationId: s.conversationId,
-      runId: s.runId,
-      step: 1,
-      toolKey: "Bash",
-      callId: `c-${randomUUID().slice(0, 8)}`,
-      requestedFor: s.accountId,
-      detail: {
-        deviceId: s.deviceId,
-        hosts: [
-          { host: "files.slack.com", port: 443 },
-          { host: "api.github.com", port: 443 },
-        ],
-        command: "curl https://files.slack.com/x",
-        description: "Download the file",
-        appliesAt: "next-command",
-        result: KEPT,
-      },
-      scopes: ["once"],
-      ...over,
-    }),
+function inputFor(over: Partial<NetworkAskInput> = {}): NetworkAskInput {
+  return {
+    orgId,
+    conversationId: s.conversationId,
+    runId: s.runId,
+    step: 1,
+    toolKey: "Bash",
+    callId: `c-${randomUUID().slice(0, 8)}`,
+    requestedFor: s.accountId,
+    detail: {
+      deviceId: s.deviceId,
+      hosts: [
+        { host: "files.slack.com", port: 443 },
+        { host: "api.github.com", port: 443 },
+      ],
+      command: "curl https://files.slack.com/x",
+      description: "Download the file",
+      appliesAt: "next-command",
+      result: KEPT,
+    },
+    scopes: ["once"],
+    ...over,
+  };
+}
+
+// Reproduce an already recorded public ask through the transactional history writer.
+// Live requests below always exercise the public entry point.
+function historicalAsk(over: Partial<NetworkAskInput> = {}): Promise<ApprovalRecord> {
+  return withOrgScope(
+    over.orgId ?? orgId,
+    async () => (await approvals()["requestNetworkIn"](inputFor(over))).record,
   );
 }
+
+const ask = (over: Partial<NetworkAskInput> = {}) =>
+  withOrgScope(over.orgId ?? orgId, () => approvals().requestNetwork(inputFor(over)));
 
 const decide = (id: string, payload: Record<string, unknown>, req: Req = s.req) =>
   req({ method: "POST", url: `/api/v1/orgs/${orgId}/approvals/${id}/decision`, payload });
@@ -238,8 +243,19 @@ const execGrants = (runId: string, deviceId: string) =>
   withOrgScope(orgId, () => k.app.get(NetworkGrants).forExec({ orgId, runId, deviceId }));
 
 describe("requestNetwork", () => {
-  it("records a pending network ask for the device owner and logs approval_requested with the hosts", async () => {
-    const a = await ask();
+  it.each(["once", "always"] as const)(
+    "rejects new public %s requests before writing an ask",
+    async (scope) => {
+      await expect(ask({ scopes: [scope] })).rejects.toMatchObject({ code: "conflict" });
+      expect(ofType(await eventsOf(db, s.conversationId), "approval_requested")).toEqual([]);
+      expect(
+        await db.selectFrom("approvals").select("id").where("run_id", "=", s.runId).execute(),
+      ).toEqual([]);
+    },
+  );
+
+  it("decodes a historical pending public request with its original hosts and result", async () => {
+    const a = await historicalAsk();
     expect(a).toMatchObject({
       kind: "network",
       status: "pending",
@@ -285,9 +301,9 @@ describe("requestNetwork", () => {
       }),
     );
     const toolForCall = () => withOrgScope(orgId, () => approvals().forCall(s.runId, callId));
-    const net = await ask({ callId });
+    const net = await historicalAsk({ callId });
     expect(net.attempt).toBe(2);
-    expect(await ask({ callId })).toMatchObject({ id: net.id });
+    expect(await historicalAsk({ callId })).toMatchObject({ id: net.id });
     expect((await toolForCall())?.id).toBe(tool.id);
     expect((await withOrgScope(orgId, () => approvals().networkForCall(s.runId, callId)))?.id).toBe(
       net.id,
@@ -396,7 +412,7 @@ describe("requestNetwork", () => {
     expect((deletedRes.json() as { approval: { device: unknown } }).approval.device).toBeNull();
 
     // An ordinary (non-private) network ask does not expose device metadata.
-    const ordinaryAsk = await ask();
+    const ordinaryAsk = await historicalAsk();
     const ordinaryRes = await s.req({
       method: "GET",
       url: `/api/v1/orgs/${orgId}/approvals/${ordinaryAsk.id}`,
@@ -407,52 +423,23 @@ describe("requestNetwork", () => {
 });
 
 describe("decide", () => {
-  it("「这次允许」: a run grant of every asked host, approval_decided, device.network_allowed, the run resumes", async () => {
-    const a = await ask();
+  it("rejects a pending public once decision without changing the run, events or grants", async () => {
+    const a = await historicalAsk();
+    const before = await row(a.id);
     const res = await decide(a.id, { decision: "approve", scope: "once" });
-    expect(res.statusCode, res.body).toBe(200);
-    const body = (res.json() as { approval: Record<string, unknown> }).approval;
-    expect(body).toMatchObject({ status: "approved", scope: "once", kind: "network" });
-    // the kept command result never leaves the kernel
-    expect(body.detail).not.toHaveProperty("result");
-    expect((await row(a.id)).detail).toMatchObject({
-      grantedHosts: ["files.slack.com", "api.github.com"],
-      outcome: "once",
-      result: KEPT,
-    });
-    const grants = await execGrants(s.runId, s.deviceId);
-    expect([...(grants?.hosts ?? [])].sort()).toEqual(["api.github.com", "files.slack.com"]);
-    const [decided] = ofType(await eventsOf(db, s.conversationId), "approval_decided");
-    expect(decided?.payload).toEqual({
-      approvalId: a.id,
-      callId: a.callId,
-      decision: "approved",
-      scope: "once",
-      byAccountId: s.accountId,
-    });
-    expect(await networkAudits(s.deviceId)).toEqual([
-      {
-        action: "device.network_allowed",
-        actor_account_id: s.accountId,
-        detail: expect.objectContaining({
-          approvalId: a.id,
-          deviceId: s.deviceId,
-          hosts: ["files.slack.com", "api.github.com"],
-          scope: "once",
-          outcome: "once",
-          by: s.accountId,
-          via: "web",
-        }),
-      },
-    ]);
-    // no tool grant of any kind
+    expect(res.statusCode, res.body).toBe(409);
+    expect(errCode(res)).toBe("conflict");
+    expect(await row(a.id)).toEqual(before);
+    expect(await execGrants(s.runId, s.deviceId)).toBeUndefined();
+    expect(ofType(await eventsOf(db, s.conversationId), "approval_decided")).toEqual([]);
+    expect(await networkAudits(s.deviceId)).toEqual([]);
     expect(await db.selectFrom("tool_grants").selectAll().execute()).toEqual([]);
     expect(await db.selectFrom("conversation_tool_grants").selectAll().execute()).toEqual([]);
-    await waitFor(async () => (await runStatus(s.runId)) === "queued", 10_000, "run resumed");
+    expect(await runStatus(s.runId)).toBe("waiting");
   });
 
   it("deny: a reason, device.network_denied, nothing granted, the hosts refused in the run", async () => {
-    const a = await ask();
+    const a = await historicalAsk();
     const res = await decide(a.id, { decision: "deny", reason: "Not this one" });
     expect(res.statusCode, res.body).toBe(200);
     expect(await execGrants(s.runId, s.deviceId)).toBeUndefined();
@@ -474,66 +461,22 @@ describe("decide", () => {
   });
 });
 
-/** A device with its own allowlist on the instance provider. */
-async function ownListDevice(): Promise<string> {
-  const id = randomUUID();
-  await db
-    .insertInto("devices")
-    .values({
-      id,
-      org_id: orgId,
-      owner_kind: "personal",
-      owner_account_id: s.accountId,
-      name: `Box ${id.slice(0, 4)}`,
-      provider: "device-fake",
-      network_mode: "allowlist",
-      network_hosts: JSON.stringify(["a.dev"]),
-    })
-    .execute();
-  return id;
-}
-
 const hostRefusal = (deviceId: string) =>
   withOrgScope(orgId, () => k.app.get(SandboxService).hostRefusal({ orgId, deviceId }));
 
-/**
- * A network ask about `hosts` on `deviceId`, offering what the pipeline offers there (the device's
- * sandbox facts through `deviceAskTerms`, as `networkBlocked` reads them).
- */
-async function blockedAsk(deviceId: string, hosts: string[]): Promise<ApprovalRecord> {
-  const terms = deviceAskTerms(await hostRefusal(deviceId));
-  for (const h of hosts) expect(terms.refusal(h)).toBeNull();
-  const offer = terms.offer(hosts);
-  if (offer === null) throw new Error(`nothing to offer for ${hosts.join(", ")}`);
-  return ask({
+const oldAddition = (over: Partial<NetworkAskInput> = {}) =>
+  historicalAsk({
     detail: {
-      deviceId,
-      hosts: hosts.map((host) => ({ host, port: 443 })),
-      command: `curl ${hosts.join(" ")}`,
+      deviceId: s.deviceId,
+      hosts: [{ host: "b.dev", port: 443 }],
+      command: "curl b.dev",
       description: null,
-      appliesAt: offer.appliesAt,
+      appliesAt: "next-use",
       result: KEPT,
     },
-    scopes: offer.scopes,
+    scopes: ["always"],
+    ...over,
   });
-}
-
-const deviceView = async (deviceId: string) =>
-  (
-    (await s.req({ method: "GET", url: `/api/v1/orgs/${orgId}/devices/${deviceId}` })).json() as {
-      device: {
-        sandbox: {
-          allowedDomains: string[];
-          pendingFilesReset: boolean;
-          recent: { via?: string }[];
-        };
-      };
-    }
-  ).device;
-
-const runGrantsOf = async (runId: string, deviceId: string) => [
-  ...((await execGrants(runId, deviceId))?.hosts ?? []),
-];
 
 /** The kept result the resumed run writes for the decided ask (the pipeline's settle note). */
 const keptResultOf = async (a: ApprovalRecord) =>
@@ -550,138 +493,63 @@ const keptResultOf = async (a: ApprovalRecord) =>
 const errCode = (res: { json(): unknown }) =>
   (res.json() as { error: { code: string } }).error.code;
 
-describe("what an ask offers (device-provider spec §6.3)", () => {
-  it("an instance allowlist update applies at next use without resetting files", async () => {
-    const device = await ownListDevice();
-    // a file system made with the device's current limits: nothing pending yet
-    const { effective } = await withOrgScope(orgId, () =>
-      k.app.get(SandboxService).limitsState({ orgId, deviceId: device }),
+describe("public policy on an ownerless instance", () => {
+  const limits = () =>
+    withOrgScope(orgId, () =>
+      k.app.get(SandboxService).limitsState({ orgId, deviceId: s.deviceId }),
     );
-    await sql`INSERT INTO capybara.device_instances (device_id, org_id, provider, status, handle,
-        fs_status, fs_handle, instance_limits)
-      VALUES (${device}, ${orgId}, 'device-fake', 'suspended',
-        ${JSON.stringify({ id: "fake-i" })}::jsonb, 'ready', ${JSON.stringify({ id: "fs-i" })}::jsonb,
-        ${instanceLimitsJson(effective)}::jsonb)`.execute(raw);
-    expect((await deviceView(device)).sandbox.pendingFilesReset).toBe(false);
-    const a = await blockedAsk(device, ["b.dev"]);
-    expect(a.scopes).toEqual(["always"]);
-    expect((a.detail as { appliesAt?: string } | null)?.appliesAt).toBe("next-use");
-    const res = await decide(a.id, { decision: "approve", scope: "always" });
-    expect(res.statusCode, res.body).toBe(200);
-    expect((res.json() as { approval: Record<string, unknown> }).approval).toMatchObject({
-      status: "approved",
-      scope: "always",
-      detail: { appliesAt: "next-use", outcome: "always", grantedHosts: ["b.dev"] },
-    });
-    const d = await deviceView(device);
-    expect(d.sandbox.allowedDomains).toEqual(["a.dev", "b.dev"]);
-    expect(d.sandbox.pendingFilesReset).toBe(false);
-    // no run grant: the command that asked never gets the host, and is not run again
-    expect(await runGrantsOf(a.runId, device)).toEqual([]);
-    expect(await keptResultOf(a)).toMatch(
-      /added b\.dev to this device's network list.*the next time the device is used\. This command is not run again\.$/i,
-    );
-    expect(await networkAudits(device)).toEqual([
-      {
-        action: "device.network_allowed",
-        actor_account_id: s.accountId,
-        detail: expect.objectContaining({ hosts: ["b.dev"], scope: "always", outcome: "always" }),
-      },
-    ]);
-    await waitFor(async () => (await runStatus(s.runId)) === "queued", 10_000, "run resumed");
-    // blocked again in the same run before the next use: not asked again, told when
-    const terms = deviceAskTerms(await hostRefusal(device));
-    const again = planNetworkAsk(
-      [{ host: "b.dev", port: 443, layer: "device" }],
-      await withOrgScope(orgId, () => k.app.get(NetworkGrants).runState(a.runId, device)),
+
+  it("offers no additions inside or beyond the platform list and preserves next-use guidance", async () => {
+    const terms = deviceAskTerms(await hostRefusal(s.deviceId));
+    for (const hosts of [["a.dev"], ["b.dev"], ["x.dev"], ["b.dev", "x.dev"]])
+      expect(terms.offer(hosts)).toBeNull();
+    for (const host of ["b.dev", "x.dev"])
+      expect(terms.refusal(host)).toContain(
+        "Ask an administrator to review the public network policy",
+      );
+    const plan = planNetworkAsk(
+      [{ host: "a.dev", port: 443, layer: "device" }],
+      await withOrgScope(orgId, () => k.app.get(NetworkGrants).runState(s.runId, s.deviceId)),
       { unattended: null, ...terms },
     );
-    expect(again.ask).toEqual([]);
-    expect(again.notes).toEqual([onListNote(["b.dev"], "next-use")]);
+    expect(plan.ask).toEqual([]);
+    expect(plan.notes).toEqual([onListNote(["a.dev"], "next-use")]);
   });
 
-  // the device write is the decision's prelude: a widening locks the device's Full access roots
-  // before any conversation row, so a cascade that locks a root and then its sub-agent's
-  // conversation (offboarding, a sub-agent cancel) never deadlocks with it
-  it("a sub-agent asks under a Full access root on the device: the root is locked before the asking conversation", async () => {
-    const device = await ownListDevice();
-    await sql`UPDATE capybara.conversations SET device_id = ${device},
-        permission_profile = 'full-access',
-        permission_consent = ${JSON.stringify({ deviceId: device, scopeRevision: "test" })}::jsonb
-      WHERE id = ${s.conversationId}`.execute(raw);
-    const childConv = await subagentConversation();
-    const childRun = await run(childConv, s.accountId, s.runId);
-    const terms = deviceAskTerms(await hostRefusal(device));
-    const offer = terms.offer(["b.dev"]);
-    if (offer === null) throw new Error("nothing to offer");
-    const a = await ask({
-      conversationId: childConv,
-      runId: childRun,
-      detail: {
-        deviceId: device,
-        hosts: [{ host: "b.dev", port: 443 }],
-        command: "curl b.dev",
-        description: null,
-        appliesAt: offer.appliesAt,
-        result: KEPT,
-      },
-      scopes: offer.scopes,
+  it("keeps an old addition readable without applying it or granting it again", async () => {
+    const a = await oldAddition();
+    await sql`UPDATE capybara.approvals SET status='approved', scope='always', decided_by=${s.accountId},
+      decided_at=now(), detail=detail || '{"outcome":"always","grantedHosts":["b.dev"]}'::jsonb WHERE id=${a.id}`.execute(
+      raw,
+    );
+    const before = await row(a.id);
+    expect(before.detail).toMatchObject({
+      appliesAt: "next-use",
+      outcome: "always",
+      grantedHosts: ["b.dev"],
+      result: KEPT,
     });
-    // a cascade holds the root first
-    const cascade = await raw.connection().execute(async (c) => {
-      await sql`BEGIN`.execute(c);
-      await sql`SELECT id FROM capybara.conversations WHERE id = ${s.conversationId} FOR UPDATE`.execute(
-        c,
-      );
-      const decision = decide(a.id, { decision: "approve", scope: "always" });
-      // the decision waits on the root ...
-      await waitFor(
-        async () =>
-          (
-            await sql<{ n: number }>`SELECT count(*)::int AS n FROM pg_stat_activity
-              WHERE wait_event_type = 'Lock' AND query ILIKE '%conversations%'`.execute(raw)
-          ).rows[0]?.n === 1,
-        10_000,
-        "the decision waits on the root conversation",
-      );
-      // ... without holding the sub-agent's conversation, which the cascade takes next
-      await sql`SELECT id FROM capybara.conversations WHERE id = ${childConv} FOR UPDATE NOWAIT`.execute(
-        c,
-      );
-      await sql`COMMIT`.execute(c);
-      return decision;
-    });
-    expect(cascade.statusCode, cascade.body).toBe(200);
-    expect((await deviceView(device)).sandbox.allowedDomains).toEqual(["a.dev", "b.dev"]);
-    // the widening reset the root's Full access consent
-    expect(
-      (
-        await db
-          .selectFrom("conversations")
-          .select("permission_profile")
-          .where("id", "=", s.conversationId)
-          .executeTakeFirstOrThrow()
-      ).permission_profile,
-    ).toBe("approve-for-me");
+    expect(await keptResultOf(a)).toBe(
+      `${KEPT.content}\n\n[network] The earlier approval for b.dev grants no access now. Current public network policy determines access.`,
+    );
+    expect(await row(a.id)).toEqual(before);
+    expect(await execGrants(s.runId, s.deviceId)).toBeUndefined();
+    expect((await limits()).effective.network.hosts).toEqual(["a.dev"]);
   });
 
-  it("once on a list-only device → 409 approval.scope_not_allowed", async () => {
-    const device = await ownListDevice();
-    const a = await blockedAsk(device, ["b.dev"]);
+  it("keeps the old scope and session checks and refuses a stale addition before a device write", async () => {
+    const { effective } = await limits();
+    await sql`INSERT INTO capybara.device_instances (device_id,org_id,provider,status,handle,fs_status,fs_handle,instance_limits)
+      VALUES (${s.deviceId},${orgId},'device-fake','suspended','{"id":"fake-i"}'::jsonb,'ready','{"id":"fs-i"}'::jsonb,
+      ${instanceLimitsJson(effective, undefined, undefined, 0)}::jsonb)`.execute(raw);
+    const a = await oldAddition();
+    expect(a.scopes).toEqual(["always"]);
+    expect(a.detail).toMatchObject({ appliesAt: "next-use" });
     for (const payload of [{ decision: "approve", scope: "once" }, { decision: "approve" }]) {
       const res = await decide(a.id, payload);
       expect(res.statusCode).toBe(409);
       expect(errCode(res)).toBe("approval.scope_not_allowed");
     }
-    expect((await row(a.id)).status).toBe("pending");
-    expect((await deviceView(device)).sandbox.allowedDomains).toEqual(["a.dev"]);
-  });
-
-  it("always on an instance adds the host and the run grant is not written", async () => {
-    const instanceDevice = await ownListDevice();
-    const a = await blockedAsk(instanceDevice, ["b.dev"]);
-    expect(a.scopes).toEqual(["always"]);
-    expect((a.detail as { appliesAt?: string } | null)?.appliesAt).toBe("next-use");
     await expect(
       withOrgScope(orgId, () =>
         approvals().decide(orgId, a.id, s.accountId as never, {
@@ -690,33 +558,43 @@ describe("what an ask offers (device-provider spec §6.3)", () => {
         }),
       ),
     ).rejects.toMatchObject({ code: "auth.session_required" });
-    const accepted = await decide(a.id, { decision: "approve", scope: "always" });
-    expect(accepted.statusCode, accepted.body).toBe(200);
-    const d = await deviceView(instanceDevice);
-    expect(d.sandbox.allowedDomains).toEqual(["a.dev", "b.dev"]);
-    expect(d.sandbox.recent[0]).toMatchObject({ via: "web" });
-    expect(await runGrantsOf(a.runId, instanceDevice)).toEqual([]);
-    expect(await keptResultOf(a)).toMatch(/it applies the next time the device is used\./);
+    const res = await decide(a.id, { decision: "approve", scope: "always" });
+    expect(res.statusCode, res.body).toBe(409);
+    expect(errCode(res)).toBe("conflict");
+    expect((await row(a.id)).status).toBe("pending");
+    expect(await execGrants(s.runId, s.deviceId)).toBeUndefined();
+    expect(await networkAudits(s.deviceId)).toEqual([]);
+    expect(await limits()).toMatchObject({
+      applied: effective,
+      effective: { network: { hosts: ["a.dev"] } },
+      pendingNextUse: false,
+      pendingFilesReset: false,
+    });
   });
 
-  it("a host outside the org's effective hosts is never offered add to this device's list", async () => {
-    const list = deviceAskTerms(await hostRefusal(await ownListDevice()));
-    expect(list.refusal("x.dev")).toContain("an organization admin adds x.dev");
-    const perOp = list;
-    expect(perOp.offer(["x.dev"])?.scopes ?? []).not.toContain("always");
-    expect(perOp.offer(["b.dev", "x.dev"])?.scopes ?? []).not.toContain("always");
-  });
-
-  it("a device following its org's hosts offers no always; a list-only one has nothing to offer", async () => {
-    const device = await ownListDevice();
-    await sql`UPDATE capybara.devices SET network_mode = NULL, network_hosts = '[]'::jsonb
-      WHERE id = ${device}`.execute(raw);
-    const terms = deviceAskTerms(await hostRefusal(device));
-    expect(terms.offer(["b.dev"])).toBeNull();
-    const listOnly = await ownListDevice();
-    await sql`UPDATE capybara.devices SET network_mode = NULL, network_hosts = '[]'::jsonb
-      WHERE id = ${listOnly}`.execute(raw);
-    expect(deviceAskTerms(await hostRefusal(listOnly)).offer(["b.dev"])).toBeNull();
+  it("rejects a stale sub-agent addition without resetting Full consent on the root", async () => {
+    const consent = { deviceId: s.deviceId, scopeRevision: "test" };
+    await sql`UPDATE capybara.conversations SET device_id=${s.deviceId},permission_profile='full-access',
+      permission_consent=${JSON.stringify(consent)}::jsonb WHERE id=${s.conversationId}`.execute(
+      raw,
+    );
+    const child = await subagentConversation();
+    const a = await oldAddition({
+      conversationId: child,
+      runId: await run(child, s.accountId, s.runId),
+    });
+    const res = await decide(a.id, { decision: "approve", scope: "always" });
+    expect(res.statusCode, res.body).toBe(409);
+    expect(errCode(res)).toBe("conflict");
+    expect((await row(a.id)).status).toBe("pending");
+    expect(
+      await db
+        .selectFrom("conversations")
+        .select(["permission_profile", "permission_consent"])
+        .where("id", "=", s.conversationId)
+        .executeTakeFirstOrThrow(),
+    ).toEqual({ permission_profile: "full-access", permission_consent: consent });
+    expect((await limits()).effective.network.hosts).toEqual(["a.dev"]);
   });
 });
 
@@ -732,15 +610,15 @@ async function subagentConversation(): Promise<string> {
 
 describe("settling without a decision", () => {
   it("a reply by the run's starter skips the asks here and in a sub-agent's conversation; the runs resume", async () => {
-    const here = await ask();
+    const here = await historicalAsk();
     // a sub-agent's conversation and run (its trigger account is the person's, as dispatched)
     const childConv = await subagentConversation();
     const childRun = await run(childConv, s.accountId, s.runId);
-    const child = await ask({ conversationId: childConv, runId: childRun });
+    const child = await historicalAsk({ conversationId: childConv, runId: childRun });
     // another person's run in a sub-agent's conversation is not theirs to skip
     const strangerConv = await subagentConversation();
     const strangerRun = await run(strangerConv, ownerId);
-    const stranger = await ask({ conversationId: strangerConv, runId: strangerRun });
+    const stranger = await historicalAsk({ conversationId: strangerConv, runId: strangerRun });
 
     await postMessage(s.req, orgId, s.conversationId, "never mind, use the cache");
 
@@ -771,7 +649,7 @@ describe("settling without a decision", () => {
   });
 
   it("expiry: the wait timeout expires the ask like a tool approval", async () => {
-    const a = await ask();
+    const a = await historicalAsk();
     await sql`UPDATE capybara.approvals SET expires_at = now() - interval '1 second'
       WHERE id = ${a.id}`.execute(raw);
     await withOrgScope(orgId, () => k.app.get(Waits).expire("approval", a.id));
@@ -800,7 +678,7 @@ describe("settling without a decision", () => {
         },
       ]),
     );
-    const a = await ask({ callId });
+    const a = await historicalAsk({ callId });
     expect(
       await withOrgScope(orgId, () =>
         k.app.get(Waits).abortWaiting(s.conversationId, s.runId, s.accountId),
@@ -814,5 +692,19 @@ describe("settling without a decision", () => {
       content: `${KEPT.content}\n\n${NETWORK_ASK_CANCELLED_NOTE}`,
       isError: true,
     });
+  });
+});
+
+it("accepts the organization host list through the settings API", async () => {
+  const otherOrg = await createOrgWithProviders(k, owner, "Network settings");
+  const hosts = ["a.dev", "b.dev"];
+  const url = `/api/v1/orgs/${otherOrg}/settings`;
+  const res = await owner({ method: "PATCH", url, payload: { deviceNetwork: { hosts } } });
+  expect(res.statusCode, res.body).toBe(200);
+  const read = await owner({ method: "GET", url });
+  expect(read.statusCode, read.body).toBe(200);
+  expect(read.json()).toMatchObject({
+    settings: { deviceNetwork: { hosts: [...hosts].sort() }, deviceDefaultProvider: "device-fake" },
+    effectiveNetwork: { mode: "allowlist", hosts: [...hosts].sort() },
   });
 });

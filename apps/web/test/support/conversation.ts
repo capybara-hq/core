@@ -175,12 +175,9 @@ const ENV_LIMITS = {
 /** A device's sandbox (kernel `DeviceSandboxView`): a cloud device following its org's open network. */
 export const ENV_SANDBOX = {
   network: "open",
-  networkCeiling: "open",
+  appliedNetwork: null,
   hosts: [],
-  ownNetwork: null,
-  allowedDomains: [],
   outsideSandbox: false,
-  layer: { network: null, outsideSandbox: "provider" },
   pendingNextUse: false,
   pendingFilesReset: false,
   recent: [],

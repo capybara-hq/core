@@ -418,13 +418,6 @@ const SECURITY: OrgSecurityView = {
     effective: ["request-approval"],
     source: "db",
   },
-  projectReach: {
-    configured: null,
-    platform: "paths",
-    effective: "paths",
-    source: "db",
-    limitingLayer: "platform",
-  },
   gitPushDenials: [],
   items: Object.entries(LARK_TOOL_DEFAULTS).map(([tool, defaultPolicy]) => ({
     toolKey: `plugin__lark__${tool}`,

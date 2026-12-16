@@ -14,6 +14,7 @@ import {
   readClientExtensions,
   SettingsService,
 } from "../../src/identity/settings.js";
+import { assertAuthorityHeld } from "../../src/sandbox/permission-authority-lock.js";
 import { HTML_CDN_ALLOWLIST_DEFAULT } from "../../src/shares/settings.js";
 import {
   accountsFor,
@@ -477,6 +478,7 @@ describe("SettingsService devicesDefaultProvider", () => {
           path === "devices.defaultProvider" && provider !== undefined ? source : undefined,
       },
       ceilingWritesFor(db),
+      { assertCurrent: async () => {} },
     );
   };
 
@@ -525,41 +527,30 @@ describe("SettingsService devicesDefaultProvider", () => {
   });
 });
 
-describe("SettingsService devicesOutsideSandbox and devicesNetwork", () => {
-  type Devices = {
-    outsideSandbox?: "allowed" | "off";
-    network?: { default?: "open" | "allowlist"; ceiling?: "open" | "allowlist" };
-  };
-  /** The settings service over a config whose device sandbox fields come from `source`. */
-  const serviceWith = (devices: Devices, source: "env" | "file" | "nacos" | undefined) => {
+describe("SettingsService devicesNetwork", () => {
+  const serviceWith = (
+    network: { mode?: "allowlist" | "open"; hosts?: string[] } = {},
+    source: "env" | "file" | "nacos" = "file",
+    assertCurrent: () => Promise<void> = async () => {},
+  ) => {
     const h = handlesFor(db);
-    const valueAt = (path: string) =>
-      path === "devices.outsideSandbox"
-        ? devices.outsideSandbox
-        : path === "devices.network.default"
-          ? devices.network?.default
-          : path === "devices.network.ceiling"
-            ? devices.network?.ceiling
-            : undefined;
     return new SettingsService(
       h.db,
       h.txHost,
       adminLockFor(db),
       { warn: () => {} },
       {
-        get: () =>
-          ({
-            devices: { outsideSandbox: devices.outsideSandbox, network: { ...devices.network } },
-            attribution: {},
-            platform: {},
-            sharing: {},
-          }) as never,
-        fieldSource: (path: string) => (valueAt(path) === undefined ? undefined : source),
+        get: () => ({ devices: { network }, attribution: {}, platform: {}, sharing: {} }) as never,
+        fieldSource: (path: string) =>
+          (path === "devices.network.mode" && network.mode !== undefined) ||
+          (path === "devices.network.hosts" && network.hosts !== undefined)
+            ? source
+            : undefined,
       },
       ceilingWritesFor(db),
+      { assertCurrent },
     );
   };
-
   const adminFor = (login: string) =>
     accountsFor(db).createLocal({
       login,
@@ -568,127 +559,155 @@ describe("SettingsService devicesOutsideSandbox and devicesNetwork", () => {
       superAdmin: true,
     });
 
-  it("view reports the startup source; a write to a startup-config value is read-only", async () => {
+  it("locks each configured leaf even for equal values and keeps the masked PG choice", async () => {
     await db.deleteFrom("deployment_settings").execute();
-    const admin = await adminFor("outside-readonly");
+    const admin = await adminFor("network-locked");
+    const base = serviceWith();
+    await base.update({ devicesNetwork: { mode: "open", hosts: ["a.example.com"] } }, admin.id);
     for (const source of ["env", "file", "nacos"] as const) {
-      const s = serviceWith({ outsideSandbox: "off", network: { ceiling: "allowlist" } }, source);
-      expect(await s.view()).toMatchObject({
-        devicesOutsideSandbox: { permission: "off", source },
-        devicesNetwork: {
-          default: "allowlist",
-          ceiling: "allowlist",
-          sources: { default: "default", ceiling: source },
-        },
-      });
-      for (const [patch, path] of [
-        [
-          { devicesOutsideSandbox: { permission: "allowed" as const } },
-          "devicesOutsideSandbox.permission",
-        ],
-        [{ devicesOutsideSandbox: { permission: null } }, "devicesOutsideSandbox.permission"],
-        [{ devicesNetwork: { ceiling: "open" as const } }, "devicesNetwork.ceiling"],
+      for (const [field, network] of [
+        ["mode", { mode: "allowlist" }],
+        ["hosts", { hosts: ["b.example.com"] }],
       ] as const) {
-        const err = await s.update(patch, admin.id).catch((e: unknown) => e);
-        expect(err).toMatchObject({ code: "deployment.setting_readonly" });
-        expect((err as ApiError).details).toEqual([{ path, source }]);
+        const configured = serviceWith(
+          "hosts" in network ? { hosts: [...network.hosts] } : network,
+          source,
+        );
+        const view = (await configured.view()).devicesNetwork;
+        expect(view.sources[field]).toBe(source);
+        expect(view.locked[field]).toBe(true);
+        await expect(
+          configured.update(
+            { devicesNetwork: { mode: "allowlist", hosts: ["b.example.com"] } },
+            admin.id,
+          ),
+        ).rejects.toMatchObject({
+          code: "deployment.setting_readonly",
+          details: [{ path: `devicesNetwork.${field}`, source }],
+        });
       }
     }
-  });
-
-  it("the stored choice applies with source db; a token may turn it off, never allow it", async () => {
-    await db.deleteFrom("deployment_settings").execute();
-    const admin = await adminFor("outside-token");
-    const s = serviceWith({}, undefined);
-    expect((await s.view()).devicesOutsideSandbox).toEqual({
-      permission: "allowed",
-      source: "default",
+    expect((await base.view()).devicesNetwork).toMatchObject({
+      mode: "open",
+      hosts: ["a.example.com"],
     });
-    expect(
-      await s.update({ devicesOutsideSandbox: { permission: "off" } }, admin.id),
-    ).toMatchObject({ devicesOutsideSandbox: { permission: "off", source: "db" } });
-    for (const patch of [
-      { devicesOutsideSandbox: { permission: "allowed" as const } },
-      { devicesOutsideSandbox: { permission: null } },
-    ]) {
-      const widened = await s
-        .update(patch, admin.id, "tok", undefined, { onlyNarrows: true })
-        .catch((e: unknown) => e);
-      expect(widened).toMatchObject({ code: "deployment.outside_sandbox_not_allowed" });
-    }
-    // a person in a session may allow it again; null clears back to the default
-    expect(
-      await s.update({ devicesOutsideSandbox: { permission: "allowed" } }, admin.id),
-    ).toMatchObject({ devicesOutsideSandbox: { permission: "allowed", source: "db" } });
-    expect(await s.update({ devicesOutsideSandbox: { permission: null } }, admin.id)).toMatchObject(
-      { devicesOutsideSandbox: { permission: "allowed", source: "default" } },
+    await serviceWith({ mode: "allowlist" }).update({ devicesNetwork: { hosts: [] } }, admin.id);
+    expect((await base.view()).devicesNetwork).toMatchObject({ mode: "open", hosts: [] });
+    await serviceWith({ hosts: ["b.example.com"] }).update(
+      { devicesNetwork: { mode: "allowlist" } },
+      admin.id,
     );
-    const row = await db
-      .selectFrom("deployment_settings")
-      .select(["key", "value"])
-      .where("key", "in", ["devicesOutsideSandbox", "devicesFullAccess", "devicesAutoMode"])
-      .execute();
-    expect(row).toEqual([{ key: "devicesOutsideSandbox", value: {} }]);
+    expect((await base.view()).devicesNetwork).toMatchObject({ mode: "allowlist", hosts: [] });
   });
 
-  it("the network: a default above the ceiling is refused; a token may only narrow", async () => {
+  it("rejects latent host additions under open mode and stored widening behind configured hosts", async () => {
     await db.deleteFrom("deployment_settings").execute();
-    const admin = await adminFor("network-token");
-    const s = serviceWith({}, undefined);
-    expect(
-      await s.update({ devicesNetwork: { ceiling: "allowlist", default: "allowlist" } }, admin.id),
-    ).toMatchObject({
-      devicesNetwork: {
-        default: "allowlist",
-        ceiling: "allowlist",
-        sources: { default: "db", ceiling: "db" },
-      },
+    const admin = await adminFor("network-masked");
+    const base = serviceWith();
+    await base.update({ devicesNetwork: { mode: "open", hosts: ["a.example.com"] } }, admin.id);
+    await expect(
+      base.update({ devicesNetwork: { hosts: ["*.example.com"] } }, admin.id, "token"),
+    ).rejects.toMatchObject({ code: "deployment.network_not_allowed" });
+    await base.update({ devicesNetwork: { mode: "allowlist" } }, admin.id);
+    await expect(
+      serviceWith({ hosts: ["*.example.com"] }).update(
+        { devicesNetwork: { mode: "open" } },
+        admin.id,
+        undefined,
+        undefined,
+        { onlyNarrows: true },
+      ),
+    ).rejects.toMatchObject({ code: "deployment.network_not_allowed" });
+    expect((await base.view()).devicesNetwork).toMatchObject({
+      mode: "allowlist",
+      hosts: ["a.example.com"],
     });
-    // the default above the ceiling, by a person too
-    const above = await s
-      .update({ devicesNetwork: { default: "open" } }, admin.id)
-      .catch((e: unknown) => e);
-    expect(above).toMatchObject({ code: "deployment.network_not_allowed", status: 400 });
-    // a narrowing is never refused: the ceiling under a stored open default (the reader clamps)
-    await s.update({ devicesNetwork: { default: null, ceiling: null } }, admin.id);
-    await s.update({ devicesNetwork: { default: "open" } }, admin.id);
-    expect(await s.update({ devicesNetwork: { ceiling: "allowlist" } }, admin.id)).toMatchObject({
-      devicesNetwork: { default: "allowlist", ceiling: "allowlist" },
-    });
-    // across sources the reader clamps too: an open stored default under a configured ceiling
-    await s.update({ devicesNetwork: { default: null, ceiling: null } }, admin.id);
-    const configured = serviceWith({ network: { ceiling: "allowlist" } }, "file");
-    expect(
-      await configured.update({ devicesNetwork: { default: "open" } }, admin.id),
-    ).toMatchObject({ devicesNetwork: { default: "allowlist", ceiling: "allowlist" } });
-    await s.update({ devicesNetwork: { default: "allowlist", ceiling: "allowlist" } }, admin.id);
-    // a token may not open either field, nor clear it back to open
-    for (const devicesNetwork of [
-      { ceiling: "open" as const },
-      { ceiling: null },
-      { ceiling: "open" as const, default: "open" as const },
-    ]) {
-      const widened = await s
-        .update({ devicesNetwork }, admin.id, "tok", undefined, { onlyNarrows: true })
-        .catch((e: unknown) => e);
-      expect(widened).toMatchObject({ code: "deployment.network_not_allowed" });
-    }
-    // a person opens both in one change
-    expect(
-      await s.update({ devicesNetwork: { ceiling: "open", default: "open" } }, admin.id),
-    ).toMatchObject({ devicesNetwork: { default: "open", ceiling: "open" } });
-    // and a token narrows
-    expect(
-      await s.update({ devicesNetwork: { default: "allowlist" } }, admin.id, "tok", undefined, {
-        onlyNarrows: true,
-      }),
-    ).toMatchObject({ devicesNetwork: { default: "allowlist", ceiling: "open" } });
   });
 
-  it("a change the startup config hides is no widening: no consent reset, the audit says so", async () => {
+  it("denies public access on corrupt storage even under a configured open mode", async () => {
+    await db.deleteFrom("deployment_settings").execute();
+    const admin = await adminFor("network-invalid");
+    await db
+      .insertInto("deployment_settings")
+      .values({
+        key: "devicesNetwork",
+        value: JSON.stringify({ mode: "open" }),
+        updated_by: admin.id,
+      })
+      .execute();
+    const s = serviceWith({ mode: "open" });
+    expect((await s.view()).devicesNetwork).toMatchObject({
+      mode: "allowlist",
+      hosts: [],
+      locked: { mode: true, hosts: false },
+    });
+    await expect(
+      s.update({ devicesNetwork: { hosts: [] } }, admin.id, "token"),
+    ).rejects.toMatchObject({ code: "deployment.network_not_allowed" });
+  });
+
+  it("checks current publication under authority on GET, Platform preview and write", async () => {
+    await db.deleteFrom("deployment_settings").execute();
+    const admin = await adminFor("network-stale");
+    let write = false;
+    const stale = serviceWith({ mode: "open" }, "file", async () => {
+      assertAuthorityHeld("platform", "platform", write);
+      if (!write) expect(() => assertAuthorityHeld("platform", "platform", true)).toThrow();
+      throw new Error("stale publication");
+    });
+    const patch = { devicesNetwork: { hosts: [] } };
+    await expect(stale.view()).rejects.toThrow("stale publication");
+    await expect(stale.checkDeviceSandbox(patch, { onlyNarrows: true })).rejects.toThrow(
+      "stale publication",
+    );
+    write = true;
+    await expect(stale.update(patch, admin.id)).rejects.toThrow("stale publication");
+    expect(await db.selectFrom("deployment_settings").selectAll().execute()).toEqual([]);
+  });
+
+  it("rolls back publication, settings and audit when the response fails after audit", async () => {
+    await db.deleteFrom("deployment_settings").execute();
+    const admin = await adminFor("network-rollback");
+    let checks = 0;
+    const service = serviceWith({}, "file", async () => {
+      assertAuthorityHeld("platform", "platform", true);
+      if (++checks === 2) {
+        const tx = handlesFor(db).db;
+        expect(
+          await tx
+            .selectFrom("deployment_settings")
+            .select("key")
+            .where("key", "=", "devicesNetwork")
+            .execute(),
+        ).toHaveLength(1);
+        expect(
+          await tx
+            .selectFrom("audit_events")
+            .select("id")
+            .where("actor_account_id", "=", admin.id)
+            .where("action", "=", "deployment.settings.updated")
+            .execute(),
+        ).toHaveLength(1);
+        throw new Error("after audit");
+      }
+    });
+    const snapshot = async () =>
+      Promise.all([
+        db.selectFrom("permission_authority_epochs").selectAll().orderBy("kind").execute(),
+        db.selectFrom("deployment_settings").selectAll().execute(),
+        db.selectFrom("audit_events").select("id").orderBy("id").execute(),
+      ]);
+    const before = await snapshot();
+    await expect(service.update({ devicesNetwork: { mode: "open" } }, admin.id)).rejects.toThrow(
+      "after audit",
+    );
+    expect(await snapshot()).toEqual(before);
+  });
+
+  it("publishes dormant host changes once without resetting Full consent", async () => {
     await db.deleteFrom("deployment_settings").execute();
     const admin = await adminFor("network-hidden");
-    const s = serviceWith({ network: { ceiling: "allowlist" } }, "file");
+    const s = serviceWith({ mode: "open" });
     const epoch = async () => {
       const row = await db
         .selectFrom("permission_authority_epochs")
@@ -698,27 +717,23 @@ describe("SettingsService devicesOutsideSandbox and devicesNetwork", () => {
       return { revision: row?.revision ?? 0, full: row?.full_revision ?? 0 };
     };
     const before = await epoch();
-    await s.update({ devicesNetwork: { default: "open" } }, admin.id);
-    expect(await epoch()).toEqual(before);
-    const audit = await db
-      .selectFrom("audit_events")
-      .select("detail")
-      .where("action", "=", "deployment.settings.updated")
-      .orderBy("at", "desc")
-      .executeTakeFirstOrThrow();
-    expect(audit.detail).toMatchObject({
-      deviceSandboxEffective: {
-        before: { network: { default: "allowlist", ceiling: "allowlist" } },
-        after: { network: { default: "allowlist", ceiling: "allowlist" } },
-      },
-    });
-  });
 
+    const change = { devicesNetwork: { hosts: ["a.example.com"] } };
+    await s.update(change, admin.id);
+    const after = await epoch();
+    expect(Number(after.revision)).toBeGreaterThan(Number(before.revision));
+    expect(after.full).toBe(before.full);
+    await s.update(change, admin.id);
+    expect(await epoch()).toEqual(after);
+  });
   it("the old names are refused and never answered", async () => {
     await db.deleteFrom("deployment_settings").execute();
     const admin = await adminFor("outside-legacy");
-    const s = serviceWith({}, undefined);
+    const s = serviceWith();
     for (const patch of [
+      { devicesOutsideSandbox: { permission: "off" } },
+      { devicesProjectReach: { ceiling: "paths" }, devicesNetwork: { hosts: [] } },
+      { devicesNetwork: { hosts: [], default: "open" } },
       { devicesAutoMode: { mode: "off" } },
       { devicesFullAccess: { permission: "off" } },
       { devicesFullAccess: { permission: "off" }, devicesOutsideSandbox: { permission: "off" } },
@@ -735,6 +750,8 @@ describe("SettingsService devicesOutsideSandbox and devicesNetwork", () => {
         .where("key", "in", ["devicesOutsideSandbox", "devicesFullAccess", "devicesAutoMode"])
         .execute(),
     ).toEqual([]);
+    expect(await s.view()).not.toHaveProperty("devicesProjectReach");
+    expect(await s.view()).not.toHaveProperty("devicesOutsideSandbox");
     expect(await s.view()).not.toHaveProperty("devicesAutoMode");
     expect(await s.view()).not.toHaveProperty("devicesFullAccess");
   });

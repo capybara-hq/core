@@ -98,27 +98,21 @@ describe("loadConfig", () => {
       expect((error as Error).message).not.toContain(value);
     };
 
-    it.each([false, true])(
-      "rejects the file key with outsideSandbox present=%s",
-      async (current) => {
-        const file = writeYaml(
-          `devices:\n  ${key}: ${value}\n${current ? "  outsideSandbox: off\n" : ""}`,
-        );
-        await expectUnknownKey(baseEnv({ CAPYBARA_CONFIG_FILE: file }));
-      },
-    );
+    it.each([false, true])("rejects the file key with network mode present=%s", async (current) => {
+      const file = writeYaml(
+        `devices:\n  ${key}: ${value}\n${current ? "  network: {mode: open}\n" : ""}`,
+      );
+      await expectUnknownKey(baseEnv({ CAPYBARA_CONFIG_FILE: file }));
+    });
 
-    it.each([false, true])(
-      "rejects the env key with outsideSandbox present=%s",
-      async (current) => {
-        await expectUnknownKey(
-          baseEnv({
-            [variable]: value,
-            ...(current && { CAPYBARA_DEVICES__OUTSIDE_SANDBOX: "off" }),
-          }),
-        );
-      },
-    );
+    it.each([false, true])("rejects the env key with network mode present=%s", async (current) => {
+      await expectUnknownKey(
+        baseEnv({
+          [variable]: value,
+          ...(current && { CAPYBARA_DEVICES__NETWORK__MODE: "open" }),
+        }),
+      );
+    });
   });
 
   it("ignores unrelated environment variables and reserved prefixes when loading", async () => {
@@ -127,10 +121,10 @@ describe("loadConfig", () => {
         DEVICES__AUTO_MODE: "off",
         CAPYBARA_TEST_DEVICES__FULL_ACCESS: "off",
         CAPYBARA_WEB_DEVICES__AUTO_MODE: "off",
-        CAPYBARA_DEVICES__OUTSIDE_SANDBOX: "allowed",
+        CAPYBARA_DEVICES__NETWORK__MODE: "open",
       }),
     );
-    expect(config.devices.outsideSandbox).toBe("allowed");
+    expect(config.devices.network.mode).toBe("open");
   });
 
   it("the official marketplace is on by default (spec §5.5)", async () => {

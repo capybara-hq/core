@@ -413,7 +413,7 @@ describe("role modules", () => {
 });
 
 it("activation precedes startup for api, gateway, worker and all roles", async () => {
-  const seedConfig = cfg(["api"], { devices: { outsideSandbox: "allowed" } });
+  const seedConfig = cfg(["api"]);
   const seed = await createKernelApp(await prepareRlsTestConfig(seedConfig), {
     env: {},
     logger: createLogger("error", { write: () => {} }),
@@ -425,7 +425,7 @@ it("activation precedes startup for api, gateway, worker and all roles", async (
   for (const roles of [["api"], ["gateway"], ["worker"], ["api", "worker", "gateway"]]) {
     const next = cfg(roles, {
       devices: {
-        outsideSandbox: previous.devices.outsideSandbox === "allowed" ? "off" : "allowed",
+        network: { mode: previous.devices.network.mode === "open" ? "allowlist" : "open" },
       },
     });
     app = await buildKernelApp(await prepareRlsTestConfig(next), {

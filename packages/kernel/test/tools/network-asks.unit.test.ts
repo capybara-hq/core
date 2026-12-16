@@ -12,19 +12,18 @@ import {
   NETWORK_ASK_CANCELLED_NOTE,
 } from "../../src/tools/approvals.service.js";
 import {
-  addedToDeviceNote,
   addressEscalationHint,
-  allowedOnceNote,
   clipKept,
   denialHintFor,
   deniedNote,
   deviceAskTerms,
+  historicalPublicNote,
   NETWORK_ASK_CLIPPED_NOTE,
   NETWORK_ASK_KEPT_MAX_BYTES,
   type NetworkAskOffer,
-  networkAskOffer,
   onListNote,
   planNetworkAsk,
+  serviceAskTerms,
   settledNetworkNotes,
   withNetworkNotes,
 } from "../../src/tools/network-asks.js";
@@ -54,9 +53,9 @@ const unattended = (mode: "fail" | "wait", trial = false): UnattendedRun => ({
 });
 
 describe("note texts (spec §6.6, §8.3)", () => {
-  it("are exactly the spec's for one host", () => {
-    expect(allowedOnceNote(["files.slack.com"])).toBe(
-      "[network] files.slack.com was blocked by this device's network policy. The user allowed it for the rest of this task. Run the command again.",
+  it("distinguish an earlier approval from a denial for one host", () => {
+    expect(historicalPublicNote(["files.slack.com"])).toBe(
+      "[network] The earlier approval for files.slack.com grants no access now. Current public network policy determines access.",
     );
     expect(deniedNote(["files.slack.com"], "not for work")).toBe(
       "[network] files.slack.com was blocked by this device's network policy. The user declined access to files.slack.com. Do not try to reach it another way; continue without it or ask the user. Reason: not for work",
@@ -64,212 +63,84 @@ describe("note texts (spec §6.6, §8.3)", () => {
   });
 
   it("group several hosts on one line", () => {
-    expect(allowedOnceNote(["a.com", "b.com"])).toBe(
-      "[network] a.com, b.com were blocked by this device's network policy. The user allowed them for the rest of this task. Run the command again.",
+    expect(historicalPublicNote(["a.com", "b.com"])).toBe(
+      "[network] The earlier approval for a.com, b.com grants no access now. Current public network policy determines access.",
     );
   });
 });
 
-describe("networkAskOffer (device-provider spec §6.3)", () => {
-  it("per-operation hosts: once and always, applies from the next command", () => {
-    expect(networkAskOffer({ perOperationHosts: true }, undefined, true)).toEqual({
-      scopes: ["once", "always"],
-      appliesAt: "next-command",
+describe("public network refusals", () => {
+  const why = "Ask an administrator to review the public network policy";
+  const facts = {
+    refusal: () => why,
+    box: { networkMode: "allowlist" as const, hosts: ["a.dev", "*.added.dev"] },
+  };
+  for (const [path, termsFor] of [
+    ["command", deviceAskTerms],
+    ["service", serviceAskTerms],
+  ] as const) {
+    describe(path, () => {
+      const terms = termsFor(facts);
+      it.each(["a.dev", "A.DEV", "one.added.dev", "x.one.added.dev"])(
+        "reports pending installation only for covered hosts (%s)",
+        (host) => {
+          expect(terms.offer([host])).toBeNull();
+          expect(terms.onList(host)).toBe("next-use");
+          const p = planNetworkAsk([dev(host)], run(), { ...terms, unattended: null });
+          expect(p.ask).toEqual([]);
+          expect(p.notes).toEqual([onListNote([host.toLowerCase()], "next-use")]);
+        },
+      );
+      it.each(["added.dev", "x.dev", "a.dev.invalid"])(
+        "refuses out-of-policy %s even with a historical or task grant",
+        (host) => {
+          expect(terms.offer([host])).toBeNull();
+          expect(terms.offer(["a.dev", host])).toBeNull();
+          expect(terms.onList(host)).toBeNull();
+          const p = planNetworkAsk(
+            [dev(host)],
+            run({ granted: new Set([host]), taskGranted: new Set([host]) }),
+            { ...terms, unattended: unattended("fail") },
+          );
+          expect(p.ask).toEqual([]);
+          expect(p.missingGrants).toEqual([]);
+          expect(p.notes).toEqual([expect.stringContaining(why)]);
+        },
+      );
+      it("does not turn an organization refusal into an automation grant request", () => {
+        const p = planNetworkAsk([{ host: "x.dev", port: 443, layer: "org" }], run(), {
+          ...terms,
+          unattended: unattended("fail"),
+        });
+        expect(p.ask).toEqual([]);
+        expect(p.missingGrants).toEqual([]);
+        expect(p.notes).toEqual([expect.stringContaining(why)]);
+      });
+      it("does not offer an open device a public exception or a pending change", () => {
+        const open = termsFor({ ...facts, box: { networkMode: "open", hosts: [] } });
+        expect(open.offer(["x.dev"])).toBeNull();
+        expect(open.onList("x.dev")).toBeNull();
+        expect(open.refusal("x.dev")).toBe(why);
+      });
+      it("separates private decisions and refuses address-layer and literal targets", () => {
+        const p = planNetworkAsk(
+          [
+            { host: "10.1.2.3", port: 443, layer: "private" },
+            dev("10.2.3.4"),
+            { host: "a.dev", port: 443, layer: "address" },
+            dev("x.dev"),
+          ],
+          run(),
+          { ...terms, unattended: null },
+        );
+        expect(p.ask).toEqual([{ host: "10.1.2.3", port: 443 }]);
+        expect(p.offer?.scopes).toEqual(["once", "always"]);
+        expect(p.notes.join(" ")).toContain("10.2.3.4");
+        expect(p.notes.join(" ")).toContain("a.dev");
+        expect(p.notes.join(" ")).toContain(why);
+      });
     });
-    expect(networkAskOffer({ perOperationHosts: true }, undefined, false)).toEqual({
-      scopes: ["once"],
-      appliesAt: "next-command",
-    });
-    // the provider's limitsApplyAt never matters with per-operation hosts
-    expect(networkAskOffer({ perOperationHosts: true }, "fileSystem", true)).toEqual({
-      scopes: ["once", "always"],
-      appliesAt: "next-command",
-    });
-  });
-
-  it("instance boundary: always only, next use or files reset; nothing when not addable", () => {
-    expect(networkAskOffer({ perOperationHosts: false }, "instance", true)).toEqual({
-      scopes: ["always"],
-      appliesAt: "next-use",
-    });
-    expect(networkAskOffer({ perOperationHosts: false }, undefined, true)).toEqual({
-      scopes: ["always"],
-      appliesAt: "next-use",
-    });
-    expect(networkAskOffer({ perOperationHosts: false }, "fileSystem", true)).toEqual({
-      scopes: ["always"],
-      appliesAt: "files-reset",
-    });
-    expect(networkAskOffer({ perOperationHosts: false }, "instance", false)).toBeNull();
-  });
-});
-
-describe("deviceAskTerms: what a device's sandbox lets an ask offer", () => {
-  const outsideOrg = "an organization admin adds x.dev to the organization's device network list";
-  const facts = (over: Partial<Parameters<typeof deviceAskTerms>[0]> = {}) => ({
-    refusal: () => null,
-    // x.dev is outside the org's effective hosts: never on the device's own list
-    listAddRefusal: (h: string) => (h === "x.dev" ? outsideOrg : null),
-    box: { perCallHosts: false, hosts: ["a.dev", "*.added.dev"] },
-    ownList: true,
-    ownHosts: ["a.dev", "*.added.dev"],
-    limitsApplyAt: "fileSystem" as const,
-    ...over,
-  });
-
-  it("a host outside the org's effective hosts is never offered add to this device's list", () => {
-    // list-only: the host is unavailable (its note names who adds it), never asked
-    const listOnly = planNetworkAsk([dev("x.dev"), dev("b.dev")], run(), {
-      unattended: null,
-      ...deviceAskTerms(facts()),
-    });
-    expect(listOnly.ask).toEqual([{ host: "b.dev", port: 443 }]);
-    expect(listOnly.offer).toEqual({ scopes: ["always"], appliesAt: "files-reset" });
-    expect(listOnly.notes).toEqual([
-      `[network] x.dev was blocked by this device's network policy and cannot be allowed from this conversation: ${outsideOrg}. Continue without it or tell the user.`,
-    ]);
-    // per-operation hosts: a run grant for it, never the device's list
-    const perOp = planNetworkAsk([dev("x.dev"), dev("b.dev")], run(), {
-      unattended: null,
-      ...deviceAskTerms(facts({ box: { perCallHosts: true, hosts: ["a.dev", "*.added.dev"] } })),
-    });
-    expect(perOp.ask.map((a) => a.host)).toEqual(["x.dev", "b.dev"]);
-    expect(perOp.offer).toEqual({ scopes: ["once"], appliesAt: "next-command" });
-    expect(
-      deviceAskTerms(facts({ box: { perCallHosts: true, hosts: ["a.dev", "*.added.dev"] } })).offer(
-        ["b.dev"],
-      ),
-    ).toEqual({
-      scopes: ["once", "always"],
-      appliesAt: "next-command",
-    });
-  });
-
-  it("no list of its own: never always (a per-operation device keeps once, a list-only one nothing)", () => {
-    expect(
-      deviceAskTerms(
-        facts({ ownList: false, box: { perCallHosts: true, hosts: ["a.dev", "*.added.dev"] } }),
-      ).offer(["b.dev"]),
-    ).toEqual({ scopes: ["once"], appliesAt: "next-command" });
-    expect(deviceAskTerms(facts({ ownList: false })).offer(["b.dev"])).toBeNull();
-    // an instance provider applies at the next use
-    expect(deviceAskTerms(facts({ limitsApplyAt: "instance" })).offer(["b.dev"])).toEqual({
-      scopes: ["always"],
-      appliesAt: "next-use",
-    });
-  });
-
-  it("a host already on the device's own list is not asked again: a note says when it applies", () => {
-    const p = planNetworkAsk([dev("a.dev"), dev("x.added.dev"), dev("b.dev")], run(), {
-      unattended: null,
-      ...deviceAskTerms(facts()),
-    });
-    expect(p.ask).toEqual([{ host: "b.dev", port: 443 }]);
-    expect(p.notes).toEqual([
-      "[network] a.dev, x.added.dev were blocked by this device's network policy. This device's network settings already allow them, but its sandbox has not applied them yet; they apply after the files are rebuilt. Continue without them until then or tell the user.",
-    ]);
-    expect(onListNote(["a.dev"], "next-use")).toBe(
-      "[network] a.dev was blocked by this device's network policy. This device's network settings already allow it, but its sandbox has not applied them yet; they apply the next time the device is used. Continue without it until then or tell the user.",
-    );
-    expect(deviceAskTerms(facts({ limitsApplyAt: "instance" })).onList("a.dev")).toBe("next-use");
-    // a device following its org's hosts: its effective hosts allow it, applying the same way
-    expect(
-      deviceAskTerms(facts({ ownList: false, ownHosts: [], limitsApplyAt: "instance" })).onList(
-        "a.dev",
-      ),
-    ).toBe("next-use");
-    expect(
-      deviceAskTerms(
-        facts({ ownList: false, ownHosts: [], box: { perCallHosts: false, hosts: [] } }),
-      ).onList("a.dev"),
-    ).toBeNull();
-    expect(deviceAskTerms(facts()).onList("added.dev")).toBeNull();
-    // the host is matched case-insensitively, as the list's refusal is
-    expect(deviceAskTerms(facts()).onList("A.DEV")).toBe("files-reset");
-  });
-
-  it("a listed host outside the org's hosts gets the unavailable note, never 'it applies'", () => {
-    // x.dev is on the device's own list, but the org dropped it since: in effect nowhere
-    const f = facts({ ownHosts: ["a.dev", "x.dev"] });
-    expect(deviceAskTerms(f).onList("x.dev")).toBeNull();
-    const p = planNetworkAsk([dev("x.dev")], run(), { unattended: null, ...deviceAskTerms(f) });
-    expect(p.ask).toEqual([]);
-    expect(p.notes).toEqual([
-      `[network] x.dev was blocked by this device's network policy and cannot be allowed from this conversation: ${outsideOrg}. Continue without it or tell the user.`,
-    ]);
-    // with per-operation hosts, a per-call refusal of a listed host is shown too
-    const grant = "an organization admin adds a.dev to the organization's device network list";
-    const perOp = facts({
-      box: { perCallHosts: true, hosts: ["a.dev", "*.added.dev"] },
-      refusal: (h) => (h === "a.dev" ? grant : null),
-    });
-    expect(deviceAskTerms(perOp).onList("a.dev")).toBeNull();
-    expect(
-      planNetworkAsk([dev("a.dev")], run(), { unattended: null, ...deviceAskTerms(perOp) }).notes,
-    ).toEqual([
-      `[network] a.dev was blocked by this device's network policy and cannot be allowed from this conversation: ${grant}. Continue without it or tell the user.`,
-    ]);
-  });
-
-  it("per-operation hosts: an allowed host the device still refused is the device's own block", () => {
-    const perOp = facts({ box: { perCallHosts: true, hosts: ["a.dev", "*.added.dev"] } });
-    // every operation carries the list: nothing is pending, so never "it applies"
-    expect(deviceAskTerms(perOp).onList("a.dev")).toBeNull();
-    expect(deviceAskTerms(perOp).deviceBlocks("A.dev")).toBe(true);
-    expect(deviceAskTerms(perOp).deviceBlocks("b.dev")).toBe(false);
-    const p = planNetworkAsk([dev("a.dev"), dev("x.added.dev"), dev("b.dev")], run(), {
-      unattended: null,
-      ...deviceAskTerms(perOp),
-    });
-    expect(p.ask).toEqual([{ host: "b.dev", port: 443 }]);
-    expect(p.notes).toEqual([
-      "[network] a.dev, x.added.dev were blocked by this device's network policy. This device's network settings allow them and every command carries them, so the block comes from the device itself (such as its owner's local network policy on the machine); it cannot be allowed from this conversation. Continue without them or tell the user.",
-    ]);
-    // a device following its org's hosts keeps the ask (a run grant names the exact host)
-    const following = facts({
-      ownList: false,
-      ownHosts: [],
-      box: { perCallHosts: true, hosts: ["a.dev"] },
-    });
-    expect(deviceAskTerms(following).deviceBlocks("a.dev")).toBe(false);
-    // without per-operation hosts the device has not applied its settings yet: never its own block
-    expect(deviceAskTerms(facts()).deviceBlocks("a.dev")).toBe(false);
-  });
-
-  it("a device following its org's hosts: an allowed host not yet applied says when it applies", () => {
-    const following = facts({
-      ownList: false,
-      ownHosts: [],
-      box: { perCallHosts: false, hosts: ["a.dev", "*.org.dev"] },
-      limitsApplyAt: "instance",
-    });
-    const p = planNetworkAsk([dev("x.org.dev"), dev("b.dev")], run(), {
-      unattended: null,
-      ...deviceAskTerms(following),
-    });
-    expect(p.ask).toEqual([]);
-    expect(p.notes).toEqual([
-      "[network] x.org.dev was blocked by this device's network policy. This device's network settings already allow it, but its sandbox has not applied them yet; they apply the next time the device is used. Continue without it until then or tell the user.",
-      "[network] b.dev was blocked by this device's network policy and cannot be allowed from this conversation: the device's owner changes the device's network on its page. Continue without it or tell the user.",
-    ]);
-    // a provider fixing limits at its file system: after the files are rebuilt
-    expect(deviceAskTerms({ ...following, limitsApplyAt: "fileSystem" }).onList("x.org.dev")).toBe(
-      "files-reset",
-    );
-  });
-
-  it("a per-call grant refusal decides with per-operation hosts; the list refusal without", () => {
-    const grant = "an organization admin adds b.dev to the organization's device network list";
-    const f = facts({ refusal: (h) => (h === "b.dev" ? grant : null) });
-    expect(
-      deviceAskTerms({
-        ...f,
-        box: { perCallHosts: true, hosts: ["a.dev", "*.added.dev"] },
-      }).refusal("b.dev"),
-    ).toBe(grant);
-    expect(deviceAskTerms(f).refusal("b.dev")).toBeNull();
-    expect(deviceAskTerms(f).refusal("x.dev")).toBe(outsideOrg);
-  });
+  }
 });
 
 describe("planNetworkAsk", () => {
@@ -443,12 +314,12 @@ describe("planNetworkAsk", () => {
     expect(p.ask).toEqual([{ host: "b.dev", port: 443 }]);
   });
 
-  it("nothing to offer (a list-only device with no own list): an unavailable note, no ask", () => {
+  it("no public offer gives administrator guidance without an ask", () => {
     const p = planNetworkAsk([dev("a.dev")], run(), { unattended: null, offer: () => null });
     expect(p.ask).toEqual([]);
     expect(p).not.toHaveProperty("offer");
     expect(p.notes).toEqual([
-      "[network] a.dev was blocked by this device's network policy and cannot be allowed from this conversation: the device's owner changes the device's network on its page. Continue without it or tell the user.",
+      "[network] a.dev was blocked by this device's network policy and cannot be allowed from this conversation: ask an administrator to review the public network policy. Continue without it or tell the user.",
     ]);
     // without an offer (no device sandbox known) a device-layer host is left to the trailer
     expect(planNetworkAsk([dev("a.dev")], null, { unattended: null })).toMatchObject({
@@ -534,38 +405,31 @@ describe("settledNetworkNotes", () => {
     expect(settledNetworkNotes(rec({}), 24)).toBeNull();
     const d = rec({}).detail;
     if (d?.kind !== "command") throw new Error("missing command detail");
-    expect(
-      settledNetworkNotes(
-        rec({ status: "approved", detail: { ...d, grantedHosts: ["a.com"], outcome: "once" } }),
-        24,
-      ),
-    ).toEqual([allowedOnceNote(["a.com"]), deniedNote(["b.com"])]);
+    for (const scope of ["once", "always"] as const) {
+      for (const appliesAt of ["next-command", "next-use", "files-reset"] as const) {
+        expect(
+          settledNetworkNotes(
+            rec({
+              status: "approved",
+              scope,
+              detail: { ...d, appliesAt, grantedHosts: ["a.com"], outcome: scope },
+            }),
+            24,
+          ),
+        ).toEqual([
+          "[network] The earlier approval for a.com grants no access now. Current public network policy determines access.",
+          deniedNote(["b.com"]),
+        ]);
+      }
+    }
     expect(
       settledNetworkNotes(
         rec({ status: "approved", detail: { ...d, grantedHosts: ["a.com", "b.com"] } }),
         24,
       ),
-    ).toEqual([allowedOnceNote(["a.com", "b.com"])]);
-    // "add to this device's list": the hosts were added, said when they apply; never run again
-    expect(
-      settledNetworkNotes(
-        rec({
-          status: "approved",
-          scope: "always",
-          detail: { ...d, appliesAt: "files-reset", grantedHosts: ["a.com"], outcome: "always" },
-        }),
-        24,
-      ),
-    ).toEqual([addedToDeviceNote(["a.com"], "files-reset"), deniedNote(["b.com"])]);
-    expect(addedToDeviceNote(["a.com"], "files-reset")).toBe(
-      "[network] a.com was blocked by this device's network policy. The person added a.com to this device's network list; it applies after the files are rebuilt. This command is not run again.",
-    );
-    expect(addedToDeviceNote(["a.com", "b.com"], "next-command")).toBe(
-      "[network] a.com, b.com were blocked by this device's network policy. The person added a.com, b.com to this device's network list; it applies from the next command. This command is not run again.",
-    );
-    expect(addedToDeviceNote(["a.com"], "next-use")).toMatch(
-      /it applies the next time the device is used\. This command is not run again\.$/,
-    );
+    ).toEqual([
+      "[network] The earlier approval for a.com, b.com grants no access now. Current public network policy determines access.",
+    ]);
     expect(settledNetworkNotes(rec({ status: "denied", denyReason: "no" }), 24)).toEqual([
       deniedNote(["a.com", "b.com"], "no"),
     ]);

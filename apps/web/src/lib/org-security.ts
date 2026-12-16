@@ -2,7 +2,6 @@ import { apiFetch } from "./api";
 import { type NoFilters, type PagedArgs, pageQueryOf } from "./paged-url";
 import type { PermissionProfile } from "./permissions";
 
-export type ProjectReach = "workspace" | "paths" | "machine";
 export type OrgToolPolicy = "allow" | "ask" | "deny";
 export type SecuritySource = "env" | "file" | "nacos" | "db" | "default";
 export type SecurityToolSource =
@@ -24,7 +23,6 @@ type Layer<T> = { configured: T | null; platform: T; effective: T; source: Secur
 export interface OrgSecurityView {
   revision: string;
   allowedProfiles: Layer<PermissionProfile[]>;
-  projectReach: Layer<ProjectReach> & { limitingLayer: "platform" | "org" };
   gitPushDenials: string[];
   /** One page of the tool policies by tool key (the rest of the page's fields as `Page`). */
   items: SecurityTool[];
@@ -38,7 +36,6 @@ export interface OrgSecurityPatch {
   expectedRevision: string;
   confirmation?: string;
   allowedProfiles?: PermissionProfile[] | null;
-  projectReach?: ProjectReach | null;
   tools?: Pick<SecurityTool, "toolKey" | "policy" | "unattendedPolicy">[];
   gitPush?: { target: string; denied: boolean }[];
 }

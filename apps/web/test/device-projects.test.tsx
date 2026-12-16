@@ -29,12 +29,9 @@ const P = en.devices.projects;
 
 const sandbox = (over: Record<string, unknown> = {}) => ({
   network: "open",
-  networkCeiling: "open",
+  appliedNetwork: null,
   hosts: [],
-  ownNetwork: null,
-  allowedDomains: [],
   outsideSandbox: false,
-  layer: { network: null, outsideSandbox: "provider" },
   pendingNextUse: false,
   pendingFilesReset: false,
   recent: [],
@@ -79,9 +76,7 @@ const local = (over: Record<string, unknown> = {}) =>
     },
     network: { features: ["policyOpId", "projects"], policy: { mode: "auto", allowedDomains: [] } },
     sandbox: sandbox({
-      ownNetwork: "open",
       outsideSandbox: true,
-      layer: { network: null, outsideSandbox: null },
     }),
     ...over,
   });

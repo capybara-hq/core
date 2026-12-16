@@ -6,8 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
 import zh from "../messages/zh.json";
 import { RESET_POLL_DEADLINE_MS, RESET_POLL_MS, resetPollInterval } from "../src/lib/devices";
-import { keys } from "../src/lib/query/keys";
-import { bodyOf, type Call, json, lastStubRoutes, stubApi } from "./support/api";
+import { type Call, json, lastStubRoutes, stubApi } from "./support/api";
 import { resetNavigation } from "./support/navigation";
 import { ownerRoutes } from "./support/owner";
 import { personAvatarSrc } from "./support/person";
@@ -51,12 +50,9 @@ const MACHINE = {
 /** The kernel's effective sandbox view (`DeviceSandboxView`): following its org's open network. */
 const sandbox = (over: Record<string, unknown> = {}) => ({
   network: "open",
-  networkCeiling: "open",
+  appliedNetwork: null,
   hosts: [],
-  ownNetwork: null,
-  allowedDomains: [],
   outsideSandbox: false,
-  layer: { network: null, outsideSandbox: "provider" },
   pendingNextUse: false,
   pendingFilesReset: false,
   recent: [],
@@ -147,11 +143,6 @@ const settle = async () => {
   await act(async () => {});
   await act(async () => {});
 };
-const radio = (name: string) =>
-  screen.getByRole("radio", {
-    name: new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`),
-  }) as HTMLInputElement;
-
 beforeEach(() => resetNavigation("/devices/e1"));
 afterEach(() => {
   cleanup();
@@ -179,7 +170,7 @@ describe("one device page for every provider", () => {
     );
     expect(await screen.findByText(REPORT.description.en)).toBeTruthy();
     expect(factRow("Network")?.textContent).toContain("github.com");
-    // the report is read only: the one control group is the network section's own
+    // The report remains read-only.
     const about = document.getElementById("about") as HTMLElement;
     expect(within(about).queryByRole("radiogroup")).toBeNull();
     expect(within(about).queryByRole("button")).toBeNull();
@@ -431,116 +422,73 @@ describe("one device page for every provider", () => {
   });
 });
 
-describe("网络", () => {
-  it("网络 on a device without an owner: open within the ceiling, saved with PATCH", async () => {
-    await renderDevice(dev({ sandbox: sandbox({ networkCeiling: "open" }) }));
-    await openTab(E.detail.tabOverview);
-    await userEvent.click(screen.getByRole("radio", { name: E.network.open }));
-    await userEvent.click(screen.getByRole("button", { name: E.network.save }));
-    await vi.waitFor(() => expect(lastCall(`PATCH ${BASE}/e1`)).toBeDefined());
-    expect(bodyOf(lastCall(`PATCH ${BASE}/e1`))).toEqual({ network: { mode: "open" } });
-    expect(findNestedBoxes(document.body)).toEqual([]);
-  });
-
-  it("an option above the ceiling is disabled and names its layer", async () => {
-    await renderDevice(
-      dev({
-        sandbox: sandbox({
-          network: "allowlist",
-          networkCeiling: "allowlist",
-          layer: { network: "org", outsideSandbox: "provider" },
-        }),
-      }),
-      { locale: "zh" },
-    );
-    await openTab(Z.detail.tabOverview);
-    expect(radio(Z.network.open).disabled).toBe(true);
-    expect(radio(Z.network.allowlist).disabled).toBe(false);
-    expect(screen.getByText(Z.network.limited.org)).toBeTruthy();
-  });
-
-  it("the own host list: add (validated) and remove, saved as the allowlist", async () => {
-    await renderDevice(
-      dev({
-        sandbox: sandbox({
-          network: "allowlist",
-          ownNetwork: "allowlist",
-          hosts: ["a.test"],
-          allowedDomains: ["a.test"],
-        }),
-      }),
-    );
-    const user = await openTab(E.detail.tabOverview);
-    expect(radio(E.network.allowlist).checked).toBe(true);
-    const input = screen.getByRole("textbox", { name: E.network.hostInput });
-    await user.type(input, "Bad Host");
-    await user.click(screen.getByRole("button", { name: E.network.addHost }));
-    expect(
-      await screen.findByText(E.network.invalidHost.replace("{host}", "bad host")),
-    ).toBeTruthy();
-    await user.clear(input);
-    await user.type(input, "files.example.com");
-    await user.click(screen.getByRole("button", { name: E.network.addHost }));
-    await user.click(
-      screen.getByRole("button", { name: E.network.removeHost.replace("{host}", "a.test") }),
-    );
-    await user.click(screen.getByRole("button", { name: E.network.save }));
-    await vi.waitFor(() => expect(lastCall(`PATCH ${BASE}/e1`)).toBeDefined());
-    expect(bodyOf(lastCall(`PATCH ${BASE}/e1`))).toEqual({
-      network: { mode: "allowlist", hosts: ["files.example.com"] },
-    });
-  });
-
-  it("following the organization again sends mode null", async () => {
-    await renderDevice(dev({ sandbox: sandbox({ ownNetwork: "none", network: "none" }) }));
-    const user = await openTab(E.detail.tabOverview);
-    await user.click(radio(E.network.follow));
-    await user.click(screen.getByRole("button", { name: E.network.save }));
-    await vi.waitFor(() => expect(lastCall(`PATCH ${BASE}/e1`)).toBeDefined());
-    expect(bodyOf(lastCall(`PATCH ${BASE}/e1`))).toEqual({ network: { mode: null } });
-  });
-
-  it("the pending notes say when a saved network applies", async () => {
-    await renderDevice(
-      dev({ sandbox: sandbox({ pendingNextUse: true, pendingFilesReset: true }) }),
-    );
-    await openTab(E.detail.tabOverview);
-    expect(screen.getByText(E.network.pendingNextUse)).toBeTruthy();
-    expect(screen.getByText(E.network.pendingFilesReset)).toBeTruthy();
-  });
-
-  it("a refusal above the ceiling shows its copy", async () => {
-    await renderDevice(dev(), {
-      routes: {
-        [`PATCH ${BASE}/e1`]: () =>
-          json(400, {
-            error: { code: "device.network_not_allowed", message: "kernel says no" },
+describe("Public access evidence", () => {
+  it.each([
+    [["*.example.org", "files.example.org"], ["*.example.org"]],
+    [["*.example.org"], ["*.example.org", "files.example.org"]],
+  ] as const)(
+    "renders equivalent but distinct target and installed lists without a pending notice %#",
+    async (hosts, installed) => {
+      await renderDevice(
+        dev({
+          sandbox: sandbox({
+            network: "allowlist",
+            hosts,
+            appliedNetwork: { mode: "allowlist", hosts: installed },
           }),
-      },
-    });
-    const user = await openTab(E.detail.tabOverview);
-    await user.click(radio(E.network.open));
-    await user.click(screen.getByRole("button", { name: E.network.save }));
-    const alert = await screen.findByRole("alert");
-    expect(alert.textContent).toContain(en.errors.device.network_not_allowed.default);
+        }),
+      );
+      await openTab(E.detail.tabOverview);
+      const section = document.getElementById("network") as HTMLElement;
+      expect(within(section).queryByRole("radio")).toBeNull();
+      expect(within(section).queryByRole("button")).toBeNull();
+      expect(factRow(E.network.target)?.querySelector("dd")?.textContent).toBe(hosts.join(", "));
+      expect(factRow(E.network.applied)?.querySelector("dd")?.textContent).toBe(
+        installed.join(", "),
+      );
+      expect(screen.queryByText(E.network.pendingNextUse)).toBeNull();
+      expect(lastCall(`PATCH ${BASE}/e1`)).toBeUndefined();
+    },
+  );
+  it.each(["en", "zh"] as const)(
+    "keeps a pending widening separate from installed access (%s)",
+    async (locale) => {
+      const labels = (locale === "en" ? E : Z).network;
+      await renderDevice(
+        dev({
+          sandbox: sandbox({
+            appliedNetwork: { mode: "allowlist", hosts: ["files.example.org"] },
+            pendingNextUse: true,
+            pendingFilesReset: true,
+          }),
+        }),
+        { locale },
+      );
+      await openTab((locale === "en" ? E : Z).detail.tabOverview);
+      expect(factRow(labels.target)?.textContent).toContain(labels.open);
+      expect(factRow(labels.applied)?.querySelector("dd")?.textContent).toBe("files.example.org");
+      expect(screen.getByText(labels.pendingNextUse)).toBeTruthy();
+      expect(screen.getByText(labels.pendingFilesReset)).toBeTruthy();
+    },
+  );
+  it("distinguishes a closed target from missing installation evidence", async () => {
+    await renderDevice(dev({ sandbox: sandbox({ network: "allowlist", hosts: [] }) }));
+    await openTab(E.detail.tabOverview);
+    expect(factRow(E.network.target)?.textContent).toContain(E.network.blocked);
+    expect(factRow(E.network.applied)?.textContent).toContain(E.network.unknown);
   });
-
-  it("a change invalidates the list, the device and its permission previews", async () => {
-    const { client } = await renderDevice(dev());
-    const k = keys.org("o1");
-    client.setQueryData(k.devices(), { items: [] });
-    const previews = [k.permissionPreview("e1"), k.permissionPreview("e1", "api")];
-    const other = k.permissionPreview("e2");
-    for (const key of [...previews, other]) client.setQueryData(key, { cached: true });
-    const user = await openTab(E.detail.tabOverview);
-    await user.click(radio(E.network.none));
-    await user.click(screen.getByRole("button", { name: E.network.save }));
-    await vi.waitFor(() =>
-      expect(previews.map((key) => client.getQueryState(key)?.isInvalidated)).toEqual([true, true]),
-    );
-    expect(client.getQueryState(k.devices())?.isInvalidated).toBe(true);
-    expect(client.getQueryState(other)?.isInvalidated).toBe(false);
-  });
+  it.each([null, { id: "missing", displayName: null, declarations: null }])(
+    "keeps a report visible without inferring ownership when a provider is absent %#",
+    async (provider) => {
+      await renderDevice({ ...dev(), provider, available: false, sandbox: null, limits: null });
+      await openTab(E.detail.tabOverview);
+      expect(screen.getByText(REPORT.description.en)).toBeTruthy();
+      expect(screen.getByText(E.state.unavailable)).toBeTruthy();
+      expect(document.getElementById("network")).toBeNull();
+      expect(document.getElementById("approvals")).toBeNull();
+      expect(lastCall(`PATCH ${BASE}/e1`)).toBeUndefined();
+    },
+  );
 });
 
 describe("重建文件", () => {

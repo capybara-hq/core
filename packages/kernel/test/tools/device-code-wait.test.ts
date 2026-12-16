@@ -103,6 +103,9 @@ function pipeline(): ToolPipeline {
     calls++;
     return resultOf();
   };
+  const approvals = approvalsFor(db, eventLog, config);
+  approvals["devices"].supportsOwnerOperation = async (org, id, kind) =>
+    org === seed.orgId && id === deviceId && kind === "privateHosts";
   return pipelineFor({
     db,
     eventLog,
@@ -120,7 +123,7 @@ function pipeline(): ToolPipeline {
     },
     breaker,
     outputs,
-    approvals: approvalsFor(db, eventLog, config),
+    approvals,
     questions: questionsFor(db, eventLog, config),
     config,
     log: silent,
@@ -133,18 +136,14 @@ function pipeline(): ToolPipeline {
         pending: false,
       }),
     },
-    // a device with per-operation hosts: a device-layer host is asked about (once)
+    // Public blocks produce notes. Only a private address can suspend this call.
     sandbox: {
       ensureRunning: async () => {},
       hostRefusal: async () => ({
         refusal: () => null,
-        listAddRefusal: () => null,
-        box: { networkMode: "allowlist", perCallHosts: true } as Awaited<
+        box: { networkMode: "allowlist", hosts: [] } as Awaited<
           ReturnType<SandboxService["hostRefusal"]>
         >["box"],
-        ownList: false,
-        ownHosts: [],
-        limitsApplyAt: undefined,
       }),
     },
   });
@@ -267,13 +266,56 @@ describe("the device code under retries and waits", () => {
     expect(written[0]?.payload.callId).toBe("c1");
   });
 
-  it("a call that waits on a network ask writes the device code once, before its result", async () => {
+  it("a public block writes one device code before the result without waiting for a grant", async () => {
+    resultOf = () => ({
+      content: [{ type: "text", text: "Login" }],
+      loginCode: CODE,
+      networkReport: {
+        deviceId,
+        blocked: [{ host: "api.github.com", port: 443, layer: "device" }],
+      },
+    });
+    await assistant("c1");
+    expect(await pipeline().runStep(stepCtx())).toEqual({ kind: "done" });
+    const events = await eventsOf(db, seed.conversationId);
+    expect(ofType(events, "approval_requested")).toEqual([]);
+    expect(ofType(events, "network_blocked")).toHaveLength(1);
+    expect(ofType(events, "device_code")).toHaveLength(1);
+    expect(ofType(events, "tool_result")).toHaveLength(1);
+    expect(events.findIndex((e) => e.type === "device_code")).toBeLessThan(
+      events.findIndex((e) => e.type === "tool_result"),
+    );
+    expect(JSON.stringify(ofType(events, "tool_result")[0]?.payload)).not.toContain("loginCode");
+    expect(calls).toBe(1);
+  });
+
+  it("a call waiting on a private address writes the device code once, before its result", async () => {
+    await db
+      .insertInto("device_machines")
+      .values({
+        id: randomUUID(),
+        org_id: seed.orgId,
+        account_id: seed.accountId,
+        device_id: deviceId,
+        credential_hash: randomUUID(),
+        os: "darwin",
+        arch: "arm64",
+        name: "Work MacBook",
+        consent: JSON.stringify({
+          epoch: randomUUID(),
+          revision: 1,
+          outsideSandbox: false,
+          hostServices: false,
+        }),
+        consent_revision: 1,
+      })
+      .execute();
     resultOf = () => ({
       content: [{ type: "text", text: "! First copy your one-time code: 1A2B-C3D4" }],
       loginCode: CODE,
       networkReport: {
         deviceId,
-        blocked: [{ host: "api.github.com", port: 443, layer: "device" }],
+        blocked: [{ host: "db.corp:5432", port: 5432, layer: "private" }],
       },
     });
     await assistant("c1");
@@ -293,6 +335,7 @@ describe("the device code under retries and waits", () => {
       .executeTakeFirstOrThrow();
     // the kept result carries the device code so the resumed write can show it
     const kept = ask.detail as { result?: { loginCode?: unknown } } | null;
+    expect(ask.detail).toMatchObject({ class: "private", deviceId });
     expect(kept?.result?.loginCode).toEqual(CODE);
     await sql`UPDATE capybara.approvals SET status = 'approved', scope = 'once',
       decided_by = ${seed.accountId}, decided_at = now() WHERE id = ${ask.id}`.execute(raw);

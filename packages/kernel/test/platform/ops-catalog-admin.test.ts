@@ -551,6 +551,16 @@ describe("extension tools and point defaults in the org", () => {
       items: { toolKey: string }[];
       total: number;
     };
+    expect(view).not.toHaveProperty("projectReach");
+    for (const retired of [{ projectReach: "paths" }, { outsideSandbox: "off" }]) {
+      expect(
+        op("org-security.update").input.safeParse({
+          expectedRevision: view.revision,
+          allowedProfiles: ["request-approval"],
+          ...retired,
+        }).success,
+      ).toBe(false);
+    }
     expect(view.items.map(({ toolKey }) => toolKey)).toContain("Bash");
     expect(view.total).toBeGreaterThanOrEqual(view.items.length);
     const edit = { toolKey: "Bash", policy: "ask", unattendedPolicy: "deny" };

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { DEFAULT_SANDBOX_ROOTS, type DeviceProvider } from "@capybara-hq/plugin-sdk";
-import type { Kysely } from "kysely";
+import { type Kysely, sql } from "kysely";
 import type { PermissionContextV2 } from "../../src/conversations/events.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
@@ -13,6 +13,8 @@ import { KERNEL_VERSION } from "../../src/version.js";
 import { startClaimedRun } from "../helpers/managed-calls.js";
 import type { TestKernel } from "../helpers/runs.js";
 import { seedConversation } from "../helpers/tool-fixtures.js";
+
+const emptyOrgNetwork = sql<string>`coalesce(settings, '{}'::jsonb) || '{"deviceNetwork":{"hosts":[]}}'::jsonb`;
 
 export const ROOTS = { ...DEFAULT_SANDBOX_ROOTS, workspace: "/work" };
 export const workspaceFor = (deviceId: string) => `/home/test/.capybara/workspace/${deviceId}`;
@@ -98,18 +100,16 @@ export async function toCloudDevice(
   } = {},
 ) {
   const spy = spyProvider(k, { plugin: CLOUD_PROVIDER, version: CLOUD_VERSION });
-  // a network-off cloud device: its own allowlist over an org whose allowlist is empty
+  // A cloud instance follows the organization's explicit empty allowlist.
   await f.db
     .updateTable("orgs")
-    .set({ settings: JSON.stringify({ deviceNetwork: { base: "none" } }) })
+    .set({ settings: emptyOrgNetwork })
     .where("id", "=", f.orgId)
     .execute();
   await f.db
     .updateTable("devices")
     .set({
       provider: CLOUD_PROVIDER,
-      network_mode: "allowlist",
-      network_hosts: "[]",
       ...(opts.sandboxMode && { mode: "sandbox" as const }),
     })
     .where("id", "=", f.deviceId)
@@ -165,11 +165,10 @@ export async function seedContext(k: TestKernel, raw: Kysely<unknown>, seed: Con
     .insertInto("memberships")
     .values({ org_id: s.orgId, account_id: s.accountId, role: "owner" })
     .execute();
-  // the org's allowlist is empty: the base authority names no hosts until a grant adds one (the
-  // device's runtime cannot enforce the open network, so the sandbox network is the allowlist)
+  // The empty organization list applies to ownerless instances, not the owner's device.
   await db
     .updateTable("orgs")
-    .set({ settings: JSON.stringify({ deviceNetwork: { base: "none" } }) })
+    .set({ settings: emptyOrgNetwork })
     .where("id", "=", s.orgId)
     .execute();
   let deviceOwner = s.accountId;

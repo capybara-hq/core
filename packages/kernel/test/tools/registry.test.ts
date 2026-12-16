@@ -495,14 +495,11 @@ describe("组织设置与 ToolSearch 启用条件", () => {
           idleDelayMinutes: 30,
         },
         promptCache: { longTtl: false },
-        outsideSandbox: { permission: "allowed", source: "default" },
         deviceNetwork: {
-          default: "open",
-          ceiling: "open",
-          sources: { default: "default", ceiling: "default" },
-          allowHosts: baseCfg.sandbox.limits.allowHosts,
-          orgHosts: "extend",
-          off: false,
+          mode: "allowlist",
+          hosts: [],
+          sources: { mode: "default", hosts: "default" },
+          locked: { mode: false, hosts: false },
         },
         attribution: {
           commit: "Co-Authored-By: Capybara <noreply@capybarahq.com>",
@@ -515,7 +512,7 @@ describe("组织设置与 ToolSearch 启用条件", () => {
         promptSuggestions: "on",
       },
       // the org follows the platform: its sandbox mode gets the platform's list
-      effectiveNetwork: { mode: "open", hosts: baseCfg.sandbox.limits.allowHosts },
+      effectiveNetwork: { mode: "allowlist", hosts: [] },
       // 组织级沙箱限额只读（C19）：没有超级管理员的覆盖时取部署默认
       sandboxLimits: {
         cpu: baseCfg.sandbox.limits.cpu,
@@ -525,6 +522,8 @@ describe("组织设置与 ToolSearch 启用条件", () => {
       fileLibraryBytes: 0,
     });
 
+    expect(got.json().deployment).not.toHaveProperty("outsideSandbox");
+    expect(got.json().settings).not.toHaveProperty("deviceNetwork");
     const bad = await req({
       method: "PATCH",
       url: settingsUrl(),
@@ -612,68 +611,82 @@ describe("组织设置与 ToolSearch 启用条件", () => {
     expect((await req({ method: "GET", url: settingsUrl() })).statusCode).toBe(200);
   });
 
-  it("outsideSandbox and deviceNetwork: validated, null clears, the platform switch is the ceiling", async () => {
+  it("rejects retired controls and distinguishes denying public access from following the platform", async () => {
     const patch = (payload: Record<string, unknown>) =>
       req({ method: "PATCH", url: settingsUrl(), payload });
-    for (const bad of [
-      { deviceNetwork: { default: "open", extraHosts: ["10.0.0.1"] } },
-      { deviceNetwork: { ceiling: "allowlist", extraHosts: ["localhost"] } },
-      { deviceNetwork: { ceiling: "allowlist", excludedHosts: ["Example.com"] } },
-      { deviceNetwork: { ceiling: "allowlist", allowHosts: ["registry.npmjs.org"] } },
-      {
-        deviceNetwork: {
-          ceiling: "allowlist",
-          extraHosts: ["a.example.com", "a.example.com"],
-        },
-      },
-      {
-        deviceNetwork: {
-          ceiling: "allowlist",
-          extraHosts: Array.from({ length: 201 }, (_, i) => `h${i}.example.com`),
-        },
-      },
-      { deviceNetwork: { ceiling: "allowlist", extra: 1 } },
-      { outsideSandbox: "maybe" },
-      // the old names are no longer inputs
-      { autoMode: "off" },
-      { fullAccess: "off" },
-      { cloudNetwork: { mode: "allowlist" } },
-    ]) {
-      const r = await patch(bad);
-      expect(r.statusCode, JSON.stringify(bad)).toBe(400);
-    }
-    const ok = await patch({
-      deviceNetwork: { ceiling: "allowlist", base: "none", extraHosts: ["registry.npmjs.org"] },
-    });
-    expect(ok.statusCode, ok.body).toBe(200);
-    expect(ok.json().settings.deviceNetwork).toEqual({
-      ceiling: "allowlist",
-      base: "none",
-      extraHosts: ["registry.npmjs.org"],
-    });
-    expect(ok.json().effectiveNetwork).toEqual({
-      mode: "allowlist",
-      hosts: ["registry.npmjs.org"],
-    });
-    const narrowed = await patch({ outsideSandbox: "off" });
-    expect(narrowed.statusCode, narrowed.body).toBe(200);
-    expect(narrowed.json().settings.outsideSandbox).toBe("off");
-    expect(narrowed.json().settings).not.toHaveProperty("autoMode");
-    const cleared = await patch({ outsideSandbox: null, deviceNetwork: null });
-    expect(cleared.statusCode).toBe(200);
-    expect(cleared.json().settings).not.toHaveProperty("outsideSandbox");
-    expect(cleared.json().settings).not.toHaveProperty("deviceNetwork");
-
-    // a stored value this version cannot read narrows to off, never widens
     await db
-      .updateTable("orgs")
-      .set({ settings: JSON.stringify({ outsideSandbox: "everything" }) })
-      .where("id", "=", orgId)
+      .insertInto("deployment_settings")
+      .values({
+        key: "devicesNetwork",
+        value: JSON.stringify({ mode: "allowlist", hosts: ["*.npmjs.org"] }),
+      })
       .execute();
-    expect((await req({ method: "GET", url: settingsUrl() })).json().settings.outsideSandbox).toBe(
-      "off",
-    );
-    await patch({ outsideSandbox: null });
+    try {
+      for (const bad of [
+        { deviceNetwork: { hosts: ["example.org"] } },
+        { deviceNetwork: { default: "open" } },
+        {
+          deviceNetwork: { ceiling: "allowlist", base: "none", extraHosts: ["registry.npmjs.org"] },
+        },
+        { deviceNetwork: { hosts: [], excludedHosts: [] } },
+        { deviceNetwork: { hosts: ["10.0.0.1"] } },
+        { deviceNetwork: { hosts: ["localhost"] } },
+        { deviceNetwork: { hosts: ["Example.com"] } },
+        { deviceNetwork: { hosts: ["a.example.com", "a.example.com"] } },
+        { deviceNetwork: { hosts: Array.from({ length: 201 }, (_, i) => `h${i}.example.com`) } },
+        { outsideSandbox: "off" },
+        { outsideSandbox: null, deviceNetwork: { hosts: [] } },
+        // the old names are no longer inputs
+        { autoMode: "off" },
+        { fullAccess: "off" },
+        { cloudNetwork: { mode: "allowlist" } },
+      ]) {
+        const r = await patch(bad);
+        expect(r.statusCode, JSON.stringify(bad)).toBe(400);
+      }
+      const read = async () => {
+        const response = await req({ method: "GET", url: settingsUrl() });
+        expect(response.statusCode, response.body).toBe(200);
+        return response.json();
+      };
+      const before = await read();
+      expect(before.settings).not.toHaveProperty("deviceNetwork");
+      expect(before.settings).not.toHaveProperty("outsideSandbox");
+      const allowed = await patch({ deviceNetwork: { hosts: ["registry.npmjs.org"] } });
+      expect(allowed.statusCode, allowed.body).toBe(200);
+      expect(allowed.json().settings.deviceNetwork).toEqual({ hosts: ["registry.npmjs.org"] });
+      expect(allowed.json().effectiveNetwork).toEqual({
+        mode: "allowlist",
+        hosts: ["registry.npmjs.org"],
+      });
+      const denied = await patch({ deviceNetwork: { hosts: [] } });
+      expect(denied.statusCode, denied.body).toBe(200);
+      expect(denied.json().settings.deviceNetwork).toEqual({ hosts: [] });
+      const restricted = await read();
+      expect(restricted.settings.deviceNetwork).toEqual({ hosts: [] });
+      expect(restricted.effectiveNetwork).toEqual({ mode: "allowlist", hosts: [] });
+      const cleared = await patch({ deviceNetwork: null });
+      expect(cleared.statusCode, cleared.body).toBe(200);
+      expect(cleared.json().settings).not.toHaveProperty("deviceNetwork");
+      expect(cleared.json().settings).not.toHaveProperty("autoMode");
+      expect((await read()).settings).not.toHaveProperty("deviceNetwork");
+      expect(cleared.json().effectiveNetwork).toEqual({
+        mode: "allowlist",
+        hosts: ["*.npmjs.org"],
+      });
+
+      // A malformed stored choice cannot restore public access.
+      await db
+        .updateTable("orgs")
+        .set({ settings: JSON.stringify({ deviceNetwork: { hosts: "invalid" } }) })
+        .where("id", "=", orgId)
+        .execute();
+      const invalid = await read();
+      expect(invalid.settings.deviceNetwork).toEqual({ hosts: [] });
+      expect(invalid.effectiveNetwork).toEqual({ mode: "allowlist", hosts: [] });
+    } finally {
+      await db.deleteFrom("deployment_settings").where("key", "=", "devicesNetwork").execute();
+    }
   });
 
   it("阈值切换：工具数或定义估算超过阈值才启用并自动加入 ToolSearch；组织关闭后全部直接加载", async () => {

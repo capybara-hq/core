@@ -382,50 +382,6 @@ const echo = (at: DeviceToolScope | DevicePersonScope, text: string) =>
     })
     .then((b) => new TextDecoder().decode(b));
 
-/** Sets the org's project reach cap (null: follow the platform) as its owner, on the web route. */
-async function putOrgReach(projectReach: "workspace" | "paths" | "machine" | null) {
-  const req = await session(k, "owner");
-  const url = `/api/v1/orgs/${orgId}/settings/security`;
-  const current = await req({ method: "GET", url });
-  expect(current.statusCode, current.body).toBe(200);
-  const saved = await req({
-    method: "PATCH",
-    url,
-    payload: { expectedRevision: current.json().revision, projectReach },
-  });
-  expect(saved.statusCode, saved.body).toBe(200);
-}
-
-/** Sets the platform's project reach cap (null: the default) as a super admin. */
-async function putPlatformReach(ceiling: "workspace" | "paths" | "machine" | null) {
-  const res = await (await superAdmin())({
-    method: "PUT",
-    url: "/api/v1/admin/settings",
-    payload: { devicesProjectReach: { ceiling } },
-  });
-  expect(res.statusCode, res.body).toBe(200);
-}
-
-/** Sets the org's outside-sandbox switch as its owner (null: back to allowed). */
-async function putOrgOutside(outsideSandbox: "off" | null) {
-  const res = await (await session(k, "owner"))({
-    method: "PATCH",
-    url: `/api/v1/orgs/${orgId}/settings`,
-    payload: { outsideSandbox: outsideSandbox ?? "allowed" },
-  });
-  expect(res.statusCode, res.body).toBe(200);
-}
-
-/** Sets the platform's outside-sandbox ceiling as a super admin (null: the default). */
-async function putPlatformOutside(permission: "off" | null) {
-  const res = await (await superAdmin())({
-    method: "PUT",
-    url: "/api/v1/admin/settings",
-    payload: { devicesOutsideSandbox: { permission } },
-  });
-  expect(res.statusCode, res.body).toBe(200);
-}
-
 let superAdminLogin: string | undefined;
 async function superAdmin(): Promise<Req> {
   if (superAdminLogin === undefined) {
@@ -1487,7 +1443,7 @@ describe("host device services", () => {
     expect(await inOrg(() => k.app.get(HostServiceGate).consent(orgId, deviceId))).toBe(false);
   });
 
-  it("org outsideSandbox off no longer closes the gate", async () => {
+  it("keeps owner host consent independent of platform and org public network narrowing", async () => {
     const me = await newMember();
     const { deviceId } = await machineOf(me, { outsideSandbox: false });
     setFakeHostConsent(deviceId, KEY, true);
@@ -1495,13 +1451,56 @@ describe("host device services", () => {
     expect(await access.ensureHostService(CALLER, at, echoHostServiceSpec())).toMatchObject({
       state: "running",
     });
+    const admin = await superAdmin();
+    const owner = await session(k, "owner");
+    const url = `/api/v1/orgs/${orgId}/settings`;
+    const platform = async (hosts: string[]) => {
+      const response = await admin({
+        method: "PUT",
+        url: "/api/v1/admin/settings",
+        payload: { devicesNetwork: { mode: "allowlist", hosts } },
+      });
+      expect(response.statusCode, response.body).toBe(200);
+    };
+    const restrict = async (hosts: string[] | null) => {
+      const response = await owner({
+        method: "PATCH",
+        url,
+        payload: { deviceNetwork: hosts === null ? null : { hosts } },
+      });
+      expect(response.statusCode, response.body).toBe(200);
+    };
+    const network = async () => {
+      const response = await owner({ method: "GET", url });
+      expect(response.statusCode, response.body).toBe(200);
+      return response.json().effectiveNetwork;
+    };
+    for (const payload of [
+      { devicesOutsideSandbox: { permission: "off" } },
+      { devicesProjectReach: { ceiling: "paths" } },
+    ]) {
+      const rejected = await admin({ method: "PUT", url: "/api/v1/admin/settings", payload });
+      expect(rejected.statusCode, rejected.body).toBe(400);
+    }
+    const outside = await owner({ method: "PATCH", url, payload: { outsideSandbox: "off" } });
+    expect(outside.statusCode, outside.body).toBe(400);
+    const security = await owner({ method: "GET", url: `${url}/security` });
+    expect(security.statusCode, security.body).toBe(200);
+    const reach = await owner({
+      method: "PATCH",
+      url: `${url}/security`,
+      payload: {
+        expectedRevision: security.json().revision,
+        projectReach: "paths",
+      },
+    });
+    expect(reach.statusCode, reach.body).toBe(400);
     try {
-      // no platform or org setting reaches the host gate: the running service keeps running and
-      // owes no stop, and the next start still reaches the machine
-      await putOrgOutside("off");
-      await putPlatformOutside("off");
-      await putOrgReach("paths");
-      await putPlatformReach("paths");
+      await platform(["a.example.org", "b.example.org"]);
+      await restrict(["a.example.org"]);
+      expect(await network()).toEqual({ mode: "allowlist", hosts: ["a.example.org"] });
+      await platform([]);
+      expect(await network()).toEqual({ mode: "allowlist", hosts: [] });
       expect(await placements(deviceId)).toEqual([
         expect.objectContaining({ service: "echo-host", stop_owed_at: null }),
       ]);
@@ -1512,10 +1511,8 @@ describe("host device services", () => {
       await expect(echo(at, "still open")).rejects.toMatchObject({ code: "invalid_request" });
       expect(fakeHostServiceRunning(deviceId, KEY)).toBe(true);
     } finally {
-      await putPlatformOutside(null);
-      await putOrgOutside(null);
-      await putPlatformReach(null);
-      await putOrgReach(null);
+      await platform([]);
+      await restrict(null);
     }
   });
 

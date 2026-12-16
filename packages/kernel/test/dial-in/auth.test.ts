@@ -219,7 +219,6 @@ interface Granted {
   connectUrl: string;
   reconnectGraceSeconds: number;
   maxFrameBytes: number;
-  outsideSandbox: "allowed" | "off";
   deviceName: string | null;
   orgName: string;
 }
@@ -380,7 +379,6 @@ describe("device authorization", () => {
       connectUrl: "wss://cap.example.com/device/connect",
       reconnectGraceSeconds: 120,
       maxFrameBytes: 16 * 1024 * 1024,
-      outsideSandbox: "allowed",
       deviceName: "Laptop",
       orgName: expect.any(String),
     });
@@ -439,15 +437,17 @@ describe("device authorization", () => {
     expect(await auditActions(deviceId)).toEqual(["device.created", "device.machine_connected"]);
   });
 
-  it("the token says the organization does not allow Full access (login's line)", async () => {
+  it("omits the retired organization switch even when a legacy value is present", async () => {
+    const legacyOrg = await createOrg(owner, "Old policy");
+    await enableExtensions(raw, legacyOrg, "fake-dial-in");
     await db
       .updateTable("orgs")
       .set({ settings: JSON.stringify({ outsideSandbox: "off" }) })
-      .where("id", "=", orgId)
+      .where("id", "=", legacyOrg)
       .execute();
-    const m = await member();
-    const g = await login(m.req, "Mode line");
-    expect(g.outsideSandbox).toBe("off");
+    const g = await login(owner, "Mode line", false, legacyOrg);
+    expect(Object.hasOwn(g, "outsideSandbox")).toBe(false);
+    expect(g.deviceName).toBe("Mode line");
   });
 
   it("a device without a name gives deviceName null in the token", async () => {
@@ -967,11 +967,7 @@ describe("logout", () => {
   });
 });
 
-/**
- * A dial-in device's sandbox network (device-provider spec, phase 3): set on the web like every
- * other device's, within the org's and the platform's ceilings, audited and published with the
- * device's authority epoch; the machine-disconnect route is gone.
- */
+/** An owner device stays open even when the organization denies all public hosts on cloud devices. */
 describe("a dial-in device's sandbox network", () => {
   const setOrgDeviceNetwork = async (deviceNetwork: unknown) => {
     const res = await owner({
@@ -1012,24 +1008,39 @@ describe("a dial-in device's sandbox network", () => {
       dialIn: true,
       machine: { name: MACHINE.name },
     });
-    await setOrgDeviceNetwork({ ceiling: "allowlist" });
+    await setOrgDeviceNetwork({ hosts: [] });
     try {
-      const before = await authorityEpoch(g.deviceId);
-      for (const network of [{ mode: "open" }, { mode: "none" }]) {
-        const res = await patchDevice(m.req, g.deviceId, { network });
-        expect(res.statusCode, res.body).toBe(400);
-        expect(errCode(res)).toBe("device.network_not_allowed");
-      }
-      expect(await networkAudits(g.deviceId)).toHaveLength(0);
-      expect(await authorityEpoch(g.deviceId)).toBe(before);
-      // the org's allowlist ceiling does not narrow it
-      expect((await envView(m.req, g.deviceId)).sandbox).toMatchObject({
-        network: "open",
-        networkCeiling: "open",
-      });
+      const device = await envView(m.req, g.deviceId);
+      expect(device.name).toBe("Laptop");
+      expect(device.sandbox).toMatchObject({ network: "open" });
+      expect(device.sandbox).not.toHaveProperty("networkCeiling");
     } finally {
       await setOrgDeviceNetwork(null);
     }
+  });
+
+  it.each([
+    { mode: "open" },
+    { mode: "none" },
+    { mode: "allowlist", hosts: ["registry.npmjs.org"] },
+  ])("rejects a retired $mode network patch before applying a rename", async (network) => {
+    const m = await member();
+    const g = await login(m.req, "Laptop");
+    const before = await authorityEpoch(g.deviceId);
+    for (const patch of [{ network }, { network, name: "Must not change" }]) {
+      const res = await patchDevice(m.req, g.deviceId, patch);
+      expect(res.statusCode, res.body).toBe(400);
+      expect(errCode(res)).toBe("validation_failed");
+    }
+    expect(await networkAudits(g.deviceId)).toHaveLength(0);
+    expect(await authorityEpoch(g.deviceId)).toBe(before);
+    const device = await db
+      .selectFrom("devices")
+      .select("name")
+      .where("id", "=", g.deviceId)
+      .where("org_id", "=", orgId)
+      .executeTakeFirstOrThrow();
+    expect(device.name).toBe("Laptop");
   });
 
   it("DELETE /devices/:id/machine is gone", async () => {
@@ -1045,27 +1056,8 @@ describe("a dial-in device's sandbox network", () => {
     expect((await envView(m.req, g.deviceId)).machine).not.toBeNull();
   });
 
-  it("devices.set-network refuses a local device: it has no network setting", async () => {
-    const m = await member();
-    const g = await login(m.req, "Narrowed");
-    const o = k.app.get(PlatformOperations).get("devices.set-network");
-    if (o === null) throw new Error("no devices.set-network");
-    const ctx = {
-      orgId,
-      actorAccountId: m.id,
-      agentId: randomUUID(),
-      conversationId: randomUUID(),
-      runId: randomUUID(),
-      signal: new AbortController().signal,
-    };
-    const input = o.input.parse({
-      deviceId: g.deviceId,
-      network: { mode: "allowlist", hosts: ["registry.npmjs.org"] },
-    });
-    await expect(withOrgScope(ctx.orgId, () => o.run(input, ctx))).rejects.toMatchObject({
-      code: "device.network_not_allowed",
-    });
-    expect(await networkAudits(g.deviceId)).toHaveLength(0);
+  it("does not expose devices.set-network through the platform registry", () => {
+    expect(k.app.get(PlatformOperations).get("devices.set-network")).toBeNull();
   });
 });
 

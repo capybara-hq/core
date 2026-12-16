@@ -643,13 +643,11 @@ describe("admin and models", () => {
     const id = "admin.update-settings";
     const narrowed = {
       devicesAllowedProfiles: { value: ["request-approval"] },
-      devicesProjectReach: { ceiling: "paths" },
     };
     await run(id, narrowed);
     try {
       for (const patch of [
         { devicesAllowedProfiles: { value: ["request-approval", "approve-for-me"] } },
-        { devicesProjectReach: { ceiling: "machine" } },
       ]) {
         expect(await precheck(id, patch)).toMatchObject({
           ok: false,
@@ -663,46 +661,42 @@ describe("admin and models", () => {
         url: "/api/v1/admin/settings",
         payload: {
           devicesAllowedProfiles: { value: null },
-          devicesProjectReach: { ceiling: null },
         },
       });
       expect(restored.statusCode, restored.body).toBe(200);
     }
   });
 
-  it("admin.update-settings turns the platform's Full access off but never on; the old name is refused", async () => {
-    expect(await run("admin.settings", {})).toMatchObject({
-      devicesOutsideSandbox: { permission: "allowed", source: "default" },
-    });
-    expect(await run("admin.settings", {})).not.toHaveProperty("devicesAutoMode");
-    // the old name is no longer an input
-    expect(
-      op("admin.update-settings").input.safeParse({ devicesAutoMode: { mode: "off" } }).success,
-    ).toBe(false);
-    // an agent may turn it off
-    expect(
-      await precheck("admin.update-settings", { devicesOutsideSandbox: { permission: "off" } }),
-    ).toEqual({
-      ok: true,
-    });
-    const out = await run("admin.update-settings", {
-      devicesOutsideSandbox: { permission: "off" },
-    });
-    expect(out).toMatchObject({ devicesOutsideSandbox: { permission: "off", source: "db" } });
-    // but never on again, nor cleared back to the default (allowed)
-    for (const devicesOutsideSandbox of [{ permission: "allowed" }, { permission: null }]) {
-      expect(
-        await precheck("admin.update-settings", { devicesOutsideSandbox }),
-        JSON.stringify(devicesOutsideSandbox),
-      ).toMatchObject({
-        ok: false,
-        code: "deployment.outside_sandbox_not_allowed",
-      });
-      await expect(run("admin.update-settings", { devicesOutsideSandbox })).rejects.toThrow(
-        /only turn it off/,
+  it("admin.update-settings refuses retired controls and directs network widening to an interactive super admin", async () => {
+    const id = "admin.update-settings";
+    const read = () => run("admin.settings", {});
+    for (const key of ["devicesAutoMode", "devicesOutsideSandbox", "devicesProjectReach"]) {
+      expect(await read()).not.toHaveProperty(key);
+      expect(op(id).input.safeParse({ [key]: {}, devicesNetwork: { hosts: [] } }).success).toBe(
+        false,
       );
     }
-    // an API token of the super admin may not turn it on either
+    expect(
+      op(id).input.safeParse({ devicesNetwork: { mode: "open", default: "open" } }).success,
+    ).toBe(false);
+    const interactive = (devicesNetwork: Record<string, unknown>) =>
+      root({ method: "PUT", url: "/api/v1/admin/settings", payload: { devicesNetwork } });
+    expect((await interactive({ hosts: ["*.example.com"] })).statusCode).toBe(200);
+    const narrow = { devicesNetwork: { hosts: ["a.example.com"] } };
+    expect(await precheck(id, narrow)).toEqual({ ok: true });
+    expect(await run(id, narrow)).toMatchObject(narrow);
+    for (const devicesNetwork of [
+      { mode: "open" },
+      { hosts: ["*.example.com"] },
+      { hosts: ["b.example.com"] },
+    ]) {
+      expect(await precheck(id, { devicesNetwork })).toMatchObject({
+        ok: false,
+        code: "deployment.network_not_allowed",
+        message: expect.stringContaining("/admin/settings"),
+      });
+      await expect(run(id, { devicesNetwork })).rejects.toThrow(/admin\/settings/);
+    }
     const made = await root({
       method: "POST",
       url: "/api/v1/me/tokens",
@@ -714,32 +708,15 @@ describe("admin and models", () => {
       method: "PUT",
       url: "/api/v1/admin/settings",
       headers: { authorization: `Bearer ${token}` },
-      payload: { devicesOutsideSandbox: { permission: "allowed" } },
+      payload: { devicesNetwork: { mode: "open" } },
     });
     expect(viaToken.statusCode).toBe(400);
-    expect(viaToken.json().error.code).toBe("deployment.outside_sandbox_not_allowed");
-    // a person (super admin) turns it back on in the admin console, then the agent may turn it off
-    const back = await root({
-      method: "PUT",
-      url: "/api/v1/admin/settings",
-      payload: { devicesOutsideSandbox: { permission: "allowed" } },
-    });
-    expect(back.statusCode, back.body).toBe(200);
-    expect(back.json().devicesOutsideSandbox).toMatchObject({
-      permission: "allowed",
-      source: "db",
-    });
-    await run("admin.update-settings", { devicesOutsideSandbox: { permission: "off" } });
-    // a person may also clear the stored choice, back to the default
-    const cleared = await root({
-      method: "PUT",
-      url: "/api/v1/admin/settings",
-      payload: { devicesOutsideSandbox: { permission: null } },
-    });
-    expect(cleared.statusCode, cleared.body).toBe(200);
-    expect(cleared.json().devicesOutsideSandbox).toMatchObject({
-      permission: "allowed",
-      source: "default",
+    expect(viaToken.json().error.code).toBe("deployment.network_not_allowed");
+
+    expect(await read()).toMatchObject(narrow);
+    expect((await interactive({ mode: "open" })).statusCode).toBe(200);
+    expect(await run(id, { devicesNetwork: { mode: "allowlist", hosts: [] } })).toMatchObject({
+      devicesNetwork: { mode: "allowlist", hosts: [] },
     });
   });
 

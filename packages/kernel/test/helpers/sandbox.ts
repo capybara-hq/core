@@ -158,7 +158,8 @@ export function sandboxServiceFor(d: SandboxServiceDeps): SandboxService {
   const config: Pick<KernelConfigService, "get" | "fieldSource"> = {
     get: () => d.config() as KernelConfig,
     fieldSource: (path: string) =>
-      path === "devices.outsideSandbox" && d.config().devices.outsideSandbox !== undefined
+      (path === "devices.network.mode" && d.config().devices?.network?.mode !== undefined) ||
+      (path === "devices.network.hosts" && d.config().devices?.network?.hosts !== undefined)
         ? ("file" as const)
         : undefined,
   };

@@ -11,6 +11,7 @@ import {
 } from "../src/components/conversation/PermissionPicker";
 import { GrantDialog } from "../src/components/Grant";
 import type { PermissionPreview, PermissionProfile } from "../src/lib/permissions";
+import { invalidateDeviceModes } from "../src/lib/query/admin";
 import { keys } from "../src/lib/query/keys";
 import { bodyOf, json, stubApi } from "./support/api";
 import {
@@ -595,6 +596,100 @@ describe("Auto consent", () => {
       expect(dialog.textContent).not.toContain("沙箱外运行命令");
       expect(dialog.textContent).toContain("受保护的路径、平台和组织的禁止项仍然有效。");
       expect(dialog.textContent).not.toMatch(/agent|企业/i);
+    },
+  );
+
+  it.each([
+    [["*.example.org"], ["*.example.org", "api.example.org"]],
+    [["*.example.org", "api.example.org"], ["*.example.org"]],
+  ])(
+    "uses the server's scope and availability after an organization refresh (%#)",
+    async (configured, equivalent) => {
+      const user = userEvent.setup();
+      const supported: PermissionPreview["availability"] = {
+        state: "supported",
+        declarations: {
+          owner: false,
+          hostServices: false,
+          privateHosts: false,
+          egressAllowlist: true,
+          outsideSandbox: false,
+        },
+      };
+      // PermissionFacts.scope for d1, no project and zero authority revisions.
+      // Widening the org policy advances only the org Full revision to one.
+      const original = {
+        consentIdentity: "d94dff6b3e51e2121a00c30bc180054ebd697da4c0cc349b5a44049028889c65",
+        scopeRevision: "75170c1764bf74fa508711312efe31887854c70274d2cdf9321856ce0dddea5b",
+      };
+      const widened = {
+        consentIdentity: "444ac8b2cddf58bfaa52dc2a88f388d281b3b194bb5ff3206536fa739d562938",
+        scopeRevision: "010c66eed9ae255a1a2c1812f33d3f02e9efa33613e9320fd3c8c50e76974867",
+      };
+      const preview = (
+        hosts: string[],
+        revision: typeof original,
+        availability: PermissionPreview["availability"] = supported,
+      ) => ({
+        ...permissionPreview({
+          owner: false,
+          availability,
+          allowedProfiles: ["request-approval", "approve-for-me", "full-access"],
+          outsideSandboxCeiling: false,
+          consentReach: {
+            networkCeiling: "allowlist",
+            networkMode: "allowlist",
+            outsideSandbox: false,
+            hostCeiling: { kind: "hosts", hosts: [] },
+          },
+        }),
+        ...revision,
+        sandbox: {
+          boundary: "instance",
+          networkMode: "allowlist",
+          networkCeiling: "allowlist",
+          hosts,
+          outsideSandbox: false,
+          perCallHosts: false,
+          loopbackPorts: false,
+          layer: { network: "org", outsideSandbox: "provider" },
+        },
+      });
+      const { client } = mount({ deviceId: "d1" }, preview(configured, original));
+      const dialog = await chooseFull(user);
+      await user.click(within(dialog).getByRole("button", { name: "Use Auto" }));
+      const key = keys.org("o1").permissionPreview("d1");
+      expect(client.getQueryData(key)).toMatchObject({
+        sandbox: { hosts: configured },
+        consentReach: { hostCeiling: { kind: "hosts", hosts: [] } },
+      });
+      let response = preview(equivalent, original);
+      const calls = stubApi({ [previewUrl("d1")]: () => json(200, response) });
+      await act(async () => {
+        await invalidateDeviceModes(client, "o1");
+      });
+      expect(client.getQueryData(key)).toEqual(response);
+      expect(selection()).toEqual({
+        profile: "full-access",
+        consentScopeRevision: original.scopeRevision,
+      });
+      response = preview(["*.example.org", "other.org"], widened, supported);
+      await act(async () => {
+        await invalidateDeviceModes(client, "o1");
+      });
+      await waitFor(() => expect(selection()).toEqual({ profile: "approve-for-me" }));
+      response = preview(["*.example.org", "other.org"], widened, {
+        state: "unsupported",
+        cause: { kind: "runtime" },
+        reason:
+          "This provider cannot enforce the public network allowlist. Choose a provider that supports allowlists.",
+      });
+      await act(async () => {
+        await invalidateDeviceModes(client, "o1");
+      });
+      await waitFor(() => expect(client.getQueryData(key)).toEqual(response));
+      expect((await openMenu(user)).textContent).toContain("runtime can't enforce its sandbox");
+      expect(calls.map((c) => c.method)).toEqual(["GET", "GET", "GET"]);
     },
   );
 

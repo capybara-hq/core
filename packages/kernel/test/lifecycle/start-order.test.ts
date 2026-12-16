@@ -26,6 +26,7 @@ import { createLogger } from "../../src/log.js";
 import {
   PermissionConfigPublication,
   permissionConfigFingerprint,
+  permissionConfigProjection,
 } from "../../src/sandbox/permission-config-publication.js";
 import { SLOW_GATES_KEY, type SlowGates } from "../fixtures/plugins/slow/index.js";
 import { lifePkg } from "../helpers/plugin-packages.js";
@@ -303,16 +304,27 @@ describe("start order", () => {
 });
 
 it("postcommit-bootstrap-failure-keeps-activation", async () => {
-  const initial = cfg({ roles: ["api"], extensions: [], devices: { outsideSandbox: "allowed" } });
+  const initial = cfg({
+    roles: ["api"],
+    extensions: [],
+    devices: { network: { mode: "allowlist" } },
+  });
   const seed = await createKernelApp(await prepareRlsTestConfig(initial), {
     env: {},
     logger: silent(),
   });
-  await seed.get(KernelDb).deleteFrom("permission_config_publication").execute();
-  await seed.get(PermissionConfigPublication).initialize();
+  await seed
+    .get(KernelDb)
+    .updateTable("permission_config_publication")
+    .set({
+      projection: JSON.stringify(permissionConfigProjection(initial)),
+      fingerprint: permissionConfigFingerprint(initial),
+    })
+    .where("id", "=", "platform")
+    .execute();
   await closeKernelApp(seed);
   const next = structuredClone(initial);
-  next.devices.outsideSandbox = "off";
+  next.devices.network.mode = "open";
   const registry = await gatedRegistry(Promise.resolve());
   next.packages.npmRegistry = registry.url;
   const records: string[] = [];
@@ -347,7 +359,7 @@ it("postcommit-bootstrap-failure-keeps-activation", async () => {
 });
 
 it("explicit CAS conflict fails before extension or role startup", async () => {
-  const next = cfg({ roles: ["api"], extensions: [], devices: { outsideSandbox: "allowed" } });
+  const next = cfg({ roles: ["api"], extensions: [], devices: { network: { mode: "allowlist" } } });
   const app = await buildKernelApp(await prepareRlsTestConfig(next), {
     env: {},
     logger: silent(),
@@ -358,11 +370,9 @@ it("explicit CAS conflict fails before extension or role startup", async () => {
   await db
     .updateTable("permission_config_publication")
     .set({
-      fingerprint: permissionConfigFingerprint(cfg({ devices: { outsideSandbox: "off" } })),
+      fingerprint: permissionConfigFingerprint(cfg({ devices: { network: { mode: "open" } } })),
       projection: JSON.stringify(
-        (
-          await import("../../src/sandbox/permission-config-publication.js")
-        ).permissionConfigProjection(cfg({ devices: { outsideSandbox: "off" } })),
+        permissionConfigProjection(cfg({ devices: { network: { mode: "open" } } })),
       ),
     })
     .where("id", "=", "platform")

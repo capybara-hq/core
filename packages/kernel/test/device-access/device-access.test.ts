@@ -118,6 +118,9 @@ beforeAll(async () => {
       { pg: pgc.url, redis: rd.url },
       {
         roles: ["api", "worker"],
+        devices: {
+          network: { mode: "allowlist", hosts: ["a.dev", "example.org", "cdn.example.org"] },
+        },
         extensions: [
           MODEL_FAKE,
           fileURLToPath(new URL("../fixtures/plugins/device-fake/index.ts", import.meta.url)),
@@ -135,13 +138,9 @@ beforeAll(async () => {
   const owner = await session(k, "owner");
   orgId = await createOrgWithProviders(k, owner);
   await enableExtensions(raw, orgId, "fake-device-access");
-  // the org's effective hosts take example.org: a device's own list may add it
-  const res = await owner({
-    method: "PATCH",
-    url: `/api/v1/orgs/${orgId}/settings`,
-    payload: { deviceNetwork: { extraHosts: ["a.dev", "example.org", "cdn.example.org"] } },
-  });
-  expect(res.statusCode, res.body).toBe(200);
+  await sql`UPDATE capybara.orgs
+    SET settings = settings || '{"deviceNetwork":{"hosts":["a.dev"]}}'::jsonb
+    WHERE id = ${orgId}`.execute(raw);
 });
 
 afterAll(async () => {
@@ -194,7 +193,7 @@ const newMember = async (): Promise<{ accountId: string; login: string }> => {
   return { accountId, login };
 };
 
-/** A member with a `device-fake` device of their own (own list: a.dev) and a conversation on it. */
+/** A member with a `device-fake` device of their own and a conversation on it. */
 beforeEach(async () => {
   const { accountId, login } = await newMember();
   other = await newMember();
@@ -209,8 +208,6 @@ beforeEach(async () => {
       owner_account_id: accountId,
       name: "Box",
       provider: "device-fake",
-      network_mode: "allowlist",
-      network_hosts: JSON.stringify(["a.dev"]),
     })
     .execute();
   const agentId = await createAgent(req, orgId);
@@ -998,7 +995,7 @@ describe("ctx.deviceAccess", () => {
     expect(Object.keys(viaCtx).sort()).toEqual(["expiresAt", "url"]);
   });
 
-  it("addNetworkHosts by the owner writes the device allowlist and audits device.network_changed", async () => {
+  it("addNetworkHosts checks ownership and refuses per-device changes without an audit", async () => {
     expect(
       await refusal(
         addNetworkHostsInOrg(CALLER, {
@@ -1009,86 +1006,62 @@ describe("ctx.deviceAccess", () => {
         }),
       ),
     ).toEqual({ code: "not_owner", message: DEVICE_ACCESS_NOT_OWNER_TEXT });
-    await addNetworkHostsInOrg(CALLER, {
-      orgId,
-      conversationId: s.conversationId,
-      accountId: s.accountId,
-      hosts: ["example.org"],
-    });
-    const device = await db
-      .selectFrom("devices")
-      .select("network_hosts")
-      .where("id", "=", s.deviceId)
-      .executeTakeFirstOrThrow();
-    expect(device.network_hosts).toEqual(["a.dev", "example.org"]);
+    const settings = () =>
+      db.selectFrom("orgs").select("settings").where("id", "=", orgId).executeTakeFirstOrThrow();
+    const before = await settings();
+    for (const host of ["a.dev", "example.org", "outside.example"]) {
+      await expect(
+        addNetworkHostsInOrg(CALLER, {
+          orgId,
+          conversationId: s.conversationId,
+          accountId: s.accountId,
+          hosts: [host],
+        }),
+      ).rejects.toMatchObject({ name: "ApiError", code: "device.network_not_allowed" });
+    }
+    expect(await settings()).toEqual(before);
     const audits = await db
       .selectFrom("audit_events")
       .select(["actor_account_id", "action", "detail"])
       .where("target", "=", s.deviceId)
       .where("action", "=", "device.network_changed")
       .execute();
-    expect(audits).toHaveLength(1);
-    expect(audits[0]?.actor_account_id).toBe(s.accountId);
+    expect(audits).toEqual([]);
   });
 
-  it("addNetworkHosts takes exact host names only, as an approved ask grants", async () => {
-    // the org's ceiling would take the wildcard: the panel path still refuses it
-    const owner = await session(k, "owner");
-    const settings = (extraHosts: string[]) =>
-      owner({
-        method: "PATCH",
-        url: `/api/v1/orgs/${orgId}/settings`,
-        payload: { deviceNetwork: { extraHosts } },
-      });
-    expect(
-      (await settings(["a.dev", "example.org", "cdn.example.org", "*.example.org"])).statusCode,
-    ).toBe(200);
-    try {
-      await expect(
-        addNetworkHostsInOrg(CALLER, {
-          orgId,
-          conversationId: s.conversationId,
-          accountId: s.accountId,
-          hosts: ["example.org", "*.example.org"],
-        }),
-      ).rejects.toThrow(/exact host names/);
-    } finally {
-      await settings(["a.dev", "example.org", "cdn.example.org"]);
-    }
-    const device = await db
-      .selectFrom("devices")
-      .select("network_hosts")
-      .where("id", "=", s.deviceId)
-      .executeTakeFirstOrThrow();
-    expect(device.network_hosts).toEqual(["a.dev"]);
+  it("addNetworkHosts still rejects a wildcard before resolving the device", async () => {
+    await expect(
+      addNetworkHostsInOrg(CALLER, {
+        orgId,
+        conversationId: randomUUID(),
+        accountId: s.accountId,
+        hosts: ["example.org", "*.example.org"],
+      }),
+    ).rejects.toThrow(/exact host names/);
   });
 
-  it("addNetworkHosts re-applies the limits to a running service and starts nothing when it is stopped", async () => {
+  it("a refused host addition neither refreshes a running service nor restarts a stopped one", async () => {
     allowReview();
     const ifRunning = async () =>
       (await readFakeSandboxOps(sandboxRoot)).filter(
         (l) => l[0] === "service-if-running" && l[2] === ID,
       );
     const scope = { orgId, conversationId: s.conversationId, accountId: s.accountId };
-    // running: an ifRunning ensure after the write
     await ensureServiceInOrg(CALLER, callOf(), echoServiceSpec());
-    const before = (await ifRunning()).length;
+    const before = await ifRunning();
+    const rules = await readFakeServiceRules(sandboxRoot);
     const starts = await fakeServiceStarts(sandboxRoot);
-    await addNetworkHostsInOrg(CALLER, { ...scope, hosts: ["example.org"] });
-    const after = await ifRunning();
-    // A read-only status probe precedes the single ensure with the updated rules.
-    expect(after.length).toBe(before + 1);
-    expect(after.at(-1)?.[3]).toBe("running");
-    expect(await fakeServiceStarts(sandboxRoot)).toBe(starts);
-    expect((await readFakeServiceRules(sandboxRoot)).at(-1)?.publicNetwork).toEqual({
-      allowlist: expect.arrayContaining(["example.org"]),
-    });
-    // A stopped service defers widening without a rules-bearing ensure.
+    const check = async (host: string) => {
+      await expect(addNetworkHostsInOrg(CALLER, { ...scope, hosts: [host] })).rejects.toMatchObject(
+        { code: "device.network_not_allowed" },
+      );
+      expect(await ifRunning()).toEqual(before);
+      expect(await readFakeServiceRules(sandboxRoot)).toEqual(rules);
+      expect(await fakeServiceStarts(sandboxRoot)).toBe(starts);
+    };
+    await check("example.org");
     await stopService(ID);
-    await addNetworkHostsInOrg(CALLER, { ...scope, hosts: ["cdn.example.org"] });
-    const last = await ifRunning();
-    expect(last).toEqual(after);
-    expect(await fakeServiceStarts(sandboxRoot)).toBe(starts);
+    await check("cdn.example.org");
     expect((await status())?.state).toBe("stopped");
   });
 
@@ -1120,29 +1093,23 @@ describe("ctx.deviceAccess", () => {
       handoffConversationId: s.conversationId,
       done: true,
     });
-    // the resumed round starts nothing (the service runs): the hosts refused before the question
-    // are asked about after it, and the result still carries the launch's review
-    const ask = await waitFor(
-      async () =>
-        db
-          .selectFrom("approvals")
-          .select(["id", "detail"])
-          .where("conversation_id", "=", s.conversationId)
-          .where("kind", "=", "network")
-          .where("status", "=", "pending")
-          .executeTakeFirst(),
-      15_000,
-      "the network ask",
-    );
-    expect(ask.detail).toMatchObject({ kind: "service", hosts: ["example.org"] });
-    const res = await s.req({
-      method: "POST",
-      url: `/api/v1/orgs/${orgId}/approvals/${ask.id}/decision`,
-      payload: { decision: "deny" },
-    });
-    expect(res.statusCode, res.body).toBe(200);
     await waitForTerminal(db, s.conversationId, 1, 20_000);
-    const [r] = ofType(await eventsOf(db, s.conversationId), "tool_result").map((e) => e.payload);
+    const events = await eventsOf(db, s.conversationId);
+    expect(ofType(events, "approval_requested")).toEqual([]);
+    expect(
+      ofType(events, "network_blocked").map((e) => e.payload.hosts.map((h) => h.host)),
+    ).toEqual([["example.org"]]);
+    expect(
+      await db
+        .selectFrom("approvals")
+        .select("id")
+        .where("conversation_id", "=", s.conversationId)
+        .where("kind", "=", "network")
+        .execute(),
+    ).toEqual([]);
+    const [r, ...rest] = ofType(events, "tool_result").map((e) => e.payload);
+    expect(rest).toEqual([]);
+    expect(r?.content).toContain("example.org was blocked by this device's network policy");
     expect(r?.content).toMatch(/done: true/);
     expect(r?.review).toEqual({ decision: "allow", by: "rule", rule: null, reason: "test" });
   });

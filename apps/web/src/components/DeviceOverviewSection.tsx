@@ -35,7 +35,6 @@ import { useAppMutation } from "../lib/query/mutation";
 import { machineQuery } from "../lib/query/owner";
 import { useErrorMessage } from "../lib/use-error-message";
 import { DeviceApprovalsSection } from "./DeviceApprovalsSection";
-import { DeviceNetworkSection } from "./DeviceNetworkSection";
 import { FormError } from "./form-error";
 import { OwnerSections } from "./OwnerSections";
 import { Person } from "./Person";
@@ -84,10 +83,10 @@ export function DeviceOverviewSection({ orgId, device: e }: { orgId: string; dev
           <DeviceApprovalsSection orgId={orgId} device={e} />
           <KeepAwakeSection orgId={orgId} device={e} />
         </>
-      ) : (
-        <DeviceNetworkSection orgId={orgId} device={e} />
-      )}
-      <RecentChanges recent={e.sandbox.recent} />
+      ) : e.available && declarations?.owner === false && e.sandbox ? (
+        <NetworkEvidence sandbox={e.sandbox} />
+      ) : null}
+      {e.sandbox && <RecentChanges recent={e.sandbox.recent} />}
       {!e.filesLost && (
         <FormSection id="files" title={t("files.title")}>
           <Text variant="prose" tone="muted">
@@ -227,6 +226,37 @@ function KeepAwakeSection({ orgId, device: e }: { orgId: string; device: Device 
           />
         </Field>
         {error !== undefined && <FormError message={error} />}
+      </Stack>
+    </FormSection>
+  );
+}
+
+/** The server decides whether a change is pending, including equivalent wildcard lists. */
+function NetworkEvidence({ sandbox }: { sandbox: NonNullable<Device["sandbox"]> }) {
+  const t = useTranslations("devices.network");
+  const show = (mode: "open" | "allowlist", hosts: string[]) =>
+    mode === "open" ? t("open") : hosts.length ? hosts.join(", ") : t("blocked");
+  const applied = sandbox.appliedNetwork;
+  return (
+    <FormSection id="network" title={t("title")} description={t("description")}>
+      <Stack gap={8}>
+        <KeyValue
+          keyWidth="14ch"
+          rows={[
+            { k: t("target"), v: show(sandbox.network, sandbox.hosts) },
+            { k: t("applied"), v: applied ? show(applied.mode, applied.hosts) : t("unknown") },
+          ]}
+        />
+        {sandbox.pendingNextUse && (
+          <Text variant="small" tone="muted">
+            {t("pendingNextUse")}
+          </Text>
+        )}
+        {sandbox.pendingFilesReset && (
+          <Text variant="small" tone="muted">
+            {t("pendingFilesReset")}
+          </Text>
+        )}
       </Stack>
     </FormSection>
   );

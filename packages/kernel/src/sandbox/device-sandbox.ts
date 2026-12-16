@@ -1,5 +1,6 @@
 import type { DeviceProviderDeclarations, PermissionProfile } from "@capybara-hq/plugin-sdk";
-import { coversHost, orgEffectiveHosts } from "./modes.js";
+import { orgEffectiveHosts } from "./modes.js";
+import { coversHost, intersectHosts } from "./public-network.js";
 
 /**
  * How far the platform or org project reach setting lets a device without an owner work: `machine`
@@ -150,20 +151,7 @@ export interface DeviceSandbox {
   projectReach?: DeviceProjectReach;
 }
 
-/**
- * The hosts of `a` the list `b` covers and the hosts of `b` that `a` covers (wildcards included),
- * lowercased, deduplicated and sorted: never wider than either list.
- */
-export function intersectHosts(a: readonly string[], b: readonly string[]): string[] {
-  const x = a.map((h) => h.toLowerCase());
-  const y = b.map((h) => h.toLowerCase());
-  return [
-    ...new Set([
-      ...x.filter((h) => y.some((p) => coversHost(p, h))),
-      ...y.filter((h) => x.some((p) => coversHost(p, h))),
-    ]),
-  ].sort();
-}
+export { intersectHosts } from "./public-network.js";
 
 /** The org's effective allowlist: the platform's list minus its exclusions, plus its extras. */
 export function orgHostsOf(

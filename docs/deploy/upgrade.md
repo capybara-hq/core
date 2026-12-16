@@ -81,6 +81,12 @@ Once all live replicas report catalog 12 or later, the kernel retires those reas
 server full access if no other reason remains. A rollback cannot restore retired authority
 automatically. Review again before returning to in-process execution.
 
+**Exception for migration 0286.** If this upgrade crosses 0286, use the
+[offline device network cutover](../development.md#public-network-cutover-for-devices-without-an-owner)
+in place of the rolling sequence below. Prepare the new configuration separately.
+Stop old writers and watchers before changing shared sources or migrating. Never
+run old and new versions together across this migration.
+
 1. **Pull the new images first.**
 2. **Migrate and bootstrap.** Run `capybara migrate`, then `capybara bootstrap` (the compose `init`
    container does both, or a Kubernetes Job; `capybara bootstrap` needs Redis as well as PostgreSQL)
@@ -260,9 +266,11 @@ Other startup options in the database URL are preserved.
 
 ### Permission configuration rollout
 
-`sandbox.limits.egress`, `orgHosts` and `allowHosts` require restart. `devices.outsideSandbox`,
-`devices.network.default` and `devices.network.ceiling` are hot; watching a mixed hot/restart payload
-publishes only the locally effective network plus the new hot values. Watching a restart-only change never activates it.
+For the first upgrade across migration 0286, follow the
+[offline device network cutover](../development.md#public-network-cutover-for-devices-without-an-owner)
+before resuming traffic. The rollout below applies to an initialized v4 publication.
+The hot settings `devices.network.mode` and `devices.network.hosts` govern public access
+for devices without an owner. A restart-only change by itself does not activate a policy.
 
 1. Prepare the intended source and environment. On a mismatch, inspect the nonsecret `activeHash`
    and `candidateHash` diagnostic. A normal stale restart changes no authority.

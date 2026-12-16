@@ -39,10 +39,12 @@ export class PermissionInstanceWrites {
     roots: SandboxRoots,
     set: UpdateObject<KernelDatabase, "device_instances">,
     signal: AbortSignal,
+    verifyNetworkLocked?: () => Promise<void>,
   ): Promise<Date> {
     signal.throwIfAborted();
     await this.lockDevice(orgId, deviceId);
     await this.ceilings.lock({ orgId, deviceId }, "device");
+    await verifyNetworkLocked?.();
     const row = await this.db
       .selectFrom("device_instances")
       .select(["generation", "permission_roots"])

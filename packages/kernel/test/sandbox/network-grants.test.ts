@@ -9,12 +9,9 @@ import { createLogger } from "../../src/log.js";
 import { NetworkGrants } from "../../src/sandbox/network-grants.js";
 import { databaseHandles } from "../helpers/database.js";
 
-/**
- * Run grants (network ask-to-allow spec §6.3, §6.8, P-D3): the hosts of a run tree's once-approved
- * network asks reach every exec of the tree, never another tree or org; and the kernel's own
- * layer for a device's report (§4.1 item 3).
- */
-
+/** Historical public decisions are readable. Only current private decisions reach operations. */
+const machines = { d1: randomUUID(), d2: randomUUID() };
+const epoch = randomUUID();
 let pg: TestContainer;
 let raw: ReturnType<typeof createDb>;
 let grants: NetworkGrants;
@@ -33,6 +30,14 @@ beforeAll(async () => {
     values ('o1', 'o1', 'O1'), ('o2', 'o2', 'O2')`.execute(raw);
   await sql`insert into capybara.agents (id, org_id, owner_account_id, visibility, current_version)
     values ('ag1', 'o1', 'owner', 'org', 1), ('ag2', 'o2', 'owner', 'org', 1)`.execute(raw);
+  for (const [device, machine] of Object.entries(machines)) {
+    await sql`insert into capybara.devices(id,org_id,owner_kind,owner_account_id,provider,name)
+      values(${device},'o1','personal','owner','local',${device})`.execute(raw);
+    await sql`insert into capybara.device_machines(id,org_id,device_id,account_id,credential_hash,name,os,arch,consent,consent_revision)
+      values(${machine},'o1',${device},'owner',${randomUUID()},${device},'darwin','arm64',${JSON.stringify({ epoch, revision: 1, outsideSandbox: false, hostServices: false })}::jsonb,1)`.execute(
+      raw,
+    );
+  }
 });
 
 afterAll(async () => {
@@ -64,13 +69,20 @@ async function ask(
     org?: string;
     decidedBy?: string | null;
     decidedAt?: string;
-    deviceId?: string;
+    deviceId?: keyof typeof machines;
+    privateDecision?: boolean;
   } = {},
 ): Promise<void> {
   const status = opts.status ?? "approved";
   const decided = status !== "pending";
   const detail = {
     deviceId: opts.deviceId ?? "d1",
+    ...(opts.privateDecision && {
+      class: "private",
+      sessionConfirmed: true,
+      machineId: machines[opts.deviceId ?? "d1"],
+      epoch,
+    }),
     hosts: hosts.map((host) => ({ host, port: 443 })),
     command: "curl",
     description: null,
@@ -93,7 +105,7 @@ async function ask(
 }
 
 describe("NetworkGrants.forExec", () => {
-  it("returns the run tree's once-approved hosts; a sub-agent's run sees the root's grant", async () => {
+  it("decodes old public once decisions across the tree without granting them to commands", async () => {
     const root = await run();
     const child = await run("o1", root);
     await ask(root, ["files.slack.com"], {
@@ -105,17 +117,38 @@ describe("NetworkGrants.forExec", () => {
       decidedBy: "other",
       decidedAt: "2026-11-12T02:00:00Z",
     });
-    const forRoot = await grants.forExec({ orgId: "o1", runId: root, deviceId: "d1" });
-    const forChild = await grants.forExec({ orgId: "o1", runId: child, deviceId: "d1" });
-    for (const g of [forRoot, forChild]) {
-      expect(g?.source).toEqual({ kind: "run", id: root, accountId: "other" });
-      expect([...(g?.hosts ?? [])].sort()).toEqual(["api.github.com", "files.slack.com"]);
+    for (const runId of [root, child]) {
+      const state = await grants.runState(runId, "d1");
+      expect([...state.granted].sort()).toEqual(["api.github.com", "files.slack.com"]);
+      expect(state.refused.has("evil.example.net")).toBe(true);
+      expect(await grants.forExec({ orgId: "o1", runId, deviceId: "d1" })).toBeUndefined();
+    }
+  });
+
+  it("keeps a confirmed private decision separate from a later historical public grant", async () => {
+    const root = await run();
+    const child = await run("o1", root);
+    await ask(root, ["10.1.2.3"], {
+      privateDecision: true,
+      granted: ["10.1.2.3"],
+      decidedAt: "2026-11-12T01:00:00Z",
+    });
+    await ask(child, ["api.github.com"], {
+      granted: ["api.github.com"],
+      decidedBy: "other",
+      decidedAt: "2026-11-12T02:00:00Z",
+    });
+    for (const runId of [root, child]) {
+      expect(await grants.forExec({ orgId: "o1", runId, deviceId: "d1" })).toEqual({
+        source: { kind: "run", id: root, accountId: "owner" },
+        hosts: ["10.1.2.3"],
+      });
     }
   });
 
   it("another run tree, another org, pending, denied and always asks grant nothing", async () => {
     const root = await run();
-    await ask(root, ["files.slack.com"], { granted: ["files.slack.com"] });
+    await ask(root, ["10.1.2.3"], { privateDecision: true, granted: ["10.1.2.3"] });
     // another tree of the same org
     const other = await run();
     expect(await grants.forExec({ orgId: "o1", runId: other, deviceId: "d1" })).toBeUndefined();
@@ -140,26 +173,25 @@ describe("NetworkGrants.forExec", () => {
     await ask(r, ["ok.example.com"], {
       granted: ["*.example.com", "10.0.0.1", "localhost", "ok.example.com"],
     });
-    expect((await grants.forExec({ orgId: "o1", runId: r, deviceId: "d1" }))?.hosts).toEqual([
-      "ok.example.com",
-    ]);
+    expect([...(await grants.runState(r, "d1")).granted]).toEqual(["ok.example.com"]);
+    expect(await grants.forExec({ orgId: "o1", runId: r, deviceId: "d1" })).toBeUndefined();
   });
 });
 
 describe("NetworkGrants.forExec scope", () => {
   it("grants only the device the ask was about", async () => {
     const r = await run();
-    await ask(r, ["files.slack.com"], { granted: ["files.slack.com"], deviceId: "d2" });
+    await ask(r, ["10.1.2.3"], { privateDecision: true, granted: ["10.1.2.3"], deviceId: "d2" });
     expect(await grants.forExec({ orgId: "o1", runId: r, deviceId: "d1" })).toBeUndefined();
     expect((await grants.forExec({ orgId: "o1", runId: r, deviceId: "d2" }))?.hosts).toEqual([
-      "files.slack.com",
+      "10.1.2.3",
     ]);
   });
 
   it("a grant ends with its root run; a later run of the budget window does not inherit it", async () => {
     const root = await run();
     const child = await run("o1", root);
-    await ask(root, ["files.slack.com"], { granted: ["files.slack.com"] });
+    await ask(root, ["10.1.2.3"], { privateDecision: true, granted: ["10.1.2.3"] });
     for (const status of ["queued", "waiting", "running"]) {
       await sql`update capybara.runs set status = ${status} where id = ${root}`.execute(raw);
       expect(await grants.forExec({ orgId: "o1", runId: child, deviceId: "d1" })).toBeDefined();

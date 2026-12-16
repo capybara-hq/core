@@ -7,7 +7,6 @@ import {
   parseToolKey,
   type SiteAccessAction,
   type ToolDisplay,
-  validateAllowHost,
   validatePrivateHost,
 } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable, Optional } from "@nestjs/common";
@@ -19,9 +18,6 @@ import {
   gitGrantRefusal,
   gitPushGrantKey,
   grantRefusalOf,
-  NETWORK_GRANT_PREFIX,
-  NETWORK_GRANT_SPEC_HASH,
-  networkGrantRefusal,
   normalizeGitRepo,
 } from "../automations/grant-rules.js";
 import { AutomationStore } from "../automations/store.js";
@@ -97,7 +93,6 @@ import { exactBrowserHost } from "../sandbox/private-destination.js";
 import type { DevicePrivateHosts } from "../sandbox/private-hosts.js";
 import { DEVICE_PRIVATE_HOSTS } from "../sandbox/private-hosts.token.js";
 import { isSessionGrantableRule } from "../sandbox/review/types.js";
-import { SandboxService } from "../sandbox/sandbox.service.js";
 import { ServiceNetworks } from "../sandbox/service-networks.js";
 import { gitPushPolicyName, personalAuth } from "./connector-account-policies.js";
 import { pluginDisplayNames } from "./display-names.js";
@@ -209,13 +204,8 @@ export interface CommandNetworkAskDetail extends NetworkAskDetailBase {
   description: string | null;
 }
 
-/**
- * A device service's network ask (browser use spec §7.1): an extension's tool call whose service
- * saw `hosts` refused by the device's allowlist. It offers only `always` (the device's own list:
- * a run grant applies per exec and cannot reach a long-lived service); approved, the call runs
- * again, otherwise its kept result is written with the outcome's note. `service` names the
- * extension whose service asked; `url` is the page it was loading when known.
- */
+/** Historical public service decisions retain their result and never trigger another attempt.
+ * Only a confirmed private Browser decision may authorize a retry. */
 export interface ServiceNetworkAskDetail extends NetworkAskDetailBase {
   class?: "private";
   kind: "service";
@@ -682,11 +672,7 @@ export interface NetworkAskInput {
   /** The tool key the ask is recorded under: the call's (`Bash` for a command). */
   toolKey: string;
   detail: OmitEach<CommandNetworkAskDetail | ServiceNetworkAskDetail, "grantedHosts" | "outcome">;
-  /**
-   * What the device's provider enforces (device-provider spec §6.3, `networkAskOffer`): `once` (a
-   * run grant) only with per-operation hosts, `always` (add to the device's own list) only when
-   * every asked host may join it.
-   */
+  /** A private destination can be allowed for the run or remembered by the owner. */
   scopes: ("once" | "always")[];
 }
 
@@ -899,8 +885,6 @@ export class ApprovalsService {
     @Inject(ToolRegistry) private readonly registry: Pick<ToolRegistry, "forAgent">,
     /** One decision of a network ask at a time, across replicas. */
     @Inject(LockService) readonly lockService: LockService,
-    /** A trial run's 「这次允许」 becomes a task grant only within the org's egress. */
-    @Inject(SandboxService) private readonly sandbox: Pick<SandboxService, "ceilingLimits">,
     /** A decision resumes its waiting run in the decision's transaction. */
     @Inject(RunResume) private readonly resumes: Pick<RunResume, "resumeIn">,
     /** An entered person value seen in the conversation is refused (§4.5). */
@@ -908,14 +892,10 @@ export class ApprovalsService {
     private readonly leakCheck: Pick<ConversationLeakCheck, "leaked">,
     /** A person's entered values are sealed in the decision's transaction (§4.3). */
     @Inject(SealedInputs) private readonly sealed: Pick<SealedInputs, "sealIn">,
-    /** A network ask's "add to this device's list" writes the device's own network list. */
     @Inject(DevicesService)
     private readonly devices: Pick<
       DevicesService,
-      | "lockNetworkAddSubject"
-      | "addNetworkHostsIn"
-      | "needsOwnerDecision"
-      | "supportsOwnerOperation"
+      "lockSiteApprovalSubject" | "needsOwnerDecision" | "supportsOwnerOperation"
     >,
     /** Every insert and status change publishes `inbox` to whoever the approval asks. */
     @Inject(InvalidationHints) private readonly hints: HintPublisher,
@@ -1163,19 +1143,18 @@ export class ApprovalsService {
       throw new Error("a network ask's host is 1 to 255 characters");
     }
     if (input.toolKey.length === 0) throw new Error("a network ask names its call's tool key");
-    // A Browser scope can follow its run. Other services share one long-lived process.
-    const browser = input.detail.kind === "service" && input.detail.class === "private";
+    // Keep the owner check on rejected requests. A public decision cannot add authority.
+    if (input.detail.class !== "private") {
+      const owner = await this.deviceOwnerOf(input.orgId, input.detail.deviceId);
+      if (owner === null || owner !== input.requestedFor)
+        throw new Error("A network ask is for the owner of a live device of the org");
+      throw staleDecision();
+    }
     if (
-      browser &&
-      (input.detail.kind !== "service" ||
-        input.detail.service !== "browser" ||
-        hosts.length !== 1 ||
-        !exactBrowserHost(hosts[0]))
+      input.detail.kind === "service" &&
+      (input.detail.service !== "browser" || hosts.length !== 1 || !exactBrowserHost(hosts[0]))
     )
       throw staleDecision();
-    if (input.detail.kind === "service" && !browser && input.scopes.some((k) => k !== "always")) {
-      throw new Error('a device service\'s network ask offers only "always"');
-    }
     const scopes = new Set(input.scopes);
     if (
       scopes.size === 0 ||
@@ -1815,17 +1794,8 @@ export class ApprovalsService {
   }
 
   /**
-   * A network ask's decision (network ask-to-allow spec §5.2), one at a time per ask across
-   * replicas: only the device owner (`requested_for`) decides, in a signed-in session (a personal
-   * access token is refused; the route already refuses service and embed tokens); the allowed
-   * hosts are a subset of those asked, and the scope one the ask offers (device-provider spec
-   * §6.3). `once` is a run grant (the row itself); `always` adds the hosts to the device's own
-   * network list in the decision's transaction (`DevicesService.addNetworkHostsIn`, no run grant;
-   * the command that asked is not run again and the hosts apply at the ask's `appliesAt`). For
-   * `always` the transaction opens with the device's ordered prelude (`lockNetworkAddSubject`: the
-   * owner's membership, the device row, its permission write lock) before the conversation,
-   * approval and run rows; this method's distributed lock stays outside it. Every decision
-   * resumes the run in its transaction and is announced after the commit.
+   * Decide one ask at a time across replicas. Revalidate the current owner, session and
+   * request shape before refusing historical public approvals. Denials can still settle.
    */
   @WithLock({ key: "network-ask-#{1}", ttl: 60_000, waitTimeout: 45_000 })
   private async decideNetwork(
@@ -1893,7 +1863,7 @@ export class ApprovalsService {
           if (body.decision === "approve") {
             if (!this.orgLock) throw new ApiError("conflict", "Site approval is unavailable");
             await this.orgLock.lock(orgId);
-            await this.devices.lockNetworkAddSubject(orgId, accountId, detail.deviceId);
+            await this.devices.lockSiteApprovalSubject(orgId, accountId, detail.deviceId);
           }
         },
         () => this.decideSiteIn(orgId, ask, detail, accountId, body, via),
@@ -1920,17 +1890,14 @@ export class ApprovalsService {
       }
       // exact hosts only: the device and the run grants never take anything else (a private
       // address: exactly the private host as asked)
-      const priv = detail.class === "private";
+      if (detail.class !== "private") throw staleDecision();
       if (
-        priv &&
         detail.kind === "service" &&
         (detail.service !== "browser" || asked.length !== 1 || !exactBrowserHost(asked[0]))
       )
         throw staleDecision();
-      const granted = [...new Set(body.hosts ?? asked)].filter((h) =>
-        priv
-          ? validatePrivateHost(h).length === 0
-          : !h.startsWith("*.") && validateAllowHost(h).length === 0,
+      const granted = [...new Set(body.hosts ?? asked)].filter(
+        (h) => validatePrivateHost(h).length === 0,
       );
       if (granted.length === 0) {
         throw new ApiError("validation_failed", "No host to allow", [
@@ -2017,17 +1984,6 @@ export class ApprovalsService {
           });
           network.rememberedHostId = live.id;
         }
-      }, decide);
-    } else if (network.outcome === "always") {
-      const granted = network.granted;
-      // the decider is the device's owner (checked above; the prelude checks it again under the
-      // device row's lock). The device write is the prelude's, before any conversation row: a
-      // widening locks the device's Full access root conversations (global order device →
-      // authority → root conversation → conversation), so it must precede the asking
-      // conversation's row. A refusal of the decision below rolls the addition back with it.
-      decided = await withOrderedLocks(async () => {
-        await this.devices.lockNetworkAddSubject(orgId, accountId, detail.deviceId);
-        await this.devices.addNetworkHostsIn(orgId, accountId, detail.deviceId, granted, via);
       }, decide);
     } else decided = await decide();
     await this.announceDecided(decided.record, decided.toSeq);
@@ -3189,10 +3145,6 @@ export class ApprovalsService {
     // "Allow once" of a push in a trial run: the task's grant for that repository; a standing
     // allow needs none (the member's policy already allows it)
     if (git?.outcome === "once") await this.keepTrialGitGrant(before, accountId);
-    // "Allow once" in a trial run: the task's grants (network ask-to-allow spec §8.1)
-    if (network?.outcome === "once" && before.detail?.kind !== "site") {
-      await this.keepTrialNetworkGrant(before, accountId, network.granted);
-    }
     const written = await this.eventLog.appendIn(before.conversationId, [
       {
         type: "approval_decided",
@@ -3419,45 +3371,6 @@ export class ApprovalsService {
       specHash: a.specHash,
       connectorId: a.connectorId,
     });
-  }
-
-  /**
-   * A trial run of an automation (network ask-to-allow spec §8.1): the hosts its creator allowed
-   * for this run (「这次允许」) on a network ask about one of their devices become the task's
-   * `network:<host>` grants, each only when `networkGrantRefusal` allows it (exact host, within the
-   * org's effective egress, the device takes remote grants). Never for an ask another account
-   * decided or one asked of someone else. In the decision's transaction.
-   */
-  @Transactional({ propagation: "mandatory" })
-  private async keepTrialNetworkGrant(
-    a: ApprovalRecord,
-    decidedBy: string,
-    hosts: readonly string[],
-  ): Promise<void> {
-    if (hosts.length === 0 || a.detail === null) return;
-    if (a.requestedFor === null || a.requestedFor !== decidedBy) return;
-    const t = this.db.db;
-    const served = await unattendedTaskRunOf(t, a.runId);
-    if (served === null || !served.trial) return;
-    const task = await t
-      .selectFrom("automations")
-      .select("account_id")
-      .where("id", "=", served.taskId)
-      .where("org_id", "=", a.orgId)
-      .where("deleted_at", "is", null)
-      .executeTakeFirst();
-    if (task?.account_id !== decidedBy) return;
-    const limits = await this.sandbox.ceilingLimits(a.orgId);
-    for (const host of hosts) {
-      if (networkGrantRefusal(host, { limits }) !== null) {
-        continue;
-      }
-      await this.saveTrialPolicy(a.orgId, decidedBy, served.taskId, {
-        toolKey: `${NETWORK_GRANT_PREFIX}${host}`,
-        specHash: NETWORK_GRANT_SPEC_HASH,
-        connectorId: null,
-      });
-    }
   }
 
   /**
