@@ -39,13 +39,21 @@ import { useErrorMessage } from "../../../../lib/use-error-message";
 import NotFound from "../../not-found";
 
 export default function SandboxSettingsView() {
+  const { me } = useSession();
   const ws = useWorkspace({ min: "member", setup: "step" });
   if (ws.kind === "pending" || ws.kind === "noOrg") return null;
   if (ws.kind === "noAccess") return <NoAccess need={ws.need} />;
-  return <SandboxSettings key={ws.orgId} orgId={ws.orgId} />;
+  const manage = canUpdateOrg(me);
+  return (
+    <SandboxSettings
+      key={JSON.stringify([ws.orgId, me.account.id, manage])}
+      orgId={ws.orgId}
+      manage={manage}
+    />
+  );
 }
 
-function SandboxSettings({ orgId }: { orgId: string }) {
+function SandboxSettings({ orgId, manage }: { orgId: string; manage: boolean }) {
   const scope = usePagePath("org");
   const pw = usePathWord("org");
   const t = useTranslations("orgSettings");
@@ -54,8 +62,6 @@ function SandboxSettings({ orgId }: { orgId: string }) {
   const toast = useToast();
   const errorMessage = useErrorMessage();
   const nav = useOrgSettingsNav();
-  const { me } = useSession();
-  const manage = canUpdateOrg(me);
   const qc = useQueryClient();
   const read = usePageQuery(orgSettingsQuery(orgId));
   const [draft, setDraft] = useState<string>();

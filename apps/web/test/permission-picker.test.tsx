@@ -9,6 +9,7 @@ import {
   usePermissionChoice,
 } from "../src/components/conversation/PermissionPicker";
 import type { PermissionPreview, PermissionProfile } from "../src/lib/permissions";
+import { invalidateDeviceModes } from "../src/lib/query/admin";
 import { keys } from "../src/lib/query/keys";
 import { bodyOf, json, stubApi } from "./support/api";
 import {
@@ -593,6 +594,61 @@ describe("Auto consent", () => {
       expect(dialog.textContent).not.toContain("沙箱外运行命令");
       expect(dialog.textContent).toContain("受保护的路径、平台和组织的禁止项仍然有效。");
       expect(dialog.textContent).not.toMatch(/agent|企业/i);
+    },
+  );
+
+  it.each([
+    [["*.example.org"], ["*.example.org", "api.example.org"]],
+    [["*.example.org", "api.example.org"], ["*.example.org"]],
+  ])(
+    "uses the server's scope and availability after an organization refresh (%#)",
+    async (installed, equivalent) => {
+      const user = userEvent.setup();
+      const supported: PermissionPreview["availability"] = {
+        state: "supported",
+        declarations: {
+          owner: false,
+          hostServices: false,
+          privateHosts: false,
+          egressAllowlist: true,
+          outsideSandbox: false,
+        },
+      };
+      const preview = (
+        hosts: string[],
+        scopeRevision: string,
+        availability: PermissionPreview["availability"] = supported,
+      ) =>
+        permissionPreview({
+          owner: false,
+          scopeRevision,
+          availability,
+          outsideSandboxCeiling: false,
+          consentReach: {
+            outsideSandbox: false,
+            networkCeiling: "allowlist",
+            networkMode: "allowlist",
+            hostCeiling: { kind: "hosts", hosts },
+          },
+        });
+      const { client } = mount({ deviceId: "d1" }, preview(installed, "original"));
+      const dialog = await chooseFull(user);
+      await user.click(within(dialog).getByRole("button", { name: "Use Auto" }));
+      const key = keys.org("o1").permissionPreview("d1");
+      let response = preview(equivalent, "original");
+      const calls = stubApi({ [previewUrl("d1")]: () => json(200, response) });
+      await act(async () => {
+        await invalidateDeviceModes(client, "o1");
+      });
+      expect(client.getQueryData(key)).toEqual(response);
+      expect(selection()).toEqual({ profile: "full-access", consentScopeRevision: "original" });
+      response = preview([], "next", permissionAvailability("unsupported"));
+      await act(async () => {
+        await invalidateDeviceModes(client, "o1");
+      });
+      await waitFor(() => expect(selection()).toEqual({ profile: "approve-for-me" }));
+      expect((await openMenu(user)).textContent).toContain("needs an update");
+      expect(calls.map((c) => c.method)).toEqual(["GET", "GET"]);
     },
   );
 

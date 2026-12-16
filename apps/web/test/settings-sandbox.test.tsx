@@ -3,13 +3,15 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
 import zh from "../messages/zh.json";
+import SandboxSettingsView from "../src/app/(app)/settings/sandbox/view";
 import type { OrgSettings, OrgSettingsDeployment } from "../src/lib/org-settings";
 import { keys } from "../src/lib/query/keys";
 import { bodyOf, json, lastStubRoutes, stubApi } from "./support/api";
 import { resetNavigation, router } from "./support/navigation";
 import { ORG_SETTINGS, orgSettingsReply } from "./support/org-settings";
 import { renderRouteWithCache } from "./support/query";
-import { ME } from "./support/render";
+import { READY } from "./support/readiness";
+import { ME, pageElement, renderPage, testQueryClient } from "./support/render";
 import { NOT_READY } from "./support/shell";
 
 vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
@@ -175,6 +177,32 @@ describe("Sandbox settings", () => {
     for (const role of ["button", "radio", "textbox"])
       expect(within(section).queryByRole(role)).toBeNull();
     expect(actionRow(locale)).toBeNull();
+    expect(calls.some((c) => c.method === "PATCH")).toBe(false);
+  });
+  it("discards the draft and confirmation when an admin loses the role", async () => {
+    const initial = { deviceNetwork: { hosts: ["one.example.org"] } };
+    const calls = stub(initial);
+    const client = testQueryClient();
+    client.setQueryData(keys.account("self").me(), ME);
+    client.setQueryData(keys.org("o1").readiness(), READY);
+    client.setQueryData(keys.org("o1").orgSettings(), answer(initial, DEPLOYMENT));
+    const { rerender } = renderPage(<SandboxSettingsView />, { client });
+    const o = en.orgSettings.deviceNetwork;
+    const section = await sectionOf(o.title);
+    const user = userEvent.setup();
+    await user.clear(within(section).getByRole("textbox"));
+    await user.click(within(section).getByRole("button", { name: o.followPlatform }));
+    expect(await screen.findByRole("dialog")).toBeTruthy();
+    rerender(pageElement(<SandboxSettingsView />, { client, me: MEMBER }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(actionRow("en")).toBeNull();
+    rerender(pageElement(<SandboxSettingsView />, { client, me: ME }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(((await screen.findByRole("textbox")) as HTMLTextAreaElement).value).toBe(
+      "one.example.org",
+    );
+    expect(actionRow("en")).toBeNull();
     expect(calls.some((c) => c.method === "PATCH")).toBe(false);
   });
   it.each(LOCALES)("following needs confirmation and sends null (%s)", async (locale) => {
