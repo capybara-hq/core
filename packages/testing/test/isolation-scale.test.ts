@@ -320,6 +320,7 @@ describe("scale", () => {
       "CAPYBARA_DB__URL",
       "CAPYBARA_REDIS__URL",
       "CAPYBARA_TEST_PG_ADMIN_URL",
+      "CAPYBARA_TEST_REDIS_URL",
       "PGHOST",
       "DATABASE_URL",
       "REDIS_URL",
@@ -723,6 +724,9 @@ describe("scale400 admission", () => {
         } as unknown as agent.Peer;
       });
       try {
+        // The node project's shared fixtures are not inputs to this fake-peer run.
+        vi.stubEnv("CAPYBARA_TEST_PG_ADMIN_URL", undefined);
+        vi.stubEnv("CAPYBARA_TEST_REDIS_URL", undefined);
         vi.stubEnv("CAPYBARA_SCALE_AGENTS", "A,B");
         const { summary, mix } = series(members === 400 ? "control" : "baseline");
         summary.host.source.checkout = checkout();
