@@ -260,9 +260,11 @@ Other startup options in the database URL are preserved.
 
 ### Permission configuration rollout
 
-`sandbox.limits.egress`, `orgHosts` and `allowHosts` require restart. `devices.outsideSandbox`,
-`devices.network.default` and `devices.network.ceiling` are hot; watching a mixed hot/restart payload
-publishes only the locally effective network plus the new hot values. Watching a restart-only change never activates it.
+For the first upgrade across migration 0286, follow the
+[offline device network cutover](../development.md#public-network-cutover-for-devices-without-an-owner)
+before resuming traffic. The rollout below applies to an initialized v4 publication.
+The hot settings `devices.network.mode` and `devices.network.hosts` govern public access
+for devices without an owner. A restart-only change by itself does not activate a policy.
 
 1. Prepare the intended source and environment. On a mismatch, inspect the nonsecret `activeHash`
    and `candidateHash` diagnostic. A normal stale restart changes no authority.
