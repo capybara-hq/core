@@ -21,7 +21,10 @@ import { openKernelCli } from "../../src/infra/cli/kernel-cli.module.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { asPlatform } from "../../src/infra/database/org-scope.js";
 import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
-import { KERNEL_ISOLATION_TEST_SEAMS } from "../../src/lifecycle/tokens.js";
+import {
+  KERNEL_ISOLATION_TEST_SEAMS,
+  type KernelIsolationTestSeams,
+} from "../../src/lifecycle/tokens.js";
 import { createLogger } from "../../src/log.js";
 import { pluginTgz } from "../helpers/plugin-packages.js";
 import { runConfig } from "../helpers/runs.js";
@@ -33,7 +36,7 @@ const fullAccess = "execution.full-access:server";
 const provider = "provides:device-provider@2";
 const seams = {
   [KERNEL_ISOLATION_TEST_SEAMS]: { admission: { [name]: { deviceProviderFixture: true } } },
-};
+} satisfies KernelIsolationTestSeams;
 let pg: TestContainer;
 let redis: TestContainer;
 let app: Awaited<ReturnType<typeof openKernelCli>>;
@@ -130,6 +133,7 @@ it("returns to pending placement at the live generation when only server full ac
     expect(absent.result.uncovered).toEqual({ server: [dialIn] });
     const batch = await service.review(inputs);
     expect(batch.complete).toBe(true);
+    expect(batch.host).toBe("not_configured");
     expect(batch.entries).toMatchObject([
       {
         name,
