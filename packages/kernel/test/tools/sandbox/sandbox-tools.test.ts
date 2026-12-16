@@ -110,6 +110,8 @@ beforeAll(async () => {
           },
           "device-fake": { root },
         },
+        // The fake provider's refusal path requires an explicitly open public network.
+        devices: { network: { mode: "open" } },
         sandbox: { deliverMaxBytes: 1024 },
         runtime: { stalledIntervalMs: 30_000 },
       },
@@ -1326,8 +1328,7 @@ describe("a sandbox provider that refuses the open tier", () => {
     const conv = await sandboxConversation();
     const ok = await call(conv, "Bash", { description: "Test step", command: "echo dev" }, 1);
     expect(ok.isError).toBe(false);
-    // the device's instance is recreated in auto mode (the open public network); the provider
-    // refuses it
+    // Recreate the instance under the same public policy after the provider starts refusing it.
     await withOrgScope(orgId, async () =>
       k.app.get(SandboxService).resetFileSystem(await envOf(conv)),
     );
@@ -1345,7 +1346,7 @@ describe("a sandbox provider that refuses the open tier", () => {
     const warnings = logLines
       .slice(beforeRefusal)
       .map((l) => JSON.parse(l) as { msg?: string })
-      .filter((l) => l.msg?.includes("refused an instance with the open public network"));
+      .filter((l) => l.msg === "the provider refused open public access for this instance");
     expect(warnings.length).toBeGreaterThan(0);
     const deviceId = await envOf(conv);
     for (const warning of warnings) {
