@@ -150,3 +150,12 @@ the stall options) and this checkout, both probed, in `stall_order`. Each probed
 
 The separate `sigstore-root.yml` workflow checks the bundled publisher trust material every
 Monday and on manual dispatch. It reports TUF changes and coverage gaps within 30 days.
+
+### Provider transport comparison
+
+`provider-benchmark.yml` is a manual, input-free diagnostic on the reviewed main branch,
+limited to the first attempt on a GitHub-hosted Ubuntu x64 runner. It has no PR trigger,
+release step or required status. Acquisition uses fixed public inputs. Collection and
+independent replay use isolated loopback-only containers. Follow the
+[benchmark procedure](../dev/provider-benchmark/README.md) for authorization, scope,
+artifact checks and the distinction between stop, flagged and inconclusive results.

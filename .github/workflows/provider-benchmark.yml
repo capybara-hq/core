@@ -1,0 +1,124 @@
+name: Provider transport comparison
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: provider-benchmark
+  cancel-in-progress: false
+
+jobs:
+  compare:
+    if: github.ref == 'refs/heads/main' && github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 85
+    env:
+      IMAGE: node@sha256:da81deb96d49fc84c9813bc4f16dfdb1d4d7e3671b74cd54fd944428f1444afe
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Stage fixed public inputs and run the isolated collector
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          ROOT="$RUNNER_TEMP/provider-study"
+          mkdir "$ROOT" "$ROOT/report" "$ROOT/work" "$ROOT/raw" "$ROOT/export"
+          stage=setup
+          cleanup() {
+            code=$?
+            trap - EXIT INT TERM
+            set +e
+            state=clean
+            for idfile in "$ROOT"/*.cid; do
+              [[ -f "$idfile" ]] || continue
+              cid=$(cat "$idfile")
+              if [[ ! "$cid" =~ ^[0-9a-f]{64}$ ]]; then state=unknown; continue; fi
+              ids=$(docker ps -aq --no-trunc --filter "id=$cid") || state=unknown
+              if [[ "$ids" == "$cid" ]]; then
+                state=forced
+                timeout 30 docker rm -f "$cid" >/dev/null 2>&1
+              fi
+              ids=$(docker ps -aq --no-trunc --filter "id=$cid") || state=unknown
+              [[ -z "$ids" ]] || state=unknown
+            done
+            [[ "$state" == clean ]] || code=2
+            printf '%s %s %s %s %s %s\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$GITHUB_SHA" "$stage" "$state" "$code" > "$ROOT/report/outcome.txt" || exit 2
+            exit "$code"
+          }
+          trap cleanup EXIT
+          trap 'exit 2' INT TERM
+          [[ "$ImageVersion" =~ ^[0-9]{8}\.[0-9]+\.[0-9]+$ ]]
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          docker pull --platform linux/amd64 "$IMAGE"
+          src="$GITHUB_WORKSPACE/tools/dev/provider-benchmark"
+          base=(--rm --user "$(id -u):$(id -g)" --cap-drop ALL --security-opt=no-new-privileges
+            --pids-limit 160 --read-only -v "$src:/experiment:ro" --entrypoint /usr/bin/env)
+          stage=acquire
+          timeout -k 15s 20m docker run --cidfile "$ROOT/build.cid" "${base[@]}" \
+            -v "$ROOT/work:/work" --tmpfs /tmp:rw,noexec,nosuid,nodev \
+            "$IMAGE" -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/work bash -euc '
+              cd /work
+              curl -fsS https://registry.npmjs.org/pnpm/-/pnpm-10.34.3.tgz -o tool.tgz
+              echo "f2c531b08829d7be7f03c90addc266615f9c5477463e4bf1d275cb263ce9ea57cf0d5599110d94649a9bb3fed9f0b5efcea74a7016b61532a24cb9ad87860c1d  tool.tgz" | sha512sum -c -
+              tar -xzf tool.tgz
+              ln -s package/bin/pnpm.cjs pnpm
+              PATH="/work:$PATH" bash /experiment/stage.sh /work/input
+            ' > "$ROOT/stage.log" 2>&1
+          stage=preflight
+          cd "$ROOT"
+          test -f work/input/identity.json && test ! -L work/input/identity.json
+          test -d work/input/build && test ! -L work/input/build && test ! -L work/input
+          build=$(sha256sum work/input/identity.json | cut -d' ' -f1)
+          args=("$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$GITHUB_SHA" "$build" "$ImageVersion")
+          printf '%s\n' "${args[@]}" > report/receipt.txt
+          printf 'Build SHA-256 %s, runner %s\n' "$build" "$ImageVersion"
+          isolated=("${base[@]}" --network none)
+          node=("$IMAGE" -i /usr/local/bin/node /experiment/run.mjs)
+          stage=collect
+          collection=0
+          timeout -k 20s 52m docker run --cidfile "$ROOT/collect.cid" "${isolated[@]}" \
+            -v "$ROOT/work/input/build:/inputs/build:ro" -v "$ROOT/work/input/identity.json:/inputs/identity.json:ro" \
+            -v "$ROOT/raw:/out" "${node[@]}" collect "${args[@]}" > collect.log 2>&1 || collection=$?
+          printf '%s\n' "$collection" > report/collector-exit.txt
+          stage=inspect
+          verdict=3
+          if [[ -f raw/seal.json && ! -L raw/seal.json ]]; then
+            seal=$(sha256sum raw/seal.json | cut -d' ' -f1)
+            verdict=0
+            timeout -k 10s 3m docker run --cidfile "$ROOT/inspect.cid" "${isolated[@]}" \
+              -v "$ROOT/raw:/out:ro" -v "$ROOT/export:/export" "${node[@]}" inspect "${args[@]}" "$seal" \
+              > inspect.log 2>&1 || verdict=$?
+          fi
+          if [[ "$verdict" -gt 2 || ! -f export/summary.json || ! -f export/seal.json ]]; then
+            stage=recover
+            mv export rejected
+            mkdir export
+            verdict=0
+            timeout -k 10s 3m docker run --cidfile "$ROOT/recover.cid" "${isolated[@]}" \
+              -v "$ROOT/raw:/out:ro" -v "$ROOT/export:/export" "${node[@]}" recover "${args[@]}" \
+              > recover.log 2>&1 || verdict=$?
+            [[ "$verdict" == 2 && -f export/summary.json && -f export/seal.json ]]
+            seal=$(sha256sum export/seal.json | cut -d' ' -f1)
+          fi
+          printf 'Evidence SHA-256 %s\n' "$seal"
+          printf '%s\n' "$seal" >> report/receipt.txt
+          stage=recheck
+          checked=0
+          timeout -k 10s 3m docker run --cidfile "$ROOT/check.cid" "${isolated[@]}" \
+            -v "$ROOT/export:/out:ro" "${node[@]}" recheck "${args[@]}" "$seal" > recheck.log 2>&1 || checked=$?
+          [[ "$checked" == "$verdict" ]]
+          mv export report/validated
+          stage=complete
+          [[ "$collection" == 0 ]] || exit 2
+          exit "$verdict"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: provider-benchmark-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/provider-study/report/
+          if-no-files-found: error
+          retention-days: 14
