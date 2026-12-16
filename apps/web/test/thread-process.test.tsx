@@ -1367,7 +1367,7 @@ function streamFirst(input: string, name = "Bash") {
   return es;
 }
 
-async function streamSibling(es: FakeEventSource, input: Record<string, string>) {
+async function streamSibling(es: FakeEventSource, input: Record<string, string> | string) {
   act(() => {
     es.emit("delta", { runId: "r1", step: 0, delta: "tool_start", callId: "y", name: "Bash" });
     es.emit("delta", {
@@ -1375,7 +1375,7 @@ async function streamSibling(es: FakeEventSource, input: Record<string, string>)
       step: 0,
       delta: "tool_input",
       callId: "y",
-      text: JSON.stringify(input),
+      text: typeof input === "string" ? input : JSON.stringify(input),
       offset: 0,
     });
   });
@@ -1868,3 +1868,55 @@ it("moves focus to the line when a trailing extra argument closes a live preview
   expect(document.activeElement).toBe(line);
   expect(theBlock().textContent).not.toContain("sentinel");
 });
+
+it.each([
+  { change: "extra", inside: true },
+  { change: "extra", inside: false },
+  { change: "result", inside: true },
+  { change: "result", inside: false },
+])(
+  "returns focus only from the disappearing parallel detail ($change, inside $inside)",
+  async ({ change, inside }) => {
+    api([userMsg(1, "go"), runStarted(2)], {}, [commandInfo]);
+    await renderChatRoute();
+    const es = streamFirst('{"command":"first"}');
+    await screen.findByRole("button", { name: /Bash.*first/, expanded: true });
+    const text = '{"command":"second","description":"Show status';
+    const { first, second } = await streamSibling(es, text);
+    const el = second.parentElement?.querySelector<HTMLElement>('[data-part="tool-command"]');
+    if (!el) throw new Error("missing second command");
+    Object.defineProperties(el, { scrollHeight: { value: 600 }, clientHeight: { value: 200 } });
+    const append = (offset: number, text: string) =>
+      act(() =>
+        es.emit("delta", { runId: "r1", step: 0, delta: "tool_input", callId: "y", text, offset }),
+      );
+    append(text.length, '"');
+    const height = await screen.findByRole("button", { name: "Expand" });
+    act(() => second.focus());
+    await userEvent.tab();
+    expect(document.activeElement === height).toBe(true);
+    if (!inside) act(() => first.focus());
+    const focus = vi.spyOn(second, "focus");
+    if (change === "extra") append(text.length + 1, ',"extra":"sentinel"}');
+    else {
+      act(() =>
+        es.emit(
+          "event",
+          step(3, 0, [
+            bash("x", "first"),
+            { ...bash("y", "second"), input: { command: "second", description: "Show status" } },
+          ]),
+        ),
+      );
+      expect(document.activeElement === (inside ? height : first)).toBe(true);
+      act(() => es.emit("event", result(4, "y")));
+    }
+    await vi.waitFor(() => expect(el.isConnected).toBe(false));
+    expect(second.getAttribute("aria-expanded")).toBe("false");
+    expect(first.getAttribute("aria-expanded")).toBe("true");
+    expect(theBlock().textContent).not.toContain("sentinel");
+    expect(document.activeElement === (inside ? second : first)).toBe(true);
+    if (inside) expect(focus).toHaveBeenCalledWith({ preventScroll: true });
+    else expect(focus).not.toHaveBeenCalled();
+  },
+);

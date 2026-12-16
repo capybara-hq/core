@@ -1,4 +1,4 @@
-import { type JSX, type ReactNode, type Ref, useId, useState } from "react";
+import { type JSX, type ReactNode, type Ref, useCallback, useId, useRef, useState } from "react";
 import { formatBytes, isSafeAttachmentHref } from "../display/attachments";
 import { DetailViewport } from "../display/detail-viewport";
 import { formatDuration } from "../display/duration";
@@ -556,6 +556,7 @@ function folded(text: string, tail: number) {
 
 /** The expanded detail: inputs, `$ command`, output, footer; or the diff of an edit. */
 export function ToolDetail({
+  ref,
   preview,
   row,
   id,
@@ -565,6 +566,7 @@ export function ToolDetail({
   onImageError,
   animate,
 }: {
+  ref?: Ref<HTMLDivElement> | undefined;
   row: ToolRowData;
   preview?: CommandPreview | undefined;
   id?: string;
@@ -665,6 +667,7 @@ export function ToolDetail({
   const hasOut = out !== undefined || foot.length > 0 || images !== undefined;
   return (
     <div
+      ref={ref}
       id={id}
       className="cb-tool-detail cb-expand"
       data-part="tool-detail"
@@ -915,9 +918,28 @@ export function ToolRow({
     }
     onToggle?.();
   };
+  const button = useRef<HTMLButtonElement>(null);
+  const setButton = useCallback(
+    (el: HTMLButtonElement | null) => {
+      button.current = el;
+      if (typeof ref === "function") return ref(el);
+      if (ref) ref.current = el;
+    },
+    [ref],
+  );
+  // An extra argument or a result can close a live child's detail mid-Tab.
+  // Check focus before React detaches the detail and the browser clears it.
+  const restoreFocus = useCallback((el: HTMLDivElement | null) => {
+    if (!el) return;
+    return () => {
+      if (el.contains(el.ownerDocument.activeElement))
+        button.current?.focus({ preventScroll: true });
+    };
+  }, []);
   const detail =
     expandable && isOpen ? (
       <ToolDetail
+        ref={commandPreview ? restoreFocus : undefined}
         preview={hasViewportChoice && !manual && plainCommand(row) ? commandPreview : undefined}
         row={row}
         id={id}
@@ -943,7 +965,7 @@ export function ToolRow({
         >
           {expandable ? (
             <button
-              ref={ref}
+              ref={setButton}
               type="button"
               className="cb-tool-toggle"
               aria-expanded={isOpen}
@@ -966,7 +988,7 @@ export function ToolRow({
     <div className="cb-tool-item" data-open={expandable && isOpen ? "true" : undefined}>
       {expandable ? (
         <button
-          ref={ref}
+          ref={setButton}
           type="button"
           className="cb-tool-row"
           data-part="tool-row"
