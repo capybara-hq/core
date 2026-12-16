@@ -16,7 +16,8 @@ Use the resulting inventory as the baseline through E. This replaces the retaine
 nonzero rehearsal and [post-migration directory withdrawal](2026-12-15-device-directory-cutover-design.md)
 for this route. Only zero residual authority may enter migration. No withdrawal CLI,
 cleanup permits or dedicated cleanup controller are needed. Preserve the historical
-two-directory control separately. Keep all cutover runbook checks unless this route explicitly replaces them.
+two-directory control separately. Keep all cutover runbook checks unless this route
+explicitly replaces them.
 Normal logout and stop evidence rules still apply.
 
 ## Supported sequence
@@ -56,7 +57,8 @@ Normal logout and stop evidence rules still apply.
    changed registration blocks reset. Never substitute local logout or a new registration.
 5. **Verify B, then isolate.** Verify each intended machine revocation, logged-out
    state and unchanged unrelated registrations. Before freezing workers require zero
-   pending reductions on the original machines, zero missing `kill_acked_at` values, all resulting stop jobs settled, no host rows,
+   pending reductions on the original machines, zero missing `kill_acked_at` values,
+   all resulting stop jobs settled, no host rows,
    no active placements and zero detached or other outstanding debt. Require zero
    unrevoked grants and directories per org across past, future and NULL expiry buckets.
    Check the frozen targets for remaining directory dependencies and pending network
@@ -90,12 +92,28 @@ unproven host exit, detached debt, residual authority or skipped migration must 
 stop at the relevant barrier. Keep admissions closed on any gap or unknown outcome.
 Preserve evidence for reviewed recovery. Never restore revoked authority.
 
-## Observation decision still open
+## Single-host observation decision
 
-Continuous independent observation and existing isolation checks remain required.
-Operator checks and before/after inventories can miss transient writes. Substituting
-them requires a separate maintainer ruling. Missing coverage blocks execution.
-This design authorizes no trial, deployment, recovery or release.
+On 2026-12-16 the maintainer accepted checkpoint comparisons for this pre-release
+single-host outage only. This replaces the continuous store audit stream, its offset
+anchors, detection of writes reversed between scans and continuous queue observation
+in the [queue checks](../../deploy/device-grants-cutover.md#verify-queue-coverage),
+external isolation step 3 and operator evidence. Keep all queue coverage, writer
+isolation, backup and recovery checks. Do not claim continuous audit coverage.
+
+Before relying on snapshots, verify all old services, automatic restarts, producers
+and consumers are off and old connections cannot write or reconnect. Keep that
+isolation through E. At C, D and E record the actual processes, restart settings,
+store sessions, full org roster and per-org inventory. Compare all queues, schedules
+and outbox entries including platform rows by identity and state. Preserve unrelated
+jobs and account for elapsed timers. Verify the paired database and queue backup by
+restoring a separate non-serving copy against C before migration.
+
+Matching snapshots cannot rule out a write reversed between observations. The
+maintainer accepts this residual risk. A missing check, unexpected restart, writer,
+unexplained difference, active work, residual authority or unconfirmed stop blocks
+progress. Apply the [recovery rules](../../deploy/device-grants-cutover.md#partial-write-recovery)
+for any possible /10 write. This decision grants no execution or release authority.
 
 ## AGENTS.md rules touched
 
