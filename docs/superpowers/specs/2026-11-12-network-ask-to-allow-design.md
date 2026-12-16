@@ -279,6 +279,11 @@ sub-agent waits (`subagent_waiting` kind `approval`) and the multi-replica resum
 
 ### 6.3 Options and their scope (decided, §13 Q2)
 
+> **Superseded in part (core#1556).** For sandboxed commands on devices with an owner,
+> public internet access no longer requires any of the choices below. Private destinations
+> still require approval where supported. This note does not apply to devices without an owner.
+> See the [device model §5.2](2026-12-06-device-model-simplification-design.md#52-one-rule-table).
+
 | Option | zh / en | Effect |
 |---|---|---|
 | This time | 「这次允许」 / "Allow this time" | A run grant: the host is allowed for the rest of the current run of this conversation and its sub-agents (the run tree, `budget_run_id` lineage). Ends when the run ends. |

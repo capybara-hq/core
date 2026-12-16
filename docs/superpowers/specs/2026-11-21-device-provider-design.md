@@ -150,7 +150,8 @@ index `device_machines_active_uq` and `issue` revoking the active row; it is unc
 
 
 > **Superseded in part (core#1556).** The SDK now uses `device-provider@2`.
-> Its device report omits both `limitedBy` and `changeHint`.
+> The SDK removed `limitedBy` from `SandboxPermissionSupport` and
+> `changeHint` from `DeviceReport`.
 > See the [device model §6.4](2026-12-06-device-model-simplification-design.md#64-sdk-device-provider2-packagesplugin-sdk).
 
 `device-provider@1` is today's `SandboxProvider` (permission v2 members, lifecycle, I/O,
