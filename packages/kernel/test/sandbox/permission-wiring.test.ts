@@ -894,10 +894,16 @@ it("authority is read after waiting for the shared lease", async () => {
     blocked = barrier();
   const exclusive = await leases.tryExclusive(f.deviceId);
   expect(exclusive).not.toBeNull();
+  const unexpected = barrier();
+  const takeExclusive = leases.tryExclusive.bind(leases);
+  const writer = vi.spyOn(leases, "tryExclusive").mockImplementation((...args) => {
+    if (args[0] === f.deviceId) unexpected.resolve();
+    return takeExclusive(...args);
+  });
   const shared = leases.tryShared.bind(leases),
     spy = vi.spyOn(leases, "tryShared").mockImplementation(async (...args) => {
       const r = await shared(...args);
-      if (!r) blocked.resolve();
+      if (!r && args[0] === f.deviceId) blocked.resolve();
       return r;
     });
   const service = k.app.get(SandboxService),
@@ -910,7 +916,13 @@ it("authority is read after waiting for the shared lease", async () => {
       ),
     );
   try {
-    await blocked.promise;
+    expect(
+      await Promise.race([
+        blocked.promise.then(() => "waiting for shared"),
+        unexpected.promise.then(() => "requested exclusive"),
+        work.then(() => "finished early"),
+      ]),
+    ).toBe("waiting for shared");
     await withOrgScope(f.orgId, () =>
       k.app.get(TransactionHost).run(async () => {
         const lock = k.app.get(PermissionAuthorityLock);
@@ -929,9 +941,10 @@ it("authority is read after waiting for the shared lease", async () => {
     );
   } finally {
     spy.mockRestore();
+    writer.mockRestore();
     await exclusive?.release();
+    await work;
   }
-  await work;
   expect(f.scopes[0]?.writeRoots).toBe("instance");
 });
 
