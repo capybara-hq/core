@@ -287,15 +287,26 @@ function assessItem(
     ...records,
     ...partial.filter(({ effect }) => effect.owningRunId !== null || inputBound(p, effect)),
   ];
-  const answers = evidence.map(({ effect }) =>
-    effect.answers.filter((a) => answerMatches(effect, a)),
-  );
-  const incorrectAnswer = answers.some((group) => group.some((a) => a.text !== p.expectedAnswer));
+  // Full records are separate effects. A partial observation only proves
+  // the bound answers it contains. Repeated views of one execution give
+  // a lower bound on its multiplicity, not additional independent effects.
+  const byExecution = new Map<string, number>();
+  let incorrectAnswer = false;
+  let fullEffects = 0;
+  for (const [index, { effect }] of evidence.entries()) {
+    const full = index < records.length;
+    const answers = effect.answers.filter((a) => answerMatches(effect, a));
+    if (full) fullEffects += Math.max(1, answers.length);
+    if (answers.some((a) => a.text !== p.expectedAnswer)) incorrectAnswer = true;
+    if (!effect.consumer || !answers.length) continue;
+    const id = effect.consumer.executionId;
+    const previous = byExecution.get(id) ?? 0;
+    byExecution.set(id, full ? previous + answers.length : Math.max(previous, answers.length));
+  }
+  const boundAnswers = [...byExecution.values()].reduce((sum, count) => sum + count, 0);
+  const duplicates = Math.max(0, fullEffects - 1, boundAnswers - 1);
   const upstreamFailure =
     failedSettlement || evidence.some(({ effect }) => consumerFailed(p, effect));
-  const duplicates =
-    Math.max(0, records.length - 1) +
-    answers.reduce((total, group) => total + Math.max(0, group.length - 1), 0);
   const failed = upstreamFailure || incorrectAnswer || duplicates > 0;
   // Loss cannot undo positive evidence of failure. A missing effect is
   // measurable only with intact coverage and no unresolved attribution.

@@ -1657,3 +1657,112 @@ it.each([
     }
   },
 );
+
+it.each([
+  ["distinct", 1],
+  ["same", 0],
+  ["same-double", 1],
+  ["distinct-double", 3],
+  ["shared", 0],
+  ["ownerless", 0],
+  ["foreign", 0],
+  ["no-answer", 0],
+  ["mixed", 1],
+  ["abort", 0],
+  ["wrong", 0],
+  ["settlement", 0],
+] as const)("counts bound tracker executions across rows (%s)", (kind, duplicates) => {
+  for (const bothPartial of [false, true]) {
+    for (const reverse of [false, true]) {
+      const m = small(),
+        rows = vector(m);
+      const first = pick(rows, "effect"),
+        second = structuredClone(first);
+      type Effect = import("../../src/runtime-ab/occurrence.ts").Effect;
+      const a = first.effect as Effect,
+        b = second.effect as Effect;
+      const answer = b.answers[0];
+      if (!a.consumer || !b.consumer || !answer) throw Error();
+      if (kind !== "same" && kind !== "same-double" && kind !== "wrong")
+        b.consumer.executionId = answer.executionId = kind === "shared" ? "exec02" : "exec01b";
+      if (kind === "ownerless") b.owningRunId = b.taskRunLink.owningRunId = null;
+      if (kind === "foreign") answer.executionId = "foreign";
+      if (kind === "wrong") answer.text = "AB-S02".padEnd(160, "x");
+      if (kind === "abort") b.consumer.outcome = "aborted";
+      if (kind === "settlement") b.settlement = "failed";
+      if (kind === "no-answer" || kind === "abort" || kind === "settlement") b.answers = [];
+      if (kind.endsWith("-double")) {
+        a.answers.push(...structuredClone(a.answers));
+        b.answers.push({ ...answer });
+      }
+      rows.splice(rows.indexOf(first) + Number(!reverse), 0, second);
+      order(rows);
+      if (!bothPartial && (kind === "distinct" || kind === "same" || kind === "distinct-double")) {
+        const clean = run(m, rows);
+        expect(clean.code).toBe(1);
+        expect(clean.data.assessment.counts.duplicates).toBe(kind === "distinct-double" ? 3 : 1);
+      }
+      if (bothPartial) a.consumer.modelInput.push({ seq: 1, marker: "AB-S02" });
+      if (kind === "mixed") b.answers.push({ ...answer, executionId: "foreign" });
+      else b.consumer.modelInput.push({ seq: 1, marker: "AB-S02" });
+      const result = run(m, rows);
+      const label = [kind, bothPartial, reverse].join("/");
+      const integrity = duplicates > 0 || kind === "wrong";
+      const upstreamFailure = kind === "abort" || kind === "settlement";
+      const failed = integrity || upstreamFailure;
+      expect(result.code, label).toBe(2);
+      expect(result.data.assessment.counts.duplicates, label).toBe(duplicates);
+      expect(result.data.assessment.items[0], label).toMatchObject({
+        effectIndices: bothPartial ? [] : [Number(reverse)],
+        useful: failed ? false : bothPartial ? null : true,
+        upstreamFailure,
+        incorrectAnswer: kind === "wrong",
+      });
+      expect(
+        result.data.assessment.unassigned.map((r: { index: number }) => r.index),
+        label,
+      ).toEqual(bothPartial ? [0, 1] : [Number(!reverse)]);
+      expect(result.data.scheduled, label).toMatchObject({
+        failed: Number(failed),
+        unknown: Number(!failed && bothPartial),
+        successful: failed || bothPartial ? 11 : 12,
+      });
+      expect(result.data.stops, label).toEqual(
+        integrity ? ["integrity", "scheduled"] : failed ? ["scheduled"] : [],
+      );
+    }
+  }
+});
+
+it.each([false, true])(
+  "isolates a shared execution from other partial observations (reverse=%s)",
+  (reverse) => {
+    const m = small(),
+      rows = vector(m);
+    const first = pick(rows, "effect");
+    const observations = ["exec01", "exec01b", "exec01b", "exec01c", "exec02"].map((id, index) => {
+      const row = structuredClone(first);
+      const e = row.effect as import("../../src/runtime-ab/occurrence.ts").Effect;
+      const answer = e.answers[0];
+      if (!e.consumer || !answer) throw Error();
+      e.consumer.executionId = answer.executionId = id;
+      e.consumer.modelInput.push({ seq: 1, marker: "AB-S02" });
+      if (index === 1) e.answers.push({ ...answer });
+      if (index === 2) e.consumer.outcome = "aborted";
+      if (id === "exec02") answer.text = "AB-S02".padEnd(160, "x");
+      return row;
+    });
+    rows.splice(rows.indexOf(first), 1, ...(reverse ? observations.reverse() : observations));
+    const result = run(m, order(rows));
+    expect(result.code).toBe(2);
+    expect(result.data.assessment.counts.duplicates).toBe(3);
+    expect(result.data.assessment.items[0]).toMatchObject({
+      upstreamFailure: true,
+      incorrectAnswer: false,
+      useful: false,
+      joined: false,
+    });
+    expect(result.data.scheduled).toMatchObject({ failed: 1, successful: 11, unknown: 0 });
+    expect(result.data.stops).toEqual(["integrity", "scheduled"]);
+  },
+);
