@@ -826,31 +826,36 @@ describe("network asks: only the device owner decides, in a signed-in session", 
     return id;
   };
 
-  /** A network ask about a device of `deviceOwner` (default: the run's initiator). */
-  const ask = async (scopes: "once"[] = ["once"], deviceOwner: string = initiator.account.id) => {
+  /** Seed a pre-cutover public ask through the transactional history writer on replica A. */
+  const historicalAsk = async (
+    scopes: "once"[] = ["once"],
+    deviceOwner: string = initiator.account.id,
+  ) => {
     const deviceId = await deviceOf(deviceOwner);
     return withOrgScope(orgId, () =>
-      svc().requestNetwork({
-        orgId,
-        conversationId,
-        runId,
-        step: 1,
-        toolKey: "Bash",
-        callId: `c-${randomUUID().slice(0, 8)}`,
-        requestedFor: deviceOwner,
-        detail: {
-          deviceId,
-          hosts: [
-            { host: "files.slack.com", port: 443 },
-            { host: "api.github.com", port: 443 },
-          ],
-          command: "curl https://files.slack.com/x",
-          description: "Download the file",
-          appliesAt: "next-command",
-          result: KEPT,
-        },
-        scopes,
-      }),
+      svc()
+        ["requestNetworkIn"]({
+          orgId,
+          conversationId,
+          runId,
+          step: 1,
+          toolKey: "Bash",
+          callId: `c-${randomUUID().slice(0, 8)}`,
+          requestedFor: deviceOwner,
+          detail: {
+            deviceId,
+            hosts: [
+              { host: "files.slack.com", port: 443 },
+              { host: "api.github.com", port: 443 },
+            ],
+            command: "curl https://files.slack.com/x",
+            description: "Download the file",
+            appliesAt: "next-command",
+            result: KEPT,
+          },
+          scopes,
+        })
+        .then(({ record }) => record),
     );
   };
 
@@ -865,7 +870,7 @@ describe("network asks: only the device owner decides, in a signed-in session", 
 
   it("the run's starter who does not own the device → 403 approval.not_yours naming the owner", async () => {
     // the conversation's run is the initiator's; the device is another member's
-    const a = await ask(["once"], other.account.id);
+    const a = await historicalAsk(["once"], other.account.id);
     const res = await initiator.req({
       method: "POST",
       url: `${base()}/${a.id}/decision`,
@@ -882,7 +887,7 @@ describe("network asks: only the device owner decides, in a signed-in session", 
   });
 
   it("any other member, an org admin and the org owner → 404 approval.not_found", async () => {
-    const a = await ask();
+    const a = await historicalAsk();
     const ownerSession = await login("owner");
     for (const u of [other.req, admin.req, ownerSession.req]) {
       const res = await u({
@@ -897,7 +902,7 @@ describe("network asks: only the device owner decides, in a signed-in session", 
   });
 
   it("the device's owner now decides: after a transfer the asked account is refused", async () => {
-    const a = await ask();
+    const a = await historicalAsk();
     await sql`UPDATE capybara.devices SET owner_account_id = ${other.account.id}
       WHERE id = ${a.detail?.deviceId}`.execute(raw);
     const res = await initiator.req({
@@ -935,13 +940,21 @@ describe("network asks: only the device owner decides, in a signed-in session", 
     };
     await expect(
       withOrgScope(orgId, () =>
-        svc().requestNetwork({ ...base, callId: "c-not-owner", requestedFor: other.account.id }),
+        svc()["requestNetworkIn"]({
+          ...base,
+          callId: "c-not-owner",
+          requestedFor: other.account.id,
+        }),
       ),
     ).rejects.toThrow(/owner of a live device/);
     await sql`UPDATE capybara.devices SET deleted_at = now() WHERE id = ${deviceId}`.execute(raw);
     await expect(
       withOrgScope(orgId, () =>
-        svc().requestNetwork({ ...base, callId: "c-deleted", requestedFor: initiator.account.id }),
+        svc()["requestNetworkIn"]({
+          ...base,
+          callId: "c-deleted",
+          requestedFor: initiator.account.id,
+        }),
       ),
     ).rejects.toThrow(/owner of a live device/);
     expect(
@@ -950,7 +963,7 @@ describe("network asks: only the device owner decides, in a signed-in session", 
   });
 
   it("the owner's personal access token → 403 auth.session_required; a service token → 403", async () => {
-    const a = await ask();
+    const a = await historicalAsk();
     const pat = await tokens.createPersonal(initiator.account.id, { name: "cli" });
     const viaPat = await ka.http.inject({
       method: "POST",
@@ -976,7 +989,7 @@ describe("network asks: only the device owner decides, in a signed-in session", 
   });
 
   it("hosts: a subset of those asked; another host → 400; with deny → 400; session → 409", async () => {
-    const a = await ask();
+    const a = await historicalAsk();
     const decide = (payload: Record<string, unknown>) =>
       initiator.req({ method: "POST", url: `${base()}/${a.id}/decision`, payload });
     const unknown = await decide({ decision: "approve", hosts: ["evil.example.com"] });
@@ -989,12 +1002,31 @@ describe("network asks: only the device owner decides, in a signed-in session", 
     expect(errCode(session)).toBe("approval.scope_not_allowed");
     expect(await status(a.id)).toBe("pending");
 
-    // decided on the second replica
-    const ok = await initiator.reqB({
+    const rejected = await initiator.reqB({
       method: "POST",
       url: `${base()}/${a.id}/decision`,
       payload: { decision: "approve", hosts: ["api.github.com"] },
     });
+    expect(rejected.statusCode, rejected.body).toBe(409);
+    expect(errCode(rejected)).toBe("conflict");
+    expect(await status(a.id)).toBe("pending");
+    const unchanged = await initiator.req({ method: "GET", url: `${base()}/${a.id}` });
+    expect(unchanged.statusCode, unchanged.body).toBe(200);
+    expect(unchanged.json()).toMatchObject({ approval: { status: "pending", scope: null } });
+    const persisted = await db
+      .selectFrom("approvals")
+      .select("detail")
+      .where("id", "=", a.id)
+      .executeTakeFirstOrThrow();
+    expect(persisted.detail).not.toHaveProperty("grantedHosts");
+  });
+
+  it("reads a historical subset decision on replica B without exposing the stored result", async () => {
+    const a = await historicalAsk();
+    await sql`UPDATE capybara.approvals SET status='approved',scope='once',decided_at=now(),
+      decided_by=${initiator.account.id},detail=detail || '{"grantedHosts":["api.github.com"],"outcome":"once"}'::jsonb
+      WHERE id=${a.id}`.execute(raw);
+    const ok = await initiator.reqB({ method: "GET", url: `${base()}/${a.id}` });
     expect(ok.statusCode, ok.body).toBe(200);
     const approval = (ok.json() as { approval: { detail: Record<string, unknown> } }).approval;
     expect(approval).toMatchObject({
