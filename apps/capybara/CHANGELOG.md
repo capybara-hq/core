@@ -1,5 +1,14 @@
 # @capybara-hq/capybara
 
+## 0.1.0-rc.221
+
+### Patch Changes
+
+- 1d03f40: Hide stale host service approvals while a device applies a lower permission ceiling and refresh them when the device is ready.
+- Updated dependencies [40bff55]
+- Updated dependencies [8ea3ac6]
+  - @capybara-hq/kernel@0.1.0-rc.192
+
 ## 0.1.0-rc.220
 
 ### Patch Changes

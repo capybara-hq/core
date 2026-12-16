@@ -1,5 +1,13 @@
 # @capybara-hq/kernel
 
+## 0.1.0-rc.192
+
+### Patch Changes
+
+- 40bff55: Filter pending host service start approvals against the device enrollment and permission
+  revision read when listing them, hiding requests that have become stale.
+- 8ea3ac6: Release the sandbox lock when the idle sweep fails to count active streams so other workers can use the device again.
+
 ## 0.1.0-rc.191
 
 ### Patch Changes
