@@ -603,6 +603,58 @@ describe("the finished list", () => {
     expect(await screen.findByText("ready in 412 ms")).toBeTruthy();
   });
 
+  it.each(["summary", "transcript", "direct"])(
+    "keeps the finished-list origin only when dismissing the map via %s",
+    async (route) => {
+      const child = `${ORG}/conversations/ch2`;
+      api(
+        {
+          events: [...launch(), ...dispatch(5)],
+          tasks: [done("bt_older1", "Older task", "2026-10-26T06:01:00Z"), task()],
+        },
+        {
+          [`GET ${child}`]: () => json(200, CONV("ch2", { parentConversationId: "c1" })),
+          [`GET ${child}/events`]: () => json(200, { events: [] }),
+          [`GET ${child}/tools`]: () => json(200, { tools: [] }),
+          [`GET ${child}/background-tasks`]: () => json(200, { tasks: [] }),
+          [`GET ${TASKS}/bt_older1/output`]: () =>
+            json(200, { text: "saved", truncated: false, source: "live" }),
+        },
+      );
+      window.history.replaceState(null, "", "/chat/c1#bg");
+      await renderChatRoute();
+      const user = userEvent.setup();
+      const list = () => screen.findByRole("complementary", { name: "Finished background tasks" });
+      await user.click(await within(await list()).findByRole("button", { name: "Older task" }));
+      const old = await screen.findByRole("complementary", { name: "Older task" });
+      await user.click(await screen.findByRole("button", { name: /Agent map, 1 agent, 2 tasks/ }));
+      const dialog = await screen.findByRole("dialog", { name: "Agent map" });
+      if (route === "direct") {
+        await user.click(
+          await within(dialog).findByRole("button", { name: /Start the dev server/ }),
+        );
+        const current = await screen.findByRole("complementary", { name: "Start the dev server" });
+        expect(await within(current).findByText("ready in 412 ms")).toBeTruthy();
+        expect(within(current).queryByRole("button", { name: "Back" })).toBeNull();
+        return;
+      }
+      await user.click(await within(dialog).findByText("ch2"));
+      const transcript = await screen.findByRole("button", { name: "Open transcript" });
+      if (route === "transcript") {
+        await user.click(transcript);
+        await waitFor(() => expect(window.location.hash).toBe("#agents=ch2/transcript"));
+        await user.keyboard("{Escape}");
+        await waitFor(() => expect(window.location.hash).toBe("#agents=ch2"));
+      }
+      await user.keyboard("{Escape}");
+      await waitFor(() => expect(window.location.hash).toBe("#agents"));
+      await user.keyboard("{Escape}");
+      await waitFor(() => expect(window.location.hash).toBe("#bg-bt_older1"));
+      await user.click(within(old).getByRole("button", { name: "Back" }));
+      expect(await list()).toBeTruthy();
+    },
+  );
+
   it("N completed opens #bg: the finished tasks newest first; a row opens it, Back returns", async () => {
     api({
       tasks: [
