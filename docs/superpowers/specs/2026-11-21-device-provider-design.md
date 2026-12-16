@@ -149,6 +149,11 @@ index `device_machines_active_uq` and `issue` revoking the active row; it is unc
 > **Superseded in part (2026-12-11).** `limitedBy` and the owner-ceiling layer of §6.1 are replaced by the owner's rules (§5.2) and `device-provider@2`; the SDK removes them in phase 4. See `2026-12-06-device-model-simplification-design.md` §7.
 
 
+> **Superseded in part (core#1556).** The SDK now uses `device-provider@2`.
+> The SDK removed `limitedBy` from `SandboxPermissionSupport` and
+> `changeHint` from `DeviceReport`.
+> See the [device model §6.4](2026-12-06-device-model-simplification-design.md#64-sdk-device-provider2-packagesplugin-sdk).
+
 `device-provider@1` is today's `SandboxProvider` (permission v2 members, lifecycle, I/O,
 background, `list` / `scan`) renamed, with `multi` cardinality and these changes:
 
@@ -216,6 +221,11 @@ background, `list` / `scan`) renamed, with `multi` cardinality and these changes
   no alias for the old names exists.
 
 ### 6.3 Network: aligned with Claude Code
+
+> **Superseded in part (core#1556).** The two network modes below no longer apply
+> to every provider. Sandboxed commands on devices with an owner have open
+> public internet access.
+> See the [device model §5.2](2026-12-06-device-model-simplification-design.md#52-one-rule-table).
 
 Claude Code: with its sandbox on, an allowlist of domains through a proxy, where a new domain stops
 and asks; with it off, an unrestricted network; managed settings can pin either. We have no
@@ -318,6 +328,11 @@ Today `operation-authority.ts`, `permission-facts.ts`, `permission-runtime-repor
 
 ### 7.1 Claude Code alignment (the provider's own rule)
 
+> **Superseded in part (core#1556).** On devices with an owner, sandbox reads
+> follow the fixed exclusions in the device model. The project determines
+> a write root. Additional directory approvals apply only to the conversation.
+> See the [device model §5.2](2026-12-06-device-model-simplification-design.md#52-one-rule-table).
+
 - **Reads** follow the connection's project reach, narrowed by the generation-bound grant when supplied. Every mode denies secret paths (`~/.ssh`,
   cloud CLI credentials, `~/.netrc`, `~/.gnupg`, browser profiles), this program's state directory,
   and every other connection's state and working directory (§7.2). With `machine` reach, reads
@@ -404,6 +419,11 @@ text.
 replaces the first; revocation, deletion and close codes as today.
 
 ### 7.3 Per-connection limits
+
+> **Superseded in part (core#1556).** For network access, the provider now receives
+> `OperationRules` with each work call. The per-connection network narrowing
+> described below no longer governs public internet access on devices with an owner.
+> See the [device model §6.4](2026-12-06-device-model-simplification-design.md#64-sdk-device-provider2-packagesplugin-sdk).
 
 Owner ceiling, network narrowing, project reach, `keepAwake`, `cpu` / `memoryMb` (docker mode:
 `--cpus` / `--memory` per container, as today) are per connection, in that connection's

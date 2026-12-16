@@ -19,6 +19,11 @@ An org's sandbox network setting is `cloudNetwork: { mode: "open" | "allowlist",
   add any host, and it can choose the `open` cloud network. The platform's only control is the kill
   switch, `sandbox.limits.egress: none`. The platform list is a default, not a limit.
 
+> **Superseded in part (core#1556).** On devices with an owner, sandboxed commands
+> have open public internet access. The organization’s host list no longer limits
+> those commands’ public destinations.
+> See the [device model §5.2](2026-12-06-device-model-simplification-design.md#52-one-rule-table).
+
 The list matters beyond cloud devices. `orgAllowedDomains` makes the org's hosts the ceiling of
 every **local** device in sandbox mode (`localAllowedDomains`), so detachment freezes that ceiling
 too.

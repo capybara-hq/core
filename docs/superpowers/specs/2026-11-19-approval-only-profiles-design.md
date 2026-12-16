@@ -310,6 +310,11 @@ requires affirmative one-time human approval regardless of the selected profile.
 
 ## Open network
 
+> **Superseded in part (core#1556).** The blanket denial of private ranges below
+> has changed. On devices with an owner whose provider declares `privateHosts`,
+> the sandbox proxy can reach approved private destinations. Metadata stays blocked.
+> See the [device model §5.2](2026-12-06-device-model-simplification-design.md#52-one-rule-table).
+
 `open` means the public internet. Every sandboxed connection is decided on the **resolved address**
 by the operation's own proxy: macOS SRT, the Linux forwarder, or a provider's egress proxy. The proxy
 dials the address it checked, so DNS rebinding cannot swap it.
