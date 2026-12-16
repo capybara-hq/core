@@ -11,7 +11,7 @@ import { createDb } from "../../src/db/pool.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { DeviceServices } from "../../src/sandbox/device-services.js";
 import { CommandReviewService } from "../../src/sandbox/review/review.service.js";
-import { addedToDeviceNote, addressLayerNote, onListNote } from "../../src/tools/network-asks.js";
+import { addressLayerNote, onListNote } from "../../src/tools/network-asks.js";
 import {
   fakeDeviceAccessCalls,
   setFakeDeviceAccessBeforeReport,
@@ -33,19 +33,10 @@ import {
   session,
   startKernel,
   type TestKernel,
-  waitFor,
   waitForTerminal,
 } from "../helpers/runs.js";
 
-/**
- * Network asks raised by an extension's service call (browser use spec §7.1): a tool whose device
- * service saw hosts refused by the device's allowlist reports them in the call scope; the pipeline
- * asks the device owner in the call's conversation, offering only "always" (the device's own
- * list: a run grant cannot reach a long-lived service). Approving adds the hosts to the device's
- * list for the next use; a host outside the org's hosts is refused without an ask. The
- * `fake-device-access` fixture reports through `ctx.deviceAccess.reportBlockedHosts`.
- */
-
+/** Public policy refusals from ctx.deviceAccess.reportBlockedHosts never authorize a retry. */
 const FAKE_DEVICE_ACCESS = fileURLToPath(
   new URL("../fixtures/extensions/fake-device-access/index.ts", import.meta.url),
 );
@@ -57,6 +48,7 @@ let raw: ReturnType<typeof createDb>;
 let db: KernelSchemaDb;
 let k: TestKernel;
 let ownerId: string;
+let owner: Req;
 let orgId: string;
 let sandboxRoot: string;
 
@@ -70,6 +62,9 @@ beforeAll(async () => {
       { pg: pgc.url, redis: rd.url },
       {
         roles: ["api", "worker"],
+        devices: {
+          network: { mode: "allowlist", hosts: ["a.dev", "example.org", "cdn.example.org"] },
+        },
         extensions: [
           MODEL_FAKE,
           fileURLToPath(new URL("../fixtures/plugins/device-fake/index.ts", import.meta.url)),
@@ -81,16 +76,16 @@ beforeAll(async () => {
   );
   ownerId = (await accountsFor(db).createLocal({ login: "owner", password: PW, displayName: "O" }))
     .id;
-  const owner = await session(k, "owner");
+  owner = await session(k, "owner");
   orgId = await createOrgWithProviders(k, owner);
   await enableExtensions(raw, orgId, "fake-device-access");
-  // the org's effective hosts take a.dev, example.org and cdn.example.org; evil.dev stays outside
-  const res = await owner({
-    method: "PATCH",
-    url: `/api/v1/orgs/${orgId}/settings`,
-    payload: { deviceNetwork: { extraHosts: ["a.dev", "example.org", "cdn.example.org"] } },
-  });
-  expect(res.statusCode, res.body).toBe(200);
+  // Seed the stored restriction before creating devices. Exercise the settings API separately
+  // so a failed settings write cannot skip all of the decision tests.
+  await db
+    .updateTable("orgs")
+    .set({ settings: JSON.stringify({ deviceNetwork: { hosts: ["a.dev"] } }) })
+    .where("id", "=", orgId)
+    .executeTakeFirstOrThrow();
 });
 
 afterAll(async () => {
@@ -110,9 +105,7 @@ interface Setup {
 let s: Setup;
 
 /**
- * A member with a session, a `device-fake` device of their own with a host list of its own (a.dev)
- * whose network changes apply at next use, and a
- * conversation on it.
+ * A member with a session and a conversation on an instance restricted to a.dev.
  */
 beforeEach(async () => {
   const login = `m-${randomUUID().slice(0, 8)}`;
@@ -131,8 +124,6 @@ beforeEach(async () => {
       owner_account_id: accountId,
       name: "Box",
       provider: "device-fake",
-      network_mode: "allowlist",
-      network_hosts: JSON.stringify(["a.dev"]),
     })
     .execute();
   const agentId = await createAgent(req, orgId);
@@ -163,9 +154,6 @@ const navigate = (blocked: Refused[], blockedAgain?: Refused[], service = false)
     })}`,
   );
 
-const decide = (id: string, payload: Record<string, unknown>) =>
-  s.req({ method: "POST", url: `/api/v1/orgs/${orgId}/approvals/${id}/decision`, payload });
-
 const networkAsks = () =>
   db
     .selectFrom("approvals")
@@ -173,13 +161,6 @@ const networkAsks = () =>
     .where("conversation_id", "=", s.conversationId)
     .where("kind", "=", "network")
     .execute();
-
-const nextAsk = () =>
-  waitFor(
-    async () => (await networkAsks()).find((a) => a.status === "pending"),
-    15_000,
-    "a pending network ask",
-  );
 
 const ofType = <T extends ConversationEvent["type"]>(evs: ConversationEvent[], type: T) =>
   evs.filter((e): e is Extract<ConversationEvent, { type: T }> => e.type === type);
@@ -194,96 +175,46 @@ const invocations = async () => {
   return { keys: keys.size, counts };
 };
 
-const runStatus = async () =>
-  (
-    await db
-      .selectFrom("runs")
-      .select("status")
-      .where("conversation_id", "=", s.conversationId)
-      .orderBy("created_at", "desc")
-      .executeTakeFirstOrThrow()
-  ).status;
-
 describe("network asks for extension service calls", () => {
   beforeEach(() => {
     fakeDeviceAccessCalls().splice(0);
   });
 
-  it("blocked hosts from an extension call raise an always-only ask in the call's conversation", async () => {
-    await navigate(["example.org"]);
-    const ask = await nextAsk();
-    expect(ask).toMatchObject({
-      tool_key: NAVIGATE,
-      scopes: ["always"],
-      requested_for: s.accountId,
-    });
-    expect(ask.detail).toMatchObject({
-      kind: "service",
-      deviceId: s.deviceId,
-      hosts: ["example.org"],
-      url: "https://example.org/",
-      appliesAt: "next-use",
-    });
-    await waitFor(async () => (await runStatus()) === "waiting", 10_000, "run waiting");
-    const evs = await eventsOf(db, s.conversationId);
-    expect(ofType(evs, "approval_requested")[0]?.payload).toMatchObject({
-      toolKey: NAVIGATE,
-      network: { hosts: ["example.org"] },
-    });
-    expect(ofType(evs, "tool_result")).toEqual([]);
-    expect(await invocations()).toEqual({ keys: 1, counts: [1] });
-    // "once" is never offered: a run grant cannot reach a long-lived service
-    const res = await decide(ask.id, { decision: "approve", scope: "once" });
-    expect(res.statusCode).toBe(409);
-  });
-
-  it("approving adds the host to the device allowlist and retains the original result", async () => {
-    await navigate(["example.org"]);
-    const ask = await nextAsk();
-    const res = await decide(ask.id, { decision: "approve", scope: "always" });
-    expect(res.statusCode, res.body).toBe(200);
+  it.each([
+    ["organization", "example.org"],
+    ["platform", "evil.dev"],
+  ])("reports a %s restriction without an ask, widening or retry", async (_, host) => {
+    await navigate([host]);
     await waitForTerminal(db, s.conversationId, 1, 20_000);
-    const device = await db
-      .selectFrom("devices")
-      .select("network_hosts")
-      .where("id", "=", s.deviceId)
-      .executeTakeFirstOrThrow();
-    expect(device.network_hosts).toContain("example.org");
-    // A next-use decision cannot repeat the original service call.
+    const events = await eventsOf(db, s.conversationId);
+    expect(ofType(events, "network_blocked")).toHaveLength(1);
+    expect(ofType(events, "approval_requested")).toEqual([]);
+    expect(await networkAsks()).toEqual([]);
+    expect(ofType(events, "run_finished")).toHaveLength(1);
     expect(await invocations()).toEqual({ keys: 1, counts: [1] });
     const [r, ...rest] = await results();
     expect(rest).toEqual([]);
     expect(r).toMatchObject({ toolKey: NAVIGATE, isError: false });
     expect(r?.content).toContain("Could not load https://example.org/.");
-    expect(r?.content).toContain(addedToDeviceNote(["example.org"], "next-use"));
-  });
-
-  it("a denied ask writes the first run's result with the denied note; the call is not run again", async () => {
-    await navigate(["example.org"]);
-    const ask = await nextAsk();
-    const res = await decide(ask.id, { decision: "deny" });
-    expect(res.statusCode, res.body).toBe(200);
-    await waitForTerminal(db, s.conversationId, 1, 20_000);
-    expect(await invocations()).toEqual({ keys: 1, counts: [1] });
-    const [r] = await results();
-    expect(r?.content).toContain("Could not load https://example.org/.");
-    expect(r?.content).toContain("example.org");
-  });
-
-  it("a host outside the org ceiling is refused without an ask", async () => {
-    await navigate(["evil.dev"]);
-    await waitForTerminal(db, s.conversationId, 1, 20_000);
-    expect(await networkAsks()).toEqual([]);
-    expect(await invocations()).toEqual({ keys: 1, counts: [1] });
-    const [r] = await results();
-    expect(r?.content).toContain("Could not load https://example.org/.");
-    // the note names who can add the host
-    expect(r?.content).toContain("an organization admin adds evil.dev");
+    expect(r?.content).toContain(
+      `${host} was blocked by this device's network policy and cannot be allowed from this conversation`,
+    );
+    expect(r?.content).toContain("Ask an administrator to review the public network policy");
+    expect(r?.content).not.toContain("added");
+    expect(
+      (
+        await db
+          .selectFrom("orgs")
+          .select("settings")
+          .where("id", "=", orgId)
+          .executeTakeFirstOrThrow()
+      ).settings,
+    ).toMatchObject({ deviceNetwork: { hosts: ["a.dev"] } });
   });
 
   it("a host the service saw refused for its address gets the private-address note, never an ask", async () => {
     // the name resolves on the device to a private address (an /etc/hosts entry, a VPN): the
-    // org's network would allow the name, but no host grant reaches a closed address
+    // platform would allow the name, but no host grant reaches a closed address
     await navigate([{ host: "example.org", layer: "address" }]);
     await waitForTerminal(db, s.conversationId, 1, 20_000);
     expect(await networkAsks()).toEqual([]);
@@ -302,58 +233,28 @@ describe("network asks for extension service calls", () => {
     expect(r?.content).toContain(addressLayerNote(["10.8.0.1"]));
   });
 
-  it("a next-use approval does not discover or ask about a later host", async () => {
-    await navigate(["example.org"], ["cdn.example.org"]);
-    const ask = await nextAsk();
-    expect((await decide(ask.id, { decision: "approve", scope: "always" })).statusCode).toBe(200);
-    await waitForTerminal(db, s.conversationId, 1, 20_000);
-    expect(await invocations()).toEqual({ keys: 1, counts: [1] });
-    expect(await networkAsks()).toHaveLength(1);
-    const [r] = await results();
-    expect(r?.content).toContain("Could not load https://example.org/.");
-    expect(r?.content).toContain(addedToDeviceNote(["example.org"], "next-use"));
-    expect(r?.content).not.toContain("cdn.example.org");
-  });
+  it.each(["cdn.example.org", "evil.dev"])(
+    "never repeats the call or attributes a later refusal of %s to it",
+    async (later) => {
+      await navigate(["example.org"], [later]);
+      await waitForTerminal(db, s.conversationId, 1, 20_000);
+      expect(await invocations()).toEqual({ keys: 1, counts: [1] });
+      expect(await networkAsks()).toEqual([]);
+      const [r] = await results();
+      expect(r?.content).toContain("Could not load https://example.org/.");
+      expect(r?.content).toContain("example.org was blocked");
+      expect(r?.content).not.toContain(later);
+      expect(r?.content).not.toContain("already asked for network access");
+    },
+  );
 
-  it("a next-use approval does not attribute a later refusal to the first call", async () => {
-    await navigate(["example.org"], ["evil.dev"]);
-    const ask = await nextAsk();
-    expect((await decide(ask.id, { decision: "approve", scope: "always" })).statusCode).toBe(200);
-    await waitForTerminal(db, s.conversationId, 1, 20_000);
-    expect(await invocations()).toEqual({ keys: 1, counts: [1] });
-    const [r] = await results();
-    expect(r?.content).not.toContain("evil.dev");
-    expect(r?.content).toContain(addedToDeviceNote(["example.org"], "next-use"));
-    expect(r?.content).not.toContain("already asked for network access");
-  });
-
-  it("a host the device's list already holds, not yet applied, is not asked about", async () => {
-    // a.dev is on the device's own list; the list-only device applies it at its next use
-
+  it("reports an allowed host awaiting installation without offering a grant", async () => {
     await navigate(["a.dev"]);
     await waitForTerminal(db, s.conversationId, 1, 20_000);
     expect(await networkAsks()).toEqual([]);
-    const [r] = await results();
-    expect(r?.content).toContain(onListNote(["a.dev"], "next-use"));
-  });
-
-  it("on a list-only device approving adds the host but does not re-run the call: the note says when it applies", async () => {
-    await navigate(["example.org"]);
-    const ask = await nextAsk();
-    expect(ask.scopes).toEqual(["always"]);
-    expect(ask.detail).toMatchObject({ kind: "service", appliesAt: "next-use" });
-    expect((await decide(ask.id, { decision: "approve", scope: "always" })).statusCode).toBe(200);
-    await waitForTerminal(db, s.conversationId, 1, 20_000);
-    const device = await db
-      .selectFrom("devices")
-      .select("network_hosts")
-      .where("id", "=", s.deviceId)
-      .executeTakeFirstOrThrow();
-    expect(device.network_hosts).toContain("example.org");
     expect(await invocations()).toEqual({ keys: 1, counts: [1] });
     const [r] = await results();
-    expect(r?.content).toContain("Could not load https://example.org/.");
-    expect(r?.content).toContain(addedToDeviceNote(["example.org"], "next-use"));
+    expect(r?.content).toContain(onListNote(["a.dev"], "next-use"));
   });
 
   it("a report about a device the conversation no longer works in is ignored: no ask, no note", async () => {
@@ -372,8 +273,6 @@ describe("network asks for extension service calls", () => {
         owner_account_id: s.accountId,
         name: "Other",
         provider: "device-fake",
-        network_mode: "allowlist",
-        network_hosts: JSON.stringify(["a.dev"]),
       })
       .execute();
     setFakeDeviceAccessBeforeReport(async () => {
@@ -409,4 +308,14 @@ describe("network asks for extension service calls", () => {
     const [r] = await results();
     expect(r?.content).toBe("Could not load https://example.org/.");
   });
+});
+
+it("accepts the organization host list through the settings API", async () => {
+  const otherOrg = await createOrgWithProviders(k, owner, "Network settings");
+  const res = await owner({
+    method: "PATCH",
+    url: `/api/v1/orgs/${otherOrg}/settings`,
+    payload: { deviceNetwork: { hosts: ["a.dev", "example.org", "cdn.example.org"] } },
+  });
+  expect(res.statusCode, res.body).toBe(200);
 });
