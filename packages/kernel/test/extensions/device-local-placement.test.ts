@@ -126,10 +126,8 @@ it("returns to pending placement at the live generation when only server full ac
     expect(absent.grant).toBeUndefined();
     expect(absent.live).toBe(false);
     expect(absent.result.generation).toBeUndefined();
-    expect(absent.result).toMatchObject({
-      placement: "pending_review",
-      uncovered: { server: [dialIn] },
-    });
+    expect(absent.result).toMatchObject({ placement: "pending_review" });
+    expect(absent.result.uncovered).toEqual({ server: [dialIn] });
     const batch = await service.review(inputs);
     expect(batch.complete).toBe(true);
     expect(batch.entries).toMatchObject([
@@ -177,10 +175,7 @@ it("returns to pending placement at the live generation when only server full ac
     });
     expect(revoked.live).toBe(true);
     expect(revoked.effective).toEqual(covered.effective.filter((key) => key !== fullAccess));
-    expect(revoked.result).toMatchObject({
-      generation,
-      placement: "pending_review",
-      uncovered: { server: [dialIn] },
-    });
+    expect(revoked.result).toMatchObject({ generation, placement: "pending_review" });
+    expect(revoked.result.uncovered).toEqual({ server: [dialIn] });
   });
 });
