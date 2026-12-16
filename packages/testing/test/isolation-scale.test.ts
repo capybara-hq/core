@@ -4,7 +4,7 @@ import fs from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
 import { resolveCapacity } from "@capybara-hq/kernel";
 import { ModelError } from "@capybara-hq/plugin-sdk";
@@ -61,6 +61,7 @@ import {
 import {
   measureScale400,
   prepareScale400,
+  readScale400,
   type Scale400Snapshot,
 } from "../src/isolation-load/scale400.js";
 
@@ -1524,9 +1525,11 @@ function pair(size = 2) {
   const f = fixture("baseline", size);
   const events: string[] = [];
   const cancel = new AbortController();
+  const finished = gate400();
   let artifact = "";
   const reopen = async () => JSON.parse(await readFile(artifact, "utf8"));
   const saved: unknown[] = [];
+  const inspect = vi.fn(async (_dir: string, _confirmation?: string) => {});
   f.create.mockImplementation(async (path) => {
     await mkdir(path);
   });
@@ -1590,9 +1593,13 @@ function pair(size = 2) {
     const spy = vi.spyOn(agent, "remoteAgent").mockImplementation(bootstrap);
     try {
       const result = await measureScale400(...f.input(), { checkpoint, signal: cancel.signal });
-      saved.push(await reopen());
+      await inspect(dir, result.confirmation);
+      saved.push(
+        result.confirmation ? await readScale400(dir, result.confirmation) : await reopen(),
+      );
       return result;
     } finally {
+      finished.release();
       spy.mockRestore();
       await rm(root, { recursive: true, force: true });
     }
@@ -1600,8 +1607,10 @@ function pair(size = 2) {
   return {
     f,
     cancel,
+    finished,
     reopen,
     saved,
+    inspect,
     path: () => artifact,
     peers,
     events,
@@ -2042,7 +2051,9 @@ describe("scale400 lifecycle", () => {
         baselineSha256: expect.any(String),
         controlSha256: expect.any(String),
       });
-      expect(p.saved[0]).toEqual(JSON.parse(JSON.stringify(result)));
+      const { confirmation, ...observation } = result;
+      expect(confirmation).toMatch(/^[a-f0-9]{64}$/);
+      expect(p.saved[0]).toEqual(JSON.parse(JSON.stringify(observation)));
       expect(result).toMatchObject({ status: "complete", reconciliationRequired: false });
       expect(p.events.filter((event) => event.startsWith("stop-"))).toEqual(
         size === 2 ? ["stop-1", "stop-0"] : ["stop-2", "stop-1", "stop-0"],
@@ -2252,12 +2263,15 @@ describe("scale400 lifecycle", () => {
       const rename = fs.renameSync;
       let injected = false;
       const replace = vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
-        if (!injected && to === p.path()) {
+        if (
+          !injected &&
+          (to === p.path() || to === join(dirname(p.path()), "scale400-candidate.json"))
+        ) {
           const record = JSON.parse(fs.readFileSync(from, "utf8"));
           if (
             point === "initial" ||
             (point === "row" && record.rows.length === 1) ||
-            (point === "final" && record.status === "complete")
+            (point === "final" && record.kind === "scale400-candidate")
           ) {
             injected = true;
             throw new Error("private disk failure");
@@ -2393,6 +2407,213 @@ describe("scale400 lifecycle", () => {
       if (fault !== "total") expect(p.first.ack).toHaveBeenCalledTimes(1);
     } finally {
       stuck.release();
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("scale400 review recovery", () => {
+  it("requires independent confirmation bound to the exact checkpoint", async () => {
+    const p = pair();
+    p.inspect.mockImplementation(async (dir, confirmation) => {
+      const raw = await p.reopen();
+      expect(raw).toMatchObject({
+        status: "incomplete",
+        classification: "incomplete",
+        reconciliationRequired: true,
+      });
+      expect(confirmation).toMatch(/^[0-9a-f]{64}$/);
+      expect(JSON.stringify(raw)).not.toContain(confirmation);
+      expect(await readScale400(dir)).toEqual(raw);
+      expect(await readScale400(dir, "f".repeat(64))).toEqual(raw);
+      expect(await readScale400(dir, confirmation)).toMatchObject({ status: "complete" });
+      const original = await readFile(p.path());
+      await writeFile(p.path(), Buffer.concat([original, Buffer.from(" ")]));
+      expect(await readScale400(dir, confirmation)).toEqual(raw);
+      await writeFile(p.path(), original);
+    });
+    expect((await p.run()).status).toBe("complete");
+  });
+
+  it("retains only incomplete evidence after visible rename, failed sync and lost fallback", async () => {
+    const p = pair();
+    const rename = fs.renameSync;
+    const sync = fs.fsyncSync;
+    let visible = false;
+    let syncFailed = false;
+    let blocked = false;
+    const replace = vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
+      if (syncFailed) {
+        blocked = true;
+        throw new Error("private fallback unavailable");
+      }
+      rename(from, to);
+      if (
+        to === join(dirname(p.path()), "scale400-candidate.json") ||
+        (to === p.path() && JSON.parse(fs.readFileSync(to, "utf8")).status === "complete")
+      )
+        visible = true;
+    });
+    const syncing = vi.spyOn(fs, "fsyncSync").mockImplementation((fd) => {
+      if (visible && !syncFailed) {
+        syncFailed = true;
+        throw new Error("private sync failure");
+      }
+      sync(fd);
+    });
+    try {
+      p.inspect.mockImplementation(async (dir, confirmation) => {
+        expect(confirmation).toBeUndefined();
+        expect(await readScale400(dir, confirmation)).toMatchObject({
+          status: "incomplete",
+          reconciliationRequired: true,
+          rows: [{ slot: 0 }, { slot: 1 }],
+        });
+      });
+      const result = await p.run();
+      expect([visible, syncFailed, blocked]).toEqual([true, true, true]);
+      expect(result).toMatchObject({
+        status: "incomplete",
+        outputFailed: true,
+        failure: { source: "controller", phase: "publication", reason: "checkpoint failure" },
+      });
+      expect(result.failure).not.toHaveProperty("slot");
+      expect(p.saved[0]).toMatchObject({ status: "incomplete", reconciliationRequired: true });
+    } finally {
+      syncing.mockRestore();
+      replace.mockRestore();
+    }
+  });
+
+  it("refuses a pre-aborted reservation without reading or creating", async () => {
+    const p = pair();
+    p.cancel.abort();
+    await expect(p.run()).rejects.toThrow(/admission cancelled/);
+    expect(p.f.read).not.toHaveBeenCalled();
+    expect(p.f.create).not.toHaveBeenCalled();
+    expect(p.bootstrap).not.toHaveBeenCalled();
+  });
+
+  it.each(["abort", "deadline", "canonical", "reservation"])(
+    "bounds admission through %s and ignores late completion",
+    async (mode) => {
+      const p = pair();
+      const entered = gate400();
+      const late = gate400();
+      const block = async () => {
+        entered.release();
+        await late.wait;
+      };
+      const read = present(p.f.read.getMockImplementation());
+      const counts = () => ["SIGINT", "SIGTERM", "SIGHUP"].map((s) => process.listenerCount(s));
+      const before = counts();
+      if (mode === "canonical")
+        p.f.canonical.mockImplementationOnce(async (path) => {
+          await block();
+          return path;
+        });
+      else if (mode === "reservation") p.f.create.mockImplementationOnce(block);
+      else
+        p.f.read.mockImplementationOnce(async (path) => {
+          await block();
+          return read(path);
+        });
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const run = p.run().then(
+        () => "unexpected success",
+        (error: Error) => error.message,
+      );
+      try {
+        await entered.wait;
+        if (mode === "deadline") await vi.advanceTimersByTimeAsync(45 * 60000 + 1);
+        else p.cancel.abort();
+        // Check controller settlement before waiting for asynchronous fixture directory removal.
+        const finished = await Promise.race([
+          p.finished.wait.then(() => true),
+          new Promise<boolean>((resolve) => setImmediate(() => resolve(false))),
+        ]);
+        expect(finished).toBe(true);
+        expect(await run).toMatch(
+          mode === "deadline" ? /admission timeout/ : /admission cancelled/,
+        );
+        expect(counts()).toEqual(before);
+        expect(vi.getTimerCount()).toBe(0);
+        const calls = p.f.read.mock.calls.length;
+        late.release();
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        expect(p.f.read).toHaveBeenCalledTimes(calls);
+        expect(p.f.canonical).toHaveBeenCalledTimes(
+          mode === "reservation" ? 3 : mode === "canonical" ? 1 : 0,
+        );
+        expect(p.f.create).toHaveBeenCalledTimes(mode === "reservation" ? 1 : 0);
+        expect(p.bootstrap).not.toHaveBeenCalled();
+      } finally {
+        late.release();
+        await run;
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it("attributes cancellation while A acknowledges after B closed", async () => {
+    const p = pair();
+    p.first.ack.mockImplementation(async () => {
+      p.cancel.abort();
+      return "closed";
+    });
+    expect(await p.run()).toMatchObject({
+      status: "incomplete",
+      failure: {
+        source: "controller",
+        phase: "cleanup",
+        slot: 0,
+        stage: "stopping",
+        reason: "cancelled",
+      },
+    });
+  });
+
+  it("keeps a worker failure separate from later controller cancellation", async () => {
+    const p = pair();
+    p.second.beforeRow.mockRejectedValueOnce(new Error("private"));
+    p.first.ack.mockImplementation(async () => {
+      p.cancel.abort();
+      return "closed";
+    });
+    expect(await p.run()).toMatchObject({
+      failure: { source: "worker", slot: 1, reason: "worker failure" },
+      controllerEvents: [{ phase: "cleanup", slot: 0, reason: "cancelled" }],
+    });
+  });
+
+  it("locates a measurement deadline when only A is still reading", async () => {
+    const p = pair();
+    const arrived = gate400();
+    const blocked = gate400();
+    p.first.beforeRow.mockImplementation(() => blocked.wait);
+    p.first.close.mockImplementation(() => {
+      blocked.release();
+    });
+    p.checkpoint.mockImplementationOnce(async () => {
+      arrived.release();
+    });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const run = p.run();
+    try {
+      await arrived.wait;
+      await vi.advanceTimersByTimeAsync(45 * 60000 + 1);
+      expect(await run).toMatchObject({
+        status: "incomplete",
+        failure: {
+          source: "controller",
+          phase: "measurement",
+          reason: "measurement timeout",
+          slot: 0,
+          stage: "workers-closed",
+        },
+      });
+    } finally {
+      blocked.release();
       vi.useRealTimers();
     }
   });

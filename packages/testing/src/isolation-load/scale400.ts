@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, createHmac, randomBytes } from "node:crypto";
 import fs from "node:fs";
 import { mkdir, readFile, realpath } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
@@ -444,24 +444,46 @@ function currentBuild() {
   };
 }
 
+// Race each operation separately so a late resolution cannot resume admission.
+async function admissionStep<T>(signal: AbortSignal, start: () => Promise<T>): Promise<T> {
+  signal.throwIfAborted();
+  let abort!: () => void;
+  const interrupted = new Promise<never>((_, reject) => {
+    abort = () => reject(signal.reason);
+    signal.addEventListener("abort", abort, { once: true });
+  });
+  try {
+    const result = await Promise.race([start(), interrupted]);
+    signal.throwIfAborted();
+    return result;
+  } finally {
+    signal.removeEventListener("abort", abort);
+  }
+}
+
 /** Local admission only. Reserve the output atomically after all evidence passes. */
 export async function prepareScale400(
   argv: string[],
   reservation: Scale400Reservation,
   {
     env = process.env,
-    read = readFile,
+    read: source,
     create = mkdir,
     localBuild = currentBuild,
-    canonical = realpath,
+    canonical: resolveDir = realpath,
   }: {
     localBuild?: typeof currentBuild;
     canonical?: (dir: string) => Promise<string>;
     env?: NodeJS.ProcessEnv;
-    read?: Read;
+    read?: (path: string, signal: AbortSignal) => Promise<Buffer>;
     create?: (path: string) => Promise<void>;
   } = {},
+  signal = new AbortController().signal,
 ) {
+  signal.throwIfAborted();
+  const read: Read = (path) =>
+    admissionStep(signal, () => (source ? source(path, signal) : readFile(path, { signal })));
+  const canonical = (dir: string) => admissionStep(signal, () => resolveDir(dir));
   rejectExternalServices(env);
   const args = new Map<string, string>();
   for (let i = 0; i < argv.length; i += 2) {
@@ -530,7 +552,7 @@ export async function prepareScale400(
     const path = relative(await canonical(dirname(file)), destination);
     requireEvidence(path === ".." || path.startsWith(`..${sep}`), "output separation");
   }
-  await create(out);
+  await admissionStep(signal, () => create(out));
   return {
     out,
     hosts,
@@ -850,10 +872,19 @@ interface Slot {
   barriers: string[];
   pending?: Promise<unknown>;
 }
+type ControllerEvent = {
+  source: "controller";
+  phase: "admission" | "bootstrap" | "initialization" | "measurement" | "cleanup" | "publication";
+  slot?: number;
+  stage?: string;
+  reason: string;
+};
+type Failure = ControllerEvent | { source: "worker"; slot: number; stage: string; reason: string };
 export interface Scale400Snapshot {
   rows: Row[];
   stages: { slot: number; stage: string; barriers: string[] }[];
-  failure?: { slot: number; stage: string; reason: string };
+  failure?: Failure;
+  controllerEvents: ControllerEvent[];
 }
 const sequence = [
   ...kinds.flatMap((kind) => [
@@ -890,23 +921,93 @@ function syncDirectory(path: string) {
   }
 }
 
-// Synchronous publication keeps the final cancellation check and rename in one turn.
-function publish(dir: string, record: unknown) {
-  const destination = join(dir, "scale400-diagnostic.json");
+const checkpointFile = "scale400-diagnostic.json";
+const candidateFile = "scale400-candidate.json";
+
+// Neither file alone certifies success. Only the controller can return the independent
+// confirmation after both replacements and their directory syncs have succeeded.
+function publish(dir: string, record: unknown, file = checkpointFile) {
+  const bytes = Buffer.from(`${JSON.stringify(record)}\n`);
   const temp = join(dir, ".scale400.tmp");
   const fd = fs.openSync(temp, "wx", 0o600);
+  let renamed = false;
   try {
     try {
-      fs.writeFileSync(fd, `${JSON.stringify(record)}\n`);
+      fs.writeFileSync(fd, bytes);
       fs.fsyncSync(fd);
     } finally {
       fs.closeSync(fd);
     }
-    fs.renameSync(temp, destination);
+    fs.renameSync(temp, join(dir, file));
+    renamed = true;
     syncDirectory(dir);
+    return bytes;
   } finally {
-    fs.rmSync(temp, { force: true });
+    if (!renamed) fs.rmSync(temp, { force: true });
   }
+}
+
+function commitment(bytes: Buffer, confirmation: string) {
+  return createHmac("sha256", confirmation).update(bytes).digest("hex");
+}
+
+function classifyRows(rows: Row[]) {
+  if (rows.some((r) => r.invalid.length)) return "invalid";
+  if (rows.some((r) => r.shortages.length)) return "insufficient evidence";
+  return rows.some((r) => r.misses.length) ? "observed miss" : "observed within budgets";
+}
+
+function publishable(
+  state: Scale400Snapshot & {
+    size: number;
+    cancelled: boolean;
+    outputFailed: boolean;
+    cleanup: CleanupState[];
+  },
+) {
+  return (
+    !state.failure &&
+    !state.cancelled &&
+    !state.outputFailed &&
+    (state.size === 2 || state.size === 3) &&
+    state.rows.length === state.size &&
+    state.rows.every((r, i) => r.slot === i) &&
+    state.cleanup.length === state.size &&
+    state.cleanup.every((c, i) => c.slot === i && c.acknowledged && c.released && !c.errors.length)
+  );
+}
+
+/** Supply only the confirmation retained independently by the reservation owner. */
+export async function readScale400(dir: string, confirmation?: string) {
+  const bytes = await readFile(join(dir, checkpointFile));
+  const record = JSON.parse(bytes.toString("utf8")) as Omit<
+    Awaited<ReturnType<typeof measureScale400>>,
+    "confirmation"
+  >;
+  requireEvidence(
+    record.kind === "scale400-diagnostic" &&
+      record.status === "incomplete" &&
+      record.reconciliationRequired === true &&
+      record.classification === "incomplete",
+    "checkpoint",
+  );
+  if (!confirmation || !digest(confirmation) || !publishable(record)) return record;
+  try {
+    const candidate = JSON.parse(await readFile(join(dir, candidateFile), "utf8"));
+    if (
+      candidate.kind !== "scale400-candidate" ||
+      candidate.commitment !== commitment(bytes, confirmation)
+    )
+      return record;
+  } catch {
+    return record;
+  }
+  return {
+    ...record,
+    status: "complete",
+    reconciliationRequired: false,
+    classification: classifyRows(record.rows),
+  };
 }
 
 function bounded<T>(operation: Promise<T>, ms: number): Promise<T> {
@@ -942,7 +1043,7 @@ function release(peer: Peer, state: CleanupState) {
 async function closeSlots(
   slots: Slot[],
   cleanup: CleanupState[],
-  progress: (state: CleanupState) => void,
+  progress: (state: CleanupState, stopping?: boolean) => void,
 ) {
   const deadline = performance.now() + 300000;
   const remaining = () => Math.max(0, deadline - performance.now());
@@ -973,7 +1074,7 @@ async function closeSlots(
         continue;
       }
       slot.stage = "stopping";
-      progress(state);
+      progress(state, true);
       if (!remaining()) throw new Error("Shutdown deadline");
       await bounded(slot.peer.write({ task: "stop" }), Math.min(30000, remaining()));
       if (!remaining()) throw new Error("Shutdown deadline");
@@ -1009,21 +1110,49 @@ export async function measureScale400(
 ) {
   const slots: Slot[] = [];
   const rows = new Map<number, Row>();
-  let failure: Scale400Snapshot["failure"];
+  let failure: Failure | undefined;
+  const controllerEvents: ControllerEvent[] = [];
+  const admission = new AbortController();
+  let phase: ControllerEvent["phase"] = "admission";
   let stopping = false;
   let sealed = false;
-  let index = 0;
+  let activeSlot: number | undefined;
   let interrupt!: () => void;
   const interrupted = new Promise<void>((resolve) => {
     interrupt = resolve;
   });
-  const latch = (slot: number, reason: string) => {
-    failure ??= { slot, stage: slots[slot]?.stage ?? "bootstrap", reason };
+  const latch = (event: Failure) => {
+    failure ??= event;
+    if (event.source === "controller") controllerEvents.push(event);
     stopping = true;
     interrupt();
   };
+  const controllerFailure = (reason: string, slot?: number) => {
+    latch({
+      source: "controller",
+      phase,
+      reason,
+      ...(slot !== undefined && { slot, stage: slots[slot]?.stage ?? "bootstrap" }),
+    });
+  };
+  const interruptRun = (reason: string) => {
+    const pending = slots.filter((slot) => slot.pending);
+    const slot =
+      phase === "measurement" ? (pending.length === 1 ? pending[0]?.index : undefined) : activeSlot;
+    controllerFailure(reason, slot);
+    if (phase === "admission")
+      admission.abort(
+        new Error(
+          `Scale400 admission ${reason === "cancelled" ? "cancelled" : "timeout"}. Reconcile any pending reservation.`,
+        ),
+      );
+  };
+  const workerFailure = (slot: number, reason: string) => {
+    latch({ source: "worker", slot, stage: slots[slot]?.stage ?? "bootstrap", reason });
+  };
   const fail = (slot: number, reason: string): never => {
-    latch(slot, reason);
+    if (reason === "checkpoint failure") controllerFailure(reason, slot);
+    else workerFailure(slot, reason);
     throw new Error("Incomplete scale400 measurement");
   };
   const active = () => {
@@ -1032,15 +1161,16 @@ export async function measureScale400(
   let cancelled = false;
   const cancel = () => {
     cancelled = true;
-    latch(index, "cancelled");
+    interruptRun("cancelled");
   };
   const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
   for (const name of signals) process.on(name, cancel);
   signal?.addEventListener("abort", cancel);
   if (signal?.aborted) cancel();
-  const timer = setTimeout(() => latch(index, "measurement timeout"), 45 * 60_000);
+  const timer = setTimeout(() => interruptRun("measurement timeout"), 45 * 60_000);
   try {
-    const plan = await prepareScale400(argv, reservation, options);
+    const plan = await prepareScale400(argv, reservation, options, admission.signal);
+    phase = "bootstrap";
     const size = plan.hosts.length;
     const cleanup = plan.hosts.map((_, i) => cleanupState(i));
     const snapshot = (): Scale400Snapshot => ({
@@ -1051,26 +1181,14 @@ export async function measureScale400(
         barriers: [...barriers],
       })),
       ...(failure && { failure }),
+      controllerEvents: [...controllerEvents],
     });
     let outputFailed = false;
     const record = (final = false) => {
       const state = snapshot();
       const uncertain =
-        !final ||
-        !!failure ||
-        cancelled ||
-        outputFailed ||
-        rows.size !== size ||
-        cleanup.some((c) => !c.acknowledged || !c.released || c.errors.length);
-      const classification = uncertain
-        ? "incomplete"
-        : state.rows.some((r) => r.invalid.length)
-          ? "invalid"
-          : state.rows.some((r) => r.shortages.length)
-            ? "insufficient evidence"
-            : state.rows.some((r) => r.misses.length)
-              ? "observed miss"
-              : "observed within budgets";
+        !final || !publishable({ ...state, size, cancelled, outputFailed, cleanup });
+      const classification = uncertain ? "incomplete" : classifyRows(state.rows);
       return {
         kind: "scale400-diagnostic",
         size,
@@ -1151,7 +1269,8 @@ export async function measureScale400(
           slot.pending = read();
           try {
             return await slot.pending;
-          } catch {
+          } catch (error) {
+            if (stopping) throw error;
             return fail(slot.index, "worker failure");
           } finally {
             delete slot.pending;
@@ -1160,8 +1279,9 @@ export async function measureScale400(
       } as Peer;
     };
     const execute = async () => {
-      for (const host of plan.hosts) {
+      for (const [index, host] of plan.hosts.entries()) {
         active();
+        activeSlot = index;
         const peer = await remoteAgent(host.alias, index === 0);
         if (slots.some((slot) => slot.peer === peer)) fail(index, "duplicate transport");
         if (stopping) {
@@ -1171,12 +1291,13 @@ export async function measureScale400(
         }
         slots.push({ index, peer, stage: "bootstrap", barriers: [] });
         save(index);
-        index++;
       }
+      phase = "initialization";
       let ticket: ServiceTicket | undefined;
       for (const slot of slots) {
         active();
-        index = slot.index;
+        const index = slot.index;
+        activeSlot = index;
         slot.stage = "init";
         await send(slot.peer, {
           index,
@@ -1208,6 +1329,8 @@ export async function measureScale400(
         save(index);
       }
       active();
+      phase = "measurement";
+      activeSlot = undefined;
       await measureTogether(slots.map(observe), {
         task: "ramp",
         members: 400,
@@ -1217,11 +1340,13 @@ export async function measureScale400(
     let closing: Promise<void> | undefined;
     const shutdown = () => {
       stopping = true;
-      closing ??= closeSlots(slots, cleanup, (state) => {
+      closing ??= closeSlots(slots, cleanup, (state, stoppingSlot) => {
+        activeSlot = stoppingSlot ? state.slot : undefined;
         try {
           publish(plan.out, record());
         } catch {
           outputFailed = true;
+          controllerFailure("cleanup checkpoint failed", state.slot);
           state.errors.push("cleanup checkpoint failed");
         }
       });
@@ -1230,26 +1355,42 @@ export async function measureScale400(
     try {
       await Promise.race([execute(), interrupted]);
     } catch {
-      latch(index, "worker failure");
+      if (!failure) {
+        if (activeSlot !== undefined) workerFailure(activeSlot, "worker failure");
+        else controllerFailure("measurement failure");
+      }
     } finally {
       clearTimeout(timer);
+      phase = "cleanup";
+      activeSlot = undefined;
       await shutdown();
       sealed = true;
     }
-    const result = record(true);
+    phase = "publication";
+    let durable = false;
     try {
-      publish(plan.out, result);
-      return result;
+      const bytes = publish(plan.out, record());
+      durable = true;
+      const result = record(true);
+      if (result.status !== "complete") return { ...result, confirmation: undefined };
+      const confirmation = randomBytes(32).toString("hex");
+      publish(
+        plan.out,
+        { kind: "scale400-candidate", commitment: commitment(bytes, confirmation) },
+        candidateFile,
+      );
+      if (cancelled) return { ...record(), confirmation: undefined };
+      return { ...result, confirmation };
     } catch {
       outputFailed = true;
-      latch(index, "checkpoint failure");
+      controllerFailure("checkpoint failure");
       const incomplete = record();
       try {
         publish(plan.out, incomplete);
       } catch {
-        throw new Error("Scale400 checkpoint failed; reconcile independently");
+        if (!durable) throw new Error("Scale400 checkpoint failed; reconcile independently");
       }
-      return incomplete;
+      return { ...incomplete, confirmation: undefined };
     }
   } finally {
     clearTimeout(timer);

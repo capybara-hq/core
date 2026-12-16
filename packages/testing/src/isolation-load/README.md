@@ -382,13 +382,31 @@ minutes for the single-host 400 control with both fairness probes. Each separate
 size takes 13 scheduled minutes for control then isolated, plus preparation, drain,
 export and cleanup. The two sizes offer 16/24 and 24/36 steady/burst streams respectively.
 
-Read `scale400-diagnostic.json` in the fresh directory. A complete record describes the
-observation only. Inspect its classification and each slot's evidence. A local transport
-close or measured frame cannot confirm remote cleanup. Require a `closed` acknowledgement
+### Confirming a diagnostic observation
+
+`scale400-diagnostic.json` always remains an incomplete checkpoint, even on success.
+`scale400-candidate.json` contains only a commitment to its exact bytes. After all rows
+and acknowledged releases, the controller syncs each file, renames it and syncs the
+directory. The commit point is the successful return of `measureScale400` with a fresh
+`confirmation` after the last directory sync. Keep that value independently with the
+reservation, outside the output directory. Never log it or serialize the entire return
+value. Retain the files byte for byte.
+
+Use `readScale400(out, confirmation)` with the confirmation from that invocation.
+It verifies the commitment and collection and cleanup requirements before deriving
+the classification. A missing or mismatched confirmation, a lost candidate, or a
+controller failure after a visible rename leaves the observation unconfirmed.
+If reading fails or the result is incomplete, retain the evidence for reconciliation.
+A complete result can still classify the measurements as invalid.
+
+Cancellation and the 45-minute deadline cover asynchronous admission as well as the
+measurement. A directory creation already issued may finish late. Treat an interrupted
+reservation as uncertain even if no checkpoint exists. A local transport close or
+measured frame cannot confirm remote cleanup. Require a `closed` acknowledgement
 from each worker, with A stopped last. After cancellation, timeout, interrupted output,
-missing acknowledgement or abrupt loss, retain the last incomplete checkpoint and
-independently reconcile workers, tunnels, listeners, services, storage and temporary
-directories before reuse or escalation. Never retry automatically.
+missing acknowledgement or abrupt loss, independently reconcile the reservation,
+workers, tunnels, listeners, services, storage and temporary directories before reuse
+or escalation. Never retry automatically.
 
 ## Capacity ramp
 
