@@ -987,7 +987,7 @@ async function checkPair(
 // Both nested stack stop loops swallow rejected releases. Observe the owned handles
 // before those loops run, independently of the subsequent disappearance checks.
 async function stopObservedStack(stack: IsolationStack, postgres: TestContainer | undefined) {
-  const networks = stack.proxy.getNetworkNames();
+  let networks: readonly string[] = [];
   const socket = stack.isolation.postgresSocket;
   const socketDir = socket && dirname(socket);
   const failures: unknown[] = [];
@@ -1004,6 +1004,7 @@ async function stopObservedStack(stack: IsolationStack, postgres: TestContainer 
 
   const restore: (() => void)[] = [];
   try {
+    networks = stack.proxy.getNetworkNames();
     for (const [label, container] of [
       ["guard", stack.guard],
       ["proxy", stack.proxy],
