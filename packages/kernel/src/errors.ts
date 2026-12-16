@@ -63,15 +63,7 @@ export const ERROR_CODES = {
   "org.last_owner": 409,
   "org.owner_required": 403,
   "org.sandbox_egress_not_allowed": 400,
-  /**
-   * The org allowed running outside the sandbox (`outsideSandbox: allowed`) where the platform
-   * turned it off, or widened it through an API token or the Platform tool.
-   */
-  "org.outside_sandbox_not_allowed": 400,
-  /**
-   * The org's device network default or ceiling is above the platform's ceiling, or was opened
-   * through an API token or the Platform tool.
-   */
+  /** An organization policy change would widen access without interactive authorization. */
   "org.network_not_allowed": 400,
   "org.security_ceiling_not_allowed": 400,
   "org.security_widening_not_allowed": 403,
@@ -97,12 +89,7 @@ export const ERROR_CODES = {
   "org_settings.nav_primary_limit": 400,
   /** A deployment setting set in the startup config (file, Nacos or env): read-only in the admin console. */
   "deployment.setting_readonly": 409,
-  /** Allowing outside-sandbox runs platform-wide through an API token or the Platform tool (only off). */
-  "deployment.outside_sandbox_not_allowed": 400,
-  /**
-   * The platform's network default above its ceiling, or a default or ceiling opened through an API
-   * token or the Platform tool.
-   */
+  /** Only an interactive super admin may widen platform public access. */
   "deployment.network_not_allowed": 400,
   "deployment.security_widen_not_allowed": 400,
   /** Allowing external sharing at the platform level through an API token or the Platform tool. */

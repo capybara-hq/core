@@ -125,6 +125,19 @@ describe("the Full access consent reach", () => {
     hostCeiling: { kind: "any", excluded: [] },
     ...over,
   });
+  it.each([
+    ["workspace", false],
+    ["paths", false],
+    ["machine", true],
+  ] as const)(
+    "compares an omitted current reach with historical %s consent",
+    (projectReach, expected) => {
+      const current = reach();
+      expect(current).not.toHaveProperty("projectReach");
+      expect(reachWithin(current, reach({ projectReach }))).toBe(expected);
+    },
+  );
+
   it("a narrowing stays within the consent; a widening of any dimension does not", () => {
     const wide = reach();
     for (const narrow of [

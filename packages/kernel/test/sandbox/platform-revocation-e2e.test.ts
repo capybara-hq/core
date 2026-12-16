@@ -119,6 +119,7 @@ beforeEach(async () => {
 
 /** An instance provider supports both open and allowlisted egress. */
 async function fullAccessFixture() {
+  await platformNetwork("open");
   const provider = managedOutputProvider();
   provider.impl = {
     ...provider.impl,
@@ -149,11 +150,12 @@ async function fullAccessFixture() {
   return { ...f, intent, taskOf };
 }
 
-/** The super admin narrows the platform's network ceiling to the allowlist (the real writer). */
-const platformNetworkNarrowed = () =>
-  asPlatform("Set the platform network ceiling", () =>
-    k.app.get(SettingsService).update({ devicesNetwork: { ceiling: "allowlist" } }, admin.id),
+const registryHosts = ["registry.npmjs.org"];
+const platformNetwork = (mode: "open" | "allowlist", hosts = registryHosts) =>
+  asPlatform("Set the platform public network policy", () =>
+    k.app.get(SettingsService).update({ devicesNetwork: { mode, hosts } }, admin.id),
   );
+const platformNetworkNarrowed = () => platformNetwork("allowlist");
 
 const revokeJobId = (operationId: string, suffix = "") =>
   `sandbox-operation-revoke-${operationId}${suffix}`;
@@ -288,29 +290,16 @@ it.each(["beforeStart", "afterStart"] as const)(
 
 it("a network narrowing revokes only open-network work: an allowlist sibling keeps its grant and keeps running", async () => {
   const f = await fullAccessFixture();
-  const openTask = await f.launchAnother();
-  // the device's network on the allowlist from here on (setup only: the next task's admission
-  // reads it; the device network writer is covered elsewhere)
-  await f.db
-    .updateTable("devices")
-    .set({ network_mode: "allowlist", network_hosts: JSON.stringify(["registry.npmjs.org"]) })
-    .where("id", "=", f.deviceId)
-    .execute();
-  // the instance already runs at the limits that network gives (no recreation on launch)
-  const limits = await withOrgScope(f.orgId, () =>
-    k.app.get(SandboxService).deviceLimits({ orgId: f.orgId, deviceId: f.deviceId }),
-  );
-  await f.db
-    .updateTable("device_instances")
-    .set({ instance_limits: JSON.stringify({ mode: limits.mode, network: limits.network }) })
-    .where("device_id", "=", f.deviceId)
-    .execute();
+  // Admit the narrow sibling first. The later widening must not rewrite its recorded scope.
+  await platformNetworkNarrowed();
   const allowlistTask = await f.launchAnother();
+  await platformNetwork("open");
+  const openTask = await f.launchAnother();
   const opOf = async (id: string) => (await f.taskOf(id)).operation_id as string;
   const open = await f.intent(await opOf(openTask)),
     allowed = await f.intent(await opOf(allowlistTask));
   expect(open.rules.publicNetwork).toBe("open");
-  expect(allowed.rules.publicNetwork).toMatchObject({ allowlist: expect.any(Array) });
+  expect(allowed.rules.publicNetwork).toEqual({ allowlist: registryHosts });
   await platformNetworkNarrowed();
   expect((await f.intent(await opOf(openTask))).state).toBe("revoked");
   expect((await f.intent(await opOf(allowlistTask))).state).toBe("background-running");
@@ -343,7 +332,7 @@ it("a narrowed ceiling applies before the dispatch commit", async () => {
       .where("device_id", "=", f.deviceId)
       .where("tag", "=", e.ref.tag)
       .executeTakeFirstOrThrow();
-    expect(r.rules.publicNetwork).not.toBe("open");
+    expect(r.rules.publicNetwork).toEqual({ allowlist: registryHosts });
   }
 });
 
