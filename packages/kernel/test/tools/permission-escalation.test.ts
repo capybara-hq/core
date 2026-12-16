@@ -578,25 +578,35 @@ it("Full access: a sub-agent's escalation the review model allows is its grant",
 it.each(["request-approval", "approve-for-me"] as const)(
   "%s: an empty org public allowlist leaves the owner's approval path intact",
   async (profile) => {
-    const f = await escalated(profile);
-    await withOrgScope(f.orgId, () =>
-      k.app.get(OrgSettingsService).update(f.orgId, { deviceNetwork: { hosts: [] } }, f.accountId),
-    );
-    if (profile === "request-approval") {
-      expect((await f.step()).kind).toBe("suspended");
-      expect(f.effects()).toBe(0);
-      expect(await commandForCall(f.orgId, f)).toMatchObject({
-        status: "pending",
-        requestedFor: f.accountId,
-        scopes: ["once"],
-      });
-    } else {
-      const review = reviewAllows();
-      await f.step();
-      expect(review).toHaveBeenCalled();
-      expect(f.effects()).toBe(1);
-      expect(f.scopes[0]?.outsideSandbox).toBe(true);
-      expect(await commandForCall(f.orgId, f)).toBeNull();
+    await platformNetwork("open");
+    try {
+      const f = await escalated(profile);
+      const service = k.app.get(OrgSettingsService);
+      const network = () =>
+        withOrgScope(f.orgId, async () => (await service.view(f.orgId, null)).effectiveNetwork);
+      expect(await network()).toEqual({ mode: "open", hosts: [] });
+      await withOrgScope(f.orgId, () =>
+        service.update(f.orgId, { deviceNetwork: { hosts: [] } }, f.accountId),
+      );
+      expect(await network()).toEqual({ mode: "allowlist", hosts: [] });
+      if (profile === "request-approval") {
+        expect((await f.step()).kind).toBe("suspended");
+        expect(f.effects()).toBe(0);
+        expect(await commandForCall(f.orgId, f)).toMatchObject({
+          status: "pending",
+          requestedFor: f.accountId,
+          scopes: ["once"],
+        });
+      } else {
+        const review = reviewAllows();
+        await f.step();
+        expect(review).toHaveBeenCalled();
+        expect(f.effects()).toBe(1);
+        expect(f.scopes[0]?.outsideSandbox).toBe(true);
+        expect(await commandForCall(f.orgId, f)).toBeNull();
+      }
+    } finally {
+      await platformNetwork("allowlist");
     }
   },
 );
