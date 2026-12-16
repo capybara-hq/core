@@ -8,7 +8,7 @@ import { deviceExecTag } from "@capybara-hq/plugin-sdk";
 import { DEVICE_DIAL_IN_PROTOCOL } from "@capybara-hq/plugin-sdk/device-protocol";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { sql } from "kysely";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { ConversationDevices, NO_DEVICE } from "../../src/devices/conversation-devices.js";
@@ -18,9 +18,15 @@ import { DeviceSettingsPush } from "../../src/dial-in/device-settings.js";
 import { DialInMachines } from "../../src/dial-in/machines.js";
 import { ApiError } from "../../src/errors.js";
 import { ExtensionDisplayNames } from "../../src/extensions/display-name.js";
-import { withOrgScope } from "../../src/infra/database/org-scope.js";
+import { SettingsService } from "../../src/identity/settings.js";
+import { KernelDb } from "../../src/infra/database/kernel-db.js";
+import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
+import * as orgSettings from "../../src/orgs/settings.service.js";
+import * as deviceSettings from "../../src/sandbox/device-sandbox-settings.js";
 import { deviceDestroyJobId } from "../../src/sandbox/jobs.js";
+import { PermissionConfigPublication } from "../../src/sandbox/permission-config-publication.js";
+import { PermissionFacts } from "../../src/sandbox/permission-facts.js";
 import { DeviceProviders } from "../../src/sandbox/providers.js";
 import { SandboxService } from "../../src/sandbox/sandbox.service.js";
 import type { SandboxUseContext } from "../../src/sandbox/use-context.js";
@@ -65,6 +71,11 @@ let rootB: string;
 let sandbox: SandboxService;
 let ownerId: string;
 let owner: Req;
+let adminId: string;
+const platformMode = (mode: "open" | "allowlist") =>
+  asPlatform("change device test policy", () =>
+    k.app.get(SettingsService).update({ devicesNetwork: { mode, hosts: [] } }, adminId),
+  );
 let orgId: string;
 
 beforeAll(async () => {
@@ -81,11 +92,20 @@ beforeAll(async () => {
         roles: ["api", "worker", "gateway"],
         extensions: [fixture("device-fake"), fixture("device-fake-b"), fixture("fake-dial-in")],
         extensionConfig: { "device-fake": { root }, "device-fake-b": { root: rootB } },
-        devices: { maxPersonal: MAX, network: { mode: "open" } },
+        devices: { maxPersonal: MAX },
       },
     ),
   );
   sandbox = k.app.get(SandboxService);
+  adminId = (
+    await accountsFor(db).createLocal({
+      login: "network-admin",
+      password: PW,
+      displayName: "Network admin",
+      superAdmin: true,
+    })
+  ).id;
+  await platformMode("open");
   ownerId = (await accountsFor(db).createLocal({ login: "owner", password: PW, displayName: "O" }))
     .id;
   owner = await session(k, "owner");
@@ -1085,6 +1105,225 @@ describe("read-only device network", () => {
       ).permission_profile;
     return { conversationId, intent, stateOf, profile };
   }
+
+  it("does not combine an old open platform with a new following org during a device read", async () => {
+    const me = await member();
+    const device = await create(me.req, "Split");
+    await setOrgNetwork({ hosts: [] });
+    const get = () =>
+      withOrgScope(orgId, () => k.app.get(DevicesService).get(orgId, me.id, device.id));
+    const closed = { network: "allowlist", hosts: [] };
+    expect((await get()).sandbox).toMatchObject(closed);
+    let observed!: () => void, release!: () => void;
+    const platformRead = new Promise<void>((resolve) => {
+      observed = resolve;
+    });
+    const resume = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const platform = deviceSettings.readDeviceSandboxSettings;
+    const org = orgSettings.readStoredOrgSettings;
+    const before = vi
+      .spyOn(deviceSettings, "readDeviceSandboxSettings")
+      .mockImplementationOnce(async (...args) => {
+        const value = await platform(...args);
+        observed();
+        return value;
+      });
+    const after = vi
+      .spyOn(orgSettings, "readStoredOrgSettings")
+      .mockImplementationOnce(async (...args) => {
+        await resume;
+        return org(...args);
+      });
+    const pending = get();
+    try {
+      await Promise.race([
+        platformRead,
+        pending.then(() => {
+          throw new Error("missed the platform barrier");
+        }),
+      ]);
+      await platformMode("allowlist");
+      await setOrgNetwork(null);
+      release();
+      const view = await pending;
+      expect(view.sandbox).toMatchObject(closed);
+      expect(view.limits?.network).toEqual({ kind: "allowlist", hosts: [] });
+      expect((await get()).sandbox).toMatchObject(closed);
+    } finally {
+      release();
+      await Promise.allSettled([pending]);
+      before.mockRestore();
+      after.mockRestore();
+      await setOrgNetwork(null);
+      await platformMode("open");
+    }
+  });
+
+  it("keeps instance status and installed evidence on one generation during list reads", async () => {
+    const me = await member();
+    const device = await create(me.req, "Generation");
+    await list(me.req);
+    await withOrgScope(orgId, async () =>
+      sandbox.ensureRunning(await useOf(me.id, device.id), ctl()),
+    );
+    const facts = k.app.get(PermissionFacts);
+    const read = facts.deviceSandboxFacts.bind(facts);
+    let changed = false;
+    const spy = vi.spyOn(facts, "deviceSandboxFacts").mockImplementation(async (org, id) => {
+      if (id === device.id && !changed) {
+        changed = true;
+        await db
+          .updateTable("device_instances")
+          .set((eb) => ({
+            status: "suspended",
+            generation: eb("generation", "+", 1),
+            instance_limits: null,
+          }))
+          .where("device_id", "=", id)
+          .where("org_id", "=", org)
+          .where("status", "=", "running")
+          .returning("generation")
+          .executeTakeFirstOrThrow();
+      }
+      return read(org, id);
+    });
+    try {
+      const view = (await list(me.req)).items.find((r) => r.id === device.id);
+      expect(changed).toBe(true);
+      expect(view).toMatchObject({
+        instance: { status: "running" },
+        sandbox: { appliedNetwork: { mode: "open", hosts: [] }, pendingNextUse: false },
+      });
+      expect((await list(me.req)).items.find((r) => r.id === device.id)).toMatchObject({
+        instance: { status: "suspended" },
+        sandbox: { appliedNetwork: null, pendingNextUse: true },
+      });
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it.each(["create", "rename", "update", "list", "ensureDefault"] as const)(
+    "stale publication prevents %s with zero device or audit effects",
+    async (operation) => {
+      const me = await member();
+      const svc = k.app.get(DevicesService);
+      const id = (await create(me.req, "Original")).id;
+      const snapshot = () =>
+        Promise.all([
+          db
+            .selectFrom("devices")
+            .selectAll()
+            .where("org_id", "=", orgId)
+            .where("owner_account_id", "=", me.id)
+            .orderBy("id")
+            .execute(),
+          db
+            .selectFrom("audit_events")
+            .selectAll()
+            .where("actor_account_id", "=", me.id)
+            .where("action", "like", "device.%")
+            .orderBy("id")
+            .execute(),
+        ]);
+      const before = await snapshot();
+      expect(before[0].some((row) => row.is_default)).toBe(false);
+      const { fingerprint } = await db
+        .selectFrom("permission_config_publication")
+        .select("fingerprint")
+        .where("id", "=", "platform")
+        .executeTakeFirstOrThrow();
+      const set = (hash: string) =>
+        db
+          .updateTable("permission_config_publication")
+          .set({ fingerprint: hash })
+          .where("id", "=", "platform")
+          .execute();
+      await set("0".repeat(64));
+      try {
+        const run = async () => {
+          switch (operation) {
+            case "create":
+              return svc.create(orgId, me.id, { name: "Uncommitted" });
+            case "rename":
+              return svc.rename(orgId, me.id, id, "Uncommitted");
+            case "update":
+              return svc.update(orgId, me.id, id, { name: "Uncommitted" });
+            case "list":
+              return svc.list(orgId, me.id);
+            case "ensureDefault":
+              return svc.ensureDefault(orgId, me.id);
+          }
+        };
+        await expect(withOrgScope(orgId, run)).rejects.toThrow(/current permission configuration/);
+        expect(await snapshot()).toEqual(before);
+      } finally {
+        await set(fingerprint);
+      }
+    },
+  );
+
+  it("rolls back keepAwake, rename, audit and push when publication fails at readback", async () => {
+    const me = await member();
+    await setEnabled("fake-dial-in", true);
+    try {
+      const svc = k.app.get(DevicesService);
+      const { id } = await withOrgScope(orgId, () =>
+        svc.createDialIn(orgId, me.id, "fake-dial-in", "Before"),
+      );
+      const snapshot = () =>
+        Promise.all([
+          db.selectFrom("devices").selectAll().where("id", "=", id).executeTakeFirstOrThrow(),
+          db
+            .selectFrom("audit_events")
+            .selectAll()
+            .where("target", "=", id)
+            .orderBy("id")
+            .execute(),
+        ]);
+      const before = await snapshot();
+      const pub = k.app.get(PermissionConfigPublication);
+      const check = pub.assertCurrent.bind(pub);
+      const push = vi.spyOn(k.app.get(DeviceSettingsPush), "send").mockResolvedValue(false);
+      const spy = vi.spyOn(pub, "assertCurrent").mockImplementation(async () => {
+        await check();
+        const tx = k.app.get(KernelDb);
+        const row = await tx
+          .selectFrom("devices")
+          .select(["name", "keep_awake"])
+          .where("id", "=", id)
+          .executeTakeFirstOrThrow();
+        if (row.name === "After") {
+          expect(row.keep_awake).toBe("connected");
+          expect(
+            await tx
+              .selectFrom("audit_events")
+              .select("id")
+              .where("target", "=", id)
+              .where("action", "=", "device.renamed")
+              .execute(),
+          ).toHaveLength(1);
+          throw new Error("publication changed at readback");
+        }
+      });
+      try {
+        await expect(
+          withOrgScope(orgId, () =>
+            svc.update(orgId, me.id, id, { name: "After", keepAwake: "connected" }),
+          ),
+        ).rejects.toThrow("publication changed at readback");
+        expect(await snapshot()).toEqual(before);
+        expect(push).not.toHaveBeenCalled();
+      } finally {
+        spy.mockRestore();
+        push.mockRestore();
+      }
+    } finally {
+      await setEnabled("fake-dial-in", false);
+    }
+  });
 
   it("isolates missing and unbound providers without hiding other devices", async () => {
     const me = await member();
