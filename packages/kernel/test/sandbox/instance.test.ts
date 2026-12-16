@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { isInstance } from "../../src/sandbox/sandbox.service.js";
+import { isInstance, SandboxService } from "../../src/sandbox/sandbox.service.js";
 
 /** Rebuild detection compares handles independent of key order (final review m9). */
 describe("isInstance", () => {
@@ -77,7 +77,6 @@ describe("public network publication", () => {
 });
 
 import { DeviceServices } from "../../src/sandbox/device-services.js";
-import type { SandboxService } from "../../src/sandbox/sandbox.service.js";
 
 it("withholds a stream when authority changes while confirming a running service", async () => {
   const signal = new AbortController().signal;
@@ -156,3 +155,120 @@ it.each([null, false, {}, { mode: "sandbox", network: { kind: "allowlist", hosts
     expect(networkGeneration({ instance_limits: raw, generation: 1 })).toBeUndefined();
   },
 );
+
+import {
+  currentStore,
+  TransactionHost,
+  withTransactionFence,
+  withTransactionFencePrelude,
+} from "../../src/infra/database/transaction-host.js";
+import { PermissionAuthorityLock } from "../../src/sandbox/permission-authority-lock.js";
+
+describe("instance network authority order", () => {
+  function fixture() {
+    const order: string[] = [];
+    const pool = { transaction: () => ({ execute: (fn: (trx: object) => unknown) => fn({}) }) };
+    const txHost = new TransactionHost(pool as never, {} as never);
+    const query = {
+      select: () => query,
+      where: () => query,
+      executeTakeFirst: async () => ({ org_id: "org" }),
+    };
+    const db = { selectFrom: () => query };
+    const shared = async (key: string) => {
+      order.push(key);
+    };
+    const networkLock = new PermissionAuthorityLock(db as never, txHost, { shared } as never);
+    const subject = { orgId: "org", deviceId: "device" };
+    const vector = { platform: 1, org: 2 };
+    const publication = {
+      txHost,
+      assertCurrent: async () => {
+        networkLock.assertHeld("device", subject.deviceId);
+        order.push("publication");
+      },
+    };
+    const service: SandboxService = Object.assign(Object.create(SandboxService.prototype), {
+      networkLock,
+      publication,
+      networkEpochs: { readLocked: async () => ({ ...vector }) },
+    });
+    const row = { org_id: subject.orgId, device_id: subject.deviceId, generation: 1 } as never;
+    const provider = { impl: { declarations: { owner: false } } } as never;
+    const snapshot = () => service["lifecycleFence"](row, provider);
+    const read = () => service["withNetworkAuthority"](subject, async (v) => v);
+    const renew = vi.fn(async () => true);
+    const lease = { renew, signal: new AbortController().signal } as never;
+    const run = <T>(fn: () => Promise<T>) =>
+      withTransactionFence(async ({ shared, prelude }) => {
+        expect(shared).toBe(false);
+        order.push("org");
+        await prelude?.();
+        order.push("conversation");
+      }, fn);
+    return {
+      order,
+      txHost,
+      run,
+      snapshot,
+      read,
+      vector,
+      renew,
+      write: (fence: Awaited<ReturnType<typeof snapshot>>) =>
+        service["networkWrite"](row, lease, fence, {}),
+    };
+  }
+
+  const locks = [
+    "permission-authority-platform-platform",
+    "permission-authority-org-org",
+    "permission-authority-device-device",
+  ];
+  const ordered = ["org", ...locks, "conversation", "publication"];
+
+  it("orders the snapshot and each leased publication in separate run admissions", async () => {
+    const f = fixture();
+    await f.run(async () => {
+      const fence = await f.snapshot();
+      expect(f.order).toEqual(ordered);
+      f.vector.org++;
+      await expect(f.write(fence)).rejects.toMatchObject({ reason: "generation" });
+      expect(f.order).toEqual([...ordered, ...ordered]);
+      expect(fence.gen).toBe(1);
+      f.renew.mockResolvedValueOnce(false);
+      await expect(f.write(fence)).rejects.toMatchObject({ reason: "lock" });
+      expect(f.order).toEqual([...ordered, ...ordered]);
+    });
+  });
+
+  it("retains an earlier prelude and never reads publication after execution is revoked", async () => {
+    const f = fixture();
+    await f.run(() =>
+      withTransactionFencePrelude(async () => {
+        f.order.push("membership");
+      }, f.read),
+    );
+    expect(f.order).toEqual(["org", "membership", ...locks, "conversation", "publication"]);
+    f.order.length = 0;
+    await expect(
+      withTransactionFence(async ({ prelude }) => {
+        await prelude?.();
+        throw Error("revoked");
+      }, f.read),
+    ).rejects.toThrow("revoked");
+    expect(f.order).toEqual(locks);
+  });
+
+  it("locks an unfenced job but refuses a live caller transaction before taking locks", async () => {
+    const f = fixture();
+    await expect(f.read()).resolves.toEqual(f.vector);
+    expect(f.order).toEqual([...locks, "publication"]);
+    f.order.length = 0;
+    await f.txHost.run(async () => {
+      const outer = currentStore();
+      await expect(f.snapshot()).rejects.toThrow("before opening a transaction");
+      expect(currentStore()).toBe(outer);
+      expect(f.order).toEqual([]);
+    });
+  });
+});

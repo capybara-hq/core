@@ -313,3 +313,157 @@ it("keeps a Browser refusal's exact private destination and rejects forged addre
     browserDestination({ layer: "address", class: "private", host: "internal.test" }),
   ).toBeUndefined();
 });
+
+import type { DeviceProvider, DeviceProviderDeclarations } from "@capybara-hq/plugin-sdk";
+import type { KernelConfig } from "../../src/config/schema.js";
+import type { KernelDb } from "../../src/infra/database/kernel-db.js";
+import { PermissionFacts } from "../../src/sandbox/permission-facts.js";
+
+const instance = { ...owner, owner: false, outsideSandbox: false, egressAllowlist: true };
+
+function permissionReader(
+  declarations: DeviceProviderDeclarations | undefined,
+  platform: unknown,
+  org: unknown,
+  configured: KernelConfig["devices"]["network"] = {},
+) {
+  const selectFrom = (table: string) => {
+    const query = {
+      select(fields: string | string[]) {
+        if (table === "devices") {
+          for (const field of [fields].flat())
+            if (!["provider", "report", "mode", "owner_account_id"].includes(field))
+              throw new Error("Device permission read requires a retired column");
+        }
+        return query;
+      },
+      where: () => query,
+      innerJoin: () => query,
+      executeTakeFirst: async () => {
+        if (table === "devices")
+          return { provider: "fake", owner_account_id: "creator", mode: "auto", report: null };
+        if (table === "orgs") return { settings: org };
+        if (table === "device_machines as m") return undefined;
+        throw new Error("Unexpected permission read");
+      },
+      execute: async () => {
+        if (table === "permission_authority_epochs") return [];
+        if (table === "deployment_settings")
+          return platform === undefined ? [] : [{ key: "devicesNetwork", value: platform }];
+        throw new Error("Unexpected permission read");
+      },
+    };
+    return query;
+  };
+  return new PermissionFacts(
+    { selectFrom, db: { selectFrom } } as unknown as KernelDb,
+    {
+      get: () => ({ devices: { network: configured }, sandbox: { limits: {} } }) as KernelConfig,
+      fieldSource: (path) =>
+        path === "devices.network.mode" && configured.mode !== undefined ? "file" : undefined,
+    },
+    {
+      forDevice: () =>
+        declarations
+          ? { plugin: "fake", version: "1", impl: { declarations } as DeviceProvider }
+          : undefined,
+    },
+    { usable: async () => ({ id: "d", provider: "fake" }) },
+  );
+}
+
+describe("permission reads before an operation", () => {
+  const open = { mode: "open", hosts: [] };
+  const platform = { mode: "allowlist", hosts: ["*.example.com"] };
+  const org = { deviceNetwork: { hosts: ["api.example.com", "other.example"] } };
+  it("uses the same public intersection for an ownerless creator's preview, lifecycle and standing grants", async () => {
+    const facts = permissionReader(instance, platform, org);
+    const preview = await facts.preview("org", "creator", "d");
+    const expected = { kind: "allowlist", hosts: ["api.example.com"] };
+    expect(preview).toMatchObject({
+      owner: false,
+      sandbox: {
+        boundary: "instance",
+        networkMode: "allowlist",
+        hosts: expected.hosts,
+        outsideSandbox: false,
+        loopbackPorts: false,
+        perCallHosts: false,
+      },
+    });
+    expect(await facts.devicePolicy({ orgId: "org", deviceId: "d" })).toMatchObject({
+      network: expected,
+      mode: "sandbox",
+    });
+    expect(await facts.devicePolicy({ orgId: "org" })).toMatchObject({ network: expected });
+    expect(await facts.orgHostGrantCeiling("org")).toEqual({
+      kind: "hosts",
+      hosts: expected.hosts,
+    });
+    const read = await facts.readDevice("org", "d");
+    expect(read.hostCeiling).toEqual({ kind: "hosts", hosts: [] });
+    expect(operationRulesFor(instance, read.policy.network, [WORKSPACE], ["db.corp:5432"])).toEqual(
+      { writeRoots: "instance", publicNetwork: { allowlist: expected.hosts }, privateHosts: [] },
+    );
+  });
+  it("keeps owner public access independent and requires current consent for loopback", async () => {
+    const facts = permissionReader(owner, platform, org);
+    const read = await facts.readDevice("org", "d");
+    expect(read).toMatchObject({
+      owner: true,
+      policy: { network },
+      sandbox: {
+        boundary: "operation",
+        networkMode: "open",
+        outsideSandbox: true,
+        loopbackPorts: false,
+      },
+    });
+  });
+  it.each([
+    ["default", undefined, {}, {}],
+    ["explicit empty", open, { deviceNetwork: { hosts: [] } }, {}],
+    ["invalid org", open, { deviceNetwork: { hosts: ["bad.local"] } }, {}],
+    ["invalid org container", open, [], {}],
+    ["invalid platform", { mode: "open", hosts: ["bad.local"] }, {}, { mode: "open" }],
+  ] as const)("denies public access on %s", async (_name, pg, settings, config) => {
+    const facts = permissionReader(instance, pg, settings, config);
+    expect((await facts.readDevice("org", "d")).policy.network).toEqual({
+      kind: "allowlist",
+      hosts: [],
+    });
+  });
+  it("overrides mode independently of PG hosts and honors explicit org follow", async () => {
+    const facts = permissionReader(
+      instance,
+      { ...platform, mode: "open" },
+      { deviceNetwork: null },
+      { mode: "allowlist" },
+    );
+    expect((await facts.readDevice("org", "d")).policy.network).toEqual({
+      kind: "allowlist",
+      hosts: platform.hosts,
+    });
+    expect(
+      (await permissionReader(instance, open, { deviceNetwork: null }).readDevice("org", "d"))
+        .policy.network,
+    ).toEqual(network);
+  });
+  it("rejects an unknown provider instead of inferring capability from the creator", async () => {
+    const facts = permissionReader(undefined, open, {});
+    await expect(facts.readDevice("org", "d")).rejects.toMatchObject({
+      code: "device.unavailable",
+    });
+    await expect(facts.devicePolicy({ orgId: "org", deviceId: "d" })).rejects.toMatchObject({
+      code: "device.unavailable",
+    });
+  });
+  it("retains the empty target and refuses an incapable provider at the rules boundary", async () => {
+    const incapable = { ...instance, egressAllowlist: false };
+    const read = await permissionReader(incapable, undefined, {}).readDevice("org", "d");
+    expect(read.policy.network).toEqual({ kind: "allowlist", hosts: [] });
+    expect(() => operationRulesFor(incapable, read.policy.network, [], [])).toThrow(
+      expect.objectContaining({ code: "device.provider_no_allowlist" }),
+    );
+  });
+});

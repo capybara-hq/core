@@ -11,7 +11,10 @@ import {
   ToolError,
 } from "@capybara-hq/plugin-sdk";
 import { asPlatform } from "../infra/database/org-scope.js";
-import { runOutsideTransaction } from "../infra/database/transaction-host.js";
+import {
+  runOutsideTransaction,
+  withTransactionFencePrelude,
+} from "../infra/database/transaction-host.js";
 import { orgDeviceSandboxOf, readDeviceSandboxSettingsView } from "./device-sandbox-settings.js";
 import type { PreparationPurpose, SandboxPreparation } from "./held-operations.js";
 import { createHeldOperations, type HeldProvider, type SandboxBrowse } from "./held-operations.js";
@@ -94,7 +97,7 @@ import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { KERNEL_LOGGER, REDIS } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
-import { effectiveSandboxLimits, readOrgSettings } from "../orgs/settings.service.js";
+import { effectiveSandboxLimits } from "../orgs/settings.service.js";
 import { isStorageError } from "../runtime/permission-context-errors.js";
 import type { ExecutionClaim } from "../runtime/run-execution.js";
 import { canonicalJson } from "../tools/canonical-json.js";
@@ -128,7 +131,6 @@ import {
   hasPendingLimits,
   instanceLimitsJson,
   networkGeneration,
-  orgEffectiveHosts,
   providerLimits,
   readInstanceLimits,
   sameApplied,
@@ -871,18 +873,11 @@ export class SandboxService {
     );
   }
 
-  /**
-   * The org's limits for a standing network grant (an automation's grant, a network approval):
-   * {@link deviceLimits} with the org's per-call host ceiling as an allowlist (`hostGrantCeiling`
-   * with no device). Where that ceiling is bounded by the kernel only (`any`, which an allowlist
-   * cannot carry with its exclusions), the org's effective hosts: a standing grant never reaches
-   * past what the org lists. A device's own layers narrow it further at each exec.
-   */
+  /** Standing grants use the same public policy as a new ownerless instance. */
   async ceilingLimits(orgId: string): Promise<SandboxLimits & { network: DeviceNetwork }> {
-    const [ceiling, override, { deviceNetwork: org }] = await Promise.all([
+    const [ceiling, override] = await Promise.all([
       this.facts.orgHostGrantCeiling(orgId),
       readSandboxLimitOverride(this.db.db, orgId),
-      readOrgSettings(this.db.db, orgId),
     ]);
     const cfg = this.config.get().sandbox;
     return effectiveSandboxLimits(
@@ -891,10 +886,10 @@ export class SandboxService {
         memoryMb: cfg.limits.memoryMb,
         diskMb: cfg.limits.diskMb,
         maxCommandSeconds: cfg.limits.maxCommandSeconds,
-        network: {
-          kind: "allowlist" as const,
-          hosts: ceiling.kind === "any" ? orgEffectiveHosts(cfg.limits, org) : [...ceiling.hosts],
-        },
+        network:
+          ceiling.kind === "any"
+            ? { kind: "open-public" as const, hosts: [] }
+            : { kind: "allowlist" as const, hosts: [...ceiling.hosts] },
       },
       override,
     );
@@ -1550,6 +1545,21 @@ export class SandboxService {
     );
   }
 
+  /** Each snapshot or publication commits independently. A live caller transaction cannot
+   * lend its locks to requires_new. Install a fresh prelude before opening that transaction
+   * so the run fence can take its org row first and its conversation rows afterwards. */
+  private async networkTransaction<T>(
+    subject: Pick<NetworkApplyJob, "orgId" | "deviceId">,
+    work: () => Promise<T>,
+  ): Promise<T> {
+    const { publication, networkLock } = this;
+    if (!publication || !networkLock) throw new Error("Missing network authority");
+    return withTransactionFencePrelude(
+      () => networkLock.acquire(subject, { kind: "admit" }),
+      () => publication.txHost.run(work, { propagation: "requires_new" }),
+    );
+  }
+
   /** Capture before reading limits. Never hold an authority lock across provider I/O.
    * The final check runs in the same transaction as the fenced write or handle commit. */
   private async lifecycleFence(
@@ -1568,15 +1578,7 @@ export class SandboxService {
       await publication.assertCurrent();
       return networkEpochs.readLocked(subject);
     };
-    const revision =
-      snapshot ??
-      (await publication.txHost.run(
-        async () => {
-          await networkLock.acquire(subject, { kind: "admit" });
-          return revisionLocked();
-        },
-        { propagation: "requires_new" },
-      ));
+    const revision = snapshot ?? (await this.networkTransaction(subject, revisionLocked));
     return {
       gen: row.generation,
       verifyNetworkLocked: async () => {
@@ -1595,18 +1597,14 @@ export class SandboxService {
     if (!publication || !networkLock || !networkEpochs)
       throw new Error("Missing network authority");
     const subject = { orgId: target.orgId, deviceId: target.deviceId };
-    return publication.txHost.run(
-      async () => {
-        await networkLock.acquire(subject, { kind: "admit" });
-        await publication.assertCurrent();
-        const vector = await networkEpochs.readLocked(subject);
-        if ("level" in target && (vector[target.level] ?? 0) < target.epoch)
-          throw new Error("Network job precedes its publication");
+    return this.networkTransaction(subject, async () => {
+      await publication.assertCurrent();
+      const vector = await networkEpochs.readLocked(subject);
+      if ("level" in target && (vector[target.level] ?? 0) < target.epoch)
+        throw new Error("Network job precedes its publication");
 
-        return read(vector);
-      },
-      { propagation: "requires_new" },
-    );
+      return read(vector);
+    });
   }
 
   /** Older inactivity sweeps kept pending limits on the destroyed row. A previous
@@ -3232,17 +3230,11 @@ export class SandboxService {
     // Commit independently of the caller. The next provider call carries the committed token.
     const verify = fence.verifyNetworkLocked;
     const guarded = async (orgId: string, check: () => Promise<void>) => {
-      const { publication, networkLock } = this;
-      if (!publication || !networkLock) throw new Error("Missing network authority");
       if (!(await lease.renew())) throw new SandboxLockLostError(id);
-      return publication.txHost.run(
-        async () => {
-          await networkLock.acquire({ orgId, deviceId: id }, { kind: "admit" });
-          await check();
-          return write();
-        },
-        { propagation: "requires_new" },
-      );
+      return this.networkTransaction({ orgId, deviceId: id }, async () => {
+        await check();
+        return write();
+      });
     };
     const result =
       networkOrg !== undefined && verify
