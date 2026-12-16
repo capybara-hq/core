@@ -15,7 +15,7 @@ import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
 import { createLogger } from "../../src/log.js";
 import { assistantIdemKey } from "../../src/runtime/model-call.js";
-import type { SandboxService } from "../../src/sandbox/sandbox.service.js";
+import { ownerlessDeviceSandbox } from "../../src/sandbox/device-sandbox.js";
 import type { Breaker } from "../../src/tools/breaker.js";
 import type { ToolOutputs } from "../../src/tools/outputs.js";
 import type { ToolPipeline, ToolStepContext } from "../../src/tools/pipeline.js";
@@ -141,9 +141,7 @@ function pipeline(): ToolPipeline {
       ensureRunning: async () => {},
       hostRefusal: async () => ({
         refusal: () => null,
-        box: { networkMode: "allowlist", hosts: [] } as Awaited<
-          ReturnType<SandboxService["hostRefusal"]>
-        >["box"],
+        box: ownerlessDeviceSandbox({ mode: "allowlist", hosts: [] }),
       }),
     },
   });
