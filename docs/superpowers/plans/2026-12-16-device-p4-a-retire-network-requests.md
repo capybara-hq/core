@@ -11,7 +11,8 @@ existing network policy and approval mechanisms.
 **Tech Stack:** PostgreSQL, Kysely, NestJS, Fastify, Next.js, Vitest and pnpm.
 
 **Spec:** [P4 addendum, section A and decision 1](../specs/2026-12-16-device-model-p4-cleanup-addendum.md)
-at `a3445a769`. Draft for independent review. No implementation in this change.
+at `a3445a769`. Independent review passed on `cc81e230d`. This revision incorporates
+cutover and operation test clarifications. No implementation in this change.
 
 ## Global Constraints
 
@@ -52,13 +53,17 @@ atomic writes, audit records and both UI locales.
   Compare org settings, request rows and related audit events before and after.
   Check surviving enable and connector flows through admin and requester inboxes,
   including counts, dismissal and isolation from a second org.
-- [ ] Extend T/platform/ops-inbox.test.ts to check `requests.pending` and
-  `requests.list-mine` results omit the old `network` field even on surviving rows.
-  Preserve roles and web handoffs. In T/invalidation/publishers.test.ts replace the
+- [ ] Extend T/platform/ops-inbox.test.ts with a nonempty `requests.list-mine`
+  result for the requester. Assert the surviving ID and use
+  `expect(row).not.toHaveProperty("network")` on each row. Null fails this check.
+  `requests.pending` already returns compact rows without that field. Check its
+  actual upgraded list and display names in combined acceptance below. Preserve
+  roles and web handoffs.
+- [ ] In T/invalidation/publishers.test.ts replace the
   retired filing fixture with a requestable enable target and rejection. Keep both
   rounds of requester/admin hints and bystander/other-org exclusions.
 - [ ] Run the kernel tests below before editing production code. Expect the old POST
-  to create a request and the response projection to include `network`.
+  to create a request and `requests.list-mine` to include `network`.
 - [ ] In K/catalog/org-catalog.controller.ts and org-catalog.schemas.ts remove only
   the network POST, DTO, body schema and exclusive limits. In K/catalog/requests.service.ts
   remove network types, filing, quota and deduplication, the org-kind entry, nullable
@@ -137,9 +142,17 @@ pnpm check:i18n
   Assert zero retired rows across both orgs and deep equality of all snapshots after
   migration and after executing its SQL again. Check fresh install too. Before adding
   SQL, run the fixture against the preceding schema and observe retained rows.
-- [ ] In the migrator's transaction follow 0233's bounded lock wait and take the
-  table lock before deletion so a concurrent insert cannot slip between deletion
-  and validation. Use the migration owner's deployment scope. No runtime RLS bypass.
+- [ ] Before running the migrator, close the old filing POST and org decision POST
+  on every replica, including direct callers. Stop old writers and prevent automatic
+  restart, rescheduling or rollback from restoring them. Let in-flight filing and
+  decision transactions commit or roll back. Verify no old writer or transaction
+  remains before taking the comparison snapshot. An approval already committed
+  before this boundary keeps its settings and audit. The table lock alone cannot
+  prevent a late approval from merging hosts before migration.
+- [ ] In the migrator's transaction run `SET LOCAL lock_timeout = '5s'` followed by
+  `LOCK TABLE catalog_requests IN ACCESS EXCLUSIVE MODE` before deletion. Hold
+  through validation and commit. Use the migration owner's deployment scope.
+  No runtime RLS bypass.
   Delete exactly `DELETE FROM catalog_requests WHERE kind = 'network_allowlist'`
   with no status, dismissal, age or org restriction. Recreate both validated checks
   with `DROP CONSTRAINT IF EXISTS` and reasoned destructive exemptions per skill.
@@ -155,8 +168,15 @@ pnpm check:i18n
   import entry, mismatched plugin ID, missing connector agent). Verify pending target
   uniqueness and valid non-plugin enable inserts. A forced failure inside the migration
   transaction must roll back deletion and both checks. Keep historical 0115 tests intact.
-- [ ] Run the following. Commit migration, tests and the applicable package changeset
-  together. Inspect the diff for unrelated generated changes.
+- [ ] Test contention with a second connection holding a conflicting table lock.
+  Expect lock timeout (55P03), unchanged rows, checks and migration journal.
+  Keep old writers fenced on failure. Release the blocker, confirm the drain and
+  rerun the migration. Reopen traffic only on the updated replicas after verification.
+- [ ] In both the implementation PR and package changeset state the cutover order,
+  automatic restart restriction, timeout recovery and verification below. Include
+  how to verify writer drain, zero retired rows, both validated checks, unchanged
+  audit and settings, and stale route behavior. Record actual test results in the PR.
+  Run the following and commit migration, tests and changeset together.
 
 ```sh
 pnpm exec vitest run packages/kernel/test/catalog/retire-network-requests-migration.test.ts \
@@ -170,8 +190,15 @@ pnpm verify --fast
 
 ## Combined acceptance
 
-Run the upgraded app on the mixed fixture after old filing and decision writers have
-stopped. Repeat Task 1 with actual deleted IDs. Neither admin pending nor requester
+Run the updated app against the same migrated database before reopening traffic.
+As an org admin call the real `requests.pending` operation, following `next` to null.
+Compare total and ordered IDs, kinds and names to the surviving pending fixture.
+Use distinct creation times and names. A plugin enable shows its item name, connector
+setup shows the agent name and a target without item, entry or agent falls back to
+`enable`. Exclude deleted hosts, decided rows and other orgs. As the requester check
+`requests.list-mine` for surviving IDs and absence of the `network` property.
+
+Repeat Task 1 with actual deleted IDs. Neither admin pending nor requester
 history, inbox counts or Platform lists may expose them. Verify that rejected stale
 actions leave the previously approved host and historical audits unchanged. Confirm
 other requests still file and resolve, private allowances still work and Browser
