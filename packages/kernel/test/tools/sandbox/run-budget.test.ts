@@ -61,6 +61,38 @@ describe("运行时限与命令超时（纯函数）", () => {
     expect(searchTimeoutMs(cfg, t0, t0, t0 + 1000)).toBe(1000);
   });
 
+  it("charges sandbox setup time against a search even when the run has ample time", () => {
+    const start = 1_000_000;
+    const end = start + cfg.tools.timeoutMs + cfg.sandbox.lockWaitSeconds * 1000;
+    const deadline = end + RUN_DEADLINE_MARGIN_MS + 60_000;
+    expect(searchTimeoutMs(cfg, start, end - 2500, deadline)).toBe(2500);
+    expect(searchTimeoutMs(cfg, start, end + 1, deadline)).toBe(1000);
+  });
+
+  it("retains the run deadline warning when an open network also conflicts with a provider", () => {
+    const limited = {
+      ...cfg,
+      runtime: { ...cfg.runtime, maxRunSeconds: 1800 },
+      extensionConfig: { "sandbox-docker": { refuseOpenNetwork: true } },
+    };
+    const warnings = (mode: "open" | "allowlist") =>
+      sandboxConfigWarnings(
+        { ...limited, devices: { ...cfg.devices, network: { mode, hosts: ["api.example.com"] } } },
+        ["sandbox-docker"],
+      );
+    const restricted = warnings("allowlist");
+    expect(restricted).toEqual([
+      { level: "warn", message: expect.stringContaining("runtime.maxRunSeconds (1800)") },
+    ]);
+    const open = warnings("open");
+    expect(open).toHaveLength(2);
+    expect(open).toContainEqual(restricted[0]);
+    expect(open).toContainEqual({
+      level: "warn",
+      message: expect.stringContaining("devices.network.mode open"),
+    });
+  });
+
   it("no run duration limit by default: no warning; an explicit maxRunSeconds below maxCommandSeconds warns, naming both keys", () => {
     expect(cfg.runtime.maxRunSeconds).toBe(0);
     expect(sandboxConfigWarnings(cfg)).toEqual([]);
