@@ -474,6 +474,88 @@ describe("org settings", () => {
     expect((await owner({ method: "GET", url })).json().settings).toEqual(old);
   });
 
+  it("refuses every writer on a damaged settings root without replacing it or publishing", async () => {
+    const url = `/api/v1/orgs/${orgId}/settings`;
+    const made = await owner({
+      method: "POST",
+      url: "/api/v1/me/tokens",
+      payload: { name: "damaged-settings" },
+    });
+    expect(made.statusCode, made.body).toBe(201);
+    const headers = { authorization: `Bearer ${made.json().token}` };
+    const rawSettings = async () =>
+      (
+        await db
+          .selectFrom("orgs")
+          .select("settings")
+          .where("id", "=", orgId)
+          .executeTakeFirstOrThrow()
+      ).settings;
+    const store = (settings: unknown) =>
+      db
+        .updateTable("orgs")
+        .set({ settings: JSON.stringify(settings) })
+        .where("id", "=", orgId)
+        .execute();
+    const effects = async () => ({
+      raw: await rawSettings(),
+      epoch: await db
+        .selectFrom("permission_authority_epochs")
+        .selectAll()
+        .where("kind", "=", "org")
+        .where("id", "=", orgId)
+        .execute(),
+      changes: (await audits("org.settings_updated")).map((a) => a.id).sort(),
+      publications: (await audits("device.network_published")).map((a) => a.id).sort(),
+      jobs: await db
+        .selectFrom("outbox")
+        .select("job_id")
+        .where("org_id", "=", orgId)
+        .where("job_name", "in", ["sandbox-network-apply", "service-network"])
+        .orderBy("job_id")
+        .execute(),
+    });
+    const original = await rawSettings();
+    const publish = vi.spyOn(k.app.get(PermissionCeilingWrites), "publishNetworkLocked");
+    try {
+      await store([]);
+      const before = await effects();
+      const denied = {
+        settings: { deviceNetwork: { hosts: [] } },
+        effectiveNetwork: { mode: "allowlist", hosts: [] },
+      };
+      const get = await owner({ method: "GET", url });
+      expect(get.statusCode, get.body).toBe(200);
+      expect(get.json()).toMatchObject(denied);
+      expect(await run("org-settings.get", {})).toMatchObject(denied);
+      const operation = op("org-settings.update");
+      for (const payload of [
+        { locale: "en" },
+        { deviceNetwork: { hosts: WITHOUT_PYPI } },
+        { deviceNetwork: null },
+        { deviceNetwork: { hosts: [] } },
+      ]) {
+        for (const response of [
+          await owner({ method: "PATCH", url, payload }),
+          await k.http.inject({ method: "PATCH", url, headers, payload }),
+        ]) {
+          expect(response.statusCode, response.body).toBe(409);
+          expect(response.json().error.code).toBe("conflict");
+        }
+        const pre = await withOrgScope(orgId, () =>
+          operation.precheck?.(operation.input.parse(payload), ctxOf(ownerId)),
+        );
+        expect(pre).toMatchObject({ ok: false, code: "conflict" });
+        await expect(run("org-settings.update", payload)).rejects.toThrow("conflict");
+        expect(await effects()).toEqual(before);
+      }
+      expect(publish).not.toHaveBeenCalled();
+    } finally {
+      publish.mockRestore();
+      await store(original);
+    }
+  });
+
   it("rolls back the org choice, audit and epoch when network publication fails", async () => {
     const state = async () => ({
       settings: await readOrgSettings(db, orgId),

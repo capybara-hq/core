@@ -280,6 +280,44 @@ describe("org deviceNetwork", () => {
       { onlyNarrows: true },
     );
 
+  it.each([[], null, false, 17, "invalid"].map((root) => ({ root })))(
+    "fails closed on a damaged settings root under an open platform ($root)",
+    async ({ root }) => {
+      const s = settingsWith({ mode: "open" });
+      await db
+        .updateTable("orgs")
+        .set({ settings: JSON.stringify(root) })
+        .where("id", "=", orgId)
+        .execute();
+      expect(parseOrgSettings(root).deviceNetwork).toEqual({ hosts: [] });
+      expect(await s.view(orgId, null)).toMatchObject({
+        deployment: { deviceNetwork: { mode: "open" } },
+        settings: { deviceNetwork: { hosts: [] } },
+        effectiveNetwork: { mode: "allowlist", hosts: [] },
+      });
+      for (const patch of [
+        { locale: "zh" as const },
+        { deviceNetwork: null },
+        { deviceNetwork: { hosts: [a] } },
+        { deviceNetwork: { hosts: [] } },
+      ]) {
+        await expect(s.update(orgId, patch, accountId)).rejects.toMatchObject({ code: "conflict" });
+        await expect(s.update(orgId, patch, accountId, "tok")).rejects.toMatchObject({
+          code: "conflict",
+        });
+      }
+      expect(
+        (
+          await db
+            .selectFrom("orgs")
+            .select("settings")
+            .where("id", "=", orgId)
+            .executeTakeFirstOrThrow()
+        ).settings,
+      ).toEqual(root);
+    },
+  );
+
   it("defaults closed and distinguishes following an open platform from an empty restriction", async () => {
     const closed = settingsWith();
     expect((await closed.deployment()).deviceNetwork).toEqual({
