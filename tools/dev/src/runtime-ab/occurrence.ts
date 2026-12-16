@@ -271,9 +271,7 @@ function assessItem(
     upstreamFailure ||
     incorrectAnswer ||
     records.length > 1 ||
-    records.some(
-      ({ effect }) => settlementFailed(effect) || consumerFailed(p, e) || effect.answers.length > 1,
-    );
+    records.some(({ effect }) => effect.answers.length > 1);
   // Loss cannot undo positive evidence of failure. A missing effect is
   // measurable only with intact coverage and no unresolved attribution.
   const useful = failed
