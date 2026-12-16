@@ -54,6 +54,8 @@ export interface Assessment {
   unassigned: { index: number; reason: Rejection }[];
   items: {
     joined: boolean;
+    // Settlement or consumer failure proven independently of durable answers.
+    upstreamFailure: boolean;
     effectIndices: number[];
     incorrectAnswer: boolean;
     id: string;
@@ -211,31 +213,66 @@ function conflictingIndices(candidates: Assigned[]) {
   return conflicts;
 }
 
-function assessItem(p: Occurrence, records: Assigned[], complete: boolean, unresolved: boolean) {
-  const e = records[0]?.effect;
-  const c = e?.consumer;
-  const completed = e?.settlement === "completed";
-  const consumed = !!(
-    e &&
-    c?.outcome === "success" &&
+// Contradictory evidence can prevent a measured miss without establishing
+// ownership of any answer. Only current claims can supply a run identity.
+function disputes(p: Occurrence, scans: Scan[], rejected: Effect[]) {
+  const runs = new Set(
+    scans.flatMap((scan) => scan.acquired.filter((a) => matches(p, a)).map((a) => a.taskRunId)),
+  );
+  return rejected.some(
+    (e) =>
+      e.id === p.id ||
+      (e.taskId === p.taskId && e.scheduledFor === p.scheduledFor) ||
+      runs.has(e.taskRunId) ||
+      runs.has(e.taskRunLink.taskRunId),
+  );
+}
+
+function inputBound(p: Occurrence, e: Effect) {
+  const c = e.consumer;
+  return !!(
+    c &&
     e.messageSeq !== null &&
     c.consumedUpToSeq >= e.messageSeq &&
     c.modelInput.some((input) => input.seq === e.messageSeq && input.marker === p.marker)
   );
+}
+
+function settlementFailed(e: Effect) {
+  return e.settlement === "failed" || e.settlement === "skipped";
+}
+
+function consumerFailed(p: Occurrence, e: Effect) {
+  return (
+    (e.consumer?.outcome === "aborted" || e.consumer?.outcome === "failed") &&
+    (e.owningRunId !== null || inputBound(p, e))
+  );
+}
+
+function assessItem(
+  p: Occurrence,
+  records: Assigned[],
+  complete: boolean,
+  unresolved: boolean,
+  partialFailure: boolean,
+) {
+  const e = records[0]?.effect;
+  const c = e?.consumer;
+  const completed = e?.settlement === "completed";
+  const consumed = !!(e && c?.outcome === "success" && inputBound(p, e));
   const absorbed = consumed && e?.owningRunId === null;
   const incorrectAnswer = records.some(({ effect }) =>
     effect.answers.some((a) => a.text !== p.expectedAnswer),
   );
+  const upstreamFailure =
+    partialFailure ||
+    records.some(({ effect }) => settlementFailed(effect) || consumerFailed(p, effect));
   const failed =
+    upstreamFailure ||
     incorrectAnswer ||
     records.length > 1 ||
     records.some(
-      ({ effect }) =>
-        effect.settlement === "failed" ||
-        effect.settlement === "skipped" ||
-        effect.consumer?.outcome === "aborted" ||
-        effect.consumer?.outcome === "failed" ||
-        effect.answers.length > 1,
+      ({ effect }) => settlementFailed(effect) || consumerFailed(p, e) || effect.answers.length > 1,
     );
   // Loss cannot undo positive evidence of failure. A missing effect is
   // measurable only with intact coverage and no unresolved attribution.
@@ -247,6 +284,7 @@ function assessItem(p: Occurrence, records: Assigned[], complete: boolean, unres
   return {
     id: p.id,
     joined: !!e,
+    upstreamFailure,
     effectIndices: records.map((r) => r.index),
     incorrectAnswer,
     completed,
@@ -273,7 +311,10 @@ export function assessOccurrence(
       ? "valid"
       : "invalid";
   const unassigned: Assessment["unassigned"] = [];
+  const rejected: Effect[] = [];
   const candidates: Assigned[] = [];
+  const rejectedAnswers: Assigned[] = [];
+  const upstreamFailures = new Set<string>();
   effects.forEach((effect, index) => {
     const p = plan.find((p) => p.id === effect.id);
     const reason =
@@ -282,13 +323,33 @@ export function assessOccurrence(
         : p
           ? rejection(p, effect, scans, covered)
           : "unknown-id";
-    if (reason) unassigned.push({ index, reason });
-    else candidates.push({ index, effect });
+    if (!reason) {
+      candidates.push({ index, effect });
+      return;
+    }
+    unassigned.push({ index, reason });
+    rejected.push(effect);
+    // These rejections occur after the committed task run and owner join.
+    if (reason === "consumer-mismatch" || reason === "answer-mismatch") {
+      if (settlementFailed(effect)) upstreamFailures.add(effect.id);
+      if (reason === "answer-mismatch") rejectedAnswers.push({ index, effect });
+    }
   });
+  // An invalid answer cannot erase an independently bound abort. Check
+  // partial rows for collisions without letting them discredit clean rows.
+  if (rejectedAnswers.length) {
+    const disputedConsumers = conflictingIndices([...candidates, ...rejectedAnswers]);
+    for (const { index, effect } of rejectedAnswers) {
+      const p = plan.find((p) => p.id === effect.id);
+      if (p && !disputedConsumers.has(index) && consumerFailed(p, effect))
+        upstreamFailures.add(p.id);
+    }
+  }
   const conflicts = conflictingIndices(candidates);
-  const assigned = candidates.filter(({ index }) => {
+  const assigned = candidates.filter(({ index, effect }) => {
     if (!conflicts.has(index)) return true;
     unassigned.push({ index, reason: "conflicting-identity" });
+    rejected.push(effect);
     return false;
   });
   unassigned.sort((a, b) => a.index - b.index);
@@ -297,7 +358,8 @@ export function assessOccurrence(
       p,
       assigned.filter((r) => r.effect.id === p.id),
       context.effectsComplete && covered,
-      unassigned.some((u) => effects[u.index]?.id === p.id),
+      disputes(p, scans, rejected),
+      upstreamFailures.has(p.id),
     ),
   );
   const linked = assigned.map((r) => r.effect);
