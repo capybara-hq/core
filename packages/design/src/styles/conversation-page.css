@@ -1814,18 +1814,14 @@ button.cb-property-row {
   /* A short fade at both scroll edges (spec §5.4): a line cut under the title bar or above the
      composer fades out instead of ending mid-line. The fade is the thread's padding high, so a
      thread at rest (its first or last line inside the padding's edge) is never dimmed. */
-  -webkit-mask-image: linear-gradient(
+  --cb-thread-fade: linear-gradient(
     transparent,
     black var(--cb-space-4),
     black calc(100% - var(--cb-space-4)),
     transparent
   );
-  mask-image: linear-gradient(
-    transparent,
-    black var(--cb-space-4),
-    black calc(100% - var(--cb-space-4)),
-    transparent
-  );
+  -webkit-mask-image: var(--cb-thread-fade);
+  mask-image: var(--cb-thread-fade);
 }
 .cb-conv-scroll[data-center="true"] {
   display: flex;
@@ -2781,18 +2777,25 @@ button.cb-property-row {
      thread's scroll: the new conversation's composer sits inside its own scroll (sticky at the
      bottom on compact) and floats over nothing, so a reserve there is an empty band under it. */
   .cb-conv-scroll:not([data-center="true"]) {
-    padding-bottom: calc(
-      var(
-        --cb-composer-h,
-        calc(
-          var(--cb-touch-composer) +
-          var(--cb-touch-hit) +
-          var(--cb-space-3) +
-          var(--cb-inset-bottom)
-        )
-      ) +
-      var(--cb-space-3)
+    --cb-thread-cover: var(
+      --cb-composer-h,
+      calc(
+        var(--cb-touch-composer) +
+        var(--cb-touch-hit) +
+        var(--cb-space-3) +
+        var(--cb-inset-bottom)
+      )
     );
+    padding-bottom: calc(var(--cb-thread-cover) + var(--cb-space-3));
+    /* Fade at the visible edge. A mask alone leaves hidden links tappable between controls. */
+    --cb-thread-fade: linear-gradient(
+      transparent,
+      black var(--cb-space-4),
+      black calc(100% - var(--cb-thread-cover) - var(--cb-space-3)),
+      transparent calc(100% - var(--cb-thread-cover))
+    );
+    clip-path: inset(0 0 var(--cb-thread-cover));
+    scroll-padding-bottom: var(--cb-thread-cover);
   }
   .cb-conv-latest {
     bottom: calc(100% + var(--cb-touch-hit) + var(--cb-space-2));

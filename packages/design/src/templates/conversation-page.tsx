@@ -266,7 +266,8 @@ export function ConversationPage({
     };
     write();
     const ro = new ResizeObserver(write);
-    ro.observe(el);
+    // Opening the keyboard can change only the safe-area padding.
+    ro.observe(el, { box: "border-box" });
     composerObserver.current = ro;
   }, []);
   // One tap on the latest button: to the bottom (a reversed column's origin, scrollTop 0, is the

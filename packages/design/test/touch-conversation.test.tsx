@@ -100,15 +100,23 @@ describe("touch rules (stylesheets)", () => {
     const composer = touch(".cb-conv-composer");
     expect(composer.position).toBe("absolute");
     expect(composer["padding-bottom"]).toContain("--cb-inset-bottom");
-    expect(touch('.cb-conv-scroll:not([data-center="true"])')["padding-bottom"]).toContain(
-      "--cb-touch-composer",
-    );
+    const scroll = touch('.cb-conv-scroll:not([data-center="true"])');
+    expect(scroll["--cb-thread-cover"]).toContain("--cb-touch-composer");
+    expect(scroll["padding-bottom"]).toBe("calc(var(--cb-thread-cover) + var(--cb-space-3))");
     // the page lifts its column by the keyboard's height, once
     const page = rules.find((r) => r.at === null && r.selector === ".cb-conv-page");
     expect(page?.decls["padding-bottom"]).toContain("--cb-keyboard-inset");
     expect(touch('.cb-shell[data-keyboard="open"] .cb-conv-composer')["padding-bottom"]).toBe(
       "var(--cb-space-3)",
     );
+  });
+
+  it("keeps scrolled messages and their hit targets above the floating controls", () => {
+    const rule = touch('.cb-conv-scroll:not([data-center="true"])');
+    expect(rule["clip-path"]).toBe("inset(0 0 var(--cb-thread-cover))");
+    expect(rule["scroll-padding-bottom"]).toBe("var(--cb-thread-cover)");
+    expect(rule["--cb-thread-fade"]).toContain("transparent calc(100% - var(--cb-thread-cover))");
+    expect(rule["--cb-thread-fade"]).toContain("var(--cb-space-3)");
   });
 
   it("the new conversation's scroll keeps no floating composer reserve (its composer is in it)", () => {
@@ -123,6 +131,7 @@ describe("touch rules (stylesheets)", () => {
         }
         expect(r.decls["padding-bottom"] ?? "", sel).not.toContain("--cb-touch-composer");
         expect(r.decls["padding-bottom"] ?? "", sel).not.toContain("--cb-composer-h");
+        expect(r.decls["--cb-thread-cover"], sel).toBeUndefined();
       }
     }
   });
