@@ -237,7 +237,7 @@ beforeEach(async () => {
 });
 
 describe("replacement on retained files", () => {
-  it.each(["gone", "unverified"] as const)(
+  it.each(["gone", "unverified", "unverified after a pending resume"] as const)(
     "replaces a suspended instance after %s without losing its files",
     async (state) => {
       const record = vi.fn(async () => {});
@@ -248,9 +248,22 @@ describe("replacement on retained files", () => {
       await writeFile(join(fakeWorkspaceDir(root, id), "kept"), "hello");
       await svc.suspendIdle(new Date(Date.now() + DAY));
       expect((await row())?.status).toBe("suspended");
-      const resume = vi.spyOn(provider, "resume").mockResolvedValueOnce("gone");
+      const suspend = vi.spyOn(provider, "suspend");
+      const historical = state === "unverified after a pending resume";
+      if (historical) {
+        const stale = { mode: "sandbox", network: { kind: "open-public", hosts: [] } };
+        const limits = { ...stale, pending: stale, unapplied: stale, networkGeneration: 0 };
+        await sql`UPDATE capybara.device_instances SET instance_limits = ${JSON.stringify(limits)}::jsonb WHERE device_id = ${deviceId}`.execute(
+          raw,
+        );
+      }
+      let resumeLimits: unknown;
+      const resume = vi.spyOn(provider, "resume").mockImplementationOnce(async () => {
+        resumeLimits = (await row())?.instance_limits;
+        return "gone";
+      });
       const create = vi.spyOn(provider, "create");
-      if (state === "unverified") {
+      if (state !== "gone") {
         vi.spyOn(provider, "destroy").mockRejectedValueOnce(
           new DeviceReplacementRequiredError("pause uncertain"),
         );
@@ -269,7 +282,13 @@ describe("replacement on retained files", () => {
       }
       await svc.ensureRunning(use(), signal());
       expect(resume).toHaveBeenCalledOnce();
-      expect(create).toHaveBeenCalledTimes(state === "unverified" ? 2 : 1);
+      if (historical) {
+        expect(suspend).toHaveBeenCalledOnce();
+        expect(resumeLimits).toEqual({
+          pending: { mode: "sandbox", network: { kind: "allowlist", hosts: [] } },
+        });
+      }
+      expect(create).toHaveBeenCalledTimes(state !== "gone" ? 2 : 1);
       expect(await row()).toMatchObject({
         fs_status: "ready",
         fs_handle: original?.fs_handle,
@@ -280,7 +299,7 @@ describe("replacement on retained files", () => {
       );
       const notice = await redis.get(`capk:sandbox-notice:${deviceId}:${seed.conversationId}`);
       expect(JSON.parse(notice ?? "null")).toMatchObject({ restarted: true, filesReset: false });
-      if (state === "unverified") {
+      if (state !== "gone") {
         expect(record).not.toHaveBeenCalled();
         const first = create.mock.calls[0]?.[0];
         const second = create.mock.calls[1]?.[0];

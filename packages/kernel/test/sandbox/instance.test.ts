@@ -189,12 +189,17 @@ describe("instance network authority order", () => {
       },
     };
     const service: SandboxService = Object.assign(Object.create(SandboxService.prototype), {
+      providers: { forDevice: () => provider },
       networkLock,
       publication,
       networkEpochs: { readLocked: async () => ({ ...vector }) },
     });
     const row = { org_id: subject.orgId, device_id: subject.deviceId, generation: 1 } as never;
-    const provider = { impl: { declarations: { owner: false } } } as never;
+    const provider = {
+      plugin: "fake",
+      version: "1",
+      impl: { declarations: { owner: false } },
+    } as never;
     const snapshot = () => service["lifecycleFence"](row, provider);
     const read = () => service["withNetworkAuthority"](subject, async (v) => v);
     const renew = vi.fn(async () => true);
@@ -291,7 +296,11 @@ describe("retained file replacement after a suspended provider reports gone", ()
     const destroy = vi.fn(async () => {
       throw new DeviceReplacementRequiredError("retirement claimed");
     });
-    const provider = { plugin: "fake", impl: { declarations: { owner: false }, destroy } };
+    const provider = {
+      plugin: "fake",
+      version: "1",
+      impl: { declarations: { owner: false }, destroy },
+    };
     const signal = new AbortController().signal;
     const renew = vi.fn(async () => true);
     const lease = { signal, renew };
@@ -302,6 +311,7 @@ describe("retained file replacement after a suspended provider reports gone", ()
     });
     const service: SandboxService = Object.assign(Object.create(SandboxService.prototype), {
       fenced,
+      providers: { forDevice: () => provider },
       recordDestruction,
       log: { warn: vi.fn() },
     });
@@ -377,4 +387,206 @@ it("stops an unstamped preflight on deletion without hiding provider or storage 
     await expect(apply()).rejects.toBe(error);
   }
   expect(acquireExclusive).not.toHaveBeenCalled();
+});
+
+describe("a suspended instance with an earlier uncertain resume", () => {
+  function attempt() {
+    const old = { mode: "sandbox", network: { kind: "open-public", hosts: [] } };
+    const target = { mode: "sandbox", network: { kind: "allowlist", hosts: ["now.example.com"] } };
+    const previous = { ...old, unapplied: old, pending: old, networkGeneration: 4 };
+    const kept = { id: "kept" };
+    const row = {
+      org_id: "org",
+      device_id: "device",
+      provider: "fake",
+      status: "suspended",
+      generation: 5,
+      created_at: new Date(1),
+      handle: { id: "paused" },
+      fs_status: "ready",
+      had_instance: true,
+      fs_handle: kept,
+      instance_limits: previous as unknown,
+    };
+    // Reads return detached snapshots. Only a generation-matching update changes durable state.
+    const select = (table: string) => {
+      const q = {
+        select: () => q,
+        selectAll: () => q,
+        where: () => q,
+        executeTakeFirst: async () => (table === "devices" ? { provider: "fake" } : { ...row }),
+      };
+      return q;
+    };
+    const insert = {
+      columns: () => insert,
+      expression: () => insert,
+      onConflict: () => insert,
+      execute: async () => {},
+    };
+    const update = () => {
+      let generation: number | undefined;
+      let patch: Record<string, unknown> = {};
+      const q = {
+        set: (values: Record<string, unknown>) => {
+          patch = values;
+          return q;
+        },
+        where: (key: string, _op: string, value: number) => {
+          if (key === "generation") generation = value;
+          return q;
+        },
+        returning: () => q,
+        executeTakeFirst: async () => {
+          if (generation !== row.generation) return undefined;
+          if (typeof patch.instance_limits === "string")
+            patch.instance_limits = JSON.parse(patch.instance_limits);
+          Object.assign(row, patch);
+          return { created_at: row.created_at };
+        },
+      };
+      return q;
+    };
+    const signal = new AbortController().signal;
+    const lease = { signal, renew: vi.fn(async () => true) };
+    let version = "1";
+    const change = () => {
+      version = "2";
+    };
+    const duringResume: unknown[] = [];
+    const suspend = vi.fn(async () => {});
+    const resume = vi.fn(async () => {
+      duringResume.push(row.instance_limits);
+      return "gone";
+    });
+    const destroy = vi.fn(async () => {
+      throw new DeviceReplacementRequiredError("retirement claimed");
+    });
+    const create = vi
+      .fn(async (_args: { fileSystem: typeof kept }) => ({ id: "new" }))
+      .mockRejectedValueOnce(new DeviceRequestNotSentError("clock fence"));
+    const impl = {
+      declarations: { owner: false, egressAllowlist: true },
+      suspend,
+      resume,
+      destroy,
+      create,
+    };
+    const provider = () => ({ plugin: "fake", version, impl });
+    const recordDestruction = vi.fn();
+    const commitHandle = vi.fn(async () => new Date(2));
+    const service: SandboxService = Object.assign(Object.create(SandboxService.prototype), {
+      providers: { forDevice: provider },
+      db: { insertInto: () => insert, selectFrom: select, updateTable: update },
+      config: { get: () => ({ sandbox: {} }) },
+      log: { warn: vi.fn(), info: vi.fn() },
+      wantedLimits: async () => target,
+      operationIntents: {
+        needsReplacement: async () => false,
+        revokeIncarnation: async () => {},
+        owedRevocations: async () => [],
+      },
+      reports: { refresh: async () => {} },
+      instanceWrites: { commitHandle },
+      recordDestruction,
+    });
+    const use = () =>
+      service["ensure"](
+        { deviceId: "device", orgId: "org" } as never,
+        provider() as never,
+        lease as never,
+        signal,
+        null,
+      );
+    return {
+      use,
+      row,
+      previous,
+      target,
+      kept,
+      suspend,
+      resume,
+      destroy,
+      create,
+      commitHandle,
+      recordDestruction,
+      duringResume,
+      change,
+      lease,
+    };
+  }
+  it("retries cold creation on the same files after confirmed suspension, gone and a not-sent create", async () => {
+    const f = attempt();
+    await expect(f.use()).rejects.toMatchObject({ code: "sandbox.busy" });
+    await expect(f.use()).resolves.toMatchObject({ handle: { id: "new" } });
+    expect(f.suspend).toHaveBeenCalledOnce();
+    expect(f.resume).toHaveBeenCalledOnce();
+    expect(f.destroy).toHaveBeenCalledOnce();
+    expect(f.create.mock.calls.map(([args]) => args.fileSystem)).toEqual([f.kept, f.kept]);
+    expect(f.commitHandle).toHaveBeenCalledOnce();
+    expect(f.recordDestruction).not.toHaveBeenCalled();
+    expect(f.duringResume).toEqual([{ pending: f.target }]);
+  });
+  it("never republishes retired applied, unapplied or generation evidence with the new pending target", async () => {
+    const f = attempt();
+    await expect(f.use()).rejects.toMatchObject({ code: "sandbox.busy" });
+    expect(f.duringResume).toEqual([{ pending: f.target }]);
+    expect(f.row).toMatchObject({ status: "creating", handle: null, instance_limits: null });
+  });
+  it("keeps the previous pending evidence when neither suspension nor destruction was confirmed", async () => {
+    const f = attempt();
+    f.suspend.mockRejectedValueOnce(Error("lost reply"));
+    await expect(f.use()).rejects.toBeInstanceOf(DeviceReplacementRequiredError);
+    expect(f.row.instance_limits).toEqual(f.previous);
+    expect(f.resume).not.toHaveBeenCalled();
+    expect(f.create).not.toHaveBeenCalled();
+    expect(f.recordDestruction).not.toHaveBeenCalled();
+  });
+  it("cannot clear a successor's pending target after a late suspend reply", async () => {
+    const f = attempt();
+    const successor = { pending: f.target };
+    f.suspend.mockImplementationOnce(async () => {
+      f.row.generation++;
+      f.row.instance_limits = successor;
+    });
+    await expect(f.use()).rejects.toMatchObject({ reason: "generation" });
+    expect(f.row.instance_limits).toEqual(successor);
+    expect(f.resume).not.toHaveBeenCalled();
+    expect(f.create).not.toHaveBeenCalled();
+  });
+  it("does not issue a resume after losing the lease at confirmed cleanup", async () => {
+    const f = attempt();
+    f.suspend.mockImplementationOnce(async () => {
+      f.lease.renew.mockResolvedValue(false);
+    });
+    await expect(f.use()).rejects.toMatchObject({ reason: "lock" });
+    expect(f.resume).not.toHaveBeenCalled();
+    expect(f.create).not.toHaveBeenCalled();
+    expect(f.recordDestruction).not.toHaveBeenCalled();
+  });
+  it.each(["suspend", "resume", "destroy"] as const)(
+    "does not transfer a %s receipt across provider versions",
+    async (step) => {
+      const f = attempt();
+      if (step === "suspend") f.suspend.mockImplementationOnce(async () => f.change());
+      if (step === "resume")
+        f.resume.mockImplementationOnce(async () => {
+          f.change();
+          return "gone";
+        });
+      if (step === "destroy")
+        f.destroy.mockImplementationOnce(async () => {
+          f.change();
+          throw new DeviceReplacementRequiredError("claimed");
+        });
+      await expect(f.use()).rejects.toMatchObject({ code: "device.unavailable" });
+      expect(f.row.handle).toEqual({ id: "paused" });
+      if (step === "suspend") {
+        expect(f.resume).not.toHaveBeenCalled();
+        expect(f.row.instance_limits).toEqual(f.previous);
+      } else expect(f.row.instance_limits).toEqual({ pending: f.target });
+      expect(f.create).not.toHaveBeenCalled();
+      expect(f.recordDestruction).not.toHaveBeenCalled();
+    },
+  );
 });

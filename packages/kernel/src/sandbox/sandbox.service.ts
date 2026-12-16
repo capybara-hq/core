@@ -1560,6 +1560,19 @@ export class SandboxService {
     );
   }
 
+  /** A lifecycle receipt belongs to the provider revision that produced it. */
+  private assertNetworkProvider(p: DeviceProviderEntry): void {
+    const current = this.providers.forDevice(p.plugin);
+    if (
+      !current ||
+      current.plugin !== p.plugin ||
+      current.version !== p.version ||
+      current.impl.declarations.owner !== false ||
+      current.impl.declarations.egressAllowlist !== p.impl.declarations.egressAllowlist
+    )
+      throw deviceUnavailable(p.plugin);
+  }
+
   /** Capture before reading limits. Never hold an authority lock across provider I/O.
    * The final check runs in the same transaction as the fenced write or handle commit. */
   private async lifecycleFence(
@@ -1583,6 +1596,7 @@ export class SandboxService {
       gen: row.generation,
       verifyNetworkLocked: async () => {
         const current = await revisionLocked();
+        this.assertNetworkProvider(p);
         if (revision.platform !== current.platform || revision.org !== current.org)
           throw new SandboxLockLostError(row.device_id, "generation");
       },
@@ -1657,14 +1671,7 @@ export class SandboxService {
   ) {
     const subject = { orgId: job.orgId, deviceId: job.deviceId };
     return this.withNetworkAuthority(job, async (vector) => {
-      const current = this.providers.forDevice(p.plugin);
-      if (
-        !current ||
-        current.version !== p.version ||
-        current.impl.declarations.owner ||
-        current.impl.declarations.egressAllowlist !== p.impl.declarations.egressAllowlist
-      )
-        throw deviceUnavailable(p.plugin);
+      this.assertNetworkProvider(p);
       const org = await this.db
         .selectFrom("orgs")
         .select("settings")
@@ -3375,7 +3382,7 @@ export class SandboxService {
     if (!live) throw deviceNotFound();
     // org-filter: reads org_id and throws foreign below (the device itself was just checked in
     // ctx.orgId)
-    const row = await this.db
+    let row = await this.db
       .selectFrom("device_instances")
       .selectAll()
       .where("device_id", "=", id)
@@ -3412,7 +3419,15 @@ export class SandboxService {
     let handle = row.handle;
     if (uncertainResume(row, p)) {
       // A crashed holder may have started work remotely without recording running.
-      if ((await this.quarantine(row, p, held, fence, row.handle)) === "destroyed") handle = null;
+      const settled = await this.quarantine(row, p, held, fence, row.handle);
+      if (!(await held.renew())) throw new SandboxLockLostError(id);
+      this.assertNetworkProvider(p);
+      if (settled === "destroyed") handle = null;
+      else {
+        // Only the committed suspension CAS retires the earlier attempt. Resume must start
+        // from that exact generation, without copying its old publication into markPending.
+        row = { ...row, generation: settled.generation, instance_limits: null };
+      }
     }
     if (handle && row.status === "running" && unsupportedNetwork(p, want)) {
       await this.markPending(row, held, fence, want);
@@ -3457,6 +3472,7 @@ export class SandboxService {
           throw error;
         }
         await this.markPending(row, held, fence, want);
+        if (!p.impl.declarations.owner) this.assertNetworkProvider(p);
         try {
           const result = await p.impl.resume(forDispatch(handle, fence.gen), { rules }, signal);
           signal.throwIfAborted();
@@ -3468,6 +3484,7 @@ export class SandboxService {
           throw error;
         }
       });
+      if (r === "gone" && !p.impl.declarations.owner) this.assertNetworkProvider(p);
       if (r === "resumed") {
         const incarnation = { provider: p.plugin, generation: String(createdAt) };
         // The remote instance is live until the running commit succeeds or an
@@ -3603,6 +3620,7 @@ export class SandboxService {
       ) {
         signal.throwIfAborted();
         if (!(await held.renew())) throw new SandboxLockLostError(id);
+        this.assertNetworkProvider(p);
         // The provider claimed this paused snapshot for cold replacement on the same files.
         // Retire only the current resume's network attempt before create can erase its handle.
         // Neither the claim nor a later not-sent create confirms destruction or any stop.
@@ -3720,6 +3738,7 @@ export class SandboxService {
       this.log.info("device file system created", { deviceId: id, provider: p.plugin });
     }
     let handle: SandboxHandle;
+    if (!p.impl.declarations.owner) this.assertNetworkProvider(p);
     try {
       handle = bareHandle(
         await p.impl.create({
@@ -3874,6 +3893,7 @@ export class SandboxService {
         });
         return "destroyed" as const;
       }
+      if (!p.impl.declarations.owner) this.assertNetworkProvider(p);
       await this.fenced(lease, id, fence, {
         status: "suspended",
         // A confirmed stop resolves the uncertain request and invalidates its publication.
@@ -3881,6 +3901,7 @@ export class SandboxService {
         suspended_at: sql<Date>`now()`,
         running_since: null,
       });
+      return { generation: fence.gen };
     } finally {
       if (lease !== held) await lease.release();
     }
