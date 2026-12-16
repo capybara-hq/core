@@ -396,6 +396,7 @@
   },
   "errors": {
     "approval_denied": "Approval denied.",
+    "outside_grant_conflict": "Another grant could allow commands outside the sandbox. Review grants on the device page. Remove that access, switch the conversation to Request approval, or revoke the task grant. Then review this action again.",
     "delegation_required": "Review and grant device access first.",
     "retention": {
       "confirmation_required": "Confirm the shorter retention periods to save these settings."

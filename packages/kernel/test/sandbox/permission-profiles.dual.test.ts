@@ -612,6 +612,12 @@ describe("a dial-in device's project outside its fixed workspace", () => {
             },
           },
         });
+      const enabled = await ownerB({
+        method: "POST",
+        url: `${device}/machine-consents`,
+        payload: { ...enrollment, kind: "outsideSandbox", expectedRevision: 0 },
+      });
+      expect(enabled.statusCode, enabled.body).toBe(201);
       const initial = await auto(0);
       expect(initial.statusCode, initial.body).toBe(200);
       const grants = () =>

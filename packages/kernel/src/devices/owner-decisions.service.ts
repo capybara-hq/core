@@ -18,6 +18,7 @@ import { PermissionCeilingWrites } from "../sandbox/permission-ceiling-writes.js
 import { ServiceNetworks } from "../sandbox/service-networks.js";
 import { UNKNOWN_ENROLLMENT } from "./enrollment-debt.js";
 import { changeAuthority } from "./grant-lifecycle.js";
+import { assertOutsideEnableSafe } from "./outside-switch.js";
 import { type DeviceOwner, requireEnrollment, staleDecision } from "./owner-consent.js";
 import type { ConsentDto, LowerDto, RetireDto } from "./owner-decisions.dto.js";
 import { OwnerLock } from "./owner-lock.js";
@@ -135,6 +136,7 @@ export class OwnerDecisions {
     const id = enabled ? randomUUID() : prior?.id;
     if (!id) throw staleDecision();
     if (enabled) {
+      if (kind === "outsideSandbox") await assertOutsideEnableSafe(this.db.db, who, input);
       await this.db
         .insertInto("device_owner_consents")
         .values({
