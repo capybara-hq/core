@@ -666,9 +666,12 @@ it.runIf(process.platform === "linux")(
     expect(await serveServiceOp(supervisor, hostEnsure(source), signal())).toMatchObject({
       ok: true,
     });
-    expect(JSON.parse(readFileSync(join(records, KEY + ".json"), "utf8")).containment).toBe(
-      await containment.mode(),
-    );
+    const record = JSON.parse(readFileSync(join(records, KEY + ".json"), "utf8"));
+    expect(record.containment).toBe(await containment.mode());
+    // This server has no descendants. Keep unrelated processes appearing between
+    // the session and environment scans out of the fallback shutdown check.
+    visiblePids.add(String(process.pid));
+    visiblePids.add(String(record.pid));
     await supervisor.stopAll({ includeHost: true });
   },
 );
