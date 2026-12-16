@@ -426,10 +426,10 @@ describe("org settings", () => {
     expect(a?.detail).toMatchObject({ via: "agent", operation: "org-settings.update" });
     expect(() => op("org-settings.update").input.parse({})).toThrow();
     const pre = await op("org-settings.update").precheck?.(
-      { deviceNetwork: { ceiling: "allowlist", base: "none" } },
+      { deviceNetwork: { hosts: [] } },
       ctxOf(ownerId),
     );
-    // following the deployment (open), an allowlist narrows: the shared check passes
+    // an empty allowlist narrows public access
     expect(pre).toEqual({ ok: true });
   });
 
@@ -456,97 +456,57 @@ describe("org settings", () => {
     expect(got.deployment.promptSuggestions).toBe("on");
   });
 
-  it("outsideSandbox may only be turned off through the tool; a person allows it", async () => {
-    const o = op("org-settings.update");
-    const pre = (input: unknown) => o.precheck?.(o.input.parse(input), ctxOf(ownerId));
-    // the old name is no longer an input
-    expect(o.input.safeParse({ autoMode: "off" }).success).toBe(false);
-    // the platform allows Full: turning it off narrows
-    expect(await pre({ outsideSandbox: "off" })).toEqual({ ok: true });
-    const r = (await run("org-settings.update", { outsideSandbox: "off" })) as {
-      settings: { outsideSandbox?: unknown };
-    };
-    expect(r.settings.outsideSandbox).toBe("off");
-    expect(r.settings).not.toHaveProperty("autoMode");
-    // back on, or clearing it back to the (allowed) deployment, widens: a person does that
-    for (const input of [{ outsideSandbox: "allowed" }, { outsideSandbox: null }]) {
-      expect(await pre(input), JSON.stringify(input)).toMatchObject({
-        ok: false,
-        code: "org.outside_sandbox_not_allowed",
-        message: expect.stringMatching(
-          /^Allowing devices to run outside the sandbox needs a person in the organization settings\./,
-        ),
-      });
-      await expect(run("org-settings.update", input)).rejects.toThrow(/needs a person/);
+  it("rejects obsolete fields on both paths without applying a valid sibling", async () => {
+    const url = `/api/v1/orgs/${orgId}/settings`;
+    const old = (await owner({ method: "GET", url })).json().settings;
+    for (const stale of [
+      { outsideSandbox: "off" },
+      { deviceNetwork: { hosts: [], ceiling: "allowlist" } },
+      { deviceNetwork: { extraHosts: [] } },
+    ]) {
+      const payload = { ...stale, locale: "zh" };
+      expect(() => op("org-settings.update").input.parse(payload)).toThrow();
+      const response = await owner({ method: "PATCH", url, payload });
+      expect(response.statusCode).toBe(400);
+      expect(response.json().error.code).toBe("validation_failed");
     }
-    // an org admin turns it back on in the web settings
-    const back = await owner({
-      method: "PATCH",
-      url: `/api/v1/orgs/${orgId}/settings`,
-      payload: { outsideSandbox: "allowed" },
-    });
-    expect(back.statusCode, back.body).toBe(200);
-    expect(back.json().settings.outsideSandbox).toBe("allowed");
+    expect((await owner({ method: "GET", url })).json().settings).toEqual(old);
   });
 
-  it("deviceNetwork may only narrow through the tool; a person widens it", async () => {
+  it("allows only covered restrictions through the tool and leaves following to a person", async () => {
     const o = op("org-settings.update");
     const pre = (input: unknown) => o.precheck?.(o.input.parse(input), ctxOf(ownerId));
-    const refused = async (
-      input: unknown,
-      code: "org.sandbox_egress_not_allowed" | "org.network_not_allowed",
-    ) => {
-      expect(await pre(input), JSON.stringify(input)).toMatchObject({
-        ok: false,
-        code,
-        message: expect.stringMatching(/needs a person in the organization settings\.$/),
-      });
-      await expect(run("org-settings.update", input)).rejects.toThrow(/needs a person/);
-    };
-    // following the deployment (open): an allowlist narrows
-    expect(await pre({ deviceNetwork: { ceiling: "allowlist", base: "none" } })).toEqual({
-      ok: true,
+    const patch = { deviceNetwork: { hosts: WITHOUT_PYPI } };
+    expect(await pre(patch)).toEqual({ ok: true });
+    expect(await run("org-settings.update", patch)).toMatchObject({
+      settings: patch,
+      effectiveNetwork: { mode: "allowlist", hosts: WITHOUT_PYPI },
     });
-    const r = (await run("org-settings.update", {
-      deviceNetwork: { ceiling: "allowlist", excludedHosts: ["pypi.org"] },
-    })) as { settings: { deviceNetwork?: unknown }; effectiveNetwork: unknown };
-    expect(r.settings.deviceNetwork).toEqual({ ceiling: "allowlist", excludedHosts: ["pypi.org"] });
-    expect(r.effectiveNetwork).toEqual({ mode: "allowlist", hosts: WITHOUT_PYPI });
-    // from an allowlist: open, a new extra host, dropping an exclusion or clearing widens
-    await refused(
-      { deviceNetwork: { default: "open", excludedHosts: ["pypi.org"] } },
-      "org.network_not_allowed",
-    );
-    await refused(
-      {
-        deviceNetwork: { ceiling: "allowlist", excludedHosts: ["pypi.org"], extraHosts: ["x.com"] },
-      },
-      "org.sandbox_egress_not_allowed",
-    );
-    await refused({ deviceNetwork: { ceiling: "allowlist" } }, "org.sandbox_egress_not_allowed");
-    await refused({ deviceNetwork: null }, "org.network_not_allowed");
-    // dropping more hosts stays fine
-    await run("org-settings.update", { deviceNetwork: { ceiling: "allowlist", base: "none" } });
-    // an org admin widens it in the web settings
-    const back = await owner({
-      method: "PATCH",
-      url: `/api/v1/orgs/${orgId}/settings`,
-      payload: { deviceNetwork: { default: "open" } },
-    });
+    for (const hosts of [["pypi.org"], ["x.com"], ["*.npmjs.org"], null]) {
+      const input = { deviceNetwork: hosts === null ? null : { hosts } };
+      const code = hosts === null ? "org.network_not_allowed" : "org.sandbox_egress_not_allowed";
+      expect(await pre(input)).toMatchObject({ ok: false, code });
+      await expect(run("org-settings.update", input)).rejects.toThrow(code);
+      expect(await run("org-settings.get", {})).toMatchObject({ settings: patch });
+    }
+    await run("org-settings.update", { deviceNetwork: { hosts: [] } });
+    const url = `/api/v1/orgs/${orgId}/settings`;
+    const back = await owner({ method: "PATCH", url, payload: patch });
     expect(back.statusCode, back.body).toBe(200);
-    expect(back.json().settings.deviceNetwork).toEqual({ default: "open" });
-    expect(
-      (
-        await owner({
-          method: "PATCH",
-          url: `/api/v1/orgs/${orgId}/settings`,
-          payload: { deviceNetwork: null },
-        })
-      ).statusCode,
-    ).toBe(200);
+    expect(back.json().settings.deviceNetwork).toEqual(patch.deviceNetwork);
+    const follow = await owner({ method: "PATCH", url, payload: { deviceNetwork: null } });
+    expect(follow.statusCode, follow.body).toBe(200);
+    expect(follow.json().settings).not.toHaveProperty("deviceNetwork");
+    const platform = { mode: "allowlist", hosts: ["pypi.org", ...WITHOUT_PYPI] };
+    expect(follow.json().effectiveNetwork).toEqual(platform);
+    expect(follow.json().deployment.deviceNetwork).toMatchObject({
+      ...platform,
+      locked: { mode: true, hosts: true },
+    });
+    expect(await run("org-settings.get", {})).toMatchObject({ effectiveNetwork: platform });
   });
 
-  it("an API token may narrow auto mode and the cloud network but not widen them; a session may", async () => {
+  it("a token can restrict public hosts but cannot add, broaden or clear the list", async () => {
     const made = await owner({
       method: "POST",
       url: "/api/v1/me/tokens",
@@ -561,52 +521,32 @@ describe("org settings", () => {
         headers: { authorization: `Bearer ${token}` },
         payload: payload as object,
       });
-    const off = await viaToken({ outsideSandbox: "off" });
-    expect(off.statusCode, off.body).toBe(200);
-    const on = await viaToken({ outsideSandbox: "allowed" });
-    expect(on.statusCode).toBe(400);
-    expect(on.json().error.code).toBe("org.outside_sandbox_not_allowed");
-    // an extra host widens under either mode (the hosts are the local ceiling whatever the mode)
-    const openOutside = await viaToken({
-      deviceNetwork: { default: "open", extraHosts: ["x.com"] },
-    });
-    expect(openOutside.statusCode).toBe(400);
-    expect(openOutside.json().error.code).toBe("org.sandbox_egress_not_allowed");
-    // the org follows the deployment (open): a token may exclude platform hosts and move it to
-    // the allowlist
-    const narrowed = await viaToken({
-      deviceNetwork: { ceiling: "allowlist", excludedHosts: ["pypi.org"] },
-    });
+    const obsolete = await viaToken({ outsideSandbox: "off", deviceNetwork: { hosts: [] } });
+    expect(obsolete.statusCode).toBe(400);
+    expect(obsolete.json().error.code).toBe("validation_failed");
+    const narrowed = await viaToken({ deviceNetwork: { hosts: WITHOUT_PYPI } });
     expect(narrowed.statusCode, narrowed.body).toBe(200);
     expect(narrowed.json().effectiveNetwork).toEqual({ mode: "allowlist", hosts: WITHOUT_PYPI });
-    // but never back to open, nor to a new host
-    const opened = await viaToken({
-      deviceNetwork: { default: "open", excludedHosts: ["pypi.org"] },
-    });
-    expect(opened.statusCode).toBe(400);
-    expect(opened.json().error.code).toBe("org.network_not_allowed");
-    const added = await viaToken({
-      deviceNetwork: { ceiling: "allowlist", excludedHosts: ["pypi.org"], extraHosts: ["x.com"] },
-    });
-    expect(added.statusCode).toBe(400);
-    expect(added.json().error.code).toBe("org.sandbox_egress_not_allowed");
-    // a token still changes other settings
+    const url = `/api/v1/orgs/${orgId}/settings`;
+    for (const hosts of [[...WITHOUT_PYPI, "pypi.org"], ["*.npmjs.org"], ["x.com"], null]) {
+      const res = await viaToken({ deviceNetwork: hosts === null ? null : { hosts } });
+      expect(res.statusCode, res.body).toBe(400);
+      expect(res.json().error.code).toBe(
+        hosts === null ? "org.network_not_allowed" : "org.sandbox_egress_not_allowed",
+      );
+      expect((await owner({ method: "GET", url })).json().settings.deviceNetwork).toEqual({
+        hosts: WITHOUT_PYPI,
+      });
+    }
     expect((await viaToken({ toolSearch: "on" })).statusCode).toBe(200);
-    // a person in a session widens both, then follows the deployment again
     const bySession = await owner({
       method: "PATCH",
-      url: `/api/v1/orgs/${orgId}/settings`,
-      payload: { outsideSandbox: "allowed", deviceNetwork: { default: "open" } },
+      url,
+      payload: { deviceNetwork: { hosts: ["pypi.org"] } },
     });
     expect(bySession.statusCode, bySession.body).toBe(200);
     expect(
-      (
-        await owner({
-          method: "PATCH",
-          url: `/api/v1/orgs/${orgId}/settings`,
-          payload: { deviceNetwork: null },
-        })
-      ).statusCode,
+      (await owner({ method: "PATCH", url, payload: { deviceNetwork: null } })).statusCode,
     ).toBe(200);
   });
 
