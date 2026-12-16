@@ -5605,6 +5605,7 @@
         "browserView": "Opened a live view of a device",
         "browserViewClosed": "Closed a live view of a device",
         "deviceNetworkDenied": "Denied network access",
+        "deviceNetworkPublished": "Published a device public network policy",
         "deviceLoopbackGranted": "Allowed a port on a device",
         "deviceLoopbackRevoked": "Closed a port on a device",
         "deviceDirectoryGranted": "Allowed a directory on a device for a conversation",

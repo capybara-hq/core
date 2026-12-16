@@ -143,6 +143,7 @@ export const AUDIT_ACTION_KEYS: Readonly<Record<string, string>> = {
   "device.network_allowed": "deviceNetworkAllowed",
   "device.network_changed": "deviceNetworkChanged",
   "device.network_denied": "deviceNetworkDenied",
+  "device.network_published": "deviceNetworkPublished",
   "device.loopback_granted": "deviceLoopbackGranted",
   "device.loopback_revoked": "deviceLoopbackRevoked",
   "device.directory_granted": "deviceDirectoryGranted",
@@ -307,6 +308,7 @@ const AREA_SCOPES: Readonly<Record<string, AuditActionScope>> = {
 export const AUDIT_ACTION_SCOPES: Readonly<Record<string, AuditActionScope>> = {
   "device.cloud_erasure": "platform",
   "device.cloud_erasure_abandonment": "platform",
+  "device.network_published": "both",
   "account.updated": "platform",
   "account.profile_updated": "platform",
   "account.reauthenticated": "platform",

@@ -81,6 +81,8 @@ describe("audit action labels", () => {
     }
     expect(devices(platform)).not.toContain("device.created");
     expect(devices(org)).toContain("device.created");
+    expect(devices(platform)).toContain("device.network_published");
+    expect(devices(org)).toContain("device.network_published");
     const areas = (l: typeof org) => l.map((a) => a.area);
     // platform-only areas are not offered on an org's log, org-only ones not on the platform's
     expect(areas(org)).not.toContain("marketplace");
