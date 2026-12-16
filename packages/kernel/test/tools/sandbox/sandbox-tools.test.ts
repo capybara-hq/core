@@ -684,11 +684,11 @@ describe("sandbox tools", () => {
   });
 
   it("paths outside the sandbox roots are rejected", async () => {
-    // sandbox mode keeps the root checks; auto mode accepts any path (auto mode spec §4.1)
+    // Closing public access leaves path checks in force.
     const off = await owner({
       method: "PATCH",
       url: `/api/v1/orgs/${orgId}/settings`,
-      payload: { outsideSandbox: "off" },
+      payload: { deviceNetwork: { hosts: [] } },
     });
     expect(off.statusCode, off.body).toBe(200);
     const conv = await sandboxConversation();
