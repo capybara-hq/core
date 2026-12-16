@@ -119,7 +119,6 @@ import {
   LoopbackLimitError,
   loopbackRefusal,
 } from "../sandbox/loopback-grants.js";
-import { orgHostOutsideCeiling } from "../sandbox/modes.js";
 import { NetworkGrants, type NetworkRunState } from "../sandbox/network-grants.js";
 import { SandboxOperationAuthority } from "../sandbox/operation-authority.js";
 import { outsideSandboxConsentText } from "../sandbox/outside-consent-text.js";
@@ -1367,18 +1366,12 @@ function withCarried(outcome: ExecOutcome, carried: QuestionCarried): ExecOutcom
   };
 }
 
-/**
- * The attempt of a device service's call whose network ask was approved (the person added its
- * hosts to the device's list, browser use spec §7.1) with hosts in force from the next command:
- * the call runs again in the next attempt. Null for any other ask, or none.
- */
+/** Only a confirmed private Browser decision authorizes another service attempt. */
 function serviceRerunAfter(ask: ApprovalRecord | null): number | null {
   const d = ask?.detail;
   if (ask?.status !== "approved" || d?.kind !== "service") return null;
-  if (d.class === "private" && (!d.sessionConfirmed || d.service !== "browser")) return null;
-  if (ask.scope !== "always" && !(d.class === "private" && ask.scope === "once")) return null;
-  // hosts that apply only at the device's next use or after a files reset are not in force for
-  // a re-run now: the kept result is written with the outcome's note instead, as for a command
+  if (d.class !== "private" || !d.sessionConfirmed || d.service !== "browser") return null;
+  if (ask.scope !== "always" && ask.scope !== "once") return null;
   if (d.appliesAt !== "next-command") return null;
   return d.attempt;
 }
@@ -1973,8 +1966,7 @@ export class ToolPipeline {
       // a command that ran and was refused a network host waits for the device owner (network
       // ask-to-allow spec §6.2, P-D2): pending → wait on; settled → its kept result and the
       // outcome's note (the command is never run again; its tool.called was audited when it ran).
-      // A device service's ask (browser use spec §7.1) belongs to the attempt that asked; once
-      // the person added its hosts to the device's list the call runs again in the next attempt
+      // Public service decisions settle their original attempt from its kept result.
       // A loopback port ask (browser loopback port grants) too; a port that Full access or the
       // review model granted to this attempt has no ask: its grant row names the attempt, so the
       // call runs again in the next one, also after a crash between the grant and the re-run
@@ -4290,7 +4282,7 @@ export class ToolPipeline {
     escalationRefusal?: string,
     /**
      * A device service's refusals (browser use spec §7.1): the extension whose service asked and
-     * the call's attempt. Only "always" is offered; once approved the call runs again.
+     * the call's attempt. Only private Browser decisions can trigger a retry.
      */
     service?: { name: string; attempt: number; url: string | null },
     /**
@@ -4320,10 +4312,7 @@ export class ToolPipeline {
     const run = hosts.some((h) => h.layer === "device" || h.layer === "private")
       ? await network.grants.runState(ctx.runId, report.deviceId)
       : null;
-    const limits = this.config.get().sandbox.limits;
-    // the ask offers what the device's provider enforces (device-provider spec §6.3): a run grant
-    // only with per-operation hosts, "add to this device's list" only for hosts its own list can
-    // take; a host neither reaches is unavailable, never asked about
+    // Private and Browser approvals are independent of public coverage.
     const sandbox = await network.sandbox?.hostRefusal({
       orgId: ctx.orgId,
       deviceId: report.deviceId,
@@ -4349,7 +4338,6 @@ export class ToolPipeline {
       taskCoversPrivateHost: (host) =>
         coversExpansion(taskDelegation, false, { writeDirectories: [], hosts: [host] }),
       ...(remembered && { privateHostsFull: remembered.size >= OPERATION_RULES_MAX_PRIVATE_HOSTS }),
-      outsideCeiling: (h) => orgHostOutsideCeiling(limits, h),
       ...(sandbox !== undefined &&
         (service !== undefined
           ? serviceAskTerms(sandbox)
@@ -4375,7 +4363,7 @@ export class ToolPipeline {
     }
     const offer = plan.offer;
     const addressNote = plan.addressNote;
-    if (plan.ask.length === 0 || offer === undefined)
+    if (plan.ask.length === 0 || offer !== PRIVATE_ASK_OFFER)
       return { kind: "write", event, notes: plan.notes, addressNote };
     // plan-only pass (loopback ask takes this call's ask slot): keep every other refused host's
     // note without opening a second ask
@@ -4464,7 +4452,7 @@ export class ToolPipeline {
           service === undefined
             ? {
                 kind: "command",
-                ...(offer === PRIVATE_ASK_OFFER && { class: "private" as const }),
+                class: "private",
                 deviceId: report.deviceId,
                 hosts: plan.ask,
                 command: typeof given.command === "string" ? clipText(given.command, 2000) : "",
@@ -4474,7 +4462,7 @@ export class ToolPipeline {
               }
             : {
                 kind: "service",
-                ...(offer === PRIVATE_ASK_OFFER && { class: "private" as const }),
+                class: "private",
                 deviceId: report.deviceId,
                 service: service.name,
                 url: service.url,
@@ -4484,7 +4472,7 @@ export class ToolPipeline {
                 result: kept,
               },
         scopes: offer.scopes,
-        ...(failPrivate && offer === PRIVATE_ASK_OFFER && { requireTaskGrant: true }),
+        ...(failPrivate && { requireTaskGrant: true }),
       });
     } catch (error) {
       // The delegation may be revoked between planning and the transaction.
@@ -4506,7 +4494,7 @@ export class ToolPipeline {
       }
       throw error;
     }
-    if (!service && offer === PRIVATE_ASK_OFFER && !ctx.unattended && ask.status === "pending")
+    if (!service && !ctx.unattended && ask.status === "pending")
       await this.decidePrivateAskAutomatically(ctx, callId, toolKey, ask, given);
     return { kind: "wait", wait: approvalWait(ask), content: kept.content };
   }

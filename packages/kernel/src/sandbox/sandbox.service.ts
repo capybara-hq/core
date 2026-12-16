@@ -899,31 +899,13 @@ export class SandboxService {
     );
   }
 
-  /**
-   * What a network ask may offer on the device (device-provider spec §6.3): why a per-call host
-   * grant is unavailable (`hostGrantRefusal`; null: grantable), why a host cannot join the
-   * device's own list (`deviceListAddRefusal`), whether it has a list of its own (`ownList`) and
-   * its hosts (`ownHosts`),
-   * where its provider applies new limits (`limitsApplyAt`) and its sandbox (`box.perCallHosts`:
-   * the provider's per-operation hosts).
-   */
+  /** Public host refusals and effective coverage from the same device snapshot. */
   async hostRefusal(device: { orgId: string; deviceId: string }): Promise<{
     refusal: (host: string) => string | null;
-    listAddRefusal: (host: string) => string | null;
     box: DeviceSandbox;
-    ownList: boolean;
-    ownHosts: string[];
-    limitsApplyAt: "instance" | "fileSystem" | undefined;
   }> {
-    const facts = await this.facts.deviceSandboxFacts(device.orgId, device.deviceId);
-    return {
-      refusal: facts.refusal,
-      listAddRefusal: facts.listAddRefusal,
-      box: facts.box,
-      ownList: facts.ownList,
-      ownHosts: facts.ownHosts,
-      limitsApplyAt: facts.limitsApplyAt,
-    };
+    const { refusal, box } = await this.facts.deviceSandboxFacts(device.orgId, device.deviceId);
+    return { refusal, box };
   }
 
   /**

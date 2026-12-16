@@ -214,9 +214,6 @@ export class PermissionFacts {
       refusal,
       listAddRefusal: refusal,
       description: storedReport(row.report)?.description.en ?? null,
-      ownList: false,
-      ownHosts: [] as string[],
-      limitsApplyAt: undefined,
       owner,
       reach: {
         outsideSandbox: box.outsideSandbox,
