@@ -211,11 +211,13 @@ it.skipIf(root0)(
   async () => {
     const { cache } = await fixture();
     const entry = await publish(cache());
+    // The tree digest includes the original permission bits, which depend on the umask.
+    const mode = (await lstat(chrome(entry))).mode & 0o777;
     await chmod(chrome(entry), 0o000);
     const blocked = await cache().acquire(SERVICE, KEY, signal());
     expect(blocked.sealed).toBe(false);
     await blocked.release(); // nothing sealed: nothing published
-    await chmod(chrome(entry), 0o644);
+    await chmod(chrome(entry), mode);
     const back = await cache().acquire(SERVICE, KEY, signal());
     expect(back.sealed).toBe(true);
     expect(back.dir).toBe(entry);
