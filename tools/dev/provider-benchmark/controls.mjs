@@ -422,3 +422,214 @@ export async function runExperiment({ build, spawn, phase, record, recorder }) {
   for (const item of schedule) await block(item, "measure");
   for (const { server } of servers.values()) await phase("stop", () => server.stop());
 }
+
+function shape(value, keys) {
+  assert(value && typeof value === "object" && !Array.isArray(value));
+  const expected = keys.split(" ");
+  assert.equal(Object.keys(value).length, expected.length);
+  for (const k of expected) assert(Object.hasOwn(value, k));
+}
+function natural(n) {
+  assert(Number.isSafeInteger(n) && n >= 0);
+}
+function histogram(stats, starts, prior) {
+  shape(stats, "fast queued sum");
+  natural(stats.fast);
+  natural(stats.queued);
+  assert.equal(stats.fast + stats.queued, starts);
+  assert(Number.isFinite(stats.sum));
+  assert(stats.fast >= prior.fast && stats.queued >= prior.queued);
+  if (stats.queued === prior.queued) assert.equal(stats.sum, prior.sum);
+  else assert(stats.sum > prior.sum);
+}
+
+// Reconstruct the expected trace independently of the worker. Native HTTP
+// attempts and pooled starts differ on direct A, refusals and queued aborts.
+function checkObservedTrace(t, row, org, index) {
+  const { phase, provider, arm } = row;
+  const mismatch = phase === "mismatch";
+  const denied = phase === "deny";
+  const waiter = phase === "waiter" && index === 32;
+  const chat = org !== "platform" && (!mismatch || provider === "deepseek");
+  const kv = chat && provider === "bailian";
+  const cold = kv && index === 0 && ["prime", "routing"].includes(phase);
+  const n = cold || (phase === "discovery" && provider === "bailian") ? 2 : 1;
+  const calls = arm !== "A" || mismatch ? n : 0;
+  const billed = !!calls && org !== "platform" && !waiter;
+  const sent = denied || waiter ? 0 : n;
+  natural(t.in);
+  natural(t.out);
+  natural(t.attempts);
+  if (waiter) assert(t.attempts <= 1);
+  assert.equal(t.in > 0, billed && phase !== "headers");
+  assert.equal(t.out > 0, billed && chat);
+  assert.deepEqual(t, {
+    org,
+    calls,
+    sent,
+    attempts: waiter ? t.attempts : sent,
+    explicit: Number(mismatch),
+    policy: Number(mismatch),
+    reads: Number(kv),
+    writes: Number(cold),
+    hits: Number(kv && !cold),
+    in: t.in,
+    out: t.out,
+  });
+  return denied || waiter ? 0 : calls;
+}
+
+const observationsByPhase = {
+  discovery: "catalog discoveryUs",
+  prime: "elapsedUs",
+  routing: "elapsedUs",
+  mismatch: "",
+  deny: "",
+  establish: "before after",
+  pressure: "before after queue poolSize",
+  waiter: "before after queue poolSize atAbort terminal",
+  warmup: "checkpoints checkpointUs",
+  measured: "checkpoints checkpointUs",
+};
+function checkSession(rows, identities) {
+  const { provider, arm, concurrency } = rows[0];
+  const label = concurrency ? "provider arm phase block concurrency" : "provider arm phase";
+  const routes = [],
+    consumers = [],
+    sockets = [],
+    cancelled = new Set();
+  let platform, population;
+  let starts = 0,
+    received = 0,
+    maxSocket = 0,
+    prior = { fast: 0, queued: 0, sum: 0 };
+  function identity(name, value) {
+    const key = `${provider}/${name}`;
+    if (identities.has(key)) assert.deepEqual(identities.get(key), value);
+    else identities.set(key, value);
+  }
+  for (const row of rows) {
+    const { phase, ids, hashes, traces, peak, stats } = row;
+    const cancel = ["headers", "partial", "early"].includes(phase);
+    if (cancel && row.repetition === undefined) {
+      shape(row, `${label} consumer socket`);
+      assert.deepEqual(row.consumer, percentiles(consumers));
+      assert.deepEqual(row.socket, percentiles(sockets));
+      continue;
+    }
+    if (phase === "drain") {
+      shape(row, `${label} stats drain starts`);
+      shape(row.drain, "connections closed received finished premature active");
+      natural(row.drain.connections);
+      assert(row.drain.connections >= maxSocket);
+      assert.equal(row.starts, starts);
+      assert.deepEqual(stats, prior);
+      checkDrain(row.drain, received, cancelled.size);
+      continue;
+    }
+    const extra = cancel ? "repetition terminal consumerUs socketUs" : observationsByPhase[phase];
+    shape(row, `${label} ids hashes traces peak stats starts ${extra}`.trim());
+    const count =
+      { routing: 4, establish: 32, pressure: 33, waiter: 33, warmup: 64, measured: 192 }[phase] ??
+      1;
+    assert(Array.isArray(traces) && traces.length === count);
+    assert(Array.isArray(ids) && Array.isArray(hashes));
+    const org = ["discovery", "deny"].includes(phase)
+      ? "platform"
+      : phase === "routing" && routes.length
+        ? "two"
+        : "one";
+    const previous = starts;
+    let sent = 0;
+    for (const [i, t] of traces.entries()) {
+      starts += checkObservedTrace(t, row, org, i);
+      sent += t.sent;
+    }
+    assert.equal(sent, ids.length);
+    for (const id of ids) {
+      natural(id);
+      assert(id > 0 && !cancelled.has(id));
+      maxSocket = Math.max(maxSocket, id);
+    }
+    assert(peak <= new Set(ids).size);
+    if (concurrency && arm !== "A" && platform) assert(ids.every((id) => !platform.includes(id)));
+    received += ids.length;
+    assert.equal(row.starts, starts);
+    histogram(stats, starts, prior);
+    const discovery = phase === "discovery";
+    const lookup = provider === "bailian" && ["prime", "routing"].includes(phase);
+    const helper = phase === "mismatch" && provider !== "deepseek";
+    assert.equal(
+      hashes.length,
+      discovery ? (provider === "bailian" ? 2 : 1) : Number(lookup || helper),
+    );
+    for (const hash of hashes) assert.match(hash, /^[a-f0-9]{64}$/);
+    if (discovery) {
+      natural(row.discoveryUs);
+      assert.match(row.catalog, /^[a-f0-9]{64}$/);
+      if (provider === "bailian") assert.notEqual(hashes[0], hashes[1]);
+      identity("catalog", [row.catalog, ...hashes]);
+      platform = ids;
+    }
+    if (lookup) identity("lookup", hashes[0]);
+    if (helper) identity("helper", hashes[0]);
+    if (helper && provider === "ark") assert.equal(hashes[0], identities.get("ark/catalog")[1]);
+    if (phase === "prime" || phase === "routing") natural(row.elapsedUs);
+    if (phase === "routing") {
+      routes.push(ids);
+      if (arm !== "A" && routes.length === 2) {
+        checkSockets(platform, ...routes.map((group) => group.slice(-4)));
+        assert(routes[0].every((id) => !routes[1].includes(id)));
+        assert(platform.every((id) => !routes.flat().includes(id)));
+      }
+    }
+    if (["establish", "pressure", "waiter"].includes(phase)) {
+      assert.equal(peak, 32);
+      assert.equal(new Set(ids.slice(0, 32)).size, 32);
+      histogram(row.before, previous + 32, prior);
+      assert.deepEqual(row.after, stats);
+      if (phase === "establish") {
+        population = new Set(ids);
+        assert.deepEqual(row.before, stats);
+      } else {
+        assert.deepEqual(new Set(ids), population);
+        assert.deepEqual(row.queue, { connected: 32, running: 32, queued: 1 });
+        assert.equal(row.poolSize, 0);
+        checkQueue(row.before, row.after, phase === "pressure");
+        if (phase === "waiter") {
+          assert.deepEqual(row.atAbort, row.before);
+          assert.equal(row.terminal, "aborted");
+        }
+      }
+    } else if (phase === "warmup" || phase === "measured") {
+      natural(peak);
+      assert(peak >= 1 && peak <= concurrency);
+      natural(row.checkpoints);
+      natural(row.checkpointUs);
+      assert(row.checkpoints >= 1 && row.checkpoints <= 2 + count / 16);
+    } else assert.equal(peak, phase === "deny" ? 0 : 1);
+    if (cancel) {
+      assert.equal(row.terminal, phase === "early" ? "returned" : "aborted");
+      assert.equal(row.repetition, consumers.length);
+      natural(row.consumerUs);
+      natural(row.socketUs);
+      consumers.push(row.consumerUs);
+      sockets.push(row.socketUs);
+      cancelled.add(ids[0]);
+    }
+    prior = stats;
+  }
+}
+
+// Called after label/order validation. A fresh client and cumulative meter
+// belong to each run between drains. Only catalog identities span clients.
+export function verifyControls(rows) {
+  const identities = new Map();
+  let from = 0;
+  for (const [i, row] of rows.entries()) {
+    if (row.phase !== "drain") continue;
+    checkSession(rows.slice(from, i + 1), identities);
+    from = i + 1;
+  }
+  assert(from === rows.length && from > 0);
+}

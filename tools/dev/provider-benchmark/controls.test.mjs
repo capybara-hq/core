@@ -10,8 +10,10 @@ import {
   endpoint,
   runExperiment,
   validateEvidence,
+  verifyControls,
 } from "./controls.mjs";
 import { schedule, validateBlock } from "./results.mjs";
+import { controlOrder } from "./run.mjs";
 import { checkListing } from "./upstream.mjs";
 
 test("queued start needs its own count and positive incremental wait", () => {
@@ -487,4 +489,200 @@ test("a malformed checkpoint cannot send extra fields to the recorder", async ()
   );
   assert.equal(records.at(-1).retained, 0);
   assert.equal(records.at(-1).interruption, "no-checkpoint");
+});
+
+// Build JSON-shaped observations from the controller labels and the actual
+// client trace finalizer. Include a nonzero queue before the extra offer.
+function observations() {
+  let starts = 0,
+    queued = 0,
+    received = 0,
+    premature = 0,
+    routes = 0,
+    connections = 0;
+  const stats = () => ({ fast: starts - queued, queued, sum: queued / 100 });
+  const hash = (n) => String(n).repeat(64);
+  return controlOrder().map((label) => {
+    const { phase, provider, arm, repetition } = label;
+    if (phase === "drain") {
+      const drain = {
+        received,
+        finished: received - premature,
+        premature,
+        connections,
+        closed: connections,
+        active: 0,
+      };
+      const result = { ...label, drain, stats: stats(), starts };
+      starts = queued = received = premature = routes = connections = 0;
+      return result;
+    }
+    const interrupted = ["headers", "partial", "early"].includes(phase);
+    if (interrupted && repetition === undefined)
+      return { ...label, consumer: { p50: 15, p95: 29 }, socket: { p50: 30, p95: 58 } };
+    const extra = {};
+    const listing = phase === "discovery",
+      deny = phase === "deny",
+      mismatch = phase === "mismatch";
+    const org = listing || deny ? undefined : phase === "routing" && routes++ ? "two" : "one";
+    const hashes = [];
+    const count =
+      { routing: 4, establish: 32, waiter: 33, pressure: 33, warmup: 64, measured: 192 }[phase] ??
+      1;
+    if (listing) Object.assign(extra, { discoveryUs: 40, catalog: hash(1) });
+    if (["routing", "prime"].includes(phase)) extra.elapsedUs = 25;
+    if (["warmup", "measured"].includes(phase))
+      Object.assign(extra, { checkpoints: 4, checkpointUs: 12 });
+    if (interrupted) {
+      premature++;
+      Object.assign(extra, {
+        consumerUs: premature,
+        socketUs: 2 * premature,
+        terminal: phase === "early" ? "returned" : "aborted",
+      });
+    }
+    const traces = Array.from({ length: count }, (_, i) => {
+      const wait = i === 32 && phase === "waiter";
+      const cold = i === 0 && ["routing", "prime"].includes(phase);
+      const chat = !!org && (!mismatch || provider === "deepseek");
+      const kv = provider === "bailian" && chat;
+      const n = (listing && provider === "bailian") || (cold && kv) ? 2 : 1;
+      if (listing) hashes.push(...(n === 2 ? [hash(2), hash(3)] : [hash(2)]));
+      if (cold && kv) hashes.push(hash(4));
+      if (mismatch && !chat) hashes.push(provider === "ark" ? hash(2) : hash(5));
+      const calls = arm === "A" && !mismatch ? 0 : n;
+      const billed = !!(calls && org && !wait);
+      const result = sealTrace(
+        {
+          mode: wait
+            ? "waiter"
+            : cold
+              ? "cold"
+              : interrupted || listing || deny || mismatch
+                ? phase
+                : "chat",
+          calls,
+          org,
+          attempts: deny ? 0 : n,
+          sent: deny || wait ? 0 : n,
+          explicit: +mismatch,
+          policy: +mismatch,
+          owners: billed ? [org] : [],
+          reads: +kv,
+          hits: +(kv && !cold),
+          writes: +(kv && cold),
+          in: billed && phase !== "headers" ? 73 : 0,
+          out: billed && chat ? 24 : 0,
+        },
+        arm,
+        provider,
+      );
+      starts += result.starts;
+      if (i === 31 && count <= 33) {
+        if (phase === "establish") queued++;
+        extra.before = stats();
+      }
+      return result.trace;
+    });
+    const held = ["pressure", "establish", "waiter"].includes(phase);
+    if (held) {
+      if (phase === "pressure") queued++;
+      extra.after = stats();
+      if (phase !== "establish")
+        Object.assign(extra, { poolSize: 0, queue: { connected: 32, running: 32, queued: 1 } });
+      if (phase === "waiter") Object.assign(extra, { atAbort: stats(), terminal: "aborted" });
+    }
+    const ids = Array.from({ length: traces.reduce((s, t) => s + t.sent, 0) }, (_, i) =>
+      held ? (i % 32) + 1 : interrupted ? premature + 1 : listing ? 1 : org === "two" ? 3 : 2,
+    );
+    received += ids.length;
+    connections = Math.max(connections, ...ids);
+    return {
+      ...label,
+      ...extra,
+      ids,
+      hashes,
+      traces,
+      peak: held ? 32 : deny ? 0 : 1,
+      stats: stats(),
+      starts,
+    };
+  });
+}
+test("complete replay requires worker evidence and reconciles each block through drain", () => {
+  const rows = observations().map(validateEvidence);
+  verifyControls(rows);
+  assert.throws(() => verifyControls(controlOrder()));
+  function reject(phase, mutate, filter = () => true) {
+    const i = rows.findIndex((r) => r.phase === phase && filter(r));
+    assert(i >= 0);
+    const copy = structuredClone(rows[i]);
+    mutate(copy);
+    assert.throws(() => verifyControls(rows.with(i, copy)), phase);
+  }
+  reject("discovery", (r) => delete r.discoveryUs);
+  reject(
+    "discovery",
+    (r) => r.hashes.pop(),
+    (r) => r.provider === "bailian",
+  );
+  reject("discovery", (r) => (r.catalog = "a".repeat(64)));
+  reject(
+    "routing",
+    (r) => (r.ids[0] = 1),
+    (r) => r.arm === "B",
+  );
+  reject(
+    "routing",
+    (r) => r.traces[0].attempts--,
+    (r) => r.provider === "bailian",
+  );
+  reject(
+    "prime",
+    (r) => r.traces[0].hits++,
+    (r) => r.provider === "bailian",
+  );
+  reject("mismatch", (r) => (r.traces[0].policy = 0));
+  reject("deny", (r) => r.ids.push(1));
+  reject("establish", (r) => r.before.fast--);
+  reject("pressure", (r) => (r.queue.queued = 0));
+  reject("pressure", (r) => (r.after.sum = r.stats.sum = r.before.sum));
+  reject("pressure", (r) => (r.ids[0] = r.ids[1]));
+  reject("waiter", (r) => r.traces.at(-1).sent++);
+  reject("waiter", (r) => r.ids.push(1));
+  reject("waiter", (r) => r.stats.queued++);
+  reject("waiter", (r) => delete r.atAbort);
+  reject("waiter", (r) => r.poolSize++);
+  reject("early", (r) => (r.terminal = "aborted"));
+  reject("headers", (r) => delete r.socketUs);
+  reject(
+    "partial",
+    (r) => r.consumer.p95++,
+    (r) => !!r.consumer,
+  );
+  reject("drain", (r) => r.drain.closed--);
+  reject(
+    "drain",
+    (r) => r.drain.premature--,
+    (r) => r.drain.premature > 0,
+  );
+  reject("warmup", (r) => r.traces.pop());
+  reject("measured", (r) => delete r.checkpointUs);
+  reject(
+    "measured",
+    (r) => (r.traces[0].in = 0),
+    (r) => r.arm === "B",
+  );
+  reject("measured", (r) => r.starts++);
+  reject(
+    "measured",
+    (r) => (r.ids[0] = 1),
+    (r) => r.arm === "B",
+  );
+  reject("warmup", (r) => (r.peak = r.concurrency + 1));
+  reject(
+    "drain",
+    (r) => r.stats.fast++,
+    (r) => r.concurrency === 32,
+  );
 });
