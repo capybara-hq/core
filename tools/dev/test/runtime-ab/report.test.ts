@@ -356,7 +356,15 @@ it("tests actual admission order at equal times", () => {
   const ack = pick(rows, "ack202");
   rows.splice(rows.indexOf(second), 1);
   rows.splice(rows.indexOf(ack), 0, second);
-  expect(run(m, order(rows)).data.invalid).toContain("paired-admission");
+  const report = run(m, order(rows));
+  expect(report.data.invalid).toContain("paired-admission");
+  expect(report.data.stops).not.toContain("chat");
+  expect(report.data.foreground).toMatchObject({ failed: 0, unknown: 1 });
+  expect(report.data.sessions.incomplete).toBe(1);
+  const result = rows.find((r) => r.kind === "result" && r.id === "w1/paired/000001/2");
+  if (!result) throw Error();
+  result.outcome = "failed";
+  expect(run(m, rows).data.stops).toContain("chat");
 });
 it("uses absolute nearest bounds for opens and sends", () => {
   expect(punctuality([]).percent).toBeNull();
@@ -881,4 +889,252 @@ it("rejects an unverified data suffix on a final first connection", () => {
   const report = run(m, order(rows));
   expect(report.code).toBe(2);
   expect(report.output).not.toContain("SECRET");
+});
+
+function fragments(rows: Row[], n = 1) {
+  const bytes = member(rows, n).filter((r) => r.kind === "stream-bytes");
+  const first = bytes[0],
+    last = bytes[1];
+  if (!first || !last) throw Error("Missing fragments");
+  const body = bytes.map((r) => Buffer.from(String(r.base64), "base64").toString()).join("");
+  return {
+    first,
+    last,
+    body,
+    write(text: string, split = 17) {
+      first.base64 = Buffer.from(text.slice(0, split)).toString("base64");
+      last.base64 = Buffer.from(text.slice(split)).toString("base64");
+    },
+  };
+}
+it("R1 preserves client-proven wrong answers without a result", () => {
+  const m = manifest("first"),
+    rows = vector(m);
+  const f = fragments(rows);
+  f.write(f.body.replace("AB-000002-1".padEnd(160, "x"), "AB-000003-1".padEnd(160, "x")));
+  const rest = order(rows.filter((r) => r !== pick(member(rows, 1), "result")));
+  const report = run(m, rest);
+  expect(report.code).toBe(2);
+  expect(report.data.stops).toEqual(expect.arrayContaining(["chat", "integrity"]));
+  expect(report.data.foreground.failed).toBe(1);
+  expect(report.data.items[1].clientRun).toBe("run1");
+  const other = rest.filter((r) => r !== pick(member(rows, 1), "ack202"));
+  expect(run(m, other).data.stops).not.toContain("integrity");
+});
+it.each([17, -1])("R2 checks first-fragment admission for split %i", (split) => {
+  const m = manifest("first"),
+    rows = vector(m),
+    f = fragments(rows);
+  f.write(f.body, split === -1 ? f.body.indexOf("\n\n") + 1 : split);
+  f.first.ms = -1;
+  expect(run(m, order(rows)).code).toBe(2);
+  f.first.ms = 0;
+  rows.splice(rows.indexOf(f.first), 1);
+  rows.splice(rows.indexOf(pick(member(rows, 1), "admission")) + 1, 0, f.first);
+  const after = run(m, order(rows));
+  expect(after.code).toBe(0);
+  expect(after.data.items[1].receipt).toBe(4700);
+  expect(after.data.items[1].frames[0].startSeq).toBe(f.first.seq);
+});
+it("R2 accepts early heartbeats but rejects the following fresh frame in the same fragment", () => {
+  const m = manifest("first"),
+    rows = vector(m),
+    f = fragments(rows);
+  f.first.ms = -1;
+  const hb = ": heartbeat\n\n";
+  f.write(hb + f.body, hb.length);
+  expect(run(m, order(rows)).code).toBe(0);
+  f.write(hb + f.body, hb.length + 1);
+  expect(run(m, rows).code).toBe(2);
+});
+it("R3 reserves client-correlated identities when backend reconciliation is missing", () => {
+  const m = small(),
+    rows = vector(m);
+  const e = pick(rows, "effect").effect as import("../../src/runtime-ab/occurrence.ts").Effect;
+  if (!e.consumer) throw Error();
+  e.owningRunId = e.taskRunLink.owningRunId = e.consumer.runId = "run0";
+  e.consumer.outcome = "aborted";
+  const rest = order(rows.filter((r) => r !== pick(rows, "result")));
+  const report = run(m, rest);
+  expect(report.code).toBe(2);
+  expect(report.data.scheduled).toMatchObject({ unknown: 1, failed: 0 });
+  expect(report.data.stops).not.toContain("scheduled");
+  expect(report.data.scheduled.disputes[0]).toMatchObject({
+    index: 0,
+    reasons: ["foreground-run"],
+  });
+  e.settlement = "failed";
+  expect(run(m, rest).data.stops).toContain("scheduled");
+});
+it("R3 does not reserve a run on transient noise alone", () => {
+  const m = small(),
+    rows = vector(m);
+  const e = pick(rows, "effect").effect as import("../../src/runtime-ab/occurrence.ts").Effect;
+  if (!e.consumer) throw Error();
+  e.consumer.outcome = "aborted";
+  rows.push({
+    ...pick(rows, "stream-bytes"),
+    ms: 100,
+    base64: Buffer.from(
+      `event: delta\ndata: {"runId":"${e.consumer.runId}","step":1,"offset":0,"delta":"text","text":"A"}\n\n`,
+    ).toString("base64"),
+  });
+  const report = run(m, order(rows));
+  expect(report.code).toBe(2);
+  expect(report.data.stops).toEqual(["scheduled"]);
+});
+it.each([{ account: "member3" }, { pool: "sse" }, { replica: "other" }])(
+  "R4 excludes a mismatched close %j from release proof",
+  (patch) => {
+    const m = manifest("first"),
+      rows = vector(m);
+    const held = rows.filter(
+      (r) => r !== pick(rows, "ack202") && r !== pick(rows, "footer", "transport"),
+    );
+    const close = pick(
+      held.filter((r) => r.socket === "post0"),
+      "close",
+    );
+    const a = pick(rows, "admission");
+    held.push({ ...a, ms: 15000, kind: "cancel" }, { ...a, ms: 15001, kind: "cancel-ack" });
+    close.ms = 17001;
+    expect(run(m, order(held)).data.stops).toContain("release");
+    Object.assign(close, patch);
+    const report = run(m, held);
+    expect(report.code).toBe(2);
+    expect(report.data.stops).toEqual(["chat"]);
+    expect(report.data.foreground.timedOut).toBe(1);
+  },
+);
+it("R5 withholds negative gate conclusions after lost client evidence", () => {
+  const m = manifest(),
+    rows = vector(m);
+  const report = run(
+    m,
+    rows.filter((r) => r !== pick(rows, "ack202")),
+  );
+  expect(report.code).toBe(2);
+  expect(report.data.sessions.locked).toBe(0);
+  expect(report.data.pairs[0]).toMatchObject({
+    status: "unknown",
+    premature: 0,
+    lockedTurns: 0,
+    omissions: 0,
+  });
+  expect(report.data.invalid).not.toContain("paired-admission");
+  expect(report.data.stops).not.toContain("chat");
+  expect(report.data.pairs[0].rawGate.premature).toBe(1);
+});
+it("R5 keeps an earlier unlock but cannot infer omission from a lost admission", () => {
+  const m = manifest(),
+    rows = vector(m);
+  const lost = rows.find((r) => r.kind === "admission" && r.turn === 2);
+  const report = run(
+    m,
+    rows.filter((r) => r !== lost),
+  );
+  expect(report.data.pairs[0].first.firstVerifiedMs).toBe(4900);
+  expect(report.data.pairs[0].omissions).toBe(0);
+  expect(report.data.send.omissions).toBe(0);
+});
+it("R6 allows exact replay and rejects a new post-terminal model step", () => {
+  const m = manifest("first"),
+    rows = vector(m),
+    f = fragments(rows);
+  const call = f.body.split("\n\n")[1];
+  if (!call) throw Error();
+  f.write(`${f.body + call}\n\n`);
+  expect(run(m, rows).code).toBe(0);
+  f.write(`${f.body + call.replace("id: 2", "id: 5").replace('"seq":2', '"seq":5')}\n\n`);
+  expect(run(m, rows).code).toBe(2);
+});
+it("R2 carries a proven interrupted user prefix across a reconnect", () => {
+  const m = manifest("first"),
+    rows = vector(m);
+  const group = member(rows, 0),
+    partial = pick(group, "stream-bytes");
+  const text = Buffer.from(String(partial.base64), "base64").toString();
+  partial.base64 = Buffer.from(text.slice(0, text.indexOf("\n\n"))).toString("base64");
+  pick(
+    group.filter((r) => r.attempt === 2),
+    "connection-open",
+  ).after = 0;
+  expect(run(m, rows).code).toBe(0);
+  partial.ms = -1;
+  expect(run(m, order(rows)).code).toBe(2);
+});
+it("R5 keeps proven prefix violations but separates rejected sends from omissions", () => {
+  const m = manifest(),
+    rows = vector(m);
+  const second = pick(
+    rows.filter((r) => r.turn === 2),
+    "admission",
+  );
+  const acquire = pick(
+    rows.filter((r) => r.socket === second.socket),
+    "acquire",
+  );
+  second.ms = acquire.ms = 4899;
+  const report = run(
+    m,
+    order(rows).filter((r) => r !== pick(rows, "footer", "client")),
+  );
+  expect(report.data.pairs[0].premature).toBe(1);
+  expect(report.data.send.omissions).toBe(0);
+  expect(report.data.send.rejected).toBe(1);
+  expect(report.data.stops).not.toContain("chat");
+});
+it("R6 rejects duplicate fresh calls while allowing out-of-order durable replay", () => {
+  const m = manifest("first"),
+    rows = vector(m),
+    f = fragments(rows);
+  const [user, call, answer, terminal] = f.body.split("\n\n");
+  if (!user || !call || !answer || !terminal) throw Error();
+  f.write([terminal, call, user, answer, call, ""].join("\n\n"));
+  expect(run(m, rows).code).toBe(0);
+  const next = (s: string, n: number) =>
+    s.replace(/^id: \d/, `id: ${n}`).replace(/"seq":\d/, `"seq":${n}`);
+  f.write([user, call, next(call, 3), next(answer, 4), next(terminal, 5), ""].join("\n\n"));
+  expect(run(m, rows).code).toBe(2);
+});
+it("R1 excludes unconsumed text even if a successful result names the same run", () => {
+  const m = manifest("first"),
+    rows = vector(m),
+    f = fragments(rows);
+  f.write(
+    f.body
+      .replace("AB-000002-1".padEnd(160, "x"), "AB-000003-1".padEnd(160, "x"))
+      .replace('"absorbedUpToSeq":1', '"absorbedUpToSeq":3'),
+  );
+  const report = run(m, rows);
+  expect(report.data.stops).not.toContain("integrity");
+});
+it("R5 reports a proven locked attempt consistently at both levels", () => {
+  const m = manifest(),
+    rows = vector(m);
+  const report = run(m, order(rows.filter((r) => r !== pick(rows, "ack202"))));
+  expect(report.data.sessions.locked).toBe(1);
+  expect(report.data.foreground.locked).toBe(1);
+  expect(report.data.pairs[0].premature).toBe(1);
+});
+it("R2 accepts an exact prior-turn replay split across the next admission", () => {
+  const m = manifest(),
+    rows = vector(m);
+  const bytes = rows.filter(
+    (r) => r.conversation === "w1/paired/000002" && r.kind === "stream-bytes",
+  );
+  const body = bytes
+    .filter((r) => r.turn === 1)
+    .map((r) => Buffer.from(String(r.base64), "base64").toString())
+    .join("");
+  const replay = `${body.split("\n\n")[0]}\n\n`;
+  const second = pick(
+    bytes.filter((r) => r.turn === 2),
+    "stream-bytes",
+  );
+  rows.push({ ...second, ms: 4910, base64: Buffer.from(replay.slice(0, 10)).toString("base64") });
+  second.base64 = Buffer.from(
+    replay.slice(10) + Buffer.from(String(second.base64), "base64").toString(),
+  ).toString("base64");
+  expect(run(m, order(rows)).code).toBe(0);
 });

@@ -77,16 +77,25 @@ export function budget(offers: Offer[], limits: Limits): Peak {
   };
 }
 
-export function observedPeak(records: RecordV1[]): Peak {
+// Rejected events cannot release a reservation or witness its lifetime.
+export function transportEvidence(records: RecordV1[]) {
+  const lifetimes = new Map<TransportRecord, TransportRecord | null>();
+  const disputed = new Set<string>();
+  let error: string | null = null;
   const edges = { post: [] as Edge[], sse: [] as Edge[] };
   const sockets = new Map<string, TransportRecord>();
   const seen = new Set<string>();
   for (const row of records
-    .filter((r): r is TransportRecord => r.producer === "transport")
+    .filter((r): r is TransportRecord => r.producer === "transport" && r.kind !== "footer")
     .sort((a, b) => a.seq - b.seq)) {
     const key = JSON.stringify([row.window, row.socket]);
     if (row.kind === "acquire") {
-      if (seen.has(key)) throw new Error("Duplicate socket");
+      if (seen.has(key)) {
+        error ??= "Duplicate socket";
+        disputed.add(row.socket);
+        continue;
+      }
+      lifetimes.set(row, null);
       seen.add(key);
       sockets.set(key, row);
       continue;
@@ -98,15 +107,24 @@ export function observedPeak(records: RecordV1[]): Peak {
       row.pool !== start.pool ||
       row.account !== start.account ||
       row.replica !== start.replica
-    )
-      throw new Error("Unmatched socket event");
+    ) {
+      error ??= "Unmatched socket event";
+      disputed.add(row.socket);
+      continue;
+    }
     if (row.kind === "close") {
+      lifetimes.set(start, row);
       sockets.delete(key);
       if (start.ms !== row.ms) edges[row.pool].push({ ...start, delta: 1 }, { ...row, delta: -1 });
     }
   }
   for (const start of sockets.values()) edges[start.pool].push({ ...start, delta: 1 });
-  return { sse: sweep(edges.sse), post: sweep(edges.post) };
+  return { peak: { sse: sweep(edges.sse), post: sweep(edges.post) }, lifetimes, disputed, error };
+}
+export function observedPeak(records: RecordV1[]): Peak {
+  const evidence = transportEvidence(records);
+  if (evidence.error) throw new Error(evidence.error);
+  return evidence.peak;
 }
 
 export interface Intent {
