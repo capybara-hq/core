@@ -68,7 +68,7 @@ const MODEL_SCRIPT = fixture("model-script");
 type Profile = "request-approval" | "approve-for-me" | "full-access";
 type ToolResult = Extract<ConversationEvent, { type: "tool_result" }>;
 const HOME = "/home/me";
-/** The host the matrix device's owner allows and the org's lists do not name: a host crossing. */
+/** A public host not named by the organization's empty allowlist. */
 const HOST = "api.example.org";
 const JUSTIFICATION = "The build writes the system cache outside the project.";
 
@@ -213,10 +213,7 @@ interface LocalDevice {
 /**
  * Owner commands run on the open public network regardless of stored device settings.
  */
-async function localDevice(
-  s: Scene,
-  owner: { network: "open" | "allowlist"; allowedDomains?: string[] },
-): Promise<LocalDevice> {
+async function localDevice(s: Scene): Promise<LocalDevice> {
   const { deviceId, credential, machineId } = await withOrgScope(s.orgId, () =>
     kA.app.get(TransactionHost).run(async () => {
       const { id } = await kA.app
@@ -234,13 +231,6 @@ async function localDevice(
       return { deviceId: id, credential: issued.credential, machineId: issued.machineId };
     }),
   );
-  const allowedDomains = owner.allowedDomains ?? [];
-  // the device's own network choice, the same setting for every provider
-  await kernelDb(raw)
-    .updateTable("devices")
-    .set({ network_mode: owner.network, network_hosts: JSON.stringify(allowedDomains) })
-    .where("id", "=", deviceId)
-    .execute();
   const files = new Map<string, Buffer>();
   const executions = new Set<string>();
   const answer = (req: KernelReq): Answer => {
@@ -379,14 +369,10 @@ async function setProfile(
   return after;
 }
 
-/** Writes the org's settings through replica B (an org admin in a web session). */
 /** The super admin's session on replica B, created on first use. */
 let platformAdmin: Awaited<ReturnType<typeof session>> | undefined;
-/** The platform's device network ceiling and default, set by a super admin through replica B. */
-async function platformNetwork(network: {
-  ceiling: "open" | "allowlist";
-  default: "open" | "allowlist";
-}): Promise<void> {
+/** Change the platform public policy through replica B. */
+async function platformNetwork(mode: "open" | "allowlist"): Promise<void> {
   if (platformAdmin === undefined) {
     await accountsFor(db).createLocal({
       login: "platform-admin",
@@ -399,7 +385,7 @@ async function platformNetwork(network: {
   const res = await platformAdmin({
     method: "PUT",
     url: "/api/v1/admin/settings",
-    payload: { devicesNetwork: network },
+    payload: { devicesNetwork: { mode, hosts: [] } },
   });
   expect(res.statusCode, res.body).toBe(200);
 }
@@ -537,6 +523,7 @@ function expectRanOnce(
   expect(execs).toHaveLength(1);
   const exec = execs[0] as KernelReq;
   const rules = rulesOf(exec);
+  expect(rules.publicNetwork).toBe("open");
   // only an escalated call runs outside the sandbox (its rules say so for this call); every
   // other call keeps the sandbox, Full access included
   if (crossing === "outside-sandbox") expect(rules.outsideSandbox).toBe(true);
@@ -550,7 +537,8 @@ describe("profile × crossing on a dial-in device: approvals through replica B, 
   /** Widening needs an owner approval under each profile. Sensitive commands use the profile. */
   async function matrix(profile: Profile): Promise<void> {
     const s = await scene();
-    const d = await localDevice(s, { network: "allowlist", allowedDomains: [HOST] });
+    await orgSettings(s, { deviceNetwork: { hosts: [] } });
+    const d = await localDevice(s);
     const conv = await conversation(s, d.deviceId);
     // the first call starts the device (Full access chosen before the first start: the separate
     // case below)
@@ -598,6 +586,10 @@ describe("profile × crossing on a dial-in device: approvals through replica B, 
       );
     }
 
+    const publicCall = crossings.host;
+    const fetched = await call(s, conv, publicCall.key, publicCall.input, ++n);
+    expect(fetched.payload.isError, fetched.payload.content).toBe(false);
+    expectRanOnce(d, "host", profile, "auto");
     const grants = await grantsOf(conv);
     expect(grants.map((g) => [g.scope_kind, g.source])).toEqual([["sandbox-escalation", "human"]]);
     const directories = await db
@@ -632,7 +624,7 @@ describe("profile × crossing on a dial-in device: approvals through replica B, 
 
   it("keeps the owner’s one-time decision when the review model asks about a sensitive command", async () => {
     const s = await scene();
-    const d = await localDevice(s, { network: "open" });
+    const d = await localDevice(s);
     const conv = await conversation(s, d.deviceId);
     await call(s, conv, "Bash", { command: "echo bound", description: "Bind" }, 1);
     await setProfile(s, conv, "approve-for-me", d);
@@ -648,7 +640,7 @@ describe("profile × crossing on a dial-in device: approvals through replica B, 
 
   it("Full access: an escalation carrying credential consent still asks the owner", async () => {
     const s = await scene();
-    const d = await localDevice(s, { network: "open" });
+    const d = await localDevice(s);
     const conv = await conversation(s, d.deviceId);
     await call(s, conv, "Bash", { command: "echo bound", description: "Bind" }, 1);
     await setProfile(s, conv, "full-access", d);
@@ -675,7 +667,7 @@ describe("profile × crossing on a dial-in device: approvals through replica B, 
 describe("a profile change while a card waits", () => {
   it("a profile change replaces a pending approval and the approved crossing runs once", async () => {
     const s = await scene();
-    const d = await localDevice(s, { network: "open" });
+    const d = await localDevice(s);
     const conv = await conversation(s, d.deviceId);
     const target = "/srv/cap-switch/note.txt";
     await postMessage(
@@ -746,9 +738,10 @@ const intentState = async (operationId: string | null) =>
 describe("org ceilings leave a device with an owner alone", () => {
   // device model simplification design, §5.2: the owner consents to the rules on the machine; no
   // org or platform setting narrows them, so none revokes the owner's running work
-  it("org outsideSandbox off and an allowlist ceiling keep an owner device's running work and rules", async () => {
+  it("public restrictions keep an owner device's running work and rules", async () => {
+    await platformNetwork("open");
     const s = await scene();
-    const d = await localDevice(s, { network: "open" });
+    const d = await localDevice(s);
     const conv = await conversation(s, d.deviceId);
     await call(s, conv, "Bash", { command: "echo bound", description: "Bind" }, 1);
     await setProfile(s, conv, "full-access", d);
@@ -782,13 +775,14 @@ describe("org ceilings leave a device with an owner alone", () => {
     );
     const outside = await runningTask(conv, "sleep 301");
     const inside = await runningTask(conv, "sleep 302");
+    const initial = await permissions(s, conv);
 
-    await orgSettings(s, { outsideSandbox: "off", deviceNetwork: { ceiling: "allowlist" } });
+    await orgSettings(s, { deviceNetwork: { hosts: [] } });
     expect(await intentState(outside.operation_id)).toBe("background-running");
     expect(await intentState(inside.operation_id)).toBe("background-running");
     expect(stopsOf(d)).toEqual([]);
     expect((await permissions(s, conv)).profile).toBe("full-access");
-    // the next call carries the same rules: the internet open, no ceiling
+    // The next owner call still uses the open public network.
     const next = await call(s, conv, "Bash", { command: "echo after", description: "Run" }, 4);
     expect(next.payload.isError, next.payload.content).toBe(false);
     const exec = d.reqs("exec").find((x) => commandOf(x) === "echo after") as KernelReq;
@@ -797,20 +791,27 @@ describe("org ceilings leave a device with an owner alone", () => {
     expect(exec.args).not.toHaveProperty("deadline");
     expect(rulesOf(exec)).toMatchObject({ privateHosts: [], publicNetwork: "open" });
     // widening the org again (a reset of Full consent for devices without an owner) and the
-    // platform's network ceiling and default moving both ways leave its Full access as it is
+    // platform policy moving both ways leave owner Full access as it is
     const changes = async () =>
       (await eventsOf(db, conv)).filter((e) => e.type === "permission_profile_changed").length;
     const before = await changes();
-    await orgSettings(s, { outsideSandbox: "allowed", deviceNetwork: { ceiling: "open" } });
-    await platformNetwork({ ceiling: "allowlist", default: "allowlist" });
-    await platformNetwork({ ceiling: "open", default: "open" });
+    await orgSettings(s, { deviceNetwork: null });
+    await platformNetwork("allowlist");
+    await platformNetwork("open");
     expect((await permissions(s, conv)).profile).toBe("full-access");
     expect(await changes()).toBe(before);
+    const after = await permissions(s, conv);
+    expect(after.revision).toBe(initial.revision);
+    expect(after.scopeRevision).toBe(initial.scopeRevision);
+    expect(await intentState(outside.operation_id)).toBe("background-running");
+    expect(await intentState(inside.operation_id)).toBe("background-running");
+    expect(stopsOf(d)).toEqual([]);
   });
 
   it("a platform and org narrowing and widening leave an owner device's pending grant valid", async () => {
+    await platformNetwork("open");
     const s = await scene();
-    const d = await localDevice(s, { network: "open" });
+    const d = await localDevice(s);
     const conv = await conversation(s, d.deviceId);
     await call(s, conv, "Bash", { command: "echo bound", description: "Bind" }, 1);
     await setProfile(s, conv, "request-approval");
@@ -818,10 +819,10 @@ describe("org ceilings leave a device with an owner alone", () => {
     await postMessage(ownerA, s.orgId, conv, `tool:${key}:${JSON.stringify(input)}`);
     const ask = await pendingAsk(conv);
     // every ceiling writer bumps its platform or org epoch while the ask waits
-    await orgSettings(s, { outsideSandbox: "off", deviceNetwork: { ceiling: "allowlist" } });
-    await orgSettings(s, { outsideSandbox: "allowed", deviceNetwork: { ceiling: "open" } });
-    await platformNetwork({ ceiling: "allowlist", default: "allowlist" });
-    await platformNetwork({ ceiling: "open", default: "open" });
+    await orgSettings(s, { deviceNetwork: { hosts: [] } });
+    await orgSettings(s, { deviceNetwork: null });
+    await platformNetwork("allowlist");
+    await platformNetwork("open");
     const r = await approveThrough(s, conv, ask.id, 2);
     expect(r.payload.isError, r.payload.content).toBe(false);
     expectRanOnce(d, "directory", "pending");
@@ -1070,7 +1071,7 @@ describe("a current permission context without a sandbox block", () => {
 describe("Full access chosen before a device's first start", () => {
   it("keeps consent when the first start retains the declared owner capabilities", async () => {
     const s = await scene();
-    const d = await localDevice(s, { network: "open" });
+    const d = await localDevice(s);
     const conv = await conversation(s, d.deviceId);
     await setProfile(s, conv, "full-access", d);
     const first = await call(s, conv, "Bash", { command: "echo first", description: "Run" }, 1);
