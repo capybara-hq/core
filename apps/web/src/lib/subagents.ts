@@ -412,7 +412,9 @@ export function useAgentTree(
   } | null>(null);
   useEffect(() => {
     if (!open || !active) {
-      observed.current = null;
+      // A chip or nested wait may still own the old read. Remember its coverage
+      // while it is in flight, but never request a follow-up from a closed map.
+      if (!enabled || r.fetchStatus === "idle") observed.current = null;
       return;
     }
     const current = observed.current;
@@ -428,7 +430,7 @@ export function useAgentTree(
       current.pending = false;
       refresh();
     }
-  }, [active, open, orgId, conversationId, transition, r.fetchStatus, refresh]);
+  }, [active, enabled, open, orgId, conversationId, transition, r.fetchStatus, refresh]);
   const { data, dataUpdatedAt } = r;
   /** What a closed map's steps already asked a read for: `<id>` (missing), `<id>@<answer>`. */
   const asked = useRef(new Set<string>());

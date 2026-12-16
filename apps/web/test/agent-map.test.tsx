@@ -200,7 +200,6 @@ function api(
       json(200, { events: childEvents("gc1", "ch1", "Do Read the changelog") }),
     [`GET ${GRANDCHILD}/tools`]: () => json(200, { tools: [] }),
     [`GET ${PARENT}`]: () => json(200, CONV("c1")),
-    ...extra,
     [`GET ${PARENT}/events`]: () => json(200, { events }),
     [`GET ${PARENT}/queue`]: () => json(200, { items: [], paused: false }),
     [`GET ${PARENT}/tools`]: () => json(200, { tools: [] }),
@@ -208,6 +207,7 @@ function api(
     [`GET ${PARENT}/device`]: () => json(200, { device: null }),
     [`GET ${PARENT}/subagents`]: () => json(200, { subagents: [], next: null }),
     [`GET ${PARENT}/background-tasks`]: () => json(200, { tasks: [] }),
+    ...extra,
     [`GET ${PARENT}/usage`]: () =>
       json(200, {
         usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 },
@@ -1186,23 +1186,28 @@ describe("the agent map's statuses and keys (final review)", () => {
         null,
       ),
     ];
+    const task = {
+      id: "bt_child1",
+      conversationId: "ch1",
+      subagentId: null,
+      description: "Make docs",
+      command: "make docs",
+      status: "completed",
+      exitCode: 0,
+      startedAt: "2026-10-26T06:00:00Z",
+      finishedAt: "2026-10-26T06:00:03Z",
+    };
     const calls = api(parentEvents(), undefined, {
       [`GET ${CHILD}/events`]: () => json(200, { events }),
-      [`GET ${CHILD}/background-tasks`]: () =>
+      [`GET ${CHILD}/background-tasks`]: () => json(200, { tasks: [task] }),
+      [`GET ${PARENT}/background-tasks`]: () =>
+        json(200, { tasks: [{ ...task, subagentId: "ch1" }] }),
+      [`GET ${PARENT}/background-tasks/bt_child1/output`]: () =>
         json(200, {
-          tasks: [
-            {
-              id: "bt_child1",
-              conversationId: "ch1",
-              subagentId: null,
-              description: "Make docs",
-              command: "make docs",
-              status: "completed",
-              exitCode: 0,
-              startedAt: "2026-10-26T06:00:00Z",
-              finishedAt: "2026-10-26T06:00:03Z",
-            },
-          ],
+          text: "completed on child",
+          truncated: true,
+          source: "event",
+          unavailable: { reason: "suspended", provider: "sandbox-docker" },
         }),
     });
     window.history.replaceState(null, "", "/chat/c1#agents=ch1");
@@ -1214,6 +1219,9 @@ describe("the agent map's statuses and keys (final review)", () => {
     expect(calls.some((c) => c.url.includes("/bt_child1/output"))).toBe(false);
     await user.click(button);
     expect(window.location.hash).toBe("#bg-bt_child1");
+    const output = await screen.findByRole("complementary", { name: "Make docs" });
+    expect(await within(output).findByText("completed on child")).toBeTruthy();
+    expect(calls.filter((c) => c.url.includes("/bt_child1/output"))).toHaveLength(1);
   });
 
   it("a background task's notice in a transcript opens the task", async () => {
