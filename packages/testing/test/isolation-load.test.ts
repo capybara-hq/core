@@ -2420,6 +2420,48 @@ describe("isolated host metrics (task 1.2c)", () => {
     expect(observedServingClasses([])).toEqual({});
   });
 
+  it("drops stale lane gauge states without dropping cumulative samples", async () => {
+    const { metrics } = await import("@opentelemetry/api");
+    const { installHostMetrics } = await import("../src/isolation-load/host-metrics.js");
+    const reader = installHostMetrics();
+    try {
+      const meter = metrics.getMeter("test-lane-snapshots");
+      const lane = meter.createObservableGauge("capybara.isolation.lanes");
+      const count = meter.createCounter("capybara.isolation.test_count");
+      const wait = meter.createHistogram("capybara.isolation.test_wait");
+      let state: string | undefined;
+      lane.addCallback((result) => {
+        if (state) result.observe(2, { plugin: "test", lane_class: "standard", state });
+      });
+      const snapshots: HostSnapshot[] = [];
+      for (const next of ["warm", "busy", "warm", undefined]) {
+        state = next;
+        count.add(1);
+        wait.record(5);
+        const points = await reader.collect();
+        snapshots.push({ at: snapshots.length, points });
+        expect(points.find((p) => p.name.endsWith(".test_count"))?.value).toBe(snapshots.length);
+        expect(points.find((p) => p.name.endsWith(".test_wait"))?.value).toMatchObject({
+          count: snapshots.length,
+          sum: 5 * snapshots.length,
+        });
+        expect(
+          points
+            .filter((p) => p.name === "capybara.isolation.lanes")
+            .map((p) => p.attributes.state),
+        ).toEqual(next ? [next] : []);
+      }
+      expect(hostMetricsReport(snapshots, { start: 0, end: 3 })?.saturation.test).toMatchObject({
+        peakLanes: 2,
+        meanLanes: 1.5,
+        peakBusyLanes: 2,
+      });
+    } finally {
+      metrics.disable();
+      vi.resetModules();
+    }
+  });
+
   it("reads the steady window's counters, histograms and gauges from the snapshots", () => {
     const snapshots = [
       snapshot(500, 1, 0),
