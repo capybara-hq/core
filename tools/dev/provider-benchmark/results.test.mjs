@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { payload } from "./controls.mjs";
 import {
   compare,
   createPhaseClock,
@@ -38,10 +39,16 @@ function samples(item, duration = 19000, gap = 0) {
           ...item,
           ...stamp,
           firstUs: stamp.admitUs + 5,
-          deltas: 2,
-          payloadHash: "a".repeat(64),
-          eventHash: "b".repeat(64),
-          usageHash: "c".repeat(64),
+          deltas: 4,
+          payloadHash: payload(item.provider, "one"),
+          eventHash:
+            item.provider === "bailian"
+              ? "8f4bbc363fa4c3d141fb7ecffe9b71de056aac6819cc32183406994aa4f237ea"
+              : "44a10402fdead8c08e29d8a22d373ca010989e16957ac014844bb738902f837c",
+          usageHash:
+            item.provider === "bailian"
+              ? "347e85c7311212d397943244de51c5d5d70c73103a3dcab4f38b986b8a005926"
+              : "e1cc88a2437e228f0b6d9db4ff21416bed1c5a94c6a99055caff844955b6f166",
           role: "assistant",
           attempts: 1,
           terminal: true,
@@ -300,4 +307,31 @@ test("seeded interval agrees with expanded paired draws", () => {
     assert.ok(Math.abs(metric.interval[0] - values[249]) < 1e-12);
     assert.ok(Math.abs(metric.interval[1] - values[9749]) < 1e-12);
   }
+});
+
+test("uniformly incorrect Ark streams cannot pass replay with regenerated seals", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "native-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const log = createRecorder(dir, identity);
+  for (const item of schedule) {
+    for (const row of samples(item)) {
+      if (item.provider === "ark") row.deltas = 2;
+      log.append(row);
+    }
+    log.close(close(item));
+  }
+  log.finish();
+  const result = replay(dir, identity);
+  assert.equal(result.exitCode, 2);
+  assert.deepEqual(result.parityFailures, ["ark"]);
+  assert.equal(result.measured, 108 * 192);
+  assert.equal(result.comparisons.filter((x) => x.valid).length, 12);
+});
+test("consistent wrong digests are rejected even within one otherwise valid block", () => {
+  for (const item of [schedule[0], schedule[18], schedule[36]])
+    for (const field of ["payloadHash", "eventHash", "usageHash"]) {
+      const rows = samples(item);
+      for (const row of rows) row[field] = "0".repeat(64);
+      assert.throws(() => validateBlock(item, rows, close(item)), /native stream/);
+    }
 });

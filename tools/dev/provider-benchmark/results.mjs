@@ -203,6 +203,32 @@ function verifyTurns(window, concurrency, lowerBound) {
   return Math.max(...window.map((row) => row.endTurnUs));
 }
 
+// Independent ground truth for the org-one native fixtures. Uniform recording
+// errors still preserve within-provider parity, including an incorrect delta count.
+const nativePayloads = {
+  ark: "df5d66221737c4b2541a98e50a7aced82ca3c98a28b221c14e6dec06a0833809",
+  deepseek: "08b5e88157cd089b267892d6bb39c0a8518762ce9f506d8b4313724d8506738c",
+  bailian: "d2f4928a18bbda0756bfb759d1fdf6500c9b136e492b373bca7fc8c9bd1dec3c",
+};
+function nativeStream(inputTokens, outputTokens) {
+  const usage = { inputTokens, outputTokens, cacheReadTokens: 0, cacheWriteTokens: 0 };
+  const deltas = ["Hello ", "there,", " frien", "d!"].map((text) => ({ type: "text_delta", text }));
+  const terminal = {
+    type: "message_complete",
+    content: [{ type: "text", text: "Hello there, friend!" }],
+    stopReason: "end_turn",
+    usage,
+  };
+  return {
+    deltas: deltas.length,
+    usageHash: sha256(JSON.stringify(usage)),
+    eventHash: sha256(JSON.stringify([...deltas, terminal])),
+  };
+}
+const commonStream = nativeStream(25, 8);
+const bailianStream = nativeStream(30, 9);
+const wrongStream = "unexpected native stream";
+
 export function validateBlock(item, rows, close) {
   requireProof(
     rows.length === 256 &&
@@ -220,6 +246,11 @@ export function validateBlock(item, rows, close) {
     "invalid stream identity",
   );
   const parity = { payloadHash, eventHash, usageHash, deltas };
+  const native = item.provider === "bailian" ? bailianStream : commonStream;
+  requireProof(
+    nativePayloads[item.provider] === payloadHash && sameBlock(native, parity),
+    wrongStream,
+  );
   const first = [];
   const eof = [];
   const gapsUs = [];
@@ -462,7 +493,10 @@ function analyze(dir, expected) {
         block && schedule[i].provider === provider ? [JSON.stringify(block.parity)] : [],
       ),
     );
-    if (parity.size > 1) {
+    if (
+      parity.size > 1 ||
+      invalid.some((x) => x.reason === wrongStream && schedule[x.index].provider === provider)
+    ) {
       complete = false;
       parityFailures.push(provider);
     }
