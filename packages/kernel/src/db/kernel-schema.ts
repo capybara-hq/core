@@ -2780,6 +2780,14 @@ export interface PermissionConfigPublicationTable {
   updated_at: Ts;
 }
 
+/** The platform writer validates the staged v4 projection before publication. */
+export interface PermissionConfigStageTable {
+  id: "platform";
+  previous_hash: string;
+  baseline: ColumnType<unknown, string, string>;
+  baseline_hash: string;
+}
+
 export interface UsageReportObligationsTable {
   org_id: string;
   job_id: string;
@@ -2848,6 +2856,7 @@ export interface KernelDatabase {
   sandbox_operation_intents: SandboxOperationIntentsTable;
   sandbox_operation_payload_chunks: SandboxOperationPayloadChunksTable;
   permission_config_publication: PermissionConfigPublicationTable;
+  permission_config_stage: PermissionConfigStageTable;
   org_data_keys: OrgDataKeysTable;
   account_initial_passwords: AccountInitialPasswordsTable;
   platform_sealed_inputs: PlatformSealedInputsTable;

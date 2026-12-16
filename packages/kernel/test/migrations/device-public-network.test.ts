@@ -363,3 +363,35 @@ it.each([4096, 4097])("checks %i raw hosts before deduplication", async (count) 
     }),
   ]);
 });
+
+it("requires old public list writers to drain without consuming unrelated approvals", async () => {
+  await seedLegacy();
+  await publish(conversions[0].input, conversions[0].v3.hash);
+  await client.query(`
+    INSERT INTO runs(id,conversation_id,status,agent_version,trigger_account_id)
+      VALUES ('run','c','waiting',1,'a');
+    INSERT INTO approvals
+      (id,org_id,conversation_id,run_id,call_id,tool_key,spec_hash,requested_for,expires_at,
+       kind,detail,scopes,status)
+    SELECT key,'device','c','run',key,'tool','spec','a',now()+interval '1 hour',
+      'network',payload::jsonb,ARRAY[choice],state
+    FROM (VALUES
+      ('public','{"deviceId":"d"}','always','pending'),
+      ('service','{"deviceId":"d","kind":"service"}','always','pending'),
+      ('once','{"deviceId":"d","kind":"command"}','once','pending'),
+      ('private','{"deviceId":"d","class":"private"}','always','pending'),
+      ('loopback','{"deviceId":"d","kind":"loopback"}','session','pending'),
+      ('site','{"deviceId":"d","kind":"site"}','session','pending'),
+      ('history','{"deviceId":"d","kind":"service"}','always','denied')
+    ) AS decisions(key,payload,choice,state)
+  `);
+  await expectRefusal();
+  await client.query("UPDATE approvals SET status='cancelled' WHERE id='public'");
+  await expectRefusal();
+  await client.query("UPDATE approvals SET status='cancelled' WHERE id='service'");
+  const approvals = () => rows("SELECT * FROM approvals ORDER BY id");
+  const before = await approvals();
+  await apply();
+  expect(await approvals()).toEqual(before);
+  expect(await stage()).toHaveLength(1);
+});
