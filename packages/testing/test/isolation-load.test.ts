@@ -2740,6 +2740,557 @@ describe("model pool", () => {
   const fleet = [40, 10, 6.5, 0.25, 650, 162.5];
   const immediate = [2, 0, 0, 0, null, 0];
   const total = [20, 12, 7, 0.6, 7000 / 12, 350];
+  type Options = import("../src/isolation-load/run.js").RunOptions;
+  type Mix = import("../src/isolation-load/load-model.js").Mix;
+  type Kind = Arm["kind"];
+  type Phase = import("../src/isolation-load/process-metrics.js").Phase | null;
+
+  // Capture real ramp options. The synthetic passing verdict also reaches both fairness calls.
+  async function capture(mix: Mix = "model-heavy", members = 500, burstMs = 60000) {
+    const outDir = await mkdtemp(join(tmpdir(), "pool-capacity-"));
+    try {
+      const { runCapacity } = await import("../src/isolation-load/capacity.js");
+      const calls: Options[] = [];
+      await runCapacity({
+        profile: capacityProfile,
+        outDir,
+        mixes: [mix],
+        ramp: { startMembers: members, growth: 2, maxSteps: 1, bisect: false, burstMs },
+        adjustStep: (v) => ({ ...v, pass: true, misses: [] }),
+        runner: async (options) => {
+          calls.push(options);
+          return {
+            report: {
+              harness: "isolation-load",
+              version: 1,
+              profile: "capacity",
+              status: "completed",
+              startedAt: "",
+              finishedAt: "",
+              host: {
+                platform: "fixture",
+                arch: "fixture",
+                node: "fixture",
+                cpus: 1,
+                memoryBytes: 1,
+              },
+              isolation: { available: true },
+              arms: {},
+              budgets: [],
+              notes: [],
+              revocation: { status: "skipped", reason: "fixture" },
+            },
+          };
+        },
+      });
+      expect(calls).toHaveLength(3);
+      expect(calls.slice(1).map((c) => c.step)).toEqual([undefined, undefined]);
+      for (const c of calls) expect(c).not.toHaveProperty("controlOnly");
+      const first = required(calls[0]);
+      expect(first.profile.ramp).toBeUndefined();
+      expect(first.step?.schedule.burst?.durationMs).toBe(burstMs);
+      return first;
+    } finally {
+      await rm(outDir, { recursive: true, force: true });
+    }
+  }
+
+  type Scenario = {
+    controlOnly?: boolean;
+    skip?: "probe" | "docker";
+    damage?: "partial" | "missing" | "callback" | "isolated" | "rpc";
+  };
+  async function offline<T extends Options | { report: IsolationLoadReport }>(
+    scenario: Scenario,
+    body: (outDir: string) => Promise<T>,
+    expectedReads?: number,
+  ) {
+    vi.resetModules();
+    vi.doUnmock("../src/isolation-load/run.js");
+    expect({ connections, launches }).toEqual({ connections: 0, launches: 0 });
+    connections = launches = 0;
+    const outDir = await mkdtemp(join(tmpdir(), "pool-run-"));
+    const events: string[] = [];
+    let now = 0;
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+    const probe = vi.fn(() =>
+      scenario.skip === "probe"
+        ? { ok: false, reason: "fixture unavailable" }
+        : { ok: true, profile: { image: "fixture" } },
+    );
+    const redisUrl = "redis://fixture.invalid:6379/0";
+    const stop = vi.fn(async () => {
+      events.push("stop");
+    });
+    function phaseReply(pid: number, previous: Phase) {
+      return (
+        previous && {
+          pid,
+          phase: previous,
+          start: 0,
+          end: 1,
+          elapsedMs: 1,
+          cpu: { user: 0, system: 0 },
+          cpuCores: 0,
+          mainThreadCpuCores: 0,
+          rssPeakBytes: 1,
+          rssMeanBytes: 1,
+          eventLoopDelayMs: { p50: null, p99: null, max: null },
+        }
+      );
+    }
+    let upstreamPhase: Phase = null;
+    const startInfra = vi.fn(() => ({
+      pgAdminUrl: "postgresql://fixture.invalid:5432/postgres",
+      redisUrl,
+      processes: { signal: new AbortController().signal, cancel: () => {} },
+      stop,
+      upstream: {
+        pid: 99,
+        request: (method: string, { phase }: { phase: Phase }) => {
+          expect(method).toBe("phase");
+          const reply = phaseReply(99, upstreamPhase);
+          upstreamPhase = phase;
+          return reply;
+        },
+      },
+    }));
+    const requests: Record<Kind, number[]> = { control: [], isolated: [] };
+    const batches: Record<Kind, MetricPoint[][]> = { control: [], isolated: [] };
+    const startArm = vi.fn(({ kind, replicas: count }: { kind: Kind; replicas: number }) => {
+      const replicas = Array.from({ length: count }, (_, index) => ({
+        index,
+        pid: (kind === "control" ? 100 : 200) + index,
+      }));
+      const input = cuts(count);
+      const b = input[1];
+      if (kind === "control" && scenario.damage === "partial") {
+        const s = required(b.points.find((p) => p.name === status));
+        s.value = 0;
+        s.attributes.reason = "collection_error";
+      }
+      if (
+        (kind === "control" && scenario.damage === "missing") ||
+        (kind === "isolated" && scenario.damage === "isolated")
+      )
+        b.points = b.points.filter((p) => p.attributes.queued !== "true");
+      if (kind === "isolated") {
+        for (const [i, cut] of input.entries()) {
+          for (const { index } of replicas) {
+            for (const [key, values] of Object.entries({
+              "net.fetch/admitted": [10, 110, 1110],
+              "net.read/admitted": [40, 4040, 44040],
+              "net.fetch/hard_limit": [5, 5, 356],
+              "net.read/hard_limit": [2, 2, 83],
+            })) {
+              if (scenario.damage === "callback" && i === 1 && key === "net.read/hard_limit")
+                continue;
+              cut.points.push({
+                name: "harness.callback_pressure",
+                attributes: { key: `${plugin}/${key}`, "harness.replica": String(index) },
+                value: required(values[i]),
+              });
+            }
+          }
+        }
+      }
+      let previous: Phase = null;
+      return {
+        kind,
+        database: `fixture_${kind}`,
+        replicas,
+        metrics: async () => {
+          const i = batches[kind].length;
+          events.push(`${kind} read ${i}`);
+          if (scenario.damage === "rpc" && i === 1) throw new Error("fixture RPC rejected");
+          const cut = required(input[i]);
+          const points = replicas.flatMap(({ index }) => {
+            requests[kind].push(index);
+            const tagged = cut.points.filter(
+              (p) => p.attributes["harness.replica"] === String(index),
+            );
+            expect(tagged.length).toBeGreaterThan(0);
+            return tagged;
+          });
+          batches[kind].push(points);
+          await Promise.resolve();
+          now += cut.elapsedMs;
+          return points;
+        },
+        phase: (phase: Phase) => {
+          events.push(`${kind} ${phase}`);
+          const replies = replicas.map(({ pid }) => phaseReply(pid, previous));
+          previous = phase;
+          return replies;
+        },
+        pgAcquires: () => [],
+        call: blockConnection,
+        dropHints: blockConnection,
+        disable: blockConnection,
+        epoch: blockConnection,
+        serviceProbes: blockConnection,
+        close: async () => {
+          events.push(`${kind} close`);
+        },
+      };
+    });
+    const revoke = vi.fn(({ arm }: { arm: Arm }) => {
+      events.push(`${arm.kind} revoke`);
+      return arm.replicas.length === 1
+        ? { status: "skipped", reason: "needs two replicas" }
+        : {
+            status: "measured",
+            latencyMs: 1,
+            reason: "refused",
+            waitedMs: 1,
+            epoch: { before: "7", after: "8" },
+          };
+    });
+    const reduce = vi.fn(reduceModelPool);
+    const coverage = vi.fn(callbackCoverage);
+    vi.doMock("../src/isolation-load/host-metrics.js", async () => ({
+      ...(await vi.importActual<typeof import("../src/isolation-load/host-metrics.js")>(
+        "../src/isolation-load/host-metrics.js",
+      )),
+      reduceModelPool: reduce,
+      callbackCoverage: coverage,
+    }));
+    const windowReport = vi.fn(armReport);
+    const monitor = vi.fn(({ hostMetrics }: { hostMetrics?: unknown }) => ({
+      stop: async () => {
+        events.push(`${hostMetrics ? "isolated" : "control"} stop`);
+        return MONITOR;
+      },
+    }));
+    const close = vi.fn();
+    const flushall = vi.fn();
+    vi.doMock("node:child_process", () => ({
+      ...childProcess,
+      execFileSync: (file: string, args: string[]) => {
+        if (file === "git" && args.join(" ") === "rev-parse HEAD") return "a".repeat(40);
+        if (file === "git" && args.join(" ") === "merge-base HEAD refs/remotes/origin/main")
+          return "b".repeat(40);
+        return blockLaunch();
+      },
+    }));
+    vi.doMock("../src/containers.js", () => ({
+      withRedis: (url: string, fn: (client: { flushall: typeof flushall }) => unknown) => {
+        expect(url).toBe(redisUrl);
+        return fn({ flushall });
+      },
+    }));
+    vi.doMock("../src/isolation-load/environment.js", () => ({
+      probeIsolationProfile: probe,
+      productionProblem: () => undefined,
+      referenceHostProblem: () => undefined,
+      referenceDaemonsProblem: () => undefined,
+      dockerUnavailable: () =>
+        scenario.skip === "docker" ? "fixture docker unavailable" : undefined,
+      publishedBeyondLoopback: () => [],
+    }));
+    vi.doMock("../src/isolation-load/host.js", () => ({
+      describeServices: () => undefined,
+      describeHost: () => ({}),
+    }));
+    vi.doMock("../src/isolation-load/infra.js", () => ({
+      startInfra,
+      WORKLOADS: infrastructure.WORKLOADS,
+      upstreamUrls: blockConnection,
+    }));
+    vi.doMock("../src/isolation-load/arm.js", () => ({ startArm }));
+    vi.doMock("../src/isolation-load/revocation.js", () => ({ checkSiblingRevocation: revoke }));
+    vi.doMock("../src/isolation-load/monitor.js", () => ({ startMonitor: monitor }));
+    vi.doMock("../src/isolation-load/process-metrics.js", () => ({
+      processMeter: () => ({ transition: () => null, close }),
+    }));
+    vi.doMock("../src/isolation-load/report.js", async () => ({
+      ...(await vi.importActual<typeof import("../src/isolation-load/report.js")>(
+        "../src/isolation-load/report.js",
+      )),
+      armReport: windowReport,
+    }));
+    vi.doMock("../src/isolation-load/driver.js", () => ({
+      classify,
+      drive: async ({ arm, schedule, onPhase }: Parameters<typeof drive>[0]) => {
+        for (const phase of ["warmup", "steady-a", "steady-b", null] as const)
+          await required(onPhase)(phase);
+        events.push(`${arm.kind} driven`);
+        return {
+          samples: [],
+          fences: [],
+          window: { start: 0, end: 10000 },
+          heavyStartedAt: 5000,
+          offered: { ...required(schedule).offered, heavyConcurrency: 0 },
+        };
+      },
+    }));
+
+    try {
+      const value = await body(outDir);
+      if (expectedReads === undefined) return value;
+      if (!value || !("report" in value)) throw new Error("Missing runner report");
+      const { report } = value;
+      const paired = !scenario.controlOnly && !scenario.skip;
+      expect(probe).toHaveBeenCalledTimes(scenario.controlOnly ? 0 : 1);
+      expect(startInfra).toHaveBeenCalledTimes(scenario.skip ? 0 : 1);
+      expect(stop).toHaveBeenCalledTimes(scenario.skip ? 0 : 1);
+      expect(flushall).toHaveBeenCalledTimes(paired ? 1 : 0);
+      expect(revoke).toHaveBeenCalledTimes(paired ? 1 : 0);
+      const kinds: Kind[] = scenario.skip ? [] : paired ? ["control", "isolated"] : ["control"];
+      expect(startArm.mock.calls.map(([o]) => o.kind)).toEqual(kinds);
+      expect(close).toHaveBeenCalledTimes(kinds.length);
+      expect(monitor).toHaveBeenCalledTimes(kinds.length);
+      expect(reduce).toHaveBeenCalledTimes(expectedReads ? kinds.length : 0);
+      expect(coverage).toHaveBeenCalledTimes(expectedReads && paired ? 1 : 0);
+      const expectedEvents: string[] = [];
+      for (const [i, kind] of kinds.entries()) {
+        const arm = required(startArm.mock.results[i]).value;
+        if (expectedReads) {
+          const middle = required(reduce.mock.calls[i])[1][1];
+          expect(middle.points).toBe(batches[kind][1]);
+          if (kind === "isolated") expect(coverage.mock.calls[0]?.[1][1]).toBe(middle);
+        }
+        const n = required(report.load).replicas;
+        expect(startArm.mock.calls[i]?.[0].replicas).toBe(n);
+        const indices = n === 1 ? [0] : [0, 1];
+        expect(arm.replicas.map(({ index }: { index: number }) => index)).toEqual(indices);
+        expect(new Set(arm.replicas.map(({ pid }: { pid: number }) => pid)).size).toBe(n);
+        const processes = report.arms[kind]?.processes?.filter((p) => p.role === "replica");
+        expect(processes?.map((p) => p.replica)).toEqual(indices);
+        for (const p of processes ?? []) expect(p.phases).toHaveLength(3);
+        expect(monitor.mock.calls[i]?.[0].hostMetrics).toEqual(
+          kind === "isolated" ? { collect: arm.metrics } : undefined,
+        );
+        const reads = kind === "isolated" && report.windows ? 3 : expectedReads;
+        expect(requests[kind]).toEqual(Array.from({ length: reads }, () => indices).flat());
+        expectedEvents.push(`${kind} warmup`);
+        for (const [j, phase] of ["steady-a", "steady-b", null].entries()) {
+          if (reads) expectedEvents.push(`${kind} read ${j}`);
+          expectedEvents.push(`${kind} ${phase}`);
+        }
+        expectedEvents.push(`${kind} driven`, `${kind} stop`);
+        if (kind === "isolated") {
+          expectedEvents.push("isolated revoke");
+          expect(revoke.mock.calls[0]?.[0].arm).toBe(arm);
+          expect(revoke.mock.calls[0]?.[0]).toMatchObject({
+            databaseUrl: "postgresql://fixture.invalid:5432/fixture_isolated",
+            deadlineMs: 3 * capacityProfile.budgets.revocationMs,
+          });
+          expect(report.revocation).toEqual(
+            n === 1
+              ? { status: "skipped", reason: "needs two replicas" }
+              : {
+                  status: "measured",
+                  latencyMs: 1,
+                  reason: "refused",
+                  waitedMs: 1,
+                  epoch: { before: "7", after: "8" },
+                },
+          );
+          if (reads) {
+            const windows = windowReport.mock.calls.filter((c) => c[0] === kind && c[6]);
+            expect(windows).toHaveLength(2);
+            expect(windows[0]?.[6]?.end).toBe(batches[kind][1]);
+            expect(windows[1]?.[6]?.start).toBe(batches[kind][1]);
+          }
+        }
+        expectedEvents.push(`${kind} close`);
+      }
+      if (kinds.length) expectedEvents.push("stop");
+      expect(events).toEqual(expectedEvents);
+      return value;
+    } finally {
+      try {
+        await rm(outDir, { recursive: true, force: true });
+        expect({ connections, launches }).toEqual({ connections: 0, launches: 0 });
+        if (scenario.damage === "rpc")
+          expect(events.slice(-3)).toEqual(["control stop", "control close", "stop"]);
+      } finally {
+        clock.mockRestore();
+        vi.doUnmock("node:child_process");
+        vi.doUnmock("../src/containers.js");
+        vi.doUnmock("../src/isolation-load/environment.js");
+        vi.doUnmock("../src/isolation-load/host.js");
+        vi.doUnmock("../src/isolation-load/infra.js");
+        vi.doUnmock("../src/isolation-load/driver.js");
+        vi.doUnmock("../src/isolation-load/process-metrics.js");
+        vi.doUnmock("../src/isolation-load/host-metrics.js");
+        vi.doUnmock("../src/isolation-load/report.js");
+        vi.doUnmock("../src/isolation-load/arm.js");
+        vi.doUnmock("../src/isolation-load/monitor.js");
+        vi.doUnmock("../src/isolation-load/revocation.js");
+        vi.resetModules();
+      }
+    }
+  }
+
+  async function runCase(options: Options, selected: boolean, scenario: Scenario = {}) {
+    return offline(
+      scenario,
+      async (outDir) => {
+        const { runIsolationLoad } = await import("../src/isolation-load/run.js");
+        const result = await runIsolationLoad({
+          ...options,
+          outDir,
+          controlOnly: scenario.controlOnly ?? false,
+        });
+        const report: IsolationLoadReport = JSON.parse(
+          await readFile(join(outDir, "report.json"), "utf8"),
+        );
+        expect(report).toEqual(JSON.parse(JSON.stringify(result.report)));
+        expect(report.arms.control?.host).toBeUndefined();
+        if (!selected || scenario.skip) expect(report).not.toHaveProperty("modelPoolWindows");
+        if (!scenario.skip) {
+          expect(report.status).toBe("completed");
+          expect(report.source).toEqual({ checkout: "a".repeat(40), mainBase: "b".repeat(40) });
+          expect(report.load?.replicas).toBe(options.profile.replicas[0]);
+          expect(report.isolation.available).toBe(!scenario.controlOnly);
+          expect(!!report.windows).toBe(!scenario.controlOnly && !!options.step?.schedule.burst);
+          expect(!!report.callbackWindows).toBe(!!report.windows);
+          expect(result.broken).toBeTruthy();
+        }
+        return { report, broken: result.broken };
+      },
+      selected ? 3 : 0,
+    );
+  }
+  function withFlag(options: Options, flag: boolean): Options {
+    return { ...options, step: { ...required(options.step), observeModelPool: flag } };
+  }
+  async function compare(options: Options, scenario: Scenario = {}) {
+    const disabled = await runCase(withFlag(options, false), false, scenario);
+    const enabled = await runCase(options, true, scenario);
+    expect(enabled.broken).toBe(disabled.broken);
+    // The new evidence and wall clock timestamps are the only allowed differences.
+    const comparable = ({
+      modelPoolWindows: _pool,
+      startedAt: _start,
+      finishedAt: _finish,
+      ...rest
+    }: IsolationLoadReport) => rest;
+    expect(comparable(enabled.report)).toStrictEqual(comparable(disabled.report));
+    expect(enabled.report).toHaveProperty("modelPoolWindows");
+    const pool = required(enabled.report.modelPoolWindows);
+    expect(Object.keys(pool).sort()).toEqual(
+      scenario.controlOnly ? ["control"] : ["control", "isolated"],
+    );
+    for (const [kind, arm] of Object.entries(pool)) {
+      const two = options.profile.replicas[0] === 2;
+      expect(arm.expected).toEqual(two ? [0, 1] : [0]);
+      expect(arm.cuts.map((c) => c.elapsedMs)).toEqual([2, 5, 3]);
+      for (const cut of arm.cuts)
+        expect(cut.replicas.map((r) => r.cap)).toEqual(two ? [32, 32] : [32]);
+      if (kind === "control" && scenario.damage === "partial") both(arm, "collection_error");
+      else if (
+        (kind === "control" && scenario.damage === "missing") ||
+        (kind === "isolated" && scenario.damage === "isolated")
+      )
+        both(arm, "disappeared");
+      else {
+        complete(arm.steady, two ? fleet : steady);
+        complete(arm.burst, two ? [20, 5, 1.75, 0.25, 350, 87.5] : burst);
+      }
+      if (kind === "control") expect(arm).not.toHaveProperty("callbackCoverage");
+      else
+        for (const window of Object.values(required(arm.callbackCoverage))) {
+          expect(window["net.fetch"].status).toBe("covered");
+          expect(window["net.read"].status).toBe(
+            scenario.damage === "callback" ? "inconclusive" : "covered",
+          );
+        }
+    }
+    return enabled.report;
+  }
+  it("selects only the intended capacity burst", async () => {
+    const selected = await offline({}, () => capture());
+    expect(selected.step?.observeModelPool).toBe(true);
+    const short = await offline({}, () => capture("model-heavy", 500, 1000));
+    expect(short.step?.observeModelPool).toBe(true);
+    await compare(short);
+    for (const mix of ["channel-heavy", "connector-heavy", "reference", "model-heavy"] as const) {
+      const other = await offline({}, () => capture(mix, mix === "model-heavy" ? 1000 : 500));
+      expect(other.step?.observeModelPool).toBeUndefined();
+      await runCase(other, false);
+      if (mix === "reference")
+        await runCase(
+          {
+            ...other,
+            step: { ...required(other.step), schedule: required(selected.step).schedule },
+          },
+          false,
+        );
+      if (mix === "model-heavy") await runCase(withFlag(other, true), false);
+    }
+    const lookalike = structuredClone(required(selected.step));
+    delete lookalike.observeModelPool;
+    await runCase({ ...selected, step: lookalike }, false);
+    const noBurst = structuredClone(required(selected.step));
+    delete noBurst.schedule.burst;
+    await runCase({ ...selected, step: noBurst }, false);
+  });
+
+  it("keeps paired revocation offline", async () => {
+    const selected = await offline({}, () => capture());
+    expect(selected.profile.replicas).toEqual([1]);
+    for (const replicas of [[1], [2]])
+      await compare({ ...selected, profile: { ...selected.profile, replicas } });
+  });
+  it("retains programmatic control-only evidence", async () => {
+    const selected = await offline({}, () => capture());
+    for (const scenario of [
+      { controlOnly: true },
+      { controlOnly: true, damage: "missing" },
+    ] as const) {
+      const report = await compare(selected, scenario);
+      expect(report.isolation).toEqual({
+        available: false,
+        reason: "control arm only (--control-only)",
+      });
+      expect(Object.keys(report.arms)).toEqual(["control"]);
+    }
+    await runCase(await offline({}, () => capture("reference")), false, { controlOnly: true });
+  });
+  it("skips before infrastructure or reads", async () => {
+    const selected = await offline({}, () => capture());
+    for (const skip of ["probe", "docker"] as const) {
+      const reason = skip === "probe" ? "fixture unavailable" : "fixture docker unavailable";
+      const { report } = await runCase(selected, false, { skip, controlOnly: skip === "docker" });
+      expect(report).toMatchObject({
+        status: "skipped",
+        skipReason: reason,
+        isolation: { available: false, reason },
+      });
+      expect(report.arms).toEqual({});
+    }
+  });
+  it("preserves independent arm evidence", async () => {
+    const selected = await offline({}, () => capture());
+    for (const damage of ["partial", "isolated", "callback"] as const)
+      await compare(selected, { damage });
+    await expect(runCase(selected, true, { damage: "rpc" })).rejects.toThrow(
+      "fixture RPC rejected",
+    );
+  });
+  it("keeps ramp selection out of direct CLI runs", async () => {
+    await offline({}, async (outDir) => {
+      const runner = await import("../src/isolation-load/run.js");
+      expect(() => runner.assertRunnable(capacityProfile)).toThrow(/is a ramp/);
+      const capacity = await import("../src/isolation-load/capacity.js");
+      const ramp = vi.spyOn(capacity, "runCapacity").mockImplementation(blockLaunch);
+      const direct = vi
+        .spyOn(runner, "runIsolationLoad")
+        .mockRejectedValue(new Error("fixture stop"));
+      vi.spyOn(console, "error").mockImplementation(() => {});
+      const { main } = await import("../src/isolation-load/cli.js");
+      expect(await main(["--profile", "capacity", "--control-only", "--out", outDir])).toBe(2);
+      expect(ramp).not.toHaveBeenCalled();
+      expect(await main(["--profile", "ci", "--out", outDir])).toBe(1);
+      expect(direct).toHaveBeenCalledTimes(1);
+      const options = required(direct.mock.calls[0])[0];
+      expect(options.step).toBeUndefined();
+      return options;
+    });
+  });
   it("preserves existing worker metrics", async () => {
     const isolation = { name: "capybara.isolation.lanes", attributes: { workers: "2" }, value: 3 };
     const errors: Error[] = [];

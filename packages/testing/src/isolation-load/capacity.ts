@@ -377,6 +377,7 @@ export async function runCapacity(options: CapacityOptions): Promise<CapacityRep
           outDir: join(options.outDir, dir),
           capacity,
           step: {
+            ...(mix === "model-heavy" && members === 500 && { observeModelPool: true }),
             members,
             heavyPrincipals: 0,
             schedule: {
