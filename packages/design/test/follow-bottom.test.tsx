@@ -784,3 +784,59 @@ it("yields to floating Latest and center-pane focus rings while detached", async
   expect(scroll.scrollTop).toBe(50);
   expect(latest.isConnected).toBe(true);
 });
+
+it("clears the focus ring when only a nested output viewport scrolls", () => {
+  let frame: FrameRequestCallback | undefined;
+  vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => {
+    frame = cb;
+    return 1;
+  });
+  vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+    if (this.matches(".cb-conv-scroll")) return new DOMRect(0, 100, 300, 400);
+    if (this.matches(".cb-conv-prompt")) return new DOMRect(0, 100, 300, 32);
+    if (this.matches(".cb-conv-composer")) return new DOMRect(0, 500, 300, 40);
+    if (this.matches("button"))
+      return new DOMRect(10, 180 - (this.parentElement?.scrollTop ?? 0), 80, 24);
+    return new DOMRect(0, 0, 300, 50);
+  });
+  const { container } = render(
+    <DesignProvider locale="en">
+      <ConversationPage
+        titleBar={titleBar}
+        latestPrompt={{ key: "a:e1", text: "summary" }}
+        thread={
+          <>
+            <div data-prompt-key="a:e1">original</div>
+            <div data-testid="output">
+              <button type="button">Show gap</button>
+            </div>
+          </>
+        }
+        composer={<div>composer</div>}
+        right="none"
+        onCloseRight={() => {}}
+      />
+    </DesignProvider>,
+  );
+  const outer = container.querySelector(".cb-conv-scroll") as HTMLElement;
+  const position = outer.scrollTop;
+  const output = screen.getByTestId("output");
+  Object.defineProperty(output, "scrollTop", { value: 0, writable: true });
+  const gap = screen.getByRole("button", { name: "Show gap" });
+  const preview = () => container.querySelector(".cb-conv-prompt")?.textContent;
+  act(() => gap.focus());
+  expect(preview()).toBe("summary");
+  const scrollOutput = (top: number) => {
+    frame = undefined;
+    output.scrollTop = top;
+    expect(gap.getBoundingClientRect().top).toBe(180 - top);
+    fireEvent.scroll(output, { bubbles: false });
+    act(() => frame?.(0));
+    expect(document.activeElement).toBe(gap);
+    expect(outer.scrollTop).toBe(position);
+  };
+  scrollOutput(60);
+  expect(preview()).toBeFalsy();
+  scrollOutput(0);
+  expect(preview()).toBe("summary");
+});

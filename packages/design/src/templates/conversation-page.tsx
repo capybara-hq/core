@@ -291,7 +291,8 @@ function PromptPreview({
         ? undefined
         : new IntersectionObserver(measure, { root: el });
     crossing?.observe(row);
-    el.addEventListener("scroll", schedule);
+    // Nested output scrolling can move a focused control without bubbling or resizing.
+    el.addEventListener("scroll", schedule, true);
     center.addEventListener("focusin", measure);
     center.addEventListener("focusout", schedule);
     measure();
@@ -299,7 +300,7 @@ function PromptPreview({
       disposed = true;
       resize?.disconnect();
       crossing?.disconnect();
-      el.removeEventListener("scroll", schedule);
+      el.removeEventListener("scroll", schedule, true);
       center.removeEventListener("focusin", measure);
       center.removeEventListener("focusout", schedule);
       if (frame !== undefined) cancelAnimationFrame(frame);
