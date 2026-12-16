@@ -224,6 +224,39 @@ describe("the thread draws process blocks", () => {
     expect(railSteps(block)).toHaveLength(4);
   });
 
+  it.each(["fold", "output"])(
+    "defers completion until Tab leaves the focused %s rail",
+    async (target) => {
+      const events = [userMsg(1, "go"), runStarted(2)];
+      for (let i = 0; i < 5; i++) {
+        events.push(
+          step(3 + i * 2, i, [bash(`t${i}`, `echo ${i}`)]),
+          result(4 + i * 2, `t${i}`, { content: i === 4 ? "1\n2\n3\n4\n5\n6\n7\n8\n9" : "ok" }),
+        );
+      }
+      api(events);
+      await renderChatRoute();
+      const user = userEvent.setup();
+      const control = await screen.findByRole("button", {
+        name: target === "fold" ? "1 earlier step" : "Show 1 hidden output line",
+      });
+      act(() => control.focus());
+      await user.keyboard(" ");
+      const es = FakeEventSource.instances[0] as FakeEventSource;
+      act(() => es.emit("event", finished(13)));
+      const head = await screen.findByRole("button", { name: /Worked/ });
+      expect(document.activeElement === control).toBe(true);
+      expect(head.getAttribute("aria-expanded")).toBe("true");
+      const fold = within(theBlock()).getByRole("button", { name: /earlier step/ });
+      if (target === "output") act(() => fold.focus());
+      expect(control.isConnected).toBe(true);
+      await user.tab({ shift: true });
+      expect(document.activeElement === head).toBe(true);
+      expect(head.getAttribute("aria-expanded")).toBe("false");
+      expect(control.isConnected).toBe(false);
+    },
+  );
+
   it.each(["running", "waiting"])("exposes a folded error while %s", async (state) => {
     const events = [userMsg(1, "go"), runStarted(2)];
     for (let i = 0; i < 5; i++) {
@@ -1434,58 +1467,106 @@ it("keeps a separate result card outside the preview and preserves explicit acce
   expect(theBlock().textContent).toContain("sentinel");
 });
 
-it("keeps all three choices when history changes a process block's first step", async () => {
-  let page = 0;
-  api([], {
-    [`GET ${BASE}/agent-tree`]: () =>
-      json(200, {
-        root: {
-          id: "c1",
-          description: "",
-          agentType: null,
-          status: "running",
-          model: null,
-          startedAt: null,
-          finishedAt: null,
-          durationMs: 0,
-          tokens: 0,
-          toolCalls: 0,
-          children: [],
-        },
-      }),
-    [`GET ${BASE}/events`]: () =>
-      json(200, {
-        turnsBefore: 0,
-        people: {},
-        events:
-          page++ === 0
-            ? [
-                step(5, 1, [bash("a", "closed")]),
-                result(6, "a"),
-                step(7, 2, [bash("b", "first\n2\n3\nexpanded-command")]),
-                result(8, "b", { content: "1\n2\n3\nexpanded-output\n5\n6\n7\n8\n9" }),
-              ]
-            : [
-                userMsg(1, "go"),
-                runStarted(2),
-                step(3, 0, [bash("old", "prepended")]),
-                result(4, "old"),
-              ],
-      }),
-  });
-  await renderChatRoute();
-  const closed = await screen.findByRole("button", { name: /Bash.*closed/ });
-  fireEvent.click(closed);
-  fireEvent.click(screen.getByRole("button", { name: "Show full command" }));
-  fireEvent.click(screen.getByRole("button", { name: "Show 1 hidden output line" }));
-  fireEvent.click(screen.getByRole("button", { name: "Load earlier messages" }));
-  await screen.findByText("prepended", { selector: '[data-part="key-arg"]' });
-  expect(screen.getByRole("button", { name: /Bash.*closed/ }).getAttribute("aria-expanded")).toBe(
-    "false",
-  );
-  expect(theBlock().textContent).toContain("expanded-command");
-  expect(theBlock().textContent).toContain("expanded-output");
-});
+it.each([false, true])(
+  "keeps rail and tool choices across history prepend (finished %s)",
+  async (done) => {
+    let page = 0;
+    api([], {
+      [`GET ${BASE}/agent-tree`]: () =>
+        json(200, {
+          root: {
+            id: "c1",
+            description: "",
+            agentType: null,
+            status: "running",
+            model: null,
+            startedAt: null,
+            finishedAt: null,
+            durationMs: 0,
+            tokens: 0,
+            toolCalls: 0,
+            children: [],
+          },
+        }),
+      [`GET ${BASE}/events`]: () =>
+        json(200, {
+          turnsBefore: 0,
+          people: {},
+          events:
+            page++ === 0
+              ? [
+                  step(5, 1, [bash("x", "alpha")]),
+                  result(6, "x"),
+                  step(7, 2, [bash("y", "beta")]),
+                  result(8, "y"),
+                  step(9, 3, [bash("z", "gamma")]),
+                  result(10, "z"),
+                  step(11, 4, [bash("a", "closed")]),
+                  result(12, "a"),
+                  step(13, 5, [bash("b", "first\n2\n3\nexpanded-command")]),
+                  result(14, "b", { content: "1\n2\n3\nexpanded-output\n5\n6\n7\n8\n9" }),
+                  ...(done
+                    ? [
+                        ev(15, "subagent_delivery", {
+                          subagentId: "reviewer",
+                          childRunId: "child",
+                          description: "Review",
+                          kind: "report",
+                          text: "Review complete.",
+                        }),
+                        ...Array.from({ length: 5 }, (_, i) => [
+                          step(16 + i * 2, 6 + i, [bash(`other-${i}`, `other ${i}`)]),
+                          result(17 + i * 2, `other-${i}`),
+                        ]).flat(),
+                        finished(26),
+                      ]
+                    : []),
+                ]
+              : [
+                  userMsg(1, "go"),
+                  runStarted(2),
+                  step(3, 0, [bash("old", "prepended")]),
+                  result(4, "old"),
+                ],
+        }),
+    });
+    await renderChatRoute();
+    const firstBlock = await vi.waitFor(theBlock);
+    if (done) fireEvent.click(within(firstBlock).getByRole("button", { name: /Worked/ }));
+    const fold = await screen.findByRole("button", { name: "1 earlier step" });
+    fireEvent.click(fold);
+    const closed = await screen.findByRole("button", { name: /Bash.*closed/ });
+    fireEvent.click(closed);
+    fireEvent.click(screen.getByRole("button", { name: "Show full command" }));
+    fireEvent.click(screen.getByRole("button", { name: "Show 1 hidden output line" }));
+    fireEvent.click(screen.getByRole("button", { name: "Load earlier messages" }));
+    await vi.waitFor(() =>
+      expect(theBlock().getAttribute("data-tool-keys")?.split(" ")).toHaveLength(6),
+    );
+    expect(fold.isConnected).toBe(true);
+    expect(fold.textContent).toBe("Hide 2 earlier steps");
+    if (done) {
+      const second = processEntries()[1];
+      if (!second) throw new Error("missing second block");
+      const head = within(second).getByRole("button", { name: /Worked/ });
+      expect(head.getAttribute("aria-expanded")).toBe("false");
+      fireEvent.click(head);
+      expect(railSteps(second)).toHaveLength(4);
+      fireEvent.click(within(second).getByRole("button", { name: "1 earlier step" }));
+      expect(railSteps(second)).toHaveLength(5);
+    }
+    expect(theBlock().textContent).toContain("prepended");
+    fireEvent.click(fold);
+    expect(railSteps(theBlock())).toHaveLength(4);
+    expect(theBlock().textContent).not.toContain("prepended");
+    if (done) expect(screen.getByRole("button", { name: "Hide 1 earlier step" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Bash.*closed/ }).getAttribute("aria-expanded")).toBe(
+      "false",
+    );
+    expect(theBlock().textContent).toContain("expanded-command");
+    expect(theBlock().textContent).toContain("expanded-output");
+  },
+);
 
 it.each([true, false])(
   "preserves live command focus and paused text through logging (paused %s)",

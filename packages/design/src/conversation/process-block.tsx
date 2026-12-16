@@ -44,7 +44,8 @@ export type ProcessBlockProps = {
   /** Number of earlier steps, including when revealed. */
   hiddenBefore?: number;
   earlierOpen?: boolean;
-  onRailFocusChange?(key: string | null): void;
+  /** A row key, null for the fold button, undefined when focus leaves the rail. */
+  onRailFocusChange?(key: string | null | undefined): void;
   onShowEarlier?(): void;
   /** The pinned state card, under the head. */
   pinned?: ReactNode;
@@ -264,7 +265,7 @@ export function ProcessBlock({
           }
           onBlurCapture={(event) => {
             // When moving within the rail, let the next focus event choose the row.
-            if (!event.currentTarget.contains(event.relatedTarget)) onRailFocusChange?.(null);
+            if (!event.currentTarget.contains(event.relatedTarget)) onRailFocusChange?.(undefined);
           }}
         >
           {open && hiddenBefore !== undefined && hiddenBefore > 0 ? (

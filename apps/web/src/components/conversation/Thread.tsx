@@ -255,6 +255,67 @@ type EntryContext = {
   cb: { readonly current: EntryCallbacks };
 };
 
+// A page of older history can extend a block backwards, changing its first step and
+// therefore its timeline key. Match the previous first step inside the extended block.
+// The timeline key still handles a draft being replaced by its logged first step.
+// Consecutive calls share a timeline entry. Its key changes when an older call
+// joins it, but each row keeps its own run-scoped identity.
+function* blockAnchors(block: ProcessEntry): Generator<string, undefined> {
+  for (const step of block.steps) {
+    if (step.kind === "tools") {
+      for (const tool of step.rows) yield `tool:${tool.row.id}`;
+    } else yield step.key;
+  }
+}
+
+type BlockIdentity = { first: string | undefined; key: string };
+function useBlockKeys(entries: ThreadEntry[], orgId: string, conversationId: string) {
+  const scope = JSON.stringify([orgId, conversationId]);
+  const [previous, setPrevious] = useState(() => ({
+    scope,
+    blocks: new Map<string, BlockIdentity>(),
+    next: 0,
+  }));
+  const blocks = entries.filter((entry): entry is ProcessEntry => entry.kind === "process");
+  if (
+    previous.scope === scope &&
+    previous.blocks.size === blocks.length &&
+    blocks.every(
+      (b) =>
+        previous.blocks.has(b.key) &&
+        previous.blocks.get(b.key)?.first === blockAnchors(b).next().value,
+    )
+  ) {
+    return previous.blocks;
+  }
+
+  const prior = previous.scope === scope ? previous.blocks : new Map<string, BlockIdentity>();
+  const byStep = new Map<string, string>();
+  for (const { first, key } of prior.values()) if (first !== undefined) byStep.set(first, key);
+  const identities = new Map<string, BlockIdentity>();
+  // Reserve continuing steps first. A newly loaded sibling in the same run can
+  // take over an old timeline key when groupProcess numbers duplicate keys.
+  const claimed = new Set<string>();
+  for (const block of blocks) {
+    for (const anchor of blockAnchors(block)) {
+      const key = byStep.get(anchor);
+      if (key === undefined || claimed.has(key)) continue;
+      identities.set(block.key, { first: blockAnchors(block).next().value, key });
+      claimed.add(key);
+      break;
+    }
+  }
+  let next = previous.next;
+  for (const block of blocks) {
+    if (identities.has(block.key)) continue;
+    const fallback = prior.get(block.key)?.key;
+    const key = fallback !== undefined && !claimed.has(fallback) ? fallback : `process:${next++}`;
+    identities.set(block.key, { first: blockAnchors(block).next().value, key });
+  }
+  setPrevious({ scope, blocks: identities, next });
+  return identities;
+}
+
 /**
  * The conversation thread (spec §5.5–§5.8): plain data from `lib/timeline.ts` into the design
  * blocks. Human-in-the-loop entries keep their containers (they call the API). Each entry is a
@@ -448,22 +509,29 @@ export function Thread({
     ],
   );
 
+  const blockKeys = useBlockKeys(entries, orgId, conversationId);
   if (entries.length === 0 && !compaction) return null;
 
   return (
     <PeopleContext.Provider value={people}>
       <div role="log" aria-live={live ? "polite" : "off"} aria-label={t("timeline")}>
         <Stack gap={12}>
-          {entries.map((e) => (
-            <EntryView
-              key={e.key}
-              e={e}
-              c={ctx}
-              promptKey={
-                e.kind === "user" && latestPrompt?.rowKey === e.key ? latestPrompt.key : undefined
-              }
-            />
-          ))}
+          {entries.map((entry) => {
+            const e =
+              entry.kind === "process"
+                ? { ...entry, key: blockKeys.get(entry.key)?.key ?? entry.key }
+                : entry;
+            return (
+              <EntryView
+                key={e.key}
+                e={e}
+                c={ctx}
+                promptKey={
+                  e.kind === "user" && latestPrompt?.rowKey === e.key ? latestPrompt.key : undefined
+                }
+              />
+            );
+          })}
           {compaction ? <CompactingRow progress={compaction} idle={compactionIdle} /> : null}
         </Stack>
       </div>
@@ -1498,8 +1566,13 @@ function ProcessView({ b, c }: { b: ProcessEntry; c: EntryContext }): ReactNode 
   // the run's working clock (its latest block only): ticks while the run works, stops at a wait
   const now = useNow(live && b.clock?.resumedAt != null ? 1000 : 0);
   const ui = c.blockUi.get(b.key);
+  // The fold button has focus inside the rail too, even though it has no row key.
+  const [focused, setFocused] = useState<string | null>();
+
   const open =
-    ui?.open !== undefined && ui.open.state === b.state ? ui.open.value : b.state !== "finished";
+    ui?.open !== undefined && ui.open.state === b.state
+      ? ui.open.value
+      : b.state !== "finished" || focused !== undefined;
   const cb = c.cb;
   const { renderCard } = cb.current;
 
@@ -1580,11 +1653,9 @@ function ProcessView({ b, c }: { b: ProcessEntry; c: EntryContext }): ReactNode 
 
   // Keep the reader's row mounted if a new step pushes it past the cutoff. RailList
   // protects focus during windowing, but can only do so for rows we still pass it.
-  const [focused, setFocused] = useState<string | null>(null);
-  if (!open && focused !== null) setFocused(null);
   const earlier = Math.max(0, items.length - LIVE_STEPS);
   const from = ui?.all ? 0 : earlier;
-  const held = focused === null ? -1 : items.findIndex((item) => item.key === focused);
+  const held = focused == null ? -1 : items.findIndex((item) => item.key === focused);
   const sections = useMemo(() => sectionRail(items, b.taskLists), [items, b.taskLists]);
 
   // a step's kind icon, live or not: the head spins, a live row says its state in words (§1.3)

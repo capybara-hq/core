@@ -1,4 +1,4 @@
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { act, cleanup, render, screen, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import type { ReactElement, ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -647,6 +647,35 @@ describe("ProcessBlock rail list (#924, #925)", () => {
     expect(spacer.getAttribute("data-part")).toBe("rail-spacer");
     expect(spacer.getAttribute("aria-hidden")).toBe("true");
     expect(Number.parseFloat(spacer.style.height)).toBeGreaterThan(0);
+  });
+
+  it.each(["step", "heading"])("keeps the active %s when planning starts windowing", (kind) => {
+    const rows = stepRows(RAIL_VIRTUAL_MIN);
+    if (kind === "heading")
+      rows[rows.length - 1] = {
+        key: "heading",
+        render: () => (
+          <RailSection title="Current task" steps={1} done={false} open onToggle={() => {}} />
+        ),
+      };
+    const view = (count: number, planning = false) => (
+      <DesignProvider locale="en">
+        <ProcessBlock
+          {...base({ state: "running", open: true, rows: rows.slice(0, count), planning })}
+        />
+      </DesignProvider>
+    );
+    const { container, rerender } = render(view(4));
+    rerender(view(rows.length));
+    const button = screen.getByRole("button", {
+      name: kind === "heading" ? /Current task/ : `step ${rows.length - 1}`,
+    });
+    act(() => button.focus());
+    rerender(view(rows.length, true));
+    expect(rail(container).getAttribute("data-virtual")).toBe("true");
+    expect(document.activeElement === button).toBe(true);
+    rerender(view(rows.length));
+    expect(document.activeElement === button).toBe(true);
   });
 
   it("a focused row stays mounted when the window moves away from it", async () => {

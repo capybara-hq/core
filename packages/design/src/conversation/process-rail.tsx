@@ -186,6 +186,7 @@ export function RailList({ rows }: { rows: readonly RailRow[] }): JSX.Element {
     return m;
   };
 
+  // Remember focus before the first windowed render can replace the row with a spacer.
   const onFocus = (e: FocusEvent<HTMLDivElement>) => {
     const row = (e.target as Element).closest("[data-rail-key]");
     const key = row?.getAttribute("data-rail-key") ?? null;
@@ -236,7 +237,9 @@ export function RailList({ rows }: { rows: readonly RailRow[] }): JSX.Element {
       ref={list}
       className="cb-rail-list"
       data-part="rail-list"
-      {...(virtual ? { "data-virtual": "true", onFocus, onBlur } : {})}
+      data-virtual={virtual ? "true" : undefined}
+      onFocusCapture={onFocus}
+      onBlurCapture={onBlur}
     >
       {out}
     </div>
