@@ -746,6 +746,23 @@ describe("service publication evidence", () => {
     });
   });
   it.each([
+    { ...installed, networkGeneration: undefined },
+    { ...installed, networkGeneration: 7 },
+    { ...installed, pending: limits(wildcard) },
+    { ...installed, unapplied: limits(wildcard) },
+  ])("does not display unconfirmed installed access %#", async (evidence) => {
+    expect(await fixture(evidence).limitsState(subject)).toMatchObject({
+      applied: null,
+      pendingNextUse: true,
+    });
+  });
+  it("displays the confirmed narrower installation separately from the target", async () => {
+    const previous = limits(["api.example.org"]);
+    expect(await fixture({ ...previous, networkGeneration: 4 }).limitsState(subject)).toMatchObject(
+      { applied: previous, effective: limits(wildcard), pendingNextUse: true },
+    );
+  });
+  it.each([
     null,
     { ...installed, networkGeneration: undefined },
     { ...installed, networkGeneration: 7 },

@@ -19,11 +19,7 @@ import { DialInMachines } from "../../src/dial-in/machines.js";
 import { ApiError } from "../../src/errors.js";
 import { ExtensionDisplayNames } from "../../src/extensions/display-name.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
-import {
-  currentStore,
-  TransactionHost,
-  withOrderedLocks,
-} from "../../src/infra/database/transaction-host.js";
+import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { deviceDestroyJobId } from "../../src/sandbox/jobs.js";
 import { DeviceProviders } from "../../src/sandbox/providers.js";
 import { SandboxService } from "../../src/sandbox/sandbox.service.js";
@@ -85,7 +81,7 @@ beforeAll(async () => {
         roles: ["api", "worker", "gateway"],
         extensions: [fixture("device-fake"), fixture("device-fake-b"), fixture("fake-dial-in")],
         extensionConfig: { "device-fake": { root }, "device-fake-b": { root: rootB } },
-        devices: { maxPersonal: MAX },
+        devices: { maxPersonal: MAX, network: { mode: "open" } },
       },
     ),
   );
@@ -283,12 +279,9 @@ describe("devices API", () => {
       limits: { network: { kind: expect.any(String), hosts: expect.any(Array) } },
       sandbox: {
         network: "open",
-        networkCeiling: "open",
+        appliedNetwork: null,
         hosts: [],
-        ownNetwork: null,
-        allowedDomains: [],
         outsideSandbox: false,
-        layer: { network: null, outsideSandbox: "provider" },
         recent: [],
       },
     });
@@ -626,6 +619,9 @@ describe("devices API", () => {
     const list = await me.req({ method: "GET", url: base() });
     expect((list.json() as DeviceList).items.find((d) => d.id === id)).toMatchObject({
       provider: { id: "@local", declarations: null },
+      sandbox: null,
+      limits: null,
+      keepAwake: null,
       available: false,
     });
     const del = await me.req({ method: "DELETE", url: `${base()}/${id}` });
@@ -979,7 +975,7 @@ describe("device providers (device-provider spec §6.1)", () => {
   });
 });
 
-describe("a cloud device's sandbox network (approval-only profiles design)", () => {
+describe("read-only device network", () => {
   const patch = (req: Req, id: string, payload: Record<string, unknown>) =>
     req({ method: "PATCH", url: `${base()}/${id}`, payload });
   const networkAudits = (id: string) =>
@@ -1087,269 +1083,80 @@ describe("a cloud device's sandbox network (approval-only profiles design)", () 
     return { conversationId, intent, stateOf, profile };
   }
 
-  it("follows the org by default; the owner narrows it to the allowlist, audited and listed", async () => {
-    await setOrgNetwork(null);
+  it("isolates missing and unbound providers without hiding other devices", async () => {
     const me = await member();
-    const env = await create(me.req, "Net");
-    expect(env.sandbox).toMatchObject({ network: "open", ownNetwork: null });
-    expect(env.limits.network).toEqual({ kind: "open-public", hosts: [] });
-
-    const set = await patch(me.req, env.id, { network: { mode: "allowlist" } });
-    expect(set.statusCode, set.body).toBe(200);
-    const view = viewOf(set);
-    // an allowlist with no hosts of its own follows the org's hosts
-    expect(view.sandbox).toMatchObject({
-      network: "allowlist",
-      ownNetwork: "allowlist",
-      allowedDomains: [],
-      hosts: expect.arrayContaining(["registry.npmjs.org"]),
+    const good = await create(me.req, "Working");
+    const missing = randomUUID(),
+      unbound = randomUUID();
+    await db
+      .insertInto("devices")
+      .values(
+        [
+          { id: missing, name: "Missing", provider: "missing-provider" },
+          { id: unbound, name: "Unbound", provider: null },
+        ].map((r) => ({
+          ...r,
+          org_id: orgId,
+          owner_kind: "personal" as const,
+          owner_account_id: me.id,
+        })),
+      )
+      .execute();
+    const list = await me.req({ method: "GET", url: base() });
+    expect(list.statusCode, list.body).toBe(200);
+    const items = (list.json() as DeviceList).items;
+    expect(items.find((d) => d.id === good.id)).toMatchObject({
+      available: true,
+      sandbox: { network: "open" },
     });
-    expect(view.limits.network).toMatchObject({ kind: "allowlist" });
-    expect(view.sandbox.recent[0]).toMatchObject({
-      kind: "network",
-      network: { from: { mode: null, hosts: [] }, to: { mode: "allowlist", hosts: [] } },
-      via: "web",
-    });
-    expect(view.sandbox.recent[0]).not.toHaveProperty("outcome");
-    expect(await networkAudits(env.id)).toEqual([
-      {
-        actor_account_id: me.id,
-        detail: {
-          from: { mode: null, hosts: [] },
-          to: { mode: "allowlist", hosts: [] },
-          by: me.id,
-          via: "web",
-        },
-      },
-    ]);
-    // the same setting again changes nothing; a rename and the network in one request
-    const both = await patch(me.req, env.id, { name: "Net 2", network: { mode: "allowlist" } });
-    expect(both.statusCode, both.body).toBe(200);
-    expect(viewOf(both).name).toBe("Net 2");
-    expect(await networkAudits(env.id)).toHaveLength(1);
-
-    // its own hosts only narrow the org's; closed; then back to following the org
-    const narrowed = await patch(me.req, env.id, {
-      network: { mode: "allowlist", hosts: ["registry.npmjs.org"] },
-    });
-    expect(narrowed.statusCode, narrowed.body).toBe(200);
-    expect(viewOf(narrowed).sandbox).toMatchObject({
-      hosts: ["registry.npmjs.org"],
-      allowedDomains: ["registry.npmjs.org"],
-    });
-    const closed = await patch(me.req, env.id, { network: { mode: "none" } });
-    expect(viewOf(closed).sandbox).toMatchObject({ network: "none", hosts: [] });
-    const back = await patch(me.req, env.id, { network: { mode: null } });
-    expect(viewOf(back).sandbox).toMatchObject({ network: "open", ownNetwork: null });
-    expect(viewOf(back).sandbox.recent.map((r) => r.network?.to.mode)).toEqual([
-      null,
-      "none",
-      "allowlist",
-      "allowlist",
-    ]);
-  });
-
-  it("above the org's ceiling, or a host outside the org's list → 400 device.network_not_allowed", async () => {
-    await setOrgNetwork({ ceiling: "allowlist" });
-    try {
-      const me = await member();
-      const env = await create(me.req, "Capped");
-      expect(env.sandbox).toMatchObject({
-        network: "allowlist",
-        networkCeiling: "allowlist",
-        layer: { network: "org" },
+    for (const id of [missing, unbound]) {
+      const detail = await me.req({ method: "GET", url: `${base()}/${id}` });
+      expect(detail.statusCode, detail.body).toBe(200);
+      const d = viewOf(detail);
+      expect(items.find((r) => r.id === id)).toEqual(d);
+      expect(d).toMatchObject({
+        available: false,
+        provider: id === missing ? { id: "missing-provider", declarations: null } : null,
+        sandbox: null,
+        limits: null,
+        keepAwake: null,
       });
-      const open = await patch(me.req, env.id, { network: { mode: "open" } });
-      expect(open.statusCode, open.body).toBe(400);
-      expect(errCode(open)).toBe("device.network_not_allowed");
-      const host = await patch(me.req, env.id, {
-        network: { mode: "allowlist", hosts: ["evil.example.org"] },
-      });
-      expect(host.statusCode, host.body).toBe(400);
-      expect(errCode(host)).toBe("device.network_not_allowed");
-      expect(JSON.stringify(host.json())).toContain("an organization admin adds evil.example.org");
-      // nothing was written
-      const row = await db
-        .selectFrom("devices")
-        .select(["network_mode", "network_hosts"])
-        .where("id", "=", env.id)
-        .executeTakeFirstOrThrow();
-      expect(row).toEqual({ network_mode: null, network_hosts: [] });
-      expect(await networkAudits(env.id)).toEqual([]);
-    } finally {
-      await setOrgNetwork(null);
     }
   });
 
-  it("addNetworkHostsIn adds within the org's hosts, like PATCH; refuses outside them or with no own list", async () => {
-    await setOrgNetwork({ extraHosts: ["a.dev", "b.dev"] });
-    try {
-      const me = await member();
-      const env = await create(me.req, "Adds");
-      const svc = k.app.get(DevicesService);
-      const addHosts = (hosts: string[], via: "web" | "im", accountId = me.id) =>
-        withOrgScope(orgId, () => svc.addNetworkHostsIn(orgId, accountId, env.id, hosts, via));
-      // each refusal names its reason in its detail (the decision's copy reads it)
-      const refused = async (
-        hosts: string[],
-        reason: "network_closed" | "follows_org" | "host_not_addable" = "host_not_addable",
-      ) => {
-        const err = await addHosts(hosts, "web").then(
-          () => null,
-          (e: unknown) => e,
-        );
-        expect(err).toBeInstanceOf(ApiError);
-        expect(err).toMatchObject({ code: "device.network_not_allowed", details: [{ reason }] });
-        return (err as ApiError).message;
-      };
-      // following its org (mode null) or the org's whole allowlist: every addable host is in
-      expect(await refused(["b.dev"], "follows_org")).toContain("follows its organization's hosts");
-      expect((await patch(me.req, env.id, { network: { mode: "allowlist" } })).statusCode).toBe(
-        200,
-      );
-      await refused(["b.dev"], "follows_org");
-
-      const own = await patch(me.req, env.id, { network: { mode: "allowlist", hosts: ["a.dev"] } });
-      expect(own.statusCode, own.body).toBe(200);
-      const audits = (await networkAudits(env.id)).length;
-      const epoch = async () =>
-        (
-          await db
-            .selectFrom("permission_authority_epochs")
-            .select("revision")
-            .where("kind", "=", "device")
-            .where("id", "=", env.id)
-            .executeTakeFirst()
-        )?.revision ?? 0;
-      const before = await epoch();
-      await addHosts(["B.dev"], "im");
-      const view = viewOf(await me.req({ method: "GET", url: `${base()}/${env.id}` }));
-      expect(view.sandbox.allowedDomains).toEqual(["a.dev", "b.dev"]);
-      expect(view.sandbox.hosts).toEqual(["a.dev", "b.dev"]);
-      expect(view.sandbox.recent[0]).toMatchObject({
+  it("reads historical changes without adding any new device network audit", async () => {
+    const me = await member();
+    const env = await create(me.req, "History");
+    const change = {
+      from: { mode: "none", hosts: [] },
+      to: { mode: "allowlist", hosts: ["a.example.org"] },
+      via: "im",
+    };
+    await db
+      .insertInto("audit_events")
+      .values({
+        org_id: orgId,
+        actor_account_id: me.id,
+        action: "device.network_changed",
+        target: env.id,
+        detail: JSON.stringify(change),
+      })
+      .execute();
+    const renamed = await patch(me.req, env.id, { name: "History two" });
+    expect(renamed.statusCode, renamed.body).toBe(200);
+    const box = viewOf(renamed).sandbox;
+    expect(box?.recent).toEqual([
+      expect.objectContaining({
         kind: "network",
-        network: {
-          from: { mode: "allowlist", hosts: ["a.dev"] },
-          to: { mode: "allowlist", hosts: ["a.dev", "b.dev"] },
-        },
         via: "im",
-      });
-      const rows = await networkAudits(env.id);
-      expect(rows).toHaveLength(audits + 1);
-      expect(rows.at(-1)).toEqual({
-        actor_account_id: me.id,
-        detail: {
-          from: { mode: "allowlist", hosts: ["a.dev"] },
-          to: { mode: "allowlist", hosts: ["a.dev", "b.dev"] },
-          by: me.id,
-          via: "im",
-        },
-      });
-      expect(await epoch()).toBeGreaterThan(before);
-      // a host already listed changes nothing
-      await addHosts(["a.dev"], "web");
-      expect(await networkAudits(env.id)).toHaveLength(audits + 1);
-
-      // a host outside the org's list, even next to an addable one: nothing is written
-      expect(await refused(["x.dev"])).toContain("an organization admin adds x.dev");
-      await setOrgNetwork({ extraHosts: ["a.dev", "b.dev", "c.dev"], excludedHosts: ["pypi.org"] });
-      await refused(["c.dev", "x.dev"]);
-      // a platform host the org excludes
-      await refused(["pypi.org"]);
-      expect(await networkAudits(env.id)).toHaveLength(audits + 1);
-
-      const tx = k.app.get(TransactionHost);
-      const ownHosts = async () =>
-        (
-          await db
-            .selectFrom("devices")
-            .select(["network_hosts"])
-            .where("id", "=", env.id)
-            .executeTakeFirstOrThrow()
-        ).network_hosts;
-      // in a caller's transaction without the prelude's device write lock: refused, nothing written
-      await expect(tx.run(() => addHosts(["c.dev"], "web"))).rejects.toThrow(
-        "The matching authority lock is required",
-      );
-      expect(await ownHosts()).toEqual(["a.dev", "b.dev"]);
-      // the device write lock alone is not the prelude: the platform and org levels it takes
-      // (shared) are required too, checked before anything is locked or written
-      const holding = (held: [string, "shared" | "exclusive"][]) =>
-        tx.run(async () => {
-          const store = currentStore();
-          if (!store) throw new Error("no transaction");
-          store.permissionLocks = new Map(held);
-          await addHosts(["c.dev"], "web");
-        });
-      const deviceKey = `permission-authority-device-${env.id}`;
-      const orgKey = `permission-authority-org-${orgId}`;
-      const platformKey = "permission-authority-platform-platform";
-      await expect(holding([[deviceKey, "exclusive"]])).rejects.toThrow(
-        "The matching authority lock is required",
-      );
-      await expect(
-        holding([
-          [orgKey, "shared"],
-          [deviceKey, "exclusive"],
-        ]),
-      ).rejects.toThrow("The matching authority lock is required");
-      await expect(
-        holding([
-          [platformKey, "shared"],
-          [orgKey, "shared"],
-          [deviceKey, "shared"],
-        ]),
-      ).rejects.toThrow("The matching authority lock is required");
-      expect(await ownHosts()).toEqual(["a.dev", "b.dev"]);
-      // it joins the caller's transaction after the caller's prelude: a rollback there takes the
-      // addition with it
-      const inCaller = (fn: () => Promise<void>) =>
-        withOrgScope(orgId, () =>
-          withOrderedLocks(
-            () => svc.lockNetworkAddSubject(orgId, me.id, env.id),
-            () => tx.run(fn),
-          ),
-        );
-      await expect(
-        inCaller(async () => {
-          await addHosts(["c.dev"], "web");
-          throw new Error("rolled back");
-        }),
-      ).rejects.toThrow("rolled back");
-      expect(await ownHosts()).toEqual(["a.dev", "b.dev"]);
-      expect(await networkAudits(env.id)).toHaveLength(audits + 1);
-      // and commits with it
-      await inCaller(() => addHosts(["c.dev"], "web"));
-      expect(await ownHosts()).toEqual(["a.dev", "b.dev", "c.dev"]);
-      expect(await networkAudits(env.id)).toHaveLength(audits + 2);
-      // the prelude needs a transaction and the person's own device
-      await expect(
-        withOrgScope(orgId, () => svc.lockNetworkAddSubject(orgId, me.id, env.id)),
-      ).rejects.toThrow();
-
-      // a host an own wildcard already covers changes nothing (no audit row, no epoch bump)
-      await setOrgNetwork({ extraHosts: ["a.dev", "b.dev", "c.dev", "*.w.dev"] });
-      await patch(me.req, env.id, { network: { mode: "allowlist", hosts: ["a.dev", "*.w.dev"] } });
-      const wildAudits = (await networkAudits(env.id)).length;
-      const wildEpoch = await epoch();
-      await addHosts(["x.w.dev"], "web");
-      expect(await networkAudits(env.id)).toHaveLength(wildAudits);
-      expect(await epoch()).toBe(wildEpoch);
-      // an own host the org dropped since leaves the list with the next addition
-      await setOrgNetwork({ extraHosts: ["b.dev", "c.dev", "*.w.dev"] });
-      await addHosts(["b.dev"], "web");
-      expect(await ownHosts()).toEqual(["*.w.dev", "b.dev"]);
-
-      // closed: refused; another member's device: not found
-      const other = await member();
-      await expect(addHosts(["c.dev"], "web", other.id)).rejects.toMatchObject({
-        code: "device.not_found",
-      });
-      expect((await patch(me.req, env.id, { network: { mode: "none" } })).statusCode).toBe(200);
-      await refused(["c.dev"], "network_closed");
-    } finally {
-      await setOrgNetwork(null);
-    }
+        network: { from: change.from, to: change.to },
+        by: expect.objectContaining({ id: me.id }),
+      }),
+    ]);
+    expect(box?.recent[0]).not.toHaveProperty("outcome");
+    for (const field of ["networkCeiling", "ownNetwork", "allowedDomains", "layer"])
+      expect(box).not.toHaveProperty(field);
+    expect(await networkAudits(env.id)).toEqual([{ actor_account_id: me.id, detail: change }]);
   });
 
   it("a narrowing revokes open-network work and keeps Full consent; a widening resets it", async () => {
@@ -1360,14 +1167,12 @@ describe("a cloud device's sandbox network (approval-only profiles design)", () 
     const openWork = await w.intent({ kind: "open-public" });
     const listed = await w.intent({ kind: "allowlist", hosts: ["registry.npmjs.org"] });
 
-    const narrowed = await patch(me.req, env.id, { network: { mode: "allowlist" } });
-    expect(narrowed.statusCode, narrowed.body).toBe(200);
+    await setOrgNetwork({ hosts: ["registry.npmjs.org"] });
     expect(await w.stateOf(openWork)).toBe("revoked");
     expect(await w.stateOf(listed)).toBe("admitted");
     expect(await w.profile()).toBe("full-access");
 
-    const widened = await patch(me.req, env.id, { network: { mode: "open" } });
-    expect(widened.statusCode, widened.body).toBe(200);
+    await setOrgNetwork(null);
     expect(await w.profile()).toBe("approve-for-me");
     const changed = await db
       .selectFrom("conversation_events")
@@ -1378,7 +1183,7 @@ describe("a cloud device's sandbox network (approval-only profiles design)", () 
     expect(changed).toHaveLength(1);
   });
 
-  it("an API token may only narrow it (a rename still works); a dial-in device's network is set the same way", async () => {
+  it("rejects retired keys alone or mixed for sessions and tokens before renaming", async () => {
     await setOrgNetwork(null);
     const me = await member();
     const env = await create(me.req, "Tokened");
@@ -1390,23 +1195,26 @@ describe("a cloud device's sandbox network (approval-only profiles design)", () 
         headers: { authorization: `Bearer ${token}`, "x-capybara-csrf": "1" },
         payload,
       });
-    const narrowed = await viaPat({ network: { mode: "allowlist" } });
-    expect(narrowed.statusCode, narrowed.body).toBe(200);
-    for (const network of [{ mode: "open" }, { mode: null }]) {
-      const res = await viaPat({ network });
-      expect(res.statusCode, res.body).toBe(400);
-      expect(errCode(res)).toBe("device.network_not_allowed");
-      // the PATCH route's own refusal names no reason: the web shows its default copy
-      expect((res.json() as { error: { details?: unknown } }).error.details).toBeUndefined();
+    for (const network of [
+      { mode: "open" },
+      { mode: "allowlist", hosts: [] },
+      { mode: null },
+      { mode: "none" },
+    ]) {
+      for (const payload of [{ network }, { network, name: "Must not change" }]) {
+        for (const res of [await viaPat(payload), await patch(me.req, env.id, payload)]) {
+          expect(res.statusCode, res.body).toBe(400);
+          expect(errCode(res)).toBe("validation_failed");
+        }
+      }
     }
+    expect(viewOf(await me.req({ method: "GET", url: `${base()}/${env.id}` })).name).toBe(
+      "Tokened",
+    );
+    expect(await networkAudits(env.id)).toEqual([]);
     const renamed = await viaPat({ name: "By token" });
     expect(renamed.statusCode, renamed.body).toBe(200);
-    // an API token's change is recorded and listed as the token's
-    expect((await networkAudits(env.id)).map((a) => a.detail)).toEqual([
-      expect.objectContaining({ to: { mode: "allowlist", hosts: [] }, via: "token" }),
-    ]);
-    expect(viewOf(renamed).sandbox.recent[0]).toMatchObject({ kind: "network", via: "token" });
-
+    expect(viewOf(renamed).name).toBe("By token");
     for (const payload of [
       {},
       { network: { mode: "max" } },
@@ -1427,21 +1235,45 @@ describe("a cloud device's sandbox network (approval-only profiles design)", () 
     const other = await member();
     const env = await create(me.req, "Not yours");
     for (const req of [other.req, owner]) {
-      const res = await patch(req, env.id, { network: { mode: "none" } });
+      const res = await patch(req, env.id, { name: "Not mine" });
       expect(res.statusCode, res.body).toBe(404);
       expect(errCode(res)).toBe("device.not_found");
     }
     expect(await networkAudits(env.id)).toEqual([]);
   });
 
-  it("a used instance is pending until its next use", async () => {
-    await setOrgNetwork(null);
+  it("shows the old installed list until next use after an org widening", async () => {
+    await setOrgNetwork({ hosts: ["registry.npmjs.org"] });
     const me = await member();
     const env = await create(me.req, "Used");
-    await withOrgScope(orgId, async () => sandbox.ensureRunning(await useOf(me.id, env.id), ctl()));
-    const set = await patch(me.req, env.id, { network: { mode: "allowlist" } });
-    expect(set.statusCode, set.body).toBe(200);
-    expect(viewOf(set).sandbox).toMatchObject({ pendingNextUse: true });
+    const get = async () => viewOf(await me.req({ method: "GET", url: `${base()}/${env.id}` }));
+    const use = () =>
+      withOrgScope(orgId, async () => sandbox.ensureRunning(await useOf(me.id, env.id), ctl()));
+    const installed = { mode: "allowlist", hosts: ["registry.npmjs.org"] };
+    expect(env.sandbox).toMatchObject({
+      network: "allowlist",
+      hosts: installed.hosts,
+      appliedNetwork: null,
+    });
+    await use();
+    expect((await get()).sandbox).toMatchObject({
+      appliedNetwork: installed,
+      pendingNextUse: false,
+    });
+    await setOrgNetwork(null);
+    const pending = await get();
+    expect(pending.sandbox).toMatchObject({
+      network: "open",
+      hosts: [],
+      appliedNetwork: installed,
+      pendingNextUse: true,
+    });
+    expect(pending.limits?.network).toEqual({ kind: "open-public", hosts: [] });
+    await use();
+    expect((await get()).sandbox).toMatchObject({
+      appliedNetwork: { mode: "open", hosts: [] },
+      pendingNextUse: false,
+    });
   });
 });
 
@@ -1548,7 +1380,19 @@ describe("keep awake", () => {
 
   it("PATCH keepAwake on an owner device is sent to the machine", async () => {
     const { deviceId, machine } = await connectedDevice("Laptop");
+    const rejected = await owner({
+      method: "PATCH",
+      url: `${base()}/${deviceId}`,
+      payload: { network: { mode: "none" }, keepAwake: "connected" },
+    });
+    expect(rejected.statusCode).toBe(400);
+    expect(errCode(rejected)).toBe("validation_failed");
     const before = await owner({ method: "GET", url: `${base()}/${deviceId}` });
+    expect(before.json().device.sandbox).toMatchObject({
+      network: "open",
+      hosts: [],
+      appliedNetwork: null,
+    });
     expect((before.json() as { device: DeviceView }).device.keepAwake).toBe("while-busy");
     const res = await owner({
       method: "PATCH",

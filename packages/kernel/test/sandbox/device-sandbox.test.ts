@@ -17,7 +17,6 @@ import {
   reachWithin,
 } from "../../src/sandbox/device-sandbox.js";
 import { loopbackRefusal } from "../../src/sandbox/loopback-grant-records.js";
-import { ownNetwork } from "../../src/sandbox/permission-facts.js";
 import {
   networkDelta,
   type PublicNetwork,
@@ -501,19 +500,11 @@ describe("the per-call host grant ceiling", () => {
   });
 });
 
-describe("a closed device network", () => {
-  it("network_mode none is no network; a device without a choice follows its org", () => {
-    expect(
-      effectiveDeviceSandbox(platform(), NO_ORG, device({ networkMode: "none" }), instance)
-        .networkMode,
-    ).toBe("none");
-    expect(ownNetwork({ network_mode: "none", network_hosts: [] })).toEqual({
-      networkMode: "none",
-      networkHosts: [],
-    });
-    expect(ownNetwork({ network_mode: null, network_hosts: [] })).toEqual({
-      networkMode: null,
-      networkHosts: [],
+describe("closed public access", () => {
+  it("denies all public hosts for an explicit empty org list", () => {
+    expect(resolvePublicNetwork({ mode: "open", hosts: [] }, { hosts: [] })).toEqual({
+      mode: "allowlist",
+      hosts: [],
     });
   });
 });

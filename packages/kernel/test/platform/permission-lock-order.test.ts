@@ -13,12 +13,13 @@ import { AccountsService } from "../../src/identity/accounts.js";
 import { SettingsService } from "../../src/identity/settings.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
-import { TransactionHost } from "../../src/infra/database/transaction-host.js";
+import { TransactionHost, withOrderedLocks } from "../../src/infra/database/transaction-host.js";
 import { createLogger } from "../../src/log.js";
 import { OrgSettingsService } from "../../src/orgs/settings.service.js";
 import { RunExecution, withExclusiveAdmission } from "../../src/runtime/run-execution.js";
 import {
   type AuthoritySubject,
+  assertAuthorityHeld,
   PermissionAuthorityLock,
   PermissionLockOrderError,
 } from "../../src/sandbox/permission-authority-lock.js";
@@ -210,29 +211,19 @@ describe("ceiling writers reached from a tool step lock in the ordered prelude",
     expect(row.deleted_at).not.toBeNull();
   });
 
-  it("devices.set-network: the device write lock precedes the run's root row", async () => {
+  it("site approval retains the device write lock before the run root", async () => {
     const f = await seed();
-    const devices = k.app.get(DevicesService);
-    // the precheck takes no lock and writes nothing, inside the run's fence too
-    await k.app.get(RunExecution).withClaim(
-      f.claim,
-      () => true,
-      () =>
-        withExclusiveAdmission(() =>
-          devices.checkNetwork(f.orgId, f.accountId, f.deviceId, { mode: "none" }, true),
-        ),
-    );
     await againstReader(f, treeSubject(f, true), () =>
-      devices.update(f.orgId, f.accountId, f.deviceId, { network: { mode: "none" } }, undefined, {
-        narrowOnly: true,
-      }),
+      withOrgScope(f.orgId, () =>
+        withOrderedLocks(
+          () => k.app.get(DevicesService).lockSiteApprovalSubject(f.orgId, f.accountId, f.deviceId),
+          () =>
+            k.app.get(TransactionHost).run(async () => {
+              assertAuthorityHeld("device", f.deviceId, true);
+            }),
+        ),
+      ),
     );
-    const row = await f.db
-      .selectFrom("devices")
-      .select("network_mode")
-      .where("id", "=", f.deviceId)
-      .executeTakeFirstOrThrow();
-    expect(row.network_mode).toBe("none");
   });
 
   it("devices.add-project: the device write lock precedes the run's root row", async () => {
@@ -280,16 +271,16 @@ describe("ceiling writers reached from a tool step lock in the ordered prelude",
     ).toEqual([]);
   });
 
-  it("org-settings.update narrowing Full: the org write lock precedes the run's root row", async () => {
+  it("org-settings.update pinning an empty list takes org authority before the run root", async () => {
     const f = await seed();
     await againstReader(f, treeSubject(f), () =>
       k.app
         .get(OrgSettingsService)
-        .update(f.orgId, { outsideSandbox: "off" }, f.accountId, undefined, undefined, {
+        .update(f.orgId, { deviceNetwork: { hosts: [] } }, f.accountId, undefined, undefined, {
           onlyNarrows: true,
         }),
     );
-    expect((await k.app.get(OrgSettingsService).get(f.orgId)).outsideSandbox).toBe("off");
+    expect((await k.app.get(OrgSettingsService).get(f.orgId)).deviceNetwork).toEqual({ hosts: [] });
   });
 
   it("accounts.disable: the platform write lock precedes the run's root row", async () => {
@@ -467,23 +458,26 @@ describe("conversation deletion re-checks its prelude's subject", () => {
 });
 
 describe("more fenced ceiling writes commit", () => {
-  it("org-settings.update narrowing only the cloud network: the org write lock in the prelude", async () => {
+  it("org-settings.update narrowing ownerless public access takes org authority in the prelude", async () => {
     const f = await seed();
-    await againstReader(f, treeSubject(f), () =>
-      k.app
-        .get(OrgSettingsService)
-        .update(
+    const platform = k.app.get(SettingsService);
+    try {
+      await platform.update({ devicesNetwork: { hosts: ["*.example.com"] } }, f.accountId);
+      const org = k.app.get(OrgSettingsService);
+      await againstReader(f, treeSubject(f), () =>
+        org.update(
           f.orgId,
-          { deviceNetwork: { ceiling: "allowlist", excludedHosts: ["blocked.example.com"] } },
+          { deviceNetwork: { hosts: ["ok.example.com"] } },
           f.accountId,
           undefined,
           undefined,
           { onlyNarrows: true },
         ),
-    );
-    expect((await k.app.get(OrgSettingsService).get(f.orgId)).deviceNetwork).toMatchObject({
-      ceiling: "allowlist",
-    });
+      );
+      expect((await org.get(f.orgId)).deviceNetwork).toEqual({ hosts: ["ok.example.com"] });
+    } finally {
+      await platform.update({ devicesNetwork: { hosts: [] } }, f.accountId);
+    }
   });
 
   it("admin.update-settings takes only shared authority for the response to an unrelated change", async () => {

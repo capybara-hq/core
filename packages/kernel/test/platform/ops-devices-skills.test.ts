@@ -209,7 +209,6 @@ describe("devices", () => {
       "devices.rename",
       "devices.reset-files",
       "devices.revoke-private-host",
-      "devices.set-network",
     ]);
   });
 
@@ -234,35 +233,35 @@ describe("devices", () => {
     expect(got.device.provider).toHaveProperty("displayName");
   });
 
-  it("only devices.set-network changes a device's network, and only narrowing it", async () => {
+  it("omits network editing and preserves historical network audit display names", async () => {
     const rename = op("devices.rename").input;
     const deviceId = "4e8a0c1d-6b2f-4a37-8d19-3c5e7f9a1b20";
     expect(rename.safeParse({ deviceId, name: "X", network: { mode: "none" } }).success).toBe(
       false,
     );
-    expect(op("devices.rename").omits).toEqual(["network", "keepAwake"]);
-    expect(op("devices.set-network").omits).toEqual(["name", "keepAwake"]);
+    expect(op("devices.rename").omits).toEqual(["keepAwake"]);
+    expect(ops.get("devices.set-network")).toBeNull();
     const ctx = ctxOf(ownerId);
     const created = (await run("devices.create", { name: "Narrowed" }, ctx)) as {
       device: { id: string };
     };
     const id = created.device.id;
-    expect(
-      await precheck("devices.set-network", { deviceId: id, network: { mode: "allowlist" } }, ctx),
-    ).toEqual({ ok: true });
-    // a precheck writes nothing
     expect(await audits("device.network_changed")).toEqual([]);
-    const narrowed = (await run(
-      "devices.set-network",
-      { deviceId: id, network: { mode: "allowlist" } },
-      ctx,
-    )) as { device: { sandbox: { network: string } } };
-    expect(narrowed.device.sandbox.network).toBe("allowlist");
-    expect((await audits("device.network_changed"))[0]?.detail).toMatchObject({
-      to: { mode: "allowlist", hosts: [] },
-      via: "agent",
-      operation: "devices.set-network",
-    });
+    await db
+      .insertInto("audit_events")
+      .values({
+        org_id: orgId,
+        actor_account_id: ownerId,
+        target: id,
+        action: "device.network_changed",
+        detail: JSON.stringify({
+          from: { mode: null, hosts: [] },
+          to: { mode: "none", hosts: [] },
+          via: "agent",
+          operation: "devices.set-network",
+        }),
+      })
+      .execute();
     // the model reads who changed it by name, never as a person shape with an avatar (K1)
     const got = (await run("devices.get", { deviceId: id }, ctx)) as {
       device: { sandbox: { recent: { by: unknown }[] } };
@@ -273,13 +272,24 @@ describe("devices", () => {
       .where("id", "=", ownerId)
       .executeTakeFirstOrThrow();
     expect(got.device.sandbox.recent[0]?.by).toBe(owner.display_name);
-    // a widening is refused at the precheck and at the run
-    expect(
-      await precheck("devices.set-network", { deviceId: id, network: { mode: "open" } }, ctx),
-    ).toMatchObject({ ok: false, code: "device.network_not_allowed" });
-    await expect(
-      run("devices.set-network", { deviceId: id, network: { mode: null } }, ctx),
-    ).rejects.toThrow(/^device\.network_not_allowed: /);
+    expect(got.device.sandbox.recent[0]).toMatchObject({
+      via: "agent",
+      network: { to: { mode: "none", hosts: [] } },
+    });
+    expect(await audits("device.network_changed")).toHaveLength(1);
+    await db
+      .updateTable("devices")
+      .set({ provider: "missing-provider" })
+      .where("id", "=", id)
+      .execute();
+    expect(await run("devices.get", { deviceId: id }, ctx)).toMatchObject({
+      device: {
+        sandbox: null,
+        limits: null,
+        keepAwake: null,
+        provider: { id: "missing-provider", declarations: null },
+      },
+    });
   });
 
   it("creates and renames with a card naming the objects, lists and reads, and audits the agent", async () => {
@@ -333,14 +343,15 @@ describe("devices", () => {
       device: {
         name: string;
         provider: string;
-        sandbox: { network: string; networkCeiling: string; outsideSandbox: boolean };
+        sandbox: { network: string; outsideSandbox: boolean };
       };
     };
     expect(got.device.name).toBe("Reports");
-    // a cloud device follows its org's network, open by default, and never runs outside
+    // An unconfigured platform denies public access for ownerless devices.
     expect(got.device.sandbox).toMatchObject({
-      network: "open",
-      networkCeiling: "open",
+      network: "allowlist",
+      hosts: [],
+      appliedNetwork: null,
       outsideSandbox: false,
     });
   });
