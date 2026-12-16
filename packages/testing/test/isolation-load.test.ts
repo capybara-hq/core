@@ -1,3 +1,4 @@
+import childProcess from "node:child_process";
 import {
   lstat,
   mkdir,
@@ -10,11 +11,14 @@ import {
   symlink,
 } from "node:fs/promises";
 import { createServer } from "node:http";
+import { Server, Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import threads from "node:worker_threads";
 import { resolveCapacity } from "@capybara-hq/kernel";
 import type { Channel, ModelStreamEvent } from "@capybara-hq/plugin-sdk";
-import { describe, expect, it, vi } from "vitest";
+import { DataPointType } from "@opentelemetry/sdk-metrics";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import loadChannel from "../fixtures/extensions/isolation-load-channel/src/index.js";
 import { fakeGroupMessage, startFakeChannelServer } from "../src/fake-channel.js";
 import {
@@ -27,10 +31,8 @@ import {
   summarizeAdmission,
 } from "../src/isolation-load/admission-diagnostics.js";
 import type { Arm } from "../src/isolation-load/arm.js";
-import { runCapacity } from "../src/isolation-load/capacity.js";
 import { openChannel } from "../src/isolation-load/channel-session.js";
 import { type ChannelPlan, replayChannel } from "../src/isolation-load/channel-windows.js";
-import { parseCli } from "../src/isolation-load/cli.js";
 import { monitorRunnerCpu } from "../src/isolation-load/cpu-diagnostics.js";
 import {
   classify,
@@ -43,12 +45,19 @@ import { probeIsolationProfile } from "../src/isolation-load/environment.js";
 import { guardState } from "../src/isolation-load/guard-state.js";
 import {
   bucketSummary,
+  callbackCoverage,
+  decodeModelPool,
   type HostSnapshot,
   hostMetricsReport,
   type MetricPoint,
+  type ModelPoolArm,
+  modelPoolDelta,
   observedServingClasses,
+  type PoolCut,
   principalDeferrals,
+  reduceModelPool,
 } from "../src/isolation-load/host-metrics.js";
+import * as infrastructure from "../src/isolation-load/infra.js";
 import { modelLoadMembers } from "../src/isolation-load/infra.js";
 import {
   comparisonReplicas,
@@ -73,9 +82,7 @@ import {
   overheadOf,
   renderMarkdown,
 } from "../src/isolation-load/report.js";
-import { checkSiblingRevocation } from "../src/isolation-load/revocation.js";
 import { runRollingLoad } from "../src/isolation-load/rolling.js";
-import { assertRunnable, judgeWindow, runIsolationLoad } from "../src/isolation-load/run.js";
 import { added, percentile, summarize } from "../src/isolation-load/stats.js";
 import { waitFor } from "../src/kernel-helpers.js";
 
@@ -579,7 +586,8 @@ describe("statistics", () => {
 });
 
 describe("profiles", () => {
-  it("validates both profiles and runs only the ci shape directly", () => {
+  it("validates both profiles and runs only the ci shape directly", async () => {
+    const { assertRunnable } = await import("../src/isolation-load/run.js");
     expect(defineProfile(ciProfile)).toEqual(ciProfile);
     expect(defineProfile(capacityProfile)).toEqual(capacityProfile);
     expect(profileNamed("capacity")).toBe(capacityProfile);
@@ -607,6 +615,7 @@ describe("profiles", () => {
   });
 
   it("refuses to run a ramp profile as a single run before probing anything", async () => {
+    const { runIsolationLoad } = await import("../src/isolation-load/run.js");
     await expect(
       runIsolationLoad({ profile: capacityProfile, outDir: "/nonexistent" }),
     ).rejects.toThrow(/is a ramp: run it with runCapacity/);
@@ -617,13 +626,15 @@ describe("profiles", () => {
     expect(() => defineProfile({ ...ciProfile, durationMs: 10 })).toThrow();
   });
 
-  it("enables spans only by request", () => {
+  it("enables spans only by request", async () => {
+    const { parseCli } = await import("../src/isolation-load/cli.js");
     expect(parseCli(["--diagnostics"])).not.toHaveProperty("spans");
     expect(parseCli(["--spans"])).toMatchObject({ spans: true, diagnostics: true });
     expect(() => parseCli(["--profile", "capacity", "--spans"])).toThrow(/needs the ci profile/);
   });
 
-  it("parses durations and the command line", () => {
+  it("parses durations and the command line", async () => {
+    const { parseCli } = await import("../src/isolation-load/cli.js");
     expect(parseDuration("60s")).toBe(60_000);
     expect(parseDuration("90")).toBe(90_000);
     expect(parseDuration("5m")).toBe(300_000);
@@ -1108,6 +1119,7 @@ describe("channel window evidence", () => {
   ] as const)(
     "stops before bisection with unusable %s model evidence (%s), zero failures and isolated backlog",
     async (phase, issue) => {
+      const { runCapacity } = await import("../src/isolation-load/capacity.js");
       const outDir = await mkdtemp(join(tmpdir(), "channel-control-"));
       const visited: number[] = [];
       try {
@@ -1176,7 +1188,8 @@ describe("channel window evidence", () => {
     [1, 1],
   ] as const)(
     "uses only burst lane starts (%i cumulative starts, %i observations)",
-    (starts, observations) => {
+    async (starts, observations) => {
+      const { judgeWindow } = await import("../src/isolation-load/run.js");
       const start = snapshot(0, 0, 1);
       const shared = snapshot(100, 1, 1);
       const end = snapshot(200, 2, 1);
@@ -1230,6 +1243,7 @@ describe("channel window evidence", () => {
     },
   );
   it("passes a reference ramp at 20 members with warm and model traffic only in burst", async () => {
+    const { runCapacity } = await import("../src/isolation-load/capacity.js");
     const outDir = await mkdtemp(join(tmpdir(), "channel-small-"));
     try {
       const result = await runCapacity({
@@ -1270,7 +1284,8 @@ describe("channel window evidence", () => {
       await rm(outDir, { recursive: true, force: true });
     }
   });
-  it("distinguishes invalid step budgets from intentionally skipped non-step checks", () => {
+  it("distinguishes invalid step budgets from intentionally skipped non-step checks", async () => {
+    const { judgeWindow } = await import("../src/isolation-load/run.js");
     const report = evidence("growing");
     const budgets = judgeWindow(
       rampWindow().map((b) =>
@@ -2326,6 +2341,7 @@ describe("sibling-replica revocation check", () => {
   }
 
   it("drops the sibling's hints, switches off on replica 0 and waits for a refusal on replica 1", async () => {
+    const { checkSiblingRevocation } = await import("../src/isolation-load/revocation.js");
     const steps: string[] = [];
     const { arm, probe } = fakeArm(2, steps);
     const epochs = ["7", "8"];
@@ -2347,6 +2363,7 @@ describe("sibling-replica revocation check", () => {
   });
 
   it("reports no refusal with the last other error when the deadline passes", async () => {
+    const { checkSiblingRevocation } = await import("../src/isolation-load/revocation.js");
     const { arm, probe } = fakeArm(Number.POSITIVE_INFINITY, []);
     const epochs = ["1", "2"];
     const result = await checkSiblingRevocation({
@@ -2360,6 +2377,7 @@ describe("sibling-replica revocation check", () => {
   });
 
   it("fails as a broken harness when the switch-off leaves the epoch unchanged", async () => {
+    const { checkSiblingRevocation } = await import("../src/isolation-load/revocation.js");
     const { arm, probe } = fakeArm(0, []);
     await expect(
       checkSiblingRevocation({
@@ -2373,6 +2391,7 @@ describe("sibling-replica revocation check", () => {
   });
 
   it("skips with one replica", async () => {
+    const { checkSiblingRevocation } = await import("../src/isolation-load/revocation.js");
     const arm = { replicas: [{}] } as unknown as Arm;
     await expect(
       checkSiblingRevocation({
@@ -2569,5 +2588,1289 @@ describe("isolation-load guard ownership", () => {
     run.occupy();
     await expect(state.close()).rejects.toThrow(/Engine/);
     expect((await lstat(state.profile.stateDirectory)).isDirectory()).toBe(true);
+  });
+});
+
+// Keep run, cli and capacity imports local to their callers so these pure cases never load the runner.
+describe("model pool", () => {
+  let connections = 0,
+    launches = 0;
+  function blockConnection(): never {
+    connections++;
+    throw new Error("offline connection");
+  }
+  function blockLaunch(): never {
+    launches++;
+    throw new Error("offline launch");
+  }
+  // A Vitest timeout stops waiting for the test, but its later imports and finally blocks
+  // still share the module registry. Keep the entire case guarded across offline calls.
+  let active: Promise<void> | undefined;
+  function guardedIt(title: string, body: () => Promise<void>) {
+    it(title, () => {
+      active = body();
+      return active;
+    });
+  }
+
+  async function drain(body: Promise<void> | undefined, restore: () => void) {
+    try {
+      await body;
+    } catch (failure) {
+      try {
+        restore();
+      } catch (guardFailure) {
+        throw new AggregateError([failure, guardFailure], "Case and guard checks both failed");
+      }
+      throw failure;
+    }
+    restore();
+  }
+
+  beforeEach(() => {
+    if (active) throw new Error("Previous model pool case is still draining");
+    connections = launches = 0;
+    vi.spyOn(infrastructure, "startInfra").mockImplementation(blockLaunch);
+    vi.doMock("../src/isolation-load/arm.js", () => ({ startArm: blockLaunch }));
+    vi.doMock("../src/isolation-load/monitor.js", () => ({ startMonitor: blockLaunch }));
+    vi.doMock("../src/isolation-load/revocation.js", () => ({
+      checkSiblingRevocation: blockConnection,
+    }));
+    vi.doMock("../src/isolation-load/run.js", () => ({ runIsolationLoad: blockLaunch }));
+    vi.spyOn(Socket.prototype, "connect").mockImplementation(blockConnection);
+    vi.spyOn(Server.prototype, "listen").mockImplementation(blockConnection);
+    vi.spyOn(threads, "Worker").mockImplementation(blockLaunch);
+    for (const key of [
+      "fork",
+      "spawn",
+      "spawnSync",
+      "exec",
+      "execSync",
+      "execFile",
+      "execFileSync",
+    ] as const)
+      vi.spyOn(childProcess, key).mockImplementation(blockLaunch);
+  });
+  function restoreGuards() {
+    try {
+      expect({ connections, launches }).toEqual({ connections: 0, launches: 0 });
+    } finally {
+      vi.doUnmock("../src/isolation-load/run.js");
+      vi.doUnmock("../src/isolation-load/revocation.js");
+      vi.doUnmock("../src/isolation-load/monitor.js");
+      vi.doUnmock("../src/isolation-load/arm.js");
+      vi.restoreAllMocks();
+      active = undefined;
+    }
+  }
+  afterEach(() => drain(active, restoreGuards));
+
+  guardedIt("keeps guards through delayed cleanup and propagates a late failure", async () => {
+    const events: string[] = [];
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const failure = new Error("late fixture failure");
+    const body = (async () => {
+      try {
+        await Promise.resolve();
+        events.push("second call");
+        throw failure;
+      } finally {
+        await gate;
+        events.push("cleanup");
+      }
+    })();
+    // Enter teardown while the case is still running, without a real timeout or I/O.
+    const finished = drain(body, () => events.push("restore"));
+    await Promise.resolve();
+    release();
+    await expect(finished).rejects.toBe(failure);
+    expect(events).toEqual(["second call", "cleanup", "restore"]);
+  });
+
+  it("detects even caught attempts", () => {
+    const connect = Socket.prototype.connect;
+    const spawn = childProcess.spawn;
+    expect(vi.isMockFunction(connect) && connect.getMockImplementation()).toBe(blockConnection);
+    expect(vi.isMockFunction(spawn) && spawn.getMockImplementation()).toBe(blockLaunch);
+    expect(() => Reflect.apply(connect, {}, [])).toThrow("offline connection");
+    expect(() => Reflect.apply(spawn, {}, [])).toThrow("offline launch");
+    expect({ connections, launches }).toEqual({ connections: 1, launches: 1 });
+    connections--;
+    launches--;
+  });
+
+  const plugin = "isolation-load-model";
+  const name = "capybara.extension.net.pool_wait_seconds";
+  const status = "harness.model_pool_status";
+  const cap = "harness.model_pool_cap";
+  function raw(queued: boolean, count: number, sum: number, counts: number[]) {
+    return {
+      attributes: { plugin, queued },
+      value: { count, sum, buckets: { boundaries: [0, 0.5, 1], counts } },
+    };
+  }
+  function read(
+    dataPoints: { attributes: Record<string, unknown>; value: unknown }[],
+    errors: Error[] = [],
+    instrument = name,
+    dataPointType = DataPointType.HISTOGRAM,
+  ) {
+    return decodeModelPool(
+      {
+        scopeMetrics: [
+          { metrics: [{ descriptor: { name: instrument }, dataPointType, dataPoints }] },
+        ],
+        errors,
+      },
+      plugin,
+    );
+  }
+  type Row = ReturnType<typeof raw>[];
+  type History = [Row, Row, Row];
+  function fixture(): [History, History] {
+    const i = (n: number) => raw(false, n, 0, [n, 0, 0, 0]);
+    const q = (n: number, sum: number, low = 0) => raw(true, n, sum, [0, low, n - low, 0]);
+    return [
+      [
+        [i(5), q(2, 1.5)],
+        [i(7), q(10, 7.5)],
+        [i(13), q(14, 8.5, 4)],
+      ],
+      [
+        [i(2), q(1, 0.25, 1)],
+        [i(30), q(3, 0.75, 3)],
+        [i(39), q(4, 1.5, 3)],
+      ],
+    ];
+  }
+  type MutableCut = PoolCut & { points: MetricPoint[] };
+  type Cuts = [MutableCut, MutableCut, MutableCut];
+  function required<T>(value: T | null | undefined): T {
+    if (value == null) throw new Error("Missing fixture value");
+    return value;
+  }
+  function cuts(workers = 1, data = fixture()): Cuts {
+    function cut(index: 0 | 1 | 2, elapsedMs: number) {
+      return {
+        elapsedMs,
+        points: data.slice(0, workers).flatMap((rows, worker) =>
+          [...read(rows[index]), { name: cap, value: 32, attributes: {} }].map((p) => ({
+            ...p,
+            attributes: { ...p.attributes, "harness.replica": String(worker) },
+          })),
+        ),
+      };
+    }
+    return [cut(0, 2), cut(1, 5), cut(2, 3)];
+  }
+  function result(input: Cuts, workers = 1): ModelPoolArm {
+    const arm = reduceModelPool(workers === 1 ? [0] : [0, 1], input);
+    expect(arm.cuts.map((c) => c.elapsedMs)).toEqual([2, 5, 3]);
+    return JSON.parse(JSON.stringify(arm));
+  }
+  type Window = ModelPoolArm["steady"];
+  function vector(w: Window) {
+    const { starts, queuedStarts, queuedSeconds, queuedShare, queuedMeanMs, overallMeanMs } = w;
+    return [starts, queuedStarts, queuedSeconds, queuedShare, queuedMeanMs, overallMeanMs];
+  }
+  function complete(w: Window, v: (number | null)[]) {
+    expect(w.status).toBe("complete");
+    expect(vector(w)).toStrictEqual(v);
+  }
+  function invalid(w: Window, reason: string, cut: string, replica = 0) {
+    expect(w.status).toBe("incomplete");
+    expect(w.reasons).toContainEqual({ reason, cut, replica });
+    expect(vector(w)).toStrictEqual([null, null, null, null, null, null]);
+  }
+  function both(arm: ModelPoolArm, reason: string, replica = 0) {
+    for (const w of [arm.steady, arm.burst]) invalid(w, reason, "B", replica);
+  }
+  const steady = [10, 8, 6, 0.8, 750, 600],
+    burst = [10, 4, 1, 0.4, 250, 100];
+  const fleet = [40, 10, 6.5, 0.25, 650, 162.5];
+  const immediate = [2, 0, 0, 0, null, 0];
+  const total = [20, 12, 7, 0.6, 7000 / 12, 350];
+  type Options = import("../src/isolation-load/run.js").RunOptions;
+  type Mix = import("../src/isolation-load/load-model.js").Mix;
+  type Kind = Arm["kind"];
+  type Phase = import("../src/isolation-load/process-metrics.js").Phase | null;
+
+  // Capture real ramp options. The synthetic passing verdict also reaches both fairness calls.
+  async function capture(mix: Mix = "model-heavy", members = 500, burstMs = 60000) {
+    const outDir = await mkdtemp(join(tmpdir(), "pool-capacity-"));
+    try {
+      const { runCapacity } = await import("../src/isolation-load/capacity.js");
+      const calls: Options[] = [];
+      await runCapacity({
+        profile: capacityProfile,
+        outDir,
+        mixes: [mix],
+        ramp: { startMembers: members, growth: 2, maxSteps: 1, bisect: false, burstMs },
+        adjustStep: (v) => ({ ...v, pass: true, misses: [] }),
+        runner: async (options) => {
+          calls.push(options);
+          return {
+            report: {
+              harness: "isolation-load",
+              version: 1,
+              profile: "capacity",
+              status: "completed",
+              startedAt: "",
+              finishedAt: "",
+              host: {
+                platform: "fixture",
+                arch: "fixture",
+                node: "fixture",
+                cpus: 1,
+                memoryBytes: 1,
+              },
+              isolation: { available: true },
+              arms: {},
+              budgets: [],
+              notes: [],
+              revocation: { status: "skipped", reason: "fixture" },
+            },
+          };
+        },
+      });
+      expect(calls).toHaveLength(3);
+      expect(calls.slice(1).map((c) => c.step)).toEqual([undefined, undefined]);
+      for (const c of calls) expect(c).not.toHaveProperty("controlOnly");
+      const first = required(calls[0]);
+      expect(first.profile.ramp).toBeUndefined();
+      expect(first.step?.schedule.burst?.durationMs).toBe(burstMs);
+      return first;
+    } finally {
+      await rm(outDir, { recursive: true, force: true });
+    }
+  }
+
+  type Scenario = {
+    controlOnly?: boolean;
+    skip?: "probe" | "docker";
+    damage?: "partial" | "missing" | "callback" | "isolated" | "rpc";
+  };
+  async function offline<T extends Options | { report: IsolationLoadReport }>(
+    scenario: Scenario,
+    body: (outDir: string) => Promise<T>,
+    expectedReads?: number,
+  ) {
+    vi.resetModules();
+    vi.doUnmock("../src/isolation-load/run.js");
+    expect({ connections, launches }).toEqual({ connections: 0, launches: 0 });
+    connections = launches = 0;
+    const outDir = await mkdtemp(join(tmpdir(), "pool-run-"));
+    const events: string[] = [];
+    let now = 0;
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+    const probe = vi.fn(() =>
+      scenario.skip === "probe"
+        ? { ok: false, reason: "fixture unavailable" }
+        : { ok: true, profile: { image: "fixture" } },
+    );
+    const redisUrl = "redis://fixture.invalid:6379/0";
+    const stop = vi.fn(async () => {
+      events.push("stop");
+    });
+    function phaseReply(pid: number, previous: Phase) {
+      return (
+        previous && {
+          pid,
+          phase: previous,
+          start: 0,
+          end: 1,
+          elapsedMs: 1,
+          cpu: { user: 0, system: 0 },
+          cpuCores: 0,
+          mainThreadCpuCores: 0,
+          rssPeakBytes: 1,
+          rssMeanBytes: 1,
+          eventLoopDelayMs: { p50: null, p99: null, max: null },
+        }
+      );
+    }
+    let upstreamPhase: Phase = null;
+    const startInfra = vi.fn(() => ({
+      pgAdminUrl: "postgresql://fixture.invalid:5432/postgres",
+      redisUrl,
+      processes: { signal: new AbortController().signal, cancel: () => {} },
+      stop,
+      upstream: {
+        pid: 99,
+        request: (method: string, { phase }: { phase: Phase }) => {
+          expect(method).toBe("phase");
+          const reply = phaseReply(99, upstreamPhase);
+          upstreamPhase = phase;
+          return reply;
+        },
+      },
+    }));
+    const requests: Record<Kind, number[]> = { control: [], isolated: [] };
+    const batches: Record<Kind, MetricPoint[][]> = { control: [], isolated: [] };
+    const startArm = vi.fn(({ kind, replicas: count }: { kind: Kind; replicas: number }) => {
+      const replicas = Array.from({ length: count }, (_, index) => ({
+        index,
+        pid: (kind === "control" ? 100 : 200) + index,
+      }));
+      const input = cuts(count);
+      const b = input[1];
+      if (kind === "control" && scenario.damage === "partial") {
+        const s = required(b.points.find((p) => p.name === status));
+        s.value = 0;
+        s.attributes.reason = "collection_error";
+      }
+      if (
+        (kind === "control" && scenario.damage === "missing") ||
+        (kind === "isolated" && scenario.damage === "isolated")
+      )
+        b.points = b.points.filter((p) => p.attributes.queued !== "true");
+      if (kind === "isolated") {
+        for (const [i, cut] of input.entries()) {
+          for (const { index } of replicas) {
+            for (const [key, values] of Object.entries({
+              "net.fetch/admitted": [10, 110, 1110],
+              "net.read/admitted": [40, 4040, 44040],
+              "net.fetch/hard_limit": [5, 5, 356],
+              "net.read/hard_limit": [2, 2, 83],
+            })) {
+              if (scenario.damage === "callback" && i === 1 && key === "net.read/hard_limit")
+                continue;
+              cut.points.push({
+                name: "harness.callback_pressure",
+                attributes: { key: `${plugin}/${key}`, "harness.replica": String(index) },
+                value: required(values[i]),
+              });
+            }
+          }
+        }
+      }
+      let previous: Phase = null;
+      return {
+        kind,
+        database: `fixture_${kind}`,
+        replicas,
+        metrics: async () => {
+          const i = batches[kind].length;
+          events.push(`${kind} read ${i}`);
+          if (scenario.damage === "rpc" && i === 1) throw new Error("fixture RPC rejected");
+          const cut = required(input[i]);
+          const points = replicas.flatMap(({ index }) => {
+            requests[kind].push(index);
+            const tagged = cut.points.filter(
+              (p) => p.attributes["harness.replica"] === String(index),
+            );
+            expect(tagged.length).toBeGreaterThan(0);
+            return tagged;
+          });
+          batches[kind].push(points);
+          await Promise.resolve();
+          now += cut.elapsedMs;
+          return points;
+        },
+        phase: (phase: Phase) => {
+          events.push(`${kind} ${phase}`);
+          const replies = replicas.map(({ pid }) => phaseReply(pid, previous));
+          previous = phase;
+          return replies;
+        },
+        pgAcquires: () => [],
+        call: blockConnection,
+        dropHints: blockConnection,
+        disable: blockConnection,
+        epoch: blockConnection,
+        serviceProbes: blockConnection,
+        close: async () => {
+          events.push(`${kind} close`);
+        },
+      };
+    });
+    const revoke = vi.fn(({ arm }: { arm: Arm }) => {
+      events.push(`${arm.kind} revoke`);
+      return arm.replicas.length === 1
+        ? { status: "skipped", reason: "needs two replicas" }
+        : {
+            status: "measured",
+            latencyMs: 1,
+            reason: "refused",
+            waitedMs: 1,
+            epoch: { before: "7", after: "8" },
+          };
+    });
+    const reduce = vi.fn(reduceModelPool);
+    const coverage = vi.fn(callbackCoverage);
+    vi.doMock("../src/isolation-load/host-metrics.js", async () => ({
+      ...(await vi.importActual<typeof import("../src/isolation-load/host-metrics.js")>(
+        "../src/isolation-load/host-metrics.js",
+      )),
+      reduceModelPool: reduce,
+      callbackCoverage: coverage,
+    }));
+    const windowReport = vi.fn(armReport);
+    const monitor = vi.fn(({ hostMetrics }: { hostMetrics?: unknown }) => ({
+      stop: async () => {
+        events.push(`${hostMetrics ? "isolated" : "control"} stop`);
+        return MONITOR;
+      },
+    }));
+    const close = vi.fn();
+    const flushall = vi.fn();
+    vi.doMock("node:child_process", () => ({
+      ...childProcess,
+      execFileSync: (file: string, args: string[]) => {
+        if (file === "git" && args.join(" ") === "rev-parse HEAD") return "a".repeat(40);
+        if (file === "git" && args.join(" ") === "merge-base HEAD refs/remotes/origin/main")
+          return "b".repeat(40);
+        return blockLaunch();
+      },
+    }));
+    vi.doMock("../src/containers.js", () => ({
+      withRedis: (url: string, fn: (client: { flushall: typeof flushall }) => unknown) => {
+        expect(url).toBe(redisUrl);
+        return fn({ flushall });
+      },
+    }));
+    vi.doMock("../src/isolation-load/environment.js", () => ({
+      probeIsolationProfile: probe,
+      productionProblem: () => undefined,
+      referenceHostProblem: () => undefined,
+      referenceDaemonsProblem: () => undefined,
+      dockerUnavailable: () =>
+        scenario.skip === "docker" ? "fixture docker unavailable" : undefined,
+      publishedBeyondLoopback: () => [],
+    }));
+    vi.doMock("../src/isolation-load/host.js", () => ({
+      describeServices: () => undefined,
+      describeHost: () => ({}),
+    }));
+    vi.doMock("../src/isolation-load/infra.js", () => ({
+      startInfra,
+      WORKLOADS: infrastructure.WORKLOADS,
+      upstreamUrls: blockConnection,
+    }));
+    vi.doMock("../src/isolation-load/arm.js", () => ({ startArm }));
+    vi.doMock("../src/isolation-load/revocation.js", () => ({ checkSiblingRevocation: revoke }));
+    vi.doMock("../src/isolation-load/monitor.js", () => ({ startMonitor: monitor }));
+    vi.doMock("../src/isolation-load/process-metrics.js", () => ({
+      processMeter: () => ({ transition: () => null, close }),
+    }));
+    vi.doMock("../src/isolation-load/report.js", async () => ({
+      ...(await vi.importActual<typeof import("../src/isolation-load/report.js")>(
+        "../src/isolation-load/report.js",
+      )),
+      armReport: windowReport,
+    }));
+    vi.doMock("../src/isolation-load/driver.js", () => ({
+      classify,
+      drive: async ({ arm, schedule, onPhase }: Parameters<typeof drive>[0]) => {
+        for (const phase of ["warmup", "steady-a", "steady-b", null] as const)
+          await required(onPhase)(phase);
+        events.push(`${arm.kind} driven`);
+        return {
+          samples: [],
+          fences: [],
+          window: { start: 0, end: 10000 },
+          heavyStartedAt: 5000,
+          offered: { ...required(schedule).offered, heavyConcurrency: 0 },
+        };
+      },
+    }));
+
+    try {
+      const value = await body(outDir);
+      if (expectedReads === undefined) return value;
+      if (!value || !("report" in value)) throw new Error("Missing runner report");
+      const { report } = value;
+      const paired = !scenario.controlOnly && !scenario.skip;
+      expect(probe).toHaveBeenCalledTimes(scenario.controlOnly ? 0 : 1);
+      expect(startInfra).toHaveBeenCalledTimes(scenario.skip ? 0 : 1);
+      expect(stop).toHaveBeenCalledTimes(scenario.skip ? 0 : 1);
+      expect(flushall).toHaveBeenCalledTimes(paired ? 1 : 0);
+      expect(revoke).toHaveBeenCalledTimes(paired ? 1 : 0);
+      const kinds: Kind[] = scenario.skip ? [] : paired ? ["control", "isolated"] : ["control"];
+      expect(startArm.mock.calls.map(([o]) => o.kind)).toEqual(kinds);
+      expect(close).toHaveBeenCalledTimes(kinds.length);
+      expect(monitor).toHaveBeenCalledTimes(kinds.length);
+      expect(reduce).toHaveBeenCalledTimes(expectedReads ? kinds.length : 0);
+      expect(coverage).toHaveBeenCalledTimes(expectedReads && paired ? 1 : 0);
+      const expectedEvents: string[] = [];
+      for (const [i, kind] of kinds.entries()) {
+        const arm = required(startArm.mock.results[i]).value;
+        if (expectedReads) {
+          const middle = required(reduce.mock.calls[i])[1][1];
+          expect(middle.points).toBe(batches[kind][1]);
+          if (kind === "isolated") expect(coverage.mock.calls[0]?.[1][1]).toBe(middle);
+        }
+        const n = required(report.load).replicas;
+        expect(startArm.mock.calls[i]?.[0].replicas).toBe(n);
+        const indices = n === 1 ? [0] : [0, 1];
+        expect(arm.replicas.map(({ index }: { index: number }) => index)).toEqual(indices);
+        expect(new Set(arm.replicas.map(({ pid }: { pid: number }) => pid)).size).toBe(n);
+        const processes = report.arms[kind]?.processes?.filter((p) => p.role === "replica");
+        expect(processes?.map((p) => p.replica)).toEqual(indices);
+        for (const p of processes ?? []) expect(p.phases).toHaveLength(3);
+        expect(monitor.mock.calls[i]?.[0].hostMetrics).toEqual(
+          kind === "isolated" ? { collect: arm.metrics } : undefined,
+        );
+        const reads = kind === "isolated" && report.windows ? 3 : expectedReads;
+        expect(requests[kind]).toEqual(Array.from({ length: reads }, () => indices).flat());
+        expectedEvents.push(`${kind} warmup`);
+        for (const [j, phase] of ["steady-a", "steady-b", null].entries()) {
+          if (reads) expectedEvents.push(`${kind} read ${j}`);
+          expectedEvents.push(`${kind} ${phase}`);
+        }
+        expectedEvents.push(`${kind} driven`, `${kind} stop`);
+        if (kind === "isolated") {
+          expectedEvents.push("isolated revoke");
+          expect(revoke.mock.calls[0]?.[0].arm).toBe(arm);
+          expect(revoke.mock.calls[0]?.[0]).toMatchObject({
+            databaseUrl: "postgresql://fixture.invalid:5432/fixture_isolated",
+            deadlineMs: 3 * capacityProfile.budgets.revocationMs,
+          });
+          expect(report.revocation).toEqual(
+            n === 1
+              ? { status: "skipped", reason: "needs two replicas" }
+              : {
+                  status: "measured",
+                  latencyMs: 1,
+                  reason: "refused",
+                  waitedMs: 1,
+                  epoch: { before: "7", after: "8" },
+                },
+          );
+          if (reads) {
+            const windows = windowReport.mock.calls.filter((c) => c[0] === kind && c[6]);
+            expect(windows).toHaveLength(2);
+            expect(windows[0]?.[6]?.end).toBe(batches[kind][1]);
+            expect(windows[1]?.[6]?.start).toBe(batches[kind][1]);
+          }
+        }
+        expectedEvents.push(`${kind} close`);
+      }
+      if (kinds.length) expectedEvents.push("stop");
+      expect(events).toEqual(expectedEvents);
+      return value;
+    } finally {
+      try {
+        await rm(outDir, { recursive: true, force: true });
+        expect({ connections, launches }).toEqual({ connections: 0, launches: 0 });
+        if (scenario.damage === "rpc")
+          expect(events.slice(-3)).toEqual(["control stop", "control close", "stop"]);
+      } finally {
+        clock.mockRestore();
+        vi.doUnmock("node:child_process");
+        vi.doUnmock("../src/containers.js");
+        vi.doUnmock("../src/isolation-load/environment.js");
+        vi.doUnmock("../src/isolation-load/host.js");
+        vi.doUnmock("../src/isolation-load/infra.js");
+        vi.doUnmock("../src/isolation-load/driver.js");
+        vi.doUnmock("../src/isolation-load/process-metrics.js");
+        vi.doUnmock("../src/isolation-load/host-metrics.js");
+        vi.doUnmock("../src/isolation-load/report.js");
+        vi.doUnmock("../src/isolation-load/arm.js");
+        vi.doUnmock("../src/isolation-load/monitor.js");
+        vi.doUnmock("../src/isolation-load/revocation.js");
+        vi.resetModules();
+      }
+    }
+  }
+
+  async function runCase(options: Options, selected: boolean, scenario: Scenario = {}) {
+    return offline(
+      scenario,
+      async (outDir) => {
+        const { runIsolationLoad } = await import("../src/isolation-load/run.js");
+        const result = await runIsolationLoad({
+          ...options,
+          outDir,
+          controlOnly: scenario.controlOnly ?? false,
+        });
+        const report: IsolationLoadReport = JSON.parse(
+          await readFile(join(outDir, "report.json"), "utf8"),
+        );
+        expect(report).toEqual(JSON.parse(JSON.stringify(result.report)));
+        expect(report.arms.control?.host).toBeUndefined();
+        if (!selected || scenario.skip) expect(report).not.toHaveProperty("modelPoolWindows");
+        if (!scenario.skip) {
+          expect(report.status).toBe("completed");
+          expect(report.source).toEqual({ checkout: "a".repeat(40), mainBase: "b".repeat(40) });
+          expect(report.load?.replicas).toBe(options.profile.replicas[0]);
+          expect(report.isolation.available).toBe(!scenario.controlOnly);
+          expect(!!report.windows).toBe(!scenario.controlOnly && !!options.step?.schedule.burst);
+          expect(!!report.callbackWindows).toBe(!!report.windows);
+          expect(result.broken).toBeTruthy();
+        }
+        return { report, broken: result.broken };
+      },
+      selected ? 3 : 0,
+    );
+  }
+  function withFlag(options: Options, flag: boolean): Options {
+    return { ...options, step: { ...required(options.step), observeModelPool: flag } };
+  }
+  async function compare(options: Options, scenario: Scenario = {}) {
+    const disabled = await runCase(withFlag(options, false), false, scenario);
+    const enabled = await runCase(options, true, scenario);
+    expect(enabled.broken).toBe(disabled.broken);
+    // The new evidence and wall clock timestamps are the only allowed differences.
+    const comparable = ({
+      modelPoolWindows: _pool,
+      startedAt: _start,
+      finishedAt: _finish,
+      ...rest
+    }: IsolationLoadReport) => rest;
+    expect(comparable(enabled.report)).toStrictEqual(comparable(disabled.report));
+    expect(enabled.report).toHaveProperty("modelPoolWindows");
+    const pool = required(enabled.report.modelPoolWindows);
+    expect(Object.keys(pool).sort()).toEqual(
+      scenario.controlOnly ? ["control"] : ["control", "isolated"],
+    );
+    for (const [kind, arm] of Object.entries(pool)) {
+      const two = options.profile.replicas[0] === 2;
+      expect(arm.expected).toEqual(two ? [0, 1] : [0]);
+      expect(arm.cuts.map((c) => c.elapsedMs)).toEqual([2, 5, 3]);
+      for (const cut of arm.cuts)
+        expect(cut.replicas.map((r) => r.cap)).toEqual(two ? [32, 32] : [32]);
+      if (kind === "control" && scenario.damage === "partial") both(arm, "collection_error");
+      else if (
+        (kind === "control" && scenario.damage === "missing") ||
+        (kind === "isolated" && scenario.damage === "isolated")
+      )
+        both(arm, "disappeared");
+      else {
+        complete(arm.steady, two ? fleet : steady);
+        complete(arm.burst, two ? [20, 5, 1.75, 0.25, 350, 87.5] : burst);
+      }
+      if (kind === "control") expect(arm).not.toHaveProperty("callbackCoverage");
+      else
+        for (const window of Object.values(required(arm.callbackCoverage))) {
+          expect(window["net.fetch"].status).toBe("covered");
+          expect(window["net.read"].status).toBe(
+            scenario.damage === "callback" ? "inconclusive" : "covered",
+          );
+        }
+    }
+    return enabled.report;
+  }
+  guardedIt("selects only the intended capacity burst", async () => {
+    const selected = await offline({}, () => capture());
+    expect(selected.step?.observeModelPool).toBe(true);
+    const lookalike = structuredClone(required(selected.step));
+    delete lookalike.observeModelPool;
+    await runCase({ ...selected, step: lookalike }, false);
+    const noBurst = structuredClone(required(selected.step));
+    delete noBurst.schedule.burst;
+    await runCase({ ...selected, step: noBurst }, false);
+  });
+
+  guardedIt("selects a shortened capacity burst", async () => {
+    const short = await offline({}, () => capture("model-heavy", 500, 1000));
+    expect(short.step?.observeModelPool).toBe(true);
+    await compare(short);
+  });
+
+  for (const mix of ["channel-heavy", "connector-heavy", "reference", "model-heavy"] as const) {
+    const members = mix === "model-heavy" ? 1000 : 500;
+    guardedIt(`excludes ${mix} with ${members} members`, async () => {
+      const other = await offline({}, () => capture(mix, members));
+      expect(other.step?.observeModelPool).toBeUndefined();
+      await runCase(other, false);
+      if (mix === "model-heavy") await runCase(withFlag(other, true), false);
+    });
+  }
+
+  guardedIt("excludes reference even with the selected schedule", async () => {
+    const selected = await offline({}, () => capture());
+    const other = await offline({}, () => capture("reference"));
+    await runCase(
+      {
+        ...other,
+        step: { ...required(other.step), schedule: required(selected.step).schedule },
+      },
+      false,
+    );
+  });
+
+  for (const replicas of [[1], [2]]) {
+    guardedIt(`keeps paired revocation offline with replicas [${replicas}]`, async () => {
+      const selected = await offline({}, () => capture());
+      expect(selected.profile.replicas).toEqual([1]);
+      await compare({ ...selected, profile: { ...selected.profile, replicas } });
+    });
+  }
+
+  for (const scenario of [
+    { controlOnly: true },
+    { controlOnly: true, damage: "missing" },
+  ] as const) {
+    const label = "damage" in scenario ? "missing" : "complete";
+    guardedIt(`retains programmatic control-only evidence (${label})`, async () => {
+      const selected = await offline({}, () => capture());
+      const report = await compare(selected, scenario);
+      expect(report.isolation).toEqual({
+        available: false,
+        reason: "control arm only (--control-only)",
+      });
+      expect(Object.keys(report.arms)).toEqual(["control"]);
+    });
+  }
+
+  guardedIt("skips model pool reads for control-only reference", async () => {
+    await runCase(await offline({}, () => capture("reference")), false, { controlOnly: true });
+  });
+
+  for (const skip of ["probe", "docker"] as const) {
+    guardedIt(`skips before infrastructure or reads (${skip})`, async () => {
+      const selected = await offline({}, () => capture());
+      const reason = skip === "probe" ? "fixture unavailable" : "fixture docker unavailable";
+      const { report } = await runCase(selected, false, { skip, controlOnly: skip === "docker" });
+      expect(report).toMatchObject({
+        status: "skipped",
+        skipReason: reason,
+        isolation: { available: false, reason },
+      });
+      expect(report.arms).toEqual({});
+    });
+  }
+
+  for (const damage of ["partial", "isolated", "callback"] as const) {
+    guardedIt(`preserves independent arm evidence (${damage})`, async () => {
+      const selected = await offline({}, () => capture());
+      await compare(selected, { damage });
+    });
+  }
+
+  guardedIt("propagates an explicit RPC rejection", async () => {
+    const selected = await offline({}, () => capture());
+    await expect(runCase(selected, true, { damage: "rpc" })).rejects.toThrow(
+      "fixture RPC rejected",
+    );
+  });
+
+  guardedIt("keeps ramp selection out of direct CLI runs", async () => {
+    await offline({}, async (outDir) => {
+      const runner = await import("../src/isolation-load/run.js");
+      expect(() => runner.assertRunnable(capacityProfile)).toThrow(/is a ramp/);
+      const capacity = await import("../src/isolation-load/capacity.js");
+      const ramp = vi.spyOn(capacity, "runCapacity").mockImplementation(blockLaunch);
+      const direct = vi
+        .spyOn(runner, "runIsolationLoad")
+        .mockRejectedValue(new Error("fixture stop"));
+      vi.spyOn(console, "error").mockImplementation(() => {});
+      const { main } = await import("../src/isolation-load/cli.js");
+      expect(await main(["--profile", "capacity", "--control-only", "--out", outDir])).toBe(2);
+      expect(ramp).not.toHaveBeenCalled();
+      expect(await main(["--profile", "ci", "--out", outDir])).toBe(1);
+      expect(direct).toHaveBeenCalledTimes(1);
+      const options = required(direct.mock.calls[0])[0];
+      expect(options.step).toBeUndefined();
+      return options;
+    });
+  });
+  guardedIt("preserves existing worker metrics", async () => {
+    const isolation = { name: "capybara.isolation.lanes", attributes: { workers: "2" }, value: 3 };
+    const errors: Error[] = [];
+    const collect = vi.fn(async () => ({
+      errors,
+      resourceMetrics: {
+        scopeMetrics: [
+          {
+            metrics: [
+              {
+                descriptor: { name },
+                dataPointType: DataPointType.HISTOGRAM,
+                dataPoints: fixture()[0][0],
+              },
+              {
+                descriptor: { name: isolation.name },
+                dataPointType: DataPointType.SUM,
+                dataPoints: [{ attributes: { workers: 2 }, value: 3 }],
+              },
+            ],
+          },
+        ],
+      },
+    }));
+    vi.resetModules();
+    vi.doMock("@opentelemetry/sdk-metrics", () => ({
+      DataPointType,
+      MetricReader: class {
+        collect = collect;
+      },
+      MeterProvider: class {},
+    }));
+    vi.doMock("@opentelemetry/api", () => ({ metrics: { setGlobalMeterProvider: () => true } }));
+    const closeKernelApp = vi.fn();
+    vi.doMock("@capybara-hq/kernel", () => ({
+      startKernelApp: async () => ({ get: () => ({}) }),
+      closeKernelApp,
+      createLogger: vi.fn(),
+      ExtensionHost: class {},
+      ExtensionRegistry: class {},
+      ProviderRegistry: class {},
+      KERNEL_FIXTURE_TRUST: Symbol(),
+      ISOLATED_SERVING_DIAGNOSTICS: "fixture.serving",
+      ISOLATED_PG_ACQUIRE_DIAGNOSTICS: "fixture.pg",
+      ISOLATED_CALLBACK_DIAGNOSTICS: "fixture.callback",
+      ISOLATED_PREFLIGHT_DIAGNOSTICS: "fixture.preflight",
+      ISOLATED_PRESSURE_DIAGNOSTICS: "fixture.pressure",
+    }));
+    vi.doMock("../src/kernel-helpers.js", () => ({ waitFor: vi.fn() }));
+    vi.doMock("../src/isolation-load/infra.js", () => ({
+      WORKLOADS: infrastructure.WORKLOADS,
+      modelLoadMembers: () => [],
+    }));
+    vi.doMock("../src/isolation-load/channel-session.js", () => ({ openChannel: blockConnection }));
+    vi.doMock("../src/isolation-load/provider-stream.js", () => ({
+      runModelStream: blockConnection,
+    }));
+    vi.doMock("../src/isolation-load/service-probes.js", () => ({
+      serviceProbes: blockConnection,
+    }));
+    try {
+      const { installHostMetrics } = await import("../src/isolation-load/host-metrics.js");
+      const { startReplica } = await import("../src/isolation-load/replica-worker.js");
+      const plain = installHostMetrics();
+      expect(await plain.collect()).toEqual([isolation]);
+      for (const limit of [32, 48]) {
+        const worker = await startReplica({
+          role: "replica",
+          kind: "control",
+          config: { marketplaces: { official: {} }, net: { maxConnectionsPerOrigin: limit } },
+        } as Parameters<typeof startReplica>[0]);
+        try {
+          const points = await worker.metrics();
+          expect(points.filter((p) => p.name === cap)).toMatchObject([{ value: limit }]);
+          expect(points.filter((p) => p.name === status)).toMatchObject([{ value: 1 }]);
+          expect(points.filter((p) => p.name === name).map((p) => p.attributes.queued)).toEqual([
+            "false",
+            "true",
+          ]);
+          expect(points).toContainEqual(isolation);
+          errors.push(new Error("partial"));
+          const partial = await worker.metrics();
+          expect(partial).toContainEqual(isolation);
+          expect(partial.filter((p) => p.name === status)).toMatchObject([
+            { value: 0, attributes: { reason: "collection_error" } },
+          ]);
+          errors.pop();
+          collect.mockRejectedValueOnce(new Error("explicit read"));
+          await expect(worker.metrics()).rejects.toThrow("explicit read");
+          expect(await plain.collect()).toEqual([isolation]);
+        } finally {
+          await worker.stop();
+        }
+      }
+      expect(closeKernelApp).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.doUnmock("@opentelemetry/sdk-metrics");
+      vi.doUnmock("@opentelemetry/api");
+      vi.doUnmock("@capybara-hq/kernel");
+      vi.doUnmock("../src/kernel-helpers.js");
+      vi.doUnmock("../src/isolation-load/infra.js");
+      vi.doUnmock("../src/isolation-load/channel-session.js");
+      vi.doUnmock("../src/isolation-load/provider-stream.js");
+      vi.doUnmock("../src/isolation-load/service-probes.js");
+      vi.resetModules();
+    }
+  });
+
+  it("checks callback continuity before aggregation", () => {
+    const keys = [
+      "net.fetch/admitted",
+      "net.read/admitted",
+      "net.fetch/hard_limit",
+      "net.read/hard_limit",
+    ];
+    function sample(values: number[], replica = 0) {
+      return {
+        elapsedMs: 1,
+        points: values.map((value, i) => ({
+          name: "harness.callback_pressure",
+          value,
+          attributes: { key: `${plugin}/${keys[i]}`, "harness.replica": String(replica) },
+        })),
+      };
+    }
+    const a = sample([10, 40, 5, 2]),
+      b = sample([110, 4040, 5, 2]),
+      t = sample([1100, 43640, 350, 82]),
+      c = sample([1110, 44040, 356, 83]);
+    const report = (start: typeof a, end: typeof a) =>
+      required(
+        hostMetricsReport(
+          [start, end].map(({ points }, at) => ({ points, at })),
+          { start: 0, end: 1 },
+        )?.callbackPressure,
+      );
+    const fetch = `${plugin}/net.fetch/hard_limit`,
+      read = `${plugin}/net.read/hard_limit`;
+    expect(report(a, b)).toEqual({
+      [`${plugin}/net.fetch/admitted`]: 100,
+      [`${plugin}/net.read/admitted`]: 4000,
+    });
+    for (const [end, total] of [
+      [t, 425],
+      [c, 432],
+    ] as const) {
+      const delta = report(b, end);
+      expect(required(delta[fetch]) + required(delta[read])).toBe(total);
+    }
+    const coverage = () => callbackCoverage([0], [a, b, c], plugin);
+    const covered = { status: "covered" };
+    const methods = { "net.fetch": covered, "net.read": covered };
+    expect(coverage()).toMatchObject({ steady: methods, burst: methods });
+    const noRefusals = [a, b, c].map((cut) => ({ ...cut, points: cut.points.slice(0, 2) }));
+    expect(
+      callbackCoverage(
+        [0],
+        [required(noRefusals[0]), required(noRefusals[1]), required(noRefusals[2])],
+        plugin,
+      ),
+    ).toMatchObject({ steady: methods, burst: methods });
+    const refusal = required(b.points.pop());
+    expect(report(b, c)[read]).toBe(83);
+    for (const window of Object.values(coverage())) {
+      expect(window["net.read"]).toEqual({
+        status: "inconclusive",
+        reasons: [{ replica: 0, cut: "B", reason: "disappeared" }],
+      });
+      expect(window["net.fetch"]).toMatchObject(covered);
+    }
+    expect(report(b, c)[read]).toBe(83);
+    b.points.push(refusal);
+    const fleet = () => callbackCoverage([0, 1], [a, b, c], plugin);
+    for (const [i, cut] of [a, b, c].entries())
+      cut.points.push(...sample([1 + i, 1 + i, i * 20, i * 20], 1).points);
+    refusal.value = 1;
+    expect(fleet().steady["net.read"].status).toBe("inconclusive");
+    expect(fleet().burst["net.read"].reasons).toContainEqual({
+      replica: 0,
+      cut: "B",
+      reason: "reset",
+    });
+    refusal.value = 2;
+    required(c.points[1]).value = 4040;
+    expect(fleet().steady["net.read"].status).toBe("covered");
+    expect(fleet().burst["net.read"].status).toBe("inconclusive");
+    for (const cut of [a, b, c]) cut.points.splice(1, 1);
+    expect(fleet().steady["net.read"].status).toBe("inconclusive");
+  });
+
+  it("limits unattributed callback pressure to windows touching the damaged cut", () => {
+    function point(value: number, key?: string): MetricPoint {
+      return {
+        name: "harness.callback_pressure",
+        attributes: { "harness.replica": "0", ...(key !== undefined && { key }) },
+        value,
+      };
+    }
+    function admissions(value: number) {
+      return {
+        elapsedMs: 1,
+        points: [
+          point(value, `${plugin}/net.fetch/admitted`),
+          point(value, `${plugin}/net.read/admitted`),
+        ],
+      };
+    }
+    const covered = { status: "covered", reasons: [] };
+    for (const key of [undefined, "", "isolation-load-channel/net.read/hard_limit"]) {
+      for (const [index, cut] of ["A", "B", "C"].entries()) {
+        const input: Cuts = [admissions(1), admissions(2), admissions(3)];
+        required(input[index]).points.push(point(1, key));
+        const { steady, burst } = callbackCoverage([0], input, plugin);
+        const damaged = {
+          status: "inconclusive",
+          reasons: [{ replica: 0, cut, reason: "missing_key" }],
+        };
+        for (const method of ["net.fetch", "net.read"] as const) {
+          expect(steady[method]).toEqual(key || cut === "C" ? covered : damaged);
+          expect(burst[method]).toEqual(key || cut === "A" ? covered : damaged);
+        }
+      }
+    }
+  });
+
+  guardedIt("separates monitor stop from the final cut", async () => {
+    const end = vi.fn(async () => {});
+    vi.doMock("pg", () => ({
+      default: {
+        Client: class {
+          connect = async () => {};
+          query = async () => ({ rows: [] });
+          end = end;
+        },
+      },
+    }));
+    vi.doMock("../src/isolation-load/environment.js", () => ({ engineGet: blockConnection }));
+    vi.doMock("../src/isolation-load/lane-cpu.js", () => ({ createLaneCpuSampler: blockLaunch }));
+    vi.doMock("../src/isolation-load/resource-diagnostics.js", () => ({
+      readCpuPressure: blockLaunch,
+      readSchedulerWait: blockLaunch,
+    }));
+    vi.useFakeTimers();
+    let release!: (points: MetricPoint[]) => void;
+    const pending = new Promise<MetricPoint[]>((resolve) => {
+      release = resolve;
+    });
+    try {
+      const { startMonitor } = await vi.importActual<
+        typeof import("../src/isolation-load/monitor.js")
+      >("../src/isolation-load/monitor.js");
+      const periodic = vi.fn(async (): Promise<MetricPoint[]> => []);
+      const explicit = vi.fn(async (): Promise<MetricPoint[]> => []);
+      const monitor = startMonitor({
+        adminUrl: "postgresql://fixture.invalid/db",
+        database: "fixture",
+        hostMetrics: { collect: periodic },
+        intervalMs: 1000,
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      await explicit();
+      await vi.advanceTimersByTimeAsync(1000);
+      await explicit();
+      periodic.mockReturnValueOnce(pending);
+      await vi.advanceTimersByTimeAsync(2000);
+      await explicit();
+      const stopped = monitor.stop({ cpuCores: 0, rssPeakBytes: 0, rssMeanBytes: 0 });
+      await vi.advanceTimersByTimeAsync(1000);
+      const endedEarly = end.mock.calls.length;
+      release([]);
+      expect((await stopped).host).toHaveLength(3);
+      expect(endedEarly).toBe(0);
+      expect(periodic).toHaveBeenCalledTimes(3);
+      expect(explicit).toHaveBeenCalledTimes(3);
+      expect(end).toHaveBeenCalledOnce();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      release([]);
+      vi.useRealTimers();
+      vi.doUnmock("pg");
+      vi.doUnmock("../src/isolation-load/environment.js");
+      vi.doUnmock("../src/isolation-load/lane-cpu.js");
+      vi.doUnmock("../src/isolation-load/resource-diagnostics.js");
+      vi.resetModules();
+    }
+  });
+  it("validates raw points before conversion", () => {
+    const i = raw(false, 7, 0, [7, 0, 0, 0]);
+    const q = raw(true, 10, 7.5, [0, 0, 10, 0]);
+    expect(read([i, q]).map((p) => p.attributes.queued)).toEqual(["false", "true", undefined]);
+    for (const points of [
+      read([]),
+      read([{ ...q, attributes: { plugin: "other", queued: true } }]),
+      read([q], [], "capybara.extension.other"),
+    ])
+      expect(points).toMatchObject([{ name: status, value: 1 }]);
+    for (const points of [
+      read([q, q]),
+      read([{ ...q, value: { sum: q.value.sum, buckets: q.value.buckets } }]),
+
+      read([q], [], name, DataPointType.SUM),
+      ...[{ queued: "true", plugin }, { queued: true }].map((attributes) =>
+        read([{ ...q, attributes }]),
+      ),
+      ...[
+        { sum: undefined },
+        { sum: Infinity },
+        { sum: -1 },
+        { count: 1.5 },
+        { count: 0, buckets: { boundaries: [], counts: [0] } },
+        ...[
+          [0, -1, 11, 0],
+          [0, 0, 9, 0],
+          [0, 0, 10],
+        ].map((counts) => ({ buckets: { ...q.value.buckets, counts } })),
+        { buckets: { boundaries: [0, 1, 1], counts: [0, 0, 10, 0] } },
+      ].map((change) => read([{ ...q, value: { ...q.value, ...change } }])),
+      read([raw(false, 1, 1, [1, 0, 0, 0])]),
+    ]) {
+      const s = points.filter((p) => p.name === status);
+      expect(s).toMatchObject([{ value: 0, attributes: { reason: expect.any(String) } }]);
+      const input = cuts();
+      input[1].points = [
+        ...input[1].points.filter((p) => p.name === cap),
+        ...points.map((p) => ({ ...p, attributes: { ...p.attributes, "harness.replica": "0" } })),
+      ];
+      both(result(input), required(s[0]?.attributes.reason));
+    }
+  });
+  it("reduces continuous series", () => {
+    for (const n of [1, 2]) {
+      const input = cuts(n);
+      const arm = result(input, n);
+      expect(Object.keys(arm).sort()).toEqual(["burst", "cuts", "expected", "steady"]);
+      for (const cut of arm.cuts)
+        expect(cut.replicas.map((r) => r.cap)).toEqual(n === 1 ? [32] : [32, 32]);
+      complete(arm.steady, n === 1 ? steady : fleet);
+      complete(arm.burst, n === 1 ? burst : [20, 5, 1.75, 0.25, 350, 87.5]);
+      const { steady: a, burst: b } = arm;
+      const starts = required(a.starts) + required(b.starts),
+        queued = required(a.queuedStarts) + required(b.queuedStarts),
+        seconds = required(a.queuedSeconds) + required(b.queuedSeconds);
+      expect([
+        starts,
+        queued,
+        seconds,
+        queued / starts,
+        (1000 * seconds) / queued,
+        (1000 * seconds) / starts,
+      ]).toEqual(n === 1 ? total : [60, 15, 8.25, 0.25, 550, 137.5]);
+      const rows = fixture().slice(0, n);
+      const buckets = [0, 1].map((k) => {
+        const counts = [0, 0, 0, 0];
+        for (const row of rows) {
+          const histogram = (j: number) => {
+            const v = required(row[j]?.[1]).value;
+            return { ...v, ...v.buckets };
+          };
+          const delta = modelPoolDelta(histogram(k), histogram(k + 1));
+          delta.counts.forEach((v, j) => {
+            counts[j] = required(counts[j]) + v;
+          });
+        }
+        return counts;
+      });
+      expect(buckets).toEqual(
+        n === 1
+          ? [
+              [0, 0, 8, 0],
+              [0, 4, 0, 0],
+            ]
+          : [
+              [0, 2, 8, 0],
+              [0, 4, 1, 0],
+            ],
+      );
+    }
+    for (const [indices, label, a, b] of [
+      [[0], 1, [12, 10, 7.5, 5 / 6, 750, 625], burst],
+      [[0, 1], 1, immediate, [20, 14, 8.5, 0.7, 8500 / 14, 425]],
+      [[0, 1, 2], 1, immediate, [6, 0, 0, 0, null, 0]],
+      [[0, 1, 2], 0, [8, 8, 6, 1, 750, 750], [4, 4, 1, 1, 250, 250]],
+    ] as const) {
+      const rows = fixture();
+      for (const k of indices) rows[0][k].splice(label, 1);
+      const arm = result(cuts(1, rows));
+      complete(arm.steady, [...a]);
+      complete(arm.burst, [...b]);
+    }
+    const input = cuts();
+    input[1].points = input[0].points;
+    const arm = result(input);
+    complete(arm.steady, [0, 0, 0, null, null, null]);
+    complete(arm.burst, total);
+  });
+  it("rejects corrupted cuts", () => {
+    function changed(k: 1 | 2, count: number, sum: number, low: number) {
+      const rows = fixture();
+      rows[0][k][1] = raw(true, count, sum, [0, low, count - low, 0]);
+      return result(cuts(1, rows));
+    }
+    both(changed(1, 1, 0.75, 0), "reset");
+    const r2 = changed(2, 5, 1.25, 5);
+    complete(r2.steady, steady);
+    invalid(r2.burst, "reset", "C");
+    const rows = fixture();
+    rows[0][1][1] = raw(true, 10, 3, [0, 9, 1, 0]);
+    rows[0][2][1] = raw(true, 14, 4, [0, 13, 1, 0]);
+    rows[1][1][1] = raw(true, 3, 1.75, [0, 1, 2, 0]);
+    rows[1][2][1] = raw(true, 4, 2.5, [0, 1, 3, 0]);
+    both(result(cuts(2, rows), 2), "reset");
+    both(result(cuts(2)), "unexpected_worker", 1);
+    const r4 = cuts(2);
+    r4[1].points = r4[1].points.filter((p) => p.attributes["harness.replica"] === "0");
+    both(result(r4, 2), "missing_worker", 1);
+    const r5 = cuts();
+    const partialRead = read(fixture()[0][1], [new Error("partial")]);
+    expect(partialRead).toMatchObject([
+      { name },
+      { name },
+      { name: status, value: 0, attributes: { reason: "collection_error" } },
+    ]);
+    r5[1].points = [
+      ...r5[1].points.filter((p) => p.name === cap),
+      ...partialRead.map((p) => ({
+        ...p,
+        attributes: { ...p.attributes, "harness.replica": "0" },
+      })),
+    ];
+    both(result(r5), "collection_error");
+    const partial = cuts();
+    const s = required(partial[0].points.find((p) => p.name === status));
+    s.value = 0;
+    s.attributes.reason = "collection_error";
+    partial[0].points = partial[0].points.filter((p) => p.attributes.queued !== "true");
+    invalid(result(partial).steady, "collection_error", "A");
+    complete(result(partial).burst, burst);
+    const missing = fixture();
+    for (const k of [0, 1] as const) missing[0][k].pop();
+    Reflect.deleteProperty(required(missing[0][2][1]).value, "sum");
+    const r6 = result(cuts(1, missing));
+    complete(r6.steady, immediate);
+    invalid(r6.burst, "invalid_histogram", "C");
+    const duplicate = cuts();
+    duplicate[1].points.push(
+      required(duplicate[1].points.find((p) => p.attributes.queued === "true")),
+    );
+    both(result(duplicate), "duplicate_series");
+    const r7 = cuts();
+    required(r7[1].points.find((p) => p.name === cap)).value = 48;
+    both(result(r7), "cap_changed");
+    both(changed(1, 10, 1, 10), "reset");
+    for (const key of [cap, status]) {
+      for (const duplicate of [true, false]) {
+        const input = cuts(),
+          b = input[1];
+        if (duplicate) b.points.push(required(b.points.find((p) => p.name === key)));
+        else b.points = b.points.filter((p) => p.name !== key);
+        const arm = result(input);
+        both(arm, key === cap ? "invalid_cap" : "invalid_status");
+        if (key === cap) expect(arm.cuts[1]?.replicas[0]?.cap).toBeNull();
+      }
+    }
+    const edges = fixture();
+    required(edges[0][1][1]).value.buckets.boundaries[1] = 0.6;
+    both(result(cuts(1, edges)), "edges_changed");
+    const gone = fixture();
+    gone[0][1].pop();
+    both(result(cuts(1, gone)), "disappeared");
+    const late = fixture();
+    late[0][2].shift();
+    const arm = result(cuts(1, late));
+    complete(arm.steady, steady);
+    invalid(arm.burst, "disappeared", "C");
+  });
+  it("cannot detect an unreported restart whose counters caught up before B", () => {
+    const arm = result(cuts());
+    complete(arm.steady, steady);
+    complete(arm.burst, burst);
+    expect(arm).not.toHaveProperty("continuityProven");
+  });
+  it("rejects waits without starts", () => {
+    for (const n of [1, 2]) {
+      const b = fixture();
+      b[0][1][1] = raw(true, 2, 1.6, [0, 0, 2, 0]);
+      both(result(cuts(n, b), n), "wait_without_start");
+      const c = fixture();
+      c[0][2][1] = raw(true, 10, 7.6, [0, 0, 10, 0]);
+      const arm = result(cuts(n, c), n);
+      complete(arm.steady, n === 1 ? steady : fleet);
+      invalid(arm.burst, "wait_without_start", "C");
+    }
+  });
+  it("requires coverage from every worker", () => {
+    for (const n of [1, 2]) {
+      const rows = fixture();
+      rows[n - 1] = [[], [], []];
+      const arm = result(cuts(n, rows), n);
+      for (const cut of arm.cuts)
+        expect(cut.replicas[n - 1]).toMatchObject({ cap: 32, valid: true });
+      invalid(arm.steady, "missing_coverage", "B", n - 1);
+      invalid(arm.burst, "missing_coverage", "C", n - 1);
+    }
   });
 });
