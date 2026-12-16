@@ -62,7 +62,9 @@ procedures distinct. No application change is required by this plan.
   lacks subsequent fixes or the matching /10 test artifact has no approved source.
 - [ ] Use disposable storage and device homes. Follow the
   [lab workload](../../deploy/device-grants-cutover.md#rehearsal-inputs).
-  Run clean, retained TWO and reset cases independently. Add remembered private
+  Run Z, TWO and reset independently. Start TWO and reset more than 24 real
+  hours before A. Verify one elapsed and one future unrevoked directory on
+  separate roots in each. Z has none. Add remembered private
   hosts to reset. Include an empty org, an unaffected org and unrelated jobs.
   Record files and journal checksums for continuity. TWO must stop at C without
   migration. Never revoke its enrollment to convert it to a passing result.
@@ -73,9 +75,17 @@ procedures distinct. No application change is required by this plan.
 [runbook queries](../../deploy/device-grants-cutover.md#inventory-before-and-after-each-barrier)
 and the original org and device IDs. Preserve identities even after revocation.
 
+- [ ] Before A require separate live one-hour chat and 24-hour task commands.
+  Run the paused task once without trial. Preserve its run, original tag and
+  binding dependencies on the task grant and outside consent. A synthetic model
+  supplies only model output. Require independent review of the already-installed
+  local-agents case, a real owner-launched tree and the original host identity.
+  Never preinstall the plugin. Stop on any missing control.
 - [ ] Take A before closing ingress. Freeze starts, approvals, automation, login
-  replacement and automatic grants. Leave cleanup reachable. Reset auto, withdraw
-  delegations and verify a disconnected device remains pending until exact proof.
+  replacement and automatic grants. Leave cleanup reachable. Disconnect and revoke
+  the task grant alone first. Verify its original tag is owed. Separately archive
+  the owner tree conversation and verify the tree stop is owed. Reset chat auto,
+  withdraw remaining grants and require pending stops until exact proof.
 - [ ] Reconnect. Verify original command tags and service trees, then withdraw host
   consent and independently match service, machine and placement, host removal and
   zero detached debt. Verify no pending ceiling reductions. Revoke private hosts while
