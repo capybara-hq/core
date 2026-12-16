@@ -60,7 +60,12 @@ function mount(initial: Props) {
     <QueryClientProvider client={qc}>{children}</QueryClientProvider>
   );
   return renderHook(
-    (p: Props) => useAgentTree("o1", "c1", p.events, p.progress, { enabled: true, open: true }),
+    (p: Props) =>
+      useAgentTree("o1", "c1", p.events, p.progress, {
+        enabled: true,
+        hasSubagents: p.events.some((e) => e.type === "subagent_dispatched"),
+        open: true,
+      }),
     {
       wrapper,
       initialProps: initial,
@@ -157,7 +162,11 @@ describe("useAgentTree with the map closed (the agents chip, AC3 fix round 1)", 
     );
     return renderHook(
       (p: ClosedProps) =>
-        useAgentTree("o1", "c1", p.events, p.progress, { enabled: true, open: p.open }),
+        useAgentTree("o1", "c1", p.events, p.progress, {
+          enabled: true,
+          hasSubagents: p.events.some((e) => e.type === "subagent_dispatched"),
+          open: p.open,
+        }),
       { wrapper, initialProps: initial },
     );
   }
@@ -280,4 +289,92 @@ describe("useTreeLookup", () => {
     expect(reads()).toBe(0);
     expect(result.current).toBeUndefined();
   });
+});
+
+it.each(["run_finished", "run_failed", "run_aborted"] as const)(
+  "refreshes a childless map after %s during the first read",
+  async (kind) => {
+    let release = () => {};
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    calls = stubApi({
+      [`GET ${TREE}`]: async () => {
+        await pending;
+        return json(200, { root: { ...ROOT, tokens: reads() === 1 ? 0 : 67 } });
+      },
+    });
+    const first = ev(1, "user_message", { content: "test" });
+    const start = ev(2, "run_started", {});
+    const { rerender, result } = mount({ events: [first], progress: {} });
+    await settle();
+    expect(reads()).toBe(1);
+    rerender({ events: [first, start], progress: {} });
+    rerender({ events: [first, start, ev(3, kind, {})], progress: {} });
+    await settle();
+    expect(reads()).toBe(1);
+    release();
+    await settle();
+    await settle();
+    expect(reads()).toBe(2);
+    expect(result.current.root?.tokens).toBe(67);
+  },
+);
+
+it.each(["closed", "revoked"] as const)(
+  "discards a pending root refresh when %s",
+  async (reason) => {
+    let release = () => {};
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    calls = stubApi({
+      [`GET ${TREE}`]: async () => {
+        await pending;
+        return json(200, { root: ROOT });
+      },
+    });
+    const qc = makeQueryClient();
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={qc}>{children}</QueryClientProvider>
+    );
+    const first = ev(1, "user_message", {});
+    const { rerender, result } = renderHook(
+      ({
+        open,
+        enabled,
+        events,
+      }: {
+        open: boolean;
+        enabled: boolean;
+        events: ConversationEvent[];
+      }) => useAgentTree("o1", "c1", events, {}, { open, enabled, hasSubagents: false }),
+      { wrapper, initialProps: { open: true, enabled: true, events: [first] } },
+    );
+    await settle();
+    const events = [first, ev(2, "run_started", {})];
+    rerender({ open: true, enabled: true, events });
+    rerender({ open: reason !== "closed", enabled: reason !== "revoked", events });
+    release();
+    await settle();
+    await settle();
+    expect(reads()).toBe(1);
+    expect(result.current.root).toBeUndefined();
+  },
+);
+
+it("reads each new root transition while open but ignores background task completion", async () => {
+  const events = [ev(1, "user_message", {})];
+  const { rerender } = mount({ events, progress: {} });
+  await settle();
+  for (const [kind, count] of [
+    ["run_started", 2],
+    ["background_task_finished", 2],
+    ["run_finished", 3],
+  ] as const) {
+    events.push(ev(events.length + 1, kind, {}));
+    rerender({ events: [...events], progress: {} });
+    await settle();
+    expect(reads()).toBe(count);
+  }
 });

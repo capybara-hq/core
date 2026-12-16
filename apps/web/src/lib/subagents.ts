@@ -303,10 +303,8 @@ function deepActive(n: AgentTreeNode, depth = 0): boolean {
 }
 
 /**
- * The agent tree of a root conversation (agent map spec §9.2), read whenever it is `enabled` (a
- * root conversation's page that has dispatched a sub-agent: the composer's agents chip counts the
- * whole tree, AC3 fix round 1; the server prefetches it for the first paint) and kept closer while
- * the map is `open`. A `subagent_*` event of its log (the tree's shape or a status moved) reads it
+ * Only eligible root conversations can read the tree. A confirmed dispatch allows the closed
+ * composer to follow the count. Opening the map also reads a root with no children. A `subagent_*` event of its log (the tree's shape or a status moved) reads it
  * again at once. Progress steps of any agent (a descendant's progress reaches every ancestor's
  * stream with its own `subagentId`) are coalesced, at most one read per {@link TREE_PROGRESS_MS}
  * at the end of the window: while the map is open every step counts; while it is closed only a
@@ -324,7 +322,7 @@ export function useAgentTree(
   conversationId: string,
   events: readonly ConversationEvent[],
   progress: Readonly<Record<string, { step: number }>>,
-  { enabled, open }: { enabled: boolean; open: boolean },
+  { enabled, open, hasSubagents }: { enabled: boolean; open: boolean; hasSubagents: boolean },
 ): { root: AgentTreeNode | undefined; failed: boolean } {
   const qc = useQueryClient();
   const dispatched = useMemo(() => mayHaveSubagents(events), [events]);
@@ -338,35 +336,82 @@ export function useAgentTree(
     [progress],
   );
   const query = agentTreeQuery(orgId, conversationId);
-  const active = dispatched && enabled;
+  const active = enabled && (open || (dispatched && hasSubagents));
+  const transition = useMemo(
+    () =>
+      events.findLast(
+        (e) =>
+          e.type === "run_started" ||
+          e.type === "run_finished" ||
+          e.type === "run_failed" ||
+          e.type === "run_aborted",
+      )?.seq ?? 0,
+    [events],
+  );
   const r = useQuery({
     ...query,
     enabled: active,
     retryOnMount: retryOnMountOf(query.queryKey),
   });
-  const key = useRef(query.queryKey);
-  key.current = query.queryKey;
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const refresh = useCallback(() => {
+  const cancelTimer = useCallback(() => {
     if (timer.current !== null) clearTimeout(timer.current);
     timer.current = null;
-    void qc.invalidateQueries({ queryKey: key.current }, { cancelRefetch: false });
-  }, [qc]);
+  }, []);
+  const refresh = useCallback(() => {
+    cancelTimer();
+    if (active)
+      void qc.invalidateQueries(
+        { queryKey: agentTreeQuery(orgId, conversationId).queryKey },
+        { cancelRefetch: false },
+      );
+  }, [qc, active, orgId, conversationId, cancelTimer]);
+  useEffect(() => {
+    if (open && active) return cancelTimer;
+    cancelTimer();
+  }, [open, active, cancelTimer]);
   /** Trailing reads since the last progress step or event. */
   const trailing = useRef(0);
   const seenCount = useRef(count);
   useEffect(() => {
-    if (!dispatched || seenCount.current === count) return;
+    if (!active || seenCount.current === count) return;
     seenCount.current = count;
     trailing.current = 0;
     refresh();
-  }, [count, dispatched, refresh]);
+  }, [count, active, refresh]);
   // opening the map reads it once more (closed, progress steps did not)
   const wasOpen = useRef(open);
   useEffect(() => {
     if (open && !wasOpen.current && active) refresh();
     wasOpen.current = open;
   }, [open, active, refresh]);
+  // An opening read already covers the initial log. If a run changes during a read,
+  // coalesce all transitions into one follow-up for this open conversation.
+  const observed = useRef<{
+    orgId: string;
+    conversationId: string;
+    seq: number;
+    pending: boolean;
+  } | null>(null);
+  useEffect(() => {
+    if (!open || !active) {
+      observed.current = null;
+      return;
+    }
+    const current = observed.current;
+    if (!current || current.orgId !== orgId || current.conversationId !== conversationId) {
+      observed.current = { orgId, conversationId, seq: transition, pending: false };
+      return;
+    }
+    if (transition > current.seq) {
+      current.seq = transition;
+      current.pending = true;
+    }
+    if (current.pending && r.fetchStatus === "idle") {
+      current.pending = false;
+      refresh();
+    }
+  }, [active, open, orgId, conversationId, transition, r.fetchStatus, refresh]);
   const { data, dataUpdatedAt } = r;
   /** What a closed map's steps already asked a read for: `<id>` (missing), `<id>@<answer>`. */
   const asked = useRef(new Set<string>());
@@ -375,7 +420,7 @@ export function useAgentTree(
   const lastStep = useRef<Map<string, number> | null>(null);
   lastStep.current ??= new Map(Object.entries(progress).map(([id, p]) => [id, p.step]));
   useEffect(() => {
-    if (!dispatched || seenSteps.current === steps) return;
+    if (!active || seenSteps.current === steps) return;
     seenSteps.current = steps;
     trailing.current = 0;
     const moved: string[] = [];
@@ -404,21 +449,22 @@ export function useAgentTree(
     }
     // the window's first step starts it; later ones ride along
     if (timer.current === null) timer.current = setTimeout(refresh, TREE_PROGRESS_MS);
-  }, [steps, dispatched, open, active, data, dataUpdatedAt, progress, refresh]);
+  }, [steps, open, active, data, dataUpdatedAt, progress, refresh]);
   // every answer (also an equal one: `dataUpdatedAt` moves) of the open map
   useEffect(() => {
-    if (!open || dataUpdatedAt === 0 || data === undefined || !deepActive(data)) return;
+    if (!active || !open || dataUpdatedAt === 0 || data === undefined || !deepActive(data)) return;
     if (timer.current !== null || trailing.current >= TREE_TRAILING_READS) return;
     trailing.current += 1;
     timer.current = setTimeout(refresh, TREE_PROGRESS_MS);
-  }, [open, data, dataUpdatedAt, refresh]);
-  useEffect(
-    () => () => {
-      if (timer.current !== null) clearTimeout(timer.current);
-    },
-    [],
-  );
-  return { root: r.data, failed: r.data === undefined && r.error !== null };
+  }, [active, open, data, dataUpdatedAt, refresh]);
+  // A pending timer belongs to the conversation that scheduled it.
+  useEffect(() => {
+    if (orgId && conversationId) return cancelTimer;
+  }, [orgId, conversationId, cancelTimer]);
+  return {
+    root: active ? r.data : undefined,
+    failed: active && r.data === undefined && r.error !== null,
+  };
 }
 
 /**

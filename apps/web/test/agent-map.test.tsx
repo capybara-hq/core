@@ -21,8 +21,7 @@ import { resetNavigation } from "./support/navigation";
 
 /**
  * Agent map spec §9.2 (Task C1): the agent map's level 1 opened from the conversation page, from
- * the sub-agent group's header and from the composer's agents chip shown while the conversation
- * has sub-agents (AC3; the title-bar icon is gone); the dialog lives in the URL hash (`#agents`)
+ * the sub-agent group's header and from the owner's composer button (AC3; the title-bar icon is gone); the dialog lives in the URL hash (`#agents`)
  * and reads `GET …/agent-tree`, again when a sub-agent event or progress arrives.
  */
 
@@ -365,11 +364,12 @@ describe("the agent map's entry points", () => {
     expect(window.location.hash).toBe("");
   });
 
-  it("the composer's agents chip shows only while the conversation has sub-agents; no title-bar icon", async () => {
+  it("the owner's map button starts as an icon and grows with the tree without a title-bar icon", async () => {
     api([userMsg(1, "go"), runStarted(2)]);
     await renderChatRoute();
     await screen.findByText("go");
-    expect(agentsChip()).toBeNull();
+    expect(agentsChip()?.textContent).toBe("");
+    expect(agentsChip()?.getAttribute("aria-label")).toBe(MAP);
     cleanup();
 
     const calls = api(parentEvents());
@@ -407,8 +407,8 @@ describe("the agent map's entry points", () => {
     // the whole tree from the first paint (the grandchild too), before any open of the map
     const label = () => agentsChip()?.querySelector('[data-part="agents-chip-label"]')?.textContent;
     expect(label()).toBe("2 agents");
-    expect(chip.getAttribute("aria-label")).toBe("2 agents, 2 running");
-    expect(chip.title).toBe("2 agents, 2 running");
+    expect(chip.getAttribute("aria-label")).toBe("Agent map, 2 agents, 2 running");
+    expect(chip.title).toBe("Agent map, 2 agents, 2 running");
     expect(chip.querySelector('[data-part="agent-dot"]')?.getAttribute("data-status")).toBe(
       "running",
     );
@@ -437,7 +437,7 @@ describe("the agent map's entry points", () => {
       );
     });
     await waitFor(() =>
-      expect(agentsChip()?.getAttribute("aria-label")).toBe("2 agents, 0 running"),
+      expect(agentsChip()?.getAttribute("aria-label")).toBe("Agent map, 2 agents, 0 running"),
     );
     expect(
       agentsChip()?.querySelector('[data-part="agent-dot"]')?.hasAttribute("data-status"),
@@ -490,7 +490,7 @@ describe("the agent map's entry points", () => {
     await advance(TREE_PROGRESS_MS * 2);
     expect(treeReads(calls)).toBe(1);
     // the stream's progress counts the new agent at once
-    expect(agentsChip()?.getAttribute("aria-label")).toMatch(/^3 agents, /);
+    expect(agentsChip()?.getAttribute("aria-label")).toMatch(/^Agent map, 3 agents, /);
   });
 
   it("open properties, open the map, close the map: the properties stay under it and are back", async () => {
@@ -512,15 +512,42 @@ describe("the agent map's entry points", () => {
     expect(await screen.findByRole("complementary", { name: "Properties" })).toBeTruthy();
   });
 
-  it("#agents on a conversation without sub-agents is dropped from the hash", async () => {
-    const calls = api([userMsg(1, "go"), runStarted(2)]);
-    window.history.replaceState(null, "", "/chat/c1#agents");
-    await renderChatRoute();
-    await screen.findByText("go");
-    await waitFor(() => expect(window.location.hash).toBe(""));
-    expect(screen.queryByRole("dialog", { name: MAP })).toBeNull();
-    expect(treeReads(calls)).toBe(0);
-  });
+  it.each([
+    ["hash", false],
+    ["chip", false],
+    ["hash", true],
+    ["chip", true],
+  ] as const)(
+    "opens a childless map by %s and shows completion only after a successful run (%s)",
+    async (source, completed) => {
+      const calls = api([userMsg(1, "go")], () =>
+        json(200, {
+          root: {
+            ...tree("running").root,
+            children: [],
+            startedAt: completed ? "2026-10-26T06:00:04.000Z" : null,
+            finishedAt: completed ? "2026-10-26T06:00:05.000Z" : null,
+          },
+        }),
+      );
+      if (source === "hash") window.history.replaceState(null, "", "/chat/c1#agents");
+      await renderChatRoute();
+      if (source === "chip") {
+        await screen.findByText("go");
+        const entry = await screen.findByRole("button", { name: MAP });
+        expect(treeReads(calls)).toBe(0);
+        await userEvent.setup().click(entry);
+      }
+      const dialog = await mapDialog();
+      expect(await within(dialog).findByText("Release notes")).toBeTruthy();
+      expect(within(dialog).queryAllByRole("img", { name: "Completed" })).toHaveLength(
+        completed ? 1 : 0,
+      );
+      expect(within(dialog).queryByRole("button", { name: /Release notes/ })).toBeNull();
+      expect(treeReads(calls)).toBe(1);
+      expect(window.location.hash).toBe("#agents");
+    },
+  );
 
   it("a sub-agent conversation's own page has no map entries and reads no tree", async () => {
     params.conversationId = "ch1";

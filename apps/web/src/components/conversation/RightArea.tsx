@@ -16,7 +16,6 @@ import {
   abortRun,
   type BackgroundTaskView,
   type ConversationEvent,
-  fromStart,
   type ModelRef,
   type SubagentView,
   stopBackgroundTask,
@@ -418,8 +417,7 @@ export function useRightAreaSlot(p: {
   const dispatched = useMemo(() => dispatchedAny(p.events), [p.events]);
   const listed = (p.subagents?.length ?? 0) > 0;
   const hasSubagents = (dispatched || listed) && p.root === true;
-  // whether there are none is known: the log starts at the beginning, or the list answered
-  const subagentsKnown = dispatched || fromStart(p.events) || p.subagents !== undefined;
+  const eligible = p.root === true;
   const openMap = useCallback(() => open({ kind: "agents" }), [open]);
   const openAgent = useCallback(
     (id: string, transcript?: boolean) =>
@@ -427,16 +425,12 @@ export function useRightAreaSlot(p: {
     [open],
   );
   const mapTarget = hashTarget?.kind === "agents" ? hashTarget : null;
-  // read on a root conversation with sub-agents (the agents chip counts the whole tree), kept
-  // closer while the map is open
   const tree = useAgentTree(p.orgId, p.conversationId, p.events, p.progress, {
-    enabled: hasSubagents,
-    open: mapTarget !== null && hasSubagents,
+    enabled: eligible,
+    hasSubagents,
+    open: mapTarget !== null && eligible,
   });
-  // `#agents…` on a conversation without sub-agents, or on a sub-agent's page (a pasted link):
-  // nothing to show, drop it
-  const staleMap =
-    p.eventsLoaded && subagentsKnown && p.root !== undefined && mapTarget !== null && !hasSubagents;
+  const staleMap = p.root === false && mapTarget !== null;
   useEffect(() => {
     if (staleMap) closeMap();
   }, [staleMap, closeMap]);
@@ -678,7 +672,7 @@ export function useRightAreaSlot(p: {
   );
 
   const agentMap =
-    mapTarget !== null && hasSubagents ? (
+    mapTarget !== null && eligible ? (
       <AgentMap
         orgId={p.orgId}
         target={mapTarget}
@@ -752,7 +746,9 @@ export function useRightAreaSlot(p: {
     ),
     ...(panelNode ? { panelNode } : {}),
     ...(agentMap ? { agentMap } : {}),
-    ...(agents !== undefined && agents.count > 0 ? { agents: { ...agents, onOpen: openMap } } : {}),
+    ...(eligible
+      ? { agents: { count: 0, running: 0, waiting: 0, ...agents, onOpen: openMap } }
+      : {}),
     ...(loading !== undefined ? { loading } : {}),
     onCloseRight: close,
     rightFull: full && right === "panel",

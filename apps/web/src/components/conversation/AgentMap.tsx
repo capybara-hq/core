@@ -288,6 +288,7 @@ export function AgentMap({
       {nodes ? (
         <AgentMapTree
           root={nodes}
+          unstarted={root?.status === "idle" && root.startedAt === null && root.finishedAt === null}
           background={background}
           // the root opens nothing and is never selected
           {...(target.id !== undefined && target.id !== nodes.id ? { selectedId: target.id } : {})}
