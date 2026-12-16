@@ -23,6 +23,12 @@ reserved names `fake-object-store` and `isolation-object-store`, duplicate names
 provider, and caller overrides of this store's admission or deployment config. Validate before
 adding any test exception. Keep existing callers and single-kernel behavior unchanged.
 
+Only `startIsolatedDualReplica` extracts the option. Copy its scalar fields and selected mode
+before the first await. Pass that copy as a separate private argument to `prepareIsolatedKernel`.
+Never inspect a dual-only property on the shared input. Structural typing allows the same object
+to reach the single entry, which must ignore the option and never stage or grant that archive.
+Use only the validated copy for both start messages.
+
 Use one bounded byte snapshot, capped at the smaller of 64 MiB and the configured package limit.
 Check the caller's SHA-512 before parsing. Use `readExtensionPackage` with the host SDK version.
 Match the package and extension identities and version, and require the store point. Compute
@@ -52,32 +58,47 @@ approval and child launch. A trusted workspace source and isolated execution are
 The recorded `operator_cli` grant identifies the test exchange. It proves no human consent or
 availability of storage in the catalog CLI.
 
-Bind the verified name, version and both digests once in the child start message. Keep the new
-field optional on the exported `IsolatedReplicaStart`. Reject a missing or inconsistent binding
-for supplied mode. Before sending ready and before each supplied storage action, require the
-current instance to be isolated, loaded from `install`, at the bound SHA-256, locally storage-ready
-and the elected `object-store@1` implementation. Check the same instance when completing the
-action. Reject a changed instance. This is a local check. Observe PG independently once after startup.
+Bind the verified name, version and both digests once in the child start message. Keep the
+binding optional on the exported `IsolatedReplicaStart`. Before `startKernelApp`, classify the
+manifest independently of the binding. Preserve declared-only starts with no required entry
+and the ordinary generated isolated fixture. A nonstandard required store needs a supplied
+binding. Reject missing manifests for supplied bindings, ambiguous entries, wrong mode or
+identity, and disagreement with the verified plugin list or store seam. Require exactly one
+required workspace entry matching name, version and SHA-512. The manifest carries no SHA-256.
 
-The receiving child accepts exactly one storage argument, either `installed`, `write` or `read`.
-No configurable method, key, plugin or payload. Reject extra arguments and unknown actions before
-dispatch. Preserve the existing named fixture's fault controls on its own path and the harness's
-unrelated replica operations. Never fall back to that fixture for a supplied archive.
+After `startKernelApp` returns, check the live owner inside the runner's existing guarded block.
+On failure close the app and withhold IPC ready. Require isolated tier, source `install`, the
+bound SHA-256, local storage readiness and election of that instance's implementation. This
+check establishes ownership at IPC ready only. It cannot establish that listening or callbacks
+waited for the check. Observe PG separately once after startup.
+
+For supplied storage requests the receiving child requires an actual array containing exactly
+one action, either `installed`, `write` or `read`. Reject all other shapes before dispatch.
+No configurable method, key, plugin or payload. Check the owner before each action and recheck
+the same instance, implementation, election, tier, digest and readiness after consuming the
+read body or completing the write. If the check fails, reject without returning the payload.
+A completed PUT may already have taken effect. Preserve unrelated operations and the generated
+fixture's own controls. Never fall back to it on supplied-mode failure.
 
 ## Evidence from one successful run
 
 Pack a renamed temporary copy of the synthetic brokered fixture with `packPluginArchive`.
 Give it a distinct package name, extension name and version. Set expected identities in the test
-before packing. Independently hash the original packed bytes before calling the harness.
+before packing. Independently compute SHA-256 and SHA-512 from the original packed bytes before
+calling the harness. Neither the packer's digest nor any parsed or returned metadata supplies
+expected values.
 
 1. Join install, package, PG bytes and the exact approved grant generation. Require the expected
-   name, package name and version, bootstrap source, required and enabled state, PG storage, matching
-   migration digest, independently recomputed hashes, approved live `operator_cli` grant for this
-   revision and empty realms. Comparing two fields derived from the harness input is insufficient.
+   extension name, package row `name`, `package_name` and `version`, installed version, required
+   and enabled state, PG storage, matching migration digest, live approved `operator_cli` grant
+   for this revision and empty realms. Check each source separately. The workspace entry produces a
+   `manifest` review. Both install and package rows must show `bootstrap`, with package
+   `source_ref` equal to `bootstrap:<name>@<version>`. The local owner reports `install`.
+   Compare both hashes recomputed over PG bytes with the independent test values.
 2. Require distinct process IDs. On each child observe the bound owner, registry order with the
    store before the consumer, and HTTP 200 from `/readyz`. Record at least two successful readiness
    listings per listener as in the existing required case. These are observations at inspection.
-   They do not establish the timing of every activation or first consumer effect.
+   The listing count cannot identify the lifecycle phase of each probe.
 3. Use two local HTTPS listeners with separate test CAs and the existing hostname mapping. Use
    dummy credentials. Share one initially empty 14-byte slot in the test parent. Never forward.
    Accept only the path-style readiness listing for `deployment/.readiness/` with limit one,
@@ -86,8 +107,8 @@ before packing. Independently hash the original packed bytes before calling the 
    bytes before acknowledging. No prior data GET may appear on either listener. The first data
    GET must reach B's listener after that acknowledgement with `Range: bytes=7-13`. Return the
    captured slice with HTTP 206, `Content-Range: bytes 7-13/14` and `Content-Length: 7`. Compare
-   B's result with that slice. In a separate control fail only B's data GET and require read
-   rejection. A constant client answer must fail this control.
+   B's result with that slice. In a separate successful startup, complete A's PUT, observe B's
+   failed range GET on the wire and require read rejection. A constant client answer must fail.
 5. Retain an ordered transcript of listener, method, fixed path, range, status, length and digest.
    Record unexpected requests as test failures even if the client swallows errors. Exclude raw
    headers, signed queries, credentials and bodies. The action calls the resolved provider via
@@ -95,15 +116,22 @@ before packing. Independently hash the original packed bytes before calling the 
 
 ## Failure attribution and limits
 
-Distinguish input rejection, offline review refusal and kernel startup failure. Test missing bytes
-before ingestion against fresh PG. In a separate run fail only B's readiness listing. Require a
-successful A probe, a failed B probe and the required-store startup diagnostic naming the supplied
-provider. Timeouts and unavailable profiles are inconclusive. The launcher waits for both starts
-and stops the pair on failure. Verify child and resource cleanup even on partial startup.
+Use separate fresh databases for missing bytes before review and after approval. Collection
+checks stored artifacts first. In the latter case verify successful approval and no stored
+provider before deleting the offline copy. Require a child's workspace missing-file diagnostic.
+In a separate run fail only B's readiness listing. Require A's successful listing, B's rejected
+listing and the required-store diagnostic for the supplied name at index 1. Timeouts, guard
+failures and unavailable profiles cannot establish either startup failure.
 
-The new case uses no SeaweedFS or real S3. Other cases in the same file still use SeaweedFS.
-Require the named case and controls to execute under the mandatory isolation profile. A file-level
-pass with skipped cases provides no evidence.
+The launcher waits for both starts and stops the pair on failure. Observe both child exit events,
+including the successful sibling, and verify owned resources disappear. Register teardown at
+allocation, stop an unexpected successful pair, await listener closure and retain cleanup errors
+alongside the primary failure. Check unexpected requests even on failing paths. Require a fresh
+start to reacquire resources. This is cleanup evidence only.
+
+The new cases use no SeaweedFS or real S3. Other cases in the same file still use SeaweedFS.
+Include the mandatory profile guard in focused selection. Require each named success and control
+to pass with zero skips in the focused run and full workflow. A green exit alone is insufficient.
 
 ## Separate gates
 
