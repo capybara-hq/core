@@ -2,7 +2,14 @@ import { randomUUID } from "node:crypto";
 import { copyFileSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
+import {
+  createFreshDatabase,
+  prepareRlsTestDb,
+  startTestPostgres,
+  startTestRedis,
+  type TestContainer,
+  testMigrationUrl,
+} from "@capybara-hq/testing";
 import { sql } from "kysely";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { kernelDb } from "../../src/db/kernel-schema.js";
@@ -111,6 +118,46 @@ afterAll(async () => {
 
 const journal = () => query("select * from capybara._migrations order by name");
 
+// The role harness bootstraps the logins, then migrates as capybara_owner before
+// provisioning extensions. Observe the journal and table under that same login.
+async function migrateAsOwner(url: string) {
+  const config = runConfig({ pg: url, redis: redis.url });
+  await prepareRlsTestDb({ ...config.db, rls: "enforce" }, undefined, {
+    masterKey: config.masterKey,
+    redisUrl: redis.url,
+  });
+  const owner = createDb(await testMigrationUrl(url), 1);
+  try {
+    const result = await sql`select current_user as login, r.rolsuper, r.rolbypassrls,
+      c.relrowsecurity, c.relforcerowsecurity, c.relowner = r.oid as owns_table
+      from pg_roles r join pg_class c on c.oid = 'capybara.catalog_requests'::regclass
+      where r.rolname = current_user`.execute(owner);
+    expect(result.rows).toEqual([
+      {
+        login: "capybara_owner",
+        rolsuper: false,
+        rolbypassrls: false,
+        relrowsecurity: true,
+        relforcerowsecurity: true,
+        owns_table: true,
+      },
+    ]);
+    expect(
+      (await sql`select name from capybara._migrations where name = ${file}`.execute(owner)).rows,
+    ).toEqual([{ name: file }]);
+    expect(
+      (
+        await sql`select conname from pg_constraint
+      where conrelid = 'capybara.catalog_requests'::regclass and convalidated
+        and conname in ('catalog_requests_kind_check','catalog_requests_target_check')
+        and pg_get_constraintdef(oid) not like '%network_allowlist%'`.execute(owner)
+      ).rows,
+    ).toHaveLength(2);
+  } finally {
+    await owner.destroy();
+  }
+}
+
 async function upgrade() {
   const before = await evidence();
   const original = await requests();
@@ -136,7 +183,10 @@ async function upgrade() {
   expect(await requests()).toEqual(original);
   expect(await evidence()).toEqual(before);
 
-  expect((await migrateFixture()).applied).toEqual([file]);
+  expect(
+    (await sql`select name from capybara._migrations where name = ${file}`.execute(db)).rows,
+  ).toEqual([]);
+  await migrateAsOwner(pg.url);
   expect(await requests()).toEqual(before.requests);
   expect(await evidence()).toEqual(before);
   const upgraded = await checks();
@@ -258,4 +308,23 @@ it("contracts mixed request history and serves the upgraded database", async () 
   await upgrade();
   await checkServingApp();
   await checkTargets();
+});
+
+it("installs both validated checks as the restricted owner on a fresh database", async () => {
+  const fresh = await createFreshDatabase(pg.url);
+  try {
+    const empty = createDb(fresh.url, 1);
+    try {
+      expect(
+        (await sql`select to_regclass('capybara.catalog_requests') as relation`.execute(empty))
+          .rows,
+      ).toEqual([{ relation: null }]);
+      await migrateAsOwner(fresh.url);
+      expect((await sql`select id from capybara.catalog_requests`.execute(empty)).rows).toEqual([]);
+    } finally {
+      await empty.destroy();
+    }
+  } finally {
+    await fresh.drop();
+  }
 });
