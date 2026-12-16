@@ -434,6 +434,13 @@ export function ApprovalCard({
   const site = siteDetail ?? item.site;
   const detail = view?.kind === "network" && view.detail?.kind !== "site" ? view.detail : undefined;
   const retiredPublic = netAsk !== undefined && netAsk.variant !== "private";
+  // An incomplete network record must not fall back to generic tool approval.
+  const denyOnly =
+    retiredPublic ||
+    (view?.kind === "network" &&
+      netAsk === undefined &&
+      loopback === undefined &&
+      site === undefined);
   const scopes =
     loopback !== undefined ? (["session"] as const) : view ? scopesFor(view) : (["once"] as const);
   // A permission change replaced the ask before anyone decided it: a final line, never actions.
@@ -634,7 +641,7 @@ export function ApprovalCard({
         input={input}
         keyArgs={info?.keyArgs ?? []}
         {...(site !== undefined ? { decidedNote: site.origin } : {})}
-        scopes={retiredPublic || (privateHost && netAsk.hosts.length !== 1) ? [] : [...scopes]}
+        scopes={denyOnly || (privateHost && netAsk.hosts.length !== 1) ? [] : [...scopes]}
         {...(item.policy !== undefined && network === undefined && command === undefined
           ? { policy: t(`policy.${item.policy}`) }
           : {})}
@@ -677,7 +684,7 @@ export function ApprovalCard({
           : {})}
         {...(secureInput !== undefined ? { secureInput } : {})}
         onApprove={(scope, hosts) =>
-          !retiredPublic &&
+          !denyOnly &&
           approve(scope, network !== undefined && loopback === undefined ? hosts : undefined)
         }
         onDeny={(reason) => void onDecide("deny", "once", reason)}

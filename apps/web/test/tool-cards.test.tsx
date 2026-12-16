@@ -435,6 +435,34 @@ describe("ApprovalCard: a network ask (network ask spec §6.5)", () => {
     decidedAt: decided ? "2026-10-19T10:41:00.000Z" : null,
   });
 
+  it("does not offer generic approval when network details and log hints are both missing", async () => {
+    const { network: _network, ...item } = netItem();
+    const calls = stubApi({
+      "GET /api/v1/orgs/o1/approvals/ap1": () =>
+        json(200, { approval: { ...NET, detail: null, scopes: ["once", "always"] } }),
+      "POST /api/v1/orgs/o1/approvals/ap1/decision": () =>
+        json(200, {
+          approval: {
+            ...NET,
+            detail: null,
+            status: "denied",
+            decidedAt: EXPIRES,
+            decidedBy: ME.account.id,
+          },
+        }),
+    });
+    renderPage(<ApprovalCard orgId="o1" item={item} />, { locale: "en" });
+    const deny = await findEnabledButton("Deny…");
+    expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Allow|^Always/ })).toBeNull();
+    const user = userEvent.setup();
+    await user.click(deny);
+    await user.click(screen.getByRole("button", { name: "Deny" }));
+    expect(calls.filter((c) => c.method === "POST").map((c) => bodyOf(c))).toEqual([
+      { decision: "deny" },
+    ]);
+  });
+
   it.each(["once", "always"] as const)(
     "keeps public %s requests readable and only posts a denial",
     async (scope) => {
