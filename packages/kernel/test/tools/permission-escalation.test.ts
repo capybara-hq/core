@@ -847,10 +847,15 @@ it("owner devices have open public internet and no per-call host grants", async 
   const device = await withOrgScope(f.orgId, () =>
     k.app.get(PermissionFacts).readDevice(f.orgId, f.deviceId),
   );
-  expect(device.sandbox).toMatchObject({ boundary: "operation", perCallHosts: false });
+  expect(device.sandbox).toMatchObject({
+    boundary: "operation",
+    networkMode: "open",
+    hosts: [],
+    perCallHosts: false,
+  });
   expect(device.hostCeiling).toEqual({ kind: "hosts", hosts: [] });
   expect(device.hostRefusal("api.example.com")).toBe(
-    "api.example.com needs no grant on this device: its internet is open, and a private address is asked for when a command reaches it",
+    "api.example.com needs no public network grant on this device. Private destinations require separate approval.",
   );
   const preview = await withOrgScope(f.orgId, () =>
     k.app.get(PermissionProfilesService).preview(f.orgId, f.accountId, f.deviceId),
