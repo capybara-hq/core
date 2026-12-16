@@ -81,12 +81,13 @@ const invocation = (): OperationInvocation => ({
   ordinal: 0,
   deadlineMs: Date.now() + 60000,
 });
+const testLogger = () => createLogger("error", { write: () => {} });
 function replica(
   pool: ReturnType<typeof createDb>,
   authoritySource?: "auto" | "once",
   providers?: ConstructorParameters<typeof PermissionCeilingWrites>[7],
 ) {
-  const log = createLogger("error"),
+  const log = testLogger(),
     host = new TransactionHost(pool, log),
     db = new KernelDb(pool, host);
   const lock = new PermissionAuthorityLock(db, host, new XactLock(db, host));
@@ -208,8 +209,8 @@ it("publishes config by CAS and rejects stale replicas and stale publication ord
     redis: { url: "redis://unused" },
     masterKey: Buffer.alloc(32, 1).toString("base64"),
   });
-  const c1 = new KernelConfigService({ config, env: {} }, createLogger("error")),
-    c2 = new KernelConfigService({ config, env: {} }, createLogger("error"));
+  const c1 = new KernelConfigService({ config, env: {} }, testLogger()),
+    c2 = new KernelConfigService({ config, env: {} }, testLogger());
   const p1 = new PermissionConfigPublication(a().db, a().host, c1, a().ceilings),
     p2 = new PermissionConfigPublication(b().db, b().host, c2, b().ceilings);
   await p1.initialize();
@@ -1042,7 +1043,7 @@ async function deliveryScene(deviceId = job.deviceId) {
     redis: { url: "redis://unused" },
     masterKey: Buffer.alloc(32, 1).toString("base64"),
   });
-  const logger = createLogger("error");
+  const logger = testLogger();
   const svc = new KernelConfigService({ config, env: {} }, logger);
   await sql`update capybara.devices set provider='fake' where id='device';
  update capybara.device_instances set instance_limits=null,status='running' where device_id='device';
@@ -1067,6 +1068,7 @@ async function deliveryScene(deviceId = job.deviceId) {
     version: "1",
     impl: { declarations, stat, suspend, create, resume, destroy } as unknown as DeviceProvider,
   };
+  const forDevice = vi.fn((): typeof entry | undefined => entry);
   const leasesA = sandboxLeasesFor({ redis: redisA, log: logger, pollMs: 10 });
   const leasesB = sandboxLeasesFor({ redis: redisB, log: logger, pollMs: 10 });
   const build = (r: ReturnType<typeof replica>) =>
@@ -1074,7 +1076,7 @@ async function deliveryScene(deviceId = job.deviceId) {
       r.db,
       r === a() ? redisA : redisB,
       r === a() ? leasesA : leasesB,
-      { forDevice: () => entry, all: () => [entry] },
+      { forDevice, all: () => [entry] },
       { isOnInOrg: async () => true },
       svc,
       logger,
@@ -1102,6 +1104,7 @@ async function deliveryScene(deviceId = job.deviceId) {
     resume,
     destroy,
     declarations,
+    forDevice,
     run,
     state,
     build,
@@ -1479,4 +1482,171 @@ it("network delivery must isolate suspended malformed pending evidence exactly o
   await run();
   expect(await state()).toEqual(confirmed);
   expect(suspend).toHaveBeenCalledOnce();
+});
+
+function observeContention(leasesB: ReturnType<typeof sandboxLeasesFor>) {
+  const waiting = barrier();
+  const attempt = leasesB.tryExclusive.bind(leasesB);
+  vi.spyOn(leasesB, "tryExclusive").mockImplementation(async (...args) => {
+    const held = await attempt(...args);
+    if (!held) waiting.resolve();
+    return held;
+  });
+  return waiting;
+}
+
+it("network delivery keeps a new viewer through a converged replay and ends it before a real update", async () => {
+  const { leasesA, run, state, stat } = await deliveryScene();
+  await run();
+  const done = await state();
+  const viewer = required(await leasesA.streamHold(job.deviceId));
+  try {
+    await run();
+    expect(await state()).toEqual(done);
+    expect(stat).toHaveBeenCalledOnce();
+    expect(await viewer.renew()).toBe(true);
+    await closePublicNetwork();
+    stat.mockImplementationOnce(async () => {
+      expect(await leasesA.streamHolds(job.deviceId)).toBe(0);
+      expect(await viewer.renew()).toBe(false);
+    });
+    await run();
+    expect(stat).toHaveBeenCalledTimes(2);
+    expect(viewer.lost.aborted).toBe(true);
+    expect((await state()).instance_limits).toMatchObject({ network: emptyApplied.network });
+  } finally {
+    await viewer.release();
+  }
+});
+
+it("network delivery preserves viewer renewal while a duplicate waits for a reader", async () => {
+  const { leasesA, leasesB, run } = await deliveryScene();
+  await run();
+  const viewer = required(await leasesA.streamHold(job.deviceId));
+  const reader = required(await leasesA.tryShared(job.deviceId, 1));
+  const waiting = observeContention(leasesB);
+  const replay = run();
+  try {
+    try {
+      expect(await Promise.race([waiting.promise.then(() => "waiting"), replay])).toBe("waiting");
+      expect(await viewer.renew()).toBe(true);
+    } finally {
+      await reader.release();
+      await replay;
+    }
+    expect(await viewer.renew()).toBe(true);
+  } finally {
+    await viewer.release();
+  }
+});
+
+it.each(["none", "destroyed", "suspended"] as const)(
+  "network delivery settles confirmed %s without a provider only after the old lease drains",
+  async (status) => {
+    const { leasesA, leasesB, run, state, forDevice, build } = await deliveryScene();
+    await installEvidence(null, status);
+    const stopped = await state();
+    forDevice.mockReturnValue(undefined);
+    const old = required(await leasesA.tryExclusive(job.deviceId));
+    const waiting = observeContention(leasesB);
+    const replay = run();
+    try {
+      expect(await Promise.race([waiting.promise.then(() => "waiting"), replay])).toBe("waiting");
+    } finally {
+      await old.release();
+      await replay;
+    }
+    expect(await state()).toEqual(stopped);
+    await expect(withOrgScope("org", () => build(b()).reconcileNetwork(closeJob))).rejects.toThrow(
+      "precedes its publication",
+    );
+  },
+);
+
+it.each(["running", "suspended"] as const)(
+  "network delivery keeps unresolved %s work owed when the provider disappears under the old lease",
+  async (status) => {
+    const { leasesA, leasesB, run, forDevice, state } = await deliveryScene();
+    await installEvidence(null, "suspended");
+    const old = required(await leasesA.tryExclusive(job.deviceId));
+    const waiting = observeContention(leasesB);
+    const replay = run();
+    try {
+      expect(await Promise.race([waiting.promise.then(() => "waiting"), replay])).toBe("waiting");
+      await installEvidence({ pending: { broken: true } }, status);
+      forDevice.mockReturnValue(undefined);
+    } finally {
+      await old.release();
+    }
+    await expect(replay).rejects.toMatchObject({ code: "device.unavailable" });
+    expect((await state()).instance_limits).toHaveProperty("pending");
+  },
+);
+
+it("network delivery rejects a future epoch without invalidating a current viewer", async () => {
+  const { run, build, leasesA, stat } = await deliveryScene();
+  await run();
+  const viewer = required(await leasesA.streamHold(job.deviceId));
+  try {
+    await expect(withOrgScope("org", () => build(b()).reconcileNetwork(closeJob))).rejects.toThrow(
+      "precedes its publication",
+    );
+    expect(await viewer.renew()).toBe(true);
+    expect(stat).toHaveBeenCalledOnce();
+  } finally {
+    await viewer.release();
+  }
+});
+
+it("network delivery cannot invalidate a successor's viewer after losing its lease", async () => {
+  const { leasesA, leasesB, run, state, stat } = await deliveryScene();
+  const before = await state();
+  const acquire = leasesB.acquireExclusive.bind(leasesB);
+  const released = barrier(),
+    proceed = barrier();
+  vi.spyOn(leasesB, "acquireExclusive").mockImplementationOnce(async (...args) => {
+    const lease = await acquire(...args);
+    const renew = lease.renew.bind(lease);
+    vi.spyOn(lease, "renew").mockImplementationOnce(async () => {
+      const result = await renew();
+      await lease.release();
+      released.resolve();
+      await proceed.promise;
+      return result;
+    });
+    return lease;
+  });
+  const old = run();
+  try {
+    expect(await Promise.race([released.promise.then(() => "released"), old])).toBe("released");
+    const viewer = required(await leasesA.streamHold(job.deviceId));
+    try {
+      proceed.resolve();
+      await expect(old).rejects.toThrow();
+      expect(await viewer.renew()).toBe(true);
+      expect(await state()).toEqual(before);
+      expect(stat).not.toHaveBeenCalled();
+    } finally {
+      await viewer.release();
+    }
+  } finally {
+    proceed.resolve();
+    await old.catch(() => {});
+  }
+});
+
+it("network delivery leaves ordinary lifecycle intent invalidation intact", async () => {
+  const { leasesA, leasesB } = await deliveryScene();
+  const viewer = required(await leasesA.streamHold(job.deviceId));
+  const reader = required(await leasesA.tryShared(job.deviceId, 1));
+  const token = "ordinary-writer";
+  try {
+    expect(await leasesB.tryExclusive(job.deviceId, { token, intent: true })).toBeNull();
+    expect(await viewer.renew()).toBe(false);
+    expect(viewer.lost.aborted).toBe(true);
+  } finally {
+    await leasesB.clearIntent(job.deviceId, token);
+    await reader.release();
+    await viewer.release();
+  }
 });

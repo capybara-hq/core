@@ -36,8 +36,9 @@ import type { KernelLogger } from "../log.js";
  *   read-modify-write of one file.
  * - `capk:sandbox-streams:<env>`: sorted set of stream hold tokens scored by their expiry (an open
  *   viewer, {@link SandboxLeases.streamHold}). A hold is not a lease: it takes no slot and never
- *   blocks a lease. Idle suspension skips a device with a live hold; every exclusive acquisition
- *   deletes the set, and a hold's renewal fails once its token is gone or an intent is pending.
+ *   blocks a lease. Idle suspension skips a device with a live hold. Network delivery defers
+ *   invalidation until the exclusive holder verifies a change. Other exclusive acquisitions
+ *   delete the set, and their pending intents also prevent renewal.
  *   That DEL is best effort: when it fails (logged), the device's holds stay until their next
  *   renewal fails (a later exclusive acquisition deleting the set, or an intent pending at a
  *   renewal), so a viewer may outlive that one lifecycle change. A renewal refused this way is a
@@ -56,6 +57,8 @@ export const SANDBOX_LOCK_PREFIX = "capk:sandbox:";
 export const SANDBOX_LOCK_TTL_MS = 60_000;
 const USERS_PREFIX = "capk:sandbox-users:";
 const INTENT_PREFIX = "capk:sandbox-intent:";
+// Network probes queue like writers, but existing viewers can renew until a change is proven.
+const NETWORK_PROBE = "network-probe-";
 const HOLDERS_PREFIX = "capk:sandbox-holders:";
 const PATH_PREFIX = "capk:sandbox-path:";
 const STREAMS_PREFIX = "capk:sandbox-streams:";
@@ -132,9 +135,10 @@ return 1`);
 
 /**
  * KEYS intent, streams; ARGV token, ttl. Renews a stream hold; 0 (lost) once an exclusive
- * acquisition deleted it, it expired, or an intent is pending (the hold then yields).
+ * acquisition deleted it, it expired, or a non-probe intent is pending.
  */
-const STREAM_RENEW = redisClockScript(`if redis.call('EXISTS', KEYS[1]) == 1 then
+const STREAM_RENEW = redisClockScript(`local intent = redis.call('GET', KEYS[1])
+if intent and string.sub(intent, 1, ${NETWORK_PROBE.length}) ~= '${NETWORK_PROBE}' then
   redis.call('ZREM', KEYS[2], ARGV[1])
   return 0
 end
@@ -143,6 +147,11 @@ if not score or tonumber(score) <= now then return 0 end
 redis.call('ZADD', KEYS[2], now + tonumber(ARGV[2]), ARGV[1])
 local last = redis.call('ZRANGE', KEYS[2], -1, -1, 'WITHSCORES')
 redis.call('PEXPIREAT', KEYS[2], tonumber(last[2]))
+return 1`);
+
+/** A delayed probe must never invalidate viewers admitted by a successor. */
+const END_STREAMS = sharedLeaseReadScript(`if cur ~= ARGV[1] then return 0 end
+redis.call('DEL', KEYS[3])
 return 1`);
 
 /** KEYS streams. The number of live stream holds. */
@@ -292,15 +301,16 @@ export class SandboxLeases {
    * An exclusive lease, polling until no other lease exists; `sandbox.busy` after `capMs` (no cap
    * when omitted), the signal's reason when it aborts. With `intent` the waiter sets the intent
    * (refreshed while it waits) so new shared leases stop being granted; it is cleared on success
-   * and when the wait ends otherwise.
+   * and when the wait ends otherwise. A network probe preserves existing viewers until
+   * the caller invokes endNetworkStreams under the exclusive lease.
    */
   async acquireExclusive(
     env: string,
     signal: AbortSignal,
     capMs?: number,
-    o: { intent?: boolean } = {},
+    o: { intent?: boolean; networkProbe?: boolean } = {},
   ): Promise<SandboxLease> {
-    const token = randomUUID();
+    const token = o.networkProbe ? `${NETWORK_PROBE}${randomUUID()}` : randomUUID();
     const deadline = capMs === undefined ? Number.POSITIVE_INFINITY : Date.now() + capMs;
     try {
       for (;;) {
@@ -341,12 +351,13 @@ export class SandboxLeases {
     try {
       // Check under the lock so no new stream hold can race the idle sweep.
       if (o.unlessStreams && (await this.streamHolds(env)) > 0) return null;
-      // A lifecycle change ends all stream holds on the device at their next renewal.
-      await this.redis
-        .eval("return redis.call('DEL', KEYS[1])", 1, `${STREAMS_PREFIX}${env}`)
-        .catch((err: unknown) =>
-          this.log.warn("cannot end the device's stream holds", { deviceId: env, err }),
-        );
+      // A network probe decides under this same lease whether to end the streams.
+      if (!h.token.startsWith(NETWORK_PROBE))
+        await this.redis
+          .eval("return redis.call('DEL', KEYS[1])", 1, `${STREAMS_PREFIX}${env}`)
+          .catch((err: unknown) =>
+            this.log.warn("cannot end the device's stream holds", { deviceId: env, err }),
+          );
       const lease = this.held(env, h);
       handedOff = true;
       return lease;
@@ -390,7 +401,7 @@ export class SandboxLeases {
   /**
    * A stream hold on the device (an open viewer): null while an exclusive lease is held or an
    * intent is pending. Renewed every TTL / 3 by LockService's watchdog; `lost` aborts once a
-   * renewal fails (an exclusive acquisition ended the device's holds, or an intent is pending).
+   * renewal fails because a lifecycle change ended the holds or a non-probe intent is pending.
    */
   async streamHold(env: string): Promise<LeaseHandle | null> {
     const k = this.keys(env);
@@ -422,6 +433,24 @@ export class SandboxLeases {
       },
       sentAt,
     );
+  }
+
+  /** End viewers only while the probe still owns the exclusive lease. */
+  async endNetworkStreams(lease: SandboxLease): Promise<void> {
+    const k = this.keys(lease.deviceId);
+    if (
+      lease.kind !== "exclusive" ||
+      lease.signal.aborted ||
+      (await this.redis.eval(
+        END_STREAMS,
+        3,
+        k.lock,
+        k.users,
+        `${STREAMS_PREFIX}${lease.deviceId}`,
+        lease.token,
+      )) !== 1
+    )
+      throw new SandboxLockLostError(lease.deviceId);
   }
 
   /** Live stream holds of the device ({@link streamHold}). */
