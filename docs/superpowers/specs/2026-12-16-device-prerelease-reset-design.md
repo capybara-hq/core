@@ -99,6 +99,6 @@ This design authorizes no trial, deployment, recovery or release.
 
 ## AGENTS.md rules touched
 
-A format replaced before 0.1.0 gets no reader, job, CLI or upgrade note.
-Keep org boundaries, transactional
-withdrawal and outbox delivery, exact stop evidence and immutable applied migrations.
+- A format replaced before 0.1.0 gets no reader, job, CLI or upgrade note.
+- Keep org boundaries, transactional
+  withdrawal and outbox delivery, exact stop evidence and immutable applied migrations.
