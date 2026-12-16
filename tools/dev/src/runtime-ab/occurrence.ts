@@ -148,6 +148,12 @@ type Rejection =
   | "answer-mismatch"
   | "conflicting-identity";
 
+function answerMatches(e: Effect, answer: Effect["answers"][number]) {
+  return (
+    answer.conversationId === e.conversationId && answer.executionId === e.consumer?.executionId
+  );
+}
+
 function rejection(p: Occurrence, e: Effect, scans: Scan[], covered: boolean): Rejection | null {
   if (!matches(p, e)) return "key-mismatch";
   const claims = scans.flatMap((scan) =>
@@ -185,10 +191,7 @@ function rejection(p: Occurrence, e: Effect, scans: Scan[], covered: boolean): R
   )
     return "consumer-mismatch";
   if (c && !inputMarkers(c)) return "input-conflict";
-  if (
-    e.answers.some((a) => a.conversationId !== e.conversationId || a.executionId !== c?.executionId)
-  )
-    return "answer-mismatch";
+  if (e.answers.some((a) => !answerMatches(e, a))) return "answer-mismatch";
   return null;
 }
 
@@ -270,22 +273,30 @@ function assessItem(
   records: Assigned[],
   complete: boolean,
   unresolved: boolean,
-  partialFailure: boolean,
+  failedSettlement: boolean,
+  partial: Assigned[],
 ) {
   const e = records[0]?.effect;
   const c = e?.consumer;
   const completed = e?.settlement === "completed";
   const consumed = !!(e && c?.outcome === "success" && inputBound(p, e));
   const absorbed = consumed && e?.owningRunId === null;
-  const incorrectAnswer = records.some(({ effect }) =>
-    effect.answers.some((a) => a.text !== p.expectedAnswer),
+  // A partial row can prove a stop, never a join or consumption.
+  // Ownerless consumers require independent proof of absorption.
+  const evidence = [
+    ...records,
+    ...partial.filter(({ effect }) => effect.owningRunId !== null || inputBound(p, effect)),
+  ];
+  const answers = evidence.map(({ effect }) =>
+    effect.answers.filter((a) => answerMatches(effect, a)),
   );
-  const upstreamFailure = partialFailure || records.some(({ effect }) => consumerFailed(p, effect));
-  const failed =
-    upstreamFailure ||
-    incorrectAnswer ||
-    records.length > 1 ||
-    records.some(({ effect }) => effect.answers.length > 1);
+  const incorrectAnswer = answers.some((group) => group.some((a) => a.text !== p.expectedAnswer));
+  const upstreamFailure =
+    failedSettlement || evidence.some(({ effect }) => consumerFailed(p, effect));
+  const duplicates =
+    Math.max(0, records.length - 1) +
+    answers.reduce((total, group) => total + Math.max(0, group.length - 1), 0);
+  const failed = upstreamFailure || incorrectAnswer || duplicates > 0;
   // Loss cannot undo positive evidence of failure. A missing effect is
   // measurable only with intact coverage and no unresolved attribution.
   const useful = failed
@@ -294,15 +305,18 @@ function assessItem(
       ? null
       : completed && consumed && e?.answers.length === 1;
   return {
-    id: p.id,
-    joined: !!e,
-    upstreamFailure,
-    effectIndices: records.map((r) => r.index),
-    incorrectAnswer,
-    completed,
-    consumed,
-    absorbed,
-    useful,
+    duplicates,
+    item: {
+      id: p.id,
+      joined: !!e,
+      upstreamFailure,
+      effectIndices: records.map((r) => r.index),
+      incorrectAnswer,
+      completed,
+      consumed,
+      absorbed,
+      useful,
+    },
   };
 }
 
@@ -325,8 +339,8 @@ export function assessOccurrence(
   const unassigned: Assessment["unassigned"] = [];
   const rejected: Effect[] = [];
   const candidates: Assigned[] = [];
-  const rejectedAnswers: Assigned[] = [];
-  const upstreamFailures = new Set<string>();
+  const partial: Assigned[] = [];
+  const failedSettlements = new Set<string>();
   const skipped = new Map<string, number>();
   effects.forEach((effect, index) => {
     const p = plan.find((p) => p.id === effect.id);
@@ -344,35 +358,27 @@ export function assessOccurrence(
       reason === "input-conflict" ||
       reason === "answer-mismatch"
     ) {
-      if (settlementFailed(effect)) upstreamFailures.add(effect.id);
+      if (settlementFailed(effect)) failedSettlements.add(effect.id);
       if (effect.settlement === "skipped") {
         const skipReason = effect.skipReason ?? "unknown";
         skipped.set(skipReason, (skipped.get(skipReason) ?? 0) + 1);
       }
     }
-    if (context.disputedEffects?.has(index) && (!reason || reason === "answer-mismatch")) {
-      unassigned.push({ index, reason: "external-conflict" });
-      rejected.push(effect);
-      return;
-    }
-    if (!reason) {
+    const external = context.disputedEffects?.has(index);
+    if (!reason && !external) {
       candidates.push({ index, effect });
       return;
     }
-    unassigned.push({ index, reason });
+    const rejectionReason = external && reason === "answer-mismatch" ? "external-conflict" : reason;
+    unassigned.push({ index, reason: rejectionReason ?? "external-conflict" });
     rejected.push(effect);
-    if (reason === "answer-mismatch") rejectedAnswers.push({ index, effect });
+    if (!external && (reason === "answer-mismatch" || reason === "input-conflict"))
+      partial.push({ index, effect });
   });
-  // An invalid answer cannot erase an independently bound abort. Check
-  // partial rows for collisions without letting them discredit clean rows.
-  if (rejectedAnswers.length) {
-    const disputedConsumers = conflictingIndices([...candidates, ...rejectedAnswers]);
-    for (const { index, effect } of rejectedAnswers) {
-      const p = plan.find((p) => p.id === effect.id);
-      if (p && !disputedConsumers.has(index) && consumerFailed(p, effect))
-        upstreamFailures.add(p.id);
-    }
-  }
+  // Check partial claims against all eligible identities without letting
+  // incomplete evidence discredit a clean row.
+  const disputed = partial.length ? conflictingIndices([...candidates, ...partial]) : undefined;
+  const independent = partial.filter(({ index }) => !disputed?.has(index));
   const conflicts = conflictingIndices(candidates);
   const assigned = candidates.filter(({ index, effect }) => {
     if (!conflicts.has(index)) return true;
@@ -381,13 +387,14 @@ export function assessOccurrence(
     return false;
   });
   unassigned.sort((a, b) => a.index - b.index);
-  const items = plan.map((p) =>
+  const results = plan.map((p) =>
     assessItem(
       p,
       assigned.filter((r) => r.effect.id === p.id),
       context.effectsComplete && covered,
       disputes(p, scans, rejected),
-      upstreamFailures.has(p.id),
+      failedSettlements.has(p.id),
+      independent.filter((r) => r.effect.id === p.id),
     ),
   );
   const linked = assigned.map((r) => r.effect);
@@ -395,10 +402,8 @@ export function assessOccurrence(
     skipped: Object.fromEntries(skipped),
     pending: linked.filter((e) => e.settlement === "pending").length,
     catchUp: linked.filter((e) => e.catchUp).length,
-    duplicates:
-      linked.length -
-      new Set(linked.map((e) => e.id)).size +
-      linked.reduce((total, e) => total + Math.max(0, e.answers.length - 1), 0),
+    duplicates: results.reduce((total, r) => total + r.duplicates, 0),
   };
+  const items = results.map((r) => r.item);
   return { counts, exposure, missedTicks, scans, effects, unassigned, items };
 }

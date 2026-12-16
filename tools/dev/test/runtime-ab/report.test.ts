@@ -1564,3 +1564,96 @@ it("enforces the line byte limit even for otherwise valid JSON", () => {
   expect(report.data.invalid).toContain("input");
   expect(report.data.coverage.every((s: { complete: boolean }) => !s.complete)).toBe(true);
 });
+
+it.each([
+  ["aborted", "none"],
+  ["failed", "foreign"],
+  ["success", "duplicate"],
+  ["success", "foreign"],
+  ["success", "wrong"],
+  ["aborted", "duplicate"],
+  ["success", "mixed"],
+  ["success", "single"],
+] as const)(
+  "keeps only independently bound stops under conflicting input (%s, %s)",
+  (outcome, answerKind) => {
+    for (const binding of [
+      "owned",
+      "ownerless",
+      "foreground",
+      "shared",
+      "wrong-run",
+      "stale-link",
+    ]) {
+      const m = small(),
+        rows = vector(m);
+      const e = pick(rows, "effect").effect as import("../../src/runtime-ab/occurrence.ts").Effect;
+      const c = e.consumer,
+        a = e.answers[0];
+      if (!c || !a) throw Error();
+      if (binding === "ownerless") e.owningRunId = e.taskRunLink.owningRunId = null;
+      if (binding === "foreground") e.owningRunId = e.taskRunLink.owningRunId = c.runId = "run0";
+      if (binding === "shared") c.executionId = a.executionId = "exec02";
+      if (binding === "wrong-run") c.runId = "other";
+      if (binding === "stale-link") e.taskRunLink.taskRunId = "stale";
+      c.outcome = outcome;
+      if (answerKind === "none") e.answers = [];
+      if (answerKind === "wrong") a.text = "AB-S02".padEnd(160, "x");
+      if (answerKind === "duplicate" || answerKind === "mixed") e.answers.push({ ...a });
+      if (answerKind === "foreign" || answerKind === "mixed")
+        e.answers.push(
+          { ...a, executionId: "foreign", text: "AB-S02".padEnd(160, "x") },
+          { ...a, conversationId: "foreign", text: "AB-S02".padEnd(160, "x") },
+        );
+      const upstreamFailure = binding === "owned" && outcome !== "success";
+      const incorrectAnswer = binding === "owned" && answerKind === "wrong";
+      const duplicate =
+        binding === "owned" && (answerKind === "duplicate" || answerKind === "mixed");
+      const integrity = incorrectAnswer || duplicate;
+      const failed = upstreamFailure || integrity;
+      const stops = integrity ? ["integrity", "scheduled"] : failed ? ["scheduled"] : [];
+      if (binding === "owned" && answerKind !== "mixed" && answerKind !== "foreign") {
+        const control = run(m, rows);
+        expect(control.code).toBe(failed ? 1 : 0);
+        expect(control.data.stops).toEqual(stops);
+      }
+      c.modelInput.push({ seq: 1, marker: "AB-S02" });
+      for (const reverse of [false, true]) {
+        if (reverse) {
+          c.modelInput.reverse();
+          e.answers.reverse();
+        }
+        const result = run(m, rows);
+        const label = [binding, outcome, answerKind, reverse].join("/");
+        expect(result.code, label).toBe(2);
+        const reason =
+          binding === "wrong-run"
+            ? "consumer-mismatch"
+            : binding === "stale-link"
+              ? "task-run-mismatch"
+              : "input-conflict";
+        expect(result.data.assessment.unassigned, label).toEqual([{ index: 0, reason }]);
+        if (binding === "foreground")
+          expect(result.data.scheduled.disputes, label).toEqual([
+            { index: 0, trackerSeq: pick(rows, "effect").seq, reasons: ["foreground-run"] },
+          ]);
+        expect(result.data.assessment.items[0], label).toMatchObject({
+          joined: false,
+          effectIndices: [],
+          consumed: false,
+          absorbed: false,
+          upstreamFailure,
+          incorrectAnswer,
+          useful: failed ? false : null,
+        });
+        expect(result.data.assessment.counts.duplicates, label).toBe(Number(duplicate));
+        expect(result.data.scheduled, label).toMatchObject({
+          failed: Number(failed),
+          unknown: Number(!failed),
+          successful: 11,
+        });
+        expect(result.data.stops, label).toEqual(stops);
+      }
+    }
+  },
+);
