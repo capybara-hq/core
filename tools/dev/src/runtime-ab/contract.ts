@@ -1,3 +1,6 @@
+import type { Effect, Scan } from "./occurrence.ts";
+import type { summarize } from "./report.ts";
+
 export interface Limits {
   sseSlots: number;
   postSlots: number;
@@ -35,7 +38,8 @@ export interface ClientObservation {
 
 export type ClientRecord = ClientObservation &
   (
-    | { kind: "admission" }
+    | { kind: "admission"; socket?: string }
+    | { kind: "cancel" | "cancel-ack"; socket: string }
     | { kind: "ack202"; userSeq: number }
     | { kind: "consumption"; run: string; userSeq: number }
     | { kind: "answer"; run: string; text: string }
@@ -69,7 +73,7 @@ export interface TransportRecord {
   kind: "acquire" | "idle" | "close";
 }
 
-export type RecordV1 = ClientRecord | DurableTerminal | TransportRecord | StreamRecord;
+export type RecordV1 = ClientRecord | DurableTerminal | TransportRecord | StreamRecord | Evidence;
 
 export type StreamRecord = ClientObservation & {
   connection: string;
@@ -79,3 +83,52 @@ export type StreamRecord = ClientObservation & {
     | { kind: "stream-bytes"; base64: string }
     | { kind: "connection-end" }
   );
+
+export type Producer =
+  | "client"
+  | "transport"
+  | "server"
+  | "provider"
+  | "scanner"
+  | "tracker"
+  | "queue";
+export interface Binding {
+  id: string;
+  account: string;
+  org: "A" | "B";
+  conversation: string;
+  userSeq: number;
+  run: string;
+  job: string;
+  attempt: number;
+}
+type Evidence = { version: 1; window: string; ms: number; seq: number } & (
+  | { producer: Producer; kind: "footer"; fromMs: number; drops: number; conversation?: never }
+  | { producer: "queue"; kind: "depth"; outstanding: number }
+  | { producer: "scanner"; kind: "scan"; scan: Scan }
+  | { producer: "tracker"; kind: "effect"; effect: Effect }
+  | ({
+      producer: "server";
+      kind: "result";
+      outcome: "success" | "failed" | "aborted" | "pending" | "refused";
+      answer: string | null;
+    } & Binding)
+  | ({
+      producer: "provider";
+      kind: "script";
+      marker: string;
+      digest: string;
+      gapMs: number;
+      chunks: number;
+      initialMs: number;
+      actualMs: number | null;
+    } & Binding)
+  | ({
+      producer: "server";
+      kind: "span";
+      name: "providerWait" | "processor" | "lock" | "lease" | "maintenance";
+      startMs: number;
+      uncertaintyMs: number;
+    } & Binding)
+);
+export type Report = ReturnType<typeof summarize>;
