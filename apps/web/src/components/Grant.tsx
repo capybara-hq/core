@@ -21,6 +21,7 @@ import { extensionLabel, labelLocale } from "../lib/extension-label";
 import type { PermissionProfile } from "../lib/permissions";
 import { orgExtensionsQuery } from "../lib/query/channels";
 import { retryOnMountOf } from "../lib/query/client";
+import { deviceQuery } from "../lib/query/devices";
 import { keys } from "../lib/query/keys";
 import { useAppMutation } from "../lib/query/mutation";
 import {
@@ -141,6 +142,7 @@ export function GrantDialog({
 }) {
   const t = useTranslations("owner");
   const task = target && "taskId" in target;
+  const device = useQuery({ ...deviceQuery(orgId, id), retry: false });
   const machine = useQuery({ ...machineQuery(orgId, id), retry: false });
   const grants = useQuery({ ...delegationsQuery(orgId, id), enabled: !!target, retry: false });
   const latest = target
@@ -152,13 +154,26 @@ export function GrantDialog({
     : undefined;
   const m = machine.data;
   const binding = m && enrollment(m);
+  const declared =
+    device.isSuccess &&
+    device.data.device.available &&
+    device.data.device.provider?.declarations?.outsideSandbox === true;
+  const allowed = declared && m?.ceiling?.outsideSandbox;
+  const consent = m?.consents.find((c) => c.kind === "outsideSandbox");
+  const outsideConsent: NonNullable<GrantInput["outsideConsent"]> =
+    consent?.revokedAt === null
+      ? { enabled: true, revision: consent.revision }
+      : { enabled: false, revision: consent?.revision ?? 0, enable: true };
   const snapshot =
-    binding && (!target || grants.isSuccess)
+    binding && !device.isPending && (!target || grants.isSuccess)
       ? JSON.stringify([
           orgId,
           id,
           target,
           binding,
+          declared,
+          m?.ceiling?.outsideSandbox,
+          outsideConsent,
           latest?.id,
           latest?.revision,
           latest?.revokedAt,
@@ -183,19 +198,15 @@ export function GrantDialog({
   const [local, setLocal] = useState(false);
   const [customRoot, setCustomRoot] = useState("");
   const root = customRoot.trim() || defaultWorkspace(id);
-  const enabled =
-    m?.ceiling?.outsideSandbox &&
-    m.consents.some((c) => c.kind === "outsideSandbox" && !c.revokedAt);
   const valid =
-    binding &&
+    snapshot &&
     !stale &&
     !latest?.stopPending &&
     (!task || target.expectedTaskRevision > 0) &&
     !machine.isError &&
     !m?.pending &&
     !m?.retirement &&
-    (!target || grants.isSuccess) &&
-    (!outside || enabled) &&
+    (!outside || allowed) &&
     (!local || (!keepLocal && m?.ceiling?.hostServices));
   const submit = () => {
     if (!valid || !binding) return;
@@ -225,7 +236,12 @@ export function GrantDialog({
         roots: [root],
       };
     }
-    confirm({ ...binding, scope, expectedRevision: latest?.revision ?? 0 });
+    confirm({
+      ...binding,
+      scope,
+      expectedRevision: latest?.revision ?? 0,
+      ...(outside && { outsideConsent }),
+    });
   };
   return (
     <Dialog
@@ -304,6 +320,11 @@ export function GrantDialog({
               .join(" · ")}
           </Text>
         )}
+        {outside && allowed && !outsideConsent.enabled && (
+          <Text variant="prose" tone="warn">
+            {t("enableOutsideDevice")}
+          </Text>
+        )}
         <Disclosure summary={t("details")}>
           <Stack gap={8}>
             <Field label={t("directory")}>
@@ -315,13 +336,11 @@ export function GrantDialog({
             <Checkbox
               label={t("outsideSandbox")}
               checked={outside}
-              disabled={!enabled && !outside}
+              disabled={!allowed && !outside}
               onChange={setOutside}
             />
-            {!enabled && (
-              <Text variant="prose">
-                {t(m?.ceiling?.outsideSandbox ? "needSwitch" : "blocked")}
-              </Text>
+            {!allowed && !device.isPending && (
+              <Text variant="prose">{t(declared ? "blocked" : "unavailable")}</Text>
             )}
             <Checkbox
               label={t("local")}
@@ -466,7 +485,11 @@ export function TaskGrant({
         : issueTaskGrant(orgId, device.id, v, target),
     invalidates: () => reads,
     onError: (e) => {
-      toast.error(e instanceof ApiClientError && e.status === 409 ? t("stale") : message(e));
+      toast.error(
+        e instanceof ApiClientError && e.status === 409 && e.code !== "outside_grant_conflict"
+          ? t("stale")
+          : message(e),
+      );
       for (const queryKey of reads) void qc.invalidateQueries({ queryKey });
     },
   });

@@ -47,7 +47,7 @@
     "details": "Choose additional access",
     "directory": "Additional writable directory (absolute path)",
     "host": "Private destination (exact host and port)",
-    "needSwitch": "Enable the server permission on the device page first.",
+    "enableOutsideDevice": "This also turns on the server switch for running commands outside the sandbox across your conversations and tasks on this device. It stays on after you leave auto mode. You can turn it off in device settings.",
     "local": "Allow agent-initiated local sessions",
     "agent": "Local agent",
     "mode": "Mode",

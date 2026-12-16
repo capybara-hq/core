@@ -670,7 +670,12 @@ export function useConversationPermission(o: {
       return r;
     },
     invalidates: () => [
-      ...(view?.deviceId ? [keys.org(orgId).deviceOwner(view.deviceId, "delegations")] : []),
+      ...(view?.deviceId
+        ? [
+            keys.org(orgId).deviceOwner(view.deviceId, "delegations"),
+            keys.org(orgId).deviceOwner(view.deviceId, "machine-consents"),
+          ]
+        : []),
       ...permissionKeysOfRoot(qc, orgId, conversationId),
       // pending asks of this log and the sub-agent waits it shows (a change supersedes both)
       ...openWaitReads(o.events ?? []).approvals.map((id) => keys.org(orgId).approval(id)),

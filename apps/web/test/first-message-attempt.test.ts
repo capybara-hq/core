@@ -18,6 +18,7 @@ import type {
   FirstMessageRequest,
   TargetFirstMessageRequest,
 } from "../src/lib/conversations";
+import type { GrantInput } from "../src/lib/query/owner";
 
 const request = (over: Partial<AgentFirstMessageRequest> = {}): AgentFirstMessageRequest => ({
   agentId: "ag1",
@@ -32,13 +33,14 @@ const conflict = () => new ApiClientError(409, "conflict", "Conflict");
 
 describe("first-message intent: what makes it the same logical request", () => {
   it("binds a retry to the reviewed grant in the original POST", () => {
-    const grant = {
+    const grant: GrantInput = {
       machineId: "m",
       epoch: "e",
       ceilingRevision: 1,
       expectedRevision: 0,
+      outsideConsent: { enabled: false, revision: 0, enable: true },
       scope: {
-        kinds: [],
+        kinds: ["outside-sandbox"],
         services: [],
         serviceScopes: {},
         hosts: [],
@@ -61,6 +63,14 @@ describe("first-message intent: what makes it the same logical request", () => {
         }),
       ),
     );
+    const reviewedAgain = request({
+      permission: {
+        profile: "approve-for-me",
+        deviceGrant: { ...grant, outsideConsent: { enabled: false, revision: 2, enable: true } },
+      },
+    });
+    expect(firstMessageIntent("o1", reviewedAgain)).not.toBe(attempt.intentKey);
+    expect(firstMessageControls("o1", reviewedAgain)).not.toBe(attempt.controlsKey);
     expect(attempt.controlsKey).not.toBe(firstMessageControls("o1", request()));
     expect(JSON.parse(retryFirstMessage(attempt).serializedBody).permission.deviceGrant).toEqual(
       grant,

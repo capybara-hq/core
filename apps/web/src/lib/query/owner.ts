@@ -50,6 +50,9 @@ export type GrantInput = {
   epoch: string;
   ceilingRevision: number;
   expectedRevision: number;
+  outsideConsent?:
+    | { enabled: false; revision: number; enable: true }
+    | { enabled: true; revision: number };
   scope: Scope;
 };
 export type TaskTarget = { taskId: string; taskUpdatedAt: string; expectedTaskRevision: number };

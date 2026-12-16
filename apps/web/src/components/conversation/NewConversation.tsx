@@ -223,13 +223,27 @@ export function useNewConversationPage(
   // The answer seeds the new conversation's cache; the sidebar's groups are read again without
   // the navigation waiting for them (they show the new conversation when they land).
   const create = useAppMutation({
-    fn: async (v: { orgId: string; serializedBody: string; sentAt: number; files: boolean }) => {
+    fn: async (v: {
+      orgId: string;
+      serializedBody: string;
+      sentAt: number;
+      files: boolean;
+      grantDeviceId: string | null;
+    }) => {
       const r = await submitFirstMessage(v.orgId, v.serializedBody);
       seedNewConversation(qc, v.orgId, r.conversation, r, v.sentAt);
       return r;
     },
     // sent files are in the person's library now (the `@` menu's recent files)
-    invalidates: (v) => (v.files ? [keys.org(v.orgId).filesAll()] : []),
+    invalidates: (v) => [
+      ...(v.files ? [keys.org(v.orgId).filesAll()] : []),
+      ...(v.grantDeviceId
+        ? [
+            keys.org(v.orgId).deviceOwner(v.grantDeviceId, "machine-consents"),
+            keys.org(v.orgId).deviceOwner(v.grantDeviceId, "delegations"),
+          ]
+        : []),
+    ],
   });
   const devicesQ = devicesQuery(orgId);
   const devicesRead = useQuery({
@@ -300,6 +314,7 @@ export function useNewConversationPage(
       const { conversation } = await create.mutateAsync({
         orgId: attempt.orgId,
         serializedBody: attempt.serializedBody,
+        grantDeviceId: attempt.hasDeviceGrant ? attempt.deviceId : null,
         files: (attempt.message.files?.length ?? 0) > 0,
         // this tab's clock at the send: the working line's backstop counts from it
         sentAt: Date.now(),
@@ -318,18 +333,13 @@ export function useNewConversationPage(
       const settled = settleFirstMessage(attempt, { error: e });
       put(settled);
       setError(errorMessage(e));
-      if (settled.conflict) {
+      if (settled.conflict || (settled.state === "rejected" && attempt.hasDeviceGrant)) {
         // the displayed scope may be stale: read it again (the refused request's own device and
         // the one on display) and ask for consent again
         permission.clearFullAccess();
         for (const id of new Set([attempt.deviceId, device.deviceId]))
           if (id != null) {
-            void qc.invalidateQueries({
-              queryKey: keys.org(attempt.orgId).permissionPreviewAll(id),
-            });
-            void qc.invalidateQueries({
-              queryKey: keys.org(attempt.orgId).deviceOwner(id, "machine-consents"),
-            });
+            void qc.invalidateQueries({ queryKey: keys.org(attempt.orgId).device(id) });
           }
       }
       if (m) {
