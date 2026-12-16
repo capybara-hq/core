@@ -223,7 +223,13 @@ export async function loadFixture(build, provider) {
   return fixture;
 }
 
-const inputs = {
+export const poolPath = "packages/kernel/src/net/pinned-client-pool.ts";
+export const inputs = {
+  pool: {
+    revision: "121a7147eb2ed6ba47e7554a3707f7f8d3db96a9",
+    baseSha256: "e80f7a40f2402f59096bd1c50d2cfd3a52f453aab72374008dcb240cefde7012",
+    sourceSha256: "86ab230dc04b2ee552739826767278325e0c2242107bc0319d70108aedb63d3c",
+  },
   core: {
     revision: "1e310cbeaff7990674bf15b445e624b96ddbdfe6",
     lockBlob: "34bcd2317f2afba405c46aa221e2bbefaa555813",
@@ -340,19 +346,27 @@ export function verifyLinks(build, g, actual) {
   return links;
 }
 
+const sourcePins = {
+  originalSha256: "f7e84cf9b4e510f8dfa5d97da85406e5ba9c0965c9471b2a6121022c5fc486e8",
+  projectedSha256: "a5817fc8b6cd59ac8f3f88ea20e2f6bbb7c42173e4a4ef16029a1b6a1b850986",
+};
+
+export function checkSourceEvidence(id, pins = sourcePins) {
+  assert.equal(id.originalSha256, pins.originalSha256, "wrong original inventory");
+  assert.equal(id.projectedSha256, pins.projectedSha256, "wrong projected inventory");
+}
+
+export function checkPool(build, digest = inputs.pool.sourceSha256) {
+  assert.equal(hashFile(canonical(build, poolPath)), digest, "wrong pool source");
+}
+
 function verifyProjection(build, id) {
   assert.deepEqual(id.inputs, inputs);
   assert.deepEqual(id.projections, expected);
   assert.equal(id.node, process.version);
   assert.equal(id.pnpm, "10.34.3");
-  assert.equal(
-    id.originalSha256,
-    "f7e84cf9b4e510f8dfa5d97da85406e5ba9c0965c9471b2a6121022c5fc486e8",
-  );
-  assert.equal(
-    id.projectedSha256,
-    "e88f5b04e357c96eb3db6deb3b1ed850753455b5ec84265296d620b8b72d75b9",
-  );
+  checkSourceEvidence(id);
+  checkPool(build);
   const compiler = id.graph.paths["core/@typescript/typescript-linux-x64@7.0.2"];
   assert.equal(id.compilerSha256, hashFile(canonical(build, `${compiler}/lib/tsc`)));
   for (const p of Object.keys(factories)) {

@@ -25,6 +25,10 @@ old=cd02665a6ef5dedfe1f914475a8978f43ef32358
 git -C core fetch --depth=1 --no-tags https://github.com/capybara-hq/core.git "$old"
 [[ $(git -C core rev-parse 'FETCH_HEAD^{commit}') == "$old" ]]
 git -C core show "$old:packages/plugin-sdk/src/config-url-fetch.ts" > historical.ts
+pool=121a7147eb2ed6ba47e7554a3707f7f8d3db96a9
+git -C core fetch --depth=1 --no-tags https://github.com/capybara-hq/core.git "$pool"
+[[ $(git -C core rev-parse 'FETCH_HEAD^{commit}') == "$pool" ]]
+git -C core cat-file blob "$pool:packages/kernel/src/net/pinned-client-pool.ts" > pool.ts
 restore() (
   cd "$1"
   shift
@@ -33,4 +37,4 @@ restore() (
 )
 restore core --filter . --filter ./packages/kernel --filter ./packages/plugin-sdk --filter ./packages/testing --filter ./packages/plugin-tools --filter ./packages/plugin-client
 restore C --filter ./plugins/ark --filter ./plugins/bailian --filter ./plugins/deepseek
-node "$script"
+node "$script" "$pool"

@@ -14,16 +14,19 @@ import test from "node:test";
 import {
   checkBinding,
   checkPackage,
+  checkPool,
+  checkSourceEvidence,
   hashFile,
   inventory,
   loadClient,
   loadFixture,
+  poolPath,
   resolutions,
   sha,
   verifyBuild,
   verifyLinks,
 } from "./identity.mjs";
-import { graph, publish, rewrite, vendorFile } from "./project.mjs";
+import { graph, publish, replacePool, rewrite, sourceEvidence, vendorFile } from "./project.mjs";
 
 function fixture(t) {
   const dir = mkdtempSync(join(tmpdir(), "projection-"));
@@ -302,4 +305,39 @@ test("wrong in-build Undici cannot be certified by refreshing inventory", (t) =>
   unlinkSync(link);
   symlinkSync("../../../vendor/1/node_modules/undici", link);
   assert.throws(() => verifyLinks(build, g, inventory(build)), /physical links/);
+});
+
+test("the common pool replacement checks both inputs before publication", () => {
+  const pins = { baseSha256: sha("base"), sourceSha256: sha("corrected") };
+  assert.equal(replacePool("base", "corrected", pins), "corrected");
+  assert.throws(() => replacePool("other", "corrected", pins), /pool base/);
+  assert.throws(() => replacePool("base", "other", pins), /pool replacement/);
+  assert.throws(() => replacePool("base", "corrected"), /pool base/);
+});
+
+test("the source inventory binds every projected file and rejects stale evidence", (t) => {
+  const build = fixture(t);
+  const original = { [poolPath]: sha("base"), other: sha("unchanged") };
+  const projected = { ...original, [poolPath]: sha("corrected") };
+  const pins = {
+    originalSha256: sha(JSON.stringify(original)),
+    projectedSha256: sha(JSON.stringify(projected)),
+  };
+  assert.deepEqual(sourceEvidence(original, projected, pins), pins);
+  assert.throws(
+    () => sourceEvidence(original, { ...projected, other: sha("extra") }, pins),
+    /projected/,
+  );
+  assert.throws(() => sourceEvidence(projected, projected, pins), /original/);
+  assert.throws(
+    () =>
+      checkSourceEvidence({
+        originalSha256: "f7e84cf9b4e510f8dfa5d97da85406e5ba9c0965c9471b2a6121022c5fc486e8",
+        projectedSha256: "e88f5b04e357c96eb3db6deb3b1ed850753455b5ec84265296d620b8b72d75b9",
+      }),
+    /projected/,
+  );
+  publish(build, poolPath, "corrected", 0o400);
+  checkPool(build, projected[poolPath]);
+  assert.throws(() => checkPool(build), /pool source/);
 });

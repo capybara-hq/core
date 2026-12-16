@@ -13,12 +13,15 @@ import { createRequire } from "node:module";
 import { dirname, join, relative, resolve } from "node:path";
 import {
   checkPackage,
+  checkSourceEvidence,
   expected,
   expectedLinks,
   factories,
+  inputs as frozenInputs,
   hashFile,
   inventory,
   json,
+  poolPath,
   sha,
 } from "./identity.mjs";
 
@@ -179,6 +182,21 @@ function materialize(build, g) {
   return paths;
 }
 
+export function replacePool(base, replacement, pins = frozenInputs.pool) {
+  assert.equal(sha(base), pins.baseSha256, "wrong pool base");
+  assert.equal(sha(replacement), pins.sourceSha256, "wrong pool replacement");
+  return replacement;
+}
+
+export function sourceEvidence(original, projected, pins) {
+  const evidence = {
+    originalSha256: sha(JSON.stringify(original)),
+    projectedSha256: sha(JSON.stringify(projected)),
+  };
+  checkSourceEvidence(evidence, pins);
+  return evidence;
+}
+
 function sources(build) {
   const original = {},
     projected = {};
@@ -209,6 +227,7 @@ function sources(build) {
         oid,
       );
       original[key] = sha(bytes);
+      if (key === poolPath) bytes = replacePool(bytes, readFileSync("pool.ts"));
       if (arm === "A") {
         for (const p of providers) {
           if (name !== `plugins/${p}/src/${p === "bailian" ? "config" : "index"}.ts`) continue;
@@ -318,6 +337,13 @@ function stage() {
     1555,
   );
   const { original, projected } = sources(build);
+  const evidence = sourceEvidence(original, projected);
+  inputs.pool = {
+    revision: process.argv[2],
+    baseSha256: original[poolPath],
+    sourceSha256: projected[poolPath],
+  };
+  assert.deepEqual(inputs, frozenInputs);
   const paths = materialize(build, g);
 
   for (const [name, rc] of Object.entries({ kernel: 192, "plugin-sdk": 134, testing: 99 })) {
@@ -350,8 +376,7 @@ function stage() {
     inputs,
     compilerSha256,
     nodeSha256: hashFile(process.execPath),
-    originalSha256: sha(JSON.stringify(original)),
-    projectedSha256: sha(JSON.stringify(projected)),
+    ...evidence,
     projections: expected,
     fixtures,
     graph: runtime,
