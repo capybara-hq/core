@@ -10,6 +10,7 @@ import { createDb } from "../../src/db/pool.js";
 import { liveDelegation } from "../../src/devices/live-delegation.js";
 import { withdrawAuthority } from "../../src/devices/withdraw-authority.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
+import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { XactLock } from "../../src/infra/database/xact-lock.js";
 import { OutboxService } from "../../src/infra/outbox/outbox.service.js";
@@ -26,6 +27,7 @@ import { OperationPayloads } from "../../src/sandbox/operation-payloads.js";
 import { SandboxOperationReconcileJob } from "../../src/sandbox/operation-reconcile.job.js";
 import { PermissionAuthorityEpochStore } from "../../src/sandbox/permission-authority-epochs.js";
 import { PermissionAuthorityLock } from "../../src/sandbox/permission-authority-lock.js";
+import type { NetworkChange } from "../../src/sandbox/permission-ceiling-writes.js";
 import { PermissionCeilingWrites } from "../../src/sandbox/permission-ceiling-writes.js";
 import { permissionScopeHash } from "../../src/sandbox/permission-facts.js";
 import { PermissionTransitions } from "../../src/sandbox/permission-transitions.js";
@@ -73,7 +75,11 @@ const invocation = (): OperationInvocation => ({
   ordinal: 0,
   deadlineMs: Date.now() + 60000,
 });
-function replica(pool: ReturnType<typeof createDb>, authoritySource?: "auto" | "once") {
+function replica(
+  pool: ReturnType<typeof createDb>,
+  authoritySource?: "auto" | "once",
+  providers?: ConstructorParameters<typeof PermissionCeilingWrites>[7],
+) {
   const log = createLogger("error"),
     host = new TransactionHost(pool, log),
     db = new KernelDb(pool, host);
@@ -127,10 +133,19 @@ function replica(pool: ReturnType<typeof createDb>, authoritySource?: "auto" | "
     ),
     lock,
     epochs,
-    ceilings: new PermissionCeilingWrites(transitions, db, host, lock, epochs, outbox, {
-      get: () => ({}) as never,
-      fieldSource: () => undefined,
-    }),
+    ceilings: new PermissionCeilingWrites(
+      transitions,
+      db,
+      host,
+      lock,
+      epochs,
+      outbox,
+      {
+        get: () => ({}) as never,
+        fieldSource: () => undefined,
+      },
+      providers,
+    ),
     intents: new SandboxOperationIntents(
       db,
       host,
@@ -151,7 +166,7 @@ beforeAll(async () => {
     insert into capybara.orgs(id,name,slug) values ('org','Org','org');
     insert into capybara.accounts(id,display_name) values ('owner','Owner');
     insert into capybara.devices(id,org_id,owner_kind,owner_account_id) values ('device','org','personal','owner');
-    insert into capybara.conversations(id,org_id,account_id,kind,external) values ('root','org','owner','external','{}');
+    insert into capybara.conversations(id,org_id,account_id,kind,external,last_seq) values ('root','org','owner','external','{}',1);
     insert into capybara.runs(id,conversation_id,execution_id,trigger_account_id,status,agent_version) values ('run','root','execution-1','owner','running',1);
     insert into capybara.conversation_events(conversation_id,org_id,run_id,type,payload,seq) values ('root','org','run','tool_call_started','{"callId":"call"}',1);
     insert into capybara.device_instances(device_id,org_id,provider,created_at,handle,status) values ('device','org','fake',to_timestamp(0.001),'{"id":"original"}','running');
@@ -164,7 +179,7 @@ afterAll(async () => {
 });
 beforeEach(async () => {
   await sql`truncate capybara.device_work_dependencies,capybara.device_work_bindings,capybara.device_provider_stop_evidence,
-    capybara.device_instance_destructions,capybara.device_private_hosts,capybara.background_tasks,capybara.sandbox_operation_payload_chunks,capybara.sandbox_operation_intents,capybara.permission_authority_epochs,capybara.outbox; update capybara.device_instances set handle='{"id":"original"}', created_at=to_timestamp(0.001);update capybara.runs set execution_id='execution-1',status='running'`.execute(
+    capybara.device_instance_destructions,capybara.device_private_hosts,capybara.background_tasks,capybara.sandbox_operation_payload_chunks,capybara.sandbox_operation_intents,capybara.permission_authority_epochs,capybara.outbox; update capybara.device_instances set status='running',instance_limits=null,handle='{"id":"original"}', created_at=to_timestamp(0.001);update capybara.runs set execution_id='execution-1',status='running'`.execute(
     required(pools[0]),
   );
 });
@@ -192,16 +207,12 @@ it("publishes config by CAS and rejects stale replicas and stale publication ord
     .selectAll()
     .executeTakeFirstOrThrow();
   expect(active).toHaveProperty("projection", {
-    version: 3,
-    outsideSandbox: { kind: "deployment-setting" },
-    network: { default: { kind: "deployment-setting" }, ceiling: { kind: "deployment-setting" } },
-    egress: config.sandbox.limits.egress,
-    orgHosts: config.sandbox.limits.orgHosts,
-    allowHosts: [...new Set(config.sandbox.limits.allowHosts)].sort(),
+    version: 4,
+    network: { mode: { kind: "deployment-setting" }, hosts: { kind: "deployment-setting" } },
   });
   expect(JSON.stringify(active)).not.toContain(config.masterKey);
   const next = structuredClone(config);
-  next.devices.outsideSandbox = "off";
+  next.devices.allowedProfiles = ["request-approval"];
   const ready = barrier(),
     release = barrier(),
     attempt = barrier();
@@ -232,7 +243,7 @@ it("publishes config by CAS and rejects stale replicas and stale publication ord
   await p2.publish(config, next);
   await expect(p2.assertCurrent()).rejects.toThrow("has not applied");
   const stale = structuredClone(config);
-  stale.devices.outsideSandbox = "allowed";
+  stale.devices.allowedProfiles = ["request-approval", "approve-for-me"];
   await expect(p2.publish(config, stale)).rejects.toThrow("changed on another replica");
   const row = await a()
     .db.selectFrom("permission_authority_epochs")
@@ -405,7 +416,7 @@ it("an ambiguous paused background result leaves a stop owed", async () => {
   });
 });
 
-it("revocation kills tagged background work across replicas, reowing a lost receipt after replacement", async () => {
+async function backgroundDispatch() {
   const i = invocation(),
     id = operationIdFor(i),
     now = Date.now();
@@ -445,6 +456,10 @@ it("revocation kills tagged background work across replicas, reowing a lost rece
     "holder",
     signal,
   );
+  return { row, i, id, now };
+}
+it("revocation kills tagged background work across replicas, reowing a lost receipt after replacement", async () => {
+  const { row, i, id, now } = await backgroundDispatch();
   await a().intents.acknowledgeBackground(row, new Date(now).toISOString());
   const foreground = await begin(a(), start, { ...i, ordinal: 1 });
   await sql`insert into capybara.device_private_hosts(id,org_id,device_id,host,granted_by) values ('00000000-0000-4000-8000-000000000001','org','device','private.test','owner')`.execute(
@@ -762,3 +777,400 @@ it.each([
     }
   },
 );
+
+const listed = (...hosts: string[]) => ({ mode: "allowlist" as const, hosts });
+const mixed = {
+  before: listed("*.example.org"),
+  after: listed("api.example.org", "new.example.com"),
+};
+const publishNetwork = (r: ReturnType<typeof replica>, change: NetworkChange) => {
+  const run = () =>
+    r.host.run(async () => {
+      await r.ceilings.lock(
+        change.orgId ? { orgId: change.orgId } : {},
+        change.orgId ? "org" : "platform",
+      );
+      await r.ceilings.publishNetworkLocked(change);
+    });
+  return change.orgId
+    ? withOrgScope(change.orgId, run)
+    : asPlatform("test platform network publication", run);
+};
+const changeFor = (policy: typeof mixed): NetworkChange => ({
+  profiles: ["request-approval"],
+  conversion: false,
+  policies: new Map([["org", policy]]),
+});
+const networkJobs = () =>
+  a()
+    .db.selectFrom("outbox")
+    .select(["job_id", "data"])
+    .where("job_name", "in", [
+      "sandbox-network-apply",
+      "service-network",
+      "sandbox-operation-revoke",
+    ])
+    .orderBy("job_id")
+    .execute();
+const revisions = () =>
+  a()
+    .db.selectFrom("permission_authority_epochs")
+    .select(["id", "kind", "revision", "full_revision"])
+    .orderBy("id")
+    .execute();
+const setCloudRules = async () =>
+  sql`update capybara.sandbox_operation_intents set rules='{"writeRoots":"instance","privateHosts":[],"publicNetwork":{"allowlist":["lost.example.org"]}}'`.execute(
+    required(pools[0]),
+  );
+it.each([false, true])(
+  "network writer revokes exact background work and rejects a late start (ack=%s)",
+  async (ack) => {
+    const { row, now, id } = await backgroundDispatch();
+    if (ack) await a().intents.acknowledgeBackground(row, new Date(now).toISOString());
+    await setCloudRules();
+    await publishNetwork(b(), {
+      ...changeFor({ before: mixed.before, after: listed() }),
+      orgId: "org",
+    });
+    await a().intents.acknowledgeBackground(row, new Date(now).toISOString());
+    expect(await a().intents.read(id)).toMatchObject({
+      tag: row.tag,
+      state: "revoked",
+      outcome_unknown: true,
+    });
+    expect(await a().tasks.byOperation(id)).toMatchObject({ launchState: "cancel-pending" });
+    expect(await networkJobs()).toContainEqual({
+      job_id: `sandbox-operation-revoke-${id}`,
+      data: { operationId: id, orgId: "org" },
+    });
+    expect(await revisions()).toContainEqual({
+      kind: "org",
+      id: "org",
+      revision: 1,
+      full_revision: 0,
+    });
+  },
+);
+it.each(["admitted", "dispatching", "started-or-unknown"] as const)(
+  "network writer revokes %s without a service lease",
+  async (state) => {
+    const { row } = await begin(a());
+    await setCloudRules();
+    await sql`update capybara.sandbox_operation_intents set state=${state}`.execute(
+      required(pools[0]),
+    );
+    await publishNetwork(b(), changeFor(mixed));
+    expect(await a().intents.read(row.operation_id)).toMatchObject({
+      state: "revoked",
+      outcome_unknown: state !== "admitted",
+    });
+    expect(await revisions()).toContainEqual({
+      id: "device",
+      kind: "device",
+      revision: 0,
+      full_revision: 1,
+    });
+    expect(await networkJobs()).toContainEqual({
+      job_id: "sandbox-network-apply-platform-1-device",
+      data: { level: "platform", epoch: 1, deviceId: "device", orgId: "org" },
+    });
+  },
+);
+it("network writer preserves equivalent coverage and existing retry debt", async () => {
+  const { row } = await begin(a());
+  await setCloudRules();
+  const before = listed("*.example.org"),
+    after = listed("*.example.org", "api.example.org");
+  await publishNetwork(b(), changeFor({ before, after }));
+  await publishNetwork(b(), changeFor({ before: after, after: before }));
+  expect(await networkJobs()).toEqual([]);
+  expect((await a().intents.read(row.operation_id)).state).not.toBe("revoked");
+  expect(await revisions()).toContainEqual({
+    id: "platform",
+    kind: "platform",
+    revision: 2,
+    full_revision: 0,
+  });
+  await publishNetwork(b(), changeFor(mixed));
+  const owed = await networkJobs();
+  await publishNetwork(b(), changeFor({ before: mixed.after, after: mixed.after }));
+  expect(await networkJobs()).toEqual(owed);
+});
+it("network writer refuses a foreign org map before changing epochs", async () => {
+  const before = await revisions();
+  await expect(
+    publishNetwork(b(), {
+      ...changeFor(mixed),
+      orgId: "org",
+      policies: new Map([["another", mixed]]),
+    }),
+  ).rejects.toThrow("only its own network");
+  expect(await revisions()).toEqual(before);
+});
+it("network writer rolls back epochs, roots, revocations, service generations, audit and jobs across orgs", async () => {
+  const pool = required(pools[0]);
+  const { row } = await begin(a());
+  await setCloudRules();
+  await sql`
+ insert into capybara.orgs(id,name,slug) values ('other','Other','other');
+ insert into capybara.devices(id,org_id,owner_kind,owner_account_id,provider) values
+ ('other-device','other','personal','owner','fake'),('owned','org','personal','owner','personal');
+ insert into capybara.device_instances(device_id,org_id,provider,handle,status) values
+ ('other-device','other','fake','{"id":"x"}','running'),('owned','org','personal','{"id":"y"}','running');
+ insert into capybara.conversations(id,org_id,device_id,account_id,kind,external,permission_profile,permission_consent) values
+ ('r1','org','device','owner','external','{}','full-access','{}'),
+ ('r2','other','other-device','owner','external','{}','full-access','{}'),
+ ('r3','org','owned','owner','external','{}','full-access','{"owner":true}');
+ insert into capybara.device_service_networks(org_id,device_id,account_id,machine_id,epoch,service,revision,generation,pending,expires_at,provenance,scopes)
+ select org_id,id,'owner','machine','epoch','browser.browser',1,gen_random_uuid(),true,now()+interval '1 minute','test','[]' from capybara.devices where id in ('device','owned','other-device')
+ `.execute(pool);
+  const writer = replica(required(pools[1]), undefined, {
+    forDevice: (provider) =>
+      provider === "personal"
+        ? {
+            plugin: provider,
+            version: "1",
+            impl: { declarations: { owner: true } } as DeviceProvider,
+          }
+        : undefined,
+  });
+  const services = () =>
+    a()
+      .db.selectFrom("device_service_networks")
+      .select(["device_id", "generation"])
+      .orderBy("device_id")
+      .execute();
+  const roots = () =>
+    a()
+      .db.selectFrom("conversations")
+      .select(["id", "permission_profile", "permission_revision"])
+      .where("id", "in", ["r1", "r2", "r3"])
+      .orderBy("id")
+      .execute();
+  const audits = () =>
+    a()
+      .db.selectFrom("audit_events")
+      .select("id")
+      .where("action", "=", "device.network_published")
+      .orderBy("id")
+      .execute();
+  const change = {
+    ...changeFor(mixed),
+    policies: new Map([
+      ["org", mixed],
+      ["other", { before: listed(), after: listed() }],
+    ]),
+  };
+  const snapshot = async () => [
+    await revisions(),
+    await services(),
+    await roots(),
+    await networkJobs(),
+    await audits(),
+  ];
+  const auditCount = (await audits()).length;
+  const before = await snapshot(),
+    prior = await services(),
+    initial = await roots();
+  const add = writer.outbox.add.bind(writer.outbox);
+  const fail = vi.spyOn(writer.outbox, "add").mockImplementation(async (job) => {
+    if (job.name === "sandbox-network-apply") throw Error("rollback network");
+    return add(job);
+  });
+  try {
+    await expect(publishNetwork(writer, change)).rejects.toThrow("rollback network");
+    expect(await snapshot()).toEqual(before);
+    expect((await a().intents.read(row.operation_id)).state).not.toBe("revoked");
+    fail.mockRestore();
+    await publishNetwork(writer, change);
+    expect(await audits()).toHaveLength(auditCount + 1);
+    const updated = await services();
+    expect(updated[0]).not.toEqual(prior[0]);
+    expect(updated.slice(1)).toEqual(prior.slice(1));
+    expect((await roots()).slice(1)).toEqual(initial.slice(1));
+    expect((await roots())[0]).toMatchObject({
+      permission_profile: "request-approval",
+      permission_revision: 1,
+    });
+    expect(
+      (await networkJobs()).filter((j) => j.job_id.startsWith("sandbox-network-apply")),
+    ).toHaveLength(1);
+    expect((await revisions()).filter((r) => r.full_revision)).toEqual([
+      { kind: "device", id: "device", revision: 0, full_revision: 1 },
+    ]);
+  } finally {
+    fail.mockRestore();
+    await sql`delete from capybara.device_service_networks;delete from capybara.conversations where id in ('r1','r2','r3');delete from capybara.devices where id in ('other-device','owned');delete from capybara.orgs where id='other'`.execute(
+      pool,
+    );
+  }
+});
+
+import {
+  permissionConfigFingerprint,
+  permissionConfigProjection,
+} from "../../src/sandbox/permission-config-publication.js";
+import { SandboxService } from "../../src/sandbox/sandbox.service.js";
+
+const job = { level: "platform" as const, epoch: 1, deviceId: "device", orgId: "org" };
+async function deliveryScene() {
+  const pool = required(pools[0]);
+  const config = KernelConfigSchema.parse({
+    db: { url: "postgres://unused/test" },
+    redis: { url: "redis://unused" },
+    masterKey: Buffer.alloc(32, 1).toString("base64"),
+  });
+  const logger = createLogger("error");
+  const svc = new KernelConfigService({ config, env: {} }, logger);
+  await sql`update capybara.devices set provider='fake' where id='device';
+ update capybara.device_instances set instance_limits=null,status='running' where device_id='device';
+ insert into capybara.deployment_settings(key,value) values ('devicesNetwork','{"mode":"allowlist","hosts":["api.example.org"]}') on conflict(key) do update set value=excluded.value`.execute(
+    pool,
+  );
+  await sql`insert into capybara.permission_config_publication(id,projection,fingerprint) values('platform',${JSON.stringify(permissionConfigProjection(config))}::jsonb,${permissionConfigFingerprint(config)}) on conflict(id) do update set projection=excluded.projection,fingerprint=excluded.fingerprint`.execute(
+    pool,
+  );
+  await publishNetwork(
+    a(),
+    changeFor({ before: listed("*.example.org"), after: listed("api.example.org") }),
+  );
+  const stat = vi.fn(async () => {}),
+    suspend = vi.fn(async () => {}),
+    create = vi.fn(),
+    resume = vi.fn(),
+    destroy = vi.fn();
+  const declarations = { owner: false, egressAllowlist: true };
+  const entry = {
+    plugin: "fake",
+    version: "1",
+    impl: { declarations, stat, suspend, create, resume, destroy } as unknown as DeviceProvider,
+  };
+  const build = (r: ReturnType<typeof replica>) =>
+    new SandboxService(
+      r.db,
+      {} as never,
+      {
+        acquireExclusive: async () => ({
+          signal: new AbortController().signal,
+          renew: async () => true,
+          release: async () => {},
+        }),
+      } as never,
+      { forDevice: () => entry, all: () => [entry] },
+      { isOnInOrg: async () => true },
+      svc,
+      logger,
+      {} as never,
+      r.intents,
+      {} as never,
+      {} as never,
+      {} as never,
+      undefined,
+      new PermissionConfigPublication(r.db, r.host, svc, r.ceilings),
+      r.lock,
+      r.epochs,
+    );
+  const run = () => withOrgScope("org", () => build(b()).reconcileNetwork(job));
+  const state = () =>
+    a()
+      .db.selectFrom("device_instances")
+      .select(["status", "generation", "instance_limits"])
+      .where("device_id", "=", "device")
+      .executeTakeFirstOrThrow();
+  return { stat, suspend, create, resume, destroy, declarations, run, state };
+}
+it("network delivery retries a stale completion on current rules and replays without waking", async () => {
+  const { stat, run, state, create, resume } = await deliveryScene();
+  const entered = barrier(),
+    release = barrier();
+  stat.mockImplementationOnce(async () => {
+    entered.resolve();
+    await release.promise;
+  });
+  const pending = run();
+  await Promise.race([entered.promise, pending]);
+  try {
+    await a().host.run(async () => {
+      await a().ceilings.lock({}, "platform");
+      await a()
+        .db.updateTable("deployment_settings")
+        .set({ value: JSON.stringify({ mode: "allowlist", hosts: [] }) })
+        .where("key", "=", "devicesNetwork")
+        .execute();
+      await a().ceilings.publishNetworkLocked(
+        changeFor({ before: listed("api.example.org"), after: listed() }),
+      );
+    });
+  } finally {
+    release.resolve();
+  }
+  await expect(pending).rejects.toThrow();
+  expect((await state()).instance_limits).toHaveProperty("pending");
+  await run();
+  const done = await state();
+  expect(done.instance_limits).toMatchObject({ network: { kind: "allowlist", hosts: [] } });
+  expect(done.instance_limits).not.toHaveProperty("pending");
+  await run();
+  expect(await state()).toEqual(done);
+  expect(stat).toHaveBeenCalledTimes(2);
+  expect(create).not.toHaveBeenCalled();
+  expect(resume).not.toHaveBeenCalled();
+});
+it("network delivery keeps unsupported targets pending until suspension succeeds", async () => {
+  const { run, suspend, state, declarations, destroy, stat } = await deliveryScene();
+  declarations.egressAllowlist = false;
+  suspend.mockRejectedValueOnce(Error("unconfirmed suspension"));
+  await expect(run()).rejects.toThrow("unconfirmed suspension");
+  expect(await state()).toMatchObject({
+    status: "running",
+    instance_limits: { pending: { network: { kind: "allowlist" } } },
+  });
+  await run();
+  expect((await state()).status).toBe("suspended");
+  expect(suspend).toHaveBeenCalledTimes(2);
+  expect(stat).not.toHaveBeenCalled();
+  expect(destroy).not.toHaveBeenCalled();
+});
+it("network delivery rejects stale publication and quarantines lost narrowing replies", async () => {
+  const { run, stat, suspend, state, declarations } = await deliveryScene();
+  declarations.owner = true;
+  const prior = await state();
+  await run();
+  expect(await state()).toEqual(prior);
+  declarations.owner = false;
+  const pool = required(pools[0]);
+  await sql`update capybara.permission_config_publication set fingerprint=repeat('a',64)`.execute(
+    pool,
+  );
+  await expect(run()).rejects.toThrow();
+  expect(stat).not.toHaveBeenCalled();
+  const fresh = await deliveryScene();
+  fresh.stat.mockRejectedValueOnce(Error("lost acknowledgement"));
+  await expect(fresh.run()).rejects.toThrow("lost acknowledgement");
+  expect(await fresh.state()).toMatchObject({
+    status: "suspended",
+    instance_limits: { pending: { network: { kind: "allowlist" } } },
+  });
+  expect(suspend).not.toHaveBeenCalled();
+  expect(fresh.suspend).toHaveBeenCalledOnce();
+});
+it("network writer converts without a loaded provider while preserving owner evidence", async () => {
+  const { row } = await begin(a());
+  const cloud = await begin(a(), start, { ...invocation(), ordinal: 1 });
+  await sql`update capybara.sandbox_operation_intents set rules='{"writeRoots":"instance","privateHosts":[],"publicNetwork":{"allowlist":[]}}' where operation_id=${cloud.row.operation_id}`.execute(
+    required(pools[0]),
+  );
+  const change = { ...changeFor({ before: listed(), after: listed() }), conversion: true };
+  await expect(publishNetwork(b(), { ...change, policies: new Map() })).rejects.toThrow(
+    "Incomplete",
+  );
+  await publishNetwork(b(), change);
+  expect((await a().intents.read(row.operation_id)).state).not.toBe("revoked");
+  expect((await a().intents.read(cloud.row.operation_id)).state).toBe("revoked");
+  expect((await revisions()).filter((r) => r.full_revision)).toContainEqual({
+    kind: "device",
+    id: "device",
+    revision: 0,
+    full_revision: 1,
+  });
+});

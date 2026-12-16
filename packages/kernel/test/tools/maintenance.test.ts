@@ -224,6 +224,8 @@ describe("MaintenanceProcessor (the one consumer)", () => {
         },
       },
       {
+        reconcileNetwork: async (data) =>
+          void calls.push(["sandbox-network-apply", data, currentScope()]),
         destroyDevice: async (id) => void calls.push(["sandbox", id]),
         resetFileSystem: async (id) => void calls.push(["reset", id]),
         revokeDeadHolder: async (id, token) =>
@@ -386,6 +388,7 @@ describe("MaintenanceProcessor (the one consumer)", () => {
     const target = { orgId: seed.orgId, deviceId: "d1" };
     const scopedJobs = [
       ["device-host-intent", { orgId: seed.orgId, intentId: "i1" }],
+      ["sandbox-network-apply", { ...target, level: "platform", epoch: 3 }],
       ["service-network", { ...target, generation: "g1" }],
       ["service-access-minute", { ...target, minute: 60000 }],
       ["service-network-prune", target],

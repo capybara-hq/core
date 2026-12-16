@@ -12,6 +12,7 @@ import {
 } from "@capybara-hq/plugin-sdk";
 import { asPlatform } from "../infra/database/org-scope.js";
 import { runOutsideTransaction } from "../infra/database/transaction-host.js";
+import { orgDeviceSandboxOf, readDeviceSandboxSettingsView } from "./device-sandbox-settings.js";
 import type { PreparationPurpose, SandboxPreparation } from "./held-operations.js";
 import { createHeldOperations, type HeldProvider, type SandboxBrowse } from "./held-operations.js";
 import { SandboxOperationAuthority } from "./operation-authority.js";
@@ -22,7 +23,12 @@ import {
   SandboxOperationIntents,
 } from "./operation-intents.js";
 import { killTag } from "./operation-revoke.js";
+import { PermissionAuthorityEpochStore } from "./permission-authority-epochs.js";
+import { PermissionAuthorityLock } from "./permission-authority-lock.js";
+import { PermissionConfigPublication } from "./permission-config-publication.js";
 import { PermissionInstanceWrites } from "./permission-instance-writes.js";
+import { resolvePublicNetwork } from "./public-network.js";
+import type { NetworkApplyJob } from "./service-network-jobs.js";
 
 export type { HeldProvider } from "./held-operations.js";
 
@@ -726,6 +732,10 @@ export class SandboxService {
     @Optional()
     @Inject(DialInRelay)
     private readonly relay?: Pick<DialInRelay, "connection">,
+    @Inject(PermissionConfigPublication) private readonly publication?: PermissionConfigPublication,
+    @Inject(PermissionAuthorityLock) private readonly networkLock?: PermissionAuthorityLock,
+    @Inject(PermissionAuthorityEpochStore)
+    private readonly networkEpochs?: PermissionAuthorityEpochStore,
   ) {}
 
   /** Poll interval while waiting for a lease (the leases' own). */
@@ -1514,6 +1524,115 @@ export class SandboxService {
     }
   }
 
+  /** The job carries an identity, never a policy. A replay after a later publication
+   * repairs the latest boundary, including a lost acknowledgement of an earlier stat. */
+  async reconcileNetwork(job: NetworkApplyJob): Promise<void> {
+    const { orgId, deviceId } = job;
+    if (
+      !orgId ||
+      !deviceId ||
+      !["platform", "org"].includes(job.level) ||
+      !Number.isSafeInteger(job.epoch) ||
+      job.epoch < 1
+    )
+      throw new Error("Invalid network application job");
+    const live = await this.db
+      .selectFrom("devices")
+      .select("provider")
+      .where("org_id", "=", orgId)
+      .where("id", "=", deviceId)
+      .where("deleted_at", "is", null)
+      .executeTakeFirst();
+    if (!live) return;
+    const row = await this.readRow(job);
+    if (
+      !row ||
+      row.status === "destroyed" ||
+      row.status === "none" ||
+      (row.status === "suspended" && !readInstanceLimits(row.instance_limits).pending)
+    )
+      return;
+    const p = this.providers.forDevice(live.provider);
+    if (!p) throw deviceUnavailable(live.provider);
+    if (p.impl.declarations.owner) return;
+    await this.applyLimitsIfRunning(
+      { deviceId, orgId },
+      AbortSignal.timeout(this.config.get().sandbox.lockWaitSeconds * 1000),
+      false,
+      job,
+    );
+  }
+
+  /** Both reads run in short authority transactions. Provider I/O is between them.
+   * Commit the acknowledgement only while the observed epochs and lease still agree. */
+  private async networkSnapshot(
+    job: NetworkApplyJob,
+    p: DeviceProviderEntry,
+    complete?: { revision: string; lease: SandboxLease; fence: Fence },
+  ) {
+    const { publication, networkLock, networkEpochs } = this;
+    if (!publication || !networkLock || !networkEpochs)
+      throw new Error("Missing network authority");
+    const subject = { orgId: job.orgId, deviceId: job.deviceId };
+    return publication.txHost.run(
+      async () => {
+        await networkLock.acquire(subject, { kind: "admit" });
+        await publication.assertCurrent();
+        const vector = await networkEpochs.readLocked(subject);
+        if ((vector[job.level] ?? 0) < job.epoch)
+          throw new Error("Network job precedes its publication");
+
+        const current = this.providers.forDevice(p.plugin);
+        if (
+          !current ||
+          current.version !== p.version ||
+          current.impl.declarations.owner ||
+          current.impl.declarations.egressAllowlist !== p.impl.declarations.egressAllowlist
+        )
+          throw deviceUnavailable(p.plugin);
+        const org = await this.db
+          .selectFrom("orgs")
+          .select("settings")
+          .where("id", "=", job.orgId)
+          .executeTakeFirstOrThrow();
+        const platform = await readDeviceSandboxSettingsView(this.db.db, this.config, this.log);
+        const network = resolvePublicNetwork(
+          platform.network,
+          orgDeviceSandboxOf(org.settings).deviceNetwork,
+        );
+        const revision = JSON.stringify([vector, network]);
+        const want = await this.deviceLimits(subject, {
+          policy: {
+            mode: "sandbox",
+            allowedMode: "sandbox",
+            network: {
+              kind: network.mode === "open" ? "open-public" : "allowlist",
+              hosts: [...network.hosts],
+            },
+          },
+        });
+        if (complete) {
+          const { lease, fence } = complete;
+          if (revision !== complete.revision || lease.signal.aborted)
+            throw new SandboxLockLostError(job.deviceId, "generation");
+          const result = await this.db
+            .updateTable("device_instances")
+            .set({ generation: fence.gen + 1, instance_limits: publishedLimits(want, fence) })
+            .where("org_id", "=", job.orgId)
+            .where("device_id", "=", job.deviceId)
+            .where("status", "=", "running")
+            .where("provider", "=", p.plugin)
+            .where("generation", "=", fence.gen)
+            .executeTakeFirstOrThrow();
+          if (result.numUpdatedRows !== 1n)
+            throw new SandboxLockLostError(job.deviceId, "generation");
+        }
+        return { revision, want };
+      },
+      { propagation: "requires_new" },
+    );
+  }
+
   /**
    * Refresh the running instance under an exclusive lease. A service or viewer may never
    * create, wake or replace it. A suspended row with pending rules could still be running
@@ -1528,17 +1647,34 @@ export class SandboxService {
     use: Pick<SandboxUseContext, "deviceId" | "orgId">,
     signal: AbortSignal,
     narrowingOnly = false,
+    job?: NetworkApplyJob,
   ): Promise<"applied" | "unchanged" | "not_running"> {
-    const p = await this.require(use.deviceId, use.orgId);
+    const p = job
+      ? await this.loadedFor(use.deviceId)
+      : await this.require(use.deviceId, use.orgId);
+    if (job && p.impl.declarations.owner) return "not_running";
     const env = use.deviceId;
     // a first look without a lease: nothing to apply leaves the device and its viewers alone
     const before = await this.readRow(use);
+    const checkRow = (row: Row | undefined) => {
+      if (!job || !row) return;
+      if (
+        row.status === "creating" ||
+        ((row.status === "running" ||
+          (row.status === "suspended" && readInstanceLimits(row.instance_limits).pending)) &&
+          !this.usable(row, p, null) &&
+          !uncertainResume(row, p))
+      )
+        throw new Error("Unconfirmed network instance state");
+    };
+    checkRow(before);
     if (!this.usable(before, p, null) && !uncertainResume(before, p)) return "not_running";
     const needsApply = (row: Row, want: DeviceLimits) =>
       unsupportedNetwork(p, want) ||
       (this.mustApply(row, want) && (!narrowingOnly || narrowing(row, want)));
-    if (!uncertainResume(before, p) && !needsApply(before, await this.deviceLimits(use)))
-      return "unchanged";
+    const desired = async () =>
+      job ? (await this.networkSnapshot(job, p)).want : await this.deviceLimits(use);
+    if (!uncertainResume(before, p) && !needsApply(before, await desired())) return "unchanged";
     const lease = await this.leases.acquireExclusive(
       env,
       signal,
@@ -1560,19 +1696,40 @@ export class SandboxService {
       if (!live) return "not_running";
       // read again under the lease: another holder may have applied, suspended or replaced it
       const row = await this.readRow(use);
+      checkRow(row);
       if (!this.usable(row, p, null) && !uncertainResume(row, p)) return "not_running";
       const fence = { gen: row.generation };
       // every acquisition first does a fenced increment, so a holder whose lease ended unnoticed
       // fails its next write; the provider calls below carry this holder's token
       await this.fenced(lease, env, fence, {});
-      const want = await this.deviceLimits(use);
+      const snapshot = job ? await this.networkSnapshot(job, p) : undefined;
+      const want = snapshot?.want ?? (await this.deviceLimits(use));
+      if (job && unsupportedNetwork(p, want)) {
+        await this.markPending(row, lease, fence, want);
+        await this.quarantine(row, p, lease, fence, row.handle, true);
+        return "not_running";
+      }
       if (uncertainResume(row, p)) {
         await this.quarantine(row, p, lease, fence, row.handle);
         baselineRules(p.impl.declarations, want.network);
         return "not_running";
       }
       if (!needsApply(row, want)) return "unchanged";
-      await this.applyLimits(null, p, lease, row, row.handle, fence, sig, want);
+      await this.applyLimits(
+        null,
+        p,
+        lease,
+        row,
+        row.handle,
+        fence,
+        sig,
+        want,
+        job && snapshot
+          ? async () => {
+              await this.networkSnapshot(job, p, { revision: snapshot.revision, lease, fence });
+            }
+          : undefined,
+      );
       return "applied";
     } finally {
       await lease.release();
@@ -3513,6 +3670,7 @@ export class SandboxService {
     held: SandboxLease,
     fence: Fence,
     handle: SandboxHandle,
+    suspensionRequired = false,
   ) {
     const id = row.device_id;
     // A caller abort must not abort the stop. After lease loss reacquire and check the
@@ -3537,6 +3695,7 @@ export class SandboxService {
         await p.impl.suspend(forDispatch(handle, fence.gen), opSignal(lease));
       } catch (error) {
         if (
+          suspensionRequired ||
           p.impl.declarations.owner ||
           servesDialIn(p) ||
           !row.fs_handle ||
@@ -3574,6 +3733,7 @@ export class SandboxService {
     fence: Fence,
     signal: AbortSignal,
     want: DeviceLimits,
+    confirm?: () => Promise<void>,
   ): Promise<Instance | null> {
     const id = row.device_id;
     await this.markPending(row, held, fence, want);
@@ -3595,7 +3755,8 @@ export class SandboxService {
       await this.destroyForReplacement(id, p, held, row, handle, fence, signal);
       return this.createSettled(ctx, p, held, row, fence, signal, want);
     }
-    await this.fenced(held, id, fence, { instance_limits: publishedLimits(want, fence) });
+    if (confirm) await confirm();
+    else await this.fenced(held, id, fence, { instance_limits: publishedLimits(want, fence) });
     return null;
   }
 
