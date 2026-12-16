@@ -618,3 +618,37 @@ it("distinguishes upstream proof from an observed absence without assigning the 
   expect(a.items[0]).toMatchObject({ joined: false, upstreamFailure: true, useful: false });
   expect(a.items[1]).toMatchObject({ joined: false, upstreamFailure: false, useful: false });
 });
+
+it.each(["failed", "skipped", "completed"] as const)(
+  "keeps %s settlement evidence separate from an abort on a shared execution",
+  (settlement) => {
+    for (const complete of [true, false]) {
+      const f = fixture();
+      f.context.effectsComplete = complete;
+      const e = required(f.effects[0]);
+      e.settlement = settlement;
+      if (settlement === "skipped") e.skipReason = "busy";
+      required(e.consumer).executionId = "e02";
+      required(e.answers[0]).executionId = "e02";
+      if (settlement === "completed") required(e.consumer).outcome = "aborted";
+      const a = f.check();
+      expect(a.unassigned).toEqual([
+        { index: 0, reason: "conflicting-identity" },
+        { index: 1, reason: "conflicting-identity" },
+      ]);
+      expect(a.items[0]).toMatchObject({
+        joined: false,
+        consumed: false,
+        incorrectAnswer: false,
+        upstreamFailure: settlement !== "completed",
+        useful: settlement === "completed" ? null : false,
+      });
+      expect(a.items[1]).toMatchObject({ joined: false, upstreamFailure: false, useful: null });
+      expect(a.counts.skipped).toEqual(settlement === "skipped" ? { busy: 1 } : {});
+      e.taskRunLink.taskRunId = "stale";
+      const stale = f.check();
+      expect(stale.items[0]).toMatchObject({ upstreamFailure: false, useful: null });
+      expect(stale.counts.skipped).toEqual({});
+    }
+  },
+);

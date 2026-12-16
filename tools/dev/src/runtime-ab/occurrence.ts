@@ -264,9 +264,7 @@ function assessItem(
   const incorrectAnswer = records.some(({ effect }) =>
     effect.answers.some((a) => a.text !== p.expectedAnswer),
   );
-  const upstreamFailure =
-    partialFailure ||
-    records.some(({ effect }) => settlementFailed(effect) || consumerFailed(p, effect));
+  const upstreamFailure = partialFailure || records.some(({ effect }) => consumerFailed(p, effect));
   const failed =
     upstreamFailure ||
     incorrectAnswer ||
@@ -313,6 +311,7 @@ export function assessOccurrence(
   const candidates: Assigned[] = [];
   const rejectedAnswers: Assigned[] = [];
   const upstreamFailures = new Set<string>();
+  const skipped = new Map<string, number>();
   effects.forEach((effect, index) => {
     const p = plan.find((p) => p.id === effect.id);
     const reason =
@@ -321,17 +320,22 @@ export function assessOccurrence(
         : p
           ? rejection(p, effect, scans, covered)
           : "unknown-id";
+    // Settlement depends on the committed task run and owner. A later
+    // consumer or answer conflict cannot invalidate that binding.
+    if (!reason || reason === "consumer-mismatch" || reason === "answer-mismatch") {
+      if (settlementFailed(effect)) upstreamFailures.add(effect.id);
+      if (effect.settlement === "skipped") {
+        const skipReason = effect.skipReason ?? "unknown";
+        skipped.set(skipReason, (skipped.get(skipReason) ?? 0) + 1);
+      }
+    }
     if (!reason) {
       candidates.push({ index, effect });
       return;
     }
     unassigned.push({ index, reason });
     rejected.push(effect);
-    // These rejections occur after the committed task run and owner join.
-    if (reason === "consumer-mismatch" || reason === "answer-mismatch") {
-      if (settlementFailed(effect)) upstreamFailures.add(effect.id);
-      if (reason === "answer-mismatch") rejectedAnswers.push({ index, effect });
-    }
+    if (reason === "answer-mismatch") rejectedAnswers.push({ index, effect });
   });
   // An invalid answer cannot erase an independently bound abort. Check
   // partial rows for collisions without letting them discredit clean rows.
@@ -361,12 +365,6 @@ export function assessOccurrence(
     ),
   );
   const linked = assigned.map((r) => r.effect);
-  const skipped = new Map<string, number>();
-  for (const e of linked) {
-    if (e.settlement !== "skipped") continue;
-    const reason = e.skipReason ?? "unknown";
-    skipped.set(reason, (skipped.get(reason) ?? 0) + 1);
-  }
   const counts = {
     skipped: Object.fromEntries(skipped),
     pending: linked.filter((e) => e.settlement === "pending").length,
