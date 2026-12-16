@@ -5881,10 +5881,6 @@
         "title": "Allowed permission profiles",
         "description": "Set the profiles organizations can make available to their members."
       },
-      "projectReach": {
-        "title": "Project reach ceiling",
-        "description": "Set the maximum project reach organizations can allow on devices."
-      },
       "title": "Deployment settings",
       "save": "Save",
       "saved": "Deployment settings saved",
@@ -8869,12 +8865,6 @@
     "profiles": "Permission profiles",
     "profileHelp": "Choose the profiles members can select. Request approval is always available.",
     "inherit": "Follow the platform",
-    "reach": "Device project reach",
-    "workspace": "Workspace",
-    "paths": "Approved paths",
-    "machine": "Entire machine",
-    "reachHelp": "An organization can narrow the platform ceiling.",
-    "effectiveReach": "Effective: {reach}. Platform ceiling: {platform}.",
     "network": "Device and network settings",
     "git": "Unattended Git push denials",
     "gitHelp": "Enter one owner/repository per line. Use * to deny pushes to all repositories.",

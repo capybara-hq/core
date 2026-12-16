@@ -29,7 +29,6 @@ import { ApiClientError } from "../../../../lib/api";
 import {
   type OrgSecurityPatch,
   type OrgToolPolicy,
-  type ProjectReach,
   type SecurityTool,
   updateOrgSecurity,
 } from "../../../../lib/org-security";
@@ -43,7 +42,6 @@ import { useWorkspace } from "../../../../lib/query/workspace";
 import NotFound from "../../not-found";
 
 const POLICIES = ["allow", "ask", "deny"] as const;
-const REACH = ["workspace", "paths", "machine"] as const;
 
 /**
  * `/settings/security` (org admins): the org's security ceilings and its tool policies, the tools
@@ -100,7 +98,6 @@ function SecuritySettings({ orgId, initial }: { orgId: string; initial: PagedUrl
           sections: [
             { title: t("tools"), description: t("toolHelp"), items: [{ lines: 1 }, { lines: 1 }] },
             { title: t("profiles"), description: t("profileHelp"), fields: 1 },
-            { title: t("reach"), description: t("reachHelp"), fields: 1 },
           ],
         }}
       />
@@ -112,8 +109,6 @@ function SecuritySettings({ orgId, initial }: { orgId: string; initial: PagedUrl
   const stale = draft !== undefined && draft.expectedRevision !== data.revision;
   const activeProfiles =
     draft?.allowedProfiles === undefined ? data.allowedProfiles.configured : draft.allowedProfiles;
-  const currentReach =
-    draft?.projectReach === undefined ? data.projectReach.configured : draft.projectReach;
   const desiredTargets = new Set(
     (gitText ?? data.gitPushDenials.join("\n"))
       .split("\n")
@@ -140,10 +135,7 @@ function SecuritySettings({ orgId, initial }: { orgId: string; initial: PagedUrl
         target.split("/").some((segment) => segment === "." || segment === "..")),
   );
   const edits =
-    (draft?.tools?.length ?? 0) +
-    gitPush.length +
-    Number(draft?.allowedProfiles !== undefined) +
-    Number(draft?.projectReach !== undefined);
+    (draft?.tools?.length ?? 0) + gitPush.length + Number(draft?.allowedProfiles !== undefined);
   const busy = update.isPending;
   const loadCurrent = async () => {
     discard();
@@ -308,34 +300,6 @@ function SecuritySettings({ orgId, initial }: { orgId: string; initial: PagedUrl
           >
             {t("inherit")}
           </Button>
-        </Stack>
-      </FormSection>
-      <FormSection id="org-security-reach" title={t("reach")} description={t("reachHelp")}>
-        <Stack gap={8}>
-          <Field
-            label={t("reach")}
-            help={t("effectiveReach", {
-              reach: t(data.projectReach.effective),
-              platform: t(data.projectReach.platform),
-            })}
-          >
-            <Select
-              disabled={busy || stale}
-              value={currentReach ?? "inherit"}
-              options={[
-                { value: "inherit", label: t("inherit") },
-                ...REACH.filter(
-                  (reach) => REACH.indexOf(reach) <= REACH.indexOf(data.projectReach.platform),
-                ).map((reach) => ({ value: reach, label: t(reach) })),
-              ]}
-              onChange={({ target: { value } }) =>
-                change((previous) => ({
-                  ...previous,
-                  projectReach: value === "inherit" ? null : (value as ProjectReach),
-                }))
-              }
-            />
-          </Field>
           <TextLink href="/settings/sandbox">{t("network")}</TextLink>
         </Stack>
       </FormSection>

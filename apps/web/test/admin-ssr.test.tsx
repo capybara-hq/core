@@ -642,9 +642,9 @@ describe("first paint comes from the hydrated cache (no browser read)", () => {
   it("/admin/settings: the loading sections mirror the settings controls", async () => {
     const { release } = await renderHeld("/admin/settings", "GET /api/v1/admin/settings");
     await expectLoading("FormPage", en.admin.settings.orgCreation.anyone);
-    // three policies, the project reach setting, the device network and
+    // three policies, the device network and
     // the appearance theme cards, then the plugin UI code switch row
-    expect(document.querySelectorAll('[data-part="loading-radios"]')).toHaveLength(6);
+    expect(document.querySelectorAll('[data-part="loading-radios"]')).toHaveLength(5);
     // The prompt suggestion switch, compaction section (a switch and four numbers),
     // prompt cache switch and the sharing section (a
     // switch, a number and a list)
@@ -654,7 +654,7 @@ describe("first paint comes from the hydrated cache (no browser read)", () => {
     expect(
       screen.getByRole("heading", { name: en.admin.settings.loginMethodsMoved.title }),
     ).toBeTruthy();
-    expect(document.querySelectorAll(".cb-form-section")).toHaveLength(16);
+    expect(document.querySelectorAll(".cb-form-section")).toHaveLength(15);
     await release();
   });
 

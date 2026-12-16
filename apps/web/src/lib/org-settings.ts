@@ -2,7 +2,7 @@ import { apiFetch } from "./api";
 import type { AutomationsSettings } from "./automations";
 import type { CompactionSettings, CompactionSettingsPatch } from "./compaction";
 import type { BudgetUsage, EffectiveBudget, OrgBudgets } from "./model-budgets";
-import type { DeviceProjectReach, PermissionProfile } from "./permissions";
+import type { PermissionProfile } from "./permissions";
 import type { OrgRetention } from "./retention";
 import type { UiArrangementEntry } from "./ui";
 
@@ -51,7 +51,6 @@ export interface OrgSettings {
   deviceDefaultProvider?: string;
   platformTool: "on" | "read-only" | "off";
   allowedProfiles?: PermissionProfile[];
-  projectReach?: DeviceProjectReach;
   /** The org's default time zone (IANA) for senders without one of their own; absent = UTC. */
   timeZone?: string;
   /**
@@ -110,7 +109,6 @@ export interface OrgSettingsDeployment {
   retention: OrgRetention;
   memberRunConcurrency?: number;
   allowedProfiles?: { value: PermissionProfile[]; source: DeviceSandboxSource };
-  projectReach?: { ceiling: DeviceProjectReach; source: { ceiling: DeviceSandboxSource } };
   deviceNetwork: DevicesNetworkView;
   /**
    * The platform's effective attribution defaults for agent-created commits and pull requests
@@ -166,7 +164,6 @@ export type OrgSettingsPatch = Partial<
     | "modelBudgets"
     | "memberRunConcurrency"
     | "allowedProfiles"
-    | "projectReach"
     | "deviceNetwork"
     | "deviceDefaultProvider"
     | "timeZone"

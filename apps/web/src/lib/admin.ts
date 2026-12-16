@@ -6,7 +6,7 @@ import type { CompactionSettings, CompactionSettingsPatch } from "./compaction";
 import type { PlatformBudgets } from "./model-budgets";
 import type { DeviceNetworkMode, DeviceSandboxSource, DevicesNetworkView } from "./org-settings";
 import { type NoFilters, type Page, type PagedArgs, pageQueryOf } from "./paged-url";
-import type { DeviceProjectReach, PermissionProfile } from "./permissions";
+import type { PermissionProfile } from "./permissions";
 import { DEFAULT_PLATFORM_NAME } from "./platform-icons";
 import type { PlatformRetention } from "./retention";
 import type { UiArrangementEntry } from "./ui";
@@ -393,7 +393,6 @@ export interface DeploymentSettings {
   /** Public access for devices without an owner, with independent field locks. */
   devicesNetwork?: DevicesNetworkView;
   devicesAllowedProfiles?: { value: PermissionProfile[]; source: DeviceSandboxSource };
-  devicesProjectReach?: { ceiling: DeviceProjectReach; source: { ceiling: DeviceSandboxSource } };
   /**
    * The device provider that makes a person's default device (kernel `DevicesDefaultProviderView`;
    * null: none) with where it comes from.
@@ -530,7 +529,6 @@ export type DeploymentSettingsPatch = Partial<
     | "clientExtensions"
     | "devicesNetwork"
     | "devicesAllowedProfiles"
-    | "devicesProjectReach"
     | "devicesDefaultProvider"
     | "attribution"
     | "compaction"
@@ -558,7 +556,6 @@ export type DeploymentSettingsPatch = Partial<
   attribution?: AttributionPatch;
   devicesNetwork?: DevicesNetworkPatch;
   devicesAllowedProfiles?: { value: PermissionProfile[] | null };
-  devicesProjectReach?: { ceiling: DeviceProjectReach | null };
   /** The platform's default device provider: `provider` replaced, null clears it (none). */
   devicesDefaultProvider?: DevicesDefaultProviderPatch;
   /** Each given field replaces the stored one; fields left out keep their value. */

@@ -23,7 +23,6 @@ export const ORG_SETTINGS: OrgSettingsResponse = {
       value: ["request-approval", "approve-for-me", "full-access"],
       source: "default",
     },
-    projectReach: { ceiling: "machine", source: { ceiling: "default" } },
     deviceNetwork: {
       mode: "allowlist",
       hosts: [],

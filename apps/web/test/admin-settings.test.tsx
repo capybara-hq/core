@@ -263,8 +263,8 @@ describe("Public access for devices without an owner", () => {
   });
 });
 
-describe("Permission profile and reach ceilings on /admin/settings", () => {
-  it("saves the allowed profile subset and device reach together", async () => {
+describe("Permission profile limits on /admin/settings", () => {
+  it("saves only the allowed profile subset without an administrative reach control", async () => {
     const profiles = ["request-approval", "approve-for-me", "full-access"];
     const answer = {
       ...SETTINGS,
@@ -278,7 +278,7 @@ describe("Permission profile and reach ceilings on /admin/settings", () => {
     });
     await renderRouteWithCache("/admin/settings", lastStubRoutes());
     const allowedSection = await sectionOf(en.admin.settings.allowedProfiles.title);
-    const projectReachSection = await sectionOf(en.admin.settings.projectReach.title);
+    expect(document.getElementById("project-reach")).toBeNull();
     const required = within(allowedSection).getByRole("switch", {
       name: en.chat.permission.profile.requestApproval,
     });
@@ -289,11 +289,9 @@ describe("Permission profile and reach ceilings on /admin/settings", () => {
         name: en.chat.permission.profile.fullAccess,
       }),
     );
-    await user.click(radioIn(projectReachSection, en.orgSecurity.workspace));
     await user.click(screen.getByRole("button", { name: en.admin.settings.save }));
-    expect(bodyOf(calls.find((c) => c.method === "PUT"))).toMatchObject({
+    expect(bodyOf(calls.find((c) => c.method === "PUT"))).toEqual({
       devicesAllowedProfiles: { value: ["request-approval", "approve-for-me"] },
-      devicesProjectReach: { ceiling: "workspace" },
     });
   });
 });

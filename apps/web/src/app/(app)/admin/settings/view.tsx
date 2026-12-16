@@ -78,7 +78,7 @@ import {
   parseHostList,
   lockedSource as startupLocked,
 } from "../../../../lib/org-settings";
-import type { DeviceProjectReach, PermissionProfile } from "../../../../lib/permissions";
+import type { PermissionProfile } from "../../../../lib/permissions";
 import { useProductName } from "../../../../lib/product-name";
 import {
   adminExtensionsQuery,
@@ -216,12 +216,6 @@ function AdminSettingsRead() {
           }}
         />
         <FormSection
-          id="project-reach"
-          title={t("projectReach.title")}
-          description={t("projectReach.description")}
-          loading={{ fields: [{ control: "radio-cards", options: 3 }, { control: "text" }] }}
-        />
-        <FormSection
           id="device-network"
           title={t("deviceNetwork.title")}
           description={t("deviceNetwork.description")}
@@ -319,11 +313,7 @@ function AdminSettings({
       // the kill switch: open pages drop (or pick up) client code at their next shell read
       if (patch.clientExtensions !== undefined) await invalidateClientSets(qc);
       // the platform's device sandbox settings bound every org's and device's sandbox
-      if (
-        patch.devicesNetwork !== undefined ||
-        patch.devicesAllowedProfiles !== undefined ||
-        patch.devicesProjectReach !== undefined
-      )
+      if (patch.devicesNetwork !== undefined || patch.devicesAllowedProfiles !== undefined)
         await invalidateDeviceModes(qc);
       // Organizations and their member budgets inherit the platform's policy and pricing currency.
       if (
@@ -351,7 +341,6 @@ function AdminSettings({
   const [attributionDraft, setAttributionDraft] = useState<AttributionDraft>({});
   const [networkDraft, setNetworkDraft] = useState<NetworkDraft>({});
   const [profilesDraft, setProfilesDraft] = useState<PermissionProfile[]>();
-  const [reachDraft, setReachDraft] = useState<DeviceProjectReach>();
   const [compactionDraft, setCompactionDraft] = useState<CompactionSettingsPatch>({});
   const [promptCacheDraft, setPromptCacheDraft] = useState<boolean | undefined>(undefined);
   const [suggestionsDraft, setSuggestionsDraft] = useState<"on" | "off" | undefined>(undefined);
@@ -410,14 +399,6 @@ function AdminSettings({
     PERMISSION_PROFILES.some((p) => profilesDraft.includes(p) !== allowed.value.includes(p))
   )
     patch.devicesAllowedProfiles = { value: profilesDraft };
-  const reach = saved.devicesProjectReach;
-  if (
-    reach !== undefined &&
-    !startupLocked(reach.source.ceiling) &&
-    reachDraft !== undefined &&
-    reachDraft !== reach.ceiling
-  )
-    patch.devicesProjectReach = { ceiling: reachDraft };
   const savedCompaction = saved.compaction ?? COMPACTION_DEFAULTS;
   const compaction: CompactionSettings = { ...savedCompaction, ...compactionDraft };
   const compactionPatch = compactionChange(savedCompaction, compaction);
@@ -459,7 +440,6 @@ function AdminSettings({
 
       setNetworkDraft({});
       setProfilesDraft(undefined);
-      setReachDraft(undefined);
       setCompactionDraft({});
       setPromptCacheDraft(undefined);
       setSuggestionsDraft(undefined);
@@ -516,7 +496,6 @@ function AdminSettings({
 
             setNetworkDraft({});
             setProfilesDraft(undefined);
-            setReachDraft(undefined);
             setCompactionDraft({});
             setPromptCacheDraft(undefined);
             setSuggestionsDraft(undefined);
@@ -618,13 +597,6 @@ function AdminSettings({
           value={profiles}
           source={allowed.source}
           onChange={setProfilesDraft}
-        />
-      )}
-      {reach !== undefined && (
-        <ProjectReachSection
-          value={reachDraft ?? reach.ceiling}
-          source={reach.source.ceiling}
-          onChange={setReachDraft}
         />
       )}
       {saved.devicesNetwork !== undefined && network !== null && (
@@ -1015,44 +987,6 @@ function AllowedProfilesSection({
         <Text variant="small" tone="muted">
           {locked
             ? `${tf("readonly", { source })} · devices.allowedProfiles`
-            : fallback("source", { source: fallback(`sources.${source}`) })}
-        </Text>
-      </Stack>
-    </FormSection>
-  );
-}
-
-function ProjectReachSection({
-  value,
-  source,
-  onChange,
-}: {
-  value: DeviceProjectReach;
-  source: NonNullable<DeploymentSettings["devicesProjectReach"]>["source"]["ceiling"];
-  onChange(value: DeviceProjectReach): void;
-}) {
-  const t = useTranslations("admin.settings.projectReach");
-  const tr = useTranslations("orgSecurity");
-  const tf = useTranslations("configForm");
-  const fallback = useTranslations("admin.settings.deviceNetwork");
-  const locked = startupLocked(source);
-  return (
-    <FormSection id="project-reach" title={t("title")} description={t("description")}>
-      <Stack gap={8}>
-        <RadioGroup
-          label={t("title")}
-          variant="card"
-          value={value}
-          disabled={locked}
-          onChange={(next) => onChange(next as DeviceProjectReach)}
-          options={(["machine", "paths", "workspace"] as const).map((reach) => ({
-            value: reach,
-            label: tr(reach),
-          }))}
-        />
-        <Text variant="small" tone="muted">
-          {locked
-            ? `${tf("readonly", { source })} · devices.projectReach.ceiling`
             : fallback("source", { source: fallback(`sources.${source}`) })}
         </Text>
       </Stack>

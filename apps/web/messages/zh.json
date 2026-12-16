@@ -5869,10 +5869,6 @@
         "title": "允许的权限配置",
         "description": "设置组织可向成员开放的权限配置。"
       },
-      "projectReach": {
-        "title": "设备项目范围上限",
-        "description": "设置组织可为设备开放的最大项目范围。"
-      },
       "title": "部署设置",
       "save": "保存",
       "saved": "部署设置已保存",
@@ -8857,12 +8853,6 @@
     "profiles": "权限配置",
     "profileHelp": "选择成员可以使用的权限配置。请求批准始终可用。",
     "inherit": "跟随平台",
-    "reach": "设备项目范围",
-    "workspace": "工作区",
-    "paths": "已批准的路径",
-    "machine": "整台设备",
-    "reachHelp": "组织可以收紧平台上限。",
-    "effectiveReach": "生效范围：{reach}。平台上限：{platform}。",
     "network": "设备与网络设置",
     "git": "禁止无人值守 Git 推送",
     "gitHelp": "每行输入一个所有者/仓库。使用 * 禁止推送到所有仓库。",
