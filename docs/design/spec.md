@@ -3316,8 +3316,8 @@ non-owner views. See §6.16.28 for the dialog.
 - Opening the authorized map may fetch the tree. Neither the button nor task events alone
   trigger tree reads. Preserve existing authorized agent prefetch.
 - **Open**: activating it (click, Enter, Space) opens the agent map at its root level (`#agents`;
-  `aria-haspopup="dialog"`); the map keeps its keyboard and Esc behaviour, and focus returns to the
-  chip when it closes. The sub-agent group's "智能体图" / "Agent map" link (§6.16.15) stays.
+  `aria-haspopup="dialog"`); the map keeps its keyboard and Esc behaviour, and direct dismissal restores
+  the chip when it opened the map. At either level, task selection focuses the destination sheet when present. The sub-agent group's "智能体图" / "Agent map" link (§6.16.15) stays.
 
 <!-- states: agents-chip -->
 States: `default`, `running`, `waiting`, `hover`, `narrow`, `compact-mixed`, `empty`, `tasks`, `mixed`
