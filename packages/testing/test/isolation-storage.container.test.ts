@@ -1,6 +1,6 @@
 import childProcess, { type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
-import { cp, lstat, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import fs, { cp, lstat, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { request } from "node:http";
 import { createServer } from "node:https";
 import { syncBuiltinESMExports } from "node:module";
@@ -16,7 +16,7 @@ import {
 } from "@capybara-hq/kernel";
 import { bootstrapFileName, SDK_VERSION } from "@capybara-hq/plugin-sdk";
 import pg from "pg";
-import { getContainerRuntimeClient } from "testcontainers";
+import { getContainerRuntimeClient, StartedNetwork } from "testcontainers";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import {
   assertIsolatedSection,
@@ -28,7 +28,8 @@ import {
 } from "../../kernel/src/extensions/isolated/s3-transport.js";
 import { safeFetch, testResolutionOf } from "../../kernel/src/net/safe-fetch.js";
 import { selfSigned } from "../../kernel/test/net/self-signed.js";
-import { startTestS3, type TestS3 } from "../src/containers.js";
+import * as containers from "../src/containers.js";
+import { startTestS3, type TestContainer, type TestS3 } from "../src/containers.js";
 import * as replicas from "../src/dual-replica.js";
 import { fakeExtensionDir } from "../src/fixtures.js";
 import {
@@ -700,9 +701,29 @@ async function absent(dir: string) {
   await expect(lstat(dir)).rejects.toMatchObject({ code: "ENOENT" });
 }
 
+// Only the initial startup reply is authoritative. Never retain IPC error text or the
+// child output appended to a parent-side launch error.
+function startupFailure(reason: unknown) {
+  const line = typeof reason === "string" ? (reason.split("\n", 1)[0] ?? "") : "";
+  const { name, version } = suppliedIdentity;
+  return {
+    missing:
+      line.includes(`Bootstrap plugin ${name} ${version}: no file`) &&
+      line.includes("a workspace entry cannot be downloaded"),
+    probe: line.includes(`Required object storage ${name} is unavailable`),
+  };
+}
+
+interface ChildObservation {
+  child: ChildProcess;
+  exited: boolean;
+  ready: boolean;
+  first?: "ready" | ReturnType<typeof startupFailure>;
+}
+
 // startReplica only returns a runner on success. Subscribe at spawn, before its first IPC send.
 function observeChildren(defer: Cleanup) {
-  const children = new Map<number, { child: ChildProcess; exited: boolean; ready: boolean }>();
+  const children = new Map<number, ChildObservation>();
   let spawned = 0;
   let index: number | undefined;
   const launch = replicas.startReplica;
@@ -717,13 +738,18 @@ function observeChildren(defer: Cleanup) {
         const child: ChildProcess = Reflect.apply(target, receiver, args);
         if (index === undefined) return child;
         spawned++;
-        const record = { child, exited: false, ready: false };
+        const record: ChildObservation = { child, exited: false, ready: false };
         children.set(index, record);
         child.once("exit", () => {
           record.exited = true;
         });
-        child.on("message", (message: { type: string }) => {
-          if (message.type === "ready") record.ready = true;
+        child.on("message", (message: { type: string; error?: unknown }) => {
+          if (message.type === "ready") {
+            record.first ??= "ready";
+            record.ready = true;
+          } else if (message.type === "failed") {
+            record.first ??= startupFailure(message.error);
+          }
         });
         return child;
       },
@@ -749,9 +775,10 @@ function observeChildren(defer: Cleanup) {
       );
     console.info(
       "Supplied store exits",
-      [...children].map(([replica, { child, exited, ready }]) => ({
+      [...children].map(([replica, { child, exited, ready, first }]) => ({
         replica,
         pid: child.pid,
+        first,
         exited,
         ready,
       })),
@@ -957,6 +984,75 @@ async function checkPair(
   expect(wire.data()).toHaveLength(0);
 }
 
+// Both nested stack stop loops swallow rejected releases. Observe the owned handles
+// before those loops run, independently of the subsequent disappearance checks.
+async function stopObservedStack(stack: IsolationStack, postgres: TestContainer | undefined) {
+  const networks = stack.proxy.getNetworkNames();
+  const socket = stack.isolation.postgresSocket;
+  const socketDir = socket && dirname(socket);
+  const failures: unknown[] = [];
+  const seen = new Set<string>();
+  async function release<T>(resource: string, stop: () => Promise<T>): Promise<T> {
+    seen.add(resource);
+    try {
+      return await stop();
+    } catch (error) {
+      failures.push(new Error(`Failed to release ${resource}`, { cause: error }));
+      throw error;
+    }
+  }
+
+  const restore: (() => void)[] = [];
+  try {
+    for (const [label, container] of [
+      ["guard", stack.guard],
+      ["proxy", stack.proxy],
+      ["postgres", postgres],
+    ] as const) {
+      if (!container) continue;
+      const handle: { stop(): Promise<unknown> } = container;
+      const stop = handle.stop.bind(handle);
+      const spy = vi.spyOn(handle, "stop").mockImplementation(() => release(label, stop));
+      restore.push(() => spy.mockRestore());
+    }
+    const stopNetwork = StartedNetwork.prototype.stop;
+    const network = vi.spyOn(StartedNetwork.prototype, "stop").mockImplementation(function (
+      this: StartedNetwork,
+    ) {
+      const name = this.getName();
+      return networks.includes(name)
+        ? release(name, () => stopNetwork.call(this))
+        : stopNetwork.call(this);
+    });
+    restore.push(() => network.mockRestore());
+    const remove = fs.rm;
+    const directory = vi
+      .spyOn(fs, "rm")
+      .mockImplementation((target, options) =>
+        target === socketDir
+          ? release("socket directory", () => remove(target, options))
+          : remove(target, options),
+      );
+    restore.push(() => directory.mockRestore());
+    syncBuiltinESMExports();
+  } catch (error) {
+    failures.push(error);
+  }
+  // An instrumentation failure must never prevent the stack from being stopped.
+  try {
+    await stack.stop();
+  } catch (error) {
+    failures.push(error);
+  } finally {
+    for (const undo of restore.reverse()) undo();
+    syncBuiltinESMExports();
+  }
+  for (const resource of ["guard", "proxy", "postgres", "socket directory", ...networks]) {
+    if (!seen.has(resource)) failures.push(new Error(`Unobserved release of ${resource}`));
+  }
+  if (failures.length) throw new AggregateError(failures, "Isolation stack teardown failed");
+}
+
 async function exerciseSupplied(scenario: Scenario, defer: Cleanup) {
   if (!probe.ok) throw new Error(probe.reason);
   const work = await mkdtemp(join(tmpdir(), "supplied-store-"));
@@ -964,16 +1060,30 @@ async function exerciseSupplied(scenario: Scenario, defer: Cleanup) {
   defer(() => rm(work, { recursive: true, force: true }));
   const archive = await packSupplied(work);
   const consumer = await packPluginArchive(fakeExtensionDir("fake-storage-user"), work);
-  const stack = await startIsolationStack({
-    engineSocket: probe.profile.engineSocket,
-    stateDir: probe.profile.stateDirectory,
-    image: probe.profile.image,
-  });
+  const allocate = containers.startPostgresContainer;
+  const databases = new Map<string, TestContainer>();
+  const capture = vi
+    .spyOn(containers, "startPostgresContainer")
+    .mockImplementation(async (options) => {
+      const database = await allocate(options);
+      if (options?.socketDir) databases.set(options.socketDir, database);
+      return database;
+    });
+  let stack: IsolationStack;
+  try {
+    stack = await startIsolationStack({
+      engineSocket: probe.profile.engineSocket,
+      stateDir: probe.profile.stateDirectory,
+      image: probe.profile.image,
+    });
+  } finally {
+    capture.mockRestore();
+  }
   const owned = [stack.guard.getId(), stack.proxy.getId()];
   const socket = stack.isolation.postgresSocket;
   if (socket) defer(() => absent(dirname(socket)));
   defer(() => containersGone(owned, stack.proxy.getNetworkNames()));
-  defer(() => stack.stop());
+  defer(() => stopObservedStack(stack, socket ? databases.get(dirname(socket)) : undefined));
   if (!stack.postgresAdminUrl || !stack.isolation.postgresSocket)
     throw new Error("Missing stack database");
   owned.push(await serviceId(stack.postgresAdminUrl));
@@ -1019,45 +1129,41 @@ async function exerciseSupplied(scenario: Scenario, defer: Cleanup) {
   try {
     pair = await startIsolatedDualReplica(input);
   } catch (error) {
-    const message = error instanceof Error ? error.message : "";
-    const index = /^replica failed to start \(index ([01])\):/.exec(message)?.[1];
+    const header = error instanceof Error ? (error.message.split("\n", 1)[0] ?? "") : "";
+    const parent = /^replica failed to start \(index ([01])\): (.*)$/.exec(header);
+    if (!parent) {
+      if (!children.size) throw error;
+      throw new Error("Replica startup failed without an indexed failure response");
+    }
+    const index = Number(parent[1]);
+    const failed = children.get(index);
+    if (scenario !== "missing" && scenario !== "probe") {
+      throw new Error(`Unexpected supplied store startup failure at replica ${index}`);
+    }
+    const expected = { missing: scenario === "missing", probe: scenario === "probe" };
+    expect(startupFailure(parent[2])).toEqual(expected);
+    expect(failed?.first).toEqual(expected);
+    expect(failed?.ready).toBe(false);
     if (scenario === "missing") {
-      expect(index).toBeDefined();
-      expect(
-        message.includes(`Bootstrap plugin ${archive.pin.name} ${archive.pin.version}: no file`) &&
-          message.includes("a workspace entry cannot be downloaded"),
-      ).toBe(true);
       expect(wire.events).toHaveLength(0);
-    } else if (scenario === "probe") {
-      expect(index).toBe("1");
-      expect(message.includes(`Required object storage ${archive.pin.name} is unavailable`)).toBe(
-        true,
-      );
-      expect(children.get(0)?.ready).toBe(true);
-      expect(children.get(1)?.ready).toBe(false);
+    } else {
+      expect(index).toBe(1);
+      expect(children.get(0)?.first).toBe("ready");
       expect(wire.lists("A", 200)).toBeGreaterThan(0);
       expect(wire.lists("B", 503)).toBeGreaterThan(0);
       expect(wire.lists("A", 503) + wire.lists("B", 200)).toBe(0);
-    } else {
-      if (index === undefined) throw error;
-      const reason = message.includes("startup timed out")
-        ? "timeout"
-        : message.includes("Required object storage")
-          ? "storage unavailable"
-          : message.includes("bootstrap")
-            ? "bootstrap"
-            : "child failure";
-      throw new Error(`Unexpected supplied store startup failure at replica ${index} (${reason})`);
     }
-    expect(message.includes("startup timed out")).toBe(false);
     console.info("Supplied store startup refusal", { scenario, index, generation: generation() });
     return;
   }
   defer(() => pair.stop());
   if (scenario === "missing" || scenario === "probe")
     throw new Error("Unexpected successful startup");
-  for (const replica of pair.replicas)
-    expect(children.get(replica.index)?.child.pid).toBe(replica.pid);
+  for (const replica of pair.replicas) {
+    const observed = children.get(replica.index);
+    expect(observed?.child.pid).toBe(replica.pid);
+    expect(observed?.first).toBe("ready");
+  }
   await checkPair(pair, archive, generation(), wire);
   if (scenario === "reacquire") return;
   const [a, b] = pair.replicas;
@@ -1073,7 +1179,7 @@ async function exerciseSupplied(scenario: Scenario, defer: Cleanup) {
   };
   expect(wire.data()).toEqual([put]);
   const read = b.storage("read");
-  if (scenario === "reject") await expect(read).rejects.toThrow();
+  if (scenario === "reject") await expect(read).rejects.toThrow("storage.unavailable");
   else expect((await read) === slice.toString()).toBe(true);
   expect(wire.data()).toEqual([
     put,
