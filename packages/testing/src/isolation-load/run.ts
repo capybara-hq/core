@@ -19,6 +19,7 @@ import {
 import { describeServices } from "./host.js";
 import {
   callbackCoverage,
+  type MetricPoint,
   observedServingClasses,
   type PoolCut,
   reduceModelPool,
@@ -409,7 +410,7 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
         // One cumulative read at each transition. The middle read closes steady
         // and opens burst, so even a start between periodic ticks is counted once.
         const expected = modelPoolWindows && arm.replicas.map(({ index }) => index);
-        const boundaries: PoolCut[] = [];
+        const boundaries: Array<PoolCut & { points: MetricPoint[] }> = [];
         const onPhase = async (phase: Phase | null) => {
           if (phase === "steady-a" && options.scale) {
             await options.scale.sync(`steady-${kind}`);
