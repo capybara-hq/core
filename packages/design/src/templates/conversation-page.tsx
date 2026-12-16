@@ -95,6 +95,8 @@ export type ConversationPageProps = {
   };
   /** The thread; it follows the bottom while the reader is at the bottom. */
   thread?: ReactNode;
+  /** Plain display text and the conversation-scoped data-prompt-key of its original row. */
+  latestPrompt?: { key: string; text: string };
   /**
    * The thread's top edge while its history loads in pages (`ThreadHistory`, §5.4 "Thread
    * scrolling"): above the thread, absent when the whole history is shown without paging.
@@ -216,10 +218,106 @@ function useInlineFocus(
   }, [root, shown]);
 }
 
+// The focus-visible outline and its offset are each 2px (base.css, spec §2.5).
+const FOCUS_CLEARANCE = 4;
+
+function PromptPreview({
+  unseen,
+  prompt,
+  scroll,
+}: {
+  unseen: boolean;
+  prompt: NonNullable<ConversationPageProps["latestPrompt"]>;
+  scroll: { current: HTMLDivElement | null };
+}) {
+  const box = useRef<HTMLDivElement>(null);
+  const [visible, setVisible] = useState(false);
+  useLayoutEffect(() => {
+    const el = scroll.current;
+    const preview = box.current;
+    const row = el?.querySelector("[data-prompt-key]");
+    const center = el?.parentElement;
+    if (!el || !center || !preview || !row || row.getAttribute("data-prompt-key") !== prompt.key)
+      return;
+    // Latest floats above the composer without changing the composer's dimensions.
+    const latest = unseen ? el.nextElementSibling?.querySelector(".cb-conv-latest") : null;
+    let disposed = false;
+    let frame: number | undefined;
+    const measure = () => {
+      if (disposed) return;
+      const view = el.getBoundingClientRect();
+      const source = row.getBoundingClientRect();
+      const strip = preview.getBoundingClientRect();
+      const composer = el.nextElementSibling?.getBoundingClientRect();
+      const end =
+        composer && composer.height > 0 ? Math.min(view.bottom, composer.top) : view.bottom;
+      const focus = document.activeElement;
+      const overlaps = (node: Element | null | undefined) => {
+        if (!node) return false;
+        const rect = node.getBoundingClientRect();
+        return (
+          rect.top < strip.bottom + FOCUS_CLEARANCE &&
+          rect.bottom > strip.top - FOCUS_CLEARANCE &&
+          rect.left < strip.right + FOCUS_CLEARANCE &&
+          rect.right > strip.left - FOCUS_CLEARANCE
+        );
+      };
+      setVisible(
+        el.contains(row) &&
+          source.height > 0 &&
+          source.width > 0 &&
+          source.bottom <= view.top &&
+          view.width > 0 &&
+          strip.width > 0 &&
+          strip.height > 0 &&
+          end - strip.top >= strip.height * 2 &&
+          !overlaps(latest) &&
+          !(center.contains(focus) && overlaps(focus)),
+      );
+    };
+    const schedule = () => {
+      if (frame === undefined)
+        frame = requestAnimationFrame(() => {
+          frame = undefined;
+          measure();
+        });
+    };
+    // A jump can skip the viewport entirely. Observe the wrapper too for history and rail growth.
+    const resize = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(measure);
+    for (const node of [el, el.firstElementChild, el.nextElementSibling, row, preview, latest])
+      if (node) resize?.observe(node);
+    const crossing =
+      typeof IntersectionObserver === "undefined"
+        ? undefined
+        : new IntersectionObserver(measure, { root: el });
+    crossing?.observe(row);
+    // Nested output scrolling can move a focused control without bubbling or resizing.
+    el.addEventListener("scroll", schedule, true);
+    center.addEventListener("focusin", measure);
+    center.addEventListener("focusout", schedule);
+    measure();
+    return () => {
+      disposed = true;
+      resize?.disconnect();
+      crossing?.disconnect();
+      el.removeEventListener("scroll", schedule, true);
+      center.removeEventListener("focusin", measure);
+      center.removeEventListener("focusout", schedule);
+      if (frame !== undefined) cancelAnimationFrame(frame);
+    };
+  }, [scroll, prompt.key, unseen]);
+  return (
+    <div ref={box} className="cb-conv-prompt" aria-hidden="true">
+      {visible ? prompt.text : null}
+    </div>
+  );
+}
+
 export function ConversationPage({
   titleBar,
   newConversation,
   thread,
+  latestPrompt,
   history,
   working,
   queue,
@@ -405,6 +503,14 @@ export function ConversationPage({
         ) : null}
         {composerNode}
       </div>
+      {latestPrompt && !loading?.thread ? (
+        <PromptPreview
+          unseen={unseen}
+          key={latestPrompt.key}
+          prompt={latestPrompt}
+          scroll={scrollEl}
+        />
+      ) : null}
     </div>
   );
 

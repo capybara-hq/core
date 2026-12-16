@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
-import type { ConversationEvent } from "../src/lib/conversations";
+import type { ConversationEvent, ToolInfo } from "../src/lib/conversations";
 import { hasBackgroundTasks } from "../src/lib/query/conversation";
+import { INPUT_VALUE_MAX_CHARS } from "../src/lib/streaming-tool-view";
 import { type BackgroundTaskLive, buildTimeline, type TimelineEntry } from "../src/lib/timeline";
 
 /**
@@ -276,4 +277,51 @@ describe("a background start whose launch is being reconciled (#790)", () => {
     expect(row?.row.status).toBe("failed");
     expect(row?.row.notice).toBeUndefined();
   });
+});
+
+it.each(["TaskOutput", "TaskStop"])(
+  "%s uses only an explicit task id with or without metadata",
+  (name) => {
+    const events = [
+      call(1, "a", name, { extra: "sentinel", task_id: "bt_zzzzzz" }),
+      call(2, "b", name, { extra: "sentinel" }),
+      call(3, "c", name, { task_id: "x".repeat(INPUT_VALUE_MAX_CHARS + 1) }),
+    ];
+    for (const info of [
+      new Map<string, ToolInfo>(),
+      new Map<string, ToolInfo>([
+        [
+          name,
+          {
+            key: name,
+            title: null,
+            kind: name === "TaskStop" ? "command" : "task",
+            keyArgs: ["task_id"],
+            source: { kind: "builtin" },
+            tool: null,
+            inputView: null,
+            sandbox: true,
+            icon: { kind: "name", name: "terminal" },
+          },
+        ],
+      ]),
+    ]) {
+      const [a, b, c] = rows(buildTimeline(events, [], info, "en"));
+      expect(a?.row.keyArg).toBe("bt_zzzzzz");
+      expect(b?.row.keyArg).toBeUndefined();
+      expect(c?.row.keyArg).toBe(`${"x".repeat(INPUT_VALUE_MAX_CHARS)}…`);
+    }
+  },
+);
+
+it("bounds a task id recovered from a matching launch without a description", () => {
+  const taskId = `bt_${"x".repeat(INPUT_VALUE_MAX_CHARS)}`;
+  const [, output] = rows(
+    build([
+      call(1, "a", "Bash", { command: "ls", run_in_background: true }),
+      result(2, "a", "Bash", `Started background task ${taskId} now`),
+      call(3, "b", "TaskOutput", { task_id: taskId }),
+    ]),
+  );
+  expect(output?.row.keyArg).toBe(`${taskId.slice(0, INPUT_VALUE_MAX_CHARS)}…`);
 });

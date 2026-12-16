@@ -1970,6 +1970,8 @@
     "templateSkill": "子智能体技能 {skill}",
     "skillReport": "报告",
     "skillWaits": "运行 {skill} 的子智能体完成后一起回复。",
+    "interjectionUncovered": "尚未计入模型请求",
+    "interjectionIncluded": "已计入模型请求",
     "interjectionPending": "待处理",
     "queuePaused": {
       "author_cannot_send": "队列已暂停：第一条消息的发送人已不能使用这个会话。",

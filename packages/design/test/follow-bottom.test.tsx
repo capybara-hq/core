@@ -14,6 +14,7 @@ import { useFollowBottom } from "../src/templates/follow-bottom";
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 const css = readFileSync(
@@ -295,7 +296,12 @@ function stubResizeObserver() {
       live.delete(this);
     }
     fire() {
-      this.cb([...this.targets].map((target) => ({ target })));
+      this.cb(
+        [...this.targets].map((target) => ({
+          target,
+          contentRect: target.getBoundingClientRect(),
+        })),
+      );
     }
   }
   vi.stubGlobal("ResizeObserver", RO);
@@ -493,21 +499,22 @@ describe("a resize is not a scroll (the keyboard opening, a sheet closing)", () 
     expect(onUnseen).toHaveBeenLastCalledWith(false);
   });
 
-  it("a role=log list inside the thread: its rows are the items, and its new rows count", async () => {
+  it.each([false, true])("observes new log rows with a nested stack: %s", async (stacked) => {
     mockPlainLayout({ h: 100 });
     mockRects();
     const fire = stubResizeObserver();
     const onUnseen = vi.fn();
     function Logged({ n }: { n: number }) {
       const ref = useFollowBottom<HTMLDivElement>(onUnseen);
+      const messages = Array.from({ length: n }, (_, i) => (
+        // biome-ignore lint/suspicious/noArrayIndexKey: static case
+        <p key={i}>m {i}</p>
+      ));
       return (
         <div ref={ref} data-testid="s">
           <div>
             <div role="log" data-testid="log">
-              {Array.from({ length: n }, (_, i) => (
-                // biome-ignore lint/suspicious/noArrayIndexKey: static case
-                <p key={i}>m {i}</p>
-              ))}
+              {stacked ? <div className="cb-stack">{messages}</div> : messages}
             </div>
           </div>
         </div>
@@ -532,7 +539,7 @@ describe("a resize is not a scroll (the keyboard opening, a sheet closing)", () 
       } as DOMRect;
     });
     fire();
-    const rows = [...r.getByTestId("log").children] as HTMLElement[];
+    const rows = r.getByTestId("log").querySelectorAll("p");
     expect(rows[0]?.style.getPropertyValue("content-visibility")).toBe("auto");
     expect((r.getByTestId("log") as HTMLElement).style.getPropertyValue("content-visibility")).toBe(
       "",
@@ -616,4 +623,221 @@ describe("ConversationPage latest button", () => {
     fireEvent.scroll(scroll);
     await vi.waitFor(() => expect(screen.queryByRole("button", { name: "Latest" })).toBeNull());
   });
+});
+
+it("pins only a fully departed prompt without moving a detached reader or covering focus", () => {
+  const resize = stubResizeObserver();
+  // Model a reversed viewport with native anchoring. jsdom has no layout or negative scroll range.
+  vi.stubGlobal("CSS", { supports: () => true });
+  render(<style>{".cb-conv-scroll { display: flex; flex-direction: column-reverse; }"}</style>);
+  const long = "very long prompt ".repeat(500);
+  let bottom = 101;
+  let height = 400;
+  let focusTop = 105;
+  vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+    if (this.hasAttribute("data-prompt-key")) return new DOMRect(0, bottom - 800, 300, 800);
+    if (this.matches(".cb-conv-scroll")) return new DOMRect(0, 100, 300, height);
+    if (this.matches(".cb-conv-composer")) return new DOMRect(0, 500, 300, 40);
+    if (this.matches("button")) return new DOMRect(0, focusTop, 50, 20);
+    return new DOMRect(0, 100, 300, 32);
+  });
+  let frame: FrameRequestCallback = () => {};
+  vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => {
+    frame = cb;
+    return 123;
+  });
+  const cancel = vi.fn();
+  vi.stubGlobal("cancelAnimationFrame", cancel);
+  const page = (key: string, text: string, loading = false, history = false) => (
+    <DesignProvider locale="en">
+      <ConversationPage
+        titleBar={titleBar}
+        latestPrompt={{ key, text }}
+        loading={{ thread: loading }}
+        thread={
+          <div role="log">
+            {history ? <div>earlier</div> : null}
+            <div data-prompt-key={key}>original</div>
+            <button type="button">action</button>
+          </div>
+        }
+        composer={<div>composer</div>}
+        right="none"
+        onCloseRight={() => {}}
+      />
+    </DesignProvider>
+  );
+  const { container, rerender, unmount } = render(page("a:e1", long));
+  const scroll = container.querySelector(".cb-conv-scroll") as HTMLElement;
+  Object.defineProperty(scroll, "scrollTop", { value: 0, writable: true });
+  scroll.scrollTop = -210;
+  const move = (y: number) => {
+    bottom = y;
+    fireEvent.scroll(scroll);
+    act(() => frame(0));
+  };
+  const pinned = () => container.querySelector(".cb-conv-prompt")?.textContent;
+  expect(pinned()).toBeFalsy();
+  move(100);
+  expect(pinned()).toBe(long);
+  const overlay = container.querySelector(".cb-conv-prompt") as HTMLElement;
+  expect(overlay.getAttribute("aria-hidden")).toBe("true");
+  expect(overlay.children).toHaveLength(0);
+  expect(scroll.contains(overlay)).toBe(false);
+  expect(decls(".cb-conv-prompt")).toMatch(/white-space:\s*nowrap/);
+  expect(decls(".cb-conv-prompt")).toMatch(/text-overflow:\s*ellipsis/);
+  bottom = 150;
+  rerender(page("a:e1", long, false, true));
+  act(() => resize());
+  expect(pinned()).toBeFalsy();
+  move(100);
+  expect(pinned()).toBe(long);
+  move(1500);
+  expect(pinned()).toBeFalsy();
+  move(0);
+  const button = screen.getByRole("button", { name: "action" });
+  act(() => button.focus());
+  expect(pinned()).toBeFalsy();
+  focusTop = 200;
+  act(() => resize());
+  expect(pinned()).toBe(long);
+  expect(document.activeElement).toBe(button);
+  height = 40;
+  act(() => resize());
+  expect(pinned()).toBeFalsy();
+  height = 400;
+  move(0);
+  expect(scroll.scrollTop).toBe(-210);
+  expect(container.querySelector('[data-part="latest"]')).toBeNull();
+  fireEvent.scroll(scroll);
+  const stale = frame;
+  bottom = 110;
+  rerender(page("b:e1", "replacement"));
+  act(() => stale(0));
+  expect(pinned()).toBeFalsy();
+  move(0);
+  expect(pinned()).toBe("replacement");
+  rerender(page("b:e2", "newest"));
+  expect(pinned()).toBe("newest");
+  expect(scroll.scrollTop).toBe(-210);
+  height = 0;
+  act(() => resize());
+  expect(pinned()).toBeFalsy();
+  fireEvent.scroll(scroll);
+  rerender(page("b:e2", "newest", true));
+  expect(pinned()).toBeFalsy();
+  expect(cancel).toHaveBeenCalledWith(123);
+  unmount();
+});
+
+it("yields to floating Latest and center-pane focus rings while detached", async () => {
+  mockPlainLayout({ h: 100 });
+  const resize = stubResizeObserver();
+  let latestTop = 94;
+  let actionTop = 190;
+  vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+    if (this.matches(".cb-conv-scroll")) return new DOMRect(0, 100, 390, 100);
+    if (this.matches(".cb-conv-prompt")) return new DOMRect(16, 100, 358, 36);
+    if (this.matches(".cb-conv-composer")) return new DOMRect(0, 200, 390, 80);
+    if (this.closest(".cb-conv-latest")) return new DOMRect(320, latestTop, 46, 46);
+    if (this.matches("button")) return new DOMRect(20, actionTop, 80, 40);
+    if (this.matches("p")) return new DOMRect(0, 210, 300, 40);
+    return new DOMRect(0, 0, 300, 50);
+  });
+  const page = (more: boolean) => (
+    <DesignProvider locale="en">
+      <ConversationPage
+        titleBar={titleBar}
+        latestPrompt={{ key: "a:e1", text: "summary" }}
+        thread={
+          <>
+            <div data-prompt-key="a:e1">original</div>
+            {more ? <p>output</p> : null}
+          </>
+        }
+        composer={<button type="button">compose</button>}
+        right="none"
+        onCloseRight={() => {}}
+      />
+    </DesignProvider>
+  );
+  const { container, rerender } = render(page(false));
+  const scroll = container.querySelector(".cb-conv-scroll") as HTMLElement;
+  const preview = () => container.querySelector(".cb-conv-prompt")?.textContent;
+  scroll.scrollTop = 50;
+  fireEvent.scroll(scroll);
+  expect(preview()).toBe("summary");
+  rerender(page(true));
+  const latest = await screen.findByRole("button", { name: "Latest" });
+  expect(preview()).toBeFalsy();
+  act(() => latest.focus());
+  latestTop = 139;
+  act(() => resize());
+  expect(preview()).toBeFalsy();
+  latestTop = 150;
+  act(() => resize());
+  expect(preview()).toBe("summary");
+  expect(document.activeElement).toBe(latest);
+  actionTop = 138;
+  const compose = screen.getByRole("button", { name: "compose" });
+  act(() => compose.focus());
+  expect(preview()).toBeFalsy();
+  expect(scroll.scrollTop).toBe(50);
+  expect(latest.isConnected).toBe(true);
+});
+
+it("clears the focus ring when only a nested output viewport scrolls", () => {
+  let frame: FrameRequestCallback | undefined;
+  vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => {
+    frame = cb;
+    return 1;
+  });
+  vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+    if (this.matches(".cb-conv-scroll")) return new DOMRect(0, 100, 300, 400);
+    if (this.matches(".cb-conv-prompt")) return new DOMRect(0, 100, 300, 32);
+    if (this.matches(".cb-conv-composer")) return new DOMRect(0, 500, 300, 40);
+    if (this.matches("button"))
+      return new DOMRect(10, 180 - (this.parentElement?.scrollTop ?? 0), 80, 24);
+    return new DOMRect(0, 0, 300, 50);
+  });
+  const { container } = render(
+    <DesignProvider locale="en">
+      <ConversationPage
+        titleBar={titleBar}
+        latestPrompt={{ key: "a:e1", text: "summary" }}
+        thread={
+          <>
+            <div data-prompt-key="a:e1">original</div>
+            <div data-testid="output">
+              <button type="button">Show gap</button>
+            </div>
+          </>
+        }
+        composer={<div>composer</div>}
+        right="none"
+        onCloseRight={() => {}}
+      />
+    </DesignProvider>,
+  );
+  const outer = container.querySelector(".cb-conv-scroll") as HTMLElement;
+  const position = outer.scrollTop;
+  const output = screen.getByTestId("output");
+  Object.defineProperty(output, "scrollTop", { value: 0, writable: true });
+  const gap = screen.getByRole("button", { name: "Show gap" });
+  const preview = () => container.querySelector(".cb-conv-prompt")?.textContent;
+  act(() => gap.focus());
+  expect(preview()).toBe("summary");
+  const scrollOutput = (top: number) => {
+    frame = undefined;
+    output.scrollTop = top;
+    expect(gap.getBoundingClientRect().top).toBe(180 - top);
+    fireEvent.scroll(output, { bubbles: false });
+    act(() => frame?.(0));
+    expect(document.activeElement).toBe(gap);
+    expect(outer.scrollTop).toBe(position);
+  };
+  scrollOutput(60);
+  expect(preview()).toBeFalsy();
+  scrollOutput(0);
+  expect(preview()).toBe("summary");
 });

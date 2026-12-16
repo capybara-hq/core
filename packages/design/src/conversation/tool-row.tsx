@@ -1,4 +1,4 @@
-import { type JSX, type ReactNode, useId, useState } from "react";
+import { type JSX, type ReactNode, type Ref, useCallback, useId, useRef, useState } from "react";
 import { formatBytes, isSafeAttachmentHref } from "../display/attachments";
 import { DetailViewport } from "../display/detail-viewport";
 import { formatDuration } from "../display/duration";
@@ -118,8 +118,12 @@ export type ToolRowData = {
   detail?: {
     input?: [string, string][];
     command?: string;
+    /** Source offset of the first character in a bounded live command. */
+    commandStart?: number;
     /** The output, or a prefix of it when `outputBytes` is larger. */
     output?: string;
+    /** An archive exists even when its size is unknown or the notice exceeds the result. */
+    partial?: boolean;
     /** Size of the whole output (the archive), when `output` may be a prefix. */
     outputBytes?: number;
     /** Size of the prefix shown; defaults to the UTF-8 size of `output`. */
@@ -392,9 +396,7 @@ export function WaitingWord({
 export function ToolFacts({ row }: { row: ToolRowData }): JSX.Element | null {
   if (row.status !== "done" || (row.kind !== "connector" && row.kind !== "tool")) return null;
   const d = row.detail;
-  if (d?.output === undefined) return null;
-  if (d.outputBytes !== undefined && d.outputBytes > (d.outputShownBytes ?? utf8(d.output)))
-    return null;
+  if (d?.output === undefined || partialOutput(d)) return null;
   const facts = resultFacts(d.output);
   return facts === null ? null : <ToolResultFacts facts={facts} />;
 }
@@ -433,14 +435,20 @@ export function isDetailLive(row: ToolRowData, streamed = false): boolean {
 }
 
 /**
- * The open state of a tool row (§6.16.9): the person's choice once they toggled it, else open while
- * its detail is live, so a row the person never toggled folds back when its call ends.
+ * A reader's saved or local choice wins over the rail default. Other rows follow live detail.
  * `streamed` remembers that the row streamed in this view.
  */
 export function useRowOpen(
   row: ToolRowData | undefined,
-  /** Open at first, as if the person had opened it. */
-  initial = false,
+  {
+    initial,
+    automatic,
+    choice,
+  }: {
+    initial?: boolean;
+    automatic?: boolean | undefined;
+    choice?: boolean | undefined;
+  },
 ): {
   open: boolean;
   /** Flips the open state as the person sees it. */
@@ -450,7 +458,7 @@ export function useRowOpen(
   const streaming = row !== undefined && isStreaming(row);
   const [streamed, setStreamed] = useState(streaming);
   if (streaming && !streamed) setStreamed(true);
-  const open = own ?? (row !== undefined && isDetailLive(row, streamed));
+  const open = choice ?? own ?? automatic ?? (row !== undefined && isDetailLive(row, streamed));
   return { open, toggle: () => setOwn(!open) };
 }
 
@@ -491,8 +499,65 @@ function ToolImages({
   );
 }
 
+export type CommandChoices = Partial<Record<"open" | "command" | "output", boolean>>;
+export type CommandPreview = {
+  /** Unknown metadata and special results require a manual open, even during streaming. */
+  manual?: boolean;
+  choices?: CommandChoices | undefined;
+  onChange?: ((patch: CommandChoices) => void) | undefined;
+};
+
+function partialOutput(d: NonNullable<ToolRowData["detail"]>) {
+  return (
+    d.partial ||
+    (d.outputBytes !== undefined && d.outputBytes > (d.outputShownBytes ?? utf8(d.output ?? "")))
+  );
+}
+
+/** Never promote the input map, a special result or an archived prefix into a preview. */
+export function plainCommand(row: ToolRowData) {
+  const d = row.detail;
+  return (
+    row.kind === "command" &&
+    (row.status === "done" || isLive(row)) &&
+    !!d?.command?.trim() &&
+    !row.waiting &&
+    !row.error &&
+    !row.blockedBy &&
+    !row.notice &&
+    !row.guard &&
+    !row.link &&
+    !row.exitCode &&
+    row.added === undefined &&
+    row.removed === undefined &&
+    !row.approvedBy &&
+    !row.autoGranted &&
+    !row.outsideSandbox &&
+    !d.errorText &&
+    !d.diff &&
+    !d.live &&
+    !d.images &&
+    !d.answers &&
+    !partialOutput(d)
+  );
+}
+
+function folded(text: string, tail: number) {
+  const lines = text.replaceAll("\r\n", "\n").replace(/\n$/, "").split("\n");
+  const hidden = lines.length - 3 - tail;
+  return hidden > 0
+    ? {
+        head: lines.slice(0, 3).join("\n"),
+        tail: tail ? lines.slice(-tail).join("\n") : "",
+        hidden,
+      }
+    : undefined;
+}
+
 /** The expanded detail: inputs, `$ command`, output, footer; or the diff of an edit. */
 export function ToolDetail({
+  ref,
+  preview,
   row,
   id,
   onViewAll,
@@ -501,7 +566,9 @@ export function ToolDetail({
   onImageError,
   animate,
 }: {
+  ref?: Ref<HTMLDivElement> | undefined;
   row: ToolRowData;
+  preview?: CommandPreview | undefined;
   id?: string;
   onViewAll?(): void;
   onCopy?(): void;
@@ -554,8 +621,9 @@ export function ToolDetail({
     );
   }
   const out = row.status === "failed" ? (d.errorText ?? d.output) : d.output;
-  const shownBytes = d.outputShownBytes ?? (d.output === undefined ? 0 : utf8(d.output));
-  const large = d.outputBytes !== undefined && d.outputBytes > shownBytes;
+  const large = partialOutput(d);
+  const command = preview && !streaming && d.command ? folded(d.command, 0) : undefined;
+  const result = preview && !isLive(row) && out ? folded(out, 5) : undefined;
   const foot: ReactNode[] = [];
   // a command's exit code, zero too: the row names only a non-zero one (§6.16.9)
   if (row.exitCode !== undefined) {
@@ -568,10 +636,12 @@ export function ToolDetail({
   if (large) {
     foot.push(
       <span key="size">
-        {fillCopy(t("tool.largeOutput"), {
-          total: formatBytes(d.outputBytes ?? 0),
-          shown: formatBytes(shownBytes),
-        })}
+        {d.partial
+          ? t("tool.partial")
+          : fillCopy(t("tool.largeOutput"), {
+              total: formatBytes(d.outputBytes ?? 0),
+              shown: formatBytes(d.outputShownBytes ?? utf8(d.output ?? "")),
+            })}
       </span>,
     );
     if (onViewAll) {
@@ -581,24 +651,23 @@ export function ToolDetail({
         </button>,
       );
     }
-  } else {
-    if (row.durationMs !== undefined) {
-      foot.push(<span key="dur">{formatDuration(row.durationMs, locale)}</span>);
-      // Copy rides on the duration line: a call that never ran (a hook denial) has no footer.
-      if (onCopy && out !== undefined) {
-        foot.push(
-          <button key="copy" type="button" className="cb-link-btn" onClick={onCopy}>
-            {t("tool.copyOutput")}
-          </button>,
-        );
-      }
-    }
+  } else if (row.durationMs !== undefined) {
+    foot.push(<span key="dur">{formatDuration(row.durationMs, locale)}</span>);
+  }
+  // Copy the supplied text, never the folded preview. A hook denial has no duration.
+  if ((!large || d.partial) && row.durationMs !== undefined && onCopy && out !== undefined) {
+    foot.push(
+      <button key="copy" type="button" className="cb-link-btn" onClick={onCopy}>
+        {d.partial ? t("tool.copyPartial") : t("tool.copyOutput")}
+      </button>,
+    );
   }
   const hasIn = d.command !== undefined || (d.input !== undefined && d.input.length > 0);
   const images = d.images !== undefined && d.images.length > 0 ? d.images : undefined;
   const hasOut = out !== undefined || foot.length > 0 || images !== undefined;
   return (
     <div
+      ref={ref}
       id={id}
       className="cb-tool-detail cb-expand"
       data-part="tool-detail"
@@ -610,7 +679,25 @@ export function ToolDetail({
             <DetailViewport
               className="cb-tool-command"
               part="tool-command"
+              choice={preview?.choices?.command}
+              onChoice={(value) => preview?.onChange?.({ command: value })}
+              labels={
+                preview ? { expand: t("tool.showCommand"), collapse: t("tool.hideCommand") } : {}
+              }
+              preview={
+                command
+                  ? {
+                      head: (
+                        <>
+                          <span className="cb-faint">$</span> {command.head}
+                        </>
+                      ),
+                      label: t("tool.showCommand"),
+                    }
+                  : undefined
+              }
               live={streaming}
+              textStart={d.commandStart}
               change={d.command.length}
             >
               <span className="cb-faint">$</span> {d.command}
@@ -646,6 +733,22 @@ export function ToolDetail({
               as="pre"
               className="cb-tool-output"
               part="tool-output"
+              choice={preview?.choices?.output}
+              onChoice={(value) => preview?.onChange?.({ output: value })}
+              labels={
+                preview ? { expand: t("tool.showOutput"), collapse: t("tool.hideOutput") } : {}
+              }
+              preview={
+                result
+                  ? {
+                      ...result,
+                      label:
+                        result.hidden === 1
+                          ? t("tool.showLine")
+                          : fillCopy(t("tool.showLines"), { n: result.hidden }),
+                    }
+                  : undefined
+              }
               live={isLive(row)}
               // the input's size grows on after the text stops at the web's cap
               change={`${row.progress?.bytes ?? 0}:${out.length}`}
@@ -723,6 +826,8 @@ function IoSection({
 }
 
 export type ToolRowProps = {
+  ref?: Ref<HTMLButtonElement> | undefined;
+  commandPreview?: CommandPreview | undefined;
   row: ToolRowData;
   /**
    * Controlled open state; uncontrolled when omitted: open while the detail is live until the
@@ -743,6 +848,8 @@ export type ToolRowProps = {
 
 /** One call inside a tool box (§6.16.9). */
 export function ToolRow({
+  ref,
+  commandPreview,
   row,
   open,
   defaultOpen = false,
@@ -754,7 +861,17 @@ export function ToolRow({
   now,
 }: ToolRowProps): JSX.Element {
   const locale = useDesignLocale();
-  const own = useRowOpen(row, defaultOpen);
+  // Keep the normal live defaults for parallel calls. Raw input maps and
+  // manual-only results still require the reader's choice on the rail.
+  const rawInput = row.detail?.input?.length && !row.detail.command && !row.detail.diff;
+  const manual = commandPreview && (commandPreview.manual || rawInput);
+  const choices = commandPreview?.choices;
+  const hasViewportChoice = choices?.command !== undefined || choices?.output !== undefined;
+  const own = useRowOpen(row, {
+    initial: defaultOpen,
+    choice: choices?.open,
+    automatic: manual ? false : undefined,
+  });
   const [animate, setAnimate] = useState(false);
   const id = useId();
   const isOpen = open ?? own.open;
@@ -795,12 +912,35 @@ export function ToolRow({
   );
   const toggle = () => {
     setAnimate(true);
-    if (open === undefined) own.toggle();
+    if (open === undefined) {
+      own.toggle();
+      commandPreview?.onChange?.({ open: !isOpen });
+    }
     onToggle?.();
   };
+  const button = useRef<HTMLButtonElement>(null);
+  const setButton = useCallback(
+    (el: HTMLButtonElement | null) => {
+      button.current = el;
+      if (typeof ref === "function") return ref(el);
+      if (ref) ref.current = el;
+    },
+    [ref],
+  );
+  // An extra argument or a result can close a live child's detail mid-Tab.
+  // Check focus before React detaches the detail and the browser clears it.
+  const restoreFocus = useCallback((el: HTMLDivElement | null) => {
+    if (!el) return;
+    return () => {
+      if (el.contains(el.ownerDocument.activeElement))
+        button.current?.focus({ preventScroll: true });
+    };
+  }, []);
   const detail =
     expandable && isOpen ? (
       <ToolDetail
+        ref={commandPreview ? restoreFocus : undefined}
+        preview={hasViewportChoice && !manual && plainCommand(row) ? commandPreview : undefined}
         row={row}
         id={id}
         animate={animate}
@@ -825,6 +965,7 @@ export function ToolRow({
         >
           {expandable ? (
             <button
+              ref={setButton}
               type="button"
               className="cb-tool-toggle"
               aria-expanded={isOpen}
@@ -847,6 +988,7 @@ export function ToolRow({
     <div className="cb-tool-item" data-open={expandable && isOpen ? "true" : undefined}>
       {expandable ? (
         <button
+          ref={setButton}
           type="button"
           className="cb-tool-row"
           data-part="tool-row"
@@ -879,9 +1021,15 @@ export function ToolRow({
 }
 
 /** The tool box (§6.16.8): `panel` ground, radius `md`, rows divided by `line-soft`. */
-export function ToolBox({ children }: { children?: ReactNode }): JSX.Element {
+export function ToolBox({
+  children,
+  ref,
+}: {
+  children?: ReactNode;
+  ref?: Ref<HTMLDivElement>;
+}): JSX.Element {
   return (
-    <div className="cb-tool-box" data-part="tool-box">
+    <div ref={ref} className="cb-tool-box" data-part="tool-box">
       {children}
     </div>
   );

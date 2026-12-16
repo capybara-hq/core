@@ -90,6 +90,7 @@ import {
   newClientMessageId,
 } from "./ComposerBar";
 import { LocalMode } from "./LocalMode";
+import { latestPromptOf } from "./latest-prompt";
 import { LeftoverBubbles, PendingBubbles, usePendingSends } from "./PendingBubbles";
 import { useConversationPermission } from "./PermissionPicker";
 import { useDeviceRefresh } from "./PropertiesSections";
@@ -410,6 +411,21 @@ export function useConversationPage(
         : groupProcess(entries, windowStats, planningInThread),
     [entries, windowStats, planningInThread, isExternal, externalState],
   );
+  const latestPrompt = useMemo(
+    () =>
+      conv.loading || isExternal || conv.conversation?.id !== conversationId
+        ? undefined
+        : latestPromptOf(threadEntries, conv.events, orgId, conversationId),
+    [
+      conv.loading,
+      isExternal,
+      conv.conversation?.id,
+      conversationId,
+      threadEntries,
+      conv.events,
+      orgId,
+    ],
+  );
   // a local agent's conversation runs by the state it reported (`external_state`), not by runs
   const externalWorking = isExternal && externalState === "running";
   const externalWaiting = isExternal && externalState === "waiting";
@@ -616,6 +632,7 @@ export function useConversationPage(
   });
 
   const page: ConversationPageProps = {
+    ...(latestPrompt ? { latestPrompt } : {}),
     titleBar: {
       path: titlePath,
       title: conv.conversation?.title ?? null,
@@ -652,6 +669,7 @@ export function useConversationPage(
           orgId={orgId}
           conversationId={conversationId}
           entries={threadEntries}
+          {...(latestPrompt ? { latestPrompt } : {})}
           info={info}
           reasoningOf={selection.reasoningOf}
           compaction={conv.compaction}

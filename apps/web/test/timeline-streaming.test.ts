@@ -835,6 +835,7 @@ describe("a streaming command is bounded", () => {
     expect(command.length).toBeLessThanOrEqual(LIVE_TEXT_MAX_CHARS);
     expect(command.split("\n")).toHaveLength(LIVE_MAX_LINES);
     expect(heredoc.endsWith(command)).toBe(true);
+    expect(tool?.row.detail?.commandStart).toBe(heredoc.length - command.length);
   });
 });
 

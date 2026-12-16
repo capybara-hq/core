@@ -73,6 +73,69 @@ describe("interjections (spec D4)", () => {
   // The maintainer's case (spec §1): "哈哈" sent while the single-step reply streams.
   const asked = [user(1, "你能理解你自己吗？"), runStarted(2), modelCall(3, 1, 1)];
 
+  const states = (events: ConversationEvent[]) =>
+    timeline(events).flatMap((e) =>
+      e.kind === "user" ? [[e.key, !!e.pending, e.interjection]] : [],
+    );
+
+  it("resolves only covered prefixes across placement changes and repeated attempts", () => {
+    const events = [...asked, user(4, "same"), user(5, "same")];
+    const ordinary = ["e1", false, undefined];
+    const first = ["e4", false, "included"];
+    const second = ["e5", false, "uncovered"];
+    expect(states(events)).toEqual([
+      ordinary,
+      ["e4", true, "uncovered"],
+      ["e5", true, "uncovered"],
+    ]);
+    events.push(modelCall(6, 2, 4));
+    expect(states(events)).toEqual([ordinary, first, ["e5", true, "uncovered"]]);
+    expect(
+      shape(timeline(events, [{ runId: "r1", step: 2, text: "draft", thinking: "", tools: [] }])),
+    ).toEqual([
+      "user:你能理解你自己吗？",
+      "user:same",
+      "prose:draft (draft)",
+      "user:same (pending)",
+    ]);
+    events.push(finished(7, 5));
+    expect(states(events)).toEqual([ordinary, first, second]);
+    events.push(runStarted(8, "r2"), modelCall(9, 1, 4, "r2"));
+    expect(states(events)).toEqual([ordinary, first, second]);
+    events.push(modelCall(10, 1, 5, "r2"));
+    expect(states(events)).toEqual([ordinary, first, ["e5", false, "included"]]);
+    expect(states(events.slice(3))).toEqual([
+      ["e4", false, undefined],
+      ["e5", false, undefined],
+    ]);
+    expect(states(events.slice(1))).toEqual([first, ["e5", false, "included"]]);
+  });
+
+  it.each(["run_failed", "run_aborted", "replacement"])(
+    "keeps inclusion independent of %s",
+    (end) => {
+      const events = [
+        ...asked,
+        user(4, "one"),
+        modelCall(5, 2, 4),
+        user(6, "two"),
+        end === "replacement"
+          ? runStarted(7, "r2")
+          : ev(7, end, { error: { code: "failed", message: "failed" } }),
+      ];
+      expect(states(events).slice(1)).toEqual([
+        ["e4", false, "included"],
+        ["e6", false, "uncovered"],
+      ]);
+      if (end !== "replacement") events.push(runStarted(8, "r2"));
+      expect(states([...events, modelCall(9, 1, 6, "r2")]).at(-1)).toEqual([
+        "e6",
+        false,
+        "included",
+      ]);
+    },
+  );
+
   it("the maintainer's case, live: pending below the streaming reply", () => {
     const events = [...asked, user(4, "哈哈")];
     const draft: TimelineDraft = { runId: "r1", step: 1, text: "我可以", thinking: "", tools: [] };

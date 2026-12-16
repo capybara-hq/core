@@ -644,7 +644,7 @@ export function railItems(
         for (const r of s.rows) {
           const step = r.step === undefined ? `call:${r.callId}` : `${r.step.runId}:${r.step.step}`;
           if (item === null || step !== at) {
-            item = { kind: "tool", key: `${s.key}:${r.callId}`, tools: [], extras: [] };
+            item = { kind: "tool", key: `tool:${r.row.id}`, tools: [], extras: [] };
             at = step;
             items.push(item);
           }

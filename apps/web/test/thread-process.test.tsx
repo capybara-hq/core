@@ -1,4 +1,4 @@
-import { act, cleanup, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
@@ -51,7 +51,7 @@ const TODO_CARD = {
 
 function api(
   events: ConversationEvent[],
-  extra: Record<string, () => Response> = {},
+  extra: Record<string, () => Response | Promise<Response>> = {},
   tools: unknown[] = [BASH_INFO],
 ) {
   return stubApi({
@@ -90,6 +90,17 @@ const result = (seq: number, callId: string, extra: Record<string, unknown> = {}
     isError: false,
     ...extra,
   });
+const todo = (seq: number, s: number, id: string, text: string) => [
+  step(seq, s, [{ type: "tool_call", id, name: "plugin__todo__write", input: {} }]),
+  ev(seq + 1, "tool_result", {
+    step: s,
+    callId: id,
+    toolKey: "plugin__todo__write",
+    content: "ok",
+    isError: false,
+    card: { plugin: "todo", view: "tasks-card", placement: "pinned", key: id, text },
+  }),
+];
 const finished = (seq: number) =>
   ev(seq, "run_finished", { reason: "end_turn", consumedUpToSeq: 1 });
 
@@ -175,11 +186,123 @@ describe("the thread draws process blocks", () => {
     expect(block.getAttribute("data-state")).toBe("running");
     expect(railSteps(block)).toHaveLength(4);
     expect(within(block).queryByText("echo 0")).toBeNull();
-    expect(within(block).getByText("echo 5")).toBeTruthy();
+    expect(within(block).getByText("echo 5", { selector: '[data-part="key-arg"]' })).toBeTruthy();
     const fold = within(block).getByRole("button", { name: "2 earlier steps" });
     await userEvent.setup().click(fold);
     expect(railSteps(block)).toHaveLength(6);
     expect(within(block).getByText("echo 0")).toBeTruthy();
+  });
+
+  it("retains the focused step on arrival of a fifth until focus leaves it", async () => {
+    const events = [userMsg(1, "go"), runStarted(2)];
+    for (let i = 0; i < 4; i++)
+      events.push(step(3 + i * 2, i, [bash(`t${i}`, `echo ${i}`)]), result(4 + i * 2, `t${i}`));
+    api(events);
+    await renderChatRoute();
+    const block = await vi.waitFor(theBlock);
+    const first = within(block).getByRole("button", { name: /Bash.*echo 0/ });
+    const user = userEvent.setup();
+    act(() => first.focus());
+    await user.keyboard("{Enter}");
+    const es = FakeEventSource.instances[0] as FakeEventSource;
+    act(() => es.emit("event", step(11, 4, [bash("t4", "echo 4")])));
+    await within(block).findByText("echo 4", { selector: '[data-part="key-arg"]' });
+    expect(document.activeElement).toBe(first);
+    await user.tab();
+    expect(first.isConnected).toBe(false);
+    expect(railSteps(block)).toHaveLength(4);
+    const fold = within(block).getByRole("button", { name: "1 earlier step" });
+    act(() => fold.focus());
+    await user.keyboard("{Enter}");
+    expect(document.activeElement).toBe(fold);
+    expect(fold.getAttribute("aria-expanded")).toBe("true");
+    expect(fold.textContent).toBe("Hide 1 earlier step");
+    act(() => {
+      es.emit("event", result(12, "t4"));
+      es.emit("event", step(13, 5, [bash("t5", "echo 5")]));
+    });
+    await within(block).findByRole("button", { name: "Hide 2 earlier steps" });
+    expect(document.activeElement).toBe(fold);
+    expect(railSteps(block)).toHaveLength(6);
+    expect(
+      within(block)
+        .getByRole("button", { name: /Bash.*echo 0/ })
+        .getAttribute("aria-expanded"),
+    ).toBe("false");
+    await user.keyboard(" ");
+    expect(document.activeElement).toBe(fold);
+    expect(fold.getAttribute("aria-expanded")).toBe("false");
+    expect(railSteps(block)).toHaveLength(4);
+  });
+
+  it.each(["fold", "output"])(
+    "defers completion until Tab leaves the focused %s rail",
+    async (target) => {
+      const events = [userMsg(1, "go"), runStarted(2)];
+      for (let i = 0; i < 5; i++) {
+        events.push(
+          step(3 + i * 2, i, [bash(`t${i}`, `echo ${i}`)]),
+          result(4 + i * 2, `t${i}`, { content: i === 4 ? "1\n2\n3\n4\n5\n6\n7\n8\n9" : "ok" }),
+        );
+      }
+      api(events);
+      await renderChatRoute();
+      const user = userEvent.setup();
+      const control = await screen.findByRole("button", {
+        name: target === "fold" ? "1 earlier step" : "Show 1 hidden output line",
+      });
+      act(() => control.focus());
+      await user.keyboard(" ");
+      const es = FakeEventSource.instances[0] as FakeEventSource;
+      act(() => es.emit("event", finished(13)));
+      const head = await screen.findByRole("button", { name: /Worked/ });
+      expect(document.activeElement === control).toBe(true);
+      expect(head.getAttribute("aria-expanded")).toBe("true");
+      const fold = within(theBlock()).getByRole("button", { name: /earlier step/ });
+      if (target === "output") act(() => fold.focus());
+      expect(control.isConnected).toBe(true);
+      await user.tab({ shift: true });
+      expect(document.activeElement === head).toBe(true);
+      expect(head.getAttribute("aria-expanded")).toBe("false");
+      expect(control.isConnected).toBe(false);
+    },
+  );
+
+  it.each(["running", "waiting"])("exposes a folded error while %s", async (state) => {
+    const events = [userMsg(1, "go"), runStarted(2)];
+    for (let i = 0; i < 5; i++) {
+      events.push(step(3 + i * 2, i, [bash(`t${i}`, `echo ${i}`)]));
+      if (i < 4)
+        events.push(
+          result(4 + i * 2, `t${i}`, {
+            isError: i === 0,
+            content: i === 0 ? "early failure" : "ok",
+          }),
+        );
+    }
+    if (state === "waiting")
+      events.push(
+        ev(12, "approval_requested", {
+          step: 4,
+          callId: "t4",
+          approvalId: "ap1",
+          toolKey: "Bash",
+          expiresAt: "2099-01-01T00:00:00.000Z",
+        }),
+      );
+    api(events, {
+      [`GET ${ORG}/approvals/ap1`]: () => json(404, { error: { code: "not_found" } }),
+    });
+    await renderChatRoute();
+    const block = await vi.waitFor(theBlock);
+    expect(block.getAttribute("data-state")).toBe(state);
+    expect(railSteps(block)).toHaveLength(4);
+    expect(block.textContent).not.toContain("early failure");
+    const head = block.querySelector('[data-part="process-head"]') as HTMLElement;
+    expect(within(head).getByRole("img", { name: "1 call returned an error" })).toBeTruthy();
+    expect(head.querySelector('[data-part="tool-errors"]')?.textContent).toBe("1");
+    await userEvent.click(within(block).getByRole("button", { name: "1 earlier step" }));
+    expect(block.textContent).toContain("early failure");
   });
 
   it("pending actions link to the handoff target", async () => {
@@ -283,7 +406,11 @@ describe("the thread draws process blocks", () => {
     const [burst, single] = [...steps] as HTMLElement[];
     expect(burst?.querySelector('[data-single="true"]')).toBeNull();
     expect(single?.querySelector('[data-single="true"]')).not.toBeNull();
-    expect(within(single as HTMLElement).getByText("cat notes.md")).toBeTruthy();
+    expect(
+      within(single as HTMLElement).getByText("cat notes.md", {
+        selector: '[data-part="key-arg"]',
+      }),
+    ).toBeTruthy();
     // the head still counts every call
     expect(block.getAttribute("data-tool-keys")).toBe("Bash Bash Bash");
   });
@@ -555,32 +682,32 @@ describe("the thread draws process blocks", () => {
     });
     const railStep = theBlock().querySelector('[data-tool-step-status="streaming"]') as HTMLElement;
     const line = railStep.querySelector('[data-part="tool-line"]') as HTMLElement;
-    // the live detail stands open without a click: the input parsed so far
-    expect(line.getAttribute("aria-expanded")).toBe("true");
-    expect(railStep.querySelector('[data-part="kv"]')?.hasAttribute("data-live")).toBe(true);
+    // Only a display-ready command can open automatically, never a streaming input map.
+    expect(line.getAttribute("aria-expanded")).toBe("false");
+    expect(railStep.querySelector('[data-part="kv"]')).toBeNull();
     if (toggle) {
       const user = userEvent.setup();
       await user.click(line);
-      expect(line.getAttribute("aria-expanded")).toBe("false");
+      expect(railStep.querySelector('[data-part="kv"]')?.hasAttribute("data-live")).toBe(true);
       await user.click(line);
     }
     act(() => es.emit("event", step(5, 1, [bash("t2", "cat notes.md")])));
-    // logged and still live: the same line stays open
+    // The logged command can preview unless explicitly closed.
     expect(railStep.querySelector('[data-part="tool-line"]')).toBe(line);
-    expect(line.getAttribute("aria-expanded")).toBe("true");
+    expect(line.getAttribute("aria-expanded")).toBe(String(!toggle));
     act(() => es.emit("event", result(6, "t2")));
     return { railStep, line };
   }
 
-  it("a streaming call's detail opens by itself and folds back once the call ends", async () => {
+  it("a recent logged command remains visible when the call ends", async () => {
     const { railStep, line } = await streamCall(false);
     expect(railStep.getAttribute("data-tool-step-status")).toBe("done");
-    expect(line.getAttribute("aria-expanded")).toBe("false");
+    expect(line.getAttribute("aria-expanded")).toBe("true");
   });
 
   it("a streaming call the person toggled keeps the person's choice once it ends", async () => {
     const { line } = await streamCall(true);
-    expect(line.getAttribute("aria-expanded")).toBe("true");
+    expect(line.getAttribute("aria-expanded")).toBe("false");
   });
 
   it("the head announces step changes, not rows", async () => {
@@ -717,17 +844,6 @@ describe("the thread draws process blocks", () => {
   });
 
   it("the rail is sectioned by todo item; a done item's section starts closed", async () => {
-    const todo = (seq: number, s: number, id: string, text: string) => [
-      step(seq, s, [{ type: "tool_call", id, name: "plugin__todo__write", input: {} }]),
-      ev(seq + 1, "tool_result", {
-        step: s,
-        callId: id,
-        toolKey: "plugin__todo__write",
-        content: "ok",
-        isError: false,
-        card: { plugin: "todo", view: "tasks-card", placement: "pinned", key: id, text },
-      }),
-    ];
     api([
       userMsg(1, "plan it"),
       runStarted(2),
@@ -737,14 +853,17 @@ describe("the thread draws process blocks", () => {
       ...todo(7, 2, "td2", "- [x] Read the spec\n- [ ] **Writing the code** (in progress)"),
       step(9, 3, [bash("t2", "make")]),
       result(10, "t2"),
-      step(11, 4, [{ type: "text", text: "Done." }], "end_turn"),
-      finished(12),
+      step(11, 4, [bash("t3", "test")]),
+      result(12, "t3"),
+      step(13, 5, [{ type: "text", text: "Done." }], "end_turn"),
+      finished(14),
     ]);
     await renderChatRoute();
     await screen.findByText("Done.");
     const block = theBlock();
     const user = userEvent.setup();
     await user.click(within(block).getByRole("button", { name: /Worked/ }));
+    const fold = within(block).getByRole("button", { name: "1 earlier step" });
     const sections = [...block.querySelectorAll<HTMLElement>('[data-part="rail-section"]')];
     expect(sections.map((x) => x.textContent)).toEqual([
       expect.stringContaining("Read the spec"),
@@ -756,14 +875,20 @@ describe("the thread draws process blocks", () => {
     expect(read?.textContent).toContain("2 steps");
     expect(write?.getAttribute("aria-expanded")).toBe("true");
     expect(within(block).queryByText("cat spec.md")).toBeNull();
-    expect(within(block).getByText("make")).toBeTruthy();
-    // the rail's ends: the first write (before any list) starts the rule, the last step ends it
+    expect(within(block).getByText("make", { selector: '[data-part="key-arg"]' })).toBeTruthy();
+    // The first section starts the rule while the initial list write is folded.
     const rows = [...block.querySelectorAll<HTMLElement>("[data-edge]")];
     expect(rows.map((r) => r.getAttribute("data-edge"))).toEqual(["first", "mid", "mid", "last"]);
     if (read === undefined) throw new Error("no section");
     await user.click(read);
+    await user.click(fold);
+    expect(railSteps(block)).toHaveLength(5);
+    await user.click(fold);
+    expect(railSteps(block)).toHaveLength(4);
     expect(read.getAttribute("aria-expanded")).toBe("true");
-    expect(within(block).getByText("cat spec.md")).toBeTruthy();
+    expect(
+      within(block).getByText("cat spec.md", { selector: '[data-part="key-arg"]' }),
+    ).toBeTruthy();
   });
 
   it("a long rail mounts only the rows near the viewport", async () => {
@@ -780,8 +905,8 @@ describe("the thread draws process blocks", () => {
     await screen.findByText("All done.");
     const block = theBlock();
     await userEvent.setup().click(within(block).getByRole("button", { name: /Worked/ }));
-    // no fold row: the whole rail is there, windowed
-    expect(within(block).queryByRole("button", { name: /earlier step/ })).toBeNull();
+    expect(railSteps(block)).toHaveLength(4);
+    await userEvent.click(within(block).getByRole("button", { name: "396 earlier steps" }));
     const mounted = railSteps(block).length;
     expect(mounted).toBeGreaterThan(0);
     expect(mounted).toBeLessThan(n);
@@ -1089,3 +1214,709 @@ describe("the row of a directory crossing (device model simplification, phase 1 
     },
   );
 });
+
+it("previews only recent standalone commands and remembers a keyboard close", async () => {
+  api([
+    userMsg(1, "go"),
+    runStarted(2),
+    step(3, 0, [bash("old", "old")]),
+    result(4, "old", { content: "old-result" }),
+    step(5, 1, [bash("a", "one"), bash("b", "two")]),
+    result(6, "a", { content: "parallel-result" }),
+    result(7, "b"),
+    step(8, 2, [bash("c", "three")]),
+    result(9, "c"),
+    step(10, 3, [bash("d", "four")]),
+    result(11, "d"),
+    step(12, 4, [bash("e", "five")]),
+    result(13, "e", { content: "latest-result" }),
+    finished(14),
+  ]);
+  await renderChatRoute();
+  const user = userEvent.setup();
+  const head = await screen.findByRole("button", { name: /Worked/ });
+  await user.click(head);
+  await screen.findByText("latest-result");
+  expect(railSteps(theBlock())).toHaveLength(4);
+  await user.click(screen.getByRole("button", { name: "1 earlier step" }));
+  expect(railSteps(theBlock())).toHaveLength(5);
+  expect(theBlock().textContent).not.toMatch(/old-result|parallel-result/);
+  screen.getByRole("button", { name: /Bash.*five/ }).focus();
+  await user.keyboard("{Enter}");
+  await user.click(head);
+  await user.click(head);
+  expect(screen.queryByText("latest-result")).toBeNull();
+});
+
+it.each([0, 404, 200])("keeps short archives closed with size response %s", async (status) => {
+  api(
+    [
+      userMsg(1, "go"),
+      runStarted(2),
+      step(3, 0, [bash("a", "list")]),
+      result(4, "a", { outputId: "archive", content: "示例\narchive-trailer" }),
+    ],
+    {
+      [`GET ${BASE}/outputs/archive`]: () =>
+        status === 0
+          ? new Promise<Response>(() => {})
+          : json(status, { output: { totalChars: 2 } }),
+    },
+  );
+  await renderChatRoute();
+  const line = await screen.findByRole("button", { name: /Bash.*list/ });
+  expect(line.getAttribute("aria-expanded")).toBe("false");
+  expect(theBlock().textContent).not.toContain("archive-trailer");
+  await userEvent.setup().click(line);
+  expect(await screen.findByRole("button", { name: /View full text/i })).toBeTruthy();
+});
+
+it("copies the complete original text while the middle is folded", async () => {
+  const content = "一\r\n2\r\n3\r\nsecret-middle\r\n5\n6\n7\n8\n9\n";
+  api([
+    userMsg(1, "go"),
+    runStarted(2),
+    step(3, 0, [bash("a", "list")]),
+    ev(4, "tool_call_started", { step: 0, callId: "a", toolKey: "Bash", specHash: "h" }),
+    result(5, "a", { content }),
+  ]);
+  await renderChatRoute();
+  const user = userEvent.setup();
+  const copy = await screen.findByRole("button", { name: "Copy output" });
+  expect(theBlock().textContent).not.toContain("secret-middle");
+  await user.click(copy);
+  expect(await navigator.clipboard.readText()).toBe(content);
+  const gap = screen.getByRole("button", { name: "Show 1 hidden output line" });
+  gap.focus();
+  await user.keyboard(" ");
+  expect(document.activeElement).toBe(gap);
+  expect(theBlock().textContent).toContain("secret-middle");
+});
+
+it("keeps a manual command and output expansion when a 121-step rail remounts", async () => {
+  const events: ConversationEvent[] = [userMsg(1, "go"), runStarted(2)];
+  for (let i = 0; i < 121; i++) {
+    events.push(
+      step(3 + i * 2, i, [bash(`cmd-${i}`, `command-${i}`)]),
+      result(4 + i * 2, `cmd-${i}`, {
+        content: i === 0 ? "1\n2\n3\nrestored-middle\n5\n6\n7\n8\n9" : "ok",
+      }),
+    );
+  }
+  events.push(finished(245));
+  api(events);
+  await renderChatRoute();
+  const user = userEvent.setup();
+  const block = await vi.waitFor(theBlock);
+  const head = within(block).getByRole("button", { name: /Worked/ });
+  await user.click(head);
+  const fold = within(block).getByRole("button", { name: "117 earlier steps" });
+  await user.click(fold);
+  expect(block.querySelector('[data-part="rail-list"]')?.getAttribute("data-virtual")).toBe("true");
+  const first = within(block).getByRole("button", { name: /Bash.*command-0$/ });
+  expect(first.getAttribute("aria-expanded")).toBe("false");
+  await user.click(first);
+  await user.click(within(block).getByRole("button", { name: "Show 1 hidden output line" }));
+  act(() => fold.focus());
+  const list = block.querySelector('[data-part="rail-list"]') as HTMLElement;
+  const rect = vi
+    .spyOn(list, "getBoundingClientRect")
+    .mockReturnValue(new DOMRect(0, -3200, 400, 4000));
+  fireEvent.scroll(window);
+  await vi.waitFor(() => expect(first.isConnected).toBe(false));
+  expect(block.textContent).not.toContain("restored-middle");
+  const last = within(block).getByRole("button", { name: /Bash.*command-120$/ });
+  expect(last.getAttribute("aria-expanded")).toBe("true");
+  await user.click(last);
+  act(() => fold.focus());
+  rect.mockRestore();
+  fireEvent.scroll(window);
+  await vi.waitFor(() => expect(block.textContent).toContain("restored-middle"));
+  await user.click(fold);
+  expect(railSteps(block)).toHaveLength(4);
+  expect(
+    within(block)
+      .getByRole("button", { name: /Bash.*command-120$/ })
+      .getAttribute("aria-expanded"),
+  ).toBe("false");
+  await user.click(fold);
+  expect(block.textContent).toContain("restored-middle");
+  await user.click(head);
+  expect(first.isConnected).toBe(false);
+  await user.click(head);
+  expect(block.textContent).toContain("restored-middle");
+});
+
+const commandInfo = {
+  ...BASH_INFO,
+  inputView: { kind: "command", command: "command", description: "description" },
+};
+function streamFirst(input: string, name = "Bash") {
+  const es = FakeEventSource.instances[0] as FakeEventSource;
+  act(() => {
+    es.emit("delta", { runId: "r1", step: 0, delta: "tool_start", callId: "x", name });
+    es.emit("delta", {
+      runId: "r1",
+      step: 0,
+      delta: "tool_input",
+      callId: "x",
+      text: input,
+      offset: 0,
+    });
+  });
+  return es;
+}
+
+async function streamSibling(es: FakeEventSource, input: Record<string, string> | string) {
+  act(() => {
+    es.emit("delta", { runId: "r1", step: 0, delta: "tool_start", callId: "y", name: "Bash" });
+    es.emit("delta", {
+      runId: "r1",
+      step: 0,
+      delta: "tool_input",
+      callId: "y",
+      text: typeof input === "string" ? input : JSON.stringify(input),
+      offset: 0,
+    });
+  });
+  return vi.waitFor(() => {
+    const rows = theBlock().querySelectorAll<HTMLButtonElement>('button[data-part="tool-row"]');
+    const first = rows[0];
+    const second = rows[1];
+    if (!first || !second) throw new Error("waiting for both tool rows");
+    return { first, second };
+  });
+}
+
+it.each(["closed", "open", "untouched"])(
+  "keeps the streaming command choice when a sibling arrives (%s)",
+  async (choice) => {
+    api([userMsg(1, "go"), runStarted(2)], {}, [commandInfo]);
+    await renderChatRoute();
+    const es = streamFirst('{"command":"first"}');
+    const user = userEvent.setup();
+    const line = await screen.findByRole("button", { name: /Bash.*first/, expanded: true });
+    act(() => line.focus());
+    if (choice !== "untouched") await user.keyboard(" ");
+    if (choice === "open") await user.keyboard(" ");
+    const { first, second } = await streamSibling(es, { command: "second" });
+    expect(document.activeElement === first).toBe(true);
+    expect(first.getAttribute("aria-expanded")).toBe(String(choice !== "closed"));
+    expect(second.getAttribute("aria-expanded")).toBe("true");
+    act(() => es.emit("event", step(3, 0, [bash("x", "first"), bash("y", "second")])));
+    act(() => es.emit("event", result(4, "x", { content: "first-result" })));
+    expect(first.getAttribute("aria-expanded")).toBe(String(choice === "open"));
+    expect(theBlock().textContent?.includes("first-result")).toBe(choice === "open");
+    act(() => es.emit("event", result(5, "y")));
+    act(() => es.emit("event", finished(6)));
+    expect(document.activeElement === first).toBe(true);
+    expect(second.getAttribute("aria-expanded")).toBe("false");
+    expect(first.getAttribute("aria-expanded")).toBe(String(choice === "open"));
+    await user.tab({ shift: true });
+    const group = within(theBlock()).getByRole("button", { name: /Ran 2 commands/ });
+    expect(document.activeElement === group).toBe(true);
+    expect(group.getAttribute("aria-expanded")).toBe("false");
+    await user.keyboard("{Enter}");
+    expect(
+      within(theBlock())
+        .getByRole("button", { name: /Bash.*first/ })
+        .getAttribute("aria-expanded"),
+    ).toBe(String(choice === "open"));
+  },
+);
+
+it("transfers command disclosure focus and its explicit height to the continuing child", async () => {
+  api([userMsg(1, "go"), runStarted(2)], {}, [commandInfo]);
+  await renderChatRoute();
+  const text = '{"command":"one\\ntwo\\nthree\\nfour';
+  const es = streamFirst(text);
+  const command = await vi.waitFor(() => {
+    const el = theBlock().querySelector<HTMLElement>('[data-part="tool-command"]');
+    if (!el) throw new Error("waiting for command");
+    return el;
+  });
+  Object.defineProperties(command, { scrollHeight: { value: 600 }, clientHeight: { value: 200 } });
+  act(() =>
+    es.emit("delta", {
+      runId: "r1",
+      step: 0,
+      delta: "tool_input",
+      callId: "x",
+      text: '"}',
+      offset: text.length,
+    }),
+  );
+  const expand = await screen.findByRole("button", { name: "Show full command" });
+  await userEvent.click(expand);
+  expect(document.activeElement === expand).toBe(true);
+  const { first } = await streamSibling(es, { command: "other" });
+  expect(document.activeElement === first).toBe(true);
+  expect(
+    theBlock().querySelector('[data-part="tool-command"]')?.hasAttribute("data-expanded"),
+  ).toBe(true);
+});
+
+it.each([true, false])(
+  "keeps raw parallel inputs manual through late metadata (explicitly closed %s)",
+  async (closed) => {
+    let resolve!: (response: Response) => void;
+    const response = new Promise<Response>((done) => {
+      resolve = done;
+    });
+    api([userMsg(1, "go"), runStarted(2)], { [`GET ${BASE}/tools`]: () => response });
+    await renderChatRoute();
+    const es = streamFirst('{"command":"safe"}');
+    const line = await screen.findByRole("button", { name: /Bash/, expanded: false });
+    act(() => line.focus());
+    if (closed) {
+      const user = userEvent.setup();
+      await user.keyboard(" ");
+      expect(line.getAttribute("aria-expanded")).toBe("true");
+      await user.keyboard(" ");
+    }
+    const { first, second } = await streamSibling(es, {
+      command: "other",
+      extra: "hidden-sentinel",
+    });
+    const check = () => {
+      expect(theBlock().textContent).not.toContain("hidden-sentinel");
+      expect(screen.queryByRole("button", { name: /hidden-sentinel/ })).toBeNull();
+      expect(second.getAttribute("aria-expanded")).toBe("false");
+      expect(document.activeElement === first).toBe(true);
+    };
+    check();
+    expect(first.getAttribute("aria-expanded")).toBe("false");
+    resolve(json(200, { tools: [commandInfo] }));
+    await screen.findByText("safe", { selector: '[data-part="key-arg"]' });
+    check();
+    expect(first.getAttribute("aria-expanded")).toBe(String(!closed));
+    const detail = theBlock().querySelector('[data-part="tool-command"]');
+    if (closed) expect(detail).toBeNull();
+    else expect(detail?.textContent).toContain("safe");
+  },
+);
+
+it.each([true, false])(
+  "keeps the first call choice across late metadata and settlement (closed %s)",
+  async (closed) => {
+    let resolve!: (response: Response) => void;
+    const response = new Promise<Response>((done) => {
+      resolve = done;
+    });
+    api([userMsg(1, "go"), runStarted(2)], {
+      [`GET ${BASE}/tools`]: () => response,
+      [`GET ${BASE}/outputs/archive`]: () => json(200, { output: { totalChars: 2 } }),
+    });
+    await renderChatRoute();
+    const es = streamFirst('{"extra":"sentinel","command":"safe');
+    const line = await screen.findByRole("button", { name: /Bash/ });
+    const user = userEvent.setup();
+    const check = () => {
+      expect(theBlock().textContent).not.toContain("sentinel");
+      expect(theBlock().querySelector('[data-part="process-head"]')?.textContent).not.toContain(
+        "sentinel",
+      );
+      expect(screen.queryByRole("button", { name: /sentinel/ })).toBeNull();
+    };
+    check();
+    expect(line.getAttribute("aria-expanded")).toBe("false");
+    await user.click(line);
+    expect(theBlock().textContent).toContain("sentinel");
+    if (closed) await user.click(line);
+    resolve(json(200, { tools: [commandInfo] }));
+    await screen.findByText("safe", { selector: '[data-part="key-arg"]' });
+    check();
+    expect(line.getAttribute("aria-expanded")).toBe(String(!closed));
+    act(() => es.emit("event", step(3, 0, [bash("x", "safe")])));
+    act(() =>
+      es.emit(
+        "event",
+        ev(4, "tool_call_started", { step: 0, callId: "x", toolKey: "Bash", specHash: "h" }),
+      ),
+    );
+    act(() =>
+      es.emit(
+        "event",
+        result(
+          5,
+          "x",
+          closed ? { content: "plain" } : { outputId: "archive", content: "partial-result" },
+        ),
+      ),
+    );
+    expect(line.isConnected).toBe(true);
+    expect(line.getAttribute("aria-expanded")).toBe(String(!closed));
+    if (!closed) {
+      expect(theBlock().textContent).toContain("partial-result");
+      expect(screen.getByRole("button", { name: "Copy partial output" })).toBeTruthy();
+    }
+  },
+);
+
+it("never promotes a command's unrelated string to the row or running head", async () => {
+  api([
+    userMsg(1, "go"),
+    runStarted(2),
+    step(3, 0, [{ ...bash("x", ""), input: { other: "sentinel" } }]),
+  ]);
+  await renderChatRoute();
+  const line = await screen.findByRole("button", { name: /Bash/ });
+  expect(theBlock().textContent).not.toContain("sentinel");
+  expect(screen.queryByRole("button", { name: /sentinel/ })).toBeNull();
+  fireEvent.click(line);
+  expect(theBlock().textContent).toContain("sentinel");
+});
+
+it("keeps a separate result card outside the preview and preserves explicit access", async () => {
+  api(
+    [
+      userMsg(1, "go"),
+      runStarted(2),
+      step(3, 0, [bash("x", "list")]),
+      result(4, "x", {
+        content: "sentinel",
+        contentTypes: ["text"],
+        card: { plugin: "todo", view: "tasks-card" },
+      }),
+    ],
+    {
+      [`GET ${ORG}/ui/contributions`]: () => json(200, { items: [TODO_CARD] }),
+      [`GET ${ORG}/ui/views/todo/tasks-card`]: () =>
+        json(200, {
+          view: {
+            blocks: [{ type: "checklist", items: [{ text: "Separate card", status: "pending" }] }],
+          },
+        }),
+    },
+  );
+  await renderChatRoute();
+  await screen.findByText("Separate card");
+  expect(theBlock().textContent).not.toContain("sentinel");
+  fireEvent.click(screen.getByRole("button", { name: /Bash/ }));
+  expect(theBlock().textContent).toContain("sentinel");
+});
+
+it.each([false, true])(
+  "keeps rail and tool choices across history prepend (finished %s)",
+  async (done) => {
+    let page = 0;
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    api([], {
+      [`GET ${BASE}/agent-tree`]: () =>
+        json(200, {
+          root: {
+            id: "c1",
+            description: "",
+            agentType: null,
+            status: "running",
+            model: null,
+            startedAt: null,
+            finishedAt: null,
+            durationMs: 0,
+            tokens: 0,
+            toolCalls: 0,
+            children: [],
+          },
+        }),
+      [`GET ${BASE}/events`]: async () => {
+        const first = page++ === 0;
+        if (!first) await pending;
+        return json(200, {
+          turnsBefore: 0,
+          people: {},
+          events: first
+            ? [
+                ...(done
+                  ? todo(5, 1, "x", "- [ ] Read the spec\n- [ ] Write the code")
+                  : [step(5, 1, [bash("x", "alpha")]), result(6, "x")]),
+                step(7, 2, [bash("y", "beta")]),
+                result(8, "y"),
+                ...(done
+                  ? todo(9, 3, "z", "- [x] Read the spec\n- [ ] Write the code")
+                  : [step(9, 3, [bash("z", "gamma")]), result(10, "z")]),
+                step(11, 4, [bash("a", "closed")]),
+                result(12, "a"),
+                step(13, 5, [bash("b", "first\n2\n3\nexpanded-command")]),
+                result(14, "b", { content: "1\n2\n3\nexpanded-output\n5\n6\n7\n8\n9" }),
+                ...(done
+                  ? [
+                      ev(15, "subagent_delivery", {
+                        subagentId: "reviewer",
+                        childRunId: "child",
+                        description: "Review",
+                        kind: "report",
+                        text: "Review complete.",
+                      }),
+                      ...Array.from({ length: 5 }, (_, i) => [
+                        step(16 + i * 2, 6 + i, [bash(`other-${i}`, `other ${i}`)]),
+                        result(17 + i * 2, `other-${i}`),
+                      ]).flat(),
+                      finished(26),
+                    ]
+                  : []),
+              ]
+            : [
+                userMsg(1, "go"),
+                runStarted(2),
+                step(3, 0, [bash("old", "prepended")]),
+                result(4, "old"),
+              ],
+        });
+      },
+    });
+    await renderChatRoute();
+    const firstBlock = await vi.waitFor(theBlock);
+    if (done) fireEvent.click(within(firstBlock).getByRole("button", { name: /Worked/ }));
+    const fold = await screen.findByRole("button", { name: "1 earlier step" });
+    fireEvent.click(fold);
+    const section = done
+      ? within(firstBlock).getByRole("button", { name: /Read the spec/, expanded: false })
+      : null;
+    if (section) fireEvent.click(section);
+    const closed = await screen.findByRole("button", { name: /Bash.*closed/ });
+    fireEvent.click(closed);
+    fireEvent.click(screen.getByRole("button", { name: "Show full command" }));
+    fireEvent.click(screen.getByRole("button", { name: "Show 1 hidden output line" }));
+    fireEvent.click(screen.getByRole("button", { name: "Load earlier messages" }));
+    await vi.waitFor(() => expect(page).toBe(2));
+    const disclosure = within(firstBlock).getByRole("button", { name: "Collapse output" });
+    act(() => disclosure.focus());
+    expect(document.activeElement === disclosure).toBe(true);
+    release();
+    await vi.waitFor(() =>
+      expect(theBlock().getAttribute("data-tool-keys")?.split(" ")).toHaveLength(6),
+    );
+    expect(fold.isConnected).toBe(true);
+    if (section) {
+      expect(section.isConnected).toBe(true);
+      expect(section.getAttribute("aria-expanded")).toBe("true");
+      expect(firstBlock.textContent).toContain("beta");
+    }
+    expect(document.activeElement === disclosure).toBe(true);
+    expect(fold.textContent).toBe("Hide 2 earlier steps");
+    if (done) {
+      const second = processEntries()[1];
+      if (!second) throw new Error("missing second block");
+      const head = within(second).getByRole("button", { name: /Worked/ });
+      expect(head.getAttribute("aria-expanded")).toBe("false");
+      fireEvent.click(head);
+      expect(railSteps(second)).toHaveLength(4);
+      fireEvent.click(within(second).getByRole("button", { name: "1 earlier step" }));
+      expect(railSteps(second)).toHaveLength(5);
+    }
+    expect(theBlock().textContent).toContain("prepended");
+    fireEvent.click(fold);
+    expect(railSteps(theBlock())).toHaveLength(4);
+    expect(theBlock().textContent).not.toContain("prepended");
+    if (done) expect(screen.getByRole("button", { name: "Hide 1 earlier step" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Bash.*closed/ }).getAttribute("aria-expanded")).toBe(
+      "false",
+    );
+    expect(theBlock().textContent).toContain("expanded-command");
+    expect(theBlock().textContent).toContain("expanded-output");
+  },
+);
+
+it.each([true, false])(
+  "preserves live command focus and paused text through logging (paused %s)",
+  async (paused) => {
+    api([userMsg(1, "go"), runStarted(2)], {}, [commandInfo]);
+    await renderChatRoute();
+    const command = "one\ntwo\nthree\nreading\nfive";
+    const inputText = JSON.stringify({ command }).slice(0, -2);
+    const es = streamFirst(inputText);
+    const el = await vi.waitFor(() => {
+      const input = theBlock().querySelector<HTMLElement>('[data-part="tool-command"]');
+      if (!input) throw new Error("waiting for live command");
+      return input;
+    });
+    Object.defineProperties(el, { scrollHeight: { value: 600 }, clientHeight: { value: 200 } });
+    act(() =>
+      es.emit("delta", {
+        runId: "r1",
+        step: 0,
+        delta: "tool_input",
+        callId: "x",
+        text: '"}',
+        offset: inputText.length,
+      }),
+    );
+    const button = await screen.findByRole("button", { name: "Show full command" });
+    button.focus();
+    if (paused) {
+      fireEvent.click(button);
+      fireEvent.click(button);
+      el.scrollTop = 42;
+      fireEvent.scroll(el);
+    }
+    act(() => es.emit("event", step(3, 0, [bash("x", command)])));
+    act(() => es.emit("event", result(4, "x")));
+    expect(document.activeElement).toBe(button);
+    expect(document.activeElement).toBe(
+      screen.getByRole("button", { name: paused ? "Collapse command" : "Show full command" }),
+    );
+    if (paused) {
+      expect(el.hasAttribute("data-expanded")).toBe(false);
+      expect(el.textContent).toContain("reading");
+      expect(el.scrollTop).toBe(42);
+    }
+  },
+);
+
+it("requires explicit access even when the extra parameter follows a safe command", async () => {
+  api([
+    userMsg(1, "go"),
+    runStarted(2),
+    step(3, 0, [{ ...bash("x", "safe"), input: { command: "safe", extra: "sentinel" } }]),
+    result(4, "x", { content: "manual-result", contentTypes: ["text"] }),
+  ]);
+  await renderChatRoute();
+  const line = await screen.findByRole("button", { name: /Bash.*safe/ });
+  expect(line.getAttribute("aria-expanded")).toBe("false");
+  expect(theBlock().textContent).not.toMatch(/sentinel|manual-result/);
+  fireEvent.click(line);
+  expect(theBlock().textContent).toContain("manual-result");
+  expect(theBlock().textContent).not.toContain("sentinel");
+});
+
+it.each(["open", "closed", "untouched"])(
+  "keeps a late Write %s choice across classification and completion",
+  async (choice) => {
+    let resolve!: (response: Response) => void;
+    const response = new Promise<Response>((done) => {
+      resolve = done;
+    });
+    api([userMsg(1, "go"), runStarted(2)], { [`GET ${BASE}/tools`]: () => response });
+    await renderChatRoute();
+    const input = { file_path: "note.md", content: "line one\nline two" };
+    const es = streamFirst(JSON.stringify(input), "Write");
+    const line = await screen.findByRole("button", { name: /Write/ });
+    expect(line.getAttribute("aria-expanded")).toBe("false");
+    if (choice !== "untouched") fireEvent.click(line);
+    if (choice === "closed") fireEvent.click(line);
+    resolve(
+      json(200, {
+        tools: [
+          {
+            ...BASH_INFO,
+            key: "Write",
+            kind: "edit",
+            keyArgs: ["file_path"],
+            inputView: { kind: "file_write", path: "file_path", content: "content" },
+          },
+        ],
+      }),
+    );
+    await screen.findByText("note.md", { selector: '[data-part="key-arg"]' });
+    expect(line.getAttribute("aria-expanded")).toBe(String(choice !== "closed"));
+    act(() => es.emit("event", step(3, 0, [{ type: "tool_call", name: "Write", id: "x", input }])));
+    act(() => es.emit("event", result(4, "x", { toolKey: "Write" })));
+    expect(line.isConnected).toBe(true);
+    expect(line.getAttribute("aria-expanded")).toBe(String(choice === "open"));
+  },
+);
+
+it("previews a foreground command with its declared description and plain result", async () => {
+  api(
+    [
+      userMsg(1, "go"),
+      runStarted(2),
+      step(3, 0, [
+        { ...bash("x", "pwd"), input: { command: "pwd", description: "Show directory" } },
+      ]),
+      result(4, "x", {
+        content: "/workspace",
+        contentTypes: ["text"],
+        view: { kind: "command", description: "Show directory", exitCode: 0, timedOut: false },
+      }),
+    ],
+    {},
+    [commandInfo],
+  );
+  await renderChatRoute();
+  await screen.findByText("/workspace");
+  expect(screen.getByRole("button", { name: /Show directory/ }).getAttribute("aria-expanded")).toBe(
+    "true",
+  );
+  expect(theBlock().querySelector('[data-part="tool-command"]')?.textContent).toContain("pwd");
+});
+
+it("moves focus to the line when a trailing extra argument closes a live preview", async () => {
+  api([userMsg(1, "go"), runStarted(2)], {}, [commandInfo]);
+  await renderChatRoute();
+  const text = '{"command":"echo ok","description":"Show status';
+  const es = streamFirst(text);
+  const el = await vi.waitFor(() => {
+    const input = theBlock().querySelector<HTMLElement>('[data-part="tool-command"]');
+    if (!input) throw new Error("waiting for command");
+    return input;
+  });
+  Object.defineProperties(el, { scrollHeight: { value: 600 }, clientHeight: { value: 200 } });
+  const append = (offset: number, text: string) =>
+    act(() =>
+      es.emit("delta", { runId: "r1", step: 0, delta: "tool_input", callId: "x", text, offset }),
+    );
+  append(text.length, '"');
+  (await screen.findByRole("button", { name: "Show full command" })).focus();
+  append(text.length + 1, ',"extra":"sentinel"}');
+  await vi.waitFor(() => expect(el.isConnected).toBe(false));
+  const line = screen.getByRole("button", { name: /Show status/ });
+  expect(line.getAttribute("aria-expanded")).toBe("false");
+  expect(document.activeElement).toBe(line);
+  expect(theBlock().textContent).not.toContain("sentinel");
+});
+
+it.each([
+  { change: "extra", inside: true },
+  { change: "extra", inside: false },
+  { change: "result", inside: true },
+  { change: "result", inside: false },
+])(
+  "returns focus only from the disappearing parallel detail ($change, inside $inside)",
+  async ({ change, inside }) => {
+    api([userMsg(1, "go"), runStarted(2)], {}, [commandInfo]);
+    await renderChatRoute();
+    const es = streamFirst('{"command":"first"}');
+    await screen.findByRole("button", { name: /Bash.*first/, expanded: true });
+    const text = '{"command":"second","description":"Show status';
+    const { first, second } = await streamSibling(es, text);
+    const el = second.parentElement?.querySelector<HTMLElement>('[data-part="tool-command"]');
+    if (!el) throw new Error("missing second command");
+    Object.defineProperties(el, { scrollHeight: { value: 600 }, clientHeight: { value: 200 } });
+    const append = (offset: number, text: string) =>
+      act(() =>
+        es.emit("delta", { runId: "r1", step: 0, delta: "tool_input", callId: "y", text, offset }),
+      );
+    append(text.length, '"');
+    const height = await screen.findByRole("button", { name: "Expand" });
+    act(() => second.focus());
+    await userEvent.tab();
+    expect(document.activeElement === height).toBe(true);
+    if (!inside) act(() => first.focus());
+    const focus = vi.spyOn(second, "focus");
+    if (change === "extra") append(text.length + 1, ',"extra":"sentinel"}');
+    else {
+      act(() =>
+        es.emit(
+          "event",
+          step(3, 0, [
+            bash("x", "first"),
+            { ...bash("y", "second"), input: { command: "second", description: "Show status" } },
+          ]),
+        ),
+      );
+      expect(document.activeElement === (inside ? height : first)).toBe(true);
+      act(() => es.emit("event", result(4, "y")));
+    }
+    await vi.waitFor(() => expect(el.isConnected).toBe(false));
+    expect(second.getAttribute("aria-expanded")).toBe("false");
+    expect(first.getAttribute("aria-expanded")).toBe("true");
+    expect(theBlock().textContent).not.toContain("sentinel");
+    expect(document.activeElement === (inside ? second : first)).toBe(true);
+    if (inside) expect(focus).toHaveBeenCalledWith({ preventScroll: true });
+    else expect(focus).not.toHaveBeenCalled();
+  },
+);

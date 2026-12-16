@@ -45,6 +45,17 @@ function topVisible(el: HTMLElement): HTMLElement | null {
 const isLog = (n: Node): n is HTMLElement =>
   n instanceof HTMLElement && n.getAttribute("role") === "log";
 
+// Thread wraps its log rows in one layout Stack. Observe the actual list so appends
+// reach the unseen indicator and one streamed message invalidates only its own height.
+function logRows(log: HTMLElement): HTMLElement {
+  const child = log.firstElementChild;
+  return child instanceof HTMLElement &&
+    child.classList.contains("cb-stack") &&
+    !child.nextElementSibling
+    ? child
+    : log;
+}
+
 /**
  * The thread's rows: the children of the scroller's one content wrapper, where a `role="log"` child
  * (the web thread's one list of rows) stands for its own children. Each measured row gets
@@ -91,7 +102,7 @@ function lightenItems(wrapper: Element | null, onAdded: (row: HTMLElement) => vo
   const container = (c: Element) => {
     items.observe(c, { childList: true });
     for (const child of Array.from(c.children)) {
-      if (isLog(child)) container(child);
+      if (isLog(child)) container(logRows(child));
       else measure.observe(child);
     }
   };
@@ -100,11 +111,11 @@ function lightenItems(wrapper: Element | null, onAdded: (row: HTMLElement) => vo
       for (const n of Array.from(r.removedNodes)) {
         if (!(n instanceof HTMLElement)) continue;
         measure.unobserve(n);
-        if (isLog(n)) for (const c of Array.from(n.children)) measure.unobserve(c);
+        if (isLog(n)) for (const c of Array.from(logRows(n).children)) measure.unobserve(c);
       }
       for (const n of Array.from(r.addedNodes)) {
         if (!(n instanceof HTMLElement)) continue;
-        if (isLog(n)) container(n);
+        if (isLog(n)) container(logRows(n));
         else {
           measure.observe(n);
           onAdded(n);

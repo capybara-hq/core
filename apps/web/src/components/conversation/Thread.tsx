@@ -30,6 +30,7 @@ import {
   Text,
   ThinkingRow,
   ToolGroup,
+  type ToolGroupProps,
   type ToolRowData,
   typeBadge,
   UserBubble,
@@ -129,6 +130,7 @@ export type ThreadProps = {
   conversationId: string;
   /** The timeline after `groupProcess` (lib/process.ts): a run's process is one `process` entry. */
   entries: ThreadEntry[];
+  latestPrompt?: { key: string; rowKey: string };
   info: ReadonlyMap<string, ToolInfo>;
   reasoningOf(m: ModelRef): boolean | undefined;
   /** Retry on the failed run row (the last failure only, while no run is going). */
@@ -221,6 +223,8 @@ type EntryContext = {
   sizes: ReadonlyMap<string, number>;
   openSummaries: ReadonlySet<string>;
   toggleSummary(key: string): void;
+  toolChoices: ReadonlyMap<string, ToolChoices>;
+  setToolChoice(key: string, patch: ToolChoices): void;
   /** The person's choices per process block (by its key): open or closed, steps drawn. */
   blockUi: ReadonlyMap<string, BlockUi>;
   setBlockUi(key: string, f: (u: BlockUi) => BlockUi): void;
@@ -251,6 +255,67 @@ type EntryContext = {
   cb: { readonly current: EntryCallbacks };
 };
 
+// A page of older history can extend a block backwards, changing its first step and
+// therefore its timeline key. Match the previous first step inside the extended block.
+// The timeline key still handles a draft being replaced by its logged first step.
+// Consecutive calls share a timeline entry. Its key changes when an older call
+// joins it, but each row keeps its own run-scoped identity.
+function* blockAnchors(block: ProcessEntry): Generator<string, undefined> {
+  for (const step of block.steps) {
+    if (step.kind === "tools") {
+      for (const tool of step.rows) yield `tool:${tool.row.id}`;
+    } else yield step.key;
+  }
+}
+
+type BlockIdentity = { first: string | undefined; key: string };
+function useBlockKeys(entries: ThreadEntry[], orgId: string, conversationId: string) {
+  const scope = JSON.stringify([orgId, conversationId]);
+  const [previous, setPrevious] = useState(() => ({
+    scope,
+    blocks: new Map<string, BlockIdentity>(),
+    next: 0,
+  }));
+  const blocks = entries.filter((entry): entry is ProcessEntry => entry.kind === "process");
+  if (
+    previous.scope === scope &&
+    previous.blocks.size === blocks.length &&
+    blocks.every(
+      (b) =>
+        previous.blocks.has(b.key) &&
+        previous.blocks.get(b.key)?.first === blockAnchors(b).next().value,
+    )
+  ) {
+    return previous.blocks;
+  }
+
+  const prior = previous.scope === scope ? previous.blocks : new Map<string, BlockIdentity>();
+  const byStep = new Map<string, string>();
+  for (const { first, key } of prior.values()) if (first !== undefined) byStep.set(first, key);
+  const identities = new Map<string, BlockIdentity>();
+  // Reserve continuing steps first. A newly loaded sibling in the same run can
+  // take over an old timeline key when groupProcess numbers duplicate keys.
+  const claimed = new Set<string>();
+  for (const block of blocks) {
+    for (const anchor of blockAnchors(block)) {
+      const key = byStep.get(anchor);
+      if (key === undefined || claimed.has(key)) continue;
+      identities.set(block.key, { first: blockAnchors(block).next().value, key });
+      claimed.add(key);
+      break;
+    }
+  }
+  let next = previous.next;
+  for (const block of blocks) {
+    if (identities.has(block.key)) continue;
+    const fallback = prior.get(block.key)?.key;
+    const key = fallback !== undefined && !claimed.has(fallback) ? fallback : `process:${next++}`;
+    identities.set(block.key, { first: blockAnchors(block).next().value, key });
+  }
+  setPrevious({ scope, blocks: identities, next });
+  return identities;
+}
+
 /**
  * The conversation thread (spec §5.5–§5.8): plain data from `lib/timeline.ts` into the design
  * blocks. Human-in-the-loop entries keep their containers (they call the API). Each entry is a
@@ -261,6 +326,7 @@ export function Thread({
   orgId,
   conversationId,
   entries,
+  latestPrompt,
   info,
   reasoningOf,
   onRetry,
@@ -310,6 +376,11 @@ export function Thread({
       }),
     [],
   );
+  // Prepending history can change a process block key without changing any call identity.
+  const [toolChoices, setToolChoices] = useState<ReadonlyMap<string, ToolChoices>>(new Map());
+  const setToolChoice = useCallback((key: string, patch: ToolChoices) => {
+    setToolChoices((m) => new Map(m).set(key, { ...m.get(key), ...patch }));
+  }, []);
   const [blockUi, setBlockUiMap] = useState<ReadonlyMap<string, BlockUi>>(new Map());
   const setBlockUi = useCallback(
     (key: string, f: (u: BlockUi) => BlockUi) =>
@@ -378,6 +449,8 @@ export function Thread({
       sizes,
       openSummaries,
       toggleSummary,
+      toolChoices,
+      setToolChoice,
       blockUi,
       setBlockUi,
       retried,
@@ -410,6 +483,8 @@ export function Thread({
       sizes,
       openSummaries,
       toggleSummary,
+      toolChoices,
+      setToolChoice,
       blockUi,
       setBlockUi,
       retried,
@@ -434,15 +509,29 @@ export function Thread({
     ],
   );
 
+  const blockKeys = useBlockKeys(entries, orgId, conversationId);
   if (entries.length === 0 && !compaction) return null;
 
   return (
     <PeopleContext.Provider value={people}>
       <div role="log" aria-live={live ? "polite" : "off"} aria-label={t("timeline")}>
         <Stack gap={12}>
-          {entries.map((e) => (
-            <EntryView key={e.key} e={e} c={ctx} />
-          ))}
+          {entries.map((entry) => {
+            const e =
+              entry.kind === "process"
+                ? { ...entry, key: blockKeys.get(entry.key)?.key ?? entry.key }
+                : entry;
+            return (
+              <EntryView
+                key={e.key}
+                e={e}
+                c={ctx}
+                promptKey={
+                  e.kind === "user" && latestPrompt?.rowKey === e.key ? latestPrompt.key : undefined
+                }
+              />
+            );
+          })}
           {compaction ? <CompactingRow progress={compaction} idle={compactionIdle} /> : null}
         </Stack>
       </div>
@@ -457,13 +546,22 @@ export function Thread({
  * changed ({@link sameBlock}), so a delta frame re-renders only the block that streams.
  */
 const EntryView = memo(
-  function EntryView({ e, c }: { e: ThreadEntry; c: EntryContext }) {
+  function EntryView({
+    e,
+    c,
+    promptKey,
+  }: {
+    e: ThreadEntry;
+    c: EntryContext;
+    promptKey: string | undefined;
+  }) {
     const node = <EntryNode e={e} c={c} />;
     const rows =
       e.kind === "process" ? e.steps.flatMap((s) => (s.kind === "tools" ? s.rows : [])) : [];
     return (
       <div
         data-entry={e.kind}
+        data-prompt-key={promptKey}
         {...(e.kind === "divider" ? { "data-divider": e.divider } : {})}
         {...(e.kind === "run" ? { "data-run-status": e.status } : {})}
         {...(e.kind === "prose" && e.streaming
@@ -487,6 +585,7 @@ const EntryView = memo(
     );
   },
   (a, b) =>
+    a.promptKey === b.promptKey &&
     a.c === b.c &&
     (a.e === b.e || sameBlock(a.e, b.e)) &&
     a.e.kind !== "card" &&
@@ -784,8 +883,16 @@ function EntryNode({ e, c }: { e: ThreadEntry; c: EntryContext }): ReactNode {
         const pictures = e.files.filter((f) => f.kind === "image");
         const zoomIndex = pictures.findIndex((f) => f.attachmentId === zoomId);
         const shown = pictures[zoomIndex];
+        const status =
+          e.waitsFor !== undefined
+            ? t("skillWaits", { skill: e.waitsFor })
+            : e.interjection === "included"
+              ? t("interjectionIncluded")
+              : e.interjection === "uncovered"
+                ? t(e.pending ? "interjectionPending" : "interjectionUncovered")
+                : undefined;
         const details =
-          e.instructions !== undefined || e.waitsFor !== undefined || e.pending ? (
+          e.instructions !== undefined || status !== undefined ? (
             <>
               {e.instructions !== undefined ? (
                 <Disclosure summary={t("skillInstructions")}>
@@ -794,14 +901,9 @@ function EntryNode({ e, c }: { e: ThreadEntry; c: EntryContext }): ReactNode {
                   </Text>
                 </Disclosure>
               ) : null}
-              {e.waitsFor !== undefined ? (
-                <Text variant="small" tone="faint">
-                  {t("skillWaits", { skill: e.waitsFor })}
-                </Text>
-              ) : null}
-              {e.pending && e.waitsFor === undefined ? (
-                <Text variant="small" tone="faint">
-                  {t("interjectionPending")}
+              {status !== undefined ? (
+                <Text variant="small" tone="muted">
+                  {status}
                 </Text>
               ) : null}
             </>
@@ -838,7 +940,7 @@ function EntryNode({ e, c }: { e: ThreadEntry; c: EntryContext }): ReactNode {
                   }
                 : { text: e.text })}
               {...(author !== undefined ? { author } : {})}
-              {...(e.pending ? { queued: true } : {})}
+              {...(e.interjection ? { interjection: e.interjection } : {})}
               {...(e.sender ? { sender: e.sender.name ?? t("parentAgent") } : {})}
               {...(e.skill ? { skill: e.skill.label } : {})}
               {...(details !== undefined ? { details } : {})}
@@ -1204,10 +1306,14 @@ function rowOf(
       : base;
   const total = r.outputId ? c.sizes.get(r.outputId) : undefined;
   const out = withImages.detail?.output;
-  if (total === undefined || out === undefined) return withImages;
+  if (r.outputId === null || out === undefined) return withImages;
   return {
     ...withImages,
-    detail: { ...withImages.detail, outputBytes: total, outputShownBytes: out.length },
+    detail: {
+      ...withImages.detail,
+      partial: true,
+      ...(total === undefined ? {} : { outputBytes: total, outputShownBytes: out.length }),
+    },
   };
 }
 
@@ -1215,14 +1321,23 @@ function rowOf(
  * One model step's tool calls (a rail step's row, spec §1.2–§1.3): one call as a single tool
  * line, a parallel burst as a tool group; their result images are navigable in one viewer.
  */
-function ToolStep({ tools, c }: { tools: TimelineTool[]; c: EntryContext }): ReactNode {
+function ToolStep({
+  tools,
+  c,
+  recent,
+}: {
+  tools: TimelineTool[];
+  c: EntryContext;
+  recent: boolean;
+}): ReactNode {
   const t = useTranslations("chat");
   const tb = useTranslations("background");
   const toast = useToast();
   const openDownload = useOpenDownload();
   const [zoomId, setZoomId] = useState<string | null>(null);
   const cb = c.cb;
-  const byRow = (rowId: string) => tools.find((x) => x.row.id === rowId);
+  const keyFor = (id: string | undefined) => JSON.stringify([c.orgId, c.conversationId, id]);
+  const byRow = new Map(tools.map((tool) => [tool.row.id, tool]));
   const pictures = tools.flatMap((r) => r.images ?? []);
   const zoomIndex = pictures.findIndex((m) => m.attachmentId === zoomId);
   const shown = pictures[zoomIndex];
@@ -1234,13 +1349,23 @@ function ToolStep({ tools, c }: { tools: TimelineTool[]; c: EntryContext }): Rea
     >
       <ToolGroup
         inRail
+        key={keyFor(tools[0]?.row.id)}
+        recent={recent}
+        commandPreviewFor={(id) => {
+          const key = keyFor(id);
+          return {
+            manual: byRow.get(id)?.preview === "manual",
+            choices: c.toolChoices.get(key),
+            onChange: (patch) => c.setToolChoice(key, patch),
+          };
+        }}
         rows={tools.map((r) => rowOf(r, c, t, tb))}
         onViewAll={(rowId) => {
-          const r = byRow(rowId);
+          const r = byRow.get(rowId);
           if (r) cb.current.onOpenOutput?.(r.callId);
         }}
         onCopy={(rowId) => {
-          const text = byRow(rowId)?.row.detail?.output;
+          const text = byRow.get(rowId)?.row.detail?.output;
           if (text === undefined) return;
           navigator.clipboard?.writeText(text).then(
             () => toast.success(t("copied")),
@@ -1248,7 +1373,7 @@ function ToolStep({ tools, c }: { tools: TimelineTool[]; c: EntryContext }): Rea
           );
         }}
         onOpenImage={(rowId, i) => {
-          const m = byRow(rowId)?.images?.[i];
+          const m = byRow.get(rowId)?.images?.[i];
           if (m) setZoomId(m.attachmentId);
         }}
         onImageError={c.onImageError}
@@ -1288,6 +1413,9 @@ function ToolStep({ tools, c }: { tools: TimelineTool[]; c: EntryContext }): Rea
 
 // ── Process blocks (conversation process blocks spec §1.3, §4, §7) ──────────
 
+type ToolChoices = NonNullable<
+  ReturnType<NonNullable<ToolGroupProps["commandPreviewFor"]>>["choices"]
+>;
 /** The person's choices for one process block. */
 type BlockUi = {
   /** Their open toggle, kept while the block's state is the one it was made in. */
@@ -1442,8 +1570,13 @@ function ProcessView({ b, c }: { b: ProcessEntry; c: EntryContext }): ReactNode 
   // the run's working clock (its latest block only): ticks while the run works, stops at a wait
   const now = useNow(live && b.clock?.resumedAt != null ? 1000 : 0);
   const ui = c.blockUi.get(b.key);
+  // The fold button has focus inside the rail too, even though it has no row key.
+  const [focused, setFocused] = useState<string | null>();
+
   const open =
-    ui?.open !== undefined && ui.open.state === b.state ? ui.open.value : b.state !== "finished";
+    ui?.open !== undefined && ui.open.state === b.state
+      ? ui.open.value
+      : b.state !== "finished" || focused !== undefined;
   const cb = c.cb;
   const { renderCard } = cb.current;
 
@@ -1522,10 +1655,11 @@ function ProcessView({ b, c }: { b: ProcessEntry; c: EntryContext }): ReactNode 
   const announced = useThrottled(current, ANNOUNCE_MS);
   const pinnedSummary = usePinnedSummary(c.orgId, c.conversationId, b.pinned[0]);
 
-  // what the rail draws: a live (or stopped) block its last steps, the rest behind the fold row;
-  // the steps cut into sections by the task list item that was current when they ran (#924)
-  const from =
-    b.state === "finished" || ui?.all === true ? 0 : Math.max(0, items.length - LIVE_STEPS);
+  // Keep the reader's row mounted if a new step pushes it past the cutoff. RailList
+  // protects focus during windowing, but can only do so for rows we still pass it.
+  const earlier = Math.max(0, items.length - LIVE_STEPS);
+  const from = ui?.all ? 0 : earlier;
+  const held = focused == null ? -1 : items.findIndex((item) => item.key === focused);
   const sections = useMemo(() => sectionRail(items, b.taskLists), [items, b.taskLists]);
 
   // a step's kind icon, live or not: the head spins, a live row says its state in words (§1.3)
@@ -1565,6 +1699,7 @@ function ProcessView({ b, c }: { b: ProcessEntry; c: EntryContext }): ReactNode 
       <NetworkFacts orgId={c.orgId} conversationId={c.conversationId} hosts={x.hosts} />
     );
 
+  const recentTools = new Set(items.slice(-LIVE_STEPS).map((item) => item.key));
   const stepBody = (it: RailItem): ReactNode => {
     switch (it.kind) {
       case "thinking":
@@ -1574,7 +1709,11 @@ function ProcessView({ b, c }: { b: ProcessEntry; c: EntryContext }): ReactNode 
       case "tool":
         return (
           <>
-            <ToolStep tools={it.tools} c={c} />
+            <ToolStep
+              recent={recentTools.has(it.key) && !it.extras.length}
+              tools={it.tools}
+              c={c}
+            />
             {it.extras.map((x) => (
               <Fragment key={x.key}>{extra(x)}</Fragment>
             ))}
@@ -1592,13 +1731,15 @@ function ProcessView({ b, c }: { b: ProcessEntry; c: EntryContext }): ReactNode 
   };
 
   // the rail's rows: each section's header (when it ran under a task list item) and, while the
-  // section is open, its steps; only the steps from `from` on (a header with any of them)
+  // section is open, its recent or revealed steps plus any row still holding focus
   const rows: RailRow[] = [];
   for (const sec of sections) {
     const end = sec.start + sec.items.length;
-    if (end <= from) continue;
+    const hasFocus = held >= sec.start && held < end;
+    const keepStep = hasFocus && held < from;
+    if (end <= from && !keepStep && sec.key !== focused) continue;
     const task = sec.task;
-    const secOpen = task === null || (ui?.sections?.[sec.key] ?? !task.done);
+    const secOpen = task === null || (ui?.sections?.[sec.key] ?? (hasFocus || !task.done));
     if (task !== null) {
       const steps = sec.items.length;
       rows.push({
@@ -1620,7 +1761,10 @@ function ProcessView({ b, c }: { b: ProcessEntry; c: EntryContext }): ReactNode 
       });
     }
     if (!secOpen) continue;
-    for (const it of sec.items.slice(Math.max(0, from - sec.start))) {
+    const visible = sec.items.slice(Math.max(0, from - sec.start));
+    const retained = keepStep ? items[held] : undefined;
+    if (retained) visible.unshift(retained);
+    for (const it of visible) {
       rows.push({
         key: it.key,
         render: () => <RailStep icon={stepIcon(it)}>{stepBody(it)}</RailStep>,
@@ -1655,8 +1799,10 @@ function ProcessView({ b, c }: { b: ProcessEntry; c: EntryContext }): ReactNode 
       kinds={kinds.slice(0, MAX_PROCESS_CHIPS)}
       open={open}
       onToggle={toggle}
-      hiddenBefore={from}
-      onShowEarlier={() => c.setBlockUi(b.key, (u) => ({ ...u, all: true }))}
+      hiddenBefore={earlier}
+      earlierOpen={ui?.all === true}
+      onRailFocusChange={setFocused}
+      onShowEarlier={() => c.setBlockUi(b.key, (u) => ({ ...u, all: !u.all }))}
       {...(pinned !== undefined ? { pinned } : {})}
       backgroundRunning={b.backgroundRunning}
       rows={rows}

@@ -41,8 +41,11 @@ export type ProcessBlockProps = {
   kinds: { key: string; icon: ProcessIcon; label: string }[];
   open: boolean;
   onToggle(): void;
-  /** Steps folded above the rail's first drawn step ("N earlier steps"). */
+  /** Number of earlier steps, including when revealed. */
   hiddenBefore?: number;
+  earlierOpen?: boolean;
+  /** A row key, null for the fold button, undefined when focus leaves the rail. */
+  onRailFocusChange?(key: string | null | undefined): void;
   onShowEarlier?(): void;
   /** The pinned state card, under the head. */
   pinned?: ReactNode;
@@ -88,6 +91,8 @@ export function ProcessBlock({
   open,
   onToggle,
   hiddenBefore,
+  earlierOpen = false,
+  onRailFocusChange,
   onShowEarlier,
   pinned,
   backgroundRunning,
@@ -129,6 +134,14 @@ export function ProcessBlock({
       ? t("tool.errorCount1")
       : fillCopy(t("tool.errorCount"), { n: summary.errors });
 
+  const errors =
+    summary.errors > 0 ? (
+      <span className="cb-tool-errors" data-part="tool-errors">
+        <ErrorDot label={errorLabel} />
+        <span aria-hidden="true">{summary.errors}</span>
+      </span>
+    ) : null;
+
   let line: JSX.Element;
   if (live) {
     line = (
@@ -167,6 +180,7 @@ export function ProcessBlock({
             {heard}
           </span>
         ) : null}
+        {errors}
         {elapsedMs === null ? null : (
           // a ticking timer: hidden from assistive technology so the live head does not chatter
           <span className="cb-process-time cb-faint" data-part="process-time" aria-hidden="true">
@@ -206,12 +220,7 @@ export function ProcessBlock({
         <span className="cb-tool-label" data-part="process-summary">
           {parts.join(" · ")}
         </span>
-        {summary.errors > 0 ? (
-          <span className="cb-tool-errors" data-part="tool-errors">
-            <ErrorDot label={errorLabel} />
-            <span aria-hidden="true">{summary.errors}</span>
-          </span>
-        ) : null}
+        {errors}
         {state === "stopped" ? (
           <span className="cb-process-word cb-muted" data-part="process-state-word">
             {t("process.stopped")}
@@ -245,21 +254,37 @@ export function ProcessBlock({
         </div>
       ) : null}
       {open || plans ? (
-        <div id={railId} className="cb-process-rail" data-part="process-rail">
+        <div
+          id={railId}
+          className="cb-process-rail"
+          data-part="process-rail"
+          onFocusCapture={(event) =>
+            onRailFocusChange?.(
+              event.target.closest("[data-rail-key]")?.getAttribute("data-rail-key") ?? null,
+            )
+          }
+          onBlurCapture={(event) => {
+            // When moving within the rail, let the next focus event choose the row.
+            if (!event.currentTarget.contains(event.relatedTarget)) onRailFocusChange?.(undefined);
+          }}
+        >
           {open && hiddenBefore !== undefined && hiddenBefore > 0 ? (
             <button
               type="button"
               className="cb-process-fold"
               data-part="process-fold"
+              aria-expanded={earlierOpen}
               onClick={onShowEarlier}
             >
               <span className="cb-rail-gutter" aria-hidden="true">
-                <Icon name="chevron-up" size={12} />
+                <Icon name={earlierOpen ? "chevron-down" : "chevron-up"} size={12} />
               </span>
               <span>
                 {hiddenBefore === 1
-                  ? t("process.earlier1")
-                  : fillCopy(t("process.earlier"), { n: hiddenBefore })}
+                  ? t(earlierOpen ? "process.hideEarlier1" : "process.earlier1")
+                  : fillCopy(t(earlierOpen ? "process.hideEarlier" : "process.earlier"), {
+                      n: hiddenBefore,
+                    })}
               </span>
             </button>
           ) : null}

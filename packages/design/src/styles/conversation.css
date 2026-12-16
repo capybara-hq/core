@@ -507,6 +507,19 @@ button.cb-tool-line:focus-visible {
   gap: var(--cb-space-2);
   max-width: 75%;
 }
+/* Attachment-only messages have no text bubble. Keep the same border width in both states. */
+.cb-user-msg[data-interjection]:not(:has(.cb-bubble)) > .cb-bubble-atts {
+  padding: var(--cb-space-1);
+  border-radius: var(--cb-radius-bubble);
+}
+.cb-user-msg[data-interjection] .cb-bubble,
+.cb-user-msg[data-interjection]:not(:has(.cb-bubble)) > .cb-bubble-atts {
+  border: 1px solid var(--cb-muted);
+}
+.cb-user-msg[data-interjection="uncovered"] .cb-bubble,
+.cb-user-msg[data-interjection="uncovered"]:not(:has(.cb-bubble)) > .cb-bubble-atts {
+  border-style: dashed;
+}
 .cb-bubble-thumbs {
   display: flex;
   flex-wrap: wrap;
@@ -1147,7 +1160,12 @@ button.cb-tool-toggle:focus-visible {
   color: var(--cb-ink);
   word-break: break-all;
 }
+.cb-tool-fold.cb-link-btn {
+  display: block;
+  font-family: var(--cb-font);
+}
 .cb-tool-command {
+  white-space: pre-wrap;
   color: var(--cb-ink);
   font-family: var(--cb-font-code);
   word-break: break-all;
@@ -2709,9 +2727,9 @@ button.cb-file-card:focus-visible {
 .cb-rail-step:last-of-type::after {
   display: none;
 }
-/* Steps sit space.1 apart; the padding (not a gap) keeps the rule continuous. */
+/* Steps sit space.2 apart; the padding (not a gap) keeps the rule continuous. */
 .cb-rail-step:not(:last-of-type) {
-  padding-bottom: var(--cb-space-1);
+  padding-bottom: var(--cb-space-2);
 }
 .cb-rail-gutter {
   position: relative;
@@ -2773,9 +2791,18 @@ button.cb-file-card:focus-visible {
 .cb-rail-body > .cb-thinking-row > .cb-tool-line {
   width: 100%;
 }
+/* Keep wrapped text clear of the expand control as the reader scrolls. */
+.cb-rail-body .cb-tool-io [data-viewport]:has(+ .cb-viewport-toggle) {
+  padding-inline-end: calc(var(--cb-control-dense) + var(--cb-space-2));
+}
+.cb-rail-body .cb-tool-io[data-io="in"] + .cb-tool-io[data-io="out"] {
+  border-top: 1px solid var(--cb-line-soft);
+  padding-top: var(--cb-space-2);
+}
 .cb-rail-say {
   margin: 0;
-  padding: var(--cb-space-1) 0;
+  /* Keep the first line centred on the dot at both dense and touch sizes. */
+  padding-block: calc((var(--cb-row-dense) - var(--cb-type-prose-small-line)) / 2);
   color: var(--cb-muted);
   font-family: var(--cb-font-prose);
   font-size: var(--cb-type-prose-small-size);
@@ -2829,7 +2856,7 @@ button.cb-file-card:focus-visible {
   display: none;
 }
 .cb-rail-step[data-edge] {
-  padding-bottom: var(--cb-space-1);
+  padding-bottom: var(--cb-space-2);
 }
 .cb-rail-step[data-edge="last"],
 .cb-rail-step[data-edge="only"] {

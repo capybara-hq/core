@@ -322,3 +322,331 @@ for (const width of [320, 360, 720, 1280]) {
     await expect(dialog).toHaveCount(0);
   });
 }
+
+const flowPath = "/dev/ui/templates/conversation";
+const flowRequests = new WeakMap<Page, string[]>();
+
+for (const width of [390, 768, 1280]) {
+  for (const theme of ["light", "dark"]) {
+    const compact = width === 390;
+    const locale = theme === "light" ? "en" : "zh";
+    test.describe(`conversation flow at ${width} in ${theme} (${locale})`, () => {
+      test.use({
+        viewport: { width, height: 844 },
+        hasTouch: compact,
+        serviceWorkers: "block",
+        reducedMotion: "reduce",
+      });
+
+      test.beforeEach(async ({ page, context, baseURL }) => {
+        if (!baseURL) throw new Error("Missing catalog origin");
+        const origin = new URL(baseURL).origin;
+        const blocked: string[] = [];
+        flowRequests.set(page, blocked);
+        await context.route("**/*", (route) => {
+          const request = route.request();
+          const url = new URL(request.url());
+          if (
+            url.origin === origin &&
+            request.method() === "GET" &&
+            (url.pathname === flowPath ||
+              url.pathname.startsWith("/_next/static/") ||
+              ["image", "font", "stylesheet"].includes(request.resourceType())) &&
+            !/^\/api(?:\/|$)/.test(url.pathname)
+          )
+            return route.continue();
+          blocked.push(`${request.method()} ${url.pathname}`);
+          return route.abort();
+        });
+        await context.addCookies([
+          { name: "cb-theme", value: theme, url: origin },
+          { name: "NEXT_LOCALE", value: locale, url: origin },
+        ]);
+        await openInteractive(page, `${flowPath}?state=flow`);
+        await expect(page.locator('[data-flow="start"]')).toHaveCount(1);
+        await expect(
+          page.locator('[data-part="thread"] [role="log"] [data-entry="process"]'),
+        ).toHaveCount(1);
+        await page.evaluate(() => document.fonts.ready);
+      });
+
+      test.afterEach(async ({ page }) => {
+        expect(flowRequests.get(page)).toEqual([]);
+      });
+
+      test("keeps a focused step until blur and reverses history in place", async ({ page }) => {
+        const log = page.getByRole("log");
+        const steps = log.locator('[data-part="rail-step"]');
+        const fold = log.locator('[data-part="process-fold"]');
+        await expect(steps).toHaveCount(4);
+        await expect(fold).toContainText("2");
+        await expect(steps.first().locator('[data-part="tool-line"]').first()).toHaveAttribute(
+          "aria-expanded",
+          "false",
+        );
+        await fold.press("Enter");
+        await expect(steps).toHaveCount(6);
+        await expect(fold).toBeFocused();
+        await expect(log).not.toContainText(/old-result|parallel-result/);
+        await fold.press("Space");
+        await expect(steps).toHaveCount(4);
+        await expect(fold).toBeFocused();
+        const group = steps.first().locator('[data-part="tool-line"]').first();
+        await group.focus();
+        await page.keyboard.press("Control+Alt+g");
+        await expect(log).toContainText("growth-result");
+        await expect(group).toBeFocused();
+        await page.keyboard.press("Shift+Tab");
+        await expect(steps).toHaveCount(4);
+        await expect(fold).toContainText("3");
+        await page.keyboard.press("Control+Alt+v");
+        await expect(fold).toContainText("117");
+        await fold.press("Enter");
+        await expect(fold).toBeFocused();
+        await fold.press("Space");
+        await expect(fold).toBeFocused();
+        await expect(steps).toHaveCount(4);
+      });
+
+      test("expands command, omitted lines and wrapped output independently", async ({ page }) => {
+        const log = page.getByRole("log");
+        const steps = log.locator('[data-part="rail-step"]');
+        const extra = steps.nth(1);
+        await expect(extra).not.toContainText(/private-flag|extra-result/);
+        await expect(extra.getByRole("button").first()).not.toHaveAccessibleName(/private-flag/);
+        const extraLine = extra.locator('[data-part="tool-line"]');
+        await expect(extraLine).toHaveAttribute("aria-expanded", "false");
+        await extraLine.click();
+        await expect(extra).toContainText("extra-result");
+        await extraLine.click();
+        const detail = steps.nth(2);
+        const divider = detail.locator('[data-io="in"] + [data-io="out"]');
+        await expect(divider).toHaveCSS("border-top-style", "solid");
+        await expect(divider).toHaveCSS("border-top-width", "1px");
+        const command = detail.locator('[data-part="tool-command"]');
+        const output = detail.locator('[data-part="tool-output"]');
+        await expect(command).toContainText(/cmd-1.*cmd-2.*cmd-3/s);
+        await expect(command).not.toContainText("cmd-4");
+        await expect(output).toContainText(
+          /out-1.*out-2.*out-3.*out-6.*out-7.*out-8.*out-9.*out-10/s,
+        );
+        await expect(output).not.toContainText(/out-[45]/);
+        const gap = output.getByRole("button");
+        await expect(gap).toHaveAccessibleName(
+          locale === "en" ? "Show 2 hidden output lines" : "展开 2 行输出",
+        );
+        if (compact) await gap.tap();
+        else await gap.click();
+        await expect(output).toContainText(/out-4.*out-5/s);
+        await expect(command).not.toContainText("cmd-4");
+        await detail.locator('[data-io="in"]').getByRole("button").press("Enter");
+        await expect(command).toContainText("cmd-4");
+        await gap.press("Space");
+        await expect(command).toContainText("cmd-4");
+        await expect(output).not.toContainText("out-4");
+        const wrapped = steps.last().locator('[data-io="out"]');
+        const toggle = wrapped.getByRole("button");
+        await expect(toggle).toHaveAccessibleName(
+          locale === "en" ? "Show full output" : "展开输出",
+        );
+        for (const io of ["in", "out"]) {
+          const box = steps.last().locator(`[data-io="${io}"]`);
+          const overlap = await box.evaluate((el) => {
+            const viewport = el.querySelector("[data-viewport]");
+            const control = el.querySelector("button");
+            if (!viewport || !control) throw new Error("Missing detail viewport or toggle");
+            const rect = control.getBoundingClientRect();
+            const range = document.createRange();
+            range.selectNodeContents(viewport);
+            return Array.from(range.getClientRects()).some(
+              (line) => line.top < rect.bottom && line.bottom > rect.top && line.right > rect.left,
+            );
+          });
+          expect(overlap).toBe(false);
+        }
+        const height = await wrapped.evaluate((el) => el.clientHeight);
+        await toggle.click();
+        await expect.poll(() => wrapped.evaluate((el) => el.clientHeight)).toBeGreaterThan(height);
+        expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
+          width,
+        );
+        await detail.locator('[data-part="tool-line"]').first().press("Enter");
+        await expect(output).toHaveCount(0);
+        await page.keyboard.press("Control+Alt+f");
+        const head = log.locator('[data-part="process-head"] button').first();
+        await expect(log.locator('[data-part="process-block"]')).toHaveAttribute(
+          "data-state",
+          "finished",
+        );
+        await expect(
+          log.locator('[data-part="process-head"] [data-part="tool-errors"]'),
+        ).toBeVisible();
+        if ((await head.getAttribute("aria-expanded")) === "false") await head.click();
+        await expect(steps).toHaveCount(4);
+        await expect(detail.locator('[data-part="tool-line"]').first()).toHaveAttribute(
+          "aria-expanded",
+          "false",
+        );
+      });
+
+      test("marks only covered interjections, including an attachment without prose", async ({
+        page,
+      }) => {
+        await page.keyboard.press("Control+Alt+i");
+        const rows = page.getByRole("log").locator("[data-interjection]");
+        await expect(rows).toHaveCount(2);
+        const first = rows.first().locator(".cb-bubble");
+        const second = rows.last().locator(".cb-bubble-atts");
+        await expect(rows.first()).toContainText("Check totals");
+        await expect(rows.last()).toContainText("notes.txt");
+        for (const row of [rows.first(), rows.last()]) {
+          await expect(row).toHaveAttribute("data-interjection", "uncovered");
+          await expect(row).toContainText(locale === "en" ? "Pending" : "待处理");
+        }
+        for (const box of [first, second]) {
+          await expect(box).toHaveCSS("border-top-style", "dashed");
+          await expect(box).toHaveCSS("border-top-width", "1px");
+        }
+        await page.keyboard.press("Control+Alt+j");
+        await expect(first).toHaveCSS("border-top-style", "solid");
+        await expect(second).toHaveCSS("border-top-style", "dashed");
+        await page.keyboard.press("Control+Alt+k");
+        await expect(rows).toHaveCount(2);
+        for (const row of [rows.first(), rows.last()]) {
+          await expect(row).toHaveAttribute("data-interjection", "included");
+          await expect(row).toContainText(
+            locale === "en" ? "Included in a model request" : "已计入模型请求",
+          );
+        }
+        for (const box of [first, second]) {
+          await expect(box).toHaveCSS("border-top-style", "solid");
+          await expect(box).toHaveCSS("border-top-width", "1px");
+        }
+      });
+
+      test("pins only above the viewport and selects a supplied attachment name", async ({
+        page,
+      }) => {
+        const pin = page.locator(".cb-conv-center > .cb-conv-prompt");
+        const source = page.getByRole("log").locator("[data-prompt-key]");
+        const scroll = page.locator(".cb-conv-center > .cb-conv-scroll");
+        await expect(pin).toContainText("Review inventory");
+        await expect(pin).toHaveAttribute("aria-hidden", "true");
+        await expect(pin).toHaveCSS("pointer-events", "none");
+        expect(await pin.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(true);
+        await source.evaluate((el) => {
+          const view = el.closest(".cb-conv-scroll");
+          if (!view) throw new Error("Missing viewport");
+          view.scrollTop +=
+            el.getBoundingClientRect().bottom - view.getBoundingClientRect().top - 12;
+        });
+        await expect(source).toBeInViewport();
+        await expect(pin).toBeHidden();
+        await scroll.hover();
+        await page.mouse.wheel(0, 60);
+        await expect(pin).toContainText("Review inventory");
+        await scroll.evaluate((el) => {
+          el.scrollTop = -el.scrollHeight;
+        });
+        await expect(pin).toBeHidden();
+        await expect(source).not.toBeInViewport();
+        await page.keyboard.press("Control+Alt+u");
+        await expect(page.locator('[data-flow="unnamed"]')).toHaveCount(1);
+        await expect(source).toHaveCount(0);
+        await expect(pin).toHaveCount(0);
+        await scroll.evaluate((el) => {
+          el.scrollTop = 0;
+        });
+        await page.keyboard.press("Control+Alt+m");
+        await expect(pin).toHaveText("inventory.csv");
+        await expect(source).toContainText("inventory.csv");
+      });
+
+      test("keeps a detached reader in place until Latest is activated", async ({ page }) => {
+        const pin = page.locator(".cb-conv-prompt");
+        const latest = page.locator('[data-part="latest"] button');
+        const anchor = page
+          .getByRole("log")
+          .getByText("Section 24 reconciled.", { exact: true })
+          .last();
+        await anchor.evaluate((el) => el.scrollIntoView({ block: "center" }));
+        await expect(anchor).toBeInViewport();
+        await expect(pin).toContainText("Review inventory");
+        const top = () => anchor.evaluate((el) => el.getBoundingClientRect().top);
+        const before = await top();
+        await page.keyboard.press("Control+Alt+h");
+        await expect(page.getByRole("log")).toContainText("Review last year.");
+        await expect.poll(async () => Math.abs((await top()) - before)).toBeLessThan(2);
+        await expect(latest).toHaveCount(0);
+        await page.keyboard.press("Control+Alt+n");
+        await expect(latest).toBeVisible();
+        await expect(pin).toBeHidden();
+        await expect.poll(async () => Math.abs((await top()) - before)).toBeLessThan(2);
+        await latest.click();
+        await expect(page.getByRole("log").locator("[data-prompt-key]")).toBeInViewport();
+        await expect(latest).toHaveCount(0);
+      });
+
+      if (compact) {
+        test("clears the pin over focus and leaves Latest usable in a short window", async ({
+          page,
+        }) => {
+          const pin = page.locator(".cb-conv-prompt");
+          const fold = page.locator('[data-part="process-fold"]');
+          const latest = page.locator('[data-part="latest"] button');
+          await expect(pin).toBeVisible();
+          await fold.focus();
+          await fold.evaluate((el) => {
+            const view = el.closest(".cb-conv-scroll");
+            const strip = document.querySelector(".cb-conv-prompt");
+            if (!view || !strip) throw new Error("Missing prompt geometry");
+            view.scrollTop += el.getBoundingClientRect().top - strip.getBoundingClientRect().top;
+          });
+          await expect(fold).toBeFocused();
+          await expect(pin).toBeHidden();
+          expect(
+            await fold.evaluate((el) => {
+              const strip = document.querySelector(".cb-conv-prompt")?.getBoundingClientRect();
+              const rect = el.getBoundingClientRect();
+              return strip && rect.top < strip.bottom && rect.bottom > strip.top;
+            }),
+          ).toBe(true);
+          await page.keyboard.press("Tab");
+          await expect(pin).toBeVisible();
+          const anchor = page
+            .getByRole("log")
+            .getByText("Section 24 reconciled.", { exact: true })
+            .last();
+          await anchor.evaluate((el) => el.scrollIntoView({ block: "center" }));
+          await expect(anchor).toBeInViewport();
+          await page.keyboard.press("Control+Alt+a");
+          await expect(latest).toBeVisible();
+          await expect(pin).toBeVisible();
+          const shortHeight = await latest.evaluate((button) => {
+            const strip = document.querySelector(".cb-conv-prompt");
+            if (!strip) throw new Error("Missing prompt");
+            return Math.round(
+              window.innerHeight -
+                button.getBoundingClientRect().top +
+                strip.getBoundingClientRect().top +
+                4,
+            );
+          });
+          await page.setViewportSize({ width, height: shortHeight });
+          await expect(pin).toBeHidden();
+          await expect(latest).toBeInViewport();
+          expect(
+            await latest.evaluate((button) => button.getBoundingClientRect().height),
+          ).toBeGreaterThanOrEqual(44);
+          await latest.tap();
+          await expect(latest).toHaveCount(0);
+          await expect
+            .poll(() => page.locator(".cb-conv-scroll").evaluate((el) => el.scrollTop))
+            .toBe(0);
+          await page.setViewportSize({ width, height: 844 });
+          await expect(pin).toContainText("Review inventory");
+        });
+      }
+    });
+  }
+}

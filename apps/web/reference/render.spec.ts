@@ -33,6 +33,7 @@ const PAGES = [
   "command-palette",
   "prose",
   "thinking-row",
+  "process-block",
   "user-bubble",
   "run-divider",
   "tool-group",

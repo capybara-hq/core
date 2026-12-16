@@ -93,7 +93,7 @@ const tools = (entries: TimelineEntry[]) =>
   entries.filter((e): e is Extract<TimelineEntry, { kind: "tools" }> => e.kind === "tools");
 
 describe("buildTimeline", () => {
-  it("a log written before UI refresh B renders rows from the key and the first string input", () => {
+  it("a log without tool metadata uses the tool key and keeps inputs behind explicit detail", () => {
     const events = [
       user(1, "list files"),
       ev(2, "run_started", { agentVersion: 1, model: { provider: "p", model: "m" } }),
@@ -113,10 +113,10 @@ describe("buildTimeline", () => {
     const row = tools(out)[0]?.rows[0]?.row;
     expect(row).toMatchObject({
       name: "Bash",
-      keyArg: "ls -la",
       status: "done",
       kind: "tool",
     });
+    expect(row?.keyArg).toBeUndefined();
     expect(row?.durationMs).toBe(1000);
     expect(row?.detail?.output).toBe("a\nb");
   });
@@ -3139,4 +3139,39 @@ it("keeps site approval metadata for the fallback card and reads its script sepa
   const approval = buildTimeline(events, [], INFO, "en").find((entry) => entry.kind === "approval");
   expect(approval?.item.site).toEqual(site);
   expect(approval?.item.input).toBeUndefined();
+});
+
+describe("command preview classification", () => {
+  const mapped = (extra: Record<string, unknown>) =>
+    tools(
+      buildTimeline(
+        [
+          calls(1, [{ id: "x", name: "Bash", input: { command: "safe" } }]),
+          result(2, "x", "Bash", { content: "raw\r\ntext", isError: false, ...extra }),
+        ],
+        [],
+        INFO,
+        "en",
+      ),
+    )[0]?.rows[0];
+  it.each([
+    { contentTypes: ["text"] },
+    { contentTypes: ["text"], view: { kind: "command", timedOut: false, exitCode: 0 } },
+  ])("allows complete original text %j", (extra) => {
+    const call = mapped(extra);
+    expect(call?.preview).toBe("command");
+    expect(call?.row.detail?.output).toBe("raw\r\ntext");
+  });
+  it.each([
+    { contentTypes: ["image"] },
+    { contentTypes: ["text", "resource_link"] },
+    { contentTypes: ["unknown"] },
+    { view: { kind: "read", path: "file" } },
+    { view: { kind: "reveal", reveal: "initial_password" } },
+    { view: { kind: "handoff", title: { en: "Open" }, target: { kind: "link", href: "/" } } },
+    { card: { plugin: "todo", view: "tasks-card" } },
+    { loadedTools: ["another"] },
+  ])("requires explicit access for %j", (extra) => {
+    expect(mapped(extra)?.preview).toBe("manual");
+  });
 });

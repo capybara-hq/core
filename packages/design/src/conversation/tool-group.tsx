@@ -1,4 +1,4 @@
-import { Fragment, type JSX, type ReactNode, useId, useState } from "react";
+import { Fragment, type JSX, type ReactNode, useCallback, useId, useRef, useState } from "react";
 import { formatDuration } from "../display/duration";
 import { Icon } from "../icons/icon";
 import { useDesignLocale } from "../provider";
@@ -6,11 +6,13 @@ import { useClock } from "./clock";
 import { Spinner } from "./prose";
 import { summaryParts } from "./tool-copy";
 import {
+  type CommandPreview,
   ErrorDot,
   hasDetail,
   isLive,
   isStreaming,
   isWaiting,
+  plainCommand,
   StreamMark,
   StreamProgress,
   ToolBox,
@@ -26,6 +28,10 @@ import {
 } from "./tool-row";
 
 export type ToolGroupProps = {
+  /** Supplied only by the process rail, independently of how many earlier steps are visible. */
+  recent?: boolean;
+  /** Manual-only inputs and saved choices follow each call across changes in group size. */
+  commandPreviewFor?(rowId: string): CommandPreview;
   /** Consecutive calls (one call renders as a single tool line). */
   rows: ToolRowData[];
   /**
@@ -61,6 +67,8 @@ const isRunning = (r: ToolRowData) => isLive(r) && !isWaiting(r);
 /** Consecutive tool calls (§6.16.8): one line for one call, else a summary over a tool box. */
 export function ToolGroup({
   rows,
+  recent,
+  commandPreviewFor,
   open,
   onToggle,
   defaultOpenRows,
@@ -77,13 +85,45 @@ export function ToolGroup({
   const [animate, setAnimate] = useState(false);
   const id = useId();
   const single = rows.length === 1 ? rows[0] : undefined;
-  // a single call's line: open while its detail is live until the person toggles it
-  const line = useRowOpen(single);
+  const commandPreview = single && commandPreviewFor?.(single.id);
+  const [focusInside, setFocusInside] = useState(false);
+  // The first call moves from the single line to a child row when a sibling
+  // streams in. Capture focus before React removes the old subtree.
+  const transfer = useRef(false);
+  const rememberFocus = useCallback((el: HTMLDivElement | null) => {
+    if (!el) return;
+    return () => {
+      transfer.current = el.contains(el.ownerDocument.activeElement);
+    };
+  }, []);
+  const receiveFocus = useCallback((button: HTMLButtonElement | null) => {
+    if (button && transfer.current) {
+      transfer.current = false;
+      button.focus({ preventScroll: true });
+    }
+  }, []);
+  // Metadata changes the default, never the reader's explicit choice for this call.
+  const rail = inRail === true && recent !== undefined && single !== undefined;
+  const eligible = rail && !commandPreview?.manual && plainCommand(single);
+  const automatic =
+    rail && (commandPreview?.manual || single.kind === "command") ? recent && eligible : undefined;
+  const line = useRowOpen(single, { automatic, choice: commandPreview?.choices?.open });
+  const lineButton = useRef<HTMLButtonElement>(null);
+  // An extra argument can close an automatic preview while its disclosure has focus.
+  const restoreFocus = useCallback((box: HTMLDivElement | null) => {
+    if (!box) return;
+    return () => {
+      if (box.contains(box.ownerDocument.activeElement))
+        lineButton.current?.focus({ preventScroll: true });
+    };
+  }, []);
   const toggle = () => {
     setAnimate(true);
     if (open === undefined) {
-      if (single) line.toggle();
-      else setOwn((o) => !o);
+      if (single) {
+        line.toggle();
+        commandPreview?.onChange?.({ open: !line.open });
+      } else setOwn((o) => !o);
     }
     onToggle?.();
   };
@@ -123,7 +163,7 @@ export function ToolGroup({
     );
     const chevron = <Icon name={isOpen ? "chevron-down" : "chevron-right"} size={12} />;
     return (
-      <div className="cb-tool-group" data-single="true">
+      <div key="single" ref={rememberFocus} className="cb-tool-group" data-single="true">
         {single.link ? (
           // a call with a link (§6.16.9): the toggle and the link side by side, never nested
           <div
@@ -135,6 +175,7 @@ export function ToolGroup({
             {expandable ? (
               <button
                 type="button"
+                ref={lineButton}
                 className="cb-tool-toggle"
                 aria-expanded={isOpen}
                 aria-controls={isOpen ? id : undefined}
@@ -151,6 +192,7 @@ export function ToolGroup({
         ) : expandable ? (
           <button
             type="button"
+            ref={lineButton}
             className="cb-tool-line"
             data-part="tool-line"
             aria-busy={streaming ? true : undefined}
@@ -172,8 +214,14 @@ export function ToolGroup({
         )}
         <ToolFacts row={single} />
         {expandable && isOpen ? (
-          <ToolBox>
-            <ToolDetail row={single} id={id} animate={animate} {...rowCallbacks(single.id)} />
+          <ToolBox ref={restoreFocus}>
+            <ToolDetail
+              preview={eligible ? (commandPreview ?? {}) : undefined}
+              row={single}
+              id={id}
+              animate={animate}
+              {...rowCallbacks(single.id)}
+            />
           </ToolBox>
         ) : null}
       </div>
@@ -184,7 +232,8 @@ export function ToolGroup({
   // never in a rail (the head spins there, and each running row inside).
   const live = rows.some(isLive);
   const running = rows.some(isRunning);
-  const isOpen = live || (open ?? own);
+  // Finishing the last call must not unmount a focused rail child.
+  const isOpen = live || (open ?? (own || focusInside));
   const parts = summaryParts(rows, locale).map((p, i) =>
     p.errors ? (
       // a space, then the error dot and the count; the dot names it, so the count is read once
@@ -210,8 +259,10 @@ export function ToolGroup({
   const box = isOpen ? (
     <ToolBox>
       {children ??
-        rows.map((r) => (
+        rows.map((r, index) => (
           <ToolRow
+            ref={index === 0 ? receiveFocus : undefined}
+            commandPreview={commandPreviewFor?.(r.id)}
             key={r.id}
             row={r}
             defaultOpen={defaultOpenRows?.includes(r.id) === true}
@@ -242,7 +293,17 @@ export function ToolGroup({
         </button>
       )}
       {box ? (
-        <div id={id} className="cb-expand" data-animate={animate ? "true" : undefined}>
+        <div
+          id={id}
+          className="cb-expand"
+          data-animate={animate ? "true" : undefined}
+          onFocusCapture={() => {
+            if (inRail) setFocusInside(true);
+          }}
+          onBlurCapture={(event) => {
+            if (!event.currentTarget.contains(event.relatedTarget)) setFocusInside(false);
+          }}
+        >
           {box}
         </div>
       ) : null}

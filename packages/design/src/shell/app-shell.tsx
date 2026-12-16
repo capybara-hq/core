@@ -396,7 +396,8 @@ export function AppShell({
   // column by. While the keyboard is open the document is not scrolled; the inset does the work.
   const shellRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    if (reference !== undefined) return;
+    // Catalog shells stack down the page. Their distance below the viewport is not a keyboard.
+    if (reference !== undefined || shellRef.current?.closest("[data-ref-block]")) return;
     const vv = window.visualViewport;
     let frame = 0;
     let settleTimer: ReturnType<typeof setTimeout> | undefined;
@@ -442,10 +443,22 @@ export function AppShell({
         if (window.scrollY !== 0 || window.scrollX !== 0) window.scrollTo(0, 0);
       });
     };
+    // The visual viewport can resize one frame before the shell's 100dvh settles.
+    // Recheck only a changed inset, so an initial resize cannot reset document scroll.
+    const shell = shellRef.current;
+    const observer =
+      vv && shell && typeof ResizeObserver !== "undefined"
+        ? new ResizeObserver(() => {
+            const rect = shell.getBoundingClientRect();
+            if (rect.height > 0 && keyboardInset(vv, rect.bottom) !== lastInset) update();
+          })
+        : null;
+    if (shell) observer?.observe(shell);
     document.addEventListener("focusout", update);
     vv?.addEventListener("resize", update);
     vv?.addEventListener("scroll", update);
     return () => {
+      observer?.disconnect();
       cancelAnimationFrame(frame);
       clearTimeout(settleTimer);
       document.documentElement.style.removeProperty("--cb-keyboard-inset");
