@@ -85,9 +85,21 @@ Normal logout and stop evidence rules still apply.
 ## Acceptance and failure
 
 Require independent review of a disposable isolated trial with official artifacts and
-synthetic data. Exercise a clean device and a reset with past and future directories,
-private hosts and disconnected work. Compare preserved data and receipts, then verify
-one fresh command runs once. Missing enrollment, a stale 204, missing acknowledgement,
+synthetic data. Run Z without directory approvals. Prepare TWO and reset separately
+more than 24 real hours ahead with past and future directories. TWO stops at C.
+Include remembered private hosts in reset.
+
+The approved [split workload](../../deploy/device-grants-cutover.md#rehearsal-inputs)
+requires a real unattended command dependent on a 24-hour task grant alongside
+the one-hour chat command. With the device disconnected, task withdrawal must
+owe the original command tag. Independently stop the person-initiated tree in
+the separately reviewed already-installed local-agents case. Verify both tags,
+the tree and the separate host receipt on the original enrollment. Task-triggered tree
+withdrawal remains untested. Never preinstall local-agents. Only model output
+may be simulated. Missing any control blocks acceptance.
+
+Compare preserved data and receipts, then verify one fresh command runs once.
+Missing enrollment, a stale 204, missing acknowledgement,
 unproven host exit, detached debt, residual authority or skipped migration must each
 stop at the relevant barrier. Keep admissions closed on any gap or unknown outcome.
 Preserve evidence for reviewed recovery. Never restore revoked authority.

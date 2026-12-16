@@ -48,26 +48,66 @@ remembered private hosts to reset. Record the control org before and after targe
 withdrawal and reset, then drain it separately. Never convert TWO into reset.
 
 For the historical rehearsal prepare **Z**, **TWO** and a separate nonzero maintenance fixture, each with a control org.
-Letters A through E below identify checkpoints only. In **Z**, use only workspace
-access and never approve a directory. In **TWO**, preserve the two-directory sample as a
+Letters A through E below identify checkpoints only. In **Z**, keep writes in the
+workspace and never approve a directory. In **TWO**, preserve the two-directory sample as a
 blocking control. Recreate the two dates independently for maintenance. Never derive
 Z by removing the machine or cleaning TWO. Use the same grant, command, service and
 disconnect sequence for all three. Enroll an isolated /9 machine. Using the
 owner UI and a disposable workspace, create the following workload. Capture the actual
 IDs from the responses. Do not import a SQL fixture into a live stack.
 
+**Start directory preparation more than 24 real hours before A** in TWO, reset
+and historical nonzero maintenance independently. Approve a writable directory
+through an actual conversation request. Preserve the root, device and decision.
+After its recorded server expiry verify the same ID is past and unrevoked. Near A
+approve another directory on a separate root. Require exactly one past and one
+future unrevoked decision on the target. A grant path alone cannot create either
+approval. Never renew the first path, edit timestamps or accelerate clocks.
+
+The maintainer approved separate /9 controls. rc.218 starts local-agent trees
+under a person's decision. A task service scope cannot demonstrate a task-bound
+tree. Require all the following evidence in each case before A.
+
 | Target | Setup | Expected before withdrawal |
 | --- | --- | --- |
-| Chat | Grant directory access in TWO, reset and nonzero maintenance. Grant outside execution in every fixture for one hour. Start one cancellable background command that writes a heartbeat only in the lab workspace. | A live tag, matching operation and background-running binding |
-| Automation | Grant a service scope for two hours. Trigger once, then disable the trigger source. | A confirmed running tree with service, placement and tree IDs |
-| Elapsed directory (TWO, reset and nonzero maintenance) | Retain an already elapsed directory decision on a different root. | Past date with no revocation, counted alongside the future directory |
-| Timers | Observe the original grants and change one scope without removing the running target. | Delayed reminder and expiry, plus the superseded revision or refresh record if still pending |
-| Control | Record an independent device and its counts. | No cross-org change during chat and automation withdrawal. Drain it separately before the global gate. |
+| Chat | Grant outside execution for one hour. Run a bounded, cancellable background heartbeat in the disposable workspace. | Live command tag, operation and background-running binding dependent on the chat grant |
+| Automation | Save a time-based task on the owner's personal device. Keep it paused. After all policy edits choose **24 h** in Review device access and include outside execution. As creator choose **Run now** once, without trial. | One unattended task command with its own tag and the dependencies below. The schedule remains paused with the same live grant. |
+| Owner tree | In a separate conversation the owner starts a real offline local-agent turn on that device. | Confirmed running tree with person-mode decision, binding, service, placement and tree IDs independent of the task |
+| Host | Record the original host-services consent and running daemon. | Original service, machine and placement IDs and matching host row |
+| Timers | Change chat scope while retaining the command. Capture both grants' server expiries and revisions. | Match org, device, grant and revision to outbox and queue IDs for reminder 15 minutes before expiry and expiry itself. Retain the old revision, refreshed deadline and any pending superseded jobs. |
+| Control | Record an independent device and its counts. | No cross-org change during withdrawal. Drain it separately before the global gate. |
 
-Keep the live grants well outside the reminder window. If either expires during setup,
-recreate it through the UI and record a fresh baseline. Use a controlled network break,
-not logout, and keep the device program running. Capture the pending state before the
-old local deadline can stop the work.
+Use a separately reviewed **already-installed** platform local-agents scenario
+for the tree and host checks. Verify the official /9 package, serving revision,
+migration, org enablement, reviewed host files and owner consent. Keep it in the
+installed inventory through E. Never preinstall local-agents or change bootstrap.
+Require a genuine supported CLI, offline backend and live process. Detection alone
+cannot pass. Keep the installed upgrade and fresh consent checks below.
+
+A synthetic model may supply only model output through a reviewed offline provider.
+The staged model-fake directive cannot drive the scheduled prompt with its header.
+Preserve that header. Require an actual Bash call with description, a bounded
+workspace heartbeat, `run_in_background=true`, `sandbox=escalated` and a valid
+justification. Verify task tool policy and enrollment consent in advance. Never
+override a denial, join the run, approve a command interactively or simulate
+work, permissions, a CLI, bindings or receipts.
+
+Before disconnect save the restricted task evidence while dependencies still exist.
+
+- Match the task to `automation_runs.automation_id`, its run to
+  `runs.automation_run_id` and the background task to `background_tasks.run_id`.
+  Verify creator, conversation, device, `manual=true`, `trial=false`, one actual
+  run and no competing tick. A 202 alone proves acceptance only.
+- Match the running operation to its binding by org, device, instance and tag.
+  Record the original machine, epoch, live heartbeat and effective command timeout.
+  Join `device_work_dependencies` by org and binding ID. Require a delegation
+  dependency matching the task grant ID, revision, scope and expiry, check
+  `task_id` and `scope.taskRevision` against the task and independently match
+  the outside consent. A workspace command can lack the task dependency.
+
+Stop before A on any missing prerequisite or evidence. Keep both grants well
+ahead of their reminders and allow time for disconnect and settlement before
+any local deadline. If setup expires, prepare a fresh baseline through the UI.
 
 ## Inventory before and after each barrier
 
@@ -215,13 +255,23 @@ cannot see platform rows. Missing platform evidence blocks the next step.
    Stop external event sources and automation triggers. At the
    maintenance ingress allow only the operator and owner sessions, device control connection,
    recovery and health paths. Block grant POSTs, new turns and interactive start approvals.
-   Stop or cancel active runs through the normal UI. Verify the run and subagent queues have
-   no active starts. Pause admission consumers for `cap-kernel-runs` and
+   Let the measured background launches finish dispatch. Preserve the two live
+   commands and owner tree. Stop or cancel unrelated active runs through the UI.
+   Verify the run and subagent queues have no active starts. Pause admission consumers for `cap-kernel-runs` and
    `cap-kernel-subagent-runs` using the deployment's queue controls. Account for queued and
    waiting work before resuming. Keep API, gateway, maintenance and outbox workers up.
    Check a new start is refused and the binding inventory does not grow.
-2. Disconnect the lab machine. Use the owner's authenticated session under
-   `/api/v1/orgs/:orgId`. For every affected root GET `conversations/:id/permissions`, then
+2. Break the lab network connection without logout. Keep the program running.
+   Under `/api/v1/orgs/:orgId` use the owner's session to DELETE
+   `devices/:id/delegations/:delegationId` for the task first with its current revision
+   `{"expectedRevision":N}`. Require 204. On 409 reload and review. Before any
+   other withdrawal verify the owner audit, revoked task grant and original
+   intent, stopping binding, pending original tag and durable maintenance job.
+   Task edits, expiry or cancellation invalidate this control. Separately archive
+   the owner's disposable local-agent conversation through the owner UI. Verify
+   its person mode is revoked and its original tree stop is owed while the host
+   consent remains live. For every affected chat root GET
+   `conversations/:id/permissions`, then
    PATCH the same path with `{"profile":"request-approval","expectedRevision":N}` using
    the observed profile revision. This may already revoke the conversation grant. Read
    `GET devices/:id/delegations` again. For each still-live row, including automation and
@@ -232,7 +282,8 @@ cannot see platform rows. Missing platform evidence blocks the next step.
    reconnect. Save the unsettled IDs. Check a delivery attempt alone cannot clear them.
 3. Reconnect the original /9 enrollment while control workers are still live. Match each
    command by org, device, enrollment, operation and tag. A reply containing only `killed`
-   leaves the tag owed. Require its exact `stopped` acknowledgement and committed settlement.
+   leaves the tag owed. Require its exact `stopped` acknowledgement, committed settlement,
+   stopped binding and cleared dependencies.
    A tree receipt must match service, placementId and treeId on the original binding.
    Check original machine and epoch or allocation against the evidence. A timeout, process
    disappearance, delivery or empty queue cannot substitute for proof.
