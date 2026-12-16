@@ -16,6 +16,7 @@ import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { OutboxDispatcher } from "../../src/infra/outbox/outbox.dispatcher.js";
 import { createLogger } from "../../src/log.js";
 import { OrgSettingsService } from "../../src/orgs/settings.service.js";
+import { instanceLimitsJson } from "../../src/sandbox/modes.js";
 import { NetworkGrants } from "../../src/sandbox/network-grants.js";
 import { SandboxOperationAuthority } from "../../src/sandbox/operation-authority.js";
 import { OperationRulesService } from "../../src/sandbox/operation-rules.js";
@@ -379,13 +380,45 @@ it("restricted-network-activation-preserves-full-consent", async () => {
   ).toBe(fullScope.scopeRevision);
   expect(await f.row()).toEqual(before);
   expect((await f.view(b)).profile).toBe("full-access");
-  expect(
-    (
-      await withOrgScope(f.orgId, () =>
-        b.authority.resolve(f.ctx, "exec", new AbortController().signal),
-      )
-    ).profile,
-  ).toBe("full-access");
+  const admit = () =>
+    withOrgScope(f.orgId, () => b.authority.resolve(f.ctx, "exec", new AbortController().signal));
+  // Consent survives narrowing, but the instance still has a.example until delivery.
+  await expect(admit()).rejects.toMatchObject({
+    code: "forbidden",
+    message: expect.stringContaining("installed environment is not verified"),
+  });
+  await withOrgScope(f.orgId, async () => {
+    const installed = await db
+      .selectFrom("device_instances")
+      .select(["generation", "instance_limits"])
+      .where("device_id", "=", f.deviceId)
+      .executeTakeFirstOrThrow();
+    expect(installed.instance_limits).toMatchObject({
+      mode: "auto",
+      network: { kind: "allowlist", hosts: ["a.example"] },
+    });
+    // Model the confirmed application on this same instance, leaving its roots and consent intact.
+    const generation = installed.generation + 1;
+    await db
+      .updateTable("device_instances")
+      .set({
+        generation,
+        instance_limits: instanceLimitsJson(
+          { mode: "auto", network: { kind: "allowlist", hosts: [] } },
+          undefined,
+          undefined,
+          generation,
+        ),
+      })
+      .where("device_id", "=", f.deviceId)
+      .where("generation", "=", installed.generation)
+      .returning("device_id")
+      .executeTakeFirstOrThrow();
+  });
+  const admitted = await admit();
+  expect(admitted.profile).toBe("full-access");
+  expect(admitted.rules.publicNetwork).toEqual({ allowlist: [] });
+  expect(await f.row()).toEqual(before);
   await expect(
     withOrgScope(f.orgId, () => f.a.authority.resolve(f.ctx, "exec", new AbortController().signal)),
   ).rejects.toThrow(/current permission configuration/);
