@@ -783,9 +783,9 @@
       "limit_reached": "设备数量已达上限，请先删除一个再新建。",
       "provider_no_allowlist": "此设备的提供方不支持网络白名单。文件已保留，请选择支持网络白名单的设备。",
       "unavailable": "该设备的提供方未在本组织开启或未安装。文件会保留，请联系组织管理员重新开启该提供方。",
-      "files_lost": "该设备的文件已丢失。如果文件由设备的提供方保管，请在设备页面重建文件；如果设备是你登录的一台机器，请在该机器上先运行 capybara-device logout，再运行 capybara-device login 连接到同一个设备。",
+      "files_lost": "设备文件已丢失。如果设备页面提供“重建文件”，可以用它创建空工作区。如果没有此选项，请向设备提供方咨询恢复方法。",
       "forbidden": "你已无法使用该设备。",
-      "files_on_device": "该设备的文件保存在登录它的机器上，不能在平台上重建。请在机器上先运行 capybara-device logout，再运行 capybara-device login 连接到同一个设备。",
+      "files_on_device": "设备提供方不支持在此页面重建文件。请向提供方咨询恢复方法。",
       "offline": "这台电脑当前未连接，请在电脑上启动 capybara-device 后重试。",
       "program_outdated": "这台电脑上的设备程序版本过旧，请更新后重新连接。",
       "credential_invalid": "这台电脑的连接凭据已失效，请在电脑上重新连接。",
@@ -2386,7 +2386,7 @@
       "tabOverview": "概览",
       "deleteDanger": "删除 {name} 会同时删除它的文件并结束其中的进程，且无法恢复。",
       "deleteDangerDefault": "删除 {name} 会同时删除它的文件并结束其中的进程，且无法恢复。下次需要时会新建一个空的设备。",
-      "filesLostNoReset": "这台设备的文件已在它的设备类型那里丢失，这里无法重建。",
+      "filesLostNoReset": "设备文件已丢失。此页面当前无法重建文件，请向设备提供方咨询恢复方法。",
       "tabProjects": "项目"
     },
     "sandbox": {

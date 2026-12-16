@@ -559,6 +559,7 @@ describe("重建文件", () => {
   it("never without a report, nor while the provider is off", async () => {
     await renderDevice(dev({ filesLost: true, report: null }));
     await screen.findByRole("tab", { name: E.detail.tabOverview });
+    expect(screen.getByText(E.detail.filesLostNoReset)).toBeTruthy();
     expect(screen.queryByRole("button", { name: E.detail.resetFiles })).toBeNull();
     cleanup();
     await renderDevice(dev({ filesLost: true, available: false }));

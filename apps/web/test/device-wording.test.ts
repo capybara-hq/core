@@ -53,6 +53,18 @@ describe("device strings", () => {
     }
   });
 
+  it.each([
+    ["en", en],
+    ["zh", zh],
+  ] as const)("%s file recovery never asks owners to replace their sign-in", (_, messages) => {
+    const { files_lost, files_on_device } = messages.errors.device;
+    for (const text of [files_lost, files_on_device, messages.devices.detail.filesLostNoReset]) {
+      expect(text).not.toMatch(/capybara-device (?:logout|login)|sign out|log out|注销|退出登录/i);
+    }
+    expect(files_lost).toContain(messages.devices.detail.resetFiles);
+    expect(files_lost).toMatch(/empty workspace|空工作区/);
+  });
+
   it('no "local"/"cloud" wording in device strings', () => {
     const found = [
       ...deviceLeaves(en as unknown as Tree)
