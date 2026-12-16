@@ -823,6 +823,8 @@ function IoSection({
 }
 
 export type ToolRowProps = {
+  ref?: Ref<HTMLButtonElement> | undefined;
+  commandPreview?: CommandPreview | undefined;
   row: ToolRowData;
   /**
    * Controlled open state; uncontrolled when omitted: open while the detail is live until the
@@ -843,6 +845,8 @@ export type ToolRowProps = {
 
 /** One call inside a tool box (§6.16.9). */
 export function ToolRow({
+  ref,
+  commandPreview,
   row,
   open,
   defaultOpen = false,
@@ -854,7 +858,17 @@ export function ToolRow({
   now,
 }: ToolRowProps): JSX.Element {
   const locale = useDesignLocale();
-  const own = useRowOpen(row, { initial: defaultOpen });
+  // Keep the normal live defaults for parallel calls. Raw input maps and
+  // manual-only results still require the reader's choice on the rail.
+  const rawInput = row.detail?.input?.length && !row.detail.command && !row.detail.diff;
+  const manual = commandPreview && (commandPreview.manual || rawInput);
+  const choices = commandPreview?.choices;
+  const hasViewportChoice = choices?.command !== undefined || choices?.output !== undefined;
+  const own = useRowOpen(row, {
+    initial: defaultOpen,
+    choice: choices?.open,
+    automatic: manual ? false : undefined,
+  });
   const [animate, setAnimate] = useState(false);
   const id = useId();
   const isOpen = open ?? own.open;
@@ -895,12 +909,16 @@ export function ToolRow({
   );
   const toggle = () => {
     setAnimate(true);
-    if (open === undefined) own.toggle();
+    if (open === undefined) {
+      own.toggle();
+      commandPreview?.onChange?.({ open: !isOpen });
+    }
     onToggle?.();
   };
   const detail =
     expandable && isOpen ? (
       <ToolDetail
+        preview={hasViewportChoice && !manual && plainCommand(row) ? commandPreview : undefined}
         row={row}
         id={id}
         animate={animate}
@@ -925,6 +943,7 @@ export function ToolRow({
         >
           {expandable ? (
             <button
+              ref={ref}
               type="button"
               className="cb-tool-toggle"
               aria-expanded={isOpen}
@@ -947,6 +966,7 @@ export function ToolRow({
     <div className="cb-tool-item" data-open={expandable && isOpen ? "true" : undefined}>
       {expandable ? (
         <button
+          ref={ref}
           type="button"
           className="cb-tool-row"
           data-part="tool-row"

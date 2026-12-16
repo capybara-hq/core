@@ -1336,9 +1336,8 @@ function ToolStep({
   const openDownload = useOpenDownload();
   const [zoomId, setZoomId] = useState<string | null>(null);
   const cb = c.cb;
-  const single = tools.length === 1 ? tools[0] : undefined;
-  const key = JSON.stringify([c.orgId, c.conversationId, single?.row.id]);
-  const byRow = (rowId: string) => tools.find((x) => x.row.id === rowId);
+  const keyFor = (id: string | undefined) => JSON.stringify([c.orgId, c.conversationId, id]);
+  const byRow = new Map(tools.map((tool) => [tool.row.id, tool]));
   const pictures = tools.flatMap((r) => r.images ?? []);
   const zoomIndex = pictures.findIndex((m) => m.attachmentId === zoomId);
   const shown = pictures[zoomIndex];
@@ -1350,20 +1349,23 @@ function ToolStep({
     >
       <ToolGroup
         inRail
-        key={key}
+        key={keyFor(tools[0]?.row.id)}
         recent={recent}
-        commandPreview={{
-          manual: single?.preview === "manual",
-          choices: c.toolChoices.get(key),
-          onChange: (patch) => c.setToolChoice(key, patch),
+        commandPreviewFor={(id) => {
+          const key = keyFor(id);
+          return {
+            manual: byRow.get(id)?.preview === "manual",
+            choices: c.toolChoices.get(key),
+            onChange: (patch) => c.setToolChoice(key, patch),
+          };
         }}
         rows={tools.map((r) => rowOf(r, c, t, tb))}
         onViewAll={(rowId) => {
-          const r = byRow(rowId);
+          const r = byRow.get(rowId);
           if (r) cb.current.onOpenOutput?.(r.callId);
         }}
         onCopy={(rowId) => {
-          const text = byRow(rowId)?.row.detail?.output;
+          const text = byRow.get(rowId)?.row.detail?.output;
           if (text === undefined) return;
           navigator.clipboard?.writeText(text).then(
             () => toast.success(t("copied")),
@@ -1371,7 +1373,7 @@ function ToolStep({
           );
         }}
         onOpenImage={(rowId, i) => {
-          const m = byRow(rowId)?.images?.[i];
+          const m = byRow.get(rowId)?.images?.[i];
           if (m) setZoomId(m.attachmentId);
         }}
         onImageError={c.onImageError}
@@ -1411,7 +1413,9 @@ function ToolStep({
 
 // ── Process blocks (conversation process blocks spec §1.3, §4, §7) ──────────
 
-type ToolChoices = NonNullable<NonNullable<ToolGroupProps["commandPreview"]>["choices"]>;
+type ToolChoices = NonNullable<
+  ReturnType<NonNullable<ToolGroupProps["commandPreviewFor"]>>["choices"]
+>;
 /** The person's choices for one process block. */
 type BlockUi = {
   /** Their open toggle, kept while the block's state is the one it was made in. */

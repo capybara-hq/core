@@ -30,7 +30,8 @@ import {
 export type ToolGroupProps = {
   /** Supplied only by the process rail, independently of how many earlier steps are visible. */
   recent?: boolean;
-  commandPreview?: CommandPreview;
+  /** Manual-only inputs and saved choices follow each call across changes in group size. */
+  commandPreviewFor?(rowId: string): CommandPreview;
   /** Consecutive calls (one call renders as a single tool line). */
   rows: ToolRowData[];
   /**
@@ -67,7 +68,7 @@ const isRunning = (r: ToolRowData) => isLive(r) && !isWaiting(r);
 export function ToolGroup({
   rows,
   recent,
-  commandPreview,
+  commandPreviewFor,
   open,
   onToggle,
   defaultOpenRows,
@@ -84,6 +85,23 @@ export function ToolGroup({
   const [animate, setAnimate] = useState(false);
   const id = useId();
   const single = rows.length === 1 ? rows[0] : undefined;
+  const commandPreview = single && commandPreviewFor?.(single.id);
+  const [focusInside, setFocusInside] = useState(false);
+  // The first call moves from the single line to a child row when a sibling
+  // streams in. Capture focus before React removes the old subtree.
+  const transfer = useRef(false);
+  const rememberFocus = useCallback((el: HTMLDivElement | null) => {
+    if (!el) return;
+    return () => {
+      transfer.current = el.contains(el.ownerDocument.activeElement);
+    };
+  }, []);
+  const receiveFocus = useCallback((button: HTMLButtonElement | null) => {
+    if (button && transfer.current) {
+      transfer.current = false;
+      button.focus({ preventScroll: true });
+    }
+  }, []);
   // Metadata changes the default, never the reader's explicit choice for this call.
   const rail = inRail === true && recent !== undefined && single !== undefined;
   const eligible = rail && !commandPreview?.manual && plainCommand(single);
@@ -145,7 +163,7 @@ export function ToolGroup({
     );
     const chevron = <Icon name={isOpen ? "chevron-down" : "chevron-right"} size={12} />;
     return (
-      <div className="cb-tool-group" data-single="true">
+      <div key="single" ref={rememberFocus} className="cb-tool-group" data-single="true">
         {single.link ? (
           // a call with a link (§6.16.9): the toggle and the link side by side, never nested
           <div
@@ -214,7 +232,8 @@ export function ToolGroup({
   // never in a rail (the head spins there, and each running row inside).
   const live = rows.some(isLive);
   const running = rows.some(isRunning);
-  const isOpen = live || (open ?? own);
+  // Finishing the last call must not unmount a focused rail child.
+  const isOpen = live || (open ?? (own || focusInside));
   const parts = summaryParts(rows, locale).map((p, i) =>
     p.errors ? (
       // a space, then the error dot and the count; the dot names it, so the count is read once
@@ -240,8 +259,10 @@ export function ToolGroup({
   const box = isOpen ? (
     <ToolBox>
       {children ??
-        rows.map((r) => (
+        rows.map((r, index) => (
           <ToolRow
+            ref={index === 0 ? receiveFocus : undefined}
+            commandPreview={commandPreviewFor?.(r.id)}
             key={r.id}
             row={r}
             defaultOpen={defaultOpenRows?.includes(r.id) === true}
@@ -272,7 +293,17 @@ export function ToolGroup({
         </button>
       )}
       {box ? (
-        <div id={id} className="cb-expand" data-animate={animate ? "true" : undefined}>
+        <div
+          id={id}
+          className="cb-expand"
+          data-animate={animate ? "true" : undefined}
+          onFocusCapture={() => {
+            if (inRail) setFocusInside(true);
+          }}
+          onBlurCapture={(event) => {
+            if (!event.currentTarget.contains(event.relatedTarget)) setFocusInside(false);
+          }}
+        >
           {box}
         </div>
       ) : null}

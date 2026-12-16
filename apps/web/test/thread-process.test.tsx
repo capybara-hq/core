@@ -1367,6 +1367,135 @@ function streamFirst(input: string, name = "Bash") {
   return es;
 }
 
+async function streamSibling(es: FakeEventSource, input: Record<string, string>) {
+  act(() => {
+    es.emit("delta", { runId: "r1", step: 0, delta: "tool_start", callId: "y", name: "Bash" });
+    es.emit("delta", {
+      runId: "r1",
+      step: 0,
+      delta: "tool_input",
+      callId: "y",
+      text: JSON.stringify(input),
+      offset: 0,
+    });
+  });
+  return vi.waitFor(() => {
+    const rows = theBlock().querySelectorAll<HTMLButtonElement>('button[data-part="tool-row"]');
+    const first = rows[0];
+    const second = rows[1];
+    if (!first || !second) throw new Error("waiting for both tool rows");
+    return { first, second };
+  });
+}
+
+it.each(["closed", "open", "untouched"])(
+  "keeps the streaming command choice when a sibling arrives (%s)",
+  async (choice) => {
+    api([userMsg(1, "go"), runStarted(2)], {}, [commandInfo]);
+    await renderChatRoute();
+    const es = streamFirst('{"command":"first"}');
+    const user = userEvent.setup();
+    const line = await screen.findByRole("button", { name: /Bash.*first/, expanded: true });
+    act(() => line.focus());
+    if (choice !== "untouched") await user.keyboard(" ");
+    if (choice === "open") await user.keyboard(" ");
+    const { first, second } = await streamSibling(es, { command: "second" });
+    expect(document.activeElement === first).toBe(true);
+    expect(first.getAttribute("aria-expanded")).toBe(String(choice !== "closed"));
+    expect(second.getAttribute("aria-expanded")).toBe("true");
+    act(() => es.emit("event", step(3, 0, [bash("x", "first"), bash("y", "second")])));
+    act(() => es.emit("event", result(4, "x", { content: "first-result" })));
+    expect(first.getAttribute("aria-expanded")).toBe(String(choice === "open"));
+    expect(theBlock().textContent?.includes("first-result")).toBe(choice === "open");
+    act(() => es.emit("event", result(5, "y")));
+    act(() => es.emit("event", finished(6)));
+    expect(document.activeElement === first).toBe(true);
+    expect(second.getAttribute("aria-expanded")).toBe("false");
+    expect(first.getAttribute("aria-expanded")).toBe(String(choice === "open"));
+    await user.tab({ shift: true });
+    const group = within(theBlock()).getByRole("button", { name: /Ran 2 commands/ });
+    expect(document.activeElement === group).toBe(true);
+    expect(group.getAttribute("aria-expanded")).toBe("false");
+    await user.keyboard("{Enter}");
+    expect(
+      within(theBlock())
+        .getByRole("button", { name: /Bash.*first/ })
+        .getAttribute("aria-expanded"),
+    ).toBe(String(choice === "open"));
+  },
+);
+
+it("transfers command disclosure focus and its explicit height to the continuing child", async () => {
+  api([userMsg(1, "go"), runStarted(2)], {}, [commandInfo]);
+  await renderChatRoute();
+  const text = '{"command":"one\\ntwo\\nthree\\nfour';
+  const es = streamFirst(text);
+  const command = await vi.waitFor(() => {
+    const el = theBlock().querySelector<HTMLElement>('[data-part="tool-command"]');
+    if (!el) throw new Error("waiting for command");
+    return el;
+  });
+  Object.defineProperties(command, { scrollHeight: { value: 600 }, clientHeight: { value: 200 } });
+  act(() =>
+    es.emit("delta", {
+      runId: "r1",
+      step: 0,
+      delta: "tool_input",
+      callId: "x",
+      text: '"}',
+      offset: text.length,
+    }),
+  );
+  const expand = await screen.findByRole("button", { name: "Show full command" });
+  await userEvent.click(expand);
+  expect(document.activeElement === expand).toBe(true);
+  const { first } = await streamSibling(es, { command: "other" });
+  expect(document.activeElement === first).toBe(true);
+  expect(
+    theBlock().querySelector('[data-part="tool-command"]')?.hasAttribute("data-expanded"),
+  ).toBe(true);
+});
+
+it.each([true, false])(
+  "keeps raw parallel inputs manual through late metadata (explicitly closed %s)",
+  async (closed) => {
+    let resolve!: (response: Response) => void;
+    const response = new Promise<Response>((done) => {
+      resolve = done;
+    });
+    api([userMsg(1, "go"), runStarted(2)], { [`GET ${BASE}/tools`]: () => response });
+    await renderChatRoute();
+    const es = streamFirst('{"command":"safe"}');
+    const line = await screen.findByRole("button", { name: /Bash/, expanded: false });
+    act(() => line.focus());
+    if (closed) {
+      const user = userEvent.setup();
+      await user.keyboard(" ");
+      expect(line.getAttribute("aria-expanded")).toBe("true");
+      await user.keyboard(" ");
+    }
+    const { first, second } = await streamSibling(es, {
+      command: "other",
+      extra: "hidden-sentinel",
+    });
+    const check = () => {
+      expect(theBlock().textContent).not.toContain("hidden-sentinel");
+      expect(screen.queryByRole("button", { name: /hidden-sentinel/ })).toBeNull();
+      expect(second.getAttribute("aria-expanded")).toBe("false");
+      expect(document.activeElement === first).toBe(true);
+    };
+    check();
+    expect(first.getAttribute("aria-expanded")).toBe("false");
+    resolve(json(200, { tools: [commandInfo] }));
+    await screen.findByText("safe", { selector: '[data-part="key-arg"]' });
+    check();
+    expect(first.getAttribute("aria-expanded")).toBe(String(!closed));
+    const detail = theBlock().querySelector('[data-part="tool-command"]');
+    if (closed) expect(detail).toBeNull();
+    else expect(detail?.textContent).toContain("safe");
+  },
+);
+
 it.each([true, false])(
   "keeps the first call choice across late metadata and settlement (closed %s)",
   async (closed) => {
