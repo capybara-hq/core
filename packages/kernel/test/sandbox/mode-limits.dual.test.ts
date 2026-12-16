@@ -38,6 +38,7 @@ const cfg = () =>
     marketplaces: { official: { enabled: false } },
     http: { port: 0 },
     roles: ["api"],
+    devices: { network: { mode: "open" } },
     extensions: [SANDBOX_FAKE],
     extensionConfig: { "device-fake": { root } },
     extensionPermissions: { autoApprove: true },
@@ -119,12 +120,21 @@ function exclusiveRefused(k: TestKernel): Promise<void> {
   });
 }
 
-const setAutoMode = (orgId: string, mode: "allowed" | "off") =>
-  sql`UPDATE capybara.orgs SET settings = ${JSON.stringify({
-    outsideSandbox: mode,
-    deviceNetwork: mode === "off" ? { ceiling: "allowlist" } : { default: "open" },
-  })}::jsonb
+// Only change the org restriction. A missing override follows the open platform.
+const restrict = (orgId: string, hosts: string[] | null) =>
+  sql`UPDATE capybara.orgs SET settings = (settings - 'deviceNetwork') ||
+    ${JSON.stringify(hosts === null ? {} : { deviceNetwork: { hosts } })}::jsonb
     WHERE id = ${orgId}`.execute(raw);
+
+/** Surface an early failure or unexpected success instead of waiting for an unreachable barrier. */
+function untilBarrier(entered: Promise<void>, operation: Promise<unknown>, label: string) {
+  return Promise.race([
+    entered,
+    operation.then(() => {
+      throw new Error(`Operation completed before ${label}`);
+    }),
+  ]);
+}
 
 describe("device modes (two replicas)", () => {
   it("a mode changed while both replicas use the device is applied once; both then use the updated instance", async () => {
@@ -134,8 +144,8 @@ describe("device modes (two replicas)", () => {
     const first = await use(k1);
     expect(first.info.fresh).toBe(true);
 
-    // the org route writes the setting on one replica; the next uses read it from PG
-    await setAutoMode(orgId, "off");
+    expect(fakeNetwork(root, first.h.id)).toBe("open");
+    await restrict(orgId, []);
 
     const [a, b] = await Promise.all([use(k1), use(k2)]);
     expect(a.h.id).toBe(first.h.id);
@@ -145,12 +155,12 @@ describe("device modes (two replicas)", () => {
     const ops = (await readFakeSandboxOps(root)).filter((o) => o[1] === first.h.id);
     expect(ops.filter((o) => o[0] === "stat")).toHaveLength(1);
     expect(ops.filter((o) => o[0] === "create")).toHaveLength(1);
-    expect(fakeNetwork(root, first.h.id)).toEqual({ allowlist: expect.any(Array) });
+    expect(fakeNetwork(root, first.h.id)).toEqual({ allowlist: [] });
     const row = await sql<{ instance_limits: unknown }>`SELECT instance_limits
       FROM capybara.device_instances WHERE device_id = ${deviceId}`.execute(raw);
     expect(row.rows[0]?.instance_limits).toMatchObject({
       mode: "sandbox",
-      network: { kind: "allowlist" },
+      network: { kind: "allowlist", hosts: [] },
     });
   });
 
@@ -172,22 +182,31 @@ describe("device modes (two replicas)", () => {
       entered();
       await held;
     });
-    await inside;
-    await setAutoMode(orgId, "off");
-    const waiting = exclusiveRefused(k2);
-    const waiter = use(k2, async (h, _p, info) => ({ h, info }));
-    await waiting;
-    release();
-    await holder;
-    const again = await waiter;
-    expect(again.h.id).toBe(first.id);
-    expect(again.info).toMatchObject({ fresh: false, restarted: false });
-    expect(fakeNetwork(root, first.id)).toEqual({ allowlist: expect.any(Array) });
+    const operations: Promise<unknown>[] = [holder];
+    try {
+      await untilBarrier(inside, holder, "the shared lease was held");
+      await restrict(orgId, ["a.example"]);
+      const waiting = exclusiveRefused(k2);
+      const waiter = use(k2, async (h, _p, info) => ({ h, info }));
+      operations.push(waiter);
+      await untilBarrier(waiting, waiter, "the exclusive lease was refused");
+      // The first snapshot allowed a.example. The waiter must read the tighter limit again.
+      await restrict(orgId, []);
+      release();
+      const [, again] = await Promise.all([holder, waiter]);
+      expect(again.h.id).toBe(first.id);
+      expect(again.info).toMatchObject({ fresh: false, restarted: false });
+      expect(again.h.networkFence?.token).toBeGreaterThan(first.networkFence?.token ?? 0);
+    } finally {
+      release();
+      await Promise.allSettled(operations);
+    }
+    expect(fakeNetwork(root, first.id)).toEqual({ allowlist: [] });
     const row = await sql<{ instance_limits: unknown }>`SELECT instance_limits
       FROM capybara.device_instances WHERE device_id = ${deviceId}`.execute(raw);
     expect(row.rows[0]?.instance_limits).toMatchObject({
       mode: "sandbox",
-      network: { kind: "allowlist" },
+      network: { kind: "allowlist", hosts: [] },
     });
   });
 
@@ -225,24 +244,30 @@ describe("device modes (two replicas)", () => {
     });
     b.app.get(DeviceProviders).register({ plugin, version: "test", impl: createFakeSandbox(root) });
     await sql`UPDATE capybara.devices SET provider=${plugin} WHERE id=${deviceId}`.execute(raw);
-    await setAutoMode(orgId, "off");
+    await restrict(orgId, []);
     const first = await use(a, async (h) => h);
     const initial = fakeNetwork(root, first.id);
-    expect(initial).toMatchObject({ allowlist: expect.any(Array) });
-    await setAutoMode(orgId, "allowed");
+    expect(initial).toEqual({ allowlist: [] });
+    await restrict(orgId, null);
     const delayed = use(a, async (h) => h);
-    const failed = expect(delayed).rejects.toThrow();
     try {
-      await Promise.race([inside, delayed]);
-      await setAutoMode(orgId, "off");
+      await untilBarrier(inside, delayed, "the widening reached the provider");
+      const pending = await sql<{ instance_limits: unknown }>`SELECT instance_limits
+        FROM capybara.device_instances WHERE device_id = ${deviceId}`.execute(raw);
+      expect(pending.rows[0]?.instance_limits).toMatchObject({
+        network: { kind: "allowlist", hosts: [] },
+        pending: { network: { kind: "open-public" } },
+      });
+      await restrict(orgId, []);
       await redis.del(`capk:sandbox:${deviceId}`, `capk:sandbox-users:${deviceId}`);
       const next = await use(b, async (h) => h);
       expect(next.id).toBe(first.id);
       expect(next.networkFence?.token).toBeGreaterThan(first.networkFence?.token ?? 0);
     } finally {
       release();
-      await failed;
+      await Promise.allSettled([delayed]);
     }
+    await expect(delayed).rejects.toThrow();
     expect(rejected).toBe(true);
     expect(fakeNetwork(root, first.id)).toEqual(initial);
     const result = await sql<{
@@ -250,7 +275,9 @@ describe("device modes (two replicas)", () => {
     }>`SELECT instance_limits FROM capybara.device_instances WHERE device_id=${deviceId}`.execute(
       raw,
     );
-    expect(result.rows[0]?.instance_limits).toMatchObject({ network: { kind: "allowlist" } });
+    expect(result.rows[0]?.instance_limits).toMatchObject({
+      network: { kind: "allowlist", hosts: [] },
+    });
     expect(result.rows[0]?.instance_limits.pending).toBeUndefined();
   });
 
@@ -271,13 +298,13 @@ describe("device modes (two replicas)", () => {
           AbortSignal.timeout(30000),
         );
       expect(fakeNetwork(root, first.id)).toBe("open");
-      await setAutoMode(orgId, "off");
+      await restrict(orgId, []);
       if (order === "before") await publish();
       const next = await use(b, async (h) => h);
       expect(next.id).toBe(first.id);
       expect(next.networkFence?.token).toBeGreaterThan(first.networkFence?.token ?? 0);
       if (order === "after") await expect(publish()).rejects.toBeInstanceOf(StaleFenceError);
-      expect(fakeNetwork(root, first.id)).toEqual({ allowlist: expect.any(Array) });
+      expect(fakeNetwork(root, first.id)).toEqual({ allowlist: [] });
       expect((await use(a, async (h) => h)).networkFence).toEqual(next.networkFence);
       expect(
         (await readFakeSandboxOps(root)).filter((o) => o[0] === "create" && o[1] === first.id),

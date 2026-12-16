@@ -880,7 +880,13 @@ function assertMixedEffects(
     permission_profile: "full-access",
     permission_consent: { owner: true },
   });
-  const revoked: string[] = [intents.full, intents.network];
+  // Revocation follows admitted reach. Even writeFile carries the removed host on this instance.
+  expect(before.intents.find((row) => row.operation_id === intents.write)).toMatchObject({
+    method: "writeFile",
+    state: "admitted",
+    rules: { writeRoots: "instance", publicNetwork: { allowlist: ["a.example"] } },
+  });
+  const revoked: string[] = [intents.full, intents.network, intents.write];
   for (const row of after.intents) {
     const previous = before.intents.find((entry) => entry.operation_id === row.operation_id);
     expect(previous).toBeDefined();
