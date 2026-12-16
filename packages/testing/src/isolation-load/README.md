@@ -187,6 +187,9 @@ on 127.0.0.1. It runs from a core checkout only.
 - **Load** (§1 rules, `load-model.ts`): one closed-loop model stream per steady run (2% of
   members). Comparisons pin at most seven streams per replica to stay below the original
   eight-connection HTTP/1.1 pool. Capacity steps keep their full steady and burst loads.
+  Both capacity fairness runs keep the selected mix's full steady demand in both halves.
+  For example, the 500-member reference run retains ten streams when the heavy principal starts.
+  Discard earlier fairness results if the offered load differs from that steady demand.
   Both use Poisson connector calls at 0.2 per run per second, Poisson inbound channel events at
   0.002 per member per second. Members are drawn from a Zipf distribution (exponent 1.1). The
   second half of the steady window adds the heavy principals: automations making back-to-back

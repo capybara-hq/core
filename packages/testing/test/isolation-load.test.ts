@@ -1450,6 +1450,67 @@ describe("channel window evidence", () => {
       windows: [{}, { issued: 4, completed: 3, eventual: 4, backlog: [0, 0, 1] }],
     });
   });
+  it.each([
+    [undefined, 7, 2, 1],
+    ["reference", 10, 2, 1],
+    ["model-heavy", 30, 2, 1],
+    ["connector-heavy", 10, 6, 1],
+    ["channel-heavy", 10, 2, 3],
+  ] as const)(
+    "drives the fairness workload for %s without changing plain comparison",
+    async (fairnessMix, streams, tools, rate) => {
+      vi.useFakeTimers();
+      try {
+        let models = 0;
+        const arm = {
+          kind: "control",
+          replicas: [{}],
+          async call(_replica: number, workload: string) {
+            if (workload === "model") {
+              models++;
+              await new Promise((resolve) => setTimeout(resolve, 3000));
+            }
+            return { ok: true, answer: {}, latencyMs: 1 };
+          },
+        } as unknown as Arm;
+        const fake = { url: "fake" };
+        const infra = {
+          processes: new AbortController(),
+          upstream: { ready: {} },
+          mcp: fake,
+          channel: fake,
+          model: fake,
+        } as unknown as Parameters<typeof drive>[0]["infra"];
+        const pending = drive({
+          arm,
+          infra,
+          members: 500,
+          heavyPrincipals: 0,
+          seed: 1,
+          profile: {
+            ...ciProfile,
+            warmupMs: 100,
+            durationMs: 2000,
+            load: { ...ciProfile.load, cold: { bursts: 0, burstSize: 1 } },
+          },
+          ...(fairnessMix && { fairnessMix }),
+          onPhase: async () => {},
+        });
+        await vi.advanceTimersByTimeAsync(3500);
+        const result = await pending;
+        expect(models).toBe(streams);
+        expect(result.offered).toMatchObject({
+          modelStreams: streams,
+          toolInvocationsPerSecond: tools,
+          inboundEventsPerSecond: rate,
+        });
+        expect(result.channelPlans?.map((plan) => plan.rate)).toEqual([rate, rate, rate]);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it("replays identical channel offers despite different model completion rates", async () => {
     vi.useFakeTimers();
     try {
@@ -2841,7 +2902,7 @@ describe("model pool", () => {
   type Phase = import("../src/isolation-load/process-metrics.js").Phase | null;
 
   // Capture real ramp options. The synthetic passing verdict also reaches both fairness calls.
-  async function capture(mix: Mix = "model-heavy", members = 500, burstMs = 60000) {
+  async function capture(mix: Mix = "model-heavy", members = 500, burstMs = 60000, fair = false) {
     const outDir = await mkdtemp(join(tmpdir(), "pool-capacity-"));
     try {
       const { runCapacity } = await import("../src/isolation-load/capacity.js");
@@ -2884,13 +2945,14 @@ describe("model pool", () => {
       const first = required(calls[0]);
       expect(first.profile.ramp).toBeUndefined();
       expect(first.step?.schedule.burst?.durationMs).toBe(burstMs);
-      return first;
+      return fair ? required(calls[1]) : first;
     } finally {
       await rm(outDir, { recursive: true, force: true });
     }
   }
 
   type Scenario = {
+    wrongOffer?: Kind;
     channelPlans?: Record<Kind, ChannelPlan[]>;
     controlOnly?: boolean;
     skip?: "probe" | "docker";
@@ -3107,7 +3169,7 @@ describe("model pool", () => {
     }));
     vi.doMock("../src/isolation-load/driver.js", () => ({
       classify,
-      drive: async ({ arm, schedule, onPhase }: Parameters<typeof drive>[0]) => {
+      drive: async ({ arm, schedule, fairnessMix, onPhase }: Parameters<typeof drive>[0]) => {
         for (const phase of ["warmup", "steady-a", "steady-b", null] as const)
           await required(onPhase)(phase);
         events.push(`${arm.kind} driven`);
@@ -3117,7 +3179,16 @@ describe("model pool", () => {
           fences: [],
           window: { start: 0, end: 10000 },
           heavyStartedAt: 5000,
-          offered: { ...required(schedule).offered, heavyConcurrency: 0 },
+          offered: {
+            ...(fairnessMix
+              ? {
+                  modelStreams: scenario.wrongOffer === arm.kind ? 7 : 10,
+                  toolInvocationsPerSecond: 2,
+                  inboundEventsPerSecond: 1,
+                }
+              : required(schedule).offered),
+            heavyConcurrency: 0,
+          },
         };
       },
     }));
@@ -3418,6 +3489,20 @@ describe("model pool", () => {
       expect(Object.keys(report.arms)).toEqual(["control"]);
     });
   }
+
+  guardedIt(
+    "checks each fairness workload before publishing control-only offer metadata",
+    async () => {
+      const options = await offline({}, () => capture("reference", 500, 60000, true));
+      for (const wrongOffer of ["control", "isolated"] as const) {
+        await expect(runCase(options, false, { wrongOffer })).rejects.toThrow(
+          `${wrongOffer} fairness offer`,
+        );
+      }
+      const { report } = await runCase(options, false);
+      expect(report.load?.offered.modelStreams).toBe(10);
+    },
+  );
 
   guardedIt("skips model pool reads for control-only reference", async () => {
     await runCase(await offline({}, () => capture("reference")), false, { controlOnly: true });

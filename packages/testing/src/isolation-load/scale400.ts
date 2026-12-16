@@ -7,7 +7,7 @@ import { isDeepStrictEqual } from "node:util";
 import { resolveCapacity } from "@capybara-hq/kernel";
 import type { CapacityReport } from "./capacity.js";
 import { referenceClass } from "./host.js";
-import { comparisonReplicas, mixLoad } from "./load-model.js";
+import { mixLoad } from "./load-model.js";
 import { D3_BUDGETS as limits } from "./profile.js";
 import { capacityProfile as profile } from "./profiles/capacity.js";
 import { runRamp } from "./ramp.js";
@@ -239,8 +239,6 @@ function checkReport(
   same(report.capacity, { config, resolved: resolveCapacity(config) }, "capacity");
   same(report.diagnosticsEnabled, fair, "diagnostics");
   const { steady, burst } = mixLoad(members, "reference");
-  // Fairness uses the ordinary single-replica comparison pool, unlike scheduled ramp steps.
-  if (fair) steady.modelStreams = comparisonReplicas(steady.modelStreams, 1).length;
   const { model, channel, cold, heavy } = profile.load;
   same(
     report.load,
