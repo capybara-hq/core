@@ -1,9 +1,12 @@
+import { z } from "zod";
 import { webhookBaseUrlProblem } from "../channels/webhook-url.js";
+import { AllowedProfilesSchema } from "../conversations/permission-profiles.schemas.js";
 import { collidesWithIsolation } from "../net/device-engine-policy.js";
 import { privateEndpointEngineProblem } from "../net/private-endpoints.js";
+import { NetworkModeSchema, PlatformNetworkHostsSchema } from "../orgs/device-network-setting.js";
 import { autoApproveRefusal, isOfficialImage } from "./auto-approve.js";
 import { takeConfigFallbacks } from "./capacity-presets.js";
-import { envOverrides } from "./env.js";
+import { envOverrides, rejectRetiredPaths } from "./env.js";
 import { fileSource } from "./file-source.js";
 import { insecureLoopbackRefusal } from "./insecure-loopback.js";
 import { createNacosSource, type NacosSourceOptions } from "./nacos-source.js";
@@ -77,64 +80,35 @@ export function deepMerge(base: unknown, override: unknown): unknown {
   return out;
 }
 
-type NetworkMode = "open" | "allowlist";
-const modeAt = (source: Record<string, unknown>, field: "default" | "ceiling") => {
-  const devices = source.devices;
-  const network = isPlainObject(devices) ? devices.network : undefined;
-  const v = isPlainObject(network) ? network[field] : undefined;
-  return v === "open" || v === "allowlist" ? (v as NetworkMode) : undefined;
-};
-/** Whether the mode opens from `was` to `now` (absent reads as open, the default). */
-const opens = (was: NetworkMode | undefined, now: NetworkMode | undefined) =>
-  (was ?? "open") === "allowlist" && (now ?? "open") === "open";
-
-/**
- * Refuses a `devices.network.default` of `open` under a `ceiling` of `allowlist` set in the SAME
- * source (the file / Nacos document, or the environment); across sources the reader clamps the
- * default to the ceiling. A hot reload that only narrows the network (`previous`: the applied
- * config) is never refused, even when it leaves such a pair: the reader clamps it.
- */
-function refuseDefaultAboveCeiling(
-  raw: Record<string, unknown>,
-  env: Record<string, unknown>,
-  previous: KernelConfig | undefined,
-  merged: KernelConfig,
-): void {
-  if (previous !== undefined) {
-    const was = previous.devices.network;
-    const now = merged.devices.network;
-    if (!opens(was.default, now.default) && !opens(was.ceiling, now.ceiling)) return;
-  }
-  const problems = (
-    [
-      ["file", raw],
-      ["env", env],
-    ] as const
-  )
-    .filter(
-      ([, source]) =>
-        modeAt(source, "default") === "open" && modeAt(source, "ceiling") === "allowlist",
-    )
-    .map(
-      ([label]) =>
-        `  - devices.network.default: open is above devices.network.ceiling allowlist in the same ${label === "env" ? "environment" : "config source"}; choose a default no wider than the ceiling`,
-    );
-  if (problems.length > 0) throw new ConfigError(`invalid configuration:\n${problems.join("\n")}`);
-}
-
-/**
- * Deep-merges the environment overrides (highest precedence) into the raw configuration, then
- * validates it; hot reload and startup share it. Errors name only paths, never values.
- * `previous` (a hot reload: the applied config) lets a change that only narrows the device network
- * through ({@link refuseDefaultAboveCeiling}).
- */
-export function resolveConfig(
-  raw: unknown,
-  env: NodeJS.ProcessEnv,
-  previous?: KernelConfig,
-): KernelConfig {
+// Validate permission inputs separately so an environment winner cannot hide an invalid file or Nacos value.
+const permissionInputs = z.object({
+  devices: z
+    .object({
+      network: z
+        .strictObject({
+          mode: NetworkModeSchema.optional(),
+          hosts: PlatformNetworkHostsSchema.optional(),
+        })
+        .optional(),
+      allowedProfiles: AllowedProfilesSchema.optional(),
+    })
+    .optional(),
+});
+export function resolveConfig(raw: unknown, env: NodeJS.ProcessEnv): KernelConfig {
   if (!isPlainObject(raw)) throw new ConfigError("config file root must be a mapping");
+  rejectRetiredPaths(raw);
   const overrides = envOverrides(env);
+  for (const source of [raw, overrides]) {
+    const parsed = permissionInputs.safeParse(source);
+    if (!parsed.success) {
+      const paths = parsed.error.issues.flatMap((issue) =>
+        issue.code === "unrecognized_keys"
+          ? issue.keys.map((key) => [...issue.path, key].join("."))
+          : [issue.path.join(".")],
+      );
+      throw new ConfigError(`invalid configuration: ${paths.join(", ")}`);
+    }
+  }
   const merged = deepMerge(raw, overrides);
   const result = KernelConfigSchema.safeParse(merged);
   if (!result.success) {
@@ -148,7 +122,6 @@ export function resolveConfig(
     });
     throw new ConfigError(`invalid configuration:\n${lines.join("\n")}`);
   }
-  refuseDefaultAboveCeiling(raw, overrides, previous, result.data);
   // Cross-section rule (the loopback exception lives under `tools`)
   const webhookProblem = webhookBaseUrlProblem(result.data);
   if (webhookProblem !== null) {

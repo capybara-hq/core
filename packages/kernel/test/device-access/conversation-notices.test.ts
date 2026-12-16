@@ -151,8 +151,6 @@ beforeEach(async () => {
       owner_account_id: accountId,
       name: "Box",
       provider: "device-fake",
-      network_mode: "allowlist",
-      network_hosts: JSON.stringify([]),
     })
     .execute();
   const agentId = await createAgent(req, orgId);

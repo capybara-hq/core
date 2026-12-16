@@ -76,6 +76,7 @@ beforeAll(async () => {
         roles: ["api", "worker"],
         extensions: [MODEL_FAKE, SANDBOX_FAKE],
         extensionConfig: { "device-fake": { root, list: true } },
+        devices: { network: { mode: "open" } },
       },
     ),
   );
@@ -176,7 +177,7 @@ describe("file tool paths in the device's mode", () => {
     expect(after.payload.content).toContain("bye");
   });
 
-  it("auto mode: the skills directory stays read-only", async () => {
+  it("the skills directory stays read-only with open public access", async () => {
     const conv = await createConv(owner, orgId, agentId);
     const r = await call(conv, "Write", { file_path: "/skills/x.md", content: "x" }, 1);
     expect(r.payload.isError).toBe(true);
@@ -186,11 +187,11 @@ describe("file tool paths in the device's mode", () => {
 
   // the file tools' own path check no longer follows the tier: a read is no crossing (reads are
   // the provider's rule), so it reaches the device, which refuses what lies outside its scope
-  it("sandbox mode: a read outside the workspace is refused by the device's own read rule", async () => {
+  it("with an empty public allowlist a read outside the workspace is refused by the device's own read rule", async () => {
     const off = await owner({
       method: "PATCH",
       url: `/api/v1/orgs/${orgId}/settings`,
-      payload: { outsideSandbox: "off" },
+      payload: { deviceNetwork: { hosts: [] } },
     });
     expect(off.statusCode, off.body).toBe(200);
     const conv = await createConv(owner, orgId, agentId);
@@ -274,12 +275,12 @@ async function put(
   );
 }
 
-/** The org follows the platform's mode again (auto): an earlier test switched auto mode off. */
-async function followPlatformMode(): Promise<void> {
+/** Restore the org to the platform public policy. */
+async function followPlatformNetwork(): Promise<void> {
   const res = await owner({
     method: "PATCH",
     url: `/api/v1/orgs/${orgId}/settings`,
-    payload: { outsideSandbox: null },
+    payload: { deviceNetwork: null },
   });
   expect(res.statusCode, res.body).toBe(200);
 }
@@ -319,7 +320,7 @@ const appendProjectRoot = (convId: string, payload: Record<string, unknown>) =>
   );
 
 describe("a bound conversation works in its project's root", () => {
-  beforeAll(followPlatformMode);
+  beforeAll(followPlatformNetwork);
 
   it("Bash runs in the project root, a relative Read resolves there, a relative Write is allowed", async () => {
     const dir = `p-${randomUUID().slice(0, 8)}`;
@@ -494,9 +495,9 @@ describe("a bound conversation works in its project's root", () => {
     expect(r.payload.content).toMatch(/^\/workspace\n/m);
   });
 
-  // B-18: a mode switch and a newer snapshot while the run waits change the working root the
+  // B-18: a newer snapshot while the run waits changes the working root the
   // call was reviewed against, so the approved call is refused as stale instead of re-deciding it
-  it("an approved command resumed after a mode switch and a newer snapshot is refused as stale", async () => {
+  it("an approved command resumed after network narrowing and a newer snapshot is refused as stale", async () => {
     const dir = `p-${randomUUID().slice(0, 8)}`;
     const conv = await boundConversation(`/workspace/${dir}`);
     await put(await deviceOf(conv), {
@@ -518,15 +519,15 @@ describe("a bound conversation works in its project's root", () => {
       "the command ask",
     );
     expect(ask.detail as Record<string, unknown>).toMatchObject({
-      mode: "auto",
+      mode: "sandbox",
       workingRoot: `/workspace/${dir}`,
     });
-    // a newer snapshot and a switch to sandbox mode land while the run waits
+    // a newer snapshot and a public restriction land while the run waits
     await appendProjectRoot(conv, { project: "app", root: `/workspace/${dir}-later`, skills: [] });
     const off = await owner({
       method: "PATCH",
       url: `/api/v1/orgs/${orgId}/settings`,
-      payload: { outsideSandbox: "off" },
+      payload: { deviceNetwork: { hosts: [] } },
     });
     expect(off.statusCode, off.body).toBe(200);
     try {
@@ -541,7 +542,7 @@ describe("a bound conversation works in its project's root", () => {
       expect(r.payload.isError).toBe(true);
       expect(r.payload.content).toContain(MANAGED_DEVICE_CONTEXT_STALE_TEXT);
     } finally {
-      await followPlatformMode();
+      await followPlatformNetwork();
     }
   });
 
@@ -579,7 +580,7 @@ describe("a bound conversation works in its project's root", () => {
 });
 
 describe("the review's facts name the working root", () => {
-  beforeAll(followPlatformMode);
+  beforeAll(followPlatformNetwork);
 
   const facts = (convId: string) =>
     withOrgScope(orgId, () => k.app.get(ConversationDevices).reviewFacts(orgId, convId));
@@ -636,7 +637,7 @@ describe("the review's facts name the working root", () => {
     const free = await createConv(owner, orgId, agentId);
     await deviceOf(free);
     expect(await facts(free)).toMatchObject({
-      mode: "auto",
+      mode: "sandbox",
       workspace: "/workspace",
       workingRoot: "/workspace",
     });
@@ -646,7 +647,7 @@ describe("the review's facts name the working root", () => {
     const conv = await boundConversation("/srv/app");
     expect((await facts(conv))?.workingRoot).toBe("/srv/app");
 
-    // a usable snapshot outside the device's workspace (auto mode): the project root
+    // a usable snapshot outside the device's workspace: the project root
     await appendProjectRoot(conv, { project: "app", root: "/srv/app", skills: [] });
     expect(await facts(conv)).toMatchObject({ workspace: "/workspace", workingRoot: "/srv/app" });
     // a sub-agent's call reads the root conversation's

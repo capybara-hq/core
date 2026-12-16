@@ -63,6 +63,8 @@ beforeAll(async () => {
       redis: { url: rd.url },
       masterKey: Buffer.alloc(32, 7).toString("base64"),
       marketplaces: { official: { enabled: false } },
+      // Match the installed open-public generation in operationFixture before observing dispatch.
+      devices: { network: { mode: "open" } },
       http: { port: 0 },
       // API-only app: worker execution must not race the HTTP assertions.
       roles: ["api"],
@@ -892,12 +894,26 @@ it("authority is read after waiting for the shared lease", async () => {
     blocked = barrier();
   const exclusive = await leases.tryExclusive(f.deviceId);
   expect(exclusive).not.toBeNull();
+  const unexpected = barrier();
+  const takeExclusive = leases.tryExclusive.bind(leases);
+  const writer = vi.spyOn(leases, "tryExclusive").mockImplementation((...args) => {
+    if (args[0] === f.deviceId) unexpected.resolve();
+    return takeExclusive(...args);
+  });
   const shared = leases.tryShared.bind(leases),
     spy = vi.spyOn(leases, "tryShared").mockImplementation(async (...args) => {
       const r = await shared(...args);
-      if (!r) blocked.resolve();
+      if (!r && args[0] === f.deviceId) blocked.resolve();
       return r;
     });
+  const authority = k.app.get(SandboxOperationAuthority);
+  const resolve = authority.resolveInvocation.bind(authority);
+  const results: Awaited<ReturnType<typeof resolve>>[] = [];
+  const reads = vi.spyOn(authority, "resolveInvocation").mockImplementation(async (...args) => {
+    const resolved = await resolve(...args);
+    results.push(resolved);
+    return resolved;
+  });
   const service = k.app.get(SandboxService),
     work = withOrgScope(f.orgId, () =>
       service.withOperations(
@@ -908,7 +924,14 @@ it("authority is read after waiting for the shared lease", async () => {
       ),
     );
   try {
-    await blocked.promise;
+    expect(
+      await Promise.race([
+        blocked.promise.then(() => "waiting for shared"),
+        unexpected.promise.then(() => "requested exclusive"),
+        work.then(() => "finished early"),
+      ]),
+    ).toBe("waiting for shared");
+    expect(reads).not.toHaveBeenCalled();
     await withOrgScope(f.orgId, () =>
       k.app.get(TransactionHost).run(async () => {
         const lock = k.app.get(PermissionAuthorityLock);
@@ -927,9 +950,20 @@ it("authority is read after waiting for the shared lease", async () => {
     );
   } finally {
     spy.mockRestore();
-    await exclusive?.release();
+    writer.mockRestore();
+    try {
+      await exclusive?.release();
+      await work;
+    } finally {
+      reads.mockRestore();
+    }
   }
-  await work;
+  expect(results).toHaveLength(1);
+  expect(results[0]).toMatchObject({
+    rootConversationId: f.root.id,
+    profileRevision: 1,
+    profile: "request-approval",
+  });
   expect(f.scopes[0]?.writeRoots).toBe("instance");
 });
 

@@ -44,8 +44,8 @@ describe("device strings", () => {
         "errors.approval.loopback_unavailable",
         "approval.network.loopbackTitle",
         "extensions.review.loopbackItem",
-        "orgSettings.outsideSandbox.description",
-        "admin.settings.outsideSandbox.description",
+        "orgSettings.deviceNetwork.description",
+        "admin.settings.deviceNetwork.description",
         "catalog.admin.permissionReview.family.permissions_deviceaccess_loopbackports",
       ]) {
         expect(paths).toContain(known);

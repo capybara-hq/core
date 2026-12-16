@@ -36,7 +36,7 @@ import {
   seedDevice,
 } from "../helpers/sandbox.js";
 
-/** Publication and recovery of per-operation network rules on cloud devices. */
+/** Publication and recovery of public network rules on ownerless instances. */
 let pgc: TestContainer;
 let rdc: TestContainer;
 let raw: ReturnType<typeof createDb>;
@@ -96,6 +96,7 @@ beforeEach(async () => {
   provider = fake();
   config = KernelConfigSchema.parse({
     db: { url: pgc.url },
+    devices: { network: { mode: "open" } },
     redis: { url: rdc.url },
     masterKey: Buffer.alloc(32, 7).toString("base64"),
   });
@@ -119,19 +120,11 @@ const service = (
     ...extra,
   });
 
-/**
- * The org's mode switch. `off` also selects the allowlist network (the org's `deviceNetwork`),
- * because a cloud device in sandbox mode applies it; `allowed` is auto mode, which ignores it.
- */
-const setAutoMode = (mode: "allowed" | "off") =>
-  sql`UPDATE capybara.orgs SET settings = ${JSON.stringify({
-    outsideSandbox: mode,
-    deviceNetwork: mode === "off" ? { ceiling: "allowlist" } : { default: "open" },
-  })}::jsonb
-    WHERE id = ${orgId}`.execute(raw);
-const setOrgSettings = (value: unknown) =>
-  sql`UPDATE capybara.orgs SET settings = ${JSON.stringify(value)}::jsonb
-    WHERE id = ${orgId}`.execute(raw);
+const initialHosts = ["github.com", "pypi.org"];
+const restrict = (hosts: string[] | null = initialHosts) =>
+  sql`UPDATE capybara.orgs SET settings = (settings - 'deviceNetwork') || ${JSON.stringify(
+    hosts === null ? {} : { deviceNetwork: { hosts } },
+  )}::jsonb WHERE id = ${orgId}`.execute(raw);
 const record = async (id = deviceId) =>
   (
     await db
@@ -170,25 +163,25 @@ const status = async (id = deviceId) =>
 const ops = async (op: string) => (await readFakeSandboxOps(root)).filter((o) => o[0] === op);
 
 describe("creation records the effective mode and network", () => {
-  it("a device follows the org: auto mode with the open public network, sandbox with the allowlist", async () => {
+  it("an ownerless instance stays sandboxed with either an open network or an org allowlist", async () => {
     const s = service();
     await use(s);
     expect((await readFakeSandboxLimits(root)).at(-1)?.rules?.publicNetwork).toBe("open");
-    expect(await modeOf()).toBe("auto");
+    expect(await modeOf()).toBe("sandbox");
     expect(await networkKindOf()).toBe("open-public");
 
     const other = await seedDevice(raw, orgId);
-    await setAutoMode("off");
+    await restrict();
     await use(s, undefined, other);
     expect((await readFakeSandboxLimits(root)).at(-1)?.rules?.publicNetwork).toMatchObject({
-      allowlist: expect.any(Array),
+      allowlist: initialHosts,
     });
     expect(await modeOf(other)).toBe("sandbox");
     expect(await networkKindOf(other)).toBe("allowlist");
   });
 });
 
-describe("a changed mode on use", () => {
+describe("a changed network on use", () => {
   it("resume carries current rules before the instance becomes usable", async () => {
     const base = fake();
     let network: unknown;
@@ -202,29 +195,35 @@ describe("a changed mode on use", () => {
     const s = service();
     const first = await use(s);
     expect(await s.suspendIdle(new Date(Date.now() + 86400000))).toBe(1);
-    await setAutoMode("off");
+    await restrict();
     const again = await use(s);
     expect(again.h.id).toBe(first.h.id);
-    expect(network).toMatchObject({ allowlist: expect.any(Array) });
+    expect(network).toMatchObject({ allowlist: initialHosts });
     expect(await ops("resume")).toHaveLength(1);
     expect(await ops("stat")).toHaveLength(0);
     expect(await modeOf()).toBe("sandbox");
   });
 
   it.each(["org", "platform"] as const)(
-    "the %s outside-sandbox setting alone never changes a cloud instance's applied limits",
+    "a coverage-equivalent %s edit preserves installed evidence",
     async (layer) => {
-      // a cloud device has no outside of its sandbox: toggling the setting is no provider update
-      // (Docker would drop its egress proxy) and no pending change
+      const hosts = ["*.example.org"];
+      const redundant = [...hosts, "api.example.org"];
+      if (layer === "org") await restrict(hosts);
+      else
+        config = KernelConfigSchema.parse({
+          ...config,
+          devices: { ...config.devices, network: { mode: "allowlist", hosts } },
+        });
       provider = fake();
       const s = service();
       const first = await use(s);
       const before = await record();
-      if (layer === "org") await setOrgSettings({ outsideSandbox: "off" });
+      if (layer === "org") await restrict(redundant);
       else
         config = KernelConfigSchema.parse({
           ...config,
-          devices: { ...config.devices, outsideSandbox: "off" },
+          devices: { ...config.devices, network: { mode: "allowlist", hosts: redundant } },
         });
       expect(await s.limitsState({ orgId, deviceId })).toMatchObject({
         pendingNextUse: false,
@@ -246,7 +245,8 @@ describe("a changed mode on use", () => {
       WHERE device_id = ${deviceId}`.execute(raw);
     const again = await use(s);
     expect(again.info).toMatchObject({ restarted: false });
-    expect(await modeOf()).toBe("auto");
+    expect(await modeOf()).toBe("sandbox");
+    expect(await networkKindOf()).toBe("open-public");
     await use(s);
     expect(await ops("create")).toHaveLength(1);
     expect(await ops("stat")).toHaveLength(1);
@@ -257,12 +257,9 @@ describe("a changed mode on use", () => {
   it("a widened host list reaches the running instance once at its next use; cpu or memory alone never", async () => {
     provider = fake();
     const s = service();
-    await setAutoMode("off");
+    await restrict();
     const first = await use(s);
-    await setOrgSettings({
-      outsideSandbox: "off",
-      deviceNetwork: { ceiling: "allowlist", extraHosts: ["example.com"] },
-    });
+    await restrict([...initialHosts, "example.com"]);
     expect(await s.limitsState({ orgId, deviceId })).toMatchObject({
       pendingNextUse: true,
       pendingFilesReset: false,
@@ -290,12 +287,9 @@ describe("a changed mode on use", () => {
   it("a host-only narrowing reaches the running instance on its next use (spec §124)", async () => {
     provider = fake();
     const s = service();
-    await setAutoMode("off");
+    await restrict();
     const first = await use(s);
-    await setOrgSettings({
-      outsideSandbox: "off",
-      deviceNetwork: { ceiling: "allowlist", excludedHosts: ["pypi.org"] },
-    });
+    await restrict(["github.com"]);
     // the device page says so before the use applies it
     expect(await s.limitsState({ orgId, deviceId })).toMatchObject({
       pendingNextUse: true,
@@ -338,7 +332,7 @@ describe("network fence and pending publication", () => {
     };
     const s = service();
     const first = await use(s);
-    await setAutoMode("off");
+    await restrict();
     const again = await use(s);
     expect(again.h.id).toBe(first.h.id);
     expect(again.info).toMatchObject({ fresh: false, restarted: false });
@@ -363,12 +357,9 @@ describe("network fence and pending publication", () => {
       },
     });
     const s = service();
-    await setAutoMode("off");
+    await restrict();
     const first = await use(s);
-    await setOrgSettings({
-      outsideSandbox: "off",
-      deviceNetwork: { ceiling: "allowlist", extraHosts: ["example.com"] },
-    });
+    await restrict([...initialHosts, "example.com"]);
     await expect(use(s)).rejects.toBeInstanceOf(StaleFenceError);
     expect(await ops("create")).toHaveLength(1);
     expect(await ops("destroy")).toHaveLength(0);
@@ -410,7 +401,7 @@ describe("network fence and pending publication", () => {
   it("a recorded intent whose applied limits match the desired ones is applied again at the next use", async () => {
     provider = fake();
     const s = service();
-    await setAutoMode("off");
+    await restrict();
     const first = await use(s);
     const rec = await record();
     // A holder sent a wider list and never received a reply.
@@ -440,11 +431,11 @@ describe("failed network publications", () => {
     };
     const s = service();
     const first = await use(s);
-    await setAutoMode("off");
+    await restrict();
     await expect(use(s)).rejects.toThrow("publication failed");
     expect(await status()).toBe("suspended");
     expect(await fakeSandboxState(root, first.h.id)).toBe("suspended");
-    expect((await record())?.pending).toMatchObject({ network: { kind: "allowlist" } });
+    expect((await record())?.pending).toBeUndefined();
     expect((await use(s)).h.id).toBe(first.h.id);
     expect((await record())?.pending).toBeUndefined();
     expect(await networkKindOf()).toBe("allowlist");
@@ -463,7 +454,7 @@ describe("failed network publications", () => {
     };
     const s = service();
     const first = await use(s);
-    await setAutoMode("off");
+    await restrict();
     await expect(use(s)).rejects.toThrow("publication failed");
     expect(await status()).toBe("destroyed");
     expect((await use(s)).h.id).not.toBe(first.h.id);
@@ -475,19 +466,19 @@ describe("failed network publications", () => {
     provider = fake({ egressAllowlist: false });
     const s = service();
     await use(s);
-    await setAutoMode("off");
+    await restrict();
     await expect(use(s)).rejects.toMatchObject({ code: "device.provider_no_allowlist" });
     expect(await status()).toBe("suspended");
-    expect((await record())?.pending).toBeDefined();
+    expect((await record())?.pending).toBeUndefined();
     expect(await ops("stat")).toHaveLength(0);
   });
 
   it("defers widening on a narrowing-only probe and publishes it on the next full refresh", async () => {
     const s = service();
     const device = { orgId, deviceId };
-    await setAutoMode("off");
+    await restrict();
     await use(s);
-    await setAutoMode("allowed");
+    await restrict(null);
     expect(await s.applyLimitsIfRunning(device, signal(), true)).toBe("unchanged");
     expect(await networkKindOf()).toBe("allowlist");
     expect(await s.applyLimitsIfRunning(device, signal())).toBe("applied");
@@ -503,13 +494,13 @@ describe("failed network publications", () => {
       code: "sandbox.open_network_refused",
       message: expect.not.stringContaining(FAKE_REFUSAL_SECRET),
     });
-    await setAutoMode("off");
+    await restrict();
     await use(s);
     expect(await networkKindOf()).toBe("allowlist");
   });
 
   it("any other create failure becomes sandbox.create_failed without the provider's message", async () => {
-    await setAutoMode("off");
+    await restrict();
     const failing = fake();
     const p: DeviceProvider = Object.create(failing);
     p.create = async () => {
@@ -527,19 +518,21 @@ describe("file reset", () => {
   it("a file reset clears the record of an instance provider; the next create records again", async () => {
     const s = service();
     await use(s);
-    expect(await modeOf()).toBe("auto");
+    expect(await modeOf()).toBe("sandbox");
+    expect(await networkKindOf()).toBe("open-public");
     await s.resetFileSystem(deviceId);
     expect(await record()).toBeNull();
-    await setAutoMode("off");
+    await restrict();
     await use(s);
     expect(await modeOf()).toBe("sandbox");
+    expect(await networkKindOf()).toBe("allowlist");
   });
 });
 
 describe("scheduled runs use the effective mode like any use", () => {
   it("an unattended run needs no mode grant: it uses the effective mode and records no missing grant", async () => {
     const s = service();
-    await setAutoMode("off");
+    await restrict();
     const taskId = randomUUID();
     const taskRunId = randomUUID();
     const runId = randomUUID();

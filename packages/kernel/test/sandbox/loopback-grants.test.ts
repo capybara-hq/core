@@ -95,6 +95,7 @@ beforeAll(async () => {
       { pg: pgc.url, redis: rd.url },
       {
         roles: ["api", "worker"],
+        devices: { network: { mode: "open" } },
         extensions: [
           MODEL_FAKE,
           fileURLToPath(new URL("../fixtures/plugins/device-fake/index.ts", import.meta.url)),
@@ -558,17 +559,32 @@ describe("loopback port grants", () => {
     expect(await audits("device.loopback_revoked")).toHaveLength(1);
   });
 
-  it("ceiling publication owes a refresh and the job revokes", async () => {
+  it("public narrowing preserves owner ports until refresh observes owner withdrawal", async () => {
     await withOrgScope(orgId, () =>
       k.app.get(DeviceServices).ensure(use(), spec(), AbortSignal.timeout(30_000)),
     );
-    await grant(3999);
-    await drainRefreshes();
-    await waitForRefresh([3999], 1);
+    // Keep delivery outstanding after the first refresh to exercise redelivery after withdrawal.
     failing = true;
-    await inOrg(() =>
-      k.app.get(OrgSettingsService).update(orgId, { outsideSandbox: "off" }, ownerId),
+    const issued = await grant(3999);
+    const change = `g${issued.id}`;
+    await refresh({ orgId, deviceId: s.deviceId, serviceId: SERVICE, change });
+    await waitForRefresh([3999], 1);
+    // The policy narrows a separate provider-run device in the same organization.
+    await db
+      .insertInto("devices")
+      .values({
+        id: randomUUID(),
+        org_id: orgId,
+        owner_kind: "personal",
+        owner_account_id: s.accountId,
+        name: "Provider device",
+        provider: "device-fake",
+      })
+      .execute();
+    const settings = await inOrg(() =>
+      k.app.get(OrgSettingsService).updateAndView(orgId, { deviceNetwork: { hosts: [] } }, ownerId),
     );
+    expect(settings.effectiveNetwork).toEqual({ mode: "allowlist", hosts: [] });
     const jobs = await db
       .selectFrom("outbox")
       .select(["job_id", "data"])
@@ -578,8 +594,17 @@ describe("loopback port grants", () => {
     const ceiling = jobs.filter((j) =>
       j.job_id.startsWith(`dlr-${s.deviceId}-${SERVICE}-corg-${orgId}-`),
     );
-    expect(ceiling).toHaveLength(1);
-    // The owner ceiling is independent of the org publication that schedules this refresh.
+    expect(ceiling).toEqual([]);
+    expect(
+      jobs.filter((job) => job.job_id === loopbackRefreshJobId(s.deviceId, SERVICE, change)),
+    ).toEqual([
+      expect.objectContaining({
+        data: expect.objectContaining({ orgId, deviceId: s.deviceId, serviceId: SERVICE, change }),
+      }),
+    ]);
+    expect(await inOrg(() => grants.livePorts(orgId, s.deviceId, SERVICE))).toEqual([3999]);
+    expect(await audits("device.loopback_revoked")).toEqual([]);
+    // The queued grant refresh must recheck owner consent on delivery.
     await db
       .updateTable("device_owner_consents")
       .set({ revoked_at: new Date(), revoked_reason: "owner" })

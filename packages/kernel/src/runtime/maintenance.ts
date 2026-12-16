@@ -172,7 +172,7 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
     @Inject(SandboxService)
     private readonly sandbox: Pick<
       SandboxService,
-      "destroyDevice" | "resetFileSystem" | "revokeDeadHolder"
+      "destroyDevice" | "resetFileSystem" | "revokeDeadHolder" | "reconcileNetwork"
     >,
     @Inject(ToolDrift) private readonly drift: Pick<ToolDrift, "check">,
     @Inject(DirectorySync) private readonly directory: Pick<DirectorySync, "runSyncJob">,
@@ -290,6 +290,9 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
         return;
       case "device-host-intent":
         await this.hostServices.retryHostIntent(job.data as { orgId: string; intentId: string });
+        return;
+      case "sandbox-network-apply":
+        await this.sandbox.reconcileNetwork(job.data);
         return;
       case "service-network":
         await this.networkDelivery.deliver(job.data);

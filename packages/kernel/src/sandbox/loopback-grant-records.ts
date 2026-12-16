@@ -214,6 +214,7 @@ export async function oweLoopbackRefreshes(
   },
   change: string,
   refreshStartedServices = false,
+  affectedDevices?: ReadonlySet<string>,
 ): Promise<number> {
   const need = (v: string | undefined): string => {
     if (!v) throw new Error(`A ${under.level} loopback refresh needs its subject`);
@@ -281,7 +282,9 @@ export async function oweLoopbackRefreshes(
   }
 
   const targets = new Map(
-    rows.map((r) => [`${r.org_id}/${r.device_id}/${r.service_id}`, r] as const),
+    rows
+      .filter((r) => !affectedDevices || affectedDevices.has(r.device_id))
+      .map((r) => [`${r.org_id}/${r.device_id}/${r.service_id}`, r] as const),
   );
   for (const [, r] of [...targets].sort(([a], [b]) => a.localeCompare(b)))
     await oweRefresh(

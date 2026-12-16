@@ -3,13 +3,10 @@ import {
   type DeviceProviderDeclarations,
   type DeviceReport,
   type LocalizedName,
-  type OperationRules,
   pluginDescription,
-  validateAllowHost,
 } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
-import { type Selectable, sql } from "kysely";
-import type { SandboxOperationIntentsTable } from "../db/kernel-schema.js";
+import { sql } from "kysely";
 import { oweHostServicesStopOnDevices } from "../device-access/host-service-stop.js";
 import { revokeSiteGrantsOfDevice } from "../device-access/site-grants.js";
 import { DeviceSettingsPush } from "../dial-in/device-settings.js";
@@ -27,7 +24,6 @@ import { afterCommit } from "../infra/database/after-commit.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import {
   assertNotSharedAdmission,
-  currentStore,
   TransactionHost,
   withOrderedLocks,
 } from "../infra/database/transaction-host.js";
@@ -37,29 +33,18 @@ import type { OrgRole } from "../orgs/roles.js";
 import { roleAtLeast } from "../orgs/roles.js";
 import { deviceHasOwner } from "../sandbox/device-owner.js";
 import { DeviceReports } from "../sandbox/device-reports.js";
-import type {
-  DeviceSandbox,
-  DeviceSandboxLayer,
-  HostGrantCeiling,
-} from "../sandbox/device-sandbox.js";
-import { hostGrantable } from "../sandbox/device-sandbox.js";
 import { oweDeviceDestroy, SandboxJobs } from "../sandbox/jobs.js";
 import { revokeLoopbackGrantsOfDevice } from "../sandbox/loopback-grant-records.js";
-import {
-  coversHost,
-  type DeviceLimits,
-  type DeviceNetwork,
-  type SandboxMode,
-} from "../sandbox/modes.js";
-import { assertAuthorityWriteHeld } from "../sandbox/permission-authority-lock.js";
-import {
-  hostsNarrowed,
-  needsOpenNetwork,
-  PermissionCeilingWrites,
-} from "../sandbox/permission-ceiling-writes.js";
-import { ownNetwork, PermissionFacts } from "../sandbox/permission-facts.js";
+import type { DeviceLimits, DeviceNetwork, SandboxMode } from "../sandbox/modes.js";
+import { PermissionCeilingWrites } from "../sandbox/permission-ceiling-writes.js";
+import { PermissionConfigPublication } from "../sandbox/permission-config-publication.js";
+import { PermissionFacts } from "../sandbox/permission-facts.js";
 import { type DeviceProviderEntry, DeviceProviders, servesDialIn } from "../sandbox/providers.js";
-import { SandboxService } from "../sandbox/sandbox.service.js";
+import {
+  type DeviceLimitsState,
+  instanceLimitsState,
+  SandboxService,
+} from "../sandbox/sandbox.service.js";
 import { DeviceAccess } from "./access.js";
 import { DeviceProviderSelection } from "./device-provider-selection.js";
 import { deviceNotFound } from "./errors.js";
@@ -109,12 +94,12 @@ export interface DeviceView {
   /** The machine signed in to a dial-in device (its unrevoked one); null for any other or none. */
   machine: DeviceMachineView | null;
   /** Its effective device sandbox, the same under every permission profile. */
-  sandbox: DeviceSandboxView;
+  sandbox: DeviceSandboxView | null;
   /** Its file system is gone at the provider; reset the files to use it again. */
   filesLost: boolean;
   instance: { status: "running" | "suspended"; lastUsedAt: string } | null;
   /** Its sandbox limits: the resources and network its instance is created with. */
-  limits: Omit<DeviceLimits, "mode">;
+  limits: Omit<DeviceLimits, "mode"> | null;
   /**
    * A device with an owner: when its machine keeps itself awake (`while-busy` until set); null
    * for a device without an owner.
@@ -123,29 +108,12 @@ export interface DeviceView {
   createdAt: string;
 }
 
-/**
- * The effective device sandbox of a device as its owner sees it (approval-only profiles design,
- * "Settings model" and "UI"): `effectiveDeviceSandbox` over the platform, org, device and provider
- * layers.
- */
+/** Target public access and separately confirmed installation evidence. */
 export interface DeviceSandboxView {
-  /** The sandbox network in effect: the open public internet, the allowlist, or closed. */
-  network: "open" | "allowlist" | "none";
-  /** The widest network the platform, the org and the provider leave this device. */
-  networkCeiling: "open" | "allowlist" | "none";
-  /** The allowlist hosts in effect (empty unless {@link network} is `allowlist`). */
+  network: "open" | "allowlist";
   hosts: string[];
-  /** The device's own network setting, its stored choice (null follows its org). */
-  ownNetwork: "open" | "allowlist" | "none" | null;
-  /**
-   * The device's own host list, which only narrows the org's hosts: its stored hosts (empty: it
-   * follows its org's hosts).
-   */
-  allowedDomains: string[];
-  /** Whether a call may be granted escalation outside the sandbox (its provider decides it). */
+  appliedNetwork: { mode: "open" | "allowlist"; hosts: string[] } | null;
   outsideSandbox: boolean;
-  /** The layer that set each ceiling (a disabled option names it), or null when nothing did. */
-  layer: { network: DeviceSandboxLayer | null; outsideSandbox: DeviceSandboxLayer | null };
   /**
    * The device's instance runs another network: its next use updates or recreates it, files kept
    * (the page says it applies on next use).
@@ -192,8 +160,6 @@ export interface DeviceNetworkSetting {
 /** What `PATCH /devices/:id` changes. */
 export interface DevicePatch {
   name?: string;
-  /** The device's sandbox network, within its org's and the platform's ceilings. */
-  network?: { mode: "open" | "allowlist" | "none" | null; hosts?: string[] | undefined };
   /**
    * When the machine of a device with an owner keeps itself awake (device model simplification
    * design, §6.1): stored and sent to the connected machine, best effort; refused on a device
@@ -324,6 +290,7 @@ export class DevicesService {
     @Inject(DialInMachines)
     private readonly machines: Pick<DialInMachines, "revokeActive" | "revokeMachine" | "logOut">,
     @Inject(PermissionCeilingWrites) private readonly ceilings: PermissionCeilingWrites,
+    @Inject(PermissionConfigPublication) private readonly publication: PermissionConfigPublication,
     @Inject(PermissionFacts)
     private readonly facts: Pick<PermissionFacts, "deviceSandbox" | "deviceSandboxFacts">,
     @Inject(ExtensionDisplayNames)
@@ -345,6 +312,7 @@ export class DevicesService {
    * is only read, whatever its provider's state). `role` is the caller's role in the org: it
    * decides which setup guides the org's catalog shows them (none without it).
    */
+  @Transactional()
   async list(orgId: string, accountId: string, role?: OrgRole): Promise<DeviceList> {
     const on = await this.selection.onInOrg(orgId);
     const plugins = on.map((e) => e.plugin);
@@ -363,6 +331,7 @@ export class DevicesService {
       guide: guides.get(e.plugin) ?? null,
     }));
     const defaultProvider = (await this.selection.defaultFor(orgId))?.plugin ?? null;
+    // The implicit default and any failing view validation must commit or roll back together.
     const defaultId = await this.ensureDefault(orgId, accountId);
     const items = await this.views(orgId, accountId);
     const last = await this.db
@@ -427,6 +396,7 @@ export class DevicesService {
    * default counts) → `device.limit_reached`. Serialized per person by their membership row.
    * Nothing is written before every refusal is past.
    */
+  @Transactional()
   async create(
     orgId: string,
     accountId: string,
@@ -435,7 +405,15 @@ export class DevicesService {
     auditDetail?: Record<string, unknown>,
   ): Promise<DeviceView> {
     const provider = await this.providerFor(orgId, input.provider);
-    const id = await this.insert(orgId, accountId, input.name, provider, actorTokenId, auditDetail);
+    await this.publication.assertCurrent();
+    const id = await this.insertNamed(
+      orgId,
+      accountId,
+      input.name,
+      provider,
+      actorTokenId,
+      auditDetail ?? {},
+    );
     return this.get(orgId, accountId, id);
   }
 
@@ -471,18 +449,6 @@ export class DevicesService {
     }
     if (servesDialIn(fallback)) throw providerDialIn(fallback.plugin);
     return fallback.plugin;
-  }
-
-  @Transactional()
-  private async insert(
-    orgId: string,
-    accountId: string,
-    name: string,
-    provider: string,
-    actorTokenId: string | undefined,
-    auditDetail?: Record<string, unknown>,
-  ): Promise<string> {
-    return this.insertNamed(orgId, accountId, name, provider, actorTokenId, auditDetail ?? {});
   }
 
   /**
@@ -633,6 +599,7 @@ export class DevicesService {
    * renamed former default is the person's own from then on: it loses its demotion mark, so a
    * switch back to its provider no longer restores it.
    */
+  @Transactional()
   async rename(
     orgId: string,
     accountId: string,
@@ -641,80 +608,35 @@ export class DevicesService {
     actorTokenId?: string,
     auditDetail?: Record<string, unknown>,
   ): Promise<DeviceView> {
-    await this.renameIn(orgId, accountId, id, name, actorTokenId, auditDetail);
+    const before = await this.lockOwn(orgId, accountId, id);
+    await this.publication.assertCurrent();
+    await this.renameLocked(orgId, accountId, id, before, name, actorTokenId, auditDetail);
     return this.get(orgId, accountId, id);
   }
 
+  /** Rename and change the owner machine setting atomically. */
   @Transactional()
-  private async renameIn(
-    orgId: string,
-    accountId: string,
-    id: string,
-    name: string,
-    actorTokenId: string | undefined,
-    auditDetail?: Record<string, unknown>,
-  ): Promise<void> {
-    const before = await this.lockOwn(orgId, accountId, id);
-    await this.renameLocked(orgId, accountId, id, before, name, actorTokenId, auditDetail);
-  }
-
-  /**
-   * `PATCH /devices/:id`: renames one of the person's live devices ({@link rename}) and sets its
-   * sandbox network ({@link networkLocked}), in one transaction, the same for every provider. A
-   * network change takes the membership, the device row and the device's permission write lock as
-   * the ordered prelude (`withOrderedLocks`): inside a run's fence (`devices.set-network`) they
-   * follow the org row and precede the conversation rows. `narrowOnly` (an API token, the Platform
-   * tool): the network may only narrow, stored and effective.
-   */
   async update(
     orgId: string,
     accountId: string,
     id: string,
     patch: DevicePatch,
     actorTokenId?: string,
-    opts: { narrowOnly?: boolean; auditDetail?: Record<string, unknown> } = {},
   ): Promise<DeviceView> {
-    if (patch.network !== undefined)
-      await withOrderedLocks(
-        () => this.lockNetworkSubject(orgId, accountId, id),
-        () => this.updateIn(orgId, accountId, id, patch, actorTokenId, opts),
-      );
-    else await this.updateIn(orgId, accountId, id, patch, actorTokenId, opts);
+    const before = await this.lockOwn(orgId, accountId, id);
+    await this.publication.assertCurrent();
+    if (patch.keepAwake !== undefined) await this.keepAwakeLocked(orgId, id, patch.keepAwake);
+    if (patch.name !== undefined) {
+      await this.renameLocked(orgId, accountId, id, before, patch.name, actorTokenId, undefined);
+    }
     return this.get(orgId, accountId, id);
   }
 
-  /** The prelude of a network change: the membership, the device row, the device's write lock. */
+  /** Site approvals take the membership, device row and device authority before the run fence. */
   @Transactional({ propagation: "mandatory" })
-  private async lockNetworkSubject(orgId: string, accountId: string, id: string): Promise<void> {
-    await this.lockOwn(orgId, accountId, id);
-    await this.ceilings.lock({ orgId, deviceId: id }, "device");
-  }
-
-  @Transactional()
-  private async updateIn(
-    orgId: string,
-    accountId: string,
-    id: string,
-    patch: DevicePatch,
-    actorTokenId: string | undefined,
-    opts: { narrowOnly?: boolean; auditDetail?: Record<string, unknown> },
-  ): Promise<void> {
-    // held since the prelude for a network change (naming them again re-checks)
-    const before = await this.lockOwn(orgId, accountId, id);
-    if (patch.network !== undefined)
-      await this.networkLocked(orgId, accountId, id, patch.network, actorTokenId, opts);
-    if (patch.keepAwake !== undefined) await this.keepAwakeLocked(orgId, id, patch.keepAwake);
-    if (patch.name !== undefined) {
-      await this.renameLocked(
-        orgId,
-        accountId,
-        id,
-        before,
-        patch.name,
-        actorTokenId,
-        opts.auditDetail,
-      );
-    }
+  async lockSiteApprovalSubject(orgId: string, accountId: string, deviceId: string): Promise<void> {
+    await this.lockOwn(orgId, accountId, deviceId);
+    await this.ceilings.lock({ orgId, deviceId }, "device");
   }
 
   /**
@@ -749,279 +671,6 @@ export class DevicesService {
     afterCommit(() => this.settings.send(id, keepAwake).then(() => {}));
   }
 
-  /**
-   * Checks a network change without writing anything and without locks (the Platform tool's
-   * precheck): the device is the person's live device, and the change stays within
-   * the ceilings and, with `narrowOnly`, only narrows. Throws what {@link update} would; the
-   * write re-checks under its locks.
-   */
-  async checkNetwork(
-    orgId: string,
-    accountId: string,
-    id: string,
-    network: NonNullable<DevicePatch["network"]>,
-    narrowOnly: boolean,
-  ): Promise<void> {
-    const row = await this.db
-      .selectFrom("devices")
-      .select(["id"])
-      .where("id", "=", id)
-      .where("org_id", "=", orgId)
-      .where("owner_kind", "=", "personal")
-      .where("owner_account_id", "=", accountId)
-      .where("deleted_at", "is", null)
-      .executeTakeFirst();
-    if (!row) throw deviceNotFound();
-    await this.planNetwork(orgId, id, network, narrowOnly);
-  }
-
-  /**
-   * Decides a network change (read only): the stored setting before and after, the effective
-   * device sandbox before and after (computed in memory from the patched setting), and whether it
-   * widens. Refuses, without writing: the open network above the ceilings or a host outside the
-   * org's list (`device.network_not_allowed`), and with `narrowOnly` a widening of the stored
-   * setting or of the effective network (`device.network_not_allowed`). Null when nothing changes.
-   * A device with an owner has no network setting: its internet is open and a private address
-   * is asked for in the conversation (device model simplification design, §5.2), so a change is
-   * refused (`device.network_not_allowed`).
-   */
-  private async planNetwork(
-    orgId: string,
-    id: string,
-    want: NonNullable<DevicePatch["network"]>,
-    narrowOnly: boolean,
-  ) {
-    const row = await this.db
-      .selectFrom("devices")
-      .select(["network_mode", "network_hosts", "provider"])
-      .where("id", "=", id)
-      .where("org_id", "=", orgId)
-      .executeTakeFirstOrThrow();
-    if (deviceHasOwner(this.providers.forDevice(row.provider)))
-      throw new ApiError(
-        "device.network_not_allowed",
-        "This device has an owner: its internet and localhost are open and it has no network setting; a private address is asked for in the conversation when a command reaches it",
-      );
-    const own = ownNetwork(row);
-    const from: DeviceNetworkSetting = { mode: own.networkMode, hosts: [...own.networkHosts] };
-    const to: DeviceNetworkSetting = {
-      mode: want.mode,
-      hosts:
-        want.mode === "allowlist"
-          ? [...new Set((want.hosts ?? []).map((h) => h.toLowerCase()))].sort()
-          : [],
-    };
-    if (from.mode === to.mode && sameHosts(from.hosts, to.hosts)) return null;
-    const [prev, next] = await Promise.all([
-      this.facts.deviceSandboxFacts(orgId, id),
-      this.facts.deviceSandboxFacts(orgId, id, undefined, {
-        networkMode: to.mode,
-        networkHosts: to.hosts,
-      }),
-    ]);
-    if (to.mode === "open" && next.box.networkMode !== "open")
-      throw new ApiError(
-        "device.network_not_allowed",
-        `The open network is not allowed for this device: ${networkLayerText(next.box.layer.network)} limits it to ${next.box.networkCeiling === "none" ? "no network" : "the allowlist"}`,
-      );
-    // a device's own list only narrows its org's hosts, whatever the network in effect now
-    const outside = to.hosts.filter(
-      (h) => !next.orgHosts.some((p) => coversHost(p.toLowerCase(), h)),
-    );
-    if (outside.length > 0)
-      throw new ApiError(
-        "device.network_not_allowed",
-        `A device's host list only narrows its organization's hosts; an organization admin adds ${outside.join(", ")} to the organization's device network list`,
-      );
-    const widened = networkWidens(prev.box, next.box);
-    if (narrowOnly && (widened || storedNetworkWidens(from, to)))
-      throw new ApiError(
-        "device.network_not_allowed",
-        "Through an API token or the Platform tool a device's network may only narrow (to allowlist, its own shorter host list, or none; never back to following the organization); its owner widens it on the device page",
-      );
-    return { from, to, next, widened };
-  }
-
-  /**
-   * A device's sandbox network (approval-only profiles design, "Settings model"), under the
-   * device authority writer held since the prelude: its owner chooses `open`, `allowlist` (its
-   * org's hosts, narrowed by its own list: a device list never adds a host; an empty one follows
-   * the org's hosts), `none` (closed) or null (follow the org), in both directions within the
-   * org's and the platform's ceilings ({@link planNetwork}). The write and its publication are one
-   * transaction: a narrowing bumps the device epoch and revokes the admitted or started work it
-   * takes ({@link networkNarrowingRevokes}; the revocations are owed through the outbox) and keeps
-   * Full consent; a widening resets Full consent with a `permission_profile_changed` event.
-   * Audited `device.network_changed` (`via`: `opts.via` (a network approval's), else `web`,
-   * `token` for an API token, or the agent's in `auditDetail`).
-   */
-  private async networkLocked(
-    orgId: string,
-    accountId: string,
-    id: string,
-    want: NonNullable<DevicePatch["network"]>,
-    actorTokenId: string | undefined,
-    opts: {
-      narrowOnly?: boolean;
-      auditDetail?: Record<string, unknown>;
-      via?: DeviceNetworkChangeVia;
-    },
-  ): Promise<void> {
-    await this.ceilings.lock({ orgId, deviceId: id }, "device");
-    const plan = await this.planNetwork(orgId, id, want, opts.narrowOnly === true);
-    if (plan === null) return;
-    const { from, to, next, widened } = plan;
-    await this.db
-      .updateTable("devices")
-      .set({
-        network_mode: to.mode,
-        network_hosts: JSON.stringify(to.hosts),
-        updated_at: sql<Date>`now()`,
-      })
-      .where("id", "=", id)
-      .where("org_id", "=", orgId)
-      .execute();
-    await this.ceilings.publishLocked(
-      { orgId, deviceId: id },
-      "device",
-      (scope, intent) => networkNarrowingRevokes(next, scope, intent),
-      widened,
-    );
-    await audit(this.db.db, {
-      actorAccountId: accountId,
-      ...(actorTokenId !== undefined && { actorTokenId }),
-      orgId,
-      action: "device.network_changed",
-      target: id,
-      detail: {
-        from,
-        to,
-        by: accountId,
-        via: opts.via ?? (actorTokenId !== undefined ? "token" : "web"),
-        ...opts.auditDetail,
-      },
-    });
-  }
-
-  /**
-   * The ordered prelude of {@link addNetworkHostsIn} in a caller's transaction: the person's
-   * membership, the device row and the device's permission write lock (authority levels platform,
-   * org shared, device exclusive). A caller that adds hosts inside its own transaction (a network
-   * approval's decision) runs this in its own `withOrderedLocks` prelude, after its org row and
-   * before any conversation, approval or run row, the place of the authority locks in the global
-   * lock order; refuses `device.not_found` for anyone else's or a deleted device.
-   */
-  @Transactional({ propagation: "mandatory" })
-  async lockNetworkAddSubject(orgId: string, accountId: string, deviceId: string): Promise<void> {
-    await this.lockNetworkSubject(orgId, accountId, deviceId);
-  }
-
-  /**
-   * Adds `hosts` to one of the person's devices' own network list: a network approval decided "add
-   * to this device's list" (`via`: where it was decided). In a caller's transaction (the approval
-   * decision's) it joins it and requires the authority locks of that prelude already held there
-   * (platform and org shared, the device exclusive: {@link lockNetworkAddSubject} in the caller's
-   * ordered prelude; else it throws before locking or writing anything; the membership and device
-   * rows are locked again in the body); with no transaction it takes that prelude itself
-   * ({@link withOrderedLocks}). It takes no distributed lock. The write is a network change like `PATCH`
-   * ({@link networkLocked}: audited `device.network_changed` from → to, listed as a recent change,
-   * the device epoch bumped and the instance marked for its next use). Refuses with
-   * `device.network_not_allowed`, writing nothing, unless the stored network is `allowlist` with a
-   * host list of its own (a device following its org's hosts already allows every host its list
-   * could name) and every host may join that list (`deviceListAddRefusal`); its detail `reason`
-   * says which (`network_closed`, `follows_org`, `host_not_addable`), for the decision's copy.
-   * Hosts its list already covers change nothing; own hosts the org's hosts no longer cover (in
-   * effect nowhere) leave the list with the addition.
-   */
-  async addNetworkHostsIn(
-    orgId: string,
-    accountId: string,
-    deviceId: string,
-    hosts: string[],
-    via: "web" | "im",
-  ): Promise<void> {
-    if (currentStore() !== undefined) {
-      // every authority level the prelude takes: platform and org shared, the device exclusive
-      assertAuthorityWriteHeld({ orgId, deviceId }, "device");
-      await this.addNetworkHostsLocked(orgId, accountId, deviceId, hosts, via);
-      return;
-    }
-    await withOrderedLocks(
-      () => this.lockNetworkSubject(orgId, accountId, deviceId),
-      () => this.addNetworkHostsLocked(orgId, accountId, deviceId, hosts, via),
-    );
-  }
-
-  /** {@link addNetworkHostsIn} under the locks of its prelude (naming them again re-checks). */
-  @Transactional()
-  private async addNetworkHostsLocked(
-    orgId: string,
-    accountId: string,
-    id: string,
-    hosts: string[],
-    via: "web" | "im",
-  ): Promise<void> {
-    await this.lockOwn(orgId, accountId, id);
-    await this.ceilings.lock({ orgId, deviceId: id }, "device");
-    const row = await this.db
-      .selectFrom("devices")
-      .select(["network_mode", "network_hosts"])
-      .where("id", "=", id)
-      .where("org_id", "=", orgId)
-      .executeTakeFirstOrThrow();
-    const own = ownNetwork(row);
-    if (own.networkMode === "none")
-      throw new ApiError(
-        "device.network_not_allowed",
-        "Network access is turned off for this device's sandbox; its owner changes that on the device page",
-        [{ reason: "network_closed" }],
-      );
-    if (own.networkMode !== "allowlist" || own.networkHosts.length === 0)
-      throw new ApiError(
-        "device.network_not_allowed",
-        "This device has no host list of its own: it follows its organization's hosts, which already include every host its list could name; an organization admin adds another host to the organization's device network list",
-        [{ reason: "follows_org" }],
-      );
-    const wanted = [...new Set(hosts.map((h) => h.toLowerCase()))];
-    for (const host of wanted) {
-      const invalid = validateAllowHost(host);
-      if (invalid.length > 0)
-        throw new ApiError("validation_failed", `${host}: ${invalid.join("; ")}`, [
-          { path: "hosts", message: `${host}: ${invalid.join("; ")}` },
-        ]);
-    }
-    const facts = await this.facts.deviceSandboxFacts(orgId, id);
-    for (const host of wanted) {
-      const why = facts.listAddRefusal(host);
-      if (why !== null)
-        throw new ApiError(
-          "device.network_not_allowed",
-          `${host} cannot be added to this device's network list: ${why}`,
-          [{ reason: "host_not_addable" }],
-        );
-    }
-    const covers = (list: readonly string[], h: string) =>
-      list.some((p) => coversHost(p.toLowerCase(), h));
-    // own hosts the org dropped since are in effect nowhere: they would refuse the new list
-    const kept = own.networkHosts.filter((h) => covers(facts.orgHosts, h.toLowerCase()));
-    const added = wanted.filter((h) => !covers(kept, h));
-    if (added.length === 0) return;
-    await this.networkLocked(
-      orgId,
-      accountId,
-      id,
-      { mode: "allowlist", hosts: [...kept, ...added] },
-      undefined,
-      { via },
-    );
-  }
-
-  /**
-   * The level a sandbox call in the device runs at now, for the model (legacy `device_paths`, auto
-   * mode spec §4.2), the same for every provider: the kernel-internal tier (`SandboxMode`) with
-   * its device sandbox network, a pending file-reset state (the tier and network its instance
-   * still runs with), and whether its provider runs each operation on its host machine (an
-   * operation boundary). Null when the device is not a live device of the org.
-   */
   async supportsOwnerOperation(
     orgId: string,
     deviceId: string,
@@ -1406,6 +1055,7 @@ export class DevicesService {
     const live = await this.defaultOf(orgId, accountId);
     if (live) return live.id;
     if (await this.selection.provisioningPaused(provider)) return null;
+    await this.publication.assertCurrent();
     await this.db
       .insertInto("devices")
       .values({
@@ -1426,6 +1076,8 @@ export class DevicesService {
       .execute();
     const row = await this.defaultOf(orgId, accountId);
     if (row === undefined) throw new Error("the default device was not created");
+    // Direct default creation also runs outside list(), where there is no later view check.
+    await this.publication.assertCurrent();
     return row.id;
   }
 
@@ -1496,11 +1148,41 @@ export class DevicesService {
       .executeTakeFirst();
   }
 
-  /** The person's live devices (or the one `id`) as views. */
+  /** Read both revisions in one statement. Missing epoch rows start at zero. */
+  private async policyEpochs(orgId: string) {
+    const rows = await this.db
+      .selectFrom("permission_authority_epochs")
+      .select(["kind", "revision"])
+      .where((eb) =>
+        eb.or([eb.and({ kind: "platform", id: "platform" }), eb.and({ kind: "org", id: orgId })]),
+      )
+      .execute();
+    return {
+      platform: rows.find((r) => r.kind === "platform")?.revision ?? 0,
+      org: rows.find((r) => r.kind === "org")?.revision ?? 0,
+    };
+  }
+
+  /** Readers can already be inside a run fence. Avoid acquiring new authority locks after it.
+   * Both PG writers advance their revision in the same transaction as the policy change. */
   private async views(orgId: string, accountId: string, id?: string): Promise<DeviceView[]> {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const before = await this.policyEpochs(orgId);
+      await this.publication.assertCurrent();
+      const views = await this.readViews(orgId, accountId, id);
+      await this.publication.assertCurrent();
+      const after = await this.policyEpochs(orgId);
+      if (before.platform === after.platform && before.org === after.org) return views;
+    }
+    throw new ApiError("conflict", "Device access changed while reading. Refresh and try again.");
+  }
+
+  private async readViews(orgId: string, accountId: string, id?: string): Promise<DeviceView[]> {
     const all = await this.db
       .selectFrom("devices as e")
-      .leftJoin("device_instances as i", "i.device_id", "e.id")
+      .leftJoin("device_instances as i", (j) =>
+        j.onRef("i.device_id", "=", "e.id").onRef("i.org_id", "=", "e.org_id"),
+      )
       .leftJoin("device_machines as m", (j) =>
         j.onRef("m.device_id", "=", "e.id").on("m.revoked_at", "is", null),
       )
@@ -1509,8 +1191,6 @@ export class DevicesService {
         "e.name",
         "e.is_default",
         "e.provider",
-        "e.network_mode",
-        "e.network_hosts",
         "e.keep_awake",
         "e.logged_out_at",
         "e.created_at",
@@ -1523,6 +1203,8 @@ export class DevicesService {
         "m.last_seen_at as machine_last_seen_at",
 
         "i.provider as instance_provider",
+        "i.generation",
+        "i.instance_limits",
         "i.fs_status",
         "i.handle",
         "i.status",
@@ -1554,18 +1236,67 @@ export class DevicesService {
       (await bootstrapRefusals(this.db.db, unavailable)).map((r) => r.name),
     );
     const providerNamesOf = await this.displayNames.many(providerNames);
-    // each device's sandbox, limits, its instance's pending change and its stored report
-    const perDevice = new Map(
+    // Keep reports readable even if one provider cannot supply a policy.
+    type ViewAccess = {
+      owner: boolean;
+      declarations: DeviceProviderDeclarations;
+      version: string;
+      limits: DeviceLimits;
+      sandbox: DeviceSandboxView;
+    };
+    const perDevice = new Map<string, { report: DeviceReport | null; access: ViewAccess | null }>(
       await Promise.all(
         rows.map(async (r) => {
-          const policy = await this.sandbox.devicePolicy({ orgId, deviceId: r.id });
-          const [limits, state, facts, report] = await Promise.all([
-            this.sandbox.deviceLimits({ orgId, deviceId: r.id }, { policy }),
-            this.sandbox.limitsState({ orgId, deviceId: r.id }, { policy }),
-            this.facts.deviceSandboxFacts(orgId, r.id),
-            this.reports.read(orgId, r.id),
-          ]);
-          return [r.id, { limits, state, box: facts.box, report }] as const;
+          const report = await this.reports.read(orgId, r.id);
+          const unavailable = [r.id, { report, access: null }] as const;
+          const entry = this.providers.forDevice(r.provider);
+          if (
+            !entry ||
+            !r.provider ||
+            !on.get(r.provider) ||
+            (r.instance_provider !== null && r.instance_provider !== r.provider)
+          )
+            return unavailable;
+          try {
+            const subject = { orgId, deviceId: r.id };
+            const { policy, owner, box, declarations } = await this.facts.deviceSandboxFacts(
+              orgId,
+              r.id,
+            );
+            const limits = await this.sandbox.deviceLimits(subject, { policy });
+            const state = instanceLimitsState(
+              policy,
+              r.instance_provider === r.provider &&
+                r.status !== null &&
+                r.generation !== null &&
+                r.fs_status !== null
+                ? {
+                    status: r.status,
+                    handle: r.handle,
+                    fs_status: r.fs_status,
+                    generation: r.generation,
+                    instance_limits: r.instance_limits,
+                  }
+                : undefined,
+            );
+            return [
+              r.id,
+              {
+                report,
+                access: {
+                  owner,
+                  version: entry.version,
+                  declarations,
+                  limits,
+                  sandbox: sandboxViewOf(state, owner, box.outsideSandbox, recent.get(r.id) ?? []),
+                },
+              },
+            ] as const;
+          } catch (error) {
+            if (error instanceof ApiError && error.code === "device.unavailable")
+              return unavailable;
+            throw error;
+          }
         }),
       ),
     );
@@ -1580,6 +1311,14 @@ export class DevicesService {
       const provider = r.provider;
       const live = (r.status === "running" || r.status === "suspended") && r.last_used_at;
       const device = perDevice.get(r.id);
+      const current = this.providers.forDevice(provider);
+      const declarations = current?.impl.declarations;
+      const access =
+        device?.access &&
+        device.access.version === current?.version &&
+        device.access.declarations === declarations
+          ? device.access
+          : null;
       return {
         id: r.id,
         name: r.name,
@@ -1591,18 +1330,14 @@ export class DevicesService {
             : {
                 id: provider,
                 displayName: providerNamesOf.get(provider) ?? null,
-                declarations: this.providers.forDevice(provider)?.impl.declarations ?? null,
+                declarations: typeof declarations?.owner === "boolean" ? declarations : null,
               },
         dialIn: dialIn.has(r.id),
         ...(provider &&
           incompatible.has(provider) && {
             unavailableReason: "incompatible_extension_point" as const,
           }),
-        // an instance row of another provider (never written by this kernel) is refused on use
-        available:
-          provider !== null &&
-          (on.get(provider) ?? false) &&
-          (r.instance_provider === null || r.instance_provider === provider),
+        available: access !== null,
         report: device?.report ?? null,
         online: dialIn.has(r.id) ? (online.get(r.id) ?? false) : null,
         loggedOut: dialIn.has(r.id) && r.logged_out_at !== null,
@@ -1621,11 +1356,7 @@ export class DevicesService {
                 lastSeenAt: r.machine_last_seen_at?.toISOString() ?? null,
               }
             : null,
-        sandbox: sandboxViewOf(device?.box as DeviceSandbox, ownNetwork(r), {
-          pendingNextUse: device?.state.pendingNextUse ?? false,
-          pendingFilesReset: device?.state.pendingFilesReset ?? false,
-          recent: recent.get(r.id) ?? [],
-        }),
+        sandbox: access?.sandbox ?? null,
         filesLost: r.fs_status === "lost",
         instance: live
           ? {
@@ -1633,10 +1364,8 @@ export class DevicesService {
               lastUsedAt: (r.last_used_at as Date).toISOString(),
             }
           : null,
-        limits: limitsView(device?.limits as DeviceLimits),
-        keepAwake: deviceHasOwner(this.providers.forDevice(provider))
-          ? (r.keep_awake ?? "while-busy")
-          : null,
+        limits: access ? limitsView(access.limits) : null,
+        keepAwake: access?.owner ? (r.keep_awake ?? "while-busy") : null,
         createdAt: r.created_at.toISOString(),
       };
     });
@@ -1797,75 +1526,6 @@ const limitsView = (l: DeviceLimits): Omit<DeviceLimits, "mode"> => {
   return { ...rest, network: { kind: l.network.kind, hosts: [...l.network.hosts] } };
 };
 
-const sameHosts = (a: readonly string[], b: readonly string[]) =>
-  a.length === b.length && a.every((h, i) => h === b[i]);
-
-const NETWORK_RANK = { none: 0, allowlist: 1, open: 2 } as const;
-
-/**
- * Whether the effective sandbox network widens from `a` to `b`: a wider mode, or an allowlist
- * gaining a host the previous one did not cover.
- */
-function networkWidens(
-  a: Pick<DeviceSandbox, "networkMode" | "hosts">,
-  b: Pick<DeviceSandbox, "networkMode" | "hosts">,
-): boolean {
-  if (NETWORK_RANK[b.networkMode] !== NETWORK_RANK[a.networkMode])
-    return NETWORK_RANK[b.networkMode] > NETWORK_RANK[a.networkMode];
-  return (
-    b.networkMode === "allowlist" &&
-    b.hosts.some((h) => !a.hosts.some((p) => coversHost(p.toLowerCase(), h.toLowerCase())))
-  );
-}
-
-const STORED_RANK = { none: 0, allowlist: 1, open: 2 } as const;
-
-/**
- * Whether a device's stored network setting widens from `a` to `b`, whatever the network in
- * effect now (a stored widening takes effect when a ceiling opens later): a wider mode, where
- * following the org (null) counts as wider than any explicit mode; or an explicit host list
- * replaced by none of its own (follow the org's hosts) or gaining a host.
- */
-export function storedNetworkWidens(a: DeviceNetworkSetting, b: DeviceNetworkSetting): boolean {
-  const rank = (m: DeviceNetworkSetting["mode"]) => (m === null ? 3 : STORED_RANK[m]);
-  if (rank(b.mode) !== rank(a.mode)) return rank(b.mode) > rank(a.mode);
-  if (b.mode !== "allowlist" || a.hosts.length === 0) return false;
-  if (b.hosts.length === 0) return true;
-  return b.hosts.some((h) => !a.hosts.some((p) => coversHost(p.toLowerCase(), h.toLowerCase())));
-}
-
-/**
- * What a device's new network takes from admitted or started work (`next`: its sandbox
- * after the change): open-network work once it is no longer open, and allowlist work naming a host
- * its new hosts no longer cover, unless an independent grant the new per-call ceiling still allows
- * holds it (`hostsNarrowed`).
- */
-export function networkNarrowingRevokes(
-  next: { box: Pick<DeviceSandbox, "networkMode" | "hosts">; hostCeiling: HostGrantCeiling },
-  scope: OperationRules,
-  intent: Pick<Selectable<SandboxOperationIntentsTable>, "method" | "granted_hosts">,
-): boolean {
-  if (next.box.networkMode === "open") return false;
-  return (
-    needsOpenNetwork(scope) ||
-    hostsNarrowed(scope, intent, next.box.hosts, (host) => hostGrantable(next.hostCeiling, host))
-  );
-}
-
-/** Who set a network ceiling, for an actionable refusal. */
-function networkLayerText(layer: DeviceSandboxLayer | null): string {
-  switch (layer) {
-    case "platform":
-      return "the platform (a super admin)";
-    case "org":
-      return "the organization (an org admin)";
-    case "provider":
-      return "its sandbox provider";
-    default:
-      return "its owner";
-  }
-}
-
 /** One side of an audited network change. */
 function networkSettingOf(v: unknown): DeviceNetworkSetting {
   const o = (typeof v === "object" && v !== null ? v : {}) as Record<string, unknown>;
@@ -1893,23 +1553,27 @@ function settingChangeOf(
   };
 }
 
-/**
- * The sandbox view of one device: its effective {@link DeviceSandbox} with its own stored network
- * setting (`own`) and the instance's pending change with the recent changes.
- */
+/** An owner machine has no managed instance policy. Never substitute a target for missing evidence. */
 export function sandboxViewOf(
-  box: DeviceSandbox,
-  own: { networkMode: "open" | "allowlist" | "none" | null; networkHosts: readonly string[] },
-  extra: Pick<DeviceSandboxView, "pendingNextUse" | "pendingFilesReset" | "recent">,
+  state: DeviceLimitsState,
+  owner: boolean,
+  outsideSandbox: boolean,
+  recent: DeviceSettingChangeView[],
 ): DeviceSandboxView {
+  const network = state.effective.network;
+  const installed = owner ? null : state.applied?.network;
   return {
-    network: box.networkMode,
-    networkCeiling: box.networkCeiling,
-    hosts: [...box.hosts],
-    ownNetwork: own.networkMode,
-    allowedDomains: [...own.networkHosts],
-    outsideSandbox: box.outsideSandbox,
-    layer: { ...box.layer },
-    ...extra,
+    network: network.kind === "open-public" ? "open" : "allowlist",
+    hosts: [...network.hosts],
+    appliedNetwork: installed
+      ? {
+          mode: installed.kind === "open-public" ? "open" : "allowlist",
+          hosts: [...installed.hosts],
+        }
+      : null,
+    outsideSandbox,
+    pendingNextUse: !owner && state.pendingNextUse,
+    pendingFilesReset: !owner && state.pendingFilesReset,
+    recent,
   };
 }

@@ -241,19 +241,18 @@ export const settingsChangeKeys = (patch: DeploymentSettingsPatch): (readonly un
 const under = (k: readonly unknown[], prefix: readonly unknown[]) =>
   prefix.every((p, i) => k[i] === p);
 
-/**
- * After a change of the platform's device sandbox settings (outside the sandbox, the network): every
- * cached org's settings (the platform's answer rides on them) and devices are stale.
- */
-export function invalidateDeviceModes(qc: QueryClient): Promise<void> {
+/** Organization PATCH supplies its own updated settings. Platform changes affect every org. */
+export function invalidateDeviceModes(qc: QueryClient, orgId?: string): Promise<void> {
   return qc.invalidateQueries({
     predicate: ({ queryKey: k }) =>
       k[0] === "org" &&
       typeof k[1] === "string" &&
-      (under(k, keys.org(k[1]).orgSettings()) ||
+      (orgId === undefined || k[1] === orgId) &&
+      ((orgId === undefined && under(k, keys.org(k[1]).orgSettings())) ||
         under(k, keys.org(k[1]).devices()) ||
         under(k, keys.org(k[1]).device(String(k[3]))) ||
         under(k, keys.org(k[1]).orgSecurity()) ||
+        under(k, keys.org(k[1]).conversation(String(k[3])).device()) ||
         under(k, keys.org(k[1]).conversation(String(k[3])).permissions())),
   });
 }

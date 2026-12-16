@@ -39,6 +39,7 @@ import {
   MANAGED_DEVICE_CONTEXT_UNAVAILABLE_TEXT,
   ManagedDeviceContextRecorder,
 } from "../../src/sandbox/managed-device-context.js";
+import { NetworkGrants } from "../../src/sandbox/network-grants.js";
 import { SandboxOperationAuthority } from "../../src/sandbox/operation-authority.js";
 import { PermissionAuthorityLock } from "../../src/sandbox/permission-authority-lock.js";
 import { PermissionConfigPublication } from "../../src/sandbox/permission-config-publication.js";
@@ -86,6 +87,7 @@ beforeAll(async () => {
       marketplaces: { official: { enabled: false } },
       http: { port: 0 },
       roles: ["api"],
+      devices: { network: { mode: "open" } },
       ...MODEL_PLUGINS_CONFIG,
     }),
     { env: {}, logger: createLogger("error", { write: () => {} }) },
@@ -703,10 +705,12 @@ describe("cloud installed evidence in the real lifecycle", () => {
     holderConversationId: f.conversationId,
     actor: { accountId: f.accountId, conversationId: f.conversationId, runId: f.runId },
   });
-  const admission = (f: Fixture) =>
+  const resolveAdmission = (f: Fixture) =>
     withOrgScope(f.orgId, () =>
       k.app.get(SandboxOperationAuthority).resolve(use(f), "exec", new AbortController().signal),
-    ).then(
+    );
+  const admission = (f: Fixture) =>
+    resolveAdmission(f).then(
       () => "admitted",
       (e: unknown) => (e instanceof Error ? e.message : String(e)),
     );
@@ -792,29 +796,14 @@ describe("cloud installed evidence in the real lifecycle", () => {
     expect(await evidence(f)).not.toBeNull();
   });
 
-  /** The org's allowlist names the hosts these tests narrow to (beside the platform's). */
-  const orgHosts = (f: Fixture) =>
+  const setOuter = (f: Fixture, hosts: string[]) =>
     f.db
       .updateTable("orgs")
       .set({
-        settings: JSON.stringify({ deviceNetwork: { extraHosts: ["a.example", "b.example"] } }),
+        settings: sql`COALESCE(settings,'{}'::jsonb) || ${JSON.stringify({ deviceNetwork: { hosts } })}::jsonb`,
       })
       .where("id", "=", f.orgId)
       .execute();
-  /**
-   * The device's own sandbox network: an allowlist of `hosts`, which narrows its org's hosts and caps the desired network.
-   */
-  const setOuter = async (f: Fixture, hosts: string[]) => {
-    await orgHosts(f);
-    await f.db
-      .updateTable("devices")
-      .set({
-        network_mode: "allowlist",
-        network_hosts: JSON.stringify(hosts),
-      })
-      .where("id", "=", f.deviceId)
-      .execute();
-  };
   const appliedLimits = async (f: Fixture) =>
     (
       await f.db
@@ -845,8 +834,15 @@ describe("cloud installed evidence in the real lifecycle", () => {
     await call(f);
     expect(await admission(f)).toBe("admitted");
     await setOuter(f, ["a.example"]);
-    expect(await admission(f)).toMatch(/not verified yet/);
-    await expect(call(f)).rejects.toThrow();
+    await expect(resolveAdmission(f)).rejects.toMatchObject({
+      code: "device.provider_no_allowlist",
+    });
+    await expect(call(f)).rejects.toMatchObject({
+      name: "ToolError",
+      kind: "unavailable",
+      message:
+        "This device provider cannot enforce the organization's network allowlist. Use a device that supports allowlists or ask an org admin to review the device network settings.",
+    });
     expect(await evidence(f)).toBeNull();
     expect(await admission(f)).not.toBe("admitted");
   });
@@ -888,23 +884,7 @@ describe("cloud installed evidence in the real lifecycle", () => {
     }
   });
 
-  it("a stat refused before send has no effect or journal entry", async () => {
-    register("v1");
-    const base = k.app.get(DeviceProviders).forDevice(CLOUD);
-    if (!base) throw new Error("expected the cloud provider");
-    const f = await seedCloud();
-    await call(f);
-    // the device's connection changed before the stat was sent
-    k.app.get(DeviceProviders).register({
-      ...base,
-      impl: {
-        ...base.impl,
-        async stat() {
-          throw new DeviceRequestNotSentError("connection changed before stat was sent");
-        },
-      },
-    });
-    // the canonical started call the operation's admission reads
+  async function startRead(f: Fixture) {
     const callCtx = ctxOf(f);
     const conv = await f.db
       .selectFrom("conversations")
@@ -928,6 +908,72 @@ describe("cloud installed evidence in the real lifecycle", () => {
       .set({ last_seq: seq })
       .where("id", "=", f.conversationId)
       .execute();
+    return callCtx;
+  }
+
+  it("keeps a live historical once grant out of the admitted and dispatched instance rules", async () => {
+    const f = await seedCloud();
+    await setOuter(f, ["a.example"]);
+    await call(f);
+    const id = randomUUID();
+    const blocked = "outside.example";
+    await sql`INSERT INTO capybara.approvals(id,org_id,conversation_id,run_id,call_id,tool_key,requested_for,status,scope,decided_by,decided_at,expires_at,spec_hash,attempt,kind,detail)
+      VALUES(${id},${f.orgId},${f.conversationId},${f.runId},'old-public','Bash',${f.accountId},'approved','once',${f.accountId},now(),now()+interval '1 day','network',1,'network',
+      ${JSON.stringify({ deviceId: f.deviceId, hosts: [{ host: blocked, port: 443 }], grantedHosts: [blocked], outcome: "once", appliesAt: "next-command", command: "curl outside.example", description: null, result: { content: "blocked", isError: true } })}::jsonb)`.execute(
+      raw,
+    );
+    const subject = { orgId: f.orgId, runId: f.runId, deviceId: f.deviceId };
+    const grants = k.app.get(NetworkGrants);
+    expect(
+      (await withOrgScope(f.orgId, () => grants.runState(f.runId, f.deviceId))).granted,
+    ).toEqual(new Set([blocked]));
+    const rules = {
+      writeRoots: "instance",
+      privateHosts: [],
+      publicNetwork: { allowlist: ["a.example"] },
+    };
+    expect((await resolveAdmission(f)).rules).toEqual(rules);
+    const provider = k.app.get(DeviceProviders).forDevice(CLOUD);
+    if (!provider) throw new Error("missing instance provider");
+    const stat = vi.spyOn(provider.impl, "stat");
+    const ctx = await startRead(f);
+    try {
+      await withOrgScope(f.orgId, () =>
+        k.app.get(RunExecution).withClaim(
+          f.claim,
+          () => true,
+          () =>
+            inSandboxOperations(depsOf(), ctx, async (s) =>
+              s.p.stat(s.h, s.roots.workspace, s.signal),
+            ),
+        ),
+      );
+      expect(stat).toHaveBeenCalledOnce();
+      expect(stat.mock.calls[0]?.[1].rules).toEqual(rules);
+      expect(await withOrgScope(f.orgId, () => grants.forExec(subject))).toBeUndefined();
+    } finally {
+      stat.mockRestore();
+    }
+  });
+
+  it("a stat refused before send has no effect or journal entry", async () => {
+    register("v1");
+    const base = k.app.get(DeviceProviders).forDevice(CLOUD);
+    if (!base) throw new Error("expected the cloud provider");
+    const f = await seedCloud();
+    await call(f);
+    // the device's connection changed before the stat was sent
+    k.app.get(DeviceProviders).register({
+      ...base,
+      impl: {
+        ...base.impl,
+        async stat() {
+          throw new DeviceRequestNotSentError("connection changed before stat was sent");
+        },
+      },
+    });
+    // the canonical started call the operation's admission reads
+    const callCtx = await startRead(f);
     const err = await failure(
       withOrgScope(f.orgId, () =>
         k.app.get(RunExecution).withClaim(

@@ -255,7 +255,7 @@ const deviceProtocolText = (detail: string): string =>
  * fixed text, never the provider's own message (it may name its settings).
  */
 export const SANDBOX_OPEN_NETWORK_REFUSED_TEXT =
-  "The cloud sandbox provider refused to give this device the open public network, so nothing ran in the sandbox and retrying won't help. Ask the person to switch this device to sandbox mode and have an org admin switch the organization's cloud network to an allowlist, or have a super admin use a sandbox provider that offers the open network. Continue without the sandbox meanwhile.";
+  "The provider refused open public network access, so nothing ran. Ask an org admin to restrict the public network to an allowlist or a super admin to provide a compatible device provider. Continue without the sandbox meanwhile.";
 /** A cloud provider failed to create the device's sandbox otherwise (`sandbox.create_failed`). */
 export const SANDBOX_CREATE_FAILED_TEXT =
   "The cloud sandbox provider could not create this device's sandbox, so nothing ran in it. Retry once; if it fails again, continue without the sandbox and ask the person to have a super admin check the sandbox extension's settings (Admin console → Plugins → its extension page).";
@@ -487,15 +487,6 @@ export interface PreparationSession {
 }
 
 /**
- * Running outside the sandbox refused by policy (B-13): the organization
- * (`org.outside_sandbox_not_allowed`) or the platform (`deployment.*`) has its outside-sandbox
- * setting off. One text per layer; the kernel's own message is never shown.
- */
-export const ORG_OUTSIDE_SANDBOX_OFF_TOOL_TEXT =
-  "Running commands outside the sandbox is off in this organization, so nothing ran. Run the command inside the sandbox, or ask an organization admin to allow running outside the sandbox.";
-export const PLATFORM_OUTSIDE_SANDBOX_OFF_TOOL_TEXT =
-  "Running commands outside the sandbox is off on this platform, so nothing ran. Run the command inside the sandbox, or ask a super admin to allow running outside the sandbox.";
-/**
  * The device does not allow running outside the sandbox (`device.outside_sandbox_not_allowed`).
  */
 export const OUTSIDE_SANDBOX_CEILING_TOOL_TEXT =
@@ -666,10 +657,6 @@ export function mapSandboxError(e: unknown, log: Pick<Logger, "warn"> | undefine
     if (e.code === "device.program_outdated") return new ToolError(DEVICE_OUTDATED_TEXT);
     if (e.code === "device.outside_sandbox_not_allowed")
       return new ToolError(OUTSIDE_SANDBOX_CEILING_TOOL_TEXT);
-    if (e.code === "org.outside_sandbox_not_allowed")
-      return new ToolError(ORG_OUTSIDE_SANDBOX_OFF_TOOL_TEXT);
-    if (e.code === "deployment.outside_sandbox_not_allowed")
-      return new ToolError(PLATFORM_OUTSIDE_SANDBOX_OFF_TOOL_TEXT);
     if (e.code === "sandbox.open_network_refused") {
       return new ToolError(SANDBOX_OPEN_NETWORK_REFUSED_TEXT);
     }

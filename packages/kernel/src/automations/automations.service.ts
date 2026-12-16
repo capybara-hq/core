@@ -41,9 +41,14 @@ import { KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
 import { OrgLock } from "../orgs/org-lock.js";
 import { can, type OrgRole, roleAtLeast } from "../orgs/roles.js";
+import { readStoredOrgSettings } from "../orgs/settings.service.js";
 import { ProviderRegistry } from "../runtime/providers.js";
-import { orgHostOutsideCeiling } from "../sandbox/modes.js";
+import {
+  orgDeviceSandboxOf,
+  readDeviceSandboxSettings,
+} from "../sandbox/device-sandbox-settings.js";
 import { orgAllows } from "../sandbox/network-grants.js";
+import { coversHost, resolvePublicNetwork } from "../sandbox/public-network.js";
 import { SandboxService } from "../sandbox/sandbox.service.js";
 import { ServiceNetworks } from "../sandbox/service-networks.js";
 import { isTimeZone } from "../time-zone.js";
@@ -347,7 +352,8 @@ export class AutomationsService {
     @Inject(DevicesService) private readonly devices: DevicesService,
     @Inject(KernelDb) private readonly db: KernelDb,
     @Inject(TransactionHost) readonly txHost: TransactionHost,
-    @Inject(KernelConfigService) private readonly config: Pick<KernelConfigService, "get">,
+    @Inject(KernelConfigService)
+    private readonly config: Pick<KernelConfigService, "get" | "fieldSource">,
     @Inject(AutomationStore) private readonly store: AutomationStore,
     @Inject(OrgLock) private readonly orgLock: Pick<OrgLock, "lockAndAuthorize">,
     @Inject(AgentLookup) private readonly agents: Pick<AgentLookup, "get">,
@@ -1779,14 +1785,25 @@ export class AutomationsService {
     return [...out.values()];
   }
 
-  /**
-   * What a network grant is checked against (network ask-to-allow spec §8.1): the network of the
-   * org's sandbox mode now (auto mode spec §4.2).
-   */
+  /** Check admission and attribute refusals against the same validated platform policy. */
   private async networkGrantContext(orgId: string): Promise<NetworkGrantContext> {
-    const limits = await this.sandbox.ceilingLimits(orgId);
-    const platform = this.config.get().sandbox.limits;
-    return { limits, outsideCeiling: (h) => orgHostOutsideCeiling(platform, h) };
+    const [{ network: platform }, raw] = await Promise.all([
+      readDeviceSandboxSettings(this.db.db, this.config),
+      readStoredOrgSettings(this.db.db, orgId),
+    ]);
+    if (raw === undefined) throw new ApiError("org.not_found", "Organization not found");
+    const policy = resolvePublicNetwork(platform, orgDeviceSandboxOf(raw).deviceNetwork);
+    return {
+      limits: {
+        network:
+          policy.mode === "open"
+            ? { kind: "open-public", hosts: [] }
+            : { kind: "allowlist", hosts: [...policy.hosts] },
+      },
+      outsideCeiling: (host) =>
+        platform.mode === "allowlist" &&
+        !platform.hosts.some((pattern) => coversHost(pattern, host)),
+    };
   }
 
   private async invalidateDeviceGrant(orgId: string, taskId: string, actorAccountId: string) {

@@ -4,14 +4,20 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
+import { sql } from "kysely";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { EventLog } from "../../src/conversations/event-log.js";
 import type { ConversationEvent } from "../../src/conversations/events.js";
 import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
+import { UNKNOWN_RESULT_TEXT } from "../../src/runtime/context/pairing.js";
+import { ExecutionRevoked } from "../../src/runtime/run-execution.js";
 import { DeviceServices } from "../../src/sandbox/device-services.js";
 import { CommandReviewService } from "../../src/sandbox/review/review.service.js";
-import { addedToDeviceNote, addressLayerNote, onListNote } from "../../src/tools/network-asks.js";
+import { addressLayerNote, deniedNote, onListNote } from "../../src/tools/network-asks.js";
+import { ToolPipeline, type ToolStepContext } from "../../src/tools/pipeline.js";
+import { QuestionsService } from "../../src/tools/questions.service.js";
 import {
   fakeDeviceAccessCalls,
   setFakeDeviceAccessBeforeReport,
@@ -33,19 +39,10 @@ import {
   session,
   startKernel,
   type TestKernel,
-  waitFor,
   waitForTerminal,
 } from "../helpers/runs.js";
 
-/**
- * Network asks raised by an extension's service call (browser use spec §7.1): a tool whose device
- * service saw hosts refused by the device's allowlist reports them in the call scope; the pipeline
- * asks the device owner in the call's conversation, offering only "always" (the device's own
- * list: a run grant cannot reach a long-lived service). Approving adds the hosts to the device's
- * list for the next use; a host outside the org's hosts is refused without an ask. The
- * `fake-device-access` fixture reports through `ctx.deviceAccess.reportBlockedHosts`.
- */
-
+/** Public policy refusals from ctx.deviceAccess.reportBlockedHosts never authorize a retry. */
 const FAKE_DEVICE_ACCESS = fileURLToPath(
   new URL("../fixtures/extensions/fake-device-access/index.ts", import.meta.url),
 );
@@ -57,6 +54,7 @@ let raw: ReturnType<typeof createDb>;
 let db: KernelSchemaDb;
 let k: TestKernel;
 let ownerId: string;
+let owner: Req;
 let orgId: string;
 let sandboxRoot: string;
 
@@ -70,6 +68,9 @@ beforeAll(async () => {
       { pg: pgc.url, redis: rd.url },
       {
         roles: ["api", "worker"],
+        devices: {
+          network: { mode: "allowlist", hosts: ["a.dev", "example.org", "cdn.example.org"] },
+        },
         extensions: [
           MODEL_FAKE,
           fileURLToPath(new URL("../fixtures/plugins/device-fake/index.ts", import.meta.url)),
@@ -81,16 +82,18 @@ beforeAll(async () => {
   );
   ownerId = (await accountsFor(db).createLocal({ login: "owner", password: PW, displayName: "O" }))
     .id;
-  const owner = await session(k, "owner");
+  owner = await session(k, "owner");
   orgId = await createOrgWithProviders(k, owner);
   await enableExtensions(raw, orgId, "fake-device-access");
-  // the org's effective hosts take a.dev, example.org and cdn.example.org; evil.dev stays outside
-  const res = await owner({
-    method: "PATCH",
-    url: `/api/v1/orgs/${orgId}/settings`,
-    payload: { deviceNetwork: { extraHosts: ["a.dev", "example.org", "cdn.example.org"] } },
+  // Seed the stored restriction before creating devices. Exercise the settings API separately
+  // so a failed settings write cannot skip all of the decision tests.
+  const seeded = await sql<{ settings: unknown }>`UPDATE capybara.orgs
+    SET settings = COALESCE(settings, '{}'::jsonb) || '{"deviceNetwork":{"hosts":["a.dev"]}}'::jsonb
+    WHERE id = ${orgId} RETURNING settings`.execute(raw);
+  expect(seeded.rows[0]?.settings).toMatchObject({
+    deviceDefaultProvider: "device-fake",
+    deviceNetwork: { hosts: ["a.dev"] },
   });
-  expect(res.statusCode, res.body).toBe(200);
 });
 
 afterAll(async () => {
@@ -110,9 +113,7 @@ interface Setup {
 let s: Setup;
 
 /**
- * A member with a session, a `device-fake` device of their own with a host list of its own (a.dev)
- * whose network changes apply at next use, and a
- * conversation on it.
+ * A member with a session and a conversation on an instance restricted to a.dev.
  */
 beforeEach(async () => {
   const login = `m-${randomUUID().slice(0, 8)}`;
@@ -131,8 +132,6 @@ beforeEach(async () => {
       owner_account_id: accountId,
       name: "Box",
       provider: "device-fake",
-      network_mode: "allowlist",
-      network_hosts: JSON.stringify(["a.dev"]),
     })
     .execute();
   const agentId = await createAgent(req, orgId);
@@ -163,9 +162,6 @@ const navigate = (blocked: Refused[], blockedAgain?: Refused[], service = false)
     })}`,
   );
 
-const decide = (id: string, payload: Record<string, unknown>) =>
-  s.req({ method: "POST", url: `/api/v1/orgs/${orgId}/approvals/${id}/decision`, payload });
-
 const networkAsks = () =>
   db
     .selectFrom("approvals")
@@ -173,13 +169,6 @@ const networkAsks = () =>
     .where("conversation_id", "=", s.conversationId)
     .where("kind", "=", "network")
     .execute();
-
-const nextAsk = () =>
-  waitFor(
-    async () => (await networkAsks()).find((a) => a.status === "pending"),
-    15_000,
-    "a pending network ask",
-  );
 
 const ofType = <T extends ConversationEvent["type"]>(evs: ConversationEvent[], type: T) =>
   evs.filter((e): e is Extract<ConversationEvent, { type: T }> => e.type === type);
@@ -194,96 +183,259 @@ const invocations = async () => {
   return { keys: keys.size, counts };
 };
 
-const runStatus = async () =>
-  (
-    await db
-      .selectFrom("runs")
-      .select("status")
-      .where("conversation_id", "=", s.conversationId)
-      .orderBy("created_at", "desc")
-      .executeTakeFirstOrThrow()
-  ).status;
-
 describe("network asks for extension service calls", () => {
   beforeEach(() => {
     fakeDeviceAccessCalls().splice(0);
   });
 
-  it("blocked hosts from an extension call raise an always-only ask in the call's conversation", async () => {
-    await navigate(["example.org"]);
-    const ask = await nextAsk();
-    expect(ask).toMatchObject({
-      tool_key: NAVIGATE,
-      scopes: ["always"],
-      requested_for: s.accountId,
-    });
-    expect(ask.detail).toMatchObject({
-      kind: "service",
-      deviceId: s.deviceId,
-      hosts: ["example.org"],
-      url: "https://example.org/",
-      appliesAt: "next-use",
-    });
-    await waitFor(async () => (await runStatus()) === "waiting", 10_000, "run waiting");
-    const evs = await eventsOf(db, s.conversationId);
-    expect(ofType(evs, "approval_requested")[0]?.payload).toMatchObject({
-      toolKey: NAVIGATE,
-      network: { hosts: ["example.org"] },
-    });
-    expect(ofType(evs, "tool_result")).toEqual([]);
-    expect(await invocations()).toEqual({ keys: 1, counts: [1] });
-    // "once" is never offered: a run grant cannot reach a long-lived service
-    const res = await decide(ask.id, { decision: "approve", scope: "once" });
-    expect(res.statusCode).toBe(409);
-  });
+  it.each([
+    ["approved", "next-command", 1, "none"],
+    ["approved", "next-command", 2, "none"],
+    ["approved", "next-command", 2, "answered"],
+    ["approved", "next-command", 3, "answered"],
+    ["approved", "next-command", 2, "woken"],
+    ["approved", "next-command", 3, "woken"],
+    ["approved", "next-command", 2, "expired"],
+    ["approved", "next-command", 3, "expired"],
+    ["approved", "next-use", 1, "none"],
+    ["denied", "next-use", 1, "none"],
+  ] as const)(
+    "recovers a historical %s service call (%s, %i started, input %s)",
+    async (status, appliesAt, attempts, input) => {
+      const hasInput = input !== "none";
+      const shouldResume = hasInput && attempts === 2;
+      const log = k.app.get(EventLog);
+      const lookup = vi.spyOn(log, "findByIdem");
+      const pipeline = k.app.get(ToolPipeline) as unknown as {
+        networkBlocked: (
+          ctx: ToolStepContext,
+          callId: string,
+          key: string,
+          input: unknown,
+          report: unknown,
+          pre: unknown,
+          audit: unknown,
+          result: { content: string; isError: boolean },
+        ) => Promise<unknown>;
+      };
+      const id = randomUUID();
+      const hosts = ["example.org"];
+      const approved = status === "approved";
+      const original = "Could not load https://example.org/.";
+      // Interrupt after the real started event and service response. Restore the historical
+      // decision in the database before the next worker claim sees that attempt.
+      const cut = vi
+        .spyOn(pipeline, "networkBlocked")
+        .mockImplementationOnce(async (ctx, callId, key, _input, _report, _pre, _audit, result) => {
+          await db
+            .insertInto("approvals")
+            .values({
+              id,
+              org_id: orgId,
+              conversation_id: s.conversationId,
+              run_id: ctx.runId,
+              call_id: callId,
+              kind: "network",
+              tool_key: key,
+              spec_hash: "network",
+              connector_id: null,
+              requested_for: s.accountId,
+              approver_role: null,
+              status,
+              scopes: ["always"],
+              scope: approved ? "always" : null,
+              decided_by: s.accountId,
+              decided_at: new Date(),
+              expires_at: new Date(Date.now() + 86400000),
+              detail: JSON.stringify({
+                kind: "service",
+                service: "fake-device-access",
+                attempt: 1,
+                deviceId: s.deviceId,
+                hosts,
+                appliesAt,
+                url: "https://example.org/",
+                result: { content: result.content, isError: result.isError },
+                outcome: approved ? "always" : "denied",
+                grantedHosts: approved ? hosts : [],
+              }),
+            })
+            .execute();
+          if (attempts >= 2) {
+            // An older worker already started the approved retry.
+            const [first] = ofType(await eventsOf(db, s.conversationId), "tool_call_started");
+            if (!first || first.payload.callId !== callId) throw new Error("Missing first attempt");
+            const start = (n: number) =>
+              log.append(s.conversationId, [
+                {
+                  type: "tool_call_started",
+                  runId: ctx.runId,
+                  idemKey: `tool_started:${ctx.runId}:${callId}:${n}`,
+                  payload: first.payload,
+                },
+              ]);
+            await start(2);
+            if (hasInput) {
+              const questions = k.app.get(QuestionsService);
+              const question = await questions.ask({
+                orgId,
+                conversationId: s.conversationId,
+                runId: ctx.runId,
+                step: ctx.step,
+                callId,
+                attempt: 2,
+                toolKey: key,
+                state: null,
+                ...(input === "woken" && {
+                  watch: {
+                    deadlineMs: 60000,
+                    accountId: s.accountId,
+                    facts: {
+                      role: ctx.role,
+                      rootConversationId: s.conversationId,
+                      unattended: false,
+                    },
+                  },
+                }),
+                form: {
+                  title: "Finish in the browser",
+                  fields: [
+                    { key: "done", label: "Done", schema: { type: "boolean" }, required: true },
+                  ],
+                },
+              });
+              if (input === "answered") {
+                await questions.answer(question.id, s.accountId, { done: true }, orgId);
+              } else if (input === "woken") {
+                await questions.wake(question.id);
+              } else {
+                await db
+                  .updateTable("questions")
+                  .set({ expires_at: sql<Date>`now() - interval '1 second'` })
+                  .where("org_id", "=", orgId)
+                  .where("id", "=", question.id)
+                  .executeTakeFirstOrThrow();
+                await questions.expire(question.id);
+              }
+              if (attempts === 3) await start(3);
+            }
+          }
+          throw new ExecutionRevoked();
+        });
+      try {
+        await navigate(hosts, ["evil.dev"]);
+        const terminal = await waitForTerminal(db, s.conversationId, 1, 30000);
+        expect(terminal[0]?.type).toBe("run_finished");
+        expect(cut).toHaveBeenCalledOnce();
+        const events = await eventsOf(db, s.conversationId);
+        const started = ofType(events, "tool_call_started");
+        expect(started).toHaveLength(shouldResume ? 3 : attempts);
+        const callId = started[0]?.payload.callId;
+        expect(await invocations()).toEqual({ keys: 1, counts: [shouldResume ? 2 : 1] });
+        expect(await networkAsks()).toMatchObject([
+          {
+            id,
+            status,
+            detail: { attempt: 1, appliesAt, result: { content: original, isError: false } },
+          },
+        ]);
+        const audits = await db
+          .selectFrom("audit_events")
+          .select("detail")
+          .where("action", "=", "tool.called")
+          .where("target", "=", s.conversationId)
+          .execute();
+        if (hasInput) {
+          expect(ofType(events, "question_answered")).toMatchObject([
+            {
+              payload: {
+                callId,
+                outcome: input,
+                answer: input === "answered" ? { done: true } : null,
+              },
+            },
+          ]);
+          if (input === "woken")
+            expect(ofType(events, "question_asked")).toMatchObject([{ payload: { watch: true } }]);
+          expect(lookup).toHaveBeenCalledWith(
+            s.conversationId,
+            `tool_started:${started[0]?.runId}:${callId}:3`,
+          );
+          if (shouldResume) {
+            expect(await results()).toMatchObject([
+              {
+                callId,
+                toolKey: NAVIGATE,
+                content: input === "answered" ? "done: true" : "done: null",
+                isError: false,
+              },
+            ]);
+            expect(audits.map((a) => a.detail)).toMatchObject([
+              { callId, toolKey: NAVIGATE, durationMs: expect.any(Number), isError: false },
+            ]);
+            return;
+          }
+        }
+        if (attempts >= 2) {
+          expect(started[1]?.payload).toEqual(started[0]?.payload);
+          expect(await results()).toMatchObject([
+            { callId, toolKey: NAVIGATE, content: UNKNOWN_RESULT_TEXT, isError: true },
+          ]);
+          expect(audits.map((a) => a.detail)).toMatchObject([
+            { callId, toolKey: NAVIGATE, durationMs: null, isError: true },
+          ]);
+          return;
+        }
+        // The fixture interrupted before the first audit. Recovery must not invent a retry.
+        expect(audits).toEqual([]);
+        const note = approved
+          ? "[network] The earlier approval for example.org grants no access now. Current public network policy determines access."
+          : deniedNote(hosts);
+        expect(await results()).toMatchObject([
+          { callId, toolKey: NAVIGATE, content: `${original}\n\n${note}`, isError: false },
+        ]);
+      } finally {
+        cut.mockRestore();
+        lookup.mockRestore();
+      }
+    },
+  );
 
-  it("approving adds the host to the device allowlist and retains the original result", async () => {
-    await navigate(["example.org"]);
-    const ask = await nextAsk();
-    const res = await decide(ask.id, { decision: "approve", scope: "always" });
-    expect(res.statusCode, res.body).toBe(200);
+  it.each([
+    ["organization", "example.org"],
+    ["platform", "evil.dev"],
+  ])("reports a %s restriction without an ask, widening or retry", async (_, host) => {
+    await navigate([host]);
     await waitForTerminal(db, s.conversationId, 1, 20_000);
-    const device = await db
-      .selectFrom("devices")
-      .select("network_hosts")
-      .where("id", "=", s.deviceId)
-      .executeTakeFirstOrThrow();
-    expect(device.network_hosts).toContain("example.org");
-    // A next-use decision cannot repeat the original service call.
+    const events = await eventsOf(db, s.conversationId);
+    expect(ofType(events, "network_blocked")).toHaveLength(1);
+    expect(ofType(events, "approval_requested")).toEqual([]);
+    expect(await networkAsks()).toEqual([]);
+    expect(ofType(events, "run_finished")).toHaveLength(1);
     expect(await invocations()).toEqual({ keys: 1, counts: [1] });
     const [r, ...rest] = await results();
     expect(rest).toEqual([]);
     expect(r).toMatchObject({ toolKey: NAVIGATE, isError: false });
     expect(r?.content).toContain("Could not load https://example.org/.");
-    expect(r?.content).toContain(addedToDeviceNote(["example.org"], "next-use"));
-  });
-
-  it("a denied ask writes the first run's result with the denied note; the call is not run again", async () => {
-    await navigate(["example.org"]);
-    const ask = await nextAsk();
-    const res = await decide(ask.id, { decision: "deny" });
-    expect(res.statusCode, res.body).toBe(200);
-    await waitForTerminal(db, s.conversationId, 1, 20_000);
-    expect(await invocations()).toEqual({ keys: 1, counts: [1] });
-    const [r] = await results();
-    expect(r?.content).toContain("Could not load https://example.org/.");
-    expect(r?.content).toContain("example.org");
-  });
-
-  it("a host outside the org ceiling is refused without an ask", async () => {
-    await navigate(["evil.dev"]);
-    await waitForTerminal(db, s.conversationId, 1, 20_000);
-    expect(await networkAsks()).toEqual([]);
-    expect(await invocations()).toEqual({ keys: 1, counts: [1] });
-    const [r] = await results();
-    expect(r?.content).toContain("Could not load https://example.org/.");
-    // the note names who can add the host
-    expect(r?.content).toContain("an organization admin adds evil.dev");
+    expect(r?.content).toContain(
+      `${host} was blocked by this device's network policy and cannot be allowed from this conversation`,
+    );
+    expect(r?.content).toContain("Ask an administrator to review the public network policy");
+    expect(r?.content).not.toContain("added");
+    expect(
+      (
+        await db
+          .selectFrom("orgs")
+          .select("settings")
+          .where("id", "=", orgId)
+          .executeTakeFirstOrThrow()
+      ).settings,
+    ).toMatchObject({ deviceNetwork: { hosts: ["a.dev"] } });
   });
 
   it("a host the service saw refused for its address gets the private-address note, never an ask", async () => {
     // the name resolves on the device to a private address (an /etc/hosts entry, a VPN): the
-    // org's network would allow the name, but no host grant reaches a closed address
+    // platform would allow the name, but no host grant reaches a closed address
     await navigate([{ host: "example.org", layer: "address" }]);
     await waitForTerminal(db, s.conversationId, 1, 20_000);
     expect(await networkAsks()).toEqual([]);
@@ -302,58 +454,28 @@ describe("network asks for extension service calls", () => {
     expect(r?.content).toContain(addressLayerNote(["10.8.0.1"]));
   });
 
-  it("a next-use approval does not discover or ask about a later host", async () => {
-    await navigate(["example.org"], ["cdn.example.org"]);
-    const ask = await nextAsk();
-    expect((await decide(ask.id, { decision: "approve", scope: "always" })).statusCode).toBe(200);
-    await waitForTerminal(db, s.conversationId, 1, 20_000);
-    expect(await invocations()).toEqual({ keys: 1, counts: [1] });
-    expect(await networkAsks()).toHaveLength(1);
-    const [r] = await results();
-    expect(r?.content).toContain("Could not load https://example.org/.");
-    expect(r?.content).toContain(addedToDeviceNote(["example.org"], "next-use"));
-    expect(r?.content).not.toContain("cdn.example.org");
-  });
+  it.each(["cdn.example.org", "evil.dev"])(
+    "never repeats the call or attributes a later refusal of %s to it",
+    async (later) => {
+      await navigate(["example.org"], [later]);
+      await waitForTerminal(db, s.conversationId, 1, 20_000);
+      expect(await invocations()).toEqual({ keys: 1, counts: [1] });
+      expect(await networkAsks()).toEqual([]);
+      const [r] = await results();
+      expect(r?.content).toContain("Could not load https://example.org/.");
+      expect(r?.content).toContain("example.org was blocked");
+      expect(r?.content).not.toContain(later);
+      expect(r?.content).not.toContain("already asked for network access");
+    },
+  );
 
-  it("a next-use approval does not attribute a later refusal to the first call", async () => {
-    await navigate(["example.org"], ["evil.dev"]);
-    const ask = await nextAsk();
-    expect((await decide(ask.id, { decision: "approve", scope: "always" })).statusCode).toBe(200);
-    await waitForTerminal(db, s.conversationId, 1, 20_000);
-    expect(await invocations()).toEqual({ keys: 1, counts: [1] });
-    const [r] = await results();
-    expect(r?.content).not.toContain("evil.dev");
-    expect(r?.content).toContain(addedToDeviceNote(["example.org"], "next-use"));
-    expect(r?.content).not.toContain("already asked for network access");
-  });
-
-  it("a host the device's list already holds, not yet applied, is not asked about", async () => {
-    // a.dev is on the device's own list; the list-only device applies it at its next use
-
+  it("reports an allowed host awaiting installation without offering a grant", async () => {
     await navigate(["a.dev"]);
     await waitForTerminal(db, s.conversationId, 1, 20_000);
     expect(await networkAsks()).toEqual([]);
-    const [r] = await results();
-    expect(r?.content).toContain(onListNote(["a.dev"], "next-use"));
-  });
-
-  it("on a list-only device approving adds the host but does not re-run the call: the note says when it applies", async () => {
-    await navigate(["example.org"]);
-    const ask = await nextAsk();
-    expect(ask.scopes).toEqual(["always"]);
-    expect(ask.detail).toMatchObject({ kind: "service", appliesAt: "next-use" });
-    expect((await decide(ask.id, { decision: "approve", scope: "always" })).statusCode).toBe(200);
-    await waitForTerminal(db, s.conversationId, 1, 20_000);
-    const device = await db
-      .selectFrom("devices")
-      .select("network_hosts")
-      .where("id", "=", s.deviceId)
-      .executeTakeFirstOrThrow();
-    expect(device.network_hosts).toContain("example.org");
     expect(await invocations()).toEqual({ keys: 1, counts: [1] });
     const [r] = await results();
-    expect(r?.content).toContain("Could not load https://example.org/.");
-    expect(r?.content).toContain(addedToDeviceNote(["example.org"], "next-use"));
+    expect(r?.content).toContain(onListNote(["a.dev"], "next-use"));
   });
 
   it("a report about a device the conversation no longer works in is ignored: no ask, no note", async () => {
@@ -372,8 +494,6 @@ describe("network asks for extension service calls", () => {
         owner_account_id: s.accountId,
         name: "Other",
         provider: "device-fake",
-        network_mode: "allowlist",
-        network_hosts: JSON.stringify(["a.dev"]),
       })
       .execute();
     setFakeDeviceAccessBeforeReport(async () => {
@@ -408,5 +528,19 @@ describe("network asks for extension service calls", () => {
     expect(ofType(await eventsOf(db, s.conversationId), "network_blocked")).toEqual([]);
     const [r] = await results();
     expect(r?.content).toBe("Could not load https://example.org/.");
+  });
+});
+
+it("accepts the organization host list through the settings API", async () => {
+  const otherOrg = await createOrgWithProviders(k, owner, "Network settings");
+  const hosts = ["a.dev", "example.org", "cdn.example.org"];
+  const url = `/api/v1/orgs/${otherOrg}/settings`;
+  const res = await owner({ method: "PATCH", url, payload: { deviceNetwork: { hosts } } });
+  expect(res.statusCode, res.body).toBe(200);
+  const read = await owner({ method: "GET", url });
+  expect(read.statusCode, read.body).toBe(200);
+  expect(read.json()).toMatchObject({
+    settings: { deviceNetwork: { hosts: [...hosts].sort() }, deviceDefaultProvider: "device-fake" },
+    effectiveNetwork: { mode: "allowlist", hosts: [...hosts].sort() },
   });
 });

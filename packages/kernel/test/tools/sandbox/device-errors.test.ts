@@ -12,7 +12,7 @@ import {
 import { DeviceProtocolError } from "@capybara-hq/plugin-sdk/device-protocol";
 import { describe, expect, it, vi } from "vitest";
 import { DeviceRequestNotSentError } from "../../../src/dial-in/relay.js";
-import { ApiError } from "../../../src/errors.js";
+import { ApiError, ERROR_CODES } from "../../../src/errors.js";
 import type { PermissionAvailabilityCause } from "../../../src/sandbox/permission-availability.js";
 import { DeviceProgramRestartedError } from "../../../src/sandbox/request-not-sent.js";
 import { providerRefusal } from "../../../src/sandbox/sandbox.service.js";
@@ -25,12 +25,10 @@ import {
   ESCALATION_GRANT_MISSING_LAUNCH_WHY,
   ESCALATION_GRANT_MISSING_TEXT,
   mapSandboxError,
-  ORG_OUTSIDE_SANDBOX_OFF_TOOL_TEXT,
   OUTCOME_UNKNOWN_TOOL_TEXT,
   OUTSIDE_SANDBOX_CEILING_TOOL_TEXT,
   outsideSandboxConsentText,
   PermissionAdmissionUnavailable,
-  PLATFORM_OUTSIDE_SANDBOX_OFF_TOOL_TEXT,
   SCOPE_DENIED_TOOL_TEXT,
   WORK_UNSETTLED_TOOL_TEXT,
 } from "../../../src/tools/builtins/sandbox/common.js";
@@ -145,25 +143,11 @@ describe("sandbox tool errors", () => {
     );
   });
 
-  // B-13: running outside the sandbox off by policy: one actionable text per layer that blocks it,
-  // never the kernel's message and never "Full access" (the profile no longer runs outside)
-  it.each([
-    ["org.outside_sandbox_not_allowed", ORG_OUTSIDE_SANDBOX_OFF_TOOL_TEXT, /an organization admin/],
-    [
-      "deployment.outside_sandbox_not_allowed",
-      PLATFORM_OUTSIDE_SANDBOX_OFF_TOOL_TEXT,
-      /a super admin/,
-    ],
-  ] as const)(
-    "running outside the sandbox off by policy (%s) names who can allow it",
-    (code, text, who) => {
-      const mapped = mapSandboxError(new ApiError(code, "internal detail"), undefined);
-      expect(mapped).toBeInstanceOf(ToolError);
-      expect(message(mapped)).toBe(text);
-      expect(message(mapped)).toMatch(who);
-      expect(message(mapped)).toMatch(/outside the sandbox/);
-      expect(message(mapped)).not.toMatch(/Full access/);
-      expect(message(mapped)).not.toContain("internal detail");
+  it.each(["org", "deployment"])(
+    "retires the %s outside-sandbox switch without dropping the device refusal",
+    (layer) => {
+      expect(ERROR_CODES).not.toHaveProperty([`${layer}.outside_sandbox_not_allowed`]);
+      expect(ERROR_CODES["device.outside_sandbox_not_allowed"]).toBe(409);
     },
   );
 

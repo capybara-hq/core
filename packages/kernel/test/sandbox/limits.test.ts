@@ -205,20 +205,20 @@ describe("创建沙箱时按组织覆盖 cpu / memoryMb", () => {
     expect(await limitsOf(s, await newDevice())).toMatchObject({ cpu: 4 });
   });
 
-  it("the platform kill switch (egress none) forces an empty allowlist on read (R20)", async () => {
+  it("an empty platform allowlist keeps public access closed even with stored org hosts", async () => {
     config = KernelConfigSchema.parse({
       db: { url: pgc.url },
       redis: { url: rdc.url },
       masterKey: Buffer.alloc(32, 7).toString("base64"),
-      sandbox: { limits: { egress: "none" } },
+      devices: { network: { mode: "allowlist", hosts: [] } },
     });
     await limitsOf(service(), await newDevice());
     expect((await readFakeSandboxLimits(root)).at(-1)?.rules?.publicNetwork).toEqual({
       allowlist: [],
     });
     // the org cannot widen it back
-    await sql`UPDATE capybara.orgs SET settings = ${JSON.stringify({
-      deviceNetwork: { default: "open", allowHosts: ["a.com"] },
+    await sql`UPDATE capybara.orgs SET settings = settings || ${JSON.stringify({
+      deviceNetwork: { hosts: ["a.com"] },
     })}::jsonb WHERE id = ${orgId}`.execute(raw);
     await limitsOf(service(), await newDevice());
     expect((await readFakeSandboxLimits(root)).at(-1)?.rules?.publicNetwork).toEqual({

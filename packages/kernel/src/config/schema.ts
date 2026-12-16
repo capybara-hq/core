@@ -6,7 +6,6 @@ import {
   IMAGE_MEDIA_TYPES,
   platformOnly,
   TOOL_TIMEOUT_MAX_MS,
-  validateAllowHost,
 } from "@capybara-hq/plugin-sdk";
 import { z } from "zod";
 import { AllowedProfilesSchema } from "../conversations/permission-profiles.schemas.js";
@@ -27,6 +26,7 @@ import {
   normalizeHost,
   privateHostEntryProblem,
 } from "../net/public-address.js";
+import { NetworkModeSchema, PlatformNetworkHostsSchema } from "../orgs/device-network-setting.js";
 import { autoApproveRefusal, isOfficialImage } from "./auto-approve.js";
 import {
   CAPACITY_FIELD_NAMES,
@@ -322,25 +322,6 @@ const contentType = () =>
       /^[a-z0-9][a-z0-9!#$&^_.+-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*$/,
       "must be a lower-case content type (type/subtype, no parameters)",
     );
-
-/**
- * The default host list of the allowlist (`sandbox.limits.allowHosts`): the common package
- * registries and source hosts (git clone, archive downloads, raw files, release assets). It is the
- * default cloud network of an organization on allowlist and the allowlist of sandbox mode. Debian's
- * `deb.debian.org` is left out: the sandbox user is uid 1000 without sudo, so apt packages cannot be
- * installed; allowing it would only add one more exit. Deployments that need system packages install
- * them into the image.
- */
-export const DEFAULT_SANDBOX_ALLOW_HOSTS = [
-  "registry.npmjs.org",
-  "pypi.org",
-  "files.pythonhosted.org",
-  "github.com",
-  "codeload.github.com",
-  "raw.githubusercontent.com",
-  "objects.githubusercontent.com",
-  "release-assets.githubusercontent.com",
-];
 
 /** `packages.maxBytes` 的默认值（插件包 tgz 的大小上限）；`check:plugin-pack` 用同一个值。 */
 export const PACKAGES_MAX_BYTES_DEFAULT = 52_428_800;
@@ -3018,69 +2999,12 @@ export const KernelConfigSchema = z.strictObject({
                   "Minutes a device's instance may run continuously before it is suspended even while in use (skipped while a command is running)",
               }),
             ),
-          egress: z
-            .enum(["none", "allowlist"], {
-              error: (iss) =>
-                iss.input === "open"
-                  ? 'sandbox.limits.egress does not take "open": the open public network is set by devices.network and an organization\'s deviceNetwork; use "allowlist" or "none"'
-                  : undefined,
-            })
-            .default("allowlist")
-            .meta(
-              meta({
-                description:
-                  "Outbound network kill switch of sandboxed devices: allowlist (the normal setting) or none. none cuts every network the kernel controls: every device's sandbox reaches no host (an empty allowlist); a command a provider runs outside its sandbox (a per-call escalation) is outside what the kernel cuts",
-              }),
-            ),
-          allowHosts: z
-            .array(z.string())
-            .default([...DEFAULT_SANDBOX_ALLOW_HOSTS])
-            .superRefine((hosts, ctx) => {
-              hosts.forEach((h, i) => {
-                for (const message of validateAllowHost(h)) {
-                  ctx.addIssue({ code: "custom", path: [i], message: `${h}: ${message}` });
-                }
-              });
-            })
-            .meta(
-              meta({
-                description:
-                  "Host list of the allowlist: in sandbox mode, the hosts a device's sandbox may reach on allowlist; organizations follow it, adding or dropping hosts of their own (see orgHosts); lowercase hostnames, optional leading '*.', no IPs, ports or internal-only names; applies to instances created after the change",
-              }),
-            ),
-          orgHosts: z
-            .enum(["extend", "within"])
-            .default("extend")
-            .meta(
-              meta({
-                description:
-                  "Whether organizations may go beyond allowHosts: extend (the default: an organization may add hosts of its own) or within (allowHosts is the ceiling: an organization's list may only keep or drop hosts the list covers; only a super admin adds others). It limits the hosts of the allowlist only: devices.network.ceiling decides whether devices may use the open network, so set it to allowlist as well for a hard ceiling",
-              }),
-            ),
         })
         .prefault({} as never),
     })
     .prefault({} as never),
   devices: z
     .strictObject({
-      /**
-       * The platform's outside-sandbox ceiling (approval-only profiles design, "Settings model"):
-       * whether any device may be granted a per-call escalation outside its sandbox. Also a
-       * deployment setting the super admin changes in the admin console (`devicesOutsideSandbox`);
-       * the startup config wins over it, so this field is optional with no schema default (the
-       * default `allowed` is applied by `readDeviceSandboxSettings`: a schema default would be
-       * indistinguishable from a value the config source set).
-       */
-      outsideSandbox: z
-        .enum(["allowed", "off"])
-        .optional()
-        .meta(
-          meta({
-            hot: true,
-            description:
-              "Whether a device may be granted running a call outside its sandbox (default allowed): a person, the review model or Auto then approves such an escalation per call, within the organization's and the device owner's settings; off refuses every escalation, and devices only run in their sandbox. An organization may turn it off and follow the platform. Set here, it is read-only in the admin console.",
-          }),
-        ),
       /**
        * The device provider that makes a person's default device (several `device-provider@2`
        * extensions may coexist). Also a deployment setting the super admin changes in the admin
@@ -3097,38 +3021,28 @@ export const KernelConfigSchema = z.strictObject({
               "The name of the device provider extension that makes a person's default device, needed with a single device provider too (default none: nobody gets a default device, and creating a device needs an explicit provider). An empty string means none. An organization may choose another provider that is on in it. Set here, it is read-only in the admin console",
           }),
         ),
-      /**
-       * The platform's device sandbox network (approval-only profiles design, "Settings model"):
-       * the default mode and the widest mode an org or device may choose, `open` (the public
-       * internet; private, loopback and metadata addresses closed) or `allowlist`. Optional with
-       * no schema default, like `outsideSandbox`: the admin console's choice applies when unset
-       * (`devicesNetwork`), else `open`. A default above the ceiling of the same source is refused
-       * (`config/load.ts`); across sources the reader clamps the default to the ceiling.
-       */
       network: z
         .strictObject({
-          default: z
-            .enum(["open", "allowlist"])
-            .optional()
-            .meta(
+          mode: platformOnly(
+            NetworkModeSchema.optional().meta(
               meta({
                 hot: true,
                 description:
-                  "The sandbox network a device gets when neither its organization nor its owner chooses one (default open): open is the public internet, with private, loopback, link-local and cloud metadata addresses closed; allowlist is only the hosts of sandbox.limits.allowHosts and the organization's list. Never wider than devices.network.ceiling. Set here, it is read-only in the admin console",
+                  "Public network mode for sandboxed devices. Open permits public internet access. Allowlist permits only listed hosts. Unset follows the admin setting, defaulting to allowlist. Organizations may only restrict access.",
               }),
             ),
-          ceiling: z
-            .enum(["open", "allowlist"])
-            .optional()
-            .meta(
+          ),
+          hosts: platformOnly(
+            PlatformNetworkHostsSchema.optional().meta(
               meta({
                 hot: true,
                 description:
-                  "The widest sandbox network an organization or a device may choose (default open). Set it to allowlist for egress control: every device then reaches only the hosts of sandbox.limits.allowHosts and its organization's list. Set here, it is read-only in the admin console",
+                  "Public hosts permitted in allowlist mode, up to 4096 entries. Unset follows the admin setting, defaulting to an empty list. An explicit empty list blocks all public hosts in allowlist mode.",
               }),
             ),
+          ),
         })
-        .prefault({} as never),
+        .prefault({}),
       allowedProfiles: AllowedProfilesSchema.optional().meta(
         meta({
           hot: true,
@@ -3136,20 +3050,6 @@ export const KernelConfigSchema = z.strictObject({
             "Permission profiles members may choose; Request approval is always available. Set here, it is read-only in the admin console",
         }),
       ),
-      projectReach: z
-        .strictObject({
-          ceiling: z
-            .enum(["workspace", "paths", "machine"])
-            .optional()
-            .meta(
-              meta({
-                hot: true,
-                description:
-                  "The maximum project reach of a device, from workspace to owner-approved paths to the machine. Set here, it is read-only in the admin console",
-              }),
-            ),
-        })
-        .prefault({} as never),
       maxPersonal: z
         .number()
         .int()

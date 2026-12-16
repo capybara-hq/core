@@ -413,7 +413,9 @@ describe("0211_pre_release_cleanup", () => {
     async function read(request: typeof owner, url: string, expected: object) {
       const response = await request({ method: "GET", url });
       expect(response.statusCode, `${url}: ${response.body}`).toBe(200);
-      expect(response.json(), url).toMatchObject(expected);
+      const body: unknown = response.json();
+      expect(body, url).toMatchObject(expected);
+      return body;
     }
 
     it("opens the organization and conversation with their existing accounts", async () => {
@@ -439,7 +441,14 @@ describe("0211_pre_release_cleanup", () => {
       await read(owner, `${base}/devices/${deviceId}`, {
         device: { id: deviceId, provider: { id: "device-fake" } },
       });
-      await read(owner, `${base}/settings`, { settings: { outsideSandbox: "off" } });
+      // The raw 0211 settings above are historical evidence. Current readers fail closed on the old shape.
+      const view = await read(owner, `${base}/settings`, {
+        settings: { deviceNetwork: { hosts: [] } },
+        deployment: { deviceNetwork: { mode: "allowlist", hosts: [] } },
+        effectiveNetwork: { mode: "allowlist", hosts: [] },
+      });
+      expect(view).not.toHaveProperty("settings.outsideSandbox");
+      expect(view).not.toHaveProperty("settings.deviceNetwork.ceiling");
       await read(owner, `${base}/conversations/${convId}/background-tasks`, {
         tasks: [{ id: "managed-task" }],
       });

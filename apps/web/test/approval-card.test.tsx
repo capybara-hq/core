@@ -1381,7 +1381,12 @@ describe("ApprovalCard: devices with an owner (device model simplification §6.8
     const { container } = renderPage(<ApprovalCard orgId="o1" item={privateItem()} />, {
       locale: "en",
     });
-    expect(await screen.findByRole("button", { name: /^Allow this time/ })).toBeTruthy();
+    expect(
+      await screen.findByText("files.slack.com", { selector: '[data-part="network-host"] code' }),
+    ).toBeTruthy();
+    expect(
+      screen.queryByRole("button", { name: /^Allow this time|^Add to this device/ }),
+    ).toBeNull();
     expect(screen.queryByRole("button", { name: /^Allow on this device/ })).toBeNull();
     expect(container.querySelector('[data-variant="private"]')).toBeNull();
   });

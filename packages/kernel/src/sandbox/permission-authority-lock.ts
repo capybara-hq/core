@@ -11,6 +11,7 @@ import { XactLock } from "../infra/database/xact-lock.js";
 export type AuthorityLevel = "platform" | "org" | "device" | "root";
 export type AuthoritySubject = { orgId?: string; deviceId?: string; rootConversationId?: string };
 export type AuthorityLockIntent =
+  | { kind: "platform-read"; deviceWrite?: never; reserveRoot?: never }
   | { kind: "admit"; deviceWrite?: never; reserveRoot?: never }
   | { kind: "write"; level: AuthorityLevel; deviceWrite?: never; reserveRoot?: never }
   | { kind: "write"; level: "root"; deviceWrite?: true; reserveRoot?: true };
@@ -50,9 +51,16 @@ export class PermissionAuthorityLock {
     assertNotSharedAdmission("the permission authority lock");
     if (intent.deviceWrite && (!subject.deviceId || !subject.rootConversationId))
       throw new Error("Combined authority writes require both device and root IDs");
-    if (intent.kind === "write" && intent.level === "platform") {
+    if (
+      intent.kind === "platform-read" ||
+      (intent.kind === "write" && intent.level === "platform")
+    ) {
       if (subject.orgId || subject.deviceId || subject.rootConversationId)
-        throw new Error("Platform writes cannot acquire descendant locks");
+        throw new Error(
+          intent.kind === "platform-read"
+            ? "Platform reads cannot acquire descendant locks"
+            : "Platform writes cannot acquire descendant locks",
+        );
     } else {
       if (
         !subject.orgId ||

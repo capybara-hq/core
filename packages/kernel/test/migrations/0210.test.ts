@@ -33,6 +33,7 @@ import {
 } from "../helpers/runs.js";
 import fixture from "./fixtures/0210-history.json" with { type: "json" };
 import { selectionFixtures, unaffectedHistoryId as unaffected } from "./fixtures/0210-selection.js";
+import { conversions } from "./fixtures/device-public-network.js";
 import { backfillHistoricalEventOwners } from "./fixtures/event-ownership.js";
 import { recordHistoryExport } from "./fixtures/history-export-receipt.js";
 
@@ -432,6 +433,10 @@ describe("with a verified export", () => {
 
   it("opens and continues an unaffected conversation under the strict reader", async () => {
     await backfillHistoricalEventOwners(pg.url, dir, db);
+    // The retained device and intents require a verified publication for the later 0286 upgrade.
+    const { v3, baseline } = conversions[1];
+    await sql`INSERT INTO capybara.permission_config_publication (id, projection, fingerprint)
+      VALUES ('platform', ${v3.bytes}::jsonb, ${v3.hash})`.execute(db);
     const redis = await startTestRedis();
     let kernel: TestKernel | undefined;
     try {
@@ -443,6 +448,18 @@ describe("with a verified export", () => {
             extensions: [MODEL_FAKE],
           },
         ),
+      );
+      expect(
+        (
+          await sql`SELECT id, projection, fingerprint FROM capybara.permission_config_publication`.execute(
+            db,
+          )
+        ).rows,
+      ).toEqual([
+        { id: "platform", projection: JSON.parse(baseline.bytes), fingerprint: baseline.hash },
+      ]);
+      expect((await sql`SELECT id FROM capybara.permission_config_stage`.execute(db)).rows).toEqual(
+        [],
       );
       await enableModelProviders(kernel, orgId);
       const owner = await session(kernel, "history-owner");

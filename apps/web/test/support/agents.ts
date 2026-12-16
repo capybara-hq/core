@@ -25,14 +25,11 @@ export function agentFormDefaults(agentId = "ag1"): Routes {
     [`GET ${ORG}/settings`]: ok({
       settings: { toolSearch: "on", locale: "en" },
       deployment: {
-        outsideSandbox: { permission: "allowed", source: "default" },
         deviceNetwork: {
-          default: "open",
-          ceiling: "open",
-          sources: { default: "default", ceiling: "default" },
-          allowHosts: [],
-          orgHosts: "extend",
-          off: false,
+          mode: "open",
+          hosts: [],
+          sources: { mode: "default", hosts: "default" },
+          locked: { mode: false, hosts: false },
         },
         attribution: {
           commit: "Co-Authored-By: Capybara <noreply@capybarahq.com>",

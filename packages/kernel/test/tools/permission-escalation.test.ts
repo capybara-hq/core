@@ -585,27 +585,37 @@ it("Full access: a sub-agent's escalation the review model allows is its grant",
 });
 
 it.each(["request-approval", "approve-for-me"] as const)(
-  "%s: the org outside-sandbox setting leaves the owner's approval path intact",
+  "%s: an empty org public allowlist leaves the owner's approval path intact",
   async (profile) => {
-    const f = await escalated(profile);
-    await withOrgScope(f.orgId, () =>
-      k.app.get(OrgSettingsService).update(f.orgId, { outsideSandbox: "off" }, f.accountId),
-    );
-    if (profile === "request-approval") {
-      expect((await f.step()).kind).toBe("suspended");
-      expect(f.effects()).toBe(0);
-      expect(await commandForCall(f.orgId, f)).toMatchObject({
-        status: "pending",
-        requestedFor: f.accountId,
-        scopes: ["once"],
-      });
-    } else {
-      const review = reviewAllows();
-      await f.step();
-      expect(review).toHaveBeenCalled();
-      expect(f.effects()).toBe(1);
-      expect(f.scopes[0]?.outsideSandbox).toBe(true);
-      expect(await commandForCall(f.orgId, f)).toBeNull();
+    await platformNetwork("open");
+    try {
+      const f = await escalated(profile);
+      const service = k.app.get(OrgSettingsService);
+      const network = () =>
+        withOrgScope(f.orgId, async () => (await service.view(f.orgId, null)).effectiveNetwork);
+      expect(await network()).toEqual({ mode: "open", hosts: [] });
+      await withOrgScope(f.orgId, () =>
+        service.update(f.orgId, { deviceNetwork: { hosts: [] } }, f.accountId),
+      );
+      expect(await network()).toEqual({ mode: "allowlist", hosts: [] });
+      if (profile === "request-approval") {
+        expect((await f.step()).kind).toBe("suspended");
+        expect(f.effects()).toBe(0);
+        expect(await commandForCall(f.orgId, f)).toMatchObject({
+          status: "pending",
+          requestedFor: f.accountId,
+          scopes: ["once"],
+        });
+      } else {
+        const review = reviewAllows();
+        await f.step();
+        expect(review).toHaveBeenCalled();
+        expect(f.effects()).toBe(1);
+        expect(f.scopes[0]?.outsideSandbox).toBe(true);
+        expect(await commandForCall(f.orgId, f)).toBeNull();
+      }
+    } finally {
+      await platformNetwork("allowlist");
     }
   },
 );
@@ -671,16 +681,15 @@ const reviewAllows = () =>
     rule: null,
   });
 
-/** The super admin turns the platform's Full switch off (restored by `platformFullBack`). */
-async function platformFull(permission: "off" | "allowed") {
+async function platformNetwork(mode: "open" | "allowlist") {
   const admin = await accountsFor(raw as never).createLocal({
     login: `admin-${randomUUID().slice(0, 8)}`,
     password: "Passw0rd!Passw0rd",
     displayName: "Admin",
     superAdmin: true,
   });
-  await asPlatform("Set the platform outside-sandbox permission", () =>
-    k.app.get(SettingsService).update({ devicesOutsideSandbox: { permission } }, admin.id),
+  await asPlatform("Set the platform public network mode", () =>
+    k.app.get(SettingsService).update({ devicesNetwork: { mode, hosts: [] } }, admin.id),
   );
 }
 
@@ -838,10 +847,15 @@ it("owner devices have open public internet and no per-call host grants", async 
   const device = await withOrgScope(f.orgId, () =>
     k.app.get(PermissionFacts).readDevice(f.orgId, f.deviceId),
   );
-  expect(device.sandbox).toMatchObject({ boundary: "operation", perCallHosts: false });
+  expect(device.sandbox).toMatchObject({
+    boundary: "operation",
+    networkMode: "open",
+    hosts: [],
+    perCallHosts: false,
+  });
   expect(device.hostCeiling).toEqual({ kind: "hosts", hosts: [] });
   expect(device.hostRefusal("api.example.com")).toBe(
-    "api.example.com needs no grant on this device: its internet is open, and a private address is asked for when a command reaches it",
+    "api.example.com needs no public network grant on this device. Private destinations require separate approval.",
   );
   const preview = await withOrgScope(f.orgId, () =>
     k.app.get(PermissionProfilesService).preview(f.orgId, f.accountId, f.deviceId),
@@ -849,10 +863,11 @@ it("owner devices have open public internet and no per-call host grants", async 
   expect(preview.consentReach.hostCeiling).toEqual({ kind: "hosts", hosts: [] });
 });
 
-it("the platform outside-sandbox setting leaves owner approval with the person", async () => {
+it("closing public access at the platform leaves owner approval with the person", async () => {
   const f = await escalated("request-approval");
-  await platformFull("off");
+  await platformNetwork("open");
   try {
+    await platformNetwork("allowlist");
     expect((await f.step()).kind).toBe("suspended");
     expect(f.effects()).toBe(0);
     expect(await commandForCall(f.orgId, f)).toMatchObject({
@@ -861,7 +876,7 @@ it("the platform outside-sandbox setting leaves owner approval with the person",
       scopes: ["once"],
     });
   } finally {
-    await platformFull("allowed");
+    await platformNetwork("allowlist");
   }
 });
 

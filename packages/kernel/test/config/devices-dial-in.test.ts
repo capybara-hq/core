@@ -21,15 +21,14 @@ describe("devices.dialIn config", () => {
     expect(c.devices.maxPersonal).toBe(10);
   });
 
-  it("devices.fullAccess: unset by the config source (the deployment setting / default decides)", () => {
-    // no schema default: readDevicesFullAccess can tell "the source set it" from "it is the default"
-    expect(KernelConfigSchema.parse(base).devices.outsideSandbox).toBeUndefined();
+  it("leaves network mode unset unless configured", () => {
+    expect(KernelConfigSchema.parse(base).devices.network.mode).toBeUndefined();
     expect(
-      KernelConfigSchema.parse({ ...base, devices: { outsideSandbox: "off" } }).devices
-        .outsideSandbox,
-    ).toBe("off");
+      KernelConfigSchema.parse({ ...base, devices: { network: { mode: "open" } } }).devices.network
+        .mode,
+    ).toBe("open");
     expect(
-      KernelConfigSchema.safeParse({ ...base, devices: { outsideSandbox: "maybe" } }).success,
+      KernelConfigSchema.safeParse({ ...base, devices: { network: { mode: "maybe" } } }).success,
     ).toBe(false);
   });
 
@@ -58,12 +57,12 @@ describe("devices.dialIn config", () => {
         CAPYBARA_REDIS__URL: base.redis.url,
         CAPYBARA_MASTER_KEY: base.masterKey,
         CAPYBARA_DEVICES__DIAL_IN__RECONNECT_GRACE_SECONDS: "60",
-        CAPYBARA_DEVICES__OUTSIDE_SANDBOX: "off",
+        CAPYBARA_DEVICES__NETWORK__MODE: "allowlist",
       },
     );
     expect(c.devices.dialIn.reconnectGraceSeconds).toBe(60);
     expect(c.devices.dialIn.pollIntervalSeconds).toBe(5);
-    expect(c.devices.outsideSandbox).toBe("off");
+    expect(c.devices.network.mode).toBe("allowlist");
   });
 });
 

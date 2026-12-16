@@ -49,11 +49,7 @@ import {
  *   `providers`, else 400 `validation_failed` at `provider`) or the default provider (none: 400
  *   `device.provider_required`; a dial-in provider: 409 `device.provider_dial_in`, its devices are
  *   made by the machine); `GET /:id` → `{ device }`;
- * - `PATCH /:id { name?, network? }` → `{ device }`: renames it and sets its sandbox network
- *   (`{ mode: open | allowlist | none | null, hosts? }`, approval-only profiles design, "Settings
- *   model") within its org's and the platform's ceilings (400 `device.network_not_allowed` above
- *   them), whatever its provider. An API token may only narrow it (400
- *   `device.network_not_allowed`);
+ * - `PATCH /:id { name?, keepAwake? }` → `{ device }`. Only owner machines support keepAwake.
  * - `DELETE /:id` → 202 (destroyed by a job after the response);
  * - `POST /:id/files/reset` → 202 (the reset is enqueued: a worker empties the files, the next use
  *   starts empty; 409 `device.files_on_device` when its provider's report offers no reset);
@@ -135,12 +131,9 @@ export class DevicesController {
         params.id,
         {
           ...(body.name !== undefined && { name: body.name }),
-          ...(body.network !== undefined && { network: body.network }),
           ...(body.keepAwake !== undefined && { keepAwake: body.keepAwake }),
         },
         tokenId,
-        // an API token may narrow the network, never widen it (approval-only profiles design)
-        { narrowOnly: tokenId !== undefined },
       ),
     };
   }

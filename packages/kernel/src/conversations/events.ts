@@ -274,10 +274,21 @@ export const PermissionContextV2Schema = z
     if (p.effectiveProfile !== null) {
       if (p.execution === "scheduled" && p.effectiveProfile !== "request-approval")
         reject("Scheduled context requires Request approval");
+      // Without a provider preview Full loses its consent. If the recorded ceiling excludes
+      // Approve for me, the only remaining fallback is Request approval, without a scope.
+      const restrictedFallback =
+        p.availability.state === "unsupported" &&
+        p.scope === null &&
+        p.sandbox === null &&
+        p.effectiveProfile === "request-approval" &&
+        p.allowedProfiles?.includes("full-access") &&
+        !p.allowedProfiles.includes("approve-for-me");
       if (
         p.execution === "interactive" &&
         (p.selectedProfile === "full-access"
-          ? p.effectiveProfile !== "full-access" && p.effectiveProfile !== "approve-for-me"
+          ? p.effectiveProfile !== "full-access" &&
+            p.effectiveProfile !== "approve-for-me" &&
+            !restrictedFallback
           : p.selectedProfile !== p.effectiveProfile)
       )
         reject("Invalid effective profile transition");

@@ -382,12 +382,7 @@ function backgroundOf(
     maxSeconds: Math.max(1, Math.ceil(Math.min(requested, maxMs) / 1000)),
   };
 }
-/**
- * Why a per-call grant for `host` is unavailable under `facts`, naming who can add it, or null when
- * it is grantable: the device sandbox's host ceiling (`device-sandbox.ts` `hostGrantRefusal`), the
- * one rule the candidate builder, grant issuance and admission read. Facts without the ceiling
- * (built outside admission) fall back to `policy.network`.
- */
+/** Use the live device refusal when available and preserve historical proposal limits. */
 export function perCallHostRefusal(facts: PermissionReviewSnapshot, host: string): string | null {
   if (facts.hostRefusal) return facts.hostRefusal(host);
   if ((facts.network ?? "none") === "none")

@@ -86,18 +86,17 @@ beforeEach(async () => {
 });
 
 /** The platform's auto-mode switch when neither the startup config nor the admin console sets it. */
-const DEFAULT_OUTSIDE = { permission: "allowed", source: "default" };
 const DEFAULT_NETWORK = {
-  default: "open",
-  ceiling: "open",
-  sources: { default: "default", ceiling: "default" },
+  mode: "allowlist",
+  hosts: [],
+  sources: { mode: "default", hosts: "default" },
+  locked: { mode: false, hosts: false },
 };
 
 const DEFAULT_ALLOWED_PROFILES = {
   value: ["request-approval", "approve-for-me", "full-access"],
   source: "default",
 };
-const DEFAULT_PROJECT_REACH = { ceiling: "machine", source: { ceiling: "default" } };
 
 /** The platform's default device provider when neither the startup config nor the console sets it. */
 const DEFAULT_DEVICE_PROVIDER = { provider: null, source: "default" };
@@ -664,9 +663,7 @@ describe("超级管理员端点", () => {
       officialPublisherProof: "require",
       uiTheme: { id: null },
       clientExtensions: { enabled: true, disabled: [] },
-      devicesOutsideSandbox: DEFAULT_OUTSIDE,
       devicesAllowedProfiles: DEFAULT_ALLOWED_PROFILES,
-      devicesProjectReach: DEFAULT_PROJECT_REACH,
       devicesNetwork: DEFAULT_NETWORK,
       devicesDefaultProvider: DEFAULT_DEVICE_PROVIDER,
       attribution: DEFAULT_ATTRIBUTION,
@@ -700,9 +697,7 @@ describe("超级管理员端点", () => {
       officialPublisherProof: "require",
       uiTheme: { id: null },
       clientExtensions: { enabled: true, disabled: [] },
-      devicesOutsideSandbox: DEFAULT_OUTSIDE,
       devicesAllowedProfiles: DEFAULT_ALLOWED_PROFILES,
-      devicesProjectReach: DEFAULT_PROJECT_REACH,
       devicesNetwork: DEFAULT_NETWORK,
       devicesDefaultProvider: DEFAULT_DEVICE_PROVIDER,
       attribution: DEFAULT_ATTRIBUTION,
@@ -756,9 +751,7 @@ describe("超级管理员端点", () => {
       officialPublisherProof: "require",
       uiTheme: { id: null },
       clientExtensions: { enabled: true, disabled: [] },
-      devicesOutsideSandbox: DEFAULT_OUTSIDE,
       devicesAllowedProfiles: DEFAULT_ALLOWED_PROFILES,
-      devicesProjectReach: DEFAULT_PROJECT_REACH,
       devicesNetwork: DEFAULT_NETWORK,
       devicesDefaultProvider: DEFAULT_DEVICE_PROVIDER,
       attribution: DEFAULT_ATTRIBUTION,
@@ -800,9 +793,7 @@ describe("超级管理员端点", () => {
       officialPublisherProof: "require",
       uiTheme: { id: null },
       clientExtensions: { enabled: true, disabled: [] },
-      devicesOutsideSandbox: DEFAULT_OUTSIDE,
       devicesAllowedProfiles: DEFAULT_ALLOWED_PROFILES,
-      devicesProjectReach: DEFAULT_PROJECT_REACH,
       devicesNetwork: DEFAULT_NETWORK,
       devicesDefaultProvider: DEFAULT_DEVICE_PROVIDER,
       attribution: DEFAULT_ATTRIBUTION,
@@ -845,9 +836,7 @@ describe("超级管理员端点", () => {
       officialPublisherProof: "require",
       uiTheme: { id: null },
       clientExtensions: { enabled: true, disabled: [] },
-      devicesOutsideSandbox: DEFAULT_OUTSIDE,
       devicesAllowedProfiles: DEFAULT_ALLOWED_PROFILES,
-      devicesProjectReach: DEFAULT_PROJECT_REACH,
       devicesNetwork: DEFAULT_NETWORK,
       devicesDefaultProvider: DEFAULT_DEVICE_PROVIDER,
       attribution: DEFAULT_ATTRIBUTION,
@@ -977,95 +966,81 @@ describe("超级管理员端点", () => {
     );
   });
 
-  it("PUT /admin/settings devicesOutsideSandbox: audited; null clears it; the old name devicesAutoMode is refused", async () => {
-    const adminReq = await session("admin");
-    const put = (payload: Record<string, unknown>) =>
-      adminReq({ method: "PUT", url: "/api/v1/admin/settings", payload });
+  it("PUT /admin/settings devicesNetwork rejects obsolete and incomplete inputs and publishes PG choices without changing the config fingerprint", async () => {
+    const req = await session("admin");
+    const url = "/api/v1/admin/settings";
+    const put = (payload: Record<string, unknown>) => req({ method: "PUT", url, payload });
     for (const payload of [
       { devicesAutoMode: { mode: "off" } },
-      { devicesAutoMode: { mode: null } },
-      { devicesOutsideSandbox: { permission: "off", extra: 1 } },
+      { devicesFullAccess: { permission: "off" } },
+      { devicesProjectReach: { ceiling: "paths" } },
+      { devicesOutsideSandbox: { permission: "off" }, devicesNetwork: { hosts: [] } },
+      ...[
+        {},
+        null,
+        { mode: null },
+        { hosts: null },
+        { default: "open" },
+        { ceiling: "open", mode: "open" },
+        { hosts: ["bad host"] },
+      ].map((devicesNetwork) => ({ devicesNetwork })),
     ]) {
       const res = await put(payload);
       expect(res.statusCode, JSON.stringify(payload)).toBe(400);
       expect(errCode(res)).toBe("validation_failed");
     }
-    const off = await put({ devicesOutsideSandbox: { permission: "off" } });
-    expect(off.statusCode, off.body).toBe(200);
-    expect(off.json().devicesOutsideSandbox).toEqual({ permission: "off", source: "db" });
+    const state = async () => ({
+      fingerprint: (
+        await db
+          .selectFrom("permission_config_publication")
+          .select("fingerprint")
+          .where("id", "=", "platform")
+          .executeTakeFirstOrThrow()
+      ).fingerprint,
+      epoch: Number(
+        (
+          await db
+            .selectFrom("permission_authority_epochs")
+            .select("revision")
+            .where("kind", "=", "platform")
+            .executeTakeFirst()
+        )?.revision ?? 0,
+      ),
+    });
+    const before = await state();
+    const saved = await put({
+      devicesNetwork: { hosts: ["z.example.com", "a.example.com", "a.example.com"] },
+    });
+    expect(saved.statusCode, saved.body).toBe(200);
+    const expected = {
+      ...DEFAULT_NETWORK,
+      hosts: ["a.example.com", "z.example.com"],
+      sources: { mode: "db", hosts: "db" },
+    };
+    expect(saved.json().devicesNetwork).toEqual(expected);
+    const after = await state();
+    expect(after.fingerprint).toEqual(before.fingerprint);
+    expect(after.epoch).toBeGreaterThan(before.epoch);
     const audit = await db
       .selectFrom("audit_events")
-      .select(["action", "detail"])
+      .select("detail")
       .where("action", "=", "deployment.settings.updated")
       .executeTakeFirstOrThrow();
     expect(audit.detail).toMatchObject({
-      devicesOutsideSandbox: { permission: "off" },
+      devicesNetwork: { hosts: expected.hosts },
       deviceSandboxEffective: {
-        before: { outsideSandbox: DEFAULT_OUTSIDE, network: DEFAULT_NETWORK },
-        after: { outsideSandbox: { permission: "off", source: "db" }, network: DEFAULT_NETWORK },
+        before: { network: DEFAULT_NETWORK },
+        after: { network: expected },
       },
     });
-    // null clears it back to the default
-    const cleared = await put({ devicesOutsideSandbox: { permission: null } });
-    expect(cleared.statusCode, cleared.body).toBe(200);
-    expect(cleared.json().devicesOutsideSandbox).toEqual(DEFAULT_OUTSIDE);
+    expect((await put({ devicesNetwork: { mode: "open" } })).statusCode).toBe(200);
+    const view = (await req({ method: "GET", url })).json();
+    expect(view.devicesNetwork).toEqual({ ...expected, mode: "open" });
+    expect(view).not.toHaveProperty("devicesOutsideSandbox");
+    expect(view).not.toHaveProperty("devicesProjectReach");
   });
 
-  it("PUT /admin/settings devicesOutsideSandbox: validated, read back with its source, never with the old name", async () => {
-    const adminReq = await session("admin");
-    const put = (payload: Record<string, unknown>) =>
-      adminReq({ method: "PUT", url: "/api/v1/admin/settings", payload });
-    for (const payload of [
-      { devicesOutsideSandbox: {} },
-      { devicesOutsideSandbox: { permission: "wide" } },
-      { devicesOutsideSandbox: { mode: "off" } },
-      { devicesOutsideSandbox: { permission: "off" }, devicesAutoMode: { mode: "off" } },
-    ]) {
-      const res = await put(payload);
-      expect(res.statusCode, JSON.stringify(payload)).toBe(400);
-      expect(errCode(res)).toBe("validation_failed");
-    }
-    const off = await put({ devicesOutsideSandbox: { permission: "off" } });
-    expect(off.statusCode, off.body).toBe(200);
-    expect(off.json()).toMatchObject({
-      devicesOutsideSandbox: { permission: "off", source: "db" },
-    });
-    expect(off.json()).not.toHaveProperty("devicesAutoMode");
-    const cleared = await put({ devicesOutsideSandbox: { permission: null } });
-    expect(cleared.json().devicesOutsideSandbox).toEqual(DEFAULT_OUTSIDE);
-  });
-
-  it("PUT /admin/settings devicesOutsideSandbox through a personal access token may only turn it off", async () => {
-    const pat = await tokens.createPersonal(admin.id, { name: "automation" });
-    const viaToken = (payload: Record<string, unknown>) =>
-      k.http.inject({
-        method: "PUT",
-        url: "/api/v1/admin/settings",
-        headers: { authorization: `Bearer ${pat.token}` },
-        payload,
-      });
-    // from allowed, off narrows
-    const off = await viaToken({ devicesOutsideSandbox: { permission: "off" } });
-    expect(off.statusCode, off.body).toBe(200);
-    expect((off.json() as { devicesOutsideSandbox: unknown }).devicesOutsideSandbox).toEqual({
-      permission: "off",
-      source: "db",
-    });
-    // turning it back on widens: refused for a token, allowed for a person in a session
-    const widened = await viaToken({ devicesOutsideSandbox: { permission: "allowed" } });
-    expect(widened.statusCode).toBe(400);
-    expect(errCode(widened)).toBe("deployment.outside_sandbox_not_allowed");
-    const adminReq = await session("admin");
-    const on = await adminReq({
-      method: "PUT",
-      url: "/api/v1/admin/settings",
-      payload: { devicesOutsideSandbox: { permission: "allowed" } },
-    });
-    expect(on.statusCode, on.body).toBe(200);
-    expect(on.json().devicesOutsideSandbox).toEqual({ permission: "allowed", source: "db" });
-  });
-
-  it("PUT /admin/settings devicesNetwork: a token may only narrow; a default above the ceiling is refused", async () => {
+  it("PUT /admin/settings devicesNetwork allows a token to narrow wildcard coverage only", async () => {
     const pat = await tokens.createPersonal(admin.id, { name: "network-automation" });
     const viaToken = (payload: Record<string, unknown>) =>
       k.http.inject({
@@ -1077,65 +1052,82 @@ describe("超级管理员端点", () => {
     const adminReq = await session("admin");
     const put = (payload: Record<string, unknown>) =>
       adminReq({ method: "PUT", url: "/api/v1/admin/settings", payload });
-    for (const payload of [{ devicesNetwork: {} }, { devicesNetwork: { ceiling: "public" } }]) {
-      const res = await put(payload);
-      expect(res.statusCode, JSON.stringify(payload)).toBe(400);
-      expect(errCode(res)).toBe("validation_failed");
-    }
-    const narrowed = await viaToken({ devicesNetwork: { ceiling: "allowlist" } });
+
+    expect((await put({ devicesNetwork: { hosts: ["*.example.com"] } })).statusCode).toBe(200);
+    const narrowed = await viaToken({ devicesNetwork: { hosts: ["a.example.com"] } });
     expect(narrowed.statusCode, narrowed.body).toBe(200);
-    expect(narrowed.json().devicesNetwork).toEqual({
-      default: "allowlist",
-      ceiling: "allowlist",
-      sources: { default: "default", ceiling: "db" },
-    });
-    const opened = await viaToken({ devicesNetwork: { ceiling: "open" } });
-    expect(opened.statusCode).toBe(400);
-    expect(errCode(opened)).toBe("deployment.network_not_allowed");
-    const above = await put({ devicesNetwork: { default: "open" } });
-    expect(above.statusCode).toBe(400);
-    expect(errCode(above)).toBe("deployment.network_not_allowed");
-    // a person opens it again
-    const back = await put({ devicesNetwork: { ceiling: null } });
+    for (const devicesNetwork of [
+      { mode: "open" },
+      { hosts: ["*.example.com"] },
+      { hosts: ["a.example.com", "c.example.com"] },
+    ]) {
+      const res = await viaToken({ devicesNetwork });
+      expect(res.statusCode, res.body).toBe(400);
+      expect(errCode(res)).toBe("deployment.network_not_allowed");
+    }
+    const back = await put({ devicesNetwork: { mode: "open" } });
     expect(back.statusCode, back.body).toBe(200);
-    expect(back.json().devicesNetwork).toEqual(DEFAULT_NETWORK);
+    expect(back.json().devicesNetwork).toMatchObject({ mode: "open", hosts: ["a.example.com"] });
+    expect((await viaToken({ devicesNetwork: { mode: "allowlist", hosts: [] } })).statusCode).toBe(
+      200,
+    );
   });
 
-  it("PUT /admin/settings devicesOutsideSandbox: a value set in the startup config is read-only and wins", async () => {
+  it("PUT /admin/settings devicesNetwork preserves masked choices across hot config changes", async () => {
     const service = k.app.get(KernelConfigService);
-    const rawConfig = (fullAccess?: "allowed" | "off") => ({
+    const rawConfig = (network?: { mode?: "allowlist"; hosts?: string[] }) => ({
       db: { url: pgc.url, poolMax: 5 },
       redis: { url: rd.url },
       masterKey: Buffer.alloc(32, 7).toString("base64"),
       marketplaces: { official: { enabled: false } },
       http: { port: 0 },
       auth: { setupToken: SETUP_TOKEN },
-      devices: { outsideSandbox: fullAccess },
+      devices: { network },
     });
     const adminReq = await session("admin");
     const put = (payload: Record<string, unknown>) =>
       adminReq({ method: "PUT", url: "/api/v1/admin/settings", payload });
-    expect((await put({ devicesOutsideSandbox: { permission: "allowed" } })).statusCode).toBe(200);
-    // a hot change of the Full switch publishes durably first (B1 / 6c), as the lifecycle does
+
+    expect(
+      (await put({ devicesNetwork: { mode: "open", hosts: ["a.example.com"] } })).statusCode,
+    ).toBe(200);
     const publication = k.app.get(PermissionConfigPublication);
     const publish = (before: KernelConfig, next: KernelConfig) => publication.publish(before, next);
-    await service.apply(rawConfig("off"), publish);
+    const get = async () =>
+      (await adminReq({ method: "GET", url: "/api/v1/admin/settings" })).json().devicesNetwork;
     try {
-      const view = await adminReq({ method: "GET", url: "/api/v1/admin/settings" });
-      // the startup config wins over the stored allowed and reports itself read-only
-      expect(view.json().devicesOutsideSandbox).toEqual({ permission: "off", source: "file" });
-      const locked = await put({ devicesOutsideSandbox: { permission: "allowed" } });
+      await service.apply(rawConfig({ mode: "allowlist" }), publish);
+      expect(await get()).toEqual({
+        mode: "allowlist",
+        hosts: ["a.example.com"],
+        sources: { mode: "file", hosts: "db" },
+        locked: { mode: true, hosts: false },
+      });
+      const locked = await put({ devicesNetwork: { mode: "allowlist", hosts: [] } });
       expect(locked.statusCode).toBe(409);
       expect(errCode(locked)).toBe("deployment.setting_readonly");
       expect(locked.json().error.details).toEqual([
-        { path: "devicesOutsideSandbox.permission", source: "file" },
+        { path: "devicesNetwork.mode", source: "file" },
       ]);
+      expect((await get()).hosts).toEqual(["a.example.com"]);
+      expect((await put({ devicesNetwork: { hosts: ["b.example.com"] } })).statusCode).toBe(200);
+      await service.apply(rawConfig({ hosts: [] }), publish);
+      expect(await get()).toEqual({
+        mode: "open",
+        hosts: [],
+        sources: { mode: "db", hosts: "file" },
+        locked: { mode: false, hosts: true },
+      });
+      expect((await put({ devicesNetwork: { hosts: [] } })).statusCode).toBe(409);
+      expect((await put({ devicesNetwork: { mode: "allowlist" } })).statusCode).toBe(200);
     } finally {
-      await service.apply(rawConfig(undefined), publish);
+      await service.apply(rawConfig(), publish);
     }
-    // with the startup config silent again, the stored choice applies
-    const back = await adminReq({ method: "GET", url: "/api/v1/admin/settings" });
-    expect(back.json().devicesOutsideSandbox).toEqual({ permission: "allowed", source: "db" });
+    expect(await get()).toEqual({
+      ...DEFAULT_NETWORK,
+      hosts: ["b.example.com"],
+      sources: { mode: "db", hosts: "db" },
+    });
   });
 
   it('PUT /admin/settings attribution: saved, read back with sources, "" turns a line off, null clears, a startup-config field is read-only', async () => {

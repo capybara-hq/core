@@ -1105,7 +1105,13 @@ function toolApprovalDetail({
   const secure = approval.kind === "secure_input";
   const personCount = approval.personFields?.length ?? 0;
   const person = secure && !final;
+  const retiredPublic =
+    approval.kind === "network" &&
+    approval.detail?.kind !== "site" &&
+    approval.detail?.kind !== "loopback" &&
+    approval.detail?.class !== "private";
   const reviewInChat =
+    retiredPublic ||
     person ||
     !!command?.outsideExec ||
     (approval.detail && "class" in approval.detail && approval.detail.class === "private");
@@ -1271,7 +1277,8 @@ function toolApprovalDetail({
               )}
             </Text>
           ) : null}
-          {!final && !person && site === undefined && (
+          {!final && retiredPublic && <Text variant="prose">{ta("network.retiredPublic")}</Text>}
+          {!final && !person && !retiredPublic && site === undefined && (
             <ScopePicker
               approval={approval}
               value={scope}

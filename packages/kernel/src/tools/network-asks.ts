@@ -50,126 +50,34 @@ const pron = (hosts: readonly string[]) => (one(hosts) ? "it" : "them");
 const blockedLead = (hosts: readonly string[]) =>
   `[network] ${list(hosts)} ${one(hosts) ? "was" : "were"} blocked by this device's network policy.`;
 
-/**
- * What a network ask offers (device-provider spec §6.3): only what the device's provider enforces.
- * `once` (a run grant) needs per-operation hosts; `always` adds the hosts to the device's own
- * network list, which takes effect at `appliesAt`.
- */
+/** An offer for a private destination, also used to decode historical asks. */
 export interface NetworkAskOffer {
   scopes: ("once" | "always")[];
   appliesAt: NetworkAppliesAt;
 }
 
-/**
- * The offer of a network ask on a device (device-provider spec §6.3): with per-operation hosts
- * (`support.perOperationHosts`, an operation boundary) `once`, plus `always` when every asked host
- * may join the device's own list (`listAddable`), applying from the next command; otherwise
- * `always` only, applying the next time the device is used, or after the files are rebuilt when
- * its provider fixes limits at its file system (`limitsApplyAt: "fileSystem"`). Null: nothing to
- * offer (no per-operation hosts and not addable), so the host is never asked about.
- */
-export function networkAskOffer(
-  support: { perOperationHosts: boolean },
-  limitsApplyAt: "instance" | "fileSystem" | undefined,
-  listAddable: boolean,
-): NetworkAskOffer | null {
-  if (support.perOperationHosts)
-    return { scopes: listAddable ? ["once", "always"] : ["once"], appliesAt: "next-command" };
-  if (!listAddable) return null;
-  return {
-    scopes: ["always"],
-    appliesAt: limitsApplyAt === "fileSystem" ? "files-reset" : "next-use",
-  };
-}
-
-/** What a device's sandbox says about what a network ask may offer (`SandboxService.hostRefusal`). */
+/** A public refusal never grants a host. An already configured name may be waiting
+ * for the next use to install the effective policy on the instance. */
 export interface DeviceAskFacts {
-  /** Why a per-call grant for a host is unavailable (`hostGrantRefusal`), or null. */
   refusal: (host: string) => string | null;
-  /** Why a host cannot join the device's own network list (`deviceListAddRefusal`), or null. */
-  listAddRefusal: (host: string) => string | null;
-  /**
-   * `perCallHosts`: the provider gives each operation its own hosts (an operation boundary);
-   * `hosts`: the device's effective allowlist (its own list within the org's hosts, else the org's
-   * hosts), what the device should allow.
-   */
-  box: { perCallHosts: boolean; hosts: readonly string[] };
-  /** The device's network is an allowlist with a host list of its own. */
-  ownList: boolean;
-  /** That list's hosts (entries may be `*.` patterns). */
-  ownHosts: readonly string[];
-  limitsApplyAt: "instance" | "fileSystem" | undefined;
+  box: { networkMode: "allowlist" | "open" | "none"; hosts: readonly string[] };
 }
 
-/**
- * The plan's `refusal` and `offer` on a device (device-provider spec §6.3). With per-operation
- * hosts a host is offered unless a per-call grant is unavailable; without, unless it cannot join
- * the device's own list (so a host outside the org's effective hosts is never offered). `always`
- * is offered only when the device has a list of its own and every asked host may join it (what
- * `addNetworkHostsIn` accepts), so an offered decision does not fail for that.
- */
 export function deviceAskTerms(
   f: DeviceAskFacts,
 ): Required<Pick<NetworkPlanContext, "refusal" | "offer" | "onList" | "deviceBlocks">> {
-  const perOperationHosts = f.box.perCallHosts;
-  const appliesAt: NetworkAppliesAt = perOperationHosts
-    ? "next-command"
-    : f.limitsApplyAt === "fileSystem"
-      ? "files-reset"
-      : "next-use";
+  const listed = (host: string) =>
+    f.box.networkMode === "allowlist" &&
+    f.box.hosts.some((pattern) => coversHost(pattern, host.toLowerCase()));
   return {
-    refusal: perOperationHosts ? f.refusal : f.listAddRefusal,
-    // a host the device's network settings already allow (its own list, else the org's hosts it
-    // follows), refused because the instance does not have it yet: it applies when a network
-    // change applies, so it is not asked again. Only a host the list can carry (the org's hosts
-    // still cover it): an entry the org dropped since is in effect nowhere and never applies.
-    // With per-operation hosts every operation carries the list, so there is nothing pending
-    onList: (host) => {
-      if (perOperationHosts) return null;
-      const h = host.toLowerCase();
-      const allowed = f.ownList ? f.ownHosts : f.box.hosts;
-      if (!allowed.some((p) => coversHost(p.toLowerCase(), h))) return null;
-      if (f.listAddRefusal(h) !== null) return null;
-      return appliesAt;
-    },
-    // with per-operation hosts, a host the device's own list carries (within the org's hosts, its
-    // effective allowlist) went out with the operation: a device-layer refusal of it comes from the
-    // device itself
-    deviceBlocks: (host) => {
-      if (!perOperationHosts || !f.ownList) return false;
-      const h = host.toLowerCase();
-      return f.box.hosts.some((p) => coversHost(p.toLowerCase(), h));
-    },
-    offer: (hosts) =>
-      networkAskOffer(
-        { perOperationHosts },
-        f.limitsApplyAt,
-        f.ownList && hosts.length > 0 && hosts.every((h) => f.listAddRefusal(h) === null),
-      ),
+    refusal: (host) => (listed(host) ? null : (f.refusal(host) ?? NO_OFFER_WHY)),
+    onList: (host) => (listed(host) ? "next-use" : null),
+    deviceBlocks: () => false,
+    offer: () => null,
   };
 }
 
-/**
- * The ask terms for a device service's refusals (browser use spec §7.1): a long-lived service is
- * reached only through the device's own list, never a per-exec run grant, so a host is offered
- * only `always` and refused when the list cannot take it (`listAddRefusal`: beyond the org's or
- * platform's hosts, or a device with no list of its own); a host the list already holds waits for
- * it to apply ({@link deviceAskTerms}' `onList`).
- */
-export function serviceAskTerms(
-  f: DeviceAskFacts,
-): Required<Pick<NetworkPlanContext, "refusal" | "offer" | "onList" | "deviceBlocks">> {
-  const terms = deviceAskTerms(f);
-  return {
-    refusal: f.listAddRefusal,
-    onList: terms.onList,
-    deviceBlocks: () => false,
-    offer: (hosts) => {
-      const o = terms.offer(hosts);
-      return o?.scopes.includes("always") ? { scopes: ["always"], appliesAt: o.appliesAt } : null;
-    },
-  };
-}
+export const serviceAskTerms = deviceAskTerms;
 
 export { type PrivateAskHost, privateAskHosts, type ReportedHost } from "./private-asks.js";
 
@@ -208,16 +116,9 @@ const APPLIES_TEXT: Record<NetworkAppliesAt, string> = {
   "files-reset": "after the files are rebuilt",
 };
 
-/** Asked, allowed this time (a run grant: "once"). */
-export const allowedOnceNote = (hosts: readonly string[]) =>
-  `${blockedLead(hosts)} The user allowed ${pron(hosts)} for the rest of this task. Run the command again.`;
-
-/**
- * Asked, added to the device's own network list ("always", device-provider spec §6.3): the hosts
- * apply at `appliesAt`, never to the command that asked, which is not run again.
- */
-export const addedToDeviceNote = (hosts: readonly string[], appliesAt: NetworkAppliesAt) =>
-  `${blockedLead(hosts)} The person added ${list(hosts)} to this device's network list; it applies ${APPLIES_TEXT[appliesAt]}. This command is not run again.`;
+/** Only for a newly written result. Recorded results retain their original wording. */
+export const historicalPublicNote = (hosts: readonly string[]) =>
+  `[network] The earlier approval for ${list(hosts)} grants no access now. Current public network policy determines access.`;
 
 /**
  * Not asked: a device service's call that already asked once (it ran again after the person added
@@ -326,21 +227,13 @@ export function addressEscalationHint(
   return escalation === "available" && networkMode === "open";
 }
 
-/**
- * Not asked: a per-call grant for the host is unavailable on this device (approval-only profiles
- * design, "Per-call host grant"), so asking would change nothing; `why` names who can add it
- * (`hostGrantRefusal`): the device owner on the machine, an organization admin or a super admin.
- */
+/** Explain the device refusal without proposing a public grant. */
 export const unavailableHostNote = (host: string, why: string) =>
-  `[network] ${host} was blocked by this device's network policy and cannot be allowed from this conversation: ${why}. Continue without it or tell the user.`;
+  `[network] ${host} was blocked by this device's network policy and cannot be allowed from this conversation: ${why.replace(/\.$/, "")}. Continue without it or tell the user.`;
 
-/**
- * An unattended run (spec §8.1): the task approves the host, yet the device refused it: its
- * provider did not apply the task's network grant. Not asked, not a missing grant: the device's
- * owner adds the host to the device's network list on its page.
- */
+/** A historical task decision cannot change effective public coverage. */
 export const taskGrantIgnoredNote = (hosts: readonly string[]) =>
-  `${blockedLead(hosts)} The automation approves ${pron(hosts)}, but this device did not apply the task's network grant. The device owner can add ${pron(hosts)} to the device's network list on its page. Continue without ${pron(hosts)}.`;
+  `${blockedLead(hosts)} The automation approves ${pron(hosts)}, but this device did not apply the task's network grant. Ask an administrator to review the public network policy. Continue without ${pron(hosts)}.`;
 
 /** An unattended run in `fail` mode (spec §8.3): no ask, the creator can add a task grant. */
 export const unattendedNetworkNote = (hosts: readonly string[]) =>
@@ -349,7 +242,7 @@ export const unattendedNetworkNote = (hosts: readonly string[]) =>
 /** What the pipeline knows when a command reported refused hosts. */
 export interface NetworkPlanContext {
   /**
-   * What an ask about `hosts` would offer on the device ({@link networkAskOffer}); null: nothing,
+   * What an ask about `hosts` would offer on the device under the active policy. Null means nothing,
    * so those hosts get an unavailable note. Absent (no device sandbox known): a device-layer host
    * is never asked about.
    */
@@ -358,23 +251,11 @@ export interface NetworkPlanContext {
   unattended: UnattendedRun | null | undefined;
   /** Already signed for this task. Fail mode forbids waiting for a person, not a run grant. */
   taskCoversPrivateHost?: (host: string) => boolean;
-  /**
-   * Whether a host is beyond the platform's ceiling (`sandbox.limits.orgHosts: within`, org egress
-   * ceiling spec §D2): only a super admin can add it, so its note names the super admin.
-   */
+  /** A host outside the platform policy needs review by a super admin. */
   outsideCeiling?: (host: string) => boolean;
-  /**
-   * Why a host cannot be offered on the device, or null when it may: with per-operation hosts why
-   * a per-call grant is unavailable (`hostGrantRefusal`), else why it cannot join the device's own
-   * list (`deviceListAddRefusal`). An unavailable host is never asked about; its note names who
-   * adds it.
-   */
+  /** A policy refusal takes precedence over an automation grant. */
   refusal?: (host: string) => string | null;
-  /**
-   * When a host the device's network settings already allow (its own list, or its org's hosts when
-   * it follows them) applies there, or null when they do not allow it: such a host is not asked
-   * again, its note says when it applies.
-   */
+  /** When a configured host will be available to the instance. */
   onList?: (host: string) => NetworkAppliesAt | null;
   /**
    * Whether a device-layer refusal of a host comes from the device itself (its own list allows the
@@ -520,10 +401,16 @@ export function planNetworkAsk(
     } else if (b.layer === "address") address.push(b.host);
     else if (b.layer === "org") {
       const why = ctx.refusal?.(b.host) ?? null;
+      const listed = ctx.onList?.(b.host);
+      if (listed) {
+        onList.push({ host: b.host, appliesAt: listed });
+        continue;
+      }
       if (why !== null) unavailable.push(unavailableHostNote(b.host, why));
       else if (ctx.outsideCeiling?.(b.host) === true) platform.push(b.host);
       else org.push(b.host);
-      if (unattendedRules(ctx.unattended)) missingGrants.push(networkGrantKey(b.host));
+      if (why === null && unattendedRules(ctx.unattended))
+        missingGrants.push(networkGrantKey(b.host));
     } else if (b.layer === "device") {
       if (ctx.offer === undefined) continue;
       const why = ctx.refusal?.(b.host) ?? null;
@@ -591,18 +478,11 @@ export function planNetworkAsk(
   };
 }
 
-/**
- * Why a host is not asked about where nothing can be offered (a device with no own list whose
- * settings do not allow the host).
- */
-const NO_OFFER_WHY = "the device's owner changes the device's network on its page";
+const NO_OFFER_WHY = "ask an administrator to review the public network policy";
 
 /**
- * The note of a settled network ask (spec §6.6): one line per outcome. An approval allows
- * `detail.grantedHosts` for the run (`once`) or added them to the device's own list (`always`,
- * applying at `detail.appliesAt`) and declines the hosts left unchecked; `hours` is the ask's own
- * wait (created to expiry). Null while it is pending. A loopback port ask's notes are
- * {@link settledLoopbackNotes}.
+ * A newly settled public ask describes the historical decision without granting access.
+ * Private and loopback decisions keep their own notes. Null while pending.
  */
 export function settledNetworkNotes(a: ApprovalRecord, hours: number): string[] | null {
   if (a.detail?.kind === "loopback") return settledLoopbackNotes(a, hours);
@@ -625,9 +505,7 @@ export function settledNetworkNotes(a: ApprovalRecord, hours: number): string[] 
             ? detail.decisionSource !== undefined
               ? privateRunGrantNote(granted, detail.decisionSource)
               : privateRememberedNote(granted)
-            : a.scope === "always" && detail !== null
-              ? addedToDeviceNote(granted, detail.appliesAt)
-              : allowedOnceNote(granted),
+            : historicalPublicNote(granted),
         );
       }
       if (rest.length > 0) notes.push(deniedNote(rest));

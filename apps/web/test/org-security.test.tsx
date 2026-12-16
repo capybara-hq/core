@@ -24,13 +24,6 @@ const response: OrgSecurityView = {
     effective: ["request-approval"],
     source: "db",
   },
-  projectReach: {
-    configured: null,
-    platform: "paths",
-    effective: "paths",
-    source: "db",
-    limitingLayer: "platform",
-  },
   gitPushDenials: ["owner/repo"],
   items: [
     { toolKey: "Bash", source: "builtin", policy: "allow", unattendedPolicy: "deny" },
@@ -102,19 +95,18 @@ describe("organization security controls", () => {
     expect(within(row).getAllByRole("combobox")).toHaveLength(2);
   });
 
-  it("shows the current reach and unattended rules in Chinese", async () => {
+  it("shows git restrictions without an obsolete project ceiling in Chinese", async () => {
     stubApi({ [`GET ${PATH}`]: () => json(200, response) });
     show("zh");
     expect(await screen.findByRole("heading", { name: "组织安全" })).toBeTruthy();
-    expect(screen.getByText("生效范围：已批准的路径。平台上限：已批准的路径。")).toBeTruthy();
+    expect(document.getElementById("org-security-reach")).toBeNull();
     expect(screen.getByDisplayValue("owner/repo")).toBeTruthy();
   });
 
   it("leads to the device network settings with a text link, never a button (#1773)", async () => {
     stubApi({ [`GET ${PATH}`]: () => json(200, response) });
     show("en");
-    const reach = await screen.findByRole("region", { name: en.orgSecurity.reach });
-    const link = within(reach).getByRole("link", { name: en.orgSecurity.network });
+    const link = await screen.findByRole("link", { name: en.orgSecurity.network });
     expect(link.getAttribute("href")).toBe("/settings/sandbox");
     expect(link.getAttribute("data-part")).toBe("text-link");
     expect(link.classList.contains("cb-btn")).toBe(false);

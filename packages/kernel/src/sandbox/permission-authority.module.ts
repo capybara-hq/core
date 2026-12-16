@@ -7,6 +7,7 @@ import { PermissionCeilingWrites } from "./permission-ceiling-writes.js";
 import { PermissionConfigPublication } from "./permission-config-publication.js";
 import { PermissionInstanceWrites } from "./permission-instance-writes.js";
 import { PermissionTransitions } from "./permission-transitions.js";
+import { SandboxProviderRegistryModule } from "./providers.module.js";
 /**
  * The writers that narrow or revoke authority (ceiling writes, transitions and their locks) without
  * the config publication: for modules that only revoke (an account disabled) and whose context
@@ -14,6 +15,7 @@ import { PermissionTransitions } from "./permission-transitions.js";
  */
 @Module({
   imports: [
+    SandboxProviderRegistryModule,
     // invalidation hints its writers publish after their commit
     InvalidationHintsModule,
     EventLogModule,

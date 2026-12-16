@@ -162,7 +162,8 @@ describe("sandbox and artifacts (dual replica, fake sandbox)", () => {
         auth: { cookieSecure: false },
         // 短锁期与 stalled 检测间隔：被杀副本持有的运行任务约 1.5 秒后由存活副本接手
         runtime: { jobLockMs: 1000, stalledIntervalMs: 500 },
-        sandbox: { limits: { memoryMb: 512, egress: "none", suspendAfterIdleMinutes: 1 } },
+        devices: { network: { mode: "allowlist", hosts: [] } },
+        sandbox: { limits: { memoryMb: 512, suspendAfterIdleMinutes: 1 } },
       },
     });
     raw = createDb(h.dbUrl, 3);
@@ -501,7 +502,8 @@ describe("sandbox and artifacts (dual replica, fake sandbox)", () => {
           db: { url: h.dbUrl },
           redis: { url: rdc.url },
           masterKey: Buffer.alloc(32, 7).toString("base64"),
-          sandbox: { limits: { memoryMb: 512, egress: "none", suspendAfterIdleMinutes: 1 } },
+          devices: { network: { mode: "allowlist", hosts: [] } },
+          sandbox: { limits: { memoryMb: 512, suspendAfterIdleMinutes: 1 } },
         }),
       log: {},
     }).suspendIdle(new Date());

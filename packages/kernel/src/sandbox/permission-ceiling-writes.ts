@@ -1,26 +1,28 @@
 import type { OperationRules, PermissionProfile } from "@capybara-hq/plugin-sdk";
+import { parseOperationRules } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable, Optional } from "@nestjs/common";
 import { type Selectable, sql } from "kysely";
-import type { KernelSchemaDb, SandboxOperationIntentsTable } from "../db/kernel-schema.js";
+import type { SandboxOperationIntentsTable } from "../db/kernel-schema.js";
 import { trackExec } from "../devices/grant-exec.js";
+import { audit } from "../identity/audit.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { asPlatform } from "../infra/database/org-scope.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
-import { type DeviceProjectReach, narrowerProjectReach } from "./device-sandbox.js";
 import {
   effectiveAllowedProfiles,
-  effectiveProjectReach,
   orgDeviceSandboxOf,
   readDeviceSandboxSettingsView,
 } from "./device-sandbox-settings.js";
 import { oweLoopbackRefreshes } from "./loopback-grant-records.js";
-import { coversHost } from "./modes.js";
 import { PermissionAuthorityEpochStore } from "./permission-authority-epochs.js";
 import { type AuthoritySubject, PermissionAuthorityLock } from "./permission-authority-lock.js";
 import { PermissionTransitions } from "./permission-transitions.js";
+import { DeviceProviders } from "./providers.js";
+import { networkDelta, type PublicNetwork, within } from "./public-network.js";
+import { invalidateServiceNetwork, networkApplyJob } from "./service-network-jobs.js";
 
 const required = <T>(value: T | null | undefined): T => {
   if (value === undefined || value === null) throw new Error("The authority subject is incomplete");
@@ -28,6 +30,40 @@ const required = <T>(value: T | null | undefined): T => {
 };
 /** A root whose stored Full access consent is not a device-with-an-owner one. */
 const notOwnerConsent = sql<boolean>`coalesce(permission_consent->>'owner', '') <> 'true'`;
+
+type NetworkTargets = { narrowedOrgs: string[]; narrowed: ReadonlySet<string>; widened: string[] };
+export type NetworkChange = {
+  orgId?: string;
+  policies: ReadonlyMap<string, { before: PublicNetwork; after: PublicNetwork }>;
+  conversion: boolean;
+  profiles: readonly PermissionProfile[];
+  origin?: "config" | "admin" | "org" | "conversion";
+};
+
+/** Owner browse binds no org epoch. Owner commands carry explicit write roots.
+ * A malformed legacy scope supplies no proof of a narrower installed boundary. */
+export function networkRevokes(
+  raw: unknown,
+  epochs: { platform: number; org: number | null },
+  after: PublicNetwork,
+  conversion: boolean,
+): boolean {
+  if (epochs?.org === null && epochs.platform === 0) return false;
+  let scope: OperationRules;
+  try {
+    scope = parseOperationRules(raw);
+  } catch {
+    return true;
+  }
+  if (scope.writeRoots !== "instance") return false;
+  if (conversion) return true;
+  const admitted: PublicNetwork =
+    scope.publicNetwork === "open"
+      ? { mode: "open", hosts: [] }
+      : { mode: "allowlist", hosts: scope.publicNetwork.allowlist };
+  return !within(admitted, after);
+}
+
 /** Lower-level publication shared by ceiling writers; imports no facts, profiles or lifecycle. */
 @Injectable()
 export class PermissionCeilingWrites {
@@ -41,6 +77,9 @@ export class PermissionCeilingWrites {
     @Optional()
     @Inject(KernelConfigService)
     private readonly config?: Pick<KernelConfigService, "get" | "fieldSource">,
+    @Optional()
+    @Inject(DeviceProviders)
+    private readonly providers?: Pick<DeviceProviders, "forDevice">,
   ) {}
   @Transactional({ propagation: "mandatory" })
   async lock(
@@ -48,6 +87,9 @@ export class PermissionCeilingWrites {
     level: "platform" | "org" | "device" | "root",
   ): Promise<void> {
     await this.locks.acquire(subject, { kind: "write", level });
+  }
+  async lockPlatformRead(): Promise<void> {
+    await this.locks.acquire({}, { kind: "platform-read" });
   }
   /** The platform writer excludes every descendant; only these environments changed Full reach. */
   @Transactional({ propagation: "mandatory" })
@@ -88,6 +130,129 @@ export class PermissionCeilingWrites {
         await this.resetRoot(root, {}, "platform", undefined, platformProfiles);
     }
   }
+
+  /** Both snapshots belong to the caller's single locked read. Never take descendant
+   * authority locks or make a provider call while publishing. */
+  @Transactional({ propagation: "mandatory" })
+  async publishNetworkLocked(change: NetworkChange): Promise<void> {
+    const { orgId, conversion, origin } = change;
+    const level = orgId === undefined ? "platform" : "org";
+    this.locks.assertHeld(level, orgId ?? "platform", true);
+    if (
+      orgId !== undefined &&
+      (conversion || change.policies.size !== 1 || !change.policies.has(orgId))
+    )
+      throw new Error("An org writer may publish only its own network");
+    const subject = orgId === undefined ? {} : { orgId };
+    const profiles = [...change.profiles];
+    const policies = new Map(
+      Array.from(
+        change.policies,
+        ([id, { before, after }]) =>
+          [
+            id,
+            {
+              after: { mode: after.mode, hosts: [...after.hosts] },
+              ...(conversion ? { narrowed: true, widened: true } : networkDelta(before, after)),
+            },
+          ] as const,
+      ),
+    );
+    const publish = async () => {
+      if (conversion) {
+        const orgs = await this.db.selectFrom("orgs").select("id").execute();
+        if (orgs.length !== policies.size || orgs.some((o) => !policies.has(o.id)))
+          throw new Error("Incomplete network conversion snapshot");
+      }
+      const changed = [...policies].filter(([, d]) => d.narrowed || d.widened).map(([id]) => id);
+      // The org writer validated its single org above. A device creator does not prove ownership.
+      const devices = changed.length
+        ? await this.db
+            .selectFrom("devices as d")
+            .leftJoin("device_instances as i", (j) =>
+              j.onRef("i.device_id", "=", "d.id").onRef("i.org_id", "=", "d.org_id"),
+            )
+            .select(["d.id", "d.org_id", "d.provider", "i.status"])
+            .where("d.org_id", "in", changed)
+            .where("d.deleted_at", "is", null)
+            .orderBy("d.org_id")
+            .orderBy("d.id")
+            .execute()
+        : [];
+      // Startup conversion precedes extension loading. Active machine bindings are
+      // durable owner evidence, even when no declaration is currently available.
+      const owned = new Set<string>();
+      if (devices.length) {
+        const machines = await this.db
+          .selectFrom("device_machines")
+          .select("device_id")
+          .where("org_id", "in", changed)
+          .where("revoked_at", "is", null)
+          .execute();
+        for (const row of machines) owned.add(row.device_id);
+      }
+      const targets = devices.filter((d) => {
+        const owner = this.providers?.forDevice(d.provider)?.impl.declarations.owner;
+        if (owner === true) owned.add(d.id);
+        if (owner === false) owned.delete(d.id);
+        return !owned.has(d.id);
+      });
+      const narrowed = new Set(
+        targets.filter((d) => policies.get(d.org_id)?.narrowed).map((d) => d.id),
+      );
+      const widened = targets.filter((d) => policies.get(d.org_id)?.widened).map((d) => d.id);
+      const narrowedOrgs = changed.filter((id) => policies.get(id)?.narrowed);
+      const narrowing = narrowedOrgs.length > 0;
+      const orgWidened = orgId !== undefined && policies.get(orgId)?.widened === true;
+      await this.publishLocked(
+        subject,
+        level,
+        narrowing
+          ? (scope, row) => {
+              const policy = policies.get(row.org_id);
+              return (
+                !!policy?.narrowed &&
+                !owned.has(row.device_id) &&
+                !this.providers?.forDevice(row.provider)?.impl.declarations.owner &&
+                networkRevokes(scope, row.epochs, policy.after, conversion)
+              );
+            }
+          : false,
+        orgWidened,
+        narrowing,
+        profiles,
+        { narrowedOrgs, narrowed, widened },
+      );
+      const epoch = required((await this.epochs.readLocked(subject))[level]);
+      if (level === "platform" && widened.length)
+        await this.invalidateDeviceConsentUnderPlatform(widened, profiles);
+      await audit(this.db.db, {
+        ...subject,
+        action: "device.network_published",
+        target: orgId ?? "platform",
+        detail: {
+          level,
+          epoch,
+          origin: conversion ? "conversion" : (origin ?? level),
+          narrowed: [...policies.values()].filter((p) => p.narrowed).length,
+          widened: [...policies.values()].filter((p) => p.widened).length,
+        },
+      });
+      for (const device of targets) {
+        await invalidateServiceNetwork(this.db.db, this.outbox, device.org_id, device.id);
+        // A lease holder can already be rebuilding a stopped instance on the old rules.
+        if (device.status !== null)
+          await this.outbox.add(
+            networkApplyJob({ orgId: device.org_id, deviceId: device.id, level, epoch }),
+          );
+      }
+    };
+    if (level === "platform") {
+      // org-filter: deployment-wide publication reaches every org affected by the platform change.
+      await asPlatform("publish public network changes across affected organizations", publish);
+    } else await publish();
+  }
+
   @Transactional({ propagation: "mandatory" })
   async publishLocked(
     subject: AuthoritySubject,
@@ -98,6 +263,7 @@ export class PermissionCeilingWrites {
     invalidateFullConsent = false,
     refreshStartedServices = false,
     platformProfiles?: readonly PermissionProfile[],
+    network?: NetworkTargets,
   ): Promise<void> {
     const id =
       level === "platform"
@@ -120,6 +286,8 @@ export class PermissionCeilingWrites {
       invalidateFullConsent,
       refreshStartedServices,
       platformProfiles,
+      false,
+      network,
     );
   }
 
@@ -152,6 +320,7 @@ export class PermissionCeilingWrites {
     refreshStartedServices: boolean,
     platformProfiles?: readonly PermissionProfile[],
     underPlatform = false,
+    network?: NetworkTargets,
   ) {
     if (invalidateFullConsent) {
       await this.db
@@ -170,6 +339,10 @@ export class PermissionCeilingWrites {
       if (level === "root") roots = roots.where("id", "=", required(subject.rootConversationId));
       // a platform or org widening never resets a consent given on a device with an owner
       if (level === "platform" || level === "org") roots = roots.where(notOwnerConsent);
+      if (network)
+        roots = network.widened.length
+          ? roots.where("device_id", "in", network.widened)
+          : roots.where(sql<boolean>`false`);
       for (const root of await roots.orderBy("org_id").orderBy("id").forUpdate().execute())
         await this.resetRoot(
           root,
@@ -181,7 +354,7 @@ export class PermissionCeilingWrites {
     }
     // every revoking writer may have narrowed the outside-sandbox ceiling: the refresh of each
     // live loopback grant set under the subject decides, and revokes the grants it now refuses
-    if (revoke !== false)
+    if (revoke !== false && (!network || network.narrowed.size > 0))
       await oweLoopbackRefreshes(
         this.db.db,
         this.outbox,
@@ -195,6 +368,7 @@ export class PermissionCeilingWrites {
         },
         `c${level}-${id}-${epoch}`,
         refreshStartedServices,
+        network?.narrowed,
       );
     if (!revoke) return;
     // Acknowledged background starts stay revocable by every actual revoking writer (deletion is
@@ -208,6 +382,7 @@ export class PermissionCeilingWrites {
         "started-or-unknown",
         "background-running",
       ]);
+    if (network) candidates = candidates.where("org_id", "in", network.narrowedOrgs);
     if (level !== "platform") candidates = candidates.where("org_id", "=", required(subject.orgId));
     if (level === "device")
       candidates = candidates.where("device_id", "=", required(subject.deviceId));
@@ -264,36 +439,6 @@ export class PermissionCeilingWrites {
       .where(sql<boolean>`permission_consent->>'owner' = 'true'`)
       .execute();
     return new Set(rows.flatMap((r) => (r.device_id === null ? [] : [r.device_id])));
-  }
-
-  /** Full access consent only grows where the org inherits the widened platform reach. */
-  @Transactional({ propagation: "mandatory" })
-  async invalidateProjectReachWideningLocked(
-    before: DeviceProjectReach,
-    after: DeviceProjectReach,
-    platformProfiles?: readonly PermissionProfile[],
-  ): Promise<void> {
-    if (narrowerProjectReach(before, after) === after) return;
-    this.locks.assertHeld("platform", "platform", true);
-    // org-filter: deployment-wide: the platform reach ceiling applies to devices of every org.
-    await asPlatform("invalidate consent for wider project reach", async () => {
-      const rows = await this.db
-        .selectFrom("devices as d")
-        .innerJoin("orgs as o", "o.id", "d.org_id")
-        .select(["d.id", "o.settings"])
-        .where("o.deleted_at", "is", null)
-        .where("d.deleted_at", "is", null)
-        .execute();
-      await this.invalidateDeviceConsentUnderPlatform(
-        rows
-          .filter(({ settings }) => {
-            const reach = orgDeviceSandboxOf(settings).projectReach;
-            return effectiveProjectReach(before, reach) !== effectiveProjectReach(after, reach);
-          })
-          .map(({ id }) => id),
-        platformProfiles,
-      );
-    });
   }
 
   /** Selected profiles removed by an org or platform ceiling reset before the writer commits. */
@@ -420,82 +565,4 @@ export class PermissionCeilingWrites {
     );
     return profiles.includes("approve-for-me") ? "approve-for-me" : "request-approval";
   }
-}
-/**
- * The narrowings a ceiling write publishes (approval-only profiles design, "Ceiling writes"), each
- * bumping its epoch and revoking, in the same transaction, the admitted or started work it takes:
- * - `outside-sandbox-off`: escalated work ({@link needsFullCeiling});
- * - `network-allowlist`: work on the open public network ({@link needsOpenNetwork});
- * - `hosts-removed`: allowlist work naming a host the new list no longer covers (the writer's own
- *   host check, which keeps hosts an independent grant still holds).
- * Widening any of them resets Full consent instead (`invalidateFullConsent`); a profile change
- * alone never revokes started work.
- */
-export type CeilingNarrowing = "outside-sandbox-off" | "network-allowlist" | "hosts-removed";
-
-/** Work on the open public network: what a network ceiling narrowed to `allowlist` takes away. */
-export const needsOpenNetwork = (scope: OperationRules): boolean =>
-  scope.writeRoots === "instance" && scope.publicNetwork === "open";
-
-/** Running outside the sandbox: an escalated call (`outside-sandbox-off` takes it). */
-export const requiresFullExecution = (scope: OperationRules): boolean =>
-  scope.outsideSandbox === true;
-/** Owner calls follow the machine's consent. Deployment ceilings apply only to instance rules. */
-export const needsFullCeiling = (scope: OperationRules): boolean =>
-  scope.writeRoots === "instance" && requiresFullExecution(scope);
-
-/**
- * The devices that follow their org's network default (no network choice of their own), with their org, whatever their provider: what narrowing a default
- * (`devices.network.default` or an org's `deviceNetwork.default`, open to allowlist) moves to the
- * allowlist, so their running open-network work is revoked.
- */
-export async function devicesFollowingDefault(
-  db: KernelSchemaDb,
-  orgId?: string,
-): Promise<Map<string, string>> {
-  let q = db
-    .selectFrom("devices")
-    .select(["id", "org_id"])
-    .where("network_mode", "is", null)
-    .where("deleted_at", "is", null);
-  if (orgId !== undefined) q = q.where("org_id", "=", orgId);
-  const rows = await q.execute();
-  return new Map(rows.map((r) => [r.id, r.org_id]));
-}
-
-/**
- * Whether an allowlist execution names a host the new ceilings no longer allow (`hosts-removed`):
- * a host neither in the org's effective hosts nor held by an independent run or task grant the new
- * per-call ceiling still allows (`grantable`). Native methods and other networks reach no host.
- */
-export function hostsNarrowed(
-  scope: OperationRules,
-  row: Pick<Selectable<SandboxOperationIntentsTable>, "method" | "granted_hosts">,
-  orgHosts: readonly string[],
-  grantable: (host: string) => boolean,
-): boolean {
-  if ((row.method !== "exec" && row.method !== "background") || scope.publicNetwork === "open")
-    return false;
-  return scope.publicNetwork.allowlist.some(
-    (host) =>
-      !orgHosts.some((pattern) => coversHost(pattern.toLowerCase(), host.toLowerCase())) &&
-      !(row.granted_hosts.includes(host) && grantable(host)),
-  );
-}
-
-/**
- * Whether a project reach setting narrowed to `next` takes this admitted work: every scope of a
- * device without an owner (no scope records the reach it ran under, so each one counts as admitted
- * at `machine`), never work on a device with an owner, which no platform or org setting reaches
- * (device model simplification design, §5.2): an operation carrying `rules`, or an owner browse,
- * whose intent binds no org epoch (`authorityVectorFor`; every other intent binds its org's).
- */
-export function reachNarrowed(
-  scope: OperationRules,
-  row: Pick<Selectable<SandboxOperationIntentsTable>, "epochs">,
-  next: DeviceProjectReach,
-): boolean {
-  if (scope.writeRoots !== "instance") return false;
-  if (row.epochs.org === null) return false;
-  return next !== "machine";
 }

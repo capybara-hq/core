@@ -124,7 +124,7 @@ function DeviceCard({ device: e }: { device: Device }) {
             ? { label: t(`state.${state}`), tone: "warn" as const }
             : t(`state.${state}`),
         // whether a call may run outside the sandbox there, neutral (no daily mode, no warn tone)
-        t(`sandbox.mark.${mark}`),
+        ...(mark ? [t(`sandbox.mark.${mark}`)] : []),
       ]}
     />
   );

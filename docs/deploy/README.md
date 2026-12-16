@@ -687,8 +687,10 @@ otherwise.
     `gateway`. They are built from one Dockerfile with the build argument `ROLES` (comma-separated or
     a JSON array, default `api,worker,gateway`):
     `docker build -f docker/kernel.Dockerfile --build-arg ROLES=worker .`.
-- **Permission configuration activation.** Normal startup initializes an absent permission
-  configuration or joins a matching deployment. A mismatch gates only that replica's permission
+- **Permission configuration activation.** Normal startup initializes a fresh deployment
+  or joins a matching publication. A missing publication with existing authority blocks startup.
+  Use the [offline cutover](../development.md#public-network-cutover-for-devices-without-an-owner)
+  for the v3 to v4 conversion. A mismatch gates only that replica's permission
   operations; it cannot replace the active configuration. To intentionally activate the resolved
   source plus environment configuration, run
   `capybara start --activate-permission-config <expected-active-hash>` using the lowercase 64-hex

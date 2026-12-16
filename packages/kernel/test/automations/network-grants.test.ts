@@ -53,8 +53,8 @@ import { webCaller } from "../helpers/step-context.js";
 
 /**
  * Automation network grants (network ask-to-allow spec §8.1, §8.3; plan P2.4, P-D7): the
- * rule for a `network:<host>` grant, adding grants on the route, the task's grants reaching an
- * unattended run's exec (source `task`, no ask), the missing domains and the inbox item, and the
+ * rule for a `network:<host>` grant, adding grants on the route, the difference between historical
+ * task grants and execution authority, the missing domains and the inbox item, and the
  * distinct scopes of a remembered private host and an explicit task delegation.
  */
 
@@ -194,8 +194,10 @@ beforeAll(async () => {
       {
         roles: ["api", "worker", "gateway"],
         http: { publicUrl: origin },
-        sandbox: { limits: { allowHosts: ["*.example.com"] } },
-        devices: { dialIn: { reconnectGraceSeconds: 1, leaseTtlMs: 6000 } },
+        devices: {
+          network: { mode: "allowlist", hosts: ["*.example.com", "api.foo.com"] },
+          dialIn: { reconnectGraceSeconds: 1, leaseTtlMs: 6000 },
+        },
       },
     ),
     { bootstrap: { dir: bootstrap.dir }, bootstrapManifest: bootstrap.manifest },
@@ -204,6 +206,9 @@ beforeAll(async () => {
     .id;
   orgId = await createOrgWithProviders(k, await session(k, "owner"));
   await enableExtensions(raw, orgId, "fake-dial-in");
+  await sql`UPDATE capybara.orgs SET settings = settings || '{"deviceNetwork":{"hosts":["*.example.com"]}}'::jsonb WHERE id = ${orgId}`.execute(
+    raw,
+  );
   await waitFor(async () => k.app.get(DeviceProviders).forDevice("fake-dial-in") ?? null);
   wsUrl = `ws://127.0.0.1:${k.port}/device/connect`;
 });
@@ -491,6 +496,7 @@ describe("adding network grants", () => {
       ["network:*.example.com", "exact domain"],
       ["network:10.0.0.5", "exact domain"],
       ["network:api.foo.com", "only an organization admin"],
+      ["network:outside.example.org", "only a super admin"],
     ] as const) {
       res = await s.req({
         method: "POST",
@@ -709,7 +715,7 @@ describe("unattended runs", () => {
 });
 
 describe("NetworkGrants with task grants", () => {
-  it("run and task grants merge (source task); another person's device, a trial or another org get none", async () => {
+  it("public run and task grants remain visible without granting execution rights", async () => {
     const s = await setup();
     const taskId = await createTask(s, ["network:files.example.com"]);
     const run = await taskRun(s, taskId, false);
@@ -730,12 +736,10 @@ describe("NetworkGrants with task grants", () => {
           result: { content: "", isError: false },
           grantedHosts: ["img.example.com"],
         })})`.execute(raw);
-    const merged = await forExec({ orgId, runId: run.runId, deviceId: s.deviceId });
-    expect(merged?.source).toEqual({ kind: "task", id: taskId, accountId: s.accountId });
-    expect([...(merged?.hosts ?? [])].sort()).toEqual(["files.example.com", "img.example.com"]);
-    expect(
-      (await withOrgScope(orgId, () => grants.runState(run.runId, s.deviceId))).taskGranted,
-    ).toEqual(new Set(["files.example.com"]));
+    const state = await withOrgScope(orgId, () => grants.runState(run.runId, s.deviceId));
+    expect(state.taskGranted).toEqual(new Set(["files.example.com"]));
+    expect(state.granted).toEqual(new Set(["img.example.com"]));
+    expect(await forExec({ orgId, runId: run.runId, deviceId: s.deviceId })).toBeUndefined();
 
     // another member's device: the creator's approvals are not theirs to give
     const other = await setup();

@@ -276,8 +276,22 @@ test.describe("permission profiles", () => {
     const deviceName = "Unrestricted device";
     // device-fake reads this control at create, before it can start any command.
     const refusal = join(sandboxRoot(), "refuse-open-egress");
-    await writeFile(refusal, "");
+    const settings = "/api/v1/admin/settings";
+    const before = await page.request.get(settings);
+    expect(before.status()).toBe(200);
+    const original = (await before.json()).devicesNetwork.mode;
+    expect(original).toBe("allowlist");
+    const setMode = async (mode: "open" | "allowlist") => {
+      const saved = await page.request.put(settings, {
+        headers: CSRF,
+        data: { devicesNetwork: { mode } },
+      });
+      expect(saved.status()).toBe(200);
+      expect((await saved.json()).devicesNetwork.mode).toBe(mode);
+    };
     try {
+      await setMode("open");
+      await writeFile(refusal, "");
       const deviceId = await createDevice(page, orgId, deviceName);
       devices.push({ orgId, id: deviceId });
 
@@ -298,7 +312,7 @@ test.describe("permission profiles", () => {
       const convId = conversationIdOf(page);
       await expectToolStatus(page, "Bash", "failed");
       await expect(replies(page).last()).toContainText(
-        "The cloud sandbox provider refused to give this device the open public network",
+        "The provider refused open public network access, so nothing ran.",
       );
       await expect(replies(page).last()).not.toHaveText(/\bran\s*$/);
       const view = await permissionsOf(page, orgId, convId);
@@ -335,7 +349,11 @@ test.describe("permission profiles", () => {
       await page.keyboard.press("Escape");
       await expect(permissionButton(page, PROFILE.approveForMe)).toBeVisible();
     } finally {
-      await rm(refusal, { force: true });
+      try {
+        await rm(refusal, { force: true });
+      } finally {
+        await setMode(original);
+      }
     }
   });
 });

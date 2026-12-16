@@ -180,7 +180,7 @@ beforeAll(async () => {
       {
         // gateway: a connected device's network ask (network ask-to-allow P1.7)
         roles: ["api", "worker", "gateway"],
-        sandbox: { limits: { egress: "allowlist", allowHosts: ["*.example.com"] } },
+        devices: { network: { mode: "allowlist", hosts: ["*.example.com"] } },
         extensions: [
           MODEL_FAKE,
           MODEL_LOOPER,

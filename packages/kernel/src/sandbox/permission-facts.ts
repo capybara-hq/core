@@ -6,13 +6,11 @@ import {
   type PermissionProfile,
   rootsOf,
   type SandboxHandle,
-  validateAllowHost,
 } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
-import { permissionCodePointCompare } from "../conversations/events.js";
 import type { PermissionRoot } from "../conversations/permission-profile-store.js";
-import { DeviceAccess } from "../devices/access.js";
+import { DeviceAccess, deviceUnavailable } from "../devices/access.js";
 import { deviceNotFound, projectsUnsupported } from "../devices/errors.js";
 import { serverAllows } from "../devices/owner-consent.js";
 import {
@@ -25,7 +23,7 @@ import { aboveHome, canonicalRoot, type WorkingProject } from "../devices/workin
 import { ApiError } from "../errors.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
-import { readOrgSettings } from "../orgs/settings.service.js";
+import { readStoredOrgSettings } from "../orgs/settings.service.js";
 import { deviceHasOwner } from "./device-owner.js";
 import { storedReport, storedRevision } from "./device-reports.js";
 import {
@@ -33,20 +31,15 @@ import {
   canonicalHostCeiling,
   type DeviceProjectReach,
   type DeviceSandbox,
-  type DeviceSandboxDeviceLayer,
-  deviceListAddRefusal,
-  effectiveDeviceSandbox,
   type HostGrantCeiling,
-  hostGrantCeiling,
-  hostGrantRefusal,
-  orgHostsOf,
   ownerDeviceSandbox,
-  providerLayerOf,
+  ownerlessDeviceSandbox,
   reachWithin,
 } from "./device-sandbox.js";
 import {
   DEFAULT_ALLOWED_PROFILES,
   effectiveAllowedProfiles,
+  orgDeviceSandboxOf,
   readDeviceSandboxSettings,
 } from "./device-sandbox-settings.js";
 import { ownerRefusalOpts } from "./machine-write-roots.js";
@@ -56,18 +49,14 @@ import {
   coversHost,
   type DeviceNetwork,
   type EffectiveDevicePolicy,
-  effectiveDevicePolicy,
+  installedNetwork,
   networkGeneration,
-  readDeploymentDevicePolicy,
   readInstanceLimits,
 } from "./modes.js";
 import { assertAuthorityHeld } from "./permission-authority-lock.js";
-import {
-  type PermissionAvailability,
-  permissionAvailabilityFor,
-} from "./permission-availability.js";
+import { permissionAvailabilityFor } from "./permission-availability.js";
 import type { AppliedEnvironment, AppliedOuterNetwork } from "./permission-context-types.js";
-import { type DeviceProviderEntry, DeviceProviders } from "./providers.js";
+import { DeviceProviders } from "./providers.js";
 import { homeOf } from "./review/rules.js";
 
 type Scope = DeviceProjectScope & { projectReach?: DeviceProjectReach };
@@ -115,149 +104,98 @@ export class PermissionFacts {
     private readonly providers: Pick<DeviceProviders, "forDevice">,
     @Inject(DeviceAccess) private readonly devices: Pick<DeviceAccess, "usable">,
   ) {}
-  /**
-   * Current policy and sandbox from provider declarations and stored settings.
-   */
+  /** Admission and preview derive policy and consent from the same device read. */
   async readDevice(orgId: string, deviceId: string) {
-    const [policy, availability] = await Promise.all([
-      this.devicePolicy({ orgId, deviceId }),
-      this.availability(orgId, deviceId),
-    ]);
-    const sandbox = await this.deviceSandboxFacts(orgId, deviceId, availability);
+    const facts = await this.deviceSandboxFacts(orgId, deviceId);
     return {
-      policy,
-      /** A device with an owner (`deviceHasOwner`): the owner rules apply, never the ceilings. */
-      owner: sandbox.owner,
-      sandbox: sandbox.box,
-      hostCeiling: sandbox.hostCeiling,
-      hostRefusal: sandbox.refusal,
-      /** The provider's description of the device (its stored report, English), or null. */
-      description: sandbox.description,
+      policy: facts.policy,
+      declarations: facts.declarations,
+      owner: facts.owner,
+      sandbox: facts.box,
+      hostCeiling: facts.hostCeiling,
+      hostRefusal: facts.refusal,
+      description: facts.description,
     };
   }
 
-  /**
-   * Combine the platform, org and device settings with the provider declarations.
-   */
-  async deviceSandbox(
-    orgId: string,
-    deviceId: string,
-    availability?: PermissionAvailability,
-  ): Promise<DeviceSandbox> {
-    return (await this.deviceSandboxFacts(orgId, deviceId, availability)).box;
+  async deviceSandbox(orgId: string, deviceId: string): Promise<DeviceSandbox> {
+    return (await this.deviceSandboxFacts(orgId, deviceId)).box;
   }
 
-  /**
-   * {@link deviceSandbox} with the layers a per-call host grant is checked against: its ceiling
-   * ({@link hostGrantCeiling}), why a host is unavailable ({@link hostGrantRefusal}) and the
-   * crossing ceilings a Full access consent covers ({@link ConsentReach}).
-   */
-  async deviceSandboxFacts(
-    orgId: string,
-    deviceId: string,
-    availability?: PermissionAvailability,
-    /** The device's network as it would be stored (a change checked before it is written). */
-    pending?: { networkMode: "open" | "allowlist" | "none" | null; networkHosts: string[] },
-  ) {
-    const [settings, org, row] = await Promise.all([
+  private async orgSettings(orgId: string) {
+    const raw = await readStoredOrgSettings(this.db.db, orgId);
+    if (raw === undefined) throw new ApiError("org.not_found", "Organization not found");
+    return orgDeviceSandboxOf(raw);
+  }
+
+  /** Resolve validated platform and org choices without a device override. */
+  private async instanceSandbox(orgId: string): Promise<DeviceSandbox> {
+    const [platform, org] = await Promise.all([
       readDeviceSandboxSettings(this.db.db, this.config),
-      readOrgSettings(this.db.db, orgId),
-      this.db
-        .selectFrom("devices")
-        .select(["network_mode", "network_hosts", "report", "provider", "owner_account_id"])
-        .where("id", "=", deviceId)
-        .where("org_id", "=", orgId)
-        .executeTakeFirst(),
+      this.orgSettings(orgId),
     ]);
-    const limits = this.config.get().sandbox.limits;
-    const device: DeviceSandboxDeviceLayer = pending ?? ownNetwork(row);
-    const current = availability ?? (await this.availability(orgId, deviceId));
-    const entry = row ? this.providers.forDevice(row.provider) : undefined;
-    if (entry && deviceHasOwner(entry)) {
-      const consent =
-        entry.impl.declarations.outsideSandbox &&
-        !!row?.owner_account_id &&
-        (await serverAllows(
-          this.db.db,
-          { orgId, deviceId, accountId: row.owner_account_id },
-          "outsideSandbox",
-        ));
-      return this.ownerSandboxFacts(row, current, entry, consent);
-    }
-    const platform = {
-      settings,
-      allowHosts: limits.allowHosts,
-      orgHosts: limits.orgHosts,
-      egress: limits.egress,
-    };
-    const orgLayer = {
-      ...(org.projectReach !== undefined && { projectReach: org.projectReach }),
-      ...(org.outsideSandbox !== undefined && { outsideSandbox: org.outsideSandbox }),
-      ...(org.deviceNetwork !== undefined && { deviceNetwork: org.deviceNetwork }),
-    };
-    const box = effectiveDeviceSandbox(platform, orgLayer, device, providerLayerOf());
-    const report = storedReport(row?.report);
-    const hostCeiling = hostGrantCeiling(box, platform, orgLayer);
-    return {
-      box,
-      availability: current,
-      hostCeiling,
-      /** The org's effective hosts: what a device's own host list may narrow, never add to. */
-      orgHosts: orgHostsOf(platform, orgLayer),
-      refusal: (host: string) => hostGrantRefusal(host, box, platform, orgLayer),
-      /** Why a host cannot be added to the device's own network list ({@link deviceListAddRefusal}). */
-      listAddRefusal: (host: string) => deviceListAddRefusal(host, box, platform, orgLayer),
-      description: report?.description.en ?? null,
-      /**
-       * The device's network is an allowlist with a host list of its own: only then can a host
-       * join that list (`DevicesService.addNetworkHostsIn`); a device following its org's hosts
-       * already allows every host its list could name.
-       */
-      ownList: device.networkMode === "allowlist" && device.networkHosts.length > 0,
-      /** The device's own host list (empty unless its network is an allowlist of its own). */
-      ownHosts: device.networkMode === "allowlist" ? [...device.networkHosts] : [],
-      /** Where its provider applies new limits (`limitsApplyAt`; absent: at its instance). */
-      limitsApplyAt: undefined,
-      owner: false,
-      reach: {
-        ...(box.projectReach !== undefined && { projectReach: box.projectReach }),
-        outsideSandbox: box.outsideSandbox,
-        networkCeiling: box.networkCeiling,
-        networkMode: box.networkMode,
-        hostCeiling: canonicalHostCeiling(hostCeiling),
-      } satisfies ConsentReach,
-    };
+    return ownerlessDeviceSandbox(platform.network, org.deviceNetwork);
   }
 
-  /**
-   * {@link deviceSandboxFacts} of a device with an owner (device model simplification design,
-   * §5.2): the owner rules' sandbox ({@link ownerDeviceSandbox}) whatever the platform, org and
-   * device settings say. No host is granted per call (the internet is open; a private address is
-   * an ask of its own) and the device keeps no network list.
-   */
-  private ownerSandboxFacts(
-    row: { report: unknown } | undefined,
-    current: PermissionAvailability,
-    entry: DeviceProviderEntry,
-    consent: boolean,
-  ) {
-    const box = ownerDeviceSandbox(entry.impl.declarations, consent);
+  /** Ownership is a provider declaration. The creator account only identifies whose consent to read. */
+  async deviceSandboxFacts(orgId: string, deviceId: string) {
+    const row = await this.db
+      .selectFrom("devices")
+      .select(["report", "provider", "owner_account_id", "mode"])
+      .where("id", "=", deviceId)
+      .where("org_id", "=", orgId)
+      .where("deleted_at", "is", null)
+      .executeTakeFirst();
+    if (!row) throw deviceNotFound();
+    const entry = this.providers.forDevice(row.provider);
+    if (
+      !entry ||
+      entry.plugin !== row.provider ||
+      typeof entry.impl.declarations?.owner !== "boolean"
+    )
+      throw deviceUnavailable(row.provider);
+    const owner = deviceHasOwner(entry);
+    const declarations = entry.impl.declarations;
+    const box = owner
+      ? ownerDeviceSandbox(
+          declarations,
+          declarations.outsideSandbox &&
+            (await serverAllows(
+              this.db.db,
+              { orgId, deviceId, accountId: row.owner_account_id },
+              "outsideSandbox",
+            )),
+        )
+      : await this.instanceSandbox(orgId);
+    const policy: EffectiveDevicePolicy = {
+      mode: owner ? (row.mode ?? "auto") : "sandbox",
+      allowedMode: owner ? "auto" : "sandbox",
+      network: networkOfSandbox(box),
+    };
+    // A provider that cannot install an allowlist must still see the real target for quarantine.
+    const availability =
+      !owner && box.networkMode === "allowlist" && !declarations.egressAllowlist
+        ? {
+            state: "unsupported" as const,
+            cause: { kind: "runtime" as const },
+            reason:
+              "This provider cannot enforce the public network allowlist. Choose a provider that supports allowlists.",
+          }
+        : permissionAvailabilityFor(entry);
     const hostCeiling: HostGrantCeiling = { kind: "hosts", hosts: [] };
-    const report = storedReport(row?.report);
+    const refusal = (host: string): string | null =>
+      box.networkMode === "open"
+        ? `${host} needs no public network grant on this device. Private destinations require separate approval.`
+        : `This device cannot add ${host} per operation. Ask an administrator to review the public network policy.`;
     return {
       box,
-      availability: current,
+      policy,
+      declarations,
+      availability,
       hostCeiling,
-      orgHosts: [] as string[],
-      refusal: (host: string): string | null =>
-        `${host} needs no grant on this device: its internet is open, and a private address is asked for when a command reaches it`,
-      listAddRefusal: (_host: string): string | null =>
-        "this device has an owner: its internet is open and it keeps no network list",
-      description: report?.description.en ?? null,
-      ownList: false,
-      ownHosts: [] as string[],
-      limitsApplyAt: undefined,
-      owner: true,
+      refusal,
+      description: storedReport(row.report)?.description.en ?? null,
+      owner,
       reach: {
         outsideSandbox: box.outsideSandbox,
         networkCeiling: box.networkCeiling,
@@ -267,40 +205,12 @@ export class PermissionFacts {
     };
   }
 
-  /**
-   * The per-call host ceiling of an org, with no device (`hostGrantCeiling` under the platform and
-   * org layers alone): what a standing grant that may reach any of the org's devices (a scheduled
-   * task's network grant, a network approval) is checked against. A device's own layers only
-   * narrow it further.
-   */
+  /** Standing grants cannot expand public coverage. */
   async orgHostGrantCeiling(orgId: string): Promise<HostGrantCeiling> {
-    const [settings, org] = await Promise.all([
-      readDeviceSandboxSettings(this.db.db, this.config),
-      readOrgSettings(this.db.db, orgId),
-    ]);
-    const limits = this.config.get().sandbox.limits;
-    const platform = {
-      settings,
-      allowHosts: limits.allowHosts,
-      orgHosts: limits.orgHosts,
-      egress: limits.egress,
-    };
-    const orgLayer = {
-      ...(org.projectReach !== undefined && { projectReach: org.projectReach }),
-      ...(org.outsideSandbox !== undefined && { outsideSandbox: org.outsideSandbox }),
-      ...(org.deviceNetwork !== undefined && { deviceNetwork: org.deviceNetwork }),
-    };
-    const box = effectiveDeviceSandbox(
-      platform,
-      orgLayer,
-      { networkMode: null, networkHosts: [] },
-      {
-        boundary: "operation",
-        network: { openPublic: true, allowlist: true, perOperationHosts: true },
-        outsideSandbox: false,
-      },
-    );
-    return hostGrantCeiling(box, platform, orgLayer);
+    const box = await this.instanceSandbox(orgId);
+    return box.networkMode === "open"
+      ? { kind: "any", excluded: [] }
+      : { kind: "hosts", hosts: box.hosts };
   }
 
   /** Stored binding only; projectScope supplies the live owner and deletion checks. */
@@ -316,56 +226,12 @@ export class PermissionFacts {
         .executeTakeFirst()) ?? null
     );
   }
-  /**
-   * The device's lifecycle policy: the kernel-internal mode tier (`auto` / `sandbox`, recorded with
-   * an instance's applied limits) and the network an instance is created with: its device sandbox
-   * network ({@link deviceSandbox}), the same for every provider.
-   */
+  /** Only an explicitly unbound policy request may omit the provider. */
   async devicePolicy(device: { orgId: string; deviceId?: string }): Promise<EffectiveDevicePolicy> {
-    const [deployment, settings, chosen] = await Promise.all([
-      readDeploymentDevicePolicy(this.db.db, this.config),
-      readOrgSettings(this.db.db, device.orgId),
-      device.deviceId === undefined
-        ? { found: false, mode: null }
-        : this.chosenMode(device.orgId, device.deviceId),
-    ]);
-    const policy = effectiveDevicePolicy(deployment, settings, chosen.mode);
-    if (!chosen.found || device.deviceId === undefined) return policy;
-    const { box } = await this.deviceSandboxFacts(device.orgId, device.deviceId);
-    return { ...policy, network: networkOfSandbox(box) };
-  }
-
-  /**
-   * The device's narrowing switch, or null to follow the platform and org. `found` denotes a live
-   * device of the org. The tier is kernel-internal (instance limits); whether a call may
-   * run outside the sandbox is the device sandbox's.
-   */
-  private async chosenMode(
-    orgId: string,
-    deviceId: string,
-  ): Promise<{ found: boolean; mode: EffectiveDevicePolicy["mode"] | null }> {
-    const row = await this.db
-      .selectFrom("devices")
-      .select("mode")
-      .where("id", "=", deviceId)
-      .where("org_id", "=", orgId)
-      .where("deleted_at", "is", null)
-      .executeTakeFirst();
-    return row === undefined ? { found: false, mode: null } : { found: true, mode: row.mode };
-  }
-
-  /**
-   * Read the loaded provider without a call or probe.
-   */
-  private async availability(orgId: string, deviceId: string): Promise<PermissionAvailability> {
-    const device = await this.db
-      .selectFrom("devices")
-      .select("provider")
-      .where("id", "=", deviceId)
-      .where("org_id", "=", orgId)
-      .executeTakeFirst();
-    const provider = device ? this.providers.forDevice(device.provider) : undefined;
-    return permissionAvailabilityFor(provider);
+    if (device.deviceId !== undefined)
+      return (await this.deviceSandboxFacts(device.orgId, device.deviceId)).policy;
+    const box = await this.instanceSandbox(device.orgId);
+    return { mode: "sandbox", allowedMode: "sandbox", network: networkOfSandbox(box) };
   }
 
   async readWorkingFacts({
@@ -568,8 +434,12 @@ export class PermissionFacts {
   }
 
   async scope(orgId: string, deviceId: string, projectPath: string | null, project: string | null) {
-    const { sandbox, owner } = await this.readDevice(orgId, deviceId);
-    const availability = await this.availability(orgId, deviceId);
+    const {
+      box: sandbox,
+      owner,
+      availability,
+      reach: consentReach,
+    } = await this.deviceSandboxFacts(orgId, deviceId);
     // A ceiling restored to the same values is still a new authorization decision. Reads do
     // not initialize epoch rows; absent rows denote the pre-change revision zero.
     const epochRows = await this.db
@@ -595,7 +465,6 @@ export class PermissionFacts {
     // from exactly the layer the ceilings read (the current runtime support, else the stored one,
     // else no crossing): a support that allows a crossing the consent did not cover outgrows it,
     // so Full access never auto-approves past what the person confirmed
-    const consentReach = (await this.deviceSandboxFacts(orgId, deviceId, availability)).reach;
     // what a consent is bound to besides the reach: the device, the project binding and the
     // epochs a widening writer bumps (a ceiling restored to the same values still resets; an
     // instance committed on other roots than the device's previous one bumps the device epoch)
@@ -605,7 +474,6 @@ export class PermissionFacts {
         ? { identity: consentIdentity, owner: true, sandbox: consentReach }
         : {
             identity: consentIdentity,
-            orgHosts: this.config.get().sandbox.limits.orgHosts,
             sandbox: consentReach,
           },
     );
@@ -649,7 +517,7 @@ export class PermissionFacts {
   async allowedProfiles(orgId: string): Promise<PermissionProfile[]> {
     const [platform, org] = await Promise.all([
       readDeviceSandboxSettings(this.db.db, this.config),
-      readOrgSettings(this.db.db, orgId),
+      this.orgSettings(orgId),
     ]);
     return effectiveAllowedProfiles(
       platform.allowedProfiles ?? DEFAULT_ALLOWED_PROFILES,
@@ -851,11 +719,12 @@ export class PermissionFacts {
  * recorded context hosts (a host that is not a normalized authority host, or more than the cap).
  */
 export function instanceOuterNetwork(network: DeviceNetwork): AppliedOuterNetwork | null {
-  if (network.kind === "open-public") return { kind: "open-public" };
-  const hosts = [...new Set(network.hosts)].sort(permissionCodePointCompare);
-  if (hosts.length === 0) return { kind: "none" };
-  if (hosts.length > 100 || hosts.some((host) => validateAllowHost(host).length > 0)) return null;
-  return { kind: "allowlist", hosts };
+  const current = installedNetwork(network);
+  if (!current) return null;
+  if (current.kind === "open-public") return { kind: "open-public" };
+  return current.hosts.length === 0
+    ? { kind: "none" }
+    : { kind: "allowlist", hosts: current.hosts };
 }
 
 /**
@@ -875,29 +744,11 @@ export function hostsWithinOuter(
 
 /**
  * The network a device sandbox gives an instance's outer boundary: the open public internet, or
- * its allowlist (empty under the kill switch, which closes it).
+ * its allowlist (empty denies public access).
  */
 export function networkOfSandbox(box: DeviceSandbox): DeviceNetwork {
   if (box.networkMode === "open") return { kind: "open-public", hosts: [] };
   return { kind: "allowlist", hosts: box.networkMode === "allowlist" ? [...box.hosts] : [] };
-}
-
-/**
- * A device's own sandbox network, whatever its provider: its stored choice (`network_mode`,
- * `network_hosts`; null follows the org).
- */
-export function ownNetwork(row: { network_mode?: unknown; network_hosts?: unknown } | undefined): {
-  networkMode: "open" | "allowlist" | "none" | null;
-  networkHosts: string[];
-} {
-  const hosts = row?.network_hosts;
-  const mode = row?.network_mode;
-  if (mode === "open" || mode === "allowlist" || mode === "none")
-    return {
-      networkMode: mode,
-      networkHosts: Array.isArray(hosts) && hosts.every((h) => typeof h === "string") ? hosts : [],
-    };
-  return { networkMode: null, networkHosts: [] };
 }
 
 /**

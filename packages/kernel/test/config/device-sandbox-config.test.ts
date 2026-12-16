@@ -1,8 +1,20 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { ConfigError, resolveConfig } from "../../src/config/load.js";
 import { KernelConfigSchema } from "../../src/config/schema.js";
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
 import { createLogger } from "../../src/log.js";
+import { DeviceNetworkSettingSchema } from "../../src/orgs/device-network-setting.js";
+import {
+  configuredDeviceSandbox,
+  orgDeviceSandboxOf,
+  parseStoredDevicesNetwork,
+  resolveDeviceSandboxSettings,
+} from "../../src/sandbox/device-sandbox-settings.js";
+import {
+  permissionConfigFingerprint,
+  permissionConfigProjection,
+} from "../../src/sandbox/permission-config-publication.js";
+import { resolvePublicNetwork, within } from "../../src/sandbox/public-network.js";
 
 const base = {
   db: { url: "postgres://u:p@localhost/db" },
@@ -12,157 +24,187 @@ const base = {
 const log = createLogger("error", { write: () => {} });
 const devices = (raw: Record<string, unknown>, env: NodeJS.ProcessEnv = {}) =>
   resolveConfig({ ...base, ...raw }, env).devices;
-const thrown = (f: () => unknown): Error | undefined => {
-  try {
-    f();
-  } catch (e) {
-    return e as Error;
+
+const service = (env: NodeJS.ProcessEnv = {}, raw = {}) =>
+  new KernelConfigService({ env, config: resolveConfig({ ...base, ...raw }, env) }, log);
+const view = (svc: KernelConfigService, value?: unknown) =>
+  resolveDeviceSandboxSettings(configuredDeviceSandbox(svc), {
+    network: parseStoredDevicesNetwork(value),
+  }).network;
+const net = (network: unknown) => ({ ...base, devices: { network } });
+const paths = [
+  "devices.network.default",
+  "devices.network.ceiling",
+  "devices.outsideSandbox",
+  "devices.projectReach",
+  "devices.projectReach.ceiling",
+  "sandbox.limits.egress",
+  "sandbox.limits.allowHosts",
+  "sandbox.limits.orgHosts",
+];
+const nested = (parts: string[], value: unknown) =>
+  parts.reduceRight<unknown>((v, key) => ({ [key]: v }), value);
+const variable = (parts: string[]) =>
+  "CAPYBARA_" +
+  parts
+    .join("__")
+    .replace(/[A-Z]/g, (c) => `_${c}`)
+    .toUpperCase();
+
+it.each(paths)("rejects retired %s at every source and JSON ancestor", (path) => {
+  const parts = path.split(".");
+  const raw = nested(parts, "open");
+  for (const kind of ["file", "nacos"])
+    expect(() =>
+      resolveConfig(raw, { CAPYBARA_CONFIG_SOURCE: kind, CAPYBARA_DEVICES__NETWORK__MODE: "open" }),
+    ).toThrow(path);
+  for (let i = 1; i <= parts.length; i++) {
+    const key = variable(parts.slice(0, i));
+    expect(() => devices({}, { [key]: JSON.stringify(nested(parts.slice(i), "open")) })).toThrow(
+      path,
+    );
   }
-  return undefined;
-};
-
-describe("devices.outsideSandbox and devices.network (approval-only profiles)", () => {
-  it("have no schema default: an unset source leaves the deployment setting in charge", () => {
-    const d = KernelConfigSchema.parse(base).devices;
-    expect(d.outsideSandbox).toBeUndefined();
-    expect(d.network).toEqual({});
-    expect(devices({}).network.default).toBeUndefined();
-    expect(devices({}).network.ceiling).toBeUndefined();
-    expect(() => devices({ devices: { outsideSandbox: "on" } })).toThrow(ConfigError);
-    expect(() => devices({ devices: { network: { ceiling: "public" } } })).toThrow(ConfigError);
+});
+it.each([
+  { mode: "none" },
+  { hosts: ["127.0.0.1"] },
+  { hosts: null },
+  { hosts: Array(4097).fill("a.example") },
+  null,
+])("validates a hidden lower network before merging", (network) => {
+  const env = { CAPYBARA_DEVICES__NETWORK__MODE: "open", CAPYBARA_DEVICES__NETWORK__HOSTS: "[]" };
+  expect(() => resolveConfig(net(network), env)).toThrow(ConfigError);
+  expect(() => resolveConfig(base, { CAPYBARA_DEVICES__NETWORK: JSON.stringify(network) })).toThrow(
+    ConfigError,
+  );
+});
+it("delegates both absent leaves and denies all public hosts including registry.npmjs.org", () => {
+  const svc = service();
+  expect(svc.get().devices.network).toEqual({});
+  expect(permissionConfigProjection(svc.get())).toEqual({
+    version: 4,
+    network: { mode: { kind: "deployment-setting" }, hosts: { kind: "deployment-setting" } },
   });
-
-  it("reads the keys from the file and the environment", () => {
-    expect(devices({ devices: { outsideSandbox: "off" } }).outsideSandbox).toBe("off");
-    expect(devices({}, { CAPYBARA_DEVICES__OUTSIDE_SANDBOX: "allowed" }).outsideSandbox).toBe(
-      "allowed",
-    );
-    expect(
-      devices({ devices: { network: { default: "allowlist", ceiling: "open" } } }).network,
-    ).toEqual({ default: "allowlist", ceiling: "open" });
-    expect(devices({}, { CAPYBARA_DEVICES__NETWORK__CEILING: "allowlist" }).network.ceiling).toBe(
-      "allowlist",
-    );
+  expect(view(svc)).toEqual({
+    mode: "allowlist",
+    hosts: [],
+    locked: { mode: false, hosts: false },
+    sources: { mode: "default", hosts: "default" },
   });
-
-  it("refuses a default above the ceiling of the same source", () => {
-    const e = thrown(() =>
-      devices({ devices: { network: { default: "open", ceiling: "allowlist" } } }),
-    );
-    expect(e).toBeInstanceOf(ConfigError);
-    expect(e?.message).toMatch(/devices\.network.*default.*ceiling/s);
-    // across sources the reader clamps the default to the ceiling
-    expect(
-      devices(
-        { devices: { network: { default: "open" } } },
-        { CAPYBARA_DEVICES__NETWORK__CEILING: "allowlist" },
-      ).network,
-    ).toEqual({ default: "open", ceiling: "allowlist" });
-    // the narrower default under a wider ceiling is fine
-    expect(
-      devices({ devices: { network: { default: "allowlist", ceiling: "open" } } }).network.default,
-    ).toBe("allowlist");
+  expect(
+    within(
+      { mode: "allowlist", hosts: ["registry.npmjs.org"] },
+      resolvePublicNetwork(view(svc), undefined),
+    ),
+  ).toBe(false);
+  expect(permissionConfigFingerprint(service({}, net({ hosts: [] })).get())).not.toBe(
+    permissionConfigFingerprint(svc.get()),
+  );
+});
+it("resolves and locks each leaf independently", () => {
+  const pg = { mode: "allowlist", hosts: ["a.example"] };
+  const env = { CAPYBARA_DEVICES__NETWORK__MODE: "open" };
+  expect(view(service(env, net({ mode: "allowlist" })), pg)).toEqual({
+    ...pg,
+    mode: "open",
+    sources: { mode: "env", hosts: "db" },
+    locked: { mode: true, hosts: false },
   });
-
-  it("a hot reload that only narrows is applied even when it leaves the default above the ceiling", async () => {
-    const svc = new KernelConfigService(
-      {
-        config: resolveConfig(
-          { ...base, devices: { network: { default: "open", ceiling: "open" } } },
-          {},
-        ),
-        env: {},
-      },
-      log,
-    );
-    await svc.apply(
-      { ...base, devices: { network: { default: "open", ceiling: "allowlist" } } },
-      async () => {},
-    );
-    expect(svc.get().devices.network).toEqual({ default: "open", ceiling: "allowlist" });
-    // an unrelated narrowing keeps the clamped pair as it is
-    await svc.apply(
-      {
-        ...base,
-        devices: { outsideSandbox: "off", network: { default: "open", ceiling: "allowlist" } },
-      },
-      async () => {},
-    );
-    expect(svc.get().devices.outsideSandbox).toBe("off");
-    // opening the default above the same source's ceiling is a widening: refused, kept as it was
-    const strict = new KernelConfigService(
-      {
-        config: resolveConfig(
-          { ...base, devices: { network: { default: "allowlist", ceiling: "allowlist" } } },
-          {},
-        ),
-        env: {},
-      },
-      log,
-    );
-    await strict.apply(
-      { ...base, devices: { network: { default: "open", ceiling: "allowlist" } } },
-      async () => {},
-    );
-    expect(strict.get().devices.network.default).toBe("allowlist");
-  });
-
-  it("labels the winning source of each key", () => {
-    const of = (raw: Record<string, unknown>, env: NodeJS.ProcessEnv, path: string) =>
-      new KernelConfigService(
-        { config: resolveConfig({ ...base, ...raw }, env), env },
-        log,
-      ).fieldSource(path);
-    expect(of({}, { CAPYBARA_DEVICES__OUTSIDE_SANDBOX: "off" }, "devices.outsideSandbox")).toBe(
-      "env",
-    );
-    expect(of({ devices: { outsideSandbox: "off" } }, {}, "devices.outsideSandbox")).toBe("file");
-    expect(
-      of(
-        { devices: { network: { ceiling: "allowlist" } } },
-        { CAPYBARA_CONFIG_SOURCE: "nacos" },
-        "devices.network.ceiling",
-      ),
-    ).toBe("nacos");
-    expect(of({}, {}, "devices.network.default")).toBeUndefined();
-  });
-
-  it("a hot change of any key goes through durable publication first", async () => {
-    const svc = new KernelConfigService({ config: resolveConfig(base, {}), env: {} }, log);
-    const published: [unknown, unknown][] = [];
-    const record = async (before: ReturnType<typeof svc.get>, next: ReturnType<typeof svc.get>) => {
-      published.push([before.devices, next.devices]);
-    };
-    await svc.apply({ ...base, devices: { outsideSandbox: "off" } }, record);
-    expect(svc.get().devices.outsideSandbox).toBe("off");
-    await svc.apply(
-      { ...base, devices: { outsideSandbox: "off", network: { ceiling: "allowlist" } } },
-      record,
-    );
-    expect(svc.get().devices.network.ceiling).toBe("allowlist");
-    await svc.apply(
-      {
-        ...base,
-        devices: { outsideSandbox: "off", network: { default: "allowlist", ceiling: "allowlist" } },
-      },
-      record,
-    );
-    expect(svc.get().devices.network.default).toBe("allowlist");
-    expect(published).toHaveLength(3);
-    // a failed publication keeps the current config
-    await svc.apply({ ...base, devices: { outsideSandbox: "allowed" } }, async () => {
-      throw new Error("lost");
+  for (const kind of ["file", "nacos"])
+    expect(view(service({ CAPYBARA_CONFIG_SOURCE: kind }, net({ hosts: [] })), pg)).toEqual({
+      ...pg,
+      hosts: [],
+      sources: { mode: "db", hosts: kind },
+      locked: { mode: false, hosts: true },
     });
-    expect(svc.get().devices.outsideSandbox).toBe("off");
-    // a Nacos push still naming an old key is refused whole: nothing is published or applied
-    await svc.apply({ ...base, devices: { fullAccess: "allowed" } }, async () => {
-      published.push(["unexpected", "publish"]);
+});
+it("denies corrupt stored policies without logging host values", () => {
+  const warn = vi.fn();
+  for (const value of [
+    null,
+    {},
+    { mode: "open" },
+    { mode: "open", hosts: ["private.local"] },
+    { mode: "open", hosts: [], extra: true },
+  ]) {
+    const network = parseStoredDevicesNetwork(value, { warn });
+    expect(resolveDeviceSandboxSettings({ sources: {} }, { network }).network).toMatchObject({
+      mode: "allowlist",
+      hosts: [],
     });
-    expect(published).toHaveLength(3);
-    expect(svc.get().devices.outsideSandbox).toBe("off");
-  });
+  }
+  expect(warn).toHaveBeenCalledTimes(5);
+  expect(JSON.stringify(warn.mock.calls)).not.toContain("private.local");
+});
+it("exposes only current settings even when retired org choices are present", () => {
+  const current = { allowedProfiles: ["request-approval"], deviceNetwork: { hosts: [] } };
+  expect(orgDeviceSandboxOf({ ...current, outsideSandbox: "off", projectReach: "paths" })).toEqual(
+    current,
+  );
+  const resolved = resolveDeviceSandboxSettings({ sources: {} }, { network: undefined });
+  expect(Object.keys(resolved).sort()).toEqual(["allowedProfiles", "network"]);
 });
 
+it("distinguishes org delegation from an invalid or empty restriction", () => {
+  for (const raw of [{}, { deviceNetwork: null }])
+    expect(orgDeviceSandboxOf(raw).deviceNetwork).toBeUndefined();
+  const hosts = Array.from({ length: 200 }, (_, i) => `${i}.example`);
+  expect(DeviceNetworkSettingSchema.parse({ hosts }).hosts).toHaveLength(200);
+  for (const deviceNetwork of [
+    {},
+    { extraHosts: [] },
+    { hosts: ["a.example", "a.example"] },
+    { hosts: ["localhost"] },
+    { hosts: [...hosts, "a.example"] },
+  ]) {
+    expect(DeviceNetworkSettingSchema.safeParse(deviceNetwork).success).toBe(false);
+    expect(orgDeviceSandboxOf({ deviceNetwork }).deviceNetwork).toEqual({ hosts: [] });
+  }
+});
+it.each([
+  { network: { mode: "open" } },
+  { network: { hosts: [] } },
+  { allowedProfiles: ["request-approval"] },
+])("publishes each leaf and its removal before local exposure", async (devices) => {
+  const svc = service();
+  const seen: unknown[] = [];
+  const publish = async () => {
+    seen.push(svc.get().devices);
+  };
+  const initial = svc.get().devices;
+  await svc.apply({ ...base, devices }, publish);
+  const applied = svc.get().devices;
+  expect(applied).toMatchObject(devices);
+  await svc.apply(base, publish);
+  expect(seen).toEqual([initial, applied]);
+  expect(svc.get().devices).toEqual(initial);
+});
+it("applies identical winners from a new source and keeps both winners on mixed failure", async () => {
+  const env: NodeJS.ProcessEnv = {
+    CAPYBARA_CONFIG_SOURCE: "nacos",
+    CAPYBARA_DEVICES__NETWORK__MODE: "open",
+  };
+  const svc = service(env);
+  delete env.CAPYBARA_DEVICES__NETWORK__MODE;
+  expect(view(svc).sources.mode).toBe("env");
+  await svc.apply(net({ mode: "open" }), async () => {});
+  expect(view(svc).sources.mode).toBe("nacos");
+  const prior = svc.get();
+  env.CAPYBARA_DEVICES__NETWORK__MODE = "allowlist";
+  const publish = vi.fn(async () => {
+    throw Error("lost");
+  });
+  await svc.apply({ ...base, log: { level: "debug" } }, publish);
+  expect(publish).toHaveBeenCalledTimes(1);
+  expect(svc.get()).toBe(prior);
+  expect(view(svc).sources.mode).toBe("nacos");
+  await svc.apply(
+    { ...base, log: { level: "debug" }, devices: { outsideSandbox: "off" } },
+    publish,
+  );
+  expect(publish).toHaveBeenCalledTimes(1);
+  expect(svc.get()).toBe(prior);
+});
 describe("devices.defaultProvider", () => {
   it("has no schema default; env wins over the file; empty reads as none", () => {
     expect(KernelConfigSchema.parse(base).devices.defaultProvider).toBeUndefined();
@@ -176,4 +218,77 @@ describe("devices.defaultProvider", () => {
     expect(devices({ devices: { defaultProvider: "" } }).defaultProvider).toBe("");
     expect(() => devices({ devices: { defaultProvider: "Not A Name" } })).toThrow(ConfigError);
   });
+});
+
+it("uses only the canonical winning host list for projection and source changes", async () => {
+  const env: NodeJS.ProcessEnv = {
+    CAPYBARA_DEVICES: JSON.stringify({
+      network: { hosts: ["z.example", "a.example", "a.example"] },
+    }),
+  };
+  const svc = service(env, net({ hosts: ["other.example"] }));
+  const before = permissionConfigFingerprint(svc.get());
+  expect(view(svc)).toMatchObject({ hosts: ["a.example", "z.example"], sources: { hosts: "env" } });
+  delete env.CAPYBARA_DEVICES;
+  const publish = vi.fn(async () => {});
+  await svc.apply(net({ hosts: ["a.example", "z.example"] }), publish);
+  expect(view(svc).sources.hosts).toBe("file");
+  expect(permissionConfigFingerprint(svc.get())).toBe(before);
+  expect(publish).not.toHaveBeenCalled();
+});
+it("refuses an entire mixed permission reload without publication", async () => {
+  const svc = service();
+  const before = svc.get();
+  const next = {
+    ...base,
+    log: { level: "debug" },
+    devices: {
+      network: { mode: "open", hosts: ["a.example"] },
+      allowedProfiles: ["request-approval"],
+    },
+  };
+  await svc.apply(next);
+  expect(svc.get()).toBe(before);
+  const seen: unknown[] = [];
+  await svc.apply(next, async (old, candidate) => {
+    seen.push([svc.get(), old, candidate]);
+  });
+  expect(seen).toEqual([[before, before, svc.get()]]);
+  expect(svc.get()).toMatchObject(next);
+});
+it("fails closed on malformed org settings and corrupt PG even with a configured open mode", () => {
+  for (const raw of [null, [], 42])
+    expect(orgDeviceSandboxOf(raw).deviceNetwork).toEqual({ hosts: [] });
+  expect(view(service({}, net({ mode: "open" })), { mode: "open", hosts: null })).toMatchObject({
+    mode: "allowlist",
+    hosts: [],
+  });
+});
+
+it("serializes competing reloads and keeps the first committed fields if the next CAS fails", async () => {
+  const svc = service();
+  const changed = vi.fn();
+  svc.onChange(changed);
+  let release!: () => void;
+  const blocked = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const seen: unknown[] = [];
+  const first = svc.apply({ ...net({ mode: "open" }), log: { level: "debug" } }, async (before) => {
+    seen.push(before.devices.network.mode);
+    await blocked;
+  });
+  const second = svc.apply({ ...base, log: { level: "warn" } }, async (before) => {
+    seen.push(before.devices.network.mode);
+    throw new Error("lost CAS");
+  });
+  await Promise.resolve();
+  expect(changed).not.toHaveBeenCalled();
+  expect(svc.fieldSource("devices.network.mode")).toBeUndefined();
+  release();
+  await Promise.all([first, second]);
+  expect(seen).toEqual([undefined, "open"]);
+  expect(changed).toHaveBeenCalledTimes(1);
+  expect(svc.get().log.level).toBe("debug");
+  expect(svc.fieldSource("devices.network.mode")).toBe("file");
 });

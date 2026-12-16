@@ -7,6 +7,7 @@ import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { DevicesService } from "../../src/devices/devices.service.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
+import { PermissionFacts } from "../../src/sandbox/permission-facts.js";
 import { DeviceProviders } from "../../src/sandbox/providers.js";
 import { SandboxService } from "../../src/sandbox/sandbox.service.js";
 import { legacyDbFor } from "../helpers/conversations.js";
@@ -22,8 +23,8 @@ import {
 } from "../helpers/runs.js";
 
 /**
- * The mode and network the model is told (`DevicesService.modeLevel`, auto mode spec §4.2): an
- * operation-boundary device's mode cut to the org's switch, the device's own network choice, and a
+ * The mode and network the model is told (`DevicesService.modeLevel`, auto mode spec §4.2): a
+ * local device's own mode, the network policy of an ownerless instance, and a
  * cloud device whose new limits wait for a file reset.
  */
 
@@ -48,7 +49,7 @@ beforeAll(async () => {
       { pg: pgc.url, redis: rd.url },
       {
         roles: ["api", "worker"],
-        sandbox: { limits: { egress: "allowlist", allowHosts: ["*.example.com"] } },
+        devices: { network: { mode: "allowlist", hosts: ["*.example.com"] } },
       },
     ),
   );
@@ -61,7 +62,7 @@ beforeAll(async () => {
 
 afterEach(async () => {
   vi.restoreAllMocks();
-  await sql`UPDATE capybara.orgs SET settings = settings - 'outsideSandbox' - 'deviceNetwork' WHERE id = ${orgId}`.execute(
+  await sql`UPDATE capybara.orgs SET settings = settings - 'deviceNetwork' WHERE id = ${orgId}`.execute(
     raw,
   );
 });
@@ -115,10 +116,38 @@ async function localDevice(): Promise<string> {
   return deviceId;
 }
 
+async function cloudDevice(): Promise<string> {
+  k.app.get(DeviceProviders).register({
+    plugin: "@mode-cloud",
+    version: "0.0.0",
+    impl: {
+      declarations: {
+        owner: false,
+        outsideSandbox: false,
+        privateHosts: false,
+        egressAllowlist: true,
+        hostServices: false,
+      },
+    } as DeviceProvider,
+  });
+  const id = randomUUID();
+  await db
+    .insertInto("devices")
+    .values({
+      id,
+      org_id: orgId,
+      owner_kind: "personal",
+      owner_account_id: ownerId,
+      name: `Cloud ${id.slice(0, 6)}`,
+      provider: "@mode-cloud",
+    })
+    .execute();
+  return id;
+}
+
 describe("DevicesService.modeLevel", () => {
   it("a device whose provider runs operations on its machine carries its tier, network and local", async () => {
     const deviceId = await localDevice();
-    // the owner's network is open (a new install's default): the sandbox network is open
     expect(await modeLevel(deviceId)).toEqual({
       mode: "auto",
       allowedMode: "auto",
@@ -127,85 +156,83 @@ describe("DevicesService.modeLevel", () => {
     });
   });
 
-  it("an owner device ignores a stored cloud allowlist", async () => {
-    const deviceId = await localDevice();
-    await sql`UPDATE capybara.devices SET network_mode = 'allowlist',
-      network_hosts = ${JSON.stringify(["api.example.com"])}::jsonb WHERE id = ${deviceId}`.execute(
+  it.each([["api.example.com"], []].map((hosts) => ({ hosts })))(
+    "only the cloud device follows the organization restriction $hosts",
+    async ({ hosts }) => {
+      const deviceId = await localDevice();
+      await sql`UPDATE capybara.orgs SET settings = settings || ${JSON.stringify({
+        deviceNetwork: { hosts },
+      })}::jsonb WHERE id = ${orgId}`.execute(raw);
+      expect(await modeLevel(deviceId)).toEqual({
+        mode: "auto",
+        allowedMode: "auto",
+        network: { kind: "open-public", hosts: [] },
+        local: true,
+      });
+      expect(await modeLevel(await cloudDevice())).toEqual({
+        mode: "sandbox",
+        allowedMode: "sandbox",
+        network: { kind: "allowlist", hosts },
+        local: false,
+      });
+    },
+  );
+
+  it("restores the platform ceiling when the organization stops overriding an empty list", async () => {
+    const id = await cloudDevice();
+    await sql`UPDATE capybara.orgs SET settings = settings || '{"deviceNetwork":{"hosts":[]}}'::jsonb WHERE id = ${orgId}`.execute(
       raw,
     );
-    // Cloud allowlist settings do not apply to an owner device.
-    expect((await modeLevel(deviceId))?.network).toEqual({
-      kind: "open-public",
-      hosts: [],
-    });
+    expect((await modeLevel(id))?.network).toEqual({ kind: "allowlist", hosts: [] });
+    await sql`UPDATE capybara.orgs SET settings = settings - 'deviceNetwork' WHERE id = ${orgId}`.execute(
+      raw,
+    );
+    expect((await modeLevel(id))?.network).toEqual({ kind: "allowlist", hosts: ["*.example.com"] });
   });
 
-  it("an owner device ignores a closed cloud network setting", async () => {
+  it("a local sandbox choice narrows the reported mode without changing the provider capability", async () => {
     const deviceId = await localDevice();
-    await sql`UPDATE capybara.devices SET network_mode = 'none', network_hosts = '[]'::jsonb
-      WHERE id = ${deviceId}`.execute(raw);
-    expect((await modeLevel(deviceId))?.network).toEqual({
-      kind: "open-public",
-      hosts: [],
-    });
+    await db.updateTable("devices").set({ mode: "sandbox" }).where("id", "=", deviceId).execute();
+    const policy = await withOrgScope(orgId, () =>
+      k.app.get(SandboxService).devicePolicy({ orgId, deviceId }),
+    );
+    expect(policy).toMatchObject({ mode: "sandbox", allowedMode: "auto" });
+    expect(await modeLevel(deviceId)).toMatchObject({ ...policy, local: true });
   });
 
-  it("a provider allowing work outside the sandbox is cut where auto mode is not allowed (one derivation)", async () => {
+  it("a provider capability alone does not enable loopback without server consent", async () => {
     const deviceId = await localDevice();
-    await sql`UPDATE capybara.orgs SET settings = ${JSON.stringify({ outsideSandbox: "off" })}::jsonb
-      WHERE id = ${orgId}`.execute(raw);
-    expect(
-      await withOrgScope(orgId, () => k.app.get(SandboxService).devicePolicy({ orgId, deviceId })),
-    ).toMatchObject({
-      mode: "sandbox",
-      allowedMode: "sandbox",
-    });
-    expect((await modeLevel(deviceId))?.mode).toBe("sandbox");
-  });
-
-  it("the org turning auto mode off cuts a device that reports auto to sandbox", async () => {
-    const deviceId = await localDevice();
-    await sql`UPDATE capybara.orgs SET settings = ${JSON.stringify({ outsideSandbox: "off" })}::jsonb
-      WHERE id = ${orgId}`.execute(raw);
-    expect(await modeLevel(deviceId)).toMatchObject({
-      mode: "sandbox",
-      allowedMode: "sandbox",
-      local: true,
+    const box = await withOrgScope(orgId, () =>
+      k.app.get(PermissionFacts).deviceSandbox(orgId, deviceId),
+    );
+    expect(box).toMatchObject({
+      boundary: "operation",
+      outsideSandbox: true,
+      loopbackPorts: false,
     });
   });
 
   it("a cloud device waiting for a file reset reports the mode and network its instance still has", async () => {
-    const id = randomUUID();
-    await db
-      .insertInto("devices")
-      .values({
-        id,
-        org_id: orgId,
-        owner_kind: "personal",
-        owner_account_id: ownerId,
-        name: `Cloud ${id.slice(0, 6)}`,
-        provider: "device-fake",
-      })
-      .execute();
+    const id = await cloudDevice();
     expect(await modeLevel(id)).toMatchObject({
-      mode: "auto",
+      mode: "sandbox",
       local: false,
-      network: { kind: "open-public" },
+      network: { kind: "allowlist", hosts: ["*.example.com"] },
     });
     vi.spyOn(k.app.get(SandboxService), "limitsState").mockResolvedValue({
-      applied: { mode: "sandbox", network: { kind: "allowlist", hosts: ["a.com"] } },
-      effective: { mode: "auto", network: { kind: "open-public", hosts: [] } },
+      applied: { mode: "sandbox", network: { kind: "allowlist", hosts: ["a.example.com"] } },
+      effective: { mode: "sandbox", network: { kind: "allowlist", hosts: ["*.example.com"] } },
       pendingNextUse: false,
       pendingFilesReset: true,
     });
     expect(await modeLevel(id)).toMatchObject({
       mode: "sandbox",
-      network: { kind: "allowlist", hosts: ["a.com"] },
+      network: { kind: "allowlist", hosts: ["a.example.com"] },
     });
     // an unrecorded instance may be wider than the effective limits: the widest is reported
     vi.spyOn(k.app.get(SandboxService), "limitsState").mockResolvedValue({
       applied: null,
-      effective: { mode: "sandbox", network: { kind: "allowlist", hosts: ["a.com"] } },
+      effective: { mode: "sandbox", network: { kind: "allowlist", hosts: ["a.example.com"] } },
       pendingNextUse: false,
       pendingFilesReset: true,
     });

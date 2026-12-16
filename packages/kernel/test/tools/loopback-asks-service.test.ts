@@ -98,6 +98,7 @@ beforeAll(async () => {
       { pg: pgc.url, redis: rd.url },
       {
         roles: ["api", "worker"],
+        devices: { network: { mode: "allowlist", hosts: ["cdn.example.org"] } },
         extensions: [
           MODEL_FAKE,
           fileURLToPath(new URL("../fixtures/plugins/model-script/index.ts", import.meta.url)),
@@ -114,13 +115,10 @@ beforeAll(async () => {
   registerLoopbackProvider(k.app.get(DeviceProviders), sandboxRoot);
   orgId = await createOrgWithProviders(k, owner);
   await enableExtensions(raw, orgId, "fake-device-access");
-  // the org's effective hosts take cdn.example.org (the device's own list holds only a.dev)
-  const res = await owner({
-    method: "PATCH",
-    url: `/api/v1/orgs/${orgId}/settings`,
-    payload: { deviceNetwork: { extraHosts: ["cdn.example.org"] } },
-  });
-  expect(res.statusCode, res.body).toBe(200);
+  // A public name on the organization list must not become a Browser port grant.
+  await sql`UPDATE capybara.orgs
+    SET settings = settings || '{"deviceNetwork":{"hosts":["cdn.example.org"]}}'::jsonb
+    WHERE id = ${orgId}`.execute(raw);
 });
 
 afterAll(async () => {
@@ -1010,7 +1008,7 @@ describe("loopback port asks", () => {
     const [r, ...rest] = await results();
     expect(rest).toEqual([]);
     expect(r?.content).toContain("cdn.example.org was blocked");
-    expect(r?.content).toContain("it keeps no network list");
+    expect(r?.content).toContain("cdn.example.org needs no public network grant on this device");
     expect(invocations()).toEqual([2]);
   });
 
@@ -1188,7 +1186,7 @@ describe("loopback port asks", () => {
     expect(rest).toEqual([]);
     expect(r?.content).toContain(loopbackDeniedNote(3999));
     expect(r?.content).toContain("blocked.org was blocked by this device's network policy");
-    expect(r?.content).toContain("it keeps no network list");
+    expect(r?.content).toContain("cdn.example.org needs no public network grant on this device");
     expect(r?.content).toContain("cdn.example.org was blocked by this device's network policy");
     const blockedEvents = (await eventsOf(db, s.conversationId)).filter(
       (e) => e.type === "network_blocked",

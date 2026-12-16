@@ -71,14 +71,14 @@ import {
   platformBudgetKeys,
   readBudgets,
 } from "../../../../lib/model-budgets";
+import { allowHostProblem } from "../../../../lib/network-hosts";
 import {
   type DeviceNetworkMode,
   type DevicesNetworkView,
-  type DevicesOutsideSandboxView,
-  narrowerNetwork,
+  parseHostList,
   lockedSource as startupLocked,
 } from "../../../../lib/org-settings";
-import type { DeviceProjectReach, PermissionProfile } from "../../../../lib/permissions";
+import type { PermissionProfile } from "../../../../lib/permissions";
 import { useProductName } from "../../../../lib/product-name";
 import {
   adminExtensionsQuery,
@@ -115,8 +115,7 @@ import NotFound from "../../not-found";
  * code: the client code kill switch and the plugins whose client code alone is stopped (client
  * extensions
  * spec §10.2); a save that changes it marks every cached client set stale. The device sandbox:
- * running outside the sandbox (`devicesOutsideSandbox`) and the device network's default and
- * ceiling (`devicesNetwork`), each read with where it comes from; a value set in the startup config
+ * the network mode and host list each show their source. A startup setting
  * is shown read-only with its source. Per-org limits live on the orgs page; an org's own settings
  * stay under `/settings/*`. The ActionRow shows once something changed and saves only those.
  * From the query cache (the layout prefetched it on a first load); a save writes the answered
@@ -204,12 +203,6 @@ function AdminSettingsRead() {
         {section("customConnectors", "customConnectors", RADIOS)}
         {section("customSkills", "customSkills", RADIOS)}
         <FormSection
-          id="outside-sandbox"
-          title={t("outsideSandbox.title")}
-          description={t("outsideSandbox.description")}
-          loading={{ fields: [{ control: "radio-cards", options: 2 }, { control: "text" }] }}
-        />
-        <FormSection
           id="allowed-profiles"
           title={t("allowedProfiles.title")}
           description={t("allowedProfiles.description")}
@@ -223,19 +216,14 @@ function AdminSettingsRead() {
           }}
         />
         <FormSection
-          id="project-reach"
-          title={t("projectReach.title")}
-          description={t("projectReach.description")}
-          loading={{ fields: [{ control: "radio-cards", options: 3 }, { control: "text" }] }}
-        />
-        <FormSection
           id="device-network"
           title={t("deviceNetwork.title")}
           description={t("deviceNetwork.description")}
           loading={{
             fields: [
               { control: "radio-cards", options: 2 },
-              { control: "radio-cards", options: 2 },
+              { control: "text" },
+              { control: "textarea", rows: 6, help: true },
               { control: "text" },
             ],
           }}
@@ -317,17 +305,15 @@ function AdminSettings({
   const update = useAppMutation({
     fn: async (patch: DeploymentSettingsPatch) => {
       const r = await updateDeploymentSettings(patch);
+      const queryKey = deploymentSettingsQuery().queryKey;
+      await qc.cancelQueries({ queryKey, exact: true });
+      qc.setQueryData(queryKey, r);
       // the platform default: every org's resolved theme falls back to it
       if (patch.uiTheme !== undefined) await invalidatePlatformTheme(qc);
       // the kill switch: open pages drop (or pick up) client code at their next shell read
       if (patch.clientExtensions !== undefined) await invalidateClientSets(qc);
       // the platform's device sandbox settings bound every org's and device's sandbox
-      if (
-        patch.devicesOutsideSandbox !== undefined ||
-        patch.devicesNetwork !== undefined ||
-        patch.devicesAllowedProfiles !== undefined ||
-        patch.devicesProjectReach !== undefined
-      )
+      if (patch.devicesNetwork !== undefined || patch.devicesAllowedProfiles !== undefined)
         await invalidateDeviceModes(qc);
       // Organizations and their member budgets inherit the platform's policy and pricing currency.
       if (
@@ -343,7 +329,6 @@ function AdminSettings({
       return r;
     },
     invalidates: (patch) => settingsChangeKeys(patch),
-    onSuccess: (r) => qc.setQueryData(deploymentSettingsQuery().queryKey, r),
   });
   const [draft, setDraft] = useState<Partial<Simple>>({});
   const [retentionDraft, setRetentionDraft] = useState<RetentionDraft<keyof PlatformRetention>>({});
@@ -354,12 +339,8 @@ function AdminSettings({
   const [themeDraft, setThemeDraft] = useState<string | null | undefined>(undefined);
   const [clientDraft, setClientDraft] = useState<ClientExtensionsSetting | undefined>(undefined);
   const [attributionDraft, setAttributionDraft] = useState<AttributionDraft>({});
-  const [outsideDraft, setOutsideDraft] = useState<"allowed" | "off" | undefined>(undefined);
-  const [networkDraft, setNetworkDraft] = useState<
-    Partial<Record<NetworkField, DeviceNetworkMode>>
-  >({});
+  const [networkDraft, setNetworkDraft] = useState<NetworkDraft>({});
   const [profilesDraft, setProfilesDraft] = useState<PermissionProfile[]>();
-  const [reachDraft, setReachDraft] = useState<DeviceProjectReach>();
   const [compactionDraft, setCompactionDraft] = useState<CompactionSettingsPatch>({});
   const [promptCacheDraft, setPromptCacheDraft] = useState<boolean | undefined>(undefined);
   const [suggestionsDraft, setSuggestionsDraft] = useState<"on" | "off" | undefined>(undefined);
@@ -406,15 +387,6 @@ function AdminSettings({
   const attribution =
     saved.attribution === undefined ? null : attributionOf(saved.attribution, attributionDraft);
   if (attribution !== null && attribution.patch !== null) patch.attribution = attribution.patch;
-  const outside = saved.devicesOutsideSandbox;
-  if (
-    outside !== undefined &&
-    !startupLocked(outside.source) &&
-    outsideDraft !== undefined &&
-    outsideDraft !== outside.permission
-  ) {
-    patch.devicesOutsideSandbox = { permission: outsideDraft };
-  }
   const network =
     saved.devicesNetwork === undefined ? null : networkOf(saved.devicesNetwork, networkDraft);
   if (network !== null && network.patch !== null) patch.devicesNetwork = network.patch;
@@ -427,14 +399,6 @@ function AdminSettings({
     PERMISSION_PROFILES.some((p) => profilesDraft.includes(p) !== allowed.value.includes(p))
   )
     patch.devicesAllowedProfiles = { value: profilesDraft };
-  const reach = saved.devicesProjectReach;
-  if (
-    reach !== undefined &&
-    !startupLocked(reach.source.ceiling) &&
-    reachDraft !== undefined &&
-    reachDraft !== reach.ceiling
-  )
-    patch.devicesProjectReach = { ceiling: reachDraft };
   const savedCompaction = saved.compaction ?? COMPACTION_DEFAULTS;
   const compaction: CompactionSettings = { ...savedCompaction, ...compactionDraft };
   const compactionPatch = compactionChange(savedCompaction, compaction);
@@ -452,8 +416,15 @@ function AdminSettings({
   const retention = readRetentionDraft(PLATFORM_RETENTION_FIELDS, saved.retention, retentionDraft);
   if (Object.keys(retention.patch).length > 0) patch.retention = retention.patch;
   const unsaved =
-    Object.keys(patch).length + (retention.errors > 0 && patch.retention === undefined ? 1 : 0);
-  const errors = Number(!currencyValid) + Number(!budget.valid) + sharing.errors + retention.errors;
+    Object.keys(patch).length +
+    Number(network?.invalid === true && !patch.devicesNetwork) +
+    (retention.errors > 0 && patch.retention === undefined ? 1 : 0);
+  const errors =
+    Number(!currencyValid) +
+    Number(!budget.valid) +
+    sharing.errors +
+    retention.errors +
+    Number(network?.invalid ?? false);
 
   async function save(attempt: DeploymentSettingsPatch) {
     setPending(true);
@@ -466,10 +437,9 @@ function AdminSettings({
       setBudgetDraft({});
       setClientDraft(undefined);
       setAttributionDraft({});
-      setOutsideDraft(undefined);
+
       setNetworkDraft({});
       setProfilesDraft(undefined);
-      setReachDraft(undefined);
       setCompactionDraft({});
       setPromptCacheDraft(undefined);
       setSuggestionsDraft(undefined);
@@ -523,10 +493,9 @@ function AdminSettings({
             setRetentionDraft({});
             setClientDraft(undefined);
             setAttributionDraft({});
-            setOutsideDraft(undefined);
+
             setNetworkDraft({});
             setProfilesDraft(undefined);
-            setReachDraft(undefined);
             setCompactionDraft({});
             setPromptCacheDraft(undefined);
             setSuggestionsDraft(undefined);
@@ -623,13 +592,6 @@ function AdminSettings({
       />
       {policy("customConnectors")}
       {policy("customSkills")}
-      {saved.devicesOutsideSandbox !== undefined && (
-        <OutsideSandboxSection
-          value={saved.devicesOutsideSandbox}
-          draft={outsideDraft}
-          onChange={setOutsideDraft}
-        />
-      )}
       {allowed !== undefined && profiles !== undefined && (
         <AllowedProfilesSection
           value={profiles}
@@ -637,18 +599,12 @@ function AdminSettings({
           onChange={setProfilesDraft}
         />
       )}
-      {reach !== undefined && (
-        <ProjectReachSection
-          value={reachDraft ?? reach.ceiling}
-          source={reach.source.ceiling}
-          onChange={setReachDraft}
-        />
-      )}
       {saved.devicesNetwork !== undefined && network !== null && (
         <DeviceNetworkSection
+          pending={pending}
           saved={saved.devicesNetwork}
-          value={network.value}
-          onChange={(field, mode) => setNetworkDraft((d) => ({ ...d, [field]: mode }))}
+          value={network}
+          onChange={(edit) => setNetworkDraft((d) => ({ ...d, ...edit }))}
         />
       )}
       {saved.attribution !== undefined && attribution !== null && (
@@ -946,29 +902,24 @@ function ClientCodeSection({
   );
 }
 
-/** The two fields of the platform's device network. */
-type NetworkField = "default" | "ceiling";
+type NetworkDraft = { mode?: DeviceNetworkMode; text?: string };
 
-/**
- * The device network the section shows (the draft over the saved values, a locked field always
- * its startup-config value, the default never above the ceiling) and the patch: the changed fields
- * only, never a locked one.
- */
-function networkOf(
-  saved: DevicesNetworkView,
-  draft: Partial<Record<NetworkField, DeviceNetworkMode>>,
-): {
-  value: Record<NetworkField, DeviceNetworkMode>;
-  patch: Partial<Record<NetworkField, DeviceNetworkMode>> | null;
-} {
-  const shown = (f: NetworkField) =>
-    startupLocked(saved.sources[f]) ? saved[f] : (draft[f] ?? saved[f]);
-  const ceiling = shown("ceiling");
-  const value = { ceiling, default: narrowerNetwork(shown("default"), ceiling) };
-  const patch: Partial<Record<NetworkField, DeviceNetworkMode>> = {};
-  for (const f of ["default", "ceiling"] as const)
-    if (value[f] !== saved[f] && !startupLocked(saved.sources[f])) patch[f] = value[f];
-  return { value, patch: Object.keys(patch).length > 0 ? patch : null };
+function networkOf(saved: DevicesNetworkView, draft: NetworkDraft) {
+  const mode = saved.locked.mode ? saved.mode : (draft.mode ?? saved.mode);
+  const text = saved.locked.hosts ? saved.hosts.join("\n") : (draft.text ?? saved.hosts.join("\n"));
+  const hosts = parseHostList(text).sort();
+  const changed =
+    !saved.locked.hosts &&
+    draft.text !== undefined &&
+    (hosts.length !== saved.hosts.length || hosts.some((h, i) => h !== saved.hosts[i]));
+  const invalid =
+    changed &&
+    (hosts.length > 4096 || hosts.some((h) => allowHostProblem(h, { wildcard: true }) !== null));
+  const patch = {
+    ...(mode !== saved.mode && { mode }),
+    ...(changed && !invalid && { hosts }),
+  };
+  return { mode, text, invalid, patch: Object.keys(patch).length ? patch : null };
 }
 
 /** The startup config's source of a field (read-only here), or null when it can be changed. */
@@ -1003,51 +954,6 @@ function attributionOf(
   return { value, patch: Object.keys(patch).length > 0 ? patch : null };
 }
 
-/**
- * Running outside the sandbox (`devicesOutsideSandbox`): one control, allowed or off, with where the
- * value comes from. A value set in the startup config is disabled with its source. Off keeps every
- * call inside the sandbox. The kernel refuses allowing it through an API token or the Platform
- * tool, which may only turn it off; a signed-in super admin here may set it either way. Saved with
- * the page's ActionRow.
- */
-function OutsideSandboxSection({
-  value,
-  draft,
-  onChange,
-}: {
-  value: DevicesOutsideSandboxView;
-  draft: "allowed" | "off" | undefined;
-  onChange(permission: "allowed" | "off"): void;
-}) {
-  const t = useTranslations("admin.settings.outsideSandbox");
-  const tf = useTranslations("configForm");
-  const locked = startupLocked(value.source);
-  const mode = draft ?? value.permission;
-  return (
-    <FormSection id="outside-sandbox" title={t("title")} description={t("description")}>
-      <Stack gap={8}>
-        <RadioGroup
-          label={t("label")}
-          variant="card"
-          value={mode}
-          disabled={locked}
-          onChange={(v) => onChange(v as "allowed" | "off")}
-          options={(["allowed", "off"] as const).map((v) => ({
-            value: v,
-            label: t(v),
-            description: t(`${v}Hint`),
-          }))}
-        />
-        <Text variant="small" tone="muted">
-          {locked
-            ? `${tf("readonly", { source: value.source })} · devices.outsideSandbox`
-            : t("source", { source: t(`sources.${value.source}`) })}
-        </Text>
-      </Stack>
-    </FormSection>
-  );
-}
-
 function AllowedProfilesSection({
   value,
   source,
@@ -1060,7 +966,7 @@ function AllowedProfilesSection({
   const t = useTranslations("admin.settings.allowedProfiles");
   const tp = useTranslations("chat.permission.profile");
   const tf = useTranslations("configForm");
-  const fallback = useTranslations("admin.settings.outsideSandbox");
+  const fallback = useTranslations("admin.settings.deviceNetwork");
   const locked = startupLocked(source);
   return (
     <FormSection id="allowed-profiles" title={t("title")} description={t("description")}>
@@ -1088,102 +994,57 @@ function AllowedProfilesSection({
   );
 }
 
-function ProjectReachSection({
-  value,
-  source,
-  onChange,
-}: {
-  value: DeviceProjectReach;
-  source: NonNullable<DeploymentSettings["devicesProjectReach"]>["source"]["ceiling"];
-  onChange(value: DeviceProjectReach): void;
-}) {
-  const t = useTranslations("admin.settings.projectReach");
-  const tr = useTranslations("orgSecurity");
-  const tf = useTranslations("configForm");
-  const fallback = useTranslations("admin.settings.outsideSandbox");
-  const locked = startupLocked(source);
-  return (
-    <FormSection id="project-reach" title={t("title")} description={t("description")}>
-      <Stack gap={8}>
-        <RadioGroup
-          label={t("title")}
-          variant="card"
-          value={value}
-          disabled={locked}
-          onChange={(next) => onChange(next as DeviceProjectReach)}
-          options={(["machine", "paths", "workspace"] as const).map((reach) => ({
-            value: reach,
-            label: tr(reach),
-          }))}
-        />
-        <Text variant="small" tone="muted">
-          {locked
-            ? `${tf("readonly", { source })} · devices.projectReach.ceiling`
-            : fallback("source", { source: fallback(`sources.${source}`) })}
-        </Text>
-      </Stack>
-    </FormSection>
-  );
-}
-
-/**
- * The device network (`devicesNetwork`): the ceiling and the default, each open internet or the
- * allowlist, each with where it comes from (a startup-config field is disabled with its source).
- * The default never goes above the ceiling: narrowing the ceiling to the allowlist takes the
- * default with it. An API token or the Platform tool may only narrow (a kernel rule). Saved with
- * the page's ActionRow.
- */
 function DeviceNetworkSection({
+  pending,
   saved,
   value,
   onChange,
 }: {
+  pending: boolean;
   saved: DevicesNetworkView;
-  value: Record<NetworkField, DeviceNetworkMode>;
-  onChange(field: NetworkField, mode: DeviceNetworkMode): void;
+  value: ReturnType<typeof networkOf>;
+  onChange(edit: NetworkDraft): void;
 }) {
   const t = useTranslations("admin.settings.deviceNetwork");
-  const tf = useTranslations("configForm");
-  const group = (field: NetworkField) => {
-    const source = saved.sources[field];
-    const locked = startupLocked(source);
-    return (
-      <Field label={t(field)}>
-        <RadioGroup
-          label={t(field)}
-          variant="card"
-          value={value[field]}
-          disabled={locked}
-          onChange={(v) => onChange(field, v as DeviceNetworkMode)}
-          options={(["open", "allowlist"] as const).map((v) => {
-            const closed = field === "default" && v === "open" && value.ceiling === "allowlist";
-            return {
-              value: v,
-              label: t(v),
-              description: closed ? t("ceilingAllowlist") : t(`${v}Hint`),
-              ...(closed ? { disabled: true } : {}),
-            };
-          })}
-        />
-      </Field>
-    );
-  };
-  const sourceLine = (field: NetworkField) => {
-    const source = saved.sources[field];
-    return startupLocked(source)
-      ? `${t("sourceOf", { field: t(field), source: tf("readonly", { source }) })} · devices.network.${field}`
-      : t("sourceOf", { field: t(field), source: t(`sources.${source}`) });
+  const source = (key: "mode" | "hosts") => {
+    const label = t("sourceOf", { field: t(key), source: t(`sources.${saved.sources[key]}`) });
+    return saved.locked[key] ? `${label} · devices.network.${key}` : label;
   };
   return (
     <FormSection id="device-network" title={t("title")} description={t("description")}>
       <Stack gap={8}>
-        {group("ceiling")}
-        {group("default")}
+        <Field label={t("mode")}>
+          <RadioGroup
+            label={t("mode")}
+            variant="card"
+            disabled={pending || saved.locked.mode}
+            value={value.mode}
+            onChange={(mode) => onChange({ mode: mode as DeviceNetworkMode })}
+            options={(["open", "allowlist"] as const).map((mode) => ({
+              value: mode,
+              label: t(mode),
+              description: t(`${mode}Hint`),
+            }))}
+          />
+        </Field>
         <Text variant="small" tone="muted">
-          {sourceLine("ceiling")}
+          {source("mode")}
         </Text>
+        <Field
+          label={t("hosts")}
+          help={t("hostsHint")}
+          {...(value.invalid && { error: t("invalid") })}
+        >
+          <Textarea
+            code
+            rows={6}
+            disabled={pending || saved.locked.hosts}
+            value={value.text}
+            onChange={(e) => onChange({ text: e.target.value })}
+          />
+        </Field>
         <Text variant="small" tone="muted">
-          {sourceLine("default")}
+          {source("hosts")}
         </Text>
       </Stack>
     </FormSection>

@@ -75,43 +75,19 @@ function askedOf(detail: unknown): string[] {
   });
 }
 
-/**
- * Network hosts the kernel allows a run beyond a device's local policy (network ask-to-allow spec
- * §6.3): the hosts of the run tree's approved `network` asks with scope `once` (「这次允许」), read
- * from PG for every exec, so a grant decided on one replica reaches a command on any other. A run
- * tree is the runs of one budget window (`runs.budget_run_id` lineage): a sub-agent's run sees the
- * root's grants, another run tree never does. The hosts a decision allowed are its
- * `detail.grantedHosts`; a decision without them grants nothing. In an unattended run of a
- * automation, the task's `network:<host>` grants (spec §8.1) join them.
- */
+/** Read historical public decisions for settlement. Only live session-confirmed private
+ * decisions add execution rights. Task delegation is checked separately at admission. */
 @Injectable()
 export class NetworkGrants {
   constructor(@Inject(KernelDb) private readonly db: KernelDb) {}
 
-  /**
-   * Hosts allowed for this exec on `deviceId`: the run tree's once-approved network asks in
-   * `orgId` about that device, while the tree's root run has not ended (a grant ends with its run;
-   * a later run of the same budget window does not inherit it), with the root run as their source
-   * and the latest decider as its account; and in an unattended run of an automation, the
-   * task's network grants (spec §8.1) when the device is its creator's, with the task as their
-   * source and the creator as its account. Both together are one grant: the hosts of both, the
-   * task as the source. Undefined when none. The device applies them only when its owner allows
-   * remote grants and only within the org's limits.
-   */
+  /** Never replay historical public run or automation grants as operation authority. */
   async forExec(input: {
     orgId: string;
     runId: string;
     deviceId: string;
   }): Promise<ExecutionGrants | undefined> {
-    const run = await this.runGrants(input);
-    const task = await this.taskGrants(input);
-    if (task === undefined) return run;
-    if (run === undefined) return task;
-    // one exec frame carries one source: the task's, the standing approval behind an unattended
-    // run (delegated private grants also apply in fail mode); the device
-    // logs it with the command, and the kernel's approvals keep the per-host record
-    const hosts = [...new Set([...task.hosts, ...run.hosts])].slice(0, MAX_GRANT_HOSTS);
-    return { hosts, source: task.source };
+    return this.runGrants(input);
   }
 
   /**
@@ -179,32 +155,24 @@ export class NetworkGrants {
       // Private host additions by a task or automatic reviewer come from liveDelegation.
       // A persisted decision alone must never extend the delegation's lifetime.
       .where("decided_by", "is not", null)
+      .where(sql<string>`detail->>'class'`, "=", "private")
+      .where(sql<string>`detail->>'sessionConfirmed'`, "=", "true")
+      .whereRef("requested_for", "=", "decided_by")
       .where((eb) =>
-        eb.or([
-          eb(sql<string>`coalesce(detail->>'class','')`, "!=", "private"),
-          eb.and([
-            eb(sql<string>`detail->>'sessionConfirmed'`, "=", "true"),
-            eb("requested_for", "=", eb.ref("decided_by")),
-            eb.exists(
-              eb
-                .selectFrom("device_machines as m")
-                .innerJoin("devices as d", "d.id", "m.device_id")
-                .select("m.id")
-                .where("m.org_id", "=", input.orgId)
-                .where("d.org_id", "=", input.orgId)
-                .where("m.device_id", "=", input.deviceId)
-                .where("m.revoked_at", "is", null)
-                .whereRef("m.account_id", "=", "approvals.decided_by")
-                .whereRef("d.owner_account_id", "=", "m.account_id")
-                .where(sql<string>`m.id::text`, "=", sql<string>`approvals.detail->>'machineId'`)
-                .where(
-                  sql<string>`m.consent->>'epoch'`,
-                  "=",
-                  sql<string>`approvals.detail->>'epoch'`,
-                ),
-            ),
-          ]),
-        ]),
+        eb.exists(
+          eb
+            .selectFrom("device_machines as m")
+            .innerJoin("devices as d", "d.id", "m.device_id")
+            .select("m.id")
+            .where("m.org_id", "=", input.orgId)
+            .where("d.org_id", "=", input.orgId)
+            .where("m.device_id", "=", input.deviceId)
+            .where("m.revoked_at", "is", null)
+            .whereRef("m.account_id", "=", "approvals.decided_by")
+            .whereRef("d.owner_account_id", "=", "m.account_id")
+            .where(sql<string>`m.id::text`, "=", sql<string>`approvals.detail->>'machineId'`)
+            .where(sql<string>`m.consent->>'epoch'`, "=", sql<string>`approvals.detail->>'epoch'`),
+        ),
       )
       .where(sql<string>`detail->>'deviceId'`, "=", input.deviceId)
       .where("run_id", "in", this.treeOf(root))

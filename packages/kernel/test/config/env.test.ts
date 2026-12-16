@@ -35,3 +35,59 @@ describe("envOverrides 冲突检测的边界", () => {
     ).toThrow(ConfigError);
   });
 });
+
+it("rejects overlapping parent JSON and normalized aliases in either order", () => {
+  for (const pair of [
+    [
+      ["CAPYBARA_DEVICES__NETWORK", '{"default":"open"}'],
+      ["CAPYBARA_DEVICES__NETWORK__MODE", "open"],
+    ],
+    [
+      ["CAPYBARA_DEVICES__NETWORK__MODE", "invalid"],
+      ["CAPYBARA_devices__network__mode", "open"],
+    ],
+  ]) {
+    expect(() => envOverrides(Object.fromEntries(pair))).toThrow(ConfigError);
+    expect(() => envOverrides(Object.fromEntries(pair.reverse()))).toThrow(ConfigError);
+  }
+});
+
+it.each(["info", "debug"])("keeps the last log level when the second alias sets %s", (level) => {
+  expect(envOverrides({ CAPYBARA_LOG__LEVEL: "info", CAPYBARA_log__level: level })).toEqual({
+    log: { level },
+  });
+  expect(envOverrides({ CAPYBARA_log__level: level, CAPYBARA_LOG__LEVEL: "info" })).toEqual({
+    log: { level: "info" },
+  });
+});
+
+it.each([
+  ["DEVICES", '{"network":{"mode":"open"}}', "{}"],
+  ["DEVICES__NETWORK", '{"hosts":[]}', '{"mode":"open"}'],
+  ["DEVICES__NETWORK__MODE", "open", "allowlist"],
+  ["DEVICES__NETWORK__HOSTS", "[]", '["a.example"]'],
+  ["DEVICES__ALLOWED_PROFILES", '["request-approval"]', '["request-approval","full-access"]'],
+])(
+  "rejects normalized aliases for %s before either can overwrite a permission input",
+  (path, first, second) => {
+    const upper = `CAPYBARA_${path}`;
+    const lower = `CAPYBARA_${path.toLowerCase()}`;
+    for (const value of [first, second]) {
+      expect(() => envOverrides({ [upper]: first, [lower]: value })).toThrow(
+        /conflicting environment variables/,
+      );
+      expect(() => envOverrides({ [lower]: value, [upper]: first })).toThrow(
+        /conflicting environment variables/,
+      );
+    }
+  },
+);
+
+it("checks each JSON variable for retired keys even when a later alias replaces it", () => {
+  expect(() =>
+    envOverrides({
+      CAPYBARA_SANDBOX__LIMITS: '{"egress":"none"}',
+      CAPYBARA_sandbox__limits: '{"cpu":1}',
+    }),
+  ).toThrow("retired config key sandbox.limits.egress");
+});

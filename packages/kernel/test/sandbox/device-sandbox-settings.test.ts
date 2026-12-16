@@ -6,14 +6,10 @@ import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
 import {
   applyDevicesNetworkPatch,
-  applyDevicesOutsideSandboxPatch,
   DEVICES_ALLOWED_PROFILES_SETTING,
   DEVICES_NETWORK_SETTING,
-  DEVICES_OUTSIDE_SANDBOX_SETTING,
-  DEVICES_PROJECT_REACH_SETTING,
   orgDeviceSandboxOf,
   parseStoredDevicesNetwork,
-  parseStoredDevicesOutsideSandbox,
   readDeviceSandboxSettings,
   readDeviceSandboxSettingsView,
   resolveDeviceSandboxSettings,
@@ -46,25 +42,19 @@ type Src = "env" | "file" | "nacos";
 /** A config holder: the startup config's device sandbox fields and where each comes from. */
 const configOf = (
   fields: {
-    outsideSandbox?: "allowed" | "off";
-    network?: { default?: "open" | "allowlist"; ceiling?: "open" | "allowlist" };
+    allowedProfiles?: string[];
+    network?: { mode?: "open" | "allowlist"; hosts?: string[] };
   } = {},
   source: Src = "file",
 ) => ({
-  get: () =>
-    ({
-      devices: { outsideSandbox: fields.outsideSandbox, network: { ...fields.network } },
-    }) as never,
+  get: () => ({ devices: fields }) as never,
   fieldSource: (path: string) => {
-    const v =
-      path === "devices.outsideSandbox"
-        ? fields.outsideSandbox
-        : path === "devices.network.default"
-          ? fields.network?.default
-          : path === "devices.network.ceiling"
-            ? fields.network?.ceiling
-            : undefined;
-    return v === undefined ? undefined : source;
+    const fieldsByPath: Record<string, unknown> = {
+      "devices.allowedProfiles": fields.allowedProfiles,
+      "devices.network.mode": fields.network?.mode,
+      "devices.network.hosts": fields.network?.hosts,
+    };
+    return fieldsByPath[path] === undefined ? undefined : source;
   },
 });
 
@@ -76,149 +66,141 @@ const store = (key: string, value: unknown) =>
     .execute();
 
 describe("readDeviceSandboxSettings (config > db > default)", () => {
-  it("no row and no startup config: allowed, open, open", async () => {
-    expect(await readDeviceSandboxSettings(db, configOf())).toMatchObject({
-      outsideSandbox: "allowed",
-      network: { default: "open", ceiling: "open" },
+  const profiles = ["request-approval", "approve-for-me", "full-access"];
+  const stored = { mode: "allowlist" as const, hosts: ["api.example.org"] };
+  const unlocked = { mode: false, hosts: false };
+  it("denies public access when neither PG nor startup config supplies a policy", async () => {
+    expect(await readDeviceSandboxSettings(db, configOf())).toEqual({
+      allowedProfiles: profiles,
+      network: { mode: "allowlist", hosts: [] },
     });
-    expect(await readDeviceSandboxSettingsView(db, configOf())).toMatchObject({
-      outsideSandbox: { permission: "allowed", source: "default" },
+    expect(await readDeviceSandboxSettingsView(db, configOf())).toEqual({
+      allowedProfiles: { value: profiles, source: "default" },
       network: {
-        default: "open",
-        ceiling: "open",
-        sources: { default: "default", ceiling: "default" },
+        mode: "allowlist",
+        hosts: [],
+        sources: { mode: "default", hosts: "default" },
+        locked: unlocked,
       },
     });
   });
 
-  it("reads profile and project reach ceilings, failing closed on malformed values", async () => {
-    const read = () => readDeviceSandboxSettingsView(db, configOf());
-    expect(await read()).toMatchObject({
-      allowedProfiles: {
-        value: ["request-approval", "approve-for-me", "full-access"],
-        source: "default",
-      },
-      projectReach: { ceiling: "machine", source: { ceiling: "default" } },
-    });
+  it("reads the profile restriction and fails closed on malformed values", async () => {
+    const read = async () => (await readDeviceSandboxSettingsView(db, configOf())).allowedProfiles;
     await store(DEVICES_ALLOWED_PROFILES_SETTING, { value: ["request-approval", "full-access"] });
-    await store(DEVICES_PROJECT_REACH_SETTING, { ceiling: "paths" });
-    expect(await read()).toMatchObject({
-      allowedProfiles: { value: ["request-approval", "full-access"], source: "db" },
-      projectReach: { ceiling: "paths", source: { ceiling: "db" } },
-    });
+    expect(await read()).toEqual({ value: ["request-approval", "full-access"], source: "db" });
     await store(DEVICES_ALLOWED_PROFILES_SETTING, { value: ["full-access"] });
-    await store(DEVICES_PROJECT_REACH_SETTING, { ceiling: "unknown" });
-    expect(await read()).toMatchObject({
-      allowedProfiles: { value: ["request-approval"], source: "db" },
-      projectReach: { ceiling: "workspace", source: { ceiling: "db" } },
+    expect(await read()).toEqual({ value: ["request-approval"], source: "db" });
+  });
+
+  it("ignores retired settings with or without a current PG pair", async () => {
+    await store("devicesFullAccess", { permission: "off" });
+    await store("devicesAutoMode", { mode: "off" });
+    await store("devicesOutsideSandbox", { permission: "off" });
+    await store("devicesProjectReach", { ceiling: "paths" });
+    expect(await readDeviceSandboxSettings(db, configOf())).toEqual({
+      allowedProfiles: profiles,
+      network: { mode: "allowlist", hosts: [] },
+    });
+    await store(DEVICES_NETWORK_SETTING, stored);
+    expect(await readDeviceSandboxSettingsView(db, configOf())).toEqual({
+      allowedProfiles: { value: profiles, source: "default" },
+      network: { ...stored, sources: { mode: "db", hosts: "db" }, locked: unlocked },
     });
   });
 
-  it("the stored choices apply when the startup config is silent", async () => {
-    await store(DEVICES_OUTSIDE_SANDBOX_SETTING, { permission: "off" });
-    await store(DEVICES_NETWORK_SETTING, { ceiling: "allowlist" });
-    expect(await readDeviceSandboxSettingsView(db, configOf())).toMatchObject({
-      outsideSandbox: { permission: "off", source: "db" },
-      network: {
-        // the default never exceeds the ceiling
-        default: "allowlist",
-        ceiling: "allowlist",
-        sources: { default: "default", ceiling: "db" },
-      },
-    });
-  });
-
-  it("the startup config wins field by field, whatever its source", async () => {
-    await store(DEVICES_OUTSIDE_SANDBOX_SETTING, { permission: "allowed" });
-    await store(DEVICES_NETWORK_SETTING, { default: "allowlist", ceiling: "allowlist" });
-    for (const source of ["env", "file", "nacos"] as const) {
-      const view = await readDeviceSandboxSettingsView(
-        db,
-        configOf({ outsideSandbox: "off", network: { ceiling: "open" } }, source),
-      );
-      expect(view).toMatchObject({
-        outsideSandbox: { permission: "off", source },
+  it.each(["env", "file", "nacos"] as const)(
+    "resolves and locks only the leaves set by %s",
+    async (source) => {
+      await store(DEVICES_NETWORK_SETTING, stored);
+      await store(DEVICES_ALLOWED_PROFILES_SETTING, { value: ["request-approval"] });
+      expect(
+        await readDeviceSandboxSettingsView(
+          db,
+          configOf({ network: { mode: "open" }, allowedProfiles: profiles }, source),
+        ),
+      ).toEqual({
+        allowedProfiles: { value: profiles, source },
         network: {
-          default: "allowlist",
-          ceiling: "open",
-          sources: { default: "db", ceiling: source },
+          mode: "open",
+          hosts: stored.hosts,
+          sources: { mode: source, hosts: "db" },
+          locked: { mode: true, hosts: false },
         },
       });
+      expect(
+        await readDeviceSandboxSettingsView(db, configOf({ network: { hosts: [] } }, source)),
+      ).toEqual({
+        allowedProfiles: { value: ["request-approval"], source: "db" },
+        network: {
+          mode: "allowlist",
+          hosts: [],
+          sources: { mode: "db", hosts: source },
+          locked: { mode: false, hosts: true },
+        },
+      });
+    },
+  );
+
+  it("denies corrupt PG pairs even when both leaves are masked and logs only the key", async () => {
+    for (const bad of [
+      { mode: "open" },
+      { default: "open", ceiling: "open" },
+      { mode: "open", hosts: ["private.local"] },
+    ]) {
+      const warns: Record<string, unknown>[] = [];
+      const log = { warn: (_m: string, f?: Record<string, unknown>) => warns.push(f ?? {}) };
+      await store(DEVICES_NETWORK_SETTING, bad);
+      const view = await readDeviceSandboxSettingsView(
+        db,
+        configOf({ network: { mode: "open", hosts: stored.hosts } }),
+        log,
+      );
+      expect(view.network).toEqual({
+        mode: "allowlist",
+        hosts: [],
+        sources: { mode: "db", hosts: "db" },
+        locked: { mode: true, hosts: true },
+      });
+      expect(warns).toEqual([{ key: DEVICES_NETWORK_SETTING }]);
     }
   });
 
-  it("an invalid stored value reads narrower (fail closed) with a warning naming the key", async () => {
-    const warns: Record<string, unknown>[] = [];
-    const log = { warn: (_m: string, f?: Record<string, unknown>) => warns.push(f ?? {}) };
-    await store(DEVICES_OUTSIDE_SANDBOX_SETTING, { permission: "maybe" });
-    await store(DEVICES_NETWORK_SETTING, { ceiling: "public" });
-    expect(await readDeviceSandboxSettings(db, configOf(), log)).toMatchObject({
-      outsideSandbox: "off",
-      network: { default: "allowlist", ceiling: "allowlist" },
+  it("distinguishes missing and malformed pairs and merges a single leaf without mutating PG input", () => {
+    expect(parseStoredDevicesNetwork(undefined)).toBeUndefined();
+    expect(parseStoredDevicesNetwork(stored)).toEqual(stored);
+    expect(parseStoredDevicesNetwork({ mode: "open" })).toBeNull();
+    expect(applyDevicesNetworkPatch(stored, { mode: "open" })).toEqual({ ...stored, mode: "open" });
+    expect(applyDevicesNetworkPatch(stored, { hosts: [] })).toEqual({
+      mode: "allowlist",
+      hosts: [],
     });
-    expect(warns).toEqual([
-      { key: DEVICES_OUTSIDE_SANDBOX_SETTING },
-      { key: DEVICES_NETWORK_SETTING },
-    ]);
-  });
-});
-
-it("ignores retired platform keys when current choices are absent or conflict", async () => {
-  await store("devicesFullAccess", { permission: "off" });
-  await store("devicesAutoMode", { mode: "off" });
-  const defaults = { outsideSandbox: "allowed", network: { default: "open", ceiling: "open" } };
-  expect(await readDeviceSandboxSettings(db, configOf())).toMatchObject(defaults);
-  await store(DEVICES_OUTSIDE_SANDBOX_SETTING, { permission: "allowed" });
-  await store(DEVICES_NETWORK_SETTING, { ceiling: "open" });
-  expect(await readDeviceSandboxSettings(db, configOf())).toMatchObject(defaults);
-});
-
-describe("pure parsers and patches", () => {
-  it("parse missing and valid values; narrow invalid ones", () => {
-    expect(parseStoredDevicesOutsideSandbox(undefined)).toEqual({});
-    expect(parseStoredDevicesOutsideSandbox({ permission: "allowed" })).toEqual({
-      permission: "allowed",
-    });
-    expect(parseStoredDevicesOutsideSandbox("off")).toEqual({ permission: "off" });
-    expect(parseStoredDevicesNetwork(undefined)).toEqual({});
-    expect(parseStoredDevicesNetwork({ default: "open" })).toEqual({ default: "open" });
-    expect(parseStoredDevicesNetwork({ mode: "open" })).toEqual({
-      default: "allowlist",
-      ceiling: "allowlist",
-    });
+    expect(applyDevicesNetworkPatch(undefined, { hosts: stored.hosts })).toEqual(stored);
+    expect(stored).toEqual({ mode: "allowlist", hosts: ["api.example.org"] });
   });
 
-  it("apply patches: a value replaces, null clears back to the default", () => {
+  it("ignores a config value without a source", () => {
     expect(
-      applyDevicesOutsideSandboxPatch({ permission: "allowed" }, { permission: "off" }),
-    ).toEqual({ permission: "off" });
-    expect(applyDevicesOutsideSandboxPatch({ permission: "off" }, { permission: null })).toEqual(
-      {},
-    );
-    expect(
-      applyDevicesNetworkPatch({ default: "allowlist", ceiling: "allowlist" }, { ceiling: null }),
-    ).toEqual({ default: "allowlist" });
-    expect(applyDevicesNetworkPatch({}, { default: "open", ceiling: "open" })).toEqual({
-      default: "open",
-      ceiling: "open",
+      resolveDeviceSandboxSettings({ networkMode: "open", sources: {} }, { network: stored })
+        .network,
+    ).toMatchObject({
+      ...stored,
+      sources: { mode: "db", hosts: "db" },
     });
-  });
-
-  it("resolve ignores a config value without a source", () => {
-    expect(
-      resolveDeviceSandboxSettings(
-        { outsideSandbox: "off", sources: {} },
-        { outsideSandbox: { permission: "allowed" }, network: {} },
-      ).outsideSandbox,
-    ).toEqual({ permission: "allowed", source: "db" });
   });
 });
 
 describe("orgDeviceSandboxOf", () => {
   it("ignores retired org settings and follows only current choices", () => {
-    const retired = { autoMode: "off", fullAccess: "off", cloudNetwork: { mode: "allowlist" } };
+    const retired = {
+      projectReach: "workspace",
+      outsideSandbox: "off",
+      autoMode: "off",
+      fullAccess: "off",
+      cloudNetwork: { mode: "allowlist" },
+    };
     expect(orgDeviceSandboxOf(retired)).toEqual({});
-    const current = { outsideSandbox: "allowed", deviceNetwork: { default: "open" } };
+    const current = { deviceNetwork: { hosts: ["a.example.org"] } };
     expect(orgDeviceSandboxOf({ ...retired, ...current })).toEqual(current);
   });
 
@@ -231,8 +213,7 @@ describe("orgDeviceSandboxOf", () => {
         deviceNetwork: { default: "unknown" },
       }),
     ).toEqual({
-      outsideSandbox: "off",
-      deviceNetwork: { default: "allowlist", ceiling: "allowlist", base: "none" },
+      deviceNetwork: { hosts: [] },
     });
   });
 });

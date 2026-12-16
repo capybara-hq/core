@@ -450,7 +450,6 @@
       "owner_required": "Only an org owner can do this.",
       "creation_disabled": "Creating organizations is turned off on this deployment.",
       "slug_taken": "This slug is already used by another organization.",
-      "outside_sandbox_not_allowed": "Running outside the sandbox cannot be allowed: the platform has it off, or an org admin must allow it in the organization settings on the web.",
       "network_not_allowed": "The organization's device network cannot be wider than the platform allows, and an API token or the Platform tool can only narrow it; an org admin opens it in the organization settings on the web.",
       "network_allowance_invalid": "The internal endpoint is not valid: use a hostname, a *.domain wildcard, an IP address or CIDR, or an origin such as http://host:8080. Link-local, loopback (including localhost) and unspecified addresses are never allowed, nor wildcards over a public suffix.",
       "network_allowance_not_found": "The organization has no such internal endpoint (it may have been removed already).",
@@ -774,7 +773,7 @@
       "file_not_found": "No file at this path in the sandbox.",
       "file_is_directory": "This path is a directory; pass one file.",
       "file_too_large": "The file is too large.",
-      "open_network_refused": "The sandbox provider refused to give this device the open network, so its sandbox was not created. An org admin can switch the organization's device network to an allowlist, with the device in sandbox mode (its owner switches it, or the org turns auto mode off), or a super admin can use a sandbox provider that offers the open network.",
+      "open_network_refused": "The provider refused open internet access. Ask an organization admin to limit public access for devices without an owner, or ask a super admin about providers that support open access.",
       "create_failed": "The sandbox could not be created. Try again; if it keeps failing, ask the super admin to check the sandbox extension's settings."
     },
     "device": {
@@ -805,12 +804,9 @@
       "projects_unavailable": "The device could not be asked about this directory right now. Try again in a moment.",
       "not_running": "The device stopped before it could be read. Try again; it will be started first.",
       "network_not_allowed": {
-        "default": "This network is wider than your organization, the platform or the provider allows for this device, or a host is outside the organization's list.",
-        "network_closed": "The hosts can't be added: network access is now turned off for this device's sandbox. Deny the request, or turn the network on in the device's network settings first.",
-        "follows_org": "The hosts can't be added: this device no longer has a host list of its own and follows the organization's hosts instead. Deny the request; to allow a host outside them, an org admin adds it to the organization's device network list.",
-        "host_not_addable": "The hosts can't be added to this device's list: the organization's hosts no longer include them. Deny the request, or ask an org admin (or a super admin for a host outside the platform's list) to allow the host."
+        "default": "This device does not allow that public network access. Ask an org admin to check the network settings."
       },
-      "outside_sandbox_not_allowed": "Running outside the sandbox is not allowed for this device by your platform, your organization, its owner or its provider.",
+      "outside_sandbox_not_allowed": "Check that the device provider supports running outside the sandbox and the owner has allowed it.",
       "provider_unavailable": "This device's provider is off in this organization, paused by the platform, missing, or unable to accept machines. Ask a super admin to resume a paused provider or an org admin to check the organization settings.",
       "provider_required": "Choose a device provider. If none is offered, ask an org admin to switch one on or a super admin to resume a provider paused by the platform.",
       "provider_dial_in": "Devices of this type are created when the computer signs in: follow the guide in New device.",
@@ -1020,8 +1016,7 @@
     "deployment": {
       "security_widen_not_allowed": "A super admin can widen platform security ceilings in the web admin console.",
       "setting_readonly": "This setting is set in the deployment's startup config (environment, file or Nacos) and can only be changed there.",
-      "outside_sandbox_not_allowed": "An API token or the Platform tool can only turn running outside the sandbox off for the platform; a super admin allows it in the admin console.",
-      "network_not_allowed": "The platform's network default cannot be above its ceiling, and an API token or the Platform tool can only narrow the network; a super admin opens it in the admin console.",
+      "network_not_allowed": "An API token or the Platform tool can only restrict public network access. A super admin can expand it in the admin console.",
       "external_sharing_not_allowed": "An API token or the Platform tool can only turn external sharing off; a super admin allows it in the admin console.",
       "publisher_policy_requires_session": "A super admin must use an admin console session to switch to SHA-512 pins only.",
       "sharing_widen_not_allowed": "An API token or the Platform tool can only lower the share expiry maximum and remove CDN origins; a super admin raises or adds them in the admin console."
@@ -2423,34 +2418,17 @@
     },
     "network": {
       "title": "Network",
-      "description": "Where an agent's commands on this device may connect, the same under every permission profile and for every kind of device, within the organization's and the platform's limits.",
       "follow": "Follow the organization",
-      "followNow": "Now: {value}",
       "open": "Open internet (private networks blocked)",
       "allowlist": "Allowlist",
       "none": "Closed (no network)",
-      "limited": {
-        "platform": "Limited to the allowlist by the platform (super admin)",
-        "org": "Limited to the allowlist by the organization (organization admin)",
-        "provider": "Limited to the allowlist by the device's provider"
-      },
-      "closed": {
-        "platform": "Closed by the platform (super admin)",
-        "org": "Closed by the organization (organization admin)",
-        "provider": "Closed by the device's provider"
-      },
-      "hosts": "This device's hosts",
-      "hostsHelp": "Its own list only narrows the organization's: a host outside the organization's list is refused. With none of its own, the organization's hosts apply.",
-      "hostsEmpty": "None of its own: the organization's hosts apply.",
-      "hostInput": "Host to add",
-      "addHost": "Add host",
-      "remove": "Remove",
-      "removeHost": "Remove {host}",
-      "invalidHost": "{host} is not a valid host: use a lowercase name such as files.example.com or *.example.com.",
-      "save": "Save network",
-      "saved": "The device's network is saved.",
-      "pendingNextUse": "Takes effect at the next use; files are kept.",
-      "pendingFilesReset": "Takes effect after the files are rebuilt."
+      "pendingNextUse": "The change applies on next use. Files are kept.",
+      "pendingFilesReset": "Takes effect after the files are rebuilt.",
+      "description": "The platform and organization set public access for this device. A change may still be waiting to take effect.",
+      "target": "Configured access",
+      "applied": "Installed access",
+      "unknown": "Installation unverified",
+      "blocked": "No public access"
     },
     "approvals": {
       "title": "Approvals",
@@ -2905,7 +2883,7 @@
     "network": {
       "otherApprover": "The agent wants to reach {hosts}; waiting for the device owner.",
       "serviceTitle": "The agent's browser wants to reach {host}",
-      "serviceNote": "Open network mode stops these asks",
+      "retiredPublic": "This older public network request can only be denied.",
       "serviceOtherApprover": "The agent's browser wants to reach {hosts}; waiting for the device owner.",
       "loopbackTitle": "Allow the browser to reach port {port} on this device?",
       "loopbackDatabase": "This is a database port on the device.",
@@ -3599,37 +3577,23 @@
       "ask": "Ask first",
       "askHint": "Every call except the read-only tools needs the user's approval."
     },
-    "outsideSandbox": {
-      "title": "Run outside the sandbox",
-      "description": "Whether a call on a device may be granted running outside its sandbox: under Request approval and Approve for me you or the review model approve it first; under Auto it is approved automatically where the device allows it, and recorded. Each device owner still allows it on the device; a device whose provider has no outside cannot run there.",
-      "allowed": "Allowed",
-      "allowedHint": "Calls may be granted running outside the sandbox; each device owner still allows it on the device.",
-      "off": "Off",
-      "offHint": "Every call in the organization stays inside the sandbox; owners cannot turn it back on from the device.",
-      "platformClosed": "Turned off by the platform (super admin)"
-    },
     "deviceNetwork": {
-      "title": "Device network",
-      "description": "The network of device sandboxes, for every device whatever its provider. The ceiling is the widest network a device may choose; the default is what a device gets when its owner chooses none, never above the ceiling.",
-      "ceiling": "Ceiling",
-      "default": "Default",
-      "open": "Open internet (private networks blocked)",
-      "openHint": "Any public address; private, loopback and cloud-metadata addresses are reachable only by running outside the sandbox.",
-      "allowlist": "Allowlist",
-      "allowlistHint": "Only the hosts below.",
-      "platformAllowlist": "Limited to the allowlist by the platform (super admin)",
-      "ceilingAllowlist": "The ceiling is the allowlist, so the default is too",
-      "platformClosed": "The platform turned the network off: only a super admin can turn it back on.",
-      "withinNote": "The platform limits hosts to its list: a host outside it needs a super admin to add it.",
-      "outsideCeiling": "The platform limits hosts to its list: ask a super admin to add {hosts} to the platform's allowlist.",
       "hosts": "Allowed hosts",
-      "hostsHelp": "The hosts a device reaches while its network is the allowlist; a device only narrows this list. Starts from the platform's list with this organization's changes; one host per line, such as registry.npmjs.org or *.example.com (subdomains only). No IP addresses, ports or internal names.",
       "invalidHost": "{host} is not a valid host: lowercase, no scheme, port or path, and not an internal-only name.",
-      "ownNetwork": "This organization keeps its own device network settings.",
       "followPlatform": "Follow the platform",
-      "followPlatformBody": "The organization's default, ceiling and its own added and removed hosts are dropped. It then follows the platform's device network and host list, including later changes a super admin makes.",
       "followPlatformDone": "Now following the platform",
-      "publicOnly": "Inside the sandbox only public addresses are reachable; private, loopback and cloud-metadata addresses are blocked."
+      "title": "Public access for devices without an owner",
+      "description": "Personal devices use their own controls. Your organization can limit public access within the platform’s rules.",
+      "platform": "Platform access",
+      "effective": "Current access",
+      "choice": "Organization policy",
+      "open": "All public hosts",
+      "blocked": "No public access",
+      "restrict": "Limit public access",
+      "hostsHelp": "Enter one host per line, such as registry.npmjs.org or *.example.org. An empty list blocks all public access.",
+      "limit": "Enter up to 200 hosts.",
+      "outsideCeiling": "Some hosts are outside the platform list. Ask a super admin to review the list.",
+      "followPlatformBody": "Remove this organization’s list and follow the platform now and for future changes? This may allow more public hosts."
     },
     "limits": {
       "title": "Sandbox resources",
@@ -5641,6 +5605,7 @@
         "browserView": "Opened a live view of a device",
         "browserViewClosed": "Closed a live view of a device",
         "deviceNetworkDenied": "Denied network access",
+        "deviceNetworkPublished": "Published a device public network policy",
         "deviceLoopbackGranted": "Allowed a port on a device",
         "deviceLoopbackRevoked": "Closed a port on a device",
         "deviceDirectoryGranted": "Allowed a directory on a device for a conversation",
@@ -5914,10 +5879,6 @@
         "title": "Allowed permission profiles",
         "description": "Set the profiles organizations can make available to their members."
       },
-      "projectReach": {
-        "title": "Project reach ceiling",
-        "description": "Set the maximum project reach organizations can allow on devices."
-      },
       "title": "Deployment settings",
       "save": "Save",
       "saved": "Deployment settings saved",
@@ -5959,41 +5920,26 @@
         "allowHint": "Organizations can create and import skills themselves or install them from the catalog.",
         "denyHint": "Organizations can only install skills from the catalog."
       },
-      "outsideSandbox": {
-        "title": "Run outside the sandbox",
-        "description": "Whether a call on a device may be granted running outside its sandbox: where the organization and the device owner allow it, you or the review model approve it under Request approval and Approve for me, and Auto approves it automatically and records it. A device whose provider has no outside cannot run there.",
-        "label": "Run outside the sandbox",
-        "allowed": "Allowed",
-        "allowedHint": "Organizations may allow it; each device owner still allows it on the device.",
-        "off": "Off",
-        "offHint": "Off keeps every call inside the sandbox. Allowing it again needs a super admin here.",
-        "source": "Source: {source}",
-        "sources": {
-          "env": "From an environment variable (read-only)",
-          "file": "From the config file (read-only)",
-          "nacos": "From Nacos (read-only)",
-          "db": "Set in this console",
-          "default": "Default (allowed)"
-        }
-      },
       "deviceNetwork": {
-        "title": "Device network",
-        "description": "The network of device sandboxes, for every device whatever its provider. The ceiling is the widest network an organization or a device may choose; the default is what applies when none is chosen, never above the ceiling. To control egress, set the ceiling to the allowlist and keep the hosts in sandbox.limits.allowHosts.",
-        "ceiling": "Ceiling",
-        "default": "Default",
+        "title": "Public access for devices without an owner",
+        "description": "Organizations can restrict this access further. Personal devices keep their own controls.",
         "open": "Open internet (private networks blocked)",
-        "openHint": "Any public address; private, loopback and cloud-metadata addresses are reachable only by running outside the sandbox.",
+        "openHint": "Allow any public host unless the organization restricts access.",
         "allowlist": "Allowlist",
-        "allowlistHint": "Only the hosts on the platform's and the organization's lists.",
-        "ceilingAllowlist": "The ceiling is the allowlist, so the default is too",
+        "allowlistHint": "Allow only listed hosts. An empty list blocks public access.",
         "sourceOf": "{field}: {source}",
         "sources": {
           "env": "From an environment variable (read-only)",
           "file": "From the config file (read-only)",
           "nacos": "From Nacos (read-only)",
           "db": "Set in this console",
-          "default": "Default (open)"
-        }
+          "default": "Default"
+        },
+        "source": "Source: {source}",
+        "mode": "Public access",
+        "hosts": "Allowed hosts",
+        "hostsHint": "Enter up to 4,096 hosts, one per line. Use *.example.org for subdomains. Open access keeps this list for later.",
+        "invalid": "Use up to 4,096 public host names without protocols, ports or paths."
       },
       "clientCode": {
         "title": "Plugin interface code",
@@ -8917,12 +8863,6 @@
     "profiles": "Permission profiles",
     "profileHelp": "Choose the profiles members can select. Request approval is always available.",
     "inherit": "Follow the platform",
-    "reach": "Device project reach",
-    "workspace": "Workspace",
-    "paths": "Approved paths",
-    "machine": "Entire machine",
-    "reachHelp": "An organization can narrow the platform ceiling.",
-    "effectiveReach": "Effective: {reach}. Platform ceiling: {platform}.",
     "network": "Device and network settings",
     "git": "Unattended Git push denials",
     "gitHelp": "Enter one owner/repository per line. Use * to deny pushes to all repositories.",
@@ -9017,7 +8957,7 @@
   },
   "networkAsk": {
     "openSettings": "Add it in organization settings",
-    "platformOff": "The platform turned sandbox network off; only a super admin can turn it on."
+    "platformOff": "The platform allows no public hosts. Contact a super admin to request a change."
   },
   "orgAudit": {
     "title": "Audit log",

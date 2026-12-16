@@ -296,11 +296,18 @@ describe("organization security HTTP", () => {
       expect((await admin({ method: "GET", url: `${path}?${q}` })).statusCode, q).toBe(400);
     }
 
+    const otherPath = `/api/v1/orgs/${otherOrgId}/settings/security`;
+    const beforeOther = await owner({ method: "GET", url: otherPath });
+    expect(beforeOther.statusCode, beforeOther.body).toBe(200);
+    expect(firstPage).not.toHaveProperty("projectReach");
+    expect(firstPage.allowedProfiles).toMatchObject({
+      configured: null,
+      effective: expect.arrayContaining(["request-approval", "full-access"]),
+    });
     const edit = {
       expectedRevision: revision,
       tools: [{ toolKey: "Bash", policy: "deny", unattendedPolicy: "deny" }],
       allowedProfiles: ["request-approval"],
-      projectReach: "workspace",
     };
     const changed = await admin({ method: "PATCH", url: path, payload: edit });
     expect(changed.statusCode, changed.body).toBe(200);
@@ -308,8 +315,12 @@ describe("organization security HTTP", () => {
     expect(errCode(conflict)).toBe("org.security_revision_conflict");
     const current = await admin({ method: "GET", url: path });
     expect(current.json()).toMatchObject({
-      allowedProfiles: { effective: ["request-approval"] },
-      projectReach: { effective: "workspace", limitingLayer: "org" },
+      allowedProfiles: {
+        configured: ["request-approval"],
+        effective: ["request-approval"],
+        platform: expect.arrayContaining(["full-access"]),
+      },
+      gitPushDenials: [],
     });
     const { token } = await apiTokensFor(db).createPersonal(adminId, { name: "security CLI" });
     const auth = { authorization: `Bearer ${token}` };
@@ -318,8 +329,9 @@ describe("organization security HTTP", () => {
       method: "PATCH",
       url: path,
       headers: auth,
-      payload: { expectedRevision: revisionAfter, projectReach: null },
+      payload: { expectedRevision: revisionAfter, allowedProfiles: null },
     });
+    expect(widen.statusCode, widen.body).toBe(403);
     expect(errCode(widen)).toBe("org.security_widening_not_allowed");
     const narrow = await k.http.inject({
       method: "PATCH",
@@ -328,11 +340,20 @@ describe("organization security HTTP", () => {
       payload: { expectedRevision: revisionAfter, gitPush: [{ target: "*", denied: true }] },
     });
     expect(narrow.statusCode, narrow.body).toBe(200);
-    const other = await owner({
-      method: "GET",
-      url: `/api/v1/orgs/${otherOrgId}/settings/security`,
+    const saved = await admin({ method: "GET", url: path });
+    expect(saved.statusCode, saved.body).toBe(200);
+    expect(saved.json()).toMatchObject({
+      revision: narrow.json().revision,
+      allowedProfiles: { configured: ["request-approval"], effective: ["request-approval"] },
+      gitPushDenials: ["*"],
     });
+    expect(narrow.json().revision).not.toBe(revisionAfter);
+    const other = await owner({ method: "GET", url: otherPath });
     expect(other.statusCode, other.body).toBe(200);
-    expect(other.json()).toMatchObject({ projectReach: { effective: "machine" } });
+    expect(other.json()).toMatchObject({
+      revision: beforeOther.json().revision,
+      allowedProfiles: firstPage.allowedProfiles,
+      gitPushDenials: [],
+    });
   });
 });

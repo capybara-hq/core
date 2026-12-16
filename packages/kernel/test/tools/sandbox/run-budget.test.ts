@@ -61,6 +61,38 @@ describe("运行时限与命令超时（纯函数）", () => {
     expect(searchTimeoutMs(cfg, t0, t0, t0 + 1000)).toBe(1000);
   });
 
+  it("charges sandbox setup time against a search even when the run has ample time", () => {
+    const start = 1_000_000;
+    const end = start + cfg.tools.timeoutMs + cfg.sandbox.lockWaitSeconds * 1000;
+    const deadline = end + RUN_DEADLINE_MARGIN_MS + 60_000;
+    expect(searchTimeoutMs(cfg, start, end - 2500, deadline)).toBe(2500);
+    expect(searchTimeoutMs(cfg, start, end + 1, deadline)).toBe(1000);
+  });
+
+  it("retains the run deadline warning when an open network also conflicts with a provider", () => {
+    const limited = {
+      ...cfg,
+      runtime: { ...cfg.runtime, maxRunSeconds: 1800 },
+      extensionConfig: { "sandbox-docker": { refuseOpenNetwork: true } },
+    };
+    const warnings = (mode: "open" | "allowlist") =>
+      sandboxConfigWarnings(
+        { ...limited, devices: { ...cfg.devices, network: { mode, hosts: ["api.example.com"] } } },
+        ["sandbox-docker"],
+      );
+    const restricted = warnings("allowlist");
+    expect(restricted).toEqual([
+      { level: "warn", message: expect.stringContaining("runtime.maxRunSeconds (1800)") },
+    ]);
+    const open = warnings("open");
+    expect(open).toHaveLength(2);
+    expect(open).toContainEqual(restricted[0]);
+    expect(open).toContainEqual({
+      level: "warn",
+      message: expect.stringContaining("devices.network.mode open"),
+    });
+  });
+
   it("no run duration limit by default: no warning; an explicit maxRunSeconds below maxCommandSeconds warns, naming both keys", () => {
     expect(cfg.runtime.maxRunSeconds).toBe(0);
     expect(sandboxConfigWarnings(cfg)).toEqual([]);
@@ -74,94 +106,6 @@ describe("运行时限与命令超时（纯函数）", () => {
     expect(
       sandboxConfigWarnings({ ...cfg, runtime: { ...cfg.runtime, maxRunSeconds: 7200 } }),
     ).toEqual([]);
-  });
-
-  it("warns when orgHosts is within but the network ceiling is open (it limits the hosts only)", () => {
-    const within = {
-      ...cfg,
-      sandbox: { ...cfg.sandbox, limits: { ...cfg.sandbox.limits, orgHosts: "within" as const } },
-    };
-    const [w, ...rest] = sandboxConfigWarnings(within);
-    expect(rest).toEqual([]);
-    expect(w?.message).toMatch(
-      /^sandbox\.limits\.orgHosts is within but devices\.network\.ceiling is not allowlist/,
-    );
-    expect(
-      sandboxConfigWarnings({
-        ...within,
-        devices: { ...cfg.devices, network: { ceiling: "allowlist" } },
-      }),
-    ).toEqual([]);
-    // the kill switch already cuts everything
-    expect(
-      sandboxConfigWarnings({
-        ...within,
-        sandbox: { ...within.sandbox, limits: { ...within.sandbox.limits, egress: "none" } },
-      }),
-    ).toEqual([]);
-  });
-
-  it("warns when the provider refuses the open network while an org can be on it, auto mode on or off", () => {
-    // an org's cloud network is open by default, and a sandbox-mode cloud device keeps it, so
-    // turning auto mode off does not make the warning moot (auto mode hardening spec K3)
-    const long = { ...cfg, runtime: { ...cfg.runtime, maxRunSeconds: 7200 } };
-    const refusing = {
-      ...long,
-      extensionConfig: { "sandbox-docker": { refuseOpenNetwork: true } },
-    };
-    for (const outsideSandbox of [undefined, "allowed", "off"] as const) {
-      // the whole config, whatever its devices.outsideSandbox says
-      const whole = { ...refusing, devices: { ...refusing.devices, outsideSandbox } };
-      const [w, ...rest] = sandboxConfigWarnings(whole, ["sandbox-docker"]);
-      expect(rest).toEqual([]);
-      expect(w?.level).toBe("warn");
-      expect(w?.message).toContain('extensionConfig."sandbox-docker".refuseOpenNetwork');
-      expect(w?.message).toContain("deviceNetwork");
-      expect(w?.message).not.toContain("openEgress");
-    }
-    // the kill switch: no org reaches the open network
-    expect(
-      sandboxConfigWarnings(
-        {
-          ...refusing,
-          sandbox: { ...refusing.sandbox, limits: { ...refusing.sandbox.limits, egress: "none" } },
-        },
-        ["sandbox-docker"],
-      ),
-    ).toEqual([]);
-    // the provider does not refuse, or no provider
-    for (const refuseOpenNetwork of [false, undefined]) {
-      expect(
-        sandboxConfigWarnings(
-          { ...long, extensionConfig: { "sandbox-docker": { refuseOpenNetwork } } },
-          ["sandbox-docker"],
-        ),
-      ).toEqual([]);
-    }
-    // the removed setting no longer means anything
-    expect(
-      sandboxConfigWarnings(
-        { ...long, extensionConfig: { "sandbox-docker": { openEgress: "off" } } },
-        ["sandbox-docker"],
-      ),
-    ).toEqual([]);
-    expect(sandboxConfigWarnings(refusing)).toEqual([]);
-    // one line per loaded provider that refuses, none for one that does not
-    const two = sandboxConfigWarnings(
-      {
-        ...long,
-        extensionConfig: {
-          "device-a": { refuseOpenNetwork: true },
-          "device-b": {},
-          "device-c": { refuseOpenNetwork: true },
-        },
-      },
-      ["device-a", "device-b", "device-c"],
-    );
-    expect(two.map((w) => w.message.slice(0, 30))).toEqual([
-      'extensionConfig."device-a".ref',
-      'extensionConfig."device-c".ref',
-    ]);
   });
 });
 

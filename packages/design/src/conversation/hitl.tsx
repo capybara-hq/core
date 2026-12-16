@@ -1008,9 +1008,11 @@ function NetworkApproval(p: ApprovalBlockProps & { network: NetworkAsk }): JSX.E
             </span>
           ))}
         </div>
-      ) : one ? (
+      ) : one || scopes.length === 0 ? (
         <div className="cb-net-hosts">
-          <HostName host={hosts[0] ?? ""} />
+          {hosts.map((host) => (
+            <HostName key={host} host={host} />
+          ))}
         </div>
       ) : (
         // biome-ignore lint/a11y/useSemanticElements: a fieldset brings its own border and legend layout

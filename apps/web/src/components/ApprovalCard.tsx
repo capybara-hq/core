@@ -237,11 +237,8 @@ export function useDecide(orgId: string) {
  * decision the parent's log does not carry) the item's `decided: null` means unknown, not pending:
  * nothing is drawn until the read answers, so a decided approval never paints as pending first.
  *
- * A network ask (network ask spec §6.5, `kind: "network"`) draws the block's network variant: the
- * hosts, the refused command, "allow this time" / "add to this device's list" / "deny" and the
- * checked hosts in the decision. The scopes are the view's own; "always" adds the hosts to the
- * device's list and `appliesAt` says when that takes effect. Decided, it still reads the approval:
- * the granted hosts are only there. A private address of a device with an owner (device model
+ * Pending public network requests can only be denied. Historical approvals still read the
+ * granted hosts from the detail. A private address of a device with an owner (device model
  * simplification §5.2) offers run-only access first, with explicit remember. A directory crossing there lasts for the conversation, and the card says so.
  */
 export function ApprovalCard({
@@ -406,7 +403,7 @@ export function ApprovalCard({
             command: netAsk.command,
             ...(netAsk.appliesAt ? { appliesAt: netAsk.appliesAt } : {}),
             title: t("network.serviceTitle", { host: netAsk.hosts.join(", ") }),
-            body: t("network.serviceNote"),
+            body: t("network.retiredPublic"),
           }
         : netAsk;
   const asked = commandAskOf(item, view);
@@ -436,9 +433,14 @@ export function ApprovalCard({
   const siteDetail = siteApprovalOf(view);
   const site = siteDetail ?? item.site;
   const detail = view?.kind === "network" && view.detail?.kind !== "site" ? view.detail : undefined;
-  // the scopes exactly as the view lists them: a network ask may offer "always" (add the hosts to
-  // the device's own list)
-  // a loopback ask offers one choice, for this conversation
+  const retiredPublic = netAsk !== undefined && netAsk.variant !== "private";
+  // An incomplete network record must not fall back to generic tool approval.
+  const denyOnly =
+    retiredPublic ||
+    (view?.kind === "network" &&
+      netAsk === undefined &&
+      loopback === undefined &&
+      site === undefined);
   const scopes =
     loopback !== undefined ? (["session"] as const) : view ? scopesFor(view) : (["once"] as const);
   // A permission change replaced the ask before anyone decided it: a final line, never actions.
@@ -639,7 +641,7 @@ export function ApprovalCard({
         input={input}
         keyArgs={info?.keyArgs ?? []}
         {...(site !== undefined ? { decidedNote: site.origin } : {})}
-        scopes={privateHost && netAsk.hosts.length !== 1 ? [] : [...scopes]}
+        scopes={denyOnly || (privateHost && netAsk.hosts.length !== 1) ? [] : [...scopes]}
         {...(item.policy !== undefined && network === undefined && command === undefined
           ? { policy: t(`policy.${item.policy}`) }
           : {})}
@@ -654,7 +656,12 @@ export function ApprovalCard({
               scopeLabels: { always: t("network.remember") },
             }
           : network !== undefined
-            ? { network }
+            ? {
+                network:
+                  retiredPublic && !netAsk.service && state.kind === "pending"
+                    ? { ...network, title: t("network.retiredPublic") }
+                    : network,
+              }
             : {})}
         {...(loopback !== undefined
           ? {
@@ -677,6 +684,7 @@ export function ApprovalCard({
           : {})}
         {...(secureInput !== undefined ? { secureInput } : {})}
         onApprove={(scope, hosts) =>
+          !denyOnly &&
           approve(scope, network !== undefined && loopback === undefined ? hosts : undefined)
         }
         onDeny={(reason) => void onDecide("deny", "once", reason)}

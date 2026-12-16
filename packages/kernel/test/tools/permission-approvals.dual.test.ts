@@ -78,6 +78,7 @@ beforeAll(async () => {
     marketplaces: { official: { enabled: false } },
     http: { port: 0 },
     roles: ["api"],
+    devices: { network: { mode: "open" } },
     ...MODEL_PLUGINS_CONFIG,
   });
   a = await startKernel(config, {
@@ -689,17 +690,17 @@ it.each(["instance", "selective-publication", "general-publication"] as const)(
         },
       }),
     );
-    // only a widening resets Full consent (approval-only profiles, "Consent fingerprint"): a
-    // publication writer first narrows (outside the sandbox off, the egress kill switch closed),
-    // the consent is given there, and the publication under test widens back to the app config
+    // Widen public access on the cloud device or remove Full across all roots.
     const config = b.app.get(KernelConfigService).get();
     const narrow = structuredClone(config);
-    if (writer === "general-publication") narrow.devices.outsideSandbox = "off";
-    if (writer === "selective-publication") narrow.sandbox.limits.egress = "none";
-    if (writer !== "instance") {
-      expect(config.devices.outsideSandbox ?? "allowed").toBe("allowed");
-      expect(config.sandbox.limits.egress).toBe("allowlist");
-      await b.app.get(PermissionConfigPublication).publish(config, narrow);
+    const general = writer === "general-publication";
+    if (general) narrow.devices.allowedProfiles = ["request-approval", "approve-for-me"];
+    if (writer === "selective-publication") {
+      expect(config.devices.network.mode).toBe("open");
+      narrow.devices.network = { mode: "allowlist", hosts: [] };
+      await b.app
+        .get(KernelConfigService)
+        .apply(narrow, (old, next) => b.app.get(PermissionConfigPublication).publish(old, next));
     }
     await f.db
       .updateTable("conversations")
@@ -709,7 +710,7 @@ it.each(["instance", "selective-publication", "general-publication"] as const)(
           deviceId: f.deviceId,
           scopeRevision: (
             await withOrgScope(f.orgId, () =>
-              a.app.get(PermissionProfilesService).get(f.orgId, f.conversationId, f.accountId),
+              b.app.get(PermissionProfilesService).get(f.orgId, f.conversationId, f.accountId),
             )
           ).scopeRevision,
         }),
@@ -742,8 +743,19 @@ it.each(["instance", "selective-publication", "general-publication"] as const)(
                 new AbortController().signal,
               ),
           )
-        : b.app.get(PermissionConfigPublication).publish(narrow, config);
-    await entered.promise;
+        : general
+          ? b.app.get(PermissionConfigPublication).publish(config, narrow)
+          : b.app
+              .get(KernelConfigService)
+              .apply(config, (old, next) =>
+                b.app.get(PermissionConfigPublication).publish(old, next),
+              );
+    await Promise.race([
+      entered.promise,
+      writing.then(() => {
+        throw new Error("Writer completed without a profile transition");
+      }),
+    ]);
     const locks = a.app.get(PermissionAuthorityLock),
       acquire = locks.acquire.bind(locks);
     vi.spyOn(locks, "acquire").mockImplementation(async (...args) => {
@@ -759,8 +771,16 @@ it.each(["instance", "selective-publication", "general-publication"] as const)(
           .get(PermissionApprovalJobs)
           .recheck({ orgId: f.orgId, rootConversationId: f.conversationId, revision: 1 }),
     );
-    await readerEntered.promise;
-    release.resolve();
+    try {
+      await Promise.race([
+        readerEntered.promise,
+        reading.then(() => {
+          throw new Error("Reader skipped the authority lock");
+        }),
+      ]);
+    } finally {
+      release.resolve();
+    }
     await writing;
     await reading;
     const root = await f.db
@@ -768,7 +788,7 @@ it.each(["instance", "selective-publication", "general-publication"] as const)(
       .selectAll()
       .where("id", "=", f.conversationId)
       .executeTakeFirstOrThrow();
-    expect(root.permission_profile).toBe("approve-for-me");
+    expect(root.permission_profile).toBe(general ? "request-approval" : "approve-for-me");
     expect(root.permission_revision).toBe(1);
     const child = await f.db
       .selectFrom("approvals")
@@ -791,7 +811,7 @@ it.each(["instance", "selective-publication", "general-publication"] as const)(
     expect(changes[0]?.payload).toMatchObject({
       actorAccountId: null,
       scopeRevision: null,
-      reason: "authority-changed",
+      reason: general ? "platform-profile-ceiling" : "authority-changed",
       revision: 1,
     });
     const audits = await f.db
@@ -826,7 +846,7 @@ it.each(["instance", "selective-publication", "general-publication"] as const)(
     expect(audits[0]?.detail).toMatchObject({
       writer: { level: writer === "instance" ? "device" : "platform" },
     });
-    // the widening publication already restored the app config for the next fixture
+    if (general) await b.app.get(PermissionConfigPublication).publish(narrow, config);
   },
 );
 

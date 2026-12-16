@@ -184,8 +184,9 @@ export class OrgSecuritySettingsService {
       );
 
     const rows = new Map(before.policies.map((row) => [row.toolKey, row]));
+    const onlyNarrows = options.token !== undefined || options.onlyNarrows === true;
     if (
-      options.onlyNarrows &&
+      onlyNarrows &&
       (patch.tools?.some((row) => {
         const old = rows.get(row.toolKey);
         return (
@@ -247,7 +248,7 @@ export class OrgSecuritySettingsService {
       patch,
       actor,
       options.token,
-      options.onlyNarrows === true,
+      onlyNarrows,
       options.auditDetail,
     );
     for (const row of patch.tools ?? []) await writeOrgToolPolicy(this.db.db, orgId, row, actor);

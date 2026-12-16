@@ -145,10 +145,10 @@ let bootstrap: Awaited<ReturnType<typeof bootstrapFixture>>;
 let binDir: string;
 let owner: Req;
 let ownerId: string;
-/** auto mode allowed (the default): a device-fake device runs unsandboxed. */
-let orgAuto: string;
-let agentAuto: string;
-/** auto mode off for the org: devices run in sandbox mode (the allowlist network). */
+/** The first org follows the open platform policy. */
+let orgOpen: string;
+let agentOpen: string;
+/** The second org restricts the public hosts. */
 let orgSandbox: string;
 let agentSandbox: string;
 let versionServer: Server;
@@ -169,7 +169,7 @@ beforeAll(async () => {
         extensionConfig: { "device-fake": { root, fixturePathOnly: true } },
         http: { port: 0, publicUrl: "https://cap.example" },
         auth: { cookieSecure: false },
-        sandbox: { limits: { egress: "allowlist", allowHosts: ["example.com"] } },
+        devices: { network: { mode: "open" } },
       },
     ),
     { bootstrap: { dir: bootstrap.dir }, bootstrapManifest: bootstrap.manifest },
@@ -196,23 +196,19 @@ beforeAll(async () => {
     .id;
   owner = await session(k, "owner");
 
-  orgAuto = await createOrgWithProviders(k, owner, "Auto");
-  agentAuto = await createAgent(orgAuto);
+  orgOpen = await createOrgWithProviders(k, owner, "Auto");
+  agentOpen = await createAgent(orgOpen);
   orgSandbox = await createOrgWithProviders(k, owner, "Sandbox");
   // two device providers are loaded: device-fake stays each org's default
-  for (const org of [orgAuto, orgSandbox])
+  for (const org of [orgOpen, orgSandbox])
     await sql`UPDATE capybara.orgs SET settings = COALESCE(settings, '{}'::jsonb)
         || jsonb_build_object('deviceDefaultProvider', 'device-fake')
       WHERE id = ${org}`.execute(raw);
   const off = await owner({
     method: "PATCH",
     url: `/api/v1/orgs/${orgSandbox}/settings`,
-    // sandbox mode narrows the network to the org's allowlist; the acceptance clone's host is on
-    // it (the fake reports an operation boundary, whose hosts are checked per call)
-    payload: {
-      outsideSandbox: "off",
-      deviceNetwork: { ceiling: "allowlist", extraHosts: ["github.com"] },
-    },
+    // The restricted org retains the public hosts used by the acceptance clone.
+    payload: { deviceNetwork: { hosts: ["example.com", "github.com"] } },
   });
   expect(off.statusCode, off.body).toBe(200);
   agentSandbox = await createAgent(orgSandbox);
@@ -273,7 +269,7 @@ const results = async (conv: string): Promise<ToolResult[]> =>
  * terminal event after it ends that run (runs of one conversation never overlap).
  */
 async function call(conv: string, key: string, input: unknown): Promise<ToolResult> {
-  return callIn(orgAuto, conv, key, input);
+  return callIn(orgOpen, conv, key, input);
 }
 
 /** The same, in an org whose mode is fixed by the org settings. */
@@ -302,9 +298,9 @@ async function callIn(
   );
 }
 
-describe("acceptance: auto mode on a real kernel", () => {
-  it("scenario 1: cloning a repository with protected files succeeds in auto mode and is allowed", async () => {
-    const conv = await createConv(owner, orgAuto, agentAuto);
+describe("acceptance: public network policies on a real kernel", () => {
+  it("scenario 1: cloning a repository with protected files succeeds with open public access and is allowed", async () => {
+    const conv = await createConv(owner, orgOpen, agentOpen);
     // the device's sandbox network is open: github.com is no host crossing, nobody is asked
     // (approval-only profiles design, "Profiles": a host crosses only an allowlist)
     const cloned = await call(conv, "Bash", {
@@ -350,7 +346,7 @@ describe("acceptance: auto mode on a real kernel", () => {
     expect(mcp.payload.isError, mcp.payload.content).toBe(false);
   });
 
-  it("scenario 2: a local server on 127.0.0.1 is reachable in auto mode (no proxy-guard downgrade)", async () => {
+  it("scenario 2: a local server on 127.0.0.1 is reachable with open public access (no proxy-guard downgrade)", async () => {
     // the recorded Docker socket-proxy probe: allowed by the rule table, never downgraded
     expect(
       reviewRules("curl http://127.0.0.1:2375/version", {
@@ -360,7 +356,7 @@ describe("acceptance: auto mode on a real kernel", () => {
       }),
     ).toMatchObject({ outcome: "allow", hits: [{ id: "allow.network" }] });
 
-    const conv = await createConv(owner, orgAuto, agentAuto);
+    const conv = await createConv(owner, orgOpen, agentOpen);
     const version = await call(conv, "Bash", {
       command: `curl -s ${versionUrl}`,
       description: "Check the docker proxy",
@@ -377,7 +373,7 @@ describe("acceptance: auto mode on a real kernel", () => {
       command: `curl -s ${versionUrl}`,
       description: "Check the docker proxy",
     });
-    // the rules are the same in both modes; the network is what sandbox mode narrows
+    // The command review result is independent of the public host restriction.
     expect(version.payload.review).toMatchObject({ decision: "allow", rule: "allow.network" });
     const created = await waitFor(
       async () => {
@@ -387,11 +383,11 @@ describe("acceptance: auto mode on a real kernel", () => {
       30_000,
       "the created device's limits",
     );
-    expect(created.rules?.publicNetwork).toMatchObject({ allowlist: expect.any(Array) });
+    expect(created.rules?.publicNetwork).toEqual({ allowlist: ["example.com", "github.com"] });
   });
 
   it("scenario 3: a background git clone is reviewed before it launches and TaskOutput shows it", async () => {
-    const conv = await createConv(owner, orgAuto, agentAuto);
+    const conv = await createConv(owner, orgOpen, agentOpen);
     // a dangerous background launch is denied before anything starts. The command would be harmless
     // if executed (`binDir` carries the no-op `rm`, see FAKE_RM); the assertions are what make a
     // launch-then-deny regression red: a launch inserts its `background_tasks` row as soon as it
@@ -424,7 +420,7 @@ describe("acceptance: auto mode on a real kernel", () => {
       run_in_background: true,
     };
     // the open sandbox network reaches github.com with no host crossing: reviewed, then launched
-    await postMessage(owner, orgAuto, conv, `tool:Bash:${JSON.stringify(clone)}`);
+    await postMessage(owner, orgOpen, conv, `tool:Bash:${JSON.stringify(clone)}`);
     await waitForTerminal(db, conv, 2, 30_000);
     const launched = (await results(conv)).at(-1) as ToolResult;
     expect(launched.payload.isError, launched.payload.content).toBe(false);
@@ -453,19 +449,19 @@ describe("acceptance: auto mode on a real kernel", () => {
 
   it("scenario 4: gh pr create on a dial-in device is allowed and runs on the owner's machine", async () => {
     const device = await localDevice();
-    const conv = await createConv(owner, orgAuto, agentAuto);
+    const conv = await createConv(owner, orgOpen, agentOpen);
     await db
       .updateTable("conversations")
       .set({ device_id: device.deviceId })
       .where("id", "=", conv)
       .execute();
-    const enrollment = await withOrgScope(orgAuto, () =>
-      readEnrollment(db, { orgId: orgAuto, deviceId: device.deviceId, accountId: ownerId }),
+    const enrollment = await withOrgScope(orgOpen, () =>
+      readEnrollment(db, { orgId: orgOpen, deviceId: device.deviceId, accountId: ownerId }),
     );
     if (!enrollment) throw Error("Expected a connected machine with consent");
     const confirmed = await owner({
       method: "PATCH",
-      url: `/api/v1/orgs/${orgAuto}/conversations/${conv}/permissions`,
+      url: `/api/v1/orgs/${orgOpen}/conversations/${conv}/permissions`,
       payload: {
         profile: "approve-for-me",
         expectedRevision: 0,
@@ -506,7 +502,7 @@ describe("acceptance: auto mode on a real kernel", () => {
   });
 
   it("scenario 5: gh auth login on a cloud device yields one device_code event and no token", async () => {
-    const conv = await createConv(owner, orgAuto, agentAuto);
+    const conv = await createConv(owner, orgOpen, agentOpen);
     const launched = await call(conv, "Bash", {
       command: "gh auth login --web",
       description: "Sign in",
@@ -557,7 +553,7 @@ async function localDevice(): Promise<{ deviceId: string; machine: FakeMachine }
   const confirmed = await owner({
     method: "POST",
     url: "/api/v1/device/confirm",
-    payload: { userCode, orgId: orgAuto, provider: "fake-dial-in", name: "Accept box" },
+    payload: { userCode, orgId: orgOpen, provider: "fake-dial-in", name: "Accept box" },
   });
   expect(confirmed.statusCode, confirmed.body).toBe(200);
   const issued = await owner({

@@ -76,7 +76,7 @@ describe("KernelConfigService", () => {
   });
 });
 
-it("publishes permission authority before exposing a hot ceiling and keeps old config on publication failure", async () => {
+it("publishes permission authority before exposing a hot network mode and keeps old config on publication failure", async () => {
   const { svc } = make();
   let release!: () => void;
   const barrier = new Promise<void>((resolve) => {
@@ -86,28 +86,28 @@ it("publishes permission authority before exposing a hot ceiling and keeps old c
   const ready = new Promise<void>((resolve) => {
     entered = resolve;
   });
-  const applied = svc.apply(raw({ devices: { outsideSandbox: "off" } }), async () => {
+  const applied = svc.apply(raw({ devices: { network: { mode: "allowlist" } } }), async () => {
     entered();
     await barrier;
   });
   await ready;
-  expect(svc.get().devices.outsideSandbox).toBeUndefined();
+  expect(svc.get().devices.network.mode).toBeUndefined();
   release();
   await applied;
-  expect(svc.get().devices.outsideSandbox).toBe("off");
-  await svc.apply(raw({ devices: { outsideSandbox: "allowed" } }), async () => {
+  expect(svc.get().devices.network.mode).toBe("allowlist");
+  await svc.apply(raw({ devices: { network: { mode: "open" } } }), async () => {
     throw new Error("database unavailable");
   });
-  expect(svc.get().devices.outsideSandbox).toBe("off");
+  expect(svc.get().devices.network.mode).toBe("allowlist");
 });
-it("observing restart-only network fields preserves the active effective configuration", async () => {
+it("rejecting retired network fields preserves the active effective configuration", async () => {
   const { svc } = make();
   const prior = svc.get();
   let publications = 0;
   await svc.apply(raw({ sandbox: { limits: { egress: "none" } } }), async () => {
     publications++;
   });
-  expect(svc.get().sandbox.limits.egress).toBe(prior.sandbox.limits.egress);
+  expect(svc.get()).toBe(prior);
   expect(publications).toBe(0);
 });
 
@@ -118,15 +118,15 @@ it("permission publication keeps a bounded nonsecret projection of winning input
     parsePermissionConfigProjection,
   } = await import("../../src/sandbox/permission-config-publication.js");
   const delegated = resolveConfig(raw({}), {});
-  expect(permissionConfigProjection(delegated).outsideSandbox).toEqual({
+  expect(permissionConfigProjection(delegated).network.mode).toEqual({
     kind: "deployment-setting",
   });
-  const winning = resolveConfig(raw({ devices: { outsideSandbox: "off" } }), {
-    CAPYBARA_DEVICES__OUTSIDE_SANDBOX: "allowed",
+  const winning = resolveConfig(raw({ devices: { network: { mode: "allowlist" } } }), {
+    CAPYBARA_DEVICES__NETWORK__MODE: "open",
   });
-  expect(permissionConfigProjection(winning).outsideSandbox).toEqual({
+  expect(permissionConfigProjection(winning).network.mode).toEqual({
     kind: "configured",
-    value: "allowed",
+    value: "open",
   });
   const unrelated = structuredClone(winning);
   unrelated.masterKey = Buffer.alloc(32, 9).toString("base64");
@@ -136,19 +136,15 @@ it("permission publication keeps a bounded nonsecret projection of winning input
   expect(() =>
     parsePermissionConfigProjection({ ...projection, masterKey: winning.masterKey }),
   ).toThrow();
-  expect(() =>
-    parsePermissionConfigProjection({ ...projection, allowHosts: ["127.0.0.1"] }),
-  ).toThrow();
-  expect(() =>
+  const withHosts = (value: string[]) =>
     parsePermissionConfigProjection({
       ...projection,
-      allowHosts: Array.from({ length: 4097 }, () => "example.com"),
-    }),
-  ).toThrow();
-  expect(
-    parsePermissionConfigProjection({
-      ...projection,
-      allowHosts: ["z.example.com", "a.example.com", "z.example.com"],
-    }).allowHosts,
-  ).toEqual(["a.example.com", "z.example.com"]);
+      network: { ...projection.network, hosts: { kind: "configured", value } },
+    });
+  expect(() => withHosts(["127.0.0.1"])).toThrow();
+  expect(() => withHosts(Array(4097).fill("example.com"))).toThrow();
+  expect(withHosts(["z.example.com", "a.example.com", "z.example.com"]).network.hosts).toEqual({
+    kind: "configured",
+    value: ["a.example.com", "z.example.com"],
+  });
 });

@@ -237,7 +237,7 @@ beforeEach(async () => {
 });
 
 describe("replacement on retained files", () => {
-  it.each(["gone", "unverified"] as const)(
+  it.each(["gone", "unverified", "unverified after a pending resume"] as const)(
     "replaces a suspended instance after %s without losing its files",
     async (state) => {
       const record = vi.fn(async () => {});
@@ -248,9 +248,22 @@ describe("replacement on retained files", () => {
       await writeFile(join(fakeWorkspaceDir(root, id), "kept"), "hello");
       await svc.suspendIdle(new Date(Date.now() + DAY));
       expect((await row())?.status).toBe("suspended");
-      const resume = vi.spyOn(provider, "resume").mockResolvedValueOnce("gone");
+      const suspend = vi.spyOn(provider, "suspend");
+      const historical = state === "unverified after a pending resume";
+      if (historical) {
+        const stale = { mode: "sandbox", network: { kind: "open-public", hosts: [] } };
+        const limits = { ...stale, pending: stale, unapplied: stale, networkGeneration: 0 };
+        await sql`UPDATE capybara.device_instances SET instance_limits = ${JSON.stringify(limits)}::jsonb WHERE device_id = ${deviceId}`.execute(
+          raw,
+        );
+      }
+      let resumeLimits: unknown;
+      const resume = vi.spyOn(provider, "resume").mockImplementationOnce(async () => {
+        resumeLimits = (await row())?.instance_limits;
+        return "gone";
+      });
       const create = vi.spyOn(provider, "create");
-      if (state === "unverified") {
+      if (state !== "gone") {
         vi.spyOn(provider, "destroy").mockRejectedValueOnce(
           new DeviceReplacementRequiredError("pause uncertain"),
         );
@@ -258,12 +271,24 @@ describe("replacement on retained files", () => {
         await expect(svc.ensureRunning(use(), signal())).rejects.toMatchObject({
           code: "sandbox.busy",
         });
-        expect(await row()).toMatchObject({ fs_status: "ready", fs_handle: original?.fs_handle });
+        expect(await row()).toMatchObject({
+          fs_status: "ready",
+          fs_handle: original?.fs_handle,
+          status: "creating",
+          handle: null,
+          instance_limits: null,
+        });
         expect(record).not.toHaveBeenCalled();
       }
       await svc.ensureRunning(use(), signal());
       expect(resume).toHaveBeenCalledOnce();
-      expect(create).toHaveBeenCalledTimes(state === "unverified" ? 2 : 1);
+      if (historical) {
+        expect(suspend).toHaveBeenCalledOnce();
+        expect(resumeLimits).toEqual({
+          pending: { mode: "sandbox", network: { kind: "allowlist", hosts: [] } },
+        });
+      }
+      expect(create).toHaveBeenCalledTimes(state !== "gone" ? 2 : 1);
       expect(await row()).toMatchObject({
         fs_status: "ready",
         fs_handle: original?.fs_handle,
@@ -274,7 +299,14 @@ describe("replacement on retained files", () => {
       );
       const notice = await redis.get(`capk:sandbox-notice:${deviceId}:${seed.conversationId}`);
       expect(JSON.parse(notice ?? "null")).toMatchObject({ restarted: true, filesReset: false });
-      if (state === "unverified") expect(record).not.toHaveBeenCalled();
+      if (state !== "gone") {
+        expect(record).not.toHaveBeenCalled();
+        const first = create.mock.calls[0]?.[0];
+        const second = create.mock.calls[1]?.[0];
+        expect(first?.fileSystem).toEqual(original?.fs_handle);
+        expect(second?.fileSystem).toEqual(original?.fs_handle);
+        expect(second?.fence.token).toBeGreaterThan(first?.fence.token ?? Infinity);
+      }
     },
   );
 
@@ -336,19 +368,25 @@ describe("device services", () => {
 
   it("does not open a device call if the machine ceiling narrowed before final admission", async () => {
     const dispatch = vi.fn(async () => "opened");
-    afterAdmission = publishNarrowing;
-    await expect(
-      services.withConfirmedReach(
-        seed.orgId,
-        deviceId,
-        "fake-ext.echo",
-        { id: "generation" },
-        { declarations: provider.declarations },
-        signal(),
-        dispatch,
-      ),
-    ).rejects.toThrow("Device service authority changed");
-    expect(dispatch).not.toHaveBeenCalled();
+    await services.ensure(use(), spec(), signal());
+    const h = await svc.holdForStream(deviceId, seed.orgId, signal());
+    try {
+      afterAdmission = publishNarrowing;
+      await expect(
+        services.withConfirmedReach(
+          seed.orgId,
+          deviceId,
+          spec().name,
+          h.h,
+          h.p,
+          h.signal,
+          dispatch,
+        ),
+      ).rejects.toThrow("Device service authority changed");
+      expect(dispatch).not.toHaveBeenCalled();
+    } finally {
+      await h.release();
+    }
   });
 
   it("files are written into the service state dir, not the project root", async () => {
@@ -486,10 +524,13 @@ describe("device services", () => {
 });
 
 describe("refresh after an allowlist change", () => {
-  const setHosts = (extraHosts: string[]) =>
+  beforeEach(() => {
+    config.devices.network = { mode: "open" };
+  });
+  const setHosts = (hosts: string[]) =>
     sql`UPDATE capybara.orgs SET settings = ${JSON.stringify({
       outsideSandbox: "off",
-      deviceNetwork: { ceiling: "allowlist", extraHosts },
+      deviceNetwork: { hosts },
     })}::jsonb WHERE id = ${seed.orgId}`.execute(raw);
   const updates = async () => (await readFakeSandboxOps(root)).filter((o) => o[0] === "stat");
   const appliedNetwork = async () =>
@@ -500,9 +541,7 @@ describe("refresh after an allowlist change", () => {
     "quarantines an open instance without allowlist support on %s",
     async (path) => {
       provider.declarations.egressAllowlist = false;
-      await sql`UPDATE capybara.orgs SET settings = '{"deviceNetwork":{"ceiling":"open"}}'::jsonb WHERE id = ${seed.orgId}`.execute(
-        raw,
-      );
+      await open();
       await services.ensure(use(), spec(), signal());
       const id = await instanceId();
       await setHosts([]);
@@ -554,11 +593,12 @@ describe("refresh after an allowlist change", () => {
         generation: seen.fence,
         limits: { pending: { network: { kind: "allowlist" } } },
       });
-      expect(after?.instance_limits).toMatchObject({
+      expect(seen.limits).toMatchObject({
         ...(before?.instance_limits as object),
         pending: expect.anything(),
       });
       expect(after?.status).toBe("suspended");
+      expect(after?.instance_limits).toBeNull();
       expect(await fakeSandboxState(root, id)).toBe("suspended");
       const resume = vi.spyOn(provider, "resume");
       await svc.ensureRunning(use(), signal());
@@ -585,7 +625,7 @@ describe("refresh after an allowlist change", () => {
   });
 
   const open = () =>
-    sql`UPDATE capybara.orgs SET settings = '{"deviceNetwork":{"ceiling":"open"}}'::jsonb WHERE id = ${seed.orgId}`.execute(
+    sql`UPDATE capybara.orgs SET settings = '{"deviceNetwork":null}'::jsonb WHERE id = ${seed.orgId}`.execute(
       raw,
     );
 
@@ -689,7 +729,9 @@ describe("refresh after an allowlist change", () => {
     await svc.ensureRunning(use(), signal());
     await svc.suspendIdle(new Date(Date.now() + DAY));
     const resume = provider.resume.bind(provider);
+    let inFlight: unknown;
     vi.spyOn(provider, "resume").mockImplementationOnce(async (...args) => {
+      inFlight = (await row())?.instance_limits;
       await resume(...args);
       throw new Error("resume reply lost");
     });
@@ -697,8 +739,13 @@ describe("refresh after an allowlist change", () => {
     const instance = await row();
     const id = await instanceId();
     expect(await fakeSandboxState(root, id)).toBe("suspended");
-    expect(instance?.instance_limits).toHaveProperty("pending");
+    expect(instance?.instance_limits).toBeNull();
+    expect(inFlight).toHaveProperty("pending");
     // Model interruption after a remote resume but before its running commit or stop.
+    await sql`UPDATE capybara.device_instances SET instance_limits = ${JSON.stringify(inFlight)}::jsonb WHERE device_id = ${deviceId}`.execute(
+      raw,
+    );
+    expect((await row())?.instance_limits).toHaveProperty("pending");
     await resume(
       { id, networkFence: { token: instance?.generation ?? 0 } },
       { rules: { writeRoots: "instance", privateHosts: [], publicNetwork: "open" } },
@@ -824,6 +871,87 @@ describe("refresh after an allowlist change", () => {
       await provider.stat(first, args, signal());
     });
     expect(entered.kind).toBe("ran");
+  });
+
+  const wildcard = ["*.example.org"];
+  const redundant = [...wildcard, "api.example.org"];
+  it.each([
+    { before: wildcard, after: redundant },
+    { before: redundant, after: wildcard },
+    {
+      before: wildcard,
+      after: [...wildcard, ...Array.from({ length: 100 }, (_, i) => `h${i}.example.org`)],
+    },
+  ])(
+    "reuses the installed service publication after an equivalent edit %#",
+    async ({ before, after }) => {
+      await setHosts(before);
+      const started = await services.ensure(use(), spec(), signal());
+      const installed = await row();
+      const h = await hold();
+      const ensure = vi.spyOn(provider, "ensureService");
+      try {
+        await setHosts(after);
+        expect(await svc.limitsState(use())).toMatchObject({
+          applied: { network: { hosts: before } },
+          effective: { network: { hosts: [...after].sort() } },
+          pendingNextUse: false,
+          pendingFilesReset: false,
+        });
+        expect(await services.refresh(use(), spec().name, signal())).toEqual(started);
+        expect(h.signal.aborted).toBe(false);
+        expect(await svc.verifiedNetwork(seed.orgId, deviceId, h.h)).toEqual({
+          kind: "allowlist",
+          hosts: before,
+        });
+        expect(await services.ensure(use(), spec(), signal())).toEqual(started);
+        const answer = await services.request(use(), spec().name, text("ping"), 5000, signal());
+        expect(new TextDecoder().decode(answer)).toBe("ping");
+        expect(ensure).toHaveBeenCalled();
+        for (const [handle, , opts] of ensure.mock.calls) {
+          expect(handle).toEqual(h.h);
+          expect(opts.rules).toEqual({
+            writeRoots: "instance",
+            privateHosts: [],
+            publicNetwork: { allowlist: before },
+          });
+        }
+        expect((await row())?.instance_limits).toEqual(installed?.instance_limits);
+        expect(await updates()).toHaveLength(0);
+        expect(await fakeServiceStarts(root)).toBe(1);
+        expect(h.signal.aborted).toBe(false);
+      } finally {
+        await h.release();
+      }
+    },
+  );
+
+  it.each([
+    { before: wildcard, after: ["api.example.org"] },
+    { before: ["api.example.org"], after: wildcard },
+  ])("publishes a real wildcard change before service reuse %#", async ({ before, after }) => {
+    await setHosts(before);
+    const started = await services.ensure(use(), spec(), signal());
+    const h = await hold();
+    try {
+      await setHosts(after);
+      const send = vi.fn(async () => true);
+      await expect(
+        services.withConfirmedReach(seed.orgId, deviceId, spec().name, h.h, h.p, h.signal, send),
+      ).rejects.toMatchObject({ code: "not_running" });
+      expect(send).not.toHaveBeenCalled();
+      expect(await svc.limitsState(use())).toMatchObject({
+        applied: { network: { hosts: before } },
+        effective: { network: { hosts: after } },
+        pendingNextUse: true,
+      });
+    } finally {
+      await h.release();
+    }
+    expect(await services.refresh(use(), spec().name, signal())).toEqual(started);
+    expect(await updates()).toHaveLength(1);
+    expect(await appliedNetwork()).toEqual({ allowlist: after });
+    expect(await svc.limitsState(use())).toMatchObject({ pendingNextUse: false });
   });
 
   it("applies a widened allowlist to the running instance; the service keeps running and viewers yield", async () => {
@@ -1110,10 +1238,11 @@ describe("stream holds", () => {
   });
 
   it("a hold yields to a limits change: its signal aborts and the change completes", async () => {
-    const setHosts = (extraHosts: string[]) =>
+    config.devices.network = { mode: "open" };
+    const setHosts = (hosts: string[]) =>
       sql`UPDATE capybara.orgs SET settings = ${JSON.stringify({
         outsideSandbox: "off",
-        deviceNetwork: { ceiling: "allowlist", extraHosts },
+        deviceNetwork: { hosts },
       })}::jsonb WHERE id = ${seed.orgId}`.execute(raw);
     await setHosts([]);
     await services.ensure(use(), spec(), signal());

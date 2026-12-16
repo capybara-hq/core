@@ -10,12 +10,14 @@ import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { OutboxDispatcher } from "../../src/infra/outbox/outbox.dispatcher.js";
 import { createLogger } from "../../src/log.js";
 import { OrgSettingsService } from "../../src/orgs/settings.service.js";
+import { readDeviceSandboxSettingsView } from "../../src/sandbox/device-sandbox-settings.js";
 import { PermissionCeilingWrites } from "../../src/sandbox/permission-ceiling-writes.js";
 import {
   PermissionConfigPublication,
   permissionConfigFingerprint,
 } from "../../src/sandbox/permission-config-publication.js";
 import { startKernel, type TestKernel } from "../helpers/runs.js";
+import { activeV4, conversions } from "../migrations/fixtures/device-public-network.js";
 
 let pgc: TestContainer;
 let rd: TestContainer;
@@ -23,14 +25,10 @@ let k: TestKernel;
 let db: KernelDb;
 const log = createLogger("error", { write: () => {} });
 type Devices = {
-  outsideSandbox?: "allowed" | "off";
-  network?: { default?: "open" | "allowlist"; ceiling?: "open" | "allowlist" };
+  network?: { mode?: "open" | "allowlist"; hosts?: string[] };
+  allowedProfiles?: string[];
 };
-const config = (
-  devices: Devices = {},
-  allowHosts = ["a.example"],
-  orgHosts: "extend" | "within" = "extend",
-) =>
+const config = (devices: Devices = {}) =>
   KernelConfigSchema.parse({
     db: { url: pgc.url },
     redis: { url: rd.url },
@@ -39,7 +37,6 @@ const config = (
     http: { port: 0 },
     marketplaces: { official: { enabled: false } },
     devices,
-    sandbox: { limits: { egress: "allowlist", allowHosts, orgHosts } },
   });
 const publisher = (cfg = config()) => {
   const service = new KernelConfigService({ config: cfg, env: {} }, log);
@@ -52,19 +49,8 @@ const publisher = (cfg = config()) => {
   );
 };
 const sha = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
-type Source<T> = { kind: "deployment-setting" } | { kind: "configured"; value: T };
 const SETTING = { kind: "deployment-setting" } as const;
-const v3 = (
-  outsideSandbox: Source<"allowed" | "off"> = SETTING,
-  network: { default?: Source<"open" | "allowlist">; ceiling?: Source<"open" | "allowlist"> } = {},
-) => ({
-  version: 3,
-  outsideSandbox,
-  network: { default: network.default ?? SETTING, ceiling: network.ceiling ?? SETTING },
-  egress: "allowlist",
-  orgHosts: "extend",
-  allowHosts: ["a.example"],
-});
+const v4 = { version: 4, network: { mode: SETTING, hosts: SETTING } };
 const storePublication = (p: unknown, fingerprint: string) =>
   db
     .insertInto("permission_config_publication")
@@ -140,10 +126,14 @@ beforeAll(async () => {
   vi.spyOn(k.app.get(OutboxDispatcher), "dispatchOwn").mockResolvedValue();
 });
 beforeEach(async () => {
+  await db.deleteFrom("permission_config_stage").execute();
+  await db.deleteFrom("permission_authority_epochs").execute();
   await db.deleteFrom("permission_config_publication").execute();
   await db
     .deleteFrom("deployment_settings")
     .where("key", "in", [
+      "devicesAllowedProfiles",
+      "devicesProjectReach",
       "devicesAutoMode",
       "devicesFullAccess",
       "devicesOutsideSandbox",
@@ -157,36 +147,30 @@ afterAll(async () => {
   await Promise.all([pgc?.stop(), rd?.stop()]);
 });
 
-it("the v3 projection hashes the exact canonical JSON with fixed property order", () => {
-  expect(permissionConfigFingerprint(config())).toBe(sha(v3()));
+it("hashes canonical v4 JSON with fixed property order", () => {
+  expect(permissionConfigFingerprint(config())).toBe(sha(v4));
   expect(
     permissionConfigFingerprint(
-      config({ outsideSandbox: "off", network: { ceiling: "allowlist" } }, [
-        "b.example",
-        "a.example",
-        "a.example",
-      ]),
+      config({ network: { mode: "allowlist", hosts: ["b.example", "a.example", "a.example"] } }),
     ),
   ).toBe(
     sha({
-      ...v3(
-        { kind: "configured", value: "off" },
-        { ceiling: { kind: "configured", value: "allowlist" } },
-      ),
-      allowHosts: ["a.example", "b.example"],
+      version: 4,
+      network: {
+        mode: { kind: "configured", value: "allowlist" },
+        hosts: { kind: "configured", value: ["a.example", "b.example"] },
+      },
     }),
   );
 });
-
-it("a change to any new key changes the fingerprint", () => {
+it("a change to any permission leaf changes the fingerprint", () => {
   const base = permissionConfigFingerprint(config());
   const variants: Devices[] = [
-    { outsideSandbox: "allowed" },
-    { outsideSandbox: "off" },
-    { network: { default: "open" } },
-    { network: { default: "allowlist" } },
-    { network: { ceiling: "open" } },
-    { network: { ceiling: "allowlist" } },
+    { network: { mode: "open" } },
+    { network: { mode: "allowlist" } },
+    { network: { hosts: [] } },
+    { network: { hosts: ["a.example"] } },
+    { allowedProfiles: ["request-approval"] },
   ];
   const hashes = variants.map((d) => permissionConfigFingerprint(config(d)));
   expect(new Set([base, ...hashes]).size).toBe(variants.length + 1);
@@ -210,8 +194,9 @@ it.each([
     },
   ],
   ["explicit version 1", "1", { version: 1 }],
-  ["unknown", "4", { version: 4 }],
-  ["invalid current shape", undefined, { ...v3(), extra: true }],
+  ["legacy v3", "3", JSON.parse(conversions[0].v3.bytes)],
+  ["unknown", "5", { version: 5 }],
+  ["invalid current shape", undefined, { ...v4, extra: true }],
 ])(
   "refuses an unsupported publication (%s) at startup and activation",
   async (_, version, projection) => {
@@ -222,7 +207,7 @@ it.each([
     for (const operation of [
       () => p.initialize(),
       () => p.initialize({ activation: { expectedActiveHash: fingerprint } }),
-      () => p.publish(config(), config({ outsideSandbox: "off" })),
+      () => p.publish(config(), config({ network: { mode: "open" } })),
     ]) {
       if (version === undefined) {
         await expect(operation()).rejects.toThrow();
@@ -240,14 +225,16 @@ it.each([
 
 it("rejects a current publication whose fingerprint does not match its contents", async () => {
   const fingerprint = permissionConfigFingerprint(config());
-  await storePublication(v3({ kind: "configured", value: "off" }), fingerprint);
+  await storePublication(JSON.parse(activeV4.modeOnly.bytes), fingerprint);
   await expect(publisher().initialize()).rejects.toThrow(/fingerprint/);
   await expect(
     publisher().initialize({ activation: { expectedActiveHash: fingerprint } }),
   ).rejects.toThrow(/fingerprint/);
 });
 
-it("startup and activation leave retired settings and device network choices untouched", async () => {
+it("startup and profile activation leave retired settings and device identity untouched", async () => {
+  const initial = await publisher().initialize();
+  expect(initial.outcome).toBe("initialized");
   const o = await org({ fullAccess: "off", cloudNetwork: { mode: "allowlist" } });
   const id = randomUUID();
   await withOrgScope(o.id, () =>
@@ -263,9 +250,7 @@ it("startup and activation leave retired settings and device network choices unt
       .execute(),
   );
   await store("devicesFullAccess", { permission: "off" });
-  const initial = await publisher().initialize();
-  expect(initial.outcome).toBe("initialized");
-  const cfg = config({}, ["a.example"], "within");
+  const cfg = config({ allowedProfiles: ["request-approval"] });
   expect(
     (await publisher(cfg).initialize({ activation: { expectedActiveHash: initial.activeHash } }))
       .outcome,
@@ -278,11 +263,37 @@ it("startup and activation leave retired settings and device network choices unt
     await withOrgScope(o.id, () =>
       db
         .selectFrom("devices")
-        .select(["network_mode", "network_hosts"])
+        .select(["id", "owner_account_id"])
         .where("id", "=", id)
         .executeTakeFirstOrThrow(),
     ),
-  ).toEqual({ network_mode: null, network_hosts: [] });
+  ).toEqual({ id, owner_account_id: o.accountId });
+});
+
+it("reads PG fallback under the platform lock without hashing it", async () => {
+  const cfg = config({ network: { mode: "open" } });
+  const service = new KernelConfigService({ config: cfg, env: {} }, log);
+  const publisherForMode = publisher(cfg);
+  expect((await publisherForMode.initialize()).activeHash).toBe(activeV4.modeOnly.hash);
+  const warn = vi.fn();
+  const read = () =>
+    k.app.get(TransactionHost).run(async () => {
+      await k.app.get(PermissionCeilingWrites).lock({}, "platform");
+      return (await readDeviceSandboxSettingsView(db.db, service, { warn })).network;
+    });
+  await store("devicesNetwork", { mode: "allowlist", hosts: ["z.example", "a.example"] });
+  expect(await read()).toEqual({
+    mode: "open",
+    hosts: ["a.example", "z.example"],
+    sources: { mode: "file", hosts: "db" },
+    locked: { mode: true, hosts: false },
+  });
+  await store("devicesNetwork", { mode: "open", hosts: ["private.local"] });
+  expect(await read()).toMatchObject({ mode: "allowlist", hosts: [] });
+  expect(warn).toHaveBeenCalledTimes(1);
+  expect(JSON.stringify(warn.mock.calls)).not.toContain("private.local");
+  expect((await publisherForMode.initialize()).outcome).toBe("matching");
+  expect((await row()).fingerprint).toBe(activeV4.modeOnly.hash);
 });
 
 it("a current settings patch writes only the requested permission settings", async () => {
@@ -296,16 +307,14 @@ it("a current settings patch writes only the requested permission settings", asy
     .where("id", "=", o.accountId)
     .execute();
   await asPlatform("test: use the platform scope of the super-admin settings route", () =>
-    k.app.get(SettingsService).update({ devicesNetwork: { ceiling: "allowlist" } }, o.accountId),
+    k.app.get(SettingsService).update({ devicesNetwork: { mode: "allowlist" } }, o.accountId),
   );
-  expect(await setting("devicesNetwork")).toEqual({ ceiling: "allowlist" });
+  expect(await setting("devicesNetwork")).toEqual({ mode: "allowlist", hosts: [] });
   expect(await setting("devicesOutsideSandbox")).toBeUndefined();
   expect(await setting("devicesFullAccess")).toEqual({ permission: "allowed" });
   await withOrgScope(o.id, () =>
-    k.app
-      .get(OrgSettingsService)
-      .update(o.id, { deviceNetwork: { ceiling: "allowlist" } }, o.accountId),
+    k.app.get(OrgSettingsService).update(o.id, { deviceNetwork: { hosts: [] } }, o.accountId),
   );
-  expect(await o.settings()).toMatchObject({ ...retired, deviceNetwork: { ceiling: "allowlist" } });
+  expect(await o.settings()).toMatchObject({ ...retired, deviceNetwork: { hosts: [] } });
   expect(await o.settings()).not.toHaveProperty("outsideSandbox");
 });
