@@ -12,6 +12,15 @@
   (`packages/plugin-sdk/src/sandbox.ts`).
 - Markers: **(decided)** is the maintainer's direction of 2026-11-12.
 
+> **Superseded in part by [the device model](2026-12-06-device-model-simplification-design.md)
+> (core#1556).** The org request flow in §5.3 and its UI, tool guidance and tests throughout
+> this document are historical. Members can no longer file a public domain request from a
+> conversation. Org admins can open network settings without a prefilled host.
+> [Migration 0284](../../../packages/kernel/src/migrations/0284_retire_network_requests.sql)
+> deletes pending and decided `network_allowlist` requests. It preserves audit records,
+> existing settings and other request kinds. Private host approvals and per-conversation
+> Browser port grants remain separate.
+
 ## 1. Why
 
 An agent's command on a connected device that reaches a domain outside the allowed set fails with
