@@ -54,3 +54,5 @@ Styles and responsive behavior live in packages/design. Use design tokens, Engli
 copy and existing query data. No model input, server state, new requests or authority changes.
 Update reference sources alongside affected examples. Only repository workflows render tracked
 reference images and visual baselines. Cover keyboard, touch, dark and light, narrow and wide.
+
+- A format replaced before 0.1.0 gets no reader, job, CLI or upgrade note.

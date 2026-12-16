@@ -1793,8 +1793,8 @@ button.cb-property-row {
   position: absolute;
   z-index: 1;
   top: var(--cb-prompt-top, 0px);
-  inset-inline-start: max(var(--cb-conv-thread-pad), (100cqw - var(--cb-layout-chat)) / 2);
-  inset-inline-end: calc(var(--cb-conv-thread-pad) + var(--cb-inset-right));
+  left: max(var(--cb-conv-thread-pad), (100cqw - var(--cb-layout-chat)) / 2);
+  right: calc(var(--cb-conv-thread-pad) + var(--cb-inset-right));
   max-width: var(--cb-layout-chat);
   height: var(--cb-prompt-height);
   padding: var(--cb-space-2) var(--cb-space-3);
