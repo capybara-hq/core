@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import { AsyncLocalStorage } from "node:async_hooks";
 import test from "node:test";
-import { checkEvents, checkTrace, measure, witness } from "./client.mjs";
+import { checkEvents, checkTrace, measure, sealTrace, witness } from "./client.mjs";
 import {
   checkDrain,
   checkQueue,
   checkSockets,
+  collectWindow,
+  endpoint,
   runExperiment,
   validateEvidence,
 } from "./controls.mjs";
@@ -293,4 +295,196 @@ test("a late start survives collection through drain and prevents measurement", 
   assert.equal(evidence.at(-2).atAbort.queued, 0);
   assert.equal(evidence.at(-2).after.queued, 1);
   assert.equal(evidence.at(-1).drain.received, 65);
+});
+
+test("historical Bailian HTTP attempts are independent of kernel starts", () => {
+  for (const mode of ["discovery", "cold", "chat", "mismatch"]) {
+    const attempts = mode === "discovery" || mode === "cold" ? 2 : 1;
+    const mismatch = Number(mode === "mismatch");
+    const t = {
+      mode,
+      attempts,
+      sent: attempts,
+      calls: mismatch,
+      explicit: mismatch,
+      policy: mismatch,
+      org: mode === "discovery" ? undefined : "one",
+      owners: mismatch ? ["one"] : [],
+      in: mismatch,
+      out: 0,
+      reads: Number(["chat", "cold"].includes(mode)),
+      hits: Number(mode === "chat"),
+      writes: Number(mode === "cold"),
+    };
+    const result = sealTrace({ ...t }, "A", "bailian");
+    assert.equal(result.starts, mismatch);
+    assert.equal(result.trace.sent, attempts);
+    for (const n of [attempts - 1, attempts + 1]) {
+      assert.throws(() => sealTrace({ ...t, sent: n, attempts: n }, "A", "bailian"));
+      assert.throws(() => sealTrace({ ...t, sent: n }, "A", "bailian"));
+    }
+  }
+});
+
+test("timeout keeps the checkpoint including the unsettled admission before child cleanup", async () => {
+  const item = schedule[0],
+    rows = [],
+    records = [];
+  const timeout = Promise.withResolvers(),
+    done = Promise.withResolvers(),
+    blocked = Promise.withResolvers();
+  let receive,
+    worker,
+    time = 0,
+    n = 0;
+  const client = endpoint({
+    done: done.promise,
+    child: {
+      on(_, fn) {
+        receive = fn;
+      },
+      send({ id, action }) {
+        worker = measure(
+          action,
+          item,
+          () => ++time,
+          () => ({ events: nativeEvents(), attempts: 1 }),
+          async (t, first, finish) => {
+            first(t.events[0]);
+            if (++n === 192) await blocked.promise;
+            await Promise.resolve();
+            return finish();
+          },
+          (progress) => {
+            receive(structuredClone({ id, progress }));
+            timeout.reject(Error("deadline"));
+          },
+        );
+      },
+    },
+  });
+  await assert.rejects(
+    collectWindow({
+      mode: "measured",
+      item,
+      client,
+      plan: async () => {},
+      take: assert.fail,
+      phase: (_, fn) => Promise.race([fn(), timeout.promise]),
+      recorder: { append: (r) => rows.push(r) },
+      emit: (_name, v) => records.push(v),
+    }),
+    /deadline/,
+  );
+  assert.equal(rows.length, 192);
+  assert.equal(rows.filter((x) => x.outcome === "ok").length, 191);
+  assert.equal(rows.at(-1).outcome, "failed");
+  assert.equal(rows.at(-1).request, 191);
+  assert(rows.every((x) => x.closed === false));
+  assert.equal(records.at(-1).interruption, "checkpoint");
+  done.reject(Error("cleanup"));
+  blocked.resolve();
+  await worker;
+  assert.equal(rows.length, 192);
+});
+
+test("retain a delivered result if drain fails and report absence on early exit", async () => {
+  const item = schedule[0];
+  for (const interrupt of ["result", "no-checkpoint"]) {
+    const rows = [],
+      records = [];
+    await assert.rejects(
+      collectWindow({
+        mode: "warmup",
+        item,
+        client: async () => {
+          if (interrupt === "no-checkpoint") throw Error("exit");
+          return {
+            ok: true,
+            rows: Array.from({ length: 64 }, (_, request) => ({
+              ...item,
+              phase: "warmup",
+              request,
+              attempts: 1,
+              outcome: "ok",
+            })),
+            checkpointUs: 0,
+          };
+        },
+        plan: async () => {},
+        take: async () => {
+          throw Error("drain");
+        },
+        phase: (_, fn) => fn(),
+        recorder: { append: (r) => rows.push(r) },
+        emit: (_, v) => records.push(v),
+      }),
+      /exit|drain/,
+    );
+    assert.equal(records.at(-1).interruption, interrupt);
+    assert.equal(rows.length, 64 * Number(interrupt === "result"));
+    assert(rows.every((x) => !x.closed));
+  }
+});
+
+test("coalesced snapshots keep admission order with one final append per row", async () => {
+  const item = schedule.find((x) => x.provider === "ark" && x.concurrency === 8);
+  const rows = [];
+  let time = 0;
+  for (const mode of ["warmup", "measured"]) {
+    await collectWindow({
+      item,
+      mode,
+      phase: (_, fn) => fn(),
+      plan: async () => {},
+      emit: assert.fail,
+      recorder: { append: (r) => rows.push(r) },
+      client: (action, _args, onProgress) =>
+        measure(
+          action,
+          item,
+          () => ++time,
+          () => ({ events: nativeEvents(), attempts: 1 }),
+          async (t, first, finish) => {
+            first(t.events[0]);
+            await new Promise((resolve) => setImmediate(resolve));
+            return finish();
+          },
+          (update) => onProgress(structuredClone(update)),
+        ),
+      take: async (_, data) => {
+        assert(data.checkpoints >= 2);
+        assert(data.checkpointUs > 0);
+      },
+    });
+  }
+  validateBlock(item, rows, {
+    ...item,
+    attempted: 256,
+    completed: 256,
+    closed: true,
+    stopReason: null,
+  });
+});
+test("a malformed checkpoint cannot send extra fields to the recorder", async () => {
+  const item = schedule[0];
+  const records = [];
+  await assert.rejects(
+    collectWindow({
+      mode: "warmup",
+      item,
+      client: async (_, _args, progress) =>
+        progress({
+          updates: [{ ...item, phase: "warmup", request: 0, body: "forbidden" }],
+          checkpointUs: 0,
+        }),
+      plan: async () => {},
+      take: assert.fail,
+      phase: (_, fn) => fn(),
+      recorder: { append: assert.fail },
+      emit: (_, v) => records.push(v),
+    }),
+  );
+  assert.equal(records.at(-1).retained, 0);
+  assert.equal(records.at(-1).interruption, "no-checkpoint");
 });

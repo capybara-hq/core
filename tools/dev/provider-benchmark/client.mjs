@@ -52,6 +52,35 @@ export function checkTrace(t, arm, provider, mode) {
   const billed = t.calls > 0 && !!t.org && mode !== "waiter";
   assert.equal(t.in > 0, billed && mode !== "headers");
   assert.equal(t.out > 0, billed && chat);
+  return deny ? 0 : n;
+}
+
+export function sealTrace(t, arm, provider) {
+  t.sealed = true;
+  const expected = checkTrace(t, arm, provider, t.mode);
+  const { mode, calls, explicit, policy, attempts, reads, writes, hits } = t;
+  const sent = mode === "deny" || mode === "waiter" ? 0 : calls;
+  if (mode === "waiter") assert(attempts <= 1);
+  else {
+    assert.equal(attempts, expected);
+    assert.equal(t.sent, attempts);
+  }
+  return {
+    starts: sent,
+    trace: {
+      calls,
+      sent: t.sent,
+      explicit,
+      policy,
+      attempts,
+      reads,
+      writes,
+      hits,
+      in: t.in,
+      out: t.out,
+      org: t.org ?? "platform",
+    },
+  };
 }
 
 // Undici 8.12.3 emits bodyChunkReceived synchronously immediately before
@@ -131,10 +160,49 @@ export function witness(Agent, context, origin, extra) {
   return seen.promise;
 }
 
-export async function measure(action, item, now, trace, chat) {
+export async function measure(action, item, now, trace, chat, progress) {
   const { provider } = item;
   const rows = [],
     traces = [];
+  function summarize(row, i) {
+    if (row.outcome === "ok") return;
+    row.attempts = traces[i].attempts;
+    if (row.endUs === undefined) return;
+    try {
+      const evidence = checkEvents(provider, traces[i].events);
+      Object.assign(row, evidence, {
+        payloadHash: payload(provider, "one"),
+        outcome: "ok",
+      });
+    } catch {
+      row.outcome = "failed";
+    }
+  }
+
+  // Mark completed records once and resend only pending slots. The callback
+  // runs after synchronous replenishment. Include both the first admissions
+  // and the penultimate EOF even when the last request never settles.
+  let completed = 0,
+    scheduled,
+    checkpointUs = 0;
+  const sent = new Set();
+  const count = action === "warmup" ? 64 : 192;
+  function scheduleCheckpoint() {
+    if (!progress || scheduled) return;
+    scheduled = setImmediate(() => {
+      scheduled = undefined;
+      const start = now();
+      const updates = [];
+      for (const [i, row] of rows.entries()) {
+        if (sent.has(i)) continue;
+        summarize(row, i);
+        if (row.endUs !== undefined) sent.add(i);
+        updates.push(row);
+      }
+      progress({ updates, checkpointUs: checkpointUs + now() - start });
+      checkpointUs += now() - start;
+    });
+  }
   const clock = createPhaseClock(action, now, (stamp) => {
     const row = { ...item, ...stamp, outcome: "failed" };
     rows.push(row);
@@ -145,28 +213,23 @@ export async function measure(action, item, now, trace, chat) {
       (event) => {
         if (event.type === "text_delta" && event.text) row.firstUs = now();
       },
-      () => clock.finish(row),
+      () => {
+        const replacement = clock.finish(row);
+        completed++;
+        if (completed % 16 === 0 || completed === count - 1) scheduleCheckpoint();
+        return replacement;
+      },
     );
   });
+  scheduleCheckpoint();
   const results = await Promise.allSettled(
     Array.from({ length: item.concurrency }, (_, i) => clock.begin(i)),
   );
-  for (const [i, row] of rows.entries()) {
-    try {
-      const evidence = checkEvents(provider, traces[i].events);
-      assert(row.endUs !== undefined);
-      Object.assign(row, evidence, {
-        payloadHash: payload(provider, "one"),
-        attempts: traces[i].attempts,
-        outcome: "ok",
-      });
-    } catch {
-      row.outcome = "failed";
-      row.attempts = traces[i].attempts;
-    }
-  }
+  clearImmediate(scheduled);
+  rows.forEach(summarize);
   return {
     rows,
+    checkpointUs,
     ok: results.every((r) => r.status === "fulfilled") && rows.every((row) => row.outcome === "ok"),
   };
 }
@@ -318,36 +381,16 @@ async function client({ build, item, origin, deny }) {
   function check() {
     account.complete();
     const data = traces.map((t) => {
-      t.sealed = true;
-      checkTrace(t, arm, provider, t.mode);
-      const { mode, calls, explicit, policy, attempts, reads, writes, hits } = t;
-      const sent = mode === "deny" || mode === "waiter" ? 0 : calls;
-      if (mode === "waiter") assert(attempts <= 1);
-      else {
-        assert.equal(attempts, mode === "deny" ? 0 : Math.max(1, calls));
-        assert.equal(t.sent, attempts);
-      }
-      starts += sent;
-      return {
-        calls,
-        sent: t.sent,
-        explicit,
-        policy,
-        attempts,
-        reads,
-        writes,
-        hits,
-        in: t.in,
-        out: t.out,
-        org: t.org ?? "platform",
-      };
+      const sealed = sealTrace(t, arm, provider);
+      starts += sealed.starts;
+      return sealed.trace;
     });
     traces = [];
     return data;
   }
   let held, extra, cancel, settled, sample;
   return {
-    async rpc(action, args) {
+    async rpc(action, args, progress) {
       assert.equal(scope.currentScope(), undefined);
       switch (action) {
         case "discovery":
@@ -402,7 +445,7 @@ async function client({ build, item, origin, deny }) {
         }
         case "warmup":
         case "measured": {
-          return measure(action, item, now, trace, chat);
+          return measure(action, item, now, trace, chat, progress);
         }
         case "hold": {
           const barrier = Promise.withResolvers();

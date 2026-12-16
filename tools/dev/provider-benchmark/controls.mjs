@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { schedule, validateBlock } from "./results.mjs";
+import { rowFields, schedule, validateBlock } from "./results.mjs";
 
 export const key = (p) => (p === "deepseek" ? "fixture-only" : `${p}-fixture`);
 export function paths(p) {
@@ -54,7 +54,7 @@ const phases =
     " ",
   );
 const fields =
-  "block concurrency elapsedUs discoveryUs calls attempts sent poolSize explicit policy reads writes hits in out fast queued sum starts peak connected running received finished premature connections closed active consumerUs socketUs p50 p95 repetition".split(
+  "block concurrency checkpointUs checkpoints retained elapsedUs discoveryUs calls attempts sent poolSize explicit policy reads writes hits in out fast queued sum starts peak connected running received finished premature connections closed active consumerUs socketUs p50 p95 repetition".split(
     " ",
   );
 const nested = "ids hashes traces stats before atAbort after queue drain consumer socket".split(
@@ -69,6 +69,8 @@ export function validateEvidence(obj) {
     if (key === "catalog" || (key === "hashes" && !Array.isArray(value))) {
       assert(typeof value === "string" && /^[0-9a-f]{64}$/.test(value));
     } else if (key === "org") assert(["one", "two", "platform"].includes(value));
+    else if (key === "interruption")
+      assert(["no-checkpoint", "checkpoint", "result"].includes(value));
     else if (key === "terminal") assert(["returned", "aborted"].includes(value));
     else if ((key === "ids" && !Array.isArray(value)) || fields.includes(key))
       assert(Number.isFinite(value) && value >= 0);
@@ -99,7 +101,13 @@ export function serve(start) {
         assert(!worker);
         worker = await start(args);
         result = worker.origin ?? true;
-      } else result = await worker.rpc(action, args);
+      } else
+        result = await worker.rpc(action, args, (progress) => {
+          assert(action === "warmup" || action === "measured");
+          process.send({ id, progress }, (error) => {
+            if (error) process.exit(2);
+          });
+        });
       busy = false;
       process.send({ id, result }, (error) => {
         if (error) process.exit(2);
@@ -111,13 +119,21 @@ export function serve(start) {
   });
 }
 
-function endpoint({ child, done }) {
+export function endpoint({ child, done }) {
   let pending,
     next = 0;
   let invalid = false;
   child.on("message", (message) => {
     const { id, result } = message ?? {};
     const p = pending;
+    if (p && p.id === id && p.progress && message.progress && result === undefined) {
+      try {
+        p.progress(message.progress);
+        return;
+      } catch {
+        invalid = true;
+      }
+    }
     pending = undefined;
     if (!p || p.id !== id || result === undefined) {
       ended = true;
@@ -133,9 +149,9 @@ function endpoint({ child, done }) {
     pending?.reject(Error("transport"));
   }
   done.then(finish, finish);
-  function rpc(action, args) {
+  function rpc(action, args, progress) {
     assert(!pending && !ended);
-    pending = { ...Promise.withResolvers(), id: next++ };
+    pending = { ...Promise.withResolvers(), id: next++, progress };
     const p = pending;
     child.send({ id: p.id, action, args }, (error) => {
       if (error) p.reject(Error("transport"));
@@ -157,6 +173,84 @@ function percentiles(values) {
   values.sort((x, y) => x - y);
   assert.equal(values.length, 30);
   return { p50: values[14], p95: values[28] };
+}
+
+// Even if a phase deadline wins before worker exit, persist the received
+// prefix synchronously before the caller can seal the recorder. The outstanding
+// RPC may still settle during cleanup, so it must never append on its own.
+export async function collectWindow({ item, mode, phase, plan, client, take, recorder, emit }) {
+  const count = mode === "warmup" ? 64 : 192;
+  let retained = [];
+  let checkpointUs = 0,
+    checkpoints = 0,
+    delivered = false,
+    closed = false,
+    ended = false;
+  function receive(updates, cost) {
+    if (ended) return;
+    assert(Number.isSafeInteger(cost) && cost >= checkpointUs);
+    assert(Array.isArray(updates) && updates.length <= count);
+    const next = retained.slice();
+    for (const row of updates) {
+      assert(
+        Number.isInteger(row.request) &&
+          row.request >= 0 &&
+          row.request < count &&
+          row.request <= next.length,
+      );
+      assert(row.phase === mode);
+      for (const key of Object.keys(item)) assert.equal(row[key], item[key]);
+      for (const [key, value] of Object.entries(row)) {
+        assert(rowFields.includes(key));
+        if (Object.hasOwn(item, key)) assert.equal(value, item[key]);
+        else if (key === "phase") continue;
+        else if (key === "role") assert.equal(value, "assistant");
+        else if (key === "outcome") assert(["ok", "failed"].includes(value));
+        else if (key.endsWith("Hash"))
+          assert(typeof value === "string" && /^[a-f0-9]{64}$/.test(value));
+        else if (key === "terminal") assert.equal(value, true);
+        else if (key === "previous" && value === null) continue;
+        else assert(Number.isSafeInteger(value) && value >= 0);
+      }
+      next[row.request] = row;
+    }
+    retained = next;
+    checkpointUs = cost;
+  }
+  try {
+    await phase(mode, async () => {
+      await plan(mode, Array(count).fill("one"));
+      if (ended) return;
+      const result = await client(mode, undefined, ({ updates, checkpointUs }) => {
+        if (ended) return;
+        assert(checkpoints < 2 + count / 16);
+        receive(updates, checkpointUs);
+        checkpoints++;
+      });
+      if (ended) return;
+      assert(result.rows.every((row, i) => row.request === i));
+      receive(result.rows, result.checkpointUs);
+      delivered = true;
+      assert(result.ok);
+      assert.equal(result.rows.length, count);
+      await take(mode, { checkpoints, checkpointUs });
+    });
+    closed = true;
+  } finally {
+    ended = true;
+    for (const row of retained) {
+      row.closed = closed;
+      recorder.append(row);
+    }
+    if (!closed)
+      emit(mode, {
+        checkpoints,
+        checkpointUs,
+        retained: retained.length,
+        interruption: delivered ? "result" : checkpoints ? "checkpoint" : "no-checkpoint",
+      });
+  }
+  return retained;
 }
 
 export async function runExperiment({ build, spawn, phase, record, recorder }) {
@@ -243,23 +337,11 @@ export async function runExperiment({ build, spawn, phase, record, recorder }) {
     }
     if (kind !== "deny" && kind !== "routing") await simple("prime", [...lookup, "one"], "one");
     if (measured) {
-      for (const mode of ["warmup", "measured"])
-        await phase(mode, async () => {
-          await plan(mode, Array(mode === "warmup" ? 64 : 192).fill("one"));
-          const result = await client(mode);
-          let closed = false;
-          try {
-            assert(result.ok);
-            await take(mode);
-            closed = true;
-          } finally {
-            for (const row of result.rows) {
-              row.closed = closed;
-              rows.push(row);
-              recorder.append(row);
-            }
-          }
-        });
+      for (const mode of ["warmup", "measured"]) {
+        rows.push(
+          ...(await collectWindow({ item, mode, phase, plan, client, take, recorder, emit })),
+        );
+      }
     } else if (kind === "pressure" || kind === "waiter") {
       let population;
       for (const mode of ["establish", kind])
