@@ -1,7 +1,8 @@
+import { PostgreSqlContainer } from "@testcontainers/postgresql";
 import { Redis } from "ioredis";
 import pg from "pg";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { startRedisContainer, withStartSlot } from "../src/containers.js";
+import { startPostgresContainer, startRedisContainer, withStartSlot } from "../src/containers.js";
 import setup from "../src/global-setup.js";
 import {
   createFreshDatabase,
@@ -47,6 +48,51 @@ async function onRedis<T>(url: string, fn: (r: Redis) => Promise<T>): Promise<T>
     r.disconnect();
   }
 }
+
+it.each([false, true])(
+  "keeps the host socket directory outside the Postgres entrypoint's ownership changes (tuned: %s)",
+  async (tuned) => {
+    vi.stubEnv("CAPYBARA_TEST_NO_SHARED", "1");
+    const source = "/tmp/cis-pg-fixture";
+    const target = "/tmp/capybara-postgres";
+    const stopped = new Error("Stop before Docker");
+    const proto = PostgreSqlContainer.prototype;
+    const start = vi.spyOn(proto, "start").mockRejectedValue(stopped);
+    const mounts = vi.spyOn(proto, "withBindMounts");
+    const command = vi.spyOn(proto, "withCommand");
+    const environment = vi.spyOn(proto, "withEnvironment");
+    try {
+      await expect(startPostgresContainer({ socketDir: source, tuned })).rejects.toBe(stopped);
+      expect(start).toHaveBeenCalledOnce();
+      expect(mounts).toHaveBeenCalledExactlyOnceWith([{ source, target }]);
+      expect(command).toHaveBeenCalledExactlyOnceWith([
+        "postgres",
+        "-c",
+        `unix_socket_directories=/var/run/postgresql,${target}`,
+        ...(tuned
+          ? [
+              "-c",
+              "max_connections=2000",
+              "-c",
+              "fsync=off",
+              "-c",
+              "synchronous_commit=off",
+              "-c",
+              "full_page_writes=off",
+            ]
+          : []),
+      ]);
+      expect(environment).toHaveBeenCalledWith({
+        POSTGRES_INITDB_ARGS: "--auth-local=scram-sha-256",
+      });
+    } finally {
+      environment.mockRestore();
+      command.mockRestore();
+      mounts.mockRestore();
+      start.mockRestore();
+    }
+  },
+);
 
 // With CAPYBARA_TEST_NO_SHARED=1 the globalSetup starts nothing, so there is nothing shared to test.
 describe.skipIf(process.env.CAPYBARA_TEST_NO_SHARED === "1")("container start slots", () => {

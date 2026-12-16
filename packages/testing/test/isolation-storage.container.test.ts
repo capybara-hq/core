@@ -1088,6 +1088,8 @@ async function exerciseSupplied(scenario: Scenario, defer: Cleanup) {
   if (!stack.postgresAdminUrl || !stack.isolation.postgresSocket)
     throw new Error("Missing stack database");
   owned.push(await serviceId(stack.postgresAdminUrl));
+  // The Docker entrypoint must not take ownership of the runner's temporary bind.
+  expect((await lstat(dirname(stack.isolation.postgresSocket))).uid).toBe(process.getuid?.());
   const wire = localStorage(scenario, defer);
   const net = await wire.listen("A");
   const secondReplicaNet = await wire.listen("B");
