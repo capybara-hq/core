@@ -710,6 +710,7 @@ type CallbackIssue = {
   reason:
     | "invalid_worker"
     | "missing_worker"
+    | "missing_key"
     | "invalid_counter"
     | "disappeared"
     | "reset"
@@ -744,7 +745,10 @@ export function callbackCoverage(
       counters.set(tag, values);
       if (point.name !== "harness.callback_pressure") continue;
       const key = point.attributes.key;
-      if (!key) continue;
+      if (!key) {
+        issues.push({ replica: Number(tag), cut, reason: "missing_key" });
+        continue;
+      }
       const value = point.value;
       values.set(
         key,

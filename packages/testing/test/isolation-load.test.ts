@@ -2930,6 +2930,41 @@ describe("model pool", () => {
     expect(fleet().steady["net.read"].status).toBe("inconclusive");
   });
 
+  it("limits unattributed callback pressure to windows touching the damaged cut", () => {
+    function point(value: number, key?: string): MetricPoint {
+      return {
+        name: "harness.callback_pressure",
+        attributes: { "harness.replica": "0", ...(key !== undefined && { key }) },
+        value,
+      };
+    }
+    function admissions(value: number) {
+      return {
+        elapsedMs: 1,
+        points: [
+          point(value, `${plugin}/net.fetch/admitted`),
+          point(value, `${plugin}/net.read/admitted`),
+        ],
+      };
+    }
+    const covered = { status: "covered", reasons: [] };
+    for (const key of [undefined, "", "isolation-load-channel/net.read/hard_limit"]) {
+      for (const [index, cut] of ["A", "B", "C"].entries()) {
+        const input: Cuts = [admissions(1), admissions(2), admissions(3)];
+        required(input[index]).points.push(point(1, key));
+        const { steady, burst } = callbackCoverage([0], input, plugin);
+        const damaged = {
+          status: "inconclusive",
+          reasons: [{ replica: 0, cut, reason: "missing_key" }],
+        };
+        for (const method of ["net.fetch", "net.read"] as const) {
+          expect(steady[method]).toEqual(key || cut === "C" ? covered : damaged);
+          expect(burst[method]).toEqual(key || cut === "A" ? covered : damaged);
+        }
+      }
+    }
+  });
+
   it("separates monitor stop from the final cut", async () => {
     const end = vi.fn(async () => {});
     vi.doMock("pg", () => ({
