@@ -36,6 +36,9 @@ import {
 } from "../../src/sandbox/loopback-grants.js";
 import { DeviceProviders } from "../../src/sandbox/providers.js";
 import { CommandReviewService } from "../../src/sandbox/review/review.service.js";
+import { ServiceNetworkAuthority } from "../../src/sandbox/service-network-authority.js";
+import type { Decisions } from "../../src/sandbox/service-network-snapshot.js";
+import { BROWSER_SERVICE } from "../../src/sandbox/service-networks.js";
 import { readFakeSandboxOps } from "../fixtures/plugins/device-fake/index.js";
 import { onlyBuiltins } from "../helpers/disabled-tools.js";
 import { accountsFor } from "../helpers/identity.js";
@@ -481,4 +484,74 @@ describe("loopback port grants on two replicas", () => {
     );
     expect(deleted).toHaveLength(live.length);
   });
+});
+
+it("keeps Browser ports separate across conversations and replicas after withdrawal", async () => {
+  const agentId = agentIdOf(
+    await db
+      .selectFrom("conversations")
+      .select("agent_id")
+      .where("id", "=", conversationId)
+      .executeTakeFirstOrThrow(),
+  );
+  const first = await createConv(req, orgId, agentId);
+  const second = await createConv(req, orgId, agentId);
+  await db
+    .updateTable("conversations")
+    .set({ device_id: deviceId })
+    .where("org_id", "=", orgId)
+    .where("id", "in", [first, second])
+    .execute();
+  const who = { orgId, deviceId, accountId };
+  const grantKey = (rootConversationId: string, port: number) => ({
+    ...key(port),
+    serviceId: BROWSER_SERVICE,
+    rootConversationId,
+  });
+  const add = (k: TestKernel, root: string, port: number) =>
+    withOrgScope(orgId, () =>
+      k.app
+        .get(TransactionHost)
+        .run(() =>
+          k.app
+            .get(LoopbackGrants)
+            .grantIn(grantKey(root, port), { source: "owner-panel", actorAccountId: accountId }),
+        ),
+    );
+  const snapshot = (k: TestKernel) =>
+    withOrgScope(orgId, () =>
+      k.app.get(TransactionHost).run(async () => {
+        const authority = k.app.get(ServiceNetworkAuthority);
+        const inputs: Decisions[] = [
+          await authority.decisions(who, first),
+          await authority.decisions(who, second),
+        ];
+        await authority.ports(who, inputs);
+        return inputs.map((i) => ({
+          conversation: i.conversationId,
+          ports: i.loopbackPorts?.map((p) => p.port) ?? [],
+          private: i.decisions,
+        }));
+      }),
+    );
+  const expected = (left: number[], right: number[]) => [
+    { conversation: first, ports: left, private: [] },
+    { conversation: second, ports: right, private: [] },
+  ];
+  expect(await snapshot(a)).toEqual(expected([], []));
+  await add(a, first, 4101);
+  expect(await snapshot(b)).toEqual(expected([4101], []));
+  await add(b, second, 4102);
+  expect(await snapshot(a)).toEqual(expected([4101], [4102]));
+  await add(b, second, 4101);
+  expect(
+    await withOrgScope(orgId, () =>
+      b.app.get(LoopbackGrants).revoke(grantKey(first, 4101), accountId),
+    ),
+  ).toBe(true);
+  expect(await snapshot(a)).toEqual(expected([], [4101, 4102]));
+  await sql`UPDATE capybara.device_loopback_grants SET expires_at = now() - interval '1 minute'
+     WHERE org_id=${orgId} AND device_id=${deviceId} AND service_id=${BROWSER_SERVICE}
+       AND conversation_id=${second} AND port=4101`.execute(raw);
+  expect(await snapshot(b)).toEqual(expected([], [4102]));
 });
