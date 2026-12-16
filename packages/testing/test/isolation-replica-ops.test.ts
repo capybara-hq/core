@@ -1,5 +1,8 @@
+import { createHook } from "node:async_hooks";
+import dns from "node:dns";
+import dnsPromises from "node:dns/promises";
 import { ExtensionHost, ExtensionRegistry, KernelConfigSchema } from "@capybara-hq/kernel";
-import { describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   expectStopsServing,
   isolatedKernelConfig,
@@ -7,6 +10,29 @@ import {
   isolatedReplicaConfig,
 } from "../src/isolation/index.js";
 import { replicaOps } from "../src/isolation/replica-ops.js";
+
+let nativeRequests = 0;
+const resolver = createHook({
+  init(_, type) {
+    if (["GETADDRINFOREQWRAP", "GETNAMEINFOREQWRAP", "QUERYWRAP"].includes(type)) nativeRequests++;
+  },
+});
+const refuse = (): never => {
+  throw new Error("Unexpected name resolution in replica unit tests");
+};
+const lookup = vi.spyOn(dns, "lookup").mockImplementation(refuse);
+const asyncLookup = vi.spyOn(dnsPromises, "lookup").mockImplementation(refuse);
+beforeAll(() => {
+  resolver.enable();
+});
+afterAll(() => {
+  resolver.disable();
+  const attempts = lookup.mock.calls.length + asyncLookup.mock.calls.length;
+  lookup.mockRestore();
+  asyncLookup.mockRestore();
+  console.info("Replica DNS counters", { attempts, nativeRequests });
+  expect({ attempts, nativeRequests }).toEqual({ attempts: 0, nativeRequests: 0 });
+});
 
 // Unit tests of the isolated dual-replica harness's pure parts: the config a replica child parses,
 // the operations it answers over IPC (against a fake kernel), and `expectStopsServing`.
@@ -155,5 +181,282 @@ describe("expectStopsServing", () => {
     await expect(expectStopsServing(replica, "p", { withinMs: 0, pollMs: 1 })).rejects.toThrow(
       "expected replica 1 to stop serving p within 0 ms, but it still runs it (isolated)",
     );
+  });
+});
+
+const binding = {
+  mode: "supplied" as const,
+  name: "supplied-store",
+  version: "0.2.0",
+  sha256: "ab".repeat(32),
+  sha512: "cd".repeat(64),
+};
+
+function message(name = binding.name) {
+  return {
+    config: isolatedKernelConfigInput(options),
+    plugins: ["fake-storage-user", name],
+    seams: { admission: { [name]: { objectStoreFixture: true as const } } },
+  };
+}
+
+function entry(name = binding.name) {
+  return {
+    name,
+    source: "workspace" as const,
+    path: `plugins/${name}`,
+    version: binding.version,
+    required: true,
+    integrity: `sha512-${Buffer.from(binding.sha512, "hex").toString("base64")}`,
+  };
+}
+
+describe("required store classification before startup", () => {
+  const supplied = { ...message(), requiredStore: binding };
+  const manifest = { schemaVersion: 1 as const, plugins: [entry()] };
+
+  it("accepts the exact supplied binding, declared-only and generated starts", () => {
+    const legacy = "isolation-object-store";
+    expect(() => isolatedReplicaConfig(supplied, "0", ["api"], manifest)).not.toThrow();
+    expect(() => isolatedReplicaConfig(message(), "0", ["api"])).not.toThrow();
+    expect(() =>
+      isolatedReplicaConfig(message(legacy), "0", ["api"], {
+        ...manifest,
+        plugins: [entry(legacy)],
+      }),
+    ).not.toThrow();
+  });
+
+  it("requires the binding and manifest independently", () => {
+    expect(() => isolatedReplicaConfig(message(), "0", [], manifest)).toThrow(/required store/i);
+    expect(() => isolatedReplicaConfig(supplied, "0", [])).toThrow(/required store/i);
+  });
+
+  it.each([
+    { mode: "generated" },
+    { name: "other" },
+    { version: "0.3.0" },
+    { sha512: "01".repeat(64) },
+    { sha512: `${binding.sha512}00` },
+    { sha256: "bad" },
+  ])("rejects a mismatched binding %o", (patch) => {
+    const changed = { ...supplied, requiredStore: { ...binding, ...patch } };
+    expect(() => isolatedReplicaConfig(changed as typeof supplied, "0", [], manifest)).toThrow(
+      /required store/i,
+    );
+  });
+
+  it.each([
+    { plugins: [] },
+    { plugins: [entry(), entry("second")] },
+    { plugins: [{ ...entry(), required: false }] },
+    { plugins: [{ ...entry(), source: "npm", npm: "synthetic" }] },
+    { plugins: [entry("isolation-object-store")] },
+  ])("refuses missing, ambiguous or inconsistent workspace entries %#", (change) => {
+    expect(() =>
+      isolatedReplicaConfig(supplied, "0", [], {
+        ...manifest,
+        ...change,
+      } as typeof manifest),
+    ).toThrow(/required store/i);
+  });
+
+  it.each([
+    { plugins: ["fake-storage-user"] },
+    { plugins: [binding.name, binding.name] },
+    { seams: {} },
+    {
+      seams: {
+        admission: {
+          ...message().seams.admission,
+          "fake-storage-user": { objectStoreFixture: true as const },
+        },
+      },
+    },
+    { seams: { admission: { other: { objectStoreFixture: true as const } } } },
+    {
+      seams: {
+        admission: {
+          [binding.name]: { objectStoreFixture: true as const, browserFullAccess: true as const },
+        },
+      },
+    },
+  ])("requires unambiguous membership and the exact seam %#", (change) => {
+    expect(() => isolatedReplicaConfig({ ...supplied, ...change }, "0", [], manifest)).toThrow(
+      /required store/i,
+    );
+  });
+});
+
+function storageHost() {
+  const store = {
+    put: vi.fn(async () => ({ size: 14 })),
+    get: vi.fn(async () => ({ body: new Response("storage").body })),
+    head: vi.fn(),
+    uri: vi.fn(() => "synthetic"),
+  };
+  const state = {
+    owner: {
+      name: binding.name,
+      version: binding.version,
+      sha256: binding.sha256,
+      isolated: true,
+      source: "install",
+      storageReady: () => true,
+      provided: new Map([["object-store@1", store]]),
+    },
+    elected: store,
+  };
+  const host = {
+    refreshIsolatedOrgIntent: vi.fn(),
+    isolationRecord: () => ({ probe: { result: { ok: true } } }),
+    current: (name: string) => (name === state.owner.name ? state.owner : undefined),
+    instances: () => [state.owner, { name: "fake-storage-user" }],
+    get: vi.fn((_: string, name?: string) =>
+      name ? state.owner.provided.get("object-store@1") : state.elected,
+    ),
+    assertStorageReady: vi.fn(),
+    reload: vi.fn(),
+    converge: vi.fn(),
+  };
+  const app = {
+    get(token: unknown) {
+      if (token === ExtensionHost || token === ExtensionRegistry) return host;
+      throw new Error("unexpected token");
+    },
+  } as never;
+  return { app, host, state, store };
+}
+
+describe("supplied store receiver", () => {
+  it.each(["digest", "source", "tier", "version", "election", "readiness"])(
+    "refuses a stale %s before IPC ready",
+    (fault) => {
+      const { app, state, store } = storageHost();
+      if (fault === "digest") state.owner.sha256 = "ef".repeat(32);
+      if (fault === "source") state.owner.source = "config";
+      if (fault === "tier") state.owner.isolated = false;
+      if (fault === "version") state.owner.version = "0.3.0";
+      if (fault === "election") state.elected = { ...store };
+      if (fault === "readiness") state.owner.storageReady = () => false;
+      expect(() => replicaOps(app, binding)).toThrow(/required store/i);
+      expect(store.get).not.toHaveBeenCalled();
+      expect(store.put).not.toHaveBeenCalled();
+    },
+  );
+
+  it("rejects malformed requests and fixture-only actions before storage lookup", async () => {
+    const { app, host, store } = storageHost();
+    const ops = replicaOps(app, binding);
+    host.get.mockClear();
+    for (const args of [
+      undefined,
+      null,
+      "read",
+      { 0: "read", length: 1 },
+      [],
+      ["write", "extra"],
+      ["unknown"],
+      ["uri"],
+      ["throttle"],
+      ["crash"],
+      ["reload"],
+      ["recover"],
+    ]) {
+      await expect(ops.run("storage", args as unknown[])).rejects.toThrow(/supplied.*action/i);
+    }
+    for (const method of [
+      host.get,
+      host.reload,
+      host.converge,
+      store.get,
+      store.put,
+      store.head,
+      store.uri,
+    ]) {
+      expect(method).not.toHaveBeenCalled();
+    }
+  });
+
+  it("observes the elected install and dispatches only the fixed write and range", async () => {
+    const { app, store } = storageHost();
+    const ops = replicaOps(app, binding);
+    await expect(ops.run("storage", ["installed"])).resolves.toMatchObject({
+      source: "install",
+      sha256: binding.sha256,
+      ready: true,
+      elected: true,
+      order: [binding.name, "fake-storage-user"],
+    });
+    await expect(ops.run("storage", ["write"])).resolves.toBe(14);
+    expect(store.put).toHaveBeenCalledWith(
+      "deployment/shared",
+      new TextEncoder().encode("shared storage"),
+      { contentType: "text/plain" },
+    );
+    await expect(ops.run("storage", ["read"])).resolves.toBe("storage");
+    expect(store.get).toHaveBeenCalledWith("deployment/shared", { range: { start: 7, end: 13 } });
+  });
+
+  it("checks again before dispatch even after successful startup", async () => {
+    const { app, state, store } = storageHost();
+    const ops = replicaOps(app, binding);
+    state.owner.storageReady = () => false;
+    await expect(ops.run("storage", ["write"])).rejects.toThrow(/required store/i);
+    expect(store.put).not.toHaveBeenCalled();
+  });
+
+  it.each(["read", "write"])("rejects replacement during a pending %s", async (action) => {
+    const { app, state, store } = storageHost();
+    const ops = replicaOps(app, binding);
+    const replace = () => {
+      state.owner = { ...state.owner };
+    };
+    store.put.mockImplementationOnce(async () => {
+      await Promise.resolve();
+      replace();
+      return { size: 14 };
+    });
+    store.get.mockImplementationOnce(async () => ({
+      body: new ReadableStream<Uint8Array>(
+        {
+          pull(controller) {
+            replace();
+            controller.enqueue(new TextEncoder().encode("storage"));
+            controller.close();
+          },
+        },
+        { highWaterMark: 0 },
+      ),
+    }));
+    await expect(ops.run("storage", [action])).rejects.toThrow(/required store/i);
+    expect(action === "read" ? store.get : store.put).toHaveBeenCalledOnce();
+  });
+
+  it.each(["implementation", "election", "readiness", "digest", "tier"])(
+    "rechecks %s after a completed write",
+    async (fault) => {
+      const { app, state, store } = storageHost();
+      const ops = replicaOps(app, binding);
+      store.put.mockImplementationOnce(async () => {
+        if (fault === "implementation") {
+          state.elected = { ...store };
+          state.owner.provided.set("object-store@1", state.elected);
+        }
+        if (fault === "election") state.elected = { ...store };
+        if (fault === "readiness") state.owner.storageReady = () => false;
+        if (fault === "digest") state.owner.sha256 = "ef".repeat(32);
+        if (fault === "tier") state.owner.isolated = false;
+        return { size: 14 };
+      });
+      await expect(ops.run("storage", ["write"])).rejects.toThrow(/required store/i);
+      expect(store.put).toHaveBeenCalledOnce();
+    },
+  );
+
+  it("retains the generated fixture controls without a binding", async () => {
+    const { app, state } = storageHost();
+    state.owner.name = "isolation-object-store";
+    await expect(replicaOps(app).run("storage", ["uri"])).resolves.toBe("synthetic");
   });
 });

@@ -1,3 +1,4 @@
+import { createHook } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import {
   cp,
@@ -15,7 +16,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import * as kernel from "@capybara-hq/kernel";
-import { bootstrapFileName } from "@capybara-hq/plugin-sdk";
+import { type BootstrapManifest, bootstrapFileName } from "@capybara-hq/plugin-sdk";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import * as containers from "../src/containers.js";
 import { sharedPgAdminUrl, startPostgresContainer, type TestContainer } from "../src/containers.js";
@@ -23,7 +24,9 @@ import * as replicas from "../src/dual-replica.js";
 import { fakeExtensionDir, packFixture, packPluginArchive } from "../src/fixtures.js";
 import {
   type IsolatedDualReplicaInput,
+  type IsolatedReplicaStart,
   type IsolatedTestKernelInput,
+  isolatedReplicaConfig,
   startIsolatedDualReplica,
   startIsolatedTestKernel,
 } from "../src/isolation/index.js";
@@ -327,6 +330,67 @@ describe("supplied required store preparation", () => {
     },
   );
 
+  // Only the four transition cases stop at the mocked launch boundary. The older
+  // unavailable-Engine cases above still run their own real child processes.
+  function captureLaunch(
+    inspect?: (prepared: preparation.PreparedIsolatedKernel) => Promise<void>,
+  ) {
+    let processes = 0;
+    const hook = createHook({
+      init(_, type) {
+        if (type === "PROCESSWRAP") processes++;
+      },
+    });
+    const prepare = preparation.prepareIsolatedKernel;
+    const prepared = vi
+      .spyOn(preparation, "prepareIsolatedKernel")
+      .mockImplementation(async (...args) => {
+        const result = await prepare(...args);
+        await inspect?.(result);
+        // Observe precisely the launch interval, excluding service allocation and teardown.
+        args[2].push(async () => {
+          hook.disable();
+        });
+        hook.enable();
+        return result;
+      });
+    const boundary = new Error("captured replica start");
+    const starts = vi.mocked(replicas.startReplica).mockRejectedValue(boundary);
+    return {
+      async verify(pending: Promise<void>) {
+        try {
+          await expect(pending).rejects.toBe(boundary);
+        } finally {
+          hook.disable();
+        }
+        console.info("Supplied launch counters", {
+          intercepted: starts.mock.calls.length,
+          processes,
+        });
+        expect(processes).toBe(0);
+        expect(starts.mock.calls.map(([, index]) => index)).toEqual([0, 1]);
+        const result = await firstResult(prepared);
+        for (const [payload, index] of starts.mock.calls) {
+          const iso = payload.isolated as IsolatedReplicaStart;
+          const manifest = payload.bootstrapManifest as BootstrapManifest;
+          expect(iso.requiredStore).toEqual({
+            mode: "supplied",
+            name: identity.name,
+            version: identity.version,
+            sha256: createHash("sha256").update(original).digest("hex"),
+            sha512: createHash("sha512").update(original).digest("hex"),
+          });
+          expect(iso.plugins).toEqual(["fake-storage-user", identity.name]);
+          expect(iso.seams.admission?.[identity.name]).toEqual({ objectStoreFixture: true });
+          expect(iso.config.extensions).toEqual(result.config.extensions);
+          expect(manifest).toEqual(result.bootstrap?.bootstrapManifest);
+          expect(() => isolatedReplicaConfig(iso, String(index), [], manifest)).not.toThrow();
+        }
+        return result;
+      },
+    };
+  }
+
   it.each(["append a provider", "change admission and config", "replace declared bytes"])(
     "uses the original declared inputs through ordinary grants when callers %s",
     async (change) => {
@@ -336,7 +400,7 @@ describe("supplied required store preparation", () => {
       const admission = { "fake-storage-user": { browserFullAccess: true as const } };
       const extensionConfig = { "fake-storage-user": { marker: "initial" } };
       const config = { extensionConfig };
-      const prepared = vi.spyOn(preparation, "prepareIsolatedKernel");
+      const launch = captureLaunch();
       const record = vi.spyOn(kernel.ExtensionRevisionGrants.prototype, "record");
       const display = vi.spyOn(kernel, "bootstrapRevisionDisplay");
       const approve = vi.spyOn(service, "approve");
@@ -361,10 +425,7 @@ describe("supplied required store preparation", () => {
         extensionConfig["fake-storage-user"].marker = "changed";
       }
 
-      // Reaching the guard alone says nothing about which revisions received grants.
-      await expect(pending).rejects.toThrow(/supplied required store.*launch/i);
-      expect(replicas.startReplica).not.toHaveBeenCalled();
-      const result = await firstResult(prepared);
+      const result = await launch.verify(pending);
       const [staged] = result.config.extensions;
       expect(result.refusal).toBe("");
       expect(display.mock.calls.map(([revision]) => [revision.name, revision.sha512])).toEqual([
@@ -400,7 +461,7 @@ describe("supplied required store preparation", () => {
         "fake-storage-user": { browserFullAccess: true },
       });
 
-      // The launcher owns its staged file only. Caller files must survive guard cleanup.
+      // The launcher owns its staged file only. Caller files must survive launch cleanup.
       if (!staged) throw new Error("missing staged declaration");
       expect(staged).not.toBe(declared);
       await expect(readdir(dirname(staged))).rejects.toMatchObject({ code: "ENOENT" });
@@ -410,8 +471,7 @@ describe("supplied required store preparation", () => {
     },
   );
 
-  it("pins the entry snapshot, refuses launch and releases the prepared resources", async () => {
-    const prepare = preparation.prepareIsolatedKernel;
+  it("pins both start messages and releases resources on intercepted launch", async () => {
     const collect = vi.spyOn(service, "collect");
     const review = vi.spyOn(service, "review");
     const approve = vi.spyOn(service, "approve");
@@ -421,8 +481,7 @@ describe("supplied required store preparation", () => {
     const sha512 = createHash("sha512").update(original).digest("hex");
     const sha256 = createHash("sha256").update(original).digest("hex");
     const directories: string[] = [];
-    vi.spyOn(preparation, "prepareIsolatedKernel").mockImplementation(async (...args) => {
-      const prepared = await prepare(...args);
+    const launch = captureLaunch(async (prepared) => {
       const dir = prepared.bootstrap?.bootstrap?.dir;
       const entries = prepared.bootstrap?.bootstrapManifest?.plugins;
       const entry = entries?.[0];
@@ -451,7 +510,6 @@ describe("supplied required store preparation", () => {
         sha512,
         sha256,
       });
-      return prepared;
     });
     const pending = start(input);
     Object.assign(input.requiredStoreArchive, {
@@ -462,8 +520,7 @@ describe("supplied required store preparation", () => {
       file: consumer.file,
     });
     Object.assign(input.storage, { isolated: false });
-    await expect(pending).rejects.toThrow(/supplied required store.*launch/i);
-    expect(replicas.startReplica).not.toHaveBeenCalled();
+    await launch.verify(pending);
     expect(collect).toHaveBeenCalledWith(
       expect.objectContaining({ network: false, declared: false }),
     );

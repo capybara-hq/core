@@ -106,7 +106,7 @@ export interface IsolatedReplica {
    * admin (created on the first call); resolves with the route's answer.
    */
   revokeGrant(plugin: string, opts?: { keys?: string[]; reason?: string }): Promise<unknown>;
-  /** Fixed operations on the isolation-object-store archive only. */
+  /** Supplied stores accept only installed, write and read. Other controls need the generated fixture. */
   storage(
     action: "installed" | "uri" | "write" | "read" | "throttle" | "crash" | "reload" | "recover",
   ): Promise<unknown>;
@@ -249,12 +249,6 @@ export async function startIsolatedDualReplica(
   };
   try {
     const prepared = await prepareIsolatedKernel(input, postgres, cleanups, supplied);
-    // Task 1 permits offline approval only. Throw inside cleanup before either child is created.
-    if (supplied) {
-      throw new Error(
-        "Supplied required store cannot launch until replica identity checks are installed",
-      );
-    }
     const revisions: Record<string, { version: string; sha512: string }> = {};
     if (prepared.installedRevision) {
       const { name, version, sha512 } = prepared.installedRevision;
@@ -290,6 +284,9 @@ export async function startIsolatedDualReplica(
         ...(net !== undefined && { net }),
       },
       plugins: prepared.plugins,
+      ...(prepared.installedRevision?.mode === "supplied" && {
+        requiredStore: { ...prepared.installedRevision, mode: "supplied" as const },
+      }),
     });
     const roles = input.roles ?? [
       ["api", "worker"],
