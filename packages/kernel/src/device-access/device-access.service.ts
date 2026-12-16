@@ -31,7 +31,6 @@ import { unattendedRunOf } from "../automations/unattended.js";
 import type { ReviewRecord } from "../conversations/events.js";
 import { DeviceAccess } from "../devices/access.js";
 import { ConversationDevices } from "../devices/conversation-devices.js";
-import { DevicesService } from "../devices/devices.service.js";
 import { ApiError } from "../errors.js";
 import { isExtensionEnabled } from "../extensions/enabled.js";
 import { ExtensionRegistry } from "../extensions/registry.js";
@@ -166,7 +165,7 @@ function refusal(e: unknown, log: Pick<Logger, "warn">): unknown {
   return mapSandboxError(e, log);
 }
 
-/** How long the refresh of one service after an allowlist change may take. */
+/** How long a service refresh after a loopback grant change may take. */
 const REFRESH_TIMEOUT_MS = 30_000;
 
 /**
@@ -200,9 +199,8 @@ const shellWord = (s: string): string =>
  * (`<extension>.<name>`, `deviceServiceId`), so two extensions declaring the same name never
  * reach each other's process; the extension sees only its own names. A service launch passes the command review
  * (fail closed: only `allow` starts it), once per start; requests ride the provider's request
- * path; refused hosts land in the call scope for the pipeline's network ask; viewer tickets are
- * single-use Redis records; the allowlist write and the handoff answer go through the device page's
- * and the questions' own services (their checks and audits apply).
+ * path. Refused hosts land in the call scope for the pipeline. Viewer tickets are
+ * single-use Redis records. Handoff answers follow the questions service's checks and audits.
  */
 @Injectable()
 export class DeviceAccessService {
@@ -215,8 +213,6 @@ export class DeviceAccessService {
     @Inject(ConversationDevices)
     private readonly devices: Pick<ConversationDevices, "forTool" | "reviewFacts">,
     @Inject(DeviceAccess) private readonly access: Pick<DeviceAccess, "usable">,
-    @Inject(DevicesService)
-    private readonly deviceWrites: Pick<DevicesService, "addNetworkHostsIn">,
     @Inject(QuestionsService) private readonly questions: Pick<QuestionsService, "answer">,
     @Inject(DeviceProviders) private readonly providers: Pick<DeviceProviders, "forDevice">,
     @Inject(KERNEL_LOGGER) private readonly log: Logger,
@@ -1170,11 +1166,7 @@ export class DeviceAccessService {
     }
   }
 
-  /**
-   * Adds hosts to the conversation's device allowlist through the device page's own write
-   * (ceilings, validation, the `device.network_changed` audit), owner only. Exact host names
-   * only, as an approved network ask grants: a wildcard is refused before anything is read.
-   */
+  /** A panel can report a blocked host, but cannot change the public network policy. */
   async addNetworkHosts(
     caller: DeviceAccessCaller,
     scope: DeviceAccessScope & { hosts: string[] },
@@ -1182,39 +1174,13 @@ export class DeviceAccessService {
     const wildcard = scope.hosts.find((h) => typeof h !== "string" || h.includes("*"));
     if (wildcard !== undefined)
       throw new TypeError(
-        `${String(wildcard)} is not an exact host name: ctx.deviceAccess.addNetworkHosts takes exact host names only (no "*." wildcard), as an approved network ask grants.`,
+        `${String(wildcard)} is not an exact host name: ctx.deviceAccess.addNetworkHosts takes exact host names only (no "*." wildcard).`,
       );
-    const d = await this.scopedDevice(caller, scope);
-    await this.deviceWrites.addNetworkHostsIn(
-      d.orgId,
-      scope.accountId,
-      d.deviceId,
-      scope.hosts,
-      "web",
+    await this.scopedDevice(caller, scope);
+    throw new ApiError(
+      "device.network_not_allowed",
+      "Public network access cannot be changed from a conversation. Ask an administrator to review the network policy.",
     );
-    // the extension's running services get the device's new limits (an ifRunning ensure: it
-    // never starts or resumes anything); the allowlist is written either way
-    const use: SandboxUseContext = {
-      orgId: d.orgId,
-      deviceId: d.deviceId,
-      holderConversationId: d.conversationId,
-      actor: { accountId: scope.accountId, conversationId: d.conversationId },
-    };
-    for (const name of caller.services) {
-      try {
-        await this.services.refresh(
-          use,
-          deviceServiceId(caller.extension, name),
-          AbortSignal.timeout(REFRESH_TIMEOUT_MS),
-        );
-      } catch (err) {
-        this.log.warn("device service not refreshed after an allowlist change", {
-          deviceId: d.deviceId,
-          service: name,
-          err,
-        });
-      }
-    }
   }
 
   /**
