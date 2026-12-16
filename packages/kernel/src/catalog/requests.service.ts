@@ -24,15 +24,7 @@ import { InvalidationHints } from "../invalidation/invalidation-hints.js";
 import { ModelEnablement } from "../models/enablement.js";
 import { OrgLock } from "../orgs/org-lock.js";
 import { roleAtLeast } from "../orgs/roles.js";
-import {
-  type DeviceNetworkSetting,
-  ORG_SANDBOX_ALLOW_HOSTS_MAX,
-  OrgSettingsService,
-  readOrgSettings,
-} from "../orgs/settings.service.js";
 import { ProviderRegistry } from "../runtime/providers.js";
-import { type NetworkLimits, orgEffectiveHosts, orgHostOutsideCeiling } from "../sandbox/modes.js";
-import { orgAllows } from "../sandbox/network-grants.js";
 import { ConnectorsService } from "../tools/connectors.service.js";
 import { CatalogService, type MarketplaceImportResult } from "./catalog.service.js";
 import { CatalogScopeService } from "./catalog-scope.service.js";
@@ -61,32 +53,8 @@ import { DEPLOYMENT_KINDS, publishRequestHints } from "./request-hints.js";
 import type { RequestActorOpts } from "./request-rules.js";
 import { itemsSeenBy } from "./scope-state.js";
 
-export type CatalogRequestKind =
-  | "access"
-  | "import"
-  | "enable"
-  | "connector_setup"
-  | "network_allowlist";
+export type CatalogRequestKind = "access" | "import" | "enable" | "connector_setup";
 export type CatalogRequestStatus = "pending" | "approved" | "rejected" | "cancelled";
-
-/**
- * What a `network_allowlist` request asks for (network ask-to-allow spec §5.3): the hosts (sorted,
- * lowercased, exact) and the conversation and agent of the blocked command, when the member gave
- * them. Stored in `catalog_requests.detail`; the member's note is the request's `note`.
- */
-export interface NetworkRequestDetail {
-  hosts: string[];
-  conversationId: string | null;
-  agentId: string | null;
-}
-
-/** A member's network request input (`POST /orgs/:orgId/catalog-requests/network`). */
-export interface NetworkRequestInput {
-  hosts: string[];
-  note?: string | undefined;
-  conversationId?: string | undefined;
-  agentId?: string | undefined;
-}
 
 /** A pending connector a `connector_setup` request waits for (ruling P4-T6-5). */
 export interface SetupRequestConnector {
@@ -137,8 +105,6 @@ export interface CatalogRequestView {
    * other kinds.
    */
   connectors: SetupRequestConnector[] | null;
-  /** The hosts, conversation and agent of a `network_allowlist` request; null for other kinds. */
-  network: NetworkRequestDetail | null;
   /**
    * An `enable` request's switch (`target`), what the member pointed at (`subject`, the target
    * itself for a legacy request), the target's name and display name (a component's, a
@@ -193,9 +159,6 @@ export interface CatalogDecision {
   reason?: string | undefined;
 }
 
-/** The most pending `network_allowlist` requests one member may have in an org. */
-export const NETWORK_REQUESTS_PENDING_MAX = 10;
-
 /** 申请列表一次最多返回的条数。 */
 export const CATALOG_REQUESTS_LIST_MAX = 200;
 
@@ -225,41 +188,15 @@ const enableStale = (why: string) =>
     `What this request asks for has changed (${why}); it was cancelled and the member can ask again for what is needed now`,
   );
 
-const deploymentEgressNone = () =>
-  new ApiError(
-    "catalog.request_invalid",
-    "The platform turned sandbox network off; only a super admin can turn it on",
-  );
-
-/**
- * The allowlist the organization's sandbox-mode devices reach (org egress ceiling spec §D3): the
- * org's effective hosts, whatever its cloud mode. An open cloud network does not make a host
- * "already allowed": a local device in sandbox mode always receives the allowlist, so a host its
- * network ask tells the person to ask an admin about must be addable (network ask spec §5.3).
- */
-function sandboxAllowlist(
-  limits: NetworkLimits,
-  org: DeviceNetworkSetting | undefined,
-): { kind: "allowlist"; hosts: string[] } {
-  return { kind: "allowlist", hosts: orgEffectiveHosts(limits, org) };
-}
-
-/** Hosts beyond the platform's ceiling: only a super admin adds them (spec §D2). */
-const outsideCeiling = (hosts: string[]) =>
-  new ApiError(
-    "catalog.request_invalid",
-    `The platform limits sandbox hosts to its allowlist; only a super admin can add ${hosts.join(", ")} (sandbox.limits.allowHosts)`,
-  );
-
 /** A unique violation (the partial index of pending requests). */
 const isUniqueViolation = (e: unknown) =>
   typeof e === "object" && e !== null && (e as { code?: unknown }).code === "23505";
 
 /** The org-level kinds (decided by the org admins). */
-const ORG_KINDS = ["enable", "connector_setup", "network_allowlist"] as const;
+const ORG_KINDS = ["enable", "connector_setup"] as const;
 
 /**
- * Catalog requests under plugin scope (spec §5.1). Three kinds, one pending request per (org,
+ * Catalog requests under plugin scope (spec §5.1). Four kinds, one pending request per (org,
  * kind, item or entry) (partial unique indexes; org-side writes run inside the org row lock):
  * - `enable`: a member asks the org admins to switch on an item that is off in the org (an
  *   `optional` item); an org admin approving it switches the item on, as that admin;
@@ -272,9 +209,7 @@ const ORG_KINDS = ["enable", "connector_setup", "network_allowlist"] as const;
  * - `connector_setup` (ruling P4-7): one per agent (`agent_id`, `pending_keys`), asking the org
  *   admins to set up an agent's pending connectors; written by the agents module
  *   (`PendingConnectorRequests`), closed by binding (`approved`) or the agent's deletion
- *   (`cancelled`); here it is listed and rejected;
- * - `network_allowlist` (network ask-to-allow spec §5.3): a member asks the org admins to add hosts
- *   to the org's cloud network allowlist; approving merges them into the org's `deviceNetwork`.
+ *   (`cancelled`); here it is listed and rejected.
  * A rejection stores an optional reason. Decided requests show in the requester's inbox until
  * dismissed. No in-process state.
  */
@@ -290,8 +225,6 @@ export class CatalogRequestsService {
     @Inject(CatalogService) private readonly catalog: CatalogService,
     @Inject(KernelConfigService) private readonly config: KernelConfigService,
     @Inject(PluginImport) private readonly pluginImport: PluginImport,
-    /** Approving a network request writes the org's `deviceNetwork` through the settings path. */
-    @Inject(OrgSettingsService) private readonly orgSettings: OrgSettingsService,
     @Inject(TransactionHost) readonly txHost: TransactionHost,
     /** Serializes the approvals of one `import` request (`@WithLock`). */
     @Inject(LockService) readonly lockService: LockService,
@@ -424,134 +357,6 @@ export class CatalogRequestsService {
       action: "catalog.requested",
       target: id,
       detail: { itemId, name, kind: input.kind, ...opts.auditDetail },
-    });
-    return id;
-  }
-
-  /**
-   * A member asks the org admins to allow hosts in the org's sandbox allowlist (`POST /orgs/:orgId/
-   * catalog-requests/network`, `catalog.request`; network ask spec §5.3). The hosts arrive validated
-   * (exact, lowercased) and are deduped and sorted here. The platform kill switch
-   * (`sandbox.limits.egress: none`) -> `catalog.request_invalid` (only a super admin turns the
-   * sandbox network on); {@link NETWORK_REQUESTS_PENDING_MAX} pending requests of the member already
-   * -> `catalog.request_invalid`; every host already in the allowlist the org's sandbox-mode devices
-   * reach -> `catalog.request_invalid`; a conversation or agent not in the org ->
-   * `catalog.request_invalid`. A pending request of the same requester for the same host set is
-   * returned as is (no second request). Audits `catalog.requested`.
-   */
-  async requestNetwork(
-    orgId: string,
-    actor: string,
-    input: NetworkRequestInput,
-    opts: RequestActorOpts = {},
-  ): Promise<CatalogRequestView> {
-    const id = await this.writeNetworkRequest(orgId, actor, input, opts);
-    return this.view(id);
-  }
-
-  @Transactional()
-  private async writeNetworkRequest(
-    orgId: string,
-    actor: string,
-    input: NetworkRequestInput,
-    opts: RequestActorOpts,
-  ): Promise<string> {
-    const t = this.db;
-    await this.orgLock.lockAndAuthorize(orgId, actor, "catalog.request");
-    const hosts = [...new Set(input.hosts.map((h) => h.toLowerCase()))].sort();
-    const limits = this.config.get().sandbox.limits;
-    if (limits.egress === "none") throw deploymentEgressNone();
-    const settings = await readOrgSettings(t, orgId);
-    const network = sandboxAllowlist(limits, settings.deviceNetwork);
-    if (hosts.every((h) => orgAllows(h, { network }))) {
-      throw new ApiError(
-        "catalog.request_invalid",
-        "This organization's sandbox network already allows these hosts; nothing to request",
-      );
-    }
-    const beyond = hosts.filter((h) => orgHostOutsideCeiling(limits, h));
-    if (beyond.length > 0) throw outsideCeiling(beyond);
-    if (input.conversationId !== undefined) {
-      const c = await t
-        .selectFrom("conversations")
-        .select("id")
-        .where("id", "=", input.conversationId)
-        .where("org_id", "=", orgId)
-        .executeTakeFirst();
-      if (!c) {
-        throw new ApiError(
-          "catalog.request_invalid",
-          "The conversation is not in this organization",
-        );
-      }
-    }
-    if (input.agentId !== undefined) {
-      const a = await t
-        .selectFrom("agents")
-        .select("id")
-        .where("id", "=", input.agentId)
-        .where("org_id", "=", orgId)
-        .executeTakeFirst();
-      if (!a) {
-        throw new ApiError("catalog.request_invalid", "The agent is not in this organization");
-      }
-    }
-    // The same requester asking for the same hosts again gets the pending request back (the org
-    // row lock above serializes concurrent asks)
-    const existing = await t
-      .selectFrom("catalog_requests")
-      .select("id")
-      .where("org_id", "=", orgId)
-      .where("kind", "=", "network_allowlist")
-      .where("requested_by", "=", actor)
-      .where("status", "=", "pending")
-      .where(sql<boolean>`detail -> 'hosts' = ${JSON.stringify(hosts)}::jsonb`)
-      .executeTakeFirst();
-    if (existing) return existing.id;
-    const pending = await t
-      .selectFrom("catalog_requests")
-      .select(sql<string>`count(*)`.as("n"))
-      .where("org_id", "=", orgId)
-      .where("kind", "=", "network_allowlist")
-      .where("requested_by", "=", actor)
-      .where("status", "=", "pending")
-      .executeTakeFirstOrThrow();
-    if (Number(pending.n) >= NETWORK_REQUESTS_PENDING_MAX) {
-      throw new ApiError(
-        "catalog.request_invalid",
-        "You have too many pending domain requests; wait for an admin to handle them.",
-      );
-    }
-    const detail: NetworkRequestDetail = {
-      hosts,
-      conversationId: input.conversationId ?? null,
-      agentId: input.agentId ?? null,
-    };
-    const id = randomUUID();
-    await t
-      .insertInto("catalog_requests")
-      .values({
-        id,
-        org_id: orgId,
-        item_id: null,
-        kind: "network_allowlist",
-        // still written for the old NOT NULL / CHECK, never read
-        stage: "org",
-        detail: JSON.stringify(detail),
-        requested_by: actor,
-        note: input.note ?? "",
-      })
-      .execute();
-    publishRequestHints(this.hints, [
-      { org_id: orgId, requested_by: actor, kind: "network_allowlist" },
-    ]);
-    await audit(t, {
-      actorAccountId: actor,
-      ...(opts.actorTokenId !== undefined && { actorTokenId: opts.actorTokenId }),
-      orgId,
-      action: "catalog.requested",
-      target: id,
-      detail: { kind: "network_allowlist", hosts, ...opts.auditDetail },
     });
     return id;
   }
@@ -861,10 +666,9 @@ export class CatalogRequestsService {
   }
 
   /**
-   * An org admin decides a member's `enable`, `network_allowlist` or `connector_setup` request
+   * An org admin decides a member's `enable` or `connector_setup` request
    * (`catalog.decide`). Not this org's request of those kinds -> `catalog.request_not_found`;
-   * decided -> `catalog.request_decided`. Approving a `network_allowlist` request merges its hosts
-   * into the org's `deviceNetwork` (`approveNetwork`). Approving an `enable` request switches the
+   * decided -> `catalog.request_decided`. Approving an `enable` request switches the
    * item on in the org as the deciding admin ({@link OrgCatalogService.setSwitch}: its errors, e.g. inputs the install
    * needs, leave the request pending); the install itself resolves the request. A
    * `connector_setup` request is approved only by binding its connectors (ruling P4-T6-6):
@@ -881,8 +685,7 @@ export class CatalogRequestsService {
     if (!UUID_RE.test(requestId)) throw requestNotFound();
     if (decision.approve) {
       const detail = await this.pendingOrgRequest(orgId, actor, requestId);
-      // a network request is approved inside the decision (writeDecision), under the row lock
-      if (detail !== null) return this.approveEnable(orgId, actor, requestId, detail, opts);
+      return this.approveEnable(orgId, actor, requestId, detail, opts);
     }
     await this.writeDecision(requestId, actor, decision, opts, { orgId });
     return { request: await this.view(requestId), notice: null };
@@ -1064,16 +867,12 @@ export class CatalogRequestsService {
     return now.ok ? "another switch has to be turned on first" : now.error.message;
   }
 
-  /**
-   * The detail (target, subject) of a pending `enable` request of the org, null for a
-   * `network_allowlist` one (the decider re-checked).
-   */
   @Transactional()
   private async pendingOrgRequest(
     orgId: string,
     actor: string,
     requestId: string,
-  ): Promise<EnableRequestDetail | null> {
+  ): Promise<EnableRequestDetail> {
     await this.orgLock.lockAndAuthorize(orgId, actor, "catalog.decide");
     const row = await this.db
       .selectFrom("catalog_requests")
@@ -1090,7 +889,6 @@ export class CatalogRequestsService {
         "A connector setup request is resolved by binding the agent's connectors; reject it to refuse",
       );
     }
-    if (row.kind === "network_allowlist") return null;
     const detail = readEnableDetail(row.detail);
     if (detail === null) throw requestNotFound();
     return detail;
@@ -1280,9 +1078,6 @@ export class CatalogRequestsService {
       if (!org || org.deleted_at !== null) throw requestNotFound();
       await this.scope.addOrg(actor, row.item_id, row.org_id, { ...opts, requestId });
     }
-    if (decision.approve && row.kind === "network_allowlist") {
-      await this.approveNetwork(row.org_id, actor, requestId, row.detail, opts);
-    }
     // An `import` request whose entry is in the catalog already: the org joins that item's list
     const grantItem = "grantItem" in side ? side.grantItem : undefined;
     if (decision.approve && row.kind === "import" && grantItem !== undefined) {
@@ -1314,75 +1109,6 @@ export class CatalogRequestsService {
         ...(!decision.approve && decision.reason !== undefined && { reason: decision.reason }),
       },
     });
-  }
-
-  /**
-   * Approves a `network_allowlist` request inside its decision's transaction: the hosts the org's
-   * sandbox allowlist does not hold yet are added to the org's `deviceNetwork` delta (an extra
-   * host, or out of the exclusions for a platform host the org had dropped), through
-   * {@link OrgSettingsService.update} (audited `org.settings_updated` with `requestId`). The
-   * platform's list is never copied, so the org keeps following it (org egress ceiling spec §D1).
-   * The org's network mode is kept: the hosts cap local sandbox devices, and approving a host
-   * never turns an open cloud network into an allowlist (auto mode hardening spec K1). A host
-   * beyond the platform's ceiling (`orgHosts: within`) refuses the whole request. The platform
-   * kill switch, more
-   * than {@link ORG_SANDBOX_ALLOW_HOSTS_MAX} hosts -> `catalog.request_invalid`; decided with an API
-   * token -> `org.sandbox_egress_not_allowed` (only a person widens the network). Hosts all allowed
-   * already: nothing is written.
-   */
-  private async approveNetwork(
-    orgId: string,
-    actor: string,
-    requestId: string,
-    detail: unknown,
-    opts: RequestActorOpts,
-  ): Promise<void> {
-    const hosts = (detail as Partial<NetworkRequestDetail> | null)?.hosts ?? [];
-    const limits = this.config.get().sandbox.limits;
-    if (limits.egress === "none") throw deploymentEgressNone();
-    const current = (await readOrgSettings(this.db, orgId)).deviceNetwork;
-    // the hosts the org's sandbox-mode devices reach now (an open cloud network still gives them
-    // the allowlist: a host their network ask names must be addable)
-    const network = sandboxAllowlist(limits, current);
-    const missing = hosts.filter((h) => !orgAllows(h, { network }));
-    if (missing.length === 0) return;
-    // the whole request is refused when a host is beyond the platform's ceiling (never partly)
-    const beyond = missing.filter((h) => orgHostOutsideCeiling(limits, h));
-    if (beyond.length > 0) throw outsideCeiling(beyond);
-    // a delta, never a copy of the platform's list: a host the org had dropped from the platform's
-    // list comes back out of the exclusions (base platform), any other becomes an extra
-    const excluded = current?.excludedHosts ?? [];
-    const platformBase = (current?.base ?? "platform") === "platform";
-    const readmit = platformBase
-      ? missing.filter((h) => excluded.includes(h) && limits.allowHosts.includes(h))
-      : [];
-    const added = missing.filter((h) => !readmit.includes(h));
-    const extraHosts = [...new Set([...(current?.extraHosts ?? []), ...added])];
-    if (extraHosts.length > ORG_SANDBOX_ALLOW_HOSTS_MAX) {
-      throw new ApiError(
-        "catalog.request_invalid",
-        `The organization's sandbox allowlist would exceed ${ORG_SANDBOX_ALLOW_HOSTS_MAX} extra hosts; remove some in the organization settings first`,
-      );
-    }
-    const excludedHosts = excluded.filter((h) => !readmit.includes(h));
-    // the stored value is sent back whole with the hosts changed; the mode is never written
-    // (approving a host never turns an open cloud network into an allowlist, K1)
-    const deviceNetwork: DeviceNetworkSetting = {
-      ...current,
-      ...(extraHosts.length > 0 ? { extraHosts } : {}),
-      ...(excludedHosts.length > 0 ? { excludedHosts } : {}),
-    };
-    if (excludedHosts.length === 0) delete deviceNetwork.excludedHosts;
-    // approving widens the org's network allowlist: only a person in a session does that, never an
-    // API token (auto mode spec §4.3; the Platform tool has no decide operation at all)
-    await this.orgSettings.update(
-      orgId,
-      { deviceNetwork },
-      actor,
-      opts.actorTokenId,
-      { requestId },
-      { onlyNarrows: opts.actorTokenId !== undefined },
-    );
   }
 
   /**
@@ -1454,7 +1180,7 @@ export class CatalogRequestsService {
 
   /**
    * The inbox: when the account is an org admin of the org (the role read live), the members'
-   * pending `enable` and `network_allowlist` requests and the pending `connector_setup` requests,
+   * pending `enable` requests and the pending `connector_setup` requests,
    * newest first; otherwise none.
    */
   async listForOrgAdmin(orgId: string, accountId: string): Promise<CatalogRequestView[]> {
@@ -1483,10 +1209,9 @@ export class CatalogRequestsService {
       rows.filter((r) =>
         r.kind === "connector_setup"
           ? r.agent_id !== null && r.agent_deleted_at === null
-          : r.kind === "network_allowlist" ||
-            (r.kind === "enable"
-              ? !hidden.has(r.id) && (r.item_id === null || seen.has(r.item_id))
-              : r.item_id !== null && seen.has(r.item_id)),
+          : r.kind === "enable"
+            ? !hidden.has(r.id) && (r.item_id === null || seen.has(r.item_id))
+            : r.item_id !== null && seen.has(r.item_id),
       ),
       hidden,
     );
@@ -1772,20 +1497,6 @@ function setupFields(
   };
 }
 
-/** The detail of a `network_allowlist` request; null for other kinds. */
-function networkFields(r: {
-  kind: CatalogRequestKind;
-  detail: unknown;
-}): NetworkRequestDetail | null {
-  if (r.kind !== "network_allowlist") return null;
-  const d = (r.detail ?? {}) as Partial<NetworkRequestDetail>;
-  return {
-    hosts: Array.isArray(d.hosts) ? d.hosts.filter((h) => typeof h === "string") : [],
-    conversationId: typeof d.conversationId === "string" ? d.conversationId : null,
-    agentId: typeof d.agentId === "string" ? d.agentId : null,
-  };
-}
-
 type RequestRow = {
   id: string;
   org_id: string;
@@ -1920,7 +1631,6 @@ function toView(
         ? { marketplaceId: r.marketplace_id, name: r.entry_name, version: r.entry_version }
         : null,
     ...setupFields(r, templateNames),
-    network: networkFields(r),
     enable: enableFields(r, enableNames),
     status: r.status,
     note: r.note,

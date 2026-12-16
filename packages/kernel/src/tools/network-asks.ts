@@ -278,8 +278,8 @@ export const privateHostsFullNote = (hosts: readonly string[]) =>
 /** The org layer (spec §6.6): only an org admin can lift it. */
 export const orgLayerNote = (hosts: readonly string[]) =>
   one(hosts)
-    ? `[network] ${list(hosts)} is not in the organization's network allowlist. Only an organization admin can add it; the user can ask an admin from the conversation. Continue without it or tell the user.`
-    : `[network] ${list(hosts)} are not in the organization's network allowlist. Only an organization admin can add them; the user can ask an admin from the conversation. Continue without them or tell the user.`;
+    ? `[network] ${list(hosts)} is not in the organization's network allowlist. Only an organization admin can add it. Continue without it or tell the user.`
+    : `[network] ${list(hosts)} are not in the organization's network allowlist. Only an organization admin can add them. Continue without them or tell the user.`;
 
 /** An org-layer host beyond the platform's ceiling (org egress ceiling spec §D2): only a super admin. */
 export const platformCeilingNote = (hosts: readonly string[]) =>

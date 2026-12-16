@@ -1320,8 +1320,7 @@ export class OrgSettingsService {
 
 /**
  * The one {@link OrgSettingsService}: the orgs module re-exports it, and the catalog imports it
- * directly (approving a network request writes the org's device network) without a cycle through
- * OrgsModule.
+ * directly for appearance settings without a cycle through OrgsModule.
  */
 @Module({
   imports: [OrgLockModule, PermissionAuthorityModule],

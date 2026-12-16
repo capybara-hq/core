@@ -3577,12 +3577,7 @@ export interface PluginImportStagingTable {
 type NullableCol<T> = ColumnType<T | null, T | null | undefined, T | null>;
 
 /** 0077 / 0085 / 0115: the kinds of a catalog request. */
-type CatalogRequestKindCol =
-  | "access"
-  | "import"
-  | "enable"
-  | "connector_setup"
-  | "network_allowlist";
+type CatalogRequestKindCol = "access" | "import" | "enable" | "connector_setup";
 
 /**
  * 0037, renamed in 0042, kinds since 0077: an org's catalog requests. `stage` (org / deployment) is
@@ -3597,7 +3592,6 @@ export interface CatalogRequestsTable {
   /** 0077: what the request asks for (spec §5.1). */
   kind: ColumnType<CatalogRequestKindCol, CatalogRequestKindCol | undefined, CatalogRequestKindCol>;
   /**
-   * 0115: what a `network_allowlist` request asks for (`{ hosts, conversationId, agentId }`); 0233:
    * an `enable` request's `{ target, subject, bundle?, cancelReason? }` (`EnableRequestDetail`);
    * null for other kinds.
    */
