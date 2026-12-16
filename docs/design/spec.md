@@ -2126,7 +2126,7 @@ tool detail and the cards have their own boxes.
 - The tool line's key argument is `faint` in every row state (a running label turns `ink`, its key argument does not).
 
 <!-- states: process-block -->
-States: `running`, `live-commands`, `live-thinking`, `planning`, `waiting`, `finished`, `open`, `stopped`, `failed`, `pending`, `pending-many`
+States: `running`, `live-commands`, `live-thinking`, `planning`, `waiting`, `finished`, `open`, `sections`, `stopped`, `failed`, `pending`, `pending-many`
 
 <!-- size-table: process-block -->
 | Part | State | Property | Value |
