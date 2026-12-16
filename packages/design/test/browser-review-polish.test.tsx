@@ -7,6 +7,7 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import { afterEach, describe, expect, it } from "vitest";
 import { Card, ContextSection, DesignProvider, Markdown, Tabs } from "../src/index";
 import { describeNestedBox, findNestedBoxes } from "../src/reference/index";
+import { css, parseCss } from "./css-rules";
 
 afterEach(cleanup);
 
@@ -71,7 +72,13 @@ describe("F12: disabled never adds a border", () => {
 
 describe("F15: the thread fades at both scroll edges", () => {
   it("masks the top and bottom space.4", () => {
-    const mask = decls('.cb-conv-scroll:not([data-center="true"])').get("mask-image") ?? "";
+    const rule = decls('.cb-conv-scroll:not([data-center="true"])');
+    expect(rule.get("mask-image")).toBe("var(--cb-thread-fade)");
+    expect(rule.get("-webkit-mask-image")).toBe("var(--cb-thread-fade)");
+    const base = parseCss(css("conversation-page.css")).find(
+      (r) => r.at === null && r.selector === '.cb-conv-scroll:not([data-center="true"])',
+    );
+    const mask = base?.decls["--cb-thread-fade"] ?? "";
     expect(mask).toContain("transparent, black var(--cb-space-4)");
     expect(mask).toContain("black calc(100% - var(--cb-space-4)), transparent");
   });

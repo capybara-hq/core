@@ -201,15 +201,15 @@ describe("the thread's bottom reserve follows the floating composer", () => {
   });
 
   it("the touch padding uses the measured height (a one-line fallback before it)", () => {
-    const pad = rules
+    const cover = rules
       .filter(
         (r) =>
           r.at === MOBILE_SIZE_QUERY && r.selector === '.cb-conv-scroll:not([data-center="true"])',
       )
-      .map((r) => r.decls["padding-bottom"])
+      .map((r) => r.decls["--cb-thread-cover"])
       .join(" ")
       .replace(/\s+/g, "");
-    expect(pad).toContain("var(--cb-composer-h,");
+    expect(cover).toContain("var(--cb-composer-h,");
   });
 });
 
