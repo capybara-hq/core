@@ -12,6 +12,7 @@ import { XactLock } from "../../src/infra/database/xact-lock.js";
 import { createLogger } from "../../src/log.js";
 import { PermissionAuthorityEpochStore } from "../../src/sandbox/permission-authority-epochs.js";
 import {
+  type AuthoritySubject,
   PermissionAuthorityLock,
   PermissionLockOrderError,
 } from "../../src/sandbox/permission-authority-lock.js";
@@ -27,10 +28,13 @@ beforeAll(async () => {
   await sql`create schema capybara`.execute(pool);
   await sql`create table capybara.orgs(id text primary key)`.execute(pool);
   await sql`insert into capybara.orgs values ('org')`.execute(pool);
+  await sql`create table capybara.devices(id text primary key, org_id text)`.execute(pool);
+  await sql`insert into capybara.devices values ('laptop', 'org')`.execute(pool);
+  await sql`insert into capybara.devices values ('foreign', 'elsewhere')`.execute(pool);
   await sql`create table capybara.conversations(id text primary key,org_id text,device_id text)`.execute(
     pool,
   );
-  await sql`insert into capybara.conversations values ('root','org',null),('other','org',null)`.execute(
+  await sql`insert into capybara.conversations values ('root','org',null),('other','org',null),('foreign','elsewhere',null)`.execute(
     pool,
   );
   await sql`create table capybara.permission_authority_epochs(kind text,id text,revision integer default 0,primary key(kind,id))`.execute(
@@ -82,9 +86,117 @@ it("shared admissions coexist, root writer excludes its readers and unrelated ro
   await Promise.all([reader, writer]);
   expect(acquired).toBe(true);
 });
+const laptop = { ...subject, deviceId: "laptop" };
+const combined = { kind: "write", level: "root", deviceWrite: true } as const;
+
+it("reserves a new root with both writers and shared ancestors in one acquisition", async () => {
+  const fresh = { ...laptop, rootConversationId: "new" };
+  await host.run(async () => {
+    await lock.acquire(fresh, combined);
+    lock.assertHeld("device", "laptop", true);
+    lock.assertHeld("root", "new", true);
+    lock.assertHeld("platform", "platform");
+    lock.assertHeld("org", "org");
+    expect(() => lock.assertHeld("platform", "platform", true)).toThrow("matching authority lock");
+    expect(() => lock.assertHeld("org", "org", true)).toThrow("matching authority lock");
+    await lock.acquire(fresh, { kind: "write", level: "root" });
+    await lock.acquire(
+      { orgId: fresh.orgId, deviceId: fresh.deviceId },
+      { kind: "write", level: "device" },
+    );
+  });
+});
+
+it("blocks device and root access until the combined writer commits", async () => {
+  const held = deferred<number>();
+  const release = deferred();
+  const writer = host.run(async () => {
+    await lock.acquire(laptop, combined);
+    const { rows } = await sql<{ pid: number }>`select pg_backend_pid() as pid`.execute(
+      host.current() ?? pool,
+    );
+    const row = rows[0];
+    if (!row) throw new Error("Missing writer PID");
+    held.resolve(row.pid);
+    await release.promise;
+  });
+  const pid = await Promise.race([held.promise, writer]);
+  if (!pid) throw new Error("Writer finished before the contention check");
+  const device = { orgId: "org", deviceId: "laptop" };
+  const waiting = [
+    host.run(() => lock.acquire(device, { kind: "admit" })),
+    host.run(() => lock.acquire(device, { kind: "write", level: "device" })),
+    host.run(() => lock.acquire(subject, { kind: "admit" })),
+  ];
+  try {
+    await expect
+      .poll(async () => {
+        const { rows } = await sql<{ n: number }>`select count(*)::int n from pg_stat_activity
+        where datname=current_database() and ${pid} = any(pg_blocking_pids(pid))`.execute(pool);
+        return rows[0]?.n;
+      })
+      .toBe(3);
+  } finally {
+    release.resolve();
+    await Promise.all([writer, ...waiting]);
+  }
+});
+
+it("requires both IDs and rejects missing devices and foreign authority", async () => {
+  const acquire = (s: AuthoritySubject) => host.run(() => lock.acquire(s, combined));
+  await expect(acquire(subject)).rejects.toThrow("device and root");
+  await expect(acquire({ orgId: "org", deviceId: "laptop" })).rejects.toThrow("device and root");
+  await expect(acquire({ ...laptop, deviceId: "absent" })).rejects.toMatchObject({
+    code: "device.not_found",
+  });
+  await expect(acquire({ ...laptop, deviceId: "foreign" })).rejects.toMatchObject({
+    code: "device.not_found",
+  });
+  await expect(acquire({ ...laptop, rootConversationId: "foreign" })).rejects.toMatchObject({
+    code: "conversation.not_found",
+  });
+});
+
+it.each(["root", "device"] as const)(
+  "cannot upgrade a single %s writer into both writers",
+  async (level) => {
+    await host.run(async () => {
+      await lock.acquire(laptop, { kind: "write", level });
+      const shared = level === "root" ? "device" : "root";
+      const id = shared === "root" ? "root" : "laptop";
+      lock.assertHeld(shared, id);
+      expect(() => lock.assertHeld(shared, id, true)).toThrow("matching authority lock");
+      await expect(lock.acquire(laptop, combined)).rejects.toThrow("upgrades are forbidden");
+    });
+  },
+);
+
+it("takes combined writes only in the fence prelude and reuses them in the body", async () => {
+  const acquire = () => lock.acquire(laptop, combined);
+  await expect(
+    withTransactionFence(
+      async () => "exclusive",
+      () => host.run(acquire),
+    ),
+  ).rejects.toBeInstanceOf(PermissionLockOrderError);
+  await withTransactionFence(
+    async ({ prelude }) => {
+      await prelude?.();
+      return "exclusive";
+    },
+    () => withTransactionFencePrelude(acquire, () => host.run(acquire)),
+  );
+});
+
 it("holds the device writer and the shared root together for a command consent change", async () => {
-  await sql`create table capybara.devices(id text primary key, org_id text)`.execute(pool);
-  await sql`insert into capybara.devices values ('laptop', 'org')`.execute(pool);
+  await expect(
+    host.run(() =>
+      lock.acquire(
+        { ...laptop, rootConversationId: "missing" },
+        { kind: "write", level: "device" },
+      ),
+    ),
+  ).rejects.toMatchObject({ code: "conversation.not_found" });
   await host.run(async () => {
     await lock.acquire({ ...subject, deviceId: "laptop" }, { kind: "write", level: "device" });
     lock.assertHeld("device", "laptop", true);
