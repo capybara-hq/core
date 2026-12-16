@@ -865,14 +865,10 @@ export class SettingsService {
         }
       }
     }
-    const publicView = ({ allowedProfiles, network }: DeviceSandboxSettingsView) => ({
-      allowedProfiles,
-      network,
-    });
     return {
       next,
-      before: publicView(before),
-      after: publicView(after),
+      before,
+      after,
       networkChanged: JSON.stringify(stored.network) !== JSON.stringify(next.network),
     };
   }
@@ -1199,8 +1195,9 @@ export class SettingsService {
         next.subagentLimitOverrides = mergeByOrg(current.subagentLimitOverrides, subagentPatch);
       }
     }
-    type Visible = Pick<DeviceSandboxSettingsView, "network" | "allowedProfiles">;
-    let deviceSandboxChange: { before: Visible; after: Visible } | undefined;
+    let deviceSandboxChange:
+      | { before: DeviceSandboxSettingsView; after: DeviceSandboxSettingsView }
+      | undefined;
     const writes: [string, unknown][] = Object.entries(next);
     if (patch.devicesNetwork !== undefined || patch.devicesAllowedProfiles !== undefined) {
       const r = await this.checkDeviceSandboxLocked(patch, opts);
