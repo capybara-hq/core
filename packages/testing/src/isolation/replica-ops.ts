@@ -1,5 +1,5 @@
-import { join } from "node:path";
-import { asPlatform, ExtensionHost } from "@capybara-hq/kernel";
+import { isAbsolute, join } from "node:path";
+import { asPlatform, ExtensionHost, type KernelAppOptions } from "@capybara-hq/kernel";
 import {
   type BootstrapManifest,
   type ObjectStore,
@@ -34,11 +34,19 @@ const generatedStore = "isolation-object-store";
 type ReplicaConfigInput = Pick<IsolatedReplicaStart, "config"> & Partial<IsolatedReplicaStart>;
 
 /** Classify the manifest first so dropping a binding cannot downgrade a supplied install. */
-function validateRequiredStore(iso: ReplicaConfigInput, manifest?: BootstrapManifest) {
+function validateRequiredStore(
+  iso: ReplicaConfigInput,
+  manifest?: BootstrapManifest,
+  bootstrap?: KernelAppOptions["bootstrap"],
+) {
   const parsed = manifest === undefined ? undefined : parseBootstrapManifest(manifest);
   if (parsed && "errors" in parsed) throw new Error("Invalid required store manifest");
   const required = parsed?.plugins.filter((entry) => entry.required) ?? [];
   const binding = iso.requiredStore;
+  // The kernel would merge this file after preflight, changing the reviewed set of pins.
+  if (bootstrap?.extraManifest !== undefined) {
+    throw new Error("Required store startup cannot merge an extraManifest");
+  }
   if (!required.length && binding === undefined) return;
   const [entry] = required;
   if (!entry || required.length !== 1 || entry.source !== "workspace") {
@@ -55,6 +63,11 @@ function validateRequiredStore(iso: ReplicaConfigInput, manifest?: BootstrapMani
     throw new Error("Required store plugin or admission mismatch");
   }
   if (name === generatedStore && binding === undefined) return;
+  if (typeof bootstrap?.dir !== "string" || !isAbsolute(bootstrap.dir)) {
+    throw new Error(
+      "Supplied required store needs a bootstrap step with an absolute offline directory",
+    );
+  }
   if (
     Object.entries(iso.seams?.admission ?? {}).some(
       ([plugin, admission]) => plugin !== name && admission.objectStoreFixture,
@@ -99,8 +112,9 @@ export function isolatedReplicaConfig(
   replicaId: string,
   roles: readonly string[],
   manifest?: BootstrapManifest,
+  bootstrap?: KernelAppOptions["bootstrap"],
 ): Record<string, unknown> {
-  validateRequiredStore(iso, manifest);
+  validateRequiredStore(iso, manifest, bootstrap);
   const { config } = iso;
   const permissions = isPlainObject(config.extensionPermissions) ? config.extensionPermissions : {};
   const net = isPlainObject(config.net) ? config.net : {};

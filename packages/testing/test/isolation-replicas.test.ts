@@ -384,7 +384,11 @@ describe("supplied required store preparation", () => {
           expect(iso.seams.admission?.[identity.name]).toEqual({ objectStoreFixture: true });
           expect(iso.config.extensions).toEqual(result.config.extensions);
           expect(manifest).toEqual(result.bootstrap?.bootstrapManifest);
-          expect(() => isolatedReplicaConfig(iso, String(index), [], manifest)).not.toThrow();
+          const bootstrap = payload.bootstrap as kernel.KernelAppOptions["bootstrap"];
+          expect(bootstrap).toEqual(result.bootstrap?.bootstrap);
+          expect(() =>
+            isolatedReplicaConfig(iso, String(index), [], manifest, bootstrap),
+          ).not.toThrow();
         }
         return result;
       },

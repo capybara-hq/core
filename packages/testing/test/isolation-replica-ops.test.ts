@@ -215,21 +215,61 @@ describe("required store classification before startup", () => {
   const supplied = { ...message(), requiredStore: binding };
   const manifest = { schemaVersion: 1 as const, plugins: [entry()] };
 
+  const offline = { dir: "/synthetic/offline" };
+
+  it.each([undefined, {}, { dir: "" }, { dir: "   " }, { dir: "relative" }])(
+    "requires an explicit offline bootstrap directory %#",
+    (bootstrap) => {
+      expect(() => isolatedReplicaConfig(supplied, "0", [], manifest, bootstrap)).toThrow(
+        /required store.*offline directory/i,
+      );
+    },
+  );
+
+  it("cannot hide the only required entry in an extra manifest", () => {
+    const bootstrap = { ...offline, extraManifest: "/synthetic/must-not-open.json" };
+    expect(() => isolatedReplicaConfig(message(), "0", [], undefined, bootstrap)).toThrow(
+      /required store.*extraManifest/i,
+    );
+  });
+
+  it.each([binding.name, "isolation-object-store"])(
+    "refuses an extra manifest without opening it for %s",
+    (name) => {
+      const start = name === binding.name ? supplied : message(name);
+      const bootstrap = { ...offline, extraManifest: "/synthetic/must-not-open.json" };
+      const pins = { ...manifest, plugins: [entry(name)] };
+      expect(() => isolatedReplicaConfig(start, "0", [], pins, bootstrap)).toThrow(
+        /required store.*extraManifest/i,
+      );
+    },
+  );
+
   it("accepts the exact supplied binding, declared-only and generated starts", () => {
     const legacy = "isolation-object-store";
-    expect(() => isolatedReplicaConfig(supplied, "0", ["api"], manifest)).not.toThrow();
+    expect(() => isolatedReplicaConfig(supplied, "0", ["api"], manifest, offline)).not.toThrow();
     expect(() => isolatedReplicaConfig(message(), "0", ["api"])).not.toThrow();
     expect(() =>
-      isolatedReplicaConfig(message(legacy), "0", ["api"], {
-        ...manifest,
-        plugins: [entry(legacy)],
-      }),
+      isolatedReplicaConfig(
+        message(legacy),
+        "0",
+        ["api"],
+        {
+          ...manifest,
+          plugins: [entry(legacy)],
+        },
+        offline,
+      ),
     ).not.toThrow();
   });
 
   it("requires the binding and manifest independently", () => {
-    expect(() => isolatedReplicaConfig(message(), "0", [], manifest)).toThrow(/required store/i);
-    expect(() => isolatedReplicaConfig(supplied, "0", [])).toThrow(/required store/i);
+    expect(() => isolatedReplicaConfig(message(), "0", [], manifest, offline)).toThrow(
+      /required store/i,
+    );
+    expect(() => isolatedReplicaConfig(supplied, "0", [], undefined, offline)).toThrow(
+      /required store/i,
+    );
   });
 
   it.each([
@@ -241,9 +281,9 @@ describe("required store classification before startup", () => {
     { sha256: "bad" },
   ])("rejects a mismatched binding %o", (patch) => {
     const changed = { ...supplied, requiredStore: { ...binding, ...patch } };
-    expect(() => isolatedReplicaConfig(changed as typeof supplied, "0", [], manifest)).toThrow(
-      /required store/i,
-    );
+    expect(() =>
+      isolatedReplicaConfig(changed as typeof supplied, "0", [], manifest, offline),
+    ).toThrow(/required store/i);
   });
 
   it.each([
@@ -254,10 +294,16 @@ describe("required store classification before startup", () => {
     { plugins: [entry("isolation-object-store")] },
   ])("refuses missing, ambiguous or inconsistent workspace entries %#", (change) => {
     expect(() =>
-      isolatedReplicaConfig(supplied, "0", [], {
-        ...manifest,
-        ...change,
-      } as typeof manifest),
+      isolatedReplicaConfig(
+        supplied,
+        "0",
+        [],
+        {
+          ...manifest,
+          ...change,
+        } as typeof manifest,
+        offline,
+      ),
     ).toThrow(/required store/i);
   });
 
@@ -282,9 +328,9 @@ describe("required store classification before startup", () => {
       },
     },
   ])("requires unambiguous membership and the exact seam %#", (change) => {
-    expect(() => isolatedReplicaConfig({ ...supplied, ...change }, "0", [], manifest)).toThrow(
-      /required store/i,
-    );
+    expect(() =>
+      isolatedReplicaConfig({ ...supplied, ...change }, "0", [], manifest, offline),
+    ).toThrow(/required store/i);
   });
 });
 

@@ -94,7 +94,7 @@ function deepMerge(
  */
 async function startIsolatedKernel(c: RunnerConfig, iso: IsolatedReplicaStart): Promise<void> {
   const config = KernelConfigSchema.parse(
-    isolatedReplicaConfig(iso, c.replicaId, c.roles, c.bootstrapManifest),
+    isolatedReplicaConfig(iso, c.replicaId, c.roles, c.bootstrapManifest, c.bootstrap),
   );
   const seams = isolationTestSeams(iso.seams, iso.plugins);
   const app = await startKernelApp(
