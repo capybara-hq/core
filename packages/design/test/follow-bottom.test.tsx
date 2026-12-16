@@ -728,3 +728,59 @@ it("pins only a fully departed prompt without moving a detached reader or coveri
   expect(cancel).toHaveBeenCalledWith(123);
   unmount();
 });
+
+it("yields to floating Latest and center-pane focus rings while detached", async () => {
+  mockPlainLayout({ h: 100 });
+  const resize = stubResizeObserver();
+  let latestTop = 94;
+  let actionTop = 190;
+  vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+    if (this.matches(".cb-conv-scroll")) return new DOMRect(0, 100, 390, 100);
+    if (this.matches(".cb-conv-prompt")) return new DOMRect(16, 100, 358, 36);
+    if (this.matches(".cb-conv-composer")) return new DOMRect(0, 200, 390, 80);
+    if (this.closest(".cb-conv-latest")) return new DOMRect(320, latestTop, 46, 46);
+    if (this.matches("button")) return new DOMRect(20, actionTop, 80, 40);
+    if (this.matches("p")) return new DOMRect(0, 210, 300, 40);
+    return new DOMRect(0, 0, 300, 50);
+  });
+  const page = (more: boolean) => (
+    <DesignProvider locale="en">
+      <ConversationPage
+        titleBar={titleBar}
+        latestPrompt={{ key: "a:e1", text: "summary" }}
+        thread={
+          <>
+            <div data-prompt-key="a:e1">original</div>
+            {more ? <p>output</p> : null}
+          </>
+        }
+        composer={<button type="button">compose</button>}
+        right="none"
+        onCloseRight={() => {}}
+      />
+    </DesignProvider>
+  );
+  const { container, rerender } = render(page(false));
+  const scroll = container.querySelector(".cb-conv-scroll") as HTMLElement;
+  const preview = () => container.querySelector(".cb-conv-prompt")?.textContent;
+  scroll.scrollTop = 50;
+  fireEvent.scroll(scroll);
+  expect(preview()).toBe("summary");
+  rerender(page(true));
+  const latest = await screen.findByRole("button", { name: "Latest" });
+  expect(preview()).toBeFalsy();
+  act(() => latest.focus());
+  latestTop = 139;
+  act(() => resize());
+  expect(preview()).toBeFalsy();
+  latestTop = 150;
+  act(() => resize());
+  expect(preview()).toBe("summary");
+  expect(document.activeElement).toBe(latest);
+  actionTop = 138;
+  const compose = screen.getByRole("button", { name: "compose" });
+  act(() => compose.focus());
+  expect(preview()).toBeFalsy();
+  expect(scroll.scrollTop).toBe(50);
+  expect(latest.isConnected).toBe(true);
+});

@@ -22,7 +22,12 @@ import { Link } from "../../i18n/navigation";
 import { avatarValue } from "../../lib/agents";
 import { COMPACTION_DEFAULTS } from "../../lib/compaction";
 import { connectorIconUrl } from "../../lib/connectors";
-import { compactConversation, type ModelRef, type ProjectState } from "../../lib/conversations";
+import {
+  compactConversation,
+  type ModelRef,
+  type ProjectState,
+  refId,
+} from "../../lib/conversations";
 import { canEditAgent } from "../../lib/org-settings";
 import { groupProcess } from "../../lib/process";
 import { agentsQuery } from "../../lib/query/agents";
@@ -427,16 +432,32 @@ export function useConversationPage(
             : part.label;
         })
         .join("") ?? entry.text;
+    // messageFiles substitutes the ref ID for a missing name. Only pin a supplied label
+    // belonging to an upload still displayed after inline tokens have been removed.
+    const uploadName = () => {
+      if (!entry.files.length) return;
+      const event = conv.events.findLast((event) => event.seq === entry.seq);
+      if (event?.type !== "user_message") return;
+      for (const block of event.payload.content) {
+        if (
+          (block.type === "image" || block.type === "document" || block.type === "file") &&
+          block.name?.trim() &&
+          entry.files.some((file) => file.attachmentId === refId(block.source))
+        ) {
+          return block.name;
+        }
+      }
+    };
     const attachment = entry.attachments[0];
     const text =
       [entry.skill?.label, body].filter(Boolean).join(" ").trim() ||
-      entry.files[0]?.name ||
+      uploadName() ||
       entry.projectFiles?.[0] ||
       entry.conversationRefs?.[0]?.title ||
       (attachment && `@${attachment.name} · ${attachment.appName}`);
     if (!text?.trim()) return;
     return { key: `${orgId}:${conversationId}:${entry.key}`, rowKey: entry.key, text };
-  }, [latestUser, conversationId, orgId]);
+  }, [latestUser, conversationId, orgId, conv.events]);
   // a local agent's conversation runs by the state it reported (`external_state`), not by runs
   const externalWorking = isExternal && externalState === "running";
   const externalWaiting = isExternal && externalState === "waiting";

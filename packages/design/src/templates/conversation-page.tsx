@@ -218,10 +218,15 @@ function useInlineFocus(
   }, [root, shown]);
 }
 
+// The focus-visible outline and its offset are each 2px (base.css, spec §2.5).
+const FOCUS_CLEARANCE = 4;
+
 function PromptPreview({
+  unseen,
   prompt,
   scroll,
 }: {
+  unseen: boolean;
   prompt: NonNullable<ConversationPageProps["latestPrompt"]>;
   scroll: { current: HTMLDivElement | null };
 }) {
@@ -231,7 +236,11 @@ function PromptPreview({
     const el = scroll.current;
     const preview = box.current;
     const row = el?.querySelector("[data-prompt-key]");
-    if (!el || !preview || !row || row.getAttribute("data-prompt-key") !== prompt.key) return;
+    const center = el?.parentElement;
+    if (!el || !center || !preview || !row || row.getAttribute("data-prompt-key") !== prompt.key)
+      return;
+    // Latest floats above the composer without changing the composer's dimensions.
+    const latest = unseen ? el.nextElementSibling?.querySelector(".cb-conv-latest") : null;
     let disposed = false;
     let frame: number | undefined;
     const measure = () => {
@@ -243,7 +252,16 @@ function PromptPreview({
       const end =
         composer && composer.height > 0 ? Math.min(view.bottom, composer.top) : view.bottom;
       const focus = document.activeElement;
-      const target = focus && el.contains(focus) ? focus.getBoundingClientRect() : null;
+      const overlaps = (node: Element | null | undefined) => {
+        if (!node) return false;
+        const rect = node.getBoundingClientRect();
+        return (
+          rect.top < strip.bottom + FOCUS_CLEARANCE &&
+          rect.bottom > strip.top - FOCUS_CLEARANCE &&
+          rect.left < strip.right + FOCUS_CLEARANCE &&
+          rect.right > strip.left - FOCUS_CLEARANCE
+        );
+      };
       setVisible(
         el.contains(row) &&
           source.height > 0 &&
@@ -253,7 +271,8 @@ function PromptPreview({
           strip.width > 0 &&
           strip.height > 0 &&
           end - strip.top >= strip.height * 2 &&
-          !(target && target.top < strip.bottom && target.bottom > strip.top),
+          !overlaps(latest) &&
+          !(center.contains(focus) && overlaps(focus)),
       );
     };
     const schedule = () => {
@@ -265,7 +284,7 @@ function PromptPreview({
     };
     // A jump can skip the viewport entirely. Observe the wrapper too for history and rail growth.
     const resize = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(measure);
-    for (const node of [el, el.firstElementChild, el.nextElementSibling, row, preview])
+    for (const node of [el, el.firstElementChild, el.nextElementSibling, row, preview, latest])
       if (node) resize?.observe(node);
     const crossing =
       typeof IntersectionObserver === "undefined"
@@ -273,19 +292,19 @@ function PromptPreview({
         : new IntersectionObserver(measure, { root: el });
     crossing?.observe(row);
     el.addEventListener("scroll", schedule);
-    el.addEventListener("focusin", measure);
-    el.addEventListener("focusout", schedule);
+    center.addEventListener("focusin", measure);
+    center.addEventListener("focusout", schedule);
     measure();
     return () => {
       disposed = true;
       resize?.disconnect();
       crossing?.disconnect();
       el.removeEventListener("scroll", schedule);
-      el.removeEventListener("focusin", measure);
-      el.removeEventListener("focusout", schedule);
+      center.removeEventListener("focusin", measure);
+      center.removeEventListener("focusout", schedule);
       if (frame !== undefined) cancelAnimationFrame(frame);
     };
-  }, [scroll, prompt.key]);
+  }, [scroll, prompt.key, unseen]);
   return (
     <div ref={box} className="cb-conv-prompt" aria-hidden="true">
       {visible ? prompt.text : null}
@@ -483,7 +502,12 @@ export function ConversationPage({
         {composerNode}
       </div>
       {latestPrompt && !loading?.thread ? (
-        <PromptPreview key={latestPrompt.key} prompt={latestPrompt} scroll={scrollEl} />
+        <PromptPreview
+          unseen={unseen}
+          key={latestPrompt.key}
+          prompt={latestPrompt}
+          scroll={scrollEl}
+        />
       ) : null}
     </div>
   );

@@ -154,7 +154,24 @@ describe("the conversation page (ConversationPage)", () => {
           userMsg(6, "dispatch", { dispatch: { kind: "message", parentConversationId: "c2" } }),
         ),
       ).toBe("notes.txt");
-      expect(receive(userMsg(7, " "))).toBeUndefined();
+      const upload = (seq: number, type: "image" | "document", name?: string) =>
+        userMsg(seq, "", {
+          content: [
+            { type: "text", text: "[file: upload]" },
+            {
+              type,
+              mediaType: type === "image" ? "image/png" : "application/pdf",
+              source: { kind: "ref", fileId: `private-ref-${seq}` },
+              name,
+            },
+          ],
+        });
+      expect(receive(upload(7, "image"))).toBeUndefined();
+      expect(document.querySelector("[data-prompt-key]")).toBeNull();
+      expect(receive(upload(8, "document"))).toBeUndefined();
+      expect(document.querySelector("[data-prompt-key]")).toBeNull();
+      expect(receive(upload(9, "document", "report.pdf"))).toBe("report.pdf");
+      expect(receive(userMsg(10, " "))).toBeUndefined();
       expect(document.querySelector("[data-prompt-key]")).toBeNull();
     } finally {
       geometry.mockRestore();
