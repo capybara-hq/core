@@ -11,9 +11,9 @@ import { XactLock } from "../infra/database/xact-lock.js";
 export type AuthorityLevel = "platform" | "org" | "device" | "root";
 export type AuthoritySubject = { orgId?: string; deviceId?: string; rootConversationId?: string };
 export type AuthorityLockIntent =
-  | { kind: "admit"; deviceWrite?: never }
-  | { kind: "write"; level: AuthorityLevel; deviceWrite?: never }
-  | { kind: "write"; level: "root"; deviceWrite: true };
+  | { kind: "admit"; deviceWrite?: never; reserveRoot?: never }
+  | { kind: "write"; level: AuthorityLevel; deviceWrite?: never; reserveRoot?: never }
+  | { kind: "write"; level: "root"; deviceWrite?: true; reserveRoot?: true };
 export const authorityEntries = (s: AuthoritySubject): [AuthorityLevel, string][] => [
   ["platform", "platform"],
   ...(s.orgId ? [["org", s.orgId] as [AuthorityLevel, string]] : []),
@@ -136,7 +136,7 @@ export class PermissionAuthorityLock {
       if (row && row.org_id !== subject.orgId)
         throw new ApiError("conversation.not_found", "Conversation not found");
       // A root-write may reserve the random ID before its first insert.
-      if (!row && !(intent.kind === "write" && intent.level === "root"))
+      if (!row && !(intent.kind === "write" && intent.level === "root" && intent.reserveRoot))
         throw new ApiError("conversation.not_found", "Conversation not found");
     }
   }

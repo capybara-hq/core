@@ -26,6 +26,7 @@ import { DeviceProviders } from "../../src/sandbox/providers.js";
 import { SandboxService } from "../../src/sandbox/sandbox.service.js";
 import { KERNEL_VERSION } from "../../src/version.js";
 import { truncateTables } from "../helpers/db.js";
+import { decisionState, seedDormant } from "../helpers/dormant-grants.js";
 import { asUser, cookieJar } from "../helpers/http.js";
 import { accountsFor, apiTokensFor } from "../helpers/identity.js";
 import { seedInstalledEvidence, seedOutsideConsent } from "../helpers/installed-evidence.js";
@@ -49,7 +50,7 @@ beforeAll(async () => {
   [pgc, rd] = await Promise.all([startTestPostgres(), startTestRedis()]);
   k = await startKernel(
     KernelConfigSchema.parse({
-      db: { url: pgc.url, poolMax: 5 },
+      db: { url: pgc.url, poolMax: 5, rls: "enforce" },
       redis: { url: rd.url },
       masterKey: Buffer.alloc(32, 7).toString("base64"),
       marketplaces: { official: { enabled: false } },
@@ -266,6 +267,410 @@ async function providerAllowsNoOutside(deviceId: string): Promise<void> {
     impl: { ...entry.impl, declarations: { ...entry.impl.declarations, outsideSandbox: false } },
   });
 }
+
+async function outsideFixture() {
+  const req = await session("owner");
+  const orgId = await createOrg(req);
+  const agentId = await createAgent(req, orgId);
+  const deviceId = await localDevice(orgId);
+  const db = kernelDb(raw);
+  const accountId = owner.id;
+  const { scope: _, expectedRevision, ...enrollment } = await deviceGrant(orgId, deviceId);
+  await db
+    .deleteFrom("device_owner_consents")
+    .where("org_id", "=", orgId)
+    .where("device_id", "=", deviceId)
+    .execute();
+  const base = `/api/v1/orgs/${orgId}`;
+  const device = `${base}/devices/${deviceId}`;
+  const grant = {
+    ...enrollment,
+    expectedRevision,
+    scope: { kinds: ["outside-sandbox"] },
+    outsideConsent: { enabled: false, revision: 0, enable: true },
+  };
+  const first = (deviceGrant = grant) =>
+    req({
+      method: "POST",
+      url: base + "/conversations/first-message",
+      payload: {
+        agentId,
+        deviceId,
+        permission: { profile: "approve-for-me", deviceGrant },
+        message: { text: "Hi", clientMessageId: randomUUID() },
+      },
+    });
+  const conversationId = randomUUID();
+  await db
+    .insertInto("conversations")
+    .values({
+      id: conversationId,
+      org_id: orgId,
+      agent_id: agentId,
+      account_id: accountId,
+      device_id: deviceId,
+      kind: "chat",
+      source: "web",
+    })
+    .execute();
+  const url = `${base}/conversations/${conversationId}/permissions`;
+  const patch = (body: object = grant) =>
+    req({
+      method: "PATCH",
+      url,
+      payload: { profile: "approve-for-me", expectedRevision: 0, deviceGrant: body },
+    });
+  const post = (body: object) =>
+    req({ method: "POST", url: device + "/delegations", payload: body });
+  const newTask = async () => {
+    const { scope, ...flat } = grant;
+    const taskId = randomUUID();
+    const task = await db
+      .insertInto("automations")
+      .values({
+        id: taskId,
+        org_id: orgId,
+        agent_id: agentId,
+        account_id: accountId,
+        device_id: deviceId,
+        name: "Task",
+        prompt: "Check",
+        trigger: JSON.stringify({ kind: "event" }),
+        mode: "new",
+      })
+      .returningAll()
+      .executeTakeFirstOrThrow();
+    return {
+      ...flat,
+      kinds: scope.kinds,
+      taskId,
+      taskUpdatedAt: task.updated_at.toISOString(),
+      expectedTaskRevision: task.device_grant_revision,
+    };
+  };
+  const state = () => decisionState(db, orgId, deviceId);
+  return {
+    db,
+    req,
+    orgId,
+    agentId,
+    accountId,
+    deviceId,
+    conversationId,
+    enrollment,
+    grant,
+    device,
+    url,
+    first,
+    patch,
+    post,
+    state,
+    newTask,
+  };
+}
+
+describe("outside consent with auto mode", () => {
+  it.each(["first", "patch", "device", "task"])(
+    "commits one switch and the reviewed grant via %s",
+    async (route) => {
+      const f = await outsideFixture();
+      const { scope, ...flat } = f.grant;
+      const taskGrant = await f.newTask();
+      const before = await f.state();
+      const response =
+        route === "first"
+          ? await f.first()
+          : route === "patch"
+            ? await f.patch()
+            : route === "task"
+              ? await f.post(taskGrant)
+              : await f.post({
+                  ...flat,
+                  kinds: scope.kinds,
+                  conversationId: f.conversationId,
+                  profile: "full-access",
+                  expectedProfileRevision: 0,
+                  consentScopeRevision: (await f.req({ method: "GET", url: f.url })).json()
+                    .scopeRevision,
+                });
+      expect(response.statusCode, response.body).toBe(route === "patch" ? 200 : 201);
+      const after = await f.state();
+      const actual = after.grants[0];
+      const target =
+        route === "task"
+          ? { taskId: taskGrant.taskId }
+          : {
+              conversationId:
+                route === "first" ? response.json().conversation.id : f.conversationId,
+            };
+      expect(after.grants).toHaveLength(1);
+      expect(actual?.scope).not.toHaveProperty("outsideConsent");
+      expect(after.consents).toMatchObject([
+        { kind: "outsideSandbox", revision: 1, revoked_at: null },
+      ]);
+      expect(after.epochs[0]?.revision).toBe((before.epochs[0]?.revision ?? 0) + 1);
+      const audits = () =>
+        f.db
+          .selectFrom("audit_events")
+          .select(["actor_account_id", "target", "detail"])
+          .where("org_id", "=", f.orgId)
+          .where("action", "=", "device.owner_consent_changed")
+          .execute();
+      expect(await audits()).toMatchObject([
+        {
+          actor_account_id: f.accountId,
+          target: after.consents[0]?.id,
+          detail: {
+            ...target,
+            grantId: actual?.id,
+            grantRevision: 1,
+            revision: 1,
+            machineId: f.enrollment.machineId,
+            epoch: f.enrollment.epoch,
+          },
+        },
+      ]);
+      if (route === "task") {
+        const edit = await f.post({
+          ...taskGrant,
+          expectedRevision: 1,
+          outsideConsent: { enabled: true, revision: 1 },
+          kinds: [...scope.kinds, "directory"],
+          directories: ["/extra"],
+        });
+        expect(edit.statusCode, edit.body).toBe(201);
+        expect(edit.json().delegation.revision).toBe(2);
+        expect(await audits()).toHaveLength(1);
+        const root = await f.patch({ ...f.grant, outsideConsent: { enabled: true, revision: 1 } });
+        expect(root.statusCode, root.body).toBe(200);
+        const revoked = await f.req({
+          method: "DELETE",
+          url: f.device + "/machine-consents",
+          payload: { ...f.enrollment, kind: "outsideSandbox", expectedRevision: 1 },
+        });
+        expect(revoked.statusCode, revoked.body).toBe(204);
+        expect((await f.state()).grants.filter((g) => !g.revoked_at)).toHaveLength(0);
+      }
+    },
+  );
+  it.each(["root", "task"] as const)(
+    "blocks first send and another target for a dormant %s",
+    async (target) => {
+      const f = await outsideFixture();
+      await seedDormant(f, target);
+      const before = await f.state();
+      const events = () =>
+        f.db.selectFrom("conversation_events").select(["conversation_id", "seq"]).execute();
+      const previous = await events();
+      const dispatch = vi.spyOn(k.app.get(RunControlService), "ensureRunAfterCommit");
+      try {
+        const first = await f.first();
+        expect(first.statusCode, first.body).toBe(409);
+        expect(first.json().error.code).toBe("outside_grant_conflict");
+        expect(await events()).toEqual(previous);
+        expect(dispatch).not.toHaveBeenCalled();
+        expect(await f.state()).toEqual(before);
+      } finally {
+        dispatch.mockRestore();
+      }
+      if (target === "task") {
+        expect((await f.patch()).json().error.code).toBe("outside_grant_conflict");
+      } else {
+        const blocked = await f.post(await f.newTask());
+        expect(blocked.json().error.code).toBe("outside_grant_conflict");
+      }
+      expect(await f.state()).toEqual(before);
+    },
+  );
+  it("rejects a nonzero grant revision on first send as stale", async () => {
+    const f = await outsideFixture();
+    const before = await f.state();
+    const result = await f.first({ ...f.grant, expectedRevision: 1 });
+    expect(result.statusCode, result.body).toBe(409);
+    expect(await f.state()).toEqual(before);
+  });
+  it("refuses a token, a stale full preview and mismatched consent without side effects", async () => {
+    const f = await outsideFixture();
+    const { token } = await tokens.createPersonal(owner.id, { name: "test" });
+    const before = await f.state();
+    const patch = { expectedRevision: 0, profile: "approve-for-me", deviceGrant: f.grant };
+    expect(
+      (
+        await k.http.inject({
+          method: "PATCH",
+          url: f.url,
+          headers: { authorization: "Bearer " + token },
+          payload: patch,
+        })
+      ).statusCode,
+    ).toBe(403);
+    expect(
+      (
+        await f.req({
+          method: "PATCH",
+          url: f.url,
+          payload: { ...patch, profile: "full-access", consentScopeRevision: "stale" },
+        })
+      ).statusCode,
+    ).toBe(409);
+    expect(
+      (await f.patch({ ...f.grant, outsideConsent: { enabled: true, revision: 0 } })).statusCode,
+    ).toBe(409);
+    expect((await f.patch({ ...f.grant, scope: { kinds: [] } })).statusCode).toBe(400);
+    expect((await f.patch({ ...f.grant, epoch: "stale" })).statusCode).toBe(409);
+    expect(await f.state()).toEqual(before);
+  });
+  it.each(["lowered", "pending"])(
+    "does not widen access when the ceiling is %s",
+    async (status) => {
+      const f = await outsideFixture();
+      const { epoch, machineId } = f.enrollment;
+      const expected = {
+        epoch,
+        revision: 1,
+        outsideSandbox: status === "pending",
+        hostServices: false,
+      };
+      await f.db
+        .updateTable("device_machines")
+        .set({
+          consent: JSON.stringify(expected),
+          pending_ceiling_reductions: JSON.stringify(
+            status === "pending"
+              ? [{ lower: { epoch, revision: 1, hostServices: false }, expected }]
+              : [],
+          ),
+        })
+        .where("org_id", "=", f.orgId)
+        .where("id", "=", machineId)
+        .execute();
+      const before = await f.state();
+      expect((await f.patch()).statusCode).toBe(409);
+      expect(await f.state()).toEqual(before);
+    },
+  );
+  it("cannot exempt another dormant grant while confirming the exact current root", async () => {
+    const f = await outsideFixture();
+    await seedDormant(f, "root");
+    await seedDormant(f, "task");
+    const before = await f.state();
+    expect((await f.patch({ ...f.grant, expectedRevision: 1 })).json().error.code).toBe(
+      "outside_grant_conflict",
+    );
+    expect(await f.state()).toEqual(before);
+  });
+  it("enables an unchanged reviewed grant without increasing its revision", async () => {
+    const f = await outsideFixture();
+    const id = await seedDormant(f, "root");
+    const result = await f.patch({ ...f.grant, expectedRevision: 1 });
+    expect(result.statusCode, result.body).toBe(200);
+    expect(result.json().delegation).toMatchObject({ id, revision: 1 });
+    const after = await f.state();
+    expect(after.consents).toHaveLength(1);
+    expect(after.epochs[0]?.revision).toBe(1);
+  });
+  it("rejects stale off evidence after an enable and withdrawal", async () => {
+    const f = await outsideFixture();
+    for (const [expectedRevision, method] of [
+      [0, "POST"],
+      [1, "DELETE"],
+    ] as const) {
+      const res = await f.req({
+        method,
+        url: f.device + "/machine-consents",
+        payload: { ...f.enrollment, kind: "outsideSandbox", expectedRevision },
+      });
+      expect(res.statusCode, res.body).toBe(method === "POST" ? 201 : 204);
+    }
+    const before = await f.state();
+    expect((await f.patch()).statusCode).toBe(409);
+    expect(await f.state()).toEqual(before);
+    expect(
+      (await f.patch({ ...f.grant, outsideConsent: { ...f.grant.outsideConsent, revision: 2 } }))
+        .statusCode,
+    ).toBe(200);
+  });
+  it("does not reserve an invisible or absent existing root under enforced org scope", async () => {
+    const f = await outsideFixture();
+    const other = await createOrg(f.req);
+    const foreign = await createConv(f.req, other, await createAgent(f.req, other));
+    const db = k.app.get(KernelDb);
+    const locks = k.app.get(PermissionAuthorityLock);
+    const before = await f.state();
+    await withOrgScope(f.orgId, async () => {
+      const rows = await db
+        .selectFrom("conversations")
+        .select("id")
+        .where("id", "in", [foreign.id, f.conversationId])
+        .execute();
+      expect(rows).toEqual([{ id: f.conversationId }]);
+      for (const id of [foreign.id, randomUUID()]) {
+        await expect(
+          k.app
+            .get(TransactionHost)
+            .run(() =>
+              locks.acquire(
+                { orgId: f.orgId, deviceId: f.deviceId, rootConversationId: id },
+                { kind: "write", level: "root", deviceWrite: true },
+              ),
+            ),
+        ).rejects.toMatchObject({ code: "conversation.not_found" });
+        const response = await f.req({
+          method: "PATCH",
+          url: f.url.replace(f.conversationId, id),
+          payload: { profile: "approve-for-me", expectedRevision: 0, deviceGrant: f.grant },
+        });
+        expect(response.statusCode, response.body).toBe(404);
+      }
+    });
+    expect(await f.state()).toEqual(before);
+  });
+  it.each(["deletion", "owner", "device"])(
+    "rejects a root after a concurrent change to its %s",
+    async (change) => {
+      const f = await outsideFixture();
+      const other = await memberSession(f.orgId, "member", "member");
+      const before = await f.state();
+      const locks = k.app.get(PermissionAuthorityLock);
+      const acquire = locks.acquire.bind(locks);
+      const spy = vi.spyOn(locks, "acquire").mockImplementationOnce(async (subject, intent) => {
+        await acquire(subject, intent);
+        await k.app
+          .get(KernelDb)
+          .updateTable("conversations")
+          .set(
+            change === "deletion"
+              ? { deleted_at: new Date() }
+              : change === "owner"
+                ? { account_id: other.account.id }
+                : { device_id: null },
+          )
+          .where("org_id", "=", f.orgId)
+          .where("id", "=", f.conversationId)
+          .execute();
+      });
+      try {
+        const res = await f.patch();
+        expect(spy).toHaveBeenCalledWith(
+          expect.objectContaining({ rootConversationId: f.conversationId }),
+          { kind: "write", level: "root", deviceWrite: true },
+        );
+        expect([404, 409]).toContain(res.statusCode);
+        expect(
+          await f.db
+            .selectFrom("conversations")
+            .select(["account_id", "device_id", "deleted_at"])
+            .where("org_id", "=", f.orgId)
+            .where("id", "=", f.conversationId)
+            .executeTakeFirst(),
+        ).toEqual({ account_id: f.accountId, device_id: f.deviceId, deleted_at: null });
+        expect(await f.state()).toEqual(before);
+      } finally {
+        spy.mockRestore();
+      }
+    },
+  );
+});
 
 describe("Conversation permission profiles", () => {
   it("an org project reach and outside-sandbox setting leave a device with an owner as it is", async () => {
@@ -1217,8 +1622,14 @@ describe("Conversation permission profiles", () => {
       orgId = await createOrg(req),
       agentId = await createAgent(req, orgId),
       deviceId = await localDevice(orgId);
-    const grant = await deviceGrant(orgId, deviceId);
+    const grant = {
+      ...(await deviceGrant(orgId, deviceId)),
+      scope: { kinds: ["outside-sandbox"] },
+      outsideConsent: { enabled: false, revision: 0, enable: true },
+    };
     const db = kernelDb(raw);
+    await db.deleteFrom("device_owner_consents").where("org_id", "=", orgId).execute();
+    const snapshot = await decisionState(db, orgId, deviceId);
     const owed = () => db.selectFrom("outbox").select("id").orderBy("id").execute();
     const before = await owed();
     await sql`ALTER TABLE capybara.conversations ADD CONSTRAINT reject_auto_test CHECK(permission_profile <> 'approve-for-me')`.execute(
@@ -1244,6 +1655,7 @@ describe("Conversation permission profiles", () => {
           .execute(),
       ).toEqual([]);
       expect(await owed()).toEqual(before);
+      expect(await decisionState(db, orgId, deviceId)).toEqual(snapshot);
     } finally {
       await sql`ALTER TABLE capybara.conversations DROP CONSTRAINT reject_auto_test`.execute(raw);
     }

@@ -270,6 +270,38 @@ it.each(["malformed", "dated", "other enrollment", "no outside"] as const)(
   },
 );
 
+it("rejects unbound or contradictory outside consent evidence before writing", async () => {
+  const payload = { ...(await task(accountId)), hosts: [], kinds: ["outside-sandbox"] };
+  const outsideConsent = { enabled: false, revision: 0, enable: true };
+  const before = await decisionState(db, orgId, deviceId);
+  for (const body of [
+    { ...payload, outsideConsent, kinds: [] },
+    { ...payload, outsideConsent: { enabled: false, revision: 0 } },
+    { ...payload, outsideConsent: { ...outsideConsent, enabled: true } },
+    {
+      ...payload,
+      outsideConsent: { ...outsideConsent, except: { id: randomUUID(), revision: 1 } },
+    },
+  ])
+    expect(
+      (await owner({ method: "POST", url: url("delegations"), payload: body })).statusCode,
+    ).toBe(400);
+  const valid = { ...payload, outsideConsent };
+  expect(
+    (await admin({ method: "POST", url: url("delegations"), payload: valid })).statusCode,
+  ).toBe(404);
+  expect(
+    (
+      await owner({
+        method: "POST",
+        url: url("delegations"),
+        payload: { ...valid, expectedTaskRevision: 2 },
+      })
+    ).statusCode,
+  ).toBe(409);
+  expect(await decisionState(db, orgId, deviceId)).toEqual(before);
+});
+
 it("an old grant request cannot add or retain outside access while off", async () => {
   const payload = { ...(await task(accountId)), kinds: ["outside-sandbox"], hosts: [] };
   const post = (body: object) => owner({ method: "POST", url: url("delegations"), payload: body });

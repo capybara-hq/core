@@ -73,6 +73,7 @@ export class OwnerDecisionsController {
           expectedRevision: body.expectedProfileRevision,
           consentScopeRevision: body.consentScopeRevision,
           deviceGrant: {
+            outsideConsent: body.outsideConsent,
             machineId,
             epoch,
             ceilingRevision,

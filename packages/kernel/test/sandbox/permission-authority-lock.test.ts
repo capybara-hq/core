@@ -92,13 +92,16 @@ const combined = { kind: "write", level: "root", deviceWrite: true } as const;
 it("reserves a new root with both writers and shared ancestors in one acquisition", async () => {
   const fresh = { ...laptop, rootConversationId: "new" };
   await host.run(async () => {
-    await lock.acquire(fresh, combined);
+    await lock.acquire(fresh, { ...combined, reserveRoot: true });
     lock.assertHeld("device", "laptop", true);
     lock.assertHeld("root", "new", true);
     lock.assertHeld("platform", "platform");
     lock.assertHeld("org", "org");
     expect(() => lock.assertHeld("platform", "platform", true)).toThrow("matching authority lock");
     expect(() => lock.assertHeld("org", "org", true)).toThrow("matching authority lock");
+    await sql`insert into capybara.conversations values ('new','org','laptop')`.execute(
+      host.current() ?? pool,
+    );
     await lock.acquire(fresh, { kind: "write", level: "root" });
     await lock.acquire(
       { orgId: fresh.orgId, deviceId: fresh.deviceId },
@@ -144,6 +147,9 @@ it("blocks device and root access until the combined writer commits", async () =
 
 it("requires both IDs and rejects missing devices and foreign authority", async () => {
   const acquire = (s: AuthoritySubject) => host.run(() => lock.acquire(s, combined));
+  await expect(acquire({ ...laptop, rootConversationId: "missing" })).rejects.toMatchObject({
+    code: "conversation.not_found",
+  });
   await expect(acquire(subject)).rejects.toThrow("device and root");
   await expect(acquire({ orgId: "org", deviceId: "laptop" })).rejects.toThrow("device and root");
   await expect(acquire({ ...laptop, deviceId: "absent" })).rejects.toMatchObject({

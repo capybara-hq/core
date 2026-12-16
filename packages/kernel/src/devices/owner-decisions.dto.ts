@@ -62,15 +62,25 @@ export const GrantScope = scopeFields.refine(
     s.services.every((k) => Object.hasOwn(s.serviceScopes, k)) &&
     JSON.stringify(s.serviceScopes).length <= 16384,
 );
-export const DeviceGrant = z.strictObject({
-  ...enrollment,
-  expectedRevision: revision,
-  scope: scopeFields.omit({ machineId: true, epoch: true, taskRevision: true }),
-});
+const outsideConsent = z
+  .discriminatedUnion("enabled", [
+    z.strictObject({ enabled: z.literal(false), revision, enable: z.literal(true) }),
+    z.strictObject({ enabled: z.literal(true), revision }),
+  ])
+  .optional();
+export const DeviceGrant = z
+  .strictObject({
+    outsideConsent,
+    ...enrollment,
+    expectedRevision: revision,
+    scope: scopeFields.omit({ machineId: true, epoch: true, taskRevision: true }),
+  })
+  .refine((x) => !x.outsideConsent || x.scope.kinds.includes("outside-sandbox"));
 export const DelegationInput = z
   .strictObject({
     ...enrollment,
     expectedRevision: revision,
+    outsideConsent,
     conversationId: z.uuid().optional(),
     profile: z.enum(["approve-for-me", "full-access"]).optional(),
     expectedProfileRevision: revision.optional(),
@@ -82,6 +92,7 @@ export const DelegationInput = z
   })
   .refine(
     (x) =>
+      (!x.outsideConsent || x.kinds.includes("outside-sandbox")) &&
       Boolean(x.conversationId) !== Boolean(x.taskId) &&
       Boolean(x.taskUpdatedAt) === Boolean(x.taskId) &&
       Boolean(x.expectedTaskRevision) === Boolean(x.taskId) &&

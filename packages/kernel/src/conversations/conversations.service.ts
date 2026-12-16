@@ -1043,6 +1043,7 @@ export class ConversationsService {
       id,
       conv.deviceId,
       internal.initialPermission?.deviceGrant ? accountId : undefined,
+      internal.initialPermission?.deviceGrant?.outsideConsent?.enabled === false,
     );
     const profile = await this.permissions.defaultProfile(orgId, conv.deviceId);
     const project = await this.bindingFor(orgId, accountId, conv.deviceId, conv.project);
