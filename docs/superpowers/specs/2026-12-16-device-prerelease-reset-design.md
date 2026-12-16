@@ -16,7 +16,8 @@ Use the resulting inventory as the baseline through E. This replaces the retaine
 nonzero rehearsal and [post-migration directory withdrawal](2026-12-15-device-directory-cutover-design.md)
 for this route. Only zero residual authority may enter migration. No withdrawal CLI,
 cleanup permits or dedicated cleanup controller are needed. Preserve the historical
-two-directory control separately. Normal logout and stop evidence rules still apply.
+two-directory control separately. Keep all cutover runbook checks unless this route explicitly replaces them.
+Normal logout and stop evidence rules still apply.
 
 ## Supported sequence
 
@@ -41,7 +42,12 @@ two-directory control separately. Normal logout and stop evidence rules still ap
    Revocation of a still-live permission resets its acknowledgement
    (`dial-in/enrollment-permissions.ts:41–83`).
 4. **Reset only after proof.** Require zero active work, unresolved stops, legacy
-   fences and detached or enrollment debt. Stop the old client and prevent restart
+   fences and detached or enrollment debt. Before stopping any client, require empty
+   `pending_ceiling_reductions` on every original machine. The rc.218 worker only
+   processes active enrollments. Freeze directory IDs and their target devices by org
+   before reset. Keep this set through E to verify dependencies and network invalidations
+   even after the directories disappear from active queries.
+   Stop the old client and prevent restart
    without clearing local state. For each remaining directory require the same active
    personal enrollment, owner, org and device. The owner or authorized org admin uses
    a session to `POST devices/:id/machines/:machineId/revoke` once per affected machine.
@@ -50,10 +56,11 @@ two-directory control separately. Normal logout and stop evidence rules still ap
    changed registration blocks reset. Never substitute local logout or a new registration.
 5. **Verify B, then isolate.** Verify each intended machine revocation, logged-out
    state and unchanged unrelated registrations. Before freezing workers require zero
-   missing `kill_acked_at` values again, all resulting stop jobs settled, no host rows,
+   pending reductions on the original machines, zero missing `kill_acked_at` values, all resulting stop jobs settled, no host rows,
    no active placements and zero detached or other outstanding debt. Require zero
    unrevoked grants and directories per org across past, future and NULL expiry buckets.
-   Require no remaining directory dependencies. Reconcile queues and outbox by kind and ID.
+   Check the frozen targets for remaining directory dependencies and pending network
+   invalidations. Stop on either. Reconcile queues and outbox by kind and ID.
    Fence producers, old replicas, existing sessions, reconnects and restarts. At C repeat
    the checks and verify a coordinated post-revocation backup and isolated restore before
    any /10 write.
@@ -68,7 +75,8 @@ two-directory control separately. Normal logout and stop evidence rules still ap
 7. **Reopen deliberately.** After D and E verify the matching provider at bootstrap.
    Upgrade optional local-agents where installed with super-admin review, owner consent
    and matching `modeDigest`. Device /10 ships last under separate approval. Keep work
-   closed until the old credential is refused and supported login selects the same org
+   closed. Verify an actual /9 handshake is refused before dispatch, independently
+   verify rejection of the old credential and require login to select the same org
    and logical device using the original OS account and state directory. Verify journal
    continuity, fresh enrollment, no inherited authority and explicit consent and auto scope.
 
@@ -91,5 +99,6 @@ This design authorizes no trial, deployment, recovery or release.
 
 ## AGENTS.md rules touched
 
-Pre-release formats need no compatibility layer. Keep org boundaries, transactional
+A format replaced before 0.1.0 gets no reader, job, CLI or upgrade note.
+Keep org boundaries, transactional
 withdrawal and outbox delivery, exact stop evidence and immutable applied migrations.
