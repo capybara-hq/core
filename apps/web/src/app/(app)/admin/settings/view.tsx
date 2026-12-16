@@ -311,6 +311,9 @@ function AdminSettings({
   const update = useAppMutation({
     fn: async (patch: DeploymentSettingsPatch) => {
       const r = await updateDeploymentSettings(patch);
+      const queryKey = deploymentSettingsQuery().queryKey;
+      await qc.cancelQueries({ queryKey, exact: true });
+      qc.setQueryData(queryKey, r);
       // the platform default: every org's resolved theme falls back to it
       if (patch.uiTheme !== undefined) await invalidatePlatformTheme(qc);
       // the kill switch: open pages drop (or pick up) client code at their next shell read
@@ -336,7 +339,6 @@ function AdminSettings({
       return r;
     },
     invalidates: (patch) => settingsChangeKeys(patch),
-    onSuccess: (r) => qc.setQueryData(deploymentSettingsQuery().queryKey, r),
   });
   const [draft, setDraft] = useState<Partial<Simple>>({});
   const [retentionDraft, setRetentionDraft] = useState<RetentionDraft<keyof PlatformRetention>>({});
@@ -627,6 +629,7 @@ function AdminSettings({
       )}
       {saved.devicesNetwork !== undefined && network !== null && (
         <DeviceNetworkSection
+          pending={pending}
           saved={saved.devicesNetwork}
           value={network}
           onChange={(edit) => setNetworkDraft((d) => ({ ...d, ...edit }))}
@@ -1058,10 +1061,12 @@ function ProjectReachSection({
 }
 
 function DeviceNetworkSection({
+  pending,
   saved,
   value,
   onChange,
 }: {
+  pending: boolean;
   saved: DevicesNetworkView;
   value: ReturnType<typeof networkOf>;
   onChange(edit: NetworkDraft): void;
@@ -1078,7 +1083,7 @@ function DeviceNetworkSection({
           <RadioGroup
             label={t("mode")}
             variant="card"
-            disabled={saved.locked.mode}
+            disabled={pending || saved.locked.mode}
             value={value.mode}
             onChange={(mode) => onChange({ mode: mode as DeviceNetworkMode })}
             options={(["open", "allowlist"] as const).map((mode) => ({
@@ -1099,7 +1104,7 @@ function DeviceNetworkSection({
           <Textarea
             code
             rows={6}
-            disabled={saved.locked.hosts}
+            disabled={pending || saved.locked.hosts}
             value={value.text}
             onChange={(e) => onChange({ text: e.target.value })}
           />

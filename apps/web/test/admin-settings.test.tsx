@@ -1,14 +1,18 @@
 import { describeNestedBox, findNestedBoxes } from "@capybara-hq/design/reference";
+import { QueryObserver } from "@tanstack/react-query";
 import { cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
 import zh from "../messages/zh.json";
 import { cdnOriginOf, isCdnOrigin } from "../src/lib/admin";
+import { deploymentSettingsQuery } from "../src/lib/query/admin";
 import { keys } from "../src/lib/query/keys";
+import { orgSettingsQuery } from "../src/lib/query/settings";
 import { bodyOf, type Call, json, lastStubRoutes, stubApi } from "./support/api";
 import { enter } from "./support/input";
 import { resetNavigation } from "./support/navigation";
+import { ORG_SETTINGS } from "./support/org-settings";
 import { preloadRoute, renderRouteWithCache } from "./support/query";
 
 vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
@@ -80,6 +84,96 @@ afterEach(() => {
 });
 
 describe("Public access for devices without an owner", () => {
+  it("locks both network controls until the platform save completes", async () => {
+    const api = routeMap();
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const calls = stubApi({
+      ...api,
+      "PUT /api/v1/admin/settings": async (call) => {
+        await held;
+        return api["PUT /api/v1/admin/settings"](call);
+      },
+    });
+    await renderRouteWithCache("/admin/settings", lastStubRoutes());
+    const section = await sectionOf(N.title);
+    const user = userEvent.setup();
+    await user.clear(within(section).getByRole("textbox"));
+    await user.click(screen.getByRole("button", { name: en.admin.settings.save }));
+    try {
+      await waitFor(() => expect(calls.some((c) => c.method === "PUT")).toBe(true));
+      expect(radioIn(section, N.open).disabled).toBe(true);
+      expect((within(section).getByRole("textbox") as HTMLTextAreaElement).disabled).toBe(true);
+    } finally {
+      release();
+    }
+    expect(await screen.findByText(en.admin.settings.saved)).toBeTruthy();
+    expect(radioIn(section, N.open).disabled).toBe(false);
+  });
+
+  it("keeps both controls locked through an active organization settings refresh", async () => {
+    let release!: (response: Response) => void;
+    const held = new Promise<Response>((resolve) => {
+      release = resolve;
+    });
+    const refresh = vi.fn(() => held);
+    stubApi({ ...routeMap(), "GET /api/v1/orgs/o1/settings": refresh });
+    const { client } = await renderRouteWithCache("/admin/settings", lastStubRoutes());
+    const section = await sectionOf(N.title);
+    const query = orgSettingsQuery("o1");
+    client.setQueryData(query.queryKey, {
+      ...ORG_SETTINGS,
+      effectiveNetwork: { mode: "allowlist", hosts: NETWORK.hosts },
+    });
+    const observer = new QueryObserver(client, { ...query, refetchOnMount: false });
+    const unsubscribe = observer.subscribe(() => {});
+    try {
+      const user = userEvent.setup();
+      await user.clear(within(section).getByRole("textbox"));
+      expect(refresh).not.toHaveBeenCalled();
+      await user.click(screen.getByRole("button", { name: en.admin.settings.save }));
+      await waitFor(() => expect(refresh).toHaveBeenCalledTimes(1));
+      expect(radioIn(section, N.open).disabled).toBe(true);
+      expect((within(section).getByRole("textbox") as HTMLTextAreaElement).disabled).toBe(true);
+      release(json(200, ORG_SETTINGS));
+      expect(await screen.findByText(en.admin.settings.saved)).toBeTruthy();
+      expect(observer.getCurrentResult().data?.effectiveNetwork).toEqual({
+        mode: "allowlist",
+        hosts: [],
+      });
+    } finally {
+      release(json(200, ORG_SETTINGS));
+      unsubscribe();
+    }
+  });
+
+  it("keeps a saved empty platform list when an older settings read arrives late", async () => {
+    routes();
+    const { client } = await renderRouteWithCache("/admin/settings", lastStubRoutes());
+    const section = await sectionOf(N.title);
+    const user = userEvent.setup();
+    await user.clear(within(section).getByRole("textbox"));
+    const queryKey = deploymentSettingsQuery().queryKey;
+    let release!: (response: Response) => void;
+    const held = new Promise<Response>((resolve) => {
+      release = resolve;
+    });
+    const stale = vi.fn(() => held);
+    lastStubRoutes()["GET /api/v1/admin/settings"] = stale;
+    const oldRead = client.refetchQueries({ queryKey, exact: true });
+    try {
+      await waitFor(() => expect(stale).toHaveBeenCalled());
+      await user.click(screen.getByRole("button", { name: en.admin.settings.save }));
+      expect(await screen.findByText(en.admin.settings.saved)).toBeTruthy();
+    } finally {
+      release(json(200, SETTINGS));
+      await oldRead;
+    }
+    expect(client.getQueryData(queryKey)).toMatchObject({ devicesNetwork: { hosts: [] } });
+  });
+
   it("sends an explicit empty list and invalidates the affected views across organizations", async () => {
     const calls = routes();
     const { client } = await renderRouteWithCache("/admin/settings", lastStubRoutes());

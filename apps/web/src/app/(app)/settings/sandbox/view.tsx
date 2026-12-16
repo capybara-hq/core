@@ -62,15 +62,13 @@ function SandboxSettings({ orgId }: { orgId: string }) {
   const update = useAppMutation({
     fn: async (patch: OrgSettingsPatch) => {
       const response = await updateOrgSettings(orgId, patch);
+      const queryKey = orgSettingsQuery(orgId).queryKey;
+      await qc.cancelQueries({ queryKey, exact: true });
+      qc.setQueryData<OrgSettingsResponse>(queryKey, (old) => ({ ...old, ...response }));
       await invalidateDeviceModes(qc, orgId);
       return response;
     },
     invalidates: () => [],
-    onSuccess: (res) =>
-      qc.setQueryData<OrgSettingsResponse>(orgSettingsQuery(orgId).queryKey, (old) => ({
-        ...old,
-        ...res,
-      })),
   });
   const [confirmingFollow, setConfirmingFollow] = useState(false);
   const header = {

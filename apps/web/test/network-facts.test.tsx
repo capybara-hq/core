@@ -77,7 +77,9 @@ describe("org-layer network facts (network ask spec §5.3)", () => {
 it("does not offer a policy action when a provider is unavailable", async () => {
   const calls = stubApi({
     [`GET ${ORG}/conversations/c1/device`]: () =>
-      json(200, { device: { id: "d", available: false, provider: null } }),
+      json(200, {
+        device: { id: "d", available: false, provider: { declarations: { owner: false } } },
+      }),
   });
   const { container } = renderFacts(ME);
   await vi.waitFor(() => expect(container.textContent).toContain("10.0.0.2"));
@@ -92,6 +94,7 @@ describe("devices with an owner (device model simplification §6.8)", () => {
           device: {
             id: "d1",
             name: "MacBook",
+            available: true,
             dialIn: true,
             provider: { declarations: { owner: true } },
           },

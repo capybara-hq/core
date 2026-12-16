@@ -88,6 +88,41 @@ describe("Sandbox settings", () => {
     expect(router.replace).not.toHaveBeenCalled();
   });
 
+  it("keeps the saved restriction when a previous open org read arrives late", async () => {
+    const deployment = {
+      ...DEPLOYMENT,
+      deviceNetwork: { ...DEPLOYMENT.deviceNetwork, ...OPEN_NETWORK },
+    };
+    stub({}, deployment);
+    const { client } = await renderRouteWithCache("/settings/sandbox", lastStubRoutes());
+    const section = await sectionOf(en.orgSettings.deviceNetwork.title);
+    const user = userEvent.setup();
+    await user.click(
+      within(section).getByRole("radio", { name: en.orgSettings.deviceNetwork.restrict }),
+    );
+    await user.clear(within(section).getByRole("textbox"));
+    const queryKey = keys.org("o1").orgSettings();
+    let release!: (response: Response) => void;
+    const held = new Promise<Response>((resolve) => {
+      release = resolve;
+    });
+    const stale = vi.fn(() => held);
+    lastStubRoutes()[`GET ${SETTINGS}`] = stale;
+    const oldRead = client.refetchQueries({ queryKey, exact: true });
+    try {
+      await vi.waitFor(() => expect(stale).toHaveBeenCalled());
+      await save();
+      expect(await screen.findByText(en.sandboxSettings.saved)).toBeTruthy();
+    } finally {
+      release(json(200, { ...answer({}, deployment), effectiveNetwork: OPEN_NETWORK }));
+      await oldRead;
+    }
+    expect(client.getQueryData(queryKey)).toMatchObject({
+      effectiveNetwork: { mode: "allowlist", hosts: [] },
+      settings: { deviceNetwork: { hosts: [] } },
+    });
+  });
+
   it.each(LOCALES)(
     "an admin explicitly blocks public access without changing other settings (%s)",
     async (locale) => {
