@@ -7,7 +7,7 @@ import {
   startTestRedis,
   type TestContainer,
 } from "@capybara-hq/testing";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { ApiTokenService } from "../../src/identity/api-tokens.js";
@@ -18,6 +18,7 @@ import { availability } from "../../src/platform/availability.js";
 import { nextStepFor, toToolError } from "../../src/platform/errors.js";
 import type { OperationContext } from "../../src/platform/operation.js";
 import { PlatformOperations } from "../../src/platform/registry.js";
+import { PermissionCeilingWrites } from "../../src/sandbox/permission-ceiling-writes.js";
 import { accountsFor } from "../helpers/identity.js";
 import { testMembers } from "../helpers/members.js";
 import { MODEL_FAKE } from "../helpers/model-plugins.js";
@@ -471,6 +472,38 @@ describe("org settings", () => {
       expect(response.json().error.code).toBe("validation_failed");
     }
     expect((await owner({ method: "GET", url })).json().settings).toEqual(old);
+  });
+
+  it("rolls back the org choice, audit and epoch when network publication fails", async () => {
+    const state = async () => ({
+      settings: await readOrgSettings(db, orgId),
+      epoch: await db
+        .selectFrom("permission_authority_epochs")
+        .selectAll()
+        .where("kind", "=", "org")
+        .where("id", "=", orgId)
+        .execute(),
+      changes: (await audits("org.settings_updated")).map((a) => a.id).sort(),
+      publications: (await audits("device.network_published")).map((a) => a.id).sort(),
+    });
+    const before = await state();
+    const writer = k.app.get(PermissionCeilingWrites);
+    const publish = writer.publishNetworkLocked.bind(writer);
+    const fault = vi
+      .spyOn(writer, "publishNetworkLocked")
+      .mockImplementationOnce(async (change) => {
+        await publish(change);
+        throw new Error("injected after network publication");
+      });
+    try {
+      await expect(run("org-settings.update", { deviceNetwork: { hosts: [] } })).rejects.toThrow(
+        "injected after network publication",
+      );
+      expect(fault).toHaveBeenCalledOnce();
+      expect(await state()).toEqual(before);
+    } finally {
+      fault.mockRestore();
+    }
   });
 
   it("allows only covered restrictions through the tool and leaves following to a person", async () => {

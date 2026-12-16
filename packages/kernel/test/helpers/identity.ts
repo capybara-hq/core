@@ -373,6 +373,9 @@ export function orgSettingsFor(
           : "file",
     },
     ceilingWritesFor(db),
+    new PermissionAuthorityLock(h.db, h.txHost, new XactLock(h.db, h.txHost)),
+    // Standalone service fixtures do not start a kernel or publish a config.
+    { assertCurrent: async () => {} },
     undefined,
     {
       get: () => ({

@@ -7,8 +7,6 @@ import {
 } from "../identity/principal.js";
 import { createZodDto } from "../infra/validation/create-zod-dto.js";
 import { ZBody, ZQuery } from "../infra/validation/zod-params.js";
-import { resolveModelBudgets } from "../models/budget-policy.js";
-import { resolveRetention } from "../retention/policy.js";
 import { CurrentOrg, OrgAction, type OrgContext } from "./org.guard.js";
 import {
   type OrgSecurityPatch,
@@ -48,24 +46,9 @@ export class OrgSettingsController {
     @ZBody(OrgSettingsPatchBody) body: OrgSettingsPatch,
   ): Promise<OrgSettingsResponse> {
     const p = requireUser(principal);
-    // an API token may narrow auto mode and the cloud network, never widen them (auto mode spec §4.3)
-    const settings = await this.settings.update(
-      org.orgId,
-      body,
-      p.account.id,
-      patTokenId(p),
-      undefined,
-      { onlyNarrows: patTokenId(p) !== undefined },
-    );
-    const deployment = await this.settings.deployment();
-    return {
-      settings,
-      deployment,
-      effectiveRetention: resolveRetention(deployment.retention, settings.retention),
-      effectiveModelBudgets: resolveModelBudgets(deployment.modelBudgets, settings),
-      effectiveNetwork: this.settings.effectiveNetwork(settings),
-      sandboxLimits: await this.settings.sandboxLimits(org.orgId),
-    };
+    return this.settings.updateAndView(org.orgId, body, p.account.id, patTokenId(p), undefined, {
+      onlyNarrows: patTokenId(p) !== undefined,
+    });
   }
 }
 
