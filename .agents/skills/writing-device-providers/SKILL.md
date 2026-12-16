@@ -1,6 +1,6 @@
 ---
 name: writing-device-providers
-description: 'Use when changing the kernel side of device-provider@2, provider declarations, operation rules, command admission and cancellation, dial-in, owner consent, services, sandbox leases, file systems, isolation or conformance tests.'
+description: 'Use when changing the kernel side of device-provider@2, provider declarations, OperationRules, exec intents keyed by tag, command admission and cancellation, dial-in, owner consent, services, sandbox leases, file systems, isolation or the runDeviceProviderConformance suite.'
 ---
 
 # Devices and sandboxes in the kernel
@@ -18,8 +18,8 @@ the device's files and instance through `SandboxService`. Read
 - Only the acting owner can widen access on their own device. Use interactive human decisions
   and scoped automatic grants. Enforce local login limits independently on the machine.
   Only platform plugins can run host services. Owe dependent stops transactionally.
-- Keep command review and outside-write checks fail closed. Enforce fixed path and network
-  restrictions, terminate descendants on abort and never publish the Docker socket proxy
+- Keep command review and outside-write checks fail closed. Enforce each call's `OperationRules`
+  for writes and network access, terminate descendants on abort and never publish the Docker socket proxy
   on a host address. Keep secrets and other orgs' identifiers out of logs and errors.
 
 ### Site access and viewer authorization
@@ -192,7 +192,8 @@ Require the acting owner's live human session and org membership to confirm the 
 action, revision, target and scope. Consume once approvals within their reply and audit
 the decision transactionally. Review the exact command and cwd before approving an
 outside call. Start in request-approval mode. Choosing auto with a scope grants access
-until withdrawal. Automation needs its own current task grant. Web sign-out and timeout
+with [no time limit](../../../docs/superpowers/specs/2026-12-15-device-grants-without-duration-design.md).
+Leaving auto revokes the grant. Automation needs its own current task grant. Web sign-out and timeout
 preserve grants and conversation directories. Machine logout stops work before clearing credentials.
 
 Serialize admission and changes on the locked grant row. Persist actual dependencies,
@@ -318,9 +319,10 @@ treats a dial-in device like any other through its provider, declarations and re
   `DEVICE_SERVICE_FILES_DIGEST_VECTOR`. Verify new files before replacing the old service.
   Honor the busy roll check and never roll back to a draining revision.
 - **Host services.** Check live owner authority, personal device, platform plugin placement,
-  extension grant, service declaration and the local limit. Require owner consent for the
-  named service and exact files digest. Changed files require fresh consent. Authorize
-  each service call separately. Persist placement before launch. On consent withdrawal,
+  extension grant and service declaration. Check the enrollment's local host services limit,
+  the server switch and owner consent for the named service and exact files digest.
+  Changed files require fresh consent. Authorize each service call separately.
+  Persist placement before launch. On consent withdrawal,
   placement loss or disable, owe a service stop in that transaction. Clear only on confirmed
   stop for the matching placement. Keep code separate from writable state.
 - **Host process containment.** Review every child launcher. Keep descendants in the

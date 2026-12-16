@@ -131,11 +131,10 @@ Each line is a rule you must not miss; a linked `Rules from AGENTS.md` skill sec
   contain no dots. [writing-tools](.agents/skills/writing-tools/SKILL.md)
 - **Model providers:** no retries inside the extension; only `chat`, `embedding` and
   `image_generation` are callable; disabled models are refused; usage captures price and currency. [writing-model-providers](.agents/skills/writing-model-providers/SKILL.md#rules-from-agentsmd)
-- **Sandboxes:** a device stays bound to its provider for life; writes stay in the project and
-  workspace; the network is one kernel setting under org and platform ceilings; private ranges,
-  metadata and host services stay closed (only a granted loopback port opens); every command and
-  outside write passes the command review, failing closed; abort kills; never publish the socket
-  proxy on a host address. [writing-device-providers](.agents/skills/writing-device-providers/SKILL.md#rules-from-agentsmd)
+- **Sandboxes:** bind each device to its provider for life. Enforce per-call `OperationRules` for
+  write roots and network access. Private hosts require grants. Sandbox loopback is open.
+  Browser needs a loopback port grant. Review every command and outside write, fail closed, kill on abort
+  and never publish the socket proxy on a host address. [writing-device-providers](.agents/skills/writing-device-providers/SKILL.md#rules-from-agentsmd)
 - **Push:** channels are `push-provider@1` plugins; delivery is the kernel's (an outbox row in the
   event's transaction, one `cap-push-deliver` job per registration, retries only there); a push
   token is sealed at rest and never logged, audited or returned; payloads carry no conversation
