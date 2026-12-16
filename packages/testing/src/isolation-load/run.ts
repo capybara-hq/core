@@ -25,7 +25,7 @@ import {
   reduceModelPool,
 } from "./host-metrics.js";
 import { type Infra, startInfra, upstreamUrls, WORKLOADS } from "./infra.js";
-import type { OfferedLoad } from "./load-model.js";
+import { type Mix, mixLoad, type OfferedLoad } from "./load-model.js";
 import { joinMcpTraffic, type McpTraffic } from "./member-stages.js";
 import { startMonitor } from "./monitor.js";
 import { type Phase, type ProcessReport, processMeter } from "./process-metrics.js";
@@ -132,6 +132,8 @@ export interface RunOptions {
   splitHeavyUpstream?: boolean;
   diagnostics?: boolean;
   spans?: boolean;
+  /** Capacity fairness uses both ordinary measurement halves without a burst. */
+  fairnessMix?: Mix;
   /** Heavy connector calls offered per second instead of the closed loop (plan 2.7a-3). */
   heavyRate?: number;
   /** Record and attribute the heavy phase's stalls on isolated replica 0 (plan 2.7a-3). */
@@ -310,6 +312,8 @@ function skippedReport(
  */
 export async function runIsolationLoad(options: RunOptions): Promise<RunResult> {
   const log = options.log ?? (() => {});
+  if (options.step && options.fairnessMix)
+    throw new Error("A ramp step cannot also be a fairness run");
   const startedAt = new Date();
   const source = sourceRevision();
   assertRunnable(options.profile);
@@ -523,6 +527,7 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
             heavyPrincipals: org.heavyPrincipals,
             seed,
             ...(options.heavyRate !== undefined && { heavyRate: options.heavyRate }),
+            ...(options.fairnessMix && { fairnessMix: options.fairnessMix }),
             ...(options.step && { schedule: options.step.schedule }),
             onPhase,
           });
@@ -531,6 +536,17 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
           measured = await monitor.stop(collectKernel());
         }
         infra.processes.signal.throwIfAborted();
+        // The persisted offer describes control. Validate the other arm independently too.
+        if (options.fairnessMix) {
+          const expected = mixLoad(org.members, options.fairnessMix).steady;
+          const actual = driven.offered;
+          if (
+            actual.modelStreams !== expected.modelStreams ||
+            actual.inboundEventsPerSecond !== expected.inboundEventsPerSecond ||
+            actual.toolInvocationsPerSecond !== expected.toolInvocationsPerSecond
+          )
+            throw new Error(`Invalid ${kind} fairness offer`);
+        }
         if (channelProbes) driven.channelProbes = channelProbes;
         driven.pgAcquires = await arm.pgAcquires();
         if (infra.spans && kind === "isolated")

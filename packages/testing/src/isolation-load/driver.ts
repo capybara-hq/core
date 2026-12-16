@@ -15,6 +15,8 @@ import type { Infra, Workload } from "./infra.js";
 import { upstreamUrls } from "./infra.js";
 import {
   comparisonReplicas,
+  type Mix,
+  mixLoad,
   type OfferedLoad,
   poissonGapMs,
   seededRandom,
@@ -236,6 +238,8 @@ export async function drive(opts: {
    * steady load for `members` and `steady-b` turns the heavy principals on.
    */
   schedule?: StepSchedule;
+  /** Keep member demand at the ramp's steady offer while adding the heavy principal. */
+  fairnessMix?: Mix;
   onPhase(phase: Phase | null): Promise<void>;
 }): Promise<DriverResult> {
   const { arm, infra, profile } = opts;
@@ -249,9 +253,14 @@ export async function drive(opts: {
   const heavyRandom = opts.heavyRate === undefined ? random : seededRandom(opts.seed + 7_919);
   const zipf = zipfSampler(opts.members, profile.load.zipfExponent, random);
   const replicas = arm.replicas.length;
-  const offered = opts.schedule?.offered ?? steadyLoad(opts.members);
+  const offered =
+    opts.schedule?.offered ??
+    (opts.fairnessMix ? mixLoad(opts.members, opts.fairnessMix).steady : steadyLoad(opts.members));
   // Pin closed loops so different completion rates cannot concentrate streams on one replica.
-  const targets = opts.schedule ? undefined : comparisonReplicas(offered.modelStreams, replicas);
+  const targets =
+    opts.schedule || opts.fairnessMix
+      ? undefined
+      : comparisonReplicas(offered.modelStreams, replicas);
   if (targets) offered.modelStreams = targets.length;
   const accounts = Array.from({ length: opts.members }, () => randomUUID());
   const heavyAccounts = Array.from({ length: opts.heavyPrincipals }, () => randomUUID());

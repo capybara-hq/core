@@ -558,6 +558,52 @@ describe("capacity orchestration", () => {
     return { report };
   };
 
+  it.each(["reference", "channel-heavy", "model-heavy", "connector-heavy"] as const)(
+    "keeps the fairness workload for %s in both cap settings",
+    async (mix) => {
+      const outDir = await mkdtemp(join(tmpdir(), "fairness-"));
+      try {
+        const calls: RunOptions[] = [];
+        await runCapacity({
+          profile: capacityProfile,
+          outDir,
+          mixes: [mix],
+          ramp: { startMembers: 500, growth: 2, maxSteps: 1, bisect: false },
+          runner: fakeRunner(500, calls),
+        });
+        expect(calls.map((c) => c.fairnessMix)).toEqual([undefined, mix, mix]);
+        expect(calls.slice(1).every((c) => !c.step)).toBe(true);
+      } finally {
+        await rm(outDir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.each([2, 3])("withholds a skipped fairness workload at call %i", async (stop) => {
+    const outDir = await mkdtemp(join(tmpdir(), "fairness-"));
+    try {
+      const calls: RunOptions[] = [];
+      const result = await runCapacity({
+        profile: capacityProfile,
+        outDir,
+        mixes: ["reference"],
+        ramp: { startMembers: 500, growth: 2, maxSteps: 1, bisect: false },
+        runner: async (opts) => {
+          const r = await fakeRunner(500, calls)(opts);
+          if (calls.length === stop) r.report.status = "skipped";
+          return r;
+        },
+      });
+      expect(result.status).toBe("skipped");
+      expect(calls).toHaveLength(stop);
+      expect(result.mixes[0]?.steps).toHaveLength(1);
+      expect(result.mixes[0]?.fairness).toBeUndefined();
+      expect(result.mixes[0]?.sustainable).toBeUndefined();
+    } finally {
+      await rm(outDir, { recursive: true, force: true });
+    }
+  });
+
   it("ramps each requested mix, honours an injected miss and writes the capacity report", async () => {
     const outDir = await mkdtemp(join(tmpdir(), "capacity-"));
     try {

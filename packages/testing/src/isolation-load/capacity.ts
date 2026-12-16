@@ -433,15 +433,23 @@ export async function runCapacity(options: CapacityOptions): Promise<CapacityRep
           const outDir = join(options.outDir, mix, `fairness-${name}`);
           const report = await execute({
             profile: stepProfile(sustainable.members, fairnessMs),
+            fairnessMix: mix,
             outDir,
             capacity: { ...capacity, ...override },
             diagnostics: true,
           });
+          if (report.status === "skipped") return undefined;
           return { report, samples: await readSamples(outDir, "isolated") };
         };
         const on = await fairness("cap-on", {});
         // The adaptive cap off: its loop target at 100% never engages (observation 1).
-        const off = await fairness("cap-off", { adaptiveCapLoopTargetPercent: 100 });
+        const off = on && (await fairness("cap-off", { adaptiveCapLoopTargetPercent: 100 }));
+        if (!on || !off) {
+          // Retain the measured steps, but never publish a rating for an incomplete pair.
+          mixResult.durationMs = Date.now() - mixStarted;
+          result.mixes.push(mixResult);
+          break;
+        }
         perCall = callbacksPerCall(on.samples);
         const isolated = on.report.arms.isolated;
         const resolved = on.report.capacity?.resolved;
