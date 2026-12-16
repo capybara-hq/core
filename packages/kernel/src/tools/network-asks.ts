@@ -227,11 +227,7 @@ export function addressEscalationHint(
   return escalation === "available" && networkMode === "open";
 }
 
-/**
- * Not asked: a per-call grant for the host is unavailable on this device (approval-only profiles
- * design, "Per-call host grant"), so asking would change nothing; `why` names who can add it
- * (`hostGrantRefusal`): the device owner on the machine, an organization admin or a super admin.
- */
+/** Explain the device refusal without proposing a public grant. */
 export const unavailableHostNote = (host: string, why: string) =>
   `[network] ${host} was blocked by this device's network policy and cannot be allowed from this conversation: ${why.replace(/\.$/, "")}. Continue without it or tell the user.`;
 
@@ -255,10 +251,7 @@ export interface NetworkPlanContext {
   unattended: UnattendedRun | null | undefined;
   /** Already signed for this task. Fail mode forbids waiting for a person, not a run grant. */
   taskCoversPrivateHost?: (host: string) => boolean;
-  /**
-   * Whether a host is beyond the platform's ceiling (`sandbox.limits.orgHosts: within`, org egress
-   * ceiling spec §D2): only a super admin can add it, so its note names the super admin.
-   */
+  /** A host outside the platform policy needs review by a super admin. */
   outsideCeiling?: (host: string) => boolean;
   /** A policy refusal takes precedence over an automation grant. */
   refusal?: (host: string) => string | null;

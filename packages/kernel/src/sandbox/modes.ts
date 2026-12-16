@@ -1,35 +1,13 @@
 import { OPERATION_RULES_MAX_ALLOWLIST, type SandboxLimits } from "@capybara-hq/plugin-sdk";
-import type { KernelConfig } from "../config/schema.js";
-import type { KernelSchemaDb } from "../db/kernel-schema.js";
-import type { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { PlatformNetworkHostsSchema } from "../orgs/device-network-setting.js";
-import type { DeviceNetworkSetting, OrgSettings } from "../orgs/settings.service.js";
-import {
-  type OutsideSandboxPermission as FullAccessPermission,
-  readDeviceSandboxSettings,
-} from "./device-sandbox-settings.js";
-import { coversHost, type PublicNetwork, sameCoverage, within } from "./public-network.js";
+import { type PublicNetwork, sameCoverage, within } from "./public-network.js";
 
-/**
- * Device modes (auto mode spec §4.1–§4.3): who may choose auto mode, and the network each mode
- * gets. One pure function, {@link effectiveDevicePolicy}, combines the platform's switch
- * (`devices.outsideSandbox`), the org's (`outsideSandbox`, `deviceNetwork`) and the device's
- * mode. A device with no chosen mode follows the platform and the org.
- * It is a ceiling only: no device-chosen default mode selects how an operation runs (permission
- * runtime cutover 8.6); the conversation's permission profile does, within this ceiling.
- */
+export { coversHost } from "./public-network.js";
 
-/**
- * The kernel-internal tier of a device (not `DeviceMode`, the program's os | docker run mode). It
- * is no longer a mode the person picks or the model runs at (approval-only profiles design: every
- * profile is sandboxed): `auto` only records that the platform, the org and a local owner allow
- * running outside the sandbox. It survives as the instance-limits tier (recorded with a cloud
- * instance's applied limits, so a changed tier updates or recreates it), the working root's reach
- * and the legacy `device_paths` text; the device sandbox (`device-sandbox.ts`) decides scope.
- */
+/** The internal execution tier of an owner device or a sandboxed instance. */
 export type SandboxMode = "auto" | "sandbox";
 
-/** A device network: any public address (cloud only), or an allowlist. */
+/** A device network: any public address, or an allowlist. */
 export type NetworkKind = "open-public" | "allowlist";
 
 /** A device network with its hosts (`open-public` carries none). */
@@ -38,140 +16,11 @@ export interface DeviceNetwork {
   hosts: string[];
 }
 
-/**
- * What the policy reads of the platform: the effective Full switch (`readDevicesFullAccess`:
- * the startup config over the admin console's choice) and the `sandbox.limits` network fields.
- */
-export interface DeploymentDevicePolicy {
-  fullAccess: FullAccessPermission;
-  limits: NetworkLimits;
-}
-
-/**
- * The platform's network fields (`sandbox.limits`): the kill switch, the allowlist and whether
- * organizations may go beyond it (org egress ceiling spec §D2).
- */
-export type NetworkLimits = Pick<
-  KernelConfig["sandbox"]["limits"],
-  "egress" | "allowHosts" | "orgHosts"
->;
-
-export { coversHost } from "./public-network.js";
-
-/**
- * Whether `host` is beyond the platform's ceiling: `sandbox.limits.orgHosts` is `within` and no
- * entry of `sandbox.limits.allowHosts` covers it (a wildcard host is covered by a wider wildcard).
- * Only a super admin can allow such a host.
- */
-export function orgHostOutsideCeiling(limits: NetworkLimits, host: string): boolean {
-  if (limits.orgHosts !== "within") return false;
-  const h = host.toLowerCase();
-  return !limits.allowHosts.some((p) => coversHost(p.toLowerCase(), h));
-}
-
-/**
- * The org's effective allowlist (org egress ceiling spec §D1): empty under the kill switch; else
- * the org's extras (only those inside the ceiling under `within`) on top of the platform's list
- * minus the org's exclusions, or the extras alone when the org's base is `none`. The one place
- * that combines the platform's hosts with the org's.
- */
-export function orgEffectiveHosts(
-  limits: NetworkLimits,
-  org: DeviceNetworkSetting | undefined,
-): string[] {
-  if (limits.egress === "none") return [];
-  const extra = (org?.extraHosts ?? []).filter((h) => !orgHostOutsideCeiling(limits, h));
-  if (org?.base === "none") return [...new Set(extra)];
-  const excluded = new Set(org?.excludedHosts ?? []);
-  return [...new Set([...limits.allowHosts.filter((h) => !excluded.has(h)), ...extra])];
-}
-
-/**
- * The org's cloud network in sandbox mode (spec §D2): the allowlist under the kill switch or the
- * platform ceiling (`orgHosts: within`), else the org's mode (open by default).
- */
-export function orgCloudMode(
-  limits: NetworkLimits,
-  org: DeviceNetworkSetting | undefined,
-): "open" | "allowlist" {
-  if (limits.egress === "none" || limits.orgHosts === "within") return "allowlist";
-  return org?.ceiling === "allowlist" || org?.default === "allowlist" ? "allowlist" : "open";
-}
-
-/**
- * The platform side of the policy, read live: the effective auto-mode switch and the
- * `sandbox.limits` network fields (in the caller's transaction when there is one).
- */
-export async function readDeploymentDevicePolicy(
-  db: KernelSchemaDb,
-  config: Pick<KernelConfigService, "get" | "fieldSource">,
-): Promise<DeploymentDevicePolicy> {
-  const settings = await readDeviceSandboxSettings(db, config);
-  return { fullAccess: settings.outsideSandbox, limits: config.get().sandbox.limits };
-}
-
-/** The org settings the policy reads. */
-export type OrgDeviceSettings = Pick<OrgSettings, "outsideSandbox" | "deviceNetwork">;
-
-/** The effective device policy of one device (or of a new device, with no choice of its own). */
+/** A resolved device policy. The device's owner controls and provider determine its tier. */
 export interface EffectiveDevicePolicy {
-  /** min(the device's owner ceiling, {@link allowedMode}); `auto` unless that ceiling is sandbox. */
   mode: SandboxMode;
-  /** `auto` only when the platform's and the org's `fullAccess` both allow it. */
   allowedMode: SandboxMode;
-  /** The cloud network (auto mode's open network, the org's allowlist, or the kill switch). */
   network: DeviceNetwork;
-}
-
-/** The mode the platform and the org allow: `auto` only when neither turns it off. */
-export function allowedDeviceMode(
-  platform: FullAccessPermission,
-  org: OrgDeviceSettings["outsideSandbox"],
-): SandboxMode {
-  return platform === "allowed" && org !== "off" ? "auto" : "sandbox";
-}
-
-/** The org's allowlist (the hosts a local device in sandbox mode may reach): {@link orgEffectiveHosts}. */
-export function orgAllowedDomains(
-  deployment: DeploymentDevicePolicy,
-  org: OrgDeviceSettings,
-): string[] {
-  return orgEffectiveHosts(deployment.limits, org.deviceNetwork);
-}
-
-/**
- * The cloud network (auto mode spec §4.3): `open-public` in auto mode; in sandbox mode the org's
- * cloud network ({@link orgCloudMode}). `sandbox.limits.egress: none` forces an empty allowlist
- * (the platform kill switch, R20).
- */
-export function deviceNetwork(
-  deployment: DeploymentDevicePolicy,
-  org: OrgDeviceSettings,
-  mode: SandboxMode,
-): DeviceNetwork {
-  if (deployment.limits.egress === "none") return { kind: "allowlist", hosts: [] };
-  // auto mode is the open public network (private ranges closed) whatever the org says; only
-  // sandbox mode applies `deviceNetwork`
-  if (mode === "auto") return { kind: "open-public", hosts: [] };
-  if (orgCloudMode(deployment.limits, org.deviceNetwork) === "open") {
-    return { kind: "open-public", hosts: [] };
-  }
-  return { kind: "allowlist", hosts: orgAllowedDomains(deployment, org) };
-}
-
-/** Resolve the device's chosen mode under the platform and org ceilings, then its network. */
-export function effectiveDevicePolicy(
-  deployment: DeploymentDevicePolicy,
-  org: OrgDeviceSettings,
-  deviceMode: SandboxMode | null,
-): EffectiveDevicePolicy {
-  const allowedMode = allowedDeviceMode(deployment.fullAccess, org.outsideSandbox);
-  const mode: SandboxMode = allowedMode === "sandbox" ? "sandbox" : (deviceMode ?? "auto");
-  return {
-    mode,
-    allowedMode,
-    network: deviceNetwork(deployment, org, mode),
-  };
 }
 
 /** A network with its hosts lowercased, sorted and deduplicated (`open-public` carries none). */
@@ -259,7 +108,7 @@ export function appliedWider(a: AppliedLimits | null | undefined, b: AppliedLimi
 
 /**
  * Whether desired limits `b` allow a host that applied limits `a` do not cover, both allowlists
- * (device-provider spec §6.3): a host added to the device's own list, or to the org's or the
+ * (device-provider spec §6.3): a host added to the org's or the
  * platform's, which the instance gets at its next use (or, with limits fixed at its file system,
  * after a file reset). Unknown (null) is false here, as for {@link appliedWider}; a change of kind
  * is {@link sameApplied}'s. The mode is not a dimension ({@link AppliedLimits}).

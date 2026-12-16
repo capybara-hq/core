@@ -33,6 +33,7 @@ import {
   type DeviceSandbox,
   type HostGrantCeiling,
   ownerDeviceSandbox,
+  ownerlessDeviceSandbox,
   reachWithin,
 } from "./device-sandbox.js";
 import {
@@ -56,7 +57,6 @@ import { assertAuthorityHeld } from "./permission-authority-lock.js";
 import { permissionAvailabilityFor } from "./permission-availability.js";
 import type { AppliedEnvironment, AppliedOuterNetwork } from "./permission-context-types.js";
 import { DeviceProviders } from "./providers.js";
-import { resolvePublicNetwork } from "./public-network.js";
 import { homeOf } from "./review/rules.js";
 
 type Scope = DeviceProjectScope & { projectReach?: DeviceProjectReach };
@@ -134,24 +134,7 @@ export class PermissionFacts {
       readDeviceSandboxSettings(this.db.db, this.config),
       this.orgSettings(orgId),
     ]);
-    const network = resolvePublicNetwork(platform.network, org.deviceNetwork);
-    return {
-      boundary: "instance",
-      networkMode: network.mode,
-      networkCeiling: network.mode,
-      hosts: network.hosts,
-      outsideSandbox: false,
-      perCallHosts: false,
-      loopbackPorts: false,
-      layer: {
-        network: org.deviceNetwork
-          ? "org"
-          : platform.network.mode === "allowlist"
-            ? "platform"
-            : null,
-        outsideSandbox: "provider",
-      },
-    };
+    return ownerlessDeviceSandbox(platform.network, org.deviceNetwork);
   }
 
   /** Ownership is a provider declaration. The creator account only identifies whose consent to read. */
@@ -210,9 +193,7 @@ export class PermissionFacts {
       declarations,
       availability,
       hostCeiling,
-      orgHosts: [...box.hosts],
       refusal,
-      listAddRefusal: refusal,
       description: storedReport(row.report)?.description.en ?? null,
       owner,
       reach: {
