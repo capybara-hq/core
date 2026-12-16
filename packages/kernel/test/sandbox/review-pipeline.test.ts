@@ -388,7 +388,7 @@ describe("the command review in the pipeline", () => {
       kind: "command",
       command: PUSH.command,
       rule: "ask.force-push",
-      mode: "auto",
+      mode: "sandbox",
     });
     expect(ask.scopes).toEqual(["once", "session"]);
     const requested = (await eventsOf(db, conv)).find(
@@ -816,21 +816,53 @@ describe("the command review in the pipeline", () => {
     await expectUnattendedDeny(conversationId, terminal, "ask.sudo");
   });
 
-  it("an automation writing outside the workspace is denied at once with ask.outside-write", async () => {
-    const { terminal, conversationId } = await fireScheduled("Write the shared config", [
-      {
-        name: "Write",
-        input: { file_path: "/etc/capybara-t15/note.txt", content: "x" },
-      },
+  const scheduledWrite = () =>
+    fireScheduled("Write the shared config", [
+      { name: "Write", input: { file_path: "/etc/capybara-t15/note.txt", content: "x" } },
     ]);
-    await expectUnattendedDeny(conversationId, terminal, "ask.outside-write", "write");
-    const taskRun = await db
+  const scheduledGrants = (conversationId: string) =>
+    db
       .selectFrom("automation_runs as tr")
       .innerJoin("runs as r", "r.automation_run_id", "tr.id")
       .select("tr.missing_grants")
       .where("r.conversation_id", "=", conversationId)
       .executeTakeFirstOrThrow();
-    expect(taskRun.missing_grants).toEqual(["review:write"]);
+
+  it("an ownerless automation reaches the provider mount restriction without a directory approval", async () => {
+    const { terminal, conversationId } = await scheduledWrite();
+    expect(terminal.some((e) => e.type === "run_finished")).toBe(true);
+    expect(terminal.filter((e) => e.type === "approval_requested")).toEqual([]);
+    expect(
+      await db
+        .selectFrom("approvals")
+        .select("id")
+        .where("conversation_id", "=", conversationId)
+        .execute(),
+    ).toEqual([]);
+    expect(terminal.filter((e) => e.type === "tool_call_started")).toHaveLength(1);
+    const result = terminal.find((e): e is ToolResult => e.type === "tool_result");
+    expect(result?.payload.review).toMatchObject({ decision: "allow", by: "rule", rule: null });
+    expect(result?.payload.isError).toBe(true);
+    expect(result?.payload.content).toContain(SCOPE_DENIED_TOOL_TEXT);
+    expect((await scheduledGrants(conversationId)).missing_grants).toEqual([]);
+  });
+
+  it("historical auto review denies an unattended outside write before dispatch with ask.outside-write", async () => {
+    // Simulate only the historical mode input. The live ownerless device no longer reports auto.
+    // The automation, review decision, event log and missing grants all use the real pipeline.
+    const devices = k.app.get(ConversationDevices);
+    const real = devices.reviewFacts.bind(devices);
+    const facts = vi.spyOn(devices, "reviewFacts").mockImplementation(async (...args) => {
+      const current = await real(...args);
+      return current && { ...current, mode: "auto" };
+    });
+    try {
+      const { terminal, conversationId } = await scheduledWrite();
+      await expectUnattendedDeny(conversationId, terminal, "ask.outside-write", "write");
+      expect((await scheduledGrants(conversationId)).missing_grants).toEqual(["review:write"]);
+    } finally {
+      facts.mockRestore();
+    }
   });
 
   it("an IM run by the device owner is attended: the ask waits for the card", async () => {
