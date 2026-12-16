@@ -132,14 +132,16 @@ export function settingsFor(
   const config = {
     get: () =>
       ({
-        devices: { outsideSandbox: undefined },
+        devices: {},
         attribution: {},
         platform: {},
         sharing: {},
       }) as unknown as KernelConfig,
     fieldSource: () => undefined,
   };
-  return new SettingsService(h.db, h.txHost, adminLockFor(db), log, config, ceilingWritesFor(db));
+  return new SettingsService(h.db, h.txHost, adminLockFor(db), log, config, ceilingWritesFor(db), {
+    assertCurrent: async () => {},
+  });
 }
 
 export function orgsFor(
