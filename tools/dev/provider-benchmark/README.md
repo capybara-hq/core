@@ -46,16 +46,16 @@ Download the exact run's artifact to a fresh directory. Validate the archive dig
 then extract it without links. Require the matching job identity and a clean outcome.
 A missing or incomplete export is inconclusive. Compare receipt.txt with the external
 record. In a clean checkout of the exact reviewed commit on Linux x64, supply those
-independent values and the absolute path to the extracted validated directory.
+independent values and absolute paths to the artifact root (receipt) and its validated subdirectory.
 
 ```bash
 image=node@sha256:da81deb96d49fc84c9813bc4f16dfdb1d4d7e3671b74cd54fd944428f1444afe
 test "$(git rev-parse HEAD)" = "$revision" || exit 2
 docker run --rm --network none --cap-drop ALL --security-opt=no-new-privileges \
   --user "$(id -u):$(id -g)" --read-only --pids-limit 160 \
-  -v "$PWD/tools/dev/provider-benchmark:/experiment:ro" -v "$validated:/out:ro" \
+  -v "$PWD/tools/dev/provider-benchmark:/experiment:ro" -v "$validated:/out:ro" -v "$receipt:/receipt:ro" \
   --entrypoint /usr/bin/env "$image" -i /usr/local/bin/node /experiment/run.mjs \
-  recheck "$run_id" "$attempt" "$revision" "$build_sha256" "$image_version" "$seal_sha256"
+  download "$run_id" "$attempt" "$revision" "$build_sha256" "$image_version" "$seal_sha256"
 ```
 
 Compare the regenerated summary with the artifact and job outcome. Exit 0 means all
@@ -63,3 +63,15 @@ cells passed, 1 means a complete comparison flagged a regression, and 2 means in
 or invalid evidence. Exit 3 means replay or boundary verification failed. Other exits are infrastructure failures. Preserve all flags and
 invalid cells. Report paired contrasts and the six-block uncertainty separately for
 each provider and concurrency. Never promote a partial result to a pass.
+
+
+## Interrupted attempts
+
+The controller retains a checkpoint after verified preflight and each successful drain.
+After a hard collector exit, a separate read-only recovery pass can export the last
+committed prefix and its phase history. Work in the interrupted block may be lost.
+Recovery always yields exit 2. If no checkpoint survived or it cannot be validated,
+keep the external outcome and classify the attempt as inconclusive. No failure path
+publishes unverified graph data or client logs. A runner failure before artifact
+upload may leave only the GitHub job record. The download command requires the
+collector exit and final cleanup record as well as the independently recorded digest.

@@ -84,16 +84,28 @@ jobs:
             -v "$ROOT/work/input/build:/inputs/build:ro" -v "$ROOT/work/input/identity.json:/inputs/identity.json:ro" \
             -v "$ROOT/raw:/out" "${node[@]}" collect "${args[@]}" > collect.log 2>&1 || collection=$?
           printf '%s\n' "$collection" > report/collector-exit.txt
-          [[ -f raw/seal.json && ! -L raw/seal.json ]]
-          seal=$(sha256sum raw/seal.json | cut -d' ' -f1)
+          stage=inspect
+          verdict=3
+          if [[ -f raw/seal.json && ! -L raw/seal.json ]]; then
+            seal=$(sha256sum raw/seal.json | cut -d' ' -f1)
+            verdict=0
+            timeout -k 10s 3m docker run --cidfile "$ROOT/inspect.cid" "${isolated[@]}" \
+              -v "$ROOT/raw:/out:ro" -v "$ROOT/export:/export" "${node[@]}" inspect "${args[@]}" "$seal" \
+              > inspect.log 2>&1 || verdict=$?
+          fi
+          if [[ "$verdict" -gt 2 || ! -f export/summary.json || ! -f export/seal.json ]]; then
+            stage=recover
+            mv export rejected
+            mkdir export
+            verdict=0
+            timeout -k 10s 3m docker run --cidfile "$ROOT/recover.cid" "${isolated[@]}" \
+              -v "$ROOT/raw:/out:ro" -v "$ROOT/export:/export" "${node[@]}" recover "${args[@]}" \
+              > recover.log 2>&1 || verdict=$?
+            [[ "$verdict" == 2 && -f export/summary.json && -f export/seal.json ]]
+            seal=$(sha256sum export/seal.json | cut -d' ' -f1)
+          fi
           printf 'Evidence SHA-256 %s\n' "$seal"
           printf '%s\n' "$seal" >> report/receipt.txt
-          stage=inspect
-          verdict=0
-          timeout -k 10s 3m docker run --cidfile "$ROOT/inspect.cid" "${isolated[@]}" \
-            -v "$ROOT/raw:/out:ro" -v "$ROOT/export:/export" "${node[@]}" inspect "${args[@]}" "$seal" \
-            > inspect.log 2>&1 || verdict=$?
-          [[ "$verdict" -le 2 && -f export/summary.json && -f export/seal.json ]]
           stage=recheck
           checked=0
           timeout -k 10s 3m docker run --cidfile "$ROOT/check.cid" "${isolated[@]}" \

@@ -8,12 +8,13 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
+  renameSync,
   writeFileSync,
 } from "node:fs";
 import { availableParallelism, cpus, networkInterfaces, release, totalmem } from "node:os";
 import { join } from "node:path";
-import { validateEvidence } from "./controls.mjs";
-import { hashFile, sha, verifyBuild } from "./identity.mjs";
+import { validateEvidence, verifyControls } from "./controls.mjs";
+import { checkSourceEvidence, expected, hashFile, inputs, sha, verifyBuild } from "./identity.mjs";
 import { closeFields, createRecorder, replay, rowFields, schedule } from "./results.mjs";
 
 export function job(values) {
@@ -268,7 +269,12 @@ async function collect(id, host) {
   const log = createRecorder(raw, identity);
   const phases = [];
   let stopped = false;
-  const s = supervise(fork, timer, (name, ok, us) => phases.push({ name, ok, us }));
+  const commit = checkpoint("/out", id, identity);
+  let count = 0;
+  const s = supervise(fork, timer, (name, ok, us) => {
+    phases.push({ name, ok, us });
+    if (ok && (name === "preflight" || name === "drain")) commit(phases, bytes, count);
+  });
   let bytes = 0;
   const cancel = () => {
     stopped = true;
@@ -280,8 +286,7 @@ async function collect(id, host) {
   const gate = barrier();
   try {
     const input = checkedInput(id.buildSha256);
-    save(join(out, "identity.json"), input);
-    assert.equal(hashFile(join(out, "identity.json")), id.buildSha256);
+
     await s.phase("preflight", async () => {
       const { child, done } = s.spawn("preflight", ["preflight", id.buildSha256]);
       let modules;
@@ -291,6 +296,7 @@ async function collect(id, host) {
       });
       await done;
       assert(modules?.observed?.length && modules.resolved?.length);
+      save(join(out, "identity.json"), buildEvidence(input, id, true));
       save(join(out, "modules.json"), modulesEvidence(modules));
     });
     solo();
@@ -307,7 +313,10 @@ async function collect(id, host) {
       }),
       recorder: {
         append: gate.wrap((row) => log.append(safeRow(row))),
-        close: gate.wrap((close) => log.close(safeRow(close, closeFields))),
+        close: gate.wrap((close) => {
+          log.close(safeRow(close, closeFields));
+          count++;
+        }),
       },
     });
     success = true;
@@ -475,7 +484,7 @@ export function inspect(root, id, sealed) {
       Object.hasOwn(limits, name) && typeof ok === "boolean" && Number.isSafeInteger(us) && us >= 0,
     );
   }
-  if (artifacts["identity.json"]) assert.equal(artifacts["identity.json"], id.buildSha256);
+  if (artifacts["identity.json"]) buildEvidence(canonical(join(root, "identity.json")), id, false);
   if (artifacts["modules.json"]) modulesEvidence(canonical(join(root, "modules.json")));
   if (success) {
     assert(clean && empty && artifacts["identity.json"] && artifacts["modules.json"]);
@@ -492,7 +501,10 @@ export function inspect(root, id, sealed) {
     assert.equal(JSON.stringify(value), line);
     return value;
   });
-  if (success) checkControls(controls, true);
+  if (success) {
+    checkControls(controls, true);
+    verifyControls(controls);
+  }
   const dir = join(root, "raw");
   const index = canonical(join(dir, "index.json"));
   const { hashes } = index;
@@ -569,9 +581,19 @@ async function main([mode, ...values]) {
   const host = isolatedHost();
   solo();
   if (mode === "collect") return collect(job(values), host);
-  assert(mode === "inspect" || mode === "recheck");
+  if (mode === "recover") return recover("/out", "/export", job(values)).exitCode;
+  assert(mode === "inspect" || mode === "recheck" || mode === "download");
   const digest = values.pop();
-  return publish(job(values), digest, mode);
+  const id = job(values);
+  const result = publish(id, digest, mode);
+  if (mode === "download")
+    return outerVerdict(
+      id,
+      bounded("/receipt/outcome.txt", 256).toString(),
+      bounded("/receipt/collector-exit.txt", 8).toString(),
+      result,
+    );
+  return result;
 }
 if (import.meta.main) {
   process.exitCode = 3;
@@ -581,4 +603,126 @@ if (import.meta.main) {
     if (process.connected) process.disconnect();
     process.stderr.write("Benchmark prerequisites or evidence invalid.\n");
   }
+}
+
+// Only export bounded digests from a preflighted build. The complete graph stays private.
+export function buildEvidence(input, id, rawInput) {
+  const {
+    originalSha256,
+    projectedSha256,
+    compilerSha256,
+    nodeSha256,
+    graphSha256,
+    inventory,
+    fixtures,
+  } = input;
+  const digest = (x) => assert.match(x, /^[0-9a-f]{64}$/);
+  checkSourceEvidence(input);
+  for (const h of [
+    compilerSha256,
+    nodeSha256,
+    graphSha256,
+    inventory.filesSha256,
+    inventory.linksSha256,
+  ])
+    digest(h);
+  const { files, links, filesSha256, linksSha256 } = inventory;
+  assert.deepEqual(inventory, { files, links, filesSha256, linksSha256 });
+  for (const n of [files, links]) assert(Number.isSafeInteger(n) && n > 0);
+  assert.deepEqual(Object.keys(fixtures).sort(), ["ark", "bailian", "deepseek"]);
+  for (const item of Object.values(fixtures)) {
+    const { before, after } = item;
+    digest(before);
+    digest(after);
+    assert.deepEqual(item, { before, after });
+  }
+  const common = {
+    schema: "provider-build-v1",
+    node: "v24.15.0",
+    pnpm: "10.34.3",
+    inputs,
+    projections: expected,
+    originalSha256,
+    projectedSha256,
+    compilerSha256,
+    nodeSha256,
+    graphSha256,
+    inventory,
+    fixtures,
+  };
+  const proof = { ...common, buildSha256: id.buildSha256 };
+  assert.deepEqual(input, rawInput ? { ...common, graph: input.graph } : proof);
+  return proof;
+}
+export function outerVerdict(id, status, code, verdict) {
+  return code === "0\n" &&
+    status === [id.runId, id.attempt, id.revision, "complete", "clean", verdict].join(" ") + "\n"
+    ? verdict
+    : 2;
+}
+
+// Commit receipts between blocks only. Neither a torn temp file nor a later
+// partial window can invalidate the preceding committed prefix.
+export function checkpoint(parent, id, identity) {
+  const hashes = [];
+  return (phases, bytes, count) => {
+    while (hashes.length < count)
+      hashes.push(hashFile(join(parent, "evidence/raw", hashes.length + ".jsonl")));
+    const draft = join(parent, "pending.json");
+    save(draft, { id, identity, phases, bytes, hashes });
+    renameSync(draft, join(parent, "checkpoint.json"));
+  };
+}
+function bounded(file, limit = 16 * 1024 ** 2) {
+  const stat = lstatSync(file);
+  assert(stat.isFile() && stat.nlink === 1 && stat.size <= limit && realpathSync(file) === file);
+  return readFileSync(file);
+}
+export function recover(parent, dest, id) {
+  const source = join(parent, "evidence");
+  const receipt = JSON.parse(bounded(join(parent, "checkpoint.json"), 1024 ** 2));
+  assert.deepEqual(receipt.id, id);
+  const { identity, phases, bytes, hashes } = receipt;
+  assert(Array.isArray(hashes) && hashes.length <= schedule.length);
+  assert(Number.isSafeInteger(bytes) && bytes >= 0);
+  const root = join(dest, "evidence"),
+    dir = join(root, "raw");
+  mkdirSync(root);
+  mkdirSync(dir);
+  const write = (key, data) => writeFileSync(join(root, key), data, { flag: "wx" });
+  for (const key of ["identity.json", "modules.json"]) {
+    if (existsSync(join(source, key))) write(key, bounded(join(source, key)));
+  }
+  if (bytes) {
+    const data = bounded(join(source, "controls.jsonl"));
+    assert(data.length >= bytes);
+    write("controls.jsonl", data.subarray(0, bytes));
+  }
+  for (const [i, hash] of hashes.entries()) {
+    const key = "raw/" + i + ".jsonl";
+    const block = bounded(join(source, key), 512 * 1024);
+    assert.equal(sha(block), hash);
+    write(key, block);
+  }
+  save(join(dir, "index.json"), {
+    schema: "provider-results-v1",
+    identity,
+    hashes,
+    stopReason: "collection-incomplete",
+  });
+  save(join(root, "status.json"), {
+    id,
+    identity,
+    phases,
+    success: false,
+    clean: false,
+    empty: false,
+    bytes,
+  });
+  const seal = manifest(root, id);
+  const result = inspect(root, id, seal);
+  assert.equal(result.exitCode, 2);
+  save(join(dest, "seal.json"), seal);
+  save(join(dest, "summary.json"), result);
+  return result;
 }

@@ -90,7 +90,7 @@ function fake() {
 }
 test("clean exit alone cannot finish a child before output closes", async () => {
   const child = fake();
-  const s = supervise((file, argv, opts) => {
+  const s = supervise((_file, _argv, opts) => {
     assert.deepEqual(opts.env, {});
     assert.deepEqual(opts.execArgv, []);
     return child;
@@ -285,6 +285,8 @@ test("control evidence binds each measured arm and every abort repetition", asyn
   assert.equal(list.filter((x) => x.phase === "waiter").length, 6);
   assert.equal(list.filter((x) => x.phase === "partial" && x.repetition !== undefined).length, 270);
   checkControls(list, true);
+  const { verifyControls } = await import("./controls.mjs");
+  assert.throws(() => verifyControls(list));
   for (const i of [0, 32, list.length - 1]) {
     assert.throws(() => checkControls(list.toSpliced(i, 1), true));
     assert.throws(() => checkControls(list.with(i, { ...list[i], arm: "other" }), true));
@@ -313,4 +315,120 @@ test("sealing cuts off late observations even from a failed phase", async () => 
   sink.seal();
   publish("late");
   assert.deepEqual(events, ["retained"]);
+});
+
+test("untrusted build metadata cannot escape on either path", async () => {
+  const { buildEvidence } = await import("./run.mjs");
+  const { inputs, expected } = await import("./identity.mjs");
+  const digest = "a".repeat(64);
+  const pair = { before: digest, after: digest };
+  const source = {
+    schema: "provider-build-v1",
+    node: "v24.15.0",
+    pnpm: "10.34.3",
+    inputs,
+    projections: expected,
+    originalSha256: "f7e84cf9b4e510f8dfa5d97da85406e5ba9c0965c9471b2a6121022c5fc486e8",
+    projectedSha256: "a5817fc8b6cd59ac8f3f88ea20e2f6bbb7c42173e4a4ef16029a1b6a1b850986",
+    compilerSha256: digest,
+    nodeSha256: digest,
+    graphSha256: digest,
+    fixtures: { ark: pair, bailian: pair, deepseek: pair },
+    inventory: { files: 1, links: 1, filesSha256: digest, linksSha256: digest },
+  };
+  const id = job(args);
+  const proof = buildEvidence({ ...source, graph: { unverified: "never publish" } }, id, true);
+  assert(!JSON.stringify(proof).includes("unverified"));
+  buildEvidence(proof, id, false);
+  for (const patch of [
+    { note: "/tmp/path" },
+    { projectedSha256: digest },
+    { inputs: {} },
+    { fixtures: { ...source.fixtures, ark: { ...pair, path: "private" } } },
+  ]) {
+    assert.throws(() => buildEvidence({ ...source, graph: {}, ...patch }, id, true));
+    assert.throws(() => buildEvidence({ ...proof, ...patch }, id, false));
+  }
+});
+
+test("download verdict requires the collector and external cleanup", async () => {
+  const { outerVerdict } = await import("./run.mjs");
+  const id = job(args);
+  const normal = "123 1 " + args[2] + " complete clean 0\n";
+  assert.equal(outerVerdict(id, normal, "0\n", 0), 0);
+  for (const failure of ["forced", "unknown"])
+    assert.equal(outerVerdict(id, normal.replace("clean", failure), "0\n", 0), 2);
+  assert.equal(outerVerdict(id, normal, "137\n", 0), 2);
+  assert.equal(outerVerdict(id, normal, "0\n", 1), 2);
+  assert.equal(outerVerdict(id, normal.replace("clean 0", "clean 1"), "0\n", 1), 1);
+  assert.equal(outerVerdict(id, normal.replace("123 ", "124 "), "0\n", 0), 2);
+});
+
+test("recover only closed blocks when the collector exits before its final seal", async (t) => {
+  const { checkpoint, recover } = await import("./run.mjs");
+  const { createRecorder, schedule, createPhaseClock } = await import("./results.mjs");
+  const parent = directory(t),
+    root = join(parent, "evidence"),
+    raw = join(root, "raw");
+  mkdirSync(root);
+  mkdirSync(raw);
+  const id = job(args);
+  const identity = {
+    runId: id.runId,
+    attempt: id.attempt,
+    revision: id.revision,
+    inputs: { build: id.buildSha256, image: id.image },
+    host: {
+      node: "v24.15.0",
+      platform: "linux",
+      arch: "x64",
+      kernel: "6.8.0",
+      cpuHash: "a".repeat(64),
+      cores: 4,
+      available: 4,
+      memory: 2000,
+    },
+  };
+  const log = createRecorder(raw, identity);
+  const item = schedule[0];
+  let now = 0;
+  for (const phase of ["warmup", "measured"]) {
+    const rows = [];
+    const clock = createPhaseClock(
+      phase,
+      () => now,
+      (stamp) =>
+        rows.push({
+          ...item,
+          ...stamp,
+          firstUs: stamp.admitUs + 5,
+          deltas: 2,
+          payloadHash: args[3],
+          eventHash: args[3],
+          usageHash: args[3],
+          role: "assistant",
+          attempts: 1,
+          terminal: true,
+          closed: true,
+          outcome: "ok",
+        }),
+    );
+    clock.begin(0);
+    for (const row of rows) {
+      now = row.admitUs + 1000;
+      clock.finish(row);
+    }
+    for (const row of rows) log.append(row);
+  }
+  log.close({ ...item, attempted: 256, completed: 256, closed: true, stopReason: null });
+  const commit = checkpoint(parent, id, identity);
+  commit([{ name: "drain", ok: true, us: 100 }], 0, 1);
+  writeFileSync(join(raw, "1.jsonl"), "partial");
+  const dest = join(parent, "safe");
+  mkdirSync(dest);
+  const result = recover(parent, dest, id);
+  assert.equal(result.exitCode, 2);
+  assert.equal(result.measured, 192, result.invalid[0]?.reason);
+  assert.equal(result.stopReason, "collection-incomplete");
+  assert.throws(() => recover(parent, dest, { ...id, attempt: "2" }));
 });
