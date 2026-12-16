@@ -1,6 +1,16 @@
 import { ConfigError } from "./types.js";
 
 const PREFIX = "CAPYBARA_";
+
+// Only permission leaves and JSON ancestors must reject duplicate normalized paths.
+const permissionInputs = new Set([
+  "devices",
+  "devices.allowedProfiles",
+  "devices.network",
+  "devices.network.mode",
+  "devices.network.hosts",
+]);
+
 /**
  * `CAPYBARA_*` variables that are not kernel config paths (the config source, the init container,
  * the web app, tests and tooling). Every other `CAPYBARA_*` variable is a config path and must name
@@ -76,7 +86,12 @@ export function envOverrides(env: NodeJS.ProcessEnv): Record<string, unknown> {
   }
   for (const a of entries) {
     for (const b of entries) {
-      if (a !== b && a.path.length === b.path.length && a.path.every((s, i) => s === b.path[i]))
+      if (
+        a !== b &&
+        a.path.length === b.path.length &&
+        a.path.every((s, i) => s === b.path[i]) &&
+        permissionInputs.has(a.path.join("."))
+      )
         throw new ConfigError(`conflicting environment variables: ${a.key} and ${b.key}`);
       if (a.path.length < b.path.length && a.path.every((s, i) => s === b.path[i])) {
         throw new ConfigError(
