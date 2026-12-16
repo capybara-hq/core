@@ -23,7 +23,10 @@ import {
   SandboxOperationIntents,
 } from "./operation-intents.js";
 import { killTag } from "./operation-revoke.js";
-import { PermissionAuthorityEpochStore } from "./permission-authority-epochs.js";
+import {
+  type AuthorityEpochVector,
+  PermissionAuthorityEpochStore,
+} from "./permission-authority-epochs.js";
 import { PermissionAuthorityLock } from "./permission-authority-lock.js";
 import { PermissionConfigPublication } from "./permission-config-publication.js";
 import { PermissionInstanceWrites } from "./permission-instance-writes.js";
@@ -122,6 +125,7 @@ import {
   type DeviceLimits,
   type DeviceNetwork,
   type EffectiveDevicePolicy,
+  hasPendingLimits,
   instanceLimitsJson,
   networkGeneration,
   orgEffectiveHosts,
@@ -295,7 +299,7 @@ function uncertainResume(
     row?.status === "suspended" &&
     row.provider === p.plugin &&
     row.handle !== null &&
-    readInstanceLimits(row.instance_limits).pending !== null
+    hasPendingLimits(row.instance_limits)
   );
 }
 
@@ -315,6 +319,7 @@ function narrowing(row: Row, want: DeviceLimits): boolean {
 /** The fence read under the lease (incremented by every fenced write). */
 interface Fence {
   gen: number;
+  verifyNetworkLocked?: () => Promise<void>;
 }
 
 /**
@@ -964,7 +969,7 @@ export class SandboxService {
     const hasInstance =
       row.handle !== null && (row.status === "running" || row.status === "suspended");
     // an update the kernel never heard back from is applied again at the next use (§7.2)
-    const inFlight = row.provider === p.plugin && rec.pending !== null;
+    const inFlight = row.provider === p.plugin && hasPendingLimits(row.instance_limits);
     return {
       applied: rec.applied,
       effective,
@@ -1544,14 +1549,6 @@ export class SandboxService {
       .where("deleted_at", "is", null)
       .executeTakeFirst();
     if (!live) return;
-    const row = await this.readRow(job);
-    if (
-      !row ||
-      row.status === "destroyed" ||
-      row.status === "none" ||
-      (row.status === "suspended" && !readInstanceLimits(row.instance_limits).pending)
-    )
-      return;
     const p = this.providers.forDevice(live.provider);
     if (!p) throw deviceUnavailable(live.provider);
     if (p.impl.declarations.owner) return;
@@ -1561,6 +1558,43 @@ export class SandboxService {
       false,
       job,
     );
+  }
+
+  /** Capture before reading limits. Never hold an authority lock across provider I/O.
+   * The final check runs in the same transaction as the fenced write or handle commit. */
+  private async lifecycleFence(
+    row: Row,
+    p: DeviceProviderEntry,
+    snapshot?: AuthorityEpochVector,
+  ): Promise<Fence> {
+    const { publication, networkLock, networkEpochs } = this;
+    // Nest injects all three. Hand-built services without publication support omit all three.
+    if (p.impl.declarations.owner || (!publication && !networkLock && !networkEpochs))
+      return { gen: row.generation };
+    if (!publication || !networkLock || !networkEpochs)
+      throw new Error("Missing network authority");
+    const subject = { orgId: row.org_id, deviceId: row.device_id };
+    const revisionLocked = async () => {
+      await publication.assertCurrent();
+      return networkEpochs.readLocked(subject);
+    };
+    const revision =
+      snapshot ??
+      (await publication.txHost.run(
+        async () => {
+          await networkLock.acquire(subject, { kind: "admit" });
+          return revisionLocked();
+        },
+        { propagation: "requires_new" },
+      ));
+    return {
+      gen: row.generation,
+      verifyNetworkLocked: async () => {
+        const current = await revisionLocked();
+        if (revision.platform !== current.platform || revision.org !== current.org)
+          throw new SandboxLockLostError(row.device_id, "generation");
+      },
+    };
   }
 
   /** Both reads run in short authority transactions. Provider I/O is between them.
@@ -1627,7 +1661,7 @@ export class SandboxService {
           if (result.numUpdatedRows !== 1n)
             throw new SandboxLockLostError(job.deviceId, "generation");
         }
-        return { revision, want };
+        return { revision, want, vector };
       },
       { propagation: "requires_new" },
     );
@@ -1641,7 +1675,7 @@ export class SandboxService {
    *
    * The caller's budget bounds the lease wait. After acquisition, use the lifecycle budget
    * so time spent waiting cannot interrupt the publication. Taking the exclusive lease ends
-   * stream holds. A matching committed publication leaves viewers undisturbed.
+   * stream holds. Only probes outside delivery can skip an already matching publication.
    */
   async applyLimitsIfRunning(
     use: Pick<SandboxUseContext, "deviceId" | "orgId">,
@@ -1654,27 +1688,17 @@ export class SandboxService {
       : await this.require(use.deviceId, use.orgId);
     if (job && p.impl.declarations.owner) return "not_running";
     const env = use.deviceId;
-    // a first look without a lease: nothing to apply leaves the device and its viewers alone
-    const before = await this.readRow(use);
-    const checkRow = (row: Row | undefined) => {
-      if (!job || !row) return;
-      if (
-        row.status === "creating" ||
-        ((row.status === "running" ||
-          (row.status === "suspended" && readInstanceLimits(row.instance_limits).pending)) &&
-          !this.usable(row, p, null) &&
-          !uncertainResume(row, p))
-      )
-        throw new Error("Unconfirmed network instance state");
-    };
-    checkRow(before);
-    if (!this.usable(before, p, null) && !uncertainResume(before, p)) return "not_running";
     const needsApply = (row: Row, want: DeviceLimits) =>
       unsupportedNetwork(p, want) ||
       (this.mustApply(row, want) && (!narrowingOnly || narrowing(row, want)));
-    const desired = async () =>
-      job ? (await this.networkSnapshot(job, p)).want : await this.deviceLimits(use);
-    if (!uncertainResume(before, p) && !needsApply(before, await desired())) return "unchanged";
+    // Only a viewer probe can skip the lease. Delivery must drain any old holder
+    // even if the row still looks stopped or already matches the new policy.
+    if (!job) {
+      const before = await this.readRow(use);
+      if (!this.usable(before, p, null) && !uncertainResume(before, p)) return "not_running";
+      if (!uncertainResume(before, p) && !needsApply(before, await this.deviceLimits(use)))
+        return "unchanged";
+    }
     const lease = await this.leases.acquireExclusive(
       env,
       signal,
@@ -1696,13 +1720,23 @@ export class SandboxService {
       if (!live) return "not_running";
       // read again under the lease: another holder may have applied, suspended or replaced it
       const row = await this.readRow(use);
-      checkRow(row);
-      if (!this.usable(row, p, null) && !uncertainResume(row, p)) return "not_running";
-      const fence = { gen: row.generation };
-      // every acquisition first does a fenced increment, so a holder whose lease ended unnoticed
-      // fails its next write; the provider calls below carry this holder's token
-      await this.fenced(lease, env, fence, {});
       const snapshot = job ? await this.networkSnapshot(job, p) : undefined;
+      if (job && !(await lease.renew())) throw new SandboxLockLostError(env);
+      if (!this.usable(row, p, null) && !uncertainResume(row, p)) {
+        if (
+          job &&
+          row &&
+          (row.status === "creating" ||
+            row.status === "running" ||
+            (row.status === "suspended" && hasPendingLimits(row.instance_limits)))
+        )
+          throw new Error("Unconfirmed network instance state");
+        return "not_running";
+      }
+      if (snapshot && !uncertainResume(row, p) && !needsApply(row, snapshot.want))
+        return "unchanged";
+      const fence = await this.lifecycleFence(row, p, snapshot?.vector);
+      await this.fenced(lease, env, fence, {});
       const want = snapshot?.want ?? (await this.deviceLimits(use));
       if (job && unsupportedNetwork(p, want)) {
         await this.markPending(row, lease, fence, want);
@@ -1726,6 +1760,7 @@ export class SandboxService {
         want,
         job && snapshot
           ? async () => {
+              if (!(await lease.renew())) throw new SandboxLockLostError(env);
               await this.networkSnapshot(job, p, { revision: snapshot.revision, lease, fence });
             }
           : undefined,
@@ -3119,29 +3154,52 @@ export class SandboxService {
     }
   }
 
-  /**
-   * A fenced write: only while the lease holds and the row's generation is still the one read
-   * under it (and incremented); otherwise {@link SandboxLockLostError}.
-   */
-  private async fenced(lease: SandboxLease, id: string, fence: Fence, set: Patch): Promise<Date> {
-    if (lease.signal.aborted) throw new SandboxLockLostError(id);
-    // committed on its own, never inside a caller's transaction: the generation it writes is the
-    // token the next provider call carries, which every replica must see before that call (device
-    // update fencing design §3.2)
-    // org-filter: fenced write on the device this holder leases (entered after the org check, or a
-    // sweep's device); the fence generation guards it
-    const r = await runOutsideTransaction(() =>
-      this.db
+  /** A pending request or a successful publication must still own its authority revision. */
+  private async networkWrite(row: Row, lease: SandboxLease, fence: Fence, set: Patch) {
+    return this.fenced(lease, row.device_id, fence, set, row.org_id);
+  }
+
+  /** Keep cleanup independent of the authority revision that required the stop. */
+  private async fenced(
+    lease: SandboxLease,
+    id: string,
+    fence: Fence,
+    set: Patch,
+    networkOrg?: string,
+  ): Promise<Date> {
+    const write = async () => {
+      if (lease.signal.aborted) throw new SandboxLockLostError(id);
+      // org-filter: fenced write on the device this holder leases after the org check or sweep
+      return this.db
         .updateTable("device_instances")
         .set({ ...set, generation: fence.gen + 1 })
         .where("device_id", "=", id)
         .where("generation", "=", fence.gen)
         .returning("created_at")
-        .executeTakeFirst(),
-    );
-    if (!r) throw new SandboxLockLostError(id, "generation");
+        .executeTakeFirst();
+    };
+    // Commit independently of the caller. The next provider call carries the committed token.
+    const verify = fence.verifyNetworkLocked;
+    const guarded = async (orgId: string, check: () => Promise<void>) => {
+      const { publication, networkLock } = this;
+      if (!publication || !networkLock) throw new Error("Missing network authority");
+      if (!(await lease.renew())) throw new SandboxLockLostError(id);
+      return publication.txHost.run(
+        async () => {
+          await networkLock.acquire({ orgId, deviceId: id }, { kind: "admit" });
+          await check();
+          return write();
+        },
+        { propagation: "requires_new" },
+      );
+    };
+    const result =
+      networkOrg !== undefined && verify
+        ? await guarded(networkOrg, verify)
+        : await runOutsideTransaction(write);
+    if (!result) throw new SandboxLockLostError(id, "generation");
     fence.gen++;
-    return r.created_at;
+    return result.created_at;
   }
 
   /** Sweep candidates: those whose last sweep failed come last, the rest least recently used first. */
@@ -3274,7 +3332,7 @@ export class SandboxService {
       .executeTakeFirst();
     if (!row) throw deviceNotFound();
     if (row.org_id !== ctx.orgId) throw this.foreign(ctx);
-    const fence = { gen: row.generation };
+    const fence = await this.lifecycleFence(row, p);
     // Every acquisition first does a fenced increment: an old holder whose lease expired while it
     // kept running (a stalled sweep) then fails its next write.
     await this.fenced(held, id, fence, {});
@@ -3353,7 +3411,7 @@ export class SandboxService {
             this.operationIntents.revokeIncarnation(id, incarnation),
           );
           signal.throwIfAborted();
-          await this.fenced(held, id, fence, {
+          await this.networkWrite(row, held, fence, {
             status: "running",
             instance_limits: publishedLimits(want, fence),
             running_since: sql<Date>`now()`,
@@ -3523,7 +3581,7 @@ export class SandboxService {
     // instance has none yet (NULL): its first commit is no roots change (no consent reset, no
     // revoke)
     const committedRoots = row.permission_roots ?? (row.handle ? rootsOf(row.handle) : null);
-    await this.fenced(held, id, fence, {
+    await this.networkWrite(row, held, fence, {
       org_id: ctx.orgId,
       provider: p.plugin,
       handle: null,
@@ -3611,6 +3669,7 @@ export class SandboxService {
           signal,
         ),
       );
+      if (fence.verifyNetworkLocked && !(await held.renew())) throw new SandboxLockLostError(id);
       createdAt = await runOutsideTransaction(() =>
         this.instanceWrites.commitHandle(
           ctx.orgId,
@@ -3627,6 +3686,7 @@ export class SandboxService {
             instance_limits: publishedLimits(wanted, fence),
           },
           held.signal,
+          fence.verifyNetworkLocked,
         ),
       );
       fence.gen++;
@@ -3636,14 +3696,20 @@ export class SandboxService {
       // (Ruling M10) may then hit the one the new holder just resumed or created; that heals:
       // its next provider call throws SandboxGoneError (or resume returns gone) and the use
       // rebuilds in place. The file system is never touched here.
-      await p.impl
-        .destroy(handle, AbortSignal.timeout(SWEEP_OP_TIMEOUT_MS), tokenOf(fence))
-        .catch((err: unknown) =>
-          this.log.warn("cannot destroy sandbox created after the lock was lost", {
-            deviceId: id,
-            err,
-          }),
-        );
+      try {
+        await p.impl.destroy(handle, AbortSignal.timeout(SWEEP_OP_TIMEOUT_MS), tokenOf(fence));
+        // A rejected network revision leaves a creating row. Only confirmed destruction
+        // under the same fence lets the queued delivery settle without another create.
+        if (fence.verifyNetworkLocked && (await held.renew())) {
+          await this.fenced(held, id, fence, {
+            status: "destroyed",
+            destroyed_at: sql<Date>`now()`,
+            instance_limits: null,
+          });
+        }
+      } catch (err) {
+        this.log.warn("cannot confirm destruction of unpublished sandbox", { deviceId: id, err });
+      }
       throw e;
     }
     this.log.info("sandbox created", { deviceId: id, provider: p.plugin });
@@ -3653,7 +3719,7 @@ export class SandboxService {
   /** Commit the target and its generation before a resume or rules refresh can publish it. */
   private async markPending(row: Row, lease: SandboxLease, fence: Fence, want: DeviceLimits) {
     const rec = readInstanceLimits(row.instance_limits);
-    await this.fenced(lease, row.device_id, fence, {
+    await this.networkWrite(row, lease, fence, {
       instance_limits: instanceLimitsJson(
         rec.applied,
         rec.unapplied ?? undefined,
@@ -3715,6 +3781,8 @@ export class SandboxService {
       }
       await this.fenced(lease, id, fence, {
         status: "suspended",
+        // A confirmed stop resolves the uncertain request and invalidates its publication.
+        instance_limits: null,
         suspended_at: sql<Date>`now()`,
         running_since: null,
       });
@@ -3756,7 +3824,8 @@ export class SandboxService {
       return this.createSettled(ctx, p, held, row, fence, signal, want);
     }
     if (confirm) await confirm();
-    else await this.fenced(held, id, fence, { instance_limits: publishedLimits(want, fence) });
+    else
+      await this.networkWrite(row, held, fence, { instance_limits: publishedLimits(want, fence) });
     return null;
   }
 

@@ -444,7 +444,7 @@ describe("failed network publications", () => {
     await expect(use(s)).rejects.toThrow("publication failed");
     expect(await status()).toBe("suspended");
     expect(await fakeSandboxState(root, first.h.id)).toBe("suspended");
-    expect((await record())?.pending).toMatchObject({ network: { kind: "allowlist" } });
+    expect((await record())?.pending).toBeUndefined();
     expect((await use(s)).h.id).toBe(first.h.id);
     expect((await record())?.pending).toBeUndefined();
     expect(await networkKindOf()).toBe("allowlist");
@@ -478,7 +478,7 @@ describe("failed network publications", () => {
     await setAutoMode("off");
     await expect(use(s)).rejects.toMatchObject({ code: "device.provider_no_allowlist" });
     expect(await status()).toBe("suspended");
-    expect((await record())?.pending).toBeDefined();
+    expect((await record())?.pending).toBeUndefined();
     expect(await ops("stat")).toHaveLength(0);
   });
 

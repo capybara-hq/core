@@ -165,8 +165,7 @@ export class PermissionCeilingWrites {
           throw new Error("Incomplete network conversion snapshot");
       }
       const changed = [...policies].filter(([, d]) => d.narrowed || d.widened).map(([id]) => id);
-      // org-filter: deployment-wide platform writer reads only changed orgs. The org writer
-      // validated its single org above. A device creator is not evidence of provider ownership.
+      // The org writer validated its single org above. A device creator does not prove ownership.
       const devices = changed.length
         ? await this.db
             .selectFrom("devices as d")
@@ -241,15 +240,17 @@ export class PermissionCeilingWrites {
       });
       for (const device of targets) {
         await invalidateServiceNetwork(this.db.db, this.outbox, device.org_id, device.id);
-        if (device.status !== null && device.status !== "destroyed" && device.status !== "none")
+        // A lease holder can already be rebuilding a stopped instance on the old rules.
+        if (device.status !== null)
           await this.outbox.add(
             networkApplyJob({ orgId: device.org_id, deviceId: device.id, level, epoch }),
           );
       }
     };
-    if (level === "platform")
+    if (level === "platform") {
+      // org-filter: deployment-wide publication reaches every org affected by the platform change.
       await asPlatform("publish public network changes across affected organizations", publish);
-    else await publish();
+    } else await publish();
   }
 
   @Transactional({ propagation: "mandatory" })

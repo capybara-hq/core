@@ -122,3 +122,37 @@ it("withholds a stream when authority changes while confirming a running service
   await expect(use()).resolves.toBe(true);
   expect(send).toHaveBeenCalledOnce();
 });
+
+import {
+  hasPendingLimits,
+  networkGeneration,
+  readInstanceLimits,
+} from "../../src/sandbox/modes.js";
+
+it.each(
+  [undefined, null, [42], ["invalid"], ["api.example.org", 42], ["127.0.0.1"]].map((hosts) => ({
+    hosts,
+  })),
+)("never repairs malformed installed hosts %j by dropping entries", ({ hosts }) => {
+  const evidence = readInstanceLimits({
+    mode: "sandbox",
+    network: { kind: "allowlist", hosts },
+    networkGeneration: 1,
+  });
+  expect(evidence.applied).toBeNull();
+});
+
+it.each([null, false, {}, { mode: "sandbox", network: { kind: "allowlist", hosts: [42] } }])(
+  "withholds installation evidence for corrupt pending %j",
+  (pending) => {
+    const raw = {
+      mode: "sandbox",
+      network: { kind: "allowlist", hosts: [] },
+      pending,
+      networkGeneration: 1,
+    };
+    expect(hasPendingLimits(raw)).toBe(true);
+    expect(readInstanceLimits(raw).applied).toBeNull();
+    expect(networkGeneration({ instance_limits: raw, generation: 1 })).toBeUndefined();
+  },
+);

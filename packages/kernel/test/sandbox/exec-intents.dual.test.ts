@@ -1,7 +1,8 @@
 import { type DeviceProvider, deviceExecTagTime, type ExecStatus } from "@capybara-hq/plugin-sdk";
-import { startTestPostgres, type TestContainer } from "@capybara-hq/testing";
+import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
+import { Redis } from "ioredis";
 import { sql } from "kysely";
-import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { BackgroundLaunchLock } from "../../src/background/launch-lock.js";
 import { BackgroundTaskStore } from "../../src/background/store.js";
 import { EventLog } from "../../src/conversations/event-log.js";
@@ -30,12 +31,17 @@ import { PermissionAuthorityLock } from "../../src/sandbox/permission-authority-
 import type { NetworkChange } from "../../src/sandbox/permission-ceiling-writes.js";
 import { PermissionCeilingWrites } from "../../src/sandbox/permission-ceiling-writes.js";
 import { permissionScopeHash } from "../../src/sandbox/permission-facts.js";
+import { PermissionInstanceWrites } from "../../src/sandbox/permission-instance-writes.js";
 import { PermissionTransitions } from "../../src/sandbox/permission-transitions.js";
 import { DevicePrivateHosts } from "../../src/sandbox/private-hosts.js";
 import type { ServiceNetworks } from "../../src/sandbox/service-networks.js";
 import { NO_PUSH } from "../helpers/identity.js";
+import { sandboxLeasesFor } from "../helpers/sandbox.js";
 
 let pg: TestContainer;
+let cache: TestContainer;
+let redisA: Redis;
+let redisB: Redis;
 function barrier() {
   let resolve!: () => void;
   const promise = new Promise<void>((r) => {
@@ -159,6 +165,9 @@ function replica(
 }
 beforeAll(async () => {
   pg = await startTestPostgres();
+  cache = await startTestRedis({ shared: true });
+  redisA = new Redis(cache.url);
+  redisB = new Redis(cache.url);
   pools.push(createDb(pg.url, 5), createDb(pg.url, 5));
   const pool = required(pools[0]);
   await migrate(pg.url, { schema: "capybara", dir: KERNEL_MIGRATIONS_DIR });
@@ -175,6 +184,9 @@ beforeAll(async () => {
 });
 afterAll(async () => {
   await Promise.all(pools.map((p) => p.destroy()));
+  redisA?.disconnect();
+  redisB?.disconnect();
+  await cache?.stop();
   await pg?.stop();
 });
 beforeEach(async () => {
@@ -907,11 +919,13 @@ it("network writer refuses a foreign org map before changing epochs", async () =
   ).rejects.toThrow("only its own network");
   expect(await revisions()).toEqual(before);
 });
-it("network writer rolls back epochs, roots, revocations, service generations, audit and jobs across orgs", async () => {
-  const pool = required(pools[0]);
-  const { row } = await begin(a());
-  await setCloudRules();
-  await sql`
+it.each(["platform", "org"] as const)(
+  "network writer %s mixed change rolls back and then commits only affected roots, revocations and jobs",
+  async (level) => {
+    const pool = required(pools[0]);
+    const { row } = await begin(a());
+    await setCloudRules();
+    await sql`
  insert into capybara.orgs(id,name,slug) values ('other','Other','other');
  insert into capybara.devices(id,org_id,owner_kind,owner_account_id,provider) values
  ('other-device','other','personal','owner','fake'),('owned','org','personal','owner','personal');
@@ -924,87 +938,94 @@ it("network writer rolls back epochs, roots, revocations, service generations, a
  insert into capybara.device_service_networks(org_id,device_id,account_id,machine_id,epoch,service,revision,generation,pending,expires_at,provenance,scopes)
  select org_id,id,'owner','machine','epoch','browser.browser',1,gen_random_uuid(),true,now()+interval '1 minute','test','[]' from capybara.devices where id in ('device','owned','other-device')
  `.execute(pool);
-  const writer = replica(required(pools[1]), undefined, {
-    forDevice: (provider) =>
-      provider === "personal"
-        ? {
-            plugin: provider,
-            version: "1",
-            impl: { declarations: { owner: true } } as DeviceProvider,
-          }
-        : undefined,
-  });
-  const services = () =>
-    a()
-      .db.selectFrom("device_service_networks")
-      .select(["device_id", "generation"])
-      .orderBy("device_id")
-      .execute();
-  const roots = () =>
-    a()
-      .db.selectFrom("conversations")
-      .select(["id", "permission_profile", "permission_revision"])
-      .where("id", "in", ["r1", "r2", "r3"])
-      .orderBy("id")
-      .execute();
-  const audits = () =>
-    a()
-      .db.selectFrom("audit_events")
-      .select("id")
-      .where("action", "=", "device.network_published")
-      .orderBy("id")
-      .execute();
-  const change = {
-    ...changeFor(mixed),
-    policies: new Map([
-      ["org", mixed],
-      ["other", { before: listed(), after: listed() }],
-    ]),
-  };
-  const snapshot = async () => [
-    await revisions(),
-    await services(),
-    await roots(),
-    await networkJobs(),
-    await audits(),
-  ];
-  const auditCount = (await audits()).length;
-  const before = await snapshot(),
-    prior = await services(),
-    initial = await roots();
-  const add = writer.outbox.add.bind(writer.outbox);
-  const fail = vi.spyOn(writer.outbox, "add").mockImplementation(async (job) => {
-    if (job.name === "sandbox-network-apply") throw Error("rollback network");
-    return add(job);
-  });
-  try {
-    await expect(publishNetwork(writer, change)).rejects.toThrow("rollback network");
-    expect(await snapshot()).toEqual(before);
-    expect((await a().intents.read(row.operation_id)).state).not.toBe("revoked");
-    fail.mockRestore();
-    await publishNetwork(writer, change);
-    expect(await audits()).toHaveLength(auditCount + 1);
-    const updated = await services();
-    expect(updated[0]).not.toEqual(prior[0]);
-    expect(updated.slice(1)).toEqual(prior.slice(1));
-    expect((await roots()).slice(1)).toEqual(initial.slice(1));
-    expect((await roots())[0]).toMatchObject({
-      permission_profile: "request-approval",
-      permission_revision: 1,
+    const writer = replica(required(pools[1]), undefined, {
+      forDevice: (provider) =>
+        provider === "personal"
+          ? {
+              plugin: provider,
+              version: "1",
+              impl: { declarations: { owner: true } } as DeviceProvider,
+            }
+          : undefined,
     });
-    expect(
-      (await networkJobs()).filter((j) => j.job_id.startsWith("sandbox-network-apply")),
-    ).toHaveLength(1);
-    expect((await revisions()).filter((r) => r.full_revision)).toEqual([
-      { kind: "device", id: "device", revision: 0, full_revision: 1 },
-    ]);
-  } finally {
-    fail.mockRestore();
-    await sql`delete from capybara.device_service_networks;delete from capybara.conversations where id in ('r1','r2','r3');delete from capybara.devices where id in ('other-device','owned');delete from capybara.orgs where id='other'`.execute(
-      pool,
-    );
-  }
-});
+    const services = () =>
+      a()
+        .db.selectFrom("device_service_networks")
+        .select(["device_id", "generation"])
+        .orderBy("device_id")
+        .execute();
+    const roots = () =>
+      a()
+        .db.selectFrom("conversations")
+        .select(["id", "permission_profile", "permission_revision"])
+        .where("id", "in", ["r1", "r2", "r3"])
+        .orderBy("id")
+        .execute();
+    const audits = () =>
+      a()
+        .db.selectFrom("audit_events")
+        .select("id")
+        .where("action", "=", "device.network_published")
+        .orderBy("id")
+        .execute();
+    const change =
+      level === "org"
+        ? { ...changeFor(mixed), orgId: "org" }
+        : {
+            ...changeFor(mixed),
+            policies: new Map([
+              ["org", mixed],
+              ["other", { before: listed(), after: listed() }],
+            ]),
+          };
+    const snapshot = async () => [
+      await revisions(),
+      await services(),
+      await roots(),
+      await networkJobs(),
+      await audits(),
+    ];
+    const auditCount = (await audits()).length;
+    const before = await snapshot(),
+      prior = await services(),
+      initial = await roots();
+    const add = writer.outbox.add.bind(writer.outbox);
+    const fail = vi.spyOn(writer.outbox, "add").mockImplementation(async (job) => {
+      if (job.name === "sandbox-network-apply") throw Error("rollback network");
+      return add(job);
+    });
+    try {
+      await expect(publishNetwork(writer, change)).rejects.toThrow("rollback network");
+      expect(await snapshot()).toEqual(before);
+      expect((await a().intents.read(row.operation_id)).state).not.toBe("revoked");
+      fail.mockRestore();
+      await publishNetwork(writer, change);
+      expect(await audits()).toHaveLength(auditCount + 1);
+      const updated = await services();
+      expect(updated[0]).not.toEqual(prior[0]);
+      expect(updated.slice(1)).toEqual(prior.slice(1));
+      expect((await roots()).slice(1)).toEqual(initial.slice(1));
+      expect((await roots())[0]).toMatchObject({
+        permission_profile: "request-approval",
+        permission_revision: 1,
+      });
+      expect(
+        (await networkJobs()).filter((j) => j.job_id.startsWith("sandbox-network-apply")),
+      ).toHaveLength(1);
+      expect((await revisions()).filter((r) => r.full_revision)).toEqual([
+        level === "org"
+          ? { kind: "org", id: "org", revision: 1, full_revision: 1 }
+          : { kind: "device", id: "device", revision: 0, full_revision: 1 },
+      ]);
+      expect((await a().intents.read(row.operation_id)).state).toBe("revoked");
+    } finally {
+      fail.mockRestore();
+      await sql`delete from capybara.device_service_networks;delete from capybara.conversations where id in ('r1','r2','r3');delete from capybara.devices where id in ('other-device','owned');delete from capybara.orgs where id='other'`.execute(
+        pool,
+      );
+    }
+  },
+);
 
 import {
   permissionConfigFingerprint,
@@ -1013,7 +1034,8 @@ import {
 import { SandboxService } from "../../src/sandbox/sandbox.service.js";
 
 const job = { level: "platform" as const, epoch: 1, deviceId: "device", orgId: "org" };
-async function deliveryScene() {
+const rebuilding = "00000000-0000-4000-8000-00000000000a";
+async function deliveryScene(deviceId = job.deviceId) {
   const pool = required(pools[0]);
   const config = KernelConfigSchema.parse({
     db: { url: "postgres://unused/test" },
@@ -1038,24 +1060,20 @@ async function deliveryScene() {
     suspend = vi.fn(async () => {}),
     create = vi.fn(),
     resume = vi.fn(),
-    destroy = vi.fn();
+    destroy = vi.fn(async () => {});
   const declarations = { owner: false, egressAllowlist: true };
   const entry = {
     plugin: "fake",
     version: "1",
     impl: { declarations, stat, suspend, create, resume, destroy } as unknown as DeviceProvider,
   };
+  const leasesA = sandboxLeasesFor({ redis: redisA, log: logger, pollMs: 10 });
+  const leasesB = sandboxLeasesFor({ redis: redisB, log: logger, pollMs: 10 });
   const build = (r: ReturnType<typeof replica>) =>
     new SandboxService(
       r.db,
-      {} as never,
-      {
-        acquireExclusive: async () => ({
-          signal: new AbortController().signal,
-          renew: async () => true,
-          release: async () => {},
-        }),
-      } as never,
+      r === a() ? redisA : redisB,
+      r === a() ? leasesA : leasesB,
       { forDevice: () => entry, all: () => [entry] },
       { isOnInOrg: async () => true },
       svc,
@@ -1063,21 +1081,33 @@ async function deliveryScene() {
       {} as never,
       r.intents,
       {} as never,
-      {} as never,
-      {} as never,
+      new PermissionInstanceWrites(r.db, r.host, r.ceilings),
+      { refresh: async () => undefined } as never,
       undefined,
       new PermissionConfigPublication(r.db, r.host, svc, r.ceilings),
       r.lock,
       r.epochs,
     );
-  const run = () => withOrgScope("org", () => build(b()).reconcileNetwork(job));
+  const run = () => withOrgScope("org", () => build(b()).reconcileNetwork({ ...job, deviceId }));
   const state = () =>
     a()
       .db.selectFrom("device_instances")
       .select(["status", "generation", "instance_limits"])
-      .where("device_id", "=", "device")
+      .where("device_id", "=", deviceId)
       .executeTakeFirstOrThrow();
-  return { stat, suspend, create, resume, destroy, declarations, run, state };
+  return {
+    stat,
+    suspend,
+    create,
+    resume,
+    destroy,
+    declarations,
+    run,
+    state,
+    build,
+    leasesA,
+    leasesB,
+  };
 }
 it("network delivery retries a stale completion on current rules and replays without waking", async () => {
   const { stat, run, state, create, resume } = await deliveryScene();
@@ -1127,6 +1157,10 @@ it("network delivery keeps unsupported targets pending until suspension succeeds
   });
   await run();
   expect((await state()).status).toBe("suspended");
+  const confirmed = await state();
+  suspend.mockRejectedValueOnce(Error("already stopped"));
+  await run();
+  expect(await state()).toEqual(confirmed);
   expect(suspend).toHaveBeenCalledTimes(2);
   expect(stat).not.toHaveBeenCalled();
   expect(destroy).not.toHaveBeenCalled();
@@ -1147,10 +1181,10 @@ it("network delivery rejects stale publication and quarantines lost narrowing re
   const fresh = await deliveryScene();
   fresh.stat.mockRejectedValueOnce(Error("lost acknowledgement"));
   await expect(fresh.run()).rejects.toThrow("lost acknowledgement");
-  expect(await fresh.state()).toMatchObject({
-    status: "suspended",
-    instance_limits: { pending: { network: { kind: "allowlist" } } },
-  });
+  const stopped = await fresh.state();
+  expect(stopped).toMatchObject({ status: "suspended", instance_limits: null });
+  await fresh.run();
+  expect(await fresh.state()).toEqual(stopped);
   expect(suspend).not.toHaveBeenCalled();
   expect(fresh.suspend).toHaveBeenCalledOnce();
 });
@@ -1173,4 +1207,276 @@ it("network writer converts without a loaded provider while preserving owner evi
     revision: 0,
     full_revision: 1,
   });
+});
+
+const emptyApplied = {
+  mode: "sandbox",
+  network: { kind: "allowlist", hosts: [] },
+  networkGeneration: 0,
+};
+const closePublicNetwork = () =>
+  asPlatform("test close public network under platform writer", () =>
+    b().host.run(async () => {
+      await b().ceilings.lock({}, "platform");
+      await b()
+        .db.updateTable("deployment_settings")
+        .set({ value: JSON.stringify(listed()) })
+        .where("key", "=", "devicesNetwork")
+        .execute();
+      await b().ceilings.publishNetworkLocked(
+        changeFor({ before: listed("api.example.org"), after: listed() }),
+      );
+    }),
+  );
+const installEvidence = (
+  value: unknown,
+  status: "suspended" | "running" | "none" | "destroyed",
+  deviceId = job.deviceId,
+) =>
+  a()
+    .db.updateTable("device_instances")
+    .set({
+      status,
+      instance_limits: JSON.stringify(value),
+      fs_status: "ready",
+      fs_handle: JSON.stringify({ id: "files" }),
+      handle:
+        status === "none" || status === "destroyed" ? null : JSON.stringify({ id: "original" }),
+    })
+    .where("org_id", "=", "org")
+    .where("device_id", "=", deviceId)
+    .execute();
+const closeJob = { ...job, epoch: 2 };
+async function rebuildScene() {
+  const pool = required(pools[0]);
+  await sql`insert into capybara.devices(id,org_id,owner_kind,owner_account_id,provider)
+    values (${rebuilding},'org','personal','owner','fake')`.execute(pool);
+  await sql`insert into capybara.device_instances(device_id,org_id,provider,status)
+    values (${rebuilding},'org','fake','none')`.execute(pool);
+  onTestFinished(async () => {
+    await sql`delete from capybara.device_instances where device_id=${rebuilding}`.execute(pool);
+    await sql`delete from capybara.devices where id=${rebuilding}`.execute(pool);
+  });
+  return deliveryScene(rebuilding);
+}
+function readStoredPolicy(first: SandboxService) {
+  // Only the policy adapter is a fixture. Both lifecycle paths read the actual deployment
+  // setting and hold distinct Redis leases over the same device and PostgreSQL rows.
+  return vi.spyOn(first, "devicePolicy").mockImplementation(async () => {
+    const stored = await a()
+      .db.selectFrom("deployment_settings")
+      .select("value")
+      .where("key", "=", "devicesNetwork")
+      .executeTakeFirstOrThrow();
+    const hosts = (stored.value as { hosts: string[] }).hosts;
+    return { mode: "sandbox", allowedMode: "sandbox", network: { kind: "allowlist", hosts } };
+  });
+}
+it("network delivery preserves a current rebuild and its generation on replay", async () => {
+  const { build, create, run, state, destroy } = await rebuildScene();
+  await installEvidence(null, "none", rebuilding);
+  const first = build(a());
+  readStoredPolicy(first);
+  create.mockResolvedValue({ id: "new" });
+  await withOrgScope("org", () =>
+    first.ensureRunning({ ...ctx, deviceId: rebuilding }, new AbortController().signal),
+  );
+  const committed = await state();
+  expect(committed).toMatchObject({
+    status: "running",
+    instance_limits: { network: { hosts: ["api.example.org"] } },
+  });
+  await run();
+  expect(await state()).toEqual(committed);
+  expect(destroy).not.toHaveBeenCalled();
+});
+it.each(["running", "suspended", "none"] as const)(
+  "network delivery rejects old %s acknowledgement after a concurrent publication",
+  async (status) => {
+    const { build, create, resume, suspend, stat, run, state, destroy } = await rebuildScene();
+    await installEvidence(emptyApplied, status, rebuilding);
+    const use = { ...ctx, deviceId: rebuilding };
+    const first = build(a());
+    readStoredPolicy(first);
+    const entered = barrier(),
+      release = barrier();
+    const pause = async () => {
+      entered.resolve();
+      await release.promise;
+    };
+    if (status === "running") stat.mockImplementationOnce(pause);
+    if (status === "suspended")
+      resume.mockImplementationOnce(async () => {
+        await pause();
+        return "resumed";
+      });
+    if (status === "none")
+      create.mockImplementationOnce(async () => {
+        await pause();
+        return { id: "new" };
+      });
+    const sig = new AbortController().signal;
+    const old = withOrgScope("org", () =>
+      status === "running"
+        ? first.applyLimitsIfRunning(use, sig).then(() => {})
+        : first.ensureRunning(use, sig),
+    );
+    try {
+      await Promise.race([
+        entered.promise,
+        old.then(() => {
+          throw Error("missing provider call");
+        }),
+      ]);
+      await closePublicNetwork();
+    } finally {
+      release.resolve();
+      await expect(old).rejects.toThrow("generation mismatch");
+    }
+    if (status === "running") expect((await state()).instance_limits).toHaveProperty("pending");
+    if (status === "none") expect(destroy).toHaveBeenCalledOnce();
+    await run();
+    const final = await state();
+    if (status === "running") {
+      expect(final.instance_limits).toMatchObject({ network: emptyApplied.network });
+      expect(final.instance_limits).not.toHaveProperty("pending");
+    } else expect(final.status).toBe(status === "none" ? "destroyed" : "suspended");
+    if (status === "suspended") expect(suspend).toHaveBeenCalledOnce();
+  },
+);
+it("network delivery takes over a lost real lease with pending rules before the old reply", async () => {
+  const { build, leasesA, stat, state, run } = await deliveryScene();
+  const entered = barrier(),
+    release = barrier();
+  const acquired = vi.spyOn(leasesA, "acquireExclusive");
+  stat.mockImplementationOnce(async () => {
+    entered.resolve();
+    await release.promise;
+  });
+  const old = withOrgScope("org", () => build(a()).reconcileNetwork(job));
+  try {
+    await Promise.race([
+      entered.promise,
+      old.then(() => {
+        throw Error("missing stat");
+      }),
+    ]);
+    expect((await state()).instance_limits).toHaveProperty("pending");
+    const held = await required(acquired.mock.results[0]).value;
+    await held.release();
+    await run();
+    const repaired = await state();
+    expect(repaired.instance_limits).not.toHaveProperty("pending");
+    expect(stat).toHaveBeenCalledTimes(2);
+    release.resolve();
+    await expect(old).rejects.toThrow();
+    expect(await state()).toEqual(repaired);
+  } finally {
+    release.resolve();
+    await old.catch(() => {});
+  }
+});
+it.each(["suspended", "running", "none", "destroyed"] as const)(
+  "network delivery cannot settle ahead of a real lease holder on %s",
+  async (status) => {
+    const { build, leasesB, resume, create, stat, state } = await rebuildScene();
+    const use = { ...ctx, deviceId: rebuilding };
+    await installEvidence(emptyApplied, status, rebuilding);
+    resume.mockResolvedValue("resumed");
+    create.mockResolvedValue({ id: "rebuilt" });
+    const first = build(a()),
+      second = build(b());
+    const paused = barrier(),
+      release = barrier(),
+      contended = barrier();
+    const policyRead = readStoredPolicy(first);
+    const limits = first.deviceLimits.bind(first);
+    const read = vi.spyOn(first, "deviceLimits").mockImplementation(async (...args) => {
+      const target = await limits(...args);
+      if (read.mock.calls.length === 2) {
+        paused.resolve();
+        await release.promise;
+      }
+      return target;
+    });
+    const old = withOrgScope("org", () =>
+      status === "running"
+        ? first.applyLimitsIfRunning(use, new AbortController().signal).then(() => {})
+        : first.ensureRunning(use, new AbortController().signal),
+    );
+    const settled = old.then(
+      () => "committed",
+      (e) => String(e),
+    );
+    let delivery: Promise<void> | undefined;
+    let outcome = "no job";
+    try {
+      expect(await Promise.race([paused.promise.then(() => "paused"), settled])).toBe("paused");
+      expect(policyRead).toHaveBeenCalledTimes(2);
+      expect((await state()).instance_limits).not.toHaveProperty("pending");
+      const probe = await leasesB.tryExclusive(rebuilding);
+      await probe?.release();
+      expect(probe).toBeNull();
+      await closePublicNetwork();
+      const owed = (await networkJobs()).find(
+        (j) => j.job_id === `sandbox-network-apply-platform-2-${rebuilding}`,
+      );
+      if (owed) {
+        const attempt = leasesB.tryExclusive.bind(leasesB);
+        vi.spyOn(leasesB, "tryExclusive").mockImplementation(async (...args) => {
+          const lease = await attempt(...args);
+          if (!lease) contended.resolve();
+          return lease;
+        });
+        delivery = withOrgScope("org", () =>
+          second.reconcileNetwork({ ...closeJob, deviceId: rebuilding }),
+        );
+        outcome = await Promise.race([
+          contended.promise.then(() => "waiting"),
+          delivery.then(() => "settled"),
+        ]);
+      }
+    } finally {
+      release.resolve();
+      await settled;
+      await delivery;
+    }
+    const final = await state();
+    expect({ outcome, status: final.status, installed: final.instance_limits }).toMatchObject({
+      outcome: "waiting",
+    });
+    expect(await settled).toContain("generation mismatch");
+    expect(resume).not.toHaveBeenCalled();
+    expect(create).not.toHaveBeenCalled();
+    expect(stat).not.toHaveBeenCalled();
+    expect(final.status).toBe(status);
+    if (final.status === "running")
+      expect(final.instance_limits).toMatchObject({ network: { kind: "allowlist", hosts: [] } });
+  },
+);
+it.each([
+  ["missing hosts", { ...emptyApplied, network: { kind: "allowlist" } }],
+  ["non-string hosts", { ...emptyApplied, network: { kind: "allowlist", hosts: [42] } }],
+  [
+    "malformed pending",
+    { ...emptyApplied, pending: { mode: "sandbox", network: { kind: "invalid" } } },
+  ],
+] as const)("network delivery repairs %s even with a valid token", async (_, evidence) => {
+  const { build, stat, state } = await deliveryScene();
+  await closePublicNetwork();
+  await installEvidence(evidence, "running");
+  await withOrgScope("org", () => build(b()).reconcileNetwork(closeJob));
+  expect(stat).toHaveBeenCalledOnce();
+  expect((await state()).instance_limits).toMatchObject({ network: emptyApplied.network });
+  expect((await state()).instance_limits).not.toHaveProperty("pending");
+});
+it("network delivery must isolate suspended malformed pending evidence exactly once", async () => {
+  const { run, suspend, state } = await deliveryScene();
+  await installEvidence({ ...emptyApplied, pending: { broken: true } }, "suspended");
+  await run();
+  expect(suspend).toHaveBeenCalledOnce();
+  const confirmed = await state();
+  await run();
+  expect(await state()).toEqual(confirmed);
+  expect(suspend).toHaveBeenCalledOnce();
 });

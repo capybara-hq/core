@@ -2,6 +2,7 @@ import type { SandboxLimits } from "@capybara-hq/plugin-sdk";
 import type { KernelConfig } from "../config/schema.js";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import type { KernelConfigService } from "../infra/config/kernel-config.service.js";
+import { PlatformNetworkHostsSchema } from "../orgs/device-network-setting.js";
 import type { DeviceNetworkSetting, OrgSettings } from "../orgs/settings.service.js";
 import {
   type OutsideSandboxPermission as FullAccessPermission,
@@ -292,14 +293,18 @@ function appliedFrom(v: unknown): AppliedLimits | null {
   if (typeof n !== "object" || n === null) return null;
   const net = n as Record<string, unknown>;
   if (net.kind !== "open-public" && net.kind !== "allowlist") return null;
-  const hosts = Array.isArray(net.hosts)
-    ? net.hosts.filter((h): h is string => typeof h === "string")
-    : [];
-  return { mode: o.mode, network: { kind: net.kind, hosts } };
+  const hosts = PlatformNetworkHostsSchema.safeParse(net.hosts);
+  if (!hosts.success || (net.kind === "open-public" && hosts.data.length)) return null;
+  return { mode: o.mode, network: { kind: net.kind, hosts: hosts.data } };
+}
+
+/** Even an unreadable pending target may have reached the provider. */
+export function hasPendingLimits(v: unknown): boolean {
+  return typeof v === "object" && v !== null && Object.hasOwn(v, "pending");
 }
 
 /**
- * `device_instances.instance_limits` read leniently: `applied` is what the instance runs with
+ * `device_instances.instance_limits` installation evidence: `applied` is what the instance runs with
  * (null: unknown, e.g. an instance made before auto mode recorded tiers, which differs from every
  * effective value); `unapplied` is a newer value the provider could not apply without a file
  * reset; `pending` is the target of an `update` the kernel sent and never heard back from (device
@@ -312,11 +317,12 @@ export function readInstanceLimits(v: unknown): {
   pending: AppliedLimits | null;
 } {
   if (typeof v !== "object" || v === null) return { applied: null, unapplied: null, pending: null };
-  return {
-    applied: appliedFrom(v),
-    unapplied: appliedFrom((v as { unapplied?: unknown }).unapplied),
-    pending: appliedFrom((v as { pending?: unknown }).pending),
-  };
+  const raw = v as Record<string, unknown>;
+  const pending = appliedFrom(raw.pending);
+  const unapplied = appliedFrom(raw.unapplied);
+  const damaged =
+    (hasPendingLimits(v) && !pending) || (Object.hasOwn(v, "unapplied") && !unapplied);
+  return { applied: damaged ? null : appliedFrom(v), unapplied, pending };
 }
 
 /** The JSON written to `device_instances.instance_limits`. */
@@ -341,6 +347,7 @@ export function networkGeneration(row: {
   instance_limits: unknown;
   generation: number;
 }): number | undefined {
+  if (!readInstanceLimits(row.instance_limits).applied) return undefined;
   const generation = (row.instance_limits as { networkGeneration?: unknown } | null)
     ?.networkGeneration;
   return typeof generation === "number" &&
