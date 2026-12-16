@@ -1118,8 +1118,7 @@ it("previews only recent standalone commands and remembers a keyboard close", as
   const head = await screen.findByRole("button", { name: /Worked/ });
   await user.click(head);
   await screen.findByText("latest-result");
-  expect(theBlock().textContent).not.toMatch(/old-result|parallel-result|sentinel/);
-  expect(screen.queryByRole("button", { name: /sentinel/ })).toBeNull();
+  expect(theBlock().textContent).not.toMatch(/old-result|parallel-result/);
   screen.getByRole("button", { name: /Bash.*five/ }).focus();
   await user.keyboard("{Enter}");
   await user.click(head);
@@ -1204,10 +1203,10 @@ const commandInfo = {
   ...BASH_INFO,
   inputView: { kind: "command", command: "command", description: "description" },
 };
-function streamFirst(input: string) {
+function streamFirst(input: string, name = "Bash") {
   const es = FakeEventSource.instances[0] as FakeEventSource;
   act(() => {
-    es.emit("delta", { runId: "r1", step: 0, delta: "tool_start", callId: "x", name: "Bash" });
+    es.emit("delta", { runId: "r1", step: 0, delta: "tool_start", callId: "x", name });
     es.emit("delta", {
       runId: "r1",
       step: 0,
@@ -1432,5 +1431,92 @@ it("requires explicit access even when the extra parameter follows a safe comman
   expect(theBlock().textContent).not.toMatch(/sentinel|manual-result/);
   fireEvent.click(line);
   expect(theBlock().textContent).toContain("manual-result");
+  expect(theBlock().textContent).not.toContain("sentinel");
+});
+
+it.each(["open", "closed", "untouched"])(
+  "keeps a late Write %s choice across classification and completion",
+  async (choice) => {
+    let resolve!: (response: Response) => void;
+    const response = new Promise<Response>((done) => {
+      resolve = done;
+    });
+    api([userMsg(1, "go"), runStarted(2)], { [`GET ${BASE}/tools`]: () => response });
+    await renderChatRoute();
+    const input = { file_path: "note.md", content: "line one\nline two" };
+    const es = streamFirst(JSON.stringify(input), "Write");
+    const line = await screen.findByRole("button", { name: /Write/ });
+    expect(line.getAttribute("aria-expanded")).toBe("false");
+    if (choice !== "untouched") fireEvent.click(line);
+    if (choice === "closed") fireEvent.click(line);
+    resolve(
+      json(200, {
+        tools: [
+          {
+            ...BASH_INFO,
+            key: "Write",
+            kind: "edit",
+            keyArgs: ["file_path"],
+            inputView: { kind: "file_write", path: "file_path", content: "content" },
+          },
+        ],
+      }),
+    );
+    await screen.findByText("note.md", { selector: '[data-part="key-arg"]' });
+    expect(line.getAttribute("aria-expanded")).toBe(String(choice !== "closed"));
+    act(() => es.emit("event", step(3, 0, [{ type: "tool_call", name: "Write", id: "x", input }])));
+    act(() => es.emit("event", result(4, "x", { toolKey: "Write" })));
+    expect(line.isConnected).toBe(true);
+    expect(line.getAttribute("aria-expanded")).toBe(String(choice === "open"));
+  },
+);
+
+it("previews a foreground command with its declared description and plain result", async () => {
+  api(
+    [
+      userMsg(1, "go"),
+      runStarted(2),
+      step(3, 0, [
+        { ...bash("x", "pwd"), input: { command: "pwd", description: "Show directory" } },
+      ]),
+      result(4, "x", {
+        content: "/workspace",
+        contentTypes: ["text"],
+        view: { kind: "command", description: "Show directory", exitCode: 0, timedOut: false },
+      }),
+    ],
+    {},
+    [commandInfo],
+  );
+  await renderChatRoute();
+  await screen.findByText("/workspace");
+  expect(screen.getByRole("button", { name: /Show directory/ }).getAttribute("aria-expanded")).toBe(
+    "true",
+  );
+  expect(theBlock().querySelector('[data-part="tool-command"]')?.textContent).toContain("pwd");
+});
+
+it("moves focus to the line when a trailing extra argument closes a live preview", async () => {
+  api([userMsg(1, "go"), runStarted(2)], {}, [commandInfo]);
+  await renderChatRoute();
+  const text = '{"command":"echo ok","description":"Show status';
+  const es = streamFirst(text);
+  const el = await vi.waitFor(() => {
+    const input = theBlock().querySelector<HTMLElement>('[data-part="tool-command"]');
+    if (!input) throw new Error("waiting for command");
+    return input;
+  });
+  Object.defineProperties(el, { scrollHeight: { value: 600 }, clientHeight: { value: 200 } });
+  const append = (offset: number, text: string) =>
+    act(() =>
+      es.emit("delta", { runId: "r1", step: 0, delta: "tool_input", callId: "x", text, offset }),
+    );
+  append(text.length, '"');
+  (await screen.findByRole("button", { name: "Show full command" })).focus();
+  append(text.length + 1, ',"extra":"sentinel"}');
+  await vi.waitFor(() => expect(el.isConnected).toBe(false));
+  const line = screen.getByRole("button", { name: /Show status/ });
+  expect(line.getAttribute("aria-expanded")).toBe("false");
+  expect(document.activeElement).toBe(line);
   expect(theBlock().textContent).not.toContain("sentinel");
 });

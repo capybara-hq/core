@@ -74,7 +74,8 @@ import { toolLabel, toolLabelOfKey, toolLabelText } from "./tool-label";
  *   `compaction_skipped` (nothing to compact), its `compaction_failed` or its run's failure, or a
  *   stop (an automatic compaction's failure stays silent; maintainer decision 2026-11-28).
  * - Logs written before UI refresh B (no `description`, `view`, title or card) still render: rows
- *   fall back to the tool key and the first string argument, failures to `isError`.
+ *   use the tool key when metadata is missing, failures use `isError`. Background task lookups
+ *   can still name their explicit task id. Commands never guess a label from unrelated fields.
  * - Sub-agents (phase C, Task 21): consecutive `agent` calls form one `subagents` entry, its rows
  *   from `subagent_dispatched` / `subagent_finished` (plus live progress and the sub-agents list),
  *   the call's result as the in-place summary; a call refused before any dispatch is a failed row.
@@ -1027,6 +1028,7 @@ function plainResult(p: Extract<ConversationEvent, { type: "tool_result" }>["pay
     p.isError === false &&
     typeof p.content === "string" &&
     p.outputId === undefined &&
+    p.review?.decision !== "deny" &&
     p.card === undefined &&
     !p.media?.length &&
     p.loadedTools === undefined &&
@@ -1043,11 +1045,13 @@ function plainResult(p: Extract<ConversationEvent, { type: "tool_result" }>["pay
  * key argument. It shows none until a declared one has parsed.
  */
 function keyArgOf(
+  name: string,
   input: unknown,
   info: ToolInfo | undefined,
   streaming = false,
 ): string | undefined {
   const rec = asRecord(input);
+  if (TASK_TOOLS.has(name)) return typeof rec.task_id === "string" ? rec.task_id : undefined;
   if (!info) return undefined;
   if (info.kind === "command") {
     const fields = commandFields(info);
@@ -1176,7 +1180,7 @@ function streamingTool(
   const keyArg =
     (kind !== "command" ? view.description : undefined) ??
     view.keyArg ??
-    (question ? questionPreview(input, ti) : keyArgOf(input, ti, true));
+    (question ? questionPreview(input, ti) : keyArgOf(t.name, input, ti, true));
   const label = ti ? toolLabel(ti, locale) : toolLabelOfKey(t.name);
   const row: ToolRowData = {
     id: callKey(at.runId, t.id),
@@ -1957,7 +1961,7 @@ export function buildEventTimeline(
           const rec = asRecord(input);
           const group = openGroup(callKey(e.runId, b.id), at);
           const question = b.name === QUESTION_TOOL;
-          const keyArg = question ? questionPreview(input, ti) : keyArgOf(input, ti);
+          const keyArg = question ? questionPreview(input, ti) : keyArgOf(b.name, input, ti);
           const kind: ToolRowData["kind"] = question ? "question" : (ti?.kind ?? "tool");
           const fields = commandFields(ti);
           const command = fields && rec[fields.command];
@@ -2482,6 +2486,7 @@ export function buildEventTimeline(
           const asked = calls.get(callKey(e.runId, e.payload.callId));
           const command = e.payload.command;
           if (asked && command !== undefined && asked.tool.row.extra === undefined) {
+            asked.tool.preview = "manual";
             asked.tool.ask = commandAskRowOf(command);
           }
         }

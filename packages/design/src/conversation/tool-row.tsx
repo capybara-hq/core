@@ -1,4 +1,4 @@
-import { type JSX, type ReactNode, useId, useState } from "react";
+import { type JSX, type ReactNode, type Ref, useId, useState } from "react";
 import { formatBytes, isSafeAttachmentHref } from "../display/attachments";
 import { DetailViewport } from "../display/detail-viewport";
 import { formatDuration } from "../display/duration";
@@ -118,6 +118,8 @@ export type ToolRowData = {
   detail?: {
     input?: [string, string][];
     command?: string;
+    /** Source offset of the first character in a bounded live command. */
+    commandStart?: number;
     /** The output, or a prefix of it when `outputBytes` is larger. */
     output?: string;
     /** An archive exists even when its size is unknown or the notice exceeds the result. */
@@ -433,14 +435,20 @@ export function isDetailLive(row: ToolRowData, streamed = false): boolean {
 }
 
 /**
- * The open state of a tool row (§6.16.9): the person's choice once they toggled it, else open while
- * its detail is live, so a row the person never toggled folds back when its call ends.
+ * A reader's saved or local choice wins over the rail default. Other rows follow live detail.
  * `streamed` remembers that the row streamed in this view.
  */
 export function useRowOpen(
   row: ToolRowData | undefined,
-  /** Open at first, as if the person had opened it. */
-  initial = false,
+  {
+    initial,
+    automatic,
+    choice,
+  }: {
+    initial?: boolean;
+    automatic?: boolean | undefined;
+    choice?: boolean | undefined;
+  },
 ): {
   open: boolean;
   /** Flips the open state as the person sees it. */
@@ -450,7 +458,7 @@ export function useRowOpen(
   const streaming = row !== undefined && isStreaming(row);
   const [streamed, setStreamed] = useState(streaming);
   if (streaming && !streamed) setStreamed(true);
-  const open = own ?? (row !== undefined && isDetailLive(row, streamed));
+  const open = choice ?? own ?? automatic ?? (row !== undefined && isDetailLive(row, streamed));
   return { open, toggle: () => setOwn(!open) };
 }
 
@@ -525,7 +533,6 @@ export function plainCommand(row: ToolRowData) {
     !row.approvedBy &&
     !row.autoGranted &&
     !row.outsideSandbox &&
-    !d.input?.length &&
     !d.errorText &&
     !d.diff &&
     !d.live &&
@@ -687,6 +694,7 @@ export function ToolDetail({
                   : undefined
               }
               live={streaming}
+              textStart={d.commandStart}
               change={d.command.length}
             >
               <span className="cb-faint">$</span> {d.command}
@@ -846,7 +854,7 @@ export function ToolRow({
   now,
 }: ToolRowProps): JSX.Element {
   const locale = useDesignLocale();
-  const own = useRowOpen(row, defaultOpen);
+  const own = useRowOpen(row, { initial: defaultOpen });
   const [animate, setAnimate] = useState(false);
   const id = useId();
   const isOpen = open ?? own.open;
@@ -971,9 +979,15 @@ export function ToolRow({
 }
 
 /** The tool box (§6.16.8): `panel` ground, radius `md`, rows divided by `line-soft`. */
-export function ToolBox({ children }: { children?: ReactNode }): JSX.Element {
+export function ToolBox({
+  children,
+  ref,
+}: {
+  children?: ReactNode;
+  ref?: Ref<HTMLDivElement>;
+}): JSX.Element {
   return (
-    <div className="cb-tool-box" data-part="tool-box">
+    <div ref={ref} className="cb-tool-box" data-part="tool-box">
       {children}
     </div>
   );

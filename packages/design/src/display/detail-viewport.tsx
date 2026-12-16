@@ -52,6 +52,7 @@ export function DetailViewport({
   part,
   live = false,
   change,
+  textStart = 0,
   labels,
   preview,
   choice,
@@ -68,6 +69,8 @@ export function DetailViewport({
   live?: boolean;
   /** What grows while `live` (re-runs the tail-follow). */
   change?: unknown;
+  /** Offset of a live tail in the complete text rendered as the viewport's last text node. */
+  textStart?: number | undefined;
   /** The control's names, when a caller overrides the design copy. */
   labels?: DetailViewportLabels;
   /** A logical fold uses the same expanded state as visual overflow. */
@@ -93,6 +96,23 @@ export function DetailViewport({
   const [overflow, setOverflow] = useState(false);
   const id = useId();
   const onScroll = useTailFollow(ref, live, `${String(change)}:${expanded}`);
+  const previousStart = useRef(textStart);
+  useLayoutEffect(() => {
+    const restored = previousStart.current - textStart;
+    previousStart.current = textStart;
+    const el = ref.current;
+    const text = el?.lastChild;
+    if (!paused || restored <= 0 || !el || !(text instanceof Text) || restored >= text.length)
+      return;
+    // Measure the inserted prefix after wrapping. The logged command may also have grown at the end.
+    const range = el.ownerDocument.createRange();
+    range.setStart(text, 0);
+    range.collapse(true);
+    const top = range.getBoundingClientRect().top;
+    range.setStart(text, restored);
+    range.collapse(true);
+    el.scrollTop += range.getBoundingClientRect().top - top;
+  }, [paused, textStart]);
   const measure = useCallback(() => {
     const el = ref.current;
     if (!el) return;

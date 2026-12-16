@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { ConversationEvent } from "../src/lib/conversations";
+import type { ConversationEvent, ToolInfo } from "../src/lib/conversations";
 import { hasBackgroundTasks } from "../src/lib/query/conversation";
 import { type BackgroundTaskLive, buildTimeline, type TimelineEntry } from "../src/lib/timeline";
 
@@ -277,3 +277,36 @@ describe("a background start whose launch is being reconciled (#790)", () => {
     expect(row?.row.notice).toBeUndefined();
   });
 });
+
+it.each(["TaskOutput", "TaskStop"])(
+  "%s uses only an explicit task id with or without metadata",
+  (name) => {
+    const events = [
+      call(1, "a", name, { extra: "sentinel", task_id: "bt_zzzzzz" }),
+      call(2, "b", name, { extra: "sentinel" }),
+    ];
+    for (const info of [
+      new Map<string, ToolInfo>(),
+      new Map<string, ToolInfo>([
+        [
+          name,
+          {
+            key: name,
+            title: null,
+            kind: name === "TaskStop" ? "command" : "task",
+            keyArgs: ["task_id"],
+            source: { kind: "builtin" },
+            tool: null,
+            inputView: null,
+            sandbox: true,
+            icon: { kind: "name", name: "terminal" },
+          },
+        ],
+      ]),
+    ]) {
+      const [a, b] = rows(buildTimeline(events, [], info, "en"));
+      expect(a?.row.keyArg).toBe("bt_zzzzzz");
+      expect(b?.row.keyArg).toBeUndefined();
+    }
+  },
+);

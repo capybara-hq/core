@@ -1,4 +1,4 @@
-import { Fragment, type JSX, type ReactNode, useId, useState } from "react";
+import { Fragment, type JSX, type ReactNode, useCallback, useId, useRef, useState } from "react";
 import { formatDuration } from "../display/duration";
 import { Icon } from "../icons/icon";
 import { useDesignLocale } from "../provider";
@@ -84,26 +84,28 @@ export function ToolGroup({
   const [animate, setAnimate] = useState(false);
   const id = useId();
   const single = rows.length === 1 ? rows[0] : undefined;
-  // a single call's line: open while its detail is live until the person toggles it
-  const line = useRowOpen(single);
-  const railCommand =
-    inRail &&
-    recent !== undefined &&
-    single !== undefined &&
-    (single.kind === "command" || commandPreview?.manual === true);
-  const eligible = railCommand && !commandPreview?.manual && plainCommand(single);
-  const [local, setLocal] = useState<boolean>();
-  const lineOpen = railCommand
-    ? (commandPreview?.choices?.open ?? local ?? (recent && eligible))
-    : line.open;
+  // Metadata changes the default, never the reader's explicit choice for this call.
+  const rail = inRail === true && recent !== undefined && single !== undefined;
+  const eligible = rail && !commandPreview?.manual && plainCommand(single);
+  const automatic =
+    rail && (commandPreview?.manual || single.kind === "command") ? recent && eligible : undefined;
+  const line = useRowOpen(single, { automatic, choice: commandPreview?.choices?.open });
+  const lineButton = useRef<HTMLButtonElement>(null);
+  // An extra argument can close an automatic preview while its disclosure has focus.
+  const restoreFocus = useCallback((box: HTMLDivElement | null) => {
+    if (!box) return;
+    return () => {
+      if (box.contains(box.ownerDocument.activeElement))
+        lineButton.current?.focus({ preventScroll: true });
+    };
+  }, []);
   const toggle = () => {
     setAnimate(true);
     if (open === undefined) {
-      if (railCommand) {
-        setLocal(!lineOpen);
-        commandPreview?.onChange?.({ open: !lineOpen });
-      } else if (single) line.toggle();
-      else setOwn((o) => !o);
+      if (single) {
+        line.toggle();
+        commandPreview?.onChange?.({ open: !line.open });
+      } else setOwn((o) => !o);
     }
     onToggle?.();
   };
@@ -123,7 +125,7 @@ export function ToolGroup({
     now,
   );
   if (single) {
-    const isOpen = open ?? lineOpen;
+    const isOpen = open ?? line.open;
     const expandable = hasDetail(single);
     const running = isRunning(single) && !isStreaming(single);
     const streaming = isStreaming(single);
@@ -155,6 +157,7 @@ export function ToolGroup({
             {expandable ? (
               <button
                 type="button"
+                ref={lineButton}
                 className="cb-tool-toggle"
                 aria-expanded={isOpen}
                 aria-controls={isOpen ? id : undefined}
@@ -171,6 +174,7 @@ export function ToolGroup({
         ) : expandable ? (
           <button
             type="button"
+            ref={lineButton}
             className="cb-tool-line"
             data-part="tool-line"
             aria-busy={streaming ? true : undefined}
@@ -192,7 +196,7 @@ export function ToolGroup({
         )}
         <ToolFacts row={single} />
         {expandable && isOpen ? (
-          <ToolBox>
+          <ToolBox ref={restoreFocus}>
             <ToolDetail
               preview={eligible ? (commandPreview ?? {}) : undefined}
               row={single}

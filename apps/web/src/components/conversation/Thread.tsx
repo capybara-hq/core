@@ -1264,13 +1264,7 @@ function ToolStep({
       <ToolGroup
         inRail
         key={key}
-        recent={
-          recent &&
-          single?.preview === "command" &&
-          !single.background &&
-          !single.ask &&
-          single.review?.decision !== "deny"
-        }
+        recent={recent}
         commandPreview={{
           manual: single?.preview === "manual",
           choices: c.toolChoices.get(key),

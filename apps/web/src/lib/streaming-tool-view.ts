@@ -83,17 +83,28 @@ export function headOf(s: string, max: number): string {
  * {@link LIVE_TEXT_MAX_CHARS} characters of the tail.
  */
 export function liveTextTail(text: string): string {
-  if (text.length <= LIVE_LINE_MAX_CHARS && !text.includes("\n")) return text;
+  return boundedText(text).text;
+}
+
+/** Map the first retained character back to its source before the per-line cuts. */
+function boundedText(text: string) {
+  if (text.length <= LIVE_LINE_MAX_CHARS && !text.includes("\n")) return { text, start: 0 };
   const lines = text.split("\n");
-  const kept = lines.length > LIVE_MAX_LINES ? lines.slice(-LIVE_MAX_LINES) : lines;
-  let out = kept.map(cutDiffLine).join("\n");
-  if (out.length > LIVE_TEXT_MAX_CHARS) {
-    out = out.slice(out.length - LIVE_TEXT_MAX_CHARS);
-    // never start inside a surrogate pair
-    const c = out.charCodeAt(0);
-    if (c >= 0xdc00 && c <= 0xdfff) out = out.slice(1);
+  const first = Math.max(0, lines.length - LIVE_MAX_LINES);
+  const kept = lines.slice(first).map(cutDiffLine);
+  const joined = kept.join("\n");
+  let skip = Math.max(0, joined.length - LIVE_TEXT_MAX_CHARS);
+  const c = joined.charCodeAt(skip);
+  if (skip && c >= 0xdc00 && c <= 0xdfff) skip++;
+  let start = skip;
+  for (let i = 0; i < first; i++) start += (lines[i]?.length ?? 0) + 1;
+  let remaining = skip;
+  for (const [i, line] of kept.entries()) {
+    if (remaining <= line.length) break;
+    remaining -= line.length + 1;
+    start += (lines[first + i]?.length ?? 0) - line.length;
   }
-  return out;
+  return { text: joined.slice(skip), start };
 }
 
 /**
@@ -210,6 +221,7 @@ export function streamingView(
     case "command": {
       const command = str(rec, view.command);
       const description = str(rec, view.description);
+      const tail = command === undefined ? undefined : boundedText(command);
       return {
         progress: { bytes },
         // the row previews the first line only: a heredoc of 512 KB is never handed on whole
@@ -224,7 +236,9 @@ export function streamingView(
           ? { description }
           : {}),
         // the command's tail as it grows, bounded as a streaming text is
-        ...(command !== undefined ? { detail: { command: liveTextTail(command) } } : {}),
+        ...(tail
+          ? { detail: { command: tail.text, ...(tail.start ? { commandStart: tail.start } : {}) } }
+          : {}),
       };
     }
     case "text": {
