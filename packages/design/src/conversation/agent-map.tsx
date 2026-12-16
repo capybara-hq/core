@@ -252,7 +252,7 @@ function TaskRows({
 }: {
   tasks: AgentMapBackground[];
   now: number;
-  onOpenTask?: (id: string) => void;
+  onOpenTask: ((id: string) => void) | undefined;
 }): JSX.Element {
   const locale = useDesignLocale();
   return (

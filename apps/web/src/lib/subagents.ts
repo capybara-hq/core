@@ -139,6 +139,21 @@ export type TreeLookup = {
   agentStatus(id: string): string | undefined;
 };
 
+// Disabled observers stay mounted. Cancel stale results and retries only when neither
+// the map nor a nested wait needs this tree.
+function useCancelUnusedTree(orgId: string, conversationId: string, enabled: boolean) {
+  const qc = useQueryClient();
+  useEffect(() => {
+    if (!enabled) {
+      void qc.cancelQueries({
+        queryKey: agentTreeQuery(orgId, conversationId).queryKey,
+        exact: true,
+        type: "inactive",
+      });
+    }
+  }, [qc, orgId, conversationId, enabled]);
+}
+
 /**
  * The agent tree as names and statuses for the conversation's timeline (agent map spec §7): read
  * only while the log holds a nested agent's wait whose branch has not ended since
@@ -161,6 +176,7 @@ export function useTreeLookup(
     enabled: root && unresolved,
     retryOnMount: retryOnMountOf(query.queryKey),
   }).data;
+  useCancelUnusedTree(orgId, conversationId, root && unresolved);
   return useMemo(() => {
     if (!root || !nested || tree === undefined) return undefined;
     const nodes = new Map<string, AgentTreeNode>();
@@ -353,6 +369,7 @@ export function useAgentTree(
     enabled: active,
     retryOnMount: retryOnMountOf(query.queryKey),
   });
+  useCancelUnusedTree(orgId, conversationId, active);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const cancelTimer = useCallback(() => {
     if (timer.current !== null) clearTimeout(timer.current);

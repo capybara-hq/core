@@ -378,3 +378,70 @@ it("reads each new root transition while open but ignores background task comple
     expect(reads()).toBe(count);
   }
 });
+
+function mountRootMap(nested = false) {
+  const qc = makeQueryClient();
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={qc}>{children}</QueryClientProvider>
+  );
+  const wait = ev(3, "subagent_waiting", {
+    subagentId: "gc1",
+    childRunId: "run-gc1",
+    path: ["ch1", "gc1"],
+    kind: "approval",
+    toolKey: "Bash",
+  });
+  return renderHook(
+    ({ open, enabled, finished }: { open: boolean; enabled: boolean; finished: boolean }) => {
+      const events = [ev(1, "run_started", {})];
+      if (finished) events.push(ev(2, "run_finished", {}));
+      const map = useAgentTree("o1", "c1", events, {}, { open, enabled, hasSubagents: false });
+      useTreeLookup("o1", "c1", nested ? [dispatched, wait] : [], enabled);
+      return map;
+    },
+    { wrapper, initialProps: { open: true, enabled: true, finished: false } },
+  );
+}
+
+it("reopens a childless map without accepting the previous opening's late running snapshot", async () => {
+  let release = () => {};
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  calls = stubApi({
+    [`GET ${TREE}`]: async () => {
+      const old = reads() === 1;
+      if (old) await held;
+      return json(200, { root: old ? ROOT : { ...ROOT, status: "completed", tokens: 72 } });
+    },
+  });
+  const { rerender, result } = mountRootMap();
+  await settle();
+  expect(reads()).toBe(1);
+  rerender({ open: false, enabled: true, finished: false });
+  rerender({ open: false, enabled: true, finished: true });
+  rerender({ open: true, enabled: true, finished: true });
+  release();
+  await settle();
+  await settle();
+  expect(reads()).toBe(2);
+  expect(result.current.root?.tokens).toBe(72);
+});
+
+it.each(["close", "revoke", "nested"] as const)(
+  "only retries an authorized tree read after %s",
+  async (reason) => {
+    calls = stubApi({
+      [`GET ${TREE}`]: () =>
+        reads() === 1
+          ? json(503, { error: { code: "upstream_unavailable" } })
+          : json(200, { root: ROOT }),
+    });
+    const { rerender } = mountRootMap(reason === "nested");
+    await settle();
+    expect(reads()).toBe(1);
+    rerender({ open: reason === "revoke", enabled: reason !== "revoke", finished: false });
+    await act(async () => await vi.advanceTimersByTimeAsync(2000));
+    expect(reads()).toBe(reason === "nested" ? 2 : 1);
+  },
+);

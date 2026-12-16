@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
 import { agentTreeNodes, liveStatus, logWord } from "../src/components/conversation/AgentMap";
 import type { AgentTreeNode, ConversationEvent } from "../src/lib/conversations";
-import { conversationFollowUps } from "../src/lib/query/conversation";
+import { agentTreeQuery, conversationFollowUps } from "../src/lib/query/conversation";
 import { TREE_PROGRESS_MS, TREE_TRAILING_READS } from "../src/lib/subagents";
 import { type Call, json, stubApi } from "./support/api";
 import {
@@ -316,7 +316,10 @@ describe("the agent map's entry points", () => {
       [`GET ${PARENT}`]: () => json(200, CONV("c1", row)),
     });
     window.history.replaceState(null, "", "/chat/c1#agents=ch1/transcript");
-    const { calls: server } = await renderChatRoute();
+    const { calls: server, client } = await renderChatRoute();
+    await act(async () => {
+      client.setQueryData(agentTreeQuery("o1", "c1").queryKey, tree("running").root);
+    });
     await waitFor(() => expect(window.location.hash).toBe(""));
     if (scenario === "viewer") {
       const task = await screen.findByRole("button", { name: /Scan docs/ });
@@ -546,6 +549,37 @@ describe("the agent map's entry points", () => {
       expect(within(dialog).queryByRole("button", { name: /Release notes/ })).toBeNull();
       expect(treeReads(calls)).toBe(1);
       expect(window.location.hash).toBe("#agents");
+    },
+  );
+
+  it.each(["empty", "task-only"] as const)(
+    "opens from a complete %s log without prefetching the tree",
+    async (kind) => {
+      const calls = api(
+        kind === "empty"
+          ? []
+          : [
+              ev(1, "background_task_finished", {
+                taskId: "t1",
+                description: "Build docs",
+                status: "completed",
+                exitCode: 0,
+                elapsedMs: 3000,
+              }),
+            ],
+        () => json(200, { root: { ...tree("running").root, children: [] } }),
+      );
+      const { calls: server } = await renderChatRoute();
+      const entry = await screen.findByRole("button", { name: MAP });
+      expect(treeReads(server)).toBe(0);
+      expect(treeReads(calls)).toBe(0);
+      const user = userEvent.setup();
+      await user.click(entry);
+      const dialog = await mapDialog();
+      expect(await within(dialog).findByText("Release notes")).toBeTruthy();
+      expect(treeReads(calls)).toBe(1);
+      await user.keyboard("{Escape}");
+      await waitFor(() => expect(document.activeElement).toBe(entry));
     },
   );
 
