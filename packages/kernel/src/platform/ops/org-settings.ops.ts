@@ -180,8 +180,7 @@ export class OrgSettingsOperations implements OnModuleInit {
         precheck: (i, ctx) =>
           precheckBy(async () => {
             await this.settings.check(i);
-            const before = await this.settings.get(ctx.orgId);
-            await this.settings.assertOnlyNarrows(before, i);
+            await this.settings.assertOnlyNarrows(ctx.orgId, i);
           }),
         summary: async (i, ctx) => {
           const { theme, ...rest } = i;

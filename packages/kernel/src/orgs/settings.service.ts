@@ -60,6 +60,7 @@ import {
   effectiveAllowedProfiles,
   effectiveProjectReach,
   OrgDeviceSandboxStoredSchema,
+  orgDeviceSandboxOf,
   ProjectReachSchema,
   readDeviceSandboxSettingsView,
 } from "../sandbox/device-sandbox-settings.js";
@@ -470,12 +471,24 @@ export interface OrgSettingsResponse {
 const sameSettings = (a: OrgSettings, b: OrgSettings): boolean =>
   JSON.stringify(OrgSettingsSchema.parse(a)) === JSON.stringify(OrgSettingsSchema.parse(b));
 
-const asObject = (v: unknown): Record<string, unknown> =>
-  v !== null && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
+const isSettingsObject = (v: unknown): v is Record<string, unknown> =>
+  v !== null && typeof v === "object" && !Array.isArray(v);
 
-/** Parse the stored settings using the field-specific fallbacks in {@link OrgSettingsSchema}. */
+const asObject = (v: unknown): Record<string, unknown> => (isSettingsObject(v) ? v : {});
+
+/** A non-object root cannot be merged safely, even for a change unrelated to networking. */
+function writableSettings(raw: unknown): Record<string, unknown> {
+  if (!isSettingsObject(raw))
+    throw new ApiError(
+      "conflict",
+      "Stored organization settings are invalid. Ask a super admin to repair them before editing.",
+    );
+  return raw;
+}
+
+/** Use the same closed network as admission for corrupt JSON roots. Undefined means no row. */
 export function parseOrgSettings(raw: unknown): OrgSettings {
-  return OrgSettingsSchema.parse(asObject(raw));
+  return OrgSettingsSchema.parse(isSettingsObject(raw) ? raw : orgDeviceSandboxOf(raw));
 }
 
 /** The org's stored settings jsonb, read live; undefined when the org is missing or deleted. */
@@ -518,7 +531,8 @@ export function invalidStoredPromptSuggestions(raw: unknown): boolean {
 
 /** Whether a stored settings object holds a `deviceNetwork` this version reads as an empty allowlist. */
 export function invalidStoredDeviceNetwork(raw: unknown): boolean {
-  const v = asObject(raw).deviceNetwork;
+  if (!isSettingsObject(raw)) return raw !== undefined;
+  const v = raw.deviceNetwork;
   return v != null && !DeviceNetworkSettingSchema.safeParse(v).success;
 }
 
@@ -917,7 +931,10 @@ export class OrgSettingsService {
   }
 
   /** Platform precheck. The writer repeats these checks under the authority lock. */
-  async assertOnlyNarrows(before: OrgSettings, patch: OrgSettingsPatch): Promise<void> {
+  async assertOnlyNarrows(orgId: string, patch: OrgSettingsPatch): Promise<void> {
+    const raw = await readStoredOrgSettings(this.db.db, orgId);
+    if (raw === undefined) throw new ApiError("org.not_found", "Organization not found");
+    const before = this.parseStored(orgId, writableSettings(raw));
     if (patch.deviceNetwork !== undefined) {
       await this.publication.assertCurrent();
       const platform = await readDeviceSandboxSettingsView(this.db.db, this.config, this.log);
@@ -959,7 +976,7 @@ export class OrgSettingsService {
       .select("settings")
       .where("id", "=", orgId)
       .executeTakeFirstOrThrow();
-    const stored = asObject(row.settings);
+    const stored = writableSettings(row.settings);
     const before = this.parseStored(orgId, stored);
     // again under the org lock: a hot config reload may have lowered the platform since
     await this.check(patch);
