@@ -1010,16 +1010,6 @@ describe("a dial-in device's sandbox network", () => {
     });
     await setOrgDeviceNetwork({ hosts: [] });
     try {
-      const before = await authorityEpoch(g.deviceId);
-      for (const network of [{ mode: "open" }, { mode: "none" }]) {
-        for (const patch of [{ network }, { network, name: "Must not change" }]) {
-          const res = await patchDevice(m.req, g.deviceId, patch);
-          expect(res.statusCode, res.body).toBe(400);
-          expect(errCode(res)).toBe("validation_failed");
-        }
-      }
-      expect(await networkAudits(g.deviceId)).toHaveLength(0);
-      expect(await authorityEpoch(g.deviceId)).toBe(before);
       const device = await envView(m.req, g.deviceId);
       expect(device.name).toBe("Laptop");
       expect(device.sandbox).toMatchObject({ network: "open" });
@@ -1027,6 +1017,30 @@ describe("a dial-in device's sandbox network", () => {
     } finally {
       await setOrgDeviceNetwork(null);
     }
+  });
+
+  it.each([
+    { mode: "open" },
+    { mode: "none" },
+    { mode: "allowlist", hosts: ["registry.npmjs.org"] },
+  ])("rejects a retired $mode network patch before applying a rename", async (network) => {
+    const m = await member();
+    const g = await login(m.req, "Laptop");
+    const before = await authorityEpoch(g.deviceId);
+    for (const patch of [{ network }, { network, name: "Must not change" }]) {
+      const res = await patchDevice(m.req, g.deviceId, patch);
+      expect(res.statusCode, res.body).toBe(400);
+      expect(errCode(res)).toBe("validation_failed");
+    }
+    expect(await networkAudits(g.deviceId)).toHaveLength(0);
+    expect(await authorityEpoch(g.deviceId)).toBe(before);
+    const device = await db
+      .selectFrom("devices")
+      .select("name")
+      .where("id", "=", g.deviceId)
+      .where("org_id", "=", orgId)
+      .executeTakeFirstOrThrow();
+    expect(device.name).toBe("Laptop");
   });
 
   it("DELETE /devices/:id/machine is gone", async () => {
