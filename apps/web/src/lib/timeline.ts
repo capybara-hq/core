@@ -1051,7 +1051,8 @@ function keyArgOf(
   streaming = false,
 ): string | undefined {
   const rec = asRecord(input);
-  if (TASK_TOOLS.has(name)) return typeof rec.task_id === "string" ? rec.task_id : undefined;
+  if (TASK_TOOLS.has(name))
+    return typeof rec.task_id === "string" ? valueText(rec.task_id) : undefined;
   if (!info) return undefined;
   if (info.kind === "command") {
     const fields = commandFields(info);

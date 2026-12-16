@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ConversationEvent, ToolInfo } from "../src/lib/conversations";
 import { hasBackgroundTasks } from "../src/lib/query/conversation";
+import { INPUT_VALUE_MAX_CHARS } from "../src/lib/streaming-tool-view";
 import { type BackgroundTaskLive, buildTimeline, type TimelineEntry } from "../src/lib/timeline";
 
 /**
@@ -284,6 +285,7 @@ it.each(["TaskOutput", "TaskStop"])(
     const events = [
       call(1, "a", name, { extra: "sentinel", task_id: "bt_zzzzzz" }),
       call(2, "b", name, { extra: "sentinel" }),
+      call(3, "c", name, { task_id: "x".repeat(INPUT_VALUE_MAX_CHARS + 1) }),
     ];
     for (const info of [
       new Map<string, ToolInfo>(),
@@ -304,9 +306,10 @@ it.each(["TaskOutput", "TaskStop"])(
         ],
       ]),
     ]) {
-      const [a, b] = rows(buildTimeline(events, [], info, "en"));
+      const [a, b, c] = rows(buildTimeline(events, [], info, "en"));
       expect(a?.row.keyArg).toBe("bt_zzzzzz");
       expect(b?.row.keyArg).toBeUndefined();
+      expect(c?.row.keyArg).toBe(`${"x".repeat(INPUT_VALUE_MAX_CHARS)}…`);
     }
   },
 );
