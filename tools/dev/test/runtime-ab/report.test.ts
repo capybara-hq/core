@@ -509,7 +509,7 @@ it("computes the mixed matrix and paired traversal volumes", () => {
     (rate) => run(Object.assign(manifest("spread"), { rate })).data.offers.length * 9,
   );
   expect(counts).toEqual([6480, 16200]);
-  expect(counts[0] + counts[1]).toBe(22680);
+  expect(counts.reduce((total, count) => total + count, 0)).toBe(22680);
   expect(run(manifest("spread")).data.scheduled.length * 12).toBe(144);
   expect(
     [5, 10, 15, 20]
