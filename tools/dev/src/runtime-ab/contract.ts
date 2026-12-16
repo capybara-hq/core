@@ -2,6 +2,9 @@ export interface Limits {
   sseSlots: number;
   postSlots: number;
   maxLateMs: number;
+  postCancelMs?: number;
+  postReleaseGraceMs?: number;
+  streamLingerMs?: number;
 }
 
 export interface Session {
@@ -52,4 +55,18 @@ export interface DurableTerminal {
   success: boolean;
 }
 
-export type RecordV1 = ClientRecord | DurableTerminal;
+// One socket identifier per physical lifetime, including idle retention.
+export interface TransportRecord {
+  version: 1;
+  producer: "transport";
+  window: string;
+  seq: number;
+  ms: number;
+  socket: string;
+  account: string;
+  replica: string;
+  pool: "sse" | "post";
+  kind: "acquire" | "idle" | "close";
+}
+
+export type RecordV1 = ClientRecord | DurableTerminal | TransportRecord;
