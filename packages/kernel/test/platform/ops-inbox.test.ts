@@ -344,6 +344,12 @@ describe("the org inbox", () => {
     expectNoSecrets(out);
   });
 
+  it("requests.list-mine keeps the request without a retired network field", async () => {
+    const out = (await run("requests.list-mine", {}, iniId)) as Rows;
+    expect(out.items).toContainEqual(expect.objectContaining({ id: requestId }));
+    for (const row of out.items) expect(row).not.toHaveProperty("network");
+  });
+
   it("requests.pending lists the org's pending requests to its admins", async () => {
     const out = (await run("requests.pending", {}, adminId, "orgAdmin")) as Rows;
     expect(out.items).toEqual([

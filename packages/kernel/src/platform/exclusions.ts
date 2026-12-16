@@ -342,12 +342,6 @@ export const PLATFORM_EXCLUSIONS: readonly {
     reason: "Serves icon image bytes",
   },
   {
-    route: "POST /api/v1/orgs/:orgId/catalog-requests/network",
-    category: "human-only",
-    reason:
-      "A member asks org admins to allow a domain from a blocked command's card; agents never file network requests",
-  },
-  {
     route: "POST /api/v1/orgs/:orgId/catalog-requests/:id/decide",
     category: "internal",
     reason: "Catalog approvals require a session. Tokens may only reject requests.",

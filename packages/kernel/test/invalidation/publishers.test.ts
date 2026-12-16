@@ -53,8 +53,6 @@ beforeAll(async () => {
       {
         roles: ["api"],
         runtime: { sseHeartbeatMs: 1_000, sseRecheckMs: 60_000 },
-        // a member may ask for hosts outside the platform's allowlist (network requests)
-        sandbox: { limits: { egress: "allowlist", allowHosts: ["pypi.org"] } },
       },
     ),
   );
@@ -121,10 +119,13 @@ describe("hint publishers", () => {
     const asker = await watch(a.orgId, a.member);
     const bystander = await watch(a.orgId, other);
     const elsewhere = await watch(b.orgId, b.owner);
+    const itemId = randomUUID();
+    await sql`INSERT INTO capybara.catalog_items (id, name, publisher, description, latest_version, scope)
+      VALUES (${itemId}, 'hint-plugin', 'test', 'test', '1.0.0', 'optional')`.execute(raw);
     const filed = await a.member.req({
       method: "POST",
-      url: `/api/v1/orgs/${a.orgId}/catalog-requests/network`,
-      payload: { hosts: ["a.example.com"] },
+      url: `/api/v1/orgs/${a.orgId}/catalog-requests/enable`,
+      payload: { subject: { kind: "plugin", id: itemId } },
     });
     expect(filed.statusCode, filed.body).toBe(201);
     const id = (filed.json() as { request: { id: string } }).request.id;

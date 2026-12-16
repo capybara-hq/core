@@ -289,7 +289,7 @@ describe("planNetworkAsk", () => {
     // a run grant only: no "always" remnant in the plan
     expect(p).not.toHaveProperty("scopes");
     expect(p.notes).toEqual([
-      "[network] api.foo.com is not in the organization's network allowlist. Only an organization admin can add it; the user can ask an admin from the conversation. Continue without it or tell the user.",
+      "[network] api.foo.com is not in the organization's network allowlist. Only an organization admin can add it. Continue without it or tell the user.",
       "[network] 10.0.0.5 is a private or local address. Private and local addresses are closed inside the sandbox; only a command run outside the sandbox reaches it.",
     ]);
     expect(p.missingGrants).toEqual([]);
@@ -397,7 +397,7 @@ describe("planNetworkAsk", () => {
     );
     expect(p.ask).toEqual([]);
     expect(p.notes).toEqual([
-      "[network] pypi.org is not in the organization's network allowlist. Only an organization admin can add it; the user can ask an admin from the conversation. Continue without it or tell the user.",
+      "[network] pypi.org is not in the organization's network allowlist. Only an organization admin can add it. Continue without it or tell the user.",
       "[network] api.foo.com is not in the platform's network allowlist, which limits this organization. Only a super admin can add it; organization admins cannot. Continue without it or tell the user.",
     ]);
   });

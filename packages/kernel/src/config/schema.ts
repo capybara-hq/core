@@ -3054,7 +3054,7 @@ export const KernelConfigSchema = z.strictObject({
             .meta(
               meta({
                 description:
-                  "Whether organizations may go beyond allowHosts: extend (the default: an organization may add hosts of its own, and its admins approve network requests) or within (allowHosts is the ceiling: an organization's list may only keep or drop hosts the list covers; only a super admin adds others). It limits the hosts of the allowlist only: devices.network.ceiling decides whether devices may use the open network, so set it to allowlist as well for a hard ceiling",
+                  "Whether organizations may go beyond allowHosts: extend (the default: an organization may add hosts of its own) or within (allowHosts is the ceiling: an organization's list may only keep or drop hosts the list covers; only a super admin adds others). It limits the hosts of the allowlist only: devices.network.ceiling decides whether devices may use the open network, so set it to allowlist as well for a hard ceiling",
               }),
             ),
         })
