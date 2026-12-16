@@ -4,7 +4,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
 import { agentTreeNodes, liveStatus, logWord } from "../src/components/conversation/AgentMap";
 import type { AgentTreeNode, ConversationEvent } from "../src/lib/conversations";
-import { agentTreeQuery, conversationFollowUps } from "../src/lib/query/conversation";
+import {
+  agentTreeQuery,
+  conversationFollowUps,
+  conversationQuery,
+} from "../src/lib/query/conversation";
 import { TREE_PROGRESS_MS, TREE_TRAILING_READS } from "../src/lib/subagents";
 import { type Call, json, stubApi } from "./support/api";
 import {
@@ -334,6 +338,50 @@ describe("the agent map's entry points", () => {
     expect(treeReads(server)).toBe(0);
     expect(treeReads(calls)).toBe(0);
     expect([...calls, ...server].some((c) => c.url.startsWith(CHILD))).toBe(false);
+  });
+
+  it("prefetches a partial log's tree only for its root owner", () => {
+    const events = [userMsg(50, "later")];
+    for (const [overrides, owner, expected] of [
+      [{}, "a1", true],
+      [{}, "other", false],
+      [{}, undefined, false],
+      [{ parentConversationId: "other" }, "a1", false],
+      [{ kind: "external", agentId: null }, "a1", false],
+    ] as const) {
+      const queries = conversationFollowUps(
+        "o1",
+        "c1",
+        events,
+        CONV("c1", overrides).conversation,
+        owner,
+      );
+      expect(queries.some((q) => q.queryKey.at(-1) === "agentTree")).toBe(expected);
+    }
+  });
+
+  it("hides an open cached tree when the mounted conversation changes ownership", async () => {
+    const calls = api([userMsg(1, "go")], () =>
+      json(200, { root: { ...tree("running").root, children: [] } }),
+    );
+    window.history.replaceState(null, "", "/chat/c1#agents");
+    const { client } = await renderChatRoute();
+    const dialog = await mapDialog();
+    await within(dialog).findByText("Release notes");
+    const row = conversationQuery("o1", "c1").queryKey;
+    const initial = treeReads(calls);
+    expect(initial).toBe(1);
+    await act(async () => {
+      client.setQueryData(row, CONV("c1", { accountId: "other" }).conversation);
+    });
+    await waitFor(() => expect(window.location.hash).toBe(""));
+    expect(screen.queryByRole("dialog", { name: MAP })).toBeNull();
+    expect(agentsChip()).toBeNull();
+    await act(async () => {
+      client.setQueryData(row, CONV("c1").conversation);
+    });
+    await screen.findByRole("button", { name: MAP });
+    expect(treeReads(calls)).toBe(initial);
   });
 
   it.each(["a1", undefined])("no session schedules no tree read for owner %s", (accountId) => {
