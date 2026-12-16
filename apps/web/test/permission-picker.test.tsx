@@ -602,7 +602,7 @@ describe("Auto consent", () => {
     [["*.example.org", "api.example.org"], ["*.example.org"]],
   ])(
     "uses the server's scope and availability after an organization refresh (%#)",
-    async (installed, equivalent) => {
+    async (configured, equivalent) => {
       const user = userEvent.setup();
       const supported: PermissionPreview["availability"] = {
         state: "supported",
@@ -614,41 +614,80 @@ describe("Auto consent", () => {
           outsideSandbox: false,
         },
       };
+      // PermissionFacts.scope for d1, no project and zero authority revisions.
+      // Widening the org policy advances only the org Full revision to one.
+      const original = {
+        consentIdentity: "d94dff6b3e51e2121a00c30bc180054ebd697da4c0cc349b5a44049028889c65",
+        scopeRevision: "75170c1764bf74fa508711312efe31887854c70274d2cdf9321856ce0dddea5b",
+      };
+      const widened = {
+        consentIdentity: "444ac8b2cddf58bfaa52dc2a88f388d281b3b194bb5ff3206536fa739d562938",
+        scopeRevision: "010c66eed9ae255a1a2c1812f33d3f02e9efa33613e9320fd3c8c50e76974867",
+      };
       const preview = (
         hosts: string[],
-        scopeRevision: string,
+        revision: typeof original,
         availability: PermissionPreview["availability"] = supported,
-      ) =>
-        permissionPreview({
+      ) => ({
+        ...permissionPreview({
           owner: false,
-          scopeRevision,
           availability,
+          allowedProfiles: ["request-approval", "approve-for-me", "full-access"],
           outsideSandboxCeiling: false,
           consentReach: {
-            outsideSandbox: false,
             networkCeiling: "allowlist",
             networkMode: "allowlist",
-            hostCeiling: { kind: "hosts", hosts },
+            outsideSandbox: false,
+            hostCeiling: { kind: "hosts", hosts: [] },
           },
-        });
-      const { client } = mount({ deviceId: "d1" }, preview(installed, "original"));
+        }),
+        ...revision,
+        sandbox: {
+          boundary: "instance",
+          networkMode: "allowlist",
+          networkCeiling: "allowlist",
+          hosts,
+          outsideSandbox: false,
+          perCallHosts: false,
+          loopbackPorts: false,
+          layer: { network: "org", outsideSandbox: "provider" },
+        },
+      });
+      const { client } = mount({ deviceId: "d1" }, preview(configured, original));
       const dialog = await chooseFull(user);
       await user.click(within(dialog).getByRole("button", { name: "Use Auto" }));
       const key = keys.org("o1").permissionPreview("d1");
-      let response = preview(equivalent, "original");
+      expect(client.getQueryData(key)).toMatchObject({
+        sandbox: { hosts: configured },
+        consentReach: { hostCeiling: { kind: "hosts", hosts: [] } },
+      });
+      let response = preview(equivalent, original);
       const calls = stubApi({ [previewUrl("d1")]: () => json(200, response) });
       await act(async () => {
         await invalidateDeviceModes(client, "o1");
       });
       expect(client.getQueryData(key)).toEqual(response);
-      expect(selection()).toEqual({ profile: "full-access", consentScopeRevision: "original" });
-      response = preview([], "next", permissionAvailability("unsupported"));
+      expect(selection()).toEqual({
+        profile: "full-access",
+        consentScopeRevision: original.scopeRevision,
+      });
+      response = preview(["*.example.org", "other.org"], widened, supported);
       await act(async () => {
         await invalidateDeviceModes(client, "o1");
       });
       await waitFor(() => expect(selection()).toEqual({ profile: "approve-for-me" }));
-      expect((await openMenu(user)).textContent).toContain("needs an update");
-      expect(calls.map((c) => c.method)).toEqual(["GET", "GET"]);
+      response = preview(["*.example.org", "other.org"], widened, {
+        state: "unsupported",
+        cause: { kind: "runtime" },
+        reason:
+          "This provider cannot enforce the public network allowlist. Choose a provider that supports allowlists.",
+      });
+      await act(async () => {
+        await invalidateDeviceModes(client, "o1");
+      });
+      await waitFor(() => expect(client.getQueryData(key)).toEqual(response));
+      expect((await openMenu(user)).textContent).toContain("runtime can't enforce its sandbox");
+      expect(calls.map((c) => c.method)).toEqual(["GET", "GET", "GET"]);
     },
   );
 
