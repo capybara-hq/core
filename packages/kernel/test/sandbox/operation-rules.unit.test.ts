@@ -326,6 +326,7 @@ function permissionReader(
   platform: unknown,
   org: unknown,
   configured: KernelConfig["devices"]["network"] = {},
+  evidence?: unknown,
 ) {
   const selectFrom = (table: string) => {
     const query = {
@@ -342,6 +343,18 @@ function permissionReader(
       executeTakeFirst: async () => {
         if (table === "devices")
           return { provider: "fake", owner_account_id: "creator", mode: "auto", report: null };
+        if (table === "device_instances") {
+          const roots = { workspace: "/work", skills: "/skills", tmp: "/tmp" };
+          return {
+            provider: "fake",
+            status: "running",
+            handle: { id: "instance", roots },
+            permission_roots: roots,
+            created_at: new Date(1),
+            generation: 2,
+            instance_limits: evidence,
+          };
+        }
         if (table === "orgs") return { settings: org };
         if (table === "device_machines as m") return undefined;
         throw new Error("Unexpected permission read");
@@ -526,7 +539,7 @@ describe("provider availability under operation authority", () => {
       { readLocked: async () => ({ ...epochs }) } as never,
       { workingPlace: async () => ({ workingRoot: "/work", projectRoot: null }) } as never,
     );
-    const applied = vi.spyOn(facts, "readAppliedEnvironmentLocked").mockResolvedValue(null);
+    const applied = vi.spyOn(facts, "readAppliedEnvironmentLocked");
     const context = () =>
       tx.run(async () => {
         await locks.acquire(
@@ -561,6 +574,61 @@ describe("provider availability under operation authority", () => {
       publicNetwork: { allowlist: applied.hosts },
     });
     expect((await f.context()).scope).toMatchObject({ network: applied, outerNetwork: applied });
+  });
+
+  const names = Array.from({ length: 101 }, (_, i) => `h${String(i).padStart(3, "0")}.example.com`);
+  const first = ["*.example.com", ...names.slice(0, 99)];
+  const second = ["*.example.com", ...names.slice(1, 100)];
+  const limits = (hosts: string[]) => ({
+    mode: "sandbox",
+    network: { kind: "allowlist", hosts },
+    networkGeneration: 1,
+  });
+  it.each([
+    { label: "equal coverage with a 101-entry union", target: first, installed: second },
+    { label: "reverse equal coverage", target: second, installed: first },
+    {
+      label: "redundant target over the wire limit",
+      target: ["*.example.com", ...names],
+      installed: first,
+    },
+    { label: "strictly narrower installation", target: names, installed: names.slice(0, 2) },
+    { label: "empty installation", target: names, installed: [] },
+  ])("uses exact verified evidence for $label", async ({ target, installed }) => {
+    const evidence = limits([...installed]);
+    const f = fixture(
+      permissionReader(instance, { mode: "allowlist", hosts: target }, {}, {}, evidence),
+    );
+    const recorded = await f.context();
+    const expected = installed.length ? { kind: "allowlist", hosts: installed } : { kind: "none" };
+    expect(recorded.scope).toMatchObject({ network: expected, outerNetwork: expected });
+    expect((await f.authority.resolve(ctx, "exec", signal)).rules.publicNetwork).toEqual({
+      allowlist: installed,
+    });
+    expect(evidence).toEqual(limits(installed));
+  });
+  it.each([
+    { label: "wider", target: names, evidence: limits(["*.example.com"]) },
+    { label: "unknown", target: names, evidence: null },
+    { label: "pending", target: first, evidence: { ...limits(second), pending: limits(first) } },
+    {
+      label: "future generation",
+      target: first,
+      evidence: { ...limits(second), networkGeneration: 3 },
+    },
+    { label: "over-limit", target: names, evidence: limits(names) },
+  ])("withholds $label evidence before encoding provider rules", async ({ target, evidence }) => {
+    const f = fixture(
+      permissionReader(instance, { mode: "allowlist", hosts: target }, {}, {}, evidence),
+    );
+    expect(await f.context()).toMatchObject({
+      availability: { state: "unprobed" },
+      scope: null,
+      sandbox: null,
+    });
+    await expect(f.authority.resolve(ctx, "exec", signal)).rejects.toMatchObject({
+      code: "forbidden",
+    });
   });
 
   it("records Full falling back to Request approval only with evidence of the restricted profiles", async () => {
@@ -620,7 +688,7 @@ describe("provider availability under operation authority", () => {
     });
   });
 
-  it.each([[], ["api.example.com"]].map((hosts) => ({ hosts })))(
+  it.each([[], ["api.example.com"], names].map((hosts) => ({ hosts })))(
     "refuses incapable provider admission for $hosts before relying on applied evidence",
     async ({ hosts }) => {
       const f = fixture(

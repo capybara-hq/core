@@ -50,7 +50,11 @@ import {
   isExecutionMethod,
   parseStartingExecutionGrants,
 } from "./operation-authority-types.js";
-import { baselineRules, OperationRulesService } from "./operation-rules.js";
+import {
+  assertNetworkCapability,
+  baselineRules,
+  OperationRulesService,
+} from "./operation-rules.js";
 import {
   authorityVectorFor,
   PermissionAuthorityEpochStore,
@@ -70,7 +74,6 @@ import {
   PermissionContextSubjectChanged,
 } from "./permission-context-types.js";
 import { hostsWithinOuter, PermissionFacts, permissionScopeHash } from "./permission-facts.js";
-import { resolvePublicNetwork } from "./public-network.js";
 import {
   ESCALATION_UNATTENDED_WHY,
   escalationCeilingWhy,
@@ -89,18 +92,16 @@ export type SandboxAuthorityOperation =
   | "list"
   | "scan"
   | "backgroundStart";
-/** A desired wildcard can still cover a narrower installed hostname. Keep the target
- * separate from the actual intersection shared by admission and recorded context. */
+/** PermissionFacts withholds wider, pending and unrepresentable installations. The
+ * remaining instance boundary is already a subset of the target. Combining their patterns
+ * can exceed the wire limit even when both represent exactly the same destinations. */
 function installedNetwork(
   target: PermissionReviewSnapshot["policy"]["network"],
   outer: AppliedEnvironment["outerNetwork"] | undefined,
 ) {
-  if (!outer || outer.kind === "host-environment" || outer.kind === "open-public") return target;
-  const resolved = resolvePublicNetwork(
-    { mode: target.kind === "open-public" ? "open" : "allowlist", hosts: target.hosts },
-    { hosts: outer.kind === "none" ? [] : outer.hosts },
-  );
-  return { kind: "allowlist" as const, hosts: [...resolved.hosts] };
+  if (!outer) return { kind: "allowlist" as const, hosts: [] };
+  if (outer.kind === "host-environment" || outer.kind === "open-public") return target;
+  return { kind: "allowlist" as const, hosts: outer.kind === "none" ? [] : [...outer.hosts] };
 }
 
 const UNPROVED_ENVIRONMENT =
@@ -947,7 +948,7 @@ export class SandboxOperationAuthority {
       await this.facts.readDevice(orgId, deviceId);
     // An incapable provider cannot enforce even an empty allowlist. Refuse before consulting
     // the workspace or installed evidence, while previews retain the unsupported verdict.
-    if (input.admission) baselineRules(declarations, policy.network);
+    if (input.admission) assertNetworkCapability(declarations, policy.network.kind);
     // Resolve once under the authority locks, even on a run's first command.
     const delegation = owner
       ? await liveDelegation(this.db.db, {
