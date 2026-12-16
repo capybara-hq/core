@@ -62,7 +62,21 @@ a tied rank, planted 10 ms and 5 percent boundaries and a paired bootstrap with 
 ### 2. Stage and identify one Linux build (build owner, high, review alone)
 
 Implement `stage.sh`, `project.mjs`, `project.test.mjs` and `identity.mjs`. Read only the
-four fixed public Git revisions in the design and their locks. Preserve the original manifests.
+five fixed public Git revisions in the design and the three original locks. Preserve the original manifests.
+Fetch the #2138 input by exact commit after merge. Read only the designated pool
+source blob from it. Check both source digests before writing any replacement and
+record both in build evidence. Preserve the original source inventory digest
+`f7e84cf9b4e510f8dfa5d97da85406e5ba9c0965c9471b2a6121022c5fc486e8`.
+For the 2,049 projected files, hash the compact JSON map from relative paths to
+lowercase SHA-256 in core, A, B, C order (Git tree order within each, inserting
+each historical helper immediately before its importing file). Require
+`a5817fc8b6cd59ac8f3f88ea20e2f6bbb7c42173e4a4ef16029a1b6a1b850986`.
+Reject the superseded projection
+`e88f5b04e357c96eb3db6deb3b1ed850753455b5ec84265296d620b8b72d75b9`.
+Add synthetic rejection tests for base drift, wrong replacement, extra substitution
+and stale build evidence. Verify the actual source file in the common build before
+running any factory. Keep all three Linux pressure and cancellation controls.
+
 Use separate dependency restores for the core and plugin locks with lifecycle scripts off.
 Verify selected dependency, peer and Linux optional edges from A/B and C before reusing C
 vendor modules. Resolve only the named internal substitutions in the temporary build.
@@ -92,7 +106,7 @@ and summed wait *deltas* before and after start 33. Require an increase of exact
 start, positive incremental queued wait, unchanged immediate counts and no other starts.
 For cancellation while waiting, distinguish forwarding from actual queue entry using a
 request-specific transport observation before abort. An unwitnessed queue is inconclusive.
-Release all peers and observe through drain. A cancelled waiter must never reach upstream,
+Release all peers and observe through full pool drain. Check outgoing headers independently. A cancelled waiter must never reach upstream,
 start or succeed. For started calls require explicit barriers, cancellation kind, no second
 attempt and both consumer settlement and socket close before net teardown. Include cases
 with a positive baseline wait but zero incremental wait, confused org attribution,
