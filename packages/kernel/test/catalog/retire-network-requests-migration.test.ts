@@ -19,8 +19,15 @@ import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
 import { PlatformOperations } from "../../src/platform/registry.js";
 import { accountsFor } from "../helpers/identity.js";
 import { PW, type Req, runConfig, session, startKernel, type TestKernel } from "../helpers/runs.js";
+import { conversions } from "../migrations/fixtures/device-public-network.js";
 import { inTestOperationScope } from "../platform/operation-scope.js";
 
+// The v3 publication without configured profiles converts to the ordinary startup config.
+const { v3, baseline } = conversions[1];
+const convertedSettings = [
+  { id: "one", settings: { deviceNetwork: { hosts: [] } } },
+  { id: "two", settings: {} },
+];
 const file = "0284_retire_network_requests.sql";
 const dir = mkdtempSync(join(tmpdir(), "cap-host-requests-"));
 let pg: TestContainer;
@@ -38,6 +45,10 @@ const model = randomUUID();
 const other = randomUUID();
 
 const query = async (text: string) => (await sql.raw(text).execute(db)).rows;
+const publication = () =>
+  query("select id, projection, fingerprint from capybara.permission_config_publication");
+const stage = () =>
+  query("select id, previous_hash, baseline, baseline_hash from capybara.permission_config_stage");
 const requests = () => query("select * from capybara.catalog_requests order by id");
 const evidence = async () => ({
   requests: await query(
@@ -59,6 +70,8 @@ beforeAll(async () => {
     if (f.endsWith(".sql") && f < file) copyFileSync(join(KERNEL_MIGRATIONS_DIR, f), join(dir, f));
   }
   await migrateFixture();
+  await sql`insert into capybara.permission_config_publication (id, projection, fingerprint)
+    values ('platform', ${v3.bytes}::jsonb, ${v3.hash})`.execute(db);
   const accounts = accountsFor(kernelDb(db));
   admin = (await accounts.createLocal({ login: "boss", password: PW, displayName: "Boss" })).id;
   member = (await accounts.createLocal({ login: "mia", password: PW, displayName: "Mia" })).id;
@@ -160,6 +173,10 @@ async function migrateAsOwner(url: string) {
 
 async function upgrade() {
   const before = await evidence();
+  expect(before.settings).toEqual([
+    { id: "one", settings: { deviceNetwork: { extraHosts: ["approved.example"] } } },
+    { id: "two", settings: {} },
+  ]);
   const original = await requests();
   const constraints = await checks();
   const history = await journal();
@@ -175,6 +192,10 @@ async function upgrade() {
     db.transaction().execute(async (trx) => {
       await sql`set local search_path to capybara, public`.execute(trx);
       await sql.raw(body).execute(trx);
+      // Observe 0284 alone before rollback. Only the later 0286 may replace approved hosts.
+      expect(
+        (await sql`select id, settings from capybara.orgs order by id`.execute(trx)).rows,
+      ).toEqual(abort ? before.settings : convertedSettings);
       if (abort) throw new Error("abort after checks");
     });
   await expect(replay(true)).rejects.toThrow("abort after checks");
@@ -187,8 +208,25 @@ async function upgrade() {
     (await sql`select name from capybara._migrations where name = ${file}`.execute(db)).rows,
   ).toEqual([]);
   await migrateAsOwner(pg.url);
+  const converted = { ...before, settings: convertedSettings };
   expect(await requests()).toEqual(before.requests);
-  expect(await evidence()).toEqual(before);
+  expect(await evidence()).toEqual(converted);
+  expect(
+    await query("select value from capybara.deployment_settings where key = 'devicesNetwork'"),
+  ).toEqual([{ value: { mode: "allowlist", hosts: [] } }]);
+  // SQL stages v4 while the verified v3 publication remains active until startup.
+  expect(await publication()).toEqual([
+    { id: "platform", projection: JSON.parse(v3.bytes), fingerprint: v3.hash },
+  ]);
+  const staged = [
+    {
+      id: "platform",
+      previous_hash: v3.hash,
+      baseline: JSON.parse(baseline.bytes),
+      baseline_hash: baseline.hash,
+    },
+  ];
+  expect(await stage()).toEqual(staged);
   const upgraded = await checks();
   expect(upgraded).toEqual(
     ["catalog_requests_kind_check", "catalog_requests_target_check"].map((conname) => ({
@@ -199,7 +237,8 @@ async function upgrade() {
   );
   await replay(false);
   expect(await requests()).toEqual(before.requests);
-  expect(await evidence()).toEqual(before);
+  expect(await evidence()).toEqual(converted);
+  expect(await stage()).toEqual(staged);
   expect(await checks()).toEqual(upgraded);
 }
 
@@ -229,6 +268,11 @@ describe("the upgraded request catalog", () => {
   beforeAll(async () => {
     await upgrade();
     kernel = await startKernel(runConfig({ pg: pg.url, redis: redis.url }, { roles: ["api"] }));
+    expect(await stage()).toEqual([]);
+    expect(await publication()).toEqual([
+      { id: "platform", projection: JSON.parse(baseline.bytes), fingerprint: baseline.hash },
+    ]);
+    expect((await evidence()).settings).toEqual(convertedSettings);
     boss = await session(kernel, "boss");
     mia = await session(kernel, "mia");
   });
