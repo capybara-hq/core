@@ -1,3 +1,6 @@
+import { createHook } from "node:async_hooks";
+import dns from "node:dns";
+import dnsPromises from "node:dns/promises";
 import { once } from "node:events";
 import { chmod, mkdir, mkdtemp, readFile, realpath, rm, symlink } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
@@ -5,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ExtensionHost, ExtensionRegistry, KernelConfigSchema } from "@capybara-hq/kernel";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import { guardReference, pullStreamError, resolveRuntimeImage } from "../src/isolation/engine.js";
 import {
   admissionPoints,
@@ -21,6 +24,7 @@ import {
   stateDirectoryProblem,
   ungrantedRealms,
 } from "../src/isolation/index.js";
+import * as preparation from "../src/isolation/kernel.js";
 
 // Unit tests of `@capybara-hq/testing/isolation`'s pure parts: the seams and the kernel config it
 // builds, the guard state directory layout, the runtime image resolution against a fake Engine, the
@@ -512,6 +516,64 @@ describe("supplied required store input", () => {
   it.each(["fake-object-store", "isolation-object-store"])("reserves %s", async (name) => {
     const input = { ...isolated, requiredStoreArchive: { ...archive, name } };
     await expect(startIsolatedDualReplica(input)).rejects.toThrow(/reserved/i);
+  });
+
+  describe("service configuration ownership", () => {
+    // Stop at the private preparation boundary, before any service or client exists.
+    // Count native resolver work independently of the two intercepted lookup APIs.
+    async function withoutResolution(run: () => Promise<void>) {
+      let nativeRequests = 0;
+      const hook = createHook({
+        init(_, type) {
+          if (["GETADDRINFOREQWRAP", "GETNAMEINFOREQWRAP", "QUERYWRAP"].includes(type)) {
+            nativeRequests++;
+          }
+        },
+      });
+      const refuse = (): never => {
+        throw new Error("Unexpected name resolution during supplied input validation");
+      };
+      const lookup = vi.spyOn(dns, "lookup").mockImplementation(refuse);
+      const asyncLookup = vi.spyOn(dnsPromises, "lookup").mockImplementation(refuse);
+      hook.enable();
+      try {
+        await run();
+      } finally {
+        hook.disable();
+        const attempts = lookup.mock.calls.length + asyncLookup.mock.calls.length;
+        lookup.mockRestore();
+        asyncLookup.mockRestore();
+        console.info("Supplied input DNS counters", { attempts, nativeRequests });
+        expect({ attempts, nativeRequests }).toEqual({ attempts: 0, nativeRequests: 0 });
+      }
+    }
+
+    it.each(["db", "redis"])("rejects config.%s before service allocation", async (key) => {
+      await withoutResolution(async () => {
+        const config = { [key]: { synthetic: true } };
+        await expect(startIsolatedDualReplica({ ...isolated, config })).rejects.toThrow(
+          `config.${key}`,
+        );
+      });
+    });
+
+    it("ignores database and Redis overrides added after entry", async () => {
+      await withoutResolution(async () => {
+        const boundary = new Error("stopped before allocation");
+        const prepare = vi.spyOn(preparation, "prepareIsolatedKernel").mockRejectedValue(boundary);
+        try {
+          const config = {};
+          const postgres = { adminUrl: "synthetic", socket: "synthetic" };
+          const pending = startIsolatedDualReplica({ ...isolated, config, postgres });
+          Object.assign(config, { db: { synthetic: true }, redis: { synthetic: true } });
+          await expect(pending).rejects.toBe(boundary);
+          expect(prepare).toHaveBeenCalledOnce();
+          expect(prepare.mock.calls[0]?.[0].config).toEqual({});
+        } finally {
+          prepare.mockRestore();
+        }
+      });
+    });
   });
 
   it("refuses caller admission and deployment overrides for the supplied name", async () => {

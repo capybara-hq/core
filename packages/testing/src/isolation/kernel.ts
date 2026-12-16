@@ -423,11 +423,11 @@ type SuppliedStore = Readonly<
 const archiveLimit = 64 * 1024 * 1024;
 
 /** Read a single open file, allowing one extra byte to detect growth after stat. */
-async function readStoreSnapshot(pin: SuppliedStore, maxBytes: number) {
-  const file = await open(pin.file, "r");
+async function readSnapshot(path: string, maxBytes: number) {
+  const file = await open(path, "r");
   try {
     const { size } = await file.stat();
-    if (size > maxBytes) throw new Error(`Required store exceeds ${maxBytes} bytes`);
+    if (size > maxBytes) throw new Error(`Archive exceeds ${maxBytes} bytes`);
     const buffer = Buffer.alloc(size + 1);
     let length = 0;
     while (length <= size) {
@@ -435,22 +435,26 @@ async function readStoreSnapshot(pin: SuppliedStore, maxBytes: number) {
       if (!bytesRead) break;
       length += bytesRead;
     }
-    if (length !== size) throw new Error("Required store changed during read");
-    const bytes = buffer.subarray(0, length);
-    const integrity = `sha512-${createHash("sha512").update(bytes).digest("base64")}`;
-    if (integrity !== pin.integrity) throw new Error("Required store integrity mismatch");
-    const pkg = await readExtensionPackage(bytes, { maxBytes, hostSdkVersion: SDK_VERSION });
-    if (pkg.packageJson.name !== pin.packageName)
-      throw new Error("Required store packageName mismatch");
-    if (pkg.section.name !== pin.name) throw new Error("Required store extension name mismatch");
-    if (pkg.section.version !== pin.version) throw new Error("Required store version mismatch");
-    if (!extensionPointRefs(pkg.section.manifest.provides).includes("object-store@1")) {
-      throw new Error("Required store must provide object-store@1");
-    }
-    return { bytes, version: pin.version, sha256: pkg.sha256, integrity };
+    if (length !== size) throw new Error("Archive changed during read");
+    return buffer.subarray(0, length);
   } finally {
     await file.close();
   }
+}
+
+async function readStoreSnapshot(pin: SuppliedStore, maxBytes: number) {
+  const bytes = await readSnapshot(pin.file, maxBytes);
+  const integrity = `sha512-${createHash("sha512").update(bytes).digest("base64")}`;
+  if (integrity !== pin.integrity) throw new Error("Required store integrity mismatch");
+  const pkg = await readExtensionPackage(bytes, { maxBytes, hostSdkVersion: SDK_VERSION });
+  if (pkg.packageJson.name !== pin.packageName)
+    throw new Error("Required store packageName mismatch");
+  if (pkg.section.name !== pin.name) throw new Error("Required store extension name mismatch");
+  if (pkg.section.version !== pin.version) throw new Error("Required store version mismatch");
+  if (!extensionPointRefs(pkg.section.manifest.provides).includes("object-store@1")) {
+    throw new Error("Required store must provide object-store@1");
+  }
+  return { bytes, version: pin.version, sha256: pkg.sha256, integrity };
 }
 
 async function generatedStore(
@@ -602,6 +606,20 @@ async function approveStoragePin(
   }
 }
 
+/** Grants, config and revision reporting must use the exact declared bytes checked here. */
+async function stageDeclarations(paths: readonly string[], cleanups: (() => Promise<unknown>)[]) {
+  const dir = await mkdtemp(join(tmpdir(), "capybara-isolated-declared-"));
+  cleanups.push(() => rm(dir, { recursive: true, force: true }));
+  const staged: string[] = [];
+  // Finish each write before starting the next so cleanup never races a pending write.
+  for (const path of paths) {
+    const target = join(dir, `${staged.length}.tgz`);
+    await writeFile(target, await readSnapshot(path, archiveLimit));
+    staged.push(target);
+  }
+  return staged;
+}
+
 /** The plugin name in a packed archive's manifest. */
 async function declaredPlugin(file: string) {
   const pkg = await readExtensionPackage(new Uint8Array(await readFile(file)), {
@@ -664,7 +682,10 @@ export async function prepareIsolatedKernel(
   supplied?: SuppliedStore,
 ): Promise<PreparedIsolatedKernel> {
   assertArchivePaths(input.extensions);
-  const declared = await Promise.all(input.extensions.map(declaredPlugin));
+  const extensions = supplied
+    ? await stageDeclarations(input.extensions, cleanups)
+    : input.extensions;
+  const declared = await Promise.all(extensions.map(declaredPlugin));
   const plugins = declared.map((section) => section.name);
   if (supplied) {
     const names = new Set([supplied.name]);
@@ -719,7 +740,7 @@ export async function prepareIsolatedKernel(
     redisUrl,
     db,
     isolation: { ...input.stack.isolation, postgresSocket: postgres.socket },
-    extensions: input.extensions,
+    extensions,
     cacheDir,
     ...(overrides !== undefined && { overrides }),
   };
@@ -730,12 +751,7 @@ export async function prepareIsolatedKernel(
   const logger = createLogger(input.log?.level ?? "error", {
     write: input.log?.write ?? (() => {}),
   });
-  const ungranted = await grantIsolatedRevisions(
-    config,
-    input.extensions,
-    input.admission ?? {},
-    logger,
-  );
+  const ungranted = await grantIsolatedRevisions(config, extensions, input.admission ?? {}, logger);
   if (storage !== undefined) await approveStoragePin(config, storage, seams, logger);
   return {
     plugins,

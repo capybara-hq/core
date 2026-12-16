@@ -11,8 +11,9 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 import * as kernel from "@capybara-hq/kernel";
 import { bootstrapFileName } from "@capybara-hq/plugin-sdk";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -323,6 +324,89 @@ describe("supplied required store preparation", () => {
       if (batch.complete) expect(batch.entries[0]?.display?.execution.realms.server).toBeDefined();
       expect(approve).not.toHaveBeenCalled();
       expect(replicas.startReplica).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["append a provider", "change admission and config", "replace declared bytes"])(
+    "uses the original declared inputs through ordinary grants when callers %s",
+    async (change) => {
+      const declared = join(work, "declared.tgz");
+      await writeFile(declared, consumer.bytes);
+      const extensions = [declared];
+      const admission = { "fake-storage-user": { browserFullAccess: true as const } };
+      const extensionConfig = { "fake-storage-user": { marker: "initial" } };
+      const config = { extensionConfig };
+      const prepared = vi.spyOn(preparation, "prepareIsolatedKernel");
+      const record = vi.spyOn(kernel.ExtensionRevisionGrants.prototype, "record");
+      const display = vi.spyOn(kernel, "bootstrapRevisionDisplay");
+      const approve = vi.spyOn(service, "approve");
+      const open = vi.spyOn(kernel, "openExtensionCli");
+      const sha512 = createHash("sha512").update(consumer.bytes).digest("hex");
+
+      if (change === "replace declared bytes") {
+        // Redis allocation follows the declaration checks and precedes ordinary grants.
+        const allocate = containers.startTestRedis;
+        vi.spyOn(containers, "startTestRedis").mockImplementationOnce(async (...args) => {
+          await writeFile(declared, original);
+          return allocate(...args);
+        });
+      }
+
+      const pending = start({ ...input, extensions, admission, config });
+      if (change === "append a provider") extensions.push(input.requiredStoreArchive.file);
+      if (change === "change admission and config") {
+        Object.assign(admission, { [identity.name]: { objectStoreFixture: true } });
+        Object.assign(admission["fake-storage-user"], { browserFullAccess: false });
+        Object.assign(extensionConfig, { [identity.name]: { endpoint: "changed" } });
+        extensionConfig["fake-storage-user"].marker = "changed";
+      }
+
+      // Reaching the guard alone says nothing about which revisions received grants.
+      await expect(pending).rejects.toThrow(/supplied required store.*launch/i);
+      expect(replicas.startReplica).not.toHaveBeenCalled();
+      const result = await firstResult(prepared);
+      const [staged] = result.config.extensions;
+      expect(result.refusal).toBe("");
+      expect(display.mock.calls.map(([revision]) => [revision.name, revision.sha512])).toEqual([
+        ["fake-storage-user", sha512],
+      ]);
+      expect(approve).toHaveBeenCalledOnce();
+      expect(record.mock.calls.map(([grant]) => grant.revision)).toEqual([
+        { plugin: "fake-storage-user", version: "0.1.0", sha512 },
+        {
+          plugin: identity.name,
+          version: identity.version,
+          sha512: createHash("sha512").update(original).digest("hex"),
+        },
+      ]);
+      expect(result.config.extensions).toEqual([staged]);
+      expect(result.configInput.extensions).toEqual([staged]);
+      expect(result.config.extensionConfig["fake-storage-user"]).toEqual({ marker: "initial" });
+      const deployment = result.config.extensionConfig[identity.name] as { endpoint?: string };
+      expect(deployment?.endpoint === input.storage.s3.endpoint).toBe(true);
+      expect(result.seams?.admission).toEqual({
+        "fake-storage-user": { browserFullAccess: true },
+        [identity.name]: { objectStoreFixture: true },
+      });
+      const calls = open.mock.calls.filter(([effective]) => effective.extensions.length > 0);
+      expect(calls).toHaveLength(2);
+      for (const [effective] of calls) {
+        expect(effective.extensions).toEqual([staged]);
+        expect(isDeepStrictEqual(effective.db, result.db)).toBe(true);
+        expect(effective.db.rls).toBe("enforce");
+        expect(effective.redis.url === result.redisUrl).toBe(true);
+      }
+      expect(calls[0]?.[2]?.[kernel.KERNEL_ISOLATION_TEST_SEAMS]?.admission).toEqual({
+        "fake-storage-user": { browserFullAccess: true },
+      });
+
+      // The launcher owns its staged file only. Caller files must survive guard cleanup.
+      if (!staged) throw new Error("missing staged declaration");
+      expect(staged).not.toBe(declared);
+      await expect(readdir(dirname(staged))).rejects.toMatchObject({ code: "ENOENT" });
+      expect(await readFile(declared)).toEqual(
+        change === "replace declared bytes" ? original : Buffer.from(consumer.bytes),
+      );
     },
   );
 

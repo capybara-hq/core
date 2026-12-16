@@ -48,6 +48,11 @@ function snapshotRequiredStore(archive: RequiredStoreArchive, input: IsolatedTes
   if (name === "fake-object-store" || name === "isolation-object-store") {
     throw new Error(`Reserved required store name: ${name}`);
   }
+  for (const key of ["db", "redis"]) {
+    if (Object.hasOwn(input.config ?? {}, key)) {
+      throw new Error(`Supplied required storage does not accept config.${key}`);
+    }
+  }
   if (Object.hasOwn(input.admission ?? {}, name)) {
     throw new Error(`Conflicting admission for ${name}`);
   }
@@ -210,6 +215,12 @@ export async function startIsolatedDualReplica(
   options: IsolatedDualReplicaInput,
 ): Promise<IsolatedDualReplica> {
   const { requiredStoreArchive, ...input } = options;
+  if (requiredStoreArchive !== undefined) {
+    // Check and use the same paths and nested maps even if the caller changes them after entry.
+    input.extensions = [...input.extensions];
+    if (input.admission) input.admission = structuredClone(input.admission);
+    if (input.config) input.config = structuredClone(input.config);
+  }
   assertArchivePaths(input.extensions);
   if (input.storage === true || (input.storage && !input.storage.isolated)) {
     throw new Error("dual replicas only support isolated bootstrap storage");
@@ -238,6 +249,7 @@ export async function startIsolatedDualReplica(
   };
   try {
     const prepared = await prepareIsolatedKernel(input, postgres, cleanups, supplied);
+    // Task 1 permits offline approval only. Throw inside cleanup before either child is created.
     if (supplied) {
       throw new Error(
         "Supplied required store cannot launch until replica identity checks are installed",
@@ -248,7 +260,7 @@ export async function startIsolatedDualReplica(
       const { name, version, sha512 } = prepared.installedRevision;
       revisions[name] = { version, sha512 };
     }
-    for (const file of input.extensions) {
+    for (const file of prepared.config.extensions) {
       const { name, version, sha512 } = await revisionOf(file);
       revisions[name] = { version, sha512 };
     }
