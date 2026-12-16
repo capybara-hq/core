@@ -4,7 +4,6 @@ import { ToolError } from "@capybara-hq/plugin-sdk";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentsService } from "../../src/agents/agents.service.js";
 import { OrgAgentTemplates } from "../../src/agents/org-templates.js";
-import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { OrgSettingsService } from "../../src/orgs/settings.service.js";
 import type { ActorFacts } from "../../src/platform/actor.js";
@@ -13,7 +12,6 @@ import { nextStepFor, toToolError } from "../../src/platform/errors.js";
 import type { OperationContext } from "../../src/platform/operation.js";
 import { PlatformOperationsProvider } from "../../src/platform/ops/platform.ops.js";
 import { PlatformOperations } from "../../src/platform/registry.js";
-import { effectiveDevicePolicy, readDeploymentDevicePolicy } from "../../src/sandbox/modes.js";
 import { SkillsService } from "../../src/skills/skills.service.js";
 import { type OrgEnv, resetOrgCatalog, setDeployment, startOrgEnv } from "../catalog/org-env.js";
 import { builtinsOff } from "../helpers/disabled-tools.js";
@@ -844,74 +842,44 @@ describe("platform", () => {
     expect(op("platform.me").description).not.toMatch(/pinned/i);
   });
 
-  it("platform.me reports a new device's mode and network as effectiveDevicePolicy does", async () => {
-    // the agent has a sandbox tool (this deployment has no sandbox provider, so the tool keys are
-    // stubbed); the mode and network then come from the one derivation (hardening spec K2)
+  it("platform.me reports the effective ownerless network only when sandbox tools are available", async () => {
     const provider = env.k.app.get(PlatformOperationsProvider);
     const keys = vi
       .spyOn(provider as unknown as { toolKeys: () => Promise<unknown> }, "toolKeys")
       .mockResolvedValue({ keys: ["Bash"], unavailable: [] });
     const settings = env.k.app.get(OrgSettingsService);
-    const config = env.k.app.get(KernelConfigService);
     const id = await agentOf(env.memId, "private");
     const c = await inConversation(ctxOf(env.memId, id));
-    const OPEN = { default: "open" as const };
-    const LIST = { ceiling: "allowlist" as const, base: "none" as const, extraHosts: ["pypi.org"] };
-    const cases: {
-      platform: "allowed" | "off";
-      org: "off" | null;
-      net: typeof OPEN | typeof LIST;
-      want: [string, string];
-    }[] = [
-      { platform: "allowed", org: null, net: OPEN, want: ["auto", "open-public"] },
-      {
-        platform: "allowed",
-        org: null,
-        net: LIST,
-        want: ["auto", "open-public"],
-      },
-      { platform: "allowed", org: "off", net: OPEN, want: ["sandbox", "open-public"] },
-      {
-        platform: "allowed",
-        org: "off",
-        net: LIST,
-        want: ["sandbox", "allowlist"],
-      },
-      { platform: "off", org: null, net: OPEN, want: ["sandbox", "open-public"] },
-      {
-        platform: "off",
-        org: null,
-        net: LIST,
-        want: ["sandbox", "allowlist"],
-      },
-    ];
+    const check = async (network: "open-public" | "allowlist") => {
+      const out = (await run("platform.me", {}, c)) as { sandbox: unknown };
+      expect(out.sandbox).toEqual({ enabled: true, mode: "sandbox", network });
+    };
+    const restrict = (hosts: string[] | null) =>
+      withOrgScope(env.orgId, () =>
+        settings.update(
+          env.orgId,
+          { deviceNetwork: hosts === null ? null : { hosts } },
+          env.rootId,
+        ),
+      );
     try {
-      for (const k of cases) {
-        await setDeployment(env, { devicesOutsideSandbox: { permission: k.platform } });
-        await withOrgScope(env.orgId, () =>
-          settings.update(env.orgId, { outsideSandbox: k.org, deviceNetwork: k.net }, env.rootId),
-        );
-        const out = (await run("platform.me", {}, c)) as {
-          sandbox: { enabled: boolean; mode: string; network: string };
-        };
-        const policy = effectiveDevicePolicy(
-          await readDeploymentDevicePolicy(env.db, config),
-          await withOrgScope(env.orgId, () => settings.get(env.orgId)),
-          null,
-        );
-        const label = JSON.stringify(k);
-        expect(out.sandbox, label).toEqual({
-          enabled: true,
-          mode: policy.mode,
-          network: policy.network.kind,
-        });
-        expect([out.sandbox.mode, out.sandbox.network], label).toEqual(k.want);
-      }
+      await check("allowlist");
+      await setDeployment(env, { devicesNetwork: { mode: "open", hosts: ["*.example.org"] } });
+      await check("open-public");
+      await restrict([]);
+      await check("allowlist");
+      await restrict(["a.example.org"]);
+      await check("allowlist");
+      await restrict(null);
+      await check("open-public");
+      await setDeployment(env, { devicesNetwork: { mode: "allowlist" } });
+      await check("allowlist");
+      keys.mockResolvedValue({ keys: [], unavailable: [] });
+      expect(await run("platform.me", {}, c)).toMatchObject({ sandbox: { enabled: false } });
     } finally {
       keys.mockRestore();
-      await withOrgScope(env.orgId, () =>
-        settings.update(env.orgId, { outsideSandbox: null, deviceNetwork: null }, env.rootId),
-      );
+      await restrict(null);
+      await setDeployment(env, { devicesNetwork: { mode: "allowlist", hosts: [] } });
     }
   });
 
