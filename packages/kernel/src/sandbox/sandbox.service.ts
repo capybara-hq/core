@@ -1731,11 +1731,18 @@ export class SandboxService {
       const before = await this.readRow(use);
       if (!this.usable(before, probe, null) && !uncertainResume(before, probe))
         return "not_running";
-      if (
-        !uncertainResume(before, probe) &&
-        !needsApply(probe, before, await this.deviceLimits(use))
-      )
-        return "unchanged";
+      if (!uncertainResume(before, probe)) {
+        // The retained instance can outlive its device. Match the live check under the lease
+        // if the policy read sees deletion first. Maintenance never runs this preflight.
+        let target: DeviceLimits;
+        try {
+          target = await this.deviceLimits(use);
+        } catch (error) {
+          if (error instanceof ApiError && error.code === "device.not_found") return "not_running";
+          throw error;
+        }
+        if (!needsApply(probe, before, target)) return "unchanged";
+      }
     }
     const lease = await this.leases.acquireExclusive(
       env,

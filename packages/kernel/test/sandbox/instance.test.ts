@@ -348,3 +348,33 @@ describe("retained file replacement after a suspended provider reports gone", ()
     },
   );
 });
+
+import { deviceUnavailable } from "../../src/devices/access.js";
+import { deviceNotFound } from "../../src/devices/errors.js";
+
+it("stops an unstamped preflight on deletion without hiding provider or storage failures", async () => {
+  const deviceLimits = vi.fn().mockRejectedValueOnce(deviceNotFound());
+  const acquireExclusive = vi.fn();
+  const service: SandboxService = Object.assign(Object.create(SandboxService.prototype), {
+    require: async () => ({ plugin: "fake", impl: { declarations: { owner: false } } }),
+    readRow: async () => ({
+      status: "running",
+      provider: "fake",
+      handle: { id: "instance" },
+      instance_limits: null,
+    }),
+    deviceLimits,
+    leases: { acquireExclusive },
+  });
+  const apply = () =>
+    service.applyLimitsIfRunning(
+      { deviceId: "device", orgId: "org" },
+      new AbortController().signal,
+    );
+  await expect(apply()).resolves.toBe("not_running");
+  for (const error of [deviceUnavailable("fake"), Error("storage failed")]) {
+    deviceLimits.mockRejectedValueOnce(error);
+    await expect(apply()).rejects.toBe(error);
+  }
+  expect(acquireExclusive).not.toHaveBeenCalled();
+});
