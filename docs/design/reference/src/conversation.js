@@ -771,7 +771,7 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
    * icon button and the settings chip with the device at its end), the pill (+, the text, the
    * context meter, send), then the quick actions and the agents chip on one row under it.
    */
-  function compactComposer() {
+  function compactComposer(tasks = 0) {
     const E = F.DEVICE_FIXTURE;
     const M = F.MODE_MENU_FIXTURE;
     const P = F.PERMISSION_FIXTURE.items.find((i) => i.id === M.selected);
@@ -784,7 +784,7 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
     const meter = `<span class="r-context-meter" role="meter" data-part="composer-context-meter" aria-valuemin="0" aria-valuemax="100" aria-valuenow="43" aria-label="上下文已用 43%" title="上下文已用 43%"><svg viewBox="0 0 24 24" aria-hidden="true"><circle class="r-ring-track" cx="12" cy="12" r="7"/><circle class="r-ring-arc" cx="12" cy="12" r="7" pathLength="100" stroke-dasharray="43 57" transform="rotate(-90 12 12)"/></svg></span>`;
     const send = `<button class="r-icon-btn r-send r-pill-send" aria-label="${esc(K.send)}" disabled>${icon("arrow-up", 16)}</button>`;
     const quick = `<button class="r-icon-btn r-touch-icon" data-part="quick-actions" aria-label="${esc(QUICK_LABEL)}">${icon("zap", 16)}</button>`;
-    const chip = agentsChip({ count: A.count, running: A.running, waiting: A.waiting, narrow: true });
+    const chip = agentsChip({ count: A.count, running: A.running, waiting: A.waiting, tasks, narrow: true });
     return `<div class="r-cpose"><div class="r-cpose-row" data-end>${mode}${optionsChip([model, effort, device])}</div><div class="r-cpill" data-part="composer-box" data-meter><button class="r-icon-btn r-touch-icon r-muted" aria-label="${esc(K.attach)}">${icon("plus", 16)}</button><label class="r-sr" for="msg">消息</label>${textarea}${meter}${send}</div><div class="r-cpose-under">${quick}${chip}</div></div>`;
   }
 
@@ -1670,6 +1670,7 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
     "mode-menu": (o) => col(modeMenu(o)),
     "quick-actions": (o) => col(quickMenu({ open: o.state === "menu", state: o.state === "hover" ? "hover" : undefined })),
     "agents-chip": (o) => {
+      if (o.state === "compact-mixed") return col(compactComposer(2));
       const A = F.AGENTS_CHIP_FIXTURE;
       const active = { running: [A.running, A.waiting], waiting: [0, A.waiting], narrow: [A.running, A.waiting] }[o.state] ?? [0, 0];
       // narrow: the fullest control row (with the quick actions) in a 390 window

@@ -3159,7 +3159,7 @@ level or agent, `view`) it moves to the new head's back button, else its title.
   the name, the model and the action ellipsize, the time and the tokens stay whole.
 
 `AgentDetail({ node, agentType, inBackground?, spawnedBy, latestText, task, background, toolCalls,
-onBack, onClose, onOpenParent, onOpenTranscript, onStop?, stopping?, now? })` is level 2, one agent's summary, live at
+onBack, onClose, onOpenParent, onOpenTranscript, onOpenTask?, onStop?, stopping?, now? })` is level 2, one agent's summary, live at
 the granularity of tool summaries. The dialog is 600 high (at most the window less 32), so it does
 not jump while the agent works; head, body and footer pad themselves (compact, as level 1):
 
@@ -3185,6 +3185,7 @@ not jump while the agent works; head, body and footer pad themselves (compact, a
   pulses), the tool name (500, at least 44 wide), its display summary (`muted`; the running one
   `ink`) with an ellipsis, and at the end in `faint` a range ("第 1–180 行") or the running call's
   clock. The section content starts under its title, `space.1` above the next section.
+- Selecting a task opens its detail and focuses the destination sheet when present. Dismissing the map returns focus to its opener and preserves the underlying Back destination.
 - **Footer** (padding `space.2` `space.4`, 1px `line-soft` above): "打开完整记录" / "Open transcript"
   and, while the agent runs (`onStop` given), "停止" / "Stop" (`danger`; stops its descendants too).
   The buttons share the row; a finished agent's "Open transcript" fills it.
@@ -3208,11 +3209,13 @@ transcript with neither (a finished agent whose context use is unknown) has no s
 dialog is 640 high.
 
 <!-- states: agent-map -->
-States: `tree`, `empty`, `tasks`, `loading`, `failed`, `detail`, `finished`, `stopping`, `transcript`
+States: `tree`, `agents`, `child-task`, `empty`, `tasks`, `loading`, `failed`, `detail`, `finished`, `stopping`, `transcript`
 
 <!-- size-table: agent-map -->
 | Part | State | Property | Value |
 |---|---|---|---|
+| agent-map-dialog | agents | width | 754 |
+| agent-map-dialog | child-task | width | 754 |
 | agent-map-dialog | empty | width | 754 |
 | agent-map-dialog | tasks | width | 754 |
 | agent-map-dialog | tree | width | 754 |
@@ -3317,11 +3320,12 @@ non-owner views. See §6.16.28 for the dialog.
   chip when it closes. The sub-agent group's "智能体图" / "Agent map" link (§6.16.15) stays.
 
 <!-- states: agents-chip -->
-States: `default`, `running`, `waiting`, `hover`, `narrow`, `empty`, `tasks`, `mixed`
+States: `default`, `running`, `waiting`, `hover`, `narrow`, `compact-mixed`, `empty`, `tasks`, `mixed`
 
 <!-- size-table: agents-chip -->
 | Part | State | Property | Value |
 |---|---|---|---|
+| agents-chip | compact-mixed | height | control.default |
 | agents-chip | empty | height | control.default |
 | agents-chip | tasks | height | control.default |
 | agents-chip | mixed | height | control.default |
