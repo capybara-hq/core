@@ -1,0 +1,95 @@
+# Pre-release device reset for the /9 to /10 upgrade
+
+## Decision and limits
+
+For this upgrade the maintainer accepts losing old machine registrations, credentials,
+remembered device permissions (including private hosts) and auto selections. Preserve
+logical devices, local journals and workspaces, files, accounts, conversations, projects,
+unrelated queued work, audit history and every stop obligation. No compatibility layer,
+direct data edits, forced retirement or device deletion.
+
+This proposal changes [D1 T11](../plans/2026-12-15-device-grants-without-duration.md#task-11-rehearse-drain-before-publishing)
+and the [retained-enrollment rule](../../deploy/device-grants-cutover.md#production-path--retain-the-enrollment).
+Retain the original registration through verified shutdown. Where directories remain,
+revoke that registration on /9 before checkpoint B. Skip revocation on clean devices.
+Use the resulting inventory as the baseline through E. This replaces the retained
+nonzero rehearsal and [post-migration directory withdrawal](2026-12-15-device-directory-cutover-design.md)
+for this route. Only zero residual authority may enter migration. No withdrawal CLI,
+cleanup permits or dedicated cleanup controller are needed. Preserve the historical
+two-directory control separately. Normal logout and stop evidence rules still apply.
+
+## Supported sequence
+
+1. **Inventory and close admission.** At A record all orgs including empty ones,
+   logical device and machine IDs, journal checksums, decisions, work and debts.
+   Block new starts, approvals, auto grants, replacement logins and automation.
+   Keep /9 control, maintenance and outbox delivery available. Use the rc.218
+   [owner withdrawal flow](../../deploy/device-grants-cutover.md#quiesce-and-withdraw-on-9)
+   to reset auto and revoke all delegations, including elapsed and automation grants.
+2. **Drain on the original machine.** Require committed exact command stops or verified
+   exits against the original operation and tag, and tree receipts matching service,
+   placement and tree. Withdraw host-services consent separately. Require the original
+   service, machine and placement receipt, stopped placement and cleared host row.
+   Check detached placements independently. Delivery, a kill signal or a missing row
+   cannot prove exit. Never replay uncertain work.
+3. **Clear private hosts while connected.** As owner under `/api/v1/orgs/:orgId`,
+   use `GET devices/:id/private-hosts` and `DELETE devices/:id/private-hosts/:hostId`
+   for each live permission. Reconcile against all stored rows, including earlier
+   revocations. Require zero live permissions and a populated `kill_acked_at` for every
+   revoked row before stopping the client or revoking registration. The rc.218 retry
+   sweep needs a recently seen active machine (`sandbox/private-host-kills.ts:125–145`).
+   Revocation of a still-live permission resets its acknowledgement
+   (`dial-in/enrollment-permissions.ts:41–83`).
+4. **Reset only after proof.** Require zero active work, unresolved stops, legacy
+   fences and detached or enrollment debt. Stop the old client and prevent restart
+   without clearing local state. For each remaining directory require the same active
+   personal enrollment, owner, org and device. The owner or authorized org admin uses
+   a session to `POST devices/:id/machines/:machineId/revoke` once per affected machine.
+   This revokes unrevoked directories regardless of expiry. A stale target can return
+   204 without changing anything (`devices/devices.service.ts:1192–1228`). Missing or
+   changed registration blocks reset. Never substitute local logout or a new registration.
+5. **Verify B, then isolate.** Verify each intended machine revocation, logged-out
+   state and unchanged unrelated registrations. Before freezing workers require zero
+   missing `kill_acked_at` values again, all resulting stop jobs settled, no host rows,
+   no active placements and zero detached or other outstanding debt. Require zero
+   unrevoked grants and directories per org across past, future and NULL expiry buckets.
+   Require no remaining directory dependencies. Reconcile queues and outbox by kind and ID.
+   Fence producers, old replicas, existing sessions, reconnects and restarts. At C repeat
+   the checks and verify a coordinated post-revocation backup and isolated restore before
+   any /10 write.
+6. **Migrate and verify.** Use rc.220 as the provider pin baseline only. Verify the
+   official target release contains that pin and subsequent merged fixes. Match the
+   target platform image digest to its release record. Derive the expected migration
+   manifest from that release and the actual installed plugin inventory. Run standalone
+   `capybara migrate` only. No default Compose init, serving roles or worker cleanup.
+   At D compare core, backfill and plugin journals with the manifest. A skipped migration
+   blocks even on exit zero. At E independently reread the inventory before bootstrap.
+   Both checks must preserve C's data, revocations and zero debt with only expected changes.
+7. **Reopen deliberately.** After D and E verify the matching provider at bootstrap.
+   Upgrade optional local-agents where installed with super-admin review, owner consent
+   and matching `modeDigest`. Device /10 ships last under separate approval. Keep work
+   closed until the old credential is refused and supported login selects the same org
+   and logical device using the original OS account and state directory. Verify journal
+   continuity, fresh enrollment, no inherited authority and explicit consent and auto scope.
+
+## Acceptance and failure
+
+Require independent review of a disposable isolated trial with official artifacts and
+synthetic data. Exercise a clean device and a reset with past and future directories,
+private hosts and disconnected work. Compare preserved data and receipts, then verify
+one fresh command runs once. Missing enrollment, a stale 204, missing acknowledgement,
+unproven host exit, detached debt, residual authority or skipped migration must each
+stop at the relevant barrier. Keep admissions closed on any gap or unknown outcome.
+Preserve evidence for reviewed recovery. Never restore revoked authority.
+
+## Observation decision still open
+
+Continuous independent observation and existing isolation checks remain required.
+Operator checks and before/after inventories can miss transient writes. Substituting
+them requires a separate maintainer ruling. Missing coverage blocks execution.
+This design authorizes no trial, deployment, recovery or release.
+
+## AGENTS.md rules touched
+
+Pre-release formats need no compatibility layer. Keep org boundaries, transactional
+withdrawal and outbox delivery, exact stop evidence and immutable applied migrations.
