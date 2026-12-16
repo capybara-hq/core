@@ -106,20 +106,38 @@ describe("SandboxLeases", () => {
     const hold = await b.streamHold("c1");
     expect(hold).not.toBeNull();
     try {
+      expect(await a.streamHolds("c1")).toBe(1);
       expect(await a.tryExclusive("c1", { unlessStreams: true })).toBeNull();
       expect(await b.streamHolds("c1")).toBe(1);
       expect(await redisB.get(`${SANDBOX_LOCK_PREFIX}c1`)).toBeNull();
     } finally {
       await hold?.release();
     }
+    expect(await a.streamHolds("c1")).toBe(0);
     const lease = await a.tryExclusive("c1", { unlessStreams: true });
-    expect(lease).not.toBeNull();
+    if (!lease) throw new Error("Expected an exclusive lease after stream release");
     try {
+      expect(await b.holderLive("c1", lease.token)).toBe(true);
       expect(await b.tryExclusive("c1")).toBeNull();
+      expect(await b.holderLive("c1", lease.token)).toBe(true);
     } finally {
-      await lease?.release();
+      await lease.release();
     }
+    expect(await b.holderLive("c1", lease.token)).toBe(false);
     expect(await redisB.get(`${SANDBOX_LOCK_PREFIX}c1`)).toBeNull();
+
+    const successor = await b.tryExclusive("c1", { unlessStreams: true });
+    if (!successor) throw new Error("Expected a successor after exclusive release");
+    try {
+      expect(successor.token).not.toBe(lease.token);
+      expect(await a.holderLive("c1", successor.token)).toBe(true);
+      expect(await a.holderLive("c1", lease.token)).toBe(false);
+    } finally {
+      await successor.release();
+    }
+    expect(await a.holderLive("c1", successor.token)).toBe(false);
+    expect(await redisA.get(`${SANDBOX_LOCK_PREFIX}c1`)).toBeNull();
+    expect(await a.streamHolds("c1")).toBe(0);
   });
 
   it("a recovery worker sees only the live dispatcher token across replicas", async () => {
