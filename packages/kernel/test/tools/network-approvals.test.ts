@@ -523,8 +523,14 @@ describe("public policy on an ownerless instance", () => {
       raw,
     );
     const before = await row(a.id);
-    expect(await keptResultOf(a)).toMatch(
-      /added b\.dev to this device's network list.*the next time the device is used\. This command is not run again\.$/i,
+    expect(before.detail).toMatchObject({
+      appliesAt: "next-use",
+      outcome: "always",
+      grantedHosts: ["b.dev"],
+      result: KEPT,
+    });
+    expect(await keptResultOf(a)).toBe(
+      `${KEPT.content}\n\n[network] The earlier approval for b.dev grants no access now. Current public network policy determines access.`,
     );
     expect(await row(a.id)).toEqual(before);
     expect(await execGrants(s.runId, s.deviceId)).toBeUndefined();

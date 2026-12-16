@@ -17,6 +17,7 @@ import { DeviceServices } from "../../src/sandbox/device-services.js";
 import { CommandReviewService } from "../../src/sandbox/review/review.service.js";
 import { addressLayerNote, deniedNote, onListNote } from "../../src/tools/network-asks.js";
 import { ToolPipeline, type ToolStepContext } from "../../src/tools/pipeline.js";
+import { QuestionsService } from "../../src/tools/questions.service.js";
 import {
   fakeDeviceAccessCalls,
   setFakeDeviceAccessBeforeReport,
@@ -188,13 +189,19 @@ describe("network asks for extension service calls", () => {
   });
 
   it.each([
-    ["approved", "next-command", 1],
-    ["approved", "next-command", 2],
-    ["approved", "next-use", 1],
-    ["denied", "next-use", 1],
+    ["approved", "next-command", 1, "none"],
+    ["approved", "next-command", 2, "none"],
+    ["approved", "next-command", 2, "answered"],
+    ["approved", "next-command", 3, "answered"],
+    ["approved", "next-use", 1, "none"],
+    ["denied", "next-use", 1, "none"],
   ] as const)(
-    "recovers a historical %s service call (%s, %i started) without dispatching again",
-    async (status, appliesAt, attempts) => {
+    "recovers a historical %s service call (%s, %i started, input %s)",
+    async (status, appliesAt, attempts, input) => {
+      const answered = input === "answered";
+      const shouldResume = answered && attempts === 2;
+      const log = k.app.get(EventLog);
+      const lookup = vi.spyOn(log, "findByIdem");
       const pipeline = k.app.get(ToolPipeline) as unknown as {
         networkBlocked: (
           ctx: ToolStepContext,
@@ -250,18 +257,41 @@ describe("network asks for extension service calls", () => {
               }),
             })
             .execute();
-          if (attempts === 2) {
-            // An older worker already started the approved retry and lost its result.
+          if (attempts >= 2) {
+            // An older worker already started the approved retry.
             const [first] = ofType(await eventsOf(db, s.conversationId), "tool_call_started");
             if (!first || first.payload.callId !== callId) throw new Error("Missing first attempt");
-            await k.app.get(EventLog).append(s.conversationId, [
-              {
-                type: "tool_call_started",
+            const start = (n: number) =>
+              log.append(s.conversationId, [
+                {
+                  type: "tool_call_started",
+                  runId: ctx.runId,
+                  idemKey: `tool_started:${ctx.runId}:${callId}:${n}`,
+                  payload: first.payload,
+                },
+              ]);
+            await start(2);
+            if (answered) {
+              const questions = k.app.get(QuestionsService);
+              const question = await questions.ask({
+                orgId,
+                conversationId: s.conversationId,
                 runId: ctx.runId,
-                idemKey: `tool_started:${ctx.runId}:${callId}:2`,
-                payload: first.payload,
-              },
-            ]);
+                step: ctx.step,
+                callId,
+                attempt: 2,
+                toolKey: key,
+                state: null,
+                form: {
+                  title: "Finish in the browser",
+                  fields: [
+                    { key: "done", label: "Done", schema: { type: "boolean" }, required: true },
+                  ],
+                },
+              });
+              await questions.answer(question.id, s.accountId, { done: true }, orgId);
+              if (attempts === 3) await start(3);
+            }
           }
           throw new ExecutionRevoked();
         });
@@ -272,9 +302,9 @@ describe("network asks for extension service calls", () => {
         expect(cut).toHaveBeenCalledOnce();
         const events = await eventsOf(db, s.conversationId);
         const started = ofType(events, "tool_call_started");
-        expect(started).toHaveLength(attempts);
+        expect(started).toHaveLength(shouldResume ? 3 : attempts);
         const callId = started[0]?.payload.callId;
-        expect(await invocations()).toEqual({ keys: 1, counts: [1] });
+        expect(await invocations()).toEqual({ keys: 1, counts: [shouldResume ? 2 : 1] });
         expect(await networkAsks()).toMatchObject([
           {
             id,
@@ -288,7 +318,23 @@ describe("network asks for extension service calls", () => {
           .where("action", "=", "tool.called")
           .where("target", "=", s.conversationId)
           .execute();
-        if (attempts === 2) {
+        if (answered) {
+          expect(ofType(events, "question_answered")).toHaveLength(1);
+          expect(lookup).toHaveBeenCalledWith(
+            s.conversationId,
+            `tool_started:${started[0]?.runId}:${callId}:3`,
+          );
+          if (shouldResume) {
+            expect(await results()).toMatchObject([
+              { callId, toolKey: NAVIGATE, content: "done: true", isError: false },
+            ]);
+            expect(audits.map((a) => a.detail)).toMatchObject([
+              { callId, toolKey: NAVIGATE, durationMs: expect.any(Number), isError: false },
+            ]);
+            return;
+          }
+        }
+        if (attempts >= 2) {
           expect(started[1]?.payload).toEqual(started[0]?.payload);
           expect(await results()).toMatchObject([
             { callId, toolKey: NAVIGATE, content: UNKNOWN_RESULT_TEXT, isError: true },
@@ -308,6 +354,7 @@ describe("network asks for extension service calls", () => {
         ]);
       } finally {
         cut.mockRestore();
+        lookup.mockRestore();
       }
     },
   );
