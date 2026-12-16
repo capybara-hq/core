@@ -511,8 +511,8 @@ export type ComposerBoxProps = {
    */
   quickActions?: ReactNode;
   /**
-   * The agent map's entry (`AgentsChip`, §6.16.29): "N agents" after the quick actions and
-   * before the model picker, given once the conversation has a sub-agent.
+   * The agent map's entry (`AgentsChip`, §6.16.29): after the quick actions and
+   * before the model picker for an eligible root, including an empty map.
    */
   agents?: ReactNode;
   /**

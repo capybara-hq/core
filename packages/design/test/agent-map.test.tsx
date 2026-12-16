@@ -809,3 +809,52 @@ describe("the transcript is a pane (box-in-box review)", () => {
     expect(findNestedBoxes(document.body).map(describeNestedBox)).toEqual([]);
   });
 });
+
+it.each(["zh", "en"] as const)(
+  "distinguishes an unused root from a finished one in %s",
+  (locale) => {
+    const label = locale === "zh" ? "完成" : "Completed";
+    const tree = (unstarted: boolean) => (
+      <AgentMapTree
+        root={{ ...root, status: "completed", children: [] }}
+        unstarted={unstarted}
+        background={[]}
+        now={NOW}
+        onOpen={() => {}}
+      />
+    );
+    wrap(tree(true), locale);
+    expect(screen.queryByRole("img", { name: label })).toBeNull();
+    expect(document.querySelector('[data-part="agent-map-count"]')).toBeNull();
+    expect(screen.queryByRole("button")).toBeNull();
+    cleanup();
+    wrap(tree(false), locale);
+    expect(screen.getByRole("img", { name: label })).toBeTruthy();
+  },
+);
+
+it("selects the exact root or child task with a single tab stop per task", async () => {
+  const onOpenTask = vi.fn();
+  wrap(
+    <AgentMapTree
+      root={{ ...root, children: [] }}
+      background={background}
+      onOpenTask={onOpenTask}
+      onOpen={() => {}}
+      now={NOW}
+    />,
+  );
+  const buttons = screen.getAllByRole("button");
+  expect(buttons).toHaveLength(background.length);
+  buttons[1]?.focus();
+  await userEvent.keyboard("{Enter}");
+  expect(onOpenTask).toHaveBeenCalledWith(background[1]?.id);
+  cleanup();
+  wrap(detail({ onOpenTask }));
+  await userEvent.click(screen.getByRole("button", { name: /^后台任务/ }));
+  const region = screen.getByRole("region", { name: "后台任务 1" });
+  within(region).getByRole("button").focus();
+  await userEvent.keyboard(" ");
+  expect(onOpenTask).toHaveBeenLastCalledWith("bg_sync");
+  expect(onOpenTask).toHaveBeenCalledTimes(2);
+});

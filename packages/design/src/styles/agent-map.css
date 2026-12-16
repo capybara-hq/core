@@ -342,6 +342,23 @@ button.cb-amap-row:hover {
   padding: 0;
   list-style: none;
 }
+button.cb-amap-task {
+  width: 100%;
+  color: inherit;
+  font-family: inherit;
+  text-align: start;
+  border: 0;
+  border-radius: var(--cb-radius-sm);
+  background: transparent;
+  cursor: pointer;
+}
+button.cb-amap-task:hover {
+  background: var(--cb-hover);
+}
+button.cb-amap-task:focus-visible {
+  outline: 2px solid var(--cb-accent);
+  outline-offset: -2px;
+}
 .cb-amap-task {
   display: flex;
   align-items: center;

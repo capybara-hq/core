@@ -943,7 +943,7 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
     const label = [a.count && num(a.count) + " 个智能体", tasks && num(tasks) + " 个任务"].filter(Boolean).join(" · ");
     const compact = (a.count || "") + (tasks ? icon("list-checks", 14) + tasks : "");
     return '<button class="r-btn r-picker r-agents-chip" data-variant="ghost" data-part="agents-chip"' + state(a.state) + (a.narrow ? " data-narrow" : "") + ' aria-haspopup="dialog" aria-label="' + esc(name) + '" title="' + esc(name) + '">' +
-      icon("agent", 16) + lead + (label ? '<span class="r-agents-chip-label" data-part="agents-chip-label">' + label + '</span><span class="r-agents-chip-count" data-part="agents-chip-count" aria-hidden="true">' + compact + '</span>' : "") + '</button>';
+      lead + icon("agent", 16) + (label ? '<span class="r-agents-chip-label" data-part="agents-chip-label">' + label + '</span><span class="r-agents-chip-count" data-part="agents-chip-count" aria-hidden="true">' + compact + '</span>' : "") + '</button>';
   }
 
   function pickerMenu(o) {

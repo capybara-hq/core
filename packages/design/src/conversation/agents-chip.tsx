@@ -1,12 +1,15 @@
 import type { JSX } from "react";
 import { Button } from "../controls/button";
+import { Icon } from "../icons/icon";
 import { useDesignT } from "../provider";
 import { StatusDot } from "./agent-status";
 import { fillCopy } from "./tool-copy";
 
 export type AgentsChipProps = {
-  /** Every sub-agent of the conversation's tree (the root not counted). None: nothing. */
+  /** Every sub-agent of the conversation's tree (the root not counted). */
   count: number;
+  /** Listed root tasks, including finished work. */
+  taskCount?: number;
   /** How many of them run (queued included): the dot is the `accent` pulse while any does. */
   running: number;
   /** How many wait for a person: the dot is `warn` while any does and none runs (else `faint`). */
@@ -29,30 +32,33 @@ function withNumber(text: string, n: number, part: string): JSX.Element {
   );
 }
 
-/**
- * The agent map's entry in the composer's control row (§6.16.29, acceptance item AC3), as Claude
- * Code's "● 3 agents": a ghost chip like the pickers, the label "N agents" alone, the number in
- * `ink` at weight 500 and the words `muted`. A dot leads it and carries the state: the agent map's
- * running dot (`accent`, pulsing) while a sub-agent runs, `warn` while one waits for a person and
- * none runs, else `faint` (all settled). Its accessible name and tooltip add the counts ("3 agents,
- * 1 running" in the locale's words). Below 600 it shrinks to the dot and the count.
- */
+/** The root map remains reachable even before a first run. */
 export function AgentsChip({
   count,
+  taskCount = 0,
   running,
   waiting = 0,
   onOpen,
-}: AgentsChipProps): JSX.Element | null {
+}: AgentsChipProps): JSX.Element {
   const t = useDesignT();
-  if (count <= 0) return null;
-  const labelCopy = t(count === 1 ? "agentsChip.one" : "agentsChip.many");
-  const label = fillCopy(labelCopy, { n: count });
+  const agents = count > 0;
+  const tasks = taskCount > 0;
+  const agentCopy = t(count === 1 ? "agentsChip.one" : "agentsChip.many");
+  const taskCopy = t(taskCount === 1 ? "agentsChip.task" : "agentsChip.tasks");
   const name = [
-    label,
-    fillCopy(t("agentsChip.running"), { n: running }),
-    ...(waiting > 0 ? [fillCopy(t("agentsChip.waiting"), { n: waiting })] : []),
+    t("agentMap.title"),
+    ...(agents ? [fillCopy(agentCopy, { n: count })] : []),
+    ...(tasks ? [fillCopy(taskCopy, { n: taskCount })] : []),
+    ...(agents ? [fillCopy(t("agentsChip.running"), { n: running })] : []),
+    ...(agents && waiting > 0 ? [fillCopy(t("agentsChip.waiting"), { n: waiting })] : []),
   ].join(t("agentsChip.separator"));
-  const status = running > 0 ? "running" : waiting > 0 ? "waiting" : undefined;
+  const status = !agents
+    ? undefined
+    : running > 0
+      ? "running"
+      : waiting > 0
+        ? "waiting"
+        : undefined;
   return (
     <Button
       variant="ghost"
@@ -64,19 +70,31 @@ export function AgentsChip({
       data-status={status}
       onClick={onOpen}
     >
-      {status !== undefined ? (
-        <StatusDot status={status} />
-      ) : (
-        // settled: the plain `faint` dot (the name says it)
-        <span className="cb-amap-dot" data-part="agent-dot" aria-hidden="true" />
-      )}
-      <span className="cb-agents-chip-label" data-part="agents-chip-label">
-        {withNumber(labelCopy, count, "agents-chip-number")}
-      </span>
-      {/* below 600: the count alone (the full label stays the name and the tooltip) */}
-      <span className="cb-agents-chip-count" data-part="agents-chip-count" aria-hidden="true">
-        {count}
-      </span>
+      {agents &&
+        (status ? (
+          <StatusDot status={status} />
+        ) : (
+          <span className="cb-amap-dot" data-part="agent-dot" aria-hidden="true" />
+        ))}
+      <Icon name="agent" size={16} />
+      {agents || tasks ? (
+        <>
+          <span className="cb-agents-chip-label" data-part="agents-chip-label">
+            {agents && withNumber(agentCopy, count, "agents-chip-number")}
+            {agents && tasks && " · "}
+            {tasks && withNumber(taskCopy, taskCount, "agents-chip-number")}
+          </span>
+          <span className="cb-agents-chip-count" data-part="agents-chip-count" aria-hidden="true">
+            {agents && count}
+            {tasks && (
+              <>
+                <Icon name="list-checks" size={14} />
+                {taskCount}
+              </>
+            )}
+          </span>
+        </>
+      ) : null}
     </Button>
   );
 }
