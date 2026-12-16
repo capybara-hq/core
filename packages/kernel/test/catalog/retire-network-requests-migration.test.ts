@@ -1,0 +1,261 @@
+import { randomUUID } from "node:crypto";
+import { copyFileSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
+import { sql } from "kysely";
+import { afterAll, beforeAll, expect, it } from "vitest";
+import { kernelDb } from "../../src/db/kernel-schema.js";
+import { migrate } from "../../src/db/migrator.js";
+import { createDb } from "../../src/db/pool.js";
+import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
+import { PlatformOperations } from "../../src/platform/registry.js";
+import { accountsFor } from "../helpers/identity.js";
+import { PW, runConfig, session, startKernel, type TestKernel } from "../helpers/runs.js";
+import { inTestOperationScope } from "../platform/operation-scope.js";
+
+const file = "0284_retire_network_requests.sql";
+const dir = mkdtempSync(join(tmpdir(), "cap-host-requests-"));
+let pg: TestContainer;
+let redis: TestContainer;
+let db: ReturnType<typeof createDb>;
+let kernel: TestKernel;
+let admin: string;
+let member: string;
+const pending = randomUUID();
+const approved = randomUUID();
+const plugin = randomUUID();
+const enable = randomUUID();
+const setup = randomUUID();
+const model = randomUUID();
+const other = randomUUID();
+
+const query = async (text: string) => (await sql.raw(text).execute(db)).rows;
+const requests = () => query("select * from capybara.catalog_requests order by id");
+const evidence = async () => ({
+  requests: await query(
+    "select * from capybara.catalog_requests where kind <> 'network_allowlist' order by id",
+  ),
+  settings: await query("select id, settings from capybara.orgs order by id"),
+  audit: await query("select * from capybara.audit_events order by id"),
+});
+const checks = () =>
+  query(`select conname, convalidated, pg_get_constraintdef(oid) as definition
+  from pg_constraint where conrelid = 'capybara.catalog_requests'::regclass
+  and conname in ('catalog_requests_target_check','catalog_requests_kind_check') order by conname`);
+const migrateFixture = () => migrate(pg.url, { schema: "capybara", dir });
+
+beforeAll(async () => {
+  [pg, redis] = await Promise.all([startTestPostgres(), startTestRedis()]);
+  db = createDb(pg.url, 3);
+  for (const f of readdirSync(KERNEL_MIGRATIONS_DIR)) {
+    if (f.endsWith(".sql") && f < file) copyFileSync(join(KERNEL_MIGRATIONS_DIR, f), join(dir, f));
+  }
+  await migrateFixture();
+  const accounts = accountsFor(kernelDb(db));
+  admin = (await accounts.createLocal({ login: "boss", password: PW, displayName: "Boss" })).id;
+  member = (await accounts.createLocal({ login: "mia", password: PW, displayName: "Mia" })).id;
+  await sql`insert into capybara.orgs (id,slug,name,settings) values
+    ('one','one','One','{"deviceNetwork":{"extraHosts":["approved.example"]}}'),
+    ('two','two','Two','{}')`.execute(db);
+  await sql`insert into capybara.memberships (org_id,account_id,role) values
+    ('one',${admin},'owner'),('one',${member},'member'),('two',${member},'member')`.execute(db);
+  await sql`insert into capybara.catalog_items (id,name,publisher,description,latest_version,scope)
+    values (${plugin},'reports','p','d','1.0.0','optional')`.execute(db);
+  await sql`insert into capybara.agents (id,org_id,owner_account_id,visibility,current_version)
+    values ('writer','one',${member},'org',1)`.execute(db);
+  await sql`insert into capybara.agent_versions (agent_id,version,definition,created_by)
+    values ('writer',1,'{"name":"Writer"}',${member})`.execute(db);
+  await sql`insert into capybara.catalog_requests
+    (id,org_id,kind,stage,requested_by,status,detail,decided_at,dismissed_at) values
+    (${pending},'one','network_allowlist','org',${member},'pending','{"hosts":["pending.example"]}',null,null),
+    (${approved},'one','network_allowlist','org',${member},'approved','{"hosts":["approved.example"]}',now(),null),
+    (gen_random_uuid(),'two','network_allowlist','org',${member},'rejected','{"hosts":["denied.example"]}',now(),now()),
+    (gen_random_uuid(),'two','network_allowlist','org',${member},'pending','{"hosts":["other.example"]}',null,null)`.execute(
+    db,
+  );
+  await sql`insert into capybara.audit_events (org_id,action,target,detail) values
+    ('one','catalog.requested',${pending},'{"kind":"network_allowlist","hosts":["pending.example"]}'),
+    ('one','catalog.request_decided',${approved},'{"kind":"network_allowlist","decision":"approve"}'),
+    ('one','org.settings_updated','one',${JSON.stringify({ requestId: approved })}::jsonb),
+    ('two','catalog.requested',${other},'{"kind":"enable"}')`.execute(db);
+  const target = { kind: "plugin", id: plugin };
+  const detail = JSON.stringify({ target, subject: target, followers: [{ accountId: admin }] });
+  await sql`insert into capybara.catalog_requests
+    (id,org_id,kind,stage,requested_by,status,item_id,detail,created_at) values
+    (${enable},'one','enable','org',${member},'pending',${plugin},${detail}::jsonb,'2026-01-03'),
+    (${other},'two','enable','org',${member},'pending',${plugin},${detail}::jsonb,'2026-01-04'),
+    (gen_random_uuid(),'two','enable','org',${member},'cancelled',${plugin},${detail}::jsonb,'2026-01-01'),
+    (gen_random_uuid(),'one','access','deployment',${member},'pending',${plugin},'{"hosts":["pending.example"]}','2026-01-01')`.execute(
+    db,
+  );
+  await sql`insert into capybara.catalog_requests (id,org_id,kind,stage,requested_by,entry_name)
+    values (gen_random_uuid(),'one','import','deployment',${member},'external')`.execute(db);
+  await sql`insert into capybara.catalog_requests (id,org_id,kind,stage,requested_by,agent_id,pending_keys,created_at)
+    values (${setup},'one','connector_setup','org',${member},'writer','["docs"]','2026-01-02')`.execute(
+    db,
+  );
+  const modelTarget = { kind: "model", id: JSON.stringify(["model-fake", "fake-1"]) };
+  await sql`insert into capybara.catalog_requests (id,org_id,kind,stage,requested_by,detail,created_at)
+    values (${model},'one','enable','org',${member},${JSON.stringify({ target: modelTarget })}::jsonb,'2026-01-01')`.execute(
+    db,
+  );
+});
+
+afterAll(async () => {
+  await kernel?.close();
+  await db?.destroy();
+  await Promise.all([pg?.stop(), redis?.stop()]);
+  rmSync(dir, { recursive: true, force: true });
+});
+
+const journal = () => query("select * from capybara._migrations order by name");
+
+async function upgrade() {
+  const before = await evidence();
+  const original = await requests();
+  const constraints = await checks();
+  const history = await journal();
+  expect(original).toHaveLength(before.requests.length + 4);
+  copyFileSync(join(KERNEL_MIGRATIONS_DIR, file), join(dir, file));
+  const body = readFileSync(join(dir, file), "utf8");
+  // A live reader blocks ACCESS EXCLUSIVE. Release only after the bounded wait fails.
+  await db.transaction().execute(async (trx) => {
+    await sql`lock table capybara.catalog_requests in access share mode`.execute(trx);
+    await expect(migrateFixture()).rejects.toMatchObject({ cause: { code: "55P03" } });
+  });
+  const replay = async (abort: boolean) =>
+    db.transaction().execute(async (trx) => {
+      await sql`set local search_path to capybara, public`.execute(trx);
+      await sql.raw(body).execute(trx);
+      if (abort) throw new Error("abort after checks");
+    });
+  await expect(replay(true)).rejects.toThrow("abort after checks");
+  expect(await journal()).toEqual(history);
+  expect(await checks()).toEqual(constraints);
+  expect(await requests()).toEqual(original);
+  expect(await evidence()).toEqual(before);
+
+  expect((await migrateFixture()).applied).toEqual([file]);
+  expect(await requests()).toEqual(before.requests);
+  expect(await evidence()).toEqual(before);
+  const upgraded = await checks();
+  expect(upgraded).toEqual(
+    ["catalog_requests_kind_check", "catalog_requests_target_check"].map((conname) => ({
+      conname,
+      convalidated: true,
+      definition: expect.not.stringContaining("network_allowlist"),
+    })),
+  );
+  await replay(false);
+  expect(await requests()).toEqual(before.requests);
+  expect(await evidence()).toEqual(before);
+  expect(await checks()).toEqual(upgraded);
+}
+
+async function checkTargets() {
+  const insert = (kind: string, detail: object | null = null, item: string | null = null) =>
+    sql`insert into capybara.catalog_requests (id,org_id,stage,kind,detail,item_id)
+      values (gen_random_uuid(),'one','org',${kind},${detail === null ? null : JSON.stringify(detail)}::jsonb,${item})`.execute(
+      db,
+    );
+  await expect(insert("network_allowlist", { hosts: ["retired.example"] })).rejects.toMatchObject({
+    code: "23514",
+  });
+  for (const attempt of [
+    () => insert("import"),
+    () => insert("connector_setup"),
+    () => insert("enable", { target: { kind: "plugin", id: randomUUID() } }, plugin),
+  ])
+    await expect(attempt()).rejects.toMatchObject({
+      code: "23514",
+      constraint: "catalog_requests_target_check",
+    });
+  const detail = { target: { kind: "skill", id: randomUUID() } };
+  await insert("enable", detail);
+  await expect(insert("enable", detail)).rejects.toMatchObject({ code: "23505" });
+}
+
+async function list(id: string, actorAccountId: string) {
+  const op = kernel.app.get(PlatformOperations).get(id);
+  if (!op) throw new Error(id);
+  const ctx = {
+    orgId: "one",
+    actorAccountId,
+    agentId: "writer",
+    conversationId: randomUUID(),
+    runId: randomUUID(),
+    signal: new AbortController().signal,
+  };
+  return (await inTestOperationScope(op, ctx, () => op.run(op.input.parse({}), ctx))) as {
+    total: number;
+    next: string | null;
+    items: { id: string; kind: string; name?: string }[];
+  };
+}
+
+async function checkServingApp() {
+  kernel = await startKernel(runConfig({ pg: pg.url, redis: redis.url }, { roles: ["api"] }));
+  const boss = await session(kernel, "boss");
+  const mia = await session(kernel, "mia");
+  const base = "/api/v1/orgs/one";
+  const before = await evidence();
+  const filed = await mia({
+    method: "POST",
+    url: `${base}/catalog-requests/network`,
+    payload: { hosts: ["pending.example"] },
+  });
+  expect(filed.statusCode).toBe(404);
+  for (const res of [
+    await boss({
+      method: "POST",
+      url: `${base}/catalog-requests/${pending}/decide`,
+      payload: { approve: true },
+    }),
+    await boss({
+      method: "POST",
+      url: `${base}/catalog-requests/${pending}/decide`,
+      payload: { approve: false },
+    }),
+    await mia({ method: "POST", url: `${base}/catalog-requests/${approved}/dismiss` }),
+  ]) {
+    expect(res.statusCode, res.body).toBe(404);
+    expect(res.json().error.code).toBe("catalog.request_not_found");
+  }
+  expect(await evidence()).toEqual(before);
+  expect(await requests()).toEqual(before.requests);
+  const waiting = await list("requests.pending", admin);
+  expect(waiting).toMatchObject({
+    total: 3,
+    next: null,
+    items: [
+      { id: enable, kind: "enable", name: "reports" },
+      { id: setup, kind: "connector_setup", name: "Writer" },
+      { id: model, kind: "enable", name: "enable" },
+    ],
+  });
+  const mine = await list("requests.list-mine", member);
+  expect(mine.total).toBe(5);
+  expect(mine.items.map((r) => r.id)).toEqual(expect.arrayContaining([enable, setup, model]));
+  for (const row of mine.items) {
+    expect(row).not.toHaveProperty("network");
+    expect([pending, approved, other]).not.toContain(row.id);
+  }
+  for (const [req, expected] of [
+    [boss, [enable, setup, model]],
+    [mia, []],
+  ] as const) {
+    const inbox = await req({ method: "GET", url: `${base}/inbox` });
+    expect(inbox.statusCode, inbox.body).toBe(200);
+    const items = inbox.json().items as { id: string; type: string }[];
+    expect(items.filter((i) => i.type.startsWith("catalog_request")).map((i) => i.id)).toEqual(
+      expected,
+    );
+  }
+}
+
+it("contracts mixed request history and serves the upgraded database", async () => {
+  await upgrade();
+  await checkServingApp();
+  await checkTargets();
+});
