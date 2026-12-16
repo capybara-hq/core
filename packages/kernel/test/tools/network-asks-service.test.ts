@@ -4,14 +4,22 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
+import { sql } from "kysely";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ConversationEvent } from "../../src/conversations/events.js";
 import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
+import { ExecutionRevoked } from "../../src/runtime/run-execution.js";
 import { DeviceServices } from "../../src/sandbox/device-services.js";
 import { CommandReviewService } from "../../src/sandbox/review/review.service.js";
-import { addressLayerNote, onListNote } from "../../src/tools/network-asks.js";
+import {
+  addedToDeviceNote,
+  addressLayerNote,
+  deniedNote,
+  onListNote,
+} from "../../src/tools/network-asks.js";
+import { ToolPipeline, type ToolStepContext } from "../../src/tools/pipeline.js";
 import {
   fakeDeviceAccessCalls,
   setFakeDeviceAccessBeforeReport,
@@ -81,11 +89,13 @@ beforeAll(async () => {
   await enableExtensions(raw, orgId, "fake-device-access");
   // Seed the stored restriction before creating devices. Exercise the settings API separately
   // so a failed settings write cannot skip all of the decision tests.
-  await db
-    .updateTable("orgs")
-    .set({ settings: JSON.stringify({ deviceNetwork: { hosts: ["a.dev"] } }) })
-    .where("id", "=", orgId)
-    .executeTakeFirstOrThrow();
+  const seeded = await sql<{ settings: unknown }>`UPDATE capybara.orgs
+    SET settings = COALESCE(settings, '{}'::jsonb) || '{"deviceNetwork":{"hosts":["a.dev"]}}'::jsonb
+    WHERE id = ${orgId} RETURNING settings`.execute(raw);
+  expect(seeded.rows[0]?.settings).toMatchObject({
+    deviceDefaultProvider: "device-fake",
+    deviceNetwork: { hosts: ["a.dev"] },
+  });
 });
 
 afterAll(async () => {
@@ -179,6 +189,97 @@ describe("network asks for extension service calls", () => {
   beforeEach(() => {
     fakeDeviceAccessCalls().splice(0);
   });
+
+  it.each([
+    ["approved", "next-command"],
+    ["approved", "next-use"],
+    ["denied", "next-use"],
+  ] as const)(
+    "recovers a historical %s service result (%s) without a second attempt",
+    async (status, appliesAt) => {
+      const pipeline = k.app.get(ToolPipeline) as unknown as {
+        networkBlocked: (
+          ctx: ToolStepContext,
+          callId: string,
+          key: string,
+          input: unknown,
+          report: unknown,
+          pre: unknown,
+          audit: unknown,
+          result: { content: string; isError: boolean },
+        ) => Promise<unknown>;
+      };
+      const id = randomUUID();
+      const hosts = ["example.org"];
+      const approved = status === "approved";
+      const original = "Could not load https://example.org/.";
+      // Interrupt after the real started event and service response. Restore the historical
+      // decision in the database before the next worker claim sees that attempt.
+      const cut = vi
+        .spyOn(pipeline, "networkBlocked")
+        .mockImplementationOnce(async (ctx, callId, key, _input, _report, _pre, _audit, result) => {
+          await db
+            .insertInto("approvals")
+            .values({
+              id,
+              org_id: orgId,
+              conversation_id: s.conversationId,
+              run_id: ctx.runId,
+              call_id: callId,
+              kind: "network",
+              tool_key: key,
+              spec_hash: "network",
+              connector_id: null,
+              requested_for: s.accountId,
+              approver_role: null,
+              status,
+              scopes: ["always"],
+              scope: approved ? "always" : null,
+              decided_by: s.accountId,
+              decided_at: new Date(),
+              expires_at: new Date(Date.now() + 86400000),
+              detail: JSON.stringify({
+                kind: "service",
+                service: "fake-device-access",
+                attempt: 1,
+                deviceId: s.deviceId,
+                hosts,
+                appliesAt,
+                url: "https://example.org/",
+                result: { content: result.content, isError: result.isError },
+                outcome: approved ? "always" : "denied",
+                grantedHosts: approved ? hosts : [],
+              }),
+            })
+            .execute();
+          throw new ExecutionRevoked();
+        });
+      try {
+        await navigate(hosts, ["evil.dev"]);
+        const terminal = await waitForTerminal(db, s.conversationId, 1, 30000);
+        expect(terminal[0]?.type).toBe("run_finished");
+        expect(cut).toHaveBeenCalledOnce();
+        const events = await eventsOf(db, s.conversationId);
+        const started = ofType(events, "tool_call_started");
+        expect(started).toHaveLength(1);
+        const callId = started[0]?.payload.callId;
+        expect(await invocations()).toEqual({ keys: 1, counts: [1] });
+        expect(await networkAsks()).toMatchObject([
+          {
+            id,
+            status,
+            detail: { attempt: 1, appliesAt, result: { content: original, isError: false } },
+          },
+        ]);
+        const note = approved ? addedToDeviceNote(hosts, appliesAt) : deniedNote(hosts);
+        expect(await results()).toMatchObject([
+          { callId, toolKey: NAVIGATE, content: `${original}\n\n${note}`, isError: false },
+        ]);
+      } finally {
+        cut.mockRestore();
+      }
+    },
+  );
 
   it.each([
     ["organization", "example.org"],
@@ -312,10 +413,14 @@ describe("network asks for extension service calls", () => {
 
 it("accepts the organization host list through the settings API", async () => {
   const otherOrg = await createOrgWithProviders(k, owner, "Network settings");
-  const res = await owner({
-    method: "PATCH",
-    url: `/api/v1/orgs/${otherOrg}/settings`,
-    payload: { deviceNetwork: { hosts: ["a.dev", "example.org", "cdn.example.org"] } },
-  });
+  const hosts = ["a.dev", "example.org", "cdn.example.org"];
+  const url = `/api/v1/orgs/${otherOrg}/settings`;
+  const res = await owner({ method: "PATCH", url, payload: { deviceNetwork: { hosts } } });
   expect(res.statusCode, res.body).toBe(200);
+  const read = await owner({ method: "GET", url });
+  expect(read.statusCode, read.body).toBe(200);
+  expect(read.json()).toMatchObject({
+    settings: { deviceNetwork: { hosts: [...hosts].sort() }, deviceDefaultProvider: "device-fake" },
+    effectiveNetwork: { mode: "allowlist", hosts: [...hosts].sort() },
+  });
 });

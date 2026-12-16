@@ -93,11 +93,13 @@ beforeAll(async () => {
   orgId = await createOrgWithProviders(k, owner);
   // Seed the stored restriction before creating devices. Exercise the settings API separately
   // so a failed settings write cannot skip all of the decision tests.
-  await db
-    .updateTable("orgs")
-    .set({ settings: JSON.stringify({ deviceNetwork: { hosts: ["a.dev"] } }) })
-    .where("id", "=", orgId)
-    .executeTakeFirstOrThrow();
+  const seeded = await sql<{ settings: unknown }>`UPDATE capybara.orgs
+    SET settings = COALESCE(settings, '{}'::jsonb) || '{"deviceNetwork":{"hosts":["a.dev"]}}'::jsonb
+    WHERE id = ${orgId} RETURNING settings`.execute(raw);
+  expect(seeded.rows[0]?.settings).toMatchObject({
+    deviceDefaultProvider: "device-fake",
+    deviceNetwork: { hosts: ["a.dev"] },
+  });
   k.app.get(DeviceProviders).register({
     plugin: "@owner-private",
     version: "1",
@@ -689,10 +691,14 @@ describe("settling without a decision", () => {
 
 it("accepts the organization host list through the settings API", async () => {
   const otherOrg = await createOrgWithProviders(k, owner, "Network settings");
-  const res = await owner({
-    method: "PATCH",
-    url: `/api/v1/orgs/${otherOrg}/settings`,
-    payload: { deviceNetwork: { hosts: ["a.dev", "b.dev"] } },
-  });
+  const hosts = ["a.dev", "b.dev"];
+  const url = `/api/v1/orgs/${otherOrg}/settings`;
+  const res = await owner({ method: "PATCH", url, payload: { deviceNetwork: { hosts } } });
   expect(res.statusCode, res.body).toBe(200);
+  const read = await owner({ method: "GET", url });
+  expect(read.statusCode, read.body).toBe(200);
+  expect(read.json()).toMatchObject({
+    settings: { deviceNetwork: { hosts: [...hosts].sort() }, deviceDefaultProvider: "device-fake" },
+    effectiveNetwork: { mode: "allowlist", hosts: [...hosts].sort() },
+  });
 });
