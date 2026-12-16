@@ -69,4 +69,13 @@ export interface TransportRecord {
   kind: "acquire" | "idle" | "close";
 }
 
-export type RecordV1 = ClientRecord | DurableTerminal | TransportRecord;
+export type RecordV1 = ClientRecord | DurableTerminal | TransportRecord | StreamRecord;
+
+export type StreamRecord = ClientObservation & {
+  connection: string;
+  attempt: 1 | 2;
+} & (
+    | { kind: "connection-open"; after: number; lastEventId?: number }
+    | { kind: "stream-bytes"; base64: string }
+    | { kind: "connection-end" }
+  );
