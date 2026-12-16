@@ -12,11 +12,13 @@ import {
 } from "@capybara-hq/plugin-sdk";
 import { expect, it, vi } from "vitest";
 import type { KernelExtensionContext } from "../../src/ctx/create-ctx.js";
+import * as codec from "../../src/extensions/isolated/codecs/device-provider.js";
 import * as failures from "../../src/extensions/isolated/codecs/device-provider-errors.js";
 import { CodecSinkBudget } from "../../src/extensions/isolated/codecs/index.js";
 import * as steps from "../../src/extensions/isolated/device-provider-broker.js";
 import { IsolatedExtensionQuota, type IsolatedLanes } from "../../src/extensions/isolated/lanes.js";
 import { invokeDeviceFixture, isolatedRevision } from "../../src/extensions/isolated/revision.js";
+import { IsolatedRpcError } from "../../src/extensions/isolated/rpc-frame.js";
 import { startExtensionSandbox } from "../../src/extensions/isolated/sandbox.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { linkSignals } from "../../src/linked-signal.js";
@@ -76,8 +78,9 @@ it("registers a real device child only through the test grant", async () => {
     "utf8",
   );
   await writeFile(join(root, "index.mjs"), stripTypeScriptTypes(source));
+  const missingRoot = await mkdtemp(join(tmpdir(), "device-missing-suspend-"));
   const children = new Set<ReturnType<typeof spawn>>();
-  vi.mocked(startExtensionSandbox).mockImplementation(async () => {
+  const launches = vi.mocked(startExtensionSandbox).mockImplementation(async ({ packageRoot }) => {
     const worker = spawn(
       process.execPath,
       [
@@ -87,7 +90,7 @@ it("registers a real device child only through the test grant", async () => {
         fileURLToPath(new URL("../helpers/policy-child.ts", import.meta.url)),
       ],
       {
-        cwd: root,
+        cwd: packageRoot,
         stdio: ["pipe", "pipe", "pipe", "ipc"],
         env: {
           TSX_TSCONFIG_PATH: fileURLToPath(
@@ -128,6 +131,7 @@ it("registers a real device child only through the test grant", async () => {
   const options: Parameters<typeof isolatedRevision>[0] = {
     onLanes(instance) {
       lanes = instance;
+      vi.spyOn(instance, "invoke");
     },
     manifest: fixture,
     section: { entry: "./index.mjs", manifest: staticManifestOf(fixture) },
@@ -206,9 +210,61 @@ it("registers a real device child only through the test grant", async () => {
     await expect(adapter.setup(ctx)).rejects.toThrow();
     expect(provider).toBeUndefined();
     await adapter.dispose?.(ctx);
+    // Remove the property entirely. An enumerable undefined would fail inside the child.
+    const line = "  suspend: refused,\n";
+    expect(source.split(line)).toHaveLength(2);
+    await writeFile(join(missingRoot, "index.mjs"), stripTypeScriptTypes(source.replace(line, "")));
+    const parse = vi.spyOn(codec, "parseDeviceDescriptor");
+    const provide = vi.spyOn(ctx, "provide");
+    const before = launches.mock.calls.length;
+    adapter = await isolatedRevision({
+      ...options,
+      sandbox: { ...options.sandbox, packageRoot: missingRoot },
+      socketDir: missingRoot,
+      quota: new IsolatedExtensionQuota(),
+      grant: { deviceProviderFixture: true },
+    });
+    await expect(adapter.setup(ctx)).rejects.toThrow();
+    expect(launches).toHaveBeenCalledTimes(before + 1);
+    expect(children.size).toBe(0);
+    expect(parse).toHaveBeenCalledOnce();
+    expect(parse.mock.results[0]).toMatchObject({
+      type: "throw",
+      value: { message: "plugin device-local: device-provider@2 requires suspend" },
+    });
+    expect(provide).not.toHaveBeenCalled();
+    expect(stepsSeen).not.toHaveBeenCalled();
+    const missing = parse.mock.calls[0];
+    await adapter.dispose?.(ctx);
+    parse.mockClear();
     adapter = await isolatedRevision({ ...options, grant: { deviceProviderFixture: true } });
     await adapter.setup(ctx);
+    expect(launches).toHaveBeenCalledTimes(before + 2);
+    expect(children.size).toBe(0);
+    expect(provide).toHaveBeenCalledOnce();
+    expect(parse).toHaveBeenCalledTimes(2);
+    expect(parse.mock.calls[0]).toEqual(parse.mock.calls[1]);
+    const [name, rawDescriptor, protocol] = parse.mock.calls[1];
+    expect(name).toBe("device-local");
+    expect(protocol).toEqual({ protocol: "capybara-device/10" });
+    const { methods, declarations } = rawDescriptor as { methods: string[]; declarations: unknown };
+    expect(methods).toContain("dialIn.onHello");
+    expect(methods.filter((m) => m === "suspend")).toHaveLength(1);
+    expect(missing).toEqual([
+      name,
+      { declarations, methods: methods.filter((m) => m !== "suspend") },
+      protocol,
+    ]);
+    const second = parse.mock.results[1];
+    if (second.type !== "return") throw Error("Missing validated descriptor");
+    const descriptor = second.value;
+    const suspend = { method: "suspend", args: { h: { id: "i7" } } };
+    expect(codec.parseDeviceCall(suspend, { descriptor })).toEqual(suspend);
+    expect(() =>
+      codec.parseDeviceCall({ method: "suspend", args: { h: {} } }, { descriptor }),
+    ).toThrow();
     if (!provider) throw new Error("No device provider");
+    const invoke = vi.mocked(lanes.invoke);
     const point = provider;
     expect(point.declarations).toEqual(fixtureProviderFlags());
     expect(point.list).toBeUndefined();
@@ -268,6 +324,7 @@ it("registers a real device child only through the test grant", async () => {
       host: process.pid,
       child: pid,
     });
+    expect(invoke.mock.calls.map(([id]) => id)).toEqual(["device-provider.report"]);
     const invalidReport = { ...bound("report"), deviceId: "invalid-report" };
     await expect(
       withOrgScope("o7", () =>
@@ -276,6 +333,16 @@ it("registers a real device child only through the test grant", async () => {
     ).rejects.toThrow();
     released(invalidReport);
     expect([...children].some((child) => child.pid === pid)).toBe(true);
+    // suspend always refuses on the host. Neither a ticket lookup nor a recipient is involved.
+    expect(point.suspend).toBeTypeOf("function");
+    expect(controller.signal.aborted).toBe(false);
+    const laneCount = invoke.mock.calls.length;
+    const stepCount = stepsSeen.mock.calls.length;
+    const denied = withOrgScope("o7", () => point.suspend(device.handle, controller.signal));
+    await expect(denied).rejects.toBeInstanceOf(IsolatedRpcError);
+    await expect(denied).rejects.toMatchObject({ code: "refused" });
+    expect(invoke).toHaveBeenCalledTimes(laneCount);
+    expect(stepsSeen).toHaveBeenCalledTimes(stepCount);
     await expect(
       lanes.invoke("device-provider.list", [], {
         mode: "org",
@@ -289,6 +356,7 @@ it("registers a real device child only through the test grant", async () => {
       report,
     );
     released(reread);
+    expect([...children].some((child) => child.pid === pid)).toBe(true);
     await expect(point.report(device, controller.signal)).rejects.toThrow();
     const lower = { epoch: "e7", revision: 2, outsideSandbox: false, hostServices: false } as const;
     const receiver = capture("local", ["lowerCeiling"]);
@@ -302,6 +370,7 @@ it("registers a real device child only through the test grant", async () => {
     };
     const io = { ceiling: lower, gateway, timeoutMs: 10000 };
     const call = bound("lowerCeiling");
+    const beforeLower = invoke.mock.calls.length;
     const ack = await withOrgScope("o7", () =>
       invokeDeviceFixture(point, call, device, { lower, io }),
     );
@@ -309,7 +378,11 @@ it("registers a real device child only through the test grant", async () => {
     expect(gateway.send).toHaveBeenCalledOnce();
     released(call);
     expect(stepsSeen).toHaveBeenCalledOnce();
-    const invoke = vi.spyOn(lanes, "invoke");
+    expect(invoke.mock.calls.slice(beforeLower).map(([id]) => id)).toEqual([
+      "device-provider.lowerCeiling",
+    ]);
+    receiver.done();
+    invoke.mockClear();
     for (const method of Object.keys(point).filter(
       (key) => !["declarations", "dialIn", "report", "lowerCeiling"].includes(key),
     )) {
@@ -439,6 +512,7 @@ it("registers a real device child only through the test grant", async () => {
     await adapter?.dispose?.(ctx);
     for (const child of children) child.kill();
     await rm(root, { recursive: true, force: true });
+    await rm(missingRoot, { recursive: true, force: true });
   }
 });
 function fixtureProviderFlags() {
