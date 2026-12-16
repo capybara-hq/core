@@ -13,6 +13,8 @@ import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { OutboxDispatcher } from "../../src/infra/outbox/outbox.dispatcher.js";
 import { OutboxService } from "../../src/infra/outbox/outbox.service.js";
 import { createLogger } from "../../src/log.js";
+import { OrgLock } from "../../src/orgs/org-lock.js";
+import { OrgSettingsService } from "../../src/orgs/settings.service.js";
 import { SandboxOperationAuthority } from "../../src/sandbox/operation-authority.js";
 import { PermissionCeilingWrites } from "../../src/sandbox/permission-ceiling-writes.js";
 import {
@@ -121,8 +123,9 @@ beforeEach(async () => {
     DELETE FROM permission_config_stage; DELETE FROM permission_config_publication;
     DELETE FROM permission_authority_epochs;
     DELETE FROM deployment_settings WHERE key IN ('devicesNetwork','devicesAllowedProfiles','devicesOutsideSandbox','devicesProjectReach')`);
-  // Restore only this replica's source. Each test starts with no publication or authority.
+  // Restore both local sources. Each test starts with no publication or authority.
   await a.app.get(KernelConfigService).apply(cfg(), async () => {});
+  await b.app.get(KernelConfigService).apply(cfg(["b.example"]), async () => {});
 });
 afterAll(async () => {
   await admin?.end();
@@ -393,6 +396,28 @@ it("startup races two replicas on committed migration and rejects a legacy expec
   expect(await state()).toEqual(after);
   await candidate(b).assertCurrent();
 });
+it("startup replay leaves future orgs closed when every migrated org has an override", async () => {
+  const before = await restoreMigration();
+  expect(before.orgs).toHaveLength(1);
+  expect(before.orgs[0]?.settings).toMatchObject({ deviceNetwork: { hosts: [] } });
+  const delegated = cfg();
+  delegated.devices.network = {};
+  const config = a.app.get(KernelConfigService);
+  expect((await candidate(a).initialize(startup())).outcome).toBe("matching");
+  checkConversion(before, await state());
+  await config.apply(delegated, (old, next) => pub(a).publish(old, next));
+  const future = await consent();
+  const view = await withOrgScope(future.orgId, () =>
+    a.app.get(OrgSettingsService).view(future.orgId, null),
+  );
+  expect(view.settings).not.toHaveProperty("deviceNetwork");
+  expect(view.effectiveNetwork).toEqual({ mode: "allowlist", hosts: [] });
+  expect((await future.admit(a)).rules.publicNetwork).toEqual({ allowlist: [] });
+  const stable = await state();
+  expect((await candidate(b).initialize(startup())).outcome).toBe("matching");
+  expect(await state()).toEqual(stable);
+});
+
 it("startup commits configured profiles before rejecting a different candidate", async () => {
   const before = await restoreMigration();
   const { v3, baseline } = conversions[2];
@@ -1196,4 +1221,253 @@ it("delegated DB writer serializes before frozen startup activation using curren
     await settingResult;
     spy.mockRestore();
   }
+});
+
+it("a mixed PG edit rolls back Full roots and outbox across orgs, then fences B before delivery", async () => {
+  await pub(a).initialize();
+  const delegated = cfg();
+  delete delegated.devices.network.hosts;
+  await admin.query("INSERT INTO deployment_settings(key,value) VALUES ('devicesNetwork',$1)", [
+    JSON.stringify({ mode: "allowlist", hosts: ["a.example"] }),
+  ]);
+  for (const replica of [a, b])
+    await replica.app
+      .get(KernelConfigService)
+      .apply(delegated, (old, next) => pub(replica).publish(old, next));
+  const first = await consent(),
+    second = await consent(),
+    masked = await consent(),
+    owner = await consent("owner");
+  const affected = [first, second];
+  await withOrgScope(masked.orgId, () =>
+    a.app
+      .get(OrgSettingsService)
+      .update(masked.orgId, { deviceNetwork: { hosts: [] } }, masked.accountId),
+  );
+  await withOrgScope(masked.orgId, () => masked.applyDesired(a));
+  const operations = [await admittedIntent(first), await admittedIntent(second)];
+  const ownerOperation = await admittedIntent(owner);
+  await db
+    .updateTable("accounts")
+    .set({ is_super_admin: true })
+    .where("id", "=", first.accountId)
+    .execute();
+  const edit = () =>
+    asPlatform("replace the public hosts across organizations", () =>
+      a.app
+        .get(SettingsService)
+        .update({ devicesNetwork: { hosts: ["b.example"] } }, first.accountId),
+    );
+  // Resolve against the last confirmed row on B without re-seeding instance evidence.
+  const resolve = (f: typeof first) =>
+    withOrgScope(f.orgId, () =>
+      b.app.get(SandboxOperationAuthority).resolve(f.ctx, "exec", new AbortController().signal),
+    );
+  const changes = () =>
+    asPlatform("check profile events across organization roots", () =>
+      db
+        .selectFrom("conversation_events")
+        .select("conversation_id")
+        .where("type", "=", "permission_profile_changed")
+        .orderBy("conversation_id")
+        .execute(),
+    );
+  for (const f of affected)
+    expect(await resolve(f)).toMatchObject({
+      profile: "full-access",
+      rules: { publicNetwork: { allowlist: ["a.example"] } },
+    });
+  for (const f of [owner, masked])
+    expect((await resolve(f)).rules.publicNetwork).toEqual(f.owner ? "open" : { allowlist: [] });
+  const before = await state();
+  expect(await changes()).toEqual([]);
+  const outbox = a.app.get(OutboxService);
+  const add = outbox.add.bind(outbox);
+  const pending: string[] = [];
+  const fault = vi.spyOn(outbox, "add").mockImplementation(async (job) => {
+    const result = await add(job);
+    if (job.name === "sandbox-network-apply") {
+      if (!job.orgId) throw new Error("Network work must identify the organization");
+      pending.push(job.orgId);
+      if (pending.length === 2) {
+        expect(await changes()).toEqual(
+          affected
+            .map((f) => f.conversationId)
+            .sort()
+            .map((conversation_id) => ({ conversation_id })),
+        );
+        throw new Error("second network outbox failure");
+      }
+    }
+    return result;
+  });
+  try {
+    await expect(edit()).rejects.toThrow("second network outbox failure");
+  } finally {
+    fault.mockRestore();
+  }
+  expect(pending.sort()).toEqual(affected.map((f) => f.orgId).sort());
+  expect(await state()).toEqual(before);
+  expect(await changes()).toEqual([]);
+  await edit();
+  const after = await state();
+  expect(after.publication).toEqual(before.publication);
+  expect(after.orgs).toEqual(before.orgs);
+  expect(after.pg).toMatchObject([
+    { key: "devicesNetwork", value: { mode: "allowlist", hosts: ["b.example"] } },
+  ]);
+  expect(after.audit).toHaveLength(before.audit.length + 1);
+  const platform = before.epochs.find((row) => row.kind === "platform");
+  if (!platform) throw new Error("Missing platform epoch");
+  expect(after.epochs).toEqual(
+    before.epochs.map((row) => ({
+      ...row,
+      revision: row.revision + Number(row === platform),
+      full_revision:
+        row.full_revision +
+        Number(row.kind === "device" && affected.some((f) => f.deviceId === row.id)),
+    })),
+  );
+  const jobs = after.outbox.filter((job) => !before.outbox.some((old) => old.id === job.id));
+  expect(jobs).toHaveLength(6);
+  expect(await changes()).toEqual(
+    affected
+      .map((f) => f.conversationId)
+      .sort()
+      .map((conversation_id) => ({ conversation_id })),
+  );
+  for (const [index, f] of affected.entries()) {
+    const previous = before.roots.find((r) => r.id === f.conversationId);
+    if (!previous) throw new Error("Missing Full root");
+    expect(previous.permission_profile).toBe("full-access");
+    expect(after.roots.find((r) => r.id === f.conversationId)).toEqual({
+      ...previous,
+      permission_profile: "approve-for-me",
+      permission_consent: null,
+      permission_revision: previous.permission_revision + 1,
+    });
+    expect(after.intents.find((row) => row.operation_id === operations[index])).toMatchObject({
+      state: "revoked",
+      outcome_unknown: false,
+    });
+    expect(
+      jobs
+        .filter((job) => job.org_id === f.orgId)
+        .map((job) => job.job_id)
+        .sort(),
+    ).toEqual(
+      [
+        `permission-recheck-${f.conversationId}-${previous.permission_revision + 1}`,
+        `sandbox-network-apply-platform-${platform.revision + 1}-${f.deviceId}`,
+        `sandbox-operation-revoke-${operations[index]}`,
+      ].sort(),
+    );
+    await expect(resolve(f)).rejects.toMatchObject({
+      code: "forbidden",
+      message: expect.stringContaining("not verified"),
+    });
+  }
+  for (const f of [owner, masked]) {
+    expect(after.roots.find((r) => r.id === f.conversationId)).toEqual(
+      before.roots.find((r) => r.id === f.conversationId),
+    );
+    expect((await resolve(f)).rules.publicNetwork).toEqual(f.owner ? "open" : { allowlist: [] });
+  }
+  expect(after.intents.find((row) => row.operation_id === ownerOperation)).toEqual(
+    before.intents.find((row) => row.operation_id === ownerOperation),
+  );
+  await edit();
+  expect(await state()).toEqual(after);
+});
+
+it("a second org writer rechecks a previously narrow patch after the first replica commits", async () => {
+  await pub(a).initialize();
+  for (const replica of [a, b])
+    await replica.app
+      .get(KernelConfigService)
+      .apply(cfg(["a.example", "b.example"]), (old, next) => pub(replica).publish(old, next));
+  const f = await consent();
+  const other = await consent();
+  const settings = b.app.get(OrgSettingsService);
+  const patch = { deviceNetwork: { hosts: ["b.example"] } };
+  const scoped = <T>(fn: () => Promise<T>) => withOrgScope(f.orgId, fn);
+  expect((await f.admit(b)).rules.publicNetwork).toEqual({ allowlist: ["a.example", "b.example"] });
+  await scoped(() => settings.assertOnlyNarrows(f.orgId, patch));
+  const before = await state();
+  const held = gate(),
+    release = gate(),
+    attempted = gate();
+  const ceilings = a.app.get(PermissionCeilingWrites);
+  const publish = ceilings.publishNetworkLocked.bind(ceilings);
+  const pause = vi.spyOn(ceilings, "publishNetworkLocked").mockImplementation(async (change) => {
+    await publish(change);
+    held.resolve();
+    await release.promise;
+  });
+  const lock = b.app.get(OrgLock);
+  const acquire = lock.lockAndAuthorize.bind(lock);
+  const contender = vi.spyOn(lock, "lockAndAuthorize").mockImplementation((...args) => {
+    const result = acquire(...args);
+    attempted.resolve();
+    return result;
+  });
+  const winner = scoped(() =>
+    a.app
+      .get(OrgSettingsService)
+      .updateAndView(f.orgId, { deviceNetwork: { hosts: ["a.example"] } }, f.accountId),
+  );
+  const pending: Promise<unknown>[] = [winner];
+  try {
+    await Promise.race([
+      held.promise,
+      winner.then(() => {
+        throw new Error("Missing publication barrier");
+      }),
+    ]);
+    const second = scoped(() =>
+      settings.updateAndView(f.orgId, patch, f.accountId, undefined, undefined, {
+        onlyNarrows: true,
+      }),
+    );
+    pending.push(second);
+    await Promise.race([
+      attempted.promise,
+      second.then(() => {
+        throw new Error("Missing org lock");
+      }),
+    ]);
+    expect(await state()).toEqual(before);
+    release.resolve();
+    const [view] = await Promise.all([
+      winner,
+      expect(second).rejects.toMatchObject({ code: "org.sandbox_egress_not_allowed" }),
+    ]);
+    expect(view.effectiveNetwork).toEqual({ mode: "allowlist", hosts: ["a.example"] });
+    expect((await scoped(() => settings.view(f.orgId, null))).effectiveNetwork).toEqual(
+      view.effectiveNetwork,
+    );
+  } finally {
+    release.resolve();
+    await Promise.allSettled(pending);
+    pause.mockRestore();
+    contender.mockRestore();
+  }
+  const after = await state();
+  expect(after.publication).toEqual(before.publication);
+  expect(after.roots).toEqual(before.roots);
+  expect(after.audit).toHaveLength(before.audit.length + 1);
+  expect(after.orgs.find((row) => row.id === other.orgId)).toEqual(
+    before.orgs.find((row) => row.id === other.orgId),
+  );
+  const epoch = before.epochs.find((row) => row.kind === "org" && row.id === f.orgId);
+  if (!epoch) throw new Error("Missing org epoch");
+  expect(after.epochs).toEqual(
+    before.epochs.map((row) => (row === epoch ? { ...row, revision: row.revision + 1 } : row)),
+  );
+  expect(after.outbox.filter((job) => !before.outbox.some((old) => old.id === job.id))).toEqual([
+    expect.objectContaining({
+      org_id: f.orgId,
+      job_id: `sandbox-network-apply-org-${epoch.revision + 1}-${f.deviceId}`,
+    }),
+  ]);
 });
