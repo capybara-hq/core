@@ -173,39 +173,46 @@ describe("useAgentTree with the map closed (the agents chip, AC3 fix round 1)", 
   const step = async () =>
     await act(async () => await vi.advanceTimersByTimeAsync(TREE_PROGRESS_MS));
 
-  it("refreshes a reopened map when the chip kept an older root request alive", async () => {
-    let release = () => {};
-    const held = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    calls = stubApi({
-      [`GET ${TREE}`]: async () => {
-        const old = reads() === 1;
-        if (old) await held;
-        const root = {
-          ...ROOT,
-          status: old ? "running" : "completed",
-          tokens: old ? 4 : 72,
-          children: [{ ...ROOT, id: "ch1", status: "completed" }],
-        };
-        return json(200, { root });
-      },
-    });
-    const start = [dispatched, finished, ev(3, "run_started", {})];
-    const end = [...start, ev(4, "run_finished", {})];
-    const { rerender, result } = mountClosed({ events: start, progress: {}, open: true });
-    await settle();
-    rerender({ events: start, progress: {}, open: false });
-    rerender({ events: end, progress: {}, open: false });
-    rerender({ events: end, progress: {}, open: true });
-    await settle();
-    expect(reads()).toBe(1);
-    release();
-    await settle();
-    await settle();
-    expect(reads()).toBe(2);
-    expect(result.current.root).toMatchObject({ status: "completed", tokens: 72 });
-  });
+  it.each([false, true])(
+    "refreshes a map when the chip kept an older root request alive (initially open: %s)",
+    async (initiallyOpen) => {
+      let release = () => {};
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      calls = stubApi({
+        [`GET ${TREE}`]: async () => {
+          const old = reads() === 1;
+          if (old) await held;
+          const root = {
+            ...ROOT,
+            status: old ? "running" : "completed",
+            tokens: old ? 4 : 72,
+            children: [{ ...ROOT, id: "ch1", status: "completed" }],
+          };
+          return json(200, { root });
+        },
+      });
+      const start = [dispatched, finished, ev(3, "run_started", {})];
+      const end = [...start, ev(4, "run_finished", {})];
+      const { rerender, result } = mountClosed({
+        events: start,
+        progress: {},
+        open: initiallyOpen,
+      });
+      await settle();
+      rerender({ events: start, progress: {}, open: false });
+      rerender({ events: end, progress: {}, open: false });
+      rerender({ events: end, progress: {}, open: true });
+      await settle();
+      expect(reads()).toBe(1);
+      release();
+      await settle();
+      await settle();
+      expect(reads()).toBe(2);
+      expect(result.current.root).toMatchObject({ status: "completed", tokens: 72 });
+    },
+  );
 
   it("reads once and on each sub-agent event; known agents' steps and re-renders read nothing", async () => {
     calls = stubApi({ [`GET ${TREE}`]: () => json(200, { root: deepTree("running") }) });
