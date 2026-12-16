@@ -396,6 +396,7 @@
   },
   "errors": {
     "approval_denied": "审批已拒绝。",
+    "outside_grant_conflict": "开启后，其他授权可能允许在沙箱外运行命令。请在设备页检查授权，移除该权限、将会话切换为请求批准，或撤销任务授权，然后重新确认本次操作。",
     "delegation_required": "请先核对并授予设备权限。",
     "retention": {
       "confirmation_required": "请确认缩短保留期限后再保存设置。"

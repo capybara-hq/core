@@ -353,6 +353,21 @@ describe("one device page for every provider", () => {
     expect(findNestedBoxes(document.body)).toEqual([]);
   });
 
+  it("explains how to resolve a dormant grant before enabling outside access", async () => {
+    await renderDevice(dev({ provider: "device-local" }), {
+      routes: {
+        [`POST ${BASE}/e1/machine-consents`]: () =>
+          json(409, { error: { code: "outside_grant_conflict", message: "Conflict" } }),
+      },
+    });
+    const user = userEvent.setup();
+    await user.click((await screen.findAllByRole("button", { name: en.owner.enable }))[0]!);
+    const dialog = await screen.findByRole("dialog");
+    await user.click(within(dialog).getByRole("button", { name: en.owner.enable }));
+    expect(await screen.findByText(en.errors.outside_grant_conflict)).toBeTruthy();
+    expect(screen.getAllByRole("button", { name: en.owner.enable }).length).toBeGreaterThan(0);
+  });
+
   it("an owner device starts with local permissions and grants", async () => {
     await renderDevice(dev({ provider: "device-local", online: true, report: REPORT }));
     await screen.findByRole("tab", { name: E.detail.tabOverview });

@@ -659,6 +659,7 @@ export const ERROR_CODES = {
   /** The device is missing, deleted, or not the caller's (never 403, so ids cannot be probed). */
   "device.not_found": 404,
   delegation_required: 409,
+  outside_grant_conflict: 409,
   /** The cloud device's file system is gone at the provider; reset its files to start empty. */
   "device.files_lost": 409,
   /** The caller may see the device but not use it (shared devices, later phases). */

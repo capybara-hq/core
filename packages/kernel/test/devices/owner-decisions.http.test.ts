@@ -17,6 +17,7 @@ import { browserPrivateHosts } from "../../src/sandbox/private-hosts.js";
 import { DeviceProviders } from "../../src/sandbox/providers.js";
 import { ApprovalsService } from "../../src/tools/approvals.service.js";
 import { legacyDbFor } from "../helpers/conversations.js";
+import { decisionState, seedDormant } from "../helpers/dormant-grants.js";
 import { sessionPrincipal } from "../helpers/http.js";
 import { accountsFor, apiTokensFor } from "../helpers/identity.js";
 import { drainOutbox } from "../helpers/outbox.js";
@@ -184,6 +185,115 @@ it("requires the owner in the current org, including when the caller administers
       .statusCode,
   ).toBe(400);
 });
+it.each(["root", "task"] as const)(
+  "settings cannot activate a dormant %s grant",
+  async (target) => {
+    const conversationId = randomUUID();
+    await sql`INSERT INTO capybara.conversations(id,org_id,account_id,agent_id,device_id,permission_profile)
+ VALUES(${conversationId},${orgId},${accountId},${agentId},${deviceId},'approve-for-me')`.execute(
+      raw,
+    );
+    const id = await seedDormant(
+      { db, orgId, accountId, agentId, conversationId, deviceId, enrollment },
+      target,
+    );
+    const enable = () => owner({ method: "POST", url: url("machine-consents"), payload: consent });
+    try {
+      const before = await decisionState(db, orgId, deviceId);
+      const result = await enable();
+      expect(result.statusCode, result.body).toBe(409);
+      expect(result.json().error.code).toBe("outside_grant_conflict");
+      expect(await decisionState(db, orgId, deviceId)).toEqual(before);
+      const revoke = await owner({
+        method: "DELETE",
+        url: url("delegations/" + id),
+        payload: { expectedRevision: 1, ...(target === "root" && { expectedProfileRevision: 0 }) },
+      });
+      expect(revoke.statusCode, revoke.body).toBe(204);
+      expect((await enable()).statusCode).toBe(201);
+    } finally {
+      await db
+        .deleteFrom("device_owner_consents")
+        .where("org_id", "=", orgId)
+        .where("device_id", "=", deviceId)
+        .execute();
+      await db
+        .deleteFrom("device_delegations")
+        .where("org_id", "=", orgId)
+        .where("id", "=", id)
+        .execute();
+      await db
+        .deleteFrom("conversations")
+        .where("org_id", "=", orgId)
+        .where("id", "=", conversationId)
+        .execute();
+    }
+  },
+);
+
+it.each(["malformed", "dated", "other enrollment", "no outside"] as const)(
+  "settings check stored scope: %s",
+  async (variant) => {
+    const { taskId } = await task(accountId);
+    const scope =
+      variant === "malformed"
+        ? {}
+        : {
+            machineId,
+            epoch: variant === "other enrollment" ? randomUUID() : epoch,
+            taskRevision: 1,
+            kinds: variant === "no outside" ? [] : ["outside-sandbox"],
+          };
+    const id = randomUUID();
+    await sql`INSERT INTO capybara.device_delegations(id,org_id,account_id,device_id,task_id,scope,decision,expires_at)
+    VALUES(${id},${orgId},${accountId},${deviceId},${taskId},${JSON.stringify(scope)}::jsonb,'{}',
+      CASE WHEN ${variant === "dated"} THEN now()+interval '1 hour' END)`.execute(raw);
+    try {
+      const response = await owner({
+        method: "POST",
+        url: url("machine-consents"),
+        payload: consent,
+      });
+      expect(response.statusCode, response.body).toBe(variant === "malformed" ? 409 : 201);
+    } finally {
+      await db
+        .deleteFrom("device_owner_consents")
+        .where("org_id", "=", orgId)
+        .where("device_id", "=", deviceId)
+        .execute();
+      await db
+        .deleteFrom("device_delegations")
+        .where("org_id", "=", orgId)
+        .where("id", "=", id)
+        .execute();
+    }
+  },
+);
+
+it("an old grant request cannot add or retain outside access while off", async () => {
+  const payload = { ...(await task(accountId)), kinds: ["outside-sandbox"], hosts: [] };
+  const post = (body: object) => owner({ method: "POST", url: url("delegations"), payload: body });
+  const before = await decisionState(db, orgId, deviceId);
+  expect((await post(payload)).statusCode).toBe(409);
+  expect(await decisionState(db, orgId, deviceId)).toEqual(before);
+  expect(
+    (await owner({ method: "POST", url: url("machine-consents"), payload: consent })).statusCode,
+  ).toBe(201);
+  try {
+    const accepted = await post(payload);
+    expect(accepted.statusCode, accepted.body).toBe(201);
+  } finally {
+    await db
+      .deleteFrom("device_owner_consents")
+      .where("org_id", "=", orgId)
+      .where("device_id", "=", deviceId)
+      .execute();
+  }
+  const edit = { ...payload, expectedRevision: 1 };
+  expect((await post(edit)).statusCode).toBe(409);
+  expect((await post({ ...edit, kinds: [] })).statusCode).toBe(201);
+});
+
 it("a positive report grants nothing and a false ceiling cannot be raised", async () => {
   const res = await owner({ method: "GET", url: url("machine-consents") });
   expect(res.json()).toMatchObject({ machineId, consents: [], ceiling: { hostServices: false } });

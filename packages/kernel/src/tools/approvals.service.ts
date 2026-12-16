@@ -53,6 +53,7 @@ import {
 import { DeviceSiteGrants } from "../device-access/site-grants.js";
 import { DevicesService } from "../devices/devices.service.js";
 import { coversExpansion, liveDelegation } from "../devices/live-delegation.js";
+import { assertOutsideEnableSafe, readOutsideSwitch } from "../devices/outside-switch.js";
 import { readEnrollment, requireEnrollment, staleDecision } from "../devices/owner-consent.js";
 import { ApiError } from "../errors.js";
 import { isExtensionEnabled } from "../extensions/enabled.js";
@@ -2699,20 +2700,8 @@ export class ApprovalsService {
     } = current;
     const binding = { machineId, epoch, ceilingRevision };
     if (!outside) return binding;
-    const prior = await this.db
-      .selectFrom("device_owner_consents")
-      .select(["revision", "revoked_at"])
-      .where("org_id", "=", orgId)
-      .where("machine_id", "=", machineId)
-      .where("epoch", "=", epoch)
-      .where("kind", "=", "outsideSandbox")
-      .orderBy("revision", "desc")
-      .executeTakeFirst();
-    return {
-      ...binding,
-      enableOutsideSandbox: !prior || !!prior.revoked_at,
-      consentRevision: prior?.revision ?? 0,
-    };
+    const prior = await readOutsideSwitch(this.db.db, { orgId, deviceId, accountId }, binding);
+    return { ...binding, enableOutsideSandbox: !prior.enabled, consentRevision: prior.revision };
   }
 
   private async commandSubject(orgId: string, conversationId: string, deviceId: string) {
@@ -3041,6 +3030,7 @@ export class ApprovalsService {
         )
           throw staleDecision();
         if (checked.enableOutsideSandbox) {
+          await assertOutsideEnableSafe(t, who, checked);
           const decision = { ...who, source: "session", approvalId: id, kind: "outsideSandbox" };
           await t
             .insertInto("device_owner_consents")

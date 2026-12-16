@@ -32,6 +32,7 @@ import { ESCALATION_GRANT_MISSING_TEXT } from "../../src/tools/builtins/sandbox/
 import { ToolPipeline } from "../../src/tools/pipeline.js";
 import { ToolRegistry } from "../../src/tools/registry.js";
 import { truncateTables } from "../helpers/db.js";
+import { decisionState, seedDormant } from "../helpers/dormant-grants.js";
 import { sessionPrincipal } from "../helpers/http.js";
 import { accountsFor, orgKernelTransaction } from "../helpers/identity.js";
 import { MODEL_PLUGINS_CONFIG } from "../helpers/model-plugins.js";
@@ -206,6 +207,43 @@ describe.each(["request-approval", "full-access"] as const)(
         expect(await f.results()).toMatchObject([{ isError: true }]);
       },
     );
+  },
+);
+
+it.each(["root", "task"] as const)(
+  "one call cannot activate a dormant %s grant",
+  async (target) => {
+    const f = await escalated("request-approval");
+    await f.db
+      .deleteFrom("device_owner_consents")
+      .where("org_id", "=", f.orgId)
+      .where("device_id", "=", f.deviceId)
+      .execute();
+    const id = await seedDormant(f, target);
+    await f.step();
+    const ask = await commandForCall(f.orgId, f);
+    if (!ask) throw new Error("Missing command approval");
+    expect(ask.command?.enableOutsideSandbox).toBe(true);
+    const approve = () =>
+      withOrgScope(f.orgId, () =>
+        k.app.get(ApprovalsService).decide(f.orgId, ask.id, sessionPrincipal(f.accountId), {
+          decision: "approve",
+          scope: "once",
+        }),
+      );
+    const before = await decisionState(f.db, f.orgId, f.deviceId);
+    await expect(approve()).rejects.toMatchObject({ code: "outside_grant_conflict" });
+    expect(await decisionState(f.db, f.orgId, f.deviceId)).toEqual(before);
+    expect(f.effects()).toBe(0);
+    await f.db
+      .updateTable("device_delegations")
+      .set({ revoked_at: new Date(), revoked_reason: "owner" })
+      .where("org_id", "=", f.orgId)
+      .where("id", "=", id)
+      .execute();
+    await approve();
+    await f.step();
+    expect(f.effects()).toBe(1);
   },
 );
 

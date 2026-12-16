@@ -596,6 +596,27 @@ describe("ApprovalCard: a per-call sandbox escalation", () => {
     escalation: { justification: JUSTIFICATION },
     workingRoot: "/work/app",
   });
+  it("explains the grant conflict and leaves the command pending", async () => {
+    const calls = stubApi({
+      "GET /api/v1/orgs/o1/approvals/ap1": () =>
+        json(200, {
+          approval: APPROVAL_COMMAND({
+            scopes: ["once"],
+            command: { ...DETAIL, ...escalationCommand, enableOutsideSandbox: true },
+          }),
+        }),
+      "POST /api/v1/orgs/o1/approvals/ap1/decision": () =>
+        json(409, { error: { code: "outside_grant_conflict", message: "Conflict" } }),
+    });
+    renderPage(<ApprovalCard orgId="o1" item={item({ command: escalationCommand })} />, {
+      locale: "en",
+    });
+    await userEvent.setup().click(await screen.findByRole("button", { name: "Allow once" }));
+    expect(await screen.findByText(en.errors.outside_grant_conflict)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Allow once" }).hasAttribute("disabled")).toBe(false);
+    expect(calls.filter((c) => c.method === "POST")).toHaveLength(1);
+  });
+
   it("leads the card with the justification, names the directory and hints only this call leaves the sandbox", async () => {
     stubApi({
       "GET /api/v1/orgs/o1/approvals/ap1": () =>

@@ -16,6 +16,7 @@ import { PermissionCeilingWrites } from "../sandbox/permission-ceiling-writes.js
 import { ServiceNetworks } from "../sandbox/service-networks.js";
 import { changeAuthority } from "./grant-lifecycle.js";
 import { ownedConversation, ownedTask } from "./live-delegation.js";
+import { readOutsideSwitch } from "./outside-switch.js";
 import { type DeviceOwner, requireEnrollment, staleDecision } from "./owner-consent.js";
 import { type DelegationInput, type DeviceGrant, GrantScope } from "./owner-decisions.dto.js";
 import { OwnerLock } from "./owner-lock.js";
@@ -267,6 +268,11 @@ export class Delegations {
     if (
       (kinds.includes("outside-sandbox") && !ceiling.outsideSandbox) ||
       (services.length && !ceiling.hostServices)
+    )
+      throw staleDecision();
+    if (
+      kinds.includes("outside-sandbox") &&
+      !(await readOutsideSwitch(this.db.db, who, input)).enabled
     )
       throw staleDecision();
     const prior = await this.rows(who)
