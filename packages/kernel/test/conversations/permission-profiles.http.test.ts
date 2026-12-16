@@ -338,12 +338,61 @@ describe("Conversation permission profiles", () => {
     const security = `/api/v1/orgs/${orgId}/settings/security`;
     const current = await req({ method: "GET", url: security });
     expect(current.statusCode).toBe(200);
+    expect(current.json()).not.toHaveProperty("projectReach");
+    const orgSettings = async () =>
+      (
+        await kernelDb(raw)
+          .selectFrom("orgs")
+          .select("settings")
+          .where("id", "=", orgId)
+          .executeTakeFirstOrThrow()
+      ).settings;
+    const before = await orgSettings();
+    for (const old of [
+      { projectReach: "workspace" },
+      { projectReach: null },
+      { outsideSandbox: "off" },
+    ]) {
+      const denied = await req({
+        method: "PATCH",
+        url: security,
+        payload: {
+          expectedRevision: current.json().revision,
+          allowedProfiles: ["request-approval"],
+          ...old,
+        },
+      });
+      expect(denied.statusCode, denied.body).toBe(400);
+      expect(denied.json().error.code).toBe("validation_failed");
+      expect(await orgSettings()).toEqual(before);
+    }
     const saved = await req({
       method: "PATCH",
       url: security,
-      payload: { expectedRevision: current.json().revision, allowedProfiles: ["request-approval"] },
+      payload: {
+        expectedRevision: current.json().revision,
+        allowedProfiles: ["request-approval"],
+        gitPush: [{ target: "owner/repo", denied: true }],
+      },
     });
     expect(saved.statusCode, saved.body).toBe(200);
+    const stored = await orgSettings();
+    expect(stored).toMatchObject({ allowedProfiles: ["request-approval"] });
+    for (const key of [
+      "projectReach",
+      "outsideSandbox",
+      "expectedRevision",
+      "confirmation",
+      "tools",
+      "gitPush",
+    ])
+      expect(stored).not.toHaveProperty(key);
+    const currentSecurity = (await req({ method: "GET", url: security })).json();
+    expect(currentSecurity).toMatchObject({
+      allowedProfiles: { effective: ["request-approval"] },
+      revision: saved.json().revision,
+    });
+    expect(currentSecurity.gitPushDenials).toContain("owner/repo");
     const permission = await req({ method: "GET", url: permissions });
     expect(permission.json()).toMatchObject({
       profile: "request-approval",
@@ -364,7 +413,7 @@ describe("Conversation permission profiles", () => {
     });
   });
 
-  it("resets only the profile removed by the platform and preserves other profiles on reach changes", async () => {
+  it("resets only the profile removed by the platform and rejects retired reach edits without changing other profiles", async () => {
     await accounts.createLocal({
       login: "platform-admin",
       password: PW,
@@ -402,8 +451,18 @@ describe("Conversation permission profiles", () => {
         { profile: "request-approval", revision: before[0].revision + 1, consentScope: null },
         { profile: "approve-for-me", revision: before[1].revision },
       ]);
-      await putPlatform({ devicesProjectReach: { ceiling: "paths" } });
-      await putPlatform({ devicesProjectReach: { ceiling: "machine" } });
+      for (const ceiling of ["paths", "machine", null]) {
+        const denied = await admin({
+          method: "PUT",
+          url: "/api/v1/admin/settings",
+          payload: {
+            devicesProjectReach: { ceiling },
+            devicesAllowedProfiles: { value: ["request-approval"] },
+          },
+        });
+        expect(denied.statusCode, denied.body).toBe(400);
+        expect(denied.json().error.code).toBe("validation_failed");
+      }
       expect(await permissions()).toMatchObject([
         { profile: "request-approval", revision: narrowed[0].revision },
         { profile: "approve-for-me", revision: narrowed[1].revision },
@@ -411,7 +470,6 @@ describe("Conversation permission profiles", () => {
     } finally {
       await putPlatform({
         devicesAllowedProfiles: { value: null },
-        devicesProjectReach: { ceiling: null },
       });
     }
   });
