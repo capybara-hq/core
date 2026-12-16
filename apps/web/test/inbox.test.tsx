@@ -855,7 +855,7 @@ describe("inbox: my decided requests", () => {
       decidedBy: null,
       item: { id: "22222222-2222-4222-8222-222222222222", name: "docs", displayName: null },
     };
-    await renderInbox({
+    const { calls, client } = await renderInbox({
       [LIST]: () =>
         json(200, {
           items: [
@@ -869,14 +869,31 @@ describe("inbox: my decided requests", () => {
         return noContent();
       },
     });
+    const count = () =>
+      document.querySelector('[data-part="page-header"] .cb-pageheader-count')?.textContent;
     const list = await screen.findByRole("list", { name: en.inbox.listLabel });
     const names = () =>
       Array.from(list.querySelectorAll('[data-part="list-title"]'), (el) => el.textContent);
+    expect(count()).toBe("2");
     expect(names()).toEqual(["crm", "docs"]);
     await userEvent
       .setup()
       .click(await screen.findByRole("button", { name: en.inbox.requestDecided.dismiss }));
-    await vi.waitFor(() => expect(names()).toEqual(["docs"]));
+    await waitFor(() => {
+      expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual([
+        "POST /api/v1/orgs/o1/catalog-requests/r1/dismiss",
+        LIST,
+      ]);
+      const key = keys.org("o1").inbox();
+      expect(client.getQueryState(key)?.fetchStatus).toBe("idle");
+      expect(client.getQueryData(key)).toMatchObject({ items: [{ id: pending.id }] });
+    });
+    expect(count()).toBe("1");
+    expect(names()).toEqual(["docs"]);
+    expect(screen.getByText(en.catalog.inbox.title.replace("{name}", "docs"))).toBeTruthy();
+    for (const name of [en.catalog.inbox.approve, en.catalog.inbox.reject]) {
+      expect(screen.getByRole("button", { name })).toHaveProperty("disabled", false);
+    }
     expect(
       screen.queryByText(en.inbox.requestDecided.titleApproved.replace("{name}", "crm")),
     ).toBeNull();
