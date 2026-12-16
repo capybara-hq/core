@@ -47,8 +47,13 @@ function* ledger(source: string): Iterable<RecordV1 | null> {
   while (start < source.length) {
     const next = source.indexOf("\n", start);
     const line = source.slice(start, next < 0 ? source.length : next);
-    requireInput(Buffer.byteLength(line) <= mib / 4);
-    // Keep processing bounded lines. A parse error has no trustworthy producer.
+    start += line.length + 1;
+    // Oversized and malformed lines have no trustworthy producer. Report
+    // the loss without parsing oversized data or discarding other evidence.
+    if (line.length > mib / 4 || Buffer.byteLength(line) > mib / 4) {
+      yield null;
+      continue;
+    }
     let value: RecordV1 | null;
     try {
       value = JSON.parse(line);
@@ -56,7 +61,6 @@ function* ledger(source: string): Iterable<RecordV1 | null> {
       value = null;
     }
     yield value;
-    start += line.length + 1;
   }
 }
 export function main(args: string[], io: LocalIO): number {

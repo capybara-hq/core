@@ -1426,3 +1426,141 @@ it.each([false, true])(
     }
   },
 );
+
+it.each([false, true])(
+  "rejects conflicting model input regardless of order (reversed=%s)",
+  (reverse) => {
+    const m = small(),
+      rows = vector(m);
+    const effect = pick(rows, "effect")
+      .effect as import("../../src/runtime-ab/occurrence.ts").Effect;
+    if (!effect.consumer) throw Error();
+    effect.owningRunId = effect.taskRunLink.owningRunId = null;
+    const clean = run(m, rows);
+    expect(clean.code).toBe(0);
+    expect(clean.data.assessment.items[0]).toMatchObject({
+      consumed: true,
+      absorbed: true,
+      useful: true,
+    });
+    effect.consumer.modelInput.push({ seq: 1, marker: "AB-S02" });
+    if (reverse) effect.consumer.modelInput.reverse();
+    for (const outcome of ["success", "aborted"] as const) {
+      effect.consumer.outcome = outcome;
+      const conflict = run(m, rows);
+      expect(conflict.code).toBe(2);
+      expect(conflict.data.assessment.unassigned).toEqual([{ index: 0, reason: "input-conflict" }]);
+      expect(conflict.data.assessment.items[0]).toMatchObject({
+        consumed: false,
+        absorbed: false,
+        useful: null,
+      });
+      expect(conflict.data.scheduled).toMatchObject({ failed: 0, unknown: 1, successful: 11 });
+      expect(conflict.data.stops).toEqual([]);
+    }
+    effect.settlement = "failed";
+    const failed = run(m, rows);
+    expect(failed.code).toBe(2);
+    expect(failed.data.stops).toEqual(["scheduled"]);
+    expect(failed.data.scheduled.failed).toBe(1);
+  },
+);
+
+it("accepts readiness before replay application in the same millisecond", () => {
+  const m = manifest("first"),
+    rows = vector(m);
+  const response = member(rows, 0).filter((r) => r.attempt === 2);
+  pick(response, "connection-open").ms = 4700;
+  pick(response, "stream-bytes").ms = 4700;
+  const report = run(m, order(rows));
+  expect(report.code).toBe(0);
+  expect(report.data.items[0]).toMatchObject({ receipt: 4700, verifiedMs: 4900, replays: 1 });
+});
+it("rejects a reconnect ordered after application in the same millisecond", () => {
+  const m = manifest("first"),
+    rows = vector(m);
+  const group = member(rows, 1),
+    end = pick(group, "connection-end");
+  end.ms = 4700;
+  const connection = "another";
+  const socket = pick(
+    rows.filter((r) => r.socket === end.connection),
+    "acquire",
+  );
+  rows.push(
+    { ...socket, ms: 4700, socket: connection },
+    { ...socket, ms: 4702, socket: connection, kind: "close" },
+    { ...end, kind: "connection-open", connection, attempt: 2, after: 4 },
+    { ...end, ms: 4701, connection, attempt: 2 },
+  );
+  const report = run(m, order(rows));
+  expect(report.code).toBe(2);
+  expect(report.data.invalid).toEqual(["open-horizon"]);
+  expect(report.data.stops).toEqual([]);
+});
+it.each(["leading", "middle", "trailing"])(
+  "retains independent stops around a %s oversized line",
+  (position) => {
+    const m = small(),
+      rows = vector(m);
+    pressure(rows);
+    Object.assign(pick(rows, "effect").effect as object, { settlement: "failed" });
+    const lines = rows.map((row) => JSON.stringify(row));
+    const oversized = "SECRET".padEnd(262145, "x");
+    lines.splice(
+      position === "leading"
+        ? 0
+        : position === "trailing"
+          ? lines.length
+          : Math.floor(lines.length / 2),
+      0,
+      oversized,
+    );
+    const report = run(m, rows, undefined, lines.join("\n"));
+    expect(report.code).toBe(2);
+    expect(report.data.invalid).toContain("input");
+    expect(report.data.stops).toEqual(["scheduled", "growth", "backlog"]);
+    expect(report.data.scheduled).toMatchObject({ planned: 12, failed: 1 });
+    expect(report.output).not.toContain("SECRET");
+  },
+);
+it("uses the gap repair position when a terminal predates readiness", () => {
+  const m = manifest("first"),
+    rows = vector(m),
+    group = member(rows, 0);
+  const first = pick(group, "stream-bytes");
+  const replacement = group.filter((r) => r.attempt === 2);
+  const frames = replacement
+    .filter((r) => r.kind === "stream-bytes")
+    .map((r) => Buffer.from(String(r.base64), "base64").toString())
+    .join("")
+    .split("\n\n");
+  first.base64 = Buffer.from(`${frames[0]}\n\n${frames[3]}\n\n`).toString("base64");
+  first.ms = 4699;
+  pick(group, "connection-end").ms = 4699;
+  for (const r of rows)
+    if (
+      (r.socket === "sse0000011" && r.kind === "close") ||
+      (r.socket === "sse0000012" && r.kind === "acquire")
+    )
+      r.ms = 4699;
+  pick(replacement, "connection-open").ms = 4700;
+  pick(replacement, "stream-bytes").ms = 4700;
+  const report = run(m, order(rows));
+  expect(report.code).toBe(0);
+  expect(report.data.items[0]).toMatchObject({ receipt: 4699, verifiedMs: 4900, replays: 2 });
+});
+it("enforces the line byte limit even for otherwise valid JSON", () => {
+  const m = manifest("first"),
+    rows = vector(m);
+  const lines = rows.map((r) => JSON.stringify(r));
+  const first = lines.shift();
+  if (!first) throw Error();
+  const body = lines.join("\n");
+  const atLimit = first.padEnd(262144);
+  expect(run(m, rows, undefined, `${atLimit}\n${body}`).code).toBe(0);
+  const report = run(m, rows, undefined, `${atLimit} \n${body}`);
+  expect(report.code).toBe(2);
+  expect(report.data.invalid).toContain("input");
+  expect(report.data.coverage.every((s: { complete: boolean }) => !s.complete)).toBe(true);
+});

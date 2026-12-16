@@ -144,6 +144,7 @@ type Rejection =
   | "task-run-mismatch"
   | "owner-mismatch"
   | "consumer-mismatch"
+  | "input-conflict"
   | "answer-mismatch"
   | "conflicting-identity";
 
@@ -183,6 +184,7 @@ function rejection(p: Occurrence, e: Effect, scans: Scan[], covered: boolean): R
       (e.owningRunId !== null && e.owningRunId !== c.runId))
   )
     return "consumer-mismatch";
+  if (c && !inputMarkers(c)) return "input-conflict";
   if (
     e.answers.some((a) => a.conversationId !== e.conversationId || a.executionId !== c?.executionId)
   )
@@ -231,13 +233,24 @@ function disputes(p: Occurrence, scans: Scan[], rejected: Effect[]) {
   );
 }
 
+// A repeated observation may agree, but never choose between competing
+// marker identities for the same message in this conversation.
+function inputMarkers(consumer: NonNullable<Effect["consumer"]>) {
+  const markers = new Map<number, string>();
+  for (const { seq, marker } of consumer.modelInput) {
+    if (markers.has(seq) && markers.get(seq) !== marker) return null;
+    markers.set(seq, marker);
+  }
+  return markers;
+}
+
 function inputBound(p: Occurrence, e: Effect) {
   const c = e.consumer;
   return !!(
     c &&
     e.messageSeq !== null &&
     c.consumedUpToSeq >= e.messageSeq &&
-    c.modelInput.some((input) => input.seq === e.messageSeq && input.marker === p.marker)
+    inputMarkers(c)?.get(e.messageSeq) === p.marker
   );
 }
 
@@ -325,7 +338,12 @@ export function assessOccurrence(
           : "unknown-id";
     // Settlement depends on the committed task run and owner. A later
     // consumer or answer conflict cannot invalidate that binding.
-    if (!reason || reason === "consumer-mismatch" || reason === "answer-mismatch") {
+    if (
+      !reason ||
+      reason === "consumer-mismatch" ||
+      reason === "input-conflict" ||
+      reason === "answer-mismatch"
+    ) {
       if (settlementFailed(effect)) upstreamFailures.add(effect.id);
       if (effect.settlement === "skipped") {
         const skipReason = effect.skipReason ?? "unknown";

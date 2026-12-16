@@ -670,9 +670,9 @@ function chat(
     if (badRuns.size) invalid.add("wire-lifecycle");
     const finalTurn = first.secondAnswer ? 2 : 1;
     const terminal = state.records.find((r) => r.turn === finalTurn && r.kind === "terminal");
-    const appliedMs =
+    const applied =
       terminal?.kind === "terminal" ? state.appliedTerminals.get(terminal.run) : undefined;
-    const horizon = Math.min(first.cutoffMs, appliedMs ?? first.cutoffMs);
+    const horizon = Math.min(first.cutoffMs, applied?.ms ?? first.cutoffMs);
     const wire = group.filter((r): r is StreamRecord => "connection" in r);
     let previousEnd: number | null = null;
     let lifetime: null | { start: number; end: number } = null;
@@ -681,7 +681,12 @@ function chat(
       if (r.kind === "connection-open") {
         lifetime = socket(r.connection, first, "sse");
         if (lifetime) {
-          if (lifetime.start > r.ms || r.ms >= horizon) invalid.add("open-horizon");
+          // Readiness and replay can share a millisecond. The raw client
+          // sequence orders them, while the original cutoff stays exclusive.
+          const afterApplication =
+            applied && (r.ms > applied.ms || (r.ms === applied.ms && r.seq >= applied.seq));
+          if (lifetime.start > r.ms || r.ms >= first.cutoffMs || afterApplication)
+            invalid.add("open-horizon");
           if (r.attempt === 1) initial = lifetime.start - (first.firstPlanMs - 1000);
           else if (previousEnd !== null) {
             if (lifetime.start < previousEnd) invalid.add("reconnect-order");
