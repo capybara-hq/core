@@ -18,8 +18,6 @@ import { Transactional } from "../infra/database/transactional.decorator.js";
 import { KERNEL_LOGGER, REDIS } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
 import { authorizeOrgAction } from "../orgs/org.guard.js";
-import { readOrgSettings } from "../orgs/settings.service.js";
-import { allowedDeviceMode, readDeploymentDevicePolicy } from "../sandbox/modes.js";
 import { DialInHandlers } from "./handlers.js";
 import { DialInMachines } from "./machines.js";
 
@@ -143,12 +141,6 @@ export interface DeviceGrant extends Grant {
   reconnectGraceSeconds: number;
   /** `devices.dialIn.maxFrameBytes`: the program never sends a larger frame (ruling R26). */
   maxFrameBytes: number;
-  /**
-   * Whether the platform and the organization allow running outside the sandbox now
-   * (`devices.outsideSandbox` and the org's `outsideSandbox`): `off` makes `login` say that the org
-   * does not allow it, even when the machine's owner ceiling does.
-   */
-  outsideSandbox: "allowed" | "off";
   /** The device's name (`devices.name`; null when it has none), for `capybara-device status`. */
   deviceName: string | null;
   /** The organization's name (`orgs.name`), for `capybara-device status`. */
@@ -272,10 +264,8 @@ export class DialInAuthService {
       case "approved": {
         const grant = JSON.parse(r[1] as string) as Grant;
         const dialIn = this.config.get().devices.dialIn;
-        const [deployment, settings, device, org] = await withOrgScope(grant.orgId, () =>
+        const [device, org] = await withOrgScope(grant.orgId, () =>
           Promise.all([
-            readDeploymentDevicePolicy(this.db.db, this.config),
-            readOrgSettings(this.db.db, grant.orgId),
             this.db.db
               .selectFrom("devices")
               .select("name")
@@ -295,10 +285,6 @@ export class DialInAuthService {
           connectUrl,
           reconnectGraceSeconds: dialIn.reconnectGraceSeconds,
           maxFrameBytes: dialIn.maxFrameBytes,
-          outsideSandbox:
-            allowedDeviceMode(deployment.fullAccess, settings.outsideSandbox) === "auto"
-              ? "allowed"
-              : "off",
           deviceName: device?.name ?? null,
           orgName: org.name,
         };

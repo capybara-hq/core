@@ -47,7 +47,7 @@ const CODE_THROTTLER = ["device-code-account"] as const;
  * - `POST /authorize { name, os, arch, programVersion, protocol }` → `{ deviceCode, userCode,
  *   verificationUri, verificationUriComplete, interval, expiresIn }` (`device-authorize-ip`);
  * - `POST /token { deviceCode }` → `{ credential, orgId, deviceId, connectUrl,
- *   reconnectGraceSeconds, maxFrameBytes, outsideSandbox, deviceName, orgName }` once, else `device_sign_in.authorization_pending` / `device_sign_in.slow_down` /
+ *   reconnectGraceSeconds, maxFrameBytes, deviceName, orgName }` once, else `device_sign_in.authorization_pending` / `device_sign_in.slow_down` /
  *   `device_sign_in.denied` / `device_sign_in.expired` (`device-token-ip`);
  * - `POST /logout { credential }` → 204 (`capybara-device logout`, #1556 e4): revokes the machine
  *   the credential names, and its device shows as logged out until a login to it; an unknown or

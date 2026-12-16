@@ -219,7 +219,6 @@ interface Granted {
   connectUrl: string;
   reconnectGraceSeconds: number;
   maxFrameBytes: number;
-  outsideSandbox: "allowed" | "off";
   deviceName: string | null;
   orgName: string;
 }
@@ -380,7 +379,6 @@ describe("device authorization", () => {
       connectUrl: "wss://cap.example.com/device/connect",
       reconnectGraceSeconds: 120,
       maxFrameBytes: 16 * 1024 * 1024,
-      outsideSandbox: "allowed",
       deviceName: "Laptop",
       orgName: expect.any(String),
     });
@@ -439,15 +437,17 @@ describe("device authorization", () => {
     expect(await auditActions(deviceId)).toEqual(["device.created", "device.machine_connected"]);
   });
 
-  it("the token says the organization does not allow Full access (login's line)", async () => {
+  it("omits the retired organization switch even when a legacy value is present", async () => {
+    const legacyOrg = await createOrg(owner, "Old policy");
+    await enableExtensions(raw, legacyOrg, "fake-dial-in");
     await db
       .updateTable("orgs")
       .set({ settings: JSON.stringify({ outsideSandbox: "off" }) })
-      .where("id", "=", orgId)
+      .where("id", "=", legacyOrg)
       .execute();
-    const m = await member();
-    const g = await login(m.req, "Mode line");
-    expect(g.outsideSandbox).toBe("off");
+    const g = await login(owner, "Mode line", false, legacyOrg);
+    expect(Object.hasOwn(g, "outsideSandbox")).toBe(false);
+    expect(g.deviceName).toBe("Mode line");
   });
 
   it("a device without a name gives deviceName null in the token", async () => {
