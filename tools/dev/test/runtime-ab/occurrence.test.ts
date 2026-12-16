@@ -20,6 +20,7 @@ function fixture(arm: WindowContext["arm"] = "spread") {
       originMs + (arm === "spread" ? 120000 + 60000 * Math.floor(i / 4) : 180000);
     return {
       id,
+      ownerId: `member${id}`,
       taskId: `t${id}`,
       scheduledFor,
       dueMs: scheduledFor,
@@ -41,6 +42,8 @@ function fixture(arm: WindowContext["arm"] = "spread") {
           id,
           taskId,
           scheduledFor,
+          ownerId: `member${id}`,
+          taskRunId: `taskrun${id}`,
           acquiredMs: tickMs + 5,
           committedMs: tickMs + 10,
         })),
@@ -55,6 +58,8 @@ function fixture(arm: WindowContext["arm"] = "spread") {
       scheduledFor,
       invocationId: `scan${scheduledFor - originMs}`,
       taskRunId: `taskrun${id}`,
+      ownerId: `member${id}`,
+      taskRunLink: { taskRunId: `taskrun${id}`, conversationId, owningRunId: id },
       settlement: "completed",
       catchUp: false,
       fireMs: scheduledFor + 20 + i,
@@ -169,6 +174,7 @@ it("proves absorption without inventing an owner", () => {
   const f = fixture();
   const e = required(f.effects[0]);
   e.owningRunId = null;
+  e.taskRunLink.owningRunId = null;
   expect(f.check().items[0]).toMatchObject({ absorbed: true, useful: true });
   expect(e.owningRunId).toBeNull();
   required(e.consumer).modelInput = [];
@@ -201,7 +207,10 @@ it.each([
   if (kind === "taskRun") e.taskRunId = required(f.effects[1]).taskRunId;
   if (kind === "scan") e.invocationId = "scan180000";
   if (kind === "missing") f.effects.shift();
-  expect(required(f.check().items[0]).useful).toBe(false);
+  if (["scan", "taskRun", "conversation", "execution"].includes(kind)) {
+    expect(f.check().items[0]?.useful).toBeNull();
+    expect(f.check().unassigned).toHaveLength(1);
+  } else expect(required(f.check().items[0]).useful).toBe(false);
 });
 it("withholds missing effect conclusions under observation loss", () => {
   const f = fixture();
@@ -244,5 +253,212 @@ it("keeps shifted useful work but refuses ambiguous repeated acquisitions", () =
   expect(f.check().exposure).toBe("invalid");
   expect(f.check().items[0]?.useful).toBe(true);
   first.acquired.push(claim);
-  expect(f.check().items[0]?.useful).toBe(false);
+  expect(f.check().items[0]?.useful).toBeNull();
+  expect(f.check().unassigned).toEqual([{ index: 0, reason: "ambiguous-claim" }]);
+});
+
+it.each(["control", "spread", "concentrated"] as const)(
+  "reports foreign work in %s independently of scans",
+  (arm) => {
+    const f = fixture(arm);
+    const extra = required(fixture().effects[0]);
+    Object.assign(extra, {
+      id: "13",
+      taskId: "t13",
+      ownerId: "member13",
+      taskRunId: "taskrun13",
+      conversationId: "c13",
+      owningRunId: "13",
+      taskRunLink: { taskRunId: "taskrun13", conversationId: "c13", owningRunId: "13" },
+    });
+    Object.assign(required(extra.consumer), {
+      conversationId: "c13",
+      runId: "13",
+      executionId: "e13",
+      modelInput: [{ seq: 2, marker: "input-13" }],
+    });
+    extra.answers = [{ conversationId: "c13", executionId: "e13", text: "answer-13" }];
+    const index = f.effects.push(extra) - 1;
+    const a = f.check();
+    expect(a.exposure).toBe("valid");
+    expect(a.items).toHaveLength(arm === "control" ? 0 : 12);
+    expect(a.items.every((i) => i.useful)).toBe(true);
+    expect(a.unassigned).toEqual([
+      { index, reason: arm === "control" ? "unexpected-control" : "unknown-id" },
+    ]);
+    f.context.effectsComplete = false;
+    expect(f.check().unassigned).toEqual(a.unassigned);
+  },
+);
+it.each(["id", "taskId", "scheduledFor"])(
+  "isolates an extra %s mismatch even with reused downstream identities",
+  (field) => {
+    const f = fixture();
+    const extra = { ...required(f.effects[0]) };
+    if (field === "scheduledFor") extra.scheduledFor++;
+    else if (field === "id") extra.id = "13";
+    else extra.taskId = "wrong";
+    f.effects.push(extra);
+    const a = f.check();
+    expect(a.items.every((i) => i.useful)).toBe(true);
+    expect(a.counts.duplicates).toBe(0);
+    expect(a.unassigned).toEqual([
+      { index: 12, reason: field === "id" ? "unknown-id" : "key-mismatch" },
+    ]);
+  },
+);
+it.each(["taskRunId", "owningRunId", "ownerId"] as const)(
+  "rejects an independent swap of %s",
+  (field) => {
+    const f = fixture();
+    const a = required(f.effects[0]),
+      b = required(f.effects[1]);
+    const original = a[field];
+    Object.assign(a, { [field]: b[field] });
+    Object.assign(b, { [field]: original });
+    const result = f.check();
+    expect(result.unassigned?.map((u) => u.index)).toEqual([0, 1]);
+    expect(result.items.slice(0, 2).map((i) => i.useful)).toEqual([null, null]);
+    expect(result.items.filter((i) => i.useful)).toHaveLength(10);
+  },
+);
+it.each([
+  "claim-run",
+  "claim-owner",
+  "link-run",
+  "link-conversation",
+  "consumer",
+  "false-absorption",
+])("requires independent identity evidence for %s", (kind) => {
+  const f = fixture();
+  const e = required(f.effects[0]);
+  const claim = required(required(f.scans[0]).acquired[0]);
+  if (kind === "claim-run") claim.taskRunId = "foreign";
+  if (kind === "claim-owner") claim.ownerId = "foreign";
+  if (kind === "link-run") e.taskRunLink.taskRunId = "foreign";
+  if (kind === "link-conversation") e.taskRunLink.conversationId = "foreign";
+  if (kind === "consumer") required(e.consumer).runId = "foreign";
+  if (kind === "false-absorption") e.owningRunId = null;
+  expect(f.check().items[0]).toMatchObject({
+    useful: null,
+    completed: false,
+    consumed: false,
+    absorbed: false,
+  });
+  expect(f.check().unassigned).toHaveLength(1);
+});
+it.each([true, false])(
+  "withholds unlinked aborts but keeps proven failures with effectsComplete=%s",
+  (complete) => {
+    const f = fixture();
+    f.context.effectsComplete = complete;
+    const e = required(f.effects[0]);
+    required(e.consumer).outcome = "aborted";
+    e.invocationId = "wrong";
+    required(required(f.effects[1]).consumer).outcome = "aborted";
+    const a = f.check();
+    expect(a.items[0]).toMatchObject({
+      joined: false,
+      completed: false,
+      consumed: false,
+      useful: null,
+    });
+    expect(a.items[1]).toMatchObject({
+      joined: true,
+      completed: true,
+      consumed: false,
+      useful: false,
+    });
+    expect(a.unassigned).toEqual([{ index: 0, reason: "invocation-mismatch" }]);
+  },
+);
+it.each([true, false])(
+  "does not turn unrelated records into a duplicate or a success with coverage=%s",
+  (complete) => {
+    const f = fixture();
+    f.context.effectsComplete = complete;
+    const e = required(f.effects[0]);
+    e.taskId = "other";
+    e.owningRunId = null;
+    e.taskRunLink.owningRunId = null;
+    f.effects.push({ ...e, taskId: "another" });
+    const a = f.check();
+    expect(a.counts.duplicates).toBe(0);
+    expect(a.items[0]).toMatchObject({
+      joined: false,
+      completed: false,
+      consumed: false,
+      absorbed: false,
+      useful: null,
+    });
+    expect(a.unassigned).toHaveLength(2);
+  },
+);
+it("distinguishes missing claim evidence from a measured missing effect", () => {
+  const f = fixture();
+  required(f.scans[0]).acquired.shift();
+  f.effects.splice(1, 1);
+  expect(f.check().items[1]?.useful).toBe(false);
+  expect(f.check().unassigned).toEqual([{ index: 0, reason: "missing-claim" }]);
+  f.context.scansComplete = false;
+  expect(f.check().unassigned).toEqual([{ index: 0, reason: "unknown-claim" }]);
+  expect(f.check().items[0]?.useful).toBeNull();
+});
+it("retains confirmed duplicate and incorrect answers under loss", () => {
+  const f = fixture();
+  f.context.effectsComplete = false;
+  f.effects.push(required(f.effects[0]));
+  required(required(f.effects[1]).answers[0]).text = "wrong";
+  const a = f.check();
+  expect(a.counts.duplicates).toBe(1);
+  expect(a.items[0]?.useful).toBe(false);
+  expect(a.items[1]).toMatchObject({ incorrectAnswer: true, useful: false });
+  expect(a.unassigned).toEqual([]);
+});
+it("withholds conflicting execution identities across independently matched claims", () => {
+  const f = fixture();
+  const e = required(f.effects[0]);
+  required(e.consumer).executionId = "e02";
+  required(e.answers[0]).executionId = "e02";
+  expect(f.check().items[0]?.useful).toBeNull();
+  expect(f.check().unassigned).toHaveLength(2);
+});
+
+it("requires unique committed task runs even if one effect is missing", () => {
+  const f = fixture();
+  const claims = required(f.scans[0]).acquired;
+  required(claims[1]).taskRunId = required(claims[0]).taskRunId;
+  f.effects.splice(1, 1);
+  expect(f.check().unassigned).toEqual([{ index: 0, reason: "ambiguous-claim" }]);
+  expect(f.check().items[0]?.useful).toBeNull();
+});
+
+it("partitions mixed evidence without losing an independently linked abort", () => {
+  const f = fixture();
+  const e = required(f.effects[0]);
+  required(e.consumer).outcome = "aborted";
+  f.effects.push({ ...e, invocationId: "wrong" }, required(f.effects[1]));
+  f.context.effectsComplete = false;
+  const a = f.check();
+  expect(a.items[0]).toMatchObject({ joined: true, effectIndices: [0], useful: false });
+  expect(a.items[1]?.effectIndices).toEqual([1, 13]);
+  expect(a.unassigned).toEqual([{ index: 12, reason: "invocation-mismatch" }]);
+  expect(a.counts.duplicates).toBe(1);
+  expect(
+    [...a.items.flatMap((i) => i.effectIndices), ...a.unassigned.map((u) => u.index)].sort(
+      (a, b) => a - b,
+    ),
+  ).toEqual(f.effects.map((_, i) => i));
+});
+
+it("isolates conflicting executions without suppressing a separate proven abort", () => {
+  const f = fixture();
+  const e = required(f.effects[0]);
+  const other = structuredClone(e);
+  required(e.consumer).outcome = "aborted";
+  required(other.consumer).executionId = "e02";
+  required(other.answers[0]).executionId = "e02";
+  f.effects.push(other);
+  expect(f.check().items[0]).toMatchObject({ effectIndices: [0], useful: false });
+  expect(f.check().unassigned.map((u) => u.index)).toEqual([1, 12]);
 });

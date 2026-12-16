@@ -7,23 +7,26 @@ export interface WindowContext {
 export interface Occurrence {
   id: string;
   taskId: string;
+  ownerId: string;
   scheduledFor: number;
   dueMs: number;
   marker: string;
   expectedAnswer: string;
 }
-type Key = Pick<Occurrence, "id" | "taskId" | "scheduledFor">;
+type Key = Pick<Occurrence, "id" | "ownerId" | "taskId" | "scheduledFor">;
 export interface Scan {
   invocationId: string;
   tickMs: number;
   cutoffMs: number;
   uncertaintyMs: number;
   complete: boolean;
-  acquired: (Key & { acquiredMs: number; committedMs: number })[];
+  acquired: (Key & { taskRunId: string; acquiredMs: number; committedMs: number })[];
 }
 export interface Effect extends Key {
   invocationId: string;
   taskRunId: string;
+  // Independent binding observed on the task run after fire.
+  taskRunLink: { taskRunId: string; conversationId: string | null; owningRunId: string | null };
   settlement: "completed" | "pending" | "failed" | "skipped";
   skipReason?: string;
   catchUp: boolean;
@@ -48,7 +51,11 @@ export interface Assessment {
   missedTicks: number[];
   scans: Scan[];
   effects: Effect[];
+  unassigned: { index: number; reason: Rejection }[];
   items: {
+    joined: boolean;
+    effectIndices: number[];
+    incorrectAnswer: boolean;
     id: string;
     completed: boolean;
     consumed: boolean;
@@ -58,7 +65,12 @@ export interface Assessment {
 }
 
 function matches(p: Occurrence, k: Key) {
-  return p.id === k.id && p.taskId === k.taskId && p.scheduledFor === k.scheduledFor;
+  return (
+    p.id === k.id &&
+    p.ownerId === k.ownerId &&
+    p.taskId === k.taskId &&
+    p.scheduledFor === k.scheduledFor
+  );
 }
 
 function distinct(ids: string[]) {
@@ -78,6 +90,7 @@ function validExposure(
     plan.length !== count ||
     scans.length !== 3 ||
     !distinct(scans.map((s) => s.invocationId)) ||
+    !distinct(plan.map((p) => p.ownerId)) ||
     !distinct(plan.map((p) => p.taskId)) ||
     !distinct(plan.map((p) => p.marker)) ||
     !distinct(plan.map((p) => p.expectedAnswer))
@@ -115,79 +128,132 @@ function validExposure(
   });
 }
 
-// Missing observations can hide success or duplicates, but cannot undo a
-// witnessed failure of the intended occurrence.
-function matchesRecordFailure(p: Occurrence, records: Effect[]) {
-  return (
-    records.length > 1 ||
-    records.some(
-      (e) =>
-        matches(p, e) &&
-        (e.settlement === "failed" ||
-          e.settlement === "skipped" ||
-          e.consumer?.outcome === "aborted" ||
-          e.consumer?.outcome === "failed" ||
-          e.answers.length > 1),
-    )
+type Rejection =
+  | "unexpected-control"
+  | "unknown-id"
+  | "key-mismatch"
+  | "missing-claim"
+  | "unknown-claim"
+  | "ambiguous-claim"
+  | "invocation-mismatch"
+  | "task-run-mismatch"
+  | "owner-mismatch"
+  | "consumer-mismatch"
+  | "answer-mismatch"
+  | "conflicting-identity";
+
+function rejection(p: Occurrence, e: Effect, scans: Scan[], covered: boolean): Rejection | null {
+  if (!matches(p, e)) return "key-mismatch";
+  const claims = scans.flatMap((scan) =>
+    scan.acquired.filter((a) => a.id === p.id).map((a) => ({ scan, a })),
   );
+  const claim = claims[0];
+  if (!claim) return covered ? "missing-claim" : "unknown-claim";
+  if (
+    claims.length !== 1 ||
+    scans.some((scan) =>
+      scan.acquired.some((a) => a.id !== p.id && a.taskRunId === claim.a.taskRunId),
+    ) ||
+    scans.filter((s) => s.invocationId === claim.scan.invocationId).length !== 1
+  )
+    return "ambiguous-claim";
+  if (!matches(p, claim.a)) return "key-mismatch";
+  if (!e.invocationId || claim.scan.invocationId !== e.invocationId) return "invocation-mismatch";
+  const link = e.taskRunLink;
+  if (!e.taskRunId || e.taskRunId !== claim.a.taskRunId || link.taskRunId !== e.taskRunId)
+    return "task-run-mismatch";
+  if (
+    link.owningRunId !== e.owningRunId ||
+    link.conversationId !== e.conversationId ||
+    (e.owningRunId !== null && (!e.owningRunId || !e.conversationId))
+  )
+    return "owner-mismatch";
+  const c = e.consumer;
+  if (
+    c &&
+    (!c.executionId ||
+      !c.runId ||
+      !e.conversationId ||
+      c.conversationId !== e.conversationId ||
+      (e.owningRunId !== null && e.owningRunId !== c.runId))
+  )
+    return "consumer-mismatch";
+  if (
+    e.answers.some((a) => a.conversationId !== e.conversationId || a.executionId !== c?.executionId)
+  )
+    return "answer-mismatch";
+  return null;
 }
 
-function assessItem(p: Occurrence, scans: Scan[], effects: Effect[], complete: boolean) {
-  const records = effects.filter((e) => e.id === p.id);
-  const e = records[0];
-  const completed = e?.settlement === "completed";
+type Assigned = { index: number; effect: Effect };
+
+// Check shared identities only after excluding foreign records. A stray
+// effect cannot discredit a separately evidenced occurrence.
+function conflictingIndices(candidates: Assigned[]) {
+  const conflicts = new Set<number>();
+  function checkIdentity(key: (e: Effect) => string | null | undefined) {
+    const owners = new Map<string, string | null>();
+    for (const { effect } of candidates) {
+      const value = key(effect);
+      if (!value) continue;
+      const owner = owners.get(value);
+      if (owner === undefined) owners.set(value, effect.id);
+      else if (owner !== effect.id) owners.set(value, null);
+    }
+    for (const { effect, index } of candidates) {
+      const value = key(effect);
+      if (value && owners.get(value) === null) conflicts.add(index);
+    }
+  }
+  checkIdentity((e) => e.conversationId);
+  checkIdentity((e) => e.consumer?.executionId);
+  checkIdentity((e) => e.owningRunId ?? e.consumer?.runId);
+  return conflicts;
+}
+
+function assessItem(p: Occurrence, records: Assigned[], complete: boolean, unresolved: boolean) {
+  const e = records[0]?.effect;
   const c = e?.consumer;
+  const completed = e?.settlement === "completed";
   const consumed = !!(
     e &&
-    c?.runId &&
-    c.executionId &&
-    c.outcome === "success" &&
-    e.conversationId &&
-    c.conversationId === e.conversationId &&
+    c?.outcome === "success" &&
     e.messageSeq !== null &&
     c.consumedUpToSeq >= e.messageSeq &&
     c.modelInput.some((input) => input.seq === e.messageSeq && input.marker === p.marker)
   );
   const absorbed = consumed && e?.owningRunId === null;
-  const answer = e?.answers[0];
-  const exact = !!(
-    answer &&
-    e?.answers.length === 1 &&
-    answer.conversationId === e.conversationId &&
-    answer.executionId === c?.executionId &&
-    answer.text === p.expectedAnswer
+  const incorrectAnswer = records.some(({ effect }) =>
+    effect.answers.some((a) => a.text !== p.expectedAnswer),
   );
-  // Preserve useful work even when a cohort was shifted to another scan.
-  const claims = scans.flatMap((scan) =>
-    scan.acquired.filter((a) => a.id === p.id).map((a) => ({ scan, a })),
-  );
-  const claim = claims[0];
-  const joined = !!(
-    e &&
-    records.length === 1 &&
-    matches(p, e) &&
-    e.taskRunId &&
-    effects.every(
-      (other) =>
-        other === e ||
-        (other.taskRunId !== e.taskRunId &&
-          other.conversationId !== e.conversationId &&
-          other.consumer?.executionId !== c?.executionId),
-    ) &&
-    claims.length === 1 &&
-    claim &&
-    matches(p, claim.a) &&
-    e.invocationId &&
-    claim.scan.invocationId === e.invocationId &&
-    scans.filter((s) => s.invocationId === e.invocationId).length === 1
-  );
-  const witnessedFailure = matchesRecordFailure(p, records);
-  const useful = complete
-    ? joined && completed && consumed && exact
-    : witnessedFailure
-      ? false
-      : null;
-  return { id: p.id, completed, consumed, absorbed, useful };
+  const failed =
+    incorrectAnswer ||
+    records.length > 1 ||
+    records.some(
+      ({ effect }) =>
+        effect.settlement === "failed" ||
+        effect.settlement === "skipped" ||
+        effect.consumer?.outcome === "aborted" ||
+        effect.consumer?.outcome === "failed" ||
+        effect.answers.length > 1,
+    );
+  // Loss cannot undo positive evidence of failure. A missing effect is
+  // measurable only with intact coverage and no unresolved attribution.
+  const useful = failed
+    ? false
+    : !complete || (!e && unresolved)
+      ? null
+      : completed && consumed && e?.answers.length === 1;
+  return {
+    id: p.id,
+    joined: !!e,
+    effectIndices: records.map((r) => r.index),
+    incorrectAnswer,
+    completed,
+    consumed,
+    absorbed,
+    useful,
+  };
 }
 
 export function assessOccurrence(
@@ -206,21 +272,49 @@ export function assessOccurrence(
     : validExposure(plan, scans, context.arm, ticks)
       ? "valid"
       : "invalid";
-  const items = plan.map((p) => assessItem(p, scans, effects, context.effectsComplete && covered));
+  const unassigned: Assessment["unassigned"] = [];
+  const candidates: Assigned[] = [];
+  effects.forEach((effect, index) => {
+    const p = plan.find((p) => p.id === effect.id);
+    const reason =
+      context.arm === "control"
+        ? "unexpected-control"
+        : p
+          ? rejection(p, effect, scans, covered)
+          : "unknown-id";
+    if (reason) unassigned.push({ index, reason });
+    else candidates.push({ index, effect });
+  });
+  const conflicts = conflictingIndices(candidates);
+  const assigned = candidates.filter(({ index }) => {
+    if (!conflicts.has(index)) return true;
+    unassigned.push({ index, reason: "conflicting-identity" });
+    return false;
+  });
+  unassigned.sort((a, b) => a.index - b.index);
+  const items = plan.map((p) =>
+    assessItem(
+      p,
+      assigned.filter((r) => r.effect.id === p.id),
+      context.effectsComplete && covered,
+      unassigned.some((u) => effects[u.index]?.id === p.id),
+    ),
+  );
+  const linked = assigned.map((r) => r.effect);
   const skipped = new Map<string, number>();
-  for (const e of effects) {
+  for (const e of linked) {
     if (e.settlement !== "skipped") continue;
     const reason = e.skipReason ?? "unknown";
     skipped.set(reason, (skipped.get(reason) ?? 0) + 1);
   }
   const counts = {
     skipped: Object.fromEntries(skipped),
-    pending: effects.filter((e) => e.settlement === "pending").length,
-    catchUp: effects.filter((e) => e.catchUp).length,
+    pending: linked.filter((e) => e.settlement === "pending").length,
+    catchUp: linked.filter((e) => e.catchUp).length,
     duplicates:
-      effects.length -
-      new Set(effects.map((e) => e.id)).size +
-      effects.reduce((total, e) => total + Math.max(0, e.answers.length - 1), 0),
+      linked.length -
+      new Set(linked.map((e) => e.id)).size +
+      linked.reduce((total, e) => total + Math.max(0, e.answers.length - 1), 0),
   };
-  return { counts, exposure, missedTicks, scans, effects, items };
+  return { counts, exposure, missedTicks, scans, effects, unassigned, items };
 }
