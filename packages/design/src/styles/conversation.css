@@ -1160,7 +1160,12 @@ button.cb-tool-toggle:focus-visible {
   color: var(--cb-ink);
   word-break: break-all;
 }
+.cb-tool-fold.cb-link-btn {
+  display: block;
+  font-family: var(--cb-font);
+}
 .cb-tool-command {
+  white-space: pre-wrap;
   color: var(--cb-ink);
   font-family: var(--cb-font-code);
   word-break: break-all;

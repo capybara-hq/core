@@ -6,11 +6,13 @@ import { useClock } from "./clock";
 import { Spinner } from "./prose";
 import { summaryParts } from "./tool-copy";
 import {
+  type CommandPreview,
   ErrorDot,
   hasDetail,
   isLive,
   isStreaming,
   isWaiting,
+  plainCommand,
   StreamMark,
   StreamProgress,
   ToolBox,
@@ -26,6 +28,9 @@ import {
 } from "./tool-row";
 
 export type ToolGroupProps = {
+  /** Supplied only by the process rail, independently of how many earlier steps are visible. */
+  recent?: boolean;
+  commandPreview?: CommandPreview;
   /** Consecutive calls (one call renders as a single tool line). */
   rows: ToolRowData[];
   /**
@@ -61,6 +66,8 @@ const isRunning = (r: ToolRowData) => isLive(r) && !isWaiting(r);
 /** Consecutive tool calls (§6.16.8): one line for one call, else a summary over a tool box. */
 export function ToolGroup({
   rows,
+  recent,
+  commandPreview,
   open,
   onToggle,
   defaultOpenRows,
@@ -79,10 +86,19 @@ export function ToolGroup({
   const single = rows.length === 1 ? rows[0] : undefined;
   // a single call's line: open while its detail is live until the person toggles it
   const line = useRowOpen(single);
+  const railCommand = inRail && recent !== undefined && single?.kind === "command";
+  const eligible = railCommand && plainCommand(single);
+  const [local, setLocal] = useState<boolean>();
+  const lineOpen = railCommand
+    ? (commandPreview?.choices?.open ?? local ?? (recent && eligible))
+    : line.open;
   const toggle = () => {
     setAnimate(true);
     if (open === undefined) {
-      if (single) line.toggle();
+      if (railCommand) {
+        setLocal(!lineOpen);
+        commandPreview?.onChange?.({ open: !lineOpen });
+      } else if (single) line.toggle();
       else setOwn((o) => !o);
     }
     onToggle?.();
@@ -103,7 +119,7 @@ export function ToolGroup({
     now,
   );
   if (single) {
-    const isOpen = open ?? line.open;
+    const isOpen = open ?? lineOpen;
     const expandable = hasDetail(single);
     const running = isRunning(single) && !isStreaming(single);
     const streaming = isStreaming(single);
@@ -173,7 +189,13 @@ export function ToolGroup({
         <ToolFacts row={single} />
         {expandable && isOpen ? (
           <ToolBox>
-            <ToolDetail row={single} id={id} animate={animate} {...rowCallbacks(single.id)} />
+            <ToolDetail
+              preview={eligible ? (commandPreview ?? {}) : undefined}
+              row={single}
+              id={id}
+              animate={animate}
+              {...rowCallbacks(single.id)}
+            />
           </ToolBox>
         ) : null}
       </div>

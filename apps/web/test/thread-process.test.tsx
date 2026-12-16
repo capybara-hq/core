@@ -51,7 +51,7 @@ const TODO_CARD = {
 
 function api(
   events: ConversationEvent[],
-  extra: Record<string, () => Response> = {},
+  extra: Record<string, () => Response | Promise<Response>> = {},
   tools: unknown[] = [BASH_INFO],
 ) {
   return stubApi({
@@ -175,7 +175,7 @@ describe("the thread draws process blocks", () => {
     expect(block.getAttribute("data-state")).toBe("running");
     expect(railSteps(block)).toHaveLength(4);
     expect(within(block).queryByText("echo 0")).toBeNull();
-    expect(within(block).getByText("echo 5")).toBeTruthy();
+    expect(within(block).getByText("echo 5", { selector: '[data-part="key-arg"]' })).toBeTruthy();
     const fold = within(block).getByRole("button", { name: "2 earlier steps" });
     await userEvent.setup().click(fold);
     expect(railSteps(block)).toHaveLength(6);
@@ -283,7 +283,11 @@ describe("the thread draws process blocks", () => {
     const [burst, single] = [...steps] as HTMLElement[];
     expect(burst?.querySelector('[data-single="true"]')).toBeNull();
     expect(single?.querySelector('[data-single="true"]')).not.toBeNull();
-    expect(within(single as HTMLElement).getByText("cat notes.md")).toBeTruthy();
+    expect(
+      within(single as HTMLElement).getByText("cat notes.md", {
+        selector: '[data-part="key-arg"]',
+      }),
+    ).toBeTruthy();
     // the head still counts every call
     expect(block.getAttribute("data-tool-keys")).toBe("Bash Bash Bash");
   });
@@ -555,32 +559,32 @@ describe("the thread draws process blocks", () => {
     });
     const railStep = theBlock().querySelector('[data-tool-step-status="streaming"]') as HTMLElement;
     const line = railStep.querySelector('[data-part="tool-line"]') as HTMLElement;
-    // the live detail stands open without a click: the input parsed so far
-    expect(line.getAttribute("aria-expanded")).toBe("true");
-    expect(railStep.querySelector('[data-part="kv"]')?.hasAttribute("data-live")).toBe(true);
+    // Only a display-ready command can open automatically, never a streaming input map.
+    expect(line.getAttribute("aria-expanded")).toBe("false");
+    expect(railStep.querySelector('[data-part="kv"]')).toBeNull();
     if (toggle) {
       const user = userEvent.setup();
       await user.click(line);
-      expect(line.getAttribute("aria-expanded")).toBe("false");
+      expect(railStep.querySelector('[data-part="kv"]')?.hasAttribute("data-live")).toBe(true);
       await user.click(line);
     }
     act(() => es.emit("event", step(5, 1, [bash("t2", "cat notes.md")])));
-    // logged and still live: the same line stays open
+    // The logged command can preview unless explicitly closed.
     expect(railStep.querySelector('[data-part="tool-line"]')).toBe(line);
-    expect(line.getAttribute("aria-expanded")).toBe("true");
+    expect(line.getAttribute("aria-expanded")).toBe(String(!toggle));
     act(() => es.emit("event", result(6, "t2")));
     return { railStep, line };
   }
 
-  it("a streaming call's detail opens by itself and folds back once the call ends", async () => {
+  it("a recent logged command remains visible when the call ends", async () => {
     const { railStep, line } = await streamCall(false);
     expect(railStep.getAttribute("data-tool-step-status")).toBe("done");
-    expect(line.getAttribute("aria-expanded")).toBe("false");
+    expect(line.getAttribute("aria-expanded")).toBe("true");
   });
 
   it("a streaming call the person toggled keeps the person's choice once it ends", async () => {
     const { line } = await streamCall(true);
-    expect(line.getAttribute("aria-expanded")).toBe("true");
+    expect(line.getAttribute("aria-expanded")).toBe("false");
   });
 
   it("the head announces step changes, not rows", async () => {
@@ -756,14 +760,16 @@ describe("the thread draws process blocks", () => {
     expect(read?.textContent).toContain("2 steps");
     expect(write?.getAttribute("aria-expanded")).toBe("true");
     expect(within(block).queryByText("cat spec.md")).toBeNull();
-    expect(within(block).getByText("make")).toBeTruthy();
+    expect(within(block).getByText("make", { selector: '[data-part="key-arg"]' })).toBeTruthy();
     // the rail's ends: the first write (before any list) starts the rule, the last step ends it
     const rows = [...block.querySelectorAll<HTMLElement>("[data-edge]")];
     expect(rows.map((r) => r.getAttribute("data-edge"))).toEqual(["first", "mid", "mid", "last"]);
     if (read === undefined) throw new Error("no section");
     await user.click(read);
     expect(read.getAttribute("aria-expanded")).toBe("true");
-    expect(within(block).getByText("cat spec.md")).toBeTruthy();
+    expect(
+      within(block).getByText("cat spec.md", { selector: '[data-part="key-arg"]' }),
+    ).toBeTruthy();
   });
 
   it("a long rail mounts only the rows near the viewport", async () => {
@@ -1088,4 +1094,108 @@ describe("the row of a directory crossing (device model simplification, phase 1 
       expect(document.body.textContent).not.toContain("Writes outside the workspace");
     },
   );
+});
+
+it("previews only recent standalone commands and remembers a keyboard close", async () => {
+  api([
+    userMsg(1, "go"),
+    runStarted(2),
+    step(3, 0, [bash("old", "old")]),
+    result(4, "old", { content: "old-result" }),
+    step(5, 1, [bash("a", "one"), bash("b", "two")]),
+    result(6, "a", { content: "parallel-result" }),
+    result(7, "b"),
+    step(8, 2, [bash("c", "three")]),
+    result(9, "c"),
+    step(10, 3, [bash("d", "four")]),
+    result(11, "d"),
+    step(12, 4, [{ ...bash("e", "five"), input: { command: "five", extra: "sentinel" } }]),
+    result(13, "e", { content: "latest-result" }),
+    finished(14),
+  ]);
+  await renderChatRoute();
+  const user = userEvent.setup();
+  const head = await screen.findByRole("button", { name: /Worked/ });
+  await user.click(head);
+  await screen.findByText("latest-result");
+  expect(theBlock().textContent).not.toMatch(/old-result|parallel-result|sentinel/);
+  expect(screen.queryByRole("button", { name: /sentinel/ })).toBeNull();
+  screen.getByRole("button", { name: /Bash.*five/ }).focus();
+  await user.keyboard("{Enter}");
+  await user.click(head);
+  await user.click(head);
+  expect(screen.queryByText("latest-result")).toBeNull();
+});
+
+it.each([0, 404, 200])("keeps short archives closed with size response %s", async (status) => {
+  api(
+    [
+      userMsg(1, "go"),
+      runStarted(2),
+      step(3, 0, [bash("a", "list")]),
+      result(4, "a", { outputId: "archive", content: "示例\narchive-trailer" }),
+    ],
+    {
+      [`GET ${BASE}/outputs/archive`]: () =>
+        status === 0
+          ? new Promise<Response>(() => {})
+          : json(status, { output: { totalChars: 2 } }),
+    },
+  );
+  await renderChatRoute();
+  const line = await screen.findByRole("button", { name: /Bash.*list/ });
+  expect(line.getAttribute("aria-expanded")).toBe("false");
+  expect(theBlock().textContent).not.toContain("archive-trailer");
+  await userEvent.setup().click(line);
+  expect(await screen.findByRole("button", { name: /View full text/i })).toBeTruthy();
+});
+
+it("copies the complete original text while the middle is folded", async () => {
+  const content = "一\r\n2\r\n3\r\nsecret-middle\r\n5\n6\n7\n8\n9\n";
+  api([
+    userMsg(1, "go"),
+    runStarted(2),
+    step(3, 0, [bash("a", "list")]),
+    ev(4, "tool_call_started", { step: 0, callId: "a", toolKey: "Bash", specHash: "h" }),
+    result(5, "a", { content }),
+  ]);
+  await renderChatRoute();
+  const user = userEvent.setup();
+  const copy = await screen.findByRole("button", { name: "Copy output" });
+  expect(theBlock().textContent).not.toContain("secret-middle");
+  await user.click(copy);
+  expect(await navigator.clipboard.readText()).toBe(content);
+  const gap = screen.getByRole("button", { name: "Show 1 hidden output line" });
+  gap.focus();
+  await user.keyboard(" ");
+  expect(document.activeElement).toBe(gap);
+  expect(theBlock().textContent).toContain("secret-middle");
+});
+
+it("keeps a manual command and output expansion when a 121-step rail remounts", async () => {
+  const events: ConversationEvent[] = [userMsg(1, "go"), runStarted(2)];
+  for (let i = 0; i < 121; i++) {
+    events.push(
+      step(3 + i * 2, i, [bash(`cmd-${i}`, `command-${i}`)]),
+      result(4 + i * 2, `cmd-${i}`, {
+        content: i === 0 ? "1\n2\n3\nrestored-middle\n5\n6\n7\n8\n9" : "ok",
+      }),
+    );
+  }
+  events.push(finished(245));
+  api(events);
+  await renderChatRoute();
+  const user = userEvent.setup();
+  const block = await vi.waitFor(theBlock);
+  const head = within(block).getByRole("button", { name: /Worked/ });
+  await user.click(head);
+  expect(block.querySelector('[data-part="rail-list"]')?.getAttribute("data-virtual")).toBe("true");
+  const first = within(block).getByRole("button", { name: /Bash.*command-0$/ });
+  expect(first.getAttribute("aria-expanded")).toBe("false");
+  await user.click(first);
+  await user.click(within(block).getByRole("button", { name: "Show 1 hidden output line" }));
+  await user.click(head);
+  expect(first.isConnected).toBe(false);
+  await user.click(head);
+  expect(block.textContent).toContain("restored-middle");
 });

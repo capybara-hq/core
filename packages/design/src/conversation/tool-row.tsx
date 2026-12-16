@@ -120,6 +120,8 @@ export type ToolRowData = {
     command?: string;
     /** The output, or a prefix of it when `outputBytes` is larger. */
     output?: string;
+    /** An archive exists even when its size is unknown or the notice exceeds the result. */
+    partial?: boolean;
     /** Size of the whole output (the archive), when `output` may be a prefix. */
     outputBytes?: number;
     /** Size of the prefix shown; defaults to the UTF-8 size of `output`. */
@@ -392,9 +394,7 @@ export function WaitingWord({
 export function ToolFacts({ row }: { row: ToolRowData }): JSX.Element | null {
   if (row.status !== "done" || (row.kind !== "connector" && row.kind !== "tool")) return null;
   const d = row.detail;
-  if (d?.output === undefined) return null;
-  if (d.outputBytes !== undefined && d.outputBytes > (d.outputShownBytes ?? utf8(d.output)))
-    return null;
+  if (d?.output === undefined || partialOutput(d)) return null;
   const facts = resultFacts(d.output);
   return facts === null ? null : <ToolResultFacts facts={facts} />;
 }
@@ -491,8 +491,62 @@ function ToolImages({
   );
 }
 
+export type CommandChoices = Partial<Record<"open" | "command" | "output", boolean>>;
+export type CommandPreview = {
+  choices?: CommandChoices | undefined;
+  onChange?: ((patch: CommandChoices) => void) | undefined;
+};
+
+function partialOutput(d: NonNullable<ToolRowData["detail"]>) {
+  return (
+    d.partial ||
+    (d.outputBytes !== undefined && d.outputBytes > (d.outputShownBytes ?? utf8(d.output ?? "")))
+  );
+}
+
+/** Never promote the input map, a special result or an archived prefix into a preview. */
+export function plainCommand(row: ToolRowData) {
+  const d = row.detail;
+  return (
+    row.kind === "command" &&
+    (row.status === "done" || isLive(row)) &&
+    !!d?.command?.trim() &&
+    !row.waiting &&
+    !row.error &&
+    !row.blockedBy &&
+    !row.notice &&
+    !row.guard &&
+    !row.link &&
+    !row.exitCode &&
+    row.added === undefined &&
+    row.removed === undefined &&
+    !row.approvedBy &&
+    !row.autoGranted &&
+    !row.outsideSandbox &&
+    !d.errorText &&
+    !d.diff &&
+    !d.live &&
+    !d.images &&
+    !d.answers &&
+    !partialOutput(d)
+  );
+}
+
+function folded(text: string, tail: number) {
+  const lines = text.replaceAll("\r\n", "\n").replace(/\n$/, "").split("\n");
+  const hidden = lines.length - 3 - tail;
+  return hidden > 0
+    ? {
+        head: lines.slice(0, 3).join("\n"),
+        tail: tail ? lines.slice(-tail).join("\n") : "",
+        hidden,
+      }
+    : undefined;
+}
+
 /** The expanded detail: inputs, `$ command`, output, footer; or the diff of an edit. */
 export function ToolDetail({
+  preview,
   row,
   id,
   onViewAll,
@@ -502,6 +556,7 @@ export function ToolDetail({
   animate,
 }: {
   row: ToolRowData;
+  preview?: CommandPreview | undefined;
   id?: string;
   onViewAll?(): void;
   onCopy?(): void;
@@ -554,8 +609,9 @@ export function ToolDetail({
     );
   }
   const out = row.status === "failed" ? (d.errorText ?? d.output) : d.output;
-  const shownBytes = d.outputShownBytes ?? (d.output === undefined ? 0 : utf8(d.output));
-  const large = d.outputBytes !== undefined && d.outputBytes > shownBytes;
+  const large = partialOutput(d);
+  const command = preview && !streaming && d.command ? folded(d.command, 0) : undefined;
+  const result = preview && !isLive(row) && out ? folded(out, 5) : undefined;
   const foot: ReactNode[] = [];
   // a command's exit code, zero too: the row names only a non-zero one (§6.16.9)
   if (row.exitCode !== undefined) {
@@ -568,10 +624,12 @@ export function ToolDetail({
   if (large) {
     foot.push(
       <span key="size">
-        {fillCopy(t("tool.largeOutput"), {
-          total: formatBytes(d.outputBytes ?? 0),
-          shown: formatBytes(shownBytes),
-        })}
+        {d.partial
+          ? t("tool.partial")
+          : fillCopy(t("tool.largeOutput"), {
+              total: formatBytes(d.outputBytes ?? 0),
+              shown: formatBytes(d.outputShownBytes ?? utf8(d.output ?? "")),
+            })}
       </span>,
     );
     if (onViewAll) {
@@ -581,18 +639,16 @@ export function ToolDetail({
         </button>,
       );
     }
-  } else {
-    if (row.durationMs !== undefined) {
-      foot.push(<span key="dur">{formatDuration(row.durationMs, locale)}</span>);
-      // Copy rides on the duration line: a call that never ran (a hook denial) has no footer.
-      if (onCopy && out !== undefined) {
-        foot.push(
-          <button key="copy" type="button" className="cb-link-btn" onClick={onCopy}>
-            {t("tool.copyOutput")}
-          </button>,
-        );
-      }
-    }
+  } else if (row.durationMs !== undefined) {
+    foot.push(<span key="dur">{formatDuration(row.durationMs, locale)}</span>);
+  }
+  // Copy the supplied text, never the folded preview. A hook denial has no duration.
+  if ((!large || d.partial) && row.durationMs !== undefined && onCopy && out !== undefined) {
+    foot.push(
+      <button key="copy" type="button" className="cb-link-btn" onClick={onCopy}>
+        {t("tool.copyOutput")}
+      </button>,
+    );
   }
   const hasIn = d.command !== undefined || (d.input !== undefined && d.input.length > 0);
   const images = d.images !== undefined && d.images.length > 0 ? d.images : undefined;
@@ -610,6 +666,23 @@ export function ToolDetail({
             <DetailViewport
               className="cb-tool-command"
               part="tool-command"
+              choice={preview?.choices?.command}
+              onChoice={(value) => preview?.onChange?.({ command: value })}
+              labels={
+                preview ? { expand: t("tool.showCommand"), collapse: t("tool.hideCommand") } : {}
+              }
+              preview={
+                command
+                  ? {
+                      head: (
+                        <>
+                          <span className="cb-faint">$</span> {command.head}
+                        </>
+                      ),
+                      label: t("tool.showCommand"),
+                    }
+                  : undefined
+              }
               live={streaming}
               change={d.command.length}
             >
@@ -646,6 +719,22 @@ export function ToolDetail({
               as="pre"
               className="cb-tool-output"
               part="tool-output"
+              choice={preview?.choices?.output}
+              onChoice={(value) => preview?.onChange?.({ output: value })}
+              labels={
+                preview ? { expand: t("tool.showOutput"), collapse: t("tool.hideOutput") } : {}
+              }
+              preview={
+                result
+                  ? {
+                      ...result,
+                      label:
+                        result.hidden === 1
+                          ? t("tool.showLine")
+                          : fillCopy(t("tool.showLines"), { n: result.hidden }),
+                    }
+                  : undefined
+              }
               live={isLive(row)}
               // the input's size grows on after the text stops at the web's cap
               change={`${row.progress?.bytes ?? 0}:${out.length}`}

@@ -30,6 +30,7 @@ import {
   Text,
   ThinkingRow,
   ToolGroup,
+  type ToolGroupProps,
   type ToolRowData,
   typeBadge,
   UserBubble,
@@ -1207,10 +1208,14 @@ function rowOf(
       : base;
   const total = r.outputId ? c.sizes.get(r.outputId) : undefined;
   const out = withImages.detail?.output;
-  if (total === undefined || out === undefined) return withImages;
+  if (r.outputId === null || out === undefined) return withImages;
   return {
     ...withImages,
-    detail: { ...withImages.detail, outputBytes: total, outputShownBytes: out.length },
+    detail: {
+      ...withImages.detail,
+      partial: true,
+      ...(total === undefined ? {} : { outputBytes: total, outputShownBytes: out.length }),
+    },
   };
 }
 
@@ -1218,13 +1223,25 @@ function rowOf(
  * One model step's tool calls (a rail step's row, spec §1.2–§1.3): one call as a single tool
  * line, a parallel burst as a tool group; their result images are navigable in one viewer.
  */
-function ToolStep({ tools, c }: { tools: TimelineTool[]; c: EntryContext }): ReactNode {
+function ToolStep({
+  tools,
+  c,
+  recent,
+  block,
+}: {
+  tools: TimelineTool[];
+  c: EntryContext;
+  recent: boolean;
+  block: string;
+}): ReactNode {
   const t = useTranslations("chat");
   const tb = useTranslations("background");
   const toast = useToast();
   const openDownload = useOpenDownload();
   const [zoomId, setZoomId] = useState<string | null>(null);
   const cb = c.cb;
+  const single = tools.length === 1 ? tools[0] : undefined;
+  const key = JSON.stringify([c.orgId, c.conversationId, single?.row.id]);
   const byRow = (rowId: string) => tools.find((x) => x.row.id === rowId);
   const pictures = tools.flatMap((r) => r.images ?? []);
   const zoomIndex = pictures.findIndex((m) => m.attachmentId === zoomId);
@@ -1237,6 +1254,18 @@ function ToolStep({ tools, c }: { tools: TimelineTool[]; c: EntryContext }): Rea
     >
       <ToolGroup
         inRail
+        key={key}
+        recent={
+          recent && !single?.background && !single?.ask && single?.review?.decision !== "deny"
+        }
+        commandPreview={{
+          choices: c.blockUi.get(block)?.tools?.[key],
+          onChange: (patch) =>
+            c.setBlockUi(block, (u) => ({
+              ...u,
+              tools: { ...u.tools, [key]: { ...u.tools?.[key], ...patch } },
+            })),
+        }}
         rows={tools.map((r) => rowOf(r, c, t, tb))}
         onViewAll={(rowId) => {
           const r = byRow(rowId);
@@ -1291,8 +1320,10 @@ function ToolStep({ tools, c }: { tools: TimelineTool[]; c: EntryContext }): Rea
 
 // ── Process blocks (conversation process blocks spec §1.3, §4, §7) ──────────
 
+type ToolChoices = NonNullable<NonNullable<ToolGroupProps["commandPreview"]>["choices"]>;
 /** The person's choices for one process block. */
 type BlockUi = {
+  tools?: Readonly<Record<string, ToolChoices>>;
   /** Their open toggle, kept while the block's state is the one it was made in. */
   open?: { value: boolean; state: ProcessEntry["state"] };
   /** "N earlier steps" was opened: the whole rail is drawn, not only its last steps. */
@@ -1568,6 +1599,7 @@ function ProcessView({ b, c }: { b: ProcessEntry; c: EntryContext }): ReactNode 
       <NetworkFacts orgId={c.orgId} conversationId={c.conversationId} hosts={x.hosts} />
     );
 
+  const recentTools = new Set(items.slice(-LIVE_STEPS).map((item) => item.key));
   const stepBody = (it: RailItem): ReactNode => {
     switch (it.kind) {
       case "thinking":
@@ -1577,7 +1609,12 @@ function ProcessView({ b, c }: { b: ProcessEntry; c: EntryContext }): ReactNode 
       case "tool":
         return (
           <>
-            <ToolStep tools={it.tools} c={c} />
+            <ToolStep
+              block={b.key}
+              recent={recentTools.has(it.key) && !it.extras.length}
+              tools={it.tools}
+              c={c}
+            />
             {it.extras.map((x) => (
               <Fragment key={x.key}>{extra(x)}</Fragment>
             ))}

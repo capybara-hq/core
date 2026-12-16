@@ -292,3 +292,107 @@ describe("the tool detail viewport (§6.16.9)", () => {
     );
   });
 });
+
+const commandRow = (command: string, output: string): ToolRowData => ({
+  id: "cmd",
+  kind: "command",
+  name: "Bash",
+  status: "done",
+  durationMs: 1,
+  detail: { command, output },
+});
+
+describe("recent standalone command previews", () => {
+  it.each(["en", "zh"] as const)(
+    "folds only past the thresholds and keeps independent controls in %s",
+    (locale) => {
+      const lines = "一\r\n2\r\n3\r\n";
+      const eight = `${lines}5\n6\n7\n8\n9\n`;
+      const view = (command: string, output: string) => (
+        <DesignProvider locale={locale}>
+          <ToolGroup inRail recent rows={[commandRow(command, output)]} />
+        </DesignProvider>
+      );
+      const { container, rerender } = render(view(lines, eight));
+      const input = () => container.querySelector('[data-part="tool-command"]');
+      const output = () => container.querySelector('[data-part="tool-output"]');
+      expect(input()?.textContent).toContain("3");
+      expect(output()?.textContent).toContain("9");
+      expect(screen.queryAllByRole("button", { expanded: false })).toHaveLength(0);
+      rerender(view(`${lines}four`, `${lines}omitted-value\n5\n6\n7\n8\n9\n`));
+      expect(input()?.textContent).not.toContain("four");
+      expect(output()?.textContent).not.toContain("omitted-value");
+      expect(output()?.textContent).toMatch(/一.*2.*3.*1.*5.*6.*7.*8.*9/s);
+      overflow(output() as Element);
+      rerender(view(`${lines}four`, `${lines}omitted-value\n5\n6\n7\n8\n9\n`));
+      const controls = screen.getAllByRole("button", { expanded: false });
+      expect(controls).toHaveLength(2);
+      const gap = screen.getByRole("button", {
+        name: locale === "zh" ? "展开 1 行输出" : "Show 1 hidden output line",
+      });
+      gap.focus();
+      fireEvent.click(gap);
+      expect(document.activeElement).toBe(gap);
+      expect(output()?.textContent).toContain("omitted-value");
+      expect(input()?.textContent).not.toContain("four");
+      fireEvent.click(controls[0] as HTMLElement);
+      fireEvent.click(gap);
+      expect(input()?.textContent).toContain("four");
+      expect(output()?.textContent).not.toContain("omitted-value");
+    },
+  );
+  it("uses visual disclosure alone for wrapped lines and a growing prefix", () => {
+    const row = commandRow("x".repeat(30000), "prefix\n".repeat(20));
+    const view = <ToolGroup inRail recent rows={[{ ...row, status: "running" }]} />;
+    const { container, rerender } = wrap(view, "en");
+    for (const el of container.querySelectorAll("[data-viewport]")) overflow(el);
+    rerender(
+      <DesignProvider locale="en">
+        <ToolGroup inRail recent rows={[{ ...row, status: "running" }]} />
+      </DesignProvider>,
+    );
+    expect(screen.queryByRole("button", { name: /hidden output/ })).toBeNull();
+    for (const name of ["Show full command", "Show full output"]) {
+      const button = screen.getByRole("button", { name });
+      fireEvent.click(button);
+      expect(button.getAttribute("aria-expanded")).toBe("true");
+    }
+  });
+  it("keeps a paused live prefix intact on completion", () => {
+    const row = commandRow("run", "a\nb\nc\npaused\ne\nf\ng\nh\ni");
+    const { container, rerender } = wrap(
+      <ToolGroup inRail recent rows={[{ ...row, status: "running" }]} />,
+    );
+    const out = container.querySelector('[data-part="tool-output"]') as HTMLElement;
+    overflow(out);
+    out.scrollTop = 25;
+    fireEvent.scroll(out);
+    rerenderIn(rerender, <ToolGroup inRail recent rows={[row]} />);
+    expect(out.isConnected).toBe(true);
+    expect(out.textContent).toContain("paused");
+    expect(out.scrollTop).toBe(25);
+  });
+  it("keeps special and partial results closed", () => {
+    const row = commandRow("run", "sentinel");
+    for (const r of [
+      { ...row, detail: { input: [["x", "sentinel"]] as [string, string][] } },
+      {
+        ...row,
+        kind: "question" as const,
+        detail: {
+          answers: { outcome: "answered" as const, pairs: [{ question: "q", answer: "sentinel" }] },
+        },
+      },
+      { ...row, status: "failed" as const },
+      { ...row, detail: { ...row.detail, images: [{ id: "i", name: "image", src: "/image" }] } },
+      { ...row, exitCode: 1 },
+      { ...row, detail: { ...row.detail, partial: true } },
+      { ...row, detail: { ...row.detail, diff } },
+    ]) {
+      const { container, unmount } = wrap(<ToolGroup inRail recent rows={[r]} />);
+      expect(container.textContent).not.toContain("sentinel");
+      expect(screen.queryByRole("button", { name: /sentinel/ })).toBeNull();
+      unmount();
+    }
+  });
+});

@@ -53,6 +53,9 @@ export function DetailViewport({
   live = false,
   change,
   labels,
+  preview,
+  choice,
+  onChoice,
   children,
 }: {
   /** The scroll element's tag: `pre` for an output, `div` for the rest. */
@@ -67,12 +70,22 @@ export function DetailViewport({
   change?: unknown;
   /** The control's names, when a caller overrides the design copy. */
   labels?: DetailViewportLabels;
+  /** A logical fold uses the same expanded state as visual overflow. */
+  preview?: { head: ReactNode; tail?: string; label: string } | undefined;
+  choice?: boolean | undefined;
+  onChoice?: ((expanded: boolean) => void) | undefined;
   children: ReactNode;
 }): JSX.Element {
   const t = useDesignT();
   const ref = useRef<HTMLElement | null>(null);
   const wrap = useRef<HTMLDivElement>(null);
-  const [expanded, setExpanded] = useState(false);
+  const [own, setOwn] = useState<boolean>();
+  const [paused, setPaused] = useState(false);
+  const expanded = choice ?? own ?? (paused && !!preview);
+  const toggle = () => {
+    setOwn(!expanded);
+    onChoice?.(!expanded);
+  };
   const [overflow, setOverflow] = useState(false);
   const id = useId();
   const onScroll = useTailFollow(ref, live, `${String(change)}:${expanded}`);
@@ -112,11 +125,29 @@ export function DetailViewport({
         data-viewport=""
         data-expanded={expanded ? "" : undefined}
         data-live={live ? "" : undefined}
-        onScroll={onScroll}
+        onScroll={(event) => {
+          onScroll();
+          if (live) {
+            const el = event.currentTarget;
+            setPaused(el.scrollTop + el.clientHeight < el.scrollHeight - 1);
+          }
+        }}
       >
-        {children}
+        {preview && !expanded ? preview.head : children}
+        {preview ? (
+          <button
+            className="cb-tool-fold cb-link-btn"
+            type="button"
+            aria-expanded={expanded}
+            aria-controls={id}
+            onClick={toggle}
+          >
+            {expanded ? (labels?.collapse ?? t("tool.detailCollapse")) : preview.label}
+          </button>
+        ) : null}
+        {preview && !expanded ? preview.tail : null}
       </Tag>
-      {control ? (
+      {control && !preview ? (
         <IconButton
           className="cb-viewport-toggle"
           part="detail-expand"
@@ -129,7 +160,7 @@ export function DetailViewport({
           icon={<Icon name={expanded ? "minimize-2" : "maximize-2"} size={12} />}
           aria-expanded={expanded}
           aria-controls={id}
-          onClick={() => setExpanded((e) => !e)}
+          onClick={toggle}
         />
       ) : null}
     </div>
