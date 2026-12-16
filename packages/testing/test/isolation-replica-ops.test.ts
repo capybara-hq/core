@@ -200,11 +200,17 @@ function message(name = binding.name) {
   };
 }
 
-function entry(name = binding.name) {
+const fixturePaths = {
+  "supplied-store": "plugins/supplied-store",
+  "isolation-object-store": "plugins/isolation-object-store",
+  second: "plugins/second",
+} as const;
+
+function entry(name: keyof typeof fixturePaths = "supplied-store") {
   return {
     name,
     source: "workspace" as const,
-    path: `plugins/${name}`,
+    path: fixturePaths[name],
     version: binding.version,
     required: true,
     integrity: `sha512-${Buffer.from(binding.sha512, "hex").toString("base64")}`,
@@ -233,7 +239,7 @@ describe("required store classification before startup", () => {
     );
   });
 
-  it.each([binding.name, "isolation-object-store"])(
+  it.each(["supplied-store", "isolation-object-store"] as const)(
     "refuses an extra manifest without opening it for %s",
     (name) => {
       const start = name === binding.name ? supplied : message(name);

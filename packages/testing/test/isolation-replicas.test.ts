@@ -499,7 +499,7 @@ describe("supplied required store preparation", () => {
           name: identity.name,
           version: identity.version,
           source: "workspace",
-          path: `plugins/${identity.name}`,
+          path: "plugins/supplied-store",
           required: true,
           integrity: integrity(original),
         },

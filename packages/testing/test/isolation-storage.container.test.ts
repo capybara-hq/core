@@ -900,7 +900,7 @@ function observePreparation(
     expect(entries).toEqual([
       {
         source: "workspace",
-        path: `plugins/${archive.pin.name}`,
+        path: "plugins/supplied-store",
         name: archive.pin.name,
         required: true,
         version: archive.pin.version,
