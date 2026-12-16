@@ -291,37 +291,62 @@ it("does not retroactively attach a later model call to an earlier answer", () =
   );
   expect(matchFirst(session, f.read().records)).toBeNull();
 });
-it("uses one connection for both turns with different consuming runs", () => {
-  const f = fixture();
-  f.open();
-  f.send();
-  f.bytes(100, user + call + answer + terminal);
-  f.ack(200);
-  f.send(2000, 2);
-  f.bytes(
-    2200,
-    durable(5, "user_message", { text: "again" }, null) +
-      durable(
-        6,
-        "model_call",
-        { step: 1, request: { fromSeq: 1, toSeq: 5, absorbedUpToSeq: 5 } },
-        "second",
-      ) +
-      durable(
-        7,
-        "assistant_message",
-        { step: 1, stopReason: "end_turn", content: [{ type: "text", text: "next" }] },
-        "second",
-      ) +
-      durable(8, "run_finished", { reason: "completed", consumedUpToSeq: 5 }, "second"),
-    2,
-  );
-  f.ack(2300, 5, 2);
-  expect(
-    assessPair(session, f.read().records, { maxLateMs: 250, sseSlots: 640, postSlots: 64 })
-      .completion,
-  ).toMatchObject({ terminalReceiptMs: 2200, firstVerifiedMs: 2300 });
-});
+it.each(["original", "live", "late", "draft", "final"] as const)(
+  "tracks second-turn readiness and source on %s delivery",
+  (source) => {
+    const f = fixture();
+    f.open();
+    f.send();
+    f.bytes(100, user + call + answer + terminal);
+    f.ack(200);
+    if (source !== "original") {
+      f.end(300);
+      if (source !== "late") f.resume(400, 4);
+    }
+    f.send(2000, 2);
+    if (source === "late") f.resume(2050, 4);
+    if (source === "live" || source === "late")
+      f.bytes(
+        2100,
+        frame("delta", { runId: "second", step: 1, delta: "text", text: "ne", offset: 0 }),
+        2,
+      );
+    if (source === "draft")
+      f.bytes(
+        2100,
+        frame("draft", { runId: "second", step: 1, text: "ne", thinking: "", tools: [] }),
+        2,
+      );
+    f.bytes(
+      2200,
+      durable(5, "user_message", { text: "again" }, null) +
+        durable(
+          6,
+          "model_call",
+          { step: 1, request: { fromSeq: 1, toSeq: 5, absorbedUpToSeq: 5 } },
+          "second",
+        ) +
+        durable(
+          7,
+          "assistant_message",
+          { step: 1, stopReason: "end_turn", content: [{ type: "text", text: "next" }] },
+          "second",
+        ) +
+        durable(8, "run_finished", { reason: "completed", consumedUpToSeq: 5 }, "second"),
+      2,
+    );
+    f.ack(2300, 5, 2);
+    if (source !== "original")
+      expect(f.read().step("second", 1).first).toEqual({
+        ms: source === "final" ? 2200 : 2100,
+        source,
+      });
+    expect(
+      assessPair(session, f.read().records, { maxLateMs: 250, sseSlots: 640, postSlots: 64 })
+        .completion,
+    ).toMatchObject({ terminalReceiptMs: 2200, firstVerifiedMs: 2300 });
+  },
+);
 it("reports server-only terminals separately until delivered", () => {
   const f = fixture();
   f.open();
@@ -342,4 +367,119 @@ it("reports server-only terminals separately until delivered", () => {
   expect([...f.read().durableOnlyTerminals]).toEqual(["r"]);
   f.bytes(4, terminal);
   expect(f.read().durableOnlyTerminals.size).toBe(0);
+});
+
+it.each(["X", "C!"])("rejects a buffered tail %s incompatible with the final answer", (tail) => {
+  const f = fixture();
+  f.open();
+  f.send();
+  f.ack(1);
+  f.bytes(2, user + call + delta(3, tail) + answer + terminal);
+  expect(() => f.read()).toThrow("Invalid synthetic stream evidence");
+});
+
+it.each([true, false])(
+  "keeps final receipt before durable repair, intervening delta %s",
+  (prefix) => {
+    const f = fixture();
+    f.open();
+    f.send();
+    f.ack(1);
+    f.bytes(2, user);
+    f.bytes(10, answer);
+    if (prefix) f.bytes(20, delta(0, "A"));
+    f.bytes(25, terminal);
+    const pending = f.read();
+    expect(matchFirst(session, pending.records)).toBeNull();
+    f.bytes(30, call);
+    const state = f.read();
+    expect(state.step("r", 1)).toMatchObject({
+      first: { ms: 10, source: "final" },
+      lastMs: 10,
+      largestGapMs: 0,
+    });
+    expect(state.records.find((r) => r.kind === "answer")?.ms).toBe(10);
+    expect(state.step("r", 1).finalReceipt).toEqual({ ms: 10, source: "final" });
+    expect(matchFirst(session, state.records)).toMatchObject({
+      terminalReceiptMs: 25,
+      firstVerifiedMs: 30,
+    });
+  },
+);
+
+it("counts reordered object keys as replay without reapplying the terminal", () => {
+  const f = fixture();
+  f.open();
+  f.send();
+  f.ack(1);
+  f.bytes(2, user + call + answer + terminal);
+  f.bytes(3, durable(4, "run_finished", { consumedUpToSeq: 1, reason: "completed" }));
+  const state = f.read();
+  expect(state.replays).toBe(1);
+  expect(state.records.filter((r) => r.kind === "terminal")).toHaveLength(1);
+  expect(matchFirst(session, state.records)?.terminalReceiptMs).toBe(2);
+});
+it.each([
+  [1, 3],
+  [2, 1],
+])("rejects changed array values or order %i %i", (a, b) => {
+  const f = fixture();
+  f.open();
+  f.bytes(1, durable(1, "usage", { items: [1, 2] }));
+  f.bytes(2, durable(1, "usage", { items: [a, b] }));
+  expect(() => f.read()).toThrow("Invalid synthetic stream evidence");
+});
+
+it("completes a split CRLF delimiter only on the final byte", () => {
+  const f = fixture();
+  f.open();
+  f.send();
+  f.ack(1);
+  f.bytes(2, (user + call + answer + terminal).replaceAll("\n", "\r\n").slice(0, -1));
+  expect(f.read().cursor).toBe(3);
+  f.bytes(3, "\n");
+  expect(matchFirst(session, f.read().records)).toMatchObject({
+    terminalReceiptMs: 3,
+    firstVerifiedMs: 3,
+  });
+});
+it("rejects malformed UTF-8 across fragments", () => {
+  const f = fixture();
+  f.open();
+  f.bytes(1, Buffer.from([0xe7]));
+  f.bytes(2, Buffer.from([0x41]));
+  expect(() => f.read()).toThrow();
+});
+it("rejects noncanonical base64 pad bits", () => {
+  const f = fixture();
+  f.open();
+  f.bytes(1, "A");
+  const row = f.rows.at(-1);
+  if (row?.kind === "stream-bytes") row.base64 = "QR==";
+  expect(() => f.read()).toThrow("Invalid synthetic stream evidence");
+});
+it("uses UTF-16 offsets after an astral character", () => {
+  const f = fixture();
+  f.open();
+  f.send();
+  f.bytes(1, delta(0, "🐾"));
+  f.bytes(2, delta(2, "ok"));
+  expect(f.read().step("r", 1)).toMatchObject({ text: "🐾ok", missingThrough: 0, largestGapMs: 1 });
+});
+
+it("does not join a pending answer to consumption of a different step", () => {
+  const f = fixture();
+  f.open();
+  f.send();
+  f.ack(1);
+  f.bytes(2, user + call + answer.replace("end_turn", "tool_use") + terminal);
+  f.bytes(
+    3,
+    durable(6, "assistant_message", {
+      step: 2,
+      stopReason: "end_turn",
+      content: [{ type: "text", text: session.firstAnswer }],
+    }),
+  );
+  expect(matchFirst(session, f.read().records)).toBeNull();
 });

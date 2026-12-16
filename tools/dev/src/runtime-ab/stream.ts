@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import type { ClientRecord, RecordV1, Session, StreamRecord } from "./contract.ts";
 
 type Source = "live" | "draft" | "replay" | "final" | "late";
@@ -8,7 +9,8 @@ interface Step {
   largestGapMs: number;
   missingThrough: number;
   tails: { offset: number; text: string }[];
-  final: boolean;
+  finalReceipt?: { ms: number; source: Source };
+  appliedStopReason?: string;
   input?: number;
 }
 type Fields = Record<string, unknown>;
@@ -16,7 +18,6 @@ interface Event {
   type: string;
   run: string | null;
   payload: Fields;
-  receipt: StreamRecord;
 }
 
 function requireWire(ok: unknown): asserts ok {
@@ -44,17 +45,18 @@ export class StreamState {
   buffer = "";
   cursor = 0;
   pending = new Map<number, Event>();
-  seen = new Map<number, string>();
+  seen = new Map<number, Fields>();
   replays = 0;
   superseded = 0;
   ended = false;
   users = new Set<number>();
   runs = new Map<string, Map<number, Step>>();
+  answeredRuns = new Set<string>();
   terminals = new Map<string, { ms: number; success: boolean }>();
   records: ClientRecord[] = [];
   // Server-only terminal evidence never enters the client timeline.
   durableOnlyTerminals = new Set<string>();
-  lateTurns = new Set<number>();
+  readyAtAdmission = new Map<number, string>();
   constructor(conversation: string) {
     this.conversation = conversation;
   }
@@ -73,7 +75,6 @@ export class StreamState {
         largestGapMs: 0,
         missingThrough: 0,
         tails: [],
-        final: false,
       };
       steps.set(n, step);
     }
@@ -89,7 +90,10 @@ function extend(
   source: Source,
   final = false,
 ) {
-  if (step.final) return;
+  if (step.finalReceipt) {
+    requireWire(step.text.startsWith(text, offset) && offset + text.length <= step.text.length);
+    return;
+  }
   if (offset > step.text.length) {
     step.tails.push({ offset, text });
     step.missingThrough = Math.max(step.missingThrough, offset + text.length);
@@ -97,7 +101,14 @@ function extend(
   }
   const overlap = step.text.slice(offset, offset + text.length);
   requireWire(text.startsWith(overlap));
-  if (final) requireWire(text.startsWith(step.text));
+  if (final) {
+    requireWire(text.startsWith(step.text));
+    for (const tail of step.tails) {
+      requireWire(
+        tail.offset + tail.text.length <= text.length && text.startsWith(tail.text, tail.offset),
+      );
+    }
+  }
   if (text.length > overlap.length) {
     step.first ??= { ms, source };
     if (step.lastMs !== null) step.largestGapMs = Math.max(step.largestGapMs, ms - step.lastMs);
@@ -117,7 +128,7 @@ function extend(
     }
   }
   if (!step.tails.length) step.missingThrough = 0;
-  step.final = final;
+  if (final) step.finalReceipt = { ms, source };
 }
 
 type Fact =
@@ -129,39 +140,58 @@ function emit(s: StreamState, row: StreamRecord, run: string, fact: Fact) {
   s.records.push({ version, producer, window, conversation, turn, ms, seq, run, ...fact });
 }
 
+// Record observed text in wire order. Only contiguous application can prove consumption.
+function receiveAnswer(s: StreamState, row: StreamRecord, run: string, p: Fields) {
+  requireWire(Array.isArray(p.content));
+  const text = p.content
+    .map((block) => {
+      const b = fields(block);
+      if (b.type !== "text") return "";
+      requireWire(typeof b.text === "string");
+      return b.text;
+    })
+    .join("");
+  const step = s.step(run, index(p.step));
+  requireWire(!step.finalReceipt);
+  extend(
+    step,
+    0,
+    text,
+    row.ms,
+    row.attempt === 2 && s.readyAtAdmission.get(row.turn) !== row.connection ? "replay" : "final",
+    true,
+  );
+  if (p.stopReason === "end_turn") {
+    // Task 1 joins by run. Two candidate answers would make that join ambiguous.
+    requireWire(!s.answeredRuns.has(run));
+    s.answeredRuns.add(run);
+    emit(s, row, run, { kind: "answer", text });
+  }
+}
+
 function apply(s: StreamState, event: Event, now: StreamRecord) {
-  const { type, run, payload: p, receipt } = event;
+  const { type, run, payload: p } = event;
   if (type === "user_message") s.users.add(s.cursor);
   if (!run) return;
   if (type === "model_call") {
     const request = fields(p.request);
     const user = index(request.absorbedUpToSeq);
     const step = s.step(run, index(p.step));
-    if (step.final) return;
+    if (step.appliedStopReason) return;
     delete step.input;
     if (s.users.has(user) && index(request.fromSeq) <= user && user <= index(request.toSeq)) {
       step.input = user;
     }
   }
   if (type === "assistant_message") {
-    requireWire(Array.isArray(p.content));
-    const text = p.content
-      .map((block) => {
-        const b = fields(block);
-        if (b.type !== "text") return "";
-        requireWire(typeof b.text === "string");
-        return b.text;
-      })
-      .join("");
-    const step = s.step(run, index(p.step));
-    requireWire(!step.final);
-    extend(step, 0, text, receipt.ms, receipt.attempt === 2 ? "replay" : "final", true);
-    if (p.stopReason === "end_turn") emit(s, now, run, { kind: "answer", text });
+    s.step(run, index(p.step)).appliedStopReason = name(p.stopReason);
   }
   if (type === "run_finished" && p.reason === "completed") {
     const user = index(p.consumedUpToSeq);
-    const steps = Array.from(s.runs.get(run)?.values() ?? []).filter((step) => step.final);
-    if (steps.length === 1 && steps[0]?.input === user)
+    const steps = Array.from(s.runs.get(run)?.values() ?? []).filter(
+      (step) => step.appliedStopReason,
+    );
+    if (steps.length === 1 && steps[0]?.appliedStopReason === "end_turn" && steps[0].input === user)
       emit(s, now, run, { kind: "consumption", userSeq: user });
   }
 }
@@ -169,17 +199,20 @@ function apply(s: StreamState, event: Event, now: StreamRecord) {
 function durable(s: StreamState, row: StreamRecord, id: string | undefined, data: Fields) {
   const seq = index(data.seq);
   requireWire(seq > 0 && id === String(seq) && data.conversationId === s.conversation);
-  const signature = JSON.stringify(data);
   if (s.seen.has(seq)) {
-    requireWire(s.seen.get(seq) === signature);
+    requireWire(isDeepStrictEqual(s.seen.get(seq), data));
     s.replays++;
     return;
   }
   const type = name(data.type);
   const run = data.runId === null ? null : name(data.runId);
   const payload = fields(data.payload);
-  s.seen.set(seq, signature);
-  s.pending.set(seq, { type, run, payload, receipt: row });
+  s.seen.set(seq, data);
+  s.pending.set(seq, { type, run, payload });
+  if (type === "assistant_message") {
+    requireWire(run);
+    receiveAnswer(s, row, run, payload);
+  }
   // Receipt is observable immediately. Proof of consumption waits for the contiguous log.
   if (type === "run_finished" || type === "run_failed" || type === "run_aborted") {
     requireWire(run && !s.terminals.has(run));
@@ -226,14 +259,8 @@ function parse(s: StreamState, raw: string, row: StreamRecord) {
     s.ended = true;
   } else if (event === "draft" || (event === "delta" && data.delta === "text")) {
     requireWire(typeof data.text === "string");
-    const source =
-      event === "draft"
-        ? "draft"
-        : row.attempt === 2
-          ? "replay"
-          : s.lateTurns.has(row.turn)
-            ? "late"
-            : "live";
+    // Only durable events replay. Drafts and live deltas have distinct frame types.
+    const source = event === "draft" ? "draft" : s.readyAtAdmission.has(row.turn) ? "live" : "late";
     extend(
       s.step(name(data.runId), index(data.step)),
       event === "draft" ? 0 : index(data.offset),
@@ -288,7 +315,8 @@ export function reconcileStream(session: Session, rows: Iterable<RecordV1>): Str
     previous = row.seq;
     ms = row.ms;
     if (row.kind === "ack202" || row.kind === "admission") {
-      if (row.kind === "admission" && (!s.connection || s.ended)) s.lateTurns.add(row.turn);
+      if (row.kind === "admission" && s.connection && !s.ended)
+        s.readyAtAdmission.set(row.turn, s.connection.connection);
       s.records.push({ ...row });
       continue;
     }
