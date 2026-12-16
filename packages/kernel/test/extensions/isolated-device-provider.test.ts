@@ -243,8 +243,10 @@ it("registers a real device child only through the test grant", async () => {
     expect(children.size).toBe(0);
     expect(provide).toHaveBeenCalledOnce();
     expect(parse).toHaveBeenCalledTimes(2);
-    expect(parse.mock.calls[0]).toEqual(parse.mock.calls[1]);
-    const [name, rawDescriptor, protocol] = parse.mock.calls[1];
+    const secondCall = parse.mock.calls[1];
+    if (!secondCall) throw Error("Missing second descriptor parse");
+    expect(parse.mock.calls[0]).toEqual(secondCall);
+    const [name, rawDescriptor, protocol] = secondCall;
     expect(name).toBe("device-local");
     expect(protocol).toEqual({ protocol: "capybara-device/10" });
     const { methods, declarations } = rawDescriptor as { methods: string[]; declarations: unknown };
@@ -256,7 +258,7 @@ it("registers a real device child only through the test grant", async () => {
       protocol,
     ]);
     const second = parse.mock.results[1];
-    if (second.type !== "return") throw Error("Missing validated descriptor");
+    if (second?.type !== "return") throw Error("Missing validated descriptor");
     const descriptor = second.value;
     const suspend = { method: "suspend", args: { h: { id: "i7" } } };
     expect(codec.parseDeviceCall(suspend, { descriptor })).toEqual(suspend);
