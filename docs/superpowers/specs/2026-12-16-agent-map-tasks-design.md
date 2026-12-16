@@ -52,11 +52,29 @@ chat without a dispatch and initializes `children: []`. Verify that response ove
 Show the real main agent even before its first run. A missing child id falls back to level
 one. Keep the root informational. Never invent a root on failure.
 
+An idle root with neither run timestamp has no status dot or completion announcement.
+The API also reports idle after success. Retain the completed dot and accessible label
+when the run has ended. Verify both states on cold hash opens as well as button opens.
+
+While the owner keeps the map open, refresh the tree on root run starts and endings even
+without children. Status and token count must settle without reopening. If a transition
+arrives during a read, coalesce changes into one follow-up after that read settles.
+Discard pending refreshes on close, conversation change or loss of eligibility. Task updates
+alone do not trigger tree reads.
+
+## Dismissal and task selection
+
+Keep the underlying panel and its Back destination across all map levels. Escape goes from
+transcript to summary to tree, one level at a time. At tree level Escape dismisses the map
+and restores the opener. After dismissal over a task opened from the finished list, Back
+must still return to that list.
+
 Make each available task row a single keyboard button with status, description, existing tool
 label, duration and chevron. Selection leaves the map for the existing background task target
 by id, as in the transcript. Preserve history, panel or sheet, output checks, stopping rules,
-missing task and unavailable output fallbacks including last lines. No output prefetch or
-new map actions for stopping. Escape dismisses the dialog and restores the opener.
+missing task and unavailable output fallbacks including last lines. Direct selection drops
+the covered panel's list origin and moves focus into the destination sheet when present.
+No output prefetch or new map actions for stopping.
 
 ## AGENTS.md rules touched
 
