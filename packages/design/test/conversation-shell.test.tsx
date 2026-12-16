@@ -163,6 +163,25 @@ describe("ConversationPage (§5.4)", () => {
       expect(handle.getAttribute("aria-valuenow")).toBe("360");
     });
 
+    it("persists a finite maximum when End precedes the first width observation", async () => {
+      vi.stubGlobal("ResizeObserver", undefined);
+      const { container, unmount } = wrap(<ConversationPage {...page({ right: "panel" })} />);
+      const root = container.querySelector('[data-template="ConversationPage"]');
+      if (!root) throw new Error("Expected conversation page");
+      const handle = screen.getByRole("separator");
+      handle.focus();
+      await userEvent.keyboard("{End}");
+      expect(localStorage.getItem(PANEL_WIDTH_KEY)).toBeNull();
+      expect(handle.getAttribute("aria-valuenow")).toBe("560");
+      vi.spyOn(root, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 1184, 900));
+      await userEvent.keyboard("{End}");
+      expect(handle.getAttribute("aria-valuenow")).toBe("704");
+      expect(localStorage.getItem(PANEL_WIDTH_KEY)).toBe("704");
+      unmount();
+      wrap(<ConversationPage {...page({ right: "panel" })} />);
+      expect(screen.getByRole("separator").getAttribute("aria-valuenow")).toBe("704");
+    });
+
     it("reads the remembered width, clamped", () => {
       localStorage.setItem(PANEL_WIDTH_KEY, "100");
       wrap(<ConversationPage {...page({ right: "panel" })} />);

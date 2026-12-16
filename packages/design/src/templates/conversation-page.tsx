@@ -399,7 +399,10 @@ export function ConversationPage({
   const shown = clampPanelWidth(width, content);
   const resize = useCallback(
     (next: number) => {
-      const w = clampPanelWidth(next, content);
+      // End can arrive before the first ResizeObserver delivery.
+      const measured = content || root.current?.getBoundingClientRect().width || 0;
+      const w = clampPanelWidth(next, measured);
+      if (!Number.isFinite(w)) return;
       setWidth(w);
       writeWidth(w);
     },
