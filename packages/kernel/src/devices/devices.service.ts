@@ -312,6 +312,7 @@ export class DevicesService {
    * is only read, whatever its provider's state). `role` is the caller's role in the org: it
    * decides which setup guides the org's catalog shows them (none without it).
    */
+  @Transactional()
   async list(orgId: string, accountId: string, role?: OrgRole): Promise<DeviceList> {
     const on = await this.selection.onInOrg(orgId);
     const plugins = on.map((e) => e.plugin);
@@ -330,6 +331,7 @@ export class DevicesService {
       guide: guides.get(e.plugin) ?? null,
     }));
     const defaultProvider = (await this.selection.defaultFor(orgId))?.plugin ?? null;
+    // The implicit default and any failing view validation must commit or roll back together.
     const defaultId = await this.ensureDefault(orgId, accountId);
     const items = await this.views(orgId, accountId);
     const last = await this.db
@@ -394,6 +396,7 @@ export class DevicesService {
    * default counts) → `device.limit_reached`. Serialized per person by their membership row.
    * Nothing is written before every refusal is past.
    */
+  @Transactional()
   async create(
     orgId: string,
     accountId: string,
@@ -402,7 +405,15 @@ export class DevicesService {
     auditDetail?: Record<string, unknown>,
   ): Promise<DeviceView> {
     const provider = await this.providerFor(orgId, input.provider);
-    const id = await this.insert(orgId, accountId, input.name, provider, actorTokenId, auditDetail);
+    await this.publication.assertCurrent();
+    const id = await this.insertNamed(
+      orgId,
+      accountId,
+      input.name,
+      provider,
+      actorTokenId,
+      auditDetail ?? {},
+    );
     return this.get(orgId, accountId, id);
   }
 
@@ -438,18 +449,6 @@ export class DevicesService {
     }
     if (servesDialIn(fallback)) throw providerDialIn(fallback.plugin);
     return fallback.plugin;
-  }
-
-  @Transactional()
-  private async insert(
-    orgId: string,
-    accountId: string,
-    name: string,
-    provider: string,
-    actorTokenId: string | undefined,
-    auditDetail?: Record<string, unknown>,
-  ): Promise<string> {
-    return this.insertNamed(orgId, accountId, name, provider, actorTokenId, auditDetail ?? {});
   }
 
   /**
@@ -600,6 +599,7 @@ export class DevicesService {
    * renamed former default is the person's own from then on: it loses its demotion mark, so a
    * switch back to its provider no longer restores it.
    */
+  @Transactional()
   async rename(
     orgId: string,
     accountId: string,
@@ -608,24 +608,14 @@ export class DevicesService {
     actorTokenId?: string,
     auditDetail?: Record<string, unknown>,
   ): Promise<DeviceView> {
-    await this.renameIn(orgId, accountId, id, name, actorTokenId, auditDetail);
+    const before = await this.lockOwn(orgId, accountId, id);
+    await this.publication.assertCurrent();
+    await this.renameLocked(orgId, accountId, id, before, name, actorTokenId, auditDetail);
     return this.get(orgId, accountId, id);
   }
 
-  @Transactional()
-  private async renameIn(
-    orgId: string,
-    accountId: string,
-    id: string,
-    name: string,
-    actorTokenId: string | undefined,
-    auditDetail?: Record<string, unknown>,
-  ): Promise<void> {
-    const before = await this.lockOwn(orgId, accountId, id);
-    await this.renameLocked(orgId, accountId, id, before, name, actorTokenId, auditDetail);
-  }
-
   /** Rename and change the owner machine setting atomically. */
+  @Transactional()
   async update(
     orgId: string,
     accountId: string,
@@ -633,7 +623,12 @@ export class DevicesService {
     patch: DevicePatch,
     actorTokenId?: string,
   ): Promise<DeviceView> {
-    await this.updateIn(orgId, accountId, id, patch, actorTokenId);
+    const before = await this.lockOwn(orgId, accountId, id);
+    await this.publication.assertCurrent();
+    if (patch.keepAwake !== undefined) await this.keepAwakeLocked(orgId, id, patch.keepAwake);
+    if (patch.name !== undefined) {
+      await this.renameLocked(orgId, accountId, id, before, patch.name, actorTokenId, undefined);
+    }
     return this.get(orgId, accountId, id);
   }
 
@@ -642,21 +637,6 @@ export class DevicesService {
   async lockSiteApprovalSubject(orgId: string, accountId: string, deviceId: string): Promise<void> {
     await this.lockOwn(orgId, accountId, deviceId);
     await this.ceilings.lock({ orgId, deviceId }, "device");
-  }
-
-  @Transactional()
-  private async updateIn(
-    orgId: string,
-    accountId: string,
-    id: string,
-    patch: DevicePatch,
-    actorTokenId: string | undefined,
-  ): Promise<void> {
-    const before = await this.lockOwn(orgId, accountId, id);
-    if (patch.keepAwake !== undefined) await this.keepAwakeLocked(orgId, id, patch.keepAwake);
-    if (patch.name !== undefined) {
-      await this.renameLocked(orgId, accountId, id, before, patch.name, actorTokenId, undefined);
-    }
   }
 
   /**
@@ -1075,6 +1055,7 @@ export class DevicesService {
     const live = await this.defaultOf(orgId, accountId);
     if (live) return live.id;
     if (await this.selection.provisioningPaused(provider)) return null;
+    await this.publication.assertCurrent();
     await this.db
       .insertInto("devices")
       .values({
@@ -1095,6 +1076,8 @@ export class DevicesService {
       .execute();
     const row = await this.defaultOf(orgId, accountId);
     if (row === undefined) throw new Error("the default device was not created");
+    // Direct default creation also runs outside list(), where there is no later view check.
+    await this.publication.assertCurrent();
     return row.id;
   }
 
