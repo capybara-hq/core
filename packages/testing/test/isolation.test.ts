@@ -17,6 +17,7 @@ import {
   ISOLATION_RUNTIME_IMAGE,
   isolatedKernelConfig,
   isolationTestSeams,
+  startIsolatedDualReplica,
   stateDirectoryProblem,
   ungrantedRealms,
 } from "../src/isolation/index.js";
@@ -455,5 +456,70 @@ describe("the shipped Engine API policy", () => {
       new URL("../../../docker/extension-engine-proxy/haproxy.cfg", import.meta.url),
     );
     expect((await readFile(ENGINE_PROXY_CONFIG)).equals(await readFile(source))).toBe(true);
+  });
+});
+
+describe("supplied required store input", () => {
+  const s3 = {
+    endpoint: "https://storage.isolation.test",
+    region: "test",
+    bucket: "fixture",
+    accessKey: "test",
+    secretKey: "test",
+  };
+  const archive = {
+    file: "/fixture/store.tgz",
+    name: "supplied-store",
+    packageName: "@capybara-hq/test-plugin-supplied-store",
+    version: "0.2.0",
+    integrity: `sha512-${Buffer.alloc(64).toString("base64")}`,
+  };
+  // No PostgreSQL or files. Invalid scalar inputs must fail before acquiring either.
+  const base = {
+    stack: {
+      isolation: {
+        engineUrl: "http://127.0.0.1:9",
+        image: `sha256:${"0".repeat(64)}`,
+        socketDir: "/fixture",
+      },
+    },
+    extensions: ["/fixture/consumer.tgz"],
+    requiredStoreArchive: archive,
+  };
+  const isolated = { ...base, storage: { isolated: true as const, s3 } };
+
+  it("requires an explicit isolated storage configuration", async () => {
+    for (const input of [base, { ...base, storage: true as const }, { ...base, storage: { s3 } }]) {
+      await expect(startIsolatedDualReplica(input)).rejects.toThrow(/isolated.*storage/i);
+    }
+  });
+
+  it.each(["store.tgz", "/fixture/store.tar"])("rejects the path %s", async (file) => {
+    const input = { ...isolated, requiredStoreArchive: { ...archive, file } };
+    await expect(startIsolatedDualReplica(input)).rejects.toThrow(/absolute.*\.tgz/);
+  });
+
+  it.each([
+    "sha512-AA==",
+    archive.integrity.replace("sha512", "sha256"),
+    archive.integrity.slice(0, -2),
+    archive.integrity.replace(/A==$/, "B=="),
+  ])("requires canonical SHA-512 integrity (%s)", async (integrity) => {
+    const input = { ...isolated, requiredStoreArchive: { ...archive, integrity } };
+    await expect(startIsolatedDualReplica(input)).rejects.toThrow(/canonical.*sha-?512/i);
+  });
+
+  it.each(["fake-object-store", "isolation-object-store"])("reserves %s", async (name) => {
+    const input = { ...isolated, requiredStoreArchive: { ...archive, name } };
+    await expect(startIsolatedDualReplica(input)).rejects.toThrow(/reserved/i);
+  });
+
+  it("refuses caller admission and deployment overrides for the supplied name", async () => {
+    const admission = { [archive.name]: { objectStoreFixture: true as const } };
+    const config = { extensionConfig: { [archive.name]: {} } };
+    await expect(startIsolatedDualReplica({ ...isolated, admission })).rejects.toThrow(/admission/);
+    await expect(startIsolatedDualReplica({ ...isolated, config })).rejects.toThrow(
+      /extensionConfig/,
+    );
   });
 });

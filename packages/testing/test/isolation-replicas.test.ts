@@ -1,10 +1,32 @@
-import { mkdtemp, realpath, rm } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import {
+  cp,
+  mkdtemp,
+  readdir,
+  readFile,
+  realpath,
+  rm,
+  symlink,
+  truncate,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { fileURLToPath } from "node:url";
+import * as kernel from "@capybara-hq/kernel";
+import { bootstrapFileName } from "@capybara-hq/plugin-sdk";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import * as containers from "../src/containers.js";
 import { sharedPgAdminUrl, startPostgresContainer, type TestContainer } from "../src/containers.js";
-import { packFixture } from "../src/fixtures.js";
-import { startIsolatedDualReplica } from "../src/isolation/index.js";
+import * as replicas from "../src/dual-replica.js";
+import { fakeExtensionDir, packFixture, packPluginArchive } from "../src/fixtures.js";
+import {
+  type IsolatedDualReplicaInput,
+  type IsolatedTestKernelInput,
+  startIsolatedDualReplica,
+  startIsolatedTestKernel,
+} from "../src/isolation/index.js";
+import * as preparation from "../src/isolation/kernel.js";
 
 // The isolated dual-replica harness fails closed without the second dockerd, in both child
 // replicas: a plugin that needs full access gets no grant and the kernel refuses it; a plugin the
@@ -16,6 +38,7 @@ import { startIsolatedDualReplica } from "../src/isolation/index.js";
 const ENGINE_NOWHERE = "http://127.0.0.1:9";
 
 let work: string;
+let database: { adminUrl: string; socket: string };
 const owned: TestContainer[] = [];
 const outcomes: Record<string, PromiseSettledResult<unknown>> = {};
 
@@ -37,6 +60,7 @@ beforeAll(async () => {
     isolation: { engineUrl: ENGINE_NOWHERE, image: `sha256:${"0".repeat(64)}`, socketDir: work },
   };
   const postgres = { adminUrl, socket: join(work, ".s.PGSQL.5432") };
+  database = postgres;
   const channel = (await packFixture("fake-im", work)).file;
   const client = (await packFixture("fake-client", work)).file;
   const trigger = (await packFixture("isolation-trigger-source", work)).file;
@@ -85,5 +109,303 @@ describe("startIsolatedDualReplica fails closed", () => {
     expect(message).toMatch(
       /replica failed to start \(index \d\): expected fake-client to run isolated, but the isolation supervisor fails/,
     );
+  });
+});
+
+const identity = {
+  name: "supplied-store",
+  packageName: "@capybara-hq/test-plugin-supplied-store",
+  version: "0.2.0",
+};
+
+function integrity(bytes: Uint8Array) {
+  return `sha512-${createHash("sha512").update(bytes).digest("base64")}`;
+}
+
+async function packStore(extraPoint = false) {
+  const dir = await mkdtemp(join(work, "source-"));
+  await cp(fakeExtensionDir("isolation-object-store"), dir, {
+    recursive: true,
+    filter: (path) => !path.endsWith("/node_modules"),
+  });
+  await symlink(
+    fileURLToPath(new URL("../node_modules", import.meta.url)),
+    join(dir, "node_modules"),
+  );
+  for (const relative of ["package.json", ".capybara-plugin/plugin.json", "src/index.ts"]) {
+    const path = join(dir, relative);
+    let source = (await readFile(path, "utf8"))
+      .replace("isolation-object-store", identity.name)
+      .replace('"0.1.0"', JSON.stringify(identity.version));
+    if (extraPoint && relative === "src/index.ts") {
+      source = source.replace(
+        "provides: [",
+        'provides: [{ value: "channel@1", purpose: { en: "Test channel", zh: "测试渠道" } },',
+      );
+    }
+    await writeFile(path, source);
+  }
+  return packPluginArchive(dir, await mkdtemp(join(work, "packed-")));
+}
+
+describe("supplied required store preparation", () => {
+  let original: Buffer;
+  let consumer: Awaited<ReturnType<typeof packFixture>>;
+  let provider: string;
+  let input: ReturnType<typeof options>;
+
+  function options(file: string) {
+    return {
+      stack: {
+        isolation: {
+          engineUrl: ENGINE_NOWHERE,
+          image: `sha256:${"0".repeat(64)}`,
+          socketDir: work,
+        },
+      },
+      postgres: database,
+      extensions: [consumer.file],
+      storage: {
+        isolated: true as const,
+        s3: {
+          endpoint: "https://storage.isolation.test",
+          region: "test",
+          bucket: "fixture",
+          accessKey: "test",
+          secretKey: "test",
+        },
+      },
+      requiredStoreArchive: { ...identity, file, integrity: integrity(original) },
+    };
+  }
+
+  beforeAll(async () => {
+    original = await readFile((await packStore()).file);
+    consumer = await packFixture("fake-storage-user", work);
+    provider = (await packFixture("isolation-object-store", work)).file;
+  });
+
+  beforeEach(async () => {
+    const file = join(work, "caller.tgz");
+    await writeFile(file, original);
+    input = options(file);
+    vi.spyOn(replicas, "startReplica").mockRejectedValue(new Error("unexpected child launch"));
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  async function start(candidate: IsolatedDualReplicaInput) {
+    const pair = await startIsolatedDualReplica(candidate);
+    await pair.stop();
+  }
+
+  describe("before allocating services", () => {
+    beforeEach(() => {
+      vi.spyOn(containers, "startTestRedis").mockRejectedValue(new Error("unexpected Redis"));
+    });
+
+    it.each(["packageName", "name", "version"] as const)(
+      "checks pinned %s independently",
+      async (key) => {
+        input.requiredStoreArchive[key] = key === "version" ? "0.2.1" : "other-store";
+        await expect(start(input)).rejects.toThrow(new RegExp(key, "i"));
+      },
+    );
+
+    it("rejects a valid substitute and damaged bytes against the original SRI", async () => {
+      for (const bytes of [consumer.bytes, original.subarray(0, -1)]) {
+        await writeFile(input.requiredStoreArchive.file, bytes);
+        await expect(start(input)).rejects.toThrow(/integrity mismatch/i);
+      }
+    });
+
+    it("requires the store point even when the consumer identity and SRI match", async () => {
+      input.requiredStoreArchive = {
+        name: "fake-storage-user",
+        packageName: "@capybara-hq/test-plugin-fake-storage-user",
+        version: "0.1.0",
+        file: consumer.file,
+        integrity: integrity(consumer.bytes),
+      };
+      input.extensions = [(await packFixture("isolation-trigger-source", work)).file];
+      await expect(start(input)).rejects.toThrow(/object-store@1/);
+    });
+
+    it("enforces both the configured limit and the hard ceiling", async () => {
+      const limited = (maxBytes: number) => start({ ...input, config: { packages: { maxBytes } } });
+      await expect(limited(original.length - 1)).rejects.toThrow(/exceeds.*bytes/i);
+      await truncate(input.requiredStoreArchive.file, 64 * 1024 * 1024 + 1);
+      await expect(limited(128 * 1024 * 1024)).rejects.toThrow(/exceeds.*bytes/i);
+    });
+
+    it("refuses duplicate names and competing providers", async () => {
+      const duplicate = (file: string) => start({ ...input, extensions: [consumer.file, file] });
+      await expect(duplicate(input.requiredStoreArchive.file)).rejects.toThrow(/supplied-store/);
+      await expect(duplicate(consumer.file)).rejects.toThrow(/fake-storage-user/);
+      await expect(duplicate(provider)).rejects.toThrow(/object-store@1/);
+    });
+  });
+
+  const service = kernel.BootstrapReviewService.prototype;
+
+  function firstResult<T>(spy: {
+    mock: { results: readonly ({ type: "return"; value: T } | { type: "throw" | "incomplete" })[] };
+  }): T {
+    const first = spy.mock.results[0];
+    if (first?.type !== "return") throw new Error("expected a recorded return value");
+    return first.value;
+  }
+
+  it("ignores the dual option on the same object at the single-kernel entry", async () => {
+    const dual: IsolatedDualReplicaInput = input;
+    const single: IsolatedTestKernelInput = dual;
+    const { stack, postgres, extensions, storage } = input;
+    const approve = vi.spyOn(service, "approve");
+    const launch = vi.spyOn(kernel, "startKernelApp").mockImplementation(async (_, options) => {
+      const entries = options?.bootstrapManifest?.plugins;
+      expect(entries).toEqual([
+        expect.objectContaining({ name: "isolation-object-store", required: true }),
+      ]);
+      const dir = options?.bootstrap?.dir;
+      if (!dir) throw new Error("missing offline directory");
+      expect(await readdir(dir)).toEqual(["isolation-object-store-0.1.0.tgz"]);
+      throw new Error("observed single preparation");
+    });
+    await rm(input.requiredStoreArchive.file);
+    for (const candidate of [single, { stack, postgres, extensions, storage }]) {
+      await expect(startIsolatedTestKernel(candidate)).rejects.toThrow(
+        "observed single preparation",
+      );
+    }
+    expect(launch).toHaveBeenCalledTimes(2);
+    expect(approve).toHaveBeenCalledTimes(2);
+    for (const result of approve.mock.results) {
+      if (result.type !== "return") throw new Error("approval did not return");
+      expect((await result.value).granted).toEqual([
+        expect.objectContaining({ name: "isolation-object-store", version: "0.1.0" }),
+      ]);
+    }
+  });
+
+  it.each(["missing seam", "extra forcing key", "missing archive"])(
+    "blocks approval and child launch on %s",
+    async (fault) => {
+      const approve = vi.spyOn(service, "approve");
+      const review = vi.spyOn(service, "review");
+      if (fault === "missing seam") {
+        const open = kernel.openExtensionCli;
+        vi.spyOn(kernel, "openExtensionCli").mockImplementation((config, log, options) => {
+          const { [kernel.KERNEL_ISOLATION_TEST_SEAMS]: seams, ...rest } = options ?? {};
+          return open(config, log, seams?.admission?.[identity.name] ? rest : options);
+        });
+      } else if (fault === "extra forcing key") {
+        const forced = await packStore(true);
+        input.requiredStoreArchive.file = forced.file;
+        input.requiredStoreArchive.integrity = integrity(await readFile(forced.file));
+      } else {
+        const collect = service.collect;
+        vi.spyOn(service, "collect").mockImplementation(async function (
+          this: kernel.BootstrapReviewService,
+          options,
+        ) {
+          if (!options.dir) throw new Error("missing offline directory");
+          await rm(join(options.dir, `${identity.name}-${identity.version}.tgz`));
+          return collect.call(this, options);
+        });
+      }
+      await expect(start(input)).rejects.toThrow(/bootstrap review/i);
+      expect(review).toHaveBeenCalledTimes(1);
+      const batch = await firstResult(review);
+      expect(batch.complete).toBe(fault !== "missing archive");
+      expect(batch.entries[0]?.name).toBe(identity.name);
+      if (batch.complete) expect(batch.entries[0]?.display?.execution.realms.server).toBeDefined();
+      expect(approve).not.toHaveBeenCalled();
+      expect(replicas.startReplica).not.toHaveBeenCalled();
+    },
+  );
+
+  it("pins the entry snapshot, refuses launch and releases the prepared resources", async () => {
+    const prepare = preparation.prepareIsolatedKernel;
+    const collect = vi.spyOn(service, "collect");
+    const review = vi.spyOn(service, "review");
+    const approve = vi.spyOn(service, "approve");
+    const redis = vi.spyOn(containers, "startTestRedis");
+    const fresh = vi.spyOn(containers, "createFreshDatabase");
+    const file = input.requiredStoreArchive.file;
+    const sha512 = createHash("sha512").update(original).digest("hex");
+    const sha256 = createHash("sha256").update(original).digest("hex");
+    const directories: string[] = [];
+    vi.spyOn(preparation, "prepareIsolatedKernel").mockImplementation(async (...args) => {
+      const prepared = await prepare(...args);
+      const dir = prepared.bootstrap?.bootstrap?.dir;
+      const entries = prepared.bootstrap?.bootstrapManifest?.plugins;
+      const entry = entries?.[0];
+      if (!dir || !entry) throw new Error("missing offline store");
+      directories.push(dir, prepared.config.extensionHost.dir);
+      vi.spyOn(await firstResult(redis), "stop");
+      vi.spyOn(await firstResult(fresh), "drop");
+      await writeFile(file, consumer.bytes);
+      expect(entries).toEqual([
+        {
+          name: identity.name,
+          version: identity.version,
+          source: "workspace",
+          path: `plugins/${identity.name}`,
+          required: true,
+          integrity: integrity(original),
+        },
+      ]);
+      expect(await readFile(join(dir, bootstrapFileName(entry)))).toEqual(original);
+      expect(prepared.plugins).toEqual(["fake-storage-user", identity.name]);
+      expect(prepared.seams?.admission).toEqual({ [identity.name]: { objectStoreFixture: true } });
+      expect(prepared.installedRevision).toMatchObject({
+        mode: "supplied",
+        name: identity.name,
+        version: identity.version,
+        sha512,
+        sha256,
+      });
+      return prepared;
+    });
+    const pending = start(input);
+    Object.assign(input.requiredStoreArchive, {
+      name: "changed",
+      packageName: "changed",
+      version: "9.9.9",
+      integrity: "",
+      file: consumer.file,
+    });
+    Object.assign(input.storage, { isolated: false });
+    await expect(pending).rejects.toThrow(/supplied required store.*launch/i);
+    expect(replicas.startReplica).not.toHaveBeenCalled();
+    expect(collect).toHaveBeenCalledWith(
+      expect.objectContaining({ network: false, declared: false }),
+    );
+    const batch = await firstResult(review);
+    expect(batch.complete).toBe(true);
+    expect(batch.entries).toEqual([
+      expect.objectContaining({
+        origin: "manifest",
+        required: true,
+        name: identity.name,
+        version: identity.version,
+        sha512,
+        status: "approvable",
+      }),
+    ]);
+    expect(batch.entries[0]?.display?.execution.realms).toEqual({});
+    expect(approve).toHaveBeenCalledWith(await firstResult(collect), batch.hash, "cli");
+    expect((await firstResult(approve)).granted).toEqual([
+      expect.objectContaining({ name: identity.name, version: identity.version }),
+    ]);
+    expect(directories).toHaveLength(2);
+    for (const dir of directories)
+      await expect(readdir(dir)).rejects.toMatchObject({ code: "ENOENT" });
+    for (const cleanup of [(await firstResult(redis)).stop, (await firstResult(fresh)).drop]) {
+      expect(cleanup).toHaveBeenCalledOnce();
+      await expect(vi.mocked(cleanup).mock.results[0]?.value).resolves.toBeUndefined();
+    }
   });
 });
