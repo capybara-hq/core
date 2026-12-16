@@ -19,9 +19,27 @@ grant, isolation or capacity decision follows from this comparison.
 | Input | Git commit | Role |
 | --- | --- | --- |
 | core | `1e310cbeaff7990674bf15b445e624b96ddbdfe6` | kernel rc.192, SDK rc.134, testing rc.99 |
+| core | `121a7147eb2ed6ba47e7554a3707f7f8d3db96a9` | #2138 pool start accounting only |
 | core | `cd02665a6ef5dedfe1f914475a8978f43ef32358` | historical config-url-fetch helper only |
 | plugins | `5c55866c3540f90051cd31e5366a2da493738779` | A and B factories |
 | plugins | `0b0eb7c94d73924f400e6e09df9131827b4c2e2f` | C factories and all native synthetic routes |
+
+### Cancelled waiter correction
+
+On Darwin the original kernel counted a queued start when Undici dequeued an already
+cancelled request. In all four Ark and Bailian B/C controls the extra request entered
+the queue behind 32 active responses, then produced neither request headers nor an
+upstream receipt. The counter still rose by one at drain. With #2138 applied the same
+four controls showed no extra start. These are local correctness observations only.
+DeepSeek and Linux still require their own controls.
+
+After #2138 merges, use the same amended kernel in A, B and C. Replace only
+`packages/kernel/src/net/pinned-client-pool.ts` before compilation. Verify the base
+SHA-256 `e80f7a40f2402f59096bd1c50d2cfd3a52f453aab72374008dcb240cefde7012`
+and the replacement SHA-256 `86ab230dc04b2ee552739826767278325e0c2242107bc0319d70108aedb63d3c`.
+Keep the original core lock, dependency graph and all other sources fixed. Identify
+results as a controlled projection of the base plus the metric fix. Never compare
+timings across different kernel projections or attribute them to a released version.
 
 Use Node 24.15.0 and pnpm 10.34.3. Validate object and lock identities. The core and two
 plugin lock blob IDs are respectively `34bcd2317f2afba405c46aa221e2bbefaa555813`,
@@ -85,8 +103,9 @@ observed HTTP requests. Account separately for work cancelled before dispatch.
 - For B/C hold 32 responses after first text. Sample the cumulative histogram, offer request
   33, release one and observe the new receipt before releasing the rest. Require one additional
   queued start, positive wait, 33 completions and peak at most 32. Record any earlier queued
-  starts. Repeat with a cancelled extra request and verify no later receipt or successful
-  completion. Exclude these overload probes from timings. There is no imposed pool cap in A.
+  starts. Repeat with a cancelled extra request. Prove queue entry before cancellation. Through
+  full pool drain require zero additional starts, outgoing headers, upstream receipts or
+  successful completions for the cancelled waiter. A zero queue depth alone is insufficient. Exclude these overload probes from timings. There is no imposed pool cap in A.
 - At headers withheld, partial response and iterator return, observe consumer settlement and
   upstream close separately. Count attempts, terminal kind, late work and premature closes.
   Repeat 30 times per case and arm, reporting p50 and p95 from a common monotonic observer
