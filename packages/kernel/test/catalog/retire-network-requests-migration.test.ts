@@ -11,14 +11,14 @@ import {
   testMigrationUrl,
 } from "@capybara-hq/testing";
 import { sql } from "kysely";
-import { afterAll, beforeAll, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { kernelDb } from "../../src/db/kernel-schema.js";
 import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
 import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
 import { PlatformOperations } from "../../src/platform/registry.js";
 import { accountsFor } from "../helpers/identity.js";
-import { PW, runConfig, session, startKernel, type TestKernel } from "../helpers/runs.js";
+import { PW, type Req, runConfig, session, startKernel, type TestKernel } from "../helpers/runs.js";
 import { inTestOperationScope } from "../platform/operation-scope.js";
 
 const file = "0284_retire_network_requests.sql";
@@ -203,29 +203,6 @@ async function upgrade() {
   expect(await checks()).toEqual(upgraded);
 }
 
-async function checkTargets() {
-  const insert = (kind: string, detail: object | null = null, item: string | null = null) =>
-    sql`insert into capybara.catalog_requests (id,org_id,stage,kind,detail,item_id)
-      values (gen_random_uuid(),'one','org',${kind},${detail === null ? null : JSON.stringify(detail)}::jsonb,${item})`.execute(
-      db,
-    );
-  await expect(insert("network_allowlist", { hosts: ["retired.example"] })).rejects.toMatchObject({
-    code: "23514",
-  });
-  for (const attempt of [
-    () => insert("import"),
-    () => insert("connector_setup"),
-    () => insert("enable", { target: { kind: "plugin", id: randomUUID() } }, plugin),
-  ])
-    await expect(attempt()).rejects.toMatchObject({
-      code: "23514",
-      constraint: "catalog_requests_target_check",
-    });
-  const detail = { target: { kind: "skill", id: randomUUID() } };
-  await insert("enable", detail);
-  await expect(insert("enable", detail)).rejects.toMatchObject({ code: "23505" });
-}
-
 async function list(id: string, actorAccountId: string) {
   const op = kernel.app.get(PlatformOperations).get(id);
   if (!op) throw new Error(id);
@@ -244,70 +221,117 @@ async function list(id: string, actorAccountId: string) {
   };
 }
 
-async function checkServingApp() {
-  kernel = await startKernel(runConfig({ pg: pg.url, redis: redis.url }, { roles: ["api"] }));
-  const boss = await session(kernel, "boss");
-  const mia = await session(kernel, "mia");
+describe("the upgraded request catalog", () => {
   const base = "/api/v1/orgs/one";
-  const before = await evidence();
-  const filed = await mia({
-    method: "POST",
-    url: `${base}/catalog-requests/network`,
-    payload: { hosts: ["pending.example"] },
-  });
-  expect(filed.statusCode).toBe(404);
-  for (const res of [
-    await boss({
-      method: "POST",
-      url: `${base}/catalog-requests/${pending}/decide`,
-      payload: { approve: true },
-    }),
-    await boss({
-      method: "POST",
-      url: `${base}/catalog-requests/${pending}/decide`,
-      payload: { approve: false },
-    }),
-    await mia({ method: "POST", url: `${base}/catalog-requests/${approved}/dismiss` }),
-  ]) {
-    expect(res.statusCode, res.body).toBe(404);
-    expect(res.json().error.code).toBe("catalog.request_not_found");
-  }
-  expect(await evidence()).toEqual(before);
-  expect(await requests()).toEqual(before.requests);
-  const waiting = await list("requests.pending", admin);
-  expect(waiting).toMatchObject({
-    total: 3,
-    next: null,
-    items: [
-      { id: enable, kind: "enable", name: "reports" },
-      { id: setup, kind: "connector_setup", name: "Writer" },
-      { id: model, kind: "enable", name: "enable" },
-    ],
-  });
-  const mine = await list("requests.list-mine", member);
-  expect(mine.total).toBe(5);
-  expect(mine.items.map((r) => r.id)).toEqual(expect.arrayContaining([enable, setup, model]));
-  for (const row of mine.items) {
-    expect(row).not.toHaveProperty("network");
-    expect([pending, approved, other]).not.toContain(row.id);
-  }
-  for (const [req, expected] of [
-    [boss, [enable, setup, model]],
-    [mia, []],
-  ] as const) {
-    const inbox = await req({ method: "GET", url: `${base}/inbox` });
-    expect(inbox.statusCode, inbox.body).toBe(200);
-    const items = inbox.json().items as { id: string; type: string }[];
-    expect(items.filter((i) => i.type.startsWith("catalog_request")).map((i) => i.id)).toEqual(
-      expected,
-    );
-  }
-}
+  let boss: Req;
+  let mia: Req;
 
-it("contracts mixed request history and serves the upgraded database", async () => {
-  await upgrade();
-  await checkServingApp();
-  await checkTargets();
+  beforeAll(async () => {
+    await upgrade();
+    kernel = await startKernel(runConfig({ pg: pg.url, redis: redis.url }, { roles: ["api"] }));
+    boss = await session(kernel, "boss");
+    mia = await session(kernel, "mia");
+  });
+
+  it("rejects retired and malformed targets and keeps valid enable targets unique", async () => {
+    const insert = (kind: string, detail: object | null = null, item: string | null = null) =>
+      sql`insert into capybara.catalog_requests (id,org_id,stage,kind,detail,item_id)
+      values (gen_random_uuid(),'one','org',${kind},${detail === null ? null : JSON.stringify(detail)}::jsonb,${item})`.execute(
+        db,
+      );
+    await expect(insert("network_allowlist", { hosts: ["retired.example"] })).rejects.toMatchObject(
+      {
+        code: "23514",
+      },
+    );
+    for (const attempt of [
+      () => insert("import"),
+      () => insert("connector_setup"),
+      () => insert("enable", { target: { kind: "plugin", id: randomUUID() } }, plugin),
+    ])
+      await expect(attempt()).rejects.toMatchObject({
+        code: "23514",
+        constraint: "catalog_requests_target_check",
+      });
+    const detail = { target: { kind: "skill", id: randomUUID() } };
+    // Leave the shared upgraded fixture unchanged when checking uniqueness.
+    await expect(
+      db.transaction().execute(async (trx) => {
+        const add = () =>
+          sql`insert into capybara.catalog_requests (id,org_id,stage,kind,detail)
+      values (gen_random_uuid(),'one','org','enable',${JSON.stringify(detail)}::jsonb)`.execute(
+            trx,
+          );
+        await add();
+        await add();
+      }),
+    ).rejects.toMatchObject({ code: "23505", constraint: "catalog_requests_pending_enable_uq" });
+  });
+
+  it("refuses filing and stale decisions without changing settings, requests or audits", async () => {
+    const before = await evidence();
+    const filed = await mia({
+      method: "POST",
+      url: `${base}/catalog-requests/network`,
+      payload: { hosts: ["pending.example"] },
+    });
+    expect(filed.statusCode).toBe(404);
+    for (const res of [
+      await boss({
+        method: "POST",
+        url: `${base}/catalog-requests/${pending}/decide`,
+        payload: { approve: true },
+      }),
+      await boss({
+        method: "POST",
+        url: `${base}/catalog-requests/${pending}/decide`,
+        payload: { approve: false },
+      }),
+      await mia({ method: "POST", url: `${base}/catalog-requests/${approved}/dismiss` }),
+    ]) {
+      expect(res.statusCode, res.body).toBe(404);
+      expect(res.json().error.code).toBe("catalog.request_not_found");
+    }
+    expect(await evidence()).toEqual(before);
+    expect(await requests()).toEqual(before.requests);
+  });
+
+  it("lists only surviving pending requests with their admin-facing names", async () => {
+    const waiting = await list("requests.pending", admin);
+    expect(waiting).toMatchObject({
+      total: 3,
+      next: null,
+      items: [
+        { id: enable, kind: "enable", name: "reports" },
+        { id: setup, kind: "connector_setup", name: "Writer" },
+        { id: model, kind: "enable", name: "enable" },
+      ],
+    });
+  });
+
+  it("keeps requester history scoped and omits the retired host field", async () => {
+    const mine = await list("requests.list-mine", member);
+    expect(mine.total).toBe(5);
+    expect(mine.items.map((r) => r.id)).toEqual(expect.arrayContaining([enable, setup, model]));
+    for (const row of mine.items) {
+      expect(row).not.toHaveProperty("network");
+      expect([pending, approved, other]).not.toContain(row.id);
+    }
+  });
+
+  it("preserves admin inbox order and clears retired decision notices for the requester", async () => {
+    for (const [req, expected] of [
+      [boss, [enable, setup, model]],
+      [mia, []],
+    ] as const) {
+      const inbox = await req({ method: "GET", url: `${base}/inbox` });
+      expect(inbox.statusCode, inbox.body).toBe(200);
+      const items = inbox.json().items as { id: string; type: string }[];
+      expect(items.filter((i) => i.type.startsWith("catalog_request")).map((i) => i.id)).toEqual(
+        expected,
+      );
+    }
+  });
 });
 
 it("installs both validated checks as the restricted owner on a fresh database", async () => {

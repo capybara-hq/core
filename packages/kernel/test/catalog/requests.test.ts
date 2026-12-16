@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   type FakeMarketplace,
   type FakeNpmRegistry,
@@ -210,6 +210,55 @@ const setShown = (itemId: string, shown: boolean) =>
     .set({ shown_to_others: shown })
     .where("id", "=", itemId)
     .execute();
+
+it("retired host requests cannot be filed, decided or dismissed", async () => {
+  async function snapshot() {
+    const { db, orgId } = env;
+    return {
+      settings: await db
+        .selectFrom("orgs")
+        .select("settings")
+        .where("id", "=", orgId)
+        .executeTakeFirstOrThrow(),
+      requests: await db
+        .selectFrom("catalog_requests")
+        .selectAll()
+        .where("org_id", "=", orgId)
+        .orderBy("id")
+        .execute(),
+      audits: await db
+        .selectFrom("audit_events")
+        .selectAll()
+        .where("org_id", "=", orgId)
+        .where("action", "in", [
+          "catalog.requested",
+          "catalog.request_decided",
+          "org.settings_updated",
+        ])
+        .orderBy("id")
+        .execute(),
+    };
+  }
+
+  const base = `/api/v1/orgs/${env.orgId}/catalog-requests`;
+  const before = await snapshot();
+  const filed = await env.mem({
+    method: "POST",
+    url: `${base}/network`,
+    payload: { hosts: ["files.example.com"] },
+  });
+  expect(filed.statusCode).toBe(404);
+  const id = randomUUID();
+  for (const res of [
+    await env.boss({ method: "POST", url: `${base}/${id}/decide`, payload: { approve: true } }),
+    await env.boss({ method: "POST", url: `${base}/${id}/decide`, payload: { approve: false } }),
+    await env.mem({ method: "POST", url: `${base}/${id}/dismiss` }),
+  ]) {
+    expect(res.statusCode, res.body).toBe(404);
+    expect(res.json().error.code).toBe("catalog.request_not_found");
+  }
+  expect(await snapshot()).toEqual(before);
+});
 
 describe("enable: member -> org admin", () => {
   it("an optional item that is off: the org admin approves and it is on in the org", async () => {
