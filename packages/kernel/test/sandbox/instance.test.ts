@@ -664,3 +664,93 @@ describe("a suspended instance with an earlier uncertain resume", () => {
     },
   );
 });
+
+describe("service publication evidence", () => {
+  const wildcard = ["*.example.org"];
+  const redundant = [...wildcard, "api.example.org"];
+  const limits = (hosts: string[]) => ({
+    mode: "sandbox" as const,
+    network: { kind: "allowlist" as const, hosts },
+  });
+  const installed = { ...limits(wildcard), networkGeneration: 4 };
+  const held = { id: "box", networkFence: { token: 4 } };
+  const subject = { orgId: "org", deviceId: "device" };
+  function fixture(evidence: unknown, hosts = wildcard) {
+    const row = {
+      instance_limits: evidence,
+      generation: 6,
+      provider: "test",
+      status: "running",
+      handle: { id: "box" },
+      fs_status: "ready",
+    };
+    const query = {
+      innerJoin: () => query,
+      select: () => query,
+      selectAll: () => query,
+      where: () => query,
+      whereRef: () => query,
+      executeTakeFirst: async () => row,
+    };
+    const svc: SandboxService = Object.create(SandboxService.prototype);
+    Object.assign(svc, {
+      db: { selectFrom: () => query },
+      providers: {
+        forDevice: () => ({ impl: { declarations: { owner: false, egressAllowlist: true } } }),
+      },
+      providerOf: async () => ({ plugin: "test" }),
+      devicePolicy: async () => limits(hosts),
+    });
+    return svc;
+  }
+  it.each([
+    { before: wildcard, after: redundant },
+    { before: redundant, after: wildcard },
+    {
+      before: wildcard,
+      after: [...wildcard, ...Array.from({ length: 100 }, (_, i) => `h${i}.example.org`)],
+    },
+  ])("keeps the exact installed rules across redundant edits %#", async ({ before, after }) => {
+    const svc = fixture({ ...limits(before), networkGeneration: 4 }, after);
+    await expect(svc.verifiedNetwork("org", "device", held)).resolves.toEqual(
+      limits(before).network,
+    );
+    expect(await svc.limitsState(subject)).toEqual({
+      applied: limits(before),
+      effective: limits(after),
+      pendingNextUse: false,
+      pendingFilesReset: false,
+    });
+  });
+  it.each([
+    null,
+    { ...installed, networkGeneration: undefined },
+    { ...installed, networkGeneration: 7 },
+    { ...installed, pending: limits(wildcard) },
+    { ...installed, pending: null },
+    { ...installed, unapplied: limits(wildcard) },
+    { ...installed, network: { kind: "allowlist", hosts: ["127.0.0.1"] } },
+    { ...installed, ...limits(["api.example.org"]) },
+    { ...installed, ...limits(["*.org"]) },
+  ])("withholds uncertain or different evidence %#", async (evidence) => {
+    const svc = fixture(evidence);
+    await expect(svc.verifiedNetwork("org", "device", held)).rejects.toMatchObject({
+      code: "not_running",
+    });
+    expect(await svc.limitsState(subject)).toMatchObject({
+      pendingNextUse: true,
+      pendingFilesReset: false,
+    });
+  });
+  it("requires the installed token and exact handle despite equivalent policy", async () => {
+    const svc = fixture(installed, redundant);
+    for (const handle of [
+      { ...held, id: "other" },
+      { ...held, networkFence: { token: 6 } },
+      { id: "box" },
+    ])
+      await expect(svc.verifiedNetwork("org", "device", handle)).rejects.toMatchObject({
+        code: "not_running",
+      });
+  });
+});

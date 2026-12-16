@@ -873,6 +873,87 @@ describe("refresh after an allowlist change", () => {
     expect(entered.kind).toBe("ran");
   });
 
+  const wildcard = ["*.example.org"];
+  const redundant = [...wildcard, "api.example.org"];
+  it.each([
+    { before: wildcard, after: redundant },
+    { before: redundant, after: wildcard },
+    {
+      before: wildcard,
+      after: [...wildcard, ...Array.from({ length: 100 }, (_, i) => `h${i}.example.org`)],
+    },
+  ])(
+    "reuses the installed service publication after an equivalent edit %#",
+    async ({ before, after }) => {
+      await setHosts(before);
+      const started = await services.ensure(use(), spec(), signal());
+      const installed = await row();
+      const h = await hold();
+      const ensure = vi.spyOn(provider, "ensureService");
+      try {
+        await setHosts(after);
+        expect(await svc.limitsState(use())).toMatchObject({
+          applied: { network: { hosts: before } },
+          effective: { network: { hosts: [...after].sort() } },
+          pendingNextUse: false,
+          pendingFilesReset: false,
+        });
+        expect(await services.refresh(use(), spec().name, signal())).toEqual(started);
+        expect(h.signal.aborted).toBe(false);
+        expect(await svc.verifiedNetwork(seed.orgId, deviceId, h.h)).toEqual({
+          kind: "allowlist",
+          hosts: before,
+        });
+        expect(await services.ensure(use(), spec(), signal())).toEqual(started);
+        const answer = await services.request(use(), spec().name, text("ping"), 5000, signal());
+        expect(new TextDecoder().decode(answer)).toBe("ping");
+        expect(ensure).toHaveBeenCalled();
+        for (const [handle, , opts] of ensure.mock.calls) {
+          expect(handle).toEqual(h.h);
+          expect(opts.rules).toEqual({
+            writeRoots: "instance",
+            privateHosts: [],
+            publicNetwork: { allowlist: before },
+          });
+        }
+        expect((await row())?.instance_limits).toEqual(installed?.instance_limits);
+        expect(await updates()).toHaveLength(0);
+        expect(await fakeServiceStarts(root)).toBe(1);
+        expect(h.signal.aborted).toBe(false);
+      } finally {
+        await h.release();
+      }
+    },
+  );
+
+  it.each([
+    { before: wildcard, after: ["api.example.org"] },
+    { before: ["api.example.org"], after: wildcard },
+  ])("publishes a real wildcard change before service reuse %#", async ({ before, after }) => {
+    await setHosts(before);
+    const started = await services.ensure(use(), spec(), signal());
+    const h = await hold();
+    try {
+      await setHosts(after);
+      const send = vi.fn(async () => true);
+      await expect(
+        services.withConfirmedReach(seed.orgId, deviceId, spec().name, h.h, h.p, h.signal, send),
+      ).rejects.toMatchObject({ code: "not_running" });
+      expect(send).not.toHaveBeenCalled();
+      expect(await svc.limitsState(use())).toMatchObject({
+        applied: { network: { hosts: before } },
+        effective: { network: { hosts: after } },
+        pendingNextUse: true,
+      });
+    } finally {
+      await h.release();
+    }
+    expect(await services.refresh(use(), spec().name, signal())).toEqual(started);
+    expect(await updates()).toHaveLength(1);
+    expect(await appliedNetwork()).toEqual({ allowlist: after });
+    expect(await svc.limitsState(use())).toMatchObject({ pendingNextUse: false });
+  });
+
   it("applies a widened allowlist to the running instance; the service keeps running and viewers yield", async () => {
     await setHosts([]);
     const started = await services.ensure(use(), spec(), signal());

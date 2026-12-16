@@ -8,6 +8,7 @@ import {
   type OutsideSandboxPermission as FullAccessPermission,
   readDeviceSandboxSettings,
 } from "./device-sandbox-settings.js";
+import { coversHost, type PublicNetwork, sameCoverage, within } from "./public-network.js";
 
 /**
  * Device modes (auto mode spec §4.1–§4.3): who may choose auto mode, and the network each mode
@@ -55,9 +56,7 @@ export type NetworkLimits = Pick<
   "egress" | "allowHosts" | "orgHosts"
 >;
 
-/** Whether the allowlist entry `pattern` admits `host` (`*.x.com`: subdomains, never the apex). */
-export const coversHost = (pattern: string, host: string): boolean =>
-  pattern === host || (pattern.startsWith("*.") && host.endsWith(pattern.slice(1)));
+export { coversHost } from "./public-network.js";
 
 /**
  * Whether `host` is beyond the platform's ceiling: `sandbox.limits.orgHosts` is `within` and no
@@ -228,11 +227,25 @@ export const appliedOf = (limits: {
 export const sameApplied = (a: AppliedLimits | null | undefined, b: AppliedLimits): boolean =>
   a != null && a.network.kind === b.network.kind;
 
-/** Whether `a` and `b` are the same network kind and host set (null is never the same; no mode). */
-export const sameAppliedExact = (a: AppliedLimits | null | undefined, b: AppliedLimits): boolean =>
-  sameApplied(a, b) &&
-  [...new Set(a?.network.hosts ?? [])].sort().join("\n") ===
-    [...new Set(b.network.hosts)].sort().join("\n");
+const coverage = (network: DeviceNetwork): PublicNetwork => ({
+  mode: network.kind === "open-public" ? "open" : "allowlist",
+  hosts: network.hosts,
+});
+
+/** Compare validated coverage without replacing the installed list with the policy target. */
+export function sameAppliedCoverage(
+  a: AppliedLimits | null | undefined,
+  b: AppliedLimits,
+): boolean {
+  const installed = appliedFrom(a);
+  const target = appliedFrom(b);
+  return (
+    installed !== null &&
+    target !== null &&
+    sameApplied(installed, target) &&
+    sameCoverage(coverage(installed.network), coverage(target.network))
+  );
+}
 
 /**
  * Whether applied limits `a` are more permissive than desired limits `b` in its network (spec
@@ -241,10 +254,7 @@ export const sameAppliedExact = (a: AppliedLimits | null | undefined, b: Applied
  * separately). The mode is not a dimension ({@link AppliedLimits}).
  */
 export function appliedWider(a: AppliedLimits | null | undefined, b: AppliedLimits): boolean {
-  if (a == null) return false;
-  if (b.network.kind === "open-public") return false;
-  if (a.network.kind === "open-public") return true;
-  return a.network.hosts.some((host) => !b.network.hosts.some((p) => coversHost(p, host)));
+  return a != null && !within(coverage(a.network), coverage(b.network));
 }
 
 /**
@@ -256,7 +266,7 @@ export function appliedWider(a: AppliedLimits | null | undefined, b: AppliedLimi
  */
 export function appliedLacksHost(a: AppliedLimits | null | undefined, b: AppliedLimits): boolean {
   if (a == null || a.network.kind !== "allowlist" || b.network.kind !== "allowlist") return false;
-  return b.network.hosts.some((host) => !a.network.hosts.some((p) => coversHost(p, host)));
+  return !within(coverage(b.network), coverage(a.network));
 }
 
 /**

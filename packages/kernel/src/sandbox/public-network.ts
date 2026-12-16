@@ -1,5 +1,21 @@
-import { intersectHosts } from "./device-sandbox.js";
-import { coversHost } from "./modes.js";
+/** Whether the allowlist entry `pattern` admits `host` (`*.x.com`: subdomains, never the apex). */
+export const coversHost = (pattern: string, host: string): boolean =>
+  pattern === host || (pattern.startsWith("*.") && host.endsWith(pattern.slice(1)));
+
+/**
+ * The hosts of `a` the list `b` covers and the hosts of `b` that `a` covers (wildcards included),
+ * lowercased, deduplicated and sorted: never wider than either list.
+ */
+export function intersectHosts(a: readonly string[], b: readonly string[]): string[] {
+  const x = a.map((h) => h.toLowerCase());
+  const y = b.map((h) => h.toLowerCase());
+  return [
+    ...new Set([
+      ...x.filter((h) => y.some((p) => coversHost(p, h))),
+      ...y.filter((h) => x.some((p) => coversHost(p, h))),
+    ]),
+  ].sort();
+}
 
 export type PublicNetwork = { mode: "open" | "allowlist"; hosts: readonly string[] };
 

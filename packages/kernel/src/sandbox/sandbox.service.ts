@@ -122,7 +122,6 @@ import {
 import { ManagedDeviceContextFailed } from "./managed-device-context.js";
 import {
   type AppliedLimits,
-  appliedLacksHost,
   appliedOf,
   appliedWider,
   type DeviceLimits,
@@ -133,10 +132,9 @@ import {
   networkGeneration,
   providerLimits,
   readInstanceLimits,
-  sameApplied,
-  sameAppliedExact,
+  sameAppliedCoverage,
 } from "./modes.js";
-import { baselineRules } from "./operation-rules.js";
+import { assertNetworkCapability, baselineRules } from "./operation-rules.js";
 import type { HeldDeviceContextEvidence } from "./permission-context-types.js";
 import { PermissionFacts } from "./permission-facts.js";
 import {
@@ -294,6 +292,11 @@ function publishedLimits(want: DeviceLimits, fence: Fence) {
   return instanceLimitsJson(appliedOf(want), undefined, undefined, fence.gen + 1);
 }
 
+function confirmedPublication(row: Row): number | undefined {
+  const rec = readInstanceLimits(row.instance_limits);
+  return rec.pending || rec.unapplied ? undefined : networkGeneration(row);
+}
+
 function uncertainResume(
   row: Row | undefined,
   p: DeviceProviderEntry,
@@ -313,6 +316,7 @@ function narrowing(row: Row, want: DeviceLimits): boolean {
   return (
     target.network.kind === "allowlist" &&
     (rec.pending !== null ||
+      rec.unapplied !== null ||
       networkGeneration(row) === undefined ||
       rec.applied === null ||
       appliedWider(rec.applied, target))
@@ -940,7 +944,7 @@ export class SandboxService {
       opts.policy ?? this.devicePolicy(device),
       this.db
         .selectFrom("device_instances")
-        .select(["provider", "status", "handle", "fs_status", "instance_limits"])
+        .select(["provider", "status", "handle", "fs_status", "instance_limits", "generation"])
         .where("device_id", "=", device.deviceId)
         .where("org_id", "=", device.orgId)
         .executeTakeFirst(),
@@ -954,32 +958,27 @@ export class SandboxService {
       return { applied: null, effective, pendingNextUse: false, pendingFilesReset: false };
     }
     const rec = readInstanceLimits(row.instance_limits);
-    // what mustApply applies at the next use: another kind, a host the instance allows that the
-    // desired list does not (a narrowing), or a desired host it lacks (a host added to a list)
-    const differs =
-      row.provider === p.plugin &&
-      (!sameApplied(rec.applied, effective) ||
-        appliedWider(rec.applied, effective) ||
-        appliedLacksHost(rec.applied, effective));
-
+    const differs = row.provider === p.plugin && this.mustApply(row, effective);
     const hasInstance =
       row.handle !== null && (row.status === "running" || row.status === "suspended");
-    // an update the kernel never heard back from is applied again at the next use (§7.2)
-    const inFlight = row.provider === p.plugin && hasPendingLimits(row.instance_limits);
     return {
       applied: rec.applied,
       effective,
-      pendingNextUse: (differs || inFlight) && hasInstance,
+      pendingNextUse: differs && hasInstance,
       pendingFilesReset: false,
     };
   }
 
-  private mustApply(row: Row, want: DeviceLimits): boolean {
+  private mustApply(
+    row: Pick<Row, "generation" | "instance_limits">,
+    want: AppliedLimits,
+  ): boolean {
     const rec = readInstanceLimits(row.instance_limits);
     return (
       networkGeneration(row) === undefined ||
       rec.pending !== null ||
-      !sameAppliedExact(rec.applied, appliedOf(want))
+      rec.unapplied !== null ||
+      !sameAppliedCoverage(rec.applied, want)
     );
   }
 
@@ -1008,7 +1007,12 @@ export class SandboxService {
     ) {
       const rec = readInstanceLimits(row.instance_limits);
       const policy = await this.devicePolicy(subject);
-      if (rec.applied && !rec.pending && sameAppliedExact(rec.applied, policy)) {
+      if (
+        rec.applied &&
+        !rec.pending &&
+        !rec.unapplied &&
+        sameAppliedCoverage(rec.applied, policy)
+      ) {
         const provider = this.providers.forDevice(row.provider);
         if (provider) {
           baselineRules(provider.impl.declarations, rec.applied.network);
@@ -1120,8 +1124,7 @@ export class SandboxService {
     const deadline = Date.now() + this.config.get().sandbox.lockWaitSeconds * 1000;
     const token = randomUUID();
     const maintenance = instance.maintenance === true;
-    const published = (row: Row) =>
-      networkGeneration(row) !== undefined && !readInstanceLimits(row.instance_limits).pending;
+    const published = (row: Row) => confirmedPublication(row) !== undefined;
     for (let retry = false; ; retry = true) {
       if (signal.aborted) throw abortReason(signal);
       if (retry && Date.now() >= deadline) throw sandboxBusy();
@@ -1244,11 +1247,10 @@ export class SandboxService {
       await lease.release();
       throw err;
     }
-    const publication = after && networkGeneration(after);
+    const publication = after && confirmedPublication(after);
     if (
       !after ||
       publication === undefined ||
-      readInstanceLimits(after.instance_limits).pending !== null ||
       !this.usable(after, p, null) ||
       after.created_at.getTime() !== before.created_at.getTime()
     ) {
@@ -2613,11 +2615,9 @@ export class SandboxService {
         await lease.release();
         return null;
       }
-      const publication = networkGeneration(row);
+      const publication = confirmedPublication(row);
       const handle =
-        publication !== undefined && !readInstanceLimits(row.instance_limits).pending
-          ? forDispatch(row.handle, publication)
-          : bareHandle(row.handle);
+        publication !== undefined ? forDispatch(row.handle, publication) : bareHandle(row.handle);
       await this.register(env, lease.token);
       // other holders (any conversation of the device) may be running: only the dead holders'
       // own operations are revoked, exactly
@@ -3447,13 +3447,15 @@ export class SandboxService {
       await this.markPending(row, held, fence, want);
       await this.quarantine(row, p, held, fence, handle);
     }
-    const rules = baselineRules(p.impl.declarations, want.network);
+    assertNetworkCapability(p.impl.declarations, want.network.kind);
     const createdAt = row.created_at.getTime();
     const fsResets = row.fs_resets;
     if (
       handle &&
       ((isInstance(row, gone) && row.status === "running") || (await this.mustRetire(row, p)))
     ) {
+      // Validate a replacement before destroying a usable instance.
+      baselineRules(p.impl.declarations, want.network);
       await this.destroyForReplacement(id, p, held, row, handle, fence, signal);
       const created = await this.createSettled(ctx, p, held, row, fence, signal, want);
       return { ...created, fsResets, info: { fresh: true, restarted: true }, fence };
@@ -3474,6 +3476,7 @@ export class SandboxService {
       };
     }
     if (handle && row.status === "suspended") {
+      const rules = baselineRules(p.impl.declarations, want.network);
       let goneResumeGeneration: number | undefined;
       const r = await this.lifecycleStep("resume", id, p, signal, async () => {
         try {
