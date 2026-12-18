@@ -24,12 +24,17 @@ export class CallbackRefusal extends IsolatedRpcError {
  * only while the loop is saturated:
  *
  * - Each principal (org and principal key) holds `principalLimit` permits, whatever the
- *   utilization (#1519). Over them it may borrow while nobody else waits and the extension keeps
- *   `principalLimit` free callbacks for a newcomer; otherwise its callbacks wait in its queue,
- *   and a release hands the freed permit to the next waiting principal in turn, so a principal
- *   with room never waits behind one that has none. Waits for remote bytes (stream reads) take
- *   no permit: they hold no loop work, and the principal's other callbacks must not queue
- *   behind them ({@link AdmitOptions.permit}).
+ *   utilization (#1519). A callback within its principal's permits is owed a place: when the
+ *   extension is full it waits instead of being refused, and the next freed callback goes to it.
+ * - Over its permits a principal may borrow while nobody else waits and the extension keeps
+ *   `principalLimit` callbacks free; a waiting principal stops all borrowing, so borrowed
+ *   callbacks return to the others as they end. A release hands the freed callback to the next
+ *   waiting principal in turn.
+ * - Waits for remote bytes (stream reads) take no permit: they hold no loop work, and the
+ *   principal's other callbacks must not queue behind them ({@link AdmitOptions.permit}).
+ * - Borrowed callbacks and stream reads together stay within `principalLimit` (at most half the
+ *   extension), so one principal holds at most twice its permits and the rest of the extension
+ *   stays open to the others.
  * - Below the event-loop utilization target, a callback within its principal's limit is
  *   dispatched at once.
  * - Above it, the dispatch rate per window follows AIMD on the measured utilization, and the
@@ -101,6 +106,8 @@ export class CallbackScheduler {
   private inFlight = 0;
   /** In-flight callbacks per principal; a principal without one has no entry. */
   private readonly held = new Map<string, number>();
+  /** In-flight stream reads per principal; a principal without one has no entry. */
+  private readonly reads = new Map<string, number>();
   /** Dispatches and arrivals per principal in the current window. */
   private dispatched = new Map<string, number>();
   private demand = new Map<string, number>();
@@ -140,9 +147,14 @@ export class CallbackScheduler {
     return this.queued;
   }
 
-  /** Callbacks of `principal` in flight (for tests and metrics). */
+  /** Permit callbacks of `principal` in flight (for tests and metrics). */
   inFlightOf(principal: string): number {
     return this.held.get(principal) ?? 0;
+  }
+
+  /** Stream reads of `principal` in flight (for tests and metrics). */
+  readsOf(principal: string): number {
+    return this.reads.get(principal) ?? 0;
   }
 
   /**
@@ -160,7 +172,10 @@ export class CallbackScheduler {
     if (signals.some((signal) => signal?.aborted)) throw new IsolatedRpcError("cancelled");
     const now = this.now();
     this.saturation.advance(now);
-    if (this.inFlight >= this.options.hardLimit) throw new CallbackRefusal("hard_limit");
+    // A callback within its principal's permits waits for a full extension; any other is refused.
+    const owed =
+      permit && this.options.principalLimit !== undefined && this.withinPermits(principal);
+    if (this.inFlight >= this.options.hardLimit && !owed) throw new CallbackRefusal("hard_limit");
     this.count(this.demand, principal);
     // Another principal's queue never holds up one that is within its own share.
     if (!this.queues.has(principal) && this.allowed(principal, permit))
@@ -202,19 +217,37 @@ export class CallbackScheduler {
     return Math.max(1, Math.min(this.options.hardLimit, Math.floor(limit)));
   }
 
-  /** Whether `principal` is held back by its permits (not by the rate or the hard limit). */
-  private overPermits(principal: string): boolean {
+  private withinPermits(principal: string): boolean {
+    return (this.held.get(principal) ?? 0) < this.principalLimit();
+  }
+
+  /** How many callbacks a principal may borrow over its permits plus its stream reads. */
+  private principalBound(): number {
     const limit = this.principalLimit();
-    if ((this.held.get(principal) ?? 0) < limit) return false;
-    // Work conserving: a principal alone may go on while a newcomer still finds `limit` free
-    // callbacks, so a lone principal is never capped at an idle replica.
+    return Math.max(1, Math.min(limit, Math.floor(this.options.hardLimit / 2)));
+  }
+
+  /** Callbacks of `principal` that count against its bound: borrowed ones and stream reads. */
+  private beyondPermits(principal: string): number {
+    const borrowed = Math.max(0, (this.held.get(principal) ?? 0) - this.principalLimit());
+    return borrowed + (this.reads.get(principal) ?? 0);
+  }
+
+  /** Whether `principal`'s own limits hold it back (not the rate or the hard limit). */
+  private overPermits(principal: string, permit = true): boolean {
+    if (permit && this.withinPermits(principal)) return false;
+    if (this.beyondPermits(principal) >= this.principalBound()) return true;
+    // Stream reads within the bound are the principal's own; they never wait for others.
+    if (!permit) return false;
+    // Work conserving: a principal alone may borrow while a newcomer still finds `limit` free
+    // callbacks; anyone waiting stops borrowing, so freed callbacks go to the waiters.
     const othersWaiting = this.queues.size > (this.queues.has(principal) ? 1 : 0);
-    return othersWaiting || this.inFlight >= this.options.hardLimit - limit;
+    return othersWaiting || this.inFlight >= this.options.hardLimit - this.principalLimit();
   }
 
   private allowed(principal: string, permit = true): boolean {
     if (this.inFlight >= this.options.hardLimit) return false;
-    if (permit && this.overPermits(principal)) return false;
+    if (this.overPermits(principal, permit)) return false;
     if (this.rate === undefined) return true;
     // A principal within its fair share is never held back: the window's rate only limits the
     // principals asking more than their share.
@@ -228,7 +261,7 @@ export class CallbackScheduler {
     this.inFlight++;
     this.dispatchedTotal++;
     this.count(this.dispatched, principal);
-    if (permit) this.count(this.held, principal);
+    this.count(permit ? this.held : this.reads, principal);
     let held = true;
     return {
       waitedMs,
@@ -236,11 +269,10 @@ export class CallbackScheduler {
         if (!held) return;
         held = false;
         this.inFlight--;
-        if (permit) {
-          const remaining = (this.held.get(principal) ?? 1) - 1;
-          if (remaining > 0) this.held.set(principal, remaining);
-          else this.held.delete(principal);
-        }
+        const counts = permit ? this.held : this.reads;
+        const remaining = (counts.get(principal) ?? 1) - 1;
+        if (remaining > 0) counts.set(principal, remaining);
+        else counts.delete(principal);
         if (this.queued > 0) this.drain(this.now());
       },
     };
@@ -286,7 +318,7 @@ export class CallbackScheduler {
           // Attributed to the permits when they, not the rate, still hold the principal back.
           waiter.reject(
             new CallbackRefusal(
-              waiter.permit && this.overPermits(principal) ? "principal_limit" : "queue_timeout",
+              this.overPermits(principal, waiter.permit) ? "principal_limit" : "queue_timeout",
             ),
           );
           progress = true;

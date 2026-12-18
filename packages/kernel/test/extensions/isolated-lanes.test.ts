@@ -2886,21 +2886,28 @@ describe("lane groups and classes", () => {
     });
     await lanes.register();
     handleInvocation = async (_method, payload) => {
-      const { invocation } = payload as Request;
-      const lane = created.at(-1);
+      const { invocation, args } = payload as Request;
+      const [name] = args as [string];
+      const lane = created.find((entry) => entry.invoked.includes(name));
       if (!lane) throw new Error("Expected a serving lane");
-      // Stream reads take no principal permit (#1519), so one call can reach the hard limit.
-      const request = () => lane.peer.call("broker.net.read", { invocation, args: [] });
-      const pending = Array.from({ length: 32 }, request);
+      const request = () => lane.peer.call("broker.scope", { invocation, args: [] });
+      // Four principals each hold their 8 permits (#1519): together the extension's 32.
+      const pending = Array.from({ length: 8 }, request);
       try {
         await entered.promise;
-        await expect(request()).rejects.toMatchObject({ code: "overloaded" });
+        // a principal over its permits is refused at the hard limit
+        if (name === "p0") await expect(request()).rejects.toMatchObject({ code: "overloaded" });
       } finally {
         release.resolve();
         await Promise.allSettled(pending);
       }
+      return name;
     };
-    await lanes.invoke("run", [], org("a"));
+    await Promise.all(
+      ["p0", "p1", "p2", "p3"].map((name) =>
+        lanes.invoke("run", [name], { ...org("a"), admission: { accountId: name } }),
+      ),
+    );
     expect(admitted).toBe(32);
   });
 
@@ -3904,20 +3911,25 @@ describe("request bus subscriptions on a lane (#1519 P3.2)", () => {
     });
     await lanes.register();
     handleInvocation = async (_method, payload) => {
-      const { invocation } = payload as Request;
-      const lane = created.at(-1);
+      const { invocation, args: invokeArgs } = payload as Request;
+      const [name] = invokeArgs as [string];
+      const lane = created.find((entry) => entry.invoked.includes(name));
       if (!lane) throw new Error("Expected a serving lane");
       const call = (method: string, args: unknown[] = []) =>
         lane.peer.call(method, { invocation, args });
+      // Four principals each hold their 8 permits (#1519): together the extension's 32.
+      const pending = Array.from({ length: 8 }, () => call("broker.scope"));
+      if (name !== "p0") {
+        await Promise.allSettled(pending);
+        return null;
+      }
       const id = await call("broker.bus.subscribe", ["board"]);
-      // Stream reads take no principal permit (#1519), so one call can hold all 32.
-      const pending = Array.from({ length: 32 }, () => call("broker.net.read"));
       let next: Promise<unknown>;
       try {
         await entered.promise;
         // the serving callback allowance is spent; the wait is counted apart and admitted
         next = call("broker.bus.next");
-        await expect(call("broker.net.read")).rejects.toMatchObject({ code: "overloaded" });
+        await expect(call("broker.scope")).rejects.toMatchObject({ code: "overloaded" });
       } finally {
         release.resolve();
         await Promise.allSettled(pending);
@@ -3926,7 +3938,13 @@ describe("request bus subscriptions on a lane (#1519 P3.2)", () => {
       await call("broker.bus.unsubscribe", [id]);
       return next;
     };
-    await expect(lanes.invoke("run", [], org("a"))).resolves.toBeNull();
+    await expect(
+      Promise.all(
+        ["p0", "p1", "p2", "p3"].map((name) =>
+          lanes.invoke("run", [name], { ...org("a"), admission: { accountId: name } }),
+        ),
+      ),
+    ).resolves.toEqual([null, null, null, null]);
   });
 });
 

@@ -179,10 +179,10 @@ describe("isolated extension quota (#1519)", () => {
     const { shared, load } = quota({ callbacksPerPrincipal: 2 });
     load(0.1);
     const end = new AbortController();
-    // Two permits, then borrowing up to the extension's 32 minus the 2 kept for a newcomer.
-    for (let index = 0; index < 30; index++)
+    // Two permits, then two borrowed: twice its permits at most.
+    for (let index = 0; index < 4; index++)
       immediate(shared.servingCallback("org\u0000heavy", [end.signal]));
-    expect(shared.callbackPermits("org\u0000heavy")).toBe(30);
+    expect(shared.callbackPermits("org\u0000heavy")).toBe(4);
     const waiting = shared.servingCallback("org\u0000heavy", [end.signal]);
     expect(waiting).toBeInstanceOf(Promise);
     void Promise.resolve(waiting).catch(() => {});

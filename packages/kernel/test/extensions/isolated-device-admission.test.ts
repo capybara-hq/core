@@ -185,7 +185,11 @@ it("reaches stop and cancellation callbacks with every ordinary RPC and service 
     // a newcomer's headroom free)
     Array.from({ length: 30 }, (_, index) => shared.servingCallback(`ordinary-${index}`)),
   );
-  expect(() => shared.servingCallback("extra")).toThrow();
+  // A principal within its permits waits for the full extension instead of being refused.
+  const gone = new AbortController();
+  const extra = shared.servingCallback("extra", [gone.signal]);
+  expect(extra).toBeInstanceOf(Promise);
+  void Promise.resolve(extra).catch(() => {});
   const settling = observe(control(lanes, "settlement", { config: { sentinel: "private" } }));
   const cancel = observe(control(lanes, "cancel", { execPin: pin }));
   await vi.advanceTimersByTimeAsync(0);
@@ -206,6 +210,7 @@ it("reaches stop and cancellation callbacks with every ordinary RPC and service 
   expect(await settling).toBe("settlement");
   for (const method of ["kill", "stopTree", "stopHostService", "stopService", "shutdown"] as const)
     expect(await control(lanes, method)).toBe(method);
+  gone.abort();
   for (const slot of held) slot.release();
   release.open();
   expect(await Promise.all(active)).toEqual([null, "exec"]);

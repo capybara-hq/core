@@ -265,32 +265,71 @@ describe("per-principal callback permits (#1519)", () => {
     return state;
   }
 
-  it("never caps a principal alone on an idle replica below the newcomer headroom", () => {
+  it("lets a principal alone borrow up to twice its permits, never more", () => {
     const { scheduler, load } = harness(32, 0.6, () => 8);
     load(0.1);
-    for (let index = 0; index < 24; index++) immediate(scheduler.admit("org\u0000service"));
-    expect(scheduler.inFlightOf("org\u0000service")).toBe(24);
+    for (let index = 0; index < 16; index++) immediate(scheduler.admit("org\u0000service"));
+    expect(scheduler.inFlightOf("org\u0000service")).toBe(16);
     expect(scheduler.admit("org\u0000service")).toBeInstanceOf(Promise);
-    // The headroom is the newcomer's: a member starts at once.
+    // The other half of the extension is the others': a member starts at once.
     expect(immediate(scheduler.admit("org\u0000member")).waitedMs).toBe(0);
   });
 
-  it("takes no permit for stream reads, so a principal's other callbacks pass its open streams", () => {
+  it("takes no permit for stream reads, which count against the principal's borrow bound", () => {
     const { scheduler, load } = harness(32, 0.6, () => 8);
     load(0.1);
     for (let index = 0; index < 8; index++)
       immediate(scheduler.admit("org\u0000heavy", [], undefined, { permit: false }));
     expect(scheduler.inFlightOf("org\u0000heavy")).toBe(0);
-    // Its kv.get goes at once, even with 16 more reads open.
-    for (let index = 0; index < 16; index++)
-      immediate(scheduler.admit("org\u0000heavy", [], undefined, { permit: false }));
-    expect(immediate(scheduler.admit("org\u0000heavy")).waitedMs).toBe(0);
-    // Reads still count against the extension's hard limit.
-    for (let index = 0; index < 7; index++)
-      immediate(scheduler.admit("org\u0000heavy", [], undefined, { permit: false }));
-    expect(() => scheduler.admit("org\u0000heavy", [], undefined, { permit: false })).toThrow(
-      expect.objectContaining({ code: "overloaded", source: "hard_limit" }),
+    expect(scheduler.readsOf("org\u0000heavy")).toBe(8);
+    // Its kv.get goes at once beside its open streams, up to its 8 permits.
+    for (let index = 0; index < 8; index++)
+      expect(immediate(scheduler.admit("org\u0000heavy")).waitedMs).toBe(0);
+    // Reads and borrowed callbacks share one bound: neither may grow now.
+    expect(scheduler.admit("org\u0000heavy", [], undefined, { permit: false })).toBeInstanceOf(
+      Promise,
     );
+    expect(scheduler.admit("org\u0000heavy")).toBeInstanceOf(Promise);
+  });
+
+  it("admits a member at once while a principal holds its bound and open reads", () => {
+    const { scheduler, load } = harness(32, 0.6, () => 8);
+    load(0.1);
+    for (let index = 0; index < 4; index++)
+      immediate(scheduler.admit("org\u0000heavy", [], undefined, { permit: false }));
+    for (let index = 0; index < 12; index++) immediate(scheduler.admit("org\u0000heavy"));
+    expect(scheduler.admit("org\u0000heavy")).toBeInstanceOf(Promise);
+    expect(immediate(scheduler.admit("org\u0000member")).waitedMs).toBe(0);
+  });
+
+  it("queues members within their permits at a full extension and reclaims borrowed callbacks", async () => {
+    const { scheduler, load } = harness(12, 0.6, () => 4);
+    load(0.1);
+    // The heavy principal borrows to its bound (4 permits + 4 borrowed), two others hold 2 each.
+    const heavy = Array.from({ length: 8 }, () => immediate(scheduler.admit("org\u0000heavy")));
+    for (const other of ["org\u0000a", "org\u0000b"])
+      for (let index = 0; index < 2; index++) immediate(scheduler.admit(other));
+    // Full: two members arrive one after the other; neither is refused.
+    const first = track(scheduler.admit("org\u0000m1"));
+    const second = track(scheduler.admit("org\u0000m2"));
+    expect(scheduler.waiting).toBe(2);
+    // The heavy principal over its permits is still refused at the full extension.
+    expect(() => scheduler.admit("org\u0000heavy")).toThrow(
+      expect.objectContaining({ source: "hard_limit" }),
+    );
+    // Each borrowed callback that ends goes to a waiting member, one per release.
+    heavy[0]?.release();
+    await Promise.resolve();
+    expect(first.settled).toBe(true);
+    expect(second.settled).toBe(false);
+    heavy[1]?.release();
+    await Promise.resolve();
+    expect(second.settled).toBe(true);
+    expect(first.error).toBeUndefined();
+    expect(second.error).toBeUndefined();
+    // With others in flight beside it, the heavy principal cannot borrow the freed room back.
+    heavy[2]?.release();
+    expect(scheduler.inFlightOf("org\u0000heavy")).toBe(5);
   });
 
   it("holds the principal at its borrow bound, admits a member at once and resumes one per release", async () => {
@@ -347,7 +386,8 @@ describe("per-principal callback permits (#1519)", () => {
   it("keeps principals of different orgs apart", () => {
     const { scheduler, load } = harness(4, 0.6, () => 1);
     load(0.1);
-    for (let index = 0; index < 3; index++) immediate(scheduler.admit("a\u0000account:1"));
+    // One permit plus one borrowed.
+    for (let index = 0; index < 2; index++) immediate(scheduler.admit("a\u0000account:1"));
     expect(scheduler.admit("a\u0000account:1")).toBeInstanceOf(Promise);
     expect(immediate(scheduler.admit("b\u0000account:1")).waitedMs).toBe(0);
   });
