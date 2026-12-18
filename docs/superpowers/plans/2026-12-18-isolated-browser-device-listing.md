@@ -118,7 +118,10 @@ git diff --check
   and network openings. Attach results and independent review findings by task.
 - [ ] Leave T13 placement, completion and lease questions open. Require a separate proposal
   for real sources and deadlines (a real source must prove its origin object is created once
-  per invocation and never reaches a watcher, retry or panel call), watcher authority,
+  per invocation and never reaches a watcher, retry or panel call; the host calls `seal()` at
+  the parent's deadline and on every parent ending, including success, since a listing never
+  sealed keeps its listener on the parent signal; a stuck read holds its caller until the
+  resolver settles), watcher authority,
   bounded refresh, stuck work and broker concurrency, backend comparison at lines 892–938
   and cross-replica history or exclusion through delivery. Keep Linux, Browser per-tab
   behavior, mutation and revocation evidence, P5.1 and 5.3a outside this component.

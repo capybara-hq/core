@@ -136,6 +136,14 @@ export const LISTING_CALL_FIELDS = [
 ] as const satisfies readonly (keyof ListingFacts)[];
 export type ListingCall = Pick<ListingFacts, (typeof LISTING_CALL_FIELDS)[number]>;
 
+/**
+ * What a read publishes to its caller: the views, or a failure while still authorized. Called
+ * synchronously in the same job as the final check, so no seal can come between them.
+ */
+export type ListingOutcome =
+  | { readonly ok: true; readonly views: ReturnType<typeof parseLoopbackPortsResult> }
+  | { readonly ok: false; readonly error: IsolatedRpcError };
+
 /** Synthetic refusal evidence, without sensitive values. */
 export interface ListingCounts {
   allocations: number;
@@ -388,8 +396,17 @@ export class LoopbackListing {
   /**
    * One read for the bound invocation: the request must match the binding exactly. A read while
    * another is pending is refused at once; the pending one is not queued, cancelled or released.
+   * The outcome reaches the caller only through `publish`, called synchronously right after the
+   * final check (a promise result would reach the caller jobs later, possibly after a seal). The
+   * returned promise settles with the work and rejects with a bare refusal when nothing was
+   * published.
    */
-  async read(request: unknown, call: ListingCall, signal: AbortSignal): Promise<unknown> {
+  async read(
+    request: unknown,
+    call: ListingCall,
+    signal: AbortSignal,
+    publish: (outcome: ListingOutcome) => void,
+  ): Promise<void> {
     // Synchronous up to the reservation: no await may come before it.
     if (!this.#open() || this.#reading) {
       this.#counts.entryRefusals++;
@@ -398,14 +415,19 @@ export class LoopbackListing {
     this.#reading = true;
     this.#counts.outstanding++;
     try {
-      return await this.#read(request, call, signal);
+      await this.#read(request, call, signal, publish);
     } finally {
       this.#counts.outstanding--;
       this.#reading = false;
     }
   }
 
-  async #read(request: unknown, call: ListingCall, signal: AbortSignal): Promise<unknown> {
+  async #read(
+    request: unknown,
+    call: ListingCall,
+    signal: AbortSignal,
+    publish: (outcome: ListingOutcome) => void,
+  ): Promise<void> {
     let binding: Binding;
     try {
       const parsed = parseLoopbackPortsRequest(request);
@@ -430,7 +452,7 @@ export class LoopbackListing {
     }
     this.#counts.resolverCalls++;
     // Until task 4 decodes authorized backend failures, every resolver failure is a refusal.
-    let result: unknown;
+    let result: ReturnType<typeof parseLoopbackPortsResult> = [];
     let failure: unknown;
     let failed = false;
     // the caller's signal may outlive this read: link it and release the link when it settles
@@ -444,12 +466,12 @@ export class LoopbackListing {
       linked.dispose();
     }
     // Late success and late error alike: once sealed, aborted or expired, nothing is delivered.
+    // The check and publish run in one synchronous job, with no await between them.
     if (signal.aborted || !this.#open()) {
       this.#counts.discards++;
       throw new IsolatedRpcError("refused");
     }
-    if (failed) throw bare(failure);
     this.#counts.deliveries++;
-    return result;
+    publish(failed ? { ok: false, error: bare(failure) } : { ok: true, views: result });
   }
 }

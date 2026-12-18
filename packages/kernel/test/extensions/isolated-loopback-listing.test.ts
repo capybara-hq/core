@@ -19,6 +19,7 @@ import {
   type ListingExpectation,
   type ListingFacts,
   type ListingHost,
+  type ListingOutcome,
   type ListingSource,
   LoopbackListing,
 } from "../../src/extensions/isolated/loopback-listing.js";
@@ -197,6 +198,22 @@ it("keeps the matched admission control: device access still requires trusted ex
 
 // ---- Task 2: bind a verified source ----
 
+// Reads through the synchronous publish callback; the views, or the published failure thrown.
+async function views(
+  listing: LoopbackListing,
+  input: unknown,
+  call: ListingCall,
+  abort: AbortSignal,
+): Promise<unknown[]> {
+  let outcome: ListingOutcome | undefined;
+  await listing.read(input, call, abort, (published) => {
+    outcome = published;
+  });
+  if (outcome === undefined) throw new Error("nothing published");
+  if (!outcome.ok) throw outcome.error;
+  return outcome.views;
+}
+
 type Store = ReturnType<typeof store>;
 
 // The synthetic host: live facts and the fake resolver read only the independent store.
@@ -342,8 +359,8 @@ for (const [name, make] of Object.entries(sources)) {
       Object.assign(source.toolCall, { conversationId: ROOT, accountId: "account-other" });
     else Object.assign(source.caller, { conversationId: ROOT, accountId: "account-other" });
     await expect(listing.bind(source)).rejects.toThrow(IsolatedRpcError);
-    const views = await listing.read(request(reference), call, signal());
-    expect(views).toStrictEqual([
+    const listed = await views(listing, request(reference), call, signal());
+    expect(listed).toStrictEqual([
       {
         port: 3000,
         source: "owner-panel",
@@ -567,8 +584,8 @@ for (const [name, make] of Object.entries(sources)) {
       { ...request(reference), method: "grantLoopbackPort" },
       { ...request(reference), deviceId: DEVICE },
     ])
-      await expect(listing.read(bad, call, signal())).rejects.toThrow(IsolatedRpcError);
-    await expect(other.read(request(reference), otherCall, signal())).rejects.toThrow(
+      await expect(views(listing, bad, call, signal())).rejects.toThrow(IsolatedRpcError);
+    await expect(views(other, request(reference), otherCall, signal())).rejects.toThrow(
       IsolatedRpcError,
     );
     // a matching reference carried by a changed invocation, lane, role, mode, revision, org,
@@ -587,10 +604,10 @@ for (const [name, make] of Object.entries(sources)) {
     ];
     for (const patch of changed)
       await expect(
-        listing.read(request(reference), { ...call, ...patch }, signal()),
+        views(listing, request(reference), { ...call, ...patch }, signal()),
       ).rejects.toThrow(IsolatedRpcError);
     data.permissions.delete(DEVICE_LOOPBACK_PORTS_KEY);
-    await expect(listing.read(request(reference), call, signal())).rejects.toThrow(
+    await expect(views(listing, request(reference), call, signal())).rejects.toThrow(
       IsolatedRpcError,
     );
     expect(calls.resolve).toBe(0);
@@ -609,10 +626,10 @@ for (const [name, make] of Object.entries(sources)) {
     const call = facts();
     const listing = new LoopbackListing(listingHost, call);
     const reference = await listing.bind(source);
-    const result = await listing.read(request(reference), call, signal());
+    const result = await views(listing, request(reference), call, signal());
     let error: unknown;
     try {
-      await listing.read(request("0".repeat(32)), call, signal());
+      await views(listing, request("0".repeat(32)), call, signal());
     } catch (e) {
       error = e;
     }
@@ -673,7 +690,7 @@ for (const [name, make] of Object.entries(sources)) {
         built.hooks[stage] = () => {
           throw failure();
         };
-        await capture(listing.read(request(reference), call, signal()));
+        await capture(views(listing, request(reference), call, signal()));
       }
     }
     expect(errors).toHaveLength(6);
@@ -699,7 +716,7 @@ for (const [name, make] of Object.entries(sources)) {
       const listing = new LoopbackListing(built.listingHost, call);
       const reference = await listing.bind(source);
       built.clock.advance(ms);
-      await expect(listing.read(request(reference), call, signal())).rejects.toThrow(
+      await expect(views(listing, request(reference), call, signal())).rejects.toThrow(
         IsolatedRpcError,
       );
       // refused before the live check, not only after it
@@ -732,7 +749,7 @@ for (const [name, make] of Object.entries(sources)) {
         if (change === "abort") controller.abort();
         else built.clock.advance(change === "viewer" ? 300_000 : 30_000);
       };
-      await expect(listing.read(request(reference), call, controller.signal)).rejects.toThrow(
+      await expect(views(listing, request(reference), call, controller.signal)).rejects.toThrow(
         IsolatedRpcError,
       );
       expect(built.calls.resolve).toBe(0);
@@ -745,7 +762,7 @@ for (const [name, make] of Object.entries(sources)) {
     const reference = await listing.bind(source);
     const controller = new AbortController();
     controller.abort();
-    await expect(listing.read(request(reference), call, controller.signal)).rejects.toThrow(
+    await expect(views(listing, request(reference), call, controller.signal)).rejects.toThrow(
       IsolatedRpcError,
     );
     expect(built.calls).toMatchObject({ live: 1, resolve: 0 });
@@ -779,7 +796,8 @@ for (const [name, make] of Object.entries(sources)) {
     const reference = await listing.bind(source);
     for (const origin of [undefined, null, "exchange-1", 1, { ...call.origin }])
       await expect(
-        listing.read(
+        views(
+          listing,
           request(reference),
           { ...call, origin: origin as unknown as object },
           signal(),
@@ -1006,7 +1024,7 @@ async function bound(name: keyof typeof sources, parent?: AbortSignal) {
   const call = facts();
   const listing = new LoopbackListing(built.listingHost, call, parent);
   const reference = await listing.bind(source);
-  const read = () => listing.read(request(reference), call, signal());
+  const read = () => views(listing, request(reference), call, signal());
   return { ...built, data, listing, read, reference, call };
 }
 
@@ -1035,8 +1053,13 @@ for (const name of ["tool", "embed"] as const) {
       const first = t.read();
       await settle();
       const before = { ...t.calls };
-      // the second attempt fails immediately, without any host call
+      // the second attempt fails immediately, without any host call: one entry refusal
+      const counted = t.listing.counts;
       await expect(t.read()).rejects.toThrow(IsolatedRpcError);
+      expect(t.listing.counts).toMatchObject({
+        entryRefusals: counted.entryRefusals + 1,
+        discards: counted.discards,
+      });
       expect(t.calls).toMatchObject({ live: before.live, resolve: before.resolve });
       expect(t.listing.counts.outstanding).toBe(1);
       gate.resolve();
@@ -1078,7 +1101,12 @@ for (const name of ["tool", "embed"] as const) {
         // sealed synchronously, before any disposal: the pending work is told to stop
         expect(resolverSignal?.aborted).toBe(true);
         // disposal paused: replay the reference, seal again and try to bind again
+        const counted = t.listing.counts;
         await expect(t.read()).rejects.toThrow(IsolatedRpcError);
+        expect(t.listing.counts).toMatchObject({
+          entryRefusals: counted.entryRefusals + 1,
+          discards: counted.discards,
+        });
         t.listing.seal();
         const { source } = sources[name]();
         await expect(t.listing.bind(source)).rejects.toThrow(IsolatedRpcError);
@@ -1121,7 +1149,7 @@ for (const name of ["tool", "embed"] as const) {
       return gate.promise;
     };
     const controller = new AbortController();
-    const pending = t.listing.read(request(t.reference), t.call, controller.signal);
+    const pending = views(t.listing, request(t.reference), t.call, controller.signal);
     await settle();
     controller.abort();
     expect(resolverSignal?.aborted).toBe(true);
@@ -1150,10 +1178,15 @@ for (const name of ["tool", "embed"] as const) {
     expect(before.listing.counts).toMatchObject({ outstanding: 0, discards: 1, deliveries: 0 });
     const after = await bound(name);
     after.listing.seal();
+    const counted = after.listing.counts;
     const attempt = after.read();
     // refused before the slot: a sealed invocation never charges or transfers capacity
     expect(after.listing.counts.outstanding).toBe(0);
     await expect(attempt).rejects.toThrow(IsolatedRpcError);
+    expect(after.listing.counts).toMatchObject({
+      entryRefusals: counted.entryRefusals + 1,
+      discards: counted.discards,
+    });
     expect(after.calls).toMatchObject({ live: 1, resolve: 0 });
     expect(after.listing.counts).toMatchObject({ outstanding: 0, resolverCalls: 0 });
   });
@@ -1185,5 +1218,114 @@ for (const name of ["tool", "embed"] as const) {
     );
     await refusedAtBind(listing, source, calls);
     expect(calls.live).toBe(0);
+  });
+}
+
+// Counts listener registrations on a signal, to prove cleanup ran.
+function counting(target: AbortSignal) {
+  const count = { added: 0, removed: 0 };
+  const add = target.addEventListener.bind(target);
+  const remove = target.removeEventListener.bind(target);
+  target.addEventListener = ((...args: Parameters<typeof add>) => {
+    count.added++;
+    add(...args);
+  }) as typeof target.addEventListener;
+  target.removeEventListener = ((...args: Parameters<typeof remove>) => {
+    count.removed++;
+    remove(...args);
+  }) as typeof target.removeEventListener;
+  return count;
+}
+
+for (const name of ["tool", "embed"] as const) {
+  it(`never publishes a ${name} result after seal() returned, at any microtask depth`, async () => {
+    const outcomes = new Set<string>();
+    for (let depth = 0; depth <= 8; depth++) {
+      const t = await bound(name);
+      const gate = deferred();
+      t.hooks.resolve = () => gate.promise;
+      let sealed = false;
+      const published: boolean[] = [];
+      const pending = t.listing.read(request(t.reference), t.call, signal(), () => {
+        published.push(sealed);
+      });
+      pending.catch(() => undefined);
+      await settle();
+      gate.resolve();
+      let chain = Promise.resolve();
+      for (let i = 0; i < depth; i++) chain = chain.then(() => undefined);
+      await chain.then(() => {
+        sealed = true;
+        t.listing.seal();
+      });
+      await pending.catch(() => undefined);
+      // publication, when it happened, came before the seal
+      expect(published.every((afterSeal) => !afterSeal)).toBe(true);
+      expect(published.length).toBeLessThanOrEqual(1);
+      expect(t.listing.counts).toMatchObject(
+        published.length === 1 ? { deliveries: 1, discards: 0 } : { deliveries: 0, discards: 1 },
+      );
+      outcomes.add(published.length === 1 ? "published" : "discarded");
+    }
+    // the sweep crossed the final check: both sides of the window were exercised
+    expect([...outcomes].sort()).toStrictEqual(["discarded", "published"]);
+  });
+
+  it(`releases every ${name} listener on the caller's and the parent's signal`, async () => {
+    const cases: [
+      string,
+      (t: Awaited<ReturnType<typeof bound>>, abort: AbortController) => void,
+    ][] = [
+      ["delivered", () => undefined],
+      [
+        "resolver failure",
+        (t) => {
+          t.hooks.resolve = () => {
+            throw new Error("backend");
+          };
+        },
+      ],
+      [
+        "discarded",
+        (t, abort) => {
+          t.hooks.resolve = () => abort.abort();
+        },
+      ],
+    ];
+    for (const [, prepare] of cases) {
+      const t = await bound(name);
+      const abort = new AbortController();
+      const count = counting(abort.signal);
+      prepare(t, abort);
+      await t.listing
+        .read(request(t.reference), t.call, abort.signal, () => undefined)
+        .catch(() => undefined);
+      expect(count.added).toBe(1);
+      expect(count.removed).toBe(count.added);
+    }
+    // a read refused before the resolver links nothing
+    const refusedRead = await bound(name);
+    const abort = new AbortController();
+    const count = counting(abort.signal);
+    refusedRead.data.permissions.delete(DEVICE_LOOPBACK_PORTS_KEY);
+    await expect(
+      refusedRead.listing.read(
+        request(refusedRead.reference),
+        refusedRead.call,
+        abort.signal,
+        () => undefined,
+      ),
+    ).rejects.toThrow(IsolatedRpcError);
+    expect(count).toStrictEqual({ added: 0, removed: 0 });
+    // the parent's listener goes with the seal, whatever ends the parent
+    for (const end of ["seal", "abort"] as const) {
+      const parent = new AbortController();
+      const parentCount = counting(parent.signal);
+      const t = await bound(name, parent.signal);
+      if (end === "seal") t.listing.seal();
+      else parent.abort();
+      expect(parentCount.added).toBe(1);
+      expect(parentCount.removed).toBe(1);
+    }
   });
 }
