@@ -48,6 +48,8 @@ function quota(streams = 2) {
     standardStreamsPerLane: streams,
     maxLanesPerGroup: 1,
     idleReapMs: 1000,
+    // These tests fill the extension's callbacks from one principal.
+    callbacksPerPrincipal: 32,
   }));
 }
 async function start(

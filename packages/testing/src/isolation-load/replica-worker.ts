@@ -12,12 +12,18 @@ import {
   ExtensionRegistry,
   ISOLATED_CALLBACK_DIAGNOSTICS,
   ISOLATED_PG_ACQUIRE_DIAGNOSTICS,
+  ISOLATED_PG_BORROW_DIAGNOSTICS,
   ISOLATED_PREFLIGHT_DIAGNOSTICS,
   ISOLATED_PRESSURE_DIAGNOSTICS,
+  ISOLATED_REDIS_DIAGNOSTICS,
+  ISOLATED_RPC_FRAME_DIAGNOSTICS,
   ISOLATED_SERVING_DIAGNOSTICS,
   type IsolatedCallbackDiagnostic,
   type IsolatedPgAcquireDiagnostic,
+  type IsolatedPgBorrowDiagnostic,
   type IsolatedPreflightDiagnostic,
+  type IsolatedRedisDiagnostic,
+  type IsolatedRpcFrameDiagnostic,
   type IsolatedServingDiagnostic,
   isIsolatedPoint,
   KERNEL_FIXTURE_TRUST,
@@ -38,6 +44,7 @@ import { type ChannelInput, openChannel } from "./channel-session.js";
 import { now } from "./clock.js";
 import { installHostMetrics } from "./host-metrics.js";
 import { FIXTURE_NAMES, loadFixtureSeam, modelLoadMembers, WORKLOADS } from "./infra.js";
+import { RpcFrameAggregator } from "./kernel-io-trace.js";
 import type { Phase } from "./process-metrics.js";
 import {
   type Argument,
@@ -146,6 +153,29 @@ export async function startReplica(config: Extract<WorkerStart, { role: "replica
     }
   };
   const tracing = config.kind === "isolated" && config.diagnostics === true;
+  // #1519: each traced call's PostgreSQL borrows and Redis commands, and every lane's RPC frame
+  // stages by phase (borrows and frames carry what lanes.ts hands the multiplexer and the pipe).
+  const borrowChannel = channel(ISOLATED_PG_BORROW_DIAGNOSTICS);
+  const redisChannel = channel(ISOLATED_REDIS_DIAGNOSTICS);
+  const frameChannel = channel(ISOLATED_RPC_FRAME_DIAGNOSTICS);
+  const frames = new RpcFrameAggregator();
+  let currentPhase: Phase | null = null;
+  const observeBorrow = (event: unknown) => {
+    const { callId, ...borrow } = event as IsolatedPgBorrowDiagnostic;
+    const trace = callId === null ? undefined : traces.get(callId);
+    if (!trace) return;
+    trace.pgBorrows ??= [];
+    trace.pgBorrows.push(borrow);
+  };
+  const observeRedis = (event: unknown) => {
+    const { callId, ...command } = event as IsolatedRedisDiagnostic;
+    const trace = traces.get(callId);
+    if (!trace) return;
+    trace.redis ??= [];
+    trace.redis.push(command);
+  };
+  const observeFrame = (event: unknown) =>
+    frames.observe(event as IsolatedRpcFrameDiagnostic, currentPhase);
 
   const pressure = channel(ISOLATED_PRESSURE_DIAGNOSTICS);
   const counts = new Map<string, number>();
@@ -160,6 +190,9 @@ export async function startReplica(config: Extract<WorkerStart, { role: "replica
   if (tracing) {
     callbackChannel.subscribe(observeCallback);
     preflightChannel.subscribe(observePreflight);
+    borrowChannel.subscribe(observeBorrow);
+    redisChannel.subscribe(observeRedis);
+    frameChannel.subscribe(observeFrame);
   }
 
   const probes = config.diagnostics ? serviceProbes(config.config) : undefined;
@@ -176,11 +209,18 @@ export async function startReplica(config: Extract<WorkerStart, { role: "replica
       if (tracing) {
         callbackChannel.unsubscribe(observeCallback);
         preflightChannel.unsubscribe(observePreflight);
+        borrowChannel.unsubscribe(observeBorrow);
+        redisChannel.unsubscribe(observeRedis);
+        frameChannel.unsubscribe(observeFrame);
       }
       await closeKernelApp(app);
     },
     pgAcquires: () => pgAcquires,
-    phase: (phase: Phase | null) => probes?.setPhase(phase),
+    rpcFrames: () => frames.rows(),
+    phase: (phase: Phase | null) => {
+      currentPhase = phase;
+      return probes?.setPhase(phase);
+    },
     async serviceProbes() {
       return (await probes?.samples()) ?? [];
     },

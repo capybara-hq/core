@@ -861,10 +861,25 @@ it("caps the dominant principal's calls while the replica is saturated and lets 
       lanes.invoke("run", [name], as("heavy")),
     ),
   );
-  await vi.waitFor(() => expect(started).toHaveLength(7));
+  // Dominant now, its starts are also paced (#1519): heavy-4 starts at once, the next one only
+  // after a pacing interval on the saturation clock, which this test moves by hand.
+  await vi.waitFor(() => expect(started).toHaveLength(5));
   await expect(lanes.invoke("run", ["member"], as("member"))).resolves.toBe("member");
+  expect(started).not.toContain("heavy-5");
+  // Its previous window's 3 starts give a budget of 4 (62.5 ms apart) in this window.
+  now += 70;
+  await vi.waitFor(() => expect(started).toContain("heavy-5"));
+  expect(started).not.toContain("heavy-6");
+  now += 70;
+  await vi.waitFor(() => expect(started).toContain("heavy-6"));
+  // Still in the same window, its cap of 6 holds heavy-7 back whatever the pacing allows.
+  await expect(lanes.invoke("run", ["member-2"], as("member"))).resolves.toBe("member-2");
   expect(started).not.toContain("heavy-7");
   release.resolve();
+  await vi.waitFor(() => {
+    now += 250;
+    expect(started).toContain("heavy-7");
+  });
   await expect(Promise.all(heavy)).resolves.toHaveLength(7);
   await expect(held).resolves.toBe("member-held");
   expect(started).toContain("heavy-7");
@@ -2812,6 +2827,8 @@ describe("lane groups and classes", () => {
       ...STANDARD_CAPACITY,
       // Give the RPC peer room to deliver more than 32 so the broker limit owns the refusal.
       callsPerLane: 32,
+      // One principal makes every callback: its own limit must not refuse first.
+      callbacksPerPrincipal: 32,
     }));
     const lanes = supervisor(quota, "revision-a", vi.fn(), async () => {
       if (++admitted > 32) return "unexpected callback";
@@ -3826,7 +3843,12 @@ describe("request bus subscriptions on a lane (#1519 P3.2)", () => {
     const release = gate();
     let busy = 0;
     const { broker: busCalls } = busBroker();
-    const quota = new IsolatedExtensionQuota(() => ({ ...STANDARD_CAPACITY, callsPerLane: 32 }));
+    const quota = new IsolatedExtensionQuota(() => ({
+      ...STANDARD_CAPACITY,
+      callsPerLane: 32,
+      // One principal holds all 32 callbacks.
+      callbacksPerPrincipal: 32,
+    }));
     const lanes = supervisor(quota, "revision-a", vi.fn(), async (method, ...rest) => {
       if (method.startsWith("broker.bus.")) return busCalls(method, ...rest);
       if (++busy === 32) entered.resolve();

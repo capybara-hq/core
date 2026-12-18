@@ -16,7 +16,13 @@ export class CallbackRefusal extends IsolatedRpcError {
  * callbacks in flight stay far below the hard limit. So fairness acts on the dispatch rate, and
  * only while the loop is saturated:
  *
- * - Below the event-loop utilization target, a callback is dispatched at once, as before.
+ * - Each principal (org and principal key) holds at most `principalLimit` callbacks in flight,
+ *   whatever the utilization (#1519): one principal's fan-out cannot fill the extension's hard
+ *   limit, and its callbacks over the limit wait in its queue. A release hands the freed permit
+ *   to the next waiting principal in turn, so a principal with room never waits behind one
+ *   that has none.
+ * - Below the event-loop utilization target, a callback within its principal's limit is
+ *   dispatched at once.
  * - Above it, the dispatch rate per window follows AIMD on the measured utilization, and the
  *   window's rate is split max-min between principals: a principal asking less than the fair
  *   share is served at once, and the rest wait in per-principal queues drained round robin.
@@ -42,6 +48,11 @@ const MIN_RATE_FRACTION = 0.5;
 export interface CallbackSchedulerOptions {
   /** In-flight callbacks per extension and replica; above it a callback is refused at once. */
   hardLimit: number;
+  /**
+   * In-flight callbacks per principal, extension and replica (read at each admission, so a hot
+   * change applies at once); a callback over it waits. Without it, only the hard limit applies.
+   */
+  principalLimit?: () => number;
   /** Event-loop utilization (0–1) above which the dispatch rate is controlled. */
   target: () => number;
   /** Event-loop utilization since the previous call (0–1). */
@@ -70,6 +81,8 @@ interface Waiter {
 
 export class CallbackScheduler {
   private inFlight = 0;
+  /** In-flight callbacks per principal; a principal without one has no entry. */
+  private readonly held = new Map<string, number>();
   /** Dispatches and arrivals per principal in the current window. */
   private dispatched = new Map<string, number>();
   private demand = new Map<string, number>();
@@ -107,6 +120,11 @@ export class CallbackScheduler {
 
   get waiting(): number {
     return this.queued;
+  }
+
+  /** Callbacks of `principal` in flight (for tests and metrics). */
+  inFlightOf(principal: string): number {
+    return this.held.get(principal) ?? 0;
   }
 
   /**
@@ -157,8 +175,14 @@ export class CallbackScheduler {
     map.set(principal, (map.get(principal) ?? 0) + 1);
   }
 
+  private principalLimit(): number {
+    const limit = this.options.principalLimit?.() ?? this.options.hardLimit;
+    return Math.max(1, Math.min(this.options.hardLimit, Math.floor(limit)));
+  }
+
   private allowed(principal: string): boolean {
     if (this.inFlight >= this.options.hardLimit) return false;
+    if ((this.held.get(principal) ?? 0) >= this.principalLimit()) return false;
     if (this.rate === undefined) return true;
     // A principal within its fair share is never held back: the window's rate only limits the
     // principals asking more than their share.
@@ -172,6 +196,7 @@ export class CallbackScheduler {
     this.inFlight++;
     this.dispatchedTotal++;
     this.count(this.dispatched, principal);
+    this.count(this.held, principal);
     let held = true;
     return {
       waitedMs,
@@ -179,6 +204,9 @@ export class CallbackScheduler {
         if (!held) return;
         held = false;
         this.inFlight--;
+        const remaining = (this.held.get(principal) ?? 1) - 1;
+        if (remaining > 0) this.held.set(principal, remaining);
+        else this.held.delete(principal);
         if (this.queued > 0) this.drain(this.now());
       },
     };

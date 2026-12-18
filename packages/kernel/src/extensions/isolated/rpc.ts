@@ -1,5 +1,11 @@
 import type { Readable, Writable } from "node:stream";
 import {
+  diagnosticClock,
+  type IsolatedRpcFrameDiagnostic,
+  isolationRpcFrameDiagnostics,
+  rpcMethodClass,
+} from "./diagnostics.js";
+import {
   type CancelReason,
   decodeFrame,
   encodeFrame,
@@ -189,6 +195,8 @@ export const MAX_RPC_LEASE_MS = 24 * 60 * 60 * 1000;
 export type ReservedRpcSlot = "cancel" | "stop";
 
 export interface IsolatedRpcOptions {
+  /** The lane id frame diagnostics carry (#1519); diagnostics only. */
+  diagnosticLane?: string;
   /** Kernel-only lookup of a live, host-issued invocation. Never trust a class on the wire. */
   reservedCallback?: (method: string, payload: unknown) => ReservedRpcSlot | undefined;
   lease?: RpcLeaseRole;
@@ -257,6 +265,13 @@ interface Pending {
   cleanup(): void;
   cancellation?: IsolatedRpcError;
   graceTimer?: ReturnType<typeof setTimeout>;
+}
+
+/** A frame's receipt, for diagnostics only (#1519). */
+interface FrameReceipt {
+  receivedAt: number;
+  decodedAt: number;
+  bytes: number;
 }
 
 /** One authenticated supervisor pipe. The caller owns higher-level identity and method authority. */
@@ -533,8 +548,11 @@ export class IsolatedRpcPeer {
     if (!pending.replied) this.writeOrClose({ v: VERSION, t: "cancel", id, code });
   }
 
-  private read(chunk: unknown, offset = 0): void {
+  private read(chunk: unknown, offset = 0, arrivedAt?: number): void {
     if (this.closed) return;
+    // Diagnostics only: when the chunk first arrived, kept across a read budget wait.
+    const receivedAt =
+      arrivedAt ?? (isolationRpcFrameDiagnostics.hasSubscribers ? diagnosticClock() : undefined);
     if (!Buffer.isBuffer(chunk)) {
       this.terminate(new IsolatedRpcError("invalid"), "protocol");
       return;
@@ -567,7 +585,7 @@ export class IsolatedRpcPeer {
             this.input.pause();
             this.readTimer = setTimeout(() => {
               this.readTimer = undefined;
-              this.read(chunk, offset);
+              this.read(chunk, offset, receivedAt);
               if (!this.readTimer && !this.closed) this.input.resume();
             }, wait);
             this.readTimer.unref();
@@ -598,7 +616,13 @@ export class IsolatedRpcPeer {
             this.options.lease === "accept" ? this.transfers : undefined,
           );
           this.body = undefined;
-          this.receive(frame, bytes);
+          this.receive(
+            frame,
+            bytes,
+            receivedAt === undefined
+              ? undefined
+              : { receivedAt, decodedAt: diagnosticClock(), bytes },
+          );
         }
       }
     } catch (error) {
@@ -606,7 +630,7 @@ export class IsolatedRpcPeer {
     }
   }
 
-  private receive(frame: RpcFrame, bytes: number): void {
+  private receive(frame: RpcFrame, bytes: number, received?: FrameReceipt): void {
     switch (frame.t) {
       case "data": {
         if (frame.id > this.lastSent) throw new IsolatedRpcError("invalid");
@@ -646,7 +670,7 @@ export class IsolatedRpcPeer {
           this.options.onOverloaded?.("budget", frame.method);
           return;
         }
-        void this.dispatch(frame, reserved);
+        void this.dispatch(frame, reserved, received);
         return;
       }
       case "cancel":
@@ -687,6 +711,7 @@ export class IsolatedRpcPeer {
         if (frame.t === "reply" && live?.reader && !live.cancellation) {
           live.replied = true;
           live.reader.finish(frame.payload);
+          if (received) this.publishReply(frame.id, received);
           return;
         }
         // A terminal frame already acknowledges handler exit. Do not send a new cancellation
@@ -699,11 +724,43 @@ export class IsolatedRpcPeer {
           pending?.reject(
             this.options.acceptErrorDetail ? frameError(frame) : new IsolatedRpcError(frame.code),
           );
+        if (received && pending) this.publishReply(frame.id, received);
       }
     }
   }
 
-  private async dispatch(frame: RpcRequest, reserved?: ReservedRpcSlot): Promise<void> {
+  /** A reply to this side's call reached its caller (diagnostics only). */
+  private publishReply(id: number, received: FrameReceipt): void {
+    isolationRpcFrameDiagnostics.publish({
+      lane: this.options.diagnosticLane ?? null,
+      kind: "reply",
+      id,
+      method: null,
+      ...received,
+      dispatchedAt: null,
+      settledAt: diagnosticClock(),
+      encodedAt: null,
+      writtenAt: null,
+    } satisfies IsolatedRpcFrameDiagnostic);
+  }
+
+  private async dispatch(
+    frame: RpcRequest,
+    reserved?: ReservedRpcSlot,
+    received?: FrameReceipt,
+  ): Promise<void> {
+    // Diagnostics only: the request's handling and its terminal frame's write.
+    const trace: IsolatedRpcFrameDiagnostic | undefined = received && {
+      lane: this.options.diagnosticLane ?? null,
+      kind: "request",
+      id: frame.id,
+      method: rpcMethodClass(frame.method),
+      ...received,
+      dispatchedAt: null,
+      settledAt: null,
+      encodedAt: null,
+      writtenAt: null,
+    };
     const ctrl = new AbortController();
     if (frame.hardMs !== undefined) {
       const now = performance.now();
@@ -735,6 +792,7 @@ export class IsolatedRpcPeer {
           this.write({ v: VERSION, t: "data", id: frame.id, payload }),
         );
         this.writers.set(frame.id, writer);
+        if (trace) trace.dispatchedAt = diagnosticClock();
         try {
           await handler(frame.payload, ctrl.signal, writer);
           result = writer.finish();
@@ -744,6 +802,7 @@ export class IsolatedRpcPeer {
         }
       } else {
         if (!this.options.handle) throw new IsolatedRpcError("refused");
+        if (trace) trace.dispatchedAt = diagnosticClock();
         result = await this.options.handle(frame.method, frame.payload, ctrl.signal);
       }
       terminal = { v: VERSION, t: "reply", id: frame.id, payload: result ?? null };
@@ -761,6 +820,7 @@ export class IsolatedRpcPeer {
         ...(detail !== undefined && { detail }),
       };
     } finally {
+      if (trace) trace.settledAt = diagnosticClock();
       // Check both handler outcomes before clear drops the live term. An earlier abort
       // already removed the term and its reason takes precedence below.
       const term = this.transferTerms.get(frame.id);
@@ -770,7 +830,10 @@ export class IsolatedRpcPeer {
       if (reserved) this.incomingControls.delete(reserved);
       this.waiting.delete(frame.id);
     }
-    if (this.closed) return;
+    if (this.closed) {
+      if (trace) isolationRpcFrameDiagnostics.publish(trace);
+      return;
+    }
     if (ctrl.signal.aborted) {
       terminal = {
         v: VERSION,
@@ -779,25 +842,29 @@ export class IsolatedRpcPeer {
         code: safeError(ctrl.signal.reason, "cancelled").code,
       };
     }
-    this.writeOrClose(terminal);
+    this.writeOrClose(terminal, trace);
+    if (trace) isolationRpcFrameDiagnostics.publish(trace);
   }
 
-  private writeOrClose(frame: RpcFrame): void {
+  private writeOrClose(frame: RpcFrame, trace?: IsolatedRpcFrameDiagnostic): void {
     try {
-      this.write(frame);
+      this.write(frame, trace);
     } catch (error) {
       this.terminate(safeError(error, "failed"), "pressure");
     }
   }
 
-  private write(frame: RpcFrame): void {
+  private write(frame: RpcFrame, trace?: IsolatedRpcFrameDiagnostic): void {
     if (this.failure) throw this.failure;
     const remaining = Math.min(
       this.limits.frameBytes,
       this.limits.writeBytes - this.output.writableLength - HEADER_BYTES,
     );
     if (remaining < 1) throw new IsolatedRpcError("overloaded");
-    this.output.write(encodeFrame(frame, this.limits.frameBytes, remaining));
+    const encoded = encodeFrame(frame, this.limits.frameBytes, remaining);
+    if (trace) trace.encodedAt = diagnosticClock();
+    this.output.write(encoded);
+    if (trace) trace.writtenAt = diagnosticClock();
   }
 }
 

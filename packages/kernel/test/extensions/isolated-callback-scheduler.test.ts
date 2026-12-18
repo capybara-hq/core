@@ -14,12 +14,13 @@ import {
 } from "../../src/extensions/isolated/diagnostics.js";
 
 /** A scheduler on a manual clock, utilization and timer. */
-function harness(hardLimit = 32, target = 0.6) {
+function harness(hardLimit = 32, target = 0.6, principalLimit?: () => number) {
   let now = 0;
   let utilization = 0;
   let timer: (() => void) | undefined;
   const scheduler = new CallbackScheduler({
     hardLimit,
+    ...(principalLimit && { principalLimit }),
     target: () => target,
     now: () => now,
     utilization: () => utilization,
@@ -237,6 +238,120 @@ describe("brokered callback scheduler", () => {
       ),
     ).toBe(50);
     expect(fairShare(new Map([["a", 5]]), 60)).toBe(Number.POSITIVE_INFINITY);
+  });
+});
+
+describe("per-principal callback permits (#1519)", () => {
+  const H = 4;
+  /** Below the rate trigger: the heavy principal holds all H permits (its calls on two lanes). */
+  function saturatedPrincipal() {
+    const h = harness(32, 0.6, () => H);
+    h.load(0.1);
+    const held = Array.from({ length: H }, () => immediate(h.scheduler.admit("org\u0000heavy")));
+    expect(h.scheduler.controlled).toBe(false);
+    return { ...h, held };
+  }
+
+  /** Settles once the promise does, recording only that it did. */
+  function track<T>(pending: T | Promise<T>) {
+    const state: { settled: boolean; value?: T; error?: unknown } = { settled: false };
+    void Promise.resolve(pending).then(
+      (value) => Object.assign(state, { settled: true, value }),
+      (error) => Object.assign(state, { settled: true, error }),
+    );
+    return state;
+  }
+
+  it("holds the principal's next callback, admits a member at once and resumes one per release", async () => {
+    const { scheduler, held } = saturatedPrincipal();
+    const next = scheduler.admit("org\u0000heavy");
+    const after = scheduler.admit("org\u0000heavy");
+    expect(next).toBeInstanceOf(Promise);
+    expect(after).toBeInstanceOf(Promise);
+    const first = track(next);
+    const second = track(after);
+    // The extension still has room: a member with no permit in flight starts at once.
+    const member = immediate(scheduler.admit("org\u0000member"));
+    expect(member.waitedMs).toBe(0);
+    await Promise.resolve();
+    expect(first.settled).toBe(false);
+    held[0]?.release();
+    // Releasing twice frees one permit only.
+    held[0]?.release();
+    await Promise.resolve();
+    expect(first.settled).toBe(true);
+    expect(second.settled).toBe(false);
+    expect(scheduler.inFlightOf("org\u0000heavy")).toBe(H);
+    expect(scheduler.waiting).toBe(1);
+    member.release();
+    await Promise.resolve();
+    // A member's release does not give the heavy principal a permit over its limit.
+    expect(second.settled).toBe(false);
+    held[1]?.release();
+    await Promise.resolve();
+    expect(second.settled).toBe(true);
+    expect(scheduler.waiting).toBe(0);
+  });
+
+  it("unlinks an aborted wait so a later release resumes no one", async () => {
+    const { scheduler, held } = saturatedPrincipal();
+    const controller = new AbortController();
+    const waiting = scheduler.admit("org\u0000heavy", [controller.signal]);
+    controller.abort();
+    await expect(waiting).rejects.toMatchObject({ code: "cancelled" });
+    expect(scheduler.waiting).toBe(0);
+    held[0]?.release();
+    expect(scheduler.inFlightOf("org\u0000heavy")).toBe(H - 1);
+    // The freed permit is the principal's again.
+    expect(immediate(scheduler.admit("org\u0000heavy")).waitedMs).toBe(0);
+  });
+
+  it("refuses a wait at its deadline without taking a permit", async () => {
+    const { scheduler, held, advance, fire } = saturatedPrincipal();
+    const waiting = scheduler.admit("org\u0000heavy", [], 50);
+    advance(50);
+    fire();
+    await expect(waiting).rejects.toMatchObject({ code: "overloaded", source: "queue_timeout" });
+    expect(scheduler.inFlightOf("org\u0000heavy")).toBe(H);
+    for (const admission of held) admission.release();
+    expect(scheduler.inFlightOf("org\u0000heavy")).toBe(0);
+  });
+
+  it("frees every permit once on teardown, and a waiter on the lane's end signal leaves", async () => {
+    const { scheduler, held } = saturatedPrincipal();
+    const end = new AbortController();
+    const request = new AbortController();
+    const waiting = scheduler.admit("org\u0000heavy", [request.signal, end.signal]);
+    // The lane ends: its waits are cancelled, and each held callback releases in its finally.
+    end.abort();
+    await expect(waiting).rejects.toMatchObject({ code: "cancelled" });
+    for (const admission of held) {
+      admission.release();
+      admission.release();
+    }
+    expect(scheduler.inFlightOf("org\u0000heavy")).toBe(0);
+    expect(scheduler.waiting).toBe(0);
+    // A new lane's callbacks get the full allowance back.
+    for (let index = 0; index < H; index++) immediate(scheduler.admit("org\u0000heavy"));
+    expect(scheduler.admit("org\u0000heavy")).toBeInstanceOf(Promise);
+    // The extension's hard limit still refuses at once.
+    const hard = harness(H + 1, 0.6, () => H);
+    for (let index = 0; index < H; index++) immediate(hard.scheduler.admit("org\u0000heavy"));
+    immediate(hard.scheduler.admit("org\u0000member"));
+    expect(() => hard.scheduler.admit("org\u0000other")).toThrow(
+      expect.objectContaining({ code: "overloaded", source: "hard_limit" }),
+    );
+  });
+
+  it("keeps principals of different orgs apart and reads the limit at each admission", () => {
+    let limit = 1;
+    const { scheduler, load } = harness(32, 0.6, () => limit);
+    load(0.1);
+    immediate(scheduler.admit("a\u0000account:1"));
+    immediate(scheduler.admit("b\u0000account:1"));
+    expect(scheduler.admit("a\u0000account:1")).toBeInstanceOf(Promise);
+    limit = 3;
+    expect(immediate(scheduler.admit("b\u0000account:1")).waitedMs).toBe(0);
   });
 });
 

@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { channel } from "node:diagnostics_channel";
 
 export const ISOLATED_SERVING_DIAGNOSTICS = "capybara.isolation.serving";
@@ -173,4 +174,145 @@ export interface LaneStartSample {
   kind: string;
   reason: string;
   milliseconds: number;
+}
+
+/** The family of a broker method, from a fixed list: never an untrusted frame name. */
+export type RpcMethodClass =
+  | "kv"
+  | "net"
+  | "db"
+  | "storage"
+  | "bus"
+  | "queue"
+  | "models"
+  | "http"
+  | "device"
+  | "other";
+
+const METHOD_CLASSES: ReadonlySet<string> = new Set([
+  "kv",
+  "net",
+  "db",
+  "storage",
+  "bus",
+  "queue",
+  "models",
+  "http",
+  "device",
+]);
+
+export function rpcMethodClass(method: string): RpcMethodClass {
+  const name = method.startsWith("broker.") ? method.slice(7) : method;
+  const family = name.slice(0, name.indexOf("."));
+  return METHOD_CLASSES.has(family) ? (family as RpcMethodClass) : "other";
+}
+
+export const ISOLATED_RPC_FRAME_DIAGNOSTICS = "capybara.isolation.rpcFrame";
+
+/**
+ * One frame on a lane's RPC pipe, on the host wall clock (#1519 instrumentation). `request` is a
+ * call the peer made to this side (a brokered callback on the kernel): the socket chunk that
+ * completed its frame arrived (`receivedAt`, the first arrival when the read budget held it back),
+ * the frame was decoded, the handler was entered and settled, and the terminal frame was encoded
+ * and handed to the socket. `reply` is the answer to a call this side made: received, decoded and
+ * handed to the waiting caller (`settledAt`).
+ */
+export interface IsolatedRpcFrameDiagnostic {
+  lane: string | null;
+  kind: "request" | "reply";
+  id: number;
+  method: RpcMethodClass | null;
+  bytes: number;
+  receivedAt: number;
+  decodedAt: number;
+  dispatchedAt: number | null;
+  settledAt: number | null;
+  encodedAt: number | null;
+  writtenAt: number | null;
+}
+
+export const isolationRpcFrameDiagnostics = channel(ISOLATED_RPC_FRAME_DIAGNOSTICS);
+
+/** The host wall clock in milliseconds, exported for traces kept by other modules. */
+export const diagnosticClock = wallClock;
+
+export const ISOLATED_PG_BORROW_DIAGNOSTICS = "capybara.isolation.pgBorrow";
+
+/**
+ * One transaction's backend borrow in the PostgreSQL multiplexer, on the host wall clock: when
+ * the connection asked for a backend, when the pool handed one over (the backend wait), when the
+ * prelude (`DISCARD ALL` and the org scope, one round trip) finished, and when the borrow ended
+ * (`released` back to the pool, the backend `lost`, the client `closed`, or the borrow `refused`).
+ * Execution is `endedAt - preparedAt`.
+ */
+export interface IsolatedPgBorrowDiagnostic {
+  lane: string;
+  callId: string | null;
+  queuedAt: number;
+  assignedAt: number | null;
+  preparedAt: number | null;
+  endedAt: number;
+  outcome: "released" | "lost" | "closed" | "refused";
+}
+
+export const isolationPgBorrowDiagnostics = channel(ISOLATED_PG_BORROW_DIAGNOSTICS);
+
+export const ISOLATED_REDIS_DIAGNOSTICS = "capybara.isolation.redis";
+
+/**
+ * One Redis command issued for an isolated serving callback, on the host wall clock: from the
+ * command's enqueue on the client to its reply. `queueDepth` is the client's command queue
+ * (commands written and awaiting replies) at the enqueue, when the client exposes it.
+ */
+export interface IsolatedRedisDiagnostic {
+  callId: string;
+  op: "kv.get" | "kv.set" | "kv.del" | "kv.incr" | "bus.publish";
+  queueDepth: number | null;
+  enqueuedAt: number;
+  repliedAt: number;
+  ok: boolean;
+}
+
+export const isolationRedisDiagnostics = channel(ISOLATED_REDIS_DIAGNOSTICS);
+
+/**
+ * The diagnostic call id of the isolated callback a broker dispatch runs for, so Redis commands
+ * issued under it can be traced. Entered only while {@link isolationRedisDiagnostics} has a
+ * subscriber.
+ */
+export const redisCallContext = new AsyncLocalStorage<string>();
+
+/**
+ * Runs one Redis command, tracing it when a subscriber listens and the command runs for a traced
+ * isolated callback. Without either nothing is allocated and the clock is not read.
+ */
+export function tracedRedis<T>(
+  client: unknown,
+  op: IsolatedRedisDiagnostic["op"],
+  run: () => Promise<T>,
+): Promise<T> {
+  if (!isolationRedisDiagnostics.hasSubscribers) return run();
+  const callId = redisCallContext.getStore();
+  if (callId === undefined) return run();
+  const queue = (client as { commandQueue?: { length?: unknown } } | null)?.commandQueue?.length;
+  const enqueuedAt = wallClock();
+  const publish = (ok: boolean) =>
+    isolationRedisDiagnostics.publish({
+      callId,
+      op,
+      queueDepth: typeof queue === "number" ? queue : null,
+      enqueuedAt,
+      repliedAt: wallClock(),
+      ok,
+    } satisfies IsolatedRedisDiagnostic);
+  return run().then(
+    (value) => {
+      publish(true);
+      return value;
+    },
+    (error: unknown) => {
+      publish(false);
+      throw error;
+    },
+  );
 }

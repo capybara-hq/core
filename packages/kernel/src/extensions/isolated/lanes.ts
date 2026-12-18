@@ -130,6 +130,7 @@ import {
   startExtensionSandbox,
 } from "./sandbox.js";
 import { readSandboxCheck, type SandboxCheck } from "./sandbox-diagnostic.js";
+import { UnaryPacing } from "./unary-pacing.js";
 
 /**
  * The limits below the `extensionHost.capacity` config (task 1.2c) are read from
@@ -619,6 +620,8 @@ export class IsolatedExtensionQuota {
   private readonly callbacks: CallbackScheduler;
   private readonly preflightSlots: PreflightSlots;
   private readonly principalCap: AdaptivePrincipalCap;
+  private readonly pacing: UnaryPacing;
+  private readonly pacingNow: () => number;
   private readonly preflights = new Map<string, number>();
   private readonly starts: Record<StartKind, StartBudget>;
   private readonly ingress = new SharedIngress(() => this.limits());
@@ -643,16 +646,20 @@ export class IsolatedExtensionQuota {
     this.callbacks = new CallbackScheduler({
       ...callbackTiming,
       hardLimit: SERVING_CALLBACKS_PER_EXTENSION,
+      principalLimit: () => this.limits().callbacksPerPrincipal,
       target: () => this.limits().callbackLoopTargetPercent / 100,
     });
     // Members queue on a loaded replica's event loop before it reaches the callback target, so
-    // the cap reads its own, lower target (2.2i).
-    this.principalCap = new AdaptivePrincipalCap(
-      new LoopSaturation({
-        target: () => this.limits().adaptiveCapLoopTargetPercent / 100,
-        ...(callbackTiming?.utilization && { utilization: callbackTiming.utilization }),
-        ...(callbackTiming?.now && { now: callbackTiming.now }),
-      }),
+    // the cap reads its own, lower target (2.2i). Pacing follows the same windows (#1519).
+    const capSaturation = new LoopSaturation({
+      target: () => this.limits().adaptiveCapLoopTargetPercent / 100,
+      ...(callbackTiming?.utilization && { utilization: callbackTiming.utilization }),
+      ...(callbackTiming?.now && { now: callbackTiming.now }),
+    });
+    this.principalCap = new AdaptivePrincipalCap(capSaturation);
+    this.pacingNow = capSaturation.now;
+    this.pacing = new UnaryPacing(capSaturation, (principal) =>
+      this.principalCap.dominant(principal),
     );
     const current = limits();
     this.starts = {
@@ -877,6 +884,30 @@ export class IsolatedExtensionQuota {
       }),
       this.admission.reserved("unary"),
     );
+  }
+
+  /**
+   * Whether the call's principal must wait before its next unary start: it is the dominant
+   * principal and its last start was under one pacing interval ago ({@link UnaryPacing}).
+   * Read after {@link IsolatedExtensionQuota.unaryLimit}, which decides dominance.
+   */
+  unaryPaced(call: { org: string | undefined; principal: string }): boolean {
+    const now = this.pacingNow();
+    return this.pacing.eligibleAt(`${call.org ?? ""}\u0000${call.principal}`, now) > now;
+  }
+
+  /** Records the start of a unary call for pacing. */
+  unaryStarted(call: { org: string | undefined; principal: string }): void {
+    this.pacing.started(`${call.org ?? ""}\u0000${call.principal}`, this.pacingNow());
+  }
+
+  /**
+   * When, on the caller's clock at `now`, a paced principal may start again, or Infinity (the
+   * lanes' wake). Pacing reads the saturation clock, a seam tests replace.
+   */
+  nextPacedStart(now: number): number {
+    const at = this.pacingNow();
+    return now + (this.pacing.nextDue(at) - at);
   }
 
   /** Brokered callbacks waiting for dispatch on this replica. */
@@ -2395,14 +2426,17 @@ export class IsolatedLanes {
       request.work === "unary"
         ? quota.unaryLimit(request, limits.maxUnaryPerPrincipal)
         : limits.maxUnaryPerPrincipal;
-    return (
+    const blocked =
       quota.admission.blockedBy(
         request,
         unary === limits.maxUnaryPerPrincipal ? limits : { ...limits, maxUnaryPerPrincipal: unary },
         limits.servingLanes * laneSlots(limits, this.laneClass)[request.work],
         foregroundSlots(laneSlots(limits, this.laneClass).stream),
-      ) ?? (quota.hasCall(request.work, this.laneClass) ? undefined : "capacity")
-    );
+      ) ?? (quota.hasCall(request.work, this.laneClass) ? undefined : "capacity");
+    if (blocked || request.work !== "unary") return blocked;
+    // The dominant principal's starts are spread over the window (#1519): it waits its turn in
+    // the fair queue, and the lanes' wake retries it when its pacing interval ends.
+    return quota.unaryPaced(request) ? "principal" : undefined;
   }
 
   private tryAdmission(group: ServingGroup, admission: Admission): boolean {
@@ -2481,6 +2515,7 @@ export class IsolatedLanes {
     const { quota } = this.options;
     const releaseCall = quota.call(request.work, this.laneClass);
     const releaseFair = quota.admission.reserve(request);
+    if (request.work === "unary") quota.unaryStarted(request);
     if (this.callsOn(slot) === 0) slot.busySince = performance.now();
     if (request.deviceStream === "foreground") slot.foreground++;
     group.changeReservation(slot, request.work, request.principal, 1);
@@ -2771,6 +2806,8 @@ export class IsolatedLanes {
     // the node budget refused a scale-up start: no growth or warm-up until the recheck
     const budgetBlocked = now < this.budgetBlockedUntil;
     if (budgetBlocked) next = Math.min(next, this.budgetBlockedUntil);
+    // a paced principal's queued call is retried when its pacing interval ends
+    next = Math.min(next, quota.nextPacedStart(now));
     if (this.options.demand && this.groups.size > 0) {
       if (this.demandAt <= now) {
         this.demandAt = now + MINUTE_MS;
@@ -3105,6 +3142,7 @@ export class IsolatedLanes {
       });
       const slots = measure.slots ?? laneSlots(this.limits, this.laneClass);
       const rpc = new IsolatedRpcPeer(sandbox.output, sandbox.input, {
+        diagnosticLane: nonce,
         // the kernel grants leases (calls beyond the unary ceiling) and enforces their hard limit
         lease: "grant",
         ...(this.modelFixtureDigest && kind === "serving" && { transfers: MODEL_TRANSFERS }),
@@ -3177,7 +3215,13 @@ export class IsolatedLanes {
             )
               throw new IsolatedRpcError("refused");
             try {
-              return pgLane.lease({ orgId, signal: scope.signal });
+              return pgLane.lease({
+                orgId,
+                signal: scope.signal,
+                ...(scope.diagnosticCallId !== undefined && {
+                  diagnosticCallId: scope.diagnosticCallId,
+                }),
+              });
             } catch (error) {
               throw new IsolatedRpcError(
                 error instanceof PgLeaseLimitError ? "overloaded" : "closed",

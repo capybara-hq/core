@@ -13,6 +13,7 @@ import { now } from "./clock.js";
 import { monitorRunnerCpu, type RunnerCpu } from "./cpu-diagnostics.js";
 import type { Infra, Workload } from "./infra.js";
 import { upstreamUrls } from "./infra.js";
+import { type KernelIoTiming, kernelIoTiming } from "./kernel-io-trace.js";
 import {
   comparisonReplicas,
   type Mix,
@@ -86,6 +87,8 @@ export interface KernelTiming {
   /** Of `preflightMs`, the time spent in the grant check (shared or the call's own). */
   preflightGrantMs?: number;
   preflight?: "admitted" | "preflight_limit";
+  /** PostgreSQL borrow and Redis stages (#1519 instrumentation), when traced. */
+  io?: KernelIoTiming;
 }
 
 export function kernelTiming(trace: KernelTrace): KernelTiming {
@@ -96,7 +99,9 @@ export function kernelTiming(trace: KernelTrace): KernelTiming {
     callbackAdmissionMs += Math.max(0, dispatched - arrivedAt);
     callbackHandlingMs += Math.max(0, settledAt - dispatched);
   }
+  const io = kernelIoTiming(trace.pgBorrows, trace.redis);
   return {
+    ...(io && { io }),
     ...(trace.policyMs !== undefined && {
       methods: trace.callbacks,
       policyMs: trace.policyMs,

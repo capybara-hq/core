@@ -1,13 +1,16 @@
 import type {
   IsolatedCallbackDiagnostic,
   IsolatedPgAcquireDiagnostic,
+  IsolatedPgBorrowDiagnostic,
   IsolatedPreflightDiagnostic,
+  IsolatedRedisDiagnostic,
   IsolatedServingDiagnostic,
   KernelConfig,
 } from "@capybara-hq/kernel";
 import type { ChannelInput } from "./channel-session.js";
 import type { MetricPoint } from "./host-metrics.js";
 import type { Workload } from "./infra.js";
+import type { RpcFrameRow } from "./kernel-io-trace.js";
 import type { Phase, ProcessPhase } from "./process-metrics.js";
 import type { ServiceProbe } from "./resource-diagnostics.js";
 
@@ -37,6 +40,10 @@ export interface KernelTrace {
   policyMs?: number;
   callbacks: Omit<IsolatedCallbackDiagnostic, "callId">[];
   preflight?: Omit<IsolatedPreflightDiagnostic, "callId">;
+  /** The call's PostgreSQL borrows (#1519 instrumentation). */
+  pgBorrows?: Omit<IsolatedPgBorrowDiagnostic, "callId">[];
+  /** The Redis commands of the call's callbacks (#1519 instrumentation). */
+  redis?: Omit<IsolatedRedisDiagnostic, "callId">[];
 }
 
 /** Timing values are captured inside the replica even when the handler refuses the call. */
@@ -140,6 +147,7 @@ interface Methods {
   phase: [{ phase: Phase | null }, ProcessPhase | null];
   metrics: [undefined, MetricPoint[]];
   pgAcquires: [undefined, IsolatedPgAcquireDiagnostic[]];
+  rpcFrames: [undefined, RpcFrameRow[]];
   createOrg: [{ login: string }, string];
   call: [{ orgId: string; workload: Workload; input: unknown; accountId: string }, CallResult];
   fence: [{ orgId: string }, null];

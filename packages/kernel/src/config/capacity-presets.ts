@@ -147,6 +147,14 @@ export const CAPACITY_FIELDS = {
       "Event-loop utilization percentage above which a replica rate-limits brokered isolated callbacks and splits them fairly between principals",
     presets: { dev: 60, standard: 60, large: 60 },
   },
+  callbacksPerPrincipal: {
+    min: 1,
+    max: 1_024,
+    hot: true,
+    description:
+      "Brokered callbacks one principal may have in flight per isolated extension and replica, at any event-loop utilization; more wait their turn, and a released callback goes to the next waiting principal in turn (capped by the extension's 32 callbacks per replica)",
+    presets: { dev: 8, standard: 8, large: 8 },
+  },
   adaptiveCapLoopTargetPercent: {
     min: 1,
     max: 100,

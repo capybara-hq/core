@@ -15,6 +15,7 @@ import { prepareRlsTestDb, registerTestExtensionNames } from "../rls-test-db.js"
 import type { ChannelInput } from "./channel-session.js";
 import type { MetricPoint } from "./host-metrics.js";
 import { FIXTURE_NAMES, type Infra, upstreamUrls, WORKLOADS, type Workload } from "./infra.js";
+import type { RpcFrameRow } from "./kernel-io-trace.js";
 import type { LoadWorker } from "./process-group.js";
 import type { Phase, ProcessPhase } from "./process-metrics.js";
 import type { CallResult } from "./process-protocol.js";
@@ -50,6 +51,8 @@ export interface Arm {
   phase(phase: Phase | null): Promise<(ProcessPhase | null)[]>;
   metrics(): Promise<MetricPoint[]>;
   pgAcquires(): Promise<IsolatedPgAcquireDiagnostic[]>;
+  /** RPC frame stages per replica (#1519 instrumentation; empty without diagnostics). */
+  rpcFrames(): Promise<(RpcFrameRow & { replica: number })[]>;
   serviceProbes(): Promise<ServiceProbe[][]>;
   close(): Promise<void>;
 }
@@ -269,6 +272,13 @@ export async function startArm(opts: {
         return (
           await Promise.all(workers.map((worker) => worker.request("pgAcquires", undefined)))
         ).flat();
+      },
+      async rpcFrames() {
+        if (kind === "control") return [];
+        const rows = await Promise.all(
+          workers.map((worker) => worker.request("rpcFrames", undefined)),
+        );
+        return rows.flatMap((replica, index) => replica.map((row) => ({ ...row, replica: index })));
       },
       async metrics() {
         const batches = await Promise.all(
