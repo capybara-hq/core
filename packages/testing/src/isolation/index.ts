@@ -33,6 +33,7 @@ export {
   type ObjectCommand,
   type ObjectScope,
   type ReplicaOp,
+  type ToolInvocation,
 } from "./replica-ops.js";
 export {
   expectStopsServing,

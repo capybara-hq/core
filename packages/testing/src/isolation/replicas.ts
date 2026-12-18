@@ -2,7 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { isAbsolute, resolve } from "node:path";
 import { createDb, kernelDb, readExtensionPackage } from "@capybara-hq/kernel";
-import { SDK_VERSION } from "@capybara-hq/plugin-sdk";
+import { SDK_VERSION, type ToolResult } from "@capybara-hq/plugin-sdk";
 import { type Runner, requestReplica, startReplica } from "../dual-replica.js";
 import { createLocalAccount } from "../kernel-helpers.js";
 import {
@@ -15,7 +15,7 @@ import {
   refusedStart,
   startedDespiteRefusal,
 } from "./kernel.js";
-import type { IsolatedReplicaStart, ObjectCommand } from "./replica-ops.js";
+import type { IsolatedReplicaStart, ObjectCommand, ToolInvocation } from "./replica-ops.js";
 
 /** Options of {@link startIsolatedDualReplica}: those of `startIsolatedTestKernel`, plus roles. */
 export interface IsolatedDualReplicaInput extends IsolatedTestKernelInput {
@@ -116,6 +116,17 @@ export interface IsolatedReplica {
    * call's error message.
    */
   objects(command: ObjectCommand): Promise<unknown>;
+  /**
+   * Signs in on this replica as `owner` (a local account with the test password the test created),
+   * creates an org through the kernel's route and switches `plugins` on in it; resolves with its id.
+   */
+  createOrg(owner: string, plugins: string[]): Promise<string>;
+  /**
+   * Calls a tool of an isolated plugin on this replica, as the runtime would for `call.orgId`
+   * (under the org's scope, through the plugin's isolated lane); rejects unless the plugin runs
+   * isolated here, or with the call's error message.
+   */
+  callTool(call: ToolInvocation): Promise<ToolResult>;
   /** SIGKILLs the replica and waits for it to exit. */
   kill(): Promise<void>;
 }
@@ -330,6 +341,8 @@ export async function startIsolatedDualReplica(
         request: (path, init) => fetch(`http://127.0.0.1:${port}${path}`, init),
         storage: (action) => ask("storage", action),
         objects: (command) => ask("objects", command),
+        createOrg: async (owner, plugins) => (await ask("createOrg", owner, plugins)) as string,
+        callTool: async (call) => (await ask("tool", call)) as ToolResult,
         executionTier: async (plugin) => (await ask("tier", plugin)) as ExecutionTier,
         expectIsolated: async (plugin) => {
           await ask("expectIsolated", plugin);

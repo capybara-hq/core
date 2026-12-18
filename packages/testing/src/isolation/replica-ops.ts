@@ -1,18 +1,21 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { isAbsolute, join } from "node:path";
 import {
   asPlatform,
   ExtensionHost,
   type KernelAppOptions,
+  kernelAppHttp,
   StorageService,
+  withOrgScope,
 } from "@capybara-hq/kernel";
 import {
   type BootstrapManifest,
   type ObjectStore,
   type PresignGetOptions,
   parseBootstrapManifest,
+  type ToolCallContext,
 } from "@capybara-hq/plugin-sdk";
-import type { KernelApp } from "../kernel-helpers.js";
+import { createOrg, enableOrgExtension, type KernelApp, login } from "../kernel-helpers.js";
 import { executionTierOf, expectIsolated, type IsolationSeamsInput } from "./kernel.js";
 
 /**
@@ -142,6 +145,20 @@ export type HeldCall =
   | { state: "completed"; value: unknown }
   | { state: "failed"; error: string };
 
+/**
+ * One call of a plugin tool on a replica ({@link IsolatedReplica.callTool}): the handler the host
+ * registered for the plugin's isolated instance, run under `orgId`'s scope with a tool context
+ * for that org, `accountId` and `conversationId`, as the runtime would call it.
+ */
+export interface ToolInvocation {
+  plugin: string;
+  tool: string;
+  input: unknown;
+  orgId: string;
+  accountId: string;
+  conversationId: string;
+}
+
 /** The bytes of a `pattern` body: deterministic, so two replicas can compare digests. */
 function patternBytes(size: number): Uint8Array {
   if (!Number.isSafeInteger(size) || size < 0 || size > 16 * 1024 * 1024) {
@@ -160,6 +177,7 @@ const message = (error: unknown) => (error instanceof Error ? error.message : St
 function scopedObjects(storage: StorageService, scope: ObjectScope): ObjectStore {
   if (scope.kind === "kernel") return storage.kernel(scope.orgId);
   if (scope.kind === "deployment") return storage.deployment();
+  if (scope.kind !== "plugin") throw new Error("Unknown object scope");
   const plugin = storage.forPlugin(scope.plugin);
   const org = scope.orgId;
   return {
@@ -291,6 +309,8 @@ function objectCommands(storage: StorageService) {
 export type ReplicaOp =
   | "storage"
   | "objects"
+  | "createOrg"
+  | "tool"
   | "tier"
   | "expectIsolated"
   | "fence"
@@ -500,6 +520,58 @@ export function replicaOps(app: KernelApp, binding?: RequiredStoreBinding) {
           return asPlatform("exercise the kernel object storage on an isolated replica", () =>
             run(command as ObjectCommand),
           );
+        }
+        case "createOrg": {
+          const [owner, plugins] = Array.isArray(args) ? args : [];
+          if (
+            typeof owner !== "string" ||
+            !Array.isArray(plugins) ||
+            !plugins.every((p): p is string => typeof p === "string")
+          ) {
+            throw new Error("Expected an owner login and the plugins to enable");
+          }
+          // through the kernel's own routes, as the owner (a local account with the test password)
+          const req = await login({ http: kernelAppHttp(app) }, owner);
+          const orgId = await createOrg(req, "Isolated replica");
+          for (const plugin of plugins) await enableOrgExtension(req, orgId, plugin);
+          return orgId;
+        }
+        case "tool": {
+          const [call] = Array.isArray(args) ? args : [];
+          if (!isPlainObject(call)) throw new Error("Expected one tool invocation");
+          const { plugin, tool, input, orgId, accountId, conversationId } = call as Record<
+            keyof ToolInvocation,
+            unknown
+          >;
+          for (const [name, value] of Object.entries({
+            plugin,
+            tool,
+            orgId,
+            accountId,
+            conversationId,
+          })) {
+            if (typeof value !== "string" || value === "") {
+              throw new Error(`${name} must be a string`);
+            }
+          }
+          const found = host.tools().find((t) => t.plugin === plugin && t.spec.name === tool);
+          if (!found) throw new Error(`${String(plugin)} has no tool ${String(tool)}`);
+          // the point of this op is the isolation boundary: an in-process tool proves nothing
+          if (found.isolated !== true) throw new Error(`${String(plugin)} does not run isolated`);
+          const callId = randomUUID();
+          const meta: ToolCallContext = {
+            orgId: orgId as string,
+            accountId: accountId as string,
+            agentId: randomUUID(),
+            conversationId: conversationId as string,
+            rootConversationId: conversationId as string,
+            callId,
+            idempotencyKey: createHash("sha256").update(callId).digest("hex"),
+            signal: new AbortController().signal,
+            config: undefined,
+            role: "owner",
+          };
+          return withOrgScope(orgId as string, () => found.handler(input, meta));
         }
         case "tier":
           return ops.tier(stringArg(args, "plugin"));

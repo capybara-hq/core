@@ -6,7 +6,8 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ListObjectsV2Command, S3Client } from "@aws-sdk/client-s3";
-import type { ObjectHead, PresignedUpload } from "@capybara-hq/plugin-sdk";
+import { createDb, kernelDb } from "@capybara-hq/kernel";
+import type { ObjectHead, PresignedUpload, ToolResult } from "@capybara-hq/plugin-sdk";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { selfSigned } from "../../kernel/test/net/self-signed.js";
 import { startTestS3, type TestS3 } from "../src/containers.js";
@@ -23,7 +24,7 @@ import {
   startIsolationStack,
 } from "../src/isolation/index.js";
 import { dockerUnavailable, probeIsolationProfile } from "../src/isolation-load/environment.js";
-import { waitFor } from "../src/kernel-helpers.js";
+import { createLocalAccount, waitFor } from "../src/kernel-helpers.js";
 
 // Plan task 3 of the object store isolation switch (#1519, P5.2): two isolated replicas share
 // PostgreSQL, Redis and SeaweedFS, and the required store is the brokered isolated fixture,
@@ -31,7 +32,10 @@ import { waitFor } from "../src/kernel-helpers.js";
 // StorageService on a replica, so the kernel adds the key prefix, and the host signs and sends the
 // S3 request through ctx.net. The net seam maps the store's reviewed origin to a TLS listener in
 // this file that forwards to SeaweedFS and holds one key's download open. Isolation profile only,
-// like isolation-storage.container.test.ts.
+// like isolation-storage.container.test.ts. The `objects` op scopes (kernel, plugin, deployment) are
+// the kernel-side view: StorageService called in the replica with an org id the test names. The
+// consumer (fake-storage-user) is driven through its isolated lane with `callTool`, so its
+// ctx.storage calls cross the boundary and the broker binds them to the invocation's org.
 
 const docker = dockerUnavailable();
 const probe = await probeIsolationProfile();
@@ -58,11 +62,12 @@ type Gateway = Awaited<ReturnType<typeof gateway>>;
 /**
  * A TLS listener for the store's reviewed origin that forwards each signed request unchanged
  * (Host, path, headers) to SeaweedFS. A GET of {@link HELD_KEY} sends its headers and first bytes,
- * then holds the rest, so a download stays in flight for as long as the test needs.
+ * then holds the rest, so a download stays in flight for as long as the test needs. `held` counts
+ * the held downloads, `released` those whose connection the requesting host closed.
  */
 async function gateway(s3: TestS3) {
   const { cert, key } = selfSigned([host], ["127.0.0.1"]);
-  const counts = { held: 0 };
+  const counts = { held: 0, released: 0 };
   const server = createServer({ cert, key }, (req, res) => {
     const path = req.url ?? "/";
     const url = new URL(path, s3.endpoint);
@@ -77,7 +82,10 @@ async function gateway(s3: TestS3) {
           return;
         }
         counts.held++;
-        res.once("close", () => response.destroy());
+        res.once("close", () => {
+          counts.released++;
+          response.destroy();
+        });
         let sent = 0;
         response.on("data", (chunk: Buffer) => {
           if (sent >= HELD_AFTER_BYTES) {
@@ -456,10 +464,43 @@ describe.skipIf(skip !== null)(
           expect((await objects(replica).list(scope, "")).items).toEqual([]);
         }
       }
-      // a scope cannot name another org's prefix through its key
-      await expect(
-        objects(b).get({ kind: "kernel", orgId: second }, `../../kernel/${first}/docs/a.txt`),
-      ).rejects.toThrow("invalid storage key");
+      // a scope cannot leave its prefix through a key or a list prefix, on either replica and for
+      // any call: each form is refused before the store and the bucket is left as it was
+      const before = await bucketKeys(s3, "");
+      const escapes = [
+        `../../kernel/${first}/docs/a.txt`,
+        `docs/../../../kernel/${first}/docs/a.txt`,
+        "../x",
+        "a/../../x",
+        "./x",
+        "a/./b",
+        "a/..",
+        `/kernel/${first}/docs/a.txt`,
+        "/x",
+        "a\\..\\..\\x",
+        "docs\\a.txt",
+        "a/\u0000/x",
+      ];
+      const intruders = [
+        { kind: "kernel", orgId: second },
+        { kind: "plugin", plugin: consumer, orgId: second },
+      ] satisfies ObjectScope[];
+      for (const replica of [a, b]) {
+        for (const scope of intruders) {
+          for (const key of escapes) {
+            const calls: Promise<unknown>[] = [
+              objects(replica).get(scope, key),
+              objects(replica).head(scope, key),
+              objects(replica).put(scope, key, { text: "escaped" }),
+              objects(replica).list(scope, key),
+              objects(replica).presignGet(scope, key),
+              objects(replica).presignPut(scope, key, 16),
+            ];
+            for (const call of calls) await expect(call).rejects.toThrow("invalid storage key");
+          }
+        }
+      }
+      expect(await bucketKeys(s3, "")).toEqual(before);
 
       // a key with a POST policy variable never reaches the store
       // biome-ignore lint/suspicious/noTemplateCurlyInString: the S3 POST policy variable
@@ -492,18 +533,58 @@ describe.skipIf(skip !== null)(
       expect(fits.status, fits.body.toString()).toBeLessThan(300);
       expect(await objects(a).head(scope, "limits/fits.txt")).toMatchObject({ size: limit });
 
+      // one byte over is refused by the store for its size, not for a signature or policy fault
       const over = await upload(
         gw,
         await objects(b).presignPut(scope, "limits/over.txt", limit),
-        Buffer.alloc(limit * 4, "b"),
+        Buffer.alloc(limit + 1, "b"),
         "text/plain",
       );
       expect(over.status, over.body.toString()).toBeGreaterThanOrEqual(400);
       expect(over.status, over.body.toString()).toBeLessThan(500);
+      expect(over.body.toString()).toContain("<Code>EntityTooLarge</Code>");
       expect(await objects(a).head(scope, "limits/over.txt")).toBeNull();
       expect(await bucketKeys(s3, `kernel/${org}/limits/`)).toEqual([
         `kernel/${org}/limits/fits.txt`,
       ]);
+    });
+
+    it("an isolated plugin's ctx.storage lands under its prefix for the calling org on both replicas", async () => {
+      const { dual, s3, a, b } = started();
+      const owner = "storage-owner";
+      const raw = createDb(dual.db.adminUrl, 1);
+      let accountId: string;
+      try {
+        accountId = await createLocalAccount(kernelDb(raw), owner);
+      } finally {
+        await raw.destroy();
+      }
+      const first = await a.createOrg(owner, [consumer]);
+      const second = await b.createOrg(owner, [consumer]);
+      const conversationId = randomUUID();
+      const call = (replica: IsolatedReplica, orgId: string, tool: string, input: unknown) =>
+        replica.callTool({ plugin: consumer, tool, input, orgId, accountId, conversationId });
+      const says = (text: string): ToolResult => ({ content: [{ type: "text", text }] });
+      const note = "kept for org one";
+
+      // the child writes on A and reads on B, in the calling org, through its isolated lane
+      expect(await call(b, first, "read_note", {})).toEqual(says("There is no note yet."));
+      expect(await call(a, first, "note", { text: note })).toEqual(
+        says(`Stored the note (${note.length} bytes).`),
+      );
+      expect(await call(b, first, "read_note", {})).toEqual(says(note));
+
+      // the bucket holds the note only under the plugin's prefix for that org
+      const key = `plugins/fake-storage-user/${first}/notes/${conversationId}.txt`;
+      expect(await bucketKeys(s3, `plugins/fake-storage-user/`)).toContain(key);
+      expect((await bucketKeys(s3, "")).filter((k) => k.includes(conversationId))).toEqual([key]);
+
+      // the same conversation in a second org sees no note on either replica, and writes none
+      for (const replica of [a, b]) {
+        expect(await call(replica, second, "read_note", {})).toEqual(says("There is no note yet."));
+      }
+      expect(await bucketKeys(s3, `plugins/fake-storage-user/${second}/`)).toEqual([]);
+      expect(await call(b, first, "read_note", {})).toEqual(says(note));
     });
 
     // Runs last: it revokes the store's grant for the rest of the file.
@@ -520,7 +601,7 @@ describe.skipIf(skip !== null)(
       expect(
         await objects(b).run({ op: "holdGet", scope, key: HELD_KEY, hold: "read" }),
       ).toMatchObject({ head: { size: 256 * 1024 } });
-      expect(gw.counts.held).toBe(1);
+      expect(gw.counts).toEqual({ held: 1, released: 0 });
       // A's upload is in flight: its body waits for more bytes
       await objects(a).run({
         op: "holdPut",
@@ -532,19 +613,21 @@ describe.skipIf(skip !== null)(
       expect(await objects(b).held("read")).toEqual({ state: "pending" });
       expect(await objects(a).held("write")).toEqual({ state: "pending" });
 
+      // measured from before the request: the commit happens inside it
+      const sent = performance.now();
       await a.revokeGrant(store, { reason: "revoke the required store mid-operation" });
-      const committed = performance.now();
 
-      // the next call is refused on both replicas within the revocation bound
+      // the next call is refused on both replicas within the revocation bound, as the revoked
+      // required store (not a lane crash, a gateway error or a timeout)
       const refusals = await Promise.all(
-        dual.replicas.map((replica) =>
-          refusedWithin(replica, scope, committed, REVOCATION_BOUND_MS),
-        ),
+        dual.replicas.map((replica) => refusedWithin(replica, scope, sent, REVOCATION_BOUND_MS)),
       );
-      for (const refusal of refusals)
+      for (const refusal of refusals) {
         expect(refusal.elapsed).toBeLessThanOrEqual(REVOCATION_BOUND_MS);
+        expect(refusal.error).toMatch(/^storage\.unavailable\b/);
+      }
 
-      // both in-flight calls were aborted, not completed
+      // both in-flight calls were aborted by the revocation, within its bound, not completed
       const aborted = await Promise.all(
         [
           { replica: a, hold: "write" },
@@ -553,14 +636,28 @@ describe.skipIf(skip !== null)(
           waitFor(
             async () => {
               const call = await objects(replica).held(hold);
-              return call.state === "pending" ? null : { call, at: performance.now() - committed };
+              return call.state === "pending" ? null : { call, at: performance.now() - sent };
             },
             15_000,
             `the held ${hold} to end`,
           ),
         ),
       );
-      for (const { call } of aborted) expect(call.state).toBe("failed");
+      for (const { call, at } of aborted) {
+        expect(call).toMatchObject({
+          state: "failed",
+          error: expect.stringMatching(/^Isolated RPC (call refused|handler failed)$/),
+        });
+        expect(at).toBeLessThanOrEqual(REVOCATION_BOUND_MS);
+      }
+      // the host closed B's held download itself: the brokered transport request was killed, not
+      // only the caller's read
+      await waitFor(
+        async () => gw.counts.released === 1,
+        15_000,
+        "the host to close the held download on replica B",
+      );
+      expect(gw.counts).toEqual({ held: 1, released: 1 });
 
       // each replica stops serving storage: its readiness reports the storage check failing
       for (const replica of dual.replicas) {

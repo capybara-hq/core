@@ -2,6 +2,7 @@ import { createHook } from "node:async_hooks";
 import dns from "node:dns";
 import dnsPromises from "node:dns/promises";
 import {
+  currentScope,
   ExtensionHost,
   ExtensionRegistry,
   KernelConfigSchema,
@@ -672,9 +673,82 @@ describe("object commands", () => {
     await expect(
       ops.run("objects", [{ op: "nope", scope: { kind: "deployment" } }]),
     ).rejects.toThrow("Unknown object command");
+    await expect(
+      ops.run("objects", [{ op: "get", scope: { kind: "nope" }, key: "a" }]),
+    ).rejects.toThrow("Unknown object scope");
     const { app } = storageHost();
     await expect(
       replicaOps(app, binding).run("objects", [{ op: "hold", hold: "x" }]),
     ).rejects.toThrow("need the generated store");
+  });
+});
+
+describe("tool calls", () => {
+  const org = "0b6f6a8e-3c1e-4c5e-9a43-5f1b2f0c9d11";
+  const account = "7d3c1f0e-2b4a-4f6e-8c1d-9e0a1b2c3d4e";
+  /** A replica whose host lists `tools`; the handlers record what they were called with. */
+  function toolHost(isolated: boolean) {
+    const seen: { input: unknown; meta: Record<string, unknown>; scope: unknown }[] = [];
+    const handler = async (input: unknown, meta: Record<string, unknown>) => {
+      seen.push({ input, meta, scope: currentScope() });
+      return { content: [{ type: "text", text: "ok" }] };
+    };
+    const tools = [
+      {
+        plugin: "fake-storage-user",
+        spec: { name: "note" },
+        handler,
+        ...(isolated && { isolated: true }),
+      },
+    ];
+    const app = {
+      get(token: unknown) {
+        if (token === ExtensionHost) {
+          return { refreshIsolatedOrgIntent: async () => {}, tools: () => tools };
+        }
+        throw new Error("unexpected token");
+      },
+    } as never;
+    return { ops: replicaOps(app), seen };
+  }
+  const call = {
+    plugin: "fake-storage-user",
+    tool: "note",
+    input: { text: "hi" },
+    orgId: org,
+    accountId: account,
+    conversationId: "c1",
+  };
+
+  it("runs an isolated tool under the org's scope with a tool context for the org", async () => {
+    const { ops, seen } = toolHost(true);
+    expect(await ops.run("tool", [call])).toEqual({ content: [{ type: "text", text: "ok" }] });
+    expect(seen).toHaveLength(1);
+    const [entry] = seen;
+    expect(entry?.input).toEqual({ text: "hi" });
+    expect(entry?.scope).toEqual({ kind: "org", orgId: org });
+    expect(entry?.meta).toMatchObject({
+      orgId: org,
+      accountId: account,
+      conversationId: "c1",
+      rootConversationId: "c1",
+    });
+    expect(entry?.meta.idempotencyKey).toMatch(/^[a-f0-9]{64}$/);
+  });
+
+  it("refuses a tool that runs in process, a missing tool and malformed calls", async () => {
+    await expect(toolHost(false).ops.run("tool", [call])).rejects.toThrow("does not run isolated");
+    const { ops, seen } = toolHost(true);
+    await expect(ops.run("tool", [{ ...call, tool: "read_note" }])).rejects.toThrow(
+      "has no tool read_note",
+    );
+    await expect(ops.run("tool", [])).rejects.toThrow("Expected one tool invocation");
+    await expect(ops.run("tool", [{ ...call, orgId: "" }])).rejects.toThrow(
+      "orgId must be a string",
+    );
+    await expect(ops.run("createOrg", ["owner", [1]])).rejects.toThrow(
+      "Expected an owner login and the plugins to enable",
+    );
+    expect(seen).toEqual([]);
   });
 });
