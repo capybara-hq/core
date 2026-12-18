@@ -452,17 +452,20 @@ describe("ci.yml docker job", () => {
 
   it("pins its actions to commit SHAs", () => {
     for (const s of docker.steps.filter((x) => x.uses !== undefined)) {
+      // A local composite action lives in this repository; it calls no external action.
+      if (s.uses?.startsWith("./.github/actions/")) continue;
       expect(s.uses).toMatch(/^[\w.-]+\/[\w.-]+@[0-9a-f]{40}$/);
     }
     const lines = ciText.slice(ciText.indexOf("\n  docker:\n"), ciText.indexOf("\n  # Aggregate"));
     for (const l of lines.split("\n").filter((x) => /^\s*-?\s*uses:/.test(x))) {
+      if (l.includes("uses: ./.github/actions/")) continue;
       expect(l).toMatch(/@[0-9a-f]{40} # v\d+\.\d+\.\d+$/);
     }
   });
 
   it("runs the compose smoke test against the loaded images", () => {
-    const smoke = docker.steps.at(-1);
-    expect(smoke?.run).toBe("docker/test/compose-smoke.sh");
+    const smoke = docker.steps.find((s) => s.run?.includes("docker/test/compose-smoke.sh"));
+    expect(smoke?.run).toMatch(/^\s*SMOKE_ISOLATION_ENV="[^"]+" docker\/test\/compose-smoke\.sh$/m);
     expect(smoke?.env?.SKIP_BUILD).toBe("1");
   });
 });
