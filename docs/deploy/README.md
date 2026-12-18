@@ -2011,6 +2011,29 @@ Skipping step 2 (going straight to step 3) works too, but only with downtime or 
 the rolling restart: until every replica has restarted, a replica still on the old config cannot
 read data keys the new ones create or verify the web sessions they sign, so those requests fail.
 
+## Reconciling unattributable device replacement decisions
+
+A terminal device replacement decision (cancelled or committed) whose personal device is gone
+cannot be attributed to an account. While one exists, `account-reference-device_relogin` blocks
+every account erasure of the deployment, and only its org's purge deletes it. Reconcile them
+without purging the org (needs only PostgreSQL; run it from any replica's image):
+
+```bash
+docker compose exec api node /app/bin/capybara.mjs relogin residual          # dry run: list
+docker compose exec api node /app/bin/capybara.mjs relogin residual \
+  --apply --reason "orphan rows blocking account erasure (#1556)"
+```
+
+The dry run prints `org`, `device` and `outcome` per row and changes nothing. `--apply` needs a
+`--reason` and erases in pages of 128: each page locks the surviving devices by ascending id, then
+the decisions by ascending hash, rechecks that a row is still terminal with no personal device
+(otherwise it is skipped and counted), deletes, and writes one `device.relogin_residual_erased`
+audit event with the reason, the count and the org ids (never a decision key). Pending decisions
+and rows whose personal device exists are never touched. A row the org purge also refuses
+(`device_relogin-ownership`: another decision names the same device or machines, the device id
+or a named machine survives under another org or device) is checked at discovery and again under
+the lock, listed as `conflict, left for review` and never erased. A re-run erases nothing more.
+
 ## Logs
 
 The kernel logs through [pino](https://getpino.io). Each record is one JSON object

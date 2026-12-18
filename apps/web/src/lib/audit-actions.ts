@@ -161,6 +161,7 @@ export const AUDIT_ACTION_KEYS: Readonly<Record<string, string>> = {
   "device.directory_revoked": "deviceDirectoryRevoked",
   "device.legacy_work_stopped": "deviceLegacyWorkStopped",
   "device.enrollment_debt_discarded": "deviceEnrollmentDebtDiscarded",
+  "device.relogin_residual_erased": "deviceReloginResidualErased",
   "device.private_host_accessed": "devicePrivateHostAccessed",
   "device.policy_changed": "devicePolicyChanged",
   "device.policy_failed": "devicePolicyFailed",

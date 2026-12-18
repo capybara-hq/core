@@ -62,7 +62,11 @@ const key = (rows: readonly Candidate[]) =>
  * direction: the device, the predecessor and successor machines, the pending account's session,
  * and other decisions naming the same device or machines. Bindings hidden by org scope count.
  */
-async function ownershipConflict(db: KernelSchemaDb, orgId: string, hashes: readonly string[]) {
+export async function ownershipConflict(
+  db: KernelSchemaDb,
+  orgId: string,
+  hashes: readonly string[],
+) {
   // org-filter: deployment-wide read finds surviving incoming and outgoing links of another org.
   const { rows } = await asPlatform("check device replacement links before their purge", () =>
     sql`SELECT FROM capybara.device_relogin r

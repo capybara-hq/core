@@ -5649,6 +5649,7 @@
         "deviceDirectoryRevoked": "Revoked device directory access",
         "deviceLegacyWorkStopped": "Verified that legacy device tasks stopped",
         "deviceEnrollmentDebtDiscarded": "Discarded outstanding stop records during device erasure",
+        "deviceReloginResidualErased": "Erased unattributable device re-login records",
         "devicePrivateHostAccessed": "Reached a private address from a device",
         "deviceSiteAccessDecided": "Decided a browser site action",
         "deviceSiteGranted": "Remembered a browser site permission",

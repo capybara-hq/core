@@ -58,6 +58,7 @@ export type Command =
   | { command: "plugins-list" }
   | { command: "plugins-import"; target: string; yes: boolean }
   | { command: "secrets-rewrap" }
+  | { command: "relogin-residual"; apply: boolean; reason?: string }
   | { command: "config-check" }
   | {
       command: "doctor-isolation";
@@ -164,6 +165,13 @@ export const USAGE = `Usage:
                                                key in masterKeyPrevious with masterKey (in
                                                batches; a re-run does nothing); prints counts,
                                                never a key. See docs/deploy/README.md
+  capybara relogin residual [--apply --reason <text>]
+                                               List terminal device replacement decisions nobody
+                                               can be given (their personal device is gone); they
+                                               block every account erasure. Dry run unless --apply,
+                                               which erases only rows still unattributable under
+                                               their locks, with an audit event carrying --reason.
+                                               See docs/deploy/README.md
   capybara config check                        Load the config as start does (file or Nacos, plus
                                                the environment), without the database or Redis;
                                                exit 1 if it is invalid or a value fell back to
@@ -264,6 +272,11 @@ export function parseCli(argv: string[]): Command {
     throw new UsageError(
       "--yes is only valid for extensions approve, extensions install and plugins import",
     );
+  }
+  if (command !== "relogin") {
+    for (const opt of ["apply", "reason"] as const) {
+      if (v[opt] !== undefined) throw new UsageError(`--${opt} is only valid for relogin residual`);
+    }
   }
   if (command !== "bootstrap") {
     for (const opt of ["dir", "manifest", "extra-manifest"] as const) {
@@ -432,6 +445,24 @@ export function parseCli(argv: string[]): Command {
     }
     return { command: "secrets-rewrap" };
   }
+  if (command === "relogin") {
+    const [sub, ...extra] = rest;
+    if (sub === undefined) throw new UsageError("missing relogin command (expected residual)");
+    if (sub !== "residual") throw new UsageError(`unknown relogin command "${sub}"`);
+    if (extra.length > 0) throw new UsageError(`unexpected argument "${extra[0]}"`);
+    if (v.role !== undefined) throw new UsageError("--role is only valid for start");
+    for (const opt of ADMIN_CREATE_OPTIONS) {
+      if (v[opt] !== undefined) throw new UsageError(`--${opt} is only valid for admin create`);
+    }
+    const reason = v.reason?.trim();
+    if (v.reason !== undefined && !v.apply) throw new UsageError("--reason needs --apply");
+    if (v.apply && !reason) throw new UsageError("--apply needs --reason <text>");
+    return {
+      command: "relogin-residual",
+      apply: v.apply === true,
+      ...(reason !== undefined && { reason }),
+    };
+  }
   if (command === "config") {
     const [sub, ...extra] = rest;
     if (sub === undefined) throw new UsageError("missing config command (expected check)");
@@ -580,6 +611,8 @@ function parse(argv: string[]) {
       "if-none": { type: "boolean" },
       "password-file": { type: "string" },
       yes: { type: "boolean", short: "y" },
+      apply: { type: "boolean" },
+      reason: { type: "string" },
       dir: { type: "string" },
       manifest: { type: "string" },
       "extra-manifest": { type: "string" },
