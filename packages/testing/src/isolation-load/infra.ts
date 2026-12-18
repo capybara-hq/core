@@ -196,14 +196,15 @@ async function startGuard(profile: IsolationProfile): Promise<ChildProcess> {
  * (in process, on the dedicated Engine), HAProxy in front of it and the packed fixtures.
  */
 export async function startInfra(opts: {
-  shared?: Pick<Infra, "pgAdminUrl" | "redisUrl"> | undefined;
+  /** Scale: host 1's services, and the run's CA that only the replica processes trust. */
+  shared?: (Pick<Infra, "pgAdminUrl" | "redisUrl"> & { caFile: string }) | undefined;
   workDir: string;
   isolation?: IsolationProfile | undefined;
   splitHeavyUpstream?: boolean | undefined;
   diagnostics?: boolean | undefined;
   spans?: boolean | undefined;
 }): Promise<Infra> {
-  const processes = new LoadProcessGroup(opts.shared !== undefined);
+  const processes = new LoadProcessGroup(opts.shared !== undefined, opts.shared?.caFile);
   const stops: (() => Promise<unknown>)[] = [];
   let state: Awaited<ReturnType<typeof guardState>> | undefined;
   const stop = async () => {

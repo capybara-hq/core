@@ -24,7 +24,13 @@ import {
 } from "./report.js";
 import { COLD_P99_MIN_SAMPLES } from "./run.js";
 import { checkout, type Init, measureTogether, type Ready } from "./scale.js";
-import { aliases, type Peer, remoteAgent, scalePorts } from "./scale-agent.js";
+import {
+  aliases,
+  type Peer,
+  privateServiceAddress,
+  remoteAgent,
+  scalePorts,
+} from "./scale-agent.js";
 import { rejectExternalServices, type ServiceTicket } from "./scale-services.js";
 import type { Measurement } from "./scale-worker.js";
 
@@ -896,10 +902,20 @@ const sequence = [
   "measured",
 ];
 
+function privateAddress(value: unknown) {
+  try {
+    privateServiceAddress(value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function validTicket(ticket: ServiceTicket | undefined): ticket is ServiceTicket {
   return (
     !!ticket &&
-    Object.keys(ticket).length === 6 &&
+    Object.keys(ticket).length === 7 &&
+    privateAddress(ticket.address) &&
     ticket.pgPort === scalePorts.postgres &&
     ticket.redisPort === scalePorts.valkey &&
     digest(ticket.nonce) &&

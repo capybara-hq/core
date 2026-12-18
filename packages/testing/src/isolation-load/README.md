@@ -380,7 +380,10 @@ Profiles are data (`profile.ts` validates them with zod), in `profiles/`:
   replaces the old declared `full` profile.
 - **`scale`** runs synchronized reference steps on two or three hosts. For the disposable
   PostgreSQL and Valkey, SSH agent setup, `--baseline` report and acceptance checks see
-  [Sizing isolated extensions](../../../../docs/deploy/isolation-capacity.md).
+  [Sizing isolated extensions](../../../../docs/deploy/isolation-capacity.md). The secondaries
+  reach host 1's services directly over the private network (TLS with the run's CA), never
+  through a tunnel: an SSH forward held the second segment of a response, such as the borrow
+  prelude's, until the peer's delayed ACK, adding about 40 ms per statement on a secondary.
 
 The fairness report includes baseline and loaded member admission and dispatch timings on the
 replica carrying the heavy connector calls. The replica timestamps preflight, queue entry,
@@ -541,7 +544,7 @@ pnpm --filter @capybara-hq/testing isolation-load --profile capacity --mixes ref
 - **Splitting a long run.** `--mixes` runs a subset. Each mix's run time is in the report, so a full
   run can be split into several maintenance windows.
 - **PostgreSQL and Redis.** They run as containers on the same host. The per-lane PostgreSQL gate
-  uses a local upstream Unix socket for capacity. Scale uses verified TLS to the shared server. `--postgres-host` and `--redis-host` describe the hosts in the
+  uses a local upstream Unix socket for capacity. Scale uses verified TLS to the shared server, PostgreSQL and Valkey alike, directly. `--postgres-host` and `--redis-host` describe the hosts in the
   report.
 - **Cold samples.** A window's cold p99 needs at least 100 cold samples; with fewer it is "no data",
   a miss. The harness sizes each step's cold probes so the 1-minute burst reaches that floor.

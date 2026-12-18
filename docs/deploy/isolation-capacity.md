@@ -58,51 +58,53 @@ and memory. Keep that placement fixed when comparing results.
    account, with a read-only file system except the guard's state directory and a private `/tmp`.
    The load account can only start it, by connecting to its socket, and stop it, by closing the
    connection. It gets no sudo or polkit grant. Put the dedicated engine variables in the
-   `--agent-env` file, plus `CAPYBARA_SCALE_SERVICE_ALIAS` on each secondary. Rerun `scale-agent`
+   `--agent-env` file, plus `CAPYBARA_SCALE_SERVICE_ADDRESS` (host 1's private IPv4 address) on
+   host 1. The file may not set `NODE_EXTRA_CA_CERTS`: only a run's replica processes trust the
+   run's CA, through their own environment. Rerun `scale-agent`
    with the new checkout before every run. A `--reference-host` run refuses an agent started
    anywhere else, such as a wrapper in the load account's SSH session.
-2. Reserve IPv4 loopback ports 29451 (PostgreSQL) and 29452 (Valkey) exclusively on host 1
-   for the run. Abort on any conflict. Do not reuse listeners or substitute ports. The harness
-   checks the exact destination for each forward. Only the secondary's local tunnel endpoints
-   use dynamically allocated ports. Host 1's agent checks the reserved ports before it starts the
-   containers. The agents have no port: each speaks over its controller's SSH session.
+2. Reserve ports 29451 (PostgreSQL) and 29452 (Valkey) exclusively on host 1, on loopback and
+   on its private address, for the run. Abort on any conflict. Do not reuse listeners or
+   substitute ports. Host 1's agent checks the reserved ports on both addresses before it starts
+   the containers, and refuses any other published binding beyond loopback. Allow only the
+   secondaries' addresses to reach the two ports in host 1's firewall and drop everything else.
+   The agents have no port: each speaks over its controller's SSH session.
+
+   The secondaries reach both services **directly** over the private network, never through a
+   tunnel. On the reference hosts an SSH forward held the second segment of a response until the
+   peer's delayed ACK: about 40 ms per statement on the secondary's isolated arm (firstSql p50
+   42 ms against 0.7 ms on host 1). The two-message borrow prelude showed it as well. With a
+   tunnel, a secondary measures the tunnel instead of the product.
    The service host creates a fresh Valkey run nonce with SET NX. On every attachment the
    first command must be an unauthenticated PING returning NOAUTH. The same connection then
    authenticates and reads back the expected nonce. A missing or different nonce aborts the run.
 3. Use dedicated load accounts **outside the docker group**, with access only to the
    dedicated test Engines. Deny access to deployment sockets, data and credentials.
-   Use a separate forwarding-only account on host 1 with no Engine access. Restrict both
-   accounts in sshd (`Match User` blocks) to public key authentication, keys in root-owned
-   files (`AuthorizedKeysFile`), `AllowStreamLocalForwarding no`, `PermitTunnel no`,
-   `PermitTTY no`, `AllowAgentForwarding no`, `X11Forwarding no` and `PermitUserRC no`. Allow
-   TCP forwarding only for the forwarding account, and only local (`AllowTcpForwarding
-   local`). The load account gets `AllowTcpForwarding no`, and `scale-agent` refuses to install
-   without these settings; on host 1, pass `--forward-user ACCOUNT` so it checks the forwarding
-   account's block too. Leave `PermitUserEnvironment` off. Do not grant interactive sessions.
+   Restrict them in sshd (`Match User` blocks) to public key authentication, keys in root-owned
+   files (`AuthorizedKeysFile`), `AllowTcpForwarding no`, `AllowStreamLocalForwarding no`,
+   `PermitTunnel no`, `PermitTTY no`, `AllowAgentForwarding no`, `X11Forwarding no` and
+   `PermitUserRC no`; `scale-agent` refuses to install without these settings. Leave
+   `PermitUserEnvironment` off. Do not grant interactive sessions.
    The load account is effectively root on its host through the rootful test dockerd. Use these
    steps on lab load hosts only, never on a production host.
-4. Create distinct run-only SSH keys. Install these mandatory authorized_keys entries with the
-   actual public keys and source addresses. The first entry goes on host 1 for each secondary's
-   forwarding key, from that secondary. The second goes on each replica for the controller's
-   key, from the controller. `/usr/local/libexec/capybara-scale-agent` is the root-owned wrapper
-   that `scale-agent` installs. Protect the checkout, the wrapper and the key files from
-   modification by the load accounts.
+4. Create a distinct run-only SSH key for the controller. Install this mandatory authorized_keys
+   entry on each replica with the actual public key and the controller's source address.
+   `/usr/local/libexec/capybara-scale-agent` is the root-owned wrapper that `scale-agent`
+   installs. Protect the checkout, the wrapper and the key files from modification by the load
+   accounts.
 
    ```text
-   restrict,port-forwarding,permitopen="127.0.0.1:29451",permitopen="127.0.0.1:29452",command="/bin/false",from="<secondary-address>" <secondary-public-key>
    restrict,command="/usr/local/libexec/capybara-scale-agent",from="<controller-address>" <controller-public-key>
    ```
 
-   The secondary uses `ssh -N` with a local readiness signal. The controller key can only start
-   the agent: its one session carries the bootstrap and the whole run over stdin and stdout, with
-   no forwarding, TTY or shell. Configure dedicated aliases in the operator's existing SSH
-   configuration with the matching IdentityFile, verified host keys and no additional forwards
-   (the controller also passes `ClearAllForwardings=yes`). On each secondary the forwarding
-   alias is `CAPYBARA_SCALE_SERVICE_ALIAS` in the agent environment. The SSH session is the
-   agent's only entry, so no bootstrap secret is needed. Keep all private keys and hostnames
-   outside the repository and artifacts. Place private keys on secondaries and the controller
-   only for the run. On every exit, including interruption, terminate open tunnels, revoke all
-   these keys by removing their authorized_keys entries and delete all temporary private keys.
+   The controller key can only start the agent: its one session carries the bootstrap and the
+   whole run over stdin and stdout, with no forwarding, TTY or shell. Configure dedicated aliases
+   in the operator's existing SSH configuration with the matching IdentityFile, verified host keys
+   and no additional forwards (the controller also passes `ClearAllForwardings=yes`). The SSH
+   session is the agent's only entry, so no bootstrap secret is needed. Keep all private keys and
+   hostnames outside the repository and artifacts. Place the private key on the controller only
+   for the run. On every exit, including interruption, revoke the key by removing its
+   authorized_keys entries and delete it.
 5. Set the protected environment secrets `SCALE_TWO` and `SCALE_THREE` to ordered comma-separated
    SSH aliases, first host first. For a local controller set `CAPYBARA_SCALE_AGENTS` instead.
 
@@ -124,12 +126,16 @@ and memory. Keep that placement fixed when comparing results.
    ```
 
 The harness creates a private network and fresh PostgreSQL and Valkey containers with unique
-names, reserved loopback ports and disposable storage on host 1. The secondary
-agents forward both services over SSH. The kernel leaves `extensionHost.isolation.postgresSocket`
-unset. Its multiplexer uses `sslmode=verify-full` and a local `sslrootcert` for a CA created
-for this run. Children keep their per-lane Unix sockets. The CA signing key is discarded
-after signing. The server key stays on the service host. Teardown stops the tunnels, removes
-containers and their anonymous volumes, removes the network and removes certificate directories.
+names, the reserved ports on loopback and host 1's private address, and disposable storage on
+host 1. The secondary agents connect to both services directly at that address. One CA created
+for this run signs a server certificate naming `127.0.0.1` and the private address. PostgreSQL
+and Valkey (TLS only, no plain port) both use it. The kernel leaves
+`extensionHost.isolation.postgresSocket` unset. Its multiplexer uses `sslmode=verify-full` and a
+local `sslrootcert` for the run's CA. The replicas reach Valkey over `rediss://` and trust the CA
+through their own `NODE_EXTRA_CA_CERTS`, which no other process gets. Children keep their
+per-lane Unix sockets. The CA signing key is discarded after signing. The server key stays on the
+service host. Teardown removes containers and their anonymous volumes, removes the network and
+removes certificate directories.
 Only the aggregate reports are uploaded. After an interrupted run confirm cleanup on the
 dedicated test daemon before reusing it. Never prune a deployment daemon.
 

@@ -56,8 +56,27 @@ function exited(child: ChildProcess): Promise<void> {
 }
 
 /** All Node workers are owned by a single run, and a dead worker cancels that run. */
+/** A worker's environment: the replica role alone gets the run's CA, and nothing else does. */
+export function workerEnv(
+  role: WorkerStart["role"],
+  env: NodeJS.ProcessEnv,
+  replicaCaFile: string | undefined,
+): NodeJS.ProcessEnv {
+  const { NODE_EXTRA_CA_CERTS: _inherited, ...rest } = env;
+  return role === "replica" && replicaCaFile !== undefined
+    ? { ...rest, NODE_EXTRA_CA_CERTS: replicaCaFile }
+    : rest;
+}
+
 export class LoadProcessGroup {
-  constructor(private readonly ownGroups = false) {}
+  /**
+   * `replicaCaFile`: a scale run's CA, added to the replica processes' trust through
+   * NODE_EXTRA_CA_CERTS (their Valkey is `rediss://` with it); no other worker gets it.
+   */
+  constructor(
+    private readonly ownGroups = false,
+    private readonly replicaCaFile?: string,
+  ) {}
   private readonly abort = new AbortController();
   private readonly workers = new Set<() => Promise<void>>();
   private readonly pending = new Set<(error: Error) => void>();
@@ -95,7 +114,7 @@ export class LoadProcessGroup {
       this.signal.throwIfAborted();
       child = spawn(process.execPath, runnerArgv(ENTRY, config.role === "replica"), {
         detached,
-        env: runnerEnv(ENTRY),
+        env: workerEnv(config.role, runnerEnv(ENTRY), this.replicaCaFile),
         stdio: ["ignore", log, log, "ipc"],
       });
     } finally {

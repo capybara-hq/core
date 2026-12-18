@@ -278,8 +278,8 @@ root-owned copy of this script at the harness checkout's commit, after `load-eng
 
 ```sh
 bash $S scale-agent --agent-user capybara-load --agent-checkout /opt/capybara-load/RUN/scale \
-  --agent-node /opt/capybara-load/node/bin --agent-env /root/scale-prep/agent.env \
-  [--forward-user capybara-scale-fwd]   # host 1 only; again: "Nothing changed"
+  --agent-node /opt/capybara-load/node/bin --agent-env /root/scale-prep/agent.env
+#   again: "Nothing changed"
 bash $S rollback-scale-agent
 ```
 
@@ -314,19 +314,18 @@ bash $S rollback-scale-agent
   `systemctl stop 'capybara-scale-agent@*'` sends SIGTERM, which takes the same path. The load
   account gets no sudo or polkit grant: it cannot start, stop or change this or any other unit.
 - `--agent-env` names a file of `KEY=VALUE` lines with plain values: the test Engine settings and,
-  on a secondary, `CAPYBARA_SCALE_SERVICE_ALIAS`. The script copies it to
+  on host 1, `CAPYBARA_SCALE_SERVICE_ADDRESS` (its private IPv4 address, where the secondaries
+  reach the services directly). The script copies it to
   `/etc/capybara-scale-agent/agent.env` (root, mode 0640, the load account's group) and never
   sources it; it refuses `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `TMPDIR`, `LD_*`,
-  `NODE_OPTIONS`, `NODE_PATH`, `BASH_ENV` and `ENV`.
+  `NODE_OPTIONS`, `NODE_PATH`, `BASH_ENV`, `ENV` and `NODE_EXTRA_CA_CERTS` (only a run's
+  replica processes trust its CA, through their own environment).
 - The script refuses to install unless sshd's effective settings for the load account
   (`sshd -T -C user=ACCOUNT,…`) are `AllowTcpForwarding no`, `AllowStreamLocalForwarding no`,
   `PermitTunnel no`, `PermitTTY no`, `AllowAgentForwarding no`, `X11Forwarding no`,
   `PermitUserRC no`, `PermitUserEnvironment no` and `AuthenticationMethods publickey`. The
   account's `AuthorizedKeysFile` must be absolute and outside its home, and an existing key file
-  must be owned by root and not group or other writable. On host 1, `--forward-user` names the
-  forwarding-only account the secondaries use; the script checks it the same way, except
-  `AllowTcpForwarding local` (never remote forwarding). `Match User` blocks set these; the
-  forwarding account's block is the same with `AllowTcpForwarding local`:
+  must be owned by root and not group or other writable. A `Match User` block sets these:
 
   ```text
   Match User capybara-load
