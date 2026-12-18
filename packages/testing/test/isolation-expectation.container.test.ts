@@ -129,11 +129,13 @@ describe.skipIf(skip !== null)("the expectation inventory against a traced call"
       // and every frame it sends: the invocation and its reply to each callback
       expect(1 + families.length + received).toBe(row.path["frame-coding"]);
       expect(trace.preflight?.outcome).toBe("admitted");
-      // the kernel's scope prelude and capacity policy read; the borrows as many as the control's
-      // statements (coordinator ruling, load2 2026-12-19)
-      expect(pgRoundTrips(trace, await controlRoundTrips(infra, workDir))).toMatchObject({
-        total: row.pgSelect,
-      });
+      // the kernel's capacity policy read (its scope prelude shares the statement's Sync, so it is
+      // no round trip of its own); the borrows over the control's statements (coordinator rulings,
+      // load2 2026-12-19)
+      const counted = pgRoundTrips(trace, await controlRoundTrips(infra, workDir));
+      // the parts, so the run's report shows which part moved
+      console.info(`warm PostgreSQL round trips: ${JSON.stringify(counted)}`);
+      expect(counted).toMatchObject({ total: row.pgSelect });
       // every traced path component of the kind has its stage
       const stages = new Set(trace.stages?.map((stage) => stage.stage));
       for (const stage of ["preflight", "admission", "kv-handler", "net-handler"] as const)
