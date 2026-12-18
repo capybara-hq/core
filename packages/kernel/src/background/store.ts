@@ -548,6 +548,38 @@ export class BackgroundTaskStore {
       });
   }
 
+  /**
+   * The running tasks whose start operation was bound to `machineId` of the device, once that
+   * machine is revoked (none while it is still active), oldest first.
+   */
+  async runningOnRevokedMachine(
+    orgId: string,
+    deviceId: string,
+    machineId: string,
+  ): Promise<BackgroundTaskRow[]> {
+    const rows = await this.db
+      .selectFrom("background_tasks as t")
+      .innerJoin("sandbox_operation_intents as i", (j) =>
+        j.onRef("i.org_id", "=", "t.org_id").onRef("i.operation_id", "=", "t.operation_id"),
+      )
+      .innerJoin("device_machines as m", (j) =>
+        j
+          .onRef("m.org_id", "=", "t.org_id")
+          .onRef("m.device_id", "=", "t.device_id")
+          .onRef("m.id", "=", "i.instance_machine_id"),
+      )
+      .selectAll("t")
+      .where("t.org_id", "=", orgId)
+      .where("t.device_id", "=", deviceId)
+      .where("t.status", "=", "running")
+      .where("i.instance_machine_id", "=", machineId)
+      .where("m.revoked_at", "is not", null)
+      .orderBy("t.started_at", "asc")
+      .orderBy("t.id", "asc")
+      .execute();
+    return rows.map(toRow);
+  }
+
   /** The running tasks one conversation owns (not those of its sub-agents), oldest first. */
   // org-filter: by conversation id the caller already resolved in its org (the tool call's
   // conversation, TasksService.scope(orgId, ...), or a kernel launch / deletion path)

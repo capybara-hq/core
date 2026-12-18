@@ -440,6 +440,9 @@ their admission and cancellation state.
   `tools.outputRetentionDays`. A stop claims its task in PG first (`stopping_at`, abandoned after 5 min, `STOP_CLAIM_TTL_MS`) so the poll
   skips it. A wake inside the 60 s window (`WAKE_WINDOW_MS`) is the delayed job `bg-wake-<conversationId>-<windowEnd>[-r<n>]` on
   `cap-kernel-maintenance` (`-r<n>`: re-scheduled when it fires early).
+  A machine's revocation (`revokeEnrollment`: logout, sign-out, deletion, re-enrollment replacement, account sign-out) owes `background-machine-revoked` in its
+  transaction when a task's start operation is bound to that machine (`instance_machine_id`); the job finishes those
+  tasks `lost` / `stop_unconfirmed` (the exact cancellation stays owed). An offline machine's tasks keep running.
 
 ## Security
 

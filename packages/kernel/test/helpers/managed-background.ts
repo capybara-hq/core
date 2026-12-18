@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import {
   DEFAULT_SANDBOX_ROOTS,
+  DeviceOfflineError,
   type DeviceProvider,
   type ExecStatus,
   type SandboxHandle,
@@ -153,6 +154,8 @@ export function managedOutputProvider() {
     beforeStart: undefined as (() => Promise<void>) | undefined,
     /** Tail reads throw (a dropped connection after a stop). */
     failTail: false,
+    /** The machine is offline: status and output reads throw `DeviceOfflineError`. */
+    offline: false,
     /** Status reads of these operations throw. */
     statusFailsFor: new Set<string>(),
     /**
@@ -198,6 +201,7 @@ export function managedOutputProvider() {
     },
     async backgroundStatus(h, { tag }) {
       calls.status++;
+      if (state.offline) throw new DeviceOfflineError(h.id);
       if (state.statusFailsFor.has(tag) || pending.has(tag)) throw new Error("status read failed");
       if (!executions.has(tag)) return { state: "unknown" };
       const e = owned(h, tag);
@@ -208,6 +212,7 @@ export function managedOutputProvider() {
       calls.tail++;
       calls.readOutput.push({ offset: fromByte, maxBytes });
       expect(maxBytes).toBeLessThanOrEqual(65536);
+      if (state.offline) throw new DeviceOfflineError(h.id);
       const e = owned(h, tag);
       await state.beforeRead?.();
       if (state.dropNextRead || state.failTail) {

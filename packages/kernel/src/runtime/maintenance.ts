@@ -15,6 +15,11 @@ import {
   type TriggerDispatchJobData,
 } from "../automations/job-ids.js";
 import { BackgroundModule } from "../background/background.module.js";
+import { BackgroundMachineRevoked } from "../background/machine-revoked.js";
+import {
+  BACKGROUND_MACHINE_REVOKED_JOB,
+  type BackgroundMachineRevokedData,
+} from "../background/machine-revoked-job.js";
 import { BG_WAKE_JOB, type BgWakeJobData } from "../background/wake-rules.js";
 import { CLIENT_KILL_JOB, ClientKillJob, type ClientKillJobData } from "../client/browser-kill.js";
 import { ClientModule } from "../client/client.module.js";
@@ -153,7 +158,8 @@ export const MAINTENANCE_CONCURRENCY = 5;
  * `platform-icon-delete` →
  * {@link PlatformIconObjects}, `device-conversation-notice` → {@link ConversationNoticeDelivery},
  * `idle-compaction` → {@link IdleCompactionJob}, `device-loopback-refresh` → {@link LoopbackGrants}, `device-host-services-stop` and `device-provider-off` →
- * {@link HostServiceAccess}, `git-fetch-audit` → {@link GitRunEnd}, `client-kill` → {@link ClientKillJob}). The name of a periodic job (a `@LockedCron` / `@LockedInterval` job,
+ * {@link HostServiceAccess}, `background-machine-revoked` → {@link BackgroundMachineRevoked},
+ * `git-fetch-audit` → {@link GitRunEnd}, `client-kill` → {@link ClientKillJob}). The name of a periodic job (a `@LockedCron` / `@LockedInterval` job,
  * such as `sandbox-suspend-idle`) runs that job's body once ({@link ScheduledRuns.runNow}), as the
  * maintenance handlers did when those jobs were schedulers on this queue: an operator's or a
  * test's one-off run, not a second schedule (decision R23 of the Nest kernel spec). Any other
@@ -213,6 +219,8 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
     @Inject(ServiceNetworks)
     private readonly networks: Pick<ServiceNetworks, "flushAccessMinute" | "pruneHistory">,
     @Inject(GrantWorker) private readonly grants: Pick<GrantWorker, "process" | "lower">,
+    @Inject(BackgroundMachineRevoked)
+    private readonly machineRevoked: Pick<BackgroundMachineRevoked, "finishTasks">,
     @Inject(ProviderEmergencyStop) private readonly emergency?: ProviderEmergencyStop,
   ) {
     super();
@@ -378,6 +386,12 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
         await this.inOwnerScope(job, resolveConversationOrg(this.db.db, conversationId), () =>
           this.runs.ensureRun(conversationId, { wakeRetry: (retry ?? 0) + 1 }),
         );
+        return;
+      }
+      // the end of the background tasks of a revoked machine, owed by its revocation
+      case BACKGROUND_MACHINE_REVOKED_JOB: {
+        const data = job.data as BackgroundMachineRevokedData;
+        await withOrgScope(data.orgId, () => this.machineRevoked.finishTasks(data));
         return;
       }
       // the ensure-run backstop of a message, wake or run end (transactional outbox spec §6)

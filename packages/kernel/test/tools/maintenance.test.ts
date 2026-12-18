@@ -325,6 +325,12 @@ describe("MaintenanceProcessor (the one consumer)", () => {
         process: async (d) => void calls.push(["device-grant", d, currentScope()]),
         lower: async (d) => void calls.push(["device-lower-ceiling", d, currentScope()]),
       },
+      {
+        finishTasks: async (d) => {
+          calls.push(["background-machine-revoked", d, currentScope()]);
+          return 0;
+        },
+      },
     );
     const job = (name: string, data: unknown) => ({ name, data, id: `${name}-1` }) as never;
     await processor.process(job("retention-batch", { workId: "row" }));
@@ -394,6 +400,7 @@ describe("MaintenanceProcessor (the one consumer)", () => {
       ["service-network-prune", target],
       ["device-grant", { ...target, kind: "stop", id: "b1", revision: 2 }],
       ["device-lower-ceiling", { ...target, machineId: "m1", epoch: "test", revision: 2 }],
+      ["background-machine-revoked", { ...target, machineId: "m1" }],
     ] as const;
     for (const [name, data] of scopedJobs) await processor.process(job(name, data));
     await processor.process(job("sandbox-suspend-idle", {}));
