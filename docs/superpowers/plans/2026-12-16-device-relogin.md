@@ -20,9 +20,11 @@
 
 ## Dependency order
 
-The separate `2026-12-16-device-logout-stop.md` plan (reviewed through `9df8ac8f5`)
-owns selection and cold inspection (1–2), cross-process ownership (3), positive
-run evidence (4), logout and interrupted removal (5). Use its reviewed revision.
+The separate [`2026-12-18-device-logout-accident-model.md`](2026-12-18-device-logout-accident-model.md)
+plan (superseding the unmerged `device-logout-stop` draft) owns selection (1),
+durable writes and the operation record (2), cross-process ownership (3),
+reconciliation, confirmation and cold inspection (4), logout and interrupted
+removal (5). Store this plan's operation as the record's `relogin` field.
 Build Tasks 1–3 on #2133 (`6ef6ab7de`, an ancestor of `origin/main`) plus current
 `origin/main` (`4e70a9762`). Use `febb6d4a6` only as prior art. Do not merge the
 private implementation.
@@ -383,7 +385,7 @@ W `src/lib/{device-sign-in,query/device-sign-in}.ts`,
 
 ### Task 4 — Stage and recover under local ownership
 
-D `src/{relogin,state,connections,logout-ownership}.ts`,
+D `src/{relogin,state,connections,logout-ownership,operations}.ts`,
 `src/consent/consent-store.ts`, `test/{state,cli-connections}.test.ts`.
 
 - [ ] Add `keeps both generations when resolve cannot prove a current winner`.
@@ -417,7 +419,7 @@ D `src/{relogin,state,connections,logout-ownership}.ts`,
 - [ ] Use one authoritative generation selector in state and connections for
   all readers and writers, including consent, start, service and logout. Pin
   the selected generation and exact credential file identity under ownership.
-  Local logout tasks 3 and 5 revalidate both before give-up and conditional
+  Local logout tasks 1 and 5 revalidate both before give-up and conditional
   unlink. Reject a changed selector or file even with identical bytes.
   Resume only that recorded removal after interruption. A removed or
   damaged current generation never selects a retained predecessor.
