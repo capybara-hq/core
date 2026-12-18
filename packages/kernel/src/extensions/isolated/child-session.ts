@@ -3,8 +3,6 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
   configJsonSchema,
-  type DeviceAccessCtx,
-  DeviceAccessError,
   type DurableEffectOptions,
   defineExtension,
   type ExtensionContext,
@@ -32,6 +30,11 @@ import { linkSignals } from "../../linked-signal.js";
 import { ChildConnectorSessions } from "./child-connector.js";
 import { childDb, type DbInvocation } from "./child-db.js";
 import {
+  childDeviceAccess,
+  type DeviceAccessInvocation,
+  invocationToolCall,
+} from "./child-device-access.js";
+import {
   CHILD_INGRESS_UPDATE,
   type ChildIngressLimits,
   childIngressSchema,
@@ -57,7 +60,6 @@ import {
 import { ChildRegistrationLedger, IsolatedContractRefusal } from "./child-registration.js";
 import { createChildRequestBus } from "./child-request-bus.js";
 import { childNet, childStorage, type InvokeBroker } from "./child-streams.js";
-import { deviceAccessInventory } from "./codecs/device-access.js";
 import { readPreview } from "./codecs/file-preview.js";
 import { MODEL_TRANSFERS } from "./codecs/model-transfer.js";
 import { storageNamingConfig } from "./codecs/object-store.js";
@@ -71,7 +73,7 @@ import {
 import { IsolatedRpcError, RpcByteChunk, sanitizeChildErrorDetail } from "./rpc.js";
 import type { StreamHandler, StreamWriter } from "./rpc-stream.js";
 
-type Invocation = {
+type Invocation = DeviceAccessInvocation & {
   id: string;
   active: boolean;
   providerProbe?: boolean;
@@ -89,28 +91,6 @@ type Invocation = {
 const unsupported = () => {
   throw new Error("The capability is unavailable to isolated extensions");
 };
-
-const DEVICE_ACCESS_UNAVAILABLE = "Device access is unavailable to isolated extensions";
-
-/**
- * The child's `ctx.deviceAccess` (5.1e): the isolated child serves none of the methods yet. Each
- * refuses with `DeviceAccessError` `capability_missing` and no broker frame, completing as the SDK
- * method does (the third column of {@link deviceAccessInventory}): a promise method rejects, a void
- * method throws. A revision admitted under the test seam's `deviceAccessFixture` still starts.
- */
-function refusingDeviceAccess(): DeviceAccessCtx {
-  const methods: Record<string, () => unknown> = {};
-  const refusal = () => new DeviceAccessError("capability_missing", DEVICE_ACCESS_UNAVAILABLE);
-  for (const [method, [, , completion]] of Object.entries(deviceAccessInventory)) {
-    methods[method] =
-      completion === "promise"
-        ? () => Promise.reject(refusal())
-        : () => {
-            throw refusal();
-          };
-  }
-  return Object.freeze(methods) as unknown as DeviceAccessCtx;
-}
 
 const allowedDuringCheck = new Set([
   "log.info",
@@ -442,7 +422,10 @@ export function createChildSession(
       get devices() {
         return noGroup();
       },
-      deviceAccess: refusingDeviceAccess(),
+      deviceAccess: childDeviceAccess(broker, () => {
+        const state = scope.getStore();
+        return state?.active ? state : undefined;
+      }),
       secrets: {
         configReference: (id) => broker("secrets", "configReference", [id]),
         reference: (name, use) => broker("secrets", "reference", [name, use]),
@@ -767,6 +750,8 @@ export function createChildSession(
         call.callback === "web-search.configured" ||
         call.callback === "counter.configured",
       signal,
+      reports: [],
+      toolCall: invocationToolCall(call.callback, call.args),
       ...(call.dbLease !== undefined &&
         mode === "org" && {
           dbLease: {
@@ -778,7 +763,10 @@ export function createChildSession(
     const traced = call.diagnostics === true ? pauses.begin() : undefined;
     try {
       const execute = () => scope.run(state, () => run(call.args, signal, state.config));
-      const value = await (orgId ? withOrgScope(orgId, execute) : execute());
+      const value = await Promise.resolve(orgId ? withOrgScope(orgId, execute) : execute()).finally(
+        // the invocation's reportBlockedHosts frames reach the host before its result
+        () => Promise.allSettled(state.reports),
+      );
       if (traced === undefined) return value;
       return { value, childPause: pauses.end(traced) };
     } catch (error) {

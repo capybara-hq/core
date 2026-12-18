@@ -41,6 +41,7 @@ import { pullPolicy } from "./codecs/hooks.js";
 import { consumeIdentityExchange } from "./codecs/identity-source.js";
 import type { CodecScope, CodecSinkBudget } from "./codecs/index.js";
 import { type ConfigCredentialBroker, inheritedOrgModel } from "./credential-broker.js";
+import { deviceAccessDispatch } from "./device-access-broker.js";
 import { deviceCallback, dispatchDeviceStep } from "./device-provider-broker.js";
 import {
   isolationNetFetchDiagnostics,
@@ -1125,6 +1126,7 @@ export function createIsolatedBroker(options: BrokerOptions): IsolatedBroker {
   dispatch["models.close"] = ([id], _org, scope) => readers.close(scope, id);
   dispatch["net.close"] = ([id], _org, scope) => readers.close(scope, id);
   dispatch["storage.close"] = ([id], _org, scope) => readers.close(scope, id);
+  Object.assign(dispatch, deviceAccessDispatch(ctx));
 
   /**
    * Child text as a kernel log line may hold it, or `undefined` when it must not be logged now:
