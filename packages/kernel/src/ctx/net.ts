@@ -170,6 +170,9 @@ const KERNEL_HANDSHAKE_HEADERS = new Set([
 /** At most this many redirects of an upgrade handshake are followed. */
 export const UPGRADE_MAX_REDIRECTS = 3;
 
+/** How many credential fingerprints a pooled instance remembers. */
+const FINGERPRINT_MEMO = 256;
+
 /** What a refused private address tells the reader of an org-bound request. */
 export const ORG_PRIVATE_HINT =
   "ask a super admin to allow this internal endpoint for the organization";
@@ -188,6 +191,23 @@ function noOrgPrivateHint(url: string, plugin: string): string {
   }
   const alias = BROKERED_ENDPOINT_PINS.find((p) => p.plugin === plugin)?.alias ?? plugin;
   return `${NO_ORG_PRIVATE_HINT}. ${aliasConfigHint(alias, origin, plugin)}`;
+}
+
+/** {@link noOrgPrivateHint} as both refusal hints, built only when a refusal reads it. */
+function noOrgHints(url: string, plugin: string): { privateHint: string; insecureHint: string } {
+  let hint: string | undefined;
+  const text = () => {
+    hint ??= noOrgPrivateHint(url, plugin);
+    return hint;
+  };
+  return {
+    get privateHint() {
+      return text();
+    },
+    get insecureHint() {
+      return text();
+    },
+  };
 }
 
 /** Resolved only on the host, after the broker has claimed an invocation's reference. */
@@ -385,12 +405,47 @@ function stripProxyHeaders(headers: Headers): Headers {
   return out;
 }
 
-/** `init` without the plugin's proxy headers ({@link isProxyHeader}). */
-function withoutProxyHeaders(init: RequestInit | undefined): RequestInit {
-  if (init?.headers === undefined) return init ?? {};
+/** Leading and trailing HTTP whitespace, which `Headers` strips from a value. */
+const HTTP_WHITESPACE = /^[\t\n\r ]+|[\t\n\r ]+$/g;
+
+/**
+ * A plain record of string headers without proxy headers, by lower-case name (values combined as
+ * `Headers` combines them); undefined for any other shape, which `Headers` parses instead.
+ */
+function plainHeaders(headers: RequestInit["headers"]): Map<string, string> | undefined {
+  if (typeof headers !== "object" || headers === null || Array.isArray(headers)) return undefined;
+  const proto = Object.getPrototypeOf(headers);
+  if (proto !== Object.prototype && proto !== null) return undefined;
+  const byName = new Map<string, string>();
+  for (const [name, raw] of Object.entries(headers)) {
+    if (typeof raw !== "string") return undefined;
+    const lower = name.toLowerCase();
+    if (isProxyHeader(lower)) return undefined;
+    const value = raw.replace(HTTP_WHITESPACE, "");
+    const before = byName.get(lower);
+    byName.set(lower, before === undefined ? value : `${before}, ${value}`);
+  }
+  return byName;
+}
+
+/**
+ * `init` without the plugin's proxy headers ({@link isProxyHeader}), and how to read a header
+ * value of the request (null when absent).
+ */
+function withoutProxyHeaders(init: RequestInit | undefined): {
+  request: RequestInit;
+  header?: (name: string) => string | null;
+} {
+  if (init?.headers === undefined) return { request: init ?? {} };
+  // the usual shape, a plain record, is read as is: undici parses it once when it sends it
+  const plain = plainHeaders(init.headers);
+  if (plain !== undefined) return { request: init, header: (name) => plain.get(name) ?? null };
   const headers = new Headers(init.headers);
   const stripped = stripProxyHeaders(headers);
-  return stripped === headers ? init : { ...init, headers: stripped };
+  return {
+    request: stripped === headers ? init : { ...init, headers: stripped },
+    header: (name) => stripped.get(name),
+  };
 }
 
 function sanitizeCredentialedResponse(response: Response, value: string): Response {
@@ -557,12 +612,28 @@ export function createExtensionNet(
       )
     : undefined;
   const partitionKey = pool ? randomBytes(32) : undefined;
+  // A client is keyed by an HMAC of its credential values, never the values. Requests repeat the
+  // same few credentials: remember the last fingerprints (bounded, dropped with the instance).
+  const fingerprints = new Map<string, string>();
   if (pool) {
-    if (deps.signal.aborted) pool.close();
-    else deps.signal.addEventListener("abort", () => pool.close(), { once: true });
+    const close = () => {
+      pool.close();
+      fingerprints.clear();
+    };
+    if (deps.signal.aborted) close();
+    else deps.signal.addEventListener("abort", close, { once: true });
   }
-  const fingerprint = (values: readonly (string | null)[]) =>
-    partitionKey && createHmac("sha256", partitionKey).update(JSON.stringify(values)).digest("hex");
+  const fingerprint = (values: readonly (string | null)[]) => {
+    if (!partitionKey) return undefined;
+    const text = JSON.stringify(values);
+    let found = fingerprints.get(text);
+    if (found === undefined) {
+      found = createHmac("sha256", partitionKey).update(text).digest("hex");
+      if (fingerprints.size >= FINGERPRINT_MEMO) fingerprints.clear();
+      fingerprints.set(text, found);
+    }
+    return found;
+  };
 
   const pending = new Map<AbortController, readonly (string | undefined)[]>();
   const limiter = deps.upgrades ?? new UpgradeLimiter();
@@ -712,7 +783,7 @@ export function createExtensionNet(
    * body and which is detached here when the request fails first (linked-signal.ts). The CLI path,
    * one dispatcher per request, keeps `AbortSignal.any`.
    */
-  async function fetch(
+  function fetch(
     url: string,
     init: RequestInit | undefined,
     opts: KernelFetchOptions | undefined,
@@ -727,24 +798,23 @@ export function createExtensionNet(
     const link = pool
       ? linkSignals([deps.signal, init?.signal, preflight, authoritySignal])
       : undefined;
-    try {
-      return await send(
-        url,
-        init,
-        opts,
-        authorizeWithoutAlias,
-        credential,
-        authoritySignal,
-        orgs,
-        preflight,
-        link,
-        bound,
-        accounting,
-      );
-    } catch (e) {
+    // `send` is async: it never throws synchronously, so a rejection handler covers every failure
+    return send(
+      url,
+      init,
+      opts,
+      authorizeWithoutAlias,
+      credential,
+      authoritySignal,
+      orgs,
+      preflight,
+      link,
+      bound,
+      accounting,
+    ).catch((e: unknown) => {
       link?.dispose();
       throw e;
-    }
+    });
   }
 
   async function send(
@@ -850,7 +920,7 @@ export function createExtensionNet(
             [orgId, tenant, match?.alias, fingerprint],
             authorities,
             orgs,
-            link?.dispose,
+            link,
           )
         : safeFetch(target, requestWithSignal, policy, options);
     };
@@ -999,11 +1069,10 @@ export function createExtensionNet(
       }
     }
     try {
-      const request = withoutProxyHeaders(init);
+      const { request, header } = withoutProxyHeaders(init);
       let headerFingerprint: string | undefined;
-      if (pool && request.headers !== undefined) {
-        const headers = new Headers(request.headers);
-        const auth = [...AUTH_HEADERS].map((name) => headers.get(name));
+      if (pool && header !== undefined) {
+        const auth = [...AUTH_HEADERS].map(header);
         if (auth.some((value) => value !== null)) headerFingerprint = fingerprint(auth);
       }
       return await dispatch(
@@ -1103,7 +1172,7 @@ export function createExtensionNet(
             `Access to ${host} through the private endpoint alias ${match.alias} is refused: ${PRIVATE_ENDPOINT_REFUSAL[denied.reason]}.`,
           );
         }
-        await authorizeWithoutAlias?.();
+        if (authorizeWithoutAlias) await authorizeWithoutAlias();
       }
     } catch (e) {
       if (bound?.keyless !== undefined) throw new Error(bound.route.error);
@@ -1124,12 +1193,7 @@ export function createExtensionNet(
       ...(net.httpsProxy !== undefined && {
         proxy: { url: net.httpsProxy, noProxy: net.noProxy },
       }),
-      extension: orgId
-        ? { privateHint: ORG_PRIVATE_HINT }
-        : {
-            privateHint: noOrgPrivateHint(url, deps.plugin),
-            insecureHint: noOrgPrivateHint(url, deps.plugin),
-          },
+      extension: orgId ? { privateHint: ORG_PRIVATE_HINT } : noOrgHints(url, deps.plugin),
       ...(privateEndpoint !== undefined && { privateEndpoint }),
     };
     return {

@@ -1,6 +1,6 @@
 import { getEventListeners } from "node:events";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import type { AddressInfo } from "node:net";
+import { type AddressInfo, BlockList } from "node:net";
 import { metrics } from "@opentelemetry/api";
 import { MeterProvider, MetricReader } from "@opentelemetry/sdk-metrics";
 import { Agent, buildConnector, fetch as undiciFetch } from "undici";
@@ -8,6 +8,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import { createExtensionNet, createPushEgress, fenceExtensionNet } from "../../src/ctx/net.js";
 import type { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
+import { linkSignals } from "../../src/linked-signal.js";
 import { PinnedClientPool } from "../../src/net/pinned-client-pool.js";
 import { type LookupFn, NetDeniedError, type NetPolicy } from "../../src/net/public-address.js";
 import {
@@ -625,6 +626,47 @@ it.each(["authority", "org fence", "instance retirement"])(
   },
 );
 
+// #1519: every pooled request pays this path, and its fixed costs showed up as lost
+// throughput. A warm, uncontended request keeps the same checks with none of the repeated work.
+it("keeps the warm pooled request path free of repeated per-request work", async () => {
+  const { life, request } = servingPool(8);
+  const RealResponse = globalThis.Response;
+  let responses = 0;
+  globalThis.Response = class extends RealResponse {
+    constructor(...args: ConstructorParameters<typeof Response>) {
+      super(...args);
+      responses++;
+    }
+  };
+  const stats = vi.spyOn(Agent.prototype, "stats", "get");
+  const compose = vi.spyOn(Agent.prototype, "compose");
+  const checks = vi.spyOn(BlockList.prototype, "check");
+  try {
+    expect(await (await request("a", "warm")).text()).toBe("ok");
+    responses = 0;
+    for (const spy of [stats, compose, checks]) spy.mockClear();
+    for (const path of ["one", "two", "three"]) {
+      expect(await (await request("a", path)).text()).toBe("ok");
+    }
+    expect({
+      // one Response per request: the pool tracks the body inside the one safeFetch builds
+      responses,
+      // the wait metric reads the pool's stats only when a dispatch left the pool busy
+      stats: stats.mock.calls.length,
+      // no per-request dispatcher Proxy
+      compose: compose.mock.calls.length,
+      // the address answers of the fixed tables are remembered
+      checks: checks.mock.calls.length,
+    }).toEqual({ responses: 3, stats: 0, compose: 0, checks: 0 });
+  } finally {
+    globalThis.Response = RealResponse;
+    stats.mockRestore();
+    compose.mockRestore();
+    checks.mockRestore();
+    life.abort();
+  }
+});
+
 it("counts the live successor but not a cancelled waiter as a pool start", async () => {
   const reader = new PoolReader();
   const provider = new MeterProvider({ readers: [reader] });
@@ -1030,16 +1072,18 @@ describe("pool requests follow their long-lived signals only while they run", ()
     const authority = new AbortController();
     const caller = new AbortController();
     const epoch = epochOf(f.pool);
-    const released = vi.fn();
+    // The caller's own link for the request: the pool follows its sources on it and disposes it.
+    const shared = linkSignals([caller.signal]);
+    const released = vi.spyOn(shared, "dispose");
     const response = await f.pool.fetchResponse(
       f.url,
-      { signal: caller.signal },
+      { signal: shared.signal },
       f.policy,
       { lookup: async () => f.addresses, dispatcherFor: f.dispatcherFor },
       [],
       [authority.signal],
       ["org-a", undefined],
-      released,
+      shared,
     );
     const reader = response.body?.getReader();
     expect((await reader?.read())?.done).toBe(false);

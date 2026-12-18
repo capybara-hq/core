@@ -3,12 +3,13 @@ import { isIP, type Socket } from "node:net";
 import {
   Agent,
   buildConnector,
-  type Dispatcher,
+  Dispatcher,
   FormData as UndiciFormData,
   fetch as undiciFetch,
 } from "undici";
 import { bypassesProxy, proxyAgent } from "./proxy.js";
 import {
+  checkPublicAddresses,
   hostEntryExempts,
   isLinkLocalAddress,
   isLoopbackHost,
@@ -118,6 +119,29 @@ export function pinnedAgent(
       else if (!connected) signal.addEventListener("abort", stop, { once: true });
     },
   });
+}
+
+type DispatchFn = Dispatcher["dispatch"];
+
+/**
+ * `inner` behind one interceptor, like `inner.compose(interceptor)`, which returns a Proxy whose
+ * every property read goes through a trap: egress wraps a dispatcher per request, so a plain
+ * object keeps that cheap. Only `dispatch` is forwarded (what fetch calls); never close it.
+ */
+export class InterceptedDispatcher extends Dispatcher {
+  private readonly intercepted: DispatchFn;
+
+  constructor(inner: Dispatcher, interceptor: (dispatch: DispatchFn) => DispatchFn) {
+    super();
+    this.intercepted = interceptor(inner.dispatch.bind(inner));
+  }
+
+  override dispatch(
+    options: Dispatcher.DispatchOptions,
+    handler: Dispatcher.DispatchHandler,
+  ): boolean {
+    return this.intercepted(options, handler);
+  }
 }
 
 /** The origin of a configured URL; null when it does not parse (it then trusts nothing). */
@@ -258,6 +282,12 @@ export type SafeFetchOptions = {
   onResponseBytes?: (bytes: number) => void;
   /** Host-only dispatcher owner. The caller releases it after consuming the body. */
   acquireDispatcher?: (route: CheckedFetchRoute) => Dispatcher;
+  /**
+   * Host-only: wraps the response body once every check has passed, so the returned Response is
+   * the only one built around it. Not called for a response without a body, or when a check
+   * refuses the response (its body is then cancelled).
+   */
+  wrapBody?: (body: ReadableStream<Uint8Array>) => ReadableStream<Uint8Array>;
   lookup?: LookupFn;
   maxBytes?: number;
   /** A 3xx response (other than 304): `refuse` (default) rejects with `net.redirect`, `return` returns it. */
@@ -334,12 +364,13 @@ export function describeFetchError(e: unknown): string {
     : text;
 }
 
-export async function safeFetch(
+export function safeFetch(
   url: string,
   init: RequestInit & { signal: AbortSignal },
   policy: NetPolicy,
   opts: SafeFetchOptions = {},
 ): Promise<Response> {
+  if (opts.retry === undefined) return safeFetchOnce(url, init, policy, opts);
   return retryTransient(() => safeFetchOnce(url, init, policy, opts), init.signal, opts.retry);
 }
 
@@ -403,6 +434,19 @@ export async function checkEgress(
   opts: Pick<SafeFetchOptions, "lookup" | "testResolution">,
   signal: AbortSignal,
 ): Promise<CheckedEgress> {
+  return checkEgressNow(url, policy, opts, signal);
+}
+
+/**
+ * {@link checkEgress}, answered at once when no DNS lookup is needed (an IP literal, a mapped or a
+ * proxied host): egress checks every request, and each await costs it event-loop ticks.
+ */
+function checkEgressNow(
+  url: string,
+  policy: NetPolicy,
+  opts: Pick<SafeFetchOptions, "lookup" | "testResolution">,
+  signal: AbortSignal,
+): CheckedEgress | Promise<CheckedEgress> {
   let target: URL;
   try {
     target = new URL(url);
@@ -440,29 +484,42 @@ export async function checkEgress(
     !aliased &&
     !isLoopbackHost(host) &&
     !bypassesProxy(host, proxy.noProxy);
-  // getaddrinfo cannot be cancelled: stop waiting for it when the caller gives up
   signal.throwIfAborted();
+  const checked = (ips: string[]): CheckedEgress => ({
+    target,
+    host,
+    route:
+      proxied && proxy !== undefined
+        ? { ips, proxyUrl: proxy.url }
+        : { ips, ...(testRoute?.port !== undefined && { port: testRoute.port }) },
+    mapped: mapped !== undefined,
+  });
+  if (mapped !== undefined) return checked(mapped);
+  // an IP literal needs no lookup: checked at once, nothing to wait for
+  if (isIP(host) !== 0) return checked(checkPublicAddresses(host, [host], policy, target.origin));
+  // behind the proxy a name is not resolved here: the proxy resolves it
+  if (proxied) return checked([]);
+  return resolveUnlessAborted(host, policy, opts.lookup, target.origin, signal).then(checked);
+}
+
+/** {@link resolvePublic}; getaddrinfo cannot be cancelled: stop waiting for it when the caller gives up. */
+async function resolveUnlessAborted(
+  host: string,
+  policy: NetPolicy,
+  lookup: LookupFn | undefined,
+  origin: string,
+  signal: AbortSignal,
+): Promise<string[]> {
   let onAbort = () => {};
   const aborted = new Promise<never>((_, reject) => {
     onAbort = () => reject(signal.reason);
     signal.addEventListener("abort", onAbort, { once: true });
   });
-  let ips: string[] = [];
   try {
-    // behind the proxy only an IP literal is checked here (no lookup); the proxy resolves names
-    if (mapped !== undefined) {
-      ips = mapped;
-    } else if (!proxied || isIP(host) !== 0) {
-      ips = await Promise.race([resolvePublic(host, policy, opts.lookup, target.origin), aborted]);
-    }
+    return await Promise.race([resolvePublic(host, policy, lookup, origin), aborted]);
   } finally {
     signal.removeEventListener("abort", onAbort);
   }
-  const route: CheckedFetchRoute =
-    proxied && proxy !== undefined
-      ? { ips, proxyUrl: proxy.url }
-      : { ips, ...(testRoute?.port !== undefined && { port: testRoute.port }) };
-  return { target, host, route, mapped: mapped !== undefined };
 }
 
 async function safeFetchOnce(
@@ -471,7 +528,8 @@ async function safeFetchOnce(
   policy: NetPolicy,
   opts: SafeFetchOptions,
 ): Promise<Response> {
-  const { target, host, route, mapped } = await checkEgress(url, policy, opts, init.signal);
+  const egress = checkEgressNow(url, policy, opts, init.signal);
+  const { target, host, route, mapped } = egress instanceof Promise ? await egress : egress;
   const { ips } = route;
   const proxied = route.proxyUrl !== undefined;
   const testPort = route.port;
@@ -501,7 +559,8 @@ async function safeFetchOnce(
     if (onRequestBytes || onResponseBytes) {
       // Observe encoded payloads, excluding HTTP headers and transport framing.
       // The per-request wrapper preserves the pooled dispatcher's existing hooks.
-      dispatcher = agent.compose(
+      dispatcher = new InterceptedDispatcher(
+        agent,
         (dispatch) => (options, handler) =>
           dispatch(options, {
             ...handler,
@@ -553,12 +612,13 @@ async function safeFetchOnce(
     }
   }
   const raw = res.body as ReadableStream<Uint8Array> | null;
-  const body =
+  const capped =
     raw === null || NULL_BODY_STATUS.has(res.status)
       ? null
       : max === undefined
         ? raw
         : capBody(raw, max);
+  const body = capped !== null && opts.wrapBody ? opts.wrapBody(capped) : capped;
   return new Response(body, {
     status: res.status,
     statusText: res.statusText,

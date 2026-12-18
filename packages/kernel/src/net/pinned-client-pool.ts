@@ -1,10 +1,11 @@
 import { createHmac, randomBytes } from "node:crypto";
 import type { Agent, Dispatcher } from "undici";
-import { linkSignals } from "../linked-signal.js";
+import { type LinkedSignal, linkSignals } from "../linked-signal.js";
 import { untilAborted } from "../until-aborted.js";
 import { proxyAgent } from "./proxy.js";
 import { type NetPolicy, normalizeHost } from "./public-address.js";
 import {
+  InterceptedDispatcher,
   pinnedAgent,
   type SafeFetchOptions,
   safeFetch,
@@ -23,7 +24,7 @@ type ObserveWait = (queued: boolean, seconds: number) => void;
 // Inspect the queue synchronously after dispatch. Once queued, the time until the request
 // starts can include connection setup, but never upstream response or body time.
 function measuredDispatcher(agent: Agent, observe: ObserveWait): Dispatcher {
-  return agent.compose((dispatch) => (opts, handler) => {
+  return new InterceptedDispatcher(agent, (dispatch) => (opts, handler) => {
     const start = performance.now();
     let queued = false;
     let recorded = false;
@@ -39,13 +40,14 @@ function measuredDispatcher(agent: Agent, observe: ObserveWait): Dispatcher {
         if (first && !controller.aborted) observe(queued, wait);
       },
     });
-    if (!recorded) {
+    // A queued request always leaves the dispatcher busy: an accepted one started or is connecting.
+    // Building the stats walks every client, so only a busy dispatcher pays for it.
+    if (!recorded && !accepted) {
       const stats = agent.stats[String(opts.origin)];
       // A single Client also counts a connecting request and a deferred H2 body as pending.
       // Require backpressure and an earlier request before counting a wait there.
       if (stats)
-        queued =
-          "queued" in stats ? stats.queued > 0 : !accepted && stats.pending > 0 && stats.size > 1;
+        queued = "queued" in stats ? stats.queued > 0 : stats.pending > 0 && stats.size > 1;
     }
     return accepted;
   });
@@ -168,7 +170,7 @@ export class PinnedClientPool {
     url: string,
     init: RequestInit & { signal: AbortSignal },
     policy: NetPolicy,
-    options: Omit<SafeFetchOptions, "acquireDispatcher" | "retry">,
+    options: Omit<SafeFetchOptions, "acquireDispatcher" | "retry" | "wrapBody">,
     consume: (response: Response) => Promise<T>,
   ): Promise<T> {
     // The epoch outlives the request: a linked signal, detached when the request ends.
@@ -190,34 +192,44 @@ export class PinnedClientPool {
 
   /**
    * Each request checks the route before leasing a dispatcher for the life of its body.
-   * `released` runs once when the request lets go of the dispatcher (its body finished, was
-   * cancelled or abandoned, or the request failed): callers detach their own linked signals there.
+   * `shared` is the caller's own linked signal for this request (`init.signal` is its signal): the
+   * pool follows the epoch and the authorities on it instead of linking another, and disposes it
+   * once the request lets go of the dispatcher (its body finished, was cancelled or abandoned, or
+   * the request failed).
    */
   async fetchResponse(
     url: string,
     init: RequestInit & { signal: AbortSignal },
     policy: NetPolicy,
-    options: Omit<SafeFetchOptions, "acquireDispatcher" | "retry">,
+    options: Omit<SafeFetchOptions, "acquireDispatcher" | "retry" | "wrapBody">,
     partition: readonly (string | undefined)[] = [],
     authorities: readonly AbortSignal[] = [],
     orgs: readonly [string | undefined, string | undefined] = [undefined, undefined],
-    released?: () => void,
+    shared?: LinkedSignal,
   ): Promise<Response> {
     // The epoch, the authorities and the client outlive the request: one linked signal for the
     // request and its body, detached by `release` (linked-signal.ts).
-    const link = linkSignals([this.epoch.signal, init.signal, ...authorities]);
+    let link: LinkedSignal;
+    if (shared === undefined) {
+      link = linkSignals([this.epoch.signal, init.signal, ...authorities]);
+    } else {
+      link = shared;
+      if (init.signal !== shared.signal) link.follow(init.signal);
+      link.follow(this.epoch.signal);
+      for (const authority of authorities) link.follow(authority);
+    }
     const { signal } = link;
     const org = orgs[1] ?? orgs[0];
     const tenant = org === undefined ? "platform" : `org:${org}`;
     const key = JSON.stringify([tenant, ...partition, checkedOrigin(url)]);
     const before = this.entries.get(key);
     let checkout: Entry | undefined;
+    let tracked = false;
     let detached = false;
     const release = () => {
       if (!detached) {
         detached = true;
         link.dispose();
-        released?.();
       }
       const entry = checkout;
       checkout = undefined;
@@ -303,15 +315,19 @@ export class PinnedClientPool {
           checkout = entry;
           return entry.dispatcher;
         },
+        // The checkout lasts as long as the body: the one Response safeFetch builds reads it here.
+        wrapBody: (body) => {
+          tracked = true;
+          return trackBody(body, signal, release, this.bodyProgressMs);
+        },
       });
       // The body also ends when its client is destroyed.
       if (checkout) link.follow(checkout.stop.signal);
-      if (!response.body) {
+      if (!tracked) {
         signal.throwIfAborted();
         release();
-        return response;
       }
-      return trackBody(response, signal, release, this.bodyProgressMs);
+      return response;
     } catch (error) {
       // A failed address check retires the old route, unless a newer check replaced it or
       // only this caller was aborted.
@@ -388,21 +404,34 @@ class BodyCheckout {
 }
 
 function trackBody(
-  response: Response,
+  source: ReadableStream<Uint8Array>,
   signal: AbortSignal,
   release: () => void,
   progressMs: number,
-): Response {
-  const reader = response.body?.getReader();
-  if (!reader) return response;
+): ReadableStream<Uint8Array> {
+  const reader = source.getReader();
   const checkout = new BodyCheckout(reader, signal, release, progressMs);
   const body = new ReadableStream<Uint8Array>(
     {
-      async pull(controller) {
+      // A plain promise chain: an async pull costs extra ticks on every chunk.
+      pull(controller) {
+        const failed = (error: unknown) => {
+          controller.error(error);
+          checkout.finish();
+        };
         try {
           checkout.assertReadable();
-          const { done, value } = await reader.read();
-          checkout.assertReadable();
+        } catch (error) {
+          failed(error);
+          return;
+        }
+        return reader.read().then(({ done, value }) => {
+          try {
+            checkout.assertReadable();
+          } catch (error) {
+            failed(error);
+            return;
+          }
           if (done) {
             controller.close();
             checkout.finish();
@@ -410,10 +439,7 @@ function trackBody(
             checkout.recordProgress(value.byteLength);
             controller.enqueue(value);
           }
-        } catch (error) {
-          controller.error(error);
-          checkout.finish();
-        }
+        }, failed);
       },
       cancel: (reason) => checkout.cancel(reason),
     },
@@ -422,9 +448,5 @@ function trackBody(
   // Track the body so a reader or a response wrapped by a credential sanitizer keeps its checkout.
   // The held cleanup only references the original reader and never the wrapper stream.
   checkout.watch(body);
-  return new Response(body, {
-    status: response.status,
-    statusText: response.statusText,
-    headers: response.headers,
-  });
+  return body;
 }
