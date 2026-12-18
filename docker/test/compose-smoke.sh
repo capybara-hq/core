@@ -391,7 +391,13 @@ relay_kept plugin_object_store_s3 dc || fail "the relay cannot read object-store
 echo "    split roles, RLS enforced: every login ready, serving as capybara_runtime, postgres database closed"
 init_log_has "web setup page" || fail "init did not print the web setup hint"
 init_log_has "object-store-s3 $(pin object-store-s3): installed" || fail "init did not bootstrap object-store-s3"
-init_log_has "Bootstrap done" || fail "init did not finish bootstrap with the migration URL unset"
+# The CLI has no object store (it runs only isolated): init installs the required pins with the
+# migration URL unset and leaves the builtin entries, whose files need storage, to the kernel
+init_log_has "the required ones are, so the deployment can serve" \
+  || fail "init did not install the required pins with the migration URL unset"
+roles_log="$(dc logs --no-color api worker gateway)"
+grep -qF '"msg":"bootstrap completed"' <<<"$roles_log" \
+  || fail "no serving replica completed the bootstrap step"
 [ "$(psql_q "SELECT tableowner FROM pg_tables WHERE schemaname = 'capybara' AND tablename = 'orgs'")" = "capybara_owner" ] \
   || fail "init did not migrate as the schema owner"
 # "Ran once" is the DB count (bootstrap_once), not the log: init's log accumulates across restarts
@@ -758,10 +764,11 @@ if dc14 ps --status running --services | grep -qx api; then fail "api is running
 echo "    db-roles: PostgreSQL 16 or newer is needed; init and api not started"
 dc14 down -v --remove-orphans >/dev/null 2>&1
 
-echo "==> a fresh isolation host: init reviews and preseeds the isolation profile, then bootstraps"
-# init carries the isolation config like the serving roles, so it computes the isolation
-# profile's batch hash, applies the release's preseed, readies the granted logins and imports the
-# builtin skills-core into the object store before api starts (no supervisor needed for that)
+echo "==> a fresh isolation host without an Engine: init reviews and preseeds the isolation profile; api fails closed"
+# init carries the isolation config like the serving roles, so it computes the isolation profile's
+# batch hash, applies the release's preseed and readies the granted logins (no supervisor needed).
+# Object storage runs only isolated: the CLI has none, so the builtin skills-core is left to the
+# kernel, and api, which has no working Engine here, refuses to start without its required store.
 mkdir -p "$TMP/iso-pg"
 {
   grep -v '^CAPYBARA_WEB_PORT=' "$ENV_FILE"
@@ -773,14 +780,18 @@ mkdir -p "$TMP/iso-pg"
 ISOLATION_HASH="$(node -p 'require(process.argv[1]).reviews.available' "$ROOT/docker/bootstrap-preseed.json")"
 dc_iso up -d api
 iso_q() { dc_iso exec -T postgres psql -U capybara -d capybara -tAc "$1" | tr -d '[:space:]'; }
-ok=""
+refused=""
 for _ in $(seq 1 240); do
-  id="$(dc_iso ps -q api)"
-  [ -n "$id" ] && [ "$(docker inspect -f '{{.State.Health.Status}}' "$id")" = "healthy" ] && ok=1 && break
+  iso_api_log="$(dc_iso logs --no-color api 2>/dev/null || true)"
+  grep -qF "Required object storage object-store-s3" <<<"$iso_api_log" && refused=1 && break
   sleep 1
 done
 [ "$(docker inspect -f '{{.State.ExitCode}}' "$(dc_iso ps -a -q init)")" = "0" ] || fail "the isolation host's init failed"
-[ -n "$ok" ] || fail "api did not become healthy on the isolation host"
+[ -n "$refused" ] || fail "api on the isolation host without an Engine did not refuse to start without its object store"
+id="$(dc_iso ps -q api)"
+if [ -n "$id" ] && [ "$(docker inspect -f '{{.State.Health.Status}}' "$id" 2>/dev/null)" = "healthy" ]; then
+  fail "api became healthy on the isolation host without an Engine"
+fi
 iso_init_log="$(dc_iso logs --no-color init)"
 grep -qF "the bootstrap batch $ISOLATION_HASH (operator config)" <<<"$iso_init_log" \
   || fail "the isolation host's init did not apply the isolation profile's preseed ($ISOLATION_HASH)"
@@ -788,13 +799,10 @@ grep -qF "Every active extension login is ready" <<<"$iso_init_log" \
   || fail "the isolation host's init did not ready every extension login"
 [ "$(iso_q "SELECT count(*) FROM capybara.extension_db_logins WHERE desired = 'active' AND state <> 'ready'")" = "0" ] \
   || fail "the isolation host has extension logins not ready"
-[ "$(iso_q "SELECT count(*) FROM capybara.catalog_items WHERE name = 'skills-core' AND builtin AND deleted_at IS NULL")" = "1" ] \
-  || fail "the isolation host's init did not import skills-core (object storage)"
-iso_api_log="$(dc_iso logs --no-color api)"
 if grep -qF "missing required approval" <<<"$iso_api_log"; then
   fail "the isolation host's start logged a missing required approval"
 fi
-echo "    isolation host: init applied $ISOLATION_HASH, every login ready, skills-core imported, api serves"
+echo "    isolation host: init applied $ISOLATION_HASH, every login ready; api refuses to start without its isolated store"
 dc_iso down -v --remove-orphans >/dev/null 2>&1 || true
 
 echo "PASS: compose smoke"
