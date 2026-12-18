@@ -11,7 +11,6 @@ import {
   rename,
   rm,
   rmdir,
-  writeFile,
 } from "node:fs/promises";
 import { request } from "node:http";
 import { createServer, type Socket } from "node:net";
@@ -19,6 +18,7 @@ import { basename, isAbsolute, join } from "node:path";
 import { type Duplex, PassThrough, type Readable, type Writable } from "node:stream";
 import { HOST_PROVIDED_PACKAGES } from "@capybara-hq/plugin-sdk";
 import { packPackageTgz } from "../../packages/tgz.js";
+import { writeFileExact } from "../exact-mode.js";
 import {
   type LaunchPriority,
   type NodeBudgetView,
@@ -444,7 +444,7 @@ async function verifiedPath(path: string, kind: "directory" | "socket"): Promise
 }
 
 /** Stage only ordinary package files. Host dependencies resolve from the runtime image. */
-async function stagePackage(root: string, destination: string) {
+export async function stagePackage(root: string, destination: string) {
   const trustedLinks = new Set(HOST_PROVIDED_PACKAGES.map((name) => join("node_modules", name)));
   const directories = [""];
   const files = new Map<string, Uint8Array>();
@@ -469,7 +469,7 @@ async function stagePackage(root: string, destination: string) {
     }
     const archive = await packPackageTgz(files);
     if (archive.byteLength > MAX_STAGED_ARCHIVE) throw new Error("package too large");
-    await writeFile(destination, archive, { flag: "wx", mode: 0o640 });
+    await writeFileExact(destination, archive, 0o640);
     return createHash("sha256").update(archive).digest("hex");
   } catch {
     throw new ExtensionSandboxError(

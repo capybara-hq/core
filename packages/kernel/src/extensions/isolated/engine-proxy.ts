@@ -1,9 +1,9 @@
 import { createHash } from "node:crypto";
-import { writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, request, type ServerResponse } from "node:http";
 import { isAbsolute, join } from "node:path";
 import type { Duplex } from "node:stream";
 import { isDeepStrictEqual } from "node:util";
+import { writeFileExact } from "../exact-mode.js";
 import {
   type GuardCapacity,
   guardCapacity,
@@ -204,13 +204,10 @@ async function launch(
     capacity,
   );
   // the class, for the reservation after a guard restart while no container exists yet
-  await writeFile(
+  await writeFileExact(
     join(options.stateDirectory, "binds", owner, name, VAULT_CLASS_FILE),
     body.class,
-    {
-      flag: "wx",
-      mode: 0o444,
-    },
+    0o444,
   ).catch(() => refuse());
   await prepared.verify();
   if (gone.aborted) throw new Abandoned();

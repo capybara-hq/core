@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
-import { chmod, lstat, mkdir, mkdtemp, open, realpath, rename } from "node:fs/promises";
+import { chmod, lstat, mkdtemp, open, realpath, rename } from "node:fs/promises";
 import { join } from "node:path";
+import { mkdirExact } from "../exact-mode.js";
 import { extractExtensionPackage } from "../package.js";
 import { rpcStageName } from "./engine-policy.js";
 
@@ -61,10 +62,10 @@ export async function stageBinds(
     await archive.close();
   }
   const ownerDir = join(binds, owner);
-  await mkdir(ownerDir, { recursive: true, mode: 0o755 });
+  await mkdirExact(ownerDir, 0o755, { recursive: true });
   await protectedBind(ownerDir, "directory");
   const directory = join(ownerDir, name);
-  await mkdir(directory, { mode: 0o755 });
+  await mkdirExact(directory, 0o755);
   onVaultCreated();
   const stagedRpc = join(staging, rpcStageName(owner, name));
   const rpcSocket = join(directory, "rpc.sock");
@@ -94,7 +95,7 @@ export async function stageBinds(
   if (postgresPort) {
     const stage = join(staging, `.pg-${name.slice(-36)}.${postgresPort}`);
     lane = join(directory, `.pg-${name.slice(-36)}`);
-    await mkdir(lane, { mode: 0o755 });
+    await mkdirExact(lane, 0o755);
     socket = join(lane, `.s.PGSQL.${postgresPort}`);
     await protectedBind(stage, "socket");
     // Only the vault directory owns the socket name. The inode keeps the listener's identity.
