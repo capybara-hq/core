@@ -532,7 +532,8 @@ export function replicaOps(app: KernelApp, binding?: RequiredStoreBinding) {
           }
           // through the kernel's own routes, as the owner (a local account with the test password)
           const req = await login({ http: kernelAppHttp(app) }, owner);
-          const orgId = await createOrg(req, "Isolated replica");
+          // the slug comes from the name and is unique across the deployment
+          const orgId = await createOrg(req, `Isolated replica ${randomUUID().slice(0, 8)}`);
           for (const plugin of plugins) await enableOrgExtension(req, orgId, plugin);
           return orgId;
         }
