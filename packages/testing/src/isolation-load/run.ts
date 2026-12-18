@@ -86,8 +86,12 @@ export function judgeWindow(
   window: {
     cold: number;
     minimum: number;
-    /** Isolated warm member samples in the window, and the floor for its warm p99. */
+    /**
+     * Isolated and control warm member samples in the window, and the floor for its warm p99: an
+     * added p99 (isolated minus control) needs it in both arms (#2217 review L1).
+     */
     warm?: number;
+    controlWarm?: number;
     warmMinimum?: number;
     laneStarts: number | undefined;
     laneObservations: number | undefined;
@@ -103,19 +107,22 @@ export function judgeWindow(
         note: `${window.laneStarts} starts, ${window.laneObservations} latency observations`,
       };
     }
-    if (
-      budget.id === "warm-p99" &&
-      window.warm !== undefined &&
-      window.warmMinimum !== undefined &&
-      window.warm < window.warmMinimum
-    ) {
-      return {
-        ...budget,
-        value: null,
-        status: "MISS" as const,
-        nullPolicy: "warm-sample-floor" as const,
-        note: `no data: ${window.warm} warm samples, fewer than ${window.warmMinimum}`,
-      };
+    if (budget.id === "warm-p99" && window.warm !== undefined) {
+      // every warm p99 row states its sample counts (#2217 review L2)
+      const counts = `isolated N=${window.warm}, control N=${window.controlWarm ?? "n/a"}`;
+      const short = [
+        window.warm,
+        ...(window.controlWarm === undefined ? [] : [window.controlWarm]),
+      ].some((count) => window.warmMinimum !== undefined && count < window.warmMinimum);
+      if (short)
+        return {
+          ...budget,
+          value: null,
+          status: "MISS" as const,
+          nullPolicy: "warm-sample-floor" as const,
+          note: `no data: ${counts}, fewer than ${window.warmMinimum} warm samples`,
+        };
+      return { ...budget, note: budget.note ? `${budget.note}; ${counts}` : counts };
     }
     if (budget.id === "cold-p99" && window.cold < window.minimum) {
       return {
@@ -772,6 +779,7 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
         cold: isolatedWindow?.workloads.connector.cold.count ?? 0,
         minimum: options.step?.minColdSamples ?? COLD_P99_MIN_SAMPLES,
         warm: isolatedWindow?.workloads.connector.warm.count ?? 0,
+        controlWarm: controlWindow?.workloads.connector.warm.count ?? 0,
         warmMinimum: options.step?.minWarmSamples ?? WARM_P99_MIN_SAMPLES,
         laneStarts: isolatedWindow?.host?.laneStarts.total,
         laneObservations: isolatedWindow?.host?.laneStarts.seconds.count,

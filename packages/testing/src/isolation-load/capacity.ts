@@ -348,13 +348,23 @@ export async function runCapacity(options: CapacityOptions): Promise<CapacityRep
   const minColdSamples = options.minColdSamples ?? COLD_P99_MIN_SAMPLES;
   const minWarmSamples = options.minWarmSamples ?? WARM_P99_MIN_SAMPLES;
   const burstSize = profile.load.cold.burstSize;
-  const stepColdBursts = (windows: { steadyMs: number; burstMs: number }) =>
+  const coldFloorBursts = (windows: { steadyMs: number; burstMs: number }) =>
     Math.max(
       profile.load.cold.bursts,
       Math.ceil(
         (Math.ceil(minColdSamples / burstSize) * (windows.steadyMs + windows.burstMs) * 1.1) /
           Math.min(windows.steadyMs, windows.burstMs),
       ),
+    );
+  // A lengthened step keeps the ramp windows' cold probe rate (#2217 review M1): longer windows
+  // change the sample count, never the load the budgets are judged under.
+  const rampColdBursts = coldFloorBursts(ramp);
+  const stepColdBursts = (windows: { steadyMs: number; burstMs: number }) =>
+    Math.max(
+      Math.ceil(
+        (rampColdBursts * (windows.steadyMs + windows.burstMs)) / (ramp.steadyMs + ramp.burstMs),
+      ),
+      coldFloorBursts(windows),
     );
   const stepProfile = (
     members: number,

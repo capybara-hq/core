@@ -820,6 +820,10 @@ member samples. Below that the budget is no data, judged a miss, as the cold p99
   burst window from 1 to about 6.1 min. A step then takes about 35 min instead of 13 for both arms.
   Larger steps offer more calls and need less. A ramp starting far below 500 members pays more:
   about 46 min steady at 100 members. Fairness phases judge p95 and are unchanged.
+- **Same load, more samples.** A lengthened step keeps the ramp windows' cold probe rate: its cold
+  bursts grow with its length, and never fall below what its shorter window needs for 100 cold
+  samples. The floor holds in both arms, since the budget is an added p99, and every warm p99 row
+  states both arms' sample counts.
 
 The workload mixes are the §1 ratios (the reference mix) plus three skewed mixes: model-stream
 heavy (×3 streams), channel heavy (×3 inbound and sends) and connector heavy (×3 tool invocations

@@ -458,7 +458,7 @@ describe("cold p99 sample floor (2.7a review L3)", () => {
     status: "PASS",
   } as const;
 
-  it("judges a warm p99 under 1000 isolated warm samples as no data, a miss (#1519)", () => {
+  it("judges a warm p99 under 1000 warm samples in either arm as no data, a miss (#1519)", () => {
     const warm = {
       id: "warm-p99",
       label: "Added warm p99",
@@ -467,25 +467,34 @@ describe("cold p99 sample floor (2.7a review L3)", () => {
       unit: "ms" as const,
       status: "MISS" as const,
     };
-    const window = (count: number) => ({
+    const window = (isolated: number, control: number) => ({
       cold: 100,
       minimum: 100,
-      warm: count,
+      warm: isolated,
+      controlWarm: control,
       warmMinimum: 1000,
       laneStarts: 0,
       laneObservations: 0,
     });
     // The formal 4.3a burst window had 170: its p99 was its second largest sample.
-    expect(judgeWindow([warm], window(170))).toEqual([
+    expect(judgeWindow([warm], window(170, 173))).toEqual([
       {
         ...warm,
         value: null,
         status: "MISS",
         nullPolicy: "warm-sample-floor",
-        note: "no data: 170 warm samples, fewer than 1000",
+        note: "no data: isolated N=170, control N=173, fewer than 1000 warm samples",
       },
     ]);
-    expect(judgeWindow([warm], window(1000))).toEqual([warm]);
+    // An added p99 needs the floor in the control arm too (#2217 review L1).
+    expect(judgeWindow([warm], window(1200, 900))[0]).toMatchObject({
+      value: null,
+      nullPolicy: "warm-sample-floor",
+    });
+    // A judged row states both counts as well (#2217 review L2).
+    expect(judgeWindow([warm], window(1000, 1010))).toEqual([
+      { ...warm, note: "isolated N=1000, control N=1010" },
+    ]);
   });
 
   it("lengthens a step's windows to reach the warm p99 sample floor, never shortens them (#1519)", () => {
@@ -673,6 +682,37 @@ describe("capacity orchestration", () => {
       expect(result.mixes[0]?.steps).toHaveLength(1);
       expect(result.mixes[0]?.fairness).toBeUndefined();
       expect(result.mixes[0]?.sustainable).toBeUndefined();
+    } finally {
+      await rm(outDir, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps the ramp windows' cold probe rate on a lengthened step (#2217 review M1)", async () => {
+    const outDir = await mkdtemp(join(tmpdir(), "capacity-cold-"));
+    try {
+      const run = async (minWarmSamples: number) => {
+        const calls: RunOptions[] = [];
+        await runCapacity({
+          profile: capacityProfile,
+          outDir,
+          mixes: ["reference"],
+          ramp: { startMembers: 500, growth: 2, maxSteps: 1, bisect: false },
+          skipFairness: true,
+          minWarmSamples,
+          runner: fakeRunner(500, calls),
+        });
+        const step = calls[0];
+        if (!step) throw new Error("Expected a step");
+        return { bursts: step.profile.load.cold.bursts, seconds: step.profile.durationMs / 1000 };
+      };
+      const ramp = await run(1);
+      const lengthened = await run(1000);
+      // About 2.5x longer at 500 members; the cold probes per second stay the same (rounded up).
+      expect(lengthened.seconds).toBeGreaterThan(2 * ramp.seconds);
+      expect(lengthened.bursts / lengthened.seconds).toBeGreaterThanOrEqual(
+        ramp.bursts / ramp.seconds,
+      );
+      expect(lengthened.bursts / lengthened.seconds).toBeLessThan((ramp.bursts + 1) / ramp.seconds);
     } finally {
       await rm(outDir, { recursive: true, force: true });
     }
