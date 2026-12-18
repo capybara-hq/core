@@ -1,11 +1,13 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import {
   chmodSync,
   closeSync,
+  constants,
   existsSync,
   fstatSync,
   fsyncSync,
   linkSync,
+  lstatSync,
   mkdirSync,
   openSync,
   readFileSync,
@@ -176,18 +178,81 @@ export function writeCredential(dir: string, cred: Credential): void {
   writePrivate(credentialPath(dir), `${JSON.stringify(cred, null, 2)}\n`);
 }
 
-/** The stored credential; undefined when absent. Throws on a file other users can read, or on bad content. */
-export function readCredential(dir: string): Credential | undefined {
+/** The bytes of a regular file read without following a symlink, with the identity they came from. */
+interface NoFollowRead {
+  bytes: Buffer;
+  dev: number;
+  ino: number;
+  mode: number;
+}
+
+/** Reads `file` with `O_NOFOLLOW`; the stat comes from the same descriptor as the bytes. */
+function readNoFollow(file: string): NoFollowRead {
+  const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW);
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile()) throw Object.assign(new Error(`${file} is not a file`), { code: "ENOTFILE" });
+    return { bytes: readFileSync(fd), dev: st.dev, ino: st.ino, mode: st.mode };
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** Why the credential file cannot be selected: none there, a symlink, or anything else. */
+export type CredentialRefusal = "unreadable" | "symlink" | "absent";
+
+type LoadedCredential =
+  | { cred: Credential; file: string; read: NoFollowRead }
+  | { refused: CredentialRefusal; reason: string };
+
+/** The one credential reader: never follows a symlink, never mistakes a broken file for absence. */
+function loadCredential(dir: string): LoadedCredential {
   const file = credentialPath(dir);
-  if (!existsSync(file)) return undefined;
-  if ((statSync(file).mode & 0o077) !== 0) {
+  let kind: ReturnType<typeof lstatSync>;
+  try {
+    kind = lstatSync(file);
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT")
+      return { refused: "absent", reason: `${file} is missing` };
+    return {
+      refused: "unreadable",
+      reason: `${file} cannot be examined (${(e as Error).message}); fix its permissions or remove it`,
+    };
+  }
+  if (kind.isSymbolicLink()) {
+    return {
+      refused: "symlink",
+      reason: `${file} is a symbolic link; refusing to use it. Remove it by hand, then log in again`,
+    };
+  }
+  if (!kind.isFile())
+    return { refused: "unreadable", reason: `${file} is not a file; remove it by hand` };
+  let read: NoFollowRead;
+  try {
+    read = readNoFollow(file);
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code;
+    if (code === "ELOOP")
+      return { refused: "symlink", reason: `${file} is a symbolic link; refusing to use it` };
+    if (code === "ENOENT") return { refused: "absent", reason: `${file} is missing` };
+    return { refused: "unreadable", reason: `${file} cannot be read (${(e as Error).message})` };
+  }
+  try {
+    return { cred: parseCredential(file, read), file, read };
+  } catch (e) {
+    return { refused: "unreadable", reason: (e as Error).message };
+  }
+}
+
+function parseCredential(file: string, read: NoFollowRead): Credential {
+  if ((read.mode & 0o077) !== 0) {
     throw new Error(
       `${file} is readable by other users; refusing to use it. Run chmod 600 ${file}, or log in again`,
     );
   }
   let raw: Partial<Credential>;
   try {
-    raw = JSON.parse(readFileSync(file, "utf8")) as Partial<Credential>;
+    raw = JSON.parse(read.bytes.toString("utf8")) as Partial<Credential>;
   } catch (e) {
     throw new Error(`${file} is not valid JSON (${(e as Error).message})`);
   }
@@ -212,6 +277,67 @@ export function readCredential(dir: string): Credential | undefined {
     throw new Error(`${file} is invalid: maxFrameBytes must be a positive integer`);
   }
   return { ...(raw as Credential), reconnectGraceSeconds: grace, maxFrameBytes };
+}
+
+/**
+ * The connection's one credential, selected the same way by every reader: a regular file read
+ * without following links. A symlink (dangling or not) or a file that cannot be read or parsed is
+ * refused, never treated as absent.
+ */
+export function selectCredential(
+  dir: string,
+): { cred: Credential; file: string } | { refused: CredentialRefusal } {
+  const loaded = loadCredential(dir);
+  return "refused" in loaded
+    ? { refused: loaded.refused }
+    : { cred: loaded.cred, file: loaded.file };
+}
+
+/** The selected credential's identity: which file, which bytes, which deployment. No secret. */
+export interface CredentialPin {
+  deviceId: string;
+  deployment: string;
+  orgId: string;
+  dev: number;
+  ino: number;
+  sha256: string;
+}
+
+/** Pins the selected credential; refused with the reason when none can be selected. */
+export function pinCredential(dir: string): CredentialPin | { refused: string } {
+  const loaded = loadCredential(dir);
+  if ("refused" in loaded) return { refused: loaded.reason };
+  return {
+    deviceId: loaded.cred.deviceId,
+    deployment: loaded.cred.url,
+    orgId: loaded.cred.orgId,
+    dev: loaded.read.dev,
+    ino: loaded.read.ino,
+    sha256: createHash("sha256").update(loaded.read.bytes).digest("hex"),
+  };
+}
+
+/** Whether two pins name the same file holding the same bytes for the same connection. */
+export function samePin(a: CredentialPin, b: CredentialPin): boolean {
+  return (
+    a.deviceId === b.deviceId &&
+    a.deployment === b.deployment &&
+    a.orgId === b.orgId &&
+    a.dev === b.dev &&
+    a.ino === b.ino &&
+    a.sha256 === b.sha256
+  );
+}
+
+/**
+ * The stored credential ({@link selectCredential}); undefined when absent. Throws why it cannot be
+ * used otherwise (a symlink, a file other users can read, bad content).
+ */
+export function readCredential(dir: string): Credential | undefined {
+  const loaded = loadCredential(dir);
+  if ("cred" in loaded) return loaded.cred;
+  if (loaded.refused === "absent") return undefined;
+  throw new Error(loaded.reason);
 }
 
 /** A lock file older than this is left over by a crashed process and is taken over. */

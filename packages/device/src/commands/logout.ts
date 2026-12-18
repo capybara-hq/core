@@ -1,10 +1,17 @@
-import { lstatSync, rmSync } from "node:fs";
+import { rmSync } from "node:fs";
 import { type FetchFn, logoutAtDeployment } from "../api.js";
 import { DEVICE_ID_PATTERN } from "../connections.js";
 import { isAlive, type ProcessLookup, readRunningPid } from "../pid.js";
 import { needsUninstall } from "../service/installed.js";
 import type { RunSystem } from "../service/manager.js";
-import { credentialPath, readCredential } from "../state.js";
+import {
+  type Credential,
+  type CredentialPin,
+  credentialPath,
+  pinCredential,
+  samePin,
+  selectCredential,
+} from "../state.js";
 import { serviceCommand } from "./service.js";
 
 export interface LogoutDeps {
@@ -42,6 +49,13 @@ export async function logout(
   const err = deps.err ?? out;
   const kill = deps.kill ?? process.kill;
   const sleep = deps.sleep ?? ((ms) => new Promise<void>((r) => setTimeout(r, ms)));
+  // Pin the one credential first: an unreadable or symlinked one is kept, never removed.
+  const pin = pinCredential(stateDir);
+  const first = selectCredential(stateDir);
+  if ("refused" in pin && "refused" in first && first.refused !== "absent") {
+    err(`${pin.refused}. The credential of ${deviceId} was kept.`);
+    return 1;
+  }
   let uninstall: boolean;
   try {
     uninstall =
@@ -96,23 +110,22 @@ export async function logout(
     }
   }
   const file = credentialPath(stateDir);
-  let kind: ReturnType<typeof lstatSync>;
-  try {
-    // lstat: a symlink (dangling or not) is removed itself, never followed
-    kind = lstatSync(file);
-  } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === "ENOENT") {
-      out("Not logged in.");
-      return 0;
-    }
-    err(`${file} cannot be examined (${(e as Error).message}); fix its permissions or remove it`);
+  if ("refused" in pin) {
+    out("Not logged in.");
+    return 0;
+  }
+  const selected = selectCredential(stateDir);
+  const now = pinCredential(stateDir);
+  if (!("cred" in selected) || "refused" in now || !samePin(pin, now)) {
+    err(`${file} changed during logout; it was kept. Run logout again.`);
     return 1;
   }
-  if (!kind.isFile() && !kind.isSymbolicLink()) {
-    err(`${file} is not a file; remove it by hand, then run logout again`);
+  await giveUp(selected.cred, deps.fetch ?? fetch, out);
+  const last = pinCredential(stateDir);
+  if ("refused" in last || !samePin(pin as CredentialPin, last)) {
+    err(`${file} changed during logout; it was kept. Run logout again.`);
     return 1;
   }
-  await giveUp(stateDir, deps.fetch ?? fetch, out);
   try {
     rmSync(file);
   } catch (e) {
@@ -123,16 +136,8 @@ export async function logout(
   return 0;
 }
 
-/** Gives the stored credential up at its deployment; a failure is said, never fatal. */
-async function giveUp(stateDir: string, fetchFn: FetchFn, out: (line: string) => void) {
-  let cred: ReturnType<typeof readCredential>;
-  try {
-    cred = readCredential(stateDir);
-  } catch {
-    // unreadable: nothing to give up there; the file is removed below
-    return;
-  }
-  if (cred === undefined) return;
+/** Gives the pinned credential up at its deployment; a failure is said, never fatal. */
+async function giveUp(cred: Credential, fetchFn: FetchFn, out: (line: string) => void) {
   try {
     await logoutAtDeployment(fetchFn, cred.url.replace(/\/+$/, ""), cred.credential);
   } catch (e) {
