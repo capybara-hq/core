@@ -1,0 +1,14 @@
+{
+  "zero": {
+    "note": "The P4.1 transport comparison: every frame written at once, no network latency.",
+    "ark": { "ttftMs": 0, "intervalMs": 0 },
+    "bailian": { "ttftMs": 0, "intervalMs": 0 },
+    "deepseek": { "ttftMs": 0, "intervalMs": 0 }
+  },
+  "realistic": {
+    "note": "Time to first token and the gap between streamed frames. Each value is the fastest public median found for the provider's model family, so the measured overhead share is an upper bound for that provider. Sources and reasoning: README.md, Profiles.",
+    "ark": { "ttftMs": 860, "intervalMs": 7 },
+    "bailian": { "ttftMs": 1860, "intervalMs": 4 },
+    "deepseek": { "ttftMs": 860, "intervalMs": 7 }
+  }
+}
