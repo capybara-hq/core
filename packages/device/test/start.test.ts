@@ -29,6 +29,7 @@ import { acquireMutation } from "../src/logout-ownership.js";
 import {
   type OperationRecord,
   operationsPath,
+  type RunRecord,
   readOperations,
   updateOperations,
 } from "../src/operations.js";
@@ -727,7 +728,7 @@ describe("runs: reconciliation before dispatch", () => {
 
   it("start reconciles a crashed run before ready", async () => {
     writeCredential(dir, cred);
-    seed({ run: crashedRun as OperationRecord["run"] });
+    seed({ run: crashedRun as RunRecord });
     const s = serve();
     expect(await s.p).toBe(0);
     expect(s.seen.map((x) => x.phase)).toEqual(["recover", "ready"]);
@@ -777,7 +778,7 @@ describe("runs: reconciliation before dispatch", () => {
 
   it("recovery failure dispatches nothing", async () => {
     writeCredential(dir, cred);
-    seed({ run: crashedRun as OperationRecord["run"] });
+    seed({ run: crashedRun as RunRecord });
     const s = serve({
       createStaged: () =>
         ({
@@ -816,7 +817,7 @@ describe("runs: reconciliation before dispatch", () => {
 
   it("confirmation needs settled stores", async () => {
     writeCredential(dir, cred);
-    seed({ run: { ...crashedRun, state: "stopped" } as OperationRecord["run"] });
+    seed({ run: { ...crashedRun, state: "stopped" } as RunRecord });
     const store = new Placements(deviceDir(m, "e1"));
     store.install("svc", { placementId: "p", generation: 1 }, "digest", "entry");
     store.reserve({ service: "svc", placementId: "p", treeId: "t1" });

@@ -18,11 +18,14 @@ import {
   connectionDir,
   DEVICE_ID_PATTERN,
   resolveConnection,
+  scanConnections,
   unreadableConnections,
 } from "./connections.js";
 import { consentLanguage } from "./consent/texts.js";
 import { stamped } from "./log-timestamp.js";
+import { operationOpen } from "./logout-confirmation.js";
 import { ConnectionBusy, withLogoutOwner } from "./logout-ownership.js";
+import { readOperations } from "./operations.js";
 import type { ProcessLookup } from "./pid.js";
 import { hasLoginService, needsUninstall } from "./service/installed.js";
 import { type RunSystem, startedByOldLoginService } from "./service/manager.js";
@@ -89,12 +92,18 @@ function logoutTarget(
     const c = resolveConnection(selector, machineDir);
     return { stateDir: c.stateDir, deviceId: c.deviceId };
   } catch (e) {
-    if (
-      selector !== undefined &&
-      DEVICE_ID_PATTERN.test(selector) &&
-      unreadableConnections(machineDir).some((u) => u.deviceId === selector)
-    ) {
-      return { stateDir: connectionDir(machineDir, selector), deviceId: selector };
+    if (selector !== undefined && DEVICE_ID_PATTERN.test(selector)) {
+      const scan = scanConnections(machineDir);
+      // an unreadable credential (refused there, never removed), or an attempt that removed the
+      // credential and was interrupted before it closed: resumed by its exact device id
+      const record = readOperations(machineDir, selector);
+      const open =
+        typeof record !== "string" &&
+        record.logout !== undefined &&
+        record.logout.phase !== "done" &&
+        scan.credentialless.includes(selector);
+      if (open || scan.unreadable.some((u) => u.deviceId === selector))
+        return { stateDir: connectionDir(machineDir, selector), deviceId: selector };
     }
     throw e;
   }
@@ -370,7 +379,22 @@ export async function runCli(argv: string[], io: CliEnv = {}): Promise<number> {
       // a service change is a change of the connection: it waits for no logout and races none
       if (action === "status") return serve();
       try {
-        return await withLogoutOwner({ machineDir, deviceId: conn.deviceId }, serve);
+        // removing or stopping the service is a change of the connection: held throughout.
+        // Starting it is checked under the lock but run without it: the program the manager
+        // starts takes that lock itself to register
+        if (action === "uninstall" || action === "stop")
+          return await withLogoutOwner({ machineDir, deviceId: conn.deviceId }, serve);
+        const refused = await withLogoutOwner(
+          { machineDir, deviceId: conn.deviceId },
+          async (owner) => operationOpen(owner.record()),
+        );
+        if (refused) {
+          err(
+            `A logout or re-login of ${conn.deviceId} is open; the service was not changed. Finish it: capybara-device logout -c ${conn.deviceId}`,
+          );
+          return 1;
+        }
+        return await serve();
       } catch (e) {
         if (!(e instanceof ConnectionBusy)) throw e;
         err(e.message);

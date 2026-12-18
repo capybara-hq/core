@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { credentialPath, readCredential, stateDir, writePrivate } from "./state.js";
+import { credentialPath, mkdirDurable, readCredential, stateDir, writePrivate } from "./state.js";
 
 /**
  * The machine directory (`~/.capybara/device`) holds one directory per connection to
@@ -158,7 +158,7 @@ export function socketPathProblem(path: string): string | undefined {
 
 /** Creates machineDir (0700) and machine.json {version:1} (0600) when absent; throws on another version. */
 export function ensureMachineFile(machineDir: string): void {
-  mkdirSync(machineDir, { recursive: true, mode: 0o700 });
+  mkdirDurable(machineDir);
   const file = join(machineDir, MACHINE_FILE);
   if (!existsSync(file)) {
     writePrivate(file, `${JSON.stringify({ version: MACHINE_FORMAT_VERSION })}\n`);

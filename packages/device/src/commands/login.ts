@@ -11,7 +11,7 @@ import {
   statSync,
 } from "node:fs";
 import { hostname } from "node:os";
-import { isAbsolute, join, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import {
   DEVICE_DIAL_IN_PROTOCOL,
   DEVICE_PROTOCOL_VERSION,
@@ -54,6 +54,7 @@ import {
   OLD_FORMAT_FILES,
   readCredential,
   removeOldFormatFiles,
+  syncDir,
   writeCredential,
 } from "../state.js";
 
@@ -263,6 +264,7 @@ function ensurePrivateDir(d: string): string | undefined {
     }
   }
   mkdirSync(d, { mode: 0o700 });
+  syncDir(dirname(d));
   return undefined;
 }
 

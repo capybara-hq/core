@@ -36,6 +36,21 @@ interface Holder {
   pid: number;
   bootId: string | null;
   startedAt: string | null;
+  /** Linux: the process's start in clock ticks since boot (`/proc/<pid>/stat`), immune to clock steps. */
+  startTicks?: string;
+}
+
+/** Linux: a process's start time in ticks since boot (field 22 of `/proc/<pid>/stat`). */
+function procStartTicks(pid: number): string | undefined {
+  if (process.platform !== "linux") return undefined;
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+    const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+    const ticks = fields[19];
+    return ticks !== undefined && /^\d+$/.test(ticks) ? ticks : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** How holders are judged (test seams). */
@@ -46,6 +61,7 @@ export interface OwnershipChecks {
   bootTime: () => number;
   sleep: (ms: number) => Promise<void>;
   pid: number;
+  startTicks: (pid: number) => string | undefined;
 }
 
 const realChecks: OwnershipChecks = {
@@ -55,6 +71,7 @@ const realChecks: OwnershipChecks = {
   bootTime: bootTimeMs,
   sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
   pid: process.pid,
+  startTicks: procStartTicks,
 };
 let checks = realChecks;
 
@@ -91,17 +108,29 @@ function readHolder(lock: string): Holder | undefined {
 function holderGone(holder: Holder | undefined, mtimeMs: number): boolean {
   if (holder === undefined) return Date.now() - mtimeMs >= TORN_LOCK_MS;
   const boot = checks.bootId();
-  if (holder.bootId !== null && boot !== undefined && holder.bootId !== boot) return true;
+  const known = holder.bootId !== null && boot !== undefined;
+  if (known && holder.bootId !== boot) return true;
   const started = holder.startedAt === null ? Number.NaN : Date.parse(holder.startedAt);
-  if (Number.isFinite(started) && started < checks.bootTime() - BOOT_MARGIN_MS) return true;
+  // the wall clock only decides the boot when no boot id does (it moves when the clock is stepped)
+  if (!known && Number.isFinite(started) && started < checks.bootTime() - BOOT_MARGIN_MS)
+    return true;
   if (!isAlive(holder.pid, checks.kill)) return true;
+  // a reused pid: the kernel's start ticks when both are known, else ps's start time
+  const ticks = holder.startTicks === undefined ? undefined : checks.startTicks(holder.pid);
+  if (ticks !== undefined) return ticks !== holder.startTicks;
   const now = checks.ps(holder.pid)?.started?.getTime();
   return now !== undefined && Number.isFinite(started) && Math.abs(now - started) > START_SLACK_MS;
 }
 
 function selfHolder(): Holder {
   const started = checks.ps(checks.pid)?.started ?? new Date(Date.now() - process.uptime() * 1000);
-  return { pid: checks.pid, bootId: checks.bootId() ?? null, startedAt: started.toISOString() };
+  const ticks = checks.startTicks(checks.pid);
+  return {
+    pid: checks.pid,
+    bootId: checks.bootId() ?? null,
+    startedAt: started.toISOString(),
+    ...(ticks !== undefined && { startTicks: ticks }),
+  };
 }
 
 /** One attempt to take `lock` (taking over a gone holder's); its inode, or undefined when held. */

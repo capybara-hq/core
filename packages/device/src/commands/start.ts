@@ -13,6 +13,8 @@ import {
   markCrashed,
   markReconciled,
   needsReconcile,
+  operationOpen,
+  type RunHandle,
 } from "../logout-confirmation.js";
 import { hasStores, inspectStores } from "../logout-evidence.js";
 import {
@@ -303,6 +305,7 @@ async function registered(
         onSettings,
       },
     );
+    if (served.open && managed && served.code !== 0) return 0;
     if (served.settleOnly === undefined) return served.code;
     // an open logout or re-login: what was owed is reported, no new work was taken. Under the
     // service manager a deliberate exit 0 (no KeepAlive / Restart= loop); run directly, nonzero
@@ -335,7 +338,7 @@ interface RunContext {
 }
 
 /** The end of a served run: its exit code, and for a settle-only session whether it settled. */
-type Served = { code: number; settleOnly?: "settled" | "unsettled" };
+type Served = { code: number; settleOnly?: "settled" | "unsettled"; open?: boolean };
 
 /**
  * The start proper (device protocol 10), under the runtime lock: a previous run that never wrote
@@ -361,13 +364,15 @@ async function serveStaged(
   const { machineDir, deviceId } = ctx.target;
   const previous = readOperations(machineDir, deviceId);
   const reconcile = needsReconcile(previous, hasStores(machineDir, deviceId));
+  // with a logout or re-login open, even an early failure is a deliberate exit under the manager
+  const open = typeof previous !== "string" && operationOpen(previous);
   if (typeof previous !== "string" && previous.run?.state === "running") markCrashed(ctx.runtime);
   let device: StagedDevice;
   try {
     device = await (deps.createStaged as NonNullable<StartDeps["createStaged"]>)(cred);
   } catch (e) {
     err(`Cannot start: ${(e as Error).message}`);
-    return { code: 1 };
+    return { code: 1, open };
   }
   signals.built(device);
   try {
@@ -375,17 +380,31 @@ async function serveStaged(
   } catch (error) {
     err(`Cannot verify this device or recover its command journal: ${(error as Error).message}`);
     await device.dispose().catch(() => {});
-    return { code: 1 };
+    return { code: 1, open };
   }
-  if (reconcile) markReconciled(ctx.runtime, ctx.pid);
+  let run: RunHandle | undefined;
+  try {
+    if (reconcile) markReconciled(ctx.runtime, ctx.pid);
+    if (!signals.stopRequested())
+      run = await beginRun({ target: ctx.target }, ctx.runtime, ctx.pid);
+  } catch (e) {
+    // a record write failed (or the lock was lost): nothing is admitted, what was built is released
+    err(`Cannot record this run: ${(e as Error).message}`);
+    await device.dispose().catch(() => {});
+    return { code: 1, open };
+  }
   if (signals.stopRequested()) {
     // stopped before it connected: release what construction acquired
-    await device.dispose().catch((e: unknown) => err(`Cleanup failed: ${(e as Error).message}`));
+    const failures: unknown[] = [];
+    await device.dispose().catch((e: unknown) => {
+      failures.push(e);
+      err(`Cleanup failed: ${(e as Error).message}`);
+    });
+    if (run !== undefined) await finishRun(run, failures);
     return { code: 0 };
   }
-  // the open-operation check and the new run are one record update: a logout that opened first
-  // is seen here, one that opens later finds the run and stops it
-  const run = await beginRun({ target: ctx.target }, ctx.runtime, ctx.pid);
+  // the open-operation check and the new run are one record update (above): a logout that opened
+  // first is seen there, one that opens later finds the run and stops it
   const settleOnly = run === undefined;
   if (settleOnly) {
     try {

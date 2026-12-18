@@ -1031,3 +1031,46 @@ describe("logout phases", () => {
     expect(phase()).toMatchObject({ phase: "done", outcome: "acknowledged" });
   });
 });
+
+describe("review fixes", () => {
+  afterEach(() => setOwnershipForTest(undefined));
+
+  it("logout -c resumes an attempt interrupted after the credential was removed", async () => {
+    connect("dev-a");
+    await expect(
+      logout(
+        { stateDir: connectionDir(machine(), "dev-a"), deviceId: "dev-a" },
+        {
+          out: () => {},
+          home,
+          platform: "linux",
+          ps,
+          crashAt: (label) => {
+            if (label === "after unlink") throw new Error("crash");
+          },
+        },
+      ),
+    ).rejects.toThrow("crash");
+    expect(await run(["logout", "-c", "dev-a"])).toBe(0);
+    expect((readOperations(machine(), "dev-a") as OperationRecord).logout?.phase).toBe("done");
+  });
+
+  it("a live holder in the same boot is not freed by a stepped clock", async () => {
+    const started = new Date();
+    setOwnershipForTest({
+      bootId: () => "boot-now",
+      // the clock was stepped: the boot seems to have happened after the holder started
+      bootTime: () => started.getTime() + 3_600_000,
+      ps: () => ({ command: "capybara-device", started }),
+    });
+    const lock = lockPath({ machineDir: machine(), deviceId: "dev-a" }, "mutation");
+    mkdirSync(dirname(lock), { recursive: true });
+    writeFileSync(
+      lock,
+      JSON.stringify({ pid: process.pid, bootId: "boot-now", startedAt: started.toISOString() }),
+    );
+    await expect(
+      acquireMutation({ machineDir: machine(), deviceId: "dev-a" }),
+    ).rejects.toBeInstanceOf(ConnectionBusy);
+  });
+});

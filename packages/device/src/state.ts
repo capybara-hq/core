@@ -391,7 +391,11 @@ export function unlinkPinned(dir: string, pin: CredentialPin): "removed" | "chan
   try {
     read = readNoFollow(file);
   } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === "ENOENT") return "absent";
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") {
+      // gone already (a crash right after the unlink): make the removal durable before `done`
+      syncDir(dir);
+      return "absent";
+    }
     return "changed";
   }
   const sha256 = createHash("sha256").update(read.bytes).digest("hex");
@@ -520,7 +524,7 @@ export function withLockFile<T>(
   const now = opts.now ?? Date.now;
   const bootTime = opts.bootTime ?? bootTimeMs;
   const deadline = Date.now() + (opts.waitMs ?? STATE_LOCK_WAIT_MS);
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  mkdirDurable(dir);
   for (;;) {
     let fd: number;
     try {
