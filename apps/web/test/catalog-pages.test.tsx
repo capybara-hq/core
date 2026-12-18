@@ -26,6 +26,7 @@ import {
 } from "../src/lib/catalog";
 import type { Me } from "../src/lib/session";
 import { bodyOf, json, kernelPage, lastStubRoutes, stubApi as stubApiOnly } from "./support/api";
+import { CONSENT, openUpdateDetails } from "./support/consent";
 import { resetNavigation, router } from "./support/navigation";
 import { renderRouteEmptyCache, renderRouteWithCache } from "./support/query";
 import { ME, renderPage } from "./support/render";
@@ -1874,7 +1875,7 @@ describe("/admin/plugins/import (WizardPage)", () => {
       // Confirming always installs the extension on the deployment: no choice any more
       expect(screen.getByText(r.deployOn)).toBeTruthy();
       expect(confirm.disabled).toBe(true);
-      await user.click(screen.getByRole("checkbox", { name: r.ack }));
+      await user.click(screen.getByRole("checkbox", { name: CONSENT }));
       expect(confirm.disabled).toBe(false);
       await user.click(confirm);
       await waitFor(() => expect(router.push).toHaveBeenCalledWith(`/admin/plugins/${ID}`));
@@ -1905,7 +1906,7 @@ describe("/admin/plugins/import (WizardPage)", () => {
     const install = screen.getByRole("button", { name: r.confirm }) as HTMLButtonElement;
     expect(install.disabled).toBe(true);
     const user = userEvent.setup();
-    await user.click(screen.getByRole("checkbox", { name: r.ack }));
+    await user.click(screen.getByRole("checkbox", { name: CONSENT }));
     expect(install.disabled).toBe(false);
     await user.click(install);
     await waitFor(() => expect(router.push).toHaveBeenCalledWith(`/admin/plugins/${ID}`));
@@ -2258,9 +2259,11 @@ describe("/admin/plugins/import: install a new plugin, update an installed one (
       }
       // one acknowledgement naming both realms, in the action row beside the confirm (#1512)
       const ack = screen.getByRole<HTMLInputElement>("checkbox", {
-        name: fill(copy.acknowledgeAll, { realms: "the server and the device" }),
+        name: CONSENT,
       });
-      expect(ack.closest('[data-part="action-row"]')).not.toBeNull();
+      // the consent sits in the content above the confirm, never in a collapsed section
+      expect(ack.closest('[data-part="action-row"]')).toBeNull();
+      expect(ack.closest("[aria-expanded]")).toBeNull();
       expect(ack.checked).toBe(false);
       const confirm = screen.getByRole<HTMLButtonElement>("button", {
         name: updates ? updateTo() : en.catalog.admin.review.confirm,
@@ -2357,6 +2360,7 @@ describe("/admin/plugins/import: install a new plugin, update an installed one (
       expect(screen.getByText(r.steps.reviewConfirm)).toBeTruthy();
       // the head reads installed → staged (and so does the extension's move in the impact section)
       await screen.findByRole("region", { name: u.after });
+      await openUpdateDetails();
       expect(
         screen.getAllByText(fill(r.versionChange, { from: "v1.0.0", to: "v2.0.0" })),
       ).toHaveLength(2);
@@ -2398,7 +2402,7 @@ describe("/admin/plugins/import: install a new plugin, update an installed one (
       const confirm = screen.getByRole("button", { name: updateTo(locale) }) as HTMLButtonElement;
       // the update installs a sensitive extension: the ack first
       expect(confirm.disabled).toBe(true);
-      await user.click(screen.getByRole("checkbox", { name: u.ack }));
+      await user.click(screen.getByRole("checkbox", { name: CONSENT }));
       expect(confirm.disabled).toBe(false);
       await user.click(confirm);
       await waitFor(() => expect(router.push).toHaveBeenCalledWith(`/admin/plugins/${ID}`));
@@ -2445,7 +2449,7 @@ describe("/admin/plugins/import: install a new plugin, update an installed one (
     await renderRouteWithCache(importPath(), lastStubRoutes());
     const confirm = (await screen.findByRole("button", { name: updateTo() })) as HTMLButtonElement;
     await waitFor(() => expect(confirm.disabled).toBe(false));
-    expect(screen.queryByRole("checkbox", { name: u.ack })).toBeNull();
+    expect(screen.queryByRole("checkbox", { name: CONSENT })).toBeNull();
   });
 
   it.each([
@@ -2482,9 +2486,10 @@ describe("/admin/plugins/import: install a new plugin, update an installed one (
     await renderRouteWithCache(importPath(), lastStubRoutes());
     const confirm = (await screen.findByRole("button", { name: updateTo() })) as HTMLButtonElement;
     await screen.findByRole("region", { name: u.after });
+    await openUpdateDetails();
     await screen.findByText("csv-tools");
     expect(confirm.disabled).toBe(true);
-    await userEvent.setup().click(screen.getByRole("checkbox", { name: u.ack }));
+    await userEvent.setup().click(screen.getByRole("checkbox", { name: CONSENT }));
     expect(confirm.disabled).toBe(false);
   });
 
@@ -2553,7 +2558,7 @@ describe("/admin/plugins/import: install a new plugin, update an installed one (
     await renderRouteWithCache(importPath(), lastStubRoutes());
     const user = userEvent.setup();
     await chooseNpm(user, "@acme/plugin-fresh");
-    await user.click(await screen.findByRole("checkbox", { name: r.ack }));
+    await user.click(await screen.findByRole("checkbox", { name: CONSENT }));
     await user.click(screen.getByRole("button", { name: r.confirm }));
     await waitFor(() =>
       expect((screen.getByRole("button", { name: r.confirm }) as HTMLButtonElement).disabled).toBe(
@@ -2574,6 +2579,7 @@ describe("/admin/plugins/import: install a new plugin, update an installed one (
     window.history.replaceState(null, "", "/admin/plugins/import?staging=st7");
     const calls = stubApi(updateRoutes());
     await renderRouteWithCache(importPath(), lastStubRoutes());
+    await openUpdateDetails();
     await screen.findByText("csv-tools");
     await userEvent
       .setup()
@@ -2614,8 +2620,9 @@ describe("/admin/plugins/import: install a new plugin, update an installed one (
     );
     await renderRouteWithCache(importPath(), lastStubRoutes());
     const user = userEvent.setup();
+    await openUpdateDetails();
     await screen.findByText("csv-tools");
-    await user.click(screen.getByRole("checkbox", { name: u.ack }));
+    await user.click(screen.getByRole("checkbox", { name: CONSENT }));
     await user.click(screen.getByRole("button", { name: updateTo() }));
     expect(await screen.findByText(u.stale)).toBeTruthy();
     await user.click(screen.getByRole("button", { name: updateTo() }));
@@ -2650,8 +2657,9 @@ describe("/admin/plugins/import: install a new plugin, update an installed one (
     );
     await renderRouteWithCache(importPath(), lastStubRoutes());
     const user = userEvent.setup();
+    await openUpdateDetails();
     await screen.findByText("csv-tools");
-    await user.click(screen.getByRole("checkbox", { name: en.catalog.update.ack }));
+    await user.click(screen.getByRole("checkbox", { name: CONSENT }));
     await user.click(screen.getByRole("button", { name: updateTo() }));
     expect(
       await screen.findByText(
@@ -2748,8 +2756,9 @@ describe("/admin/plugins/import: install a new plugin, update an installed one (
     );
     await renderRouteWithCache(importPath(), lastStubRoutes());
     const user = userEvent.setup();
+    await openUpdateDetails();
     await screen.findByText("csv-tools");
-    await user.click(screen.getByRole("checkbox", { name: en.catalog.update.ack }));
+    await user.click(screen.getByRole("checkbox", { name: CONSENT }));
     await user.click(screen.getByRole("button", { name: updateTo() }));
     await waitFor(() => expect(router.push).toHaveBeenCalledWith(`/admin/plugins/${ID}`));
     // read once with the page (on the server), never again in the browser
@@ -5189,7 +5198,11 @@ describe("phase A1: git marketplaces, source detail and provenance", () => {
       );
       const notice = build.closest('[data-part="callout"]');
       expect(notice?.textContent).toContain(r.provenanceMismatch);
-      expect(document.querySelectorAll('[data-part="callout"]')).toHaveLength(1);
+      // the consent area is a callout of its own; the notice is the only other one
+      const notices = [...document.querySelectorAll('[data-part="callout"]')].filter(
+        (callout) => !/Needs your consent|需要你的确认/.test(callout.textContent ?? ""),
+      );
+      expect(notices).toHaveLength(1);
     },
   );
 

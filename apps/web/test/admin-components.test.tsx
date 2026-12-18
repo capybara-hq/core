@@ -12,6 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
 import zh from "../messages/zh.json";
 import { bodyOf, type Call, json, kernelPage, stubApi } from "./support/api";
+import { CONSENT } from "./support/consent";
 import { resetNavigation, router } from "./support/navigation";
 import { renderRouteEmptyCache, renderRouteWithCache } from "./support/query";
 import { ME } from "./support/render";
@@ -1138,7 +1139,7 @@ describe("admin plugin detail: components and the platform update", () => {
     expect(within(dialog).getByRole("button", { name: en.catalog.update.confirm })).toBeTruthy();
   });
 
-  it("更新到 to a version that needs full access shows its review and warnings, gates on both, and sends the acknowledgement (#1512)", async () => {
+  it("更新到 to a version that needs full access shows its review and warnings, gates on the one consent, and sends the acknowledgement (#1512)", async () => {
     const hash = `review:v1:${"c".repeat(64)}`;
     const calls = await open(
       `/admin/plugins/${ITEM}`,
@@ -1226,7 +1227,7 @@ describe("admin plugin detail: components and the platform update", () => {
     );
     const dialog = await screen.findByRole("dialog");
     const ack = await within(dialog).findByRole("checkbox", {
-      name: fill(en.catalog.admin.permissionReview.acknowledgeAll, { realms: "the server" }),
+      name: CONSENT,
     });
     // the review the acknowledgement binds, as the confirm page shows it, and the warnings
     expect(within(dialog).getByText(en.catalog.admin.permissionReview.placementTitle)).toBeTruthy();
@@ -1244,12 +1245,9 @@ describe("admin plugin detail: components and the platform update", () => {
     expect(findNestedBoxes(document.body).map(describeNestedBox)).toEqual([]);
     const confirm = within(dialog).getByRole("button", { name: en.catalog.update.confirm });
     expect(confirm).toHaveProperty("disabled", true);
+    expect(within(dialog).getAllByRole("checkbox")).toHaveLength(1);
+    // one consent covers the warnings read and the realm granted
     await user.click(ack);
-    // the warnings are read first, like the confirm page
-    expect(confirm).toHaveProperty("disabled", true);
-    await user.click(
-      within(dialog).getByRole("checkbox", { name: en.admin.extensions.approve.ack }),
-    );
     expect(confirm).toHaveProperty("disabled", false);
     await user.click(confirm);
     await waitFor(() =>

@@ -12,6 +12,7 @@ import zh from "../messages/zh.json";
 import type { ExtensionPermissionReview } from "../src/lib/permission-review";
 import { extensionPermissionReviewQuery } from "../src/lib/query/admin";
 import { bodyOf, type Call, json, lastStubRoutes, stubApi as stubFetch } from "./support/api";
+import { CONSENT } from "./support/consent";
 import { enter } from "./support/input";
 import { resetNavigation, router } from "./support/navigation";
 import { preloadRoute, renderRouteEmptyCache, renderRouteWithCache } from "./support/query";
@@ -2077,16 +2078,14 @@ describe("/admin/plugins/extensions/[name]: deployment state, permissions and co
     const submit = await screen.findByRole("button", { name: en.admin.extensions.approve.submit });
     const user = userEvent.setup();
     const copy = en.catalog.admin.permissionReview;
-    // one checkbox, its sentence naming both realms, inside the action row beside Approve
+    // one checkbox, its sentence naming both realms, in the content right above Approve
     const checks = screen.getAllByRole("checkbox");
     expect(checks).toHaveLength(1);
     const check = screen.getByRole("checkbox", {
-      name: fill(copy.acknowledgeAll, { realms: "the server and the device" }),
+      name: CONSENT,
     });
-    expect(check.closest('[data-part="action-row"]')).not.toBeNull();
-    expect(submit.closest('[data-part="action-row"]')).toBe(
-      check.closest('[data-part="action-row"]'),
-    );
+    expect(check.closest('[data-part="action-row"]')).toBeNull();
+    expect(check.closest("[aria-expanded]")).toBeNull();
     // where each realm runs, not the host's state
     expect(screen.getByText(copy.placement.server["full-access"])).toBeTruthy();
     expect(screen.getByText(copy.placement.device["full-access"])).toBeTruthy();
@@ -2345,7 +2344,7 @@ describe("/admin/plugins/extensions/[name]: deployment state, permissions and co
     expect(submit).toHaveProperty("disabled", true);
   });
 
-  it("requires a separate platform credential decision beside full access", async () => {
+  it("one consent covers full access and the platform credential decision, both sent", async () => {
     const key = "permissions.credentialPlacements:tenant";
     const calls = detailRoutes(plugin(), {
       "GET /api/v1/admin/extensions/demo": () => json(200, plugin()),
@@ -2373,14 +2372,14 @@ describe("/admin/plugins/extensions/[name]: deployment state, permissions and co
     });
     await renderRouteWithCache(APPROVE_PAGE, lastStubRoutes());
     const submit = await screen.findByRole("button", { name: en.admin.extensions.approve.submit });
-    const platform = screen.getByRole("checkbox", {
-      name: en.catalog.admin.permissionReview.platformConsent,
-    });
-    const realm = screen.getAllByRole("checkbox").find((item) => item !== platform);
-    if (!realm) throw new Error("Expected realm checkbox");
-    fireEvent.click(realm);
+    // one merged consent that names both the realm and the platform credentials
+    const consent = screen.getByRole("checkbox", { name: CONSENT });
+    expect(screen.getAllByRole("checkbox")).toHaveLength(1);
+    expect(consent.getAttribute("aria-label") ?? consent.closest("label")?.textContent).toMatch(
+      /platform credentials/,
+    );
     expect(submit).toHaveProperty("disabled", true);
-    fireEvent.click(platform);
+    fireEvent.click(consent);
     expect(submit).toHaveProperty("disabled", false);
     fireEvent.click(submit);
     await vi.waitFor(() =>
@@ -2441,7 +2440,7 @@ describe("/admin/plugins/extensions/[name]: deployment state, permissions and co
     expect(await screen.findByText("DROP TABLE plugin_demo.old")).toBeTruthy();
     const submit = screen.getByRole("button", { name: p.submit });
     expect(submit).toHaveProperty("disabled", true);
-    await user.click(screen.getByRole("checkbox", { name: p.ack }));
+    await user.click(screen.getByRole("checkbox", { name: CONSENT }));
     expect(submit).toHaveProperty("disabled", false);
   });
 

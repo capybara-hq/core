@@ -43,9 +43,9 @@ import { useCapabilityLabel } from "./ExtensionTabs";
 import { FormError } from "./form-error";
 import { PermissionReview as LegacyPermissionDetails } from "./PermissionReview";
 import {
+  ConsentArea,
   PermissionReviewSections,
-  useAcknowledgeLabel,
-  usePlatformCredentialConsent,
+  useReviewConsent,
 } from "./plugins/review/PermissionReview";
 import { useAdminThemeName, useThemeImpactGroup } from "./ThemeImpact";
 
@@ -73,7 +73,6 @@ export function PlatformUpdateDialog({
 }) {
   const adminThemeName = useAdminThemeName();
   const t = useTranslations("catalog.update");
-  const ta = useTranslations("admin.extensions.approve");
   const locale = useLocale();
   const toast = useToast();
   const leftDisabledLine = useLeftDisabledLine();
@@ -104,10 +103,9 @@ export function PlatformUpdateDialog({
       keys.deployment().catalogPending(),
     ],
   });
-  const acknowledgeLabel = useAcknowledgeLabel();
   // The target revision needs full access acknowledged: confirmed here, in the update, as on the
-  // confirm page (#1512): its review (the same view model and parts), its risky migration
-  // statements read first, then the acknowledgement; the update grants it in its transaction
+  // confirm page (#1512): its review (the same view model and parts) and its risky migration
+  // statements, then one consent beside the confirm button; the update grants it in its transaction
   const target = preview?.extension?.review;
   const review: RevisionPermissionReview | undefined =
     target !== undefined &&
@@ -119,16 +117,12 @@ export function PlatformUpdateDialog({
       : undefined;
   const needsAck = review !== undefined;
   const warnings = target?.warnings ?? [];
-  const [acked, setAcked] = useState<string>();
-  const [warningsReadFor, setWarningsReadFor] = useState<string>();
-  const warningsPending =
-    needsAck && warnings.some((w) => w.sensitive) && warningsReadFor !== review.hash;
-  const realmChecked = needsAck && acked === review.hash;
-  const platform = usePlatformCredentialConsent(
-    review,
-    realmChecked ? { reviewHash: review.hash, realms: review.acknowledge } : undefined,
-  );
-  const acknowledged = platform.ack !== undefined;
+  const consented = useReviewConsent(review, {
+    sensitive: needsAck && warnings.some((w) => w.sensitive),
+    disabled: update.isPending,
+  });
+  const acknowledgement = consented.ack;
+  const consentPending = needsAck && (consented.pending || acknowledgement === undefined);
   const { mutateAsync: ask } = previewIt;
   const load = useCallback(
     () =>
@@ -144,15 +138,13 @@ export function PlatformUpdateDialog({
     void load();
   }, [load]);
   const confirm = async () => {
-    if (preview === null || (needsAck && (!acknowledged || warningsPending))) return;
+    if (preview === null || consentPending) return;
     setError(undefined);
     setNotice(undefined);
     try {
       const r = await update.mutateAsync({
         diffHash: preview.diffHash,
-        ...(platform.ack && {
-          fullAccessAcknowledgement: platform.ack,
-        }),
+        ...(acknowledgement && { fullAccessAcknowledgement: acknowledgement }),
       });
       toast.success(t("done", { name, version: versionLabel(version) }));
       if (r.extensionLeftDisabled !== undefined) {
@@ -184,11 +176,7 @@ export function PlatformUpdateDialog({
           <Button
             variant="primary"
             loading={update.isPending}
-            disabled={
-              preview === null ||
-              update.isPending ||
-              (needsAck && (!acknowledged || warningsPending))
-            }
+            disabled={preview === null || update.isPending || consentPending}
             onClick={() => void confirm()}
           >
             {t("confirm")}
@@ -213,13 +201,7 @@ export function PlatformUpdateDialog({
         )}
         {review !== undefined && (
           <Stack gap={12}>
-            {review.acknowledge.length > 0 && (
-              <Callout tone="warn">
-                {t("fullAccess", { realms: acknowledgeLabel.realms(review.acknowledge) })}
-              </Callout>
-            )}
             <PermissionReviewSections
-              platformConsent={platform.control}
               review={review}
               version={preview?.extension?.to ?? undefined}
               privateEndpoints={target?.privateEndpoints}
@@ -232,24 +214,9 @@ export function PlatformUpdateDialog({
                 warnings={warnings}
               />
             )}
-            {warnings.some((w) => w.sensitive) && (
-              <Checkbox
-                label={ta("ack")}
-                checked={!warningsPending}
-                disabled={update.isPending}
-                onChange={(value) => setWarningsReadFor(value ? review.hash : undefined)}
-              />
-            )}
-            {review.acknowledge.length > 0 && (
-              <Checkbox
-                label={acknowledgeLabel(review.acknowledge)}
-                checked={realmChecked}
-                disabled={update.isPending}
-                onChange={(value) => setAcked(value ? review.hash : undefined)}
-              />
-            )}
           </Stack>
         )}
+        <ConsentArea consent={consented} />
         {target?.blocked !== undefined && <Callout tone="warn">{t("fullAccessBlocked")}</Callout>}
         {error !== undefined && <FormError message={error.message} extra={error.extra} />}
       </Stack>

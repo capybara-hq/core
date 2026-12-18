@@ -6169,6 +6169,8 @@
         "unavailable": "暂时无法审阅权限，请稍后重试。如果仍然无法审阅，请重新上传同一版本的原始插件包。",
         "pluginDetails": "插件详情",
         "descriptionBlocked": "补充用途前不能批准；下面的内容只供查看。",
+        "updateElsewhere": "在这里批准只授予当前已安装版本的权限。把插件更新到新版本时，会在插件的更新步骤里单独确认。",
+        "updateElsewhereLink": "打开插件",
         "descriptionFullAccess": "这个版本需要完全访问权限。阅读运行位置和需要注意的权限后确认。",
         "restore": {
           "mark": "已撤销",
@@ -7196,6 +7198,17 @@
         },
         "platformTitle": "组织调用使用平台凭据或专用端点",
         "platformConsent": "我同意组织调用按上述用途和目的地使用列出的平台凭据或专用端点。",
+        "consent": "{reviewed, select, yes {我已查看新增的敏感权限和迁移警告{grants, select, none {} other {，并授予：{items}}}} other {我授予：{items}}}",
+        "consentRealm": {
+          "server": "服务器完全访问",
+          "browser": "浏览器完全访问",
+          "device": "设备完全访问"
+        },
+        "consentTitle": "需要你的确认",
+        "consentReviewedLine": "已查看：新增的敏感权限和迁移警告",
+        "consentWaiting": "勾选上方确认后，才能点击确认按钮。",
+        "consentWaitingShort": "勾选上方的确认后才能继续。",
+        "consentPlatform": "组织调用使用所列平台凭据或专用端点",
         "acknowledgeAll": "我确认授予{realms}完全访问权限。",
         "realmAck": {
           "server": "服务器",
@@ -7470,6 +7483,7 @@
       "confirmTo": "更新到 {version}",
       "after": "更新后",
       "impactNone": "其他都不变。",
+      "details": "详情：内容和依赖",
       "ack": "我已看过新增的敏感权限和警告",
       "ackHint": "这次更新新增了敏感权限或迁移警告，确认前请看一下。",
       "importedNotUpdated": "{version} 已加入插件的版本，但平台没能更新到它，错误码 {code}。平台仍在 {from}，扩展和权限没有变，可以在插件页重试「更新到 {version}」。",

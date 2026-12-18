@@ -45,6 +45,9 @@ export const PAGE_ROUTES = [
   "pages/admin-overview-isolation-unknown",
   "pages/plugin-permission-review",
   "pages/plugin-permission-restore",
+  // the update review at its three consent shapes (`visual/plugin-update-consent.spec.ts`)
+  "pages/plugin-update-ordinary",
+  "pages/plugin-update-lark",
   "pages/app-reauthentication",
   // a device with an owner: rules, approvals and keep awake (device model simplification §6.8)
   "pages/device-owner",

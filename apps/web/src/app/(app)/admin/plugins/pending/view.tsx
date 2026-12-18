@@ -26,9 +26,9 @@ import {
 } from "../../../../../components/PluginsHead";
 import { usePendingRevisionText } from "../../../../../components/plugins/review/PendingRevision";
 import {
+  ConsentArea,
   PermissionReviewSections,
-  useAcknowledgeLabel,
-  usePlatformCredentialConsent,
+  useReviewConsent,
 } from "../../../../../components/plugins/review/PermissionReview";
 import { usePagePath, usePathWord } from "../../../../../components/shell/path";
 import { useRouter } from "../../../../../i18n/navigation";
@@ -344,23 +344,20 @@ function ConfirmPermissionsDialog({
   const name = displayNameOf(item, useLocale());
   const toast = useToast();
   const errorMessage = useErrorMessage();
-  const acknowledgeLabel = useAcknowledgeLabel();
   const query = catalogPermissionReviewQuery(item.id);
   const read = useQuery({ ...query, retryOnMount: retryOnMountOf(query.queryKey) });
   const pending = read.data;
   const review = pending?.review;
-  const [consent, setConsent] = useState<FullAccessAcknowledgement>();
   const [error, setError] = useState<string>();
-  const realmAck = fullAccessAcknowledgement(review, consent);
-  const platform = usePlatformCredentialConsent(review, realmAck);
-  const acknowledgement = platform.ack;
+  const consented = useReviewConsent(review, { sensitive: false, disabled: false });
+  const acknowledgement = consented.ack;
   const needsAck = !!review?.acknowledge.length;
   const confirm = useAppMutation({
     fn: (body: Parameters<typeof confirmPending>[1]) => confirmPending(item.id, body),
     invalidates: () => pluginScopeChangeKeys(orgId),
   });
   const ready =
-    !platform.pending &&
+    !consented.pending &&
     pending !== undefined &&
     !review?.blocked &&
     !read.isFetching &&
@@ -410,23 +407,12 @@ function ConfirmPermissionsDialog({
         <Text variant="prose">{t("confirmHint")}</Text>
         {pending !== undefined && (
           <PermissionReviewSections
-            platformConsent={platform.control}
             review={pending.review}
             version={pending.revision.version}
             plugin={item.name}
           />
         )}
-        {review !== undefined && needsAck && !review.blocked && (
-          <Checkbox
-            label={acknowledgeLabel(review.acknowledge)}
-            checked={realmAck !== undefined}
-            onChange={(checked) =>
-              setConsent(
-                checked ? { reviewHash: review.hash, realms: review.acknowledge } : undefined,
-              )
-            }
-          />
-        )}
+        <ConsentArea consent={consented} />
         {read.isError && <FormError message={errorMessage(read.error)} />}
         {error !== undefined && <FormError message={error} />}
       </Stack>

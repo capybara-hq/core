@@ -374,6 +374,10 @@ export function PageCatalog({ route }: { route: PageRoute }) {
       return <AppReauthenticationCatalog />;
     case "pages/plugin-permission-review":
       return <PermissionReviewCatalog />;
+    case "pages/plugin-update-ordinary":
+      return <PermissionReviewCatalog variant="ordinary" />;
+    case "pages/plugin-update-lark":
+      return <PermissionReviewCatalog variant="lark" />;
     case "pages/plugin-permission-endpoints-configured":
       return <PermissionReviewCatalog endpoints="configured" />;
     case "pages/plugin-permission-endpoints-missing":

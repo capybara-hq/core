@@ -43,38 +43,98 @@ import {
 const TOOLS_FAMILY = "permissions.tools";
 const SILENT_TOOLS_FAMILY = "permissions.tools.silent";
 
-/** Keep this decision independent of realm checkboxes and scoped to the displayed hash. */
+/** The platform-credential rows a review asks the super admin to consent to (none when blocked). */
+function platformCredentialKeysOf(review: RevisionPermissionReview | undefined): string[] {
+  if (!review || review.blocked || (review.consent && review.consent.kind !== "review")) return [];
+  return review.display.rows
+    .filter((row) => row.platformCredential && row.change !== "withdrawn")
+    .map((row) => row.key);
+}
+
+/**
+ * The platform-credential decision, scoped to the displayed review hash. By itself it draws its
+ * own checkbox; with `accepted` (the one merged consent, {@link useReviewConsent}) it draws
+ * nothing and follows that checkbox.
+ */
 export function usePlatformCredentialConsent(
   review: RevisionPermissionReview | undefined,
   realms: FullAccessAcknowledgement | undefined,
+  accepted?: boolean,
 ) {
   const t = useTranslations("catalog.admin.permissionReview");
-  const [accepted, setAccepted] = useState<string>();
-  const keys =
-    review?.display.rows
-      .filter((row) => row.platformCredential && row.change !== "withdrawn")
-      .map((row) => row.key) ?? [];
-  if (
-    !review ||
-    review.blocked ||
-    !keys.length ||
-    (review.consent && review.consent.kind !== "review")
-  )
-    return { pending: false, control: null, ack: realms };
-  const checked = accepted === review.hash;
+  const [own, setOwn] = useState<string>();
+  const keys = platformCredentialKeysOf(review);
+  if (!review || !keys.length) return { pending: false, control: null, ack: realms };
+  const checked = accepted ?? own === review.hash;
   return {
     pending: !checked,
-    control: (
-      <Checkbox
-        label={t("platformConsent")}
-        checked={checked}
-        onChange={(value) => setAccepted(value ? review.hash : undefined)}
-      />
-    ),
+    control:
+      accepted === undefined ? (
+        <Checkbox
+          label={t("platformConsent")}
+          checked={checked}
+          onChange={(value) => setOwn(value ? review.hash : undefined)}
+        />
+      ) : null,
     ack:
       checked && (!review.acknowledge.length || realms)
         ? { reviewHash: review.hash, realms: realms?.realms ?? [], platformCredentialKeys: keys }
         : undefined,
+  };
+}
+
+/**
+ * The one consent of a review, drawn beside the confirm button: a single checkbox that names
+ * everything it covers (the sensitive items and migration warnings read, each full-access realm
+ * granted, the platform credentials), where the kernel still receives each distinct
+ * acknowledgement it requires. Nothing is sent until it is checked, and it is bound to the
+ * displayed review (a changed review, or `opts.key`, unchecks it).
+ */
+export function useReviewConsent(
+  review: RevisionPermissionReview | undefined,
+  opts: { sensitive: boolean; key?: string | undefined; disabled?: boolean },
+) {
+  const t = useTranslations("catalog.admin.permissionReview");
+  const locale = useLocale();
+  const [given, setGiven] = useState<string>();
+  const key = opts.key ?? review?.hash;
+  const checked = key !== undefined && given === key;
+  const realms: ReviewRealm[] = review && !review.blocked ? review.acknowledge : [];
+  const credentials = platformCredentialKeysOf(review).length > 0;
+  const required = opts.sensitive || realms.length > 0 || credentials;
+  const realmAck: FullAccessAcknowledgement | undefined =
+    checked && review && realms.length > 0 ? { reviewHash: review.hash, realms } : undefined;
+  const platform = usePlatformCredentialConsent(review, realmAck, checked);
+  const items = [
+    ...realms.map((realm) => t(`consentRealm.${realm}`)),
+    ...(credentials ? [t("consentPlatform")] : []),
+  ];
+  const label = t("consent", {
+    reviewed: opts.sensitive ? "yes" : "no",
+    grants: items.length > 0 ? "some" : "none",
+    items: new Intl.ListFormat(locale, { type: "conjunction" }).format(items),
+  });
+  return {
+    required,
+    checked,
+    /** The platform consent's result: what the kernel receives (undefined until checked). */
+    ack: platform.ack,
+    /** What the consent grants, one line each (full access per realm, platform credentials). */
+    grants: items,
+    /** Whether it also covers having read the sensitive items and migration warnings. */
+    reviewed: opts.sensitive,
+    /** True while a required consent is not given. */
+    pending: required && !checked,
+    /** The ActionRow `consent` entry (undefined when nothing needs consent). */
+    item: required
+      ? {
+          label,
+          checked,
+          disabled: opts.disabled === true,
+          onChange: (value: boolean) => setGiven(value && key !== undefined ? key : undefined),
+        }
+      : undefined,
+    reset: () => setGiven(undefined),
   };
 }
 
@@ -609,5 +669,37 @@ function PrivateEndpointLines({
         {t("originNote")}
       </Text>
     </Stack>
+  );
+}
+
+/**
+ * The single consent area, drawn in the page's content right above the confirm button (never in
+ * a collapsed section): what is being granted, the one checkbox, and why the button waits.
+ */
+export function ConsentArea({ consent }: { consent: ReturnType<typeof useReviewConsent> }) {
+  const t = useTranslations("catalog.admin.permissionReview");
+  if (consent.item === undefined) return null;
+  return (
+    <Callout tone="warn">
+      <Stack gap={8}>
+        <Text variant="h3">{t("consentTitle")}</Text>
+        {consent.reviewed && (
+          <Text variant="prose" icon="check">
+            {t("consentReviewedLine")}
+          </Text>
+        )}
+        {consent.grants.map((line) => (
+          <Text key={line} variant="prose" icon="lock-open">
+            {line}
+          </Text>
+        ))}
+        <Checkbox {...consent.item} />
+        {!consent.checked && (
+          <Text variant="small" tone="muted">
+            {t("consentWaiting")}
+          </Text>
+        )}
+      </Stack>
+    </Callout>
   );
 }

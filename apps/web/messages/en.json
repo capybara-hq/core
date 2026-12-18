@@ -6181,6 +6181,8 @@
         "unavailable": "Permission review is unavailable. Try again shortly. If the problem persists, restore the plugin package by uploading the same version and files again.",
         "pluginDetails": "Plugin details",
         "descriptionBlocked": "It cannot be approved until its purposes are added; what follows is for reading only.",
+        "updateElsewhere": "Approving here grants this installed revision's permissions only. Updating the plugin to a new version asks for its own consent in the plugin's update.",
+        "updateElsewhereLink": "Open the plugin",
         "descriptionFullAccess": "This version needs full access. Read where it runs and the permissions to read, then confirm.",
         "restore": {
           "mark": "Revoked",
@@ -7208,6 +7210,17 @@
         },
         "platformTitle": "Platform credentials or private endpoints for organization calls",
         "platformConsent": "I allow organization calls to use the listed platform credentials or private endpoints for these operations and destinations.",
+        "consent": "{reviewed, select, yes {I have reviewed the added sensitive permissions and migration warnings{grants, select, none {} other {, and grant: {items}}}} other {I grant: {items}}}",
+        "consentRealm": {
+          "server": "full access to the server",
+          "browser": "full access to the browser",
+          "device": "full access to the device"
+        },
+        "consentTitle": "Needs your consent",
+        "consentReviewedLine": "Reviewed: the added sensitive permissions and migration warnings",
+        "consentWaiting": "The confirm button stays disabled until you check this.",
+        "consentWaitingShort": "Check the consent above to confirm.",
+        "consentPlatform": "organization calls use of the listed platform credentials or private endpoints",
         "acknowledgeAll": "I acknowledge full access to {realms}.",
         "realmAck": {
           "server": "the server",
@@ -7482,6 +7495,7 @@
       "confirmTo": "Update to {version}",
       "after": "After the update",
       "impactNone": "Nothing else changes.",
+      "details": "Details: contents and dependencies",
       "ack": "I have looked over the new sensitive permissions and warnings",
       "ackHint": "This update adds sensitive permissions or migration warnings. Look them over before confirming.",
       "importedNotUpdated": "{version} was added to the plugin's versions, but the platform could not update to it, error code {code}. The platform stays on {from}, the extension and its permissions are unchanged, and you can retry \"Update to {version}\" on the plugin's page.",
