@@ -5411,6 +5411,9 @@ export class ExtensionHost {
               sha512: spec.isolated.sha512,
             }) && { modelFixture: { seams: this.options, sha512: spec.isolated.sha512 } }),
           grant: stage ? spec.isolated.grant : await this.isolatedGrantFor(spec),
+          // the kernel's permission set (tables parsed from the migration SQL), never the author's
+          // annotation: what the grant was reviewed for
+          declaresTables: spec.permissions.tables.length > 0,
           identity,
           // the revision's gate follows rotations: the hint and the 28P01 path re-read the row
           credentials: this.dbCredentials(name),

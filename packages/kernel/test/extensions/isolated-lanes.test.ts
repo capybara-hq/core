@@ -53,6 +53,7 @@ import {
   warningWindow,
 } from "../../src/extensions/isolated/lanes.js";
 import { IsolationObserver } from "../../src/extensions/isolated/metrics.js";
+import { MODEL_FIXTURE_PLUGINS } from "../../src/extensions/isolated/model-fixture-names.js";
 import type {
   PgLease,
   PgMultiplexerOptions,
@@ -73,6 +74,10 @@ import {
 } from "../../src/extensions/isolated/sandbox.js";
 import { readSandboxCheck } from "../../src/extensions/isolated/sandbox-diagnostic.js";
 import { ExtensionUsageCounters } from "../../src/extensions/isolated/usage.js";
+import {
+  KERNEL_ISOLATION_TEST_SEAMS,
+  type KernelIsolationTestSeams,
+} from "../../src/lifecycle/tokens.js";
 import { createLogger } from "../../src/log.js";
 
 vi.mock("../../src/extensions/isolated/pg-multiplexer.js", () => ({
@@ -114,6 +119,8 @@ vi.mock("../../src/extensions/isolated/pg-multiplexer.js", () => ({
 vi.mock("../../src/extensions/isolated/sandbox.js", { spy: true });
 
 let manifest: StaticExtensionManifest;
+/** The revision's kernel-derived permission set has tables (`IsolatedLaneOptions.declaresTables`). */
+let declaresTables = false;
 const live = new Set<IsolatedRpcPeer>();
 /** Each org lane's database socket (the mocked multiplexer's lanes), in start order. */
 const dbLanes: {
@@ -173,6 +180,7 @@ function supervisor(
     cleanupFault: () => {},
     broker,
     observer,
+    declaresTables,
     ...extra,
   });
   supervisors.push(lanes);
@@ -196,6 +204,7 @@ const created: FixtureLane[] = [];
 
 beforeEach(() => {
   manifest = { name: "isolated-fixture" } as StaticExtensionManifest;
+  declaresTables = false;
   created.length = 0;
   dbLanes.length = 0;
   muxOptions.length = 0;
@@ -839,7 +848,7 @@ describe("an invocation's first database lease, sent with its request (#1519)", 
   }
 
   it("issues a traced warm call's first lease with the request and the second by callback", async () => {
-    manifest.tables = ["notes"];
+    declaresTables = true;
     const lanes = supervisor();
     await lanes.register();
     const frames: ChildInvoke[] = [];
@@ -883,12 +892,14 @@ describe("an invocation's first database lease, sent with its request (#1519)", 
   });
 
   it("issues none for a revision without tables, a deployment lane or a lane without headroom", async () => {
+    // the author's migrations.tables annotation alone is not the reviewed permission set
+    manifest.tables = ["notes"];
     const lanes = supervisor();
     await lanes.register();
     const frames: ChildInvoke[] = [];
     databaseChild(frames);
     await expect(lanes.invoke("run", [], org("a"))).resolves.toEqual(["lease-token-1"]);
-    manifest.tables = ["notes"];
+    declaresTables = true;
     const tables = supervisor(undefined, "revision-tables");
     await tables.register();
     handleInvocation = async (_method, payload) => {
@@ -911,8 +922,69 @@ describe("an invocation's first database lease, sent with its request (#1519)", 
     expect(dbLanes.flatMap((lane) => lane.preissued)).toEqual([]);
   });
 
+  it("issues none for a device control, one for the exec it controls", async () => {
+    declaresTables = true;
+    const lanes = supervisor();
+    await lanes.register();
+    const frames: ChildInvoke[] = [];
+    handleInvocation = async (_method, payload) => {
+      frames.push(payload as ChildInvoke);
+      return null;
+    };
+    await lanes.invoke("device-provider.exec", [], {
+      ...org("a"),
+      work: "stream",
+      lease: { hardMs: 60_000 },
+      deviceWork: "exec",
+    });
+    await lanes.invoke("device-provider.settlement", [], { ...org("a"), deviceWork: "settlement" });
+    expect(frames.map((frame) => [frame.callback, frame.dbLease])).toEqual([
+      ["device-provider.exec", "preissued-token-1"],
+      ["device-provider.settlement", undefined],
+    ]);
+  });
+
+  it("issues none for a model transfer, one for a plain call on the same lane", async () => {
+    declaresTables = true;
+    const sha512 = "a".repeat(128);
+    manifest = { name: MODEL_FIXTURE_PLUGINS.fake, version: "1.0.0" } as StaticExtensionManifest;
+    const seams = {
+      [KERNEL_ISOLATION_TEST_SEAMS]: {
+        modelProviderFixture: {
+          plugin: MODEL_FIXTURE_PLUGINS.fake,
+          version: "1.0.0",
+          sha512,
+          point: "model-provider@2",
+          embeddingModel: "emb-1",
+        },
+      },
+    } as unknown as KernelIsolationTestSeams;
+    const lanes = supervisor(undefined, undefined, undefined, undefined, undefined, {
+      modelFixture: { seams, sha512, warmRole: "api" },
+    });
+    await lanes.register();
+    const frames: ChildInvoke[] = [];
+    handleInvocation = async (_method, payload) => {
+      frames.push(payload as ChildInvoke);
+      return null;
+    };
+    const model = {
+      method: "model.embed",
+      sha512,
+      confirm: async () => {},
+      read: (payload: unknown) => payload,
+      settle: async () => {},
+    };
+    await lanes.invoke("model-provider.embed", [], { ...org("a"), model });
+    await lanes.invoke("run", [], org("a"));
+    expect(frames.map((frame) => [frame.callback, frame.dbLease])).toEqual([
+      ["model-provider.embed", undefined],
+      ["run", "preissued-token-1"],
+    ]);
+  });
+
   it("issues none when the call is refused or cancelled before dispatch", async () => {
-    manifest.tables = ["notes"];
+    declaresTables = true;
     const lanes = supervisor();
     await lanes.register();
     const frames: ChildInvoke[] = [];
@@ -931,7 +1003,7 @@ describe("an invocation's first database lease, sent with its request (#1519)", 
   });
 
   it("ends an unused pre-issued lease when the call's grant is revoked", async () => {
-    manifest.tables = ["notes"];
+    declaresTables = true;
     const lanes = supervisor();
     await lanes.register();
     const grant = new AbortController();
@@ -954,7 +1026,7 @@ describe("an invocation's first database lease, sent with its request (#1519)", 
   });
 
   it("keeps the pre-issued token out of the caller's error, the warn log and diagnostics", async () => {
-    manifest.tables = ["notes"];
+    declaresTables = true;
     const reported: unknown[] = [];
     const lanes = supervisor(undefined, undefined, undefined, undefined, undefined, {
       onHandlerFailed: (report) => reported.push(report),
