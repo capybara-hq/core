@@ -79,10 +79,13 @@ PW="compose-smoke-password-123"
 ADMIN="root"
 
 ISOLATION_ENV="${SMOKE_ISOLATION_ENV:-}"
-# The isolated tier's overlays (SMOKE_ISOLATION_ENV) for every project whose kernel roles start.
+# The isolated tier's host values and overlays (SMOKE_ISOLATION_ENV) for every project whose kernel
+# roles start. The values stay in an env file of their own: checks of the shipped model (dc_base)
+# never see the runner's isolation settings.
+ISO_ENV_FILE="$TMP/isolation.env"
 ISO_ARGS=()
 if [ -n "$ISOLATION_ENV" ]; then
-  ISO_ARGS=(-f "$ROOT/docker/compose.extension-isolation.yaml"
+  ISO_ARGS=(--env-file "$ISO_ENV_FILE" -f "$ROOT/docker/compose.extension-isolation.yaml"
     -f "$ROOT/docker/isolation-host/compose.isolation-host.yaml"
     -f "$ROOT/docker/isolation-host/compose.isolation-postgres.yaml"
     -f "$ROOT/docker/test/compose-isolation.yaml" --profile extension-isolation)
@@ -166,10 +169,10 @@ CAPYBARA_OFFICIAL_MARKETPLACE=false
 EOF
 if [ -n "$ISOLATION_ENV" ]; then
   [ -f "$ISOLATION_ENV" ] || fail "SMOKE_ISOLATION_ENV=$ISOLATION_ENV does not exist"
-  cat "$ISOLATION_ENV" >>"$ENV_FILE"
+  cat "$ISOLATION_ENV" >"$ISO_ENV_FILE"
   # Interpolated by compose.extension-isolation.yaml only: compose-isolation.yaml runs the guard
   # from the local tag instead of a registry digest
-  echo "CAPYBARA_EXTENSION_GUARD_DIGEST=$(printf '%064d' 0)" >>"$ENV_FILE"
+  echo "CAPYBARA_EXTENSION_GUARD_DIGEST=$(printf '%064d' 0)" >>"$ISO_ENV_FILE"
 fi
 printf '%s\n' "$PW" >"$PW_FILE"
 printf 'services:\n  postgres:\n    image: postgres:14\n' >"$TMP/pg14.yaml"

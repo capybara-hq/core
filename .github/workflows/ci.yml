@@ -371,13 +371,13 @@ jobs:
   # The release images, built for linux/amd64 only (the runner's platform), loaded into the runner's
   # Docker and never pushed; then the compose smoke test runs against them (docker/compose.yaml from
   # scratch, see the script header) with every kernel role on the isolated extension tier, against a
-  # dedicated user-namespaced Engine on this disposable runner (ubuntu-24.04: cgroup v2). arm64 is
+  # dedicated user-namespaced Engine on this disposable runner (cgroup v2). arm64 is
   # built only by the release (release.yml, native runners). Layers come from the GitHub Actions
   # cache; only pushes to main write it (the scopes release.yml reads too), so PR runs don't evict it.
   docker:
     needs: changes
     if: needs.changes.outputs.docker == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     permissions:
       contents: read
     timeout-minutes: 45

@@ -1,6 +1,6 @@
 name: Dedicated isolation Engine
 description: >-
-  The isolated extension tier on a disposable ubuntu-24.04 runner: builds the extension runtime
+  The isolated extension tier on a disposable Ubuntu runner with cgroup v2 (24.04 or later): builds the extension runtime
   image from the checkout, starts a second, user-namespaced Docker Engine next to the runner's,
   loads the image on it and prepares the guard state directory. Needs the checkout and buildx.
   Used by isolation-load.yml and ci.yml's docker job; described in tools/ci/README.md.
@@ -51,7 +51,7 @@ runs:
           --cache-from type=gha,scope=kernel-amd64 "${cache[@]}" .
 
     # A second dockerd next to the runner's: user namespace remapping (the kernel and the probe
-    # accept `name=userns`), cgroup v2 and the built-in seccomp profile come with ubuntu-24.04.
+    # accept `name=userns`), cgroup v2 and the built-in seccomp profile come with Ubuntu 24.04+.
     # Its own socket, data root, exec root, containerd namespaces and bridge `cil0` (sandboxes
     # run with NetworkMode none, but `"bridge": "none"` would make dockerd delete the host's
     # docker0, which the runner's Engine and testcontainers use). The socket's group is
