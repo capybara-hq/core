@@ -1,4 +1,4 @@
-import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { readdir, readFile } from "node:fs/promises";
 import { dirname, join, posix, relative, resolve as resolvePath } from "node:path";
 import {
   checkEntryImports,
@@ -27,6 +27,7 @@ import {
   packagePath,
   unpackPackageTgz,
 } from "../packages/tgz.js";
+import { mkdirExact, writeFileExact } from "./exact-mode.js";
 import { buildPermissionSet, type PermissionSet, parseCreatedTables } from "./permission-set.js";
 import { migrationWarnings, warningsDigest } from "./permission-view.js";
 
@@ -396,12 +397,12 @@ export async function extractExtensionPackage(
     if ((e as { code?: string }).code !== "ENOENT") throw e;
   }
   if (existing.length > 0) throw new Error(`extract target ${root} is not empty`);
-  await mkdir(root, { recursive: true, mode: 0o755 });
+  await mkdirExact(root, 0o755, { recursive: true });
   for (const f of files) {
     const target = resolvePath(root, f.path);
     const rel = relative(root, target);
     if (rel.startsWith("..") || rel === "") fail(`${f.path}: unsafe path`);
-    await mkdir(dirname(target), { recursive: true, mode: 0o755 });
-    await writeFile(target, f.data, { flag: "wx", mode: 0o644 });
+    await mkdirExact(dirname(target), 0o755, { recursive: true });
+    await writeFileExact(target, f.data, 0o644);
   }
 }

@@ -150,6 +150,7 @@
   "extensions/isolated-rpc-stream.test.ts",
   "extensions/isolated-rpc.test.ts",
   "extensions/isolated-sandbox.test.ts",
+  "extensions/isolated-staging-modes.test.ts",
   "extensions/isolated-unary-pacing.test.ts",
   "extensions/matches-section.test.ts",
   "extensions/org-levels.test.ts",
