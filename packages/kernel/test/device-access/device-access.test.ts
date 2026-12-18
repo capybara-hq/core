@@ -15,6 +15,7 @@ import { sql } from "kysely";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { type AutomationInsert, AutomationStore } from "../../src/automations/store.js";
 import type { ConversationEvent } from "../../src/conversations/events.js";
+import type { LoopbackListingSupport } from "../../src/ctx/create-ctx.js";
 import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import {
@@ -23,6 +24,14 @@ import {
   type DeviceAccessCaller,
   DeviceAccessService,
 } from "../../src/device-access/device-access.service.js";
+import { createListingHost } from "../../src/extensions/isolated/listing-host.js";
+import {
+  LISTING_CALL_FIELDS,
+  type ListingCall,
+  type ListingFacts,
+  type ListingOutcome,
+  LoopbackListing,
+} from "../../src/extensions/isolated/loopback-listing.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { DeviceServices } from "../../src/sandbox/device-services.js";
 import { PermissionFacts } from "../../src/sandbox/permission-facts.js";
@@ -34,7 +43,10 @@ import type { SandboxUseContext } from "../../src/sandbox/use-context.js";
 import { SANDBOX_UNREACHABLE_TEXT } from "../../src/tools/builtins/sandbox/common.js";
 import { attachCallScope, callScopeOf } from "../../src/tools/call-scope.js";
 import { viewerBinding } from "../../src/ui/viewer-binding.js";
-import { echoServiceSpec } from "../fixtures/extensions/fake-device-access/index.js";
+import {
+  echoServiceSpec,
+  fakeListingSupport,
+} from "../fixtures/extensions/fake-device-access/index.js";
 import {
   fakeServiceStarts,
   readFakeSandboxOps,
@@ -1742,6 +1754,75 @@ describe("ctx.deviceAccess loopback port grants", () => {
     await expect(scope(s.conversationId, s.deviceId, "other-org")).resolves.toMatchObject({
       provider: null,
     });
+  });
+
+  it("delivers through the production listing host and refuses after a PG change (5.1e PR 3a)", async () => {
+    const support = fakeListingSupport() as LoopbackListingSupport;
+    expect(support).toBeDefined();
+    const view = await grantLoopbackPortInOrg(LOOPBACK, { ...scopeOf(), port: 3999 });
+    const origin = {};
+    const facts: ListingFacts = {
+      entry: "tool",
+      origin,
+      invocation: "inv-1",
+      lane: "inv-1",
+      role: "api",
+      mode: "org",
+      extension: support.extension,
+      revision: support.revision,
+      orgId,
+      accountId: s.accountId,
+      ownerAccountId: s.accountId,
+      conversationId: s.conversationId,
+      rootConversationId: s.conversationId,
+      deviceId: s.deviceId,
+      service: "echo",
+      action: "loopbackPorts",
+      deadline: Date.now() + 60_000,
+    };
+    const listing = new LoopbackListing(createListingHost(support, "echo"), facts);
+    const reference = await withOrgScope(orgId, () =>
+      listing.bind({
+        kind: "tool",
+        origin,
+        toolCall: {
+          orgId,
+          accountId: s.accountId,
+          conversationId: s.conversationId,
+          rootConversationId: s.conversationId,
+        },
+      }),
+    );
+    const call = Object.fromEntries(
+      LISTING_CALL_FIELDS.map((field) => [field, facts[field]]),
+    ) as unknown as ListingCall;
+    const read = async () => {
+      let outcome: ListingOutcome | undefined;
+      await withOrgScope(orgId, () =>
+        listing.read(
+          { method: "loopbackPorts", reference, service: "echo" },
+          call,
+          new AbortController().signal,
+          (o) => {
+            outcome = o;
+          },
+        ),
+      );
+      return outcome;
+    };
+    await expect(read()).resolves.toEqual({ ok: true, views: [view] });
+    // a device update the trigger records refuses every later read, even once restored
+    await db
+      .updateTable("devices")
+      .set({ name: "Renamed", deleted_at: new Date() })
+      .where("id", "=", s.deviceId)
+      .execute();
+    await db
+      .updateTable("devices")
+      .set({ deleted_at: null })
+      .where("id", "=", s.deviceId)
+      .execute();
+    await expect(read()).rejects.toMatchObject({ code: "refused" });
   });
 
   it("refuses a non-owner", async () => {

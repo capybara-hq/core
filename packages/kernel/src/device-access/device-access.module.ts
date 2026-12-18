@@ -13,7 +13,7 @@ import { HostServiceAccess } from "./host-services.js";
 import { ListingHistoryReader } from "./listing-history.js";
 import { LocalAdmissions } from "./local-admissions.js";
 import { DeviceSiteGrantsModule } from "./site-grants.module.js";
-import { DEVICE_ACCESS_BACKEND } from "./token.js";
+import { DEVICE_ACCESS_BACKEND, LISTING_HISTORY_BACKEND } from "./token.js";
 
 /**
  * `ctx.deviceAccess` (browser use spec §7): {@link DeviceAccessService}. The extension host finds
@@ -45,6 +45,7 @@ import { DEVICE_ACCESS_BACKEND } from "./token.js";
     // the listing's change counters (isolated device access routes design, PR 3a)
     ListingHistoryReader,
     { provide: DEVICE_ACCESS_BACKEND, useExisting: DeviceAccessService },
+    { provide: LISTING_HISTORY_BACKEND, useExisting: ListingHistoryReader },
   ],
   exports: [
     HostIntents,
@@ -53,6 +54,7 @@ import { DEVICE_ACCESS_BACKEND } from "./token.js";
     HostServiceAccess,
     ListingHistoryReader,
     DEVICE_ACCESS_BACKEND,
+    LISTING_HISTORY_BACKEND,
   ],
 })
 export class ExtensionDeviceAccessModule {}

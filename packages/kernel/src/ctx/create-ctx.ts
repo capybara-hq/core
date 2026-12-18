@@ -306,7 +306,7 @@ export interface ListingHistorySource {
     /** The conversation chain from the scope up to the root, nearest first. */
     chain: readonly string[];
     deviceId: string;
-    provider: string | null;
+    provider: string;
     rootConversationId: string;
     serviceId: string;
   }): Promise<{ binding: string; rows: string; permission: string }>;
@@ -1643,8 +1643,9 @@ export function createExtensionContext(
       })()
     : undefined;
   const loopbackListingSupport: LoopbackListingSupport | undefined =
-    // a revision without a content hash gets no listing: nothing could bind to it
-    perms.deviceAccess?.loopbackPorts === true && identity.sha256
+    // The revision label is the content hash, else name@version as the host labels a path-loaded
+    // revision elsewhere. A replaced ctx is never the live one: `active()` refuses it.
+    perms.deviceAccess?.loopbackPorts === true
       ? ((revision: string) => {
           const caller = {
             extension: name,
@@ -1687,6 +1688,12 @@ export function createExtensionContext(
                   "Device services are not available in this process.",
                 );
               const { chain, provider } = await backend().listingHistoryScope(expected);
+              // a device that is gone (or has no provider) has no history to compare: refused
+              if (provider === null)
+                throw new DeviceAccessError(
+                  "invalid_request",
+                  "The listing's binding no longer holds.",
+                );
               return source.read({
                 orgId: expected.orgId,
                 chain,
@@ -1697,7 +1704,7 @@ export function createExtensionContext(
               });
             },
           };
-        })(identity.sha256)
+        })(identity.sha256 ?? `${name}@${manifest.version}`)
       : undefined;
   const effectTransactions = new WeakMap<object, Kysely<unknown>>();
   const warnedLegacyEffects = new Set<"trigger" | "inbox.post">();
