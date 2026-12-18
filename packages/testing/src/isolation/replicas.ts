@@ -15,7 +15,7 @@ import {
   refusedStart,
   startedDespiteRefusal,
 } from "./kernel.js";
-import type { IsolatedReplicaStart } from "./replica-ops.js";
+import type { IsolatedReplicaStart, ObjectCommand } from "./replica-ops.js";
 
 /** Options of {@link startIsolatedDualReplica}: those of `startIsolatedTestKernel`, plus roles. */
 export interface IsolatedDualReplicaInput extends IsolatedTestKernelInput {
@@ -110,6 +110,12 @@ export interface IsolatedReplica {
   storage(
     action: "installed" | "uri" | "write" | "read" | "throttle" | "crash" | "reload" | "recover",
   ): Promise<unknown>;
+  /**
+   * Runs one call on this replica's kernel object storage (`StorageService`, which adds the key
+   * prefix of `command.scope`) through the elected store; generated store only. Rejects with the
+   * call's error message.
+   */
+  objects(command: ObjectCommand): Promise<unknown>;
   /** SIGKILLs the replica and waits for it to exit. */
   kill(): Promise<void>;
 }
@@ -323,6 +329,7 @@ export async function startIsolatedDualReplica(
         pid: runner.child.pid as number,
         request: (path, init) => fetch(`http://127.0.0.1:${port}${path}`, init),
         storage: (action) => ask("storage", action),
+        objects: (command) => ask("objects", command),
         executionTier: async (plugin) => (await ask("tier", plugin)) as ExecutionTier,
         expectIsolated: async (plugin) => {
           await ask("expectIsolated", plugin);

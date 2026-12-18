@@ -27,8 +27,11 @@ export {
   ungrantedRealms,
 } from "./kernel.js";
 export {
+  type HeldCall,
   type IsolatedReplicaStart,
   isolatedReplicaConfig,
+  type ObjectCommand,
+  type ObjectScope,
   type ReplicaOp,
 } from "./replica-ops.js";
 export {
