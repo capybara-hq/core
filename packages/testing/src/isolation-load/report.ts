@@ -64,7 +64,7 @@ export interface BudgetResult {
   value: number | null;
   unit: "ms" | "ratio" | "count";
   status: BudgetStatus;
-  nullPolicy?: "cold-sample-floor" | "no-lane-start";
+  nullPolicy?: "cold-sample-floor" | "warm-sample-floor" | "no-lane-start";
   note?: string;
 }
 
@@ -917,8 +917,8 @@ function unusableWindow({ load, windows, isolation }: IsolationLoadReport): stri
       if (
         row.value === null &&
         row.status === "MISS" &&
-        id === "cold-p99" &&
-        row.nullPolicy === "cold-sample-floor"
+        ((id === "cold-p99" && row.nullPolicy === "cold-sample-floor") ||
+          (id === "warm-p99" && row.nullPolicy === "warm-sample-floor"))
       )
         continue;
       return `${reason} (missing or nonfinite measurement)`;

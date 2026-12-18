@@ -23,7 +23,13 @@ import {
   type IsolationLoadReport,
   stepMisses,
 } from "./report.js";
-import { COLD_P99_MIN_SAMPLES, type RunOptions, type RunResult, runIsolationLoad } from "./run.js";
+import {
+  COLD_P99_MIN_SAMPLES,
+  type RunOptions,
+  type RunResult,
+  runIsolationLoad,
+  WARM_P99_MIN_SAMPLES,
+} from "./run.js";
 
 /** Planned resident memory per lane (capacity spec §4): `standard` and `stream` lanes. */
 export const PLANNED_LANE_MIB = { standard: 80, stream: 300 } as const;
@@ -42,6 +48,11 @@ export interface CapacityOptions {
   fairnessMs?: number;
   /** Cold samples a window needs before its cold p99 counts (default 100; self-tests lower it). */
   minColdSamples?: number;
+  /**
+   * Isolated warm member samples a window needs before its warm p99 counts (default 1000; self
+   * tests lower it). Each step's windows are lengthened to reach it at the step's offered rate.
+   */
+  minWarmSamples?: number;
   /** Skip the fairness phase (self-tests). */
   skipFairness?: boolean;
   /**
@@ -71,6 +82,8 @@ export interface CapacityStep {
   dir: string;
   durationMs: number;
   offered: { steady: OfferedLoad; burst: OfferedLoad };
+  /** The step's window lengths: the ramp's, lengthened to reach the warm p99 sample floor. */
+  windows?: { steadyMs: number; burstMs: number };
   channelColdStarts?: (ChannelColdStart & { arm: string })[];
   /** Each window's budgets as the step report judged them. */
   budgets: NonNullable<IsolationLoadReport["windows"]> | undefined;
@@ -199,6 +212,28 @@ function streamsInFlight(samples: readonly Sample[], phase: Sample["phase"], sec
   return (streams.length / seconds) * meanSeconds;
 }
 
+/** Warm samples planned above the floor, for calls the window cannot count (cold, failures). */
+const WARM_MARGIN = 1.1;
+
+/**
+ * A step's window lengths (#1519, 2026-12-18): each the ramp's, or longer when the step's offered
+ * connector rate would leave its isolated warm p99 under `minWarm` samples. Longer windows, not
+ * merged repeat bursts: samples come at the offered rate either way, and one window has no extra
+ * ramp-up or transition.
+ */
+export function stepWindows(
+  offered: { steady: OfferedLoad; burst: OfferedLoad },
+  ramp: { steadyMs: number; burstMs: number },
+  minWarm: number,
+): { steadyMs: number; burstMs: number } {
+  const size = (perSecond: number, base: number) =>
+    perSecond > 0 ? Math.max(base, Math.ceil((minWarm * WARM_MARGIN) / perSecond) * 1_000) : base;
+  return {
+    steadyMs: size(offered.steady.toolInvocationsPerSecond, ramp.steadyMs),
+    burstMs: size(offered.burst.toolInvocationsPerSecond, ramp.burstMs),
+  };
+}
+
 export function sustainableLoad(
   step: CapacityStep,
   report: IsolationLoadReport,
@@ -208,8 +243,9 @@ export function sustainableLoad(
   context: { mix: Mix; lowerBound: boolean } = { mix: "reference", lowerBound: false },
 ): SustainableLoad {
   const isolated = report.arms.isolated;
-  const steady = windowRate(samples, "steady-a", ramp.steadyMs / 1_000);
-  const burst = windowRate(samples, "steady-b", ramp.burstMs / 1_000);
+  const windows = step.windows ?? ramp;
+  const steady = windowRate(samples, "steady-a", windows.steadyMs / 1_000);
+  const burst = windowRate(samples, "steady-b", windows.burstMs / 1_000);
   const littles = (rate: number | null, phase: Sample["phase"], streams: number) => {
     const latency = meanLatencySeconds(samples, phase);
     return rate === null || latency === null ? null : rate * latency + streams;
@@ -221,8 +257,8 @@ export function sustainableLoad(
       ? sandboxes.peakMemoryBytes / sandboxes.peakCount / MIB
       : null;
   const perRun = MIXES[context.mix].modelStreams;
-  const steadyStreams = streamsInFlight(samples, "steady-a", ramp.steadyMs / 1_000);
-  const burstStreams = streamsInFlight(samples, "steady-b", ramp.burstMs / 1_000);
+  const steadyStreams = streamsInFlight(samples, "steady-a", windows.steadyMs / 1_000);
+  const burstStreams = streamsInFlight(samples, "steady-b", windows.burstMs / 1_000);
   return {
     members: step.members,
     lowerBound: context.lowerBound,
@@ -310,14 +346,26 @@ export async function runCapacity(options: CapacityOptions): Promise<CapacityRep
   };
   // Cold probes spread over a step so its shorter window still gets the cold p99's minimum.
   const minColdSamples = options.minColdSamples ?? COLD_P99_MIN_SAMPLES;
+  const minWarmSamples = options.minWarmSamples ?? WARM_P99_MIN_SAMPLES;
   const burstSize = profile.load.cold.burstSize;
-  const stepColdBursts = Math.max(
-    profile.load.cold.bursts,
-    Math.ceil(
-      (Math.ceil(minColdSamples / burstSize) * (ramp.steadyMs + ramp.burstMs) * 1.1) /
-        Math.min(ramp.steadyMs, ramp.burstMs),
-    ),
-  );
+  const coldFloorBursts = (windows: { steadyMs: number; burstMs: number }) =>
+    Math.max(
+      profile.load.cold.bursts,
+      Math.ceil(
+        (Math.ceil(minColdSamples / burstSize) * (windows.steadyMs + windows.burstMs) * 1.1) /
+          Math.min(windows.steadyMs, windows.burstMs),
+      ),
+    );
+  // A lengthened step keeps the ramp windows' cold probe rate (#2217 review M1): longer windows
+  // change the sample count, never the load the budgets are judged under.
+  const rampColdBursts = coldFloorBursts(ramp);
+  const stepColdBursts = (windows: { steadyMs: number; burstMs: number }) =>
+    Math.max(
+      Math.ceil(
+        (rampColdBursts * (windows.steadyMs + windows.burstMs)) / (ramp.steadyMs + ramp.burstMs),
+      ),
+      coldFloorBursts(windows),
+    );
   const stepProfile = (
     members: number,
     durationMs: number,
@@ -374,13 +422,18 @@ export async function runCapacity(options: CapacityOptions): Promise<CapacityRep
     const reports = new Map<number, IsolationLoadReport>();
     const ramped = await runRamp(ramp, async (members, index) => {
       const offered = mixLoad(members, mix);
+      const windows = stepWindows(offered, ramp, minWarmSamples);
       const dir = join(mix, `step-${String(index + 1).padStart(2, "0")}-${members}`);
       const began = Date.now();
       log(`Step ${index + 1}: ${members} members`);
       let overloaded: string | undefined;
       const report = await execute(
         {
-          profile: stepProfile(members, ramp.steadyMs + ramp.burstMs, stepColdBursts),
+          profile: stepProfile(
+            members,
+            windows.steadyMs + windows.burstMs,
+            stepColdBursts(windows),
+          ),
           outDir: join(options.outDir, dir),
           capacity,
           step: {
@@ -389,10 +442,11 @@ export async function runCapacity(options: CapacityOptions): Promise<CapacityRep
             heavyPrincipals: 0,
             schedule: {
               offered: offered.steady,
-              steadyMs: ramp.steadyMs,
-              burst: { offered: offered.burst, durationMs: ramp.burstMs },
+              steadyMs: windows.steadyMs,
+              burst: { offered: offered.burst, durationMs: windows.burstMs },
             },
             minColdSamples,
+            minWarmSamples,
           },
         },
         (reason) => {
@@ -416,6 +470,7 @@ export async function runCapacity(options: CapacityOptions): Promise<CapacityRep
           dir,
           durationMs: Date.now() - began,
           offered,
+          windows,
           budgets: report.windows,
           channelColdStarts: Object.values(report.arms).flatMap(
             (arm) => arm?.channelColdStarts?.map((c) => ({ ...c, arm: arm.kind })) ?? [],

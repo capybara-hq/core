@@ -805,6 +805,26 @@ with `--heavy-rate`. It is no longer a closed loop of 12 concurrent back-to-back
   diagnostic, never a fairness verdict. The warm p99 budget is unaffected by this ruling, and the
   formal 4.3a run waits until warm p99 is resolved.
 
+**Warm p99 needs 1000 samples per budget window (maintainer ruling 2026-12-18, #1519).** A budget window judges its warm p99 only on at least 1000 isolated warm
+member samples. Below that the budget is no data, judged a miss, as the cold p99 already is below
+100 cold samples. The 10 ms limit is unchanged.
+- **Why.** The formal 4.3a run on load2 (frozen at 2c4773d23) missed only the burst window's warm
+  p99, at 10.59 ms. That window lasts 1 min, so it held 170 isolated warm samples, and its p99 was
+  in effect its second largest sample. The steady window's 5 min held 639. Four runs at the same
+  load gave warm p99 between 9.08 and 13.97 ms.
+- **How a step reaches it.** A `capacity` step lengthens each window to plan 1100 warm samples at
+  its offered connector rate, a 10% margin over the floor. It never shortens a window below the
+  ramp's. Longer windows were chosen over several merged bursts: samples arrive at the offered rate
+  either way, and one window needs no extra ramp-up or transitions.
+- **Cost.** At 500 members (reference mix) the steady window grows from 5 to about 9.2 min and the
+  burst window from 1 to about 6.1 min. A step then takes about 35 min instead of 13 for both arms.
+  Larger steps offer more calls and need less. A ramp starting far below 500 members pays more:
+  about 46 min steady at 100 members. Fairness phases judge p95 and are unchanged.
+- **Same load, more samples.** A lengthened step keeps the ramp windows' cold probe rate: its cold
+  bursts grow with its length, and never fall below what its shorter window needs for 100 cold
+  samples. The floor holds in both arms, since the budget is an added p99, and every warm p99 row
+  states both arms' sample counts.
+
 The workload mixes are the §1 ratios (the reference mix) plus three skewed mixes: model-stream
 heavy (×3 streams), channel heavy (×3 inbound and sends) and connector heavy (×3 tool invocations
 and callbacks). Every run reports p50, p95 and p99 added overhead against the in-process control

@@ -440,8 +440,11 @@ pnpm --filter @capybara-hq/testing isolation-load --profile capacity --mixes ref
   - `connector-heavy`: tool invocations and their callbacks ×3.
 
   It holds the 2% steady load for `--steady` (5m), then the 3% burst for `--burst` (1m), on both
-  arms. The in-process control arm runs at the same load on every step, because the budgets are
-  added overhead.
+  arms. Each window is lengthened as needed to plan 1100 isolated warm samples at the step's offered
+  connector rate. A window's warm p99 counts only on at least 1000 (`WARM_P99_MIN_SAMPLES`;
+  self-tests lower it with `minWarmSamples`), so at 500 members (reference mix) the windows run
+  about 9.2 and 6.1 min (capacity design §8, #1519). The in-process control arm runs at the same
+  load on every step, because the budgets are added overhead.
 - **Pass.** A step passes when every §1 budget holds in the steady window and in the burst window:
   - warm p95/p99;
   - cold p95/p99;
