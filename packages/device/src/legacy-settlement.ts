@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { DEVICE_SERVICE_ID_RE } from "@capybara-hq/plugin-sdk";
 import { currentBootId } from "./boot-id.js";
 import {
+  liveRows,
   macOrphanProcesses,
   type OrphanProcesses,
   orphanVerdict,
@@ -91,7 +92,7 @@ export async function reapLegacyHosts(
     return (error as NodeJS.ErrnoException).code === "ENOENT";
   }
   if (!files.length) return true;
-  const rows = await processes.list(),
+  const rows = liveRows(await processes.list()),
     commands = inspect();
   const matches = [];
   for (const file of files) {
@@ -338,7 +339,10 @@ export async function settleLegacyOperations(
   const table = processes ?? (platform === "linux" ? linuxProcesses() : macOrphanProcesses);
   const snapshot = async () => {
     const rows = await table.list();
-    if (platform === "darwin" && rows.some((row) => !Number.isSafeInteger(row.sid) || !row.sid))
+    if (
+      platform === "darwin" &&
+      liveRows(rows).some((row) => !Number.isSafeInteger(row.sid) || !row.sid)
+    )
       throw Error("Missing Darwin session evidence");
     return rows;
   };
@@ -363,7 +367,7 @@ export async function settleLegacyOperations(
       continue;
     if (seen.has(identity.pid)) ambiguous.add(identity.pid);
     seen.add(identity.pid);
-    const leader = before.find((row) => row.pid === identity.pid);
+    const leader = before.find((row) => row.pid === identity.pid && !row.exiting);
     if (leader) {
       const elapsed = identity.launchedAtMs - leader.startMs;
       // ps truncates to whole seconds. Linux boot and start ticks each lose a fraction of a second.

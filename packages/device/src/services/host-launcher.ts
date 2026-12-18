@@ -1,4 +1,4 @@
-import { type ChildProcess, execFile, execFileSync, spawn, spawnSync } from "node:child_process";
+import { type ChildProcess, execFile, execFileSync, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { lstatSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { basename, join } from "node:path";
@@ -7,9 +7,12 @@ import { DEVICE_SERVICE_ID_RE } from "@capybara-hq/plugin-sdk";
 import { currentBootId } from "../boot-id.js";
 import {
   DARWIN_SNAPSHOT,
+  exitPending,
+  liveRows,
   macOrphanProcesses,
   type ProcessRow,
   parseProcessTable,
+  rootPids,
 } from "../exec/mac-orphans.js";
 import { mkdirDurable, writePrivate } from "../state.js";
 import { HostContainment, type HostGroup } from "./host-containment.js";
@@ -29,6 +32,12 @@ export const HOST_NETWORK_KEY = "host";
  * when it ends without an explicit stop (its own exit, the lifeline closing).
  */
 export const HOST_GROUP_GRACE_MS = 2_000;
+
+/** The most session snapshots a frozen leader's observation takes while Z/E rows hide members. */
+const OBSERVE_SCANS = 3;
+
+/** The least SIGTERM grace a group keeps after the observation, within the stop's own grace. */
+const MIN_TERM_GRACE_MS = 500;
 
 /** How often a stop checks whether the group it signalled is empty yet. */
 const GROUP_CHECK_MS = 25;
@@ -112,7 +121,7 @@ export interface HostServiceLauncherOptions {
   /** The group grace of the lifeline guard (default: `groupGraceMs`); a test seam. */
   lifelineGraceMs?: number;
   /** Test seams for the two failure boundaries before signaling. */
-  observeSessions?: () => HostRow[];
+  observeSessions?: (o?: HostScanOptions) => HostRow[] | Promise<HostRow[]>;
   saveObservation?: typeof recordHostProcess;
   /** A test seam: the spawned child (its `stdio[3]` is the lifeline's write end). */
   onSpawn?: (child: ChildProcess) => void;
@@ -163,48 +172,102 @@ export interface SweepProcess {
  * line counts). Throws when `ps` fails.
  */
 export function readSweepProcesses(): SweepProcess[] {
-  return readProcesses("strict");
+  if (process.platform === "linux") return linuxProcesses("strict");
+  return parseSweepProcesses(
+    execFileSync("/bin/ps", SWEEP_PS_ARGS(), {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+      timeout: HOST_SCAN_TIMEOUT_MS,
+      maxBuffer: 64 * 1024 * 1024,
+      env: { LC_ALL: "C" },
+    }),
+  );
+}
+
+/** How long one host process scan (a listing or a session snapshot) may take. */
+export const HOST_SCAN_TIMEOUT_MS = 10_000;
+
+/** Bounds and cancels a host process scan; a scan never blocks the event loop on macOS. */
+export interface HostScanOptions {
+  signal?: AbortSignal;
+  /** Kills the scan after this long (default {@link HOST_SCAN_TIMEOUT_MS}). */
+  timeoutMs?: number;
+  /** The trees' leaders and tracked members ({@link OrphanProcesses.list}). */
+  roots?: readonly number[];
+  /** A test seam: the Python program of the Darwin session snapshot. */
+  snapshot?: string;
+}
+
+const SWEEP_PS_ARGS = () => ["-wwE", "-U", String(process.getuid?.() ?? 0), "-o", "pid=,command="];
+
+/** Runs a scan program off the event loop; it is killed on timeout or abort. */
+function scanOutput(
+  file: string,
+  args: string[],
+  env: Record<string, string>,
+  maxBuffer: number,
+  o: HostScanOptions,
+  failOnStderr: boolean,
+): Promise<string> {
+  return new Promise((resolve, reject) => {
+    if (o.signal?.aborted) return reject(o.signal.reason);
+    execFile(
+      file,
+      args,
+      {
+        encoding: "utf8",
+        env,
+        maxBuffer,
+        timeout: o.timeoutMs ?? HOST_SCAN_TIMEOUT_MS,
+        killSignal: "SIGKILL",
+        ...(o.signal && { signal: o.signal }),
+      },
+      (error, stdout, stderr) => {
+        if (error) return reject(error);
+        if (failOnStderr && stderr) return reject(Error("Incomplete host process snapshot"));
+        resolve(stdout);
+      },
+    );
+  });
 }
 
 // Legacy callers have no independent session scan. Only track() can exclude
 // an unrelated process whose environment Linux protects (e.g. non-dumpable).
-function readProcesses(mode: "strict" | "with-sessions"): SweepProcess[] {
-  if (process.platform === "linux") {
-    const rows: SweepProcess[] = [];
-    for (const name of readdirSync("/proc")) {
-      if (!/^\d+$/.test(name)) continue;
-      const dir = join("/proc", name);
-      try {
-        if (statSync(dir).uid !== process.getuid?.()) continue;
-        const cmd = readFileSync(join(dir, "cmdline"), "utf8");
-        if (!cmd) continue;
-        try {
-          rows.push({
-            pid: Number(name),
-            text: `${cmd} ${readFileSync(join(dir, "environ"), "utf8")}`,
-          });
-        } catch (error) {
-          const code = (error as NodeJS.ErrnoException).code;
-          if (mode === "strict" || (code !== "EACCES" && code !== "EPERM")) throw error;
-          rows.push({ pid: Number(name), text: cmd, environmentDenied: true });
-        }
-      } catch (error) {
-        if (!["ENOENT", "ESRCH"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
-      }
-    }
-    return rows;
-  }
-  const out = execFileSync(
-    "/bin/ps",
-    ["-wwE", "-U", String(process.getuid?.() ?? 0), "-o", "pid=,command="],
-    {
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
-      timeout: 10_000,
-      maxBuffer: 64 * 1024 * 1024,
-      env: { LC_ALL: "C" },
-    },
+async function readProcesses(o: HostScanOptions = {}): Promise<SweepProcess[]> {
+  o.signal?.throwIfAborted();
+  if (process.platform === "linux") return linuxProcesses("with-sessions");
+  return parseSweepProcesses(
+    await scanOutput("/bin/ps", SWEEP_PS_ARGS(), { LC_ALL: "C" }, 64 * 1024 * 1024, o, false),
   );
+}
+
+function linuxProcesses(mode: "strict" | "with-sessions"): SweepProcess[] {
+  const rows: SweepProcess[] = [];
+  for (const name of readdirSync("/proc")) {
+    if (!/^\d+$/.test(name)) continue;
+    const dir = join("/proc", name);
+    try {
+      if (statSync(dir).uid !== process.getuid?.()) continue;
+      const cmd = readFileSync(join(dir, "cmdline"), "utf8");
+      if (!cmd) continue;
+      try {
+        rows.push({
+          pid: Number(name),
+          text: `${cmd} ${readFileSync(join(dir, "environ"), "utf8")}`,
+        });
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (mode === "strict" || (code !== "EACCES" && code !== "EPERM")) throw error;
+        rows.push({ pid: Number(name), text: cmd, environmentDenied: true });
+      }
+    } catch (error) {
+      if (!["ENOENT", "ESRCH"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
+    }
+  }
+  return rows;
+}
+
+function parseSweepProcesses(out: string): SweepProcess[] {
   const rows: SweepProcess[] = [];
   for (const line of out.split("\n")) {
     const m = /^\s*(\d+)\s+(.*)$/.exec(line);
@@ -241,7 +304,7 @@ function processRow(pid: number): ProcessRow | undefined {
   }
 }
 
-type HostRow = Pick<ProcessRow, "pid" | "ppid" | "pgid" | "sid"> & {
+type HostRow = Pick<ProcessRow, "pid" | "ppid" | "pgid" | "sid" | "exiting"> & {
   startMs?: number;
   ticks?: string;
 };
@@ -396,16 +459,28 @@ function stoppedLeader(
   return stopped;
 }
 
-export function hostSessions(): HostRow[] {
+/**
+ * Every process with its session. On macOS the snapshot (one or two `ps` listings plus `getsid`,
+ * up to its four-second budget) runs in a child process, so a scan never blocks the event loop;
+ * it is killed on timeout or abort and then rejects, leaving whatever it was to prove owed. Its
+ * Z/E rows come back as `exiting` rows ({@link exitPending}).
+ */
+export async function hostSessions(o: HostScanOptions = {}): Promise<HostRow[]> {
+  o.signal?.throwIfAborted();
   if (process.platform === "darwin") {
-    const ps = spawnSync("/usr/bin/python3", ["-I", "-S", "-c", DARWIN_SNAPSHOT], {
-      env: { LC_ALL: "C", TZ: "UTC0" },
-      encoding: "utf8",
-      timeout: 10000,
-      maxBuffer: 16 * 1024 * 1024,
+    const out = await scanOutput(
+      "/usr/bin/python3",
+      ["-I", "-S", "-c", o.snapshot ?? DARWIN_SNAPSHOT, ...(o.roots ?? []).map(String)],
+      { LC_ALL: "C", TZ: "UTC0" },
+      16 * 1024 * 1024,
+      o,
+      true,
+    ).catch((error: unknown) => {
+      throw o.signal?.aborted
+        ? o.signal.reason
+        : Error("Incomplete host process snapshot", { cause: error });
     });
-    if (ps.status !== 0 || ps.stderr) throw Error("Incomplete host process snapshot");
-    return parseProcessTable(ps.stdout, true);
+    return parseProcessTable(out, true);
   }
   if (process.platform !== "linux") throw Error("Host session evidence unavailable");
   // A process can exit between readdir and stat. Discard the entire partial
@@ -486,6 +561,18 @@ function remains(rec: HostProcessRecord, rows: HostRow[]) {
     (row) => row.sid === rec.pid || row.pgid === rec.pid || rec.tracked?.includes(row.pid),
   );
 }
+/** A Z/E row that may hide an unlisted member of the record's tree ({@link exitPending}). */
+function exitHidden(rec: HostProcessRecord, listing: HostRow[]) {
+  return exitPending(listing, {
+    pid: rec.pid,
+    ...(rec.tracked && { tracked: rec.tracked }),
+    notBeforeMs: rec.startMs,
+  });
+}
+
+// One sweep per record directory at a time: a sweep reads the records, awaits
+// its scans, then decides and mutates them in one synchronous step.
+const sweeps = new Map<string, Promise<unknown>>();
 
 /**
  * Kills the processes a previous run of this program left, and only those: a process is killed
@@ -499,19 +586,29 @@ function remains(rec: HostProcessRecord, rows: HostRow[]) {
  * while the kernel takes them for gone. Called when the program starts, before any service is
  * launched; the lifeline guard is the first defense, this the backstop. Returns the pids it killed.
  */
-export function sweepHostLeftovers(
-  dir: string,
-  o: {
-    service?: string;
-    sessions?: () => HostRow[];
-    containment?: HostContainment;
-    confirmExit?: (name: string, token: string) => void;
-    processes?: () => SweepProcess[];
+export function sweepHostLeftovers(dir: string, o: SweepOptions = {}): Promise<number[] | null> {
+  const run = (sweeps.get(dir) ?? Promise.resolve()).then(() => sweepOnce(dir, o));
+  const tail = run.catch(() => {});
+  sweeps.set(dir, tail);
+  void tail.then(() => {
+    if (sweeps.get(dir) === tail) sweeps.delete(dir);
+  });
+  return run;
+}
 
-    kill?: typeof process.kill;
-    warn?: (line: string) => void;
-  } = {},
-): number[] | null {
+export interface SweepOptions {
+  service?: string;
+  sessions?: (o?: HostScanOptions) => HostRow[] | Promise<HostRow[]>;
+  containment?: HostContainment;
+  confirmExit?: (name: string, token: string) => void;
+  processes?: () => SweepProcess[] | Promise<SweepProcess[]>;
+  /** Cancels the scans; the records then stay owed. */
+  signal?: AbortSignal;
+  kill?: typeof process.kill;
+  warn?: (line: string) => void;
+}
+
+async function sweepOnce(dir: string, o: SweepOptions): Promise<number[] | null> {
   let entries: string[];
   try {
     entries = readdirSync(dir);
@@ -527,6 +624,7 @@ export function sweepHostLeftovers(
   const rebooted = new Set<string>();
   const tokens: string[] = [];
   const records = new Map<string, HostProcessRecord>();
+  const texts = new Map<string, string>();
   for (const file of files) {
     let rec: Partial<HostProcessRecord> | undefined;
     try {
@@ -538,7 +636,9 @@ export function sweepHostLeftovers(
         stat.mode & 0o077
       )
         return null;
-      rec = JSON.parse(readFileSync(file, "utf8")) as Partial<HostProcessRecord>;
+      const text = readFileSync(file, "utf8");
+      texts.set(file, text);
+      rec = JSON.parse(text) as Partial<HostProcessRecord>;
     } catch {
       rec = undefined;
     }
@@ -590,9 +690,13 @@ export function sweepHostLeftovers(
     if (!rec.group) containment.downgrade();
     tokens.push(rec.token as string);
   }
+  const scan: HostScanOptions = {
+    ...(o.signal && { signal: o.signal }),
+    roots: rootPids([...records].filter(([file]) => !rebooted.has(file)).map(([, rec]) => rec)),
+  };
   let processes: SweepProcess[];
   try {
-    processes = o.processes ? o.processes() : readProcesses("with-sessions");
+    processes = await (o.processes ? o.processes() : readProcesses(scan));
   } catch (error) {
     // nothing is killed on a guess; the records stay for the next start
     o.warn?.(
@@ -603,9 +707,23 @@ export function sweepHostLeftovers(
   // Observe descendants while their parent links still exist. Never discard
   // identity on an incomplete scan or infer exit from signal delivery.
   const sessions = o.sessions ?? hostSessions;
+  let listing: HostRow[];
+  try {
+    listing = await sessions(scan);
+  } catch {
+    return null;
+  }
+  // The scans ran off the event loop. Decide only over records they started after.
+  for (const [file, text] of texts) {
+    try {
+      if (readFileSync(file, "utf8") !== text) return null;
+    } catch {
+      return null;
+    }
+  }
   let pending = false;
   try {
-    const rows = sessions();
+    const rows = liveRows(listing);
     if (rows.some((row) => !Number.isSafeInteger(row.sid) || !row.sid)) return null;
     for (const [file, rec] of records) {
       if (rebooted.has(file)) continue;
@@ -615,7 +733,7 @@ export function sweepHostLeftovers(
       if (!complete || rec.tracked?.length !== count) writePrivate(file, JSON.stringify(rec));
       if (!complete) return null;
       if (rec.observation === "pending" && !rec.group) pending = true;
-      if (remains(rec, rows)) pending = true;
+      if (remains(rec, rows) || exitHidden(rec, listing)) pending = true;
     }
   } catch {
     return null;
@@ -664,17 +782,17 @@ export const HOST_SWEEP_PENDING_MESSAGE =
  */
 export function sweptHostLauncher(
   launcher: ServiceLauncher,
-  sweep: () => boolean,
+  sweep: () => boolean | Promise<boolean>,
 ): ServiceLauncher {
   let swept = false;
-  const ready = (): boolean => {
-    if (!swept) swept = sweep();
+  const ready = async (): Promise<boolean> => {
+    if (!swept) swept = await sweep();
     return swept;
   };
   return {
     ...launcher,
     launch: async (req, signal) => {
-      if (!ready()) throw new Error(HOST_SWEEP_PENDING_MESSAGE);
+      if (!(await ready())) throw new Error(HOST_SWEEP_PENDING_MESSAGE);
       return launcher.launch(req, signal);
     },
   };
@@ -819,7 +937,28 @@ export function hostServiceLauncher(o: HostServiceLauncherOptions): ServiceLaunc
                   throw Error("Host leader not stopped");
                 await new Promise((resolve) => setTimeout(resolve, GROUP_CHECK_MS));
               }
-              const rows = (o.observeSessions ?? hostSessions)();
+              // Each scan is bounded by the stop's grace, or by one scan's own
+              // timeout when the grace is shorter, as the synchronous scan was.
+              const observeBy = Math.max(deadline, Date.now() + HOST_SCAN_TIMEOUT_MS);
+              const scan: () => HostScanOptions = () => ({
+                signal: AbortSignal.timeout(Math.max(1, observeBy - Date.now())),
+                roots: rootPids([registered as HostProcessRecord]),
+              });
+              const observe = o.observeSessions ?? hostSessions;
+              // A fresh Z/E row may hide an unlisted member. The next snapshot drops one
+              // that already exited, such as the frozen leader's child. Retry within the
+              // grace, then read the live rows as before: unrelated churn never leaves
+              // the observation owed. The exit verdict still counts every Z/E row.
+              let listing = await observe(scan());
+              for (
+                let attempt = 1;
+                attempt < OBSERVE_SCANS &&
+                Date.now() < deadline - MIN_TERM_GRACE_MS &&
+                exitHidden(registered, listing);
+                attempt++
+              )
+                listing = await observe(scan());
+              const rows = liveRows(listing);
               if (
                 !rows.some(
                   (r) =>
@@ -832,7 +971,7 @@ export function hostServiceLauncher(o: HostServiceLauncherOptions): ServiceLaunc
                 throw Error("Host leader unavailable before stop");
               // Reviewed services keep every launcher in this session. A session
               // record permits another exit check, never confirmation on its own.
-              if (!track(registered, rows, readProcesses("with-sessions")))
+              if (!track(registered, rows, await readProcesses(scan())))
                 throw Error("Incomplete family");
               // A lone Linux leader still needs the final frozen check and a verified
               // SIGKILL exit. Keep its durable veto until that proof is complete.
@@ -849,7 +988,13 @@ export function hostServiceLauncher(o: HostServiceLauncherOptions): ServiceLaunc
                 throw Error("Host stop deadline elapsed");
               (o.saveObservation ?? recordHostProcess)(o.recordDir, req.name, observed);
               registered = observed;
-              if (!registered.tracked?.length && stoppedLeader(registered, deadline, starts))
+              // A Z/E row the retries could not clear may hide a member: never treat the
+              // leader as alone; the group gets the normal SIGTERM and then SIGKILL.
+              if (
+                !registered.tracked?.length &&
+                !exitHidden(registered, listing) &&
+                stoppedLeader(registered, deadline, starts)
+              )
                 quiesced = child.kill("SIGKILL");
             } catch {
               // Dispatch cleanup even on a failed observation or durable write.
@@ -865,10 +1010,12 @@ export function hostServiceLauncher(o: HostServiceLauncherOptions): ServiceLaunc
             }
           }
           if (!quiesced) {
+            // The observation may have used the grace: keep a minimum SIGTERM grace.
+            const termBy = Math.max(deadline, Date.now() + Math.min(graceMs, MIN_TERM_GRACE_MS));
             signalGroup(released || !registered ? "SIGTERM" : "SIGKILL");
-            while (Date.now() < deadline && signalGroup(0))
+            while (Date.now() < termBy && signalGroup(0))
               await new Promise((resolve) =>
-                setTimeout(resolve, Math.min(GROUP_CHECK_MS, deadline - Date.now())),
+                setTimeout(resolve, Math.min(GROUP_CHECK_MS, termBy - Date.now())),
               );
             if (signalGroup(0)) signalGroup("SIGKILL");
           }
@@ -883,13 +1030,17 @@ export function hostServiceLauncher(o: HostServiceLauncherOptions): ServiceLaunc
       const ended = exited.then(async (result) => {
         await reapGroup(groupGraceMs);
         if (registered && (o.recordDir || req.hostLifecycle)) {
-          const rows =
-            process.platform === "darwin" ? await macOrphanProcesses.list() : hostSessions();
-          const commands = readProcesses("with-sessions");
+          const listing: HostRow[] =
+            process.platform === "darwin"
+              ? await macOrphanProcesses.list(rootPids([registered]))
+              : await hostSessions();
+          const rows = liveRows(listing);
+          const commands = await readProcesses();
           const complete = track(registered, rows, commands);
           if (
             !complete ||
             remains(registered, rows) ||
+            exitHidden(registered, listing) ||
             commands.some((p) => p.text.includes(token))
           ) {
             if (o.recordDir) recordHostProcess(o.recordDir, req.name, registered);

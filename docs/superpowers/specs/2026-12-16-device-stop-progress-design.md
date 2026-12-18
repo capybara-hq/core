@@ -153,7 +153,9 @@ queue ordering still applies when no exact attempt matches.
 Join the captured work and all its derived outcomes for this scope. Keep independent
 targets moving while any one remains pending. Finish discovery by accounting for each
 producer and its descendants. No global rescan for new work. A skipped turn, timeout,
-empty map or delivered signal supplies no exit proof.
+empty map or delivered signal supplies no exit proof. On macOS a setsid descendant that
+lost its parent link between scans cannot be proven gone at all (#2078); only observed
+escapees stay tracked by PID, so a verified host exit there assumes a reviewed service.
 
 **Verification itself mutates state.** `staged-device.ts` wires `verifyHostExit` to
 `sweepHostLeftovers` in `services/host-launcher.ts`. It can kill processes, confirm

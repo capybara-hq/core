@@ -89,6 +89,7 @@
   "extensions/db-login-state.test.ts",
   "extensions/declared-display-name.test.ts",
   "extensions/execution-realm.test.ts",
+  "extensions/fixture-names.test.ts",
   "extensions/fixture-purposes.test.ts",
   "extensions/full-access-realms.test.ts",
   "extensions/grant-epoch.test.ts",
