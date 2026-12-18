@@ -228,7 +228,24 @@ export async function legacyWorkLeft(
   return left;
 }
 
-/** Read cleanup identity only. Never restore requests, results or authority. */
+/**
+ * Why a Linux device settles /8 work only after a restart. The /8 worker spawned `bash -c`
+ * detached and recorded only pid, token and launch time: no cgroup, no pid namespace it could be
+ * bound to (bubblewrap's is unrecorded, and an outside-sandbox command had none) and no guardian
+ * exit receipt. A descendant that left the session (setsid, daemonizing) and was reparented keeps
+ * no link to the leader, so no same-boot process table proves the whole tree gone.
+ */
+export const LINUX_LEGACY_PENDING =
+  "Commands the earlier device program (protocol 8) started on this Linux computer ran without " +
+  "process containment, so their exit cannot be confirmed while this boot lasts. Restart this " +
+  "computer to finish settling them with the deployment.";
+
+/**
+ * Read cleanup identity only. Never restore requests, results or authority. A later boot proves
+ * everything. On the same boot Darwin may prove exits from its session and descendant evidence;
+ * Linux stops what it can prove ours but never proves an exit ({@link LINUX_LEGACY_PENDING}, sent
+ * to `log`).
+ */
 export async function settleLegacyOperations(
   dir: string,
   deviceId: string,
@@ -236,6 +253,7 @@ export async function settleLegacyOperations(
   proof: SettlementProof,
   credential: string,
   processes?: OrphanProcesses,
+  log?: (line: string) => void,
 ): Promise<SettlementResult> {
   const { fence, evidence: owed } = proof;
   const bootId = currentBootId();
@@ -271,6 +289,7 @@ export async function settleLegacyOperations(
   if (bootId.toLowerCase() !== owed.bootId.toLowerCase())
     return record({ proof: "reboot", bootId });
   if (!owed.operationIds.length) return false;
+  if (platform === "linux") log?.(LINUX_LEGACY_PENDING);
   const text = evidence(path),
     floor = evidence(path + ".rollback");
   const current = inventory(text, deviceId),
@@ -416,6 +435,9 @@ export async function settleLegacyOperations(
     },
     items,
   );
+  // Linux: the tree proven ours was stopped above, but an absent leader, group and session never
+  // rule out a detached descendant. Only a later boot settles /8 work here.
+  if (platform === "linux") return false;
   const after = await snapshot();
   observe(after);
   const operationIds = items

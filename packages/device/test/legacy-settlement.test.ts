@@ -323,15 +323,56 @@ it("refuses a surviving group without its original leader and checks exit after 
   rows = [];
   expect(await verify()).toEqual({ proof: "sameBoot", operationIds: ["original"] });
 });
+// The /8 Linux worker spawned `bash -c` detached and recorded only pid, token and launch time: no
+// cgroup, no recorded pid namespace, no guardian receipt. Nothing on the same boot proves that a
+// descendant which left the session (setsid, daemonizing) has exited, so only a later boot does.
+it("never proves a same-boot Linux exit of /8 work, even with a clean process table", async () => {
+  const pid = 1000001;
+  const dir = journal({ pid, token: "old", launchedAtMs: 10005 });
+  const file = legacyJournal(dir, { pid, token: "old", launchedAtMs: 10005 });
+  // a descendant that left the session with setsid and was reparented: no link to the leader
+  const escaped = { pid: pid + 1, ppid: 1, pgid: pid + 1, sid: pid + 1, startMs: 11000 };
+  let rows = [escaped];
+  const lines: string[] = [];
+  const verify = (claim = proof()) =>
+    settleLegacyOperations(
+      dir,
+      "d",
+      "linux",
+      claim,
+      "credential",
+      {
+        list: async () => rows,
+        signal: () => {
+          throw Error("unexpected signal");
+        },
+        killGroup: () => {
+          throw Error("unexpected kill");
+        },
+        pause: async () => {},
+      },
+      (line) => lines.push(line),
+    );
+  expect(await verify()).toBe(false);
+  rows = [];
+  expect(await verify()).toBe(false);
+  expect(existsSync(`${file}.settled`)).toBe(false);
+  expect(lines.length).toBeGreaterThan(0);
+  expect(lines.at(-1)).toMatch(/restart this computer/i);
+  // a later boot still settles everything, without reading the process table
+  const claim = proof();
+  claim.evidence.bootId = "00000000-0000-4000-8000-000000000000";
+  rows = [escaped];
+  expect(await verify(claim)).toEqual({ proof: "reboot", bootId: expect.any(String) });
+});
+
 it.runIf(process.platform === "linux").each(["ESRCH", "ENOENT"])(
   "restarts the entire legacy Linux snapshot after %s",
   async (code) => {
     const dir = journal(undefined);
     Object.assign(scan, { code, failures: 3 });
-    expect(await settleLegacyOperations(dir, "d", "linux", proof(), "original")).toEqual({
-      proof: "sameBoot",
-      operationIds: ["original"],
-    });
+    // a complete snapshot is read, and still proves nothing on the same boot
+    expect(await settleLegacyOperations(dir, "d", "linux", proof(), "original")).toBe(false);
     expect(scan.passes).toBeGreaterThan(3);
     expect(scan.reads).toBe(scan.passes);
   },
@@ -385,7 +426,7 @@ it.runIf(process.platform === "linux")(
       expect(child.signalCode).toBeNull();
       child.stdin.end();
       await exit;
-      expect(await verify()).toEqual({ proof: "sameBoot", operationIds: ["original"] });
+      expect(await verify()).toBe(false);
     } finally {
       child.stdin.end();
       await exit;
@@ -397,8 +438,9 @@ it("binds the exact debt and boot to a committed inventory across lost replies",
   const dir = journal({ pid: 2147483000, token: "old", launchedAtMs: 10005 });
   const file = legacyJournal(dir);
   const claim = proof();
+  // Darwin: Linux never proves a same-boot exit of /8 work
   const verify = () =>
-    settleLegacyOperations(dir, "d", process.platform, claim, "credential", {
+    settleLegacyOperations(dir, "d", "darwin", claim, "credential", {
       list: async () => [],
       signal: () => {},
       killGroup: () => {},
@@ -425,36 +467,64 @@ it("binds the exact debt and boot to a committed inventory across lost replies",
   writePrivate(file, JSON.stringify({ version: 1, entries: [] }));
   expect(await verify()).toBe(false);
 });
-it.runIf(process.platform === "linux")(
-  "withholds settlement for a surviving group after the legacy leader exited",
-  async () => {
+it.runIf(process.platform === "linux").each([false, true])(
+  "withholds same-boot settlement for a descendant that outlived the legacy leader (setsid %s)",
+  async (detached) => {
     const dir = mkdtempSync(join(tmpdir(), "cap-group-"));
     dirs.push(dir);
     const done = join(dir, "done");
+    // the descendant prints its pid once it runs (in its own session when detached) and exits
+    // only when the test writes "done"
     const childCode = `
       const fs=require("node:fs");
       const check=()=>{if(fs.existsSync("done"))process.exit(0)};
       fs.watch(".",check);
-      check();process.stdout.write("ready");
+      check();process.stdout.write(String(process.pid)+"\\n");
     `;
     const leader = spawn(
       process.execPath,
       [
         "-e",
-        `require("node:child_process").spawn(process.execPath,["-e",${JSON.stringify(childCode)}],{stdio:["ignore","inherit","ignore"]}).unref()`,
+        `require("node:child_process").spawn(process.execPath,["-e",${JSON.stringify(childCode)}],{detached:${detached},stdio:["ignore","inherit","ignore"]}).unref()`,
       ],
       { cwd: dir, detached: true, stdio: ["ignore", "pipe", "ignore"] },
     );
     const ready = once(leader.stdout, "data");
     const ended = once(leader, "exit");
+    const lines: string[] = [];
     try {
-      await ready;
-      legacyJournal(dir, { pid: leader.pid, token: "old", launchedAtMs: Date.now() });
-      const verify = () => settleLegacyOperations(dir, "d", "linux", proof(), "original");
+      const descendant = Number(String((await ready)[0]).trim());
+      expect(Number.isSafeInteger(descendant) && descendant > 1).toBe(true);
+      const file = legacyJournal(dir, { pid: leader.pid, token: "old", launchedAtMs: Date.now() });
+      const verify = () =>
+        settleLegacyOperations(dir, "d", "linux", proof(), "original", undefined, (line) =>
+          lines.push(line),
+        );
       expect((await ended)[0]).toBe(0);
+      const sid = Number(
+        readFileSync(`/proc/${descendant}/stat`, "utf8").split(") ")[1]?.split(" ")[3],
+      );
+      expect(sid === leader.pid).toBe(!detached);
+      // the leader is gone and, when detached, nothing left carries its group or session
       expect(await verify()).toBe(false);
       writePrivate(done, "done");
-      await expect.poll(verify).toEqual({ proof: "sameBoot", operationIds: ["original"] });
+      // explicit condition: the descendant no longer runs (absent, or a zombie of its adopter)
+      await expect
+        .poll(
+          () => {
+            try {
+              return readFileSync(`/proc/${descendant}/stat`, "utf8").split(") ")[1]?.[0] === "Z";
+            } catch {
+              return true;
+            }
+          },
+          { timeout: 20_000 },
+        )
+        .toBe(true);
+      // its absence on the same boot still proves nothing about what may have left unobserved
+      expect(await verify()).toBe(false);
+      expect(existsSync(`${file}.settled`)).toBe(false);
+      expect(lines.at(-1)).toMatch(/restart this computer/i);
     } finally {
       writePrivate(done, "done");
       await ended;
@@ -476,7 +546,7 @@ it("rejects a challenge with missing or unprovable legacy host coverage", () => 
 });
 
 it.runIf(process.platform === "linux")(
-  "reaps an exact Linux leader recorded at spawn and checks its actual exit",
+  "reaps an exact Linux leader recorded at spawn but proves nothing on the same boot",
   async () => {
     const child = spawn(process.execPath, ["-e", "process.stdin.resume()"], {
       detached: true,
@@ -489,10 +559,7 @@ it.runIf(process.platform === "linux")(
       const dir = journal({ pid: child.pid, token: "legacy", launchedAtMs });
       const claim = proof();
       claim.evidence.operationIds.push("unmatched");
-      expect(await settleLegacyOperations(dir, "d", "linux", claim, "credential")).toEqual({
-        proof: "sameBoot",
-        operationIds: ["original"],
-      });
+      expect(await settleLegacyOperations(dir, "d", "linux", claim, "credential")).toBe(false);
       expect((await exit)[1]).toBe("SIGKILL");
     } finally {
       child.stdin.end();
@@ -504,7 +571,13 @@ it("does not mistake UUID casing for a reboot or accept an empty same-boot set",
   const dir = journal({ pid: 2147483000, token: "old", launchedAtMs: 10005 });
   const claim = proof();
   claim.evidence.bootId = claim.evidence.bootId.toUpperCase();
-  const verify = () => settleLegacyOperations(dir, "d", process.platform, claim, "original");
+  const verify = () =>
+    settleLegacyOperations(dir, "d", "darwin", claim, "original", {
+      list: async () => [],
+      signal: () => {},
+      killGroup: () => {},
+      pause: async () => {},
+    });
   expect(await verify()).toEqual({ proof: "sameBoot", operationIds: ["original"] });
   claim.evidence.operationIds = [];
   expect(await verify()).toBe(false);

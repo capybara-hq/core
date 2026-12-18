@@ -46,6 +46,7 @@ import type { MacSelfCheckInput } from "../src/exec/mac-self-check.js";
 import { SandboxRuntimeError } from "../src/exec/operation-types.js";
 import type { MacWorkerRequest } from "../src/exec/operation-worker.js";
 import type { EnvironmentInputs } from "../src/exec/runtime-manifest.js";
+import { LINUX_LEGACY_PENDING } from "../src/legacy-settlement.js";
 import { HostContainment } from "../src/services/host-containment.js";
 import { serveServiceOp } from "../src/services/ops.js";
 import { Placements } from "../src/services/placements.js";
@@ -946,7 +947,10 @@ describe("staged connection (W3-M)", () => {
       if (kind === "verified" || kind === "partial" || kind === "replaced") legacyJournal(state);
       // Settlement inspects the real process table. Linux kernel threads can
       // have session ID zero, which would invalidate a Darwin snapshot.
-      const s = staged({ cred, platform: process.platform, log: () => {} });
+      const lines: string[] = [];
+      const s = staged({ cred, platform: process.platform, log: (line) => lines.push(line) });
+      // Linux never proves a same-boot exit of /8 work (LINUX_LEGACY_PENDING): only a reboot
+      const sameBoot = process.platform !== "linux";
       const conn = connectStaged(s.device, { err: () => {}, sleep: async () => {} });
       cleanups.push(() => {
         conn.stop();
@@ -965,10 +969,12 @@ describe("staged connection (W3-M)", () => {
         type: "settled",
         ...(kind === "reboot"
           ? { ok: true, proof: "reboot", bootId: actualBoot }
-          : kind === "verified" || kind === "partial"
+          : sameBoot && (kind === "verified" || kind === "partial")
             ? { ok: true, proof: "sameBoot", operationIds: ["original"] }
             : { ok: false }),
       });
+      if (!sameBoot && (kind === "verified" || kind === "partial"))
+        expect(lines).toContain(LINUX_LEGACY_PENDING);
       if (kind === "partial" || kind === "reboot") {
         k.sockets[0]?.terminate();
         await k.waitFor("fresh hello", () => k.of("hello", 1)[0]);

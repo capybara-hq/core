@@ -527,6 +527,8 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
         platform,
         proof,
         cred.credential,
+        undefined,
+        o.log ?? ((line: string) => console.error(line)),
       );
       if (!result || !original() || signal.aborted) return false;
       if (
