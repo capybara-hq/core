@@ -100,8 +100,7 @@ device's existing connection directory only when this program logged it out
 completely: a finished logout record of the same device, deployment and org, no
 open re-login, no credential, no running program, no unacknowledged consent
 reduction and nothing the logout's cold reader finds owed or indeterminate. The
-consent history and workspace stay; the login records a fresh consent as every
-login does. Anything else refuses, failing closed. A refused issued credential was
+workspace stays; consent starts fresh, as at every login. Anything else refuses, failing closed. A refused issued credential was
 never written, so the program gives it up at once through the logout endpoint;
 the device shows as logged out again instead of holding an unusable sign-in.
 

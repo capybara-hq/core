@@ -847,6 +847,15 @@ function destinationInUse(
   return undefined;
 }
 
+/** Whether two deployment URLs name the same deployment once normalized; unparsable: no. */
+function sameDeployment(a: string, b: string): boolean {
+  try {
+    return normalizeUrl(a) === normalizeUrl(b);
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Why a used connection of `deviceId` cannot take a new login, or undefined when it was logged out
  * completely: a finished logout of this device, deployment and organization, no open re-login, no
@@ -865,7 +874,7 @@ function loggedOutProblem(
   if (logout === undefined) return "it has an operation record and no finished logout";
   if (logout.phase !== "done") return "a logout of it is open";
   if (logout.pin.deviceId !== deviceId) return "its logout names another device";
-  if (logout.pin.deployment !== issued.deployment)
+  if (!sameDeployment(logout.pin.deployment, issued.deployment))
     return `it was logged out of another deployment (${logout.pin.deployment})`;
   if (logout.pin.orgId !== issued.orgId)
     return `it was logged out of another organization (${logout.pin.orgId})`;
@@ -901,8 +910,9 @@ function issuedButUnstored(baseUrl: string, deviceId: string): string {
   return (
     `The deployment may have issued a new machine for device ${deviceId} that is not in use. ` +
     `Open Devices on ${baseUrl}, find exactly the device and machine you just approved, sign ` +
-    "that machine out only if it was never used, check it shows as signed out, then log in " +
-    "again with a new code and a new device. If anything is unclear, ask the deployment's " +
+    "that machine out only if it was never used, and check it shows as signed out. Until " +
+    "then the device cannot be chosen again. Then log in again with a new code and attach to " +
+    "the same device, or choose a new one. If anything is unclear, ask the deployment's " +
     "administrator; never remove another device or machine to make room."
   );
 }

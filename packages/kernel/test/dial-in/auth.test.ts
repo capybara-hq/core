@@ -1854,7 +1854,9 @@ describe("deferred confirmation of an existing local device", () => {
       const a = await authorizeLocal();
       expect(JSON.stringify(await choicesOf(owner, a.userCode))).not.toContain(dev.deviceId);
       const refused = await confirmLocal(owner, { userCode: a.userCode, deviceId: dev.deviceId });
-      expect(refused.statusCode, refused.body).toBeGreaterThanOrEqual(400);
+      expect(errCode(refused), refused.body).toBe("device_sign_in.code_invalid");
+      expect(refused.body).toContain("expires on its own at ");
+      expect(refused.body).not.toContain("finish");
       expect(await activeMachineId(dev.deviceId)).toBeUndefined();
       expect(await decisionOf(candidate)).toMatchObject({ outcome: "pending" });
 
@@ -1872,6 +1874,37 @@ describe("deferred confirmation of an existing local device", () => {
       expect(await decisionOf(candidate)).toMatchObject({ outcome: "cancelled", account_id: null });
     });
 
+    it("attaches after an org admin signed the machine out in Devices", async () => {
+      const m = await localMember();
+      const dev = await enroll(m.req, "admin-signed-out");
+      const out = await owner({
+        method: "POST",
+        url: `/api/v1/orgs/${localOrg}/devices/${dev.deviceId}/machines/${dev.machineId}/revoke`,
+      });
+      expect(out.statusCode, out.body).toBe(204);
+      expect(await activeMachineId(dev.deviceId)).toBeUndefined();
+      // an admin sees nothing of a member's device on their own code
+      const mine = await authorizeLocal();
+      expect(JSON.stringify(await choicesOf(owner, mine.userCode))).not.toContain(dev.deviceId);
+      const a = await authorizeLocal();
+      expect((await choicesOf(m.req, a.userCode)).find((d) => d.id === dev.deviceId)).toEqual({
+        id: dev.deviceId,
+        name: "admin-signed-out",
+        attach: true,
+      });
+      const c = await confirmLocal(m.req, { userCode: a.userCode, deviceId: dev.deviceId });
+      expect(c.statusCode, c.body).toBe(200);
+      const t = await token(a.deviceCode);
+      expect(t.json()).toMatchObject({ kind: "issued", deviceId: dev.deviceId });
+      expect(await activeMachineId(dev.deviceId)).toBe(
+        (c.json() as { machineId: string }).machineId,
+      );
+      expect((await machineRow(dev.machineId)).revoked_at).not.toBeNull();
+    });
+
+    /** A disabled account (erasure requested) is refused before anything is read. */
+    const ERASED = [403, "auth.account_disabled"];
+
     it("an account pending erasure can neither list nor attach its device", async () => {
       const m = await localMember();
       const dev = await enroll(m.req, "erasing");
@@ -1884,9 +1917,9 @@ describe("deferred confirmation of an existing local device", () => {
         .where("id", "=", m.id)
         .execute();
       const listed = await providers(m.req, { orgId: localOrg, userCode: a.userCode });
-      expect(listed.statusCode).toBeGreaterThanOrEqual(400);
+      expect([listed.statusCode, errCode(listed)]).toEqual(ERASED);
       const c = await confirmLocal(m.req, { userCode: a.userCode, deviceId: dev.deviceId });
-      expect(c.statusCode, c.body).toBeGreaterThanOrEqual(400);
+      expect([c.statusCode, errCode(c)]).toEqual(ERASED);
       expect(await activeMachineId(dev.deviceId)).toBeUndefined();
     });
   });

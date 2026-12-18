@@ -889,17 +889,21 @@ export class DialInAuthService {
     await cancelElapsed(this.db.db, orgId, deviceId);
     const pending = await this.db
       .selectFrom("device_relogin")
-      .select("candidate_hash")
+      .select("expires_at")
       .where("org_id", "=", orgId)
       .where("device_id", "=", deviceId)
       .where("outcome", "=", "pending")
+      .orderBy("expires_at", "desc")
       .executeTakeFirst();
-    if (pending)
+    if (pending) {
+      // After a logout the original computer cannot finish it: it only expires.
+      const until = pending.expires_at ? ` at ${new Date(pending.expires_at).toISOString()}` : "";
       throw new ApiError(
         "device_sign_in.code_invalid",
-        "This device has a replacement waiting on its original computer; finish or cancel it " +
-          "there, or wait until it expires, then reload the page",
+        `This device has a pending replacement approval. It expires on its own${until}; ` +
+          "then reload this page and choose the device again",
       );
+    }
     const active = await this.db
       .selectFrom("device_machines")
       .select("id")

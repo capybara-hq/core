@@ -52,6 +52,8 @@ let out: string[];
 let err: string[];
 let sleeps: number[];
 let opened: string[];
+/** How the fake deployment answers a give-up: 204, a 500, or a dropped connection. */
+let logoutAnswer: "ok" | "error" | "drop";
 
 const pending = {
   status: 400,
@@ -60,6 +62,7 @@ const pending = {
 
 beforeEach(async () => {
   seen = [];
+  logoutAnswer = "ok";
   // short: login refuses a machine directory whose socket paths pass 103 bytes, and macOS's
   // temporary directory alone is about 50
   home = mkdtempSync(join(process.platform === "darwin" ? "/tmp" : tmpdir(), "dl-"));
@@ -93,8 +96,12 @@ beforeEach(async () => {
         const a = tokenAnswers.shift() ?? pending;
         send(a.status, a.body);
       } else if (req.url === "/api/v1/device/logout") {
-        res.writeHead(204);
-        res.end();
+        if (logoutAnswer === "drop") req.socket.destroy();
+        else if (logoutAnswer === "error") send(500, { error: { code: "internal", message: "x" } });
+        else {
+          res.writeHead(204);
+          res.end();
+        }
       } else send(404, {});
     });
   });
@@ -1128,6 +1135,69 @@ describe("login attaches to a logged-out connection of the same device", () => {
     );
     expect(existsSync(credFile())).toBe(false);
     expect(givenUp()).toEqual([{ credential: "cap_dev_fresh" }]);
+  });
+
+  it.each([
+    ["answers with an error", "error"],
+    ["drops the connection", "drop"],
+  ] as const)(
+    "when the give-up %s, the refusal says to sign the machine out in Devices and attach again",
+    async (_, answer) => {
+      const conn = await loggedOut();
+      writeFileSync(
+        join(conn, "operation-journal-v9-0a.json"),
+        JSON.stringify({ entries: [{ tag: "t-owed", state: "running" }] }),
+      );
+      logoutAnswer = answer;
+      tokenAnswers = [fresh];
+      expect(await run(["login", "--url", base, "--json"])).toBe(1);
+      const message = String(events().at(-1)?.message);
+      expect(message).not.toContain("was given up");
+      expect(message).toContain(`Open Devices on ${base}`);
+      expect(message).toContain("attach to the same device");
+      expect(existsSync(credFile())).toBe(false);
+    },
+  );
+
+  it("a running program in the directory refuses the login", async () => {
+    const conn = await loggedOut();
+    writePid(conn, process.pid);
+    tokenAnswers = [fresh];
+    expect(await run(["login", "--url", base, "--json"])).toBe(1);
+    const last = events().at(-1);
+    expect(last).toMatchObject({ event: "error", code: "device_id_in_use" });
+    expect(String(last?.message)).toContain(`its program may run (pid ${process.pid})`);
+    expect(existsSync(credFile())).toBe(false);
+    expect(givenUp()).toEqual([{ credential: "cap_dev_fresh" }]);
+  });
+
+  it("an unacknowledged consent reduction refuses the login", async () => {
+    const conn = await loggedOut();
+    // the old login's consent, read with its (now removed) credential
+    const store = new ConsentStore(conn, "cap_dev_secret");
+    const consent = store.read();
+    expect(
+      store.lower({ epoch: consent.epoch, revision: consent.revision + 1, outsideSandbox: false })
+        .complete,
+    ).toBe(false);
+    tokenAnswers = [fresh];
+    expect(await run(["login", "--url", base, "--json"])).toBe(1);
+    expect(String(events().at(-1)?.message)).toContain("a consent reduction is not acknowledged");
+    expect(existsSync(credFile())).toBe(false);
+  });
+
+  it("a deployment URL differing only in case or a trailing slash still attaches", async () => {
+    await loggedOut();
+    // a record written with another spelling of the same deployment
+    updateOperations(machineDir(), "env-1", (r) => {
+      const record = r as OperationRecord;
+      const logout = record.logout as NonNullable<OperationRecord["logout"]>;
+      const deployment = `${base.replace("http://", "HTTP://")}/`;
+      return { ...record, logout: { ...logout, pin: { ...logout.pin, deployment } } };
+    });
+    tokenAnswers = [fresh];
+    expect(await run(["login", "--url", base, "--json"])).toBe(0);
+    expect(readCredential(stateDir())?.credential).toBe("cap_dev_fresh");
   });
 
   it("a directory without a finished logout of this program refuses the login", async () => {
