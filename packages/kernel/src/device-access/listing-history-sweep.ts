@@ -26,8 +26,11 @@ const SWEEP_ROUNDS = 50;
  * design, "Retention"): a conversation or device that no longer exists, or a `grant-rows` key
  * whose root conversation or device no longer exists, once their last change is older than
  * {@link LISTING_HISTORY_RETAIN_SECONDS}. `provider` rows are a small fixed set and stay. Keys are
- * UUIDs (or built from them) and never reused, so a reader still bound to a removed key sees seq 0
- * instead of its captured value and refuses.
+ * UUIDs (or built from them) and never reused, so no later entity binds to a removed key. A reader
+ * still bound to one sees seq 0: when it had captured more, its history check refuses; when it had
+ * captured 0 (no row at bind), the history alone does not, and the lookup and live checks refuse
+ * the gone conversation or device. No binding lives that long anyway: an invocation holds one for
+ * at most `TOOL_TIMEOUT_MAX_MS` (10 min), under the hour of retention.
  *
  * Hourly (a `@LockedCron`, once per tick across replicas, under `WorkerModule`): a row becomes
  * removable only an hour after its last change, so a more frequent sweep would find little more,

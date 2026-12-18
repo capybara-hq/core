@@ -7,7 +7,8 @@ import { describe, expect, it } from "vitest";
  * `DeviceAccess.usable` (devices/access.ts), `DeviceProviderSelection.isOnInOrg` (its org rows)
  * or `DeviceAccessService.scopedDevice` (device-access/device-access.service.ts, with the
  * ancestry read of `rootConversationOf`) is either a key column of the trigger's key or a watched
- * column whose update advances it. Adding a read without a trigger fails here.
+ * column whose update advances it. Adding a read without a trigger fails here, and so does a new
+ * awaited helper in one of those reads: each one is listed with what covers it.
  */
 
 const source = (path: string) =>
@@ -34,7 +35,7 @@ interface TableReads {
 const READS = {
   conversations: {
     key: ["id", "org_id"],
-    watched: ["account_id", "device_id", "parent_conversation_id", "deleted_at"],
+    watched: ["account_id", "device_id", "parent_conversation_id", "deleted_at", "automation_id"],
     events: ["DELETE"],
   },
   devices: {
@@ -158,5 +159,77 @@ describe("listing change triggers", () => {
     const covered = [...READS.conversations.key, ...READS.conversations.watched];
     expect(read.size).toBeGreaterThan(0);
     for (const column of read) expect(covered, `conversations.${column}`).toContain(column);
+  });
+
+  it("lists the conversations column unattendedTree reads", () => {
+    const text = body("device-access/device-access.service.ts", "private async unattendedTree(");
+    const read = [...text.matchAll(/\.selectFrom\("conversations"\)\s*\.select\("(\w+)"\)/g)].map(
+      (m) => m[1] as string,
+    );
+    expect(read).toEqual(["automation_id"]);
+    for (const column of read)
+      expect(READS.conversations.watched, `conversations.${column}`).toContain(column);
+  });
+
+  /**
+   * Every awaited helper of the binding's reads, with what covers it. An unlisted helper may read
+   * a table no trigger watches: it fails here until it is covered and listed.
+   */
+  const HELPERS: Record<string, [file: string, signature: string, calls: Record<string, string>]> =
+    {
+      usable: [
+        "devices/access.ts",
+        "async usable(",
+        {
+          "this.selection.isOnInOrg":
+            "org rows: the provider kind; deployment config and catalog: the grant epoch; registry, replica status and extension state: rechecked in process before publishing",
+        },
+      ],
+      scopedDevice: [
+        "device-access/device-access.service.ts",
+        "private async scopedDevice(",
+        {
+          isExtensionEnabled: "the grant epoch (0234)",
+          "this.rootOf": "ancestryOf: the conversations trigger (tested above)",
+          "this.access.usable": "the devices and device_instances triggers (tested above)",
+        },
+      ],
+      ancestryOf: ["runtime/subagents/child.ts", "async function ancestryOf(", {}],
+      loopbackListing: [
+        "device-access/device-access.service.ts",
+        "async loopbackListing(",
+        {
+          "this.loopbackKey": "scopedDevice (listed)",
+          "this.unattendedTree": "listed",
+          "this.loopback.liveForRoot": "the grant-rows kind",
+        },
+      ],
+      loopbackKey: [
+        "device-access/device-access.service.ts",
+        "private async loopbackKey(",
+        { "this.scopedDevice": "listed" },
+      ],
+      listingLive: [
+        "device-access/device-access.service.ts",
+        "async listingLive(",
+        { "this.rootOf": "ancestryOf (listed)", "this.unattendedTree": "listed" },
+      ],
+      unattendedTree: [
+        "device-access/device-access.service.ts",
+        "private async unattendedTree(",
+        {
+          unattendedRunOf:
+            "an automation run in the tree: rechecked live by every read, never in the history",
+        },
+      ],
+    };
+
+  it.each(Object.entries(HELPERS))("lists every awaited helper of %s", (_name, entry) => {
+    const [file, signature, calls] = entry;
+    const text = body(file, signature);
+    const awaited = new Set(
+      [...text.matchAll(/await\s+([\w.]+)\s*\(/g)].map((m) => m[1] as string),
+    );
+    expect([...awaited].sort()).toEqual(Object.keys(calls).sort());
   });
 });

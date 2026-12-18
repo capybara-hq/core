@@ -136,7 +136,8 @@ export interface ListingExpectation {
 export interface ListingHistory {
   /**
    * Advances on every replacement of the bound device, owner, conversation, root or service, and
-   * on every change between attended and unattended.
+   * when the root gains or loses its automation. An automation run starting in the tree is not
+   * recorded: the attended state is rechecked live, after the lookup and before this last read.
    */
   readonly binding: string;
   /** Advances on every narrowing or loss of the revision's permissions, even within one grant. */
@@ -173,6 +174,12 @@ export interface ListingHost {
    * synchronously, in the same job as the publish.
    */
   history(expected: ListingExpectation): Promise<ListingHistory>;
+  /**
+   * The in-process state no PG row records, checked synchronously in the publish job: the
+   * revision is still the live one and the bound provider is still loaded as when the listing
+   * was bound. False, or a throw, discards.
+   */
+  current(): boolean;
   /** Resolves the actual key independently; the expectation is never trusted as the answer. */
   resolveKey(expected: ListingExpectation, signal: AbortSignal): Promise<ListingActual>;
   /** Reads the live per-port grants of a key already compared with the expectation. */
@@ -678,6 +685,8 @@ export class LoopbackListing {
         last === undefined ||
         !same(last, binding.history) ||
         last.rows !== rows ||
+        // in-process state no PG row records: the revision and the bound provider
+        !this.#host.current() ||
         result.some((view) => !(Date.parse(view.expiresAt) > now));
     } catch {
       stale = true;

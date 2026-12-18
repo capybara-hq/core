@@ -939,6 +939,8 @@ export class DeviceAccessService {
     );
     const actual: LoopbackListingKey = {
       orgId: d.orgId,
+      // copied from the expectation only because scopedDevice (via loopbackKey, with
+      // `accountId: expected.ownerAccountId`) has already refused `not_owner` for any other owner
       ownerAccountId: expected.ownerAccountId,
       conversationId: d.conversationId,
       rootConversationId: d.rootConversationId,
@@ -960,6 +962,16 @@ export class DeviceAccessService {
           await this.loopback.liveForRoot(d.orgId, d.deviceId, key.serviceId, d.rootConversationId)
         ).map(viewOf);
     return { key: actual, unattended, views };
+  }
+
+  /**
+   * The provider `name` as this replica has it loaded now, `plugin@version`, or undefined when it
+   * is neither registered in process nor a loaded extension (5.1e PR 3a, #2271 F1). Synchronous:
+   * a listing checks it in the same job as its publish.
+   */
+  loadedProvider(name: string): string | undefined {
+    const entry = this.providers.forDevice(name);
+    return entry && `${entry.plugin}@${entry.version}`;
   }
 
   /**

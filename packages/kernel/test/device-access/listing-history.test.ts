@@ -121,6 +121,48 @@ describe("triggers", () => {
     }
   });
 
+  it("advance a conversation when its root gains or loses an automation (#2271 F2)", async () => {
+    const o = await org();
+    const c = await conversation(o, await device(o));
+    const agent = randomUUID();
+    const automation = randomUUID();
+    await sql`INSERT INTO capybara.agents (id, org_id, owner_account_id, visibility, current_version)
+      VALUES (${agent}, ${o}, ${accountId}, 'org', 1)`.execute(admin);
+    await sql`INSERT INTO capybara.automations (id, org_id, account_id, agent_id, name, prompt, trigger, mode)
+      VALUES (${automation}, ${o}, ${accountId}, ${agent}, 'Nightly', 'Run', '{}', 'new')`.execute(
+      admin,
+    );
+    await inOrg(
+      o,
+      sql`UPDATE capybara.conversations SET automation_id = ${automation} WHERE id = ${c}`,
+    );
+    expect(await seq(o, "conversation", c)).toBe("1");
+    await inOrg(o, sql`UPDATE capybara.conversations SET automation_id = NULL WHERE id = ${c}`);
+    expect(await seq(o, "conversation", c)).toBe("2");
+  });
+
+  it("advance the grant epoch on every deployment config save of a provider (#2271 item 3)", async () => {
+    const epoch = async () =>
+      (
+        await sql<{ epoch: string }>`SELECT epoch::text AS epoch
+          FROM capybara.extension_grant_epoch`.execute(admin)
+      ).rows[0]?.epoch;
+    const plugin = `provider-${randomUUID()}`;
+    const steps = [
+      sql`INSERT INTO capybara.extension_deployment_configs (plugin, config) VALUES (${plugin}, '{"a":1}')`,
+      // a save that rewrites the same config (a secret-only save) still advances
+      sql`UPDATE capybara.extension_deployment_configs SET updated_at = now() WHERE plugin = ${plugin}`,
+      sql`DELETE FROM capybara.extension_deployment_configs WHERE plugin = ${plugin}`,
+    ];
+    for (const statement of steps) {
+      const before = BigInt((await epoch()) ?? "0");
+      await asPlatform("Save a provider's deployment config in a test", () =>
+        statement.execute(scoped),
+      );
+      expect(BigInt((await epoch()) ?? "0")).toBeGreaterThan(before);
+    }
+  });
+
   it("advance a device on its columns and on its instance row", async () => {
     const o = await org();
     const d = await device(o);

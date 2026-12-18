@@ -331,10 +331,15 @@ export interface LoopbackListingSupport {
   active(): boolean;
   /** `DEVICE_LOOPBACK_PORTS_KEY` while the revision's grant still holds it, else nothing. */
   permissions(): Promise<string[]>;
-  /** The binding, rows and permission digests from PG; refuses without a history source. */
+  /**
+   * The binding, rows and permission digests from PG, with the bound device's provider name;
+   * refuses without a history source or a provider.
+   */
   history(
     expected: LoopbackListingKey,
-  ): Promise<{ binding: string; rows: string; permission: string }>;
+  ): Promise<{ binding: string; rows: string; permission: string; provider: string }>;
+  /** `plugin@version` of the provider as this replica has it loaded now; synchronous. */
+  loadedProvider(name: string): string | undefined;
 }
 
 /** What `ctx.deviceAccess` calls through (`DeviceAccessService`). */
@@ -355,6 +360,7 @@ export type DeviceAccessBackend = Pick<
   | "loopbackListing"
   | "listingLive"
   | "listingHistoryScope"
+  | "loadedProvider"
   | "ensureHostService"
   | "hostRequest"
   | "stopHostService"
@@ -698,7 +704,10 @@ async function recordDenial(deps: KernelDeps, plugin: string, item: string): Pro
 /** What {@link resolveUiSlots} returns for a manifest. */
 export type UiResolution = ReturnType<typeof resolveUiSlots>;
 
-/** 内核视角的插件 ctx：插件契约之外还带宿主要用的登记信息与关闭方法。 */
+/**
+ * The kernel view of a plugin ctx: beyond the plugin contract, the registrations the host uses
+ * and the close method.
+ */
 export type KernelExtensionContext = Omit<ExtensionContext, "net"> & {
   net: KernelExtensionNet;
   /**
@@ -1694,7 +1703,7 @@ export function createExtensionContext(
                   "invalid_request",
                   "The listing's binding no longer holds.",
                 );
-              return source.read({
+              const read = await source.read({
                 orgId: expected.orgId,
                 chain,
                 deviceId: expected.deviceId,
@@ -1702,6 +1711,11 @@ export function createExtensionContext(
                 rootConversationId: expected.rootConversationId,
                 serviceId: expected.serviceId,
               });
+              return { ...read, provider };
+            },
+            loadedProvider: (provider) => {
+              const b = deps.deviceAccess?.();
+              return b ? b.loadedProvider(provider) : undefined;
             },
           };
         })(identity.sha256 ?? `${name}@${manifest.version}`)

@@ -416,6 +416,10 @@ export function deviceAccessDispatch(
       const support = ctx.loopbackListing;
       if (identity.watch || !support || (scope.role !== "api" && scope.role !== "worker"))
         return refuse();
+      // the listing is sealed when the invocation ends: without both hooks that would hold only
+      // through garbage collection, so the listing is not bound at all (#2271 F4)
+      const { cleanup, signal: parent } = scope;
+      if (cleanup === undefined || parent === undefined) return refuse();
       const role = scope.role;
       return answer(scope, signal, async () => {
         let entry = listings.get(scope);
@@ -452,9 +456,9 @@ export function deviceAccessDispatch(
             const listing = new LoopbackListing(
               createListingHost(support, request.service),
               facts,
-              scope.signal,
+              parent,
             );
-            scope.cleanup?.add(() => {
+            cleanup.add(() => {
               listing.seal();
               return undefined;
             });

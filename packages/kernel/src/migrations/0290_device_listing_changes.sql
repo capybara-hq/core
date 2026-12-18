@@ -3,7 +3,8 @@
 -- advance in the transaction of every committed change to a row the listing's binding reads, and
 -- never rewind, so a replacement followed by a restoration still moves it. The listing host
 -- compares the counters it captured with the current ones (`ListingHistoryReader`):
---   conversation  conversation id               conversations: account, device, parent, deletion
+--   conversation  conversation id               conversations: account, device, parent, deletion,
+--                                               automation (the tree's attended state)
 --   device        device id                     devices: owner, provider, deletion; and its
 --                                               device_instances row: insert, provider, delete
 --   provider      provider (extension) name     the org's own switch and config copy of it
@@ -13,7 +14,13 @@
 -- (`DeviceProviderSelection.isOnInOrg`): its extension switch (`component_org_switches`, kind
 -- `extension`) and its config copy (`extension_org_overrides`). The deployment-level rest of that
 -- check (catalog items, installs, grants, scope and org plugin switches) advances the deployment
--- grant epoch (0234), which the listing reads as its permission counter.
+-- grant epoch (0234), which the listing reads as its permission counter. The deployment config
+-- of a provider (`extension_deployment_configs`) joins that epoch below. The replica status
+-- (`extension_replica_status`) never does: its heartbeat is written by every replica on every
+-- reconcile, so an epoch over it would refuse every listing in flight, and its freshness depends on
+-- time, which no trigger sees. It, the loaded registry and the extension's own state are rechecked
+-- in process, by every lookup and synchronously before a listing publishes.
+-- An automation run starting in the tree is rechecked live only (`runs` changes on every step).
 --
 -- Writes run under the writer's own RLS scope: a trigger upserts only the firing row's org, which
 -- that scope already admits (an org write in its org; a platform write, such as a sweep or a
@@ -101,8 +108,8 @@ $$;
 
 DROP TRIGGER IF EXISTS device_listing_change ON conversations;
 CREATE TRIGGER device_listing_change
-  AFTER UPDATE OF account_id, device_id, parent_conversation_id, deleted_at OR DELETE ON conversations
-  FOR EACH ROW EXECUTE FUNCTION bump_device_listing_change('conversation', 'account_id', 'device_id', 'parent_conversation_id', 'deleted_at');
+  AFTER UPDATE OF account_id, device_id, parent_conversation_id, deleted_at, automation_id OR DELETE ON conversations
+  FOR EACH ROW EXECUTE FUNCTION bump_device_listing_change('conversation', 'account_id', 'device_id', 'parent_conversation_id', 'deleted_at', 'automation_id');
 
 DROP TRIGGER IF EXISTS device_listing_change ON devices;
 CREATE TRIGGER device_listing_change
@@ -129,3 +136,14 @@ DROP TRIGGER IF EXISTS device_listing_change ON extension_org_overrides;
 CREATE TRIGGER device_listing_change
   AFTER INSERT OR UPDATE OR DELETE ON extension_org_overrides
   FOR EACH ROW EXECUTE FUNCTION bump_device_listing_change('provider');
+
+-- A provider's deployment config: every save, secret-only saves included, advances the deployment
+-- grant epoch (0234's deferred bump; super admin saves are rare, so no column is ignored).
+DROP TRIGGER IF EXISTS grant_epoch ON extension_deployment_configs;
+CREATE CONSTRAINT TRIGGER grant_epoch
+  AFTER INSERT OR UPDATE OR DELETE ON extension_deployment_configs
+  DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION bump_extension_grant_epoch();
+
+DROP TRIGGER IF EXISTS grant_epoch_truncate ON extension_deployment_configs;
+CREATE TRIGGER grant_epoch_truncate AFTER TRUNCATE ON extension_deployment_configs
+  FOR EACH STATEMENT EXECUTE FUNCTION bump_extension_grant_epoch();

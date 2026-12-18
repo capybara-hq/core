@@ -21,8 +21,16 @@ export function createListingHost(
   now: () => number = Date.now,
 ): ListingHost {
   const rows = new WeakMap<ListingExpectation, unknown>();
+  // the bound device's provider and its loaded `plugin@version`, from the first history read (at
+  // bind): a provider unloaded or reloaded on this replica since then is no longer current
+  let bound: { provider: string; loaded: string } | undefined;
+  let unbound = false;
   return {
     now,
+    current: () => {
+      if (unbound || bound === undefined || !support.active()) return false;
+      return support.loadedProvider(bound.provider) === bound.loaded;
+    },
     async live(binding): Promise<ListingLive> {
       const [scope, permissions] = await Promise.all([
         support.live({ orgId: binding.orgId, conversationId: binding.conversationId }),
@@ -40,7 +48,17 @@ export function createListingHost(
         unattended: scope.unattended,
       };
     },
-    history: (expected): Promise<ListingHistory> => support.history(expected),
+    async history(expected): Promise<ListingHistory> {
+      const { provider, ...read } = await support.history(expected);
+      if (bound === undefined && !unbound) {
+        const loaded = support.loadedProvider(provider);
+        if (loaded === undefined) unbound = true;
+        else bound = { provider, loaded };
+      }
+      // a device moved to another provider also advances the binding digest
+      if (bound !== undefined && bound.provider !== provider) unbound = true;
+      return read;
+    },
     async resolveKey(expected, signal): Promise<ListingActual> {
       rows.delete(expected);
       signal.throwIfAborted();

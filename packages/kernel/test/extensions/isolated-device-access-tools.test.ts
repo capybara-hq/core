@@ -874,6 +874,7 @@ describe("tool loopbackPorts through the invocation's listing (5.1e PR 3a)", () 
   };
   let history: { binding: string; rows: string; permission: string };
   let active: boolean;
+  let loaded: string | undefined;
   let device: string | null;
   const lookup = vi.fn(async (expected: typeof key, _service: string) => ({
     key: { ...expected },
@@ -892,18 +893,25 @@ describe("tool loopbackPorts through the invocation's listing (5.1e PR 3a)", () 
     lookup,
     live,
     active: () => active,
+    loadedProvider: (name: string) => (name === "device-local" ? loaded : undefined),
     permissions: async () => [DEVICE_LOOPBACK_PORTS_KEY],
-    history: vi.fn(async () => ({ ...history })),
+    history: vi.fn(async () => ({ ...history, provider: "device-local" })),
   };
   const frame = (extra: Record<string, unknown> = {}) => [
     { call: identity, service: "browser", ...extra },
   ];
   const scopeOf = (call: unknown, extra: Partial<Invocation> = {}) =>
-    invocation(call, { role: "api", cleanup: new Set(), ...extra });
+    invocation(call, {
+      role: "api",
+      cleanup: new Set(),
+      signal: new AbortController().signal,
+      ...extra,
+    });
 
   beforeEach(() => {
     history = { binding: "b1", rows: "1", permission: "7" };
     active = true;
+    loaded = "device-local@1.0.0";
     device = "dev-1";
     Object.assign(ctx, { loopbackListing: support });
   });
@@ -978,6 +986,52 @@ describe("tool loopbackPorts through the invocation's listing (5.1e PR 3a)", () 
     await expect(
       broker("broker.deviceAccess.loopbackPorts", frame(), scope, signal),
     ).rejects.toMatchObject({ code: "refused" });
+  });
+
+  it("refuses a read whose revision or provider changed after the last history read (#2271 F1)", async () => {
+    const scope = scopeOf(liveCall());
+    await broker("broker.deviceAccess.loopbackPorts", frame(), scope, signal);
+    // the revision is superseded after live() and the final history read, before the publish
+    lookup.mockImplementationOnce(async (expected) => {
+      support.history.mockImplementationOnce(async () => {
+        active = false;
+        return { ...history, provider: "device-local" };
+      });
+      return { key: { ...expected }, unattended: false, views: [view] };
+    });
+    await expect(
+      broker("broker.deviceAccess.loopbackPorts", frame(), scope, signal),
+    ).rejects.toMatchObject({ code: "refused" });
+    active = true;
+    // the provider is reloaded at another version in that window
+    lookup.mockImplementationOnce(async (expected) => {
+      support.history.mockImplementationOnce(async () => {
+        loaded = "device-local@2.0.0";
+        return { ...history, provider: "device-local" };
+      });
+      return { key: { ...expected }, unattended: false, views: [view] };
+    });
+    await expect(
+      broker("broker.deviceAccess.loopbackPorts", frame(), scope, signal),
+    ).rejects.toMatchObject({ code: "refused" });
+    // a provider not loaded at bind never binds
+    loaded = undefined;
+    await expect(
+      broker("broker.deviceAccess.loopbackPorts", frame(), scopeOf(liveCall()), signal),
+    ).rejects.toMatchObject({ code: "refused" });
+  });
+
+  it("refuses to bind without the invocation's cleanup or signal (#2271 F4)", async () => {
+    for (const missing of [{ cleanup: undefined }, { signal: undefined }])
+      await expect(
+        broker(
+          "broker.deviceAccess.loopbackPorts",
+          frame(),
+          scopeOf(liveCall(), missing as Partial<Invocation>),
+          signal,
+        ),
+      ).rejects.toMatchObject({ code: "refused" });
+    expect(lookup).not.toHaveBeenCalled();
   });
 
   it("never publishes a lookup that refused before its comparison", async () => {
