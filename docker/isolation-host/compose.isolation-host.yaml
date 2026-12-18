@@ -47,9 +47,13 @@ services:
     environment: *isolation-env
     volumes: [*postgres-socket]
     cgroup_parent: *kernel-slice
+  # Same profile as their definitions in compose.extension-isolation.yaml: without that overlay
+  # (the compose smoke's fresh isolation host) these partial entries stay disabled, not invalid.
   extension-engine-guard:
+    profiles: ["extension-isolation"]
     cgroup_parent: *kernel-slice
   extension-engine-proxy:
+    profiles: ["extension-isolation"]
     cgroup_parent: *kernel-slice
   postgres:
     cgroup_parent: *data-slice
