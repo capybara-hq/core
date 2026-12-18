@@ -219,6 +219,8 @@ export const rowRules: OrgRule[] = [
 ];
 export const anonymousAccountRule = rule("org_anonymous_accounts", "org_id");
 export const lateRules = [
+  // Written by triggers while the earlier rules delete conversations, devices and grants.
+  rule("device_listing_changes", "org_id, kind, key"),
   rule("extension_effect_receipts", "org_id, plugin, kind, effect_key"),
   rule("retention_coverage", "org_id"),
   rule("audit_events", "id"),

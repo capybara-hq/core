@@ -10,6 +10,7 @@ import { HostServiceGate } from "./host-gate.js";
 import { HostIntents } from "./host-intents.js";
 import { HostPlacements } from "./host-placements.js";
 import { HostServiceAccess } from "./host-services.js";
+import { ListingHistoryReader } from "./listing-history.js";
 import { LocalAdmissions } from "./local-admissions.js";
 import { DeviceSiteGrantsModule } from "./site-grants.module.js";
 import { DEVICE_ACCESS_BACKEND } from "./token.js";
@@ -41,6 +42,8 @@ import { DEVICE_ACCESS_BACKEND } from "./token.js";
     HostServiceGate,
     HostServiceAccess,
     DeviceAccessService,
+    // the listing's change counters (isolated device access routes design, PR 3a)
+    ListingHistoryReader,
     { provide: DEVICE_ACCESS_BACKEND, useExisting: DeviceAccessService },
   ],
   exports: [
@@ -48,6 +51,7 @@ import { DEVICE_ACCESS_BACKEND } from "./token.js";
     HostPlacements,
     DeviceAccessService,
     HostServiceAccess,
+    ListingHistoryReader,
     DEVICE_ACCESS_BACKEND,
   ],
 })
