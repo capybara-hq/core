@@ -346,6 +346,7 @@ export function OwnerSections({ orgId, device }: { orgId: string; device: Device
                       </TextLink>
                     ) : g.conversationId && g.profile && g.profileRevision != null ? (
                       <ConversationGrantEditor
+                        key={`${g.id}:${g.revision}`}
                         orgId={orgId}
                         device={device}
                         grant={{

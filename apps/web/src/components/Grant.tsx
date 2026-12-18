@@ -478,10 +478,21 @@ export function ConversationGrantEditor({
   const message = useErrorMessage();
   const view = useQuery({
     ...permissionsQuery(orgId, grant.conversationId),
-    enabled: grant.profile === "full-access",
     retry: false,
   });
-  const scopeRevision = view.data?.scopeRevision;
+  // The effective mode, not the stored row: when the machine's scope widened after the owner's
+  // consent, the conversation already reads as approve-for-me and editing extras must not re-consent
+  // full access to the wider scope.
+  const pv = view.data;
+  const held =
+    pv?.profile === "full-access" &&
+    !!pv.scopeRevision &&
+    pv.consentScope?.scopeRevision === pv.scopeRevision;
+  const effective: "approve-for-me" | "full-access" | undefined = held
+    ? "full-access"
+    : pv?.profile === "approve-for-me"
+      ? "approve-for-me"
+      : undefined;
   const reads = [
     keys.org(orgId).device(device.id),
     keys.org(orgId).devices(),
@@ -491,10 +502,10 @@ export function ConversationGrantEditor({
     fn: (v: GrantInput) =>
       issueConversationGrant(orgId, device.id, v, {
         conversationId: grant.conversationId,
-        profile: grant.profile,
+        profile: effective ?? "approve-for-me",
         expectedProfileRevision: grant.profileRevision,
-        ...(grant.profile === "full-access" &&
-          scopeRevision && { consentScopeRevision: scopeRevision }),
+        ...(effective === "full-access" &&
+          pv?.scopeRevision && { consentScopeRevision: pv.scopeRevision }),
       }),
     invalidates: () => [...reads, keys.org(orgId).deviceOwner(device.id, "delegations")],
     onError: (e) => {
@@ -514,7 +525,7 @@ export function ConversationGrantEditor({
     inline: true,
     confirm: (v) => action.mutate(v),
   });
-  const ready = grant.profile !== "full-access" || !!scopeRevision;
+  const ready = effective !== undefined;
   return (
     <Disclosure summary={t("extra")}>
       <Stack gap={8}>
