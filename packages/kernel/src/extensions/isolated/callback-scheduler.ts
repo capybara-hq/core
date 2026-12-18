@@ -295,16 +295,38 @@ export class CallbackScheduler {
   }
 
   /**
-   * Whether another principal waits for a callback a release could hand it: any waiting
-   * callback, but a stream read only while the read quota has room (one held back by the quota
-   * alone waits for a read to end, not for borrowed callbacks). Kept by counters: no scan.
+   * Whether another principal waits for a callback a release could hand it (#1519). A waiter held
+   * back only by its own principal's limits (a read at its principal's read limit, a callback past
+   * its principal's borrow bound) or a read held back by the read quota waits for its own
+   * principal's callbacks to end, not for borrowed ones, so it does not stop borrowing. The
+   * counters answer the common cases; only then are the waiting principals (at most the queue
+   * bound) checked.
    */
   private othersWaiting(principal: string): boolean {
-    if (this.waitingPermitsTotal - (this.waitingPermits.get(principal) ?? 0) > 0) return true;
-    return (
-      this.readsTotal < this.readQuota &&
-      this.waitingReadsTotal - (this.waitingReads.get(principal) ?? 0) > 0
-    );
+    const permits = this.waitingPermitsTotal - (this.waitingPermits.get(principal) ?? 0);
+    const reads =
+      this.readsTotal < this.readQuota
+        ? this.waitingReadsTotal - (this.waitingReads.get(principal) ?? 0)
+        : 0;
+    if (permits <= 0 && reads <= 0) return false;
+    if (permits > 0) {
+      for (const other of this.waitingPermits.keys()) {
+        if (other !== principal && this.servable(other, true)) return true;
+      }
+    }
+    if (reads > 0) {
+      for (const other of this.waitingReads.keys()) {
+        if (other !== principal && this.servable(other, false)) return true;
+      }
+    }
+    return false;
+  }
+
+  /** Whether a released callback could serve a waiter of `principal` of this kind. */
+  private servable(principal: string, permit: boolean): boolean {
+    if (permit && this.withinPermits(principal)) return true;
+    if (this.beyondPermits(principal) >= this.principalBound()) return false;
+    return permit || (this.reads.get(principal) ?? 0) < this.principalReads();
   }
 
   private allowed(principal: string, permit = true): boolean {

@@ -482,6 +482,31 @@ describe("per-principal callback permits (#1519)", () => {
     expect(scheduler.waiting).toBe(0);
   });
 
+  it("lets a principal borrow while the only other waiter is held by its own principal's limits", () => {
+    // 20 permits on 64 callbacks: a principal's reads stop at 16, its borrowing at 20.
+    const { scheduler, load } = harness(64, 0.6, () => 20);
+    load(0.1);
+    const read = () => scheduler.admit("org\u0000reader", [], undefined, { permit: false });
+    for (let index = 0; index < 16; index++) immediate(read());
+    // Its 17th read waits for one of its own reads to end: no borrowed callback could serve it.
+    void Promise.resolve(read()).catch(() => {});
+    expect(scheduler.waiting).toBe(1);
+    for (let index = 0; index < 21; index++)
+      expect(immediate(scheduler.admit("org\u0000heavy")).waitedMs).toBe(0);
+    expect(scheduler.inFlightOf("org\u0000heavy")).toBe(21);
+  });
+
+  it("lets a principal borrow while the only other waiter is past its own borrow bound", () => {
+    const { scheduler, load } = harness(32, 0.6, () => 4);
+    load(0.1);
+    // 4 permits and 4 borrowed: the next callback of this principal waits on its own bound.
+    for (let index = 0; index < 8; index++) immediate(scheduler.admit("org\u0000bound"));
+    void Promise.resolve(scheduler.admit("org\u0000bound")).catch(() => {});
+    expect(scheduler.waiting).toBe(1);
+    for (let index = 0; index < 5; index++)
+      expect(immediate(scheduler.admit("org\u0000heavy")).waitedMs).toBe(0);
+  });
+
   it("keeps principals of different orgs apart", () => {
     const { scheduler, load } = harness(4, 0.6, () => 1);
     load(0.1);
