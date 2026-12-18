@@ -1,0 +1,235 @@
+# Device access routes and listing in the isolated child (5.1e PR 3)
+
+For #1519, 2026-12-19. A supplement to the
+[wiring design](2026-12-19-isolated-device-access-wiring-design.md) (#2253), written after PR 2
+(#2257, #2261). It settles what PR 3 needs before any code: the listing prerequisites, the route
+scope, the panel refresh budget and the errors that cross the broker. Everything stays behind the
+isolation test seam until 5.3a, and the wiring design's rules all still apply.
+
+A survey of the code at #2261 found that PR 3 as planned rests on parts that do not exist:
+
+- `DeviceAccessService.loopbackPorts` compares no expected key.
+- No grant or binding change history exists in PG.
+- A route invocation carries no caller and no deadline.
+- The viewer binding reaches the backend only through AsyncLocalStorage, which broker dispatch does
+  not run in.
+- Viewer methods throw errors that are not `DeviceAccessError`.
+- Browser's grant and revoke refresh can take longer than the route budget.
+
+The sections below settle each one.
+
+## Listing prerequisites (PR 3a)
+
+The listing design ("Lookup and delivery") requires both of these before runtime use. **PR 3 does
+not merge without them.**
+
+### The backend compares inside the lookup
+
+`DeviceAccessService` gets `loopbackListing(caller, expected, signal)`. `expected` is the binding
+the host captured when it bound the listing source: owner, org, exact conversation, root, device and
+qualified service. On every read the method resolves the actual key the same way `loopbackKey` and
+`scopedDevice` do. It compares all six fields before it returns anything, including the empty list
+of an authorized unattended tree. A mismatch refuses: it never follows a replacement. The live rows
+are read by org, root, device and qualified service in the same transaction as the resolution.
+In-process `loopbackPorts` keeps its signature and calls the same method with the expectation it
+resolves first.
+
+### Change history in PG
+
+A new table `device_listing_changes (org_id, kind, key, seq bigint, changed_at timestamptz)` has
+primary key `(org_id, kind, key)`. The migration also creates, enables and forces its RLS org policy
+(`check:org-filter`). Triggers in the same migration advance `seq` and never rewind it, so a
+replacement followed by a restoration still moves the counter. The kinds:
+
+| kind | key | advanced by |
+| --- | --- | --- |
+| `conversation` | conversation id | `conversations` update of `account_id`, `device_id`, `parent_conversation_id` or `deleted_at`, and delete |
+| `device` | device id | `devices` update of `owner_kind`, `owner_account_id`, `provider` or `deleted_at`, and delete; `device_instances` insert, update of `provider`, and delete |
+| `provider` | provider name | the org's device provider selection changing: the rows `DeviceProviderSelection.isOnInOrg` reads, listed in PR 3a |
+| `grant-rows` | `root/device/service` | `device_loopback_grants` insert, update and delete |
+
+**Writes under RLS.** The table uses the standard `org_scope` policy,
+`USING (rls_admits(org_id)) WITH CHECK (rls_admits(org_id))`, so no `SECURITY DEFINER` is needed.
+
+- **Org-scoped writes:** a trigger runs inside the write that fired it and upserts only the
+  firing row's `NEW.org_id` or `OLD.org_id`. An org-scoped write therefore always passes the check.
+- **Platform-scoped writes:** a write under `asPlatform` (sweeps, cascading deletes) runs with
+  `capybara.scope = 'platform'`, which `rls_admits` admits.
+- **No cross-org writes:** a trigger never writes a key of another org.
+- **Test:** PR 3a has a test where a platform-scope delete still advances `seq`, and an org-scoped
+  write in one org leaves another org's rows unchanged.
+
+**Retention.** Soft deletes (`deleted_at`) advance the key like any other change. A `@LockedCron`
+sweep removes rows whose entity is gone:
+- a conversation or device that no longer exists;
+- a `grant-rows` key whose root conversation or device no longer exists.
+
+It removes them only when `changed_at` is older than one hour, longer than any invocation that can
+still hold a binding, since the route budget is 30 s and a tool deadline is shorter than an hour.
+`provider` rows are a small fixed set and stay.
+
+A delete trigger is not used, because a cascade deletes grant rows after their conversation, and
+the grant triggers would write the key again. Removing a row is safe only because keys are UUIDs
+(or built from them) and never reused:
+- no later entity can bind to a removed key;
+- a reader still bound to it sees `seq` 0 instead of its captured value and refuses.
+
+The trigger column lists are the columns `DevicesAccess.usable`, `isOnInOrg` and `scopedDevice` read. A unit
+test in PR 3a lists each read column and checks that it is covered, so adding a read without a
+trigger fails a test.
+
+The host's three counters are built from these rows:
+
+- **binding:** the ordered vector `[(kind, key, seq)…]` for every conversation on the chain from
+  the scope to the root, then the device, then its provider. A key with no row yet counts as
+  `seq` 0. It is compared whole, as the vector or a hash of it, never as a sum. A sum could stay
+  equal when a reparent drops one key and adds another, while a vector changes whenever a key joins,
+  leaves or advances.
+- **rows:** the `grant-rows` key of the binding.
+- **permission:** `extension_grant_epoch` (migration 0234). It is deployment-wide and
+  trigger-advanced on every grant change, including a narrowing within one generation. It is
+  coarse: an unrelated grant change refuses an in-flight listing read, and Browser reads again.
+  That is the safe direction and needs no new table. Sustained grant churn therefore degrades to
+  `applied: false` and Browser's bounded retry, never to a false empty result.
+
+### `ListingHost.history()` becomes async
+
+I chose an async `history(expected, signal): Promise<ListingHistory>` over a snapshot taken at the
+await points.
+
+- **Why:**
+  - The authority is the PG row. A snapshot is process memory whose freshness the listing cannot
+    know, and the multi-replica rule says cached authority fails closed.
+  - An async read keeps one source of truth with no second cache to invalidate.
+  - Before 0.1.0 the interface changes directly, and its only caller is the listing module and its
+    test.
+- **Ordering:** the history read is the **last** await before delivery. After it, every other
+  delivery check runs synchronously and the result is published in the same turn, so no
+  asynchronous gap separates the final check from publication.
+- **What it does not cover:** a change committed after the history read but before the frame leaves
+  is not seen. That window is one turn, and the listing carries views only, never authority.
+
+The production `ListingHost` implements `live`, `resolveKey` (through `loopbackListing`), `history`
+and `readRows` over the backend and the tables above, with one injected wall clock.
+
+## Route scope and viewer snapshot (PR 3b)
+
+The host builds the scope when a route invocation starts. The child supplies nothing.
+
+- **Route field on `Invocation`.** The isolated route handler (`revision.ts`, route case) puts a
+  host-only `route` field on the invocation it sends:
+  - `caller`: the `RouteCaller` from the kernel's own route guard (`routes/auth.ts`), the object
+    the handler received.
+  - `viewer`: the viewer binding, read once from the kernel's guard result while the handler still
+    runs in the request's context, or null.
+  - `deadline`: `receivedAt + DEVICE_ACCESS_ROUTE_BUDGET_MS`, with the budget at 30 s, on the
+    `performance.now()` clock. It becomes the invocation's `deadline`, so `remainingMs` and the
+    child's `timeoutMs` clamp apply to routes. The route's own signal can still end it earlier.
+- **The viewer travels explicitly.** `DeviceAccessCaller` gets an explicit `viewer` field.
+  - The backend's panel path of `request` (`device-access.service.ts` 616–664) and `mintTicket`
+    (1027) read `caller.viewer`, never AsyncLocalStorage.
+  - The in-process ctx fills `caller.viewer` from the current request when it builds the caller
+    for a call.
+  - The broker fills it from `scope.route.viewer`.
+  - No ALS value crosses the broker or outlives the invocation. `liveViewer` still checks its
+    expiry at use.
+- **Admission.** A viewer method is admitted only in a unary route invocation whose caller passes
+  the same test as Browser's `scopeOf`: `access === "embed"`, `scope === "org"`, and a non-empty
+  `conversationId`. The host builds `DeviceAccessScope` `{orgId, accountId, conversationId}` from
+  that caller, and any scope field the child sends that differs refuses the call. The methods are
+  `streamTicket`, `addNetworkHosts`, `answerHandoff`, `grantLoopbackPort`,
+  `revokeLoopbackPort`, `loopbackPorts`, `siteGrants` and `revokeSiteGrant`.
+- **Tool `loopbackPorts`** uses the live call identity, as tool `siteGrants` does (PR 2a).
+- **Viewer `request`.**
+  - It is admitted only in such a route, for a declared service.
+  - The host forces `ifRunning: true` and runs the backend's panel path with `caller.viewer`.
+  - The child sends the route placeholder, never a call.
+  - It is awaited before the route replies.
+- **No loopback grant from a tool (finding g).** The broker refuses `grantLoopbackPort` in any
+  invocation that carries a `toolCall` or `watchCall`. It does not rely on the backend's
+  `currentExecutionClaim()` guard, whose AsyncLocalStorage is absent in broker dispatch.
+
+## Errors that cross the broker (PR 3b)
+
+`DeviceAccessError` crosses as in PR 2. In addition, a fixed allowlist of `ApiError` codes crosses
+per method, as a result value `{kind: "api", code, status}`.
+
+- The status is the code's registered HTTP status from `errors.ts`.
+- The message is a fixed text per code, not the backend's.
+- The child rethrows it as an `Error` named `ApiError` with that `code`, `status` and message, which
+  Browser's `refusal()` already matches by name.
+
+| Method | Code | Status |
+| --- | --- | --- |
+| `addNetworkHosts` | `device.network_not_allowed` | 400 |
+| `answerHandoff` | `question.not_found` | 404 |
+| `answerHandoff` | `question.already_answered` | 409 |
+| `answerHandoff` | `forbidden` | 403 |
+| `answerHandoff` | `validation_failed` | 400 |
+
+- **Everything else**, including an allowlisted code from another method, `TypeError` and any
+  other error, collapses to `refused`.
+- **Wildcards:** the child checks the `addNetworkHosts` wildcard itself and throws the same
+  `TypeError` before any frame, because that check is pure input validation.
+- **Tests:** each row crosses with its status, a listed code from an unlisted method is refused, and
+  an unlisted code is refused.
+
+## Panel refresh within the route budget (PR 3b, PR 3c)
+
+Today the grant route can take about 55 s:
+
+- `grantLoopbackPort` awaits the backend's service refresh (`REFRESH_TIMEOUT_MS`, 30 s,
+  `device-access.service.ts` 169).
+- Then Browser's `refreshLoopbackPorts` waits up to 20 s (`LOOPBACK_REFRESH_WAIT_MS`) plus a last
+  5 s request.
+
+The new split keeps the worst case under the 30 s budget:
+
+| Step | Bound |
+| --- | --- |
+| Route entry, guard and dispatch | < 1 s |
+| `grantLoopbackPort` / `revokeLoopbackPort`: the transaction plus the backend refresh, clamped to 8 s when the call carries a route deadline | ≤ 9 s |
+| Browser refresh: `loopbackPorts` plus `request` attempts, `LOOPBACK_REFRESH_WAIT_MS` = 12 s plus a last request of 5 s | ≤ 17 s |
+| Reply | < 1 s |
+| **Worst case** | **≤ 28 s** |
+
+- **Kernel:** the broker passes the route deadline into the backend call, and the backend's refresh
+  timeout becomes `min(REFRESH_TIMEOUT_MS, 8 s)` when a route deadline is present. In-process calls
+  keep 30 s.
+- **Browser:** `LOOPBACK_REFRESH_WAIT_MS` becomes 12 s. The `stream-ticket` route awaits its
+  refresh (wait 0) inside the route with the route placeholder instead of starting it unawaited, and
+  `refreshLoopbackPorts` no longer builds a synthetic `ToolCallContext`.
+- **Hard backstop:** the 30 s deadline still refuses any call that runs past it. A refresh that does
+  not finish in time answers `applied: false`, as today.
+
+## PR split and release order
+
+1. **PR 3a (core):** the backend lookup comparison, the change history migration with RLS and its
+   triggers, async `ListingHost.history()`, the production `ListingHost`, and tool `loopbackPorts`.
+2. **PR 3b (core):**
+   - the route field (caller, viewer, deadline) and the explicit `caller.viewer`;
+   - the eight viewer methods and viewer `request`;
+   - the error allowlist;
+   - the broker's tool-invocation refusal of `grantLoopbackPort`;
+   - the route-deadline refresh clamp.
+3. **Release:** a core release containing PR 3a and PR 3b goes through the release line via the
+   coordinator.
+4. **PR 3c (plugins):** the Browser change, pinned to that core release. Its in-process behaviour
+   only shortens the refresh wait and awaits the stream-ticket refresh. It ships after the core
+   release because the isolated path needs PR 3b.
+
+The wiring design's PR 4 carry-overs are unchanged.
+
+## AGENTS.md rules touched
+
+- Migrations: plain SQL, `IF NOT EXISTS`, and the new org table ships, enables and forces its RLS
+  policy in the same migration.
+- Multi-replica: change history lives in PG. No viewer, caller or listing state outlives an
+  invocation, and no ALS value crosses the broker.
+- Extensions: fail closed. A refused, mismatched or stale listing never becomes an empty success,
+  and the child supplies no scope.
+- Device access: only the acting owner on their own device. The route scope comes only from the
+  kernel's guard.
+- Tests: unit tests are listed. The trigger column coverage and the error allowlist each have a
+  test that fails on a gap.
+- A format replaced before 0.1.0 gets no reader, job, CLI or upgrade note.
