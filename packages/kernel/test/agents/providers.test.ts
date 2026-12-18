@@ -638,6 +638,7 @@ describe("model-provider@2", () => {
   it("an isolated provider's list limit leaves out its lane's cold start (#1519, as #1824)", async () => {
     let release!: (models: ModelInfo[]) => void;
     let deadline: number | undefined;
+    let limit: number | undefined;
     let listing!: () => void;
     let called = new Promise<void>((resolve) => {
       listing = resolve;
@@ -645,8 +646,11 @@ describe("model-provider@2", () => {
     const cold: ModelProvider = markIsolatedPoint({
       // The first listing waits for its lane to start: it answers only when the test releases it.
       listModels: (options?: ModelCallOptions) => {
-        deadline = (options as Record<symbol, ModelResolution> | undefined)?.[MODEL_RESOLUTION]
-          ?.deadline;
+        const resolution = (options as Record<symbol, ModelResolution> | undefined)?.[
+          MODEL_RESOLUTION
+        ];
+        deadline = resolution?.deadline;
+        limit = resolution?.limitMs;
         listing();
         return new Promise<ModelInfo[]>((resolve) => {
           release = resolve;
@@ -669,6 +673,8 @@ describe("model-provider@2", () => {
       await called;
       // The child's deadline and the host's timer both allow the configured limit plus the start.
       expect(deadline).toBe(listed + 150 + LANE_COLD_START_BUDGET_MS);
+      // Counted from the ready lane, the child's own limit is the configured 150 ms alone.
+      expect(limit).toBe(150);
       // Well past the configured 150 ms, the cold lane is still starting: no timeout yet.
       await vi.advanceTimersByTimeAsync(150 + LANE_COLD_START_BUDGET_MS - 1);
       release([{ ...chatInfo("m"), parameters: [] }]);

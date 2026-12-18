@@ -38,7 +38,7 @@ import { IsolatedRpcError } from "./rpc-frame.js";
 import type { StreamConsumer } from "./rpc-stream.js";
 
 type Options = ModelCallOptions & { [MODEL_RESOLUTION]?: ModelResolution };
-type Method = "listModels" | "stream" | "embed" | "generateImage";
+export type Method = "listModels" | "stream" | "embed" | "generateImage";
 export interface FixtureHost {
   modelGateway?: ModelGateway | undefined;
   revision: string;
@@ -91,7 +91,18 @@ function refused(reason: ModelRefusalReason): never {
   throw new ModelFixtureRefusal(reason);
 }
 
-/** Logs a refusal's reason once, where the host is known; other errors pass through unlogged. */
+/** A refusal outside a dispatched call (registration or the provider methods), logged here. */
+function refusedLogged(host: FixtureHost, method: string, reason: ModelRefusalReason): never {
+  const refusal = new ModelFixtureRefusal(reason);
+  noteRefusal(host, method, refusal);
+  throw refusal;
+}
+
+/**
+ * Logs a refusal's reason, where the host is known; other errors pass through unlogged. Each
+ * refusal is logged once: {@link dispatch} sees only those thrown before the call starts, the call's
+ * own catch only those inside it (keep it so if `dispatchCall` becomes async).
+ */
 function noteRefusal(host: FixtureHost, method: string, error: unknown): void {
   if (error instanceof ModelFixtureRefusal)
     host.log?.warn("Isolated model provider refused a call", {
@@ -99,6 +110,22 @@ function noteRefusal(host: FixtureHost, method: string, error: unknown): void {
       method,
       reason: error.reason,
     });
+}
+
+/**
+ * The child's limit from its ready lane: a stream's transfer limit, a listing's own configured
+ * limit (`models.listTimeoutMs`; the cold start budget covers only the lane start, #1519), else
+ * the unary ceiling.
+ */
+export function methodLimitMs(
+  method: Method,
+  resolution: ModelResolution,
+  max: number,
+  stream: boolean,
+): number {
+  if (stream) return max;
+  if (method === "listModels" && resolution.limitMs !== undefined) return resolution.limitMs;
+  return 60000;
 }
 
 /** The selection is local to one registry call. No RPC input can choose the role or deployment scope. */
@@ -226,7 +253,7 @@ function dispatchCall(
       { invocation: randomUUID(), mode, orgId, role, revision: host.revision },
       {
         parentDeadline: deadline,
-        maxTimeoutMs: stream ? max : 60000,
+        maxTimeoutMs: methodLimitMs(method, resolution, max, !!stream),
         maxReferences: project ? 16 : 0,
         laneStartBudgetMs: LANE_COLD_START_BUDGET_MS,
       },
@@ -405,11 +432,11 @@ export function registryFixture(
   host: FixtureHost,
 ) {
   const digest = lanes.modelFixtureDigest;
-  if (!digest) refused("fixture_digest");
+  if (!digest) refusedLogged(host, "register", "fixture_digest");
   const deployment = section.configSchemas?.deployment;
   const schema = deployment === undefined ? undefined : isolatedDeploymentSchema(deployment);
   const placements = section.manifest.permissions?.credentialPlacements ?? [];
-  if (placements.length && !schema) refused("credential_schema");
+  if (placements.length && !schema) refusedLogged(host, "register", "credential_schema");
   const project: Projection | undefined = schema
     ? (call) => projectModelConfig(schema, call, placements)
     : undefined;
@@ -436,7 +463,8 @@ export function registryFixture(
     chat(request, opts: Options) {
       const info = resolved(opts, request.model, "chat");
       const facts = opts[MODEL_RESOLUTION];
-      if (!facts?.idleMs || facts.mediaBytes === undefined) refused("media_facts");
+      if (!facts?.idleMs || facts.mediaBytes === undefined)
+        refusedLogged(host, "stream", "media_facts");
       return chatRequest(
         request,
         info,
@@ -447,7 +475,7 @@ export function registryFixture(
     },
     async image(request, opts: Options) {
       const info = resolved(opts, request.model, "image_generation").imageGeneration;
-      if (!info) refused("image_info");
+      if (!info) refusedLogged(host, "generateImage", "image_info");
       return (await resultRequest(
         { method: "generateImage", info, request },
         () => refused("token_count"),
@@ -462,7 +490,7 @@ export function registryFixture(
         info.defaultDimensions !== 8 ||
         !isDeepStrictEqual(info.dimensions, [8, 16])
       )
-        refused("embedding_info");
+        refusedLogged(host, "embed", "embedding_info");
       return dispatch(host, lanes, "embed", opts, project);
     },
   });

@@ -605,10 +605,8 @@ export class ProviderRegistry {
   ): Promise<ModelInfo[]> {
     // An isolated provider's first listing may wait for its lane to start: as for every
     // isolated call (#1824), the cold start is outside the configured limit (#1519).
-    const ms = isolatedCallBudget(
-      impl,
-      this.listTimeoutOverride ?? this.config.get().models.listTimeoutMs,
-    );
+    const limitMs = this.listTimeoutOverride ?? this.config.get().models.listTimeoutMs;
+    const ms = isolatedCallBudget(impl, limitMs);
     let timer: NodeJS.Timeout | undefined;
     const controller = isIsolatedPoint(impl) ? new AbortController() : undefined;
     const options = controller
@@ -620,6 +618,7 @@ export class ProviderRegistry {
               ? { scope: "platform" as const }
               : { scope: "org" as const, orgId: call.orgId }),
             deadline: performance.now() + ms,
+            limitMs,
           } satisfies ModelResolution,
         }
       : call;

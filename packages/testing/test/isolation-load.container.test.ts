@@ -316,13 +316,14 @@ async function runSmoke(options: RunOptions) {
 }
 
 /**
- * A failed smoke's kernel and upstream logs go to the workflow artifact (`$OUT/smoke-failures`),
+ * A failed smoke's kernel and upstream logs go to the workflow artifact (`$OUT/logs/smoke-failures`),
  * since its temporary directory is removed after the suite (#1519: a refusal before the drive left
  * no record). Only on failure, so a passing run's artifact keeps its size.
  */
 async function keepFailedSmokeLogs(dir: string): Promise<void> {
   if (!required || process.env.GITHUB_ACTIONS !== "true" || !process.env.OUT) return;
-  const target = join(process.env.OUT, "smoke-failures", basename(dir));
+  // under $OUT/logs: the workflow uploads it (isolation-load.yml), not every folder of $OUT
+  const target = join(process.env.OUT, "logs", "smoke-failures", basename(dir));
   await cp(dir, target, {
     recursive: true,
     filter: (source) => !/\.(jsonl|tgz)$/.test(source) && !source.includes("/cache-"),

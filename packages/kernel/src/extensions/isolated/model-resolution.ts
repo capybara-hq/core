@@ -4,7 +4,18 @@ import type { ModelListingScope } from "./model-credentials.js";
 export const MODEL_RESOLUTION = Symbol("registry model resolution");
 
 export type ModelResolution =
-  | (ModelListingScope & { deadline: number; info?: never; mediaBytes?: never; idleMs?: never })
+  | (ModelListingScope & {
+      /** The listing's end, lane cold start included (`isolatedCallBudget`). */
+      deadline: number;
+      /**
+       * The listing's own limit (`models.listTimeoutMs`), counted from its ready lane: the cold
+       * start budget in `deadline` covers only the lane start (#1519).
+       */
+      limitMs?: number;
+      info?: never;
+      mediaBytes?: never;
+      idleMs?: never;
+    })
   | {
       scope: "org";
       orgId: string;
@@ -12,4 +23,5 @@ export type ModelResolution =
       mediaBytes: number;
       idleMs: number;
       deadline?: never;
+      limitMs?: never;
     };
