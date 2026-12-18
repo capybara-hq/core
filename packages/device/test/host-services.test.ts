@@ -1,9 +1,10 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
+import { once } from "node:events";
 import * as fs from "node:fs";
 import { readdirSync, readFileSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, realpath, rm, stat, writeFile } from "node:fs/promises";
-import { createConnection } from "node:net";
+import { createConnection, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Writable } from "node:stream";
@@ -17,8 +18,12 @@ import {
   DEVICE_SERVICE_WORKSPACE_ENV,
   deviceServiceFilesDigest,
   encodeServiceEventFrame,
+  encodeServiceMessage,
+  parseServiceControlEnvelope,
+  parseServiceRequestEnvelope,
   SERVICE_DISPATCH_GENERATION_FILE,
   type ServiceAdmission,
+  ServiceMessageDecoder,
 } from "@capybara-hq/plugin-sdk";
 import { afterEach, expect, it, vi } from "vitest";
 import * as bootIdentity from "../src/boot-id.js";
@@ -1986,11 +1991,8 @@ it.each(["rotate", "stop", "throw first", "throw stopped", "throw pending"])(
     const store = new Placements(f.deviceDir);
     const tree = { service: KEY, placementId: "p", treeId: "held" };
     store.reserve(tree);
-    if (pending) {
-      vi.spyOn(f.supervisor as unknown as { dial(): Promise<never> }, "dial").mockRejectedValueOnce(
-        Error("dial failed"),
-      );
-    }
+    const dial = vi.spyOn(f.supervisor as unknown as { dial(): Promise<never> }, "dial");
+    if (pending) dial.mockRejectedValueOnce(Error("dial failed"));
     const fail = () => {
       throw Error("simulated filesystem failure");
     };
@@ -2017,12 +2019,10 @@ it.each(["rotate", "stop", "throw first", "throw stopped", "throw pending"])(
       expect(f.supervisor.status(KEY).state).toBe("running");
     } else {
       expect(hosts).toHaveBeenCalledOnce();
+      // A bare reservation carries no attempted write under the outgoing generation, so the
+      // fallback cannot attribute it: no withdrawal, the debt stays pending (stop progress spec).
       await vi.waitFor(() =>
-        expect(warn).toHaveBeenCalledWith(
-          expect.stringMatching(
-            pending ? /host service cleanup pending/i : /host services stopped/i,
-          ),
-        ),
+        expect(warn).toHaveBeenCalledWith(expect.stringMatching(/host service cleanup pending/i)),
       );
       expect(hosts).toHaveBeenCalledOnce();
       expect(warn).toHaveBeenCalledTimes(2);
@@ -2030,10 +2030,484 @@ it.each(["rotate", "stop", "throw first", "throw stopped", "throw pending"])(
         1,
         expect.stringMatching(/cannot invalidate.*dispatch/i),
       );
-      expect(f.host.stopped).toBe(1);
-      expect(store.read(KEY)?.stopped).toEqual(pending ? [] : [tree.treeId]);
-      expect(store.read(KEY)?.pending).toEqual(pending ? [tree.treeId] : []);
-      if (pending) store.settled(tree);
+      expect(dial).not.toHaveBeenCalled();
+      expect(f.host.stopped).toBe(0);
+      expect(store.read(KEY)?.stopped).toEqual([]);
+      expect(store.read(KEY)?.pending).toEqual([tree.treeId]);
+      expect(f.supervisor.status(KEY).state).toBe("running");
+      dial.mockRestore();
     }
   },
 );
+
+it("device stop progress admitted tree control", async () => {
+  vi.spyOn(bootIdentity, "currentBootId").mockReturnValue(hostStop.machineId);
+  const name = "local-agents.agents";
+  const tree = { service: name, placementId: "p", treeId: "dispatch" } as const;
+  const connection = new AbortController();
+  const launchSignal = connection.signal;
+  const launches: string[] = [];
+  const receipts: (typeof tree)[] = [];
+  const warnings: string[] = [];
+  let sameSignal = false;
+  let generation: string | undefined;
+  let marker: string | undefined;
+  let actualStops = 0;
+  const hostLauncher: ServiceLauncher = {
+    async launch(req) {
+      sameSignal = req.launchSignal === launchSignal;
+      const server = createServer((conn) => {
+        const decoder = new ServiceMessageDecoder();
+        let request: ReturnType<typeof parseServiceRequestEnvelope> = null;
+        conn.on("error", () => conn.destroy());
+        conn.on("data", (chunk: Buffer) => {
+          for (const frame of decoder.push(chunk)) {
+            if (request) {
+              generation = request.dispatchGeneration;
+              marker = readFileSync(markerPath(req.stateDir), "utf8");
+              const a = request.admission;
+              if (
+                a?.action.kind !== "launch" ||
+                a.service !== tree.service ||
+                a.placementId !== tree.placementId ||
+                a.treeId !== tree.treeId ||
+                !generation ||
+                generation !== marker ||
+                text(frame) !== "launch-body"
+              )
+                return conn.destroy();
+              launches.push(a.treeId);
+              conn.end(encodeServiceMessage(bytes("accepted")));
+              return;
+            }
+            request = parseServiceRequestEnvelope(frame);
+            if (request) continue;
+            const control = parseServiceControlEnvelope(frame);
+            if (
+              control?.kind !== "stopTree" ||
+              control.service !== tree.service ||
+              control.placementId !== tree.placementId ||
+              control.treeId !== tree.treeId ||
+              !launches.includes(control.treeId)
+            )
+              return conn.destroy();
+            receipts.push(tree);
+            conn.end(encodeServiceMessage(bytes(JSON.stringify(tree))));
+            return;
+          }
+        });
+      });
+      server.listen(req.env[DEVICE_SERVICE_SOCKET_ENV]);
+      await once(server, "listening");
+      return {
+        exited: once(server, "close").then(() => ({ code: null })),
+        stop: async () => {
+          actualStops++;
+          server.close();
+        },
+        output: () => "",
+      };
+    },
+  };
+  const f = await fixture({ watch: false, hostLauncher, warn: (line) => warnings.push(line) });
+  allow(f.consent);
+  const store = new Placements(f.deviceDir);
+  const withdraw = vi.spyOn(f.supervisor as unknown as { withdraw(): Promise<void> }, "withdraw");
+  const ensure = hostEnsure();
+  ensure.spec.name = name;
+  const ensured = await serveServiceOp(f.supervisor, ensure, signal(), { launchSignal });
+  const reply = await f.supervisor.request(name, bytes("launch-body"), {
+    signal: signal(),
+    timeoutMs: 5000,
+    launchSignal,
+    admission: {
+      ...tree,
+      initiator: "agent",
+      agent: "claude",
+      mode: "auto",
+      modeDigest: "a".repeat(64),
+      orgId: "org",
+      accountId: "owner",
+      deviceId: "device",
+      conversationId: "conversation",
+      taskId: "task",
+      root: "~/project",
+      cwd: "~/project/work",
+      action: { kind: "launch", messageId: "m" },
+    },
+  });
+  const pendingBefore = store.read(name)?.pending;
+  const ack = await f.supervisor.control({ kind: "stopTree", ...tree }, signal());
+  const after = store.read(name);
+  const trace = {
+    terminal: warnings.at(-1) ?? null,
+    withdrawals: withdraw.mock.calls.length,
+    actualStops,
+    pendingBefore,
+    pending: after?.pending,
+    stopped: after?.stopped,
+    sameSignal,
+    launches,
+    generation,
+    marker,
+    reply: text(reply),
+    receipts,
+    ack,
+  };
+  expect(ensured).toMatchObject({ ok: true });
+  expect(sameSignal).toBe(true);
+  expect(generation).toBeTruthy();
+  expect(generation).toBe(marker);
+  expect(launches).toEqual([tree.treeId]);
+  expect(text(reply)).toBe("accepted");
+  expect(pendingBefore).toEqual([tree.treeId]);
+  expect(receipts).toEqual([tree]);
+  expect(ack).toEqual(tree);
+  expect(after?.pending).toEqual([]);
+  expect(after?.stopped).toContain(tree.treeId);
+  expect(trace.withdrawals).toBe(0);
+  expect(actualStops).toBe(0);
+  expect(warnings).toEqual([]);
+});
+
+it.each(["stop", "pending"])("device stop progress unattributed reservation (%s)", async (mode) => {
+  vi.spyOn(bootIdentity, "currentBootId").mockReturnValue(hostStop.machineId);
+  const terminal = deferred<string>();
+  const warnings: string[] = [];
+  const f = await fixture({
+    watch: false,
+    warn(line) {
+      warnings.push(line);
+      if (/^Host (services stopped|service cleanup pending) after dispatch/i.test(line))
+        terminal.resolve(line);
+    },
+  });
+  allow(f.consent);
+  const ensured = await serveServiceOp(f.supervisor, hostEnsure(), signal());
+  const dir = join(f.deviceDir, "svc-host", KEY);
+  const first = new AbortController();
+  const hosts = vi.spyOn(f.supervisor, "stopHosts");
+  const withdraw = vi.spyOn(f.supervisor as unknown as { withdraw(): Promise<void> }, "withdraw");
+  const id = publisher(f.supervisor)(dir, first.signal);
+  const store = new Placements(f.deviceDir);
+  const tree = { service: KEY, placementId: "p", treeId: "held" };
+  store.reserve(tree);
+  const pendingBefore = store.read(KEY)?.pending;
+  // The pending variant would lose the tree exchange if withdrawal were entered.
+  const dial = vi.spyOn(f.supervisor as unknown as { dial(): Promise<never> }, "dial");
+  if (mode === "pending") dial.mockRejectedValueOnce(Error("dial failed"));
+  const fail = () => {
+    throw Error("simulated filesystem failure");
+  };
+  const unlink = vi.spyOn(fs, "rmSync").mockImplementationOnce(fail);
+  const open = vi.spyOn(fs, "openSync").mockImplementationOnce(fail);
+  const rename = vi.spyOn(fs, "renameSync").mockImplementationOnce(fail);
+  let markerAttempts: number[];
+  try {
+    first.abort();
+    const marker = markerPath(dir);
+    const paths = {
+      marker,
+      rm: unlink.mock.calls.map(([path]) => path),
+      open: open.mock.calls.map(([path]) => path),
+      rename: rename.mock.calls.map(([from, to]) => ({ from, to })),
+    };
+    markerAttempts = [
+      paths.rm.filter((path) => path === marker).length,
+      paths.open.filter((path) => path === marker).length,
+      paths.rename.filter(({ to }) => to === marker).length,
+    ];
+  } finally {
+    unlink.mockRestore();
+    open.mockRestore();
+    rename.mockRestore();
+  }
+  const diagnostic = await terminal.promise;
+  const after = store.read(KEY);
+  const trace = {
+    terminal: diagnostic,
+    warnings,
+    markerAttempts,
+    originalMarkerRetained: readFileSync(markerPath(dir), "utf8") === id,
+    fallbacks: hosts.mock.calls.length,
+    withdrawals: withdraw.mock.calls.length,
+    actualStops: f.host.stopped,
+    pendingBefore,
+    pending: after?.pending,
+    stopped: after?.stopped,
+  };
+  const dials = dial.mock.calls.length;
+  dial.mockRestore();
+  expect(ensured).toMatchObject({ ok: true });
+  expect(markerAttempts).toEqual([1, 1, 1]);
+  expect(trace.originalMarkerRetained).toBe(true);
+  expect(trace.fallbacks).toBe(1);
+  expect(pendingBefore).toEqual([tree.treeId]);
+  expect(withdraw).not.toHaveBeenCalled();
+  expect(f.host.stopped).toBe(0);
+  expect(after?.pending).toEqual(pendingBefore);
+  expect(after?.stopped).toEqual([]);
+  expect(dials).toBe(0);
+  expect(diagnostic).toMatch(/host service cleanup pending/i);
+});
+
+const AGENTS = "local-agents.agents";
+const agentsTree = (treeId: string) => ({ service: AGENTS, placementId: "p", treeId }) as const;
+const launchAdmission = (treeId: string): ServiceAdmission => ({
+  ...agentsTree(treeId),
+  initiator: "agent",
+  agent: "claude",
+  mode: "auto",
+  modeDigest: "a".repeat(64),
+  orgId: "org",
+  accountId: "owner",
+  deviceId: "device",
+  conversationId: "conversation",
+  taskId: "task",
+  root: "~/project",
+  cwd: "~/project/work",
+  action: { kind: "launch", messageId: "m" },
+});
+
+/**
+ * An in-process daemon that decodes the first envelope and the body of each admitted launch,
+ * checks its dispatch generation against the marker, and acknowledges exact tree stops (also
+ * for a tree it never saw, as the real daemon records an unseen stop).
+ */
+function treeDaemon() {
+  const launches: string[] = [];
+  const generations: string[] = [];
+  const receipts: string[] = [];
+  const state = { stops: 0 };
+  const launcher: ServiceLauncher = {
+    async launch(req) {
+      const server = createServer((conn) => {
+        const decoder = new ServiceMessageDecoder();
+        let request: ReturnType<typeof parseServiceRequestEnvelope> = null;
+        conn.on("error", () => conn.destroy());
+        conn.on("data", (chunk: Buffer) => {
+          for (const frame of decoder.push(chunk)) {
+            if (request) {
+              const generation = request.dispatchGeneration;
+              const a = request.admission;
+              if (
+                a?.action.kind !== "launch" ||
+                a.service !== AGENTS ||
+                a.placementId !== "p" ||
+                !generation ||
+                generation !== readFileSync(markerPath(req.stateDir), "utf8") ||
+                text(frame) !== "launch-body"
+              )
+                return conn.destroy();
+              launches.push(a.treeId);
+              generations.push(generation);
+              conn.end(encodeServiceMessage(bytes("accepted")));
+              return;
+            }
+            request = parseServiceRequestEnvelope(frame);
+            if (request) continue;
+            const control = parseServiceControlEnvelope(frame);
+            if (
+              control?.kind !== "stopTree" ||
+              control.service !== AGENTS ||
+              control.placementId !== "p"
+            )
+              return conn.destroy();
+            receipts.push(control.treeId);
+            conn.end(encodeServiceMessage(bytes(JSON.stringify(agentsTree(control.treeId)))));
+            return;
+          }
+        });
+      });
+      server.listen(req.env[DEVICE_SERVICE_SOCKET_ENV]);
+      await once(server, "listening");
+      return {
+        exited: once(server, "close").then(() => ({ code: null })),
+        stop: async () => {
+          state.stops++;
+          server.close();
+        },
+        output: () => "",
+      };
+    },
+  };
+  return { launcher, launches, generations, receipts, state };
+}
+
+/** A running agents host admitted through `connection`, with the fallback's terminal line. */
+async function admittedHost(o: { verifyHostExit?: (service?: string) => boolean } = {}) {
+  vi.spyOn(bootIdentity, "currentBootId").mockReturnValue(hostStop.machineId);
+  const daemon = treeDaemon();
+  const terminal = deferred<string>();
+  const warnings: string[] = [];
+  const f = await fixture({
+    watch: false,
+    hostLauncher: daemon.launcher,
+    ...o,
+    warn(line) {
+      warnings.push(line);
+      if (/^Host (services stopped|service cleanup pending) after dispatch/i.test(line))
+        terminal.resolve(line);
+    },
+  });
+  allow(f.consent);
+  const connection = new AbortController();
+  const ensure = hostEnsure();
+  ensure.spec.name = AGENTS;
+  expect(
+    await serveServiceOp(f.supervisor, ensure, signal(), { launchSignal: connection.signal }),
+  ).toMatchObject({ ok: true });
+  const admit = async (treeId: string, launchSignal: AbortSignal) =>
+    text(
+      await f.supervisor.request(AGENTS, bytes("launch-body"), {
+        signal: signal(),
+        timeoutMs: 5000,
+        launchSignal,
+        admission: launchAdmission(treeId),
+      }),
+    );
+  const internals = f.supervisor as unknown as {
+    placements: Placements;
+    withdraw(): Promise<void>;
+  };
+  const withdraw = vi.spyOn(internals, "withdraw");
+  const attempts = (treeId: string) => internals.placements.attempts(agentsTree(treeId));
+  return {
+    f,
+    daemon,
+    connection,
+    admit,
+    attempts,
+    withdraw,
+    terminal: terminal.promise,
+    warnings,
+    dir: join(f.deviceDir, "svc-host", AGENTS),
+    store: new Placements(f.deviceDir),
+  };
+}
+
+/** Aborts a connection while every way to invalidate its dispatch marker fails once. */
+function abortWithFailedInvalidation(ctl: AbortController) {
+  const fail = () => {
+    throw Error("simulated filesystem failure");
+  };
+  const mocks = [
+    vi.spyOn(fs, "rmSync").mockImplementationOnce(fail),
+    vi.spyOn(fs, "openSync").mockImplementationOnce(fail),
+    vi.spyOn(fs, "renameSync").mockImplementationOnce(fail),
+  ];
+  try {
+    ctl.abort();
+  } finally {
+    for (const mock of mocks) mock.mockRestore();
+  }
+}
+
+it("device stop progress mixed attribution", async () => {
+  const h = await admittedHost();
+  expect(await h.admit("dispatched", h.connection.signal)).toBe("accepted");
+  h.store.reserve(agentsTree("bare"));
+  const marker = readFileSync(markerPath(h.dir), "utf8");
+  abortWithFailedInvalidation(h.connection);
+  expect(await h.terminal).toMatch(/host service cleanup pending/i);
+  const after = h.store.read(AGENTS);
+  expect(h.withdraw).not.toHaveBeenCalled();
+  expect(h.daemon.state.stops).toBe(0);
+  expect(h.daemon.receipts).toEqual([]);
+  expect(after?.pending).toEqual(["dispatched", "bare"]);
+  expect(after?.stopping).toEqual([]);
+  expect(after?.stopped).toEqual([]);
+  expect(readFileSync(markerPath(h.dir), "utf8")).toBe(marker);
+  expect(h.f.supervisor.status(AGENTS).state).toBe("running");
+});
+
+it("device stop progress mixed attribution from a queued new connection", async () => {
+  const h = await admittedHost();
+  expect(await h.admit("old", h.connection.signal)).toBe("accepted");
+  const [oldGeneration] = h.daemon.generations;
+  // Hold the new connection's admission inside the name queue, after its reservation.
+  const internals = h.f.supervisor as unknown as { dial(...args: unknown[]): Promise<unknown> };
+  const realDial = internals.dial.bind(h.f.supervisor);
+  const entered = deferred();
+  const gate = deferred();
+  vi.spyOn(internals, "dial").mockImplementationOnce(async (...args: unknown[]) => {
+    entered.resolve();
+    await gate.promise;
+    return realDial(...args);
+  });
+  const next = new AbortController();
+  const late = h.admit("new", next.signal);
+  await entered.promise;
+  expect(h.store.read(AGENTS)?.pending).toEqual(["old", "new"]);
+  abortWithFailedInvalidation(h.connection);
+  gate.resolve();
+  expect(await late).toBe("accepted");
+  expect(await h.terminal).toMatch(/host service cleanup pending/i);
+  const [, newGeneration] = h.daemon.generations;
+  expect(newGeneration).not.toBe(oldGeneration);
+  expect(h.attempts("old")).toEqual([oldGeneration]);
+  expect(h.attempts("new")).toEqual([newGeneration]);
+  expect(h.withdraw).not.toHaveBeenCalled();
+  expect(h.daemon.state.stops).toBe(0);
+  expect(h.daemon.receipts).toEqual([]);
+  expect(h.store.read(AGENTS)?.pending).toEqual(["old", "new"]);
+  expect(h.store.read(AGENTS)?.stopped).toEqual([]);
+  // The new connection keeps its marker and can still launch.
+  expect(readFileSync(markerPath(h.dir), "utf8")).toBe(newGeneration);
+  expect(await h.admit("after", next.signal)).toBe("accepted");
+  expect(h.daemon.launches).toEqual(["old", "new", "after"]);
+});
+
+it("device stop progress repeated id new generation", async () => {
+  const h = await admittedHost();
+  const next = new AbortController();
+  expect(await h.admit("repeat", h.connection.signal)).toBe("accepted");
+  expect(await h.admit("repeat", h.connection.signal)).toBe("accepted");
+  expect(await h.admit("repeat", next.signal)).toBe("accepted");
+  const [first, again, replacement] = h.daemon.generations;
+  expect(again).toBe(first);
+  expect(replacement).not.toBe(first);
+  expect(h.attempts("repeat")).toEqual([first, replacement]);
+  abortWithFailedInvalidation(next);
+  expect(await h.terminal).toMatch(/host service cleanup pending/i);
+  expect(h.withdraw).not.toHaveBeenCalled();
+  expect(h.daemon.state.stops).toBe(0);
+  expect(h.daemon.receipts).toEqual([]);
+  expect(h.store.read(AGENTS)?.pending).toEqual(["repeat"]);
+  expect(h.store.read(AGENTS)?.stopped).toEqual([]);
+});
+
+it("device stop progress complete attribution", async () => {
+  const h = await admittedHost();
+  expect(await h.admit("owned", h.connection.signal)).toBe("accepted");
+  expect(h.attempts("owned")).toEqual(h.daemon.generations);
+  abortWithFailedInvalidation(h.connection);
+  expect(await h.terminal).toMatch(/host services stopped/i);
+  expect(h.withdraw).toHaveBeenCalledOnce();
+  expect(h.daemon.launches).toEqual(["owned"]);
+  expect(h.daemon.receipts).toEqual(["owned"]);
+  expect(h.daemon.state.stops).toBe(1);
+  expect(h.store.read(AGENTS)?.pending).toEqual([]);
+  expect(h.store.read(AGENTS)?.stopped).toEqual(["owned"]);
+});
+
+it("device stop progress fallback scope", async () => {
+  const verifyHostExit = vi.fn(() => true);
+  const h = await admittedHost({ verifyHostExit });
+  // A host the outgoing connection never dispatched to, and one left with nothing owed.
+  for (const name of ["other.agents", "idle.agents"]) {
+    const ensure = hostEnsure();
+    ensure.spec.name = name;
+    expect(await serveServiceOp(h.f.supervisor, ensure, signal())).toMatchObject({ ok: true });
+  }
+  expect(await h.admit("owned", h.connection.signal)).toBe("accepted");
+  abortWithFailedInvalidation(h.connection);
+  expect(await h.terminal).toMatch(/host services stopped/i);
+  expect(h.withdraw).toHaveBeenCalledOnce();
+  expect(h.daemon.state.stops).toBe(1);
+  expect(h.store.read(AGENTS)?.stopped).toEqual(["owned"]);
+  expect(h.f.supervisor.status(AGENTS).state).not.toBe("running");
+  for (const name of ["other.agents", "idle.agents"])
+    expect(h.f.supervisor.status(name).state).toBe("running");
+  expect(verifyHostExit).not.toHaveBeenCalled();
+});
