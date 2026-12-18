@@ -25,6 +25,9 @@ export async function revokeEnrollment(
     .where("revoked_at", "is", null)
     .forUpdate()
     .executeTakeFirst();
+  // A replacement names its predecessor. Never fall through to another or no enrollment.
+  if (reason === "re-enrolled" && key.machineId !== undefined && key.machineId !== active?.id)
+    throw new Error("The expected device enrollment is not active");
   if (reason === "re-enrolled") await assertDeviceSettled(db, orgId, deviceId);
   // Repair interrupted or older revocations even when no active credential remains.
   const repaired = await detachRevokedWork(db, orgId, deviceId);

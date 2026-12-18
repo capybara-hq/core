@@ -909,14 +909,12 @@ it("keeps a device with decisions from physical removal and a referenced machine
   const p = await seed();
   await finish(a, p, "resolve");
   // The guard blocks device removal while any decision survives, whatever its outcome.
-  expect(await inOrg(a, orgId, (tx) => reloginParentBlocker(tx, orgId, p.deviceId))).toBe(
+  expect(await inOrg(a, orgId, (tx) => reloginParentBlocker(tx, p.deviceId))).toBe(
     "device_relogin",
   );
   const free = await seed();
   await db.deleteFrom("device_relogin").where("candidate_hash", "=", hashOf(free)).execute();
-  expect(
-    await inOrg(a, orgId, (tx) => reloginParentBlocker(tx, orgId, free.deviceId)),
-  ).toBeUndefined();
+  expect(await inOrg(a, orgId, (tx) => reloginParentBlocker(tx, free.deviceId))).toBeUndefined();
 
   // A historical machine of an erased account on another owner's device stays while a
   // decision names it, so conflicting ownership evidence is never lost.

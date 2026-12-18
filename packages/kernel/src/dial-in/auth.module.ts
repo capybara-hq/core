@@ -3,6 +3,7 @@ import { DevicesModule } from "../devices/devices.module.js";
 import { ExtensionsModule } from "../extensions/extensions.module.js";
 import { DialInAuthService } from "./auth.service.js";
 import { DialInModule } from "./dial-in.module.js";
+import { DeviceRelogin } from "./relogin.js";
 
 /**
  * Device sign-in (environments spec §13.3): {@link DialInAuthService} behind
@@ -12,7 +13,7 @@ import { DialInModule } from "./dial-in.module.js";
 @Module({
   // ExtensionsModule: the providers' display names on the sign-in page
   imports: [DialInModule, DevicesModule, ExtensionsModule],
-  providers: [DialInAuthService],
-  exports: [DialInAuthService],
+  providers: [DialInAuthService, DeviceRelogin],
+  exports: [DialInAuthService, DeviceRelogin],
 })
 export class DialInAuthModule {}

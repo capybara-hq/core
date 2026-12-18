@@ -13,6 +13,7 @@ import { DeviceSettingsPush } from "../dial-in/device-settings.js";
 import { DialInHandlers } from "../dial-in/handlers.js";
 import { DialInMachines } from "../dial-in/machines.js";
 import { DialInRelay } from "../dial-in/relay.js";
+import { reloginMachineBlocker } from "../dial-in/relogin-ownership.js";
 import { ApiError } from "../errors.js";
 import { bootstrapRefusals } from "../extensions/bootstrap-refusals.js";
 import { ExtensionDisplayNames } from "../extensions/display-name.js";
@@ -898,7 +899,10 @@ export class DevicesService {
   /** A historical enrollment may name the erased account on a different owner's device.
    * Revoke that credential by machine id without stopping or removing the surviving device. */
   @Transactional({ propagation: "mandatory" })
-  async eraseHistoricalMachine(orgId: string, accountId: string): Promise<boolean> {
+  async eraseHistoricalMachine(
+    orgId: string,
+    accountId: string,
+  ): Promise<boolean | { blocked: string }> {
     const machine = await this.db
       .selectFrom("device_machines as m")
       .innerJoin("devices as d", "d.id", "m.device_id")
@@ -916,6 +920,9 @@ export class DevicesService {
       .forUpdate("d")
       .executeTakeFirst();
     if (!machine) return false;
+    // A replacement decision naming this machine keeps it as ownership evidence.
+    const decision = await reloginMachineBlocker(this.db.db, machine.id);
+    if (decision) return { blocked: decision };
     if (!machine.revoked_at) {
       await this.machines.revokeMachine(machine.id);
     } else {
