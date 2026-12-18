@@ -334,6 +334,13 @@ it.each([
   ["a worker writing", "writeFile", { h, path, bytes, rules }, worker],
   ["a worker creating", "create", create, worker],
   ["a worker resuming", "resume", { h, rules: baseline }, worker],
+  [
+    "a worker ensuring a service",
+    "ensureService",
+    { h, spec: { ...spec, env: req.env }, rules: baseline },
+    worker,
+  ],
+  ["a worker requesting a service", "serviceRequest", { ...service, route }, worker],
 ] as const)("refuses %s on the owner's device before any frame", (_, method, args, principal) => {
   const { call, options, send } = setup(method, args);
   try {
@@ -355,6 +362,10 @@ it.each([
   ["destroyFileSystem", { fileSystem: { id: "d7" } }],
   ["destroyFileSystemByName", { name: "cap-device-d7" }],
   ["lowerCeiling", { device, lower }],
+  ["serviceStatus", { h, name }],
+  ["stopService", { h, name }],
+  ["stopHostService", { h, stop }],
+  ["stopTree", { h, tree }],
 ] as const)("lets a worker stop or narrow with %s", (method, args) => {
   const { call, options, send } = setup(method, args);
   try {

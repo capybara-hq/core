@@ -119,6 +119,8 @@
   "extensions/isolated-device-docker.test.ts",
   "extensions/isolated-device-exchange.test.ts",
   "extensions/isolated-device-local.test.ts",
+  "extensions/isolated-device-service-arguments.test.ts",
+  "extensions/isolated-device-stream.test.ts",
   "extensions/isolated-device-wire.test.ts",
   "extensions/isolated-engine-admission.test.ts",
   "extensions/isolated-fair-queue.test.ts",

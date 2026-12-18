@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   type DeviceProvider,
+  type DeviceStream,
   isSandboxOperationOutcomeUnknownError,
   parseDialInKernelFrame,
   parseLowerCeilingAck,
@@ -35,6 +36,7 @@ import {
 } from "../../src/devices/grant-lifecycle.js";
 import { GrantWorker } from "../../src/devices/grant-worker.js";
 import { OwnerDecisions } from "../../src/devices/owner-decisions.service.js";
+import { DialInAccess } from "../../src/dial-in/access.js";
 import { encodeIsolated, isolatedKeys, isolatedWorkBody } from "../../src/dial-in/envelope.js";
 import { DialInGateway } from "../../src/dial-in/gateway.js";
 import {
@@ -49,6 +51,7 @@ import { DialInMachines } from "../../src/dial-in/machines.js";
 import { DialInRelay, isDeviceRequestNotSent } from "../../src/dial-in/relay.js";
 import type { DeviceWorkCall } from "../../src/extensions/isolated/codecs/device-arguments.js";
 import { CodecInvocation, CodecSinkBudget } from "../../src/extensions/isolated/codecs/index.js";
+import { heldDeviceStreams } from "../../src/extensions/isolated/device-provider-stream.js";
 import { IsolatedExtensionQuota } from "../../src/extensions/isolated/lanes.js";
 import {
   invokeDeviceFixture,
@@ -73,6 +76,7 @@ import { MAINTENANCE_QUEUE_NAME } from "../../src/runtime/maintenance-queue.js";
 import { SandboxLeases } from "../../src/sandbox/leases.js";
 import { PermissionCeilingWrites } from "../../src/sandbox/permission-ceiling-writes.js";
 import type { BoundDeviceCall } from "../../src/sandbox/provider-dispatch.js";
+import type { LocalGateway } from "../../src/sandbox/provider-transports/local.js";
 import { DeviceProviders, LOCAL_DEVICE_PROVIDER } from "../../src/sandbox/providers.js";
 import fixture from "../fixtures/plugins/isolated-device-provider/index.js";
 import { legacyDbFor } from "../helpers/conversations.js";
@@ -1493,7 +1497,12 @@ async function childRevision() {
     const work = async (
       c: Captured,
       call: DeviceWorkCall,
-      principal: BoundDeviceCall["principal"] = { kind: "worker" },
+      // The device owner unless a case runs as a worker (stops only).
+      principal: BoundDeviceCall["principal"] = {
+        kind: "account",
+        accountId: c.gateway.accountId,
+        conversationId: null,
+      },
       timeoutMs = 10000,
     ) =>
       scoped(async () => {
@@ -1538,7 +1547,74 @@ async function childRevision() {
           await held.release();
         }
       });
-    return { close, invoke, work, point, children };
+    // An isolated stream: the binding, its lease and the test grant stay live until it closes.
+    const stream = async (c: Captured, open: NonNullable<LocalGateway["openStream"]>) =>
+      scoped(async () => {
+        const leases = b.app.get(SandboxLeases);
+        const g = c.gateway;
+        const held = await leases.acquireShared(g.deviceId, 1, c.signal, 2000);
+        const lifetime = linkSignals([c.signal, controller.signal, held.signal]);
+        const binding: BoundDeviceCall = {
+          method: "openStream",
+          revision,
+          orgId: g.orgId,
+          deviceId: g.deviceId,
+          instanceId: g.instanceId,
+          provider: fixture.name,
+          point: "device-provider@2",
+          generation: g.generation,
+          connection: {
+            machineId: g.machineId,
+            leaseGeneration: g.leaseGeneration,
+            connectionId: g.connectionId,
+          },
+          holder: held.token,
+          parentDeadline: c.deadline,
+          signal: lifetime.signal,
+          // A stream acts for the device owner.
+          principal: { kind: "account", accountId: g.accountId, conversationId: null },
+          check: async () => {
+            lifetime.signal.throwIfAborted();
+            await c.check();
+            if (!(await leases.holderLive(g.deviceId, held.token))) throw Error("Holder lost");
+            lifetime.signal.throwIfAborted();
+          },
+          dispose: () => {
+            lifetime.abort();
+            c.dispose();
+          },
+        };
+        invocation = binding;
+        const end = async () => {
+          if (invocation === binding) invocation = undefined;
+          await held.release();
+        };
+        try {
+          const opened = (await invokeIsolatedDevice(
+            point,
+            binding,
+            {
+              method: "openStream",
+              args: { h: { id: g.deviceId }, target: { service: "demo.echo" } },
+            },
+            { gateway: { ...g, openStream: open }, timeoutMs: 10000 },
+          )) as DeviceStream;
+          const released = opened.closed.then(end);
+          return {
+            stream: opened,
+            released,
+            lifetime: lifetime.signal,
+            revoke: () => {
+              if (invocation === binding) invocation = undefined;
+            },
+            loseLease: () => held.release(),
+          };
+        } catch (error) {
+          await end();
+          throw error;
+        }
+      });
+    return { close, invoke, work, stream, point, children, quota: options.quota };
   } catch (e) {
     await close();
     throw e;
@@ -1934,13 +2010,15 @@ it("rejects capture inside a transaction before waiting on Redis", async () => {
 // authenticated socket. The child only relays the prepared step's projection.
 async function workSetup() {
   retention = true;
-  install(a);
+  // A stream opens only on the replica holding the socket; it never moves to another.
+  const local = install(a).caller;
   const caller = install(b).caller;
   const m = await enroll();
   const socket = await connect(a, m);
   const deviceId = m.who.deviceId;
   const capture = (ms = 10000) => scoped(() => caller.capture(deviceId, "work", ms));
-  return { m, socket, deviceId, capture, cache: a.app.get(DialInGateway).redis };
+  const captureLocal = (ms = 10000) => scoped(() => local.capture(deviceId, "work", ms));
+  return { m, socket, deviceId, capture, captureLocal, cache: a.app.get(DialInGateway).redis };
 }
 const workRules = { writeRoots: ["/w"], privateHosts: [], publicNetwork: "open" } as const;
 async function instanceStatus(deviceId: string, status: "creating" | "running" | "suspended") {
@@ -2033,12 +2111,14 @@ it("runs lifecycle, file and command work through the real child", async () => {
         body: { op: "kill", args: { tags: [tag] } },
         result: { killed: [tag], stopped: [tag] },
         value: { killed: [tag], stopped: [tag] },
+        principal: { kind: "worker" },
       },
       {
         call: { method: "suspend", args: { h } } as never,
         body: { op: "suspend", args: {} },
         result: null,
         value: null,
+        principal: { kind: "worker" },
       },
     ];
     for (const item of cases) {
@@ -2299,3 +2379,218 @@ it.each(["owner", "foreign"] as const)(
     }
   },
 );
+
+// 5.1b T14: device services through the real child and the authenticated socket. Stops take
+// the reserved control path; the rest are ordinary steps.
+it("runs service work and stops through the real child", async () => {
+  const x = await workSetup();
+  const child = await childRevision();
+  try {
+    const h = { id: x.deviceId };
+    const name = "demo.echo";
+    const rules = { writeRoots: [], privateHosts: [], publicNetwork: "open" } as const;
+    const tree = { service: "local-agents.agents", placementId: "p7", treeId: "t7" };
+    const status = { name, state: "stopped", startedAt: null, stateDir: "/state" };
+    const cases: { call: DeviceWorkCall; body: unknown; result: unknown; value: unknown }[] = [
+      {
+        call: { method: "serviceStatus", args: { h, name } } as never,
+        body: { op: "service.status", name },
+        result: status,
+        value: status,
+      },
+      {
+        call: {
+          method: "ensureService",
+          args: {
+            h,
+            spec: { name, runtime: "node", entry: "", args: [], files: {} },
+            rules,
+            ifRunning: true,
+          },
+        } as never,
+        body: { op: "service.ensure", rules, spec: { name }, ifRunning: true },
+        result: status,
+        value: status,
+      },
+      {
+        call: {
+          method: "serviceRequest",
+          args: { h, name, body: Uint8Array.from(Buffer.from("hi")), timeoutMs: 5000 },
+        } as never,
+        body: { op: "service.request", name, body: "aGk=", timeoutMs: 5000 },
+        result: { body: "b2s=" },
+        value: Uint8Array.from(Buffer.from("ok")),
+      },
+      {
+        call: { method: "stopService", args: { h, name } } as never,
+        body: { op: "service.stop", name },
+        result: null,
+        value: null,
+      },
+      {
+        call: { method: "stopTree", args: { h, tree } } as never,
+        body: { op: "stopTree", args: tree },
+        result: tree,
+        value: tree,
+      },
+    ];
+    for (const item of cases) {
+      const c = await x.capture();
+      const before = requests(x.socket).length;
+      const sent = child.work(c, item.call).then(
+        (value) => ({ ok: true as const, value }),
+        (error) => ({ ok: false as const, error }),
+      );
+      const frame = await Promise.race([
+        waitFor(async () => requests(x.socket)[before]),
+        sent.then((r) => {
+          throw Error(`No frame for ${item.call.method}: ${r.ok ? "resolved" : String(r.error)}`);
+        }),
+      ]);
+      if (frame.type !== "req") throw Error("Expected a request");
+      expect(frame.body).toStrictEqual(item.body);
+      await completedReply(x.socket, frame.id, { ok: true, result: item.result });
+      expect(await sent).toStrictEqual({ ok: true, value: item.value });
+      expect(requests(x.socket)).toHaveLength(before + 1);
+    }
+  } finally {
+    await child.close();
+  }
+});
+
+function streamFrames(s: SocketFixture, type: string) {
+  return s.frames.filter((f) => f.type === type) as unknown as {
+    streamId: string;
+    body?: unknown;
+    data?: string;
+  }[];
+}
+
+async function openOn(
+  x: Awaited<ReturnType<typeof workSetup>>,
+  child: Awaited<ReturnType<typeof childRevision>>,
+) {
+  const access = a.app.get(DialInAccess);
+  const before = streamFrames(x.socket, "stream-open").length;
+  const pending = child.stream(await x.captureLocal(), (id, body, opts) =>
+    access.openStream(id, body, opts.signal, opts.expectedConnectionId),
+  );
+  const open = await Promise.race([
+    waitFor(async () => streamFrames(x.socket, "stream-open")[before]),
+    pending.then(() => {
+      throw Error("Opened without a machine answer");
+    }),
+  ]);
+  expect(open.body).toStrictEqual({ service: "demo.echo" });
+  x.socket.ws.send(JSON.stringify({ type: "stream-opened", streamId: open.streamId, ok: true }));
+  return { ...(await pending), streamId: open.streamId };
+}
+
+it("holds an isolated stream on the socket's replica until the connection is replaced", async () => {
+  const x = await workSetup();
+  const child = await childRevision();
+  try {
+    const held = await openOn(x, child);
+    // The open step released its child slot: the host holds the stream on its own.
+    expect(child.quota.admission.reserved("stream")).toBe(0);
+    expect(heldDeviceStreams(child.quota)).toEqual({ lanes: 1, orgs: 1 });
+    x.socket.ws.send(
+      JSON.stringify({ type: "stream-data", streamId: held.streamId, data: "aGk=" }),
+    );
+    const reader = held.stream.messages[Symbol.asyncIterator]();
+    expect(await reader.next()).toEqual({
+      done: false,
+      value: Uint8Array.from(Buffer.from("hi")),
+    });
+    await held.stream.send(Uint8Array.from(Buffer.from("ok")));
+    const data = await waitFor(async () =>
+      streamFrames(x.socket, "stream-data").find((f) => f.streamId === held.streamId),
+    );
+    expect(data.data).toBe("b2s=");
+    // A replacement connection ends the old socket's streams: the next read sees the end.
+    await connect(a, x.m);
+    expect(await reader.next()).toEqual({ done: true, value: undefined });
+    await held.stream.closed;
+    await held.released;
+    expect(held.lifetime.aborted).toBe(true);
+    expect(heldDeviceStreams(child.quota)).toEqual({ lanes: 0, orgs: 0 });
+  } finally {
+    await child.close();
+  }
+});
+
+it("closes isolated streams on grant revocation and on lease loss", async () => {
+  const x = await workSetup();
+  const child = await childRevision();
+  try {
+    const revoked = await openOn(x, child);
+    // Live until the grant goes: the same step succeeds first.
+    await revoked.stream.send(Uint8Array.of(0));
+    revoked.revoke();
+    await expect(revoked.stream.send(Uint8Array.of(1))).rejects.toThrow();
+    await revoked.stream.closed;
+    await revoked.released;
+    // The close frame crosses the socket after the host side closed: wait for its arrival.
+    await waitFor(async () =>
+      streamFrames(x.socket, "stream-close").find((f) => f.streamId === revoked.streamId),
+    );
+    const lost = await openOn(x, child);
+    await lost.loseLease();
+    await lost.stream.closed;
+    await lost.released;
+    expect(lost.lifetime.aborted).toBe(true);
+    await waitFor(async () =>
+      streamFrames(x.socket, "stream-close").find((f) => f.streamId === lost.streamId),
+    );
+    expect(child.quota.admission.reserved("stream")).toBe(0);
+    expect(heldDeviceStreams(child.quota)).toEqual({ lanes: 0, orgs: 0 });
+  } finally {
+    await child.close();
+  }
+});
+
+it("syncs a service network through the real child on the network capture", async () => {
+  const x = await networkSetup();
+  // Settle the setup's own probe: the queue serves one head at a time.
+  x.pong();
+  const first = await waitFor(async () => requests(x.socket)[0]);
+  const ack = { service: x.body.service, revision: 1, epoch: x.body.epoch };
+  reply(x.socket, first.id, { ok: true, result: ack });
+  await x.sent;
+  const child = await childRevision();
+  try {
+    const probe = gate();
+    let payload: Buffer | undefined;
+    x.socket.ws.on("ping", (data) => {
+      // Registered after the first probe settled: only this call's probe follows.
+      if (data.toString().startsWith("cp10:")) {
+        payload = data;
+        probe.open();
+      }
+    });
+    const c = await x.capture();
+    const { op: _, ...snapshot } = x.body;
+    const sent = child.work(c, {
+      method: "syncServiceNetwork",
+      args: { h: { id: x.m.who.deviceId }, snapshot },
+    } as never);
+    await probe.promise;
+    x.socket.ws.pong(required(payload));
+    // The gateway times the lease at the final send, as for the kernel's own sync.
+    const req = await waitFor(async () => requests(x.socket)[1]);
+    // The host's deadline is the admitted budget less the time already spent.
+    expect(req).toEqual({
+      type: "req",
+      id: c.gateway.requestId(),
+      deadlineMs: expect.any(Number),
+      body: x.body,
+      transportBoundMs: 5000,
+    });
+    if (req.type !== "req") throw Error("Expected a request");
+    expect(req.deadlineMs).toBeLessThanOrEqual(10000);
+    await completedReply(x.socket, req.id, { ok: true, result: ack });
+    expect(await sent).toStrictEqual(ack);
+  } finally {
+    await child.close();
+  }
+});
