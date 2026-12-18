@@ -323,3 +323,4 @@ maintenance entry waits for the deployment review.
   per-test timeouts.
 - **Before 0.1.0:** no compatibility layer; the mixed-version rule is a refusal.
 - **Language:** English for docs, comments and identifiers.
+- A format replaced before 0.1.0 gets no reader, job, CLI or upgrade note.
