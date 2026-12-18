@@ -58,7 +58,7 @@ export interface SettlementSnapshot {
 
 /** The machine credential's prefix (`cap_dev_` plus 32 random bytes, base64url). */
 export const MACHINE_CREDENTIAL_PREFIX = "cap_dev_";
-const CREDENTIAL_RE = /^cap_dev_[A-Za-z0-9_-]{43}$/;
+export const CREDENTIAL_RE = /^cap_dev_[A-Za-z0-9_-]{43}$/;
 
 /**
  * Why a machine was revoked, for the machine and for the provider (`onClose`): `revoked`
@@ -96,6 +96,16 @@ export interface ActiveMachine {
   createdAt: Date;
 }
 
+interface MachineInput {
+  orgId: string;
+  deviceId: string;
+  accountId: string;
+  name: string;
+  os: string;
+  arch: string;
+  programVersion: string;
+}
+
 /**
  * Connected machines and their credentials (environments spec §13.2). One active machine per
  * dial-in device: issuing a credential revokes the device's previous machine. A
@@ -129,15 +139,30 @@ export class DialInMachines {
    * which has already checked the device is the person's own live dial-in device.
    */
   @Transactional()
-  async issue(input: {
-    orgId: string;
-    deviceId: string;
-    accountId: string;
-    name: string;
-    os: string;
-    arch: string;
-    programVersion: string;
-  }): Promise<{ machineId: string; credential: string }> {
+  async issue(input: MachineInput): Promise<{ machineId: string; credential: string }> {
+    const credential = MACHINE_CREDENTIAL_PREFIX + randomBytes(32).toString("base64url");
+    const machineId = await this.install(input, sha256Hex(credential));
+    return { machineId, credential };
+  }
+
+  /**
+   * Activates a staged credential in the decision transaction. Revokes exactly the expected
+   * predecessor; any other active machine, none or zero revoked rows abort before insertion.
+   */
+  @Transactional({ propagation: "mandatory" })
+  async replace(
+    input: MachineInput,
+    credentialHash: string,
+    predecessorId: string,
+  ): Promise<string> {
+    return this.install(input, credentialHash, predecessorId);
+  }
+
+  private async install(
+    input: MachineInput,
+    credentialHash: string,
+    predecessorId?: string,
+  ): Promise<string> {
     // the machine the device was last served from (revoked or not)
     const prev = await this.db
       .selectFrom("device_machines")
@@ -151,16 +176,17 @@ export class DialInMachines {
     // another machine has other files (maintainer decision 2026-11-08)
     const moved = prev !== undefined && !sameMachine(prev, input);
     // no stop frame: it would wait on the list and could reach the replacement machine instead
-    await this.revokeActive(input.deviceId, "replaced");
+    const revoked = await this.revokeActive(input.deviceId, "replaced", predecessorId);
+    if (predecessorId !== undefined && revoked !== predecessorId)
+      throw new Error("The expected device enrollment was not revoked");
     await this.resetInstance(input.orgId, input.deviceId, moved);
-    const credential = MACHINE_CREDENTIAL_PREFIX + randomBytes(32).toString("base64url");
     const row = await this.db
       .insertInto("device_machines")
       .values({
         org_id: input.orgId,
         device_id: input.deviceId,
         account_id: input.accountId,
-        credential_hash: sha256Hex(credential),
+        credential_hash: credentialHash,
         name: input.name,
         os: input.os,
         arch: input.arch,
@@ -168,7 +194,7 @@ export class DialInMachines {
       })
       .returning("id")
       .executeTakeFirstOrThrow();
-    return { machineId: row.id, credential };
+    return row.id;
   }
 
   /**
@@ -871,12 +897,16 @@ export class DialInMachines {
    * Revokes the device's active machine, if any, in the caller's transaction, and after the
    * commit tells it to stop (not when `replaced`) and closes its connection for `reason`. Returns
    * the revoked machine's id. Used by {@link issue} (`replaced`) and the device's deletion
-   * (`deleted`).
+   * (`deleted`). With `expectedId` only that machine may be revoked; anything else throws.
    */
   // org-filter: deviceId is a device the caller already checked in its org (issue's sign-in
   // confirmation, the device's deletion); the device row supplies the org for the locks
   @Transactional()
-  async revokeActive(deviceId: string, reason: MachineRevocationReason): Promise<string | null> {
+  async revokeActive(
+    deviceId: string,
+    reason: MachineRevocationReason,
+    expectedId?: string,
+  ): Promise<string | null> {
     const device = await this.db
       .selectFrom("devices")
       .select("org_id")
@@ -888,7 +918,7 @@ export class DialInMachines {
     const machineId = await revokeEnrollment(
       this.db.db,
       this.outbox,
-      scope,
+      expectedId === undefined ? scope : { ...scope, machineId: expectedId },
       reason === "replaced" ? "re-enrolled" : reason === "deleted" ? "deleted" : "logout",
       async () => {
         await this.ceilings.publishLocked(scope, "device", true, true);

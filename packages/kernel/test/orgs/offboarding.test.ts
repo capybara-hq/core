@@ -828,6 +828,23 @@ describe("offboarding and the leaver's devices", () => {
       VALUES ('withdrawn',${f.orgId},${mine},${f.conversationId},'/extra')`.execute(raw);
     const others = await env(f.orgId, f.bystander.id, null);
     const otherOrg = await env(f.otherOrgId, f.leaver.id, null);
+    // pending replacement decisions of the leaver's live and old soft-deleted devices
+    const pending = async (deviceId: string, orgId: string, accountId: string) => {
+      const hash = randomUUID().replaceAll("-", "").repeat(2);
+      await sql`INSERT INTO capybara.device_relogin
+        (candidate_hash, code_hash, org_id, device_id, predecessor_id, account_id, session_id,
+         provider, machine, expires_at)
+        VALUES (${hash}, ${hash.split("").reverse().join("")}, ${orgId}, ${deviceId},
+          ${randomUUID()}, ${accountId}, 's', 'p', '{}'::jsonb, now() + interval '10 minutes')`.execute(
+        raw,
+      );
+      return hash;
+    };
+    const decisions = [
+      await pending(mine, f.orgId, f.leaver.id),
+      await pending(gone, f.orgId, f.leaver.id),
+    ];
+    const elsewhere = await pending(otherOrg, f.otherOrgId, f.leaver.id);
     await sql`INSERT INTO capybara.device_defaults (org_id, account_id, device_id)
       VALUES (${f.orgId}, ${f.leaver.id}, ${named}),
              (${f.otherOrgId}, ${f.leaver.id}, ${otherOrg}),
@@ -860,6 +877,11 @@ describe("offboarding and the leaver's devices", () => {
       ),
     );
     expect(owed.filter((j) => j.name === SANDBOX_DESTROY_FOR_JOB)).toHaveLength(2);
+    const outcomes = await sql<{ candidate_hash: string; outcome: string }>`SELECT candidate_hash,
+      outcome FROM capybara.device_relogin`.execute(raw);
+    for (const h of decisions)
+      expect(outcomes.rows.find((r) => r.candidate_hash === h)?.outcome).toBe("cancelled");
+    expect(outcomes.rows.find((r) => r.candidate_hash === elsewhere)?.outcome).toBe("pending");
 
     const live = await db
       .selectFrom("devices")

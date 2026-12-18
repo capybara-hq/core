@@ -13,6 +13,7 @@ import { CredentialThrottler } from "../infra/throttler/credential-throttler.js"
 import { Throttled } from "../infra/throttler/throttler.guard.js";
 import { ZBody, ZParam, ZQuery } from "../infra/validation/zod-params.js";
 import {
+  type ConfirmResult,
   type DeviceAuthorization,
   type DeviceGrant,
   type DeviceMachineInfo,
@@ -22,8 +23,12 @@ import {
 import {
   type DeviceAuthorizeBody,
   DeviceAuthorizeBodyDto,
+  type DeviceAuthorizeLocalBody,
+  DeviceAuthorizeLocalBodyDto,
   type DeviceConfirmBody,
   DeviceConfirmBodyDto,
+  type DeviceFinishBody,
+  DeviceFinishBodyDto,
   type DeviceLogoutBody,
   DeviceLogoutBodyDto,
   type DeviceProvidersQuery,
@@ -35,6 +40,7 @@ import {
   type DeviceUserCodeParams,
   DeviceUserCodeParamsDto,
 } from "./dto.js";
+import { type Decision, DeviceRelogin } from "./relogin.js";
 
 /** The throttler of every route that takes a user code (guessing another machine's code). */
 const CODE_THROTTLER = ["device-code-account"] as const;
@@ -59,7 +65,13 @@ const CODE_THROTTLER = ["device-code-account"] as const;
  * - `GET /providers?orgId&userCode` → `{ providers: [{ plugin, displayName, devices }] }`: the
  *   dial-in providers on in the org that speak the program's protocol, each with the person's
  *   devices of it (`agents.use` in the org);
- * - `POST /confirm { userCode, orgId, provider, deviceId | name }` → `{ deviceId }`
+ * - `POST /authorize-local` (the matched program): `authorize` for the local protocol, whose
+ *   existing devices are replaced only through a reviewed selection and `POST /finish`;
+ * - `POST /finish { mode: commit | resolve, orgId, deviceId, candidate, original? }` → the
+ *   replacement decision (`device-token-ip`; the staged candidate and the original credential
+ *   authenticate it);
+ * - `POST /confirm { userCode, orgId, provider, deviceId | name, selection? }` → `{ deviceId,
+ *   machineId }`, or `{ deviceId, pending: true, predecessorId }` for a deferred replacement
  *   (`device_sign_in.expired` / `device_sign_in.unavailable` when the credential could not be handed over: the
  *   machine is revoked again and the person runs login again);
  * - `POST /deny { userCode }` → 204.
@@ -69,6 +81,7 @@ export class DialInAuthController {
   constructor(
     @Inject(DialInAuthService) private readonly auth: DialInAuthService,
     @Inject(CredentialThrottler) private readonly throttler: CredentialThrottler,
+    @Inject(DeviceRelogin) private readonly relogin: DeviceRelogin,
   ) {}
 
   @Post("authorize")
@@ -79,6 +92,33 @@ export class DialInAuthController {
     @ZBody(DeviceAuthorizeBodyDto) body: z.infer<typeof DeviceAuthorizeBody>,
   ): Promise<DeviceAuthorization> {
     return this.auth.authorize(body);
+  }
+
+  @Post("authorize-local")
+  @Public()
+  @HttpCode(200)
+  @Throttled("device-authorize-ip")
+  async authorizeLocal(
+    @ZBody(DeviceAuthorizeLocalBodyDto) body: z.infer<typeof DeviceAuthorizeLocalBody>,
+  ): Promise<DeviceAuthorization> {
+    return this.auth.authorize(body, true);
+  }
+
+  @Post("finish")
+  @Public()
+  @HttpCode(200)
+  @Throttled("device-token-ip")
+  async finish(
+    @ZBody(DeviceFinishBodyDto) body: z.infer<typeof DeviceFinishBody>,
+  ): Promise<Decision> {
+    const { orgId, deviceId, candidate, original } = body;
+    return withOrgScope(orgId, () =>
+      this.relogin.finish(
+        body.mode === "commit"
+          ? { mode: "commit", orgId, deviceId, candidate, original: original as string }
+          : { mode: "resolve", orgId, deviceId, candidate },
+      ),
+    );
   }
 
   @Post("token")
@@ -133,7 +173,7 @@ export class DialInAuthController {
     @ZBody(DeviceConfirmBodyDto) body: z.infer<typeof DeviceConfirmBody>,
     @Req() req: FastifyRequest,
     @Res({ passthrough: true }) reply: FastifyReply,
-  ): Promise<{ deviceId: string }> {
+  ): Promise<ConfirmResult> {
     const p = requireUser(principal);
     return this.counted(req, reply, () =>
       withOrgScope(body.orgId, () => this.auth.confirm(p, body)),

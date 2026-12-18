@@ -2,6 +2,7 @@ import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { DevicesService } from "../devices/devices.service.js";
+import { reloginParentBlocker } from "../dial-in/relogin-ownership.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { asPlatform, currentScope } from "../infra/database/org-scope.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
@@ -62,6 +63,7 @@ const scopedDeviceReferences = [
   "device_instances",
   "device_loopback_grants",
   "device_machines",
+  "device_relogin",
   "device_private_hosts",
   "device_service_event_cursors",
   "device_service_events",
@@ -162,7 +164,10 @@ export class AccountDeviceCleanup {
       .limit(1)
       .forUpdate()
       .executeTakeFirst();
-    if (!device) return { done: !(await this.devices.eraseHistoricalMachine(orgId, accountId)) };
+    if (!device) {
+      const historical = await this.devices.eraseHistoricalMachine(orgId, accountId);
+      return typeof historical === "object" ? blocked(historical.blocked) : { done: !historical };
+    }
 
     // org-filter: deployment-wide read detects a surviving or inconsistent reference to the locked device.
     const survivor = await asPlatform(
@@ -212,6 +217,10 @@ export class AccountDeviceCleanup {
     }
     const proof = await this.verifyDevice(orgId, device);
     if (!proof.done) return proof;
+    // The device row is the ownership record of its replacement decisions. Keep it, and
+    // the dependents below, until every decision naming it is gone.
+    const decision = await reloginParentBlocker(this.db.db, device.id);
+    if (decision) return blocked(decision);
     // After the existing personal-device proof and source retirement, drop
     // only the link to the account. The sealed request stays in this org.
     // A terminal pass owns the source link. Its first transaction may still

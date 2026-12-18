@@ -321,9 +321,25 @@ describe("offboarding owes its run stops and device destroys", () => {
     const leaver = await member(orgId);
     const dev = await seedDevice(raw, orgId, leaver.id);
     await startInstance(orgId, leaver.id, dev);
+    // an old soft-deleted device with a pending replacement: cancelled, never a new stop target
+    const old = await seedDevice(raw, orgId, leaver.id);
+    await sql`UPDATE capybara.devices SET deleted_at = now() WHERE id = ${old}`.execute(raw);
+    const hash = randomUUID().replaceAll("-", "").repeat(2);
+    await sql`INSERT INTO capybara.device_relogin
+      (candidate_hash, code_hash, org_id, device_id, predecessor_id, account_id, session_id,
+       provider, machine, expires_at)
+      VALUES (${hash}, ${hash.split("").reverse().join("")}, ${orgId}, ${old}, ${randomUUID()},
+        ${leaver.id}, 's', 'p', '{}'::jsonb, now() + interval '10 minutes')`.execute(raw);
 
     failing = true;
     await removeMember(orgId, leaver.id);
+    expect(
+      (
+        await sql<{
+          outcome: string;
+        }>`SELECT outcome FROM capybara.device_relogin WHERE candidate_hash = ${hash}`.execute(raw)
+      ).rows,
+    ).toEqual([{ outcome: "cancelled" }]);
     expect(await instanceOf(dev)).toBeDefined();
     expect(await owed("sandbox-destroy-for")).toEqual([
       { job_id: `device-destroy-${dev}`, data: { deviceIds: [dev] }, org_id: orgId },

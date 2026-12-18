@@ -2910,6 +2910,7 @@ export interface KernelDatabase {
   device_instances: DeviceInstancesTable;
   device_defaults: DeviceDefaultsTable;
   device_machines: DeviceMachinesTable;
+  device_relogin: DeviceReloginTable;
   device_delegations: DeviceDelegationsTable;
   device_owner_consents: DeviceOwnerConsentsTable;
   device_person_modes: DevicePersonModesTable;
@@ -3941,4 +3942,24 @@ export interface DeviceProviderStopEvidenceTable {
   stop_owed_at: ColumnType<Date, Date | string | undefined, never>;
   settled_at: TsNullable;
   retired_at: TsNullable;
+}
+
+/** 0287: one replacement decision. Approval details exist only while it is pending. */
+export interface DeviceReloginTable {
+  candidate_hash: string;
+  code_hash: string;
+  org_id: string;
+  device_id: string;
+  predecessor_id: string;
+  successor_id: NullableText;
+  outcome: ColumnType<
+    "pending" | "cancelled" | "committed",
+    "pending" | "cancelled" | "committed" | undefined,
+    "pending" | "cancelled" | "committed"
+  >;
+  account_id: NullableText;
+  session_id: NullableText;
+  provider: NullableText;
+  machine: ColumnType<unknown, string | null | undefined, string | null>;
+  expires_at: TsNullable;
 }

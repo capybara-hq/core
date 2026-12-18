@@ -7,12 +7,18 @@ import {
 } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
+import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { oweHostServicesStopOnDevices } from "../device-access/host-service-stop.js";
 import { revokeSiteGrantsOfDevice } from "../device-access/site-grants.js";
 import { DeviceSettingsPush } from "../dial-in/device-settings.js";
 import { DialInHandlers } from "../dial-in/handlers.js";
 import { DialInMachines } from "../dial-in/machines.js";
 import { DialInRelay } from "../dial-in/relay.js";
+import {
+  cancelDeviceProposals,
+  reloginMachineBlocker,
+  UnverifiableDecision,
+} from "../dial-in/relogin-ownership.js";
 import { ApiError } from "../errors.js";
 import { bootstrapRefusals } from "../extensions/bootstrap-refusals.js";
 import { ExtensionDisplayNames } from "../extensions/display-name.js";
@@ -898,7 +904,10 @@ export class DevicesService {
   /** A historical enrollment may name the erased account on a different owner's device.
    * Revoke that credential by machine id without stopping or removing the surviving device. */
   @Transactional({ propagation: "mandatory" })
-  async eraseHistoricalMachine(orgId: string, accountId: string): Promise<boolean> {
+  async eraseHistoricalMachine(
+    orgId: string,
+    accountId: string,
+  ): Promise<boolean | { blocked: string }> {
     const machine = await this.db
       .selectFrom("device_machines as m")
       .innerJoin("devices as d", "d.id", "m.device_id")
@@ -919,6 +928,10 @@ export class DevicesService {
     if (!machine.revoked_at) {
       await this.machines.revokeMachine(machine.id);
     } else {
+      // Only deleting the row loses ownership evidence: a replacement decision naming this
+      // machine keeps it. Revoking the active credential above stays possible.
+      const decision = await reloginMachineBlocker(this.db.db, machine.id);
+      if (decision) return { blocked: decision };
       await this.db
         .deleteFrom("device_machines")
         .where("org_id", "=", orgId)
@@ -959,6 +972,7 @@ export class DevicesService {
   }
 
   private async retireLocked(orgId: string, accountId: string, id: string): Promise<void> {
+    await cancelProposalsOrRefuse(this.db.db, orgId, [id]);
     await this.ceilings.lock({ orgId, deviceId: id }, "device");
     await this.ceilings.publishLocked({ orgId, deviceId: id }, "device", true, true);
     await this.db
@@ -1576,4 +1590,28 @@ export function sandboxViewOf(
     pendingFilesReset: !owner && state.pendingFilesReset,
     recent,
   };
+}
+
+/**
+ * Cancels the pending replacement decisions of devices that are being retired, in the retiring
+ * transaction and before the authority locks and any ownership evidence. A decision whose owner
+ * cannot be verified aborts the whole retirement: nothing is half-removed and nothing stays live.
+ */
+export async function cancelProposalsOrRefuse(
+  db: KernelSchemaDb,
+  orgId: string,
+  deviceIds: readonly string[],
+): Promise<void> {
+  try {
+    await cancelDeviceProposals(db, orgId, deviceIds);
+  } catch (error) {
+    if (!(error instanceof UnverifiableDecision)) throw error;
+    throw new ApiError(
+      "device.relogin_unverifiable",
+      "A pending device replacement for this member cannot be verified, so nothing was removed. " +
+        "Reconcile or purge that decision for the device, then retry.",
+      undefined,
+      { cause: error },
+    );
+  }
 }

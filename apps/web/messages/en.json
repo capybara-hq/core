@@ -779,6 +779,7 @@
     "device": {
       "not_found": "The device does not exist or has been deleted.",
       "name_taken": "You already have a device with this name. Choose another name.",
+      "relogin_unverifiable": "This device has a pending replacement that cannot be tied to its owner, so it cannot be retired or the member removed yet. Ask a super admin to reconcile it.",
       "limit_reached": "You have reached the limit of devices. Delete one to create another.",
       "provider_no_allowlist": "This device provider cannot enforce the network allowlist. Your files are kept. Choose a device that supports allowlists.",
       "unavailable": "This device's provider is off in this organization or not installed. Its files are kept; ask an org admin to switch the provider back on.",

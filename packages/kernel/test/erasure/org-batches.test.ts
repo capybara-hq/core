@@ -1,10 +1,13 @@
+import { randomBytes, randomUUID } from "node:crypto";
 import { startTestPostgres } from "@capybara-hq/testing";
-import { sql } from "kysely";
-import { afterAll, beforeAll, expect, it } from "vitest";
-import { kernelDb } from "../../src/db/kernel-schema.js";
+import { type RawBuilder, sql } from "kysely";
+import { afterAll, beforeAll, expect, it, vi } from "vitest";
+import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
 import { eraseOrgBatch, orgCatalogDrift, orgResidual } from "../../src/erasure/org-batches.js";
+import { ReloginPageChanged } from "../../src/erasure/relogin.js";
+import { sha256Hex } from "../../src/identity/hash.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
 import { seedConversation } from "../helpers/tool-fixtures.js";
@@ -497,4 +500,302 @@ VALUES ('owner-target','binding-a','delegation','owner-delegation-a',1,'{}'),('o
       await db.selectFrom("devices").select("id").where("id", "=", "owner-dev-a").execute(),
     ).toEqual([{ id: "owner-dev-a" }]);
   });
+});
+
+const credential = () => `cap_dev_${randomBytes(32).toString("base64url")}`;
+const hashes = (n: number) =>
+  Array.from({ length: n }, () => sha256Hex(credential())).sort((a, b) => (a < b ? -1 : 1));
+
+async function cancelledDecision(
+  db: KernelSchemaDb,
+  orgId: string,
+  deviceId: string,
+  hash: string,
+) {
+  await db
+    .insertInto("device_relogin")
+    .values({
+      candidate_hash: hash,
+      code_hash: sha256Hex(randomUUID()),
+      org_id: orgId,
+      device_id: deviceId,
+      predecessor_id: randomUUID(),
+      outcome: "cancelled",
+    })
+    .execute();
+}
+
+/** A tombstoned org whose retired devices ascend while their decisions' hashes descend. */
+async function seedPage(prefix: string, size: number) {
+  const db = kernelDb(pool);
+  const orgId = `${prefix}-org`;
+  const owner = `${prefix}-owner`;
+  await db
+    .insertInto("orgs")
+    .values({ id: orgId, slug: orgId, name: "Locks", deleted_at: new Date() })
+    .execute();
+  await db.insertInto("accounts").values({ id: owner, display_name: "Owner" }).execute();
+  const ordered = hashes(size);
+  const devices = ordered.map((_, i) => `${prefix}-device-${size - i}`);
+  for (const [i, hash] of ordered.entries()) {
+    const deviceId = devices[i] as string;
+    await db
+      .insertInto("devices")
+      .values({
+        id: deviceId,
+        org_id: orgId,
+        owner_kind: "personal",
+        owner_account_id: owner,
+        deleted_at: new Date(),
+        files_destroyed_at: new Date(),
+      })
+      .execute();
+    await cancelledDecision(db, orgId, deviceId, hash);
+  }
+  return { orgId, hashes: ordered, devices: [...devices].sort() };
+}
+
+class Probe extends Error {}
+/** Whether another transaction holds the row lock the query asks for without waiting. */
+async function held(db: KernelSchemaDb, query: RawBuilder<unknown>) {
+  try {
+    await db.transaction().execute(async (tx) => {
+      await query.execute(tx);
+      throw new Probe();
+    });
+  } catch (error) {
+    if (error instanceof Probe) return false;
+    if ((error as { code?: string }).code === "55P03") return true;
+    throw error;
+  }
+  return false;
+}
+
+/**
+ * Holds `blocked` in another transaction, starts the org purge's page and waits until the page
+ * parks on it. Returns the parked backend, the page's result and the holder's release.
+ */
+const pendingParks: (() => Promise<unknown>)[] = [];
+/** Releases every holder a failed assertion left parked, so the pool can close. */
+async function releaseParks() {
+  for (const release of pendingParks.splice(0)) await release();
+}
+async function parkPage(
+  side: KernelSchemaDb,
+  orgId: string,
+  blocked: RawBuilder<unknown>,
+  whileHeld: (tx: KernelSchemaDb) => Promise<void> = async () => {},
+  progress?: (tx: KernelSchemaDb) => Promise<void>,
+) {
+  let release!: () => void;
+  const released = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let holding!: () => void;
+  const holds = new Promise<void>((resolve) => {
+    holding = resolve;
+  });
+  const holder = side.transaction().execute(async (tx) => {
+    await blocked.execute(tx);
+    holding();
+    await released;
+    await whileHeld(tx);
+  });
+  await holds;
+  let settled = false;
+  const page = withOrgScope(orgId, () =>
+    side.transaction().execute(async (tx) => {
+      await progress?.(tx);
+      return eraseOrgBatch(tx, orgId, "rows");
+    }),
+  );
+  page.then(
+    () => {
+      settled = true;
+    },
+    () => {
+      settled = true;
+    },
+  );
+  pendingParks.push(async () => {
+    release();
+    await Promise.allSettled([holder, page]);
+  });
+  const waiter = await vi.waitFor(
+    async () => {
+      if (settled) return undefined;
+      const { rows } = await sql<{ pid: number }>`SELECT pid FROM pg_stat_activity
+        WHERE wait_event_type = 'Lock' AND datname = current_database()`.execute(side);
+      if (!rows[0]) throw new Error("the page has not parked yet");
+      return rows[0].pid;
+    },
+    { timeout: 30_000, interval: 10 },
+  );
+  expect(settled).toBe(false);
+  const tuple = await sql<{ relname: string }>`SELECT c.relname FROM pg_locks l
+    JOIN pg_class c ON c.oid = l.relation WHERE l.pid = ${waiter} AND l.locktype = 'tuple'`.execute(
+    side,
+  );
+  return { tuple: tuple.rows.map((r) => r.relname), page, holder, release };
+}
+
+const lockDevice = (id: string) =>
+  sql`SELECT FROM capybara.devices WHERE id = ${id} FOR NO KEY UPDATE NOWAIT`;
+const lockDecision = (hash: string) =>
+  sql`SELECT FROM capybara.device_relogin WHERE candidate_hash = ${hash} FOR UPDATE NOWAIT`;
+
+it("holds device locks by ascending id before decision locks by ascending hash", async () => {
+  const side = kernelDb(createDb(server.url, 4));
+  try {
+    // Parked at its first device, the page holds no later device and no decision.
+    const atDevice = await seedPage("relogin-lock-device", 3);
+    const first = atDevice.devices[0] as string;
+    const device = await parkPage(
+      side,
+      atDevice.orgId,
+      sql`SELECT FROM capybara.devices WHERE id = ${first} FOR NO KEY UPDATE`,
+    );
+    expect(device.tuple).toEqual(["devices"]);
+    for (const id of atDevice.devices.slice(1))
+      expect(await held(side, lockDevice(id))).toBe(false);
+    for (const hash of atDevice.hashes) expect(await held(side, lockDecision(hash))).toBe(false);
+    device.release();
+    await device.holder;
+    expect(await device.page).toEqual({ removed: 3 });
+
+    // Parked at its first decision, the page holds every device and no later decision.
+    const atDecision = await seedPage("relogin-lock-decision", 3);
+    const decision = await parkPage(
+      side,
+      atDecision.orgId,
+      sql`SELECT FROM capybara.device_relogin WHERE candidate_hash = ${atDecision.hashes[0]} FOR UPDATE`,
+    );
+    expect(decision.tuple).toEqual(["device_relogin"]);
+    for (const id of atDecision.devices) expect(await held(side, lockDevice(id))).toBe(true);
+    for (const hash of atDecision.hashes.slice(1))
+      expect(await held(side, lockDecision(hash))).toBe(false);
+    decision.release();
+    await decision.holder;
+    expect(await decision.page).toEqual({ removed: 3 });
+    expect(
+      await side
+        .selectFrom("devices")
+        .select("id")
+        .where("org_id", "=", atDecision.orgId)
+        .orderBy("id")
+        .execute(),
+    ).toEqual(atDecision.devices.map((id) => ({ id })));
+  } finally {
+    await releaseParks();
+    await side.destroy();
+  }
+});
+
+it("rediscovers a page whose candidates changed during a lock wait and rolls back its progress", async () => {
+  const db = kernelDb(pool);
+  const side = kernelDb(createDb(server.url, 4));
+  try {
+    const seeded = await seedPage("relogin-changed", 2);
+    const request = await db
+      .insertInto("data_erasure_requests")
+      .values({
+        kind: "org",
+        org_id: seeded.orgId,
+        target_id: seeded.orgId,
+        stage: "rows",
+        progress: JSON.stringify({ pass: 0 }),
+      })
+      .returning("id")
+      .executeTakeFirstOrThrow();
+    const [late] = hashes(1);
+    const parked = await parkPage(
+      side,
+      seeded.orgId,
+      sql`SELECT FROM capybara.device_relogin WHERE candidate_hash = ${seeded.hashes[0]} FOR UPDATE`,
+      // A new decision commits while the page waits for its first lock.
+      (tx) => cancelledDecision(tx, seeded.orgId, seeded.devices[0] as string, late as string),
+      (tx) =>
+        tx
+          .updateTable("data_erasure_requests")
+          .set({ progress: JSON.stringify({ pass: 1 }) })
+          .where("id", "=", request.id)
+          .execute()
+          .then(() => undefined),
+    );
+    parked.release();
+    await parked.holder;
+    await expect(parked.page).rejects.toBeInstanceOf(ReloginPageChanged);
+    const all = [...seeded.hashes, late as string].sort();
+    expect(
+      (
+        await db
+          .selectFrom("device_relogin")
+          .select("candidate_hash")
+          .where("org_id", "=", seeded.orgId)
+          .orderBy("candidate_hash")
+          .execute()
+      ).map((r) => r.candidate_hash),
+    ).toEqual(all);
+    expect(
+      await db
+        .selectFrom("data_erasure_requests")
+        .select("progress")
+        .where("id", "=", request.id)
+        .executeTakeFirst(),
+    ).toEqual({ progress: { pass: 0 } });
+    // Rediscovery from the start takes the whole changed set.
+    expect(
+      await withOrgScope(seeded.orgId, () =>
+        db.transaction().execute((tx) => eraseOrgBatch(tx, seeded.orgId, "rows")),
+      ),
+    ).toEqual({ removed: 3 });
+  } finally {
+    await releaseParks();
+    await side.destroy();
+  }
+});
+
+it("detects late decisions before parent deletion and final receipts", async () => {
+  const db = kernelDb(pool);
+  const orgId = "relogin-late-org-purge";
+  await db
+    .insertInto("orgs")
+    .values({ id: orgId, slug: orgId, name: "Late", deleted_at: new Date() })
+    .execute();
+  await db
+    .insertInto("accounts")
+    .values({ id: "relogin-late-owner", display_name: "Owner" })
+    .execute();
+  await db
+    .insertInto("devices")
+    .values({
+      id: "relogin-late-org-device",
+      org_id: orgId,
+      owner_kind: "personal",
+      owner_account_id: "relogin-late-owner",
+      deleted_at: new Date(),
+      files_destroyed_at: new Date(),
+    })
+    .execute();
+  await withOrgScope(orgId, async () => {
+    for (const deviceId of ["relogin-late-org-device", "relogin-late-org-missing"]) {
+      const [hash] = hashes(1);
+      await cancelledDecision(db, orgId, deviceId, hash as string);
+      expect({ deviceId, residual: await orgResidual(db, orgId) }).toEqual({
+        deviceId,
+        residual: "device_relogin",
+      });
+      expect(await db.transaction().execute((tx) => eraseOrgBatch(tx, orgId, "late"))).toEqual({
+        removed: 0,
+        blocked: "device_relogin",
+      });
+      expect(await db.transaction().execute((tx) => eraseOrgBatch(tx, orgId, "rows"))).toEqual({
+        removed: 1,
+      });
+      expect(await orgResidual(db, orgId)).not.toBe("device_relogin");
+    }
+  });
+  expect(await db.selectFrom("devices").select("id").where("org_id", "=", orgId).execute()).toEqual(
+    [{ id: "relogin-late-org-device" }],
+  );
 });
