@@ -521,7 +521,10 @@ export function assertIsolatedSection(
       (route) => !Object.hasOwn(ISOLATED_SURFACE_SINCE, `permissions.http.${route.access}`),
     ) ||
     (permissions?.dialIn && !deviceFixture) ||
-    (permissions?.deviceAccess && grant.deviceAccessFixture !== true) ||
+    // host services stay refused until plan PR 4 lifts the hostServices placement rule with them
+    (permissions?.deviceAccess &&
+      (grant.deviceAccessFixture !== true ||
+        (permissions.deviceAccess.hostServices?.length ?? 0) > 0)) ||
     // raw egress opens its own connections: only the server full-access realm carries it
     permissions?.fullAccess?.rawEgress ||
     // a secret no reviewed broker uses would have to reach the child (3.3a prerequisite (b))

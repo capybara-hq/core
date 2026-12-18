@@ -165,7 +165,12 @@ function forcedRealm(
       if (KERNEL_ISOLATED_EXTENSION_POINTS.includes(point)) return undefined;
       // tests only (the isolation test seam): a fixture point treated as isolatable
       const provided = match.family === "provides" || match.family === "provides.standard";
-      if (testIsolatedPoints?.includes(point) && (point !== "model-provider@2" || provided))
+      // the device access seam entry names no point, so it can never stand for one
+      if (
+        point !== DEVICE_ACCESS_SEAM_ENTRY &&
+        testIsolatedPoints?.includes(point) &&
+        (point !== "model-provider@2" || provided)
+      )
         return undefined;
       const contract = PROVIDER_CONTRACTS[point];
       return {

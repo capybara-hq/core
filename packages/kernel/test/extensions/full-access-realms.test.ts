@@ -10,6 +10,7 @@ import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { OFFICIAL_MARKETPLACE_ID } from "../../src/catalog/publisher-policy.js";
 import {
+  DEVICE_ACCESS_SEAM_ENTRY,
   HOST_NO_ISOLATION_KEY,
   SECRET_UNBROKERED_KEY_PREFIX,
 } from "../../src/extensions/execution-realm.js";
@@ -480,6 +481,77 @@ describe("one placement check for the host and the install path (plan task 1.5a)
   ];
   it.each(cases)("%s", (_, section, host, g, expected) => {
     expect(fits(section, host, g)).toBe(expected);
+  });
+});
+
+describe("device access under the isolation test seam: admission and placement agree (5.1e)", () => {
+  const SERVICE = "permissions.deviceaccess:browser";
+  const LOOPBACK = "permissions.deviceaccess.loopbackports";
+  const SITE = "permissions.deviceaccess.siteaccess";
+  const HOST = "permissions.deviceaccess.host:agents";
+  const deviceAccess = { services: ["browser"], loopbackPorts: true, siteAccess: true };
+  const browserLike = sectionOf({ permissions: { kv: true, deviceAccess } });
+  const withHost = sectionOf({
+    permissions: {
+      kv: true,
+      deviceAccess: { ...deviceAccess, services: ["browser", "agents"], hostServices: ["agents"] },
+    },
+  });
+  const seam = [DEVICE_ACCESS_SEAM_ENTRY];
+  const fits = (section: PluginExtensionSection, g: GrantSurface, points?: string[]) => {
+    try {
+      assertPlacementFits(install(section), "available", g, points);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  it("with the seam entry: placed isolated, and admission accepts it", () => {
+    const placed = revisionPlacementOf(install(browserLike), "available", grant({}), seam);
+    expect(placed).toMatchObject({ placement: "isolated", uncovered: {} });
+    expect(placed.decision.fullAccess).toEqual({});
+    expect(fits(browserLike, grant({}), seam)).toBe(true);
+  });
+
+  it("without it: the server keys force full access, in process under a covering grant", () => {
+    const uncovered = revisionPlacementOf(install(browserLike), "available", grant({}));
+    expect(uncovered).toMatchObject({
+      placement: "pending_review",
+      uncovered: { server: [LOOPBACK, SITE, SERVICE] },
+    });
+    expect(fits(browserLike, grant({}))).toBe(false);
+    const covering = grant({ server: [LOOPBACK, SITE, SERVICE] });
+    expect(revisionPlacementOf(install(browserLike), "available", covering).placement).toBe(
+      "in_process",
+    );
+    expect(fits(browserLike, covering)).toBe(true);
+  });
+
+  it("host services are never placed isolated, with or without the seam (until plan PR 4)", () => {
+    for (const points of [seam, undefined]) {
+      const placed = revisionPlacementOf(install(withHost), "available", grant({}), points);
+      expect(placed.placement).toBe("pending_review");
+      expect(placed.decision.server.mode).toBe("full-access");
+      expect(placed.decision.device).toEqual({ mode: "full-access", forcingKeys: [HOST] });
+      expect(fits(withHost, grant({}), points)).toBe(false);
+    }
+    const covering = grant({
+      server: [LOOPBACK, SITE, "permissions.deviceaccess:agents", SERVICE, HOST].filter(
+        (key, i, all) => all.indexOf(key) === i,
+      ),
+      device: [HOST],
+    });
+    expect(revisionPlacementOf(install(withHost), "available", covering, seam).placement).toBe(
+      "in_process",
+    );
+  });
+
+  it("admission alone refuses host services even with the flag", () => {
+    expect(() => assertIsolatedSection(withHost, { deviceAccessFixture: true })).toThrow(
+      /requires trusted execution/,
+    );
+    expect(() => assertIsolatedSection(browserLike, { deviceAccessFixture: true })).not.toThrow();
   });
 });
 

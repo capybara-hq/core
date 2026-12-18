@@ -312,12 +312,11 @@ describe("the device access seam entry (5.1e)", () => {
   });
 
   it("drops exactly the three server families' forcing keys and places the server isolated", () => {
-    expect(decide([NETWORK, SERVICE, LOOPBACK, SITE], [DEVICE_ACCESS_SEAM_ENTRY])).toMatchObject({
-      server: { mode: "isolated" },
-      browser: { mode: "none" },
-      device: { mode: "none" },
-      fullAccess: {},
-    });
+    const decision = decide([NETWORK, SERVICE, LOOPBACK, SITE], [DEVICE_ACCESS_SEAM_ENTRY]);
+    expect(decision.server).toEqual({ mode: "isolated" });
+    expect(decision.browser).toEqual({ mode: "none" });
+    expect(decision.device).toEqual({ mode: "none" });
+    expect(decision.fullAccess).toEqual({});
   });
 
   it("keeps the host family in the device realm and every other forcing key", () => {
@@ -329,6 +328,15 @@ describe("the device access seam entry (5.1e)", () => {
     const hostOnly = decide([SERVICE, HOST], [DEVICE_ACCESS_SEAM_ENTRY]);
     expect(hostOnly.server).toEqual({ mode: "full-access", forcingKeys: [HOST] });
     expect(hostOnly.device).toEqual({ mode: "full-access", forcingKeys: [HOST] });
+  });
+
+  it("never lets the seam entry stand for an extension point", () => {
+    // a hand-made archive may list the entry's text as a point: it keeps forcing under the seam
+    const decision = decide(["provides:device-access"], [DEVICE_ACCESS_SEAM_ENTRY]);
+    expect(decision.server).toEqual({
+      mode: "full-access",
+      forcingKeys: ["provides:device-access"],
+    });
   });
 
   it("is derived only from the named plugin's deviceAccessFixture flag", () => {

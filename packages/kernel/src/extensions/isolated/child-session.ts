@@ -4,6 +4,7 @@ import { pathToFileURL } from "node:url";
 import {
   configJsonSchema,
   type DeviceAccessCtx,
+  DeviceAccessError,
   type DurableEffectOptions,
   defineExtension,
   type ExtensionContext,
@@ -56,6 +57,7 @@ import {
 import { ChildRegistrationLedger, IsolatedContractRefusal } from "./child-registration.js";
 import { createChildRequestBus } from "./child-request-bus.js";
 import { childNet, childStorage, type InvokeBroker } from "./child-streams.js";
+import { deviceAccessInventory } from "./codecs/device-access.js";
 import { readPreview } from "./codecs/file-preview.js";
 import { MODEL_TRANSFERS } from "./codecs/model-transfer.js";
 import { storageNamingConfig } from "./codecs/object-store.js";
@@ -88,43 +90,23 @@ const unsupported = () => {
   throw new Error("The capability is unavailable to isolated extensions");
 };
 
-/**
- * How each `ctx.deviceAccess` method completes in the SDK. The isolated child serves none of them
- * yet (5.1e wiring): a promise method rejects and a void method throws, both without a broker
- * frame, so a revision admitted under the test seam's `deviceAccessFixture` still starts and every
- * device access attempt fails closed.
- */
-const DEVICE_ACCESS_COMPLETION = {
-  ensureService: "promise",
-  request: "promise",
-  reportBlockedHosts: "void",
-  streamTicket: "promise",
-  addNetworkHosts: "promise",
-  answerHandoff: "promise",
-  grantLoopbackPort: "promise",
-  revokeLoopbackPort: "promise",
-  loopbackPorts: "promise",
-  requestSiteAccess: "promise",
-  siteGrants: "promise",
-  revokeSiteGrant: "promise",
-  ensureHostService: "promise",
-  hostRequest: "promise",
-  stopHostService: "promise",
-  personalDevices: "promise",
-  onServiceEvent: "void",
-} as const satisfies Record<keyof DeviceAccessCtx, "promise" | "void">;
-
 const DEVICE_ACCESS_UNAVAILABLE = "Device access is unavailable to isolated extensions";
 
-/** The child's `ctx.deviceAccess`: every method refuses locally (see {@link DEVICE_ACCESS_COMPLETION}). */
+/**
+ * The child's `ctx.deviceAccess` (5.1e): the isolated child serves none of the methods yet. Each
+ * refuses with `DeviceAccessError` `capability_missing` and no broker frame, completing as the SDK
+ * method does (the third column of {@link deviceAccessInventory}): a promise method rejects, a void
+ * method throws. A revision admitted under the test seam's `deviceAccessFixture` still starts.
+ */
 function refusingDeviceAccess(): DeviceAccessCtx {
   const methods: Record<string, () => unknown> = {};
-  for (const [method, completion] of Object.entries(DEVICE_ACCESS_COMPLETION)) {
+  const refusal = () => new DeviceAccessError("capability_missing", DEVICE_ACCESS_UNAVAILABLE);
+  for (const [method, [, , completion]] of Object.entries(deviceAccessInventory)) {
     methods[method] =
       completion === "promise"
-        ? () => Promise.reject(new Error(DEVICE_ACCESS_UNAVAILABLE))
+        ? () => Promise.reject(refusal())
         : () => {
-            throw new Error(DEVICE_ACCESS_UNAVAILABLE);
+            throw refusal();
           };
   }
   return Object.freeze(methods) as unknown as DeviceAccessCtx;

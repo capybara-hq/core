@@ -57,6 +57,13 @@ it("admits declared device access only under the test seam's deviceAccessFixture
       config: { deployment: [] },
     },
   };
+  // host services stay refused until plan PR 4 lifts the placement rule with them
+  expect(() => assertIsolatedSection(section, { deviceAccessFixture: true })).toThrow(
+    /^This extension declares a capability that requires trusted execution$/,
+  );
+  section.manifest.permissions = {
+    deviceAccess: { services: ["browser"], loopbackPorts: true, siteAccess: true },
+  };
   expect(() => assertIsolatedSection(section, { deviceAccessFixture: true })).not.toThrow();
   for (const grant of [{}, { deviceProviderFixture: true as const }, { browserFullAccess: true }])
     expect(() => assertIsolatedSection(section, grant)).toThrow(

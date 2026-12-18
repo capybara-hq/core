@@ -5,6 +5,7 @@ import { Kysely } from "kysely";
 import { afterEach, expect, it, vi } from "vitest";
 import type { ChildBrokerCall } from "../../src/extensions/isolated/child-protocol.js";
 import { createChildSession } from "../../src/extensions/isolated/child-session.js";
+import { deviceAccessInventory } from "../../src/extensions/isolated/codecs/device-access.js";
 import { IsolatedLaneConfig } from "../../src/extensions/isolated/lane-config.js";
 import { RpcByteChunk } from "../../src/extensions/isolated/rpc.js";
 
@@ -1116,25 +1117,34 @@ it("refuses every device access method in the child without a broker frame (5.1e
       setup(ctx) {
         // a setup that keeps the group, as Local Agents does, still starts
         const deviceAccess = ctx.deviceAccess;
+        const describe = (e) => ({ name: e.name, code: e.code, message: e.message });
         let setupRefusal;
         try {
           deviceAccess.onServiceEvent("agents", () => {});
         } catch (e) {
-          setupRefusal = e.message;
+          setupRefusal = describe(e);
         }
         ctx.tools.register({name: "probe", description: "Probe", inputSchema: {}},
           async (_input, call) => {
-            const outcomes = { setupRefusal };
+            const outcomes = { setupRefusal, frozen: Object.isFrozen(deviceAccess) };
             for (const method of Object.keys(deviceAccess).sort()) {
+              let value;
               try {
-                const value = deviceAccess[method](call, {});
-                if (value && typeof value.then === "function") await value;
-                outcomes[method] = "served";
+                value = deviceAccess[method](call, {});
               } catch (e) {
-                outcomes[method] = e.message;
+                outcomes[method] = { completion: "void", ...describe(e) };
+                continue;
+              }
+              try {
+                await value;
+                outcomes[method] = { completion: "served" };
+              } catch (e) {
+                outcomes[method] = {
+                  completion: value instanceof Promise ? "promise" : "other",
+                  ...describe(e),
+                };
               }
             }
-            outcomes.frozen = Object.isFrozen(deviceAccess);
             return outcomes;
           });
       }
@@ -1152,30 +1162,21 @@ it("refuses every device access method in the child without a broker frame (5.1e
     },
     signal,
   )) as Record<string, unknown>;
-  const refused = "Device access is unavailable to isolated extensions";
-  const methods = [
-    "addNetworkHosts",
-    "answerHandoff",
-    "ensureHostService",
-    "ensureService",
-    "grantLoopbackPort",
-    "hostRequest",
-    "loopbackPorts",
-    "onServiceEvent",
-    "personalDevices",
-    "reportBlockedHosts",
-    "request",
-    "requestSiteAccess",
-    "revokeLoopbackPort",
-    "revokeSiteGrant",
-    "siteGrants",
-    "stopHostService",
-    "streamTicket",
-  ];
+  const refusal = {
+    name: "DeviceAccessError",
+    code: "capability_missing",
+    message: "Device access is unavailable to isolated extensions",
+  };
+  // each method completes as the SDK declares it (the inventory's third column)
   expect(outcomes).toEqual({
-    setupRefusal: refused,
+    setupRefusal: refusal,
     frozen: true,
-    ...Object.fromEntries(methods.map((m) => [m, refused])),
+    ...Object.fromEntries(
+      Object.entries(deviceAccessInventory).map(([method, [, , completion]]) => [
+        method,
+        { completion, ...refusal },
+      ]),
+    ),
   });
   expect(broker).not.toHaveBeenCalled();
 });
