@@ -8,7 +8,9 @@ import { DevicesService } from "../../src/devices/devices.service.js";
 import { DeviceRelogin } from "../../src/dial-in/relogin.js";
 import { sha256Hex } from "../../src/identity/hash.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
+import { OUTBOX_DISPATCH_FAILS } from "../../src/infra/outbox/outbox.dispatcher.js";
 import { Offboarding } from "../../src/orgs/offboarding.js";
+import { MAINTENANCE_QUEUE_NAME } from "../../src/runtime/maintenance-queue.js";
 import { deviceDestroyJobId, SANDBOX_DESTROY_FOR_JOB } from "../../src/sandbox/jobs.js";
 import { accountsFor, kernelTransaction } from "../helpers/identity.js";
 import {
@@ -33,7 +35,15 @@ beforeAll(async () => {
   [pg, redis] = await Promise.all([startTestPostgres(), startTestRedis()]);
   raw = createDb(pg.url, 4);
   db = kernelDb(raw);
-  k = await startKernel(runConfig({ pg: pg.url, redis: redis.url }, { roles: ["api"] }));
+  // every maintenance add fails, so the owed outbox rows stay readable
+  k = await startKernel(runConfig({ pg: pg.url, redis: redis.url }, { roles: ["api"] }), {
+    overrides: [
+      {
+        provide: OUTBOX_DISPATCH_FAILS,
+        useValue: (queue: string) => queue === MAINTENANCE_QUEUE_NAME,
+      },
+    ],
+  });
   await accountsFor(db).createLocal({ login: "owner", password: PW, displayName: "Owner" });
   ownerReq = await session(k, "owner");
   orgId = await createOrg(ownerReq);
@@ -79,7 +89,7 @@ async function decide(
   outcome: "pending" | "cancelled" | "committed",
   o: { account?: string; expired?: boolean } = {},
 ) {
-  const candidate = randomBytes(32).toString("base64url");
+  const candidate = `cap_dev_${randomBytes(32).toString("base64url")}`;
   const predecessor = randomUUID();
   const pending = outcome === "pending";
   const owner = o.account ?? "";

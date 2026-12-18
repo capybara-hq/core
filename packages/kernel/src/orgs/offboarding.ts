@@ -6,6 +6,7 @@ import { EventLog } from "../conversations/event-log.js";
 import { lockConversationTrees } from "../conversations/tree.js";
 import { oweHostServicesStopOnDevices } from "../device-access/host-service-stop.js";
 import { revokeSiteGrantsOfDevice } from "../device-access/site-grants.js";
+import { cancelProposalsOrRefuse } from "../devices/devices.service.js";
 import { withdrawAuthority } from "../devices/withdraw-authority.js";
 import { ApiError } from "../errors.js";
 import { enabledExtensionsQuery } from "../extensions/enabled.js";
@@ -177,16 +178,24 @@ export class Offboarding {
     await this.orgLock.lockForRemoval(orgId);
     // Device writers take their row before the authority lock. The exclusive org
     // writer covers all devices without acquiring multiple descendant subjects.
-    const devices = await this.db
+    // Every personal device of the member (old soft deletes included) is locked in id order and
+    // its pending replacement decisions are cancelled before the authority locks and before the
+    // membership evidence goes; only the live subset gets the existing stop and destroy effects.
+    const owned = await this.db
       .selectFrom("devices")
-      .select("id")
+      .select(["id", "deleted_at"])
       .where("org_id", "=", orgId)
       .where("owner_kind", "=", "personal")
       .where("owner_account_id", "=", accountId)
-      .where("deleted_at", "is", null)
       .orderBy("id")
       .forNoKeyUpdate()
       .execute();
+    await cancelProposalsOrRefuse(
+      this.db.db,
+      orgId,
+      owned.map((d) => d.id),
+    );
+    const devices = owned.filter((d) => d.deleted_at === null);
     await this.ceilings.lock({ orgId }, "org");
     const deleted = await this.db
       .deleteFrom("memberships")

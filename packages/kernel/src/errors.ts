@@ -667,6 +667,11 @@ export const ERROR_CODES = {
   /** The person already has a live device with this name (case-insensitive). */
   "device.name_taken": 409,
   /** The person already has `devices.maxPersonal` live personal devices. */
+  /**
+   * A pending replacement decision of a device being retired cannot be tied to its owner
+   * (corrupt row): the retirement or offboarding is refused whole until it is reconciled.
+   */
+  "device.relogin_unverifiable": 409,
   "device.limit_reached": 409,
   /**
    * The device's provider offers no file reset (its report's `reset` is false): its files are
