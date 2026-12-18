@@ -30,12 +30,14 @@ import {
   enrollment,
   type Grant,
   type GrantInput,
+  issueConversationGrant,
   issueTaskGrant,
   machineQuery,
   revokeGrant,
   type Scope,
   type Target,
 } from "../lib/query/owner";
+import { permissionsQuery } from "../lib/query/permissions";
 import { useErrorMessage } from "../lib/use-error-message";
 
 export function useServiceName(orgId: string, enabled: boolean) {
@@ -121,25 +123,30 @@ const modes = {
   codex: ["read-only", "default", "untrusted", "full-access"],
   agy: ["default", "accept-edits", "auto", "plan", "yolo"],
 };
-export function GrantDialog({
-  orgId,
-  id,
-  name,
-  target,
-  targetTitle,
-  profile,
-  close,
-  confirm,
-}: {
+type GrantFormProps = {
   orgId: string;
   id: string;
   name: string;
   targetTitle?: string | null | undefined;
   target: Target | null;
-  profile?: PermissionProfile;
-  close: () => void;
+  /** Inline on the device page: no intro lines, no link back to the device. */
+  inline?: boolean;
   confirm: (input: GrantInput) => void;
-}) {
+};
+
+/**
+ * The scope form for one grant: the fields (`body`) and the submit it owns. The task dialog and
+ * the device page's inline editor draw the same form.
+ */
+function useGrantForm({
+  orgId,
+  id,
+  name,
+  target,
+  targetTitle,
+  inline = false,
+  confirm,
+}: GrantFormProps) {
   const t = useTranslations("owner");
   const task = target && "taskId" in target;
   const device = useQuery({ ...deviceQuery(orgId, id), retry: false });
@@ -243,6 +250,144 @@ export function GrantDialog({
       ...(outside && { outsideConsent }),
     });
   };
+  const body = (
+    <Stack gap={12}>
+      {!inline && (
+        <>
+          <Text>
+            {name.trim() && name !== id ? t("identity", { device: name }) : t("personalDevice")}
+          </Text>
+          <Text variant="prose">
+            {targetTitle?.trim() ||
+              latest?.targetTitle?.trim() ||
+              t(task ? "task" : "conversation")}
+          </Text>
+          {task && <Text variant="prose">{t("unattended")}</Text>}
+        </>
+      )}
+      {m?.retirement && <Text tone="warn">{t("pendingStop")}</Text>}
+      {stale && <Text tone="warn">{t("stale")}</Text>}
+      {!inline && <Text variant="prose">{t("excluded")}</Text>}
+      <Text variant="prose">{t("withdrawHint")}</Text>
+      {latest?.stopPending && <Text tone="warn">{t("stopping")}</Text>}
+      {current && (
+        <Stack gap={4}>
+          <Text tone="warn">{t("replace")}</Text>
+          <GrantSummary deviceId={id} orgId={orgId} grant={current} />
+          {(["directories", "hosts", "services"] as const).flatMap((group) =>
+            current.scope[group].map((value) => {
+              const key = `${group}:${value}`;
+              return (
+                <Checkbox
+                  key={key}
+                  label={t("include", {
+                    value: group === "services" ? serviceName(value) : value,
+                  })}
+                  checked={!removed.includes(key)}
+                  onChange={(checked) =>
+                    setRemoved((old) => (checked ? old.filter((k) => k !== key) : [...old, key]))
+                  }
+                />
+              );
+            }),
+          )}
+        </Stack>
+      )}
+      {(outside || directory.trim() || host.trim() || local) && (
+        <Text variant="prose" tone="warn">
+          {[
+            directory.trim(),
+            host.trim(),
+            outside && t("outsideSandbox"),
+            local &&
+              t("launchScopeShort", {
+                agent,
+                mode,
+                root: root === defaultWorkspace(id) ? t("defaultWorkspace") : root,
+              }),
+          ]
+            .filter(Boolean)
+            .join(" · ")}
+        </Text>
+      )}
+      {outside && allowed && !outsideConsent.enabled && (
+        <Text variant="prose" tone="warn">
+          {t("enableOutsideDevice")}
+        </Text>
+      )}
+      <Disclosure summary={t("details")}>
+        <Stack gap={8}>
+          <Field label={t("directory")}>
+            <Input value={directory} onChange={(e) => setDirectory(e.target.value)} />
+          </Field>
+          <Field label={t("host")}>
+            <Input value={host} onChange={(e) => setHost(e.target.value)} />
+          </Field>
+          <Checkbox
+            label={t("outsideSandbox")}
+            checked={outside}
+            disabled={!allowed && !outside}
+            onChange={setOutside}
+          />
+          {!allowed && !device.isPending && (
+            <Text variant="prose">{t(declared ? "blocked" : "unavailable")}</Text>
+          )}
+          <Checkbox
+            label={t("local")}
+            checked={local}
+            disabled={!m?.ceiling?.hostServices || keepLocal}
+            onChange={setLocal}
+          />
+          {local && (
+            <>
+              <Field label={t("agent")}>
+                <Select
+                  value={agent}
+                  options={Object.keys(modes).map((value) => ({ value, label: value }))}
+                  onChange={(e) => {
+                    const next = e.target.value as keyof typeof modes;
+                    setAgent(next);
+                    setMode(modes[next][0] ?? "");
+                  }}
+                />
+              </Field>
+              <Field label={t("mode")}>
+                <Select
+                  value={mode}
+                  options={modes[agent].map((value) => ({ value, label: value }))}
+                  onChange={(e) => setMode(e.target.value)}
+                />
+              </Field>
+              <Field label={t("root")}>
+                <Input
+                  value={customRoot}
+                  placeholder={t("defaultWorkspace")}
+                  onChange={(e) => setCustomRoot(e.target.value)}
+                />
+              </Field>
+              <Text variant="prose" tone="warn">
+                {t("yolo")}
+              </Text>
+            </>
+          )}
+        </Stack>
+      </Disclosure>
+      {(machine.isError || grants.isError || (m && !binding) || m?.pending) && (
+        <Text tone="warn">{t("unknown")}</Text>
+      )}
+      {!inline && <TextLink href={`/devices/${encodeURIComponent(id)}`}>{t("manage")}</TextLink>}
+    </Stack>
+  );
+  return { valid: !!valid, submit, body };
+}
+
+/** A task's grant review (conversations switch modes without a dialog). */
+export function GrantDialog({
+  close,
+  ...props
+}: Omit<GrantFormProps, "inline"> & { close: () => void }) {
+  const t = useTranslations("owner");
+  const form = useGrantForm(props);
   return (
     <Dialog
       open
@@ -255,139 +400,149 @@ export function GrantDialog({
           <Button variant="ghost" onClick={close}>
             {t("cancel")}
           </Button>
-          <Button variant="primary" disabled={!valid} onClick={submit}>
+          <Button variant="primary" disabled={!form.valid} onClick={form.submit}>
             {t("grant")}
           </Button>
         </>
       }
     >
-      <Stack gap={12}>
-        <Text>
-          {name.trim() && name !== id ? t("identity", { device: name }) : t("personalDevice")}
-        </Text>
-        <Text variant="prose">
-          {target
-            ? targetTitle?.trim() ||
-              latest?.targetTitle?.trim() ||
-              t(task ? "task" : "conversation")
-            : t("new")}
-        </Text>
-        <Text variant="prose">
-          {t(task ? "unattended" : profile === "full-access" ? "full" : "reviewed")}
-        </Text>
-        {m?.retirement && <Text tone="warn">{t("pendingStop")}</Text>}
-        {stale && <Text tone="warn">{t("stale")}</Text>}
-        <Text variant="prose">{t("excluded")}</Text>
-        <Text variant="prose">{t("withdrawHint")}</Text>
-        {latest?.stopPending && <Text tone="warn">{t("stopping")}</Text>}
-        {current && (
-          <Stack gap={4}>
-            <Text tone="warn">{t("replace")}</Text>
-            <GrantSummary deviceId={id} orgId={orgId} grant={current} />
-            {(["directories", "hosts", "services"] as const).flatMap((group) =>
-              current.scope[group].map((value) => {
-                const key = `${group}:${value}`;
-                return (
-                  <Checkbox
-                    key={key}
-                    label={t("include", {
-                      value: group === "services" ? serviceName(value) : value,
-                    })}
-                    checked={!removed.includes(key)}
-                    onChange={(checked) =>
-                      setRemoved((old) => (checked ? old.filter((k) => k !== key) : [...old, key]))
-                    }
-                  />
-                );
-              }),
-            )}
-          </Stack>
-        )}
-        {(outside || directory.trim() || host.trim() || local) && (
-          <Text variant="prose" tone="warn">
-            {[
-              directory.trim(),
-              host.trim(),
-              outside && t("outsideSandbox"),
-              local &&
-                t("launchScopeShort", {
-                  agent,
-                  mode,
-                  root: root === defaultWorkspace(id) ? t("defaultWorkspace") : root,
-                }),
-            ]
-              .filter(Boolean)
-              .join(" · ")}
-          </Text>
-        )}
-        {outside && allowed && !outsideConsent.enabled && (
-          <Text variant="prose" tone="warn">
-            {t("enableOutsideDevice")}
-          </Text>
-        )}
-        <Disclosure summary={t("details")}>
-          <Stack gap={8}>
-            <Field label={t("directory")}>
-              <Input value={directory} onChange={(e) => setDirectory(e.target.value)} />
-            </Field>
-            <Field label={t("host")}>
-              <Input value={host} onChange={(e) => setHost(e.target.value)} />
-            </Field>
-            <Checkbox
-              label={t("outsideSandbox")}
-              checked={outside}
-              disabled={!allowed && !outside}
-              onChange={setOutside}
-            />
-            {!allowed && !device.isPending && (
-              <Text variant="prose">{t(declared ? "blocked" : "unavailable")}</Text>
-            )}
-            <Checkbox
-              label={t("local")}
-              checked={local}
-              disabled={!m?.ceiling?.hostServices || keepLocal}
-              onChange={setLocal}
-            />
-            {local && (
-              <>
-                <Field label={t("agent")}>
-                  <Select
-                    value={agent}
-                    options={Object.keys(modes).map((value) => ({ value, label: value }))}
-                    onChange={(e) => {
-                      const next = e.target.value as keyof typeof modes;
-                      setAgent(next);
-                      setMode(modes[next][0] ?? "");
-                    }}
-                  />
-                </Field>
-                <Field label={t("mode")}>
-                  <Select
-                    value={mode}
-                    options={modes[agent].map((value) => ({ value, label: value }))}
-                    onChange={(e) => setMode(e.target.value)}
-                  />
-                </Field>
-                <Field label={t("root")}>
-                  <Input
-                    value={customRoot}
-                    placeholder={t("defaultWorkspace")}
-                    onChange={(e) => setCustomRoot(e.target.value)}
-                  />
-                </Field>
-                <Text variant="prose" tone="warn">
-                  {t("yolo")}
-                </Text>
-              </>
-            )}
-          </Stack>
-        </Disclosure>
-        {(machine.isError || grants.isError || (m && !binding) || m?.pending) && (
-          <Text tone="warn">{t("unknown")}</Text>
-        )}
-        <TextLink href={`/devices/${encodeURIComponent(id)}`}>{t("manage")}</TextLink>
-      </Stack>
+      {form.body}
     </Dialog>
+  );
+}
+
+const hasExtras = (scope: Scope) => scope.kinds.length > 0;
+
+/**
+ * The inline line under an automatic mode: what it reaches (the sandbox, unless extras were
+ * turned on) and the way to the device page, where extra permissions are set.
+ */
+export function GrantScopeLine({ deviceId, scope }: { deviceId: string; scope: Scope }) {
+  const t = useTranslations("owner");
+  return (
+    <Stack direction="row" wrap gap={4}>
+      <Text variant="small" tone="muted">
+        {t(hasExtras(scope) ? "scopeExtra" : "scopeSandbox")}
+      </Text>
+      <TextLink href={`/devices/${encodeURIComponent(deviceId)}`}>{t("manage")}</TextLink>
+    </Stack>
+  );
+}
+
+/** A conversation's grant under its composer: what it covers, the way to extend it, turning it off. */
+export function ConversationGrant({
+  orgId,
+  id,
+  grant,
+  change,
+}: {
+  orgId: string;
+  id: string;
+  grant: Grant;
+  change: () => void;
+}) {
+  const t = useTranslations("owner");
+  const active = activeGrant(grant);
+  return (
+    <Stack gap={4}>
+      <GrantSummary deviceId={id} orgId={orgId} grant={grant} />
+      {active && <GrantScopeLine deviceId={id} scope={grant.scope} />}
+      {active && (
+        <Stack direction="row" wrap gap={8}>
+          <Button density="dense" onClick={change}>
+            {t("turnOff")}
+          </Button>
+        </Stack>
+      )}
+    </Stack>
+  );
+}
+
+/**
+ * The device page's inline editor for a conversation's active grant: add private destinations,
+ * directories and host services, or remove some, without a dialog. Nothing is added unless the
+ * owner types or ticks it here and confirms.
+ */
+export function ConversationGrantEditor({
+  orgId,
+  device,
+  grant,
+}: {
+  orgId: string;
+  device: Pick<Device, "id"> & { name?: string | null | undefined };
+  grant: Grant & { conversationId: string; profile: PermissionProfile; profileRevision: number };
+}) {
+  const t = useTranslations("owner");
+  const toast = useToast();
+  const qc = useQueryClient();
+  const message = useErrorMessage();
+  const view = useQuery({
+    ...permissionsQuery(orgId, grant.conversationId),
+    retry: false,
+  });
+  // The effective mode, not the stored row: when the machine's scope widened after the owner's
+  // consent, the conversation already reads as approve-for-me and editing extras must not re-consent
+  // full access to the wider scope.
+  const pv = view.data;
+  const held =
+    pv?.profile === "full-access" &&
+    !!pv.scopeRevision &&
+    pv.consentScope?.scopeRevision === pv.scopeRevision;
+  const effective: "approve-for-me" | "full-access" | undefined = held
+    ? "full-access"
+    : pv?.profile === "approve-for-me"
+      ? "approve-for-me"
+      : undefined;
+  const reads = [
+    keys.org(orgId).device(device.id),
+    keys.org(orgId).devices(),
+    keys.org(orgId).conversation(grant.conversationId).permissions(),
+  ];
+  const action = useAppMutation({
+    fn: (v: GrantInput) =>
+      issueConversationGrant(orgId, device.id, v, {
+        conversationId: grant.conversationId,
+        profile: effective ?? "approve-for-me",
+        expectedProfileRevision: grant.profileRevision,
+        ...(effective === "full-access" &&
+          pv?.scopeRevision && { consentScopeRevision: pv.scopeRevision }),
+      }),
+    invalidates: () => [...reads, keys.org(orgId).deviceOwner(device.id, "delegations")],
+    onError: (e) => {
+      toast.error(
+        e instanceof ApiClientError && e.status === 409 && e.code !== "outside_grant_conflict"
+          ? t("stale")
+          : message(e),
+      );
+      for (const queryKey of reads) void qc.invalidateQueries({ queryKey });
+    },
+  });
+  const form = useGrantForm({
+    orgId,
+    id: device.id,
+    name: device.name ?? "",
+    target: { conversationId: grant.conversationId },
+    inline: true,
+    confirm: (v) => action.mutate(v),
+  });
+  const ready = effective !== undefined;
+  return (
+    <Disclosure summary={t("extra")}>
+      <Stack gap={8}>
+        {form.body}
+        <Stack direction="row">
+          <Button
+            variant="primary"
+            density="dense"
+            disabled={!form.valid || !ready}
+            loading={action.isPending}
+            onClick={form.submit}
+          >
+            {t("grant")}
+          </Button>
+        </Stack>
+      </Stack>
+    </Disclosure>
   );
 }
 
@@ -398,7 +553,6 @@ export function GrantControls({
   target,
   targetTitle,
   grant,
-  profile,
   change,
   pending = false,
 }: {
@@ -410,7 +564,6 @@ export function GrantControls({
   grant: Grant | undefined;
   change: (input?: GrantInput) => void;
   pending?: boolean;
-  profile?: PermissionProfile;
 }) {
   const [open, setOpen] = useState(false);
   const t = useTranslations("owner");
@@ -442,7 +595,6 @@ export function GrantControls({
           name={name}
           target={target}
           targetTitle={targetTitle}
-          {...(profile && { profile })}
           close={() => setOpen(false)}
           confirm={(v) => {
             setOpen(false);

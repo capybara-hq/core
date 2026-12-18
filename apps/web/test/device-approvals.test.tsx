@@ -984,7 +984,7 @@ it.each([390, 800, 1440])(
       expect(findCompactViolations(document.body).map(describeCompactViolation)).toEqual([]);
     expect(findNestedBoxes(document.body)).toEqual([]);
     expect(screen.queryByText(/renew|local time · .* left/i)).toBeNull();
-    expect(screen.getByText(en.owner.edit).closest("a")?.getAttribute("href")).toBe("/chat/c");
+    expect(screen.getByText(en.owner.extra)).toBeTruthy();
     await userEvent.setup().click(screen.getByText(en.owner.turnOff));
     await waitFor(() =>
       expect(bodyOf(of("DELETE", `${BASE}/e1/delegations/g`)[0])).toEqual({

@@ -6,7 +6,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
 import zh from "../messages/zh.json";
 import { RESET_POLL_DEADLINE_MS, RESET_POLL_MS, resetPollInterval } from "../src/lib/devices";
-import { type Call, json, lastStubRoutes, stubApi } from "./support/api";
+import { bodyOf, type Call, json, lastStubRoutes, stubApi } from "./support/api";
+import { permissionsView } from "./support/conversation";
 import { resetNavigation } from "./support/navigation";
 import { ownerRoutes } from "./support/owner";
 import { personAvatarSrc } from "./support/person";
@@ -370,6 +371,83 @@ describe("one device page for every provider", () => {
     const template = document.querySelector('[data-template="DetailPage"]') as HTMLElement;
     expect(formSectionLayout(template)).toBe("columns");
     expect(findNestedBoxes(document.body)).toEqual([]);
+  });
+
+  it("adds an intranet host to a conversation's auto grant inline, without a dialog", async () => {
+    const grant = {
+      id: "g1",
+      revision: 3,
+      conversationId: "c1",
+      taskId: null,
+      profile: "approve-for-me",
+      profileRevision: 5,
+      targetTitle: "Report",
+      stopPending: false,
+      revokedAt: null,
+      scope: { kinds: [], directories: [], hosts: [], services: [], serviceScopes: {} },
+    };
+    await renderDevice(dev({ provider: "device-local", online: true, report: REPORT }), {
+      routes: {
+        [`GET ${BASE}/e1/delegations`]: () => json(200, { delegations: [grant] }),
+        [`POST ${BASE}/e1/delegations`]: () => json(201, {}),
+        "GET /api/v1/orgs/o1/conversations/c1/permissions": () =>
+          json(200, permissionsView({ rootConversationId: "c1" })),
+      },
+    });
+    const user = userEvent.setup();
+    await user.click(await screen.findByText(en.owner.extra));
+    await user.click(screen.getByText(en.owner.details));
+    await user.type(screen.getByLabelText(en.owner.host), "printer.lan:9100");
+    const submit = screen.getByRole("button", { name: en.owner.grant });
+    await vi.waitFor(() => expect(submit.hasAttribute("disabled")).toBe(false));
+    await user.click(submit);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await vi.waitFor(() =>
+      expect(bodyOf(lastCall(`POST ${BASE}/e1/delegations`))).toMatchObject({
+        conversationId: "c1",
+        profile: "approve-for-me",
+        expectedProfileRevision: 5,
+        expectedRevision: 3,
+        machineId: "m1",
+        kinds: ["private-host"],
+        hosts: ["printer.lan:9100"],
+      }),
+    );
+  });
+
+  it("does not re-consent full access when editing extras after the scope widened", async () => {
+    const grant = {
+      id: "g1",
+      revision: 3,
+      conversationId: "c1",
+      taskId: null,
+      profile: "full-access",
+      profileRevision: 5,
+      targetTitle: "Report",
+      stopPending: false,
+      revokedAt: null,
+      scope: { kinds: [], directories: [], hosts: [], services: [], serviceScopes: {} },
+    };
+    await renderDevice(dev({ provider: "device-local", online: true, report: REPORT }), {
+      routes: {
+        [`GET ${BASE}/e1/delegations`]: () => json(200, { delegations: [grant] }),
+        [`POST ${BASE}/e1/delegations`]: () => json(201, {}),
+        "GET /api/v1/orgs/o1/conversations/c1/permissions": () =>
+          json(200, permissionsView({ rootConversationId: "c1", scopeRevision: "scope-2" })),
+      },
+    });
+    const user = userEvent.setup();
+    await user.click(await screen.findByText(en.owner.extra));
+    await user.click(screen.getByText(en.owner.details));
+    await user.type(screen.getByLabelText(en.owner.host), "printer.lan:9100");
+    const submit = screen.getByRole("button", { name: en.owner.grant });
+    await vi.waitFor(() => expect(submit.hasAttribute("disabled")).toBe(false));
+    await user.click(submit);
+    await vi.waitFor(() => {
+      const body = bodyOf(lastCall(`POST ${BASE}/e1/delegations`));
+      expect(body).toMatchObject({ profile: "approve-for-me" });
+      expect(body).not.toHaveProperty("consentScopeRevision");
+    });
   });
 
   it("项目 is one section, so it stands stacked across the width", async () => {

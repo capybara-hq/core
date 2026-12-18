@@ -36,7 +36,13 @@ import { openWaitReads } from "../../lib/query/conversation";
 import { inboxChangeKeys } from "../../lib/query/inbox";
 import { keys } from "../../lib/query/keys";
 import { useAppMutation } from "../../lib/query/mutation";
-import { activeGrant, delegationsQuery, type GrantInput } from "../../lib/query/owner";
+import {
+  activeGrant,
+  delegationsQuery,
+  type GrantInput,
+  machineQuery,
+  sandboxGrant,
+} from "../../lib/query/owner";
 import {
   permissionKeysOfRoot,
   permissionsConfirmed,
@@ -48,7 +54,7 @@ import {
 import { permissionPreviewQuery, permissionsQuery } from "../../lib/query/permissions";
 import { orgSettingsQuery } from "../../lib/query/settings";
 import { ApiErrorDetail } from "../ApiErrorDetail";
-import { GrantControls, GrantDialog } from "../Grant";
+import { ConversationGrant, GrantScopeLine } from "../Grant";
 import { useSession } from "../shell/session";
 
 /**
@@ -212,7 +218,6 @@ export type PermissionChoiceInput = {
    * (Auto then waits, as for the device check: the dialog never names a device "—").
    */
   deviceLabel: string | undefined;
-  conversationTitle?: string | null | undefined;
   /**
    * An existing conversation's revision on display and whether its picker may be used now: an
    * open Auto dialog closes for good when either changes (it never comes back by itself).
@@ -263,6 +268,8 @@ export function usePermissionChoice(input: PermissionChoiceInput): {
    * state, unchanged): an Auto selection is never synthesized without consent.
    */
   selection: PermissionSelection | null;
+  /** The inline line naming the scope an automatic choice on the owner's device carries. */
+  scopeLine: ReactNode;
   /**
    * Drops an Auto consent back to Approve for me (the kernel refused the displayed scope);
    * any other choice stays. Consent is only ever given again through the dialog, which the next
@@ -307,6 +314,32 @@ export function usePermissionChoice(input: PermissionChoiceInput): {
       ).includes(profile),
   );
   const ownerDevice = input.ownerDevice || shown?.owner;
+  // On the owner's own device an automatic profile is one transition carrying the sandbox-only
+  // grant, built from the machine and the conversation's delegation as read now.
+  const grantRead = Boolean(ownerDevice) && deviceId !== undefined;
+  const machine = useQuery({
+    ...machineQuery(orgId, deviceId ?? ""),
+    enabled: grantRead,
+    retry: false,
+  });
+  const delegationRead = useQuery({
+    ...delegationsQuery(orgId, deviceId ?? ""),
+    enabled: grantRead && input.conversationId !== undefined,
+    retry: false,
+  });
+  const ownerGrant =
+    grantRead && (input.conversationId === undefined || delegationRead.isSuccess)
+      ? sandboxGrant(
+          machine.data,
+          delegationRead.data?.delegations.find((g) => g.conversationId === input.conversationId),
+        )
+      : undefined;
+  const grantReason: Reason | undefined =
+    ownerGrant !== undefined
+      ? undefined
+      : machine.isPending || (input.conversationId !== undefined && delegationRead.isPending)
+        ? "checking"
+        : "checkFailed";
   const fallback =
     !ownerDevice && allowed.includes(DEFAULT_PERMISSION_PROFILE)
       ? DEFAULT_PERMISSION_PROFILE
@@ -381,21 +414,6 @@ export function usePermissionChoice(input: PermissionChoiceInput): {
       next.grant,
     );
   };
-  const [review, setReview] = useState<{
-    profile: PermissionProfile;
-    preview: PermissionPreview;
-    revision: number | undefined;
-  }>();
-  if (
-    review &&
-    (input.editable === false ||
-      !allowed.includes(review.profile) ||
-      review.revision !== input.revision ||
-      review.preview.deviceId !== deviceId ||
-      review.preview.project !== (project ?? null) ||
-      review.preview.scopeRevision !== shown?.scopeRevision)
-  )
-    setReview(undefined);
   const pick = (id: string) => {
     const profile = allowed.find((p) => p === id);
     if (
@@ -405,8 +423,12 @@ export function usePermissionChoice(input: PermissionChoiceInput): {
     )
       return;
     if (ownerDevice && profile !== "request-approval") {
-      if (shown && input.deviceLabel)
-        setReview({ profile, preview: shown, revision: input.revision });
+      if (shown && deviceId !== undefined && ownerGrant)
+        choose({
+          grant: ownerGrant,
+          profile,
+          consent: { deviceId, project: project ?? null, scopeRevision: shown.scopeRevision },
+        });
       return;
     }
     if (profile !== "full-access") choose({ profile });
@@ -462,7 +484,9 @@ export function usePermissionChoice(input: PermissionChoiceInput): {
       {
         items: allowed.map((p) => {
           const reason =
-            ownerDevice && p !== "request-approval" ? reasons["full-access"] : reasons[p];
+            ownerDevice && p !== "request-approval"
+              ? (reasons["full-access"] ?? grantReason)
+              : reasons[p];
           return {
             id: p,
             label: t(`profile.${PROFILE_KEY[p]}`),
@@ -486,61 +510,38 @@ export function usePermissionChoice(input: PermissionChoiceInput): {
     ...(notice !== undefined ? { notice } : {}),
     onPick: pick,
   };
-  const dialog =
-    review && deviceId && input.deviceLabel ? (
-      <GrantDialog
-        orgId={orgId}
-        id={deviceId}
-        name={input.deviceLabel}
-        targetTitle={input.conversationTitle}
-        profile={review.profile}
-        target={input.conversationId ? { conversationId: input.conversationId } : null}
-        close={() => setReview(undefined)}
-        confirm={(grant) => {
-          setReview(undefined);
-          choose({
-            grant,
-            profile: review.profile,
-            consent: {
-              deviceId,
-              project: project ?? null,
-              scopeRevision: review.preview.scopeRevision,
-            },
-          });
-        }}
-      />
-    ) : !asking ? null : (
-      <Dialog
-        open
-        onOpenChange={(open) => {
-          if (!open) setAsking(null);
-        }}
-        title={
-          askedPreview === null
-            ? t("full.titleNoDevice")
-            : t("full.title", { device: input.deviceLabel ?? "" })
-        }
-        footer={
-          <>
-            <Button variant="ghost" onClick={() => setAsking(null)}>
-              {t("full.cancel")}
-            </Button>
-            <Button variant="primary" onClick={confirm}>
-              {t("full.confirm")}
-            </Button>
-          </>
-        }
-      >
-        <Stack gap={8}>
-          <Text variant="prose">
-            {askedPreview === null ? t("full.bodyNoDevice") : fullAccessBody(askedPreview, t)}
-          </Text>
-          <Text variant="prose" tone="muted">
-            {t("full.limits")}
-          </Text>
-        </Stack>
-      </Dialog>
-    );
+  const dialog = !asking ? null : (
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open) setAsking(null);
+      }}
+      title={
+        askedPreview === null
+          ? t("full.titleNoDevice")
+          : t("full.title", { device: input.deviceLabel ?? "" })
+      }
+      footer={
+        <>
+          <Button variant="ghost" onClick={() => setAsking(null)}>
+            {t("full.cancel")}
+          </Button>
+          <Button variant="primary" onClick={confirm}>
+            {t("full.confirm")}
+          </Button>
+        </>
+      }
+    >
+      <Stack gap={8}>
+        <Text variant="prose">
+          {askedPreview === null ? t("full.bodyNoDevice") : fullAccessBody(askedPreview, t)}
+        </Text>
+        <Text variant="prose" tone="muted">
+          {t("full.limits")}
+        </Text>
+      </Stack>
+    </Dialog>
+  );
   const selected: PermissionSelection | null =
     choice.profile !== "full-access"
       ? { profile: choice.profile }
@@ -556,7 +557,12 @@ export function usePermissionChoice(input: PermissionChoiceInput): {
     setConsented(null);
     setChoice((cur) => (cur.profile === "full-access" || cur.grant ? { profile: fallback } : cur));
   };
-  return { picker, dialog, selection, clearFullAccess };
+  // a new conversation's chosen scope, under the mode control (an existing one's is in its notice)
+  const scopeLine =
+    input.context === "new" && deviceId !== undefined && choice.grant ? (
+      <GrantScopeLine deviceId={deviceId} scope={choice.grant.scope} />
+    ) : null;
+  return { picker, dialog, selection, scopeLine, clearFullAccess };
 }
 
 /**
@@ -739,7 +745,6 @@ export function useConversationPermission(o: {
     deviceId,
     project,
     deviceLabel: o.deviceLabel,
-    conversationTitle: row?.title,
     context: "existing",
     ownerDevice: watchGrant,
     grantMissing,
@@ -831,33 +836,11 @@ export function useConversationPermission(o: {
         (grant.stopPending || (!grantMissing && view.profile !== "request-approval")) ? (
         <>
           {notice}
-          <GrantControls
-            key={JSON.stringify([
-              deviceId,
-              conversationId,
-              view.revision,
-              view.scopeRevision,
-              grant.revision,
-            ])}
-            change={(input) =>
-              changeMode(
-                input
-                  ? {
-                      profile: view.profile,
-                      ...(view.profile === "full-access" &&
-                        view.scopeRevision && { consentScopeRevision: view.scopeRevision }),
-                    }
-                  : { profile: "request-approval" },
-                input,
-              )
-            }
+          <ConversationGrant
+            change={() => changeMode({ profile: "request-approval" })}
             orgId={orgId}
             id={deviceId}
-            name={o.deviceLabel ?? ""}
-            targetTitle={row?.title}
-            target={{ conversationId }}
             grant={grant}
-            profile={view.profile}
           />
         </>
       ) : (
