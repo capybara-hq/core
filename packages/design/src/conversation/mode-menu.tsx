@@ -15,6 +15,8 @@ export type ModeMenuMode = {
   icon: IconName;
   /** One line under the label saying what the mode does. */
   description: string;
+  /** A muted line right under the mode, a fact about its current state (the scope Auto covers). */
+  detail?: string;
   checked?: boolean;
   /** Not choosable now; `tag` says why ("Choose a device first"). */
   disabled?: boolean;
@@ -47,6 +49,8 @@ export type ModeMenuProps = {
   note?: string;
   /** One plain action after the modes ("Set up the review model" for an org admin); it closes the menu. */
   action?: { label: string; icon?: IconName; onSelect(): void };
+  /** A closing link after the action ("Manage this device's permissions"); it closes the menu. */
+  manage?: { label: string; icon?: IconName; onSelect(): void };
   /** The reference set and catalog only: the menu drawn open in place. */
   referenceOpen?: boolean;
   disabled?: boolean;
@@ -75,21 +79,24 @@ export function modeMenuEntries(p: ModeMenuProps): ConvMenuEntry[] {
       ...(disabled ? { disabled: true } : {}),
       onSelect: () => p.onPickMode(m.id),
     });
+    if (m.detail !== undefined && m.detail !== "") entries.push({ kind: "note", text: m.detail });
   }
   const note = [p.locked, p.note].filter((x) => x !== undefined).join(" ");
   if (note !== "") entries.push({ kind: "note", text: note });
-  if (p.action !== undefined)
-    entries.push(
-      { kind: "separator" },
-      {
-        kind: "item",
-        id: "mode-action",
-        label: p.action.label,
-        chevron: true,
-        ...(p.action.icon !== undefined ? { icon: p.action.icon } : {}),
-        onSelect: p.action.onSelect,
-      },
-    );
+  const tail = [
+    ...(p.action ? [{ id: "mode-action", ...p.action }] : []),
+    ...(p.manage ? [{ id: "mode-manage", ...p.manage }] : []),
+  ];
+  if (tail.length > 0) entries.push({ kind: "separator" });
+  for (const a of tail)
+    entries.push({
+      kind: "item",
+      id: a.id,
+      label: a.label,
+      chevron: true,
+      ...(a.icon !== undefined ? { icon: a.icon } : {}),
+      onSelect: a.onSelect,
+    });
   return entries;
 }
 

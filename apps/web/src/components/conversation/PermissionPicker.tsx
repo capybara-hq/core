@@ -54,7 +54,7 @@ import {
 import { permissionPreviewQuery, permissionsQuery } from "../../lib/query/permissions";
 import { orgSettingsQuery } from "../../lib/query/settings";
 import { ApiErrorDetail } from "../ApiErrorDetail";
-import { ConversationGrant, GrantScopeLine, useServiceName } from "../Grant";
+import { scopeSummary, useServiceName } from "../Grant";
 import { useSession } from "../shell/session";
 
 /**
@@ -184,6 +184,7 @@ export function modeMenuFromPickers(
       ...(it.checked ? { checked: true } : {}),
       ...(it.disabled ? { disabled: true } : {}),
       ...(it.tag !== undefined ? { tag: it.tag } : {}),
+      ...(it.detail !== undefined ? { detail: it.detail } : {}),
     })),
     onPickMode: permission.onPick,
     ...(permission.note !== undefined ? { note: permission.note } : {}),
@@ -195,6 +196,7 @@ export function modeMenuFromPickers(
         : { hint }),
     ...(permission.disabled ? { disabled: true } : {}),
     ...(permission.action !== undefined ? { action: permission.action } : {}),
+    ...(permission.manage !== undefined ? { manage: permission.manage } : {}),
   };
 }
 
@@ -268,8 +270,6 @@ export function usePermissionChoice(input: PermissionChoiceInput): {
    * state, unchanged): an Auto selection is never synthesized without consent.
    */
   selection: PermissionSelection | null;
-  /** The inline line naming the scope an automatic choice on the owner's device carries. */
-  scopeLine: ReactNode;
   /**
    * Drops an Auto consent back to Approve for me (the kernel refused the displayed scope);
    * any other choice stays. Consent is only ever given again through the dialog, which the next
@@ -339,7 +339,12 @@ export function usePermissionChoice(input: PermissionChoiceInput): {
       : undefined;
   const ownerGrant = ownerGrantPlan?.grant;
   const droppedServices = ownerGrantPlan?.dropped.services ?? [];
-  const serviceName = useServiceName(orgId, droppedServices.length > 0);
+  const serviceName = useServiceName(
+    orgId,
+    droppedServices.length > 0 ||
+      (ownerGrant?.scope.services.length ?? 0) > 0 ||
+      (activeGrant(latestGrant) && (latestGrant?.scope.services.length ?? 0) > 0),
+  );
   const droppedItems = ownerGrantPlan
     ? [
         ...ownerGrantPlan.dropped.hosts,
@@ -499,7 +504,21 @@ export function usePermissionChoice(input: PermissionChoiceInput): {
     setConsented(consent);
     choose({ profile: "full-access", consent });
   };
-  const notice = input.grantMissing ? t("grantMissing") : pickerNotice(shown, t);
+  const notice = input.grantMissing
+    ? t("grantMissing")
+    : latestGrant?.stopPending
+      ? ownerT("stopping")
+      : pickerNotice(shown, t);
+  // the scope the chosen automatic mode covers: a new choice's grant, an existing one's active grant
+  const scopeNow =
+    choice.profile === "request-approval"
+      ? undefined
+      : input.context === "new"
+        ? choice.grant?.scope
+        : activeGrant(latestGrant)
+          ? latestGrant?.scope
+          : undefined;
+  const scopeText = scopeNow ? scopeSummary(scopeNow, serviceName, ownerT) : undefined;
   // no persistent explanation: a device not checked yet says nothing (it is checked on first use);
   // only a profile a checked device cannot offer carries its reason, on the item
   const picker: PickerProps = {
@@ -519,6 +538,9 @@ export function usePermissionChoice(input: PermissionChoiceInput): {
             label: t(`profile.${PROFILE_KEY[p]}`),
             icon: ICON[p],
             description: t(`description.${PROFILE_KEY[p]}`),
+            ...(scopeText !== undefined && !input.grantMissing && choice.profile === p
+              ? { detail: scopeText }
+              : {}),
             checked: !input.grantMissing && choice.profile === p,
             ...(reason !== undefined ? { disabled: true, tag: t(`reason.${reason}`) } : {}),
           };
@@ -531,6 +553,15 @@ export function usePermissionChoice(input: PermissionChoiceInput): {
             label: t("configureReview"),
             icon: "settings" as const,
             onSelect: () => router.push(REVIEW_MODEL_SETTINGS),
+          },
+        }
+      : {}),
+    ...(ownerDevice && deviceId !== undefined
+      ? {
+          manage: {
+            label: t("manageDevice"),
+            icon: "cpu" as const,
+            onSelect: () => router.push(`/devices/${encodeURIComponent(deviceId)}`),
           },
         }
       : {}),
@@ -585,12 +616,7 @@ export function usePermissionChoice(input: PermissionChoiceInput): {
     setConsented(null);
     setChoice((cur) => (cur.profile === "full-access" || cur.grant ? { profile: fallback } : cur));
   };
-  // a new conversation's chosen scope, under the mode control (an existing one's is in its notice)
-  const scopeLine =
-    input.context === "new" && deviceId !== undefined && choice.grant ? (
-      <GrantScopeLine deviceId={deviceId} scope={choice.grant.scope} />
-    ) : null;
-  return { picker, dialog, selection, scopeLine, clearFullAccess };
+  return { picker, dialog, selection, clearFullAccess };
 }
 
 /**
@@ -864,20 +890,6 @@ export function useConversationPermission(o: {
               {t("refresh")}
             </Button>
           </Stack>
-        </>
-      ) : editable &&
-        watchGrant &&
-        deviceId &&
-        grant &&
-        (grant.stopPending || (!grantMissing && view.profile !== "request-approval")) ? (
-        <>
-          {notice}
-          <ConversationGrant
-            change={() => changeMode({ profile: "request-approval" })}
-            orgId={orgId}
-            id={deviceId}
-            grant={grant}
-          />
         </>
       ) : (
         notice

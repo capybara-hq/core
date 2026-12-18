@@ -37,8 +37,8 @@
     "expiry": "于本地时间 {at} 到期 · 剩余 {remaining}",
     "ended": "审批已过期",
     "baseline": "沙箱内访问",
-    "scopeSandbox": "仅沙箱内访问 · 额外权限在设备页设置",
-    "scopeExtra": "包含额外权限 · 在设备页调整",
+    "scopeSandbox": "仅沙箱内访问",
+    "scopeExtra": "沙箱内访问，另加 {items}",
     "extra": "添加额外权限",
     "droppedCeiling": "以下权限已超出此设备上限，保存时将移除：{items}。",
     "scopeUnavailable": "无法确认当前会话的设备权限范围，请刷新后重试。",
@@ -2206,6 +2206,7 @@
         "runtime": "此设备的运行环境无法执行沙箱限制，设备工具暂时无法运行。"
       },
       "configureReview": "设置审查模型",
+      "manageDevice": "管理此设备的权限",
       "locked": {
         "inherited": "跟随主对话的权限",
         "scheduled": "自动化沿用自身的无人值守审批规则"

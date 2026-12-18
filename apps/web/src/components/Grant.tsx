@@ -450,51 +450,24 @@ export function GrantDialog({
   );
 }
 
-const hasExtras = (scope: Scope) => scope.kinds.length > 0;
-
 /**
- * The inline line under an automatic mode: what it reaches (the sandbox, unless extras were
- * turned on) and the way to the device page, where extra permissions are set.
+ * What an automatic mode covers, as one short line for the mode menu: the sandbox alone, or the
+ * sandbox plus each extra (directories, hosts, outside-sandbox commands, services).
  */
-export function GrantScopeLine({ deviceId, scope }: { deviceId: string; scope: Scope }) {
-  const t = useTranslations("owner");
-  return (
-    <Stack direction="row" wrap gap={4}>
-      <Text variant="small" tone="muted">
-        {t(hasExtras(scope) ? "scopeExtra" : "scopeSandbox")}
-      </Text>
-      <TextLink href={`/devices/${encodeURIComponent(deviceId)}`}>{t("manage")}</TextLink>
-    </Stack>
-  );
-}
-
-/** A conversation's grant under its composer: what it covers, the way to extend it, turning it off. */
-export function ConversationGrant({
-  orgId,
-  id,
-  grant,
-  change,
-}: {
-  orgId: string;
-  id: string;
-  grant: Grant;
-  change: () => void;
-}) {
-  const t = useTranslations("owner");
-  const active = activeGrant(grant);
-  return (
-    <Stack gap={4}>
-      <GrantSummary deviceId={id} orgId={orgId} grant={grant} />
-      {active && <GrantScopeLine deviceId={id} scope={grant.scope} />}
-      {active && (
-        <Stack direction="row" wrap gap={8}>
-          <Button density="dense" onClick={change}>
-            {t("turnOff")}
-          </Button>
-        </Stack>
-      )}
-    </Stack>
-  );
+export function scopeSummary(
+  scope: Scope,
+  serviceName: (key: string) => string,
+  t: (key: "scopeSandbox" | "scopeExtra" | "outsideSandbox", v?: { items: string }) => string,
+): string {
+  const extras = [
+    ...scope.directories,
+    ...scope.hosts,
+    ...(scope.kinds.includes("outside-sandbox") ? [t("outsideSandbox")] : []),
+    ...scope.services.map(serviceName),
+  ];
+  // a kind with nothing listed for it (the sandbox alone is the empty scope) still counts as extra
+  if (extras.length === 0) extras.push(...scope.kinds.filter((k) => k !== "outside-sandbox"));
+  return extras.length === 0 ? t("scopeSandbox") : t("scopeExtra", { items: extras.join(", ") });
 }
 
 /**
