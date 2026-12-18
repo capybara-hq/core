@@ -79,6 +79,8 @@ export interface KernelTrace {
   kernelQueries?: Omit<KernelQueryDiagnostic, "callId">[];
   /** The replica's GC pauses and event-loop stalls that overlapped the call (#1519). */
   kernelPauses?: KernelPauses;
+  /** The call's lane's `throttled_usec` delta over the call, ms; null: not measured (#1519). */
+  laneThrottledMs?: number | null;
 }
 
 /** Timing values are captured inside the replica even when the handler refuses the call. */
@@ -146,6 +148,8 @@ export type WorkerStart =
       spans?: true;
       /** Record the heavy phase's stalls into this directory (plan 2.7a-3). */
       stallDirectory?: string;
+      /** The Engine socket, to read a traced call's lane throttling (#1519). */
+      engineSocket?: string;
     };
 
 export type UpstreamUrls = { model: string; channel: string; mcp: string };

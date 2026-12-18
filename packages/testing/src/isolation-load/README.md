@@ -326,12 +326,20 @@ its I/O answered in process (frame coding in the probe, the others through the k
 stages, each without the thread's schedstat run-queue wait (Linux; off Linux nothing is
 subtracted) and the external time the chain probe carries; frame coding, the multiplexer borrow
 and the supervisor's lane start have no per-call stage, so their path-stage check is no data. The
-tail table reads the replica's GC pauses and event-loop stalls (a 10 ms timer's late ticks, each
-with its schedstat wait) and the child's longest stall per traced call; the leak check reads every
-replica's heap after a full GC and open handles (timers excluded). Not measured yet, so the row is
-no data, a miss: the lane's throttled time per call (tail table), timed kernel lock waits, and the
-lanes' heap after GC (leak check). Raw samples: `calibration-before.json`,
-`calibration-after.json`, `chain-samples.json`.
+tail table reads, per traced call, the replica's GC pauses and event-loop stalls (a 10 ms timer's
+late ticks, each with its schedstat wait), the child's longest stall and the lane's throttled time
+(its cgroup's `throttled_usec` delta, read when the call is sent to its lane and after it ended).
+The stall timer runs whenever calls are traced, in every replica of both arms and in formal runs
+too, so both arms bear its cost. The leak check reads every replica's heap after a forced full GC
+and its open handles (timers excluded); the forced GC runs only before the first window's
+measurement starts (a burst window reuses that reading). Kernel lock waits and the lanes' heap
+after GC are report-only, not verdict inputs; that does not relax the verdict: a tail whose time
+sits in an unmeasured lock wait is not attributed to a known stage, its stage coverage falls below
+90% and it still misses. Each connector call resolves the fixture's effective config before it
+runs, as the tool pipeline does before every plugin tool call (both arms; a traced call times it
+as its config resolution stage). The cold inventory row (2 indexed reads, config resolution ×1)
+is provisional until a Linux trace confirms it and the coordinator rules. Raw samples:
+`calibration-before.json`, `calibration-after.json`, `chain-samples.json`.
 
 ### Channel cold start
 

@@ -393,22 +393,27 @@ const SANDBOX_FILTER = encodeURIComponent(
 const NOT_MEASURED: LeakMetrics = {
   kernelHeapAfterGcBytes: null,
   kernelHandles: null,
-  laneHeapAfterGcBytes: null,
   lanes: null,
   pgBackends: null,
 };
 
 /**
  * The leak check's resources (#1519): the lanes and PostgreSQL backends, and every replica's heap
- * after a full GC and open handles, summed. The lanes' heap after GC is not collected yet (it
- * needs a request the lane's child answers; null: the leak check is no data).
+ * after a full GC and open handles, summed. The forced GC may run only before measurement starts
+ * (#1519 ruling): a window that opens while another is measured passes `kernel`, the reading
+ * taken before the first window, instead of forcing another.
  */
-async function leakMetrics(arm: Arm, engineSocket: string, adminUrl: string): Promise<LeakMetrics> {
+async function leakMetrics(
+  arm: Arm,
+  engineSocket: string,
+  adminUrl: string,
+  kernel?: Pick<LeakMetrics, "kernelHeapAfterGcBytes" | "kernelHandles">,
+): Promise<LeakMetrics> {
   const lanes = await engineGet(engineSocket, `/containers/json?filters=${SANDBOX_FILTER}`).then(
     (answer) => (answer.status === 200 ? (JSON.parse(answer.body) as unknown[]).length : null),
     () => null,
   );
-  const kernel = await arm.kernelResources().catch(() => null);
+  const resources = kernel ? null : await arm.kernelResources().catch(() => null);
   const client = new pg.Client({ connectionString: adminUrl });
   let pgBackends: number | null = null;
   try {
@@ -425,8 +430,10 @@ async function leakMetrics(arm: Arm, engineSocket: string, adminUrl: string): Pr
   }
   return {
     ...NOT_MEASURED,
-    kernelHeapAfterGcBytes: kernel?.heapAfterGcBytes ?? null,
-    kernelHandles: kernel?.handles ?? null,
+    kernelHeapAfterGcBytes: kernel
+      ? kernel.kernelHeapAfterGcBytes
+      : (resources?.heapAfterGcBytes ?? null),
+    kernelHandles: kernel ? kernel.kernelHandles : (resources?.handles ?? null),
     lanes,
     pgBackends,
   };
@@ -686,8 +693,16 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
                 : undefined;
           if (!opening) return;
           if (kind === "control") pressure[opening] = { start: await readPressure(), end: null };
-          else if (isolation)
-            leakStart[opening] = await leakMetrics(arm, isolation.engineSocket, infra.pgAdminUrl);
+          else if (isolation) {
+            // the burst window opens while the steady window is measured: no second forced GC
+            const first = opening === "burst" ? (leakStart.steady ?? NOT_MEASURED) : undefined;
+            leakStart[opening] = await leakMetrics(
+              arm,
+              isolation.engineSocket,
+              infra.pgAdminUrl,
+              first,
+            );
+          }
           await probe.startLoaded(windowMs(opening));
           openWindow = opening;
         };

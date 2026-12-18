@@ -25,9 +25,11 @@ import {
   judgeExpectationWindow,
   pauseSources,
   stageTime,
+  throttledSource,
 } from "../src/isolation-load/expectation-run.js";
 import { framesUntil } from "../src/isolation-load/kernel-io-trace.js";
 import { pausesBetween, prunePauses } from "../src/isolation-load/kernel-pauses.js";
+import { parseThrottledMs } from "../src/isolation-load/lane-throttle.js";
 import { D3_BUDGETS } from "../src/isolation-load/profile.js";
 import { runRamp, type StepVerdict } from "../src/isolation-load/ramp.js";
 import type { BudgetResult } from "../src/isolation-load/report.js";
@@ -243,7 +245,6 @@ describe("the verdict", () => {
     const start = {
       kernelHeapAfterGcBytes: 100,
       kernelHandles: 10,
-      laneHeapAfterGcBytes: 100,
       lanes: 10,
       pgBackends: 10,
     };
@@ -339,14 +340,12 @@ describe("the run's expectation verdict", () => {
           {
             kernelHeapAfterGcBytes: null,
             kernelHandles: null,
-            laneHeapAfterGcBytes: null,
             lanes: 1,
             pgBackends: 1,
           },
           {
             kernelHeapAfterGcBytes: null,
             kernelHandles: null,
-            laneHeapAfterGcBytes: null,
             lanes: 1,
             pgBackends: 1,
           },
@@ -419,6 +418,22 @@ describe("the run's expectation verdict", () => {
     expect(stageTime(sample, "multiplexer-borrow")).toBeUndefined();
     // a warm call's grant check is the cached admission, inside the preflight
     expect(stageTime({ ...sample, kind: "warm" } as Sample, "preflight")).toBeCloseTo(1.1, 9);
+  });
+});
+
+describe("lane throttling", () => {
+  it("reads throttled_usec as ms and gives it as a positionless source", () => {
+    const stat = "usage_usec 900\nnr_periods 10\nnr_throttled 2\nthrottled_usec 2500\n";
+    expect(parseThrottledMs(stat)).toBe(2.5);
+    expect(parseThrottledMs("usage_usec 900\n")).toBeNull();
+    const traced = (laneThrottledMs: number | null | undefined) =>
+      ({
+        kernel: { callbacks: 0, callbackAdmissionMs: 0, callbackHandlingMs: 0, laneThrottledMs },
+      }) as unknown as Sample;
+    expect(throttledSource(traced(1.5))).toEqual({ ms: 1.5 });
+    // not measured: the tail stays unattributed
+    expect(throttledSource(traced(null))).toBeNull();
+    expect(throttledSource(traced(undefined))).toBeNull();
   });
 });
 

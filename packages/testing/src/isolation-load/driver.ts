@@ -104,6 +104,8 @@ export interface KernelTiming {
   kernelQueries?: KernelTrace["kernelQueries"];
   /** The replica's GC pauses and event-loop stalls that overlapped the call (#1519). */
   pauses?: KernelTrace["kernelPauses"];
+  /** The call's lane's throttled time over the call, ms; null: not measured (#1519). */
+  laneThrottledMs?: number | null;
 }
 
 export function kernelTiming(trace: KernelTrace): KernelTiming {
@@ -123,6 +125,7 @@ export function kernelTiming(trace: KernelTrace): KernelTiming {
     ...(trace.stages && { stages: trace.stages }),
     ...(trace.kernelQueries && { kernelQueries: trace.kernelQueries }),
     ...(trace.kernelPauses && { pauses: trace.kernelPauses }),
+    ...(trace.laneThrottledMs !== undefined && { laneThrottledMs: trace.laneThrottledMs }),
     ...(trace.policyMs !== undefined && {
       methods: trace.callbacks,
       policyMs: trace.policyMs,

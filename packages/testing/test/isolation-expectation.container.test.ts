@@ -87,6 +87,8 @@ describe.skipIf(skip !== null)("the expectation inventory against a traced call"
       const stages = new Set(trace.stages?.map((stage) => stage.stage));
       for (const stage of ["preflight", "admission", "kv-handler", "net-handler"] as const)
         expect(stages.has(stage)).toBe(true);
+      // the lane's throttled time over the call is measured (a tail source)
+      expect(trace.laneThrottledMs).toBeGreaterThanOrEqual(0);
     });
   });
 

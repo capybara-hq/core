@@ -13,6 +13,7 @@ import {
   type LeakCheck,
   mergeIntervals,
   type PathComponent,
+  PROVISIONAL_ROWS,
   pathStageCheck,
   RULES,
   type SealedExpectations,
@@ -142,6 +143,16 @@ export function stageTimes(
 const WAIT_STAGES = ["fairQueueMs", "laneAdmissionMs"] as const;
 
 /**
+ * A traced call's lane throttling: its lane cgroup's `throttled_usec` delta over the call
+ * (positionless). Null when not measured (off Linux, a lane whose cgroup was not found yet, a
+ * failed read): such a tail stays unattributed.
+ */
+export function throttledSource(sample: Sample): SourceTime {
+  const ms = sample.kernel?.laneThrottledMs;
+  return ms === undefined || ms === null ? null : { ms };
+}
+
+/**
  * A traced call's GC and stall sources (#1519): the replica's GC pauses as intervals on the
  * call's clock, and as stalls the replica's event-loop stalls outside those pauses plus the
  * child's longest stall (positionless: the child reports a duration, not a position; its GC
@@ -171,8 +182,9 @@ export function pauseSources(sample: Sample): { gc: SourceTime; stalls: SourceTi
 
 /**
  * The tail table of a kind in a window: the isolated samples at or above the arm's p99, each
- * attributed (`attributeTail`). Kernel GC pauses, kernel event-loop stalls and the lane's
- * throttled time per call are not collected per call yet: such a tail is unattributed.
+ * attributed (`attributeTail`) from the replica's GC pauses and stalls, the child's stall, the
+ * lane's throttled time, the timed waits and the path stages over `L_c`. Kernel lock waits are
+ * not timed: they are report-only and never a source, see `attributeTail`.
  */
 export function tailTable(
   samples: readonly Sample[],
@@ -236,7 +248,7 @@ export function tailTable(
           end: ms,
           sources: {
             ...pauseSources(sample),
-            throttled: null,
+            throttled: throttledSource(sample),
             waits,
             path: pathKnown ? { ms: pathOver } : null,
           },
@@ -454,8 +466,9 @@ export function renderExpectations(report: ExpectationReport): string[] {
     );
     for (const e of w.sealed.expectations) {
       const terms = e.path.terms.map((t) => `${t.component} ${t.m}×${ms(t.p50)}`).join(", ");
+      const note = [e.noData, PROVISIONAL_ROWS[e.kind]].filter(Boolean).join("; ");
       lines.push(
-        `| ${e.kind} | ${e.chain.count} | ${ms(e.chain.q95)} | ${ms(e.chain.q99)} | ${ms(e.path.total)} (${terms}) | ${ms(e.e95)} | ${ms(e.e99)} | ${e.noData ?? ""} |`,
+        `| ${e.kind} | ${e.chain.count} | ${ms(e.chain.q95)} | ${ms(e.chain.q99)} | ${ms(e.path.total)} (${terms}) | ${ms(e.e95)} | ${ms(e.e99)} | ${note} |`,
       );
     }
     lines.push(
@@ -475,6 +488,8 @@ export function renderExpectations(report: ExpectationReport): string[] {
         (r) =>
           `| ${r.metric} | ${r.start ?? "not measured"} | ${r.after ?? "not measured"} | ${r.over === null ? "n/a" : r.over ? "yes" : "no"} |`,
       ),
+      "",
+      "Each replica's heap is read after a forced full GC, before the window's measurement starts. The lanes' heap after GC is report-only, not a verdict input, and not measured yet.",
       "",
       "| Kind | Component | m | Median T_c | L_c | Status |",
       "| --- | --- | ---: | ---: | ---: | --- |",
@@ -496,7 +511,15 @@ export function renderExpectations(report: ExpectationReport): string[] {
           `| ${kind} | ${t.id} | ${ms(t.durationMs)} | ${ms(t.excessMs)} | ${ms(t.own.gc)} | ${ms(t.own.stalls)} | ${ms(t.own.throttled)} | ${ms(t.own.waits)} | ${ms(t.own.path)} | ${ms(t.externalMs)} | ${t.verdict}${t.note ? ` (${t.note})` : ""} |`,
         );
     }
+    lines.push(
+      "",
+      "Kernel lock waits are report-only and not timed. This does not relax the verdict: a tail whose time sits in an unmeasured lock wait is not attributed to a known stage, so its stage coverage falls below 90% and it is unattributed, which still misses the row.",
+    );
   }
+  lines.push(
+    "",
+    "Tracing runs a 10 ms event-loop stall timer in every replica of both arms, formal runs included: both arms bear its cost.",
+  );
   lines.push(
     "",
     "Raw calibration and loaded chain samples: `calibration-before.json`, `calibration-after.json`, `chain-samples.json`; the sealed expectations: `expectations.json`.",

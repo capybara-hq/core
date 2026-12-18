@@ -78,6 +78,7 @@ const WARM: InventoryRow = {
  */
 export const INVENTORY: Readonly<Record<ExpectationKind, InventoryRow>> = {
   warm: WARM,
+  // provisional (PROVISIONAL_ROWS) until a Linux trace confirms it
   cold: {
     ...WARM,
     // the cold preflight's reads, each an indexed row read: the grant read and the config
@@ -105,6 +106,15 @@ export const INVENTORY: Readonly<Record<ExpectationKind, InventoryRow>> = {
     pgIndexedRow: 0,
     path: { "supervisor-lane-start": 1 },
   },
+};
+
+/**
+ * Inventory rows not yet confirmed by a Linux trace (#1519 ruling): the cold row's 2 indexed reads
+ * and config resolution ×1 stay provisional until the traced-call container test has run on Linux
+ * and the coordinator rules. Outside the rules hash: the counts themselves are hashed.
+ */
+export const PROVISIONAL_ROWS: Readonly<Partial<Record<ExpectationKind, string>>> = {
+  cold: "provisional: 2 indexed reads and config resolution ×1 await a Linux trace and a ruling",
 };
 
 /** A component's pin: the largest allowed ratio of its p50 and p99 to the CPU probe's. */
@@ -529,11 +539,13 @@ export function windowValidity(input: {
 // Verdict parts
 // ---------------------------------------------------------------------------------------------
 
-/** Resources at the window's start and 30 s after the burst ends; null: not measured. */
+/**
+ * Resources at the window's start and 30 s after the burst ends; null: not measured. The lanes'
+ * heap after GC is report-only (#1519 ruling) and not among them.
+ */
 export interface LeakMetrics {
   kernelHeapAfterGcBytes: number | null;
   kernelHandles: number | null;
-  laneHeapAfterGcBytes: number | null;
   lanes: number | null;
   pgBackends: number | null;
 }
@@ -661,6 +673,11 @@ export function clip(intervals: readonly Interval[], window: Interval): Interval
 }
 
 /**
+ * Kernel lock waits and the lanes' heap after GC are report-only, never verdict inputs (#1519
+ * ruling). That does not relax the verdict: a tail whose time sits in an unmeasured lock wait is
+ * not attributed to a known stage, so its stage coverage falls below 90% and it is unattributed,
+ * which still misses the row.
+ *
  * Attributes one tail sample. Its own time is the union of the sources within the call, taken in
  * the fixed order: each source counts only time no earlier source covered (a positionless
  * duration counts against the time still uncovered). Own time at least 50% of the excess is our

@@ -8,6 +8,7 @@ import {
   type CallbackPressure,
   closeKernelApp,
   createLogger,
+  EffectiveConfigs,
   ExtensionAdminOps,
   ExtensionHost,
   ExtensionInstalls,
@@ -44,6 +45,8 @@ import {
   type LaneStartSample,
   ProviderRegistry,
   startKernelApp,
+  timeStage,
+  traceKernelQueries,
   withOrgScope,
 } from "@capybara-hq/kernel";
 import type { Channel, ToolCallContext, ToolResult } from "@capybara-hq/plugin-sdk";
@@ -60,6 +63,7 @@ import { installHostMetrics } from "./host-metrics.js";
 import { FIXTURE_NAMES, loadFixtureSeam, modelLoadMembers, WORKLOADS } from "./infra.js";
 import { framesUntil, RpcFrameAggregator } from "./kernel-io-trace.js";
 import { recordKernelPauses } from "./kernel-pauses.js";
+import { laneThrottle } from "./lane-throttle.js";
 import type { Phase } from "./process-metrics.js";
 import {
   type Argument,
@@ -117,6 +121,7 @@ export async function startReplica(config: Extract<WorkerStart, { role: "replica
   const host = app.get(ExtensionHost);
   const registry = app.get(ExtensionRegistry);
   const providers = app.get(ProviderRegistry);
+  const configs = app.get(EffectiveConfigs);
   let gateway: ReturnType<typeof openChannel> | undefined;
   function provider() {
     return registry
@@ -159,9 +164,28 @@ export async function startReplica(config: Extract<WorkerStart, { role: "replica
   const pgAcquires: IsolatedPgAcquireDiagnostic[] = [];
   const servingChannel = channel(ISOLATED_SERVING_DIAGNOSTICS);
   const pgChannel = channel(ISOLATED_PG_ACQUIRE_DIAGNOSTICS);
+  // #1519: a traced call's lane throttling, read when it is sent to its lane and after it ended
+  const throttle =
+    config.kind === "isolated" && config.diagnostics && config.engineSocket
+      ? laneThrottle(config.engineSocket)
+      : undefined;
+  const throttleAtSend = new Map<string, { laneId: string; at: Promise<number | null> }>();
   const observeServing = (event: unknown) => {
     const sample = event as IsolatedServingDiagnostic;
     if (serving.has(sample.callId)) serving.set(sample.callId, sample);
+    if (throttle && serving.has(sample.callId))
+      throttleAtSend.set(sample.callId, {
+        laneId: sample.laneId,
+        at: throttle.read(sample.laneId, true),
+      });
+  };
+  /** The call's lane's throttled time over the call: null when either read is missing. */
+  const laneThrottledMs = async (callId: string): Promise<number | null> => {
+    const sent = throttleAtSend.get(callId);
+    throttleAtSend.delete(callId);
+    if (!throttle || !sent) return null;
+    const [before, after] = await Promise.all([sent.at, throttle.read(sent.laneId)]);
+    return before === null || after === null ? null : Math.max(0, after - before);
   };
   const observePg = (event: unknown) => pgAcquires.push(event as IsolatedPgAcquireDiagnostic);
   if (config.kind === "isolated") {
@@ -257,6 +281,8 @@ export async function startReplica(config: Extract<WorkerStart, { role: "replica
   const startedLanes = new Set<string>();
   const observeStart = (event: unknown) => {
     const sample = event as LaneStartSample;
+    // find the new lane's cgroup now, so its first traced call's throttling can be read
+    void throttle?.read(sample.lane);
     laneStarts.push({
       ...sample,
       frames: startFrames.get(sample.lane) ?? { sent: 0, received: 0 },
@@ -302,8 +328,9 @@ export async function startReplica(config: Extract<WorkerStart, { role: "replica
     queryChannel.subscribe(observeQuery);
     startChannel.subscribe(observeStart);
   }
-  // #1519: the replica's own GC pauses and event-loop stalls, read per traced call
-  const pauses = tracing ? recordKernelPauses() : undefined;
+  // #1519: the replica's own GC pauses and event-loop stalls, read per traced call. The 10 ms
+  // timer runs whenever calls are traced, in both arms, so both bear its cost (formal runs too).
+  const pauses = config.diagnostics === true ? recordKernelPauses() : undefined;
 
   const probes = config.diagnostics ? serviceProbes(config.config) : undefined;
   const loginOwner = (owner: string) => login({ http: kernelAppHttp(app) }, owner);
@@ -442,6 +469,17 @@ export async function startReplica(config: Extract<WorkerStart, { role: "replica
       if (config.kind === "isolated" && workload === "connector") serving.set(callId, undefined);
       if (tracing && workload === "connector") traces.set(callId, { callbacks: [] });
       try {
+        // #1519 ruling: the production path. The tool pipeline resolves the extension's effective
+        // config for the org before every plugin tool call and passes it in (both arms); a traced
+        // call times it as its config resolution stage, with its kernel PostgreSQL round trips.
+        const traceId = tracing ? callId : undefined;
+        const effective = await traceKernelQueries(traceId, () =>
+          timeStage(traceId, "config-resolution", () =>
+            withOrgScope(orgId, () => configs.get(orgId, WORKLOADS[workload].plugin)),
+          ),
+        );
+        if (!effective.ok) throw new Error("The fixture's effective config is not valid");
+        meta.config = effective.config;
         const result = await withOrgScope(orgId, () => run(input, meta));
         const measured = timing();
         const content = (result as ToolResult | undefined)?.content?.[0];
@@ -464,6 +502,7 @@ export async function startReplica(config: Extract<WorkerStart, { role: "replica
         const measured = timing();
         if (trace && pauses)
           trace.kernelPauses = pauses.between(measured.acceptedAt, measured.completedAt);
+        if (trace && throttle) trace.laneThrottledMs = await laneThrottledMs(callId);
         return {
           ok: false,
           error: remoteError(error),
@@ -473,6 +512,7 @@ export async function startReplica(config: Extract<WorkerStart, { role: "replica
       } finally {
         serving.delete(callId);
         traces.delete(callId);
+        throttleAtSend.delete(callId);
       }
     },
     fence({ orgId }: Argument<"fence">) {

@@ -163,6 +163,7 @@ export async function startArm(opts: {
         ...(isolation && { modelSha512: isolation.modelSha512 }),
         ...(infra.spans && { spans: true as const }),
         ...(infra.diagnostics && { diagnostics: infra.diagnostics }),
+        ...(isolation && infra.diagnostics && { engineSocket: isolation.engineSocket }),
         ...(kind === "isolated" &&
           index === 0 &&
           opts.stallDirectory && { stallDirectory: opts.stallDirectory }),
