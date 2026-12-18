@@ -342,6 +342,7 @@ function ConfirmForm({
             d.id === choice.id &&
             d.machineId === choice.machineId &&
             d.selection === choice.selection &&
+            d.attach === choice.attach &&
             d.name === choice.name,
         );
   const stale = choice !== NEW && !selected;
@@ -515,7 +516,10 @@ function ConfirmForm({
                     }}
                     options={[
                       ...(canCreate ? [{ value: NEW, label: t("newDevice") }] : []),
-                      ...devices.map((d) => ({ value: d.id, label: d.name })),
+                      ...devices.map((d) => ({
+                        value: d.id,
+                        label: d.attach ? t("attachOption", { name: d.name }) : d.name,
+                      })),
                     ]}
                   />
                 </Field>
@@ -527,6 +531,7 @@ function ConfirmForm({
               {t("reviewAgain")}
             </Text>
           )}
+          {selected?.attach && <Text variant="prose">{t("attachHint")}</Text>}
           {selected?.machineId && (
             <>
               <DeviceIdentity

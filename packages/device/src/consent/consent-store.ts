@@ -100,6 +100,13 @@ export class ConsentStore {
   pendingReductions(): boolean {
     return this.load()?.receipts.some((r) => !r.complete) ?? false;
   }
+  /**
+   * {@link pendingReductions} of a logged-out connection: the file is read whatever login it was
+   * bound to (its credential is gone).
+   */
+  pendingReductionsOfAnyLogin(): boolean {
+    return this.load(true)?.receipts.some((r) => !r.complete) ?? false;
+  }
   /** A raise cannot make work from before a withdrawal current again. */
   binding(key: Switch) {
     const record = this.load();
@@ -162,7 +169,7 @@ export class ConsentStore {
     );
     return consent;
   }
-  private load(): RecordOnDisk | undefined {
+  private load(anyLogin = false): RecordOnDisk | undefined {
     let st: ReturnType<typeof lstatSync>;
     try {
       st = lstatSync(this.file);
@@ -184,7 +191,7 @@ export class ConsentStore {
     }
 
     const record = raw as RecordOnDisk;
-    if (record.enrollment !== undefined) {
+    if (record.enrollment !== undefined && !anyLogin) {
       const credential = this.credential ?? readCredential(this.dir)?.credential;
       if (!credential || record.enrollment !== digest(credential))
         throw new ConsentFileError(this.file, "different enrollment");

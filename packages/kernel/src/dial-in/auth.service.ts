@@ -109,6 +109,8 @@ export interface DialInProviderChoice {
     machineId?: string;
     /** The opaque reference to that exact snapshot, required at confirm. */
     selection?: string;
+    /** An existing local device without an active machine: confirm attaches the login directly. */
+    attach?: true;
   }[];
   canCreate?: false;
 }
@@ -422,26 +424,48 @@ export class DialInAuthService {
         .orderBy("id")
         .execute(),
     ]);
-    // An existing local device is offered only to a deferred code, with its active machine A and
-    // a reference to this exact snapshot; one without an active machine has nothing to replace.
-    const rows: ((typeof found)[number] & { machineId?: string; selection?: string })[] = [];
-    const actives = local
-      ? await this.db
-          .selectFrom("device_machines")
-          .select(["id", "device_id"])
-          .where("org_id", "=", input.orgId)
-          .where("account_id", "=", principal.account.id)
-          .where("device_id", "in", found.length ? found.map((r) => r.id) : [""])
-          .where("revoked_at", "is", null)
-          .execute()
-      : [];
+    // An existing local device with an active machine A is offered only to a deferred code, with
+    // A and a reference to this exact snapshot: the original computer finishes the replacement.
+    // One without an active machine has nothing to replace: any code may attach to it directly,
+    // unless a replacement decision for it is still pending.
+    const rows: ((typeof found)[number] & {
+      machineId?: string;
+      selection?: string;
+      attach?: true;
+    })[] = [];
+    const ids = found.length ? found.map((r) => r.id) : [""];
+    const [actives, pendingDecisions] = local
+      ? await Promise.all([
+          this.db
+            .selectFrom("device_machines")
+            .select(["id", "device_id", "account_id"])
+            .where("org_id", "=", input.orgId)
+            .where("device_id", "in", ids)
+            .where("revoked_at", "is", null)
+            .execute(),
+          this.db
+            .selectFrom("device_relogin")
+            .select("device_id")
+            .where("org_id", "=", input.orgId)
+            .where("device_id", "in", ids)
+            .where("outcome", "=", "pending")
+            .where("expires_at", ">", sql<Date>`clock_timestamp()`)
+            .execute(),
+        ])
+      : [[], []];
     for (const row of found) {
       if (!local) {
         rows.push(row);
         continue;
       }
       const active = actives.find((m) => m.device_id === row.id);
-      if (!info.deferred || !active) continue;
+      if (!active) {
+        if (!pendingDecisions.some((d) => d.device_id === row.id))
+          rows.push({ ...row, attach: true });
+        continue;
+      }
+      // A plain code (an older program) cannot stage and finish a replacement.
+      if (!info.deferred || active.account_id !== principal.account.id) continue;
       const review: Review = {
         codeHash: hash,
         accountId: principal.account.id,
@@ -465,6 +489,7 @@ export class DialInAuthService {
               name: r.name ?? "",
               ...(r.machineId !== undefined && { machineId: r.machineId }),
               ...(r.selection !== undefined && { selection: r.selection }),
+              ...(r.attach && { attach: true as const }),
             })),
           ...(!canCreate && { canCreate: false as const }),
         }))
@@ -481,7 +506,9 @@ export class DialInAuthService {
    * audits `device.machine_connected` with the provider (retried once when a concurrent
    * confirmation took the new name); after the commit the credential is parked for the poll
    * ({@link park}). The code is claimed first, so two confirmations of one code cannot both issue
-   * a machine; a confirmation that fails before the commit leaves it pending.
+   * a machine; a confirmation that fails before the commit leaves it pending. An existing local
+   * device with an active machine is only proposed for replacement (a reviewed `selection` of a
+   * deferred code); one without an active machine is attached to directly ({@link attachIn}).
    */
   async confirm(
     principal: UserPrincipal,
@@ -498,11 +525,13 @@ export class DialInAuthService {
     if (principal.via !== "session")
       throw new ApiError("auth.session_required", "Sign in to connect a machine");
     const { info, hash } = await this.lookup(input.userCode, "pending");
-    // An existing local device is never replaced here: only a reviewed, deferred proposal.
-    const deferred =
+    // An existing local device is never replaced here: only a reviewed, deferred proposal. One
+    // without an active machine (no reviewed selection) is attached to directly ({@link attachIn}).
+    const existingLocal =
       input.deviceId !== undefined &&
       (await this.dialIn.onInOrg(input.orgId)).find((p) => p.plugin === input.provider)
         ?.protocol === DEVICE_DIAL_IN_PROTOCOL;
+    const deferred = existingLocal && input.selection !== undefined;
     let review: Review | undefined;
     if (deferred) {
       review = await this.claimReview(input.selection, info, {
@@ -542,15 +571,16 @@ export class DialInAuthService {
     }
     let issued: Issued;
     try {
-      issued = await this.confirmIn(principal.account.id, principal.sessionId, input, info).catch(
-        (e: unknown) => {
-          // a concurrent confirmation took the same new name between our read and our insert
-          if (input.name !== undefined && e instanceof ApiError && e.code === "device.name_taken") {
-            return this.confirmIn(principal.account.id, principal.sessionId, input, info);
-          }
-          throw e;
-        },
-      );
+      issued = await (existingLocal
+        ? this.attachIn(principal.account.id, principal.sessionId, input, info)
+        : this.confirmIn(principal.account.id, principal.sessionId, input, info)
+      ).catch((e: unknown) => {
+        // a concurrent confirmation took the same new name between our read and our insert
+        if (input.name !== undefined && e instanceof ApiError && e.code === "device.name_taken") {
+          return this.confirmIn(principal.account.id, principal.sessionId, input, info);
+        }
+        throw e;
+      });
     } catch (e) {
       await this.transition(hash, "claimed", "pending").catch(() => undefined);
       throw e;
@@ -807,6 +837,97 @@ export class DialInAuthService {
       if (!env) throw deviceNotFound();
       deviceId = env.id;
     }
+    return this.issueInto(accountId, orgId, provider, deviceId, machine);
+  }
+
+  /**
+   * Attaches a login to the person's own existing local device that has no active machine
+   * (logged out, or its machine signed out): nothing to replace, so the machine is issued
+   * straight into it, keeping its id, name, settings and conversation bindings. Under the same
+   * locks as a proposal (org, membership, account, session, then the device) the device must be
+   * live and theirs, with no active machine and no pending replacement decision (an elapsed one
+   * is cancelled first). A device whose machine is active still goes through {@link proposeIn}.
+   */
+  @Transactional()
+  private async attachIn(
+    accountId: string,
+    sessionId: string,
+    input: { orgId: string; provider: string; deviceId?: string | undefined },
+    info: CodeInfo,
+  ): Promise<Issued> {
+    const { orgId, provider } = input;
+    const deviceId = input.deviceId as string;
+    const org = await this.db
+      .selectFrom("orgs")
+      .select("deleted_at")
+      .where("id", "=", orgId)
+      .forShare()
+      .executeTakeFirst();
+    const member = await this.db
+      .selectFrom("memberships")
+      .select("role")
+      .where("org_id", "=", orgId)
+      .where("account_id", "=", accountId)
+      .forShare()
+      .executeTakeFirst();
+    await this.assertSession(accountId, sessionId);
+    if (!org || org.deleted_at || !member || !can(member.role, "agents.use"))
+      throw new ApiError("auth.session_revoked", "Session has been revoked");
+    const served = (await this.dialIn.onInOrg(orgId)).find((p) => p.plugin === provider);
+    if (served === undefined || served.protocol !== info.machine.protocol) {
+      throw dialInProviderUnavailable(provider);
+    }
+    const device = await lockDevice(this.db.db, orgId, deviceId);
+    if (
+      !device ||
+      device.deleted_at ||
+      device.owner_kind !== "personal" ||
+      device.owner_account_id !== accountId ||
+      device.provider !== provider
+    )
+      throw deviceNotFound();
+    await cancelElapsed(this.db.db, orgId, deviceId);
+    const pending = await this.db
+      .selectFrom("device_relogin")
+      .select("expires_at")
+      .where("org_id", "=", orgId)
+      .where("device_id", "=", deviceId)
+      .where("outcome", "=", "pending")
+      .orderBy("expires_at", "desc")
+      .executeTakeFirst();
+    if (pending) {
+      // After a logout the original computer cannot finish it: it only expires.
+      const until = pending.expires_at ? ` at ${new Date(pending.expires_at).toISOString()}` : "";
+      throw new ApiError(
+        "device_sign_in.code_invalid",
+        `This device has a pending replacement approval. It expires on its own${until}; ` +
+          "then reload this page and choose the device again",
+      );
+    }
+    const active = await this.db
+      .selectFrom("device_machines")
+      .select("id")
+      .where("org_id", "=", orgId)
+      .where("device_id", "=", deviceId)
+      .where("revoked_at", "is", null)
+      .executeTakeFirst();
+    // An active machine is replaced only by a reviewed proposal finished on its computer.
+    if (active)
+      throw new ApiError(
+        "device_sign_in.code_invalid",
+        "This device review is unknown or stale; reload the page and review the device again",
+      );
+    return this.issueInto(accountId, orgId, provider, deviceId, info.machine);
+  }
+
+  /** Issues the machine into the device and audits `device.machine_connected`. */
+  private async issueInto(
+    accountId: string,
+    orgId: string,
+    provider: string,
+    deviceId: string,
+    machine: DeviceMachineInfo,
+  ): Promise<Issued> {
     const { machineId, credential } = await this.machines.issue({
       orgId,
       deviceId,
