@@ -8,13 +8,30 @@ import {
 } from "../../src/net/fetch-trace.js";
 import { PinnedClientPool } from "../../src/net/pinned-client-pool.js";
 import type { LookupFn, NetPolicy } from "../../src/net/public-address.js";
+import { safeFetch } from "../../src/net/safe-fetch.js";
 
 // #1519: the stages of a traced brokered fetch through the pinned client pool, on a real socket.
 
 let server: Server;
 let port: number;
 beforeAll(async () => {
-  server = createServer((_req, res) => res.end("ok"));
+  let flaky = 0;
+  server = createServer((req, res) => {
+    if (req.url === "/echo") {
+      // a streamed answer: the request body back, in chunks
+      res.writeHead(200, { "content-type": "text/plain" });
+      req.on("data", (chunk: Buffer) => res.write(chunk));
+      req.on("end", () => res.end());
+      return;
+    }
+    // the first request of every pair is a transient failure
+    if (req.url === "/flaky" && flaky++ % 2 === 0) {
+      res.statusCode = 503;
+      res.end();
+      return;
+    }
+    res.end("ok");
+  });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   port = (server.address() as AddressInfo).port;
 });
@@ -124,5 +141,59 @@ describe("traced brokered fetch", () => {
         ok: false,
       }),
     ]);
+  });
+
+  it("keeps a streamed request and response body intact while traced", async () => {
+    const events: IsolatedNetFetchDiagnostic[] = [];
+    const sink = (event: unknown) => events.push(event as IsolatedNetFetchDiagnostic);
+    isolationNetFetchDiagnostics.subscribe(sink);
+    cleanups.push(() => isolationNetFetchDiagnostics.unsubscribe(sink));
+    const parts = ["first ", "second ", "third"];
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        const part = parts.shift();
+        if (part === undefined) controller.close();
+        else controller.enqueue(new TextEncoder().encode(part));
+      },
+    });
+    const text = await tracedNetFetch("call-4", () =>
+      safeFetch(
+        `http://localhost:${port}/echo`,
+        {
+          method: "POST",
+          body,
+          duplex: "half",
+          signal: AbortSignal.timeout(5_000),
+        } as RequestInit & {
+          signal: AbortSignal;
+        },
+        policy,
+        { lookup },
+      ).then((response) => response.text()),
+    );
+    expect(text).toBe("first second third");
+    expect(events).toEqual([expect.objectContaining({ callId: "call-4", connects: 1, ok: true })]);
+    expect(events[0]?.headersAt).toEqual(expect.any(Number));
+  });
+
+  it("keeps the first attempt's marks and sums the counts over retries", async () => {
+    const events: IsolatedNetFetchDiagnostic[] = [];
+    const sink = (event: unknown) => events.push(event as IsolatedNetFetchDiagnostic);
+    isolationNetFetchDiagnostics.subscribe(sink);
+    cleanups.push(() => isolationNetFetchDiagnostics.unsubscribe(sink));
+    const response = await tracedNetFetch("call-5", () =>
+      safeFetch(`http://localhost:${port}/flaky`, { signal: AbortSignal.timeout(5_000) }, policy, {
+        lookup,
+        retry: { attempts: 2, backoffMs: 1 },
+      }),
+    );
+    expect(response.status).toBe(200);
+    await response.text();
+    const [event] = events as [IsolatedNetFetchDiagnostic];
+    expect(events).toHaveLength(1);
+    // both attempts resolved the host; the marks stay ordered (the first attempt's)
+    expect(event).toMatchObject({ callId: "call-5", lookups: 2, ok: true });
+    const marks = [event.startedAt, event.checkStartedAt, event.checkedAt, event.requestStartedAt];
+    expect([...(marks as number[])].sort((a, b) => a - b)).toEqual(marks);
   });
 });

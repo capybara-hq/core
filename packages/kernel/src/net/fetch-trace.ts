@@ -17,7 +17,8 @@ export const ISOLATED_NET_FETCH_DIAGNOSTICS = "capybara.isolation.netFetch";
  * - `requestStartedAt` to `headersAt`: the upstream's response headers.
  * `connects` counts the sockets opened in this fetch's async context (`connectMs` their TCP and
  * TLS time, summed); `reused` counts requests written on a socket this fetch did not open. A null
- * mark was never reached (a refusal or failure before it). Diagnostics only.
+ * mark was never reached (a refusal or failure before it). With `retry` the marks are the first
+ * attempt's and the counts sum every attempt. Diagnostics only.
  */
 export interface IsolatedNetFetchDiagnostic {
   callId: string;

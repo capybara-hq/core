@@ -89,7 +89,9 @@ export function pinnedAgent(
 ): Agent {
   const options = { lookup: pinnedLookup(ips), ...(tls.ca !== undefined && { ca: tls.ca }) };
   const signal = tls.signal;
-  if (!signal && tls.port === undefined) {
+  // A traced brokered fetch (#1519 diagnostics) takes the equivalent connector below, which counts
+  // the sockets it opens; otherwise a new socket would read as a reused one.
+  if (!signal && tls.port === undefined && netFetchTrace() === undefined) {
     return new Agent({
       ...(tls.allowH2 && { allowH2: true, connections: tls.connections ?? 1 }),
       connect: options as never,
@@ -577,7 +579,8 @@ async function safeFetchOnce(
   if (trace) trace.checkStartedAt ??= netTraceClock();
   const egress = checkEgressNow(url, policy, opts, init.signal);
   const { target, host, route, mapped } = egress instanceof Promise ? await egress : egress;
-  if (trace) trace.checkedAt = netTraceClock();
+  // the marks are the first attempt's (a retry reruns this function); counts sum every attempt
+  if (trace) trace.checkedAt ??= netTraceClock();
   const { ips } = route;
   const proxied = route.proxyUrl !== undefined;
   const testPort = route.port;

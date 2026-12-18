@@ -31,6 +31,12 @@ import { IsolationObserver } from "../../src/extensions/isolated/metrics.js";
 import { IsolatedRpcError, RpcByteChunk } from "../../src/extensions/isolated/rpc.js";
 import { currentScope } from "../../src/infra/database/org-scope.js";
 import { createLogger } from "../../src/log.js";
+import {
+  type IsolatedNetFetchDiagnostic,
+  isolationNetFetchDiagnostics,
+  type NetFetchTrace,
+  netFetchTrace,
+} from "../../src/net/fetch-trace.js";
 import { NetDeniedError } from "../../src/net/public-address.js";
 import { MemoryObjectStore } from "../storage/memory-store.js";
 
@@ -1518,4 +1524,39 @@ it("binds a reviewed platform exchange to one POST and one exact tenant query", 
   } finally {
     call.close();
   }
+});
+
+describe("net.fetch spans (#1519 diagnostics)", () => {
+  const fetchFrom = (scope: Invocation) =>
+    broker(
+      "broker.net.fetch",
+      ["https://vendor.example/page", { method: "GET", headers: [] }],
+      scope,
+      current.signal,
+    );
+
+  it("leaves an untraced fetch alone and traces one with a diagnostic call id", async () => {
+    network.mockResolvedValue(true);
+    const seen: (NetFetchTrace | undefined)[] = [];
+    fetcher.mockImplementation(async () => {
+      seen.push(netFetchTrace());
+      return new Response(null);
+    });
+    // no subscriber: nothing is traced, even with a call id
+    await fetchFrom({ ...org, diagnosticCallId: "call-1" } as Invocation);
+    const events: IsolatedNetFetchDiagnostic[] = [];
+    const sink = (event: unknown) => events.push(event as IsolatedNetFetchDiagnostic);
+    isolationNetFetchDiagnostics.subscribe(sink);
+    try {
+      // a subscriber, but an untraced call: the handler runs outside any trace
+      await fetchFrom(org);
+      expect(events).toEqual([]);
+      await fetchFrom({ ...org, diagnosticCallId: "call-2" } as Invocation);
+    } finally {
+      isolationNetFetchDiagnostics.unsubscribe(sink);
+    }
+    expect(seen.slice(0, 2)).toEqual([undefined, undefined]);
+    expect(seen[2]).toMatchObject({ callId: "call-2" });
+    expect(events).toEqual([expect.objectContaining({ callId: "call-2", ok: true })]);
+  });
 });
