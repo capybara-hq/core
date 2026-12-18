@@ -622,7 +622,11 @@ describe("a new device installs only into an unused destination", () => {
     tokenAnswers = [issued("dev-a")];
     expect(await runLogin()).toBe(1);
     expect(readCredential(d)?.credential).toBe(ORIGINAL);
-    expect(err.join("\n")).toContain("Devices");
+    // the issued credential never stored is given up at once, never the original
+    expect(err.join("\n")).toContain("The new sign-in was given up");
+    expect(calls.filter((c) => c.path === "/api/v1/device/logout").map((c) => c.body)).toEqual([
+      { credential: (issued("dev-a").body as { credential: string }).credential },
+    ]);
   });
 
   it("a token without a known kind stores nothing", async () => {

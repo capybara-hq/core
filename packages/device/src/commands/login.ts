@@ -20,6 +20,7 @@ import {
   ApiError,
   authorizeLocal,
   type FetchFn,
+  giveUpAtDeployment,
   programVersion,
   type ReplacementToken,
   token,
@@ -35,7 +36,7 @@ import {
   longestSocketPath,
   socketPathProblem,
 } from "../connections.js";
-import { ConsentStore } from "../consent/consent-store.js";
+import { CONSENT_FILE, ConsentStore } from "../consent/consent-store.js";
 import {
   CONSENT_TEXT,
   type ConsentLanguage,
@@ -48,15 +49,15 @@ import { overlayUpperProblem } from "../exec/overlay-fs.js";
 import { STAGED_RUNTIME_DIR } from "../exec/runtime-source.js";
 import { SANDBOX_INSTALL_HINT } from "../exec/sandbox-messages.js";
 import { prepareDeviceDir } from "../exec/shared.js";
-import { hasStores } from "../logout-evidence.js";
+import { hasStores, inspectStores } from "../logout-evidence.js";
 import {
   acquireMutation,
   ConnectionBusy,
   type MutationHandle,
   withLogoutOwner,
 } from "../logout-ownership.js";
-import { readOperations } from "../operations.js";
-import { pidPath } from "../pid.js";
+import { type OperationRecord, readOperations } from "../operations.js";
+import { isAlive, parsePidFile, pidPath } from "../pid.js";
 import {
   type CrashAt,
   checkOriginal,
@@ -77,6 +78,7 @@ import {
   deviceWorkspace,
   GENERATION_POINTER,
   OLD_FORMAT_FILES,
+  readGeneration,
   removeOldFormatFiles,
   selectCredential,
   syncDir,
@@ -477,15 +479,25 @@ export async function login(
         const connDir = connectionDir(deps.machineDir, deviceId);
         // A new device goes only into a destination never used: never over another connection,
         // its record, its stores or a credential of any generation.
-        const used = destinationInUse(deps.machineDir, deviceId, mutation.record() !== undefined);
-        if (used !== undefined)
+        const used = destinationInUse(deps.machineDir, deviceId, {
+          deployment: baseUrl,
+          orgId: granted.orgId,
+        });
+        if (used !== undefined) {
+          // Nothing was written. The credential stays only in memory: give it up at once, so
+          // the deployment does not keep a sign-in this computer will never use.
+          const gaveUp = await giveUpAtDeployment(fetchFn, baseUrl, granted.credential);
           return fail(
             "device_id_in_use",
             `This computer already has a connection for device ${deviceId} ` +
               `(${servedLine(deps.machineDir, deviceId)}: ${used}); nothing was stored. ` +
-              issuedButUnstored(baseUrl, deviceId),
+              (gaveUp.result === "acknowledged"
+                ? `The new sign-in was given up at ${baseUrl}, so the device shows as logged out ` +
+                  "there; settle or log out this connection, then log in again."
+                : issuedButUnstored(baseUrl, deviceId)),
             1,
           );
+        }
         // lstat before any mkdir: a symlinked connections/ or connection directory is refused
         // (the listing never follows one) and nothing is created at its target
         for (const d of [connectionsDir(deps.machineDir), connDir]) {
@@ -806,27 +818,81 @@ function loggedInLines(
 }
 
 /**
- * Why the connection directory of a newly issued device is not an unused destination: a
- * credential of any generation, a generation pointer, an operation record or stores a run left.
+ * Why the connection directory of an issued device cannot take its login, or undefined. An unused
+ * destination takes it: no credential of any generation, no generation pointer, no consent, no
+ * operation record and no stores a run left. So does a connection of the same device this program
+ * logged out of completely ({@link loggedOutProblem}): the device keeps its directory, consent
+ * history and workspace. Anything else refuses, failing closed.
  */
 function destinationInUse(
   machineDir: string,
   deviceId: string,
-  hasRecord: boolean,
+  issued: { deployment: string; orgId: string },
 ): string | undefined {
   const dir = connectionDir(machineDir, deviceId);
+  const record = readOperations(machineDir, deviceId);
   try {
     lstatSync(dir);
   } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === "ENOENT")
-      return hasRecord ? "it has an operation record" : undefined;
-    return `it cannot be examined (${(e as Error).message})`;
+    if ((e as NodeJS.ErrnoException).code !== "ENOENT")
+      return `it cannot be examined (${(e as Error).message})`;
+    return record === "absent" ? undefined : loggedOutProblem(machineDir, deviceId, record, issued);
   }
-  if (hasRecord) return "it has an operation record";
+  if (record !== "absent") return loggedOutProblem(machineDir, deviceId, record, issued);
   const selected = selectCredential(dir);
   if (!("refused" in selected) || selected.refused !== "absent") return "it holds a login";
   if (existsSync(join(dir, GENERATION_POINTER))) return "it holds a login generation";
+  if (existsSync(join(dir, CONSENT_FILE))) return "it holds an earlier login and no logout record";
   if (hasStores(machineDir, deviceId)) return "it holds what an earlier run left";
+  return undefined;
+}
+
+/**
+ * Why a used connection of `deviceId` cannot take a new login, or undefined when it was logged out
+ * completely: a finished logout of this device, deployment and organization, no open re-login, no
+ * credential, no program running, nothing owed in its stores (the cold reader logout uses) and no
+ * unacknowledged consent reduction.
+ */
+function loggedOutProblem(
+  machineDir: string,
+  deviceId: string,
+  record: OperationRecord | "unreadable",
+  issued: { deployment: string; orgId: string },
+): string | undefined {
+  if (record === "unreadable") return "its operation record cannot be read";
+  if (record.relogin !== undefined) return "a re-login of it is open";
+  const logout = record.logout;
+  if (logout === undefined) return "it has an operation record and no finished logout";
+  if (logout.phase !== "done") return "a logout of it is open";
+  if (logout.pin.deviceId !== deviceId) return "its logout names another device";
+  if (logout.pin.deployment !== issued.deployment)
+    return `it was logged out of another deployment (${logout.pin.deployment})`;
+  if (logout.pin.orgId !== issued.orgId)
+    return `it was logged out of another organization (${logout.pin.orgId})`;
+  const dir = connectionDir(machineDir, deviceId);
+  if (existsSync(dir)) {
+    const generation = readGeneration(dir);
+    if (generation !== null && typeof generation === "object") return generation.refused;
+    const selected = selectCredential(dir);
+    if (!("refused" in selected) || selected.refused !== "absent") return "it holds a login";
+    try {
+      const pid = existsSync(pidPath(dir))
+        ? parsePidFile(readFileSync(pidPath(dir), "utf8"))
+        : undefined;
+      if (pid !== undefined && isAlive(pid.pid)) return `its program may run (pid ${pid.pid})`;
+    } catch (e) {
+      return `its pid file cannot be read (${(e as Error).message})`;
+    }
+    try {
+      if (new ConsentStore(dir).pendingReductionsOfAnyLogin())
+        return "a consent reduction is not acknowledged";
+    } catch (e) {
+      return `its consent cannot be read (${(e as Error).message})`;
+    }
+  }
+  const found = inspectStores(machineDir, deviceId, record);
+  const owed = [...found.outstanding.map((o) => o.item), ...found.indeterminate];
+  if (owed.length > 0) return `it still owes: ${owed.join("; ")}`;
   return undefined;
 }
 
