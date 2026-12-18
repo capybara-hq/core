@@ -480,6 +480,59 @@ describe("re-login replaces a device only through a finished decision", () => {
     },
   );
 
+  it("a cancelled answer after a recorded commit keeps both generations", async () => {
+    const d = connectOriginal();
+    expect(await runLogin({ crashAt: crashAt("after publishing") })).toBe(1);
+    const cancelled = {
+      status: 200,
+      body: {
+        outcome: "cancelled",
+        deviceId: "dev-a",
+        predecessorId: "m-A",
+        successorId: null,
+        current: true,
+      },
+    };
+    onFinish = [() => cancelled];
+    err.length = 0;
+    expect(await runLogin()).toBe(1);
+    expect(err.join("\n")).toContain("may have ended");
+    expect(generations()).toHaveLength(1);
+    expect(record().relogin).toMatchObject({ phase: "publishing", successorId: "m-B" });
+    expect(readCredential(d)?.credential).toBe(ORIGINAL);
+  });
+
+  it("an empty successor is no decision: the record stays readable and open", async () => {
+    const d = connectOriginal();
+    const empty = {
+      status: 200,
+      body: {
+        outcome: "committed",
+        deviceId: "dev-a",
+        predecessorId: "m-A",
+        successorId: "",
+        current: true,
+      },
+    };
+    onFinish = [() => empty, () => empty];
+    expect(await runLogin()).toBe(1);
+    expect(record().relogin).toMatchObject({ phase: "sent" });
+    expect(readCredential(d)?.credential).toBe(ORIGINAL);
+  });
+
+  it("a rate limit leaves the outcome unknown, not unverifiable", async () => {
+    connectOriginal();
+    const limited = {
+      status: 429,
+      body: { error: { code: "rate_limited", message: "Too many requests" } },
+    };
+    onFinish = [() => limited, () => limited];
+    expect(await runLogin()).toBe(1);
+    expect(err.join("\n")).toContain("not known yet");
+    expect(err.join("\n")).not.toContain("may have ended");
+    expect(record().relogin).toMatchObject({ phase: "sent" });
+  });
+
   it("a pending attempt on one device leaves a sibling usable", async () => {
     connectOriginal();
     onFinish = [() => "drop", () => "unreachable"];

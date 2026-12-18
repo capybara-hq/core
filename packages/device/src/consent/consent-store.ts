@@ -11,6 +11,9 @@ import { digest } from "../exec/operation-types.js";
 import { currentPairDir, readCredential, withStateLock, writePrivate } from "../state.js";
 import { isSafeText } from "./texts.js";
 export const CONSENT_FILE = "ceiling.json";
+/** The consent file of the connection's current login generation ({@link currentPairDir}). */
+export const consentFilePath = (stateDir: string): string =>
+  join(currentPairDir(stateDir), CONSENT_FILE);
 export const CONSENT_POLL_MS = 2000;
 export const newConsentEpoch = () => randomBytes(16).toString("base64url");
 export class ConsentFileError extends Error {
@@ -65,8 +68,7 @@ export class ConsentStore {
     private readonly dir: string,
     private readonly credential?: string,
   ) {
-    // the current login generation's consent ({@link currentPairDir})
-    this.file = join(currentPairDir(dir), CONSENT_FILE);
+    this.file = consentFilePath(dir);
   }
   exists() {
     try {

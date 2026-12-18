@@ -263,7 +263,14 @@ async function resolveOnce(
       candidate,
     });
   } catch (e) {
-    if (e instanceof ApiError && e.status !== 0 && e.status < 500 && e.code !== "invalid_decision")
+    // only the deployment's own refusal of the attempt is an answer; a rate limit, an error or
+    // an unreadable reply leaves the outcome unknown
+    if (
+      e instanceof ApiError &&
+      e.status >= 400 &&
+      e.status < 500 &&
+      e.code === "device_sign_in.code_invalid"
+    )
       throw unverifiable(rec.deviceId, "the deployment no longer knows this attempt");
     throw new ReloginBlocked(
       `The outcome of the replacement of device ${rec.deviceId} is not known yet ` +
@@ -336,6 +343,9 @@ export function recoverLogin(
     clearRelogin(owner, rec.attempt);
     return "replaced";
   }
+  // a decision never changes: cancelled after a recorded commit contradicts it
+  if (rec.phase === "publishing" || rec.successorId !== undefined)
+    throw unverifiable(deviceId, "the deployment answered cancelled after it committed");
   // cancelled, with A still current: the original must be exactly what was pinned
   const now = selectPinned(dir);
   if (

@@ -4,6 +4,7 @@ import { mkdir, realpath } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ExecRequest, ExecResult, OperationRules } from "@capybara-hq/plugin-sdk";
+import { consentFilePath } from "../consent/consent-store.js";
 import type { FixedRules } from "../rules/fixed.js";
 import { effectiveWriteRoots } from "../rules/write-roots.js";
 import { attachExecTimings, phaseClock } from "./exec-timing.js";
@@ -436,6 +437,15 @@ process.on('message',async message=>{try{
   if(owned.get(message.pid)!==message.token)throw Error('Owned launch identity mismatch');owned.delete(message.pid);send({event:'released'});
  }else if(message.type==='stop')await stop();
 }catch(error){send({event:'error',message:String(error)});await stop();}});`;
+
+/**
+ * What the worker rechecks right before an outside-sandbox command executes: the binding of the
+ * consent it was admitted under, and the consent file of the connection's current login
+ * generation that must still carry it.
+ */
+export function outsideWithdrawal(stateDir: string, binding: string) {
+  return { binding, file: consentFilePath(stateDir) };
+}
 
 const isDirectory = (path: string) => {
   try {
@@ -1146,10 +1156,7 @@ export async function startMacOperationWorker(
       worker.send({
         type: "prepare",
         ...(request.outsideBinding && {
-          withdrawal: {
-            binding: request.outsideBinding,
-            file: join(request.stateDir, "ceiling.json"),
-          },
+          withdrawal: outsideWithdrawal(request.stateDir, request.outsideBinding),
         }),
         linuxReceiptPrefix: request.linuxReceiptPrefix,
         script,

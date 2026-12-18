@@ -165,8 +165,10 @@ export async function finishReplacement(
     r === null ||
     (r.outcome !== "committed" && r.outcome !== "cancelled") ||
     typeof r.deviceId !== "string" ||
+    r.deviceId === "" ||
     typeof r.predecessorId !== "string" ||
-    (r.successorId !== null && typeof r.successorId !== "string") ||
+    r.predecessorId === "" ||
+    (r.successorId !== null && (typeof r.successorId !== "string" || r.successorId === "")) ||
     typeof r.current !== "boolean"
   )
     throw new ApiError("invalid_decision", "The deployment answered finish with no decision", 200);

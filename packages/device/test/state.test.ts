@@ -18,6 +18,7 @@ import { join } from "node:path";
 import { DEVICE_DEFAULT_STATE_PATH } from "@capybara-hq/plugin-sdk";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ConsentStore } from "../src/consent/consent-store.js";
+import { outsideWithdrawal } from "../src/exec/operation-worker.js";
 import { operationsPath, readOperations, updateOperations } from "../src/operations.js";
 import {
   type Credential,
@@ -207,6 +208,21 @@ describe("login generations", () => {
     expect(samePin(before, pinCredential(dir) as CredentialPin)).toBe(false);
     // the original pair is kept byte for byte
     expect(JSON.parse(readFileSync(join(dir, "credential.json"), "utf8"))).toEqual(cred);
+  });
+
+  it("an outside-sandbox command rechecks the published generation's consent", () => {
+    writeCredential(dir, cred);
+    new ConsentStore(dir).initialize(true, false, cred.credential);
+    stage("g1", next);
+    new ConsentStore(generationPath(dir, "g1")).set("outsideSandbox", true);
+    publishGeneration(dir, "g1");
+    const store = new ConsentStore(dir);
+    const binding = store.binding("outsideSandbox") as string;
+    const check = outsideWithdrawal(dir, binding);
+    expect(check.file).toBe(join(generationPath(dir, "g1"), "ceiling.json"));
+    // what the worker reads at execute matches the binding it was admitted under
+    const { consent, withdrawals } = JSON.parse(readFileSync(check.file, "utf8"));
+    expect(`${consent.epoch}.${withdrawals.outsideSandbox}`).toBe(binding);
   });
 
   it("a removed or damaged current generation never selects a retained predecessor", () => {

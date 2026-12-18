@@ -1,4 +1,11 @@
+import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { createServer, request, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import { join, resolve } from "node:path";
+import { createInterface } from "node:readline";
+import { fileURLToPath } from "node:url";
 import { DEVICE_DIAL_IN_PROTOCOL } from "@capybara-hq/plugin-sdk/device-protocol";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { Redis } from "ioredis";
@@ -27,6 +34,7 @@ import {
   enableExtensions,
   gate,
   PW,
+  type Req,
   runConfig,
   session,
   startKernel,
@@ -44,6 +52,20 @@ const machine = {
 };
 const secret = () => `cap_dev_${randomBytes(32).toString("base64url")}`;
 const codeInvalid = { code: "device_sign_in.code_invalid" };
+const root = resolve(fileURLToPath(new URL("../../../..", import.meta.url)));
+const runner = join(root, "packages/device/test/helpers/run-cli.ts");
+const tsx = join(root, "node_modules/.bin/tsx");
+
+let home: string;
+/** The deployment as the CLI sees it: one URL in front of either replica. */
+let proxy: Server;
+let deployment: string;
+let backend: () => TestKernel;
+/** Finish requests the proxy forwarded, and how many replies it drops next. */
+const finishes: Array<{ mode: string }> = [];
+let dropFinishReplies = 0;
+const paths: string[] = [];
+
 let pg: TestContainer;
 let redis: TestContainer;
 let raw: ReturnType<typeof createDb>;
@@ -56,8 +78,52 @@ let otherOrgId: string;
 let main: Owner;
 
 type Owner = { accountId: string; sessionId: string };
+/** The web session the CLI test confirms its codes with. */
+let owner: Req;
 
 beforeAll(async () => {
+  backend = () => a;
+  proxy = createServer((req, res) => {
+    let body = "";
+    req.on("data", (c) => {
+      body += c;
+    });
+    req.on("end", () => {
+      paths.push(req.url ?? "");
+      const finish = req.url === "/api/v1/device/finish";
+      if (finish) finishes.push({ mode: JSON.parse(body).mode });
+      const up = request(
+        {
+          host: "127.0.0.1",
+          port: backend().port,
+          path: req.url,
+          method: req.method,
+          headers: req.headers,
+        },
+        (r) => {
+          let reply = "";
+          r.on("data", (c) => {
+            reply += c;
+          });
+          r.on("end", () => {
+            // delivered to the kernel, its answer lost on the way back
+            if (finish && dropFinishReplies > 0) {
+              dropFinishReplies--;
+              res.socket?.destroy();
+              return;
+            }
+            res.writeHead(r.statusCode ?? 502, r.headers);
+            res.end(reply);
+          });
+        },
+      );
+      up.on("error", () => res.socket?.destroy());
+      up.end(body);
+    });
+  });
+  await new Promise<void>((r) => proxy.listen(0, "127.0.0.1", r));
+  deployment = `http://127.0.0.1:${(proxy.address() as AddressInfo).port}`;
+  home = mkdtempSync(join("/tmp", "drc-"));
   [pg, redis] = await Promise.all([startTestPostgres(), startTestRedis()]);
   raw = createDb(pg.url, 4);
   db = kernelDb(raw);
@@ -68,10 +134,14 @@ beforeAll(async () => {
     },
   ]);
   const boot = () =>
-    startKernel(runConfig({ pg: pg.url, redis: redis.url }, { roles: ["api"] }), {
-      bootstrap: { dir: bootstrap.dir },
-      bootstrapManifest: bootstrap.manifest,
-    });
+    startKernel(
+      runConfig(
+        { pg: pg.url, redis: redis.url },
+        // the URL the device CLI is given: a proxy in front of either replica
+        { roles: ["api"], http: { publicUrl: deployment } },
+      ),
+      { bootstrap: { dir: bootstrap.dir }, bootstrapManifest: bootstrap.manifest },
+    );
   a = await boot();
   b = await boot();
   const accountId = (
@@ -86,6 +156,8 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+  await new Promise((r) => proxy?.close(r));
+  if (home) rmSync(home, { recursive: true, force: true });
   await b?.close();
   await a?.close();
   await raw?.destroy();
@@ -965,4 +1037,180 @@ it("reports a decision naming a device of another org as a shared device referen
     raw,
   );
   expect(await blocker()).toBe("shared-device-reference");
+});
+
+/** One CLI run in the isolated HOME: its exit code and JSON events. */
+async function cli(
+  args: string[],
+  onVerification?: (userCode: string) => Promise<void>,
+): Promise<{ code: number; events: Array<Record<string, unknown>>; stderr: string }> {
+  const child: ChildProcessWithoutNullStreams = spawn(
+    tsx,
+    [
+      "--tsconfig",
+      join(root, "tsconfig.base.json"),
+      "--conditions=@capybara-hq/source",
+      runner,
+      ...args,
+    ],
+    {
+      cwd: home,
+      env: { PATH: process.env.PATH ?? "", HOME: home, LANG: "en_US.UTF-8" },
+    },
+  );
+  const events: Array<Record<string, unknown>> = [];
+  let stderr = "";
+  child.stderr.on("data", (c) => {
+    stderr += c;
+  });
+  const lines = createInterface({ input: child.stdout });
+  const handled: Promise<void>[] = [];
+  lines.on("line", (line) => {
+    let event: Record<string, unknown>;
+    try {
+      event = JSON.parse(line);
+    } catch {
+      return;
+    }
+    events.push(event);
+    if (event.event === "verification" && onVerification)
+      handled.push(
+        onVerification(String(event.userCode)).catch((error: unknown) => {
+          // a failed approval would leave the program polling until its code expires
+          child.kill();
+          throw error;
+        }),
+      );
+    // the two consent questions: host services yes, outside the sandbox no
+    if (event.event === "question")
+      child.stdin.write(
+        `${JSON.stringify({ answer: event.id === "host-services" ? "yes" : "no" })}\n`,
+      );
+  });
+  const code = await new Promise<number>((r) => child.on("close", (c) => r(c ?? 1)));
+  await Promise.all(handled);
+  return { code, events, stderr };
+}
+
+const login = (approve: (userCode: string) => Promise<void>) =>
+  cli(["login", "--url", deployment, "--json", "--no-browser"], approve);
+
+async function choices(userCode: string) {
+  const res = await owner({
+    method: "GET",
+    url: `/api/v1/device/providers?orgId=${orgId}&userCode=${userCode}`,
+  });
+  expect(res.statusCode, res.body).toBe(200);
+  return (
+    res.json() as {
+      providers: {
+        plugin: string;
+        devices: { id: string; machineId?: string; selection?: string }[];
+      }[];
+    }
+  ).providers.flatMap((p) => p.devices);
+}
+
+async function confirm(body: Record<string, unknown>) {
+  const res = await owner({
+    method: "POST",
+    url: "/api/v1/device/confirm",
+    payload: { orgId, provider, ...body },
+  });
+  expect(res.statusCode, res.body).toBe(200);
+  return res.json() as Record<string, unknown>;
+}
+
+const machinesOf = (deviceId: string) =>
+  db
+    .selectFrom("device_machines")
+    .select(["id", "revoked_at", "credential_hash"])
+    .where("device_id", "=", deviceId)
+    .orderBy("created_at")
+    .execute();
+
+const connection = (deviceId: string) => join(home, ".capybara", "device", "connections", deviceId);
+const storedSecret = (deviceId: string) => {
+  const dir = connection(deviceId);
+  const pointer = join(dir, "generation.json");
+  const pair = existsSync(pointer)
+    ? join(dir, "generations", JSON.parse(readFileSync(pointer, "utf8")).generation)
+    : dir;
+  const file = join(pair, "credential.json");
+  return existsSync(file)
+    ? (JSON.parse(readFileSync(file, "utf8")).credential as string)
+    : undefined;
+};
+
+it("never resends after a lost reply: the other replica resolves, publishes and logs out the successor", async () => {
+  // a member of its own: other tests here sign the shared owner out and fill its device quota
+  const name = `cli${randomBytes(4).toString("hex")}`;
+  const { id } = await accountsFor(db).createLocal({
+    login: name,
+    password: PW,
+    displayName: name,
+  });
+  await db
+    .insertInto("memberships")
+    .values({ org_id: orgId, account_id: id, role: "member" })
+    .execute();
+  owner = await session(a, name);
+  // a first login: a new device, issued at once
+  let deviceId = "";
+  const first = await login(async (userCode) => {
+    const created = await confirm({ userCode, name: "box" });
+    deviceId = String(created.deviceId);
+  });
+  expect(first.code, first.stderr).toBe(0);
+  const [original] = await machinesOf(deviceId);
+  expect(original?.revoked_at).toBeNull();
+  const originalSecret = storedSecret(deviceId) as string;
+  expect(sha256Hex(originalSecret)).toBe(original?.credential_hash);
+
+  // a re-login of the same device: the commit lands, its reply and the resolve reply are lost
+  dropFinishReplies = 2;
+  const second = await login(async (userCode) => {
+    const choice = (await choices(userCode)).find((d) => d.id === deviceId);
+    expect(choice?.machineId).toBe(original?.id);
+    const proposed = await confirm({ userCode, deviceId, selection: choice?.selection });
+    expect(proposed).toMatchObject({ deviceId, pending: true, predecessorId: original?.id });
+  });
+  expect(second.code).toBe(1);
+  expect(second.stderr).toContain("login --url");
+  expect(finishes.map((f) => f.mode)).toEqual(["commit", "resolve"]);
+  const replaced = await machinesOf(deviceId);
+  expect(replaced).toHaveLength(2);
+  expect(replaced[0]?.revoked_at).not.toBeNull();
+  const successor = replaced[1];
+  expect(successor?.revoked_at).toBeNull();
+  // nothing published here yet: the original stays selected and nothing new runs
+  expect(storedSecret(deviceId)).toBe(originalSecret);
+
+  // the other replica answers the restart: resolve only, no new code, no second commit
+  backend = () => b;
+  paths.length = 0;
+  const recovered = await cli(["login", "--url", deployment, "--json", "--no-browser"]);
+  expect(recovered.code, recovered.stderr).toBe(0);
+  expect(paths).toEqual(["/api/v1/device/finish"]);
+  expect(finishes.map((f) => f.mode)).toEqual(["commit", "resolve", "resolve"]);
+  expect(recovered.events).toContainEqual(
+    expect.objectContaining({ event: "recovered", deviceId, outcome: "replaced" }),
+  );
+  const published = storedSecret(deviceId) as string;
+  expect(sha256Hex(published)).toBe(successor?.credential_hash);
+  expect(await machinesOf(deviceId)).toHaveLength(2);
+
+  // logout gives the successor up once and never falls back to the original
+  paths.length = 0;
+  const out = await cli(["logout", "-c", deviceId]);
+  expect(out.code, out.stderr).toBe(0);
+  expect(paths).toEqual(["/api/v1/device/logout"]);
+  expect((await machinesOf(deviceId)).every((m) => m.revoked_at !== null)).toBe(true);
+  expect(storedSecret(deviceId)).toBeUndefined();
+  // the connection is gone: a rerun finds nothing to log out and sends nothing
+  paths.length = 0;
+  const again = await cli(["logout", "-c", deviceId]);
+  expect(again.code).toBe(1);
+  expect(again.stderr).toContain("no usable connection");
+  expect(paths).toEqual([]);
 });
