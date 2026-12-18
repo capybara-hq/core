@@ -157,6 +157,14 @@ The host builds the scope when a route invocation starts. The child supplies not
   - The host forces `ifRunning: true` and runs the backend's panel path with `caller.viewer`.
   - The child sends the route placeholder, never a call.
   - It is awaited before the route replies.
+- **As built (PR 3b).**
+  - The route deadline is a separate `route.deadline` that the device access broker's
+    `remainingMs` reads with `Invocation.deadline`, not the invocation's own deadline: other
+    isolated unary routes keep their 60 s ceiling.
+  - Viewer `request` refuses a route without a verified viewer, and its body is at most one chunk
+    beside the frame (no upload): a panel request is a small command.
+  - The broker runs each viewer method through a host-only `routeDeviceAccess(route)` that builds
+    the revision's `ctx.deviceAccess` with the route's viewer and deadline in `caller`.
 - **No loopback grant from a tool (finding g).** The broker refuses `grantLoopbackPort` in any
   invocation that carries a `toolCall` or `watchCall`. It does not rely on the backend's
   `currentExecutionClaim()` guard, whose AsyncLocalStorage is absent in broker dispatch.

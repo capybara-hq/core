@@ -535,6 +535,23 @@ async function settleGateway(pending: Promise<void>) {
  *
  * The registry decides the default policy using the revision's reviewed grant.
  */
+/**
+ * The host-only device access scope of a route invocation (5.1e PR 3b): for a unary route the
+ * guard's own caller object, the viewer read now (the handler still runs in the request's
+ * context) and the route budget from now; a stream or socket route gets none.
+ */
+export function routeScopeOf(
+  caller: RouteCaller,
+  response: "unary" | "stream" | "websocket" | string,
+): Invocation["route"] {
+  if (response !== "unary") return undefined;
+  return Object.freeze({
+    caller,
+    viewer: currentViewer() ?? null,
+    deadline: performance.now() + DEVICE_ACCESS_ROUTE_BUDGET_MS,
+  });
+}
+
 export function registeredCallbacks(
   value: unknown,
   tools: readonly string[],
@@ -2080,14 +2097,7 @@ async function bind(
         // A unary route carries its scope for device access (5.1e PR 3b): the guard's own caller
         // object, the viewer read now, while the handler still runs in the request's context, and
         // the route budget. A stream or socket route carries none: its viewer methods refuse.
-        const route =
-          response === "unary"
-            ? {
-                caller,
-                viewer: currentViewer() ?? null,
-                deadline: performance.now() + DEVICE_ACCESS_ROUTE_BUDGET_MS,
-              }
-            : undefined;
+        const route = routeScopeOf(caller, response);
         const reply = invoke(caller, frame, http, req.signal, route);
         reply.then(
           () => http.finish(),

@@ -1836,6 +1836,31 @@ describe("ctx.deviceAccess loopback port grants", () => {
     await expect(read()).rejects.toMatchObject({ code: "refused" });
   });
 
+  it("clamps the refresh to 8 s under a route deadline (5.1e PR 3b)", async () => {
+    const timeouts = vi.spyOn(AbortSignal, "timeout");
+    try {
+      await grantLoopbackPortInOrg(LOOPBACK, { ...scopeOf(), port: 3999 });
+      expect(timeouts.mock.calls.map(([ms]) => ms)).toContain(30_000);
+      timeouts.mockClear();
+      await grantLoopbackPortInOrg(
+        { ...LOOPBACK, routeDeadline: performance.now() + 30_000 },
+        { ...scopeOf(), port: 4000 },
+      );
+      // the refresh's own bound (another 30 s timeout on this path is not the refresh's)
+      expect(timeouts.mock.calls.map(([ms]) => ms)).toContain(8_000);
+      timeouts.mockClear();
+      // a route with less left than that gets only what is left
+      await revokeLoopbackPortInOrg(
+        { ...LOOPBACK, routeDeadline: performance.now() + 2_000 },
+        { ...scopeOf(), port: 4000 },
+      );
+      const ms = timeouts.mock.calls.map(([v]) => v);
+      expect(ms.some((v) => v > 0 && v <= 2_000)).toBe(true);
+    } finally {
+      timeouts.mockRestore();
+    }
+  });
+
   it("refuses a non-owner", async () => {
     await grantLoopbackPortInOrg(LOOPBACK, { ...scopeOf(), port: 3999 });
     const theirs = scopeOf({ accountId: other.accountId });
