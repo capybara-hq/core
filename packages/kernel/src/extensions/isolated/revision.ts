@@ -1558,6 +1558,9 @@ async function bind(
               authorize(orgId, codecCall?.storage ? { signal: meta.signal } : undefined),
             )
           : await authorize(orgId, codecCall?.storage ? { signal: meta.signal } : undefined);
+        // Record it before the admission policy read: a fence during that read names itself too.
+        if (grant && exchange?.channel?.method === "connect")
+          gatewayAuthority = grant.authoritySignal;
         if (grant && orgId !== undefined && !setupCheck && readOrgAdmissionPolicy) {
           // Capacity reads may call through to PostgreSQL when the cache is unavailable.
           const read = linkSignals([grant.signal, meta.signal, codec?.signal]);
@@ -1589,7 +1592,6 @@ async function bind(
         if (preflightTrace) publishPreflight(preflightTrace, "admitted");
       }
       if (!grant) throw new IsolatedRpcError("refused");
-      if (exchange?.channel?.method === "connect") gatewayAuthority = grant.authoritySignal;
       // The caller's signal may follow long-lived sources: a linked signal for this invocation,
       // detached when it ends. Handles it opened close with the invocation (lanes cleanup).
       // A leased codec call also ends when its revision starts to drain (replaced, upgraded or
