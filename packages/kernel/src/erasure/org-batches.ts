@@ -20,6 +20,7 @@ import {
   type OrgRule,
   rowRules,
 } from "./org-rules.js";
+import { purgeReloginPage } from "./relogin.js";
 
 export { orgCatalogDrift };
 
@@ -177,6 +178,8 @@ export async function eraseOrgBatch(
     if (removed > 0) return { removed };
   }
   const next = await firstRemaining(db, orgId, phase === "rows" ? rowRules : lateRules);
+  // Whole decisions in verified pages under device then decision locks, never the generic path.
+  if (next?.table === "device_relogin") return purgeReloginPage(db, orgId, null);
   return next ? mutate(db, orgId, next) : done;
 }
 
