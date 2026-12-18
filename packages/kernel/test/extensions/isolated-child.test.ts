@@ -1107,3 +1107,75 @@ it("answers a traced invocation with its pauses and an untraced one with the val
   // Closing the lane stops the sampling a traced invocation started.
   await close();
 });
+
+it("refuses every device access method in the child without a broker frame (5.1e)", async () => {
+  const { handle, broker } = await fixture(`
+    export default {
+      name: "test-plugin", version: "1.0.0", sdk: "*", provides: [],
+      permissions: { tools: ["probe"] },
+      setup(ctx) {
+        // a setup that keeps the group, as Local Agents does, still starts
+        const deviceAccess = ctx.deviceAccess;
+        let setupRefusal;
+        try {
+          deviceAccess.onServiceEvent("agents", () => {});
+        } catch (e) {
+          setupRefusal = e.message;
+        }
+        ctx.tools.register({name: "probe", description: "Probe", inputSchema: {}},
+          async (_input, call) => {
+            const outcomes = { setupRefusal };
+            for (const method of Object.keys(deviceAccess).sort()) {
+              try {
+                const value = deviceAccess[method](call, {});
+                if (value && typeof value.then === "function") await value;
+                outcomes[method] = "served";
+              } catch (e) {
+                outcomes[method] = e.message;
+              }
+            }
+            outcomes.frozen = Object.isFrozen(deviceAccess);
+            return outcomes;
+          });
+      }
+    };
+  `);
+  await handle("initialize", initialize, signal);
+  await prepareFixtureConfig(handle);
+  const outcomes = (await handle(
+    "invoke",
+    {
+      callback: "tool:probe",
+      invocation: "probe",
+      configVersion: fixtureConfigVersion,
+      args: [null, {}],
+    },
+    signal,
+  )) as Record<string, unknown>;
+  const refused = "Device access is unavailable to isolated extensions";
+  const methods = [
+    "addNetworkHosts",
+    "answerHandoff",
+    "ensureHostService",
+    "ensureService",
+    "grantLoopbackPort",
+    "hostRequest",
+    "loopbackPorts",
+    "onServiceEvent",
+    "personalDevices",
+    "reportBlockedHosts",
+    "request",
+    "requestSiteAccess",
+    "revokeLoopbackPort",
+    "revokeSiteGrant",
+    "siteGrants",
+    "stopHostService",
+    "streamTicket",
+  ];
+  expect(outcomes).toEqual({
+    setupRefusal: refused,
+    frozen: true,
+    ...Object.fromEntries(methods.map((m) => [m, refused])),
+  });
+  expect(broker).not.toHaveBeenCalled();
+});

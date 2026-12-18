@@ -438,6 +438,8 @@ export interface IsolatedSectionGrant extends ModelFixtureGrant {
   objectStoreFixture?: true;
   /** Device-provider registration remains restricted to isolated test fixtures. */
   deviceProviderFixture?: true;
+  /** Test-only admission of `permissions.deviceAccess` before the 5.3a marking (5.1e). */
+  deviceAccessFixture?: true;
   /** Test-only admission before conversation-target@1 has catalog evidence. */
   conversationTargetFixture?: true;
   channelFixture?: true;
@@ -519,7 +521,7 @@ export function assertIsolatedSection(
       (route) => !Object.hasOwn(ISOLATED_SURFACE_SINCE, `permissions.http.${route.access}`),
     ) ||
     (permissions?.dialIn && !deviceFixture) ||
-    permissions?.deviceAccess ||
+    (permissions?.deviceAccess && grant.deviceAccessFixture !== true) ||
     // raw egress opens its own connections: only the server full-access realm carries it
     permissions?.fullAccess?.rawEgress ||
     // a secret no reviewed broker uses would have to reach the child (3.3a prerequisite (b))

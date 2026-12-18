@@ -33,6 +33,13 @@ export interface IsolationTestAdmission {
   objectStoreFixture?: true;
   /** Device-provider registration remains restricted to isolated test fixtures. */
   deviceProviderFixture?: true;
+  /**
+   * Test-only admission of `permissions.deviceAccess` before the 5.3a marking (5.1e wiring): the
+   * revision's server runs isolated, and its `ctx.deviceAccess` refuses every call without sending
+   * a frame until the brokered methods land. `permissions.deviceaccess.host:*` still forces the
+   * device realm.
+   */
+  deviceAccessFixture?: true;
   /** Test-only admission before conversation-target@1 has catalog evidence. */
   conversationTargetFixture?: true;
   /** Test-only admission pending channel isolation evidence. */

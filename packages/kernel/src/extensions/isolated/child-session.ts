@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
   configJsonSchema,
+  type DeviceAccessCtx,
   type DurableEffectOptions,
   defineExtension,
   type ExtensionContext,
@@ -86,6 +87,48 @@ type Invocation = {
 const unsupported = () => {
   throw new Error("The capability is unavailable to isolated extensions");
 };
+
+/**
+ * How each `ctx.deviceAccess` method completes in the SDK. The isolated child serves none of them
+ * yet (5.1e wiring): a promise method rejects and a void method throws, both without a broker
+ * frame, so a revision admitted under the test seam's `deviceAccessFixture` still starts and every
+ * device access attempt fails closed.
+ */
+const DEVICE_ACCESS_COMPLETION = {
+  ensureService: "promise",
+  request: "promise",
+  reportBlockedHosts: "void",
+  streamTicket: "promise",
+  addNetworkHosts: "promise",
+  answerHandoff: "promise",
+  grantLoopbackPort: "promise",
+  revokeLoopbackPort: "promise",
+  loopbackPorts: "promise",
+  requestSiteAccess: "promise",
+  siteGrants: "promise",
+  revokeSiteGrant: "promise",
+  ensureHostService: "promise",
+  hostRequest: "promise",
+  stopHostService: "promise",
+  personalDevices: "promise",
+  onServiceEvent: "void",
+} as const satisfies Record<keyof DeviceAccessCtx, "promise" | "void">;
+
+const DEVICE_ACCESS_UNAVAILABLE = "Device access is unavailable to isolated extensions";
+
+/** The child's `ctx.deviceAccess`: every method refuses locally (see {@link DEVICE_ACCESS_COMPLETION}). */
+function refusingDeviceAccess(): DeviceAccessCtx {
+  const methods: Record<string, () => unknown> = {};
+  for (const [method, completion] of Object.entries(DEVICE_ACCESS_COMPLETION)) {
+    methods[method] =
+      completion === "promise"
+        ? () => Promise.reject(new Error(DEVICE_ACCESS_UNAVAILABLE))
+        : () => {
+            throw new Error(DEVICE_ACCESS_UNAVAILABLE);
+          };
+  }
+  return Object.freeze(methods) as unknown as DeviceAccessCtx;
+}
 
 const allowedDuringCheck = new Set([
   "log.info",
@@ -417,9 +460,7 @@ export function createChildSession(
       get devices() {
         return noGroup();
       },
-      get deviceAccess() {
-        return noGroup();
-      },
+      deviceAccess: refusingDeviceAccess(),
       secrets: {
         configReference: (id) => broker("secrets", "configReference", [id]),
         reference: (name, use) => broker("secrets", "reference", [name, use]),

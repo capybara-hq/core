@@ -10,6 +10,24 @@ import {
 } from "@capybara-hq/plugin-sdk";
 import { KERNEL_ISOLATED_EXTENSION_POINTS } from "./isolatable-points.js";
 
+/**
+ * TESTS ONLY: the entry of `ExecutionInput.testIsolatedPoints` the isolation test seam's
+ * `deviceAccessFixture` adds (5.1e). It is not an extension point reference (no `@`), so it cannot
+ * name a real point. It drops only the server forcing keys of {@link DEVICE_ACCESS_SERVER_FAMILIES}.
+ */
+export const DEVICE_ACCESS_SEAM_ENTRY = "device-access";
+
+/**
+ * The device-access permission families whose server forcing key the seam entry drops. The
+ * `permissions.deviceaccess.host` family is not among them: a host service runs as the person
+ * outside the device sandbox, so it keeps forcing the device realm whatever the server's tier.
+ */
+export const DEVICE_ACCESS_SERVER_FAMILIES: readonly string[] = Object.freeze([
+  "permissions.deviceaccess",
+  "permissions.deviceaccess.loopbackports",
+  "permissions.deviceaccess.siteaccess",
+]);
+
 export type ExecutionRealm = "server" | "browser" | "device";
 export const EXECUTION_REALMS: readonly ExecutionRealm[] = ["server", "browser", "device"];
 
@@ -132,6 +150,13 @@ function forcedRealm(
         ? undefined
         : { realm: "server", forcingKey: key };
     case "server":
+      // tests only (the isolation test seam): device access admitted before its marking
+      if (
+        testIsolatedPoints?.includes(DEVICE_ACCESS_SEAM_ENTRY) &&
+        DEVICE_ACCESS_SERVER_FAMILIES.includes(match.family)
+      )
+        return undefined;
+      return { realm: fit, forcingKey: key };
     case "browser":
     case "device":
       return { realm: fit, forcingKey: key };
