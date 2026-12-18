@@ -91,11 +91,13 @@ fixes it.
 
 A run on `main` is never cancelled; only a PR's older run is (`cancel-in-progress: ${{
 github.event_name == 'pull_request' }}` in `ci.yml` and `isolation-load.yml`, since 2026-12-18:
-before, 12 of 18 `main` runs in a day were cancelled and the backstop rarely finished). GitHub
-keeps the running `main` run and at most one pending run per group, and a newer push replaces the
-pending one, so a burst of merges costs two full runs, the second covering every later commit. The
-price: the newest commit's result can arrive one run later (about 15 min), and a red run may span
-several merged PRs, so finding the culprit can take a look at each.
+before, 12 of 18 `main` runs in a day were cancelled and the backstop rarely finished). Draft PR
+runs get a concurrency group of their own (`-draft-<run_id>`), so a late-delivered draft event that
+skips can never cancel a ready run on the same PR. GitHub keeps the running `main` run and at most
+one pending run per group, and a newer push replaces the pending one, so a burst of merges costs two
+full runs, the second covering every later commit. The price: the newest commit's result can arrive
+one run later (about 15 min), and a red run may span several merged PRs, so finding the culprit can
+take a look at each.
 
 ### Node version
 

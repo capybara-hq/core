@@ -751,4 +751,12 @@ describe("workflow Node version and cancellation", () => {
       );
     }
   });
+
+  it("isolates draft PR runs in concurrency.group so a skipped draft run cannot cancel a ready run", () => {
+    for (const name of ["ci.yml", "isolation-load.yml"]) {
+      const text = workflows.find((w) => w.name === name)?.text ?? "";
+      const group = /^concurrency:\n {2}group: (.+)$/m.exec(text)?.[1] ?? "";
+      expect(group, name).toContain("github.event.pull_request.draft");
+    }
+  });
 });

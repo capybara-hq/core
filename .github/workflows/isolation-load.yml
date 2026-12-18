@@ -72,9 +72,9 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review, labeled]
 
-# A label other than full-load gets a group of its own, so its skipped run cancels nothing.
+# Drafts and labels other than full-load get a group of their own, so their skipped runs cancel nothing.
 concurrency:
-  group: isolation-load-${{ github.event_name == 'schedule' && 'nightly' || github.ref }}-${{ inputs.stream_base && 'streams' || inputs.stall_mode || 'none' }}${{ github.event.action == 'labeled' && github.event.label.name != 'full-load' && format('-label-{0}', github.run_id) || '' }}
+  group: isolation-load-${{ github.event_name == 'schedule' && 'nightly' || github.ref }}-${{ inputs.stream_base && 'streams' || inputs.stall_mode || 'none' }}${{ github.event.pull_request.draft && format('-draft-{0}', github.run_id) || (github.event.action == 'labeled' && github.event.label.name != 'full-load' && format('-label-{0}', github.run_id) || '') }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
