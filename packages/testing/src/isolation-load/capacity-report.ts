@@ -101,6 +101,26 @@ function cpuWeights(weights: Record<string, number | null>): string {
   return entries.map(([group, weight]) => `\`${group}\` ${weight ?? "n/a"}`).join(", ");
 }
 
+/** `system.slice` CPU stall and the lanes slice's CPU use and throttling between two readings. */
+function cgroupCounters(counters: CapacityReport["host"]["cgroupCounters"]): string {
+  if (!counters) return "cgroup counters not recorded";
+  const { start, end } = counters;
+  const seconds = (usec: number) => `${(usec / 1e6).toFixed(1)} s`;
+  const pressure =
+    start.systemPressure && end.systemPressure
+      ? `\`system.slice\` CPU pressure some ${seconds(end.systemPressure.someUsec - start.systemPressure.someUsec)}${
+          start.systemPressure.fullUsec !== null && end.systemPressure.fullUsec !== null
+            ? `, full ${seconds(end.systemPressure.fullUsec - start.systemPressure.fullUsec)}`
+            : ""
+        }`
+      : "`system.slice` CPU pressure n/a";
+  const lanes =
+    start.lanes && end.lanes
+      ? `lanes slice CPU ${seconds(end.lanes.usageUsec - start.lanes.usageUsec)}, throttled ${end.lanes.throttledPeriods - start.lanes.throttledPeriods} of ${end.lanes.periods - start.lanes.periods} periods (${seconds(end.lanes.throttledUsec - start.lanes.throttledUsec)})`
+      : "lanes slice `cpu.stat` n/a";
+  return `${pressure}; ${lanes}`;
+}
+
 export function renderCapacityMarkdown(report: CapacityReport): string {
   const host = report.host;
   const lines: string[] = [`# Isolation capacity: \`${report.profile}\` profile`, ""];
@@ -114,6 +134,7 @@ export function renderCapacityMarkdown(report: CapacityReport): string {
     `- PostgreSQL: ${services?.postgres ? `${services.postgres.version}, max_connections ${services.postgres.maxConnections}, shared_buffers ${services.postgres.sharedBuffers}` : "unknown"}${host.postgres ? ` on ${host.postgres}` : ", a container on this host"}. Redis: ${services?.redis?.version ?? "unknown"}${host.redis ? ` on ${host.redis}` : ", a container on this host"}.`,
     `- Kernel checkout ${host.source?.checkout ?? "unknown"} (main base ${host.source?.mainBase ?? "unknown"}), runtime image ${host.image ?? "unknown"}.`,
     `- CPU weights: ${host.cgroup ? `harness in \`${host.cgroup.path}\`; ${cpuWeights(host.cgroup.weights)}` : "not recorded (no cgroup v2 path)"}.`,
+    `- Over the run: ${cgroupCounters(host.cgroupCounters)}.`,
     `- Replicas: ${report.replicas}. Ramp: from ${report.ramp.startMembers} members, ×${report.ramp.growth} per step, at most ${report.ramp.maxSteps} steps, bisection ${report.ramp.bisect ? "on" : "off"}; each step ${minutes(report.ramp.steadyMs)} steady (2%) plus ${minutes(report.ramp.burstMs)} burst (3%), both arms.`,
     `- Capacity config: \`${JSON.stringify(report.capacity)}\`.`,
     `- Started ${report.startedAt}, finished ${report.finishedAt}.`,

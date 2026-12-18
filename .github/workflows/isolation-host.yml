@@ -130,6 +130,7 @@ jobs:
           has 'CPUWeight=1000'
           has 'CPUWeight=400'
           has 'CPUWeight=100'
+          has 'Slice=capybara-kernel.slice'
           has '"iptables": false'
           has 'ExecStart=/usr/bin/dockerd --config-file=/etc/capybara-isolation/daemon.json'
           has 'MemoryMax=4G'
@@ -254,6 +255,7 @@ jobs:
           test "$(cat /sys/fs/cgroup/capybara.slice/capybara-kernel.slice/cpu.weight)" = 400
           test "$(cat /sys/fs/cgroup/capybara.slice/capybara-data.slice/cpu.weight)" = 400
           test "$(cat /sys/fs/cgroup/capybara.slice/capybara-lanes.slice/cpu.weight)" = 100
+          test "$(systemctl show -p Slice --value capybara-isolation-engine.service)" = capybara-kernel.slice
 
           # PostgreSQL: one that requires passwords on its socket, one that trusts local logins.
           sudo install -d -m 0700 /var/lib/capybara-isolation/postgres /var/lib/capybara-isolation/pg-trust
@@ -321,6 +323,7 @@ jobs:
           absent systemctl cat capybara-isolation-engine.service
           absent test -e /etc/systemd/system/capybara.slice
           absent test -e /etc/systemd/system/capybara-lanes.slice
+          absent systemctl is-active --quiet capybara-lanes.slice
           absent systemctl cat srv-capyiso.mount
           absent id capybara-isolate-remap
           absent getent group capybara-isolate-engine

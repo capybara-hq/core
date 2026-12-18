@@ -772,14 +772,18 @@ Docker Engines, PostgreSQL, Redis and every lane at 100 each. So each agent comp
 the whole stack, and dozens of lanes outweighed the kernel. Formal runs and production therefore
 use one CPU weight layout, set up by `docker/isolation-host/setup.sh engine` (its README, "CPU
 weights"; coordinator-approved, #1519): `capybara.slice` at the root with `CPUWeight=1000`, and
-inside it `capybara-kernel.slice` (400; the kernel, the guard and HAProxy, and the harness with its
+inside it `capybara-kernel.slice` (400; the kernel, the dedicated Engine's dockerd, the guard and HAProxy, and the harness with its
 replicas in a formal run), `capybara-data.slice` (400; PostgreSQL and Redis on the host) and
 `capybara-lanes.slice` (100; every lane, the dedicated Engine's `cgroup-parent`). The agents'
 groups, `docker.service` and `containerd.service` keep their weights and caps, and per-lane
 `cpu.max` quotas are unchanged. A `--reference-host` run refuses to start outside
 `capybara-kernel.slice` or with other weights, and the formal run records the weights it ran
 under: the harness's cgroup and the `cpu.weight` of every top-level group (the agents' included)
-and of the Capybara slices, in the capacity report's host description.
+and of the Capybara slices, in the capacity report's host description. The report also records,
+over the run, `system.slice`'s CPU pressure (the host containerd and the container shims stay
+there; the dedicated Engine's dockerd runs in `capybara-kernel.slice`) and the lanes slice's
+`cpu.stat` (usage and throttling), so the lanes' floor of 1/9 of Capybara's share when the kernel
+and data slices both saturate is measured before these weights become shipped defaults.
 
 | Profile | Where | Scale | Pass |
 | --- | --- | --- | --- |

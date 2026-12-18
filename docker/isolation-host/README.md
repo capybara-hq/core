@@ -144,7 +144,7 @@ put the lanes in `capyiso.slice`, another weight-100 group at the root.)
 | Slice | `CPUWeight` | Holds |
 | --- | ---: | --- |
 | `capybara.slice` | 1000 | Everything below, at the root beside `system.slice`, `user.slice` and the agents' groups (100 each) |
-| `capybara.slice/capybara-kernel.slice` | 400 | The kernel roles (`init`, `api`, `worker`, `gateway`), the Engine guard and HAProxy; a kernel started outside Compose, such as a load run |
+| `capybara.slice/capybara-kernel.slice` | 400 | The kernel roles (`init`, `api`, `worker`, `gateway`), the dedicated Engine (`capybara-isolation-engine.service`, whose dockerd carries the lanes' create, start and attach traffic), the Engine guard and HAProxy; a kernel started outside Compose, such as a load run |
 | `capybara.slice/capybara-data.slice` | 400 | PostgreSQL and Valkey when they run on this host |
 | `capybara.slice/capybara-lanes.slice` | 100 | Every sandbox lane, with the caps above |
 
@@ -153,7 +153,10 @@ shares, and inside it the kernel and the data services each get four times what 
 together get. Weights only order CPU time under contention: an idle slice gives its share away,
 and a lane's `cpu.max` quota still bounds it. The script does not change the security agents,
 `docker.service`, `containerd.service` or their weights and caps; the default Engine keeps its
-own place in `system.slice`, only the containers we start move.
+own place in `system.slice`, only the containers we start move. The host containerd and the
+container shims also stay in `system.slice`, on the lanes' data path; a formal load run records
+`system.slice`'s CPU pressure to show what that costs. Our own dedicated Engine unit runs in
+`capybara-kernel.slice` (`Slice=` in its unit), so `engine` restarts it once when it moves.
 
 - **Compose.** `compose.isolation-host.yaml` sets `cgroup_parent: capybara-kernel.slice` on
   `init`, `api`, `worker`, `gateway`, `extension-engine-guard` and `extension-engine-proxy`, and
@@ -166,7 +169,8 @@ own place in `system.slice`, only the containers we start move.
   container or host keeps its own placement.
 - **A kernel outside Compose** (a source checkout, a load run): start it in
   `capybara-kernel.slice`, for example
-  `systemd-run --uid=capybara --slice=capybara-kernel.slice --pty --same-dir pnpm capybara start`,
+  `systemd-run --uid=capybara --slice=capybara-kernel.slice --pty -p WorkingDirectory=/opt/capybara pnpm capybara start`
+  (`-p WorkingDirectory=`, not `--same-dir`: RHEL 8's systemd 239 lacks the latter),
   or set `Slice=capybara-kernel.slice` in its service unit. The
   [load harness](../../packages/testing/src/isolation-load/README.md) refuses a `--reference-host`
   run outside it.

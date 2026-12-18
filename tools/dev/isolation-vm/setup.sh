@@ -546,7 +546,7 @@ if "$start_kernel"; then
   say "Starting the kernel in the foreground on TCP $kernel_port, in capybara-kernel.slice"
   # A transient unit as this user (with its groups), in this directory, with only PATH and HOME
   # from here; Ctrl+C reaches it through the terminal. systemd-run resolves the command itself.
-  exec sudo systemd-run --quiet --pty --same-dir --collect --slice=capybara-kernel.slice \
+  exec sudo systemd-run --quiet --pty --collect --slice=capybara-kernel.slice -p WorkingDirectory="$PWD" \
     --uid="$(id -u)" --gid="$(id -g)" --property=UMask=0027 \
     --setenv=PATH="$PATH" --setenv=HOME="$HOME" \
     "$(command -v pnpm)" capybara --env-file "$kernel_env" start

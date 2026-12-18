@@ -157,8 +157,9 @@ runner set `Slice=capybara-kernel.slice` in the runner's service unit
 starts, the harness reads `/proc/self/cgroup` and each slice's `cpu.weight` and refuses, naming the
 fix, when it runs elsewhere or a weight differs (1000, 400, 400, 100). `capacity-report.json`
 records the harness's cgroup and the `cpu.weight` of every top-level group (`system.slice`, the
-cloud agents' groups such as `aegis`) and of the Capybara slices (`host.cgroup`); the Markdown
-report prints them.
+cloud agents' groups such as `aegis`) and of the Capybara slices (`host.cgroup`), and, at the start and the end, the `system.slice`
+CPU pressure totals (the host containerd and its shims stay there) and the lanes slice's
+`cpu.stat` (`host.cgroupCounters`); the Markdown report prints the weights and the differences.
 
 The harness runs the guard from `packages/kernel/src/extensions/isolated/engine-proxy-main.ts` as its
 own process on 127.0.0.1:2376 and puts HAProxy with `docker/extension-engine-proxy/haproxy.cfg` in
@@ -755,7 +756,7 @@ install -d -o capybara-load -g capybara-load -m 755 /mnt/data/capybara-load/stat
   /mnt/data/capybara-load/state/stage /mnt/data/capybara-load/state/binds /mnt/data/capybara-load/out
 # A transient unit in the kernel's slice, as the harness user in its home; stdin is the script.
 systemd-run --quiet --pipe --wait --collect --slice=capybara-kernel.slice \
-  --uid=capybara-load --gid=capybara-load --working-directory=/opt/capybara-load bash -l <<'SH'
+  --uid=capybara-load --gid=capybara-load -p WorkingDirectory=/opt/capybara-load bash -l <<'SH'
 set -euo pipefail
 grep '^0::' /proc/self/cgroup   # 0::/capybara.slice/capybara-kernel.slice/run-….service
 export PATH=$HOME/node/bin:$PATH npm_config_store_dir=$HOME/pnpm-store

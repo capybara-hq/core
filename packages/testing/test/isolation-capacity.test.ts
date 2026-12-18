@@ -7,6 +7,7 @@ import { runCapacity, stepWindows } from "../src/isolation-load/capacity.js";
 import {
   type CgroupPlacement,
   cgroupPlacementProblem,
+  readCgroupCounters,
   readCgroupPlacement,
 } from "../src/isolation-load/cgroup-placement.js";
 import { parseCli } from "../src/isolation-load/cli.js";
@@ -345,6 +346,36 @@ describe("the harness cgroup on a reference host (#1519)", () => {
       expect(await readCgroupPlacement({ root, self, platform: "darwin" })).toBeUndefined();
       await writeFile(self, "12:cpu,cpuacct:/user.slice\n");
       expect(await readCgroupPlacement({ root, self, platform: "linux" })).toBeUndefined();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("the cgroup counters of a formal run (#1519 review M2, L1)", () => {
+  it("reads system.slice CPU pressure and the lanes slice's cpu.stat", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "cgroup-counters-"));
+    try {
+      const lanes = join(dir, "capybara.slice", "capybara-lanes.slice");
+      await mkdir(lanes, { recursive: true });
+      await mkdir(join(dir, "system.slice"));
+      await writeFile(
+        join(dir, "system.slice", "cpu.pressure"),
+        "some avg10=0.00 avg60=0.10 avg300=0.00 total=1500000\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=250000\n",
+      );
+      await writeFile(
+        join(lanes, "cpu.stat"),
+        "usage_usec 9000000\nuser_usec 1\nsystem_usec 1\nnr_periods 400\nnr_throttled 12\nthrottled_usec 30000\n",
+      );
+      expect(await readCgroupCounters({ root: dir, platform: "linux" })).toEqual({
+        systemPressure: { someUsec: 1500000, fullUsec: 250000 },
+        lanes: { usageUsec: 9000000, periods: 400, throttledPeriods: 12, throttledUsec: 30000 },
+      });
+      await rm(join(lanes, "cpu.stat"));
+      expect(await readCgroupCounters({ root: dir, platform: "linux" })).toMatchObject({
+        lanes: null,
+      });
+      expect(await readCgroupCounters({ root: dir, platform: "darwin" })).toBeUndefined();
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

@@ -539,6 +539,9 @@ ExecStart=/usr/bin/dockerd --config-file=$daemon_config
 # (or failed to start) on the default Engine. At boot the default Engine is not up yet.
 ExecStartPost=-/bin/sh -c 'systemctl is-active --quiet docker.service || exit 0; ids=\$\$(/usr/bin/docker --host unix:///run/docker.sock ps -q --filter label=com.docker.compose.service=extension-engine-guard --filter status=running --filter status=created); [ -z "\$\$ids" ] || /usr/bin/docker --host unix:///run/docker.sock restart \$\$ids'
 RuntimeDirectory=capybara-isolation-engine
+# Lane traffic (create, start, attach streams) passes through this dockerd: it weighs with the
+# kernel, not with system.slice (#1519). The host containerd and its shims stay in system.slice.
+Slice=$kernel_slice
 Delegate=yes
 KillMode=process
 Restart=on-failure
@@ -847,6 +850,13 @@ check_docker() {
   info "$summary"
   default_id=$(docker_default info --format '{{.ID}}' 2>/dev/null || true)
   cgroup_version=$(docker_default info --format '{{.CgroupVersion}}' 2>/dev/null || true)
+  # compose.isolation-host.yaml names slices as cgroup parents: with cgroupfs they would become
+  # plain directories at the root, outside capybara.slice and its weights.
+  local cgroup_driver
+  cgroup_driver=$(docker_default info --format '{{.CgroupDriver}}' 2>/dev/null || true)
+  if [[ $cgroup_version == 2 && $cgroup_driver != systemd ]]; then
+    block "the default Engine uses the ${cgroup_driver:-unknown} cgroup driver; the CPU weight slices need systemd: set \"exec-opts\": [\"native.cgroupdriver=systemd\"] in /etc/docker/daemon.json and restart docker.service in a window (README.md, CPU weights)"
+  fi
   security=$'\n'$(docker_default info --format '{{range .SecurityOptions}}{{println .}}{{end}}' 2>/dev/null || true)
   if [[ $security == *$'\n'name=userns* || $security == *$'\n'name=rootless* ]]; then
     block 'the default Engine uses userns-remap or rootless; the guard needs host UIDs'
@@ -863,7 +873,9 @@ check_docker() {
   elif [[ -r /etc/docker/daemon.json ]]; then
     local driver
     driver=$(jq -r '(."exec-opts" // [])[] | select(startswith("native.cgroupdriver=")) | sub("native.cgroupdriver="; "")' /etc/docker/daemon.json 2>/dev/null || true)
-    if [[ -n $driver ]]; then info "/etc/docker/daemon.json pins the cgroup driver to $driver"
+    if [[ -n $driver && $driver != systemd ]]; then
+      block "/etc/docker/daemon.json pins the cgroup driver to $driver; the CPU weight slices need systemd: change it to native.cgroupdriver=systemd and restart docker.service in a window (README.md, CPU weights)"
+    elif [[ -n $driver ]]; then info "/etc/docker/daemon.json pins the cgroup driver to $driver"
     elif [[ $cgroup_version == 1 ]]; then
       info 'the default Engine uses cgroupfs on v1 and switches to the systemd driver on v2 (see the reboot checklist)'
     fi
@@ -1708,6 +1720,10 @@ user.max_user_namespaces = 15000"
   for unit in "$top_slice" "$kernel_slice" "$data_slice" "$slice"; do
     systemctl is-active --quiet "$unit" 2>/dev/null || run systemctl start "$unit"
   done
+  # Sandboxes left in the slice of earlier releases move only when the Engine restarts, also after
+  # a run interrupted between writing daemon.json and restarting.
+  local legacy=false
+  if [[ -e $legacy_slice_file ]]; then legacy=true; restart=true; fi
   if engine_active && "$restart"; then
     printf '  the configuration changed: restarting the dedicated Engine stops its running sandboxes\n'
     run systemctl restart "$engine_service"
@@ -1716,9 +1732,12 @@ user.max_user_namespaces = 15000"
     run systemctl enable --now "$engine_service"
   fi
   # After the restart no sandbox is left in the old slice.
-  if [[ -e $legacy_slice_file ]]; then
+  if "$legacy"; then
     remove_file "$legacy_slice_file"
     run systemctl daemon-reload
+    if systemctl is-active --quiet "${legacy_slice_file##*/}" 2>/dev/null; then
+      run systemctl stop "${legacy_slice_file##*/}"
+    fi
   fi
   if "$dry_run"; then finish_changes; return; fi
   verify_engine "$default_bridge" "$default_index" "$running_before"
@@ -2302,6 +2321,30 @@ NEXT
   finish_changes
 }
 
+# Whether nothing runs in a slice's cgroup or below it (a slice that never started has none).
+slice_empty() {
+  local dir
+  dir=/sys/fs/cgroup/$(slice_cgroup "$1")
+  [[ ! -d $dir ]] || [[ -z $(find "$dir" -name cgroup.procs -exec cat {} + 2>/dev/null) ]]
+}
+
+# Drop the slices' runtime weights and caps (set-property --runtime) and stop the empty ones,
+# innermost first. A slice that still holds something keeps running until it empties or the host
+# reboots; stopping it would stop what runs inside.
+stop_empty_slices() {
+  local unit
+  for unit in "$slice" "$kernel_slice" "$data_slice" "$top_slice"; do
+    systemctl is-active --quiet "$unit" 2>/dev/null || continue
+    if slice_empty "$unit"; then
+      # Nothing to revert is not a failure (systemd 239 may report a unit whose file is gone).
+      run systemctl revert "$unit" || true
+      run systemctl stop "$unit"
+    else
+      printf '  %s still holds processes; it stops when they end or at the next boot\n' "$unit"
+    fi
+  done
+}
+
 cmd_rollback_engine() {
   require_root
   take_lock
@@ -2329,7 +2372,8 @@ cmd_rollback_engine() {
     run systemctl disable --now "$engine_service"
   fi
   # KillMode=process can leave the Engine's containerd behind; stop what remains in its cgroup.
-  local procs=/sys/fs/cgroup/system.slice/$engine_service/cgroup.procs pids
+  local procs pids
+  procs=/sys/fs/cgroup/$(slice_cgroup "$kernel_slice")/$engine_service/cgroup.procs
   if [[ -r $procs ]]; then
     pids=$(tr '\n' ' ' <"$procs")
     if [[ -n ${pids// /} ]]; then
@@ -2355,6 +2399,7 @@ cmd_rollback_engine() {
     printf '  user.max_user_namespaces keeps its value until the next boot\n'
   fi
   if "$removed"; then run systemctl daemon-reload; fi
+  stop_empty_slices
   if [[ -d /sys/class/net/$bridge ]]; then run ip link delete "$bridge"; fi
   if "$purge"; then
     say 'Purge the data root, the remap account and the socket group'
