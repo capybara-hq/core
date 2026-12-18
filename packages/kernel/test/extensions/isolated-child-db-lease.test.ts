@@ -294,6 +294,7 @@ it("puts the checkout waits on the terminal frame, with the callbacks of a plain
 async function failing(
   tool: string,
   expected: Record<string, unknown>,
+  outcome: "pgAcquire" | "pgAcquireFailed",
   remote?: () => { signal: AbortSignal; abort: () => void },
 ) {
   const s = await session();
@@ -315,7 +316,11 @@ async function failing(
     }
     expect(callbacks).toEqual([1, 1, 1]);
     expect(terminals[0]).toEqual({});
-    for (const terminal of terminals.slice(1)) expect(terminal.pgAcquire).toHaveLength(1);
+    // one wait each, under its outcome: a checkout that got its connection, or one that failed
+    for (const terminal of terminals.slice(1)) {
+      expect(Object.keys(terminal)).toEqual([outcome]);
+      expect(terminal[outcome]).toHaveLength(1);
+    }
     return terminals;
   } finally {
     await s.child.close();
@@ -324,24 +329,30 @@ async function failing(
 
 it("keeps the waits of a call failed by the lease limit (#1519)", async () => {
   leaseWith = "overloaded";
-  await failing("checkout", { code: "overloaded" });
+  await failing("checkout", { code: "overloaded" }, "pgAcquireFailed");
 });
 
 it("keeps the waits of a call whose statement found the backend pool exhausted (#1519)", async () => {
   refuseWith = null;
   statementError = "53300";
-  await failing("query", { code: "53300" });
+  await failing("query", { code: "53300" }, "pgAcquire");
 });
 
 it("keeps the waits of a call cancelled at its deadline while it waited for a lease (#1519)", async () => {
   leaseWith = "hang";
-  const terminals = await failing("checkout", { name: "IsolatedRpcError" }, () => {
-    const controller = new AbortController();
-    return {
-      signal: controller.signal,
-      abort: () => controller.abort(new IsolatedRpcError("deadline")),
-    };
-  });
+  const terminals = await failing(
+    "checkout",
+    { name: "IsolatedRpcError" },
+    "pgAcquireFailed",
+    () => {
+      const controller = new AbortController();
+      return {
+        signal: controller.signal,
+        abort: () => controller.abort(new IsolatedRpcError("deadline")),
+      };
+    },
+  );
   // the wait lasted until the deadline: it is what the metric shows
-  for (const terminal of terminals.slice(1)) expect(terminal.pgAcquire?.[0]).toBeGreaterThan(0);
+  for (const terminal of terminals.slice(1))
+    expect(terminal.pgAcquireFailed?.[0]).toBeGreaterThan(0);
 });

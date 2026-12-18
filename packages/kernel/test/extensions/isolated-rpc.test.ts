@@ -406,7 +406,7 @@ describe("checkout waits on the terminal frame (#1519)", () => {
 
   it("delivers them from an answer, an error and a cancellation within the grace", async () => {
     const seen: (readonly number[])[] = [];
-    const pgAcquire = (samples: readonly number[]) => seen.push(samples);
+    const pgAcquire = ({ samples }: { samples: readonly number[] }) => seen.push(samples);
     const answer = attaching([0.001], "answer");
     await expect(pair(answer.handle).caller.call("test.ok", null, { pgAcquire })).resolves.toBe(
       "ok",
@@ -432,7 +432,7 @@ describe("checkout waits on the terminal frame (#1519)", () => {
     const seen: (readonly number[])[] = [];
     const deadline = attaching([0.5], "cancelled");
     const call = pair(deadline.handle).caller.call("test.wait", null, {
-      pgAcquire: (samples) => seen.push(samples),
+      pgAcquire: ({ samples }) => seen.push(samples),
       timeoutMs: 20,
       cancelGraceMs: 500,
     });
@@ -454,6 +454,39 @@ describe("checkout waits on the terminal frame (#1519)", () => {
     expect(other.caller.closed).toBe(true);
   });
 
+  it.each([
+    ["the frame limit", { frameBytes: 4_096 }],
+    // write-buffer pressure: the room left before the peer's write limit, not the frame cap
+    ["the write buffer's room", { writeBytes: 4_096 + 4 }],
+  ])(
+    "sends an answer near %s without its waits, counting them as dropped",
+    async (_title, limits) => {
+      const one = new PassThrough();
+      const two = new PassThrough();
+      const caller = new IsolatedRpcPeer(one, two);
+      const waits = Array.from({ length: 32 }, (_, i) => 0.001 * (i + 1));
+      const failed = Array.from({ length: 32 }, (_, i) => 0.002 * (i + 1));
+      // the plain answer fits with a few bytes to spare; with its waits it would not
+      const value = "x".repeat(4_096 - 80);
+      const receiver = new IsolatedRpcPeer(two, one, {
+        limits,
+        handle: (_method, _payload, _signal, terminal) => {
+          terminal.pgAcquire = waits;
+          terminal.pgAcquireFailed = failed;
+          terminal.pgAcquireDropped = 3;
+          return value;
+        },
+      });
+      peers.push(caller, receiver);
+      const reports: unknown[] = [];
+      await expect(
+        caller.call("test.big", null, { pgAcquire: (report) => reports.push(report) }),
+      ).resolves.toBe(value);
+      expect(reports).toEqual([{ samples: [], failed: [], dropped: 64 + 3 }]);
+      expect(receiver.closed).toBe(false);
+    },
+  );
+
   it("refuses waits out of bounds on decode", () => {
     for (const pgAcquire of [[], [-1], [61], ["0.1"], Array(65).fill(0)]) {
       const body = Buffer.from(JSON.stringify({ v: 1, t: "reply", id: 1, payload: 1, pgAcquire }));
@@ -461,8 +494,38 @@ describe("checkout waits on the terminal frame (#1519)", () => {
         expect.objectContaining({ code: "invalid" }),
       );
     }
+    // ok and failed waits share one reservoir
+    const both = Buffer.from(
+      JSON.stringify({
+        v: 1,
+        t: "reply",
+        id: 1,
+        payload: 1,
+        pgAcquire: Array(40).fill(0),
+        pgAcquireFailed: Array(25).fill(0),
+      }),
+    );
+    expect(() => framing.decodeFrame(both, false, 1_000)).toThrow(
+      expect.objectContaining({ code: "invalid" }),
+    );
+    for (const pgAcquireDropped of [-1, 1.5, 1_025, "1", null]) {
+      const body = Buffer.from(
+        JSON.stringify({ v: 1, t: "reply", id: 1, payload: 1, pgAcquireDropped }),
+      );
+      expect(() => framing.decodeFrame(body, false, 1_000)).toThrow(
+        expect.objectContaining({ code: "invalid" }),
+      );
+    }
     const body = Buffer.from(
-      JSON.stringify({ v: 1, t: "error", id: 1, code: "failed", detail: "x", pgAcquire: [0.1] }),
+      JSON.stringify({
+        v: 1,
+        t: "error",
+        id: 1,
+        code: "failed",
+        detail: "x",
+        pgAcquire: [0.1],
+        pgAcquireDropped: 1_024,
+      }),
     );
     expect(framing.decodeFrame(body, false, 1_000)).toEqual({
       v: 1,
@@ -471,6 +534,7 @@ describe("checkout waits on the terminal frame (#1519)", () => {
       code: "failed",
       detail: "x",
       pgAcquire: [0.1],
+      pgAcquireDropped: 1_024,
     });
   });
 });

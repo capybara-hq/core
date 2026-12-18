@@ -35,7 +35,7 @@ export interface ChildDbOptions {
    * How long a checkout of `invocation` waited, in seconds (the lane's pg acquire metric): a
    * failed one too (a refused lease, a cancelled wait), which is what makes calls time out.
    */
-  acquired?: (invocation: DbInvocation, seconds: number) => void;
+  acquired?: (invocation: DbInvocation, seconds: number, ok: boolean) => void;
 }
 
 /** The lane socket refused the lease token (`invalid_authorization_specification`). */
@@ -71,9 +71,11 @@ class InvocationPool implements PostgresPool {
     let client: pg.Client;
     try {
       client = await this.checkout(invocation, clients);
-    } finally {
-      this.settings.acquired?.(invocation, (performance.now() - started) / 1000);
+    } catch (error) {
+      this.settings.acquired?.(invocation, (performance.now() - started) / 1000, false);
+      throw error;
     }
+    this.settings.acquired?.(invocation, (performance.now() - started) / 1000, true);
     let released = false;
     return {
       query: client.query.bind(client) as PostgresPoolClient["query"],

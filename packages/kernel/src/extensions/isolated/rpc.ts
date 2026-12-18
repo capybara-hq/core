@@ -5,6 +5,7 @@ import {
   isolationRpcFrameDiagnostics,
   rpcMethodClass,
 } from "./diagnostics.js";
+import type { PgAcquireReport } from "./pg-acquire-metrics.js";
 import {
   type CancelReason,
   decodeFrame,
@@ -15,6 +16,7 @@ import {
   type IsolatedRpcErrorCode,
   isId,
   isMethod,
+  pgAcquireDropped,
   type RpcFrame,
   type RpcRequest,
   type RpcTerminal,
@@ -22,7 +24,6 @@ import {
   sanitizeChildErrorDetail,
   VERSION,
 } from "./rpc-frame.js";
-
 import {
   type StreamConsumer,
   type StreamHandler,
@@ -260,10 +261,12 @@ export interface RpcCallOptions {
   cancelGraceMs?: number;
   /**
    * Takes the connection checkout waits on the call's terminal frame (#1519): an answer, an error
-   * or, within `cancelGraceMs`, the error that acknowledges a cancellation or deadline. Without
-   * it, a terminal frame that carries them is invalid.
+   * or, within `cancelGraceMs`, the error that acknowledges a cancellation or deadline, with how
+   * many the child left out (beyond its reservoir, or because the frame with them would not fit
+   * the frame limit or the peer's write buffer). Without it, a terminal frame that carries any of
+   * them is invalid.
    */
-  pgAcquire?: (samples: readonly number[]) => void;
+  pgAcquire?: (report: PgAcquireReport) => void;
 }
 
 interface Pending {
@@ -275,7 +278,7 @@ interface Pending {
   cleanup(): void;
   cancellation?: IsolatedRpcError;
   graceTimer?: ReturnType<typeof setTimeout>;
-  pgAcquire?: (samples: readonly number[]) => void;
+  pgAcquire?: (report: PgAcquireReport) => void;
 }
 
 /** A frame's receipt, for diagnostics only (#1519). */
@@ -721,10 +724,17 @@ export class IsolatedRpcPeer {
         if (frame.id > this.lastSent) throw new IsolatedRpcError("invalid");
         const live = this.outgoing.get(frame.id);
         if (live?.replied) throw new IsolatedRpcError("invalid");
-        if (frame.pgAcquire && live) {
+        if (
+          (frame.pgAcquire || frame.pgAcquireFailed || frame.pgAcquireDropped !== undefined) &&
+          live
+        ) {
           if (!live.pgAcquire) throw new IsolatedRpcError("invalid");
           try {
-            live.pgAcquire(frame.pgAcquire);
+            live.pgAcquire({
+              samples: frame.pgAcquire ?? [],
+              failed: frame.pgAcquireFailed ?? [],
+              dropped: frame.pgAcquireDropped ?? 0,
+            });
           } catch {
             // metrics must leave the call's outcome intact
           }
@@ -865,13 +875,35 @@ export class IsolatedRpcPeer {
         code: safeError(ctrl.signal.reason, "cancelled").code,
       };
     }
-    if (attached.pgAcquire?.length && (terminal.t === "reply" || terminal.t === "error")) {
-      try {
-        this.write({ ...terminal, pgAcquire: attached.pgAcquire }, trace);
-        if (trace) isolationRpcFrameDiagnostics.publish(trace);
-        return;
-      } catch {
-        // an answer at the frame budget's edge: the waits must never fail it, sent without them
+    const { pgAcquire, pgAcquireFailed: failed, pgAcquireDropped: dropped } = attached;
+    if (
+      (pgAcquire?.length || failed?.length || dropped !== undefined) &&
+      (terminal.t === "reply" || terminal.t === "error")
+    ) {
+      // A lost metric must never fail the call. A frame that would not fit with its waits, at
+      // the frame limit or under write-buffer pressure (the room left before the peer's write
+      // limit), goes without them and counts them as dropped (a few bytes); only if even that
+      // does not fit, plain.
+      const attempts = [
+        {
+          ...(pgAcquire?.length && { pgAcquire }),
+          ...(failed?.length && { pgAcquireFailed: failed }),
+          ...(dropped && { pgAcquireDropped: dropped }),
+        },
+        {
+          pgAcquireDropped: pgAcquireDropped(
+            (dropped ?? 0) + (pgAcquire?.length ?? 0) + (failed?.length ?? 0),
+          ),
+        },
+      ];
+      for (const fields of attempts) {
+        try {
+          this.write({ ...terminal, ...fields }, trace);
+          if (trace) isolationRpcFrameDiagnostics.publish(trace);
+          return;
+        } catch {
+          // try the smaller frame
+        }
       }
     }
     this.writeOrClose(terminal, trace);

@@ -119,7 +119,7 @@ function dbFor(
   current: () => DbInvocation,
   lease: (invocation: DbInvocation) => Promise<string>,
   preissued: (invocation: DbInvocation) => string | undefined,
-  acquired: (invocation: DbInvocation, seconds: number) => void,
+  acquired: (invocation: DbInvocation, seconds: number, ok: boolean) => void,
 ) {
   if (init.mode !== "org") return undefined;
   if (!init.orgId || !init.db)
@@ -210,9 +210,9 @@ export function createChildSession(
    * A checkout wait of a live invocation, failed checkouts included (an exhausted lease limit or a
    * cancelled wait is what makes calls time out).
    */
-  function acquired(invocation: DbInvocation, seconds: number): void {
+  function acquired(invocation: DbInvocation, seconds: number, ok: boolean): void {
     const state = invocation as Invocation;
-    if (state.active) state.pgAcquire?.add(seconds);
+    if (state.active) state.pgAcquire?.add(seconds, ok);
   }
 
   function invocation() {
@@ -759,8 +759,12 @@ export function createChildSession(
       // The checkout waits ride on the terminal frame, an answer or an error alike (the peer's
       // cancellation and deadline errors included), never on a broker callback of their own,
       // which would add a hop (#1519).
-      const pgAcquire = state.pgAcquire?.take();
-      if (pgAcquire && terminal) terminal.pgAcquire = pgAcquire;
+      const report = state.pgAcquire?.take();
+      if (report && terminal) {
+        if (report.samples.length > 0) terminal.pgAcquire = report.samples;
+        if (report.failed.length > 0) terminal.pgAcquireFailed = report.failed;
+        if (report.dropped > 0) terminal.pgAcquireDropped = report.dropped;
+      }
       state.active = false;
       state.dbLease = undefined;
       state.pgAcquire = undefined;

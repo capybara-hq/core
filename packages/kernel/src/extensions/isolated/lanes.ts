@@ -95,6 +95,7 @@ import type {
   RejectionReason,
 } from "./metrics.js";
 import type { ModelCredentialConfig } from "./model-credentials.js";
+import type { PgAcquireReport } from "./pg-acquire-metrics.js";
 import {
   type PgLaneSocket,
   type PgLease,
@@ -1028,7 +1029,7 @@ interface Lane {
    * revision whose permission set has tables and a call that may use the database; undefined
    * otherwise (no field on the request frame).
    */
-  pgAcquireSink(scope: BoundInvocation): ((samples: readonly number[]) => void) | undefined;
+  pgAcquireSink(scope: BoundInvocation): ((report: PgAcquireReport) => void) | undefined;
 }
 
 interface LaneProcess {
@@ -3558,13 +3559,18 @@ export class IsolatedLanes {
           )
             return undefined;
           const call = { ...labels, role: scope.role ?? "none" };
-          return (samples) => {
-            this.options.observer?.pgAcquire(call, samples);
+          return ({ samples, failed, dropped }) => {
+            this.options.observer?.pgAcquireDropped(call, dropped);
+            if (samples.length === 0 && failed.length === 0) return;
+            if (samples.length > 0) this.options.observer?.pgAcquire(call, samples, "ok");
+            if (failed.length > 0) this.options.observer?.pgAcquire(call, failed, "failed");
             if (isolationPgAcquireDiagnostics.hasSubscribers) {
               isolationPgAcquireDiagnostics.publish({
                 laneId: nonce,
+                ...(scope.diagnosticCallId !== undefined && { callId: scope.diagnosticCallId }),
                 at: performance.timeOrigin + performance.now(),
                 samples,
+                ...(failed.length > 0 && { failed }),
               } satisfies IsolatedPgAcquireDiagnostic);
             }
           };
