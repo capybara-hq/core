@@ -170,6 +170,58 @@ os.getsid = session
   },
 );
 
+// With the caller's roots, only rows that may belong to the tree cost a second listing.
+it.runIf(process.platform === "darwin")(
+  "the Darwin snapshot takes a second listing only for rows related to the roots",
+  () => {
+    const run = (rows2: string, calls: number) => {
+      const fixture = `
+import os, subprocess, time
+time.time = lambda: 1704067200
+class Sample:
+    pid = 9
+    returncode = 0
+    calls = 0
+    def __init__(self, *args, **kwargs):
+        Sample.calls += 1
+    def communicate(self, timeout):
+        rows = ['1 0 1 Ss Sat Nov 21 09:00:00 2020',
+                '500 1 500 Ss Sat Nov 21 09:00:00 2020',
+                '800 1 800 Ss Sat Nov 21 09:00:00 2020',
+                # Unrelated: 801 vanishes before getsid, 802 exits under 800.
+                '801 800 800 S Sat Nov 21 09:00:00 2020',
+                '802 800 800 Z Sat Nov 21 09:00:00 2020'] + ${JSON.stringify(rows2.split("|").filter(Boolean))}
+        return ('\\n'.join(rows), None)
+def session(pid):
+    if pid == 801: raise ProcessLookupError()
+    return {1: 1, 500: 500, 800: 800, 501: 500}[pid]
+subprocess.Popen = Sample
+os.getsid = session
+`;
+      const result = spawnSync(
+        "/usr/bin/python3",
+        [
+          "-I",
+          "-S",
+          "-c",
+          `${fixture}${DARWIN_SNAPSHOT}\nassert Sample.calls == ${calls}, Sample.calls`,
+          "500",
+        ],
+        { encoding: "utf8" },
+      );
+      expect(result.stderr).toBe("");
+      expect(result.status).toBe(0);
+      return parseProcessTable(result.stdout, true);
+    };
+    // Unrelated churn alone: one listing, the vanished row dropped, the zombie reported.
+    const rows = run("", 1);
+    expect(rows.filter((r) => !r.exiting).map((r) => r.pid)).toEqual([1, 500, 800]);
+    expect(rows.filter((r) => r.exiting).map((r) => r.pid)).toEqual([802]);
+    // A member of the root's group exiting during the listing takes a second one.
+    expect(run("501 500 500 Z Sat Nov 21 09:00:00 2020", 2).some((r) => r.pid === 501)).toBe(false);
+  },
+);
+
 describe.runIf(process.platform === "darwin")("an asynchronous Darwin session scan", () => {
   // Hands its pid to the test through one FIFO, then holds the scan until the test writes to the
   // other. Nothing is timed: each side blocks on the other.

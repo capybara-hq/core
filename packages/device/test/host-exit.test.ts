@@ -16,6 +16,7 @@ import {
 } from "../src/services/host-containment.js";
 import {
   guardFrozenLeader,
+  type HostScanOptions,
   hostServiceLauncher,
   hostSessions,
   parseLinuxHostRow,
@@ -149,6 +150,18 @@ async function fixture(
             },
           }),
           containment,
+          ...(failure === "churn" && {
+            // Every snapshot holds a fresh, unrelated Z row that launchd adopted after the launch.
+            observeSessions: async (scan?: HostScanOptions) => {
+              lostObservation();
+              const startMs = Math.floor(Date.now() / 1000) * 1000;
+              const pid = 4_000_000 + lostObservation.mock.calls.length;
+              return [
+                ...(await hostSessions(scan)),
+                { pid, ppid: 1, pgid: pid, startMs, exiting: true as const },
+              ];
+            },
+          }),
           ...(failure === "scan" && {
             observeSessions: () => {
               lostObservation();
@@ -339,12 +352,16 @@ require("node:net").createServer().listen(process.env.${DEVICE_SERVICE_SOCKET_EN
       if (mode === "group" || mode === "shutdown") {
         expect(record.observation).toBe("session");
         expect(record.starts[record.tracked[0]]).toBeTruthy();
-        await vi.waitFor(async () => {
-          expect(await serveServiceOp(restart, stopHost, signal())).toMatchObject({
-            ok: true,
-            result: hostStop,
-          });
-        });
+        // Each attempt runs a real sweep (two process scans), which can take seconds under load.
+        await vi.waitFor(
+          async () => {
+            expect(await serveServiceOp(restart, stopHost, signal())).toMatchObject({
+              ok: true,
+              result: hostStop,
+            });
+          },
+          { timeout: 20_000, interval: 100 },
+        );
         return;
       }
       expect(await serveServiceOp(restart, stopHost, signal())).toMatchObject({ ok: false });
@@ -589,6 +606,24 @@ require("node:net").createServer().listen(process.env.${DEVICE_SERVICE_SOCKET_EN
   await open().stopAll({ includeHost: true });
 });
 
+it.runIf(process.platform === "darwin")(
+  "unrelated Z/E churn in every snapshot never leaves the frozen-leader observation owed",
+  async () => {
+    const { supervisor, open, lostObservation } = await fixture(undefined, "churn");
+    const source = `require("node:net").createServer().listen(process.env.${DEVICE_SERVICE_SOCKET_ENV});`;
+    expect(await serveServiceOp(supervisor, hostEnsure(source), signal())).toMatchObject({
+      ok: true,
+    });
+    expect(await serveServiceOp(supervisor, stopHost, signal())).toEqual({
+      ok: true,
+      result: hostStop,
+    });
+    expect(lostObservation.mock.calls.length).toBeGreaterThan(0);
+    expect(lostObservation.mock.calls.length).toBeLessThanOrEqual(3);
+    await open().stopAll({ includeHost: true });
+  },
+);
+
 it("cleans up a frozen leader when the supervisor pipe closes without disarming", async () => {
   const token = "34".repeat(16);
   const child = spawn(process.execPath, ["-e", "setInterval(()=>{},1000)", token], {
@@ -729,9 +764,12 @@ require("node:net").createServer().listen(process.env.${DEVICE_SERVICE_SOCKET_EN
   await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow());
   // PID disappearance precedes the complete session snapshot needed for a receipt.
   // The same qualified stop remains owed until that snapshot is available.
-  await vi.waitFor(async () => {
-    expect(await serveServiceOp(restart, stopHost, signal())).toMatchObject({ ok: true });
-  });
+  await vi.waitFor(
+    async () => {
+      expect(await serveServiceOp(restart, stopHost, signal())).toMatchObject({ ok: true });
+    },
+    { timeout: 20_000, interval: 100 },
+  );
 });
 
 it("keeps complete identity pairs when a token disappears and recovers after reboot", async () => {

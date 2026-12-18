@@ -1104,7 +1104,7 @@ export class ServiceSupervisor {
   }
 
   private readonly sandboxStops = new WeakMap<Running, Map<number, Promise<void>>>();
-  /** Failed host launches (by token) whose exit one stop round is recovering or recovered. */
+  /** Failed host launches (by token) whose exit one stop round is recovering now. */
   private readonly recoveringLaunches = new Set<string>();
 
   async stop(name: string, signal: AbortSignal, graceMs = SERVICE_STOP_GRACE_MS): Promise<void> {
@@ -1317,9 +1317,16 @@ export class ServiceSupervisor {
       if (results.some((r) => r.status === "rejected")) throw Error("Host cleanup pending");
       return;
     }
+    const busy = () => new Set([...this.running.keys(), ...this.starting.keys()]);
+    const before = busy();
     if (this.o.verifyHostExit && !(await this.o.verifyHostExit()))
       throw Error("Host sweep pending");
-    for (const name of this.placements.names()) this.recoverStops(name);
+    // The scan yielded. A placement whose service started meanwhile is not covered by it.
+    signal.throwIfAborted();
+    const names = this.placements.names();
+    if ([...busy()].some((name) => !before.has(name) && names.includes(name)))
+      throw Error("Host sweep pending");
+    for (const name of names) this.recoverStops(name);
     if (results.some((r) => r.status === "rejected")) throw Error("Host cleanup pending");
   }
   // Inspect only already recorded obligations. Never fence an ID from a challenge.
@@ -1446,13 +1453,14 @@ export class ServiceSupervisor {
       )
         throw result.reason;
       // The scan yields. Another round that observed the same failed launch may
-      // not recover it too, even after this one confirmed its exit.
+      // not recover it while this one runs; once it confirmed the exit, the
+      // launch is no longer the object that round would need.
       this.recoveringLaunches.add(prior.token);
       let verified = false;
       try {
         verified = await this.o.verifyHostExit(name);
       } finally {
-        if (!verified) this.recoveringLaunches.delete(prior.token);
+        this.recoveringLaunches.delete(prior.token);
       }
       if (!verified || this.running.has(name) || this.starting.has(name) || signal.aborted)
         throw result.reason;

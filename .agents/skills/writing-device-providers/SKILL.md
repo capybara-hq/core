@@ -333,7 +333,11 @@ treats a dial-in device like any other through its provider, declarations and re
   use the macOS fallback of process groups, sessions and recorded PID/start identities.
   Verify every recorded member and receipt. Missing evidence keeps the stop owed.
   An intentionally detached user process may survive the fallback. A reboot gives stronger
-  evidence. The mode in the device details is informational.
+  evidence. The mode in the device details is informational. On macOS this gap also covers
+  `outsideSandbox` commands: a descendant that calls `setsid` and loses its parent link between
+  two scans cannot be proven gone (no cgroups, kqueue `NOTE_TRACK` is unsupported, other
+  processes' environments are hidden). Only an observed escapee stays tracked by PID (#2078).
+  Z/E rows of a listing keep exit pending when they may belong to the tree (`exitPending`).
 - **Device service events** (local agents spec, Part 1; `device-access/service-events.ts`, 0223).
   A host service writes events to `CAPYBARA_SERVICE_EVENT_SOCKET`; `capybara-device` numbers
   them (from 1 per service, its own count, never the frame's), keeps each on disk and sends

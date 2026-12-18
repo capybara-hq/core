@@ -12,6 +12,7 @@ import {
   macOrphanProcesses,
   type ProcessRow,
   parseProcessTable,
+  rootPids,
 } from "../exec/mac-orphans.js";
 import { mkdirDurable, writePrivate } from "../state.js";
 import { HostContainment, type HostGroup } from "./host-containment.js";
@@ -32,8 +33,11 @@ export const HOST_NETWORK_KEY = "host";
  */
 export const HOST_GROUP_GRACE_MS = 2_000;
 
-/** How many session snapshots a frozen leader's observation takes before it stays pending. */
+/** The most session snapshots a frozen leader's observation takes while Z/E rows hide members. */
 const OBSERVE_SCANS = 3;
+
+/** The least SIGTERM grace a group keeps after the observation, within the stop's own grace. */
+const MIN_TERM_GRACE_MS = 500;
 
 /** How often a stop checks whether the group it signalled is empty yet. */
 const GROUP_CHECK_MS = 25;
@@ -117,7 +121,7 @@ export interface HostServiceLauncherOptions {
   /** The group grace of the lifeline guard (default: `groupGraceMs`); a test seam. */
   lifelineGraceMs?: number;
   /** Test seams for the two failure boundaries before signaling. */
-  observeSessions?: () => HostRow[] | Promise<HostRow[]>;
+  observeSessions?: (o?: HostScanOptions) => HostRow[] | Promise<HostRow[]>;
   saveObservation?: typeof recordHostProcess;
   /** A test seam: the spawned child (its `stdio[3]` is the lifeline's write end). */
   onSpawn?: (child: ChildProcess) => void;
@@ -188,6 +192,8 @@ export interface HostScanOptions {
   signal?: AbortSignal;
   /** Kills the scan after this long (default {@link HOST_SCAN_TIMEOUT_MS}). */
   timeoutMs?: number;
+  /** The trees' leaders and tracked members ({@link OrphanProcesses.list}). */
+  roots?: readonly number[];
   /** A test seam: the Python program of the Darwin session snapshot. */
   snapshot?: string;
 }
@@ -464,7 +470,7 @@ export async function hostSessions(o: HostScanOptions = {}): Promise<HostRow[]> 
   if (process.platform === "darwin") {
     const out = await scanOutput(
       "/usr/bin/python3",
-      ["-I", "-S", "-c", o.snapshot ?? DARWIN_SNAPSHOT],
+      ["-I", "-S", "-c", o.snapshot ?? DARWIN_SNAPSHOT, ...(o.roots ?? []).map(String)],
       { LC_ALL: "C", TZ: "UTC0" },
       16 * 1024 * 1024,
       o,
@@ -684,7 +690,10 @@ async function sweepOnce(dir: string, o: SweepOptions): Promise<number[] | null>
     if (!rec.group) containment.downgrade();
     tokens.push(rec.token as string);
   }
-  const scan: HostScanOptions = o.signal ? { signal: o.signal } : {};
+  const scan: HostScanOptions = {
+    ...(o.signal && { signal: o.signal }),
+    roots: rootPids([...records].filter(([file]) => !rebooted.has(file)).map(([, rec]) => rec)),
+  };
   let processes: SweepProcess[];
   try {
     processes = await (o.processes ? o.processes() : readProcesses(scan));
@@ -928,13 +937,27 @@ export function hostServiceLauncher(o: HostServiceLauncherOptions): ServiceLaunc
                   throw Error("Host leader not stopped");
                 await new Promise((resolve) => setTimeout(resolve, GROUP_CHECK_MS));
               }
-              // A fresh Z/E row may hide an unlisted member. The next snapshot
-              // drops one that already exited, such as the frozen leader's child.
-              let listing = await (o.observeSessions ?? hostSessions)();
-              for (let scan = 1; exitHidden(registered, listing); scan++) {
-                if (scan >= OBSERVE_SCANS) throw Error("Incomplete family");
-                listing = await (o.observeSessions ?? hostSessions)();
-              }
+              // Each scan is bounded by the stop's grace, or by one scan's own
+              // timeout when the grace is shorter, as the synchronous scan was.
+              const observeBy = Math.max(deadline, Date.now() + HOST_SCAN_TIMEOUT_MS);
+              const scan: () => HostScanOptions = () => ({
+                signal: AbortSignal.timeout(Math.max(1, observeBy - Date.now())),
+                roots: rootPids([registered as HostProcessRecord]),
+              });
+              const observe = o.observeSessions ?? hostSessions;
+              // A fresh Z/E row may hide an unlisted member. The next snapshot drops one
+              // that already exited, such as the frozen leader's child. Retry within the
+              // grace, then read the live rows as before: unrelated churn never leaves
+              // the observation owed. The exit verdict still counts every Z/E row.
+              let listing = await observe(scan());
+              for (
+                let attempt = 1;
+                attempt < OBSERVE_SCANS &&
+                Date.now() < deadline - MIN_TERM_GRACE_MS &&
+                exitHidden(registered, listing);
+                attempt++
+              )
+                listing = await observe(scan());
               const rows = liveRows(listing);
               if (
                 !rows.some(
@@ -948,7 +971,8 @@ export function hostServiceLauncher(o: HostServiceLauncherOptions): ServiceLaunc
                 throw Error("Host leader unavailable before stop");
               // Reviewed services keep every launcher in this session. A session
               // record permits another exit check, never confirmation on its own.
-              if (!track(registered, rows, await readProcesses())) throw Error("Incomplete family");
+              if (!track(registered, rows, await readProcesses(scan())))
+                throw Error("Incomplete family");
               // A lone Linux leader still needs the final frozen check and a verified
               // SIGKILL exit. Keep its durable veto until that proof is complete.
               const observed =
@@ -980,10 +1004,12 @@ export function hostServiceLauncher(o: HostServiceLauncherOptions): ServiceLaunc
             }
           }
           if (!quiesced) {
+            // The observation may have used the grace: keep a minimum SIGTERM grace.
+            const termBy = Math.max(deadline, Date.now() + Math.min(graceMs, MIN_TERM_GRACE_MS));
             signalGroup(released || !registered ? "SIGTERM" : "SIGKILL");
-            while (Date.now() < deadline && signalGroup(0))
+            while (Date.now() < termBy && signalGroup(0))
               await new Promise((resolve) =>
-                setTimeout(resolve, Math.min(GROUP_CHECK_MS, deadline - Date.now())),
+                setTimeout(resolve, Math.min(GROUP_CHECK_MS, termBy - Date.now())),
               );
             if (signalGroup(0)) signalGroup("SIGKILL");
           }
@@ -999,7 +1025,9 @@ export function hostServiceLauncher(o: HostServiceLauncherOptions): ServiceLaunc
         await reapGroup(groupGraceMs);
         if (registered && (o.recordDir || req.hostLifecycle)) {
           const listing: HostRow[] =
-            process.platform === "darwin" ? await macOrphanProcesses.list() : await hostSessions();
+            process.platform === "darwin"
+              ? await macOrphanProcesses.list(rootPids([registered]))
+              : await hostSessions();
           const rows = liveRows(listing);
           const commands = await readProcesses();
           const complete = track(registered, rows, commands);
