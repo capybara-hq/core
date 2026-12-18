@@ -1,0 +1,134 @@
+import type {
+  IsolatedPgBorrowDiagnostic,
+  IsolatedRedisDiagnostic,
+  IsolatedRpcFrameDiagnostic,
+} from "@capybara-hq/kernel";
+import type { Phase } from "./process-metrics.js";
+import { type Summary, summarize } from "./stats.js";
+
+/**
+ * The kernel's I/O stages of isolated calls (#1519 instrumentation): RPC frames on the lane pipes,
+ * PostgreSQL borrows and Redis commands. Frames are aggregated per replica, phase, kind and
+ * method class; borrows and Redis commands are kept per call in its kernel trace.
+ */
+
+/** One call's PostgreSQL borrows and Redis commands, summed. */
+export interface KernelIoTiming {
+  pgBorrows: number;
+  /** Ask for a backend to the pool handing one over. */
+  pgWaitMs: number;
+  /** `DISCARD ALL` and the org scope (one round trip). */
+  pgPreludeMs: number;
+  /** Prelude done to the borrow's end: the transaction itself. */
+  pgExecMs: number;
+  redisCommands: number;
+  /** Command enqueue on the client to its reply. */
+  redisMs: number;
+  /** The deepest client command queue one of its commands met. */
+  redisQueueMax: number | null;
+}
+
+export function kernelIoTiming(
+  pgBorrows: readonly Omit<IsolatedPgBorrowDiagnostic, "callId">[] = [],
+  redis: readonly Omit<IsolatedRedisDiagnostic, "callId">[] = [],
+): KernelIoTiming | undefined {
+  if (pgBorrows.length === 0 && redis.length === 0) return undefined;
+  let pgWaitMs = 0;
+  let pgPreludeMs = 0;
+  let pgExecMs = 0;
+  for (const borrow of pgBorrows) {
+    const assigned = borrow.assignedAt ?? borrow.endedAt;
+    const prepared = borrow.preparedAt ?? borrow.endedAt;
+    pgWaitMs += Math.max(0, assigned - borrow.queuedAt);
+    pgPreludeMs += Math.max(0, prepared - assigned);
+    pgExecMs += Math.max(0, borrow.endedAt - prepared);
+  }
+  let redisMs = 0;
+  let redisQueueMax: number | null = null;
+  for (const command of redis) {
+    redisMs += Math.max(0, command.repliedAt - command.enqueuedAt);
+    if (command.queueDepth !== null)
+      redisQueueMax = Math.max(redisQueueMax ?? 0, command.queueDepth);
+  }
+  return {
+    pgBorrows: pgBorrows.length,
+    pgWaitMs,
+    pgPreludeMs,
+    pgExecMs,
+    redisCommands: redis.length,
+    redisMs,
+    redisQueueMax,
+  };
+}
+
+export interface RpcFrameRow {
+  phase: Phase | "none";
+  kind: IsolatedRpcFrameDiagnostic["kind"];
+  method: IsolatedRpcFrameDiagnostic["method"];
+  frames: number;
+  /** Socket arrival (or the read budget's first try) to the frame decoded. */
+  decodeMs: Summary;
+  /** Decoded to the handler entered (requests) or the caller resumed (replies). */
+  dispatchMs: Summary;
+  /** Handler entered to settled (requests only). */
+  handlerMs: Summary;
+  /** Handler settled to the terminal frame encoded (requests only). */
+  encodeMs: Summary;
+  /** Encoded to the socket write returning (requests only). */
+  writeMs: Summary;
+}
+
+/** Collects frame durations by phase, kind and method class; memory grows only with frames. */
+export class RpcFrameAggregator {
+  private readonly groups = new Map<
+    string,
+    { decode: number[]; dispatch: number[]; handler: number[]; encode: number[]; write: number[] }
+  >();
+
+  observe(frame: IsolatedRpcFrameDiagnostic, phase: Phase | null): void {
+    const key = JSON.stringify([phase ?? "none", frame.kind, frame.method]);
+    let group = this.groups.get(key);
+    if (!group) {
+      group = { decode: [], dispatch: [], handler: [], encode: [], write: [] };
+      this.groups.set(key, group);
+    }
+    group.decode.push(frame.decodedAt - frame.receivedAt);
+    const resumed = frame.kind === "reply" ? frame.settledAt : frame.dispatchedAt;
+    if (resumed !== null) group.dispatch.push(resumed - frame.decodedAt);
+    if (frame.kind !== "request") return;
+    if (frame.dispatchedAt !== null && frame.settledAt !== null)
+      group.handler.push(frame.settledAt - frame.dispatchedAt);
+    if (frame.settledAt !== null && frame.encodedAt !== null)
+      group.encode.push(frame.encodedAt - frame.settledAt);
+    if (frame.encodedAt !== null && frame.writtenAt !== null)
+      group.write.push(frame.writtenAt - frame.encodedAt);
+  }
+
+  rows(): RpcFrameRow[] {
+    return [...this.groups]
+      .map(([key, group]) => {
+        const [phase, kind, method] = JSON.parse(key) as [
+          RpcFrameRow["phase"],
+          RpcFrameRow["kind"],
+          RpcFrameRow["method"],
+        ];
+        return {
+          phase,
+          kind,
+          method,
+          frames: group.decode.length,
+          decodeMs: summarize(group.decode),
+          dispatchMs: summarize(group.dispatch),
+          handlerMs: summarize(group.handler),
+          encodeMs: summarize(group.encode),
+          writeMs: summarize(group.write),
+        };
+      })
+      .sort(
+        (a, b) =>
+          a.phase.localeCompare(b.phase) ||
+          a.kind.localeCompare(b.kind) ||
+          (a.method ?? "").localeCompare(b.method ?? ""),
+      );
+  }
+}

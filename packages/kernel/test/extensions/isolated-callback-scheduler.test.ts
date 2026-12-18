@@ -14,12 +14,13 @@ import {
 } from "../../src/extensions/isolated/diagnostics.js";
 
 /** A scheduler on a manual clock, utilization and timer. */
-function harness(hardLimit = 32, target = 0.6) {
+function harness(hardLimit = 32, target = 0.6, principalLimit?: () => number) {
   let now = 0;
   let utilization = 0;
   let timer: (() => void) | undefined;
   const scheduler = new CallbackScheduler({
     hardLimit,
+    ...(principalLimit && { principalLimit }),
     target: () => target,
     now: () => now,
     utilization: () => utilization,
@@ -237,6 +238,158 @@ describe("brokered callback scheduler", () => {
       ),
     ).toBe(50);
     expect(fairShare(new Map([["a", 5]]), 60)).toBe(Number.POSITIVE_INFINITY);
+  });
+});
+
+describe("per-principal callback permits (#1519)", () => {
+  const H = 4;
+  /**
+   * Below the rate trigger, on an extension with 12 callbacks: one principal holds its H permits
+   * and borrows up to 8 in flight (12 - H stay free for a newcomer).
+   */
+  function atBorrowBound() {
+    const h = harness(12, 0.6, () => H);
+    h.load(0.1);
+    const held = Array.from({ length: 8 }, () => immediate(h.scheduler.admit("org\u0000heavy")));
+    expect(h.scheduler.controlled).toBe(false);
+    return { ...h, held };
+  }
+
+  /** Records whether the promise settled. */
+  function track<T>(pending: T | Promise<T>) {
+    const state: { settled: boolean; error?: unknown } = { settled: false };
+    void Promise.resolve(pending).then(
+      () => Object.assign(state, { settled: true }),
+      (error) => Object.assign(state, { settled: true, error }),
+    );
+    return state;
+  }
+
+  it("lets a principal alone borrow up to twice its permits, never more", () => {
+    const { scheduler, load } = harness(32, 0.6, () => 8);
+    load(0.1);
+    for (let index = 0; index < 16; index++) immediate(scheduler.admit("org\u0000service"));
+    expect(scheduler.inFlightOf("org\u0000service")).toBe(16);
+    expect(scheduler.admit("org\u0000service")).toBeInstanceOf(Promise);
+    // The other half of the extension is the others': a member starts at once.
+    expect(immediate(scheduler.admit("org\u0000member")).waitedMs).toBe(0);
+  });
+
+  it("takes no permit for stream reads, which count against the principal's borrow bound", () => {
+    const { scheduler, load } = harness(32, 0.6, () => 8);
+    load(0.1);
+    for (let index = 0; index < 8; index++)
+      immediate(scheduler.admit("org\u0000heavy", [], undefined, { permit: false }));
+    expect(scheduler.inFlightOf("org\u0000heavy")).toBe(0);
+    expect(scheduler.readsOf("org\u0000heavy")).toBe(8);
+    // Its kv.get goes at once beside its open streams, up to its 8 permits.
+    for (let index = 0; index < 8; index++)
+      expect(immediate(scheduler.admit("org\u0000heavy")).waitedMs).toBe(0);
+    // Reads and borrowed callbacks share one bound: neither may grow now.
+    expect(scheduler.admit("org\u0000heavy", [], undefined, { permit: false })).toBeInstanceOf(
+      Promise,
+    );
+    expect(scheduler.admit("org\u0000heavy")).toBeInstanceOf(Promise);
+  });
+
+  it("admits a member at once while a principal holds its bound and open reads", () => {
+    const { scheduler, load } = harness(32, 0.6, () => 8);
+    load(0.1);
+    for (let index = 0; index < 4; index++)
+      immediate(scheduler.admit("org\u0000heavy", [], undefined, { permit: false }));
+    for (let index = 0; index < 12; index++) immediate(scheduler.admit("org\u0000heavy"));
+    expect(scheduler.admit("org\u0000heavy")).toBeInstanceOf(Promise);
+    expect(immediate(scheduler.admit("org\u0000member")).waitedMs).toBe(0);
+  });
+
+  it("queues members within their permits at a full extension and reclaims borrowed callbacks", async () => {
+    const { scheduler, load } = harness(12, 0.6, () => 4);
+    load(0.1);
+    // The heavy principal borrows to its bound (4 permits + 4 borrowed), two others hold 2 each.
+    const heavy = Array.from({ length: 8 }, () => immediate(scheduler.admit("org\u0000heavy")));
+    for (const other of ["org\u0000a", "org\u0000b"])
+      for (let index = 0; index < 2; index++) immediate(scheduler.admit(other));
+    // Full: two members arrive one after the other; neither is refused.
+    const first = track(scheduler.admit("org\u0000m1"));
+    const second = track(scheduler.admit("org\u0000m2"));
+    expect(scheduler.waiting).toBe(2);
+    // The heavy principal over its permits is still refused at the full extension.
+    expect(() => scheduler.admit("org\u0000heavy")).toThrow(
+      expect.objectContaining({ source: "hard_limit" }),
+    );
+    // Each borrowed callback that ends goes to a waiting member, one per release.
+    heavy[0]?.release();
+    await Promise.resolve();
+    expect(first.settled).toBe(true);
+    expect(second.settled).toBe(false);
+    heavy[1]?.release();
+    await Promise.resolve();
+    expect(second.settled).toBe(true);
+    expect(first.error).toBeUndefined();
+    expect(second.error).toBeUndefined();
+    // With others in flight beside it, the heavy principal cannot borrow the freed room back.
+    heavy[2]?.release();
+    expect(scheduler.inFlightOf("org\u0000heavy")).toBe(5);
+  });
+
+  it("holds the principal at its borrow bound, admits a member at once and resumes one per release", async () => {
+    const { scheduler, held } = atBorrowBound();
+    const first = track(scheduler.admit("org\u0000heavy"));
+    const second = track(scheduler.admit("org\u0000heavy"));
+    const member = immediate(scheduler.admit("org\u0000member"));
+    expect(member.waitedMs).toBe(0);
+    await Promise.resolve();
+    expect(first.settled).toBe(false);
+    // The member now holds one of the extension's callbacks: the heavy principal's own release
+    // gives the freed callback back to its queue, one at a time.
+    held[0]?.release();
+    held[0]?.release();
+    await Promise.resolve();
+    expect(first.settled).toBe(false);
+    member.release();
+    await Promise.resolve();
+    expect(first.settled).toBe(true);
+    expect(second.settled).toBe(false);
+    expect(scheduler.waiting).toBe(1);
+    held[1]?.release();
+    await Promise.resolve();
+    expect(second.settled).toBe(true);
+    expect(scheduler.waiting).toBe(0);
+  });
+
+  it("unlinks an aborted wait so a later release resumes no one", async () => {
+    const { scheduler, held } = atBorrowBound();
+    const controller = new AbortController();
+    const waiting = scheduler.admit("org\u0000heavy", [controller.signal]);
+    controller.abort();
+    await expect(waiting).rejects.toMatchObject({ code: "cancelled" });
+    expect(scheduler.waiting).toBe(0);
+    held[0]?.release();
+    expect(scheduler.inFlightOf("org\u0000heavy")).toBe(7);
+    expect(immediate(scheduler.admit("org\u0000heavy")).waitedMs).toBe(0);
+  });
+
+  it("refuses a permit wait at its deadline as principal_limit without taking a permit", async () => {
+    const { scheduler, held, advance, fire } = atBorrowBound();
+    const waiting = scheduler.admit("org\u0000heavy", [], 50);
+    advance(50);
+    fire();
+    await expect(waiting).rejects.toMatchObject({
+      code: "overloaded",
+      source: "principal_limit",
+    });
+    expect(scheduler.inFlightOf("org\u0000heavy")).toBe(8);
+    for (const admission of held) admission.release();
+    expect(scheduler.inFlightOf("org\u0000heavy")).toBe(0);
+  });
+
+  it("keeps principals of different orgs apart", () => {
+    const { scheduler, load } = harness(4, 0.6, () => 1);
+    load(0.1);
+    // One permit plus one borrowed.
+    for (let index = 0; index < 2; index++) immediate(scheduler.admit("a\u0000account:1"));
+    expect(scheduler.admit("a\u0000account:1")).toBeInstanceOf(Promise);
+    expect(immediate(scheduler.admit("b\u0000account:1")).waitedMs).toBe(0);
   });
 });
 

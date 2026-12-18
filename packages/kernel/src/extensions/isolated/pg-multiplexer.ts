@@ -4,6 +4,11 @@ import { chmod, lstat, realpath, rm } from "node:fs/promises";
 import { createServer, type Server, type Socket } from "node:net";
 import { basename, isAbsolute, join } from "node:path";
 import pg from "pg";
+import {
+  diagnosticClock,
+  type IsolatedPgBorrowDiagnostic,
+  isolationPgBorrowDiagnostics,
+} from "./diagnostics.js";
 import { PG_REFUSALS, type PgRefusal, sqlRefusal } from "./pg-sql-guard.js";
 import {
   AUTH_CLEARTEXT,
@@ -111,11 +116,24 @@ export interface PgMultiplexerOptions {
   signal?: AbortSignal;
 }
 
+/** A borrow being traced: its {@link IsolatedPgBorrowDiagnostic} before it ended. */
+type BorrowTrace = Omit<IsolatedPgBorrowDiagnostic, "endedAt" | "outcome">;
+
+function publishBorrow(trace: BorrowTrace, outcome: IsolatedPgBorrowDiagnostic["outcome"]): void {
+  isolationPgBorrowDiagnostics.publish({
+    ...trace,
+    endedAt: diagnosticClock(),
+    outcome,
+  } satisfies IsolatedPgBorrowDiagnostic);
+}
+
 /** One invocation's database access: its org and its life. */
 export interface PgLease {
   orgId: string;
   /** Aborts when the invocation ends: its connections close then. */
   signal: AbortSignal;
+  /** The invocation's diagnostic call id: borrow traces carry it (#1519), nothing else reads it. */
+  diagnosticCallId?: string | undefined;
 }
 
 export interface PgLaneSocket {
@@ -639,11 +657,13 @@ class BackendPool {
    * A backend prepared for `orgId`: `DISCARD ALL` and the org scope run before anything else, and a
    * backend whose preparation fails is destroyed, never returned.
    */
-  async borrow(orgId: string, signal: AbortSignal): Promise<Backend> {
+  async borrow(orgId: string, signal: AbortSignal, trace?: BorrowTrace): Promise<Backend> {
     for (let attempt = 0; ; attempt++) {
       const backend = await this.borrowRaw(orgId, signal);
+      if (trace) trace.assignedAt = diagnosticClock();
       try {
         await this.prelude(backend, orgId, signal);
+        if (trace) trace.preparedAt = diagnosticClock();
         return backend;
       } catch (error) {
         this.destroy(backend);
@@ -1185,6 +1205,8 @@ class ClientConnection {
     ),
   );
   private transactionTimer: NodeJS.Timeout | undefined;
+  /** The current borrow's trace, only while a diagnostics subscriber listens. */
+  private borrowTrace: BorrowTrace | undefined;
   /**
    * Idle in a transaction: frozen with the other client timers while the kernel does not read the
    * connection (the backend it holds stays bounded by the unfrozen statement timer).
@@ -1466,12 +1488,24 @@ class ClientConnection {
     if (this.backend) return true;
     const record = this.record;
     if (!record) return false;
+    // Diagnostics only (#1519): the backend wait, the prelude and the execution of this borrow.
+    const trace: BorrowTrace | undefined = isolationPgBorrowDiagnostics.hasSubscribers
+      ? {
+          lane: this.lane.id,
+          callId: record.lease.diagnosticCallId ?? null,
+          queuedAt: diagnosticClock(),
+          assignedAt: null,
+          preparedAt: null,
+        }
+      : undefined;
     try {
-      const backend = await this.pool.borrow(record.lease.orgId, this.abort.signal);
+      const backend = await this.pool.borrow(record.lease.orgId, this.abort.signal, trace);
       if (this.closed) {
         this.pool.release(backend);
+        if (trace) publishBorrow(trace, "closed");
         return false;
       }
+      this.borrowTrace = trace;
       backend.mode = "borrowed";
       backend.client = this;
       this.backend = backend;
@@ -1480,6 +1514,7 @@ class ClientConnection {
       this.transactionTimer.unref();
       return true;
     } catch (error) {
+      if (trace) publishBorrow(trace, this.closed ? "closed" : "refused");
       if (this.closed) return false;
       // the batch that needed it is dropped; the client may retry
       this.socket.write(
@@ -1529,17 +1564,22 @@ class ClientConnection {
   backendReady(backend: Backend): void {
     if (backend.outstanding > 0) return;
     if (backend.status === "I") {
-      this.endBorrow();
+      this.endBorrow("released");
       this.pool.release(backend);
       return;
     }
     this.idleTimer.start(this.options.limits().idleInTransactionMs, this.pauses.size > 0);
   }
 
-  private endBorrow(): void {
+  private endBorrow(outcome: "released" | "lost" | "closed"): void {
     clearTimeout(this.transactionTimer);
     this.idleTimer.clear();
     this.backend = undefined;
+    const trace = this.borrowTrace;
+    if (trace) {
+      this.borrowTrace = undefined;
+      publishBorrow(trace, outcome);
+    }
   }
 
   private timedOut(kind: "statement" | "idle"): void {
@@ -1562,7 +1602,7 @@ class ClientConnection {
 
   /** The backend died under this client. */
   backendLost(): void {
-    this.endBorrow();
+    this.endBorrow("lost");
     this.fatal(
       clientError(
         "08006",
@@ -1585,7 +1625,7 @@ class ClientConnection {
     this.closed = true;
     this.abort.abort();
     const backend = this.backend;
-    this.endBorrow();
+    this.endBorrow("closed");
     this.endBatch();
     this.assemblyTimer.clear();
     this.record?.clients.delete(this);
@@ -1610,6 +1650,8 @@ class Lane {
   private closing: Promise<void> | undefined;
 
   constructor(
+    /** The lane's sandbox id: its traces' lane. */
+    readonly id: string,
     readonly socket: string,
     private readonly server: Server,
   ) {}
@@ -1696,7 +1738,7 @@ export async function startPgMultiplexer(options: PgMultiplexerOptions): Promise
       connection.start();
     });
     server.maxConnections = MAX_LANE_CLIENTS;
-    lane = new Lane(socket, server);
+    lane = new Lane(sandboxId, socket, server);
     try {
       server.listen(socket);
       await once(server, "listening");

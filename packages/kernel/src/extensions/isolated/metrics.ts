@@ -156,7 +156,7 @@ function create(meter: Meter): Instruments {
     principalDeferrals: meter.createCounter("capybara.isolation.principal_deferrals", {
       unit: "{call}",
       description:
-        "Isolated calls that waited because their principal reached its reservation limit",
+        "Isolated calls that waited because their principal reached its reservation limit (cap fixed or adaptive) or its pacing interval (cap paced)",
     }),
     invalidOrgOverrides: meter.createCounter("capybara.isolation.invalid_org_overrides", {
       unit: "{read}",
@@ -520,11 +520,9 @@ export class IsolationObserver {
   }
 
   /** `adaptive`: the principal's cap was lowered because the replica was saturated (2.2i). */
-  principalDeferred(call: CallLabels, adaptive = false): void {
-    instruments().principalDeferrals.add(1, {
-      ...this.labels(call),
-      cap: adaptive ? "adaptive" : "fixed",
-    });
+  /** `paced`: the dominant principal's unary start waits for its pacing interval (#1519). */
+  principalDeferred(call: CallLabels, cap: "fixed" | "adaptive" | "paced" = "fixed"): void {
+    instruments().principalDeferrals.add(1, { ...this.labels(call), cap });
   }
 
   overhead(call: CallLabels, seconds: number, cold: boolean): void {

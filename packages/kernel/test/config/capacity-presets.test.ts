@@ -43,6 +43,7 @@ describe("extensionHost.capacity presets", () => {
       maxStreamsPerPrincipal: 16,
       maxQueueWaitMs: 10_000,
       callbackLoopTargetPercent: 60,
+      callbacksPerPrincipal: 8,
       adaptiveCapLoopTargetPercent: 40,
       backendIdleMs: 10_000,
       backendsPerLogin: 4,

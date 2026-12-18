@@ -80,6 +80,15 @@ export class AdaptivePrincipalCap {
     return Math.min(base, Math.max(CAP_FLOOR, Math.round(base * this.factor)));
   }
 
+  /**
+   * Whether `principal` is capped as dominant in the current window. Read after
+   * {@link AdaptivePrincipalCap.limit}, which decides dominance at admission.
+   */
+  dominant(principal: string): boolean {
+    if (this.factor >= 1) return false;
+    return (this.dominantUntil.get(principal) ?? -1) >= this.saturation.window;
+  }
+
   private remember(principal: string): void {
     const window = this.recent[this.recent.length - 1] as (typeof this.recent)[number];
     if (window.principals.has(principal)) return;

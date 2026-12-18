@@ -42,6 +42,7 @@ import { consumeIdentityExchange } from "./codecs/identity-source.js";
 import type { CodecScope, CodecSinkBudget } from "./codecs/index.js";
 import { type ConfigCredentialBroker, inheritedOrgModel } from "./credential-broker.js";
 import { deviceCallback, dispatchDeviceStep } from "./device-provider-broker.js";
+import { isolationRedisDiagnostics, redisCallContext } from "./diagnostics.js";
 import type { BrokerCall, Invocation } from "./lanes.js";
 import type { CallLabels, IsolationObserver, StreamKind } from "./metrics.js";
 import { ModelUpload } from "./model-upload.js";
@@ -94,6 +95,14 @@ const upgradeOptions = handshake.extend({
   method: z.string().optional(),
   body: z.string().optional(),
 });
+/** Broker methods answered by one Redis command, traced under {@link redisCallContext}. */
+const REDIS_METHODS: ReadonlySet<string> = new Set([
+  "kv.get",
+  "kv.set",
+  "kv.del",
+  "kv.incr",
+  "bus.publish",
+]);
 const ACKNOWLEDGED_WRITES = new Set([
   "target.write",
   "target.chunk",
@@ -1454,6 +1463,16 @@ export function createIsolatedBroker(options: BrokerOptions): IsolatedBroker {
       }
       if (scope.mode !== "org" || org === undefined || !Object.hasOwn(dispatch, name))
         return refuse();
+      const callId = scope.diagnosticCallId;
+      // Diagnostics only (#1519): Redis commands of a traced callback carry its call id.
+      if (
+        callId !== undefined &&
+        REDIS_METHODS.has(name) &&
+        isolationRedisDiagnostics.hasSubscribers
+      )
+        return redisCallContext.run(callId, () =>
+          dispatch[name]?.(args, org, scope, signal, requester),
+        );
       return dispatch[name]?.(args, org, scope, signal, requester);
     };
     const dispatchCall = async () => {

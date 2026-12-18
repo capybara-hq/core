@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { kernelTiming, type Sample } from "../src/isolation-load/driver.js";
+import { RpcFrameAggregator } from "../src/isolation-load/kernel-io-trace.js";
 import { summarizePreflight } from "../src/isolation-load/kernel-trace.js";
 import { type LaneCpuSample, summarizeLaneCpu } from "../src/isolation-load/lane-cpu.js";
 import {
@@ -336,6 +337,84 @@ describe("isolation load kernel trace (plan 2.2h step 0)", () => {
     endedAt: 0,
     latencyMs: 1,
     ...fields,
+  });
+
+  it("splits a call's PostgreSQL borrows and Redis commands into their stages (#1519)", () => {
+    const kernel = kernelTiming({
+      callbacks: [],
+      pgBorrows: [
+        {
+          lane: "l",
+          queuedAt: 10,
+          assignedAt: 13,
+          preparedAt: 14,
+          endedAt: 20,
+          outcome: "released",
+        },
+        // Refused before a backend: all of it is the wait.
+        {
+          lane: "l",
+          queuedAt: 30,
+          assignedAt: null,
+          preparedAt: null,
+          endedAt: 32,
+          outcome: "refused",
+        },
+      ],
+      redis: [
+        { op: "kv.get", queueDepth: 4, enqueuedAt: 1, repliedAt: 2.5, ok: true },
+        { op: "kv.set", queueDepth: null, enqueuedAt: 3, repliedAt: 4, ok: true },
+      ],
+    });
+    expect(kernel.io).toEqual({
+      pgBorrows: 2,
+      pgWaitMs: 5,
+      pgPreludeMs: 1,
+      pgExecMs: 6,
+      redisCommands: 2,
+      redisMs: 2.5,
+      redisQueueMax: 4,
+    });
+    expect(kernelTiming({ callbacks: [] })).not.toHaveProperty("io");
+  });
+
+  it("aggregates RPC frame stages by phase, kind and method class (#1519)", () => {
+    const frames = new RpcFrameAggregator();
+    const base = { lane: "l", id: 1, bytes: 10, receivedAt: 0, decodedAt: 1 };
+    frames.observe(
+      {
+        ...base,
+        kind: "request",
+        method: "kv",
+        dispatchedAt: 3,
+        settledAt: 7,
+        encodedAt: 7.5,
+        writtenAt: 8,
+      },
+      "steady-a",
+    );
+    frames.observe(
+      {
+        ...base,
+        kind: "reply",
+        method: null,
+        dispatchedAt: null,
+        settledAt: 2,
+        encodedAt: null,
+        writtenAt: null,
+      },
+      null,
+    );
+    const [none, steady] = frames.rows();
+    expect(none).toMatchObject({ phase: "none", kind: "reply", frames: 1 });
+    expect(none?.dispatchMs.p50).toBe(1);
+    expect(none?.handlerMs.count).toBe(0);
+    expect(steady).toMatchObject({ phase: "steady-a", kind: "request", method: "kv", frames: 1 });
+    expect(steady?.decodeMs.p50).toBe(1);
+    expect(steady?.dispatchMs.p50).toBe(2);
+    expect(steady?.handlerMs.p50).toBe(4);
+    expect(steady?.encodeMs.p50).toBe(0.5);
+    expect(steady?.writeMs.p50).toBe(0.5);
   });
 
   it("retains bounded policy timing and callback methods for spans", () => {

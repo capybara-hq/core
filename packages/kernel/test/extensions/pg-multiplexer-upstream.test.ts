@@ -6,6 +6,10 @@ import { join } from "node:path";
 import pg from "pg";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ExtensionDbConnection } from "../../src/db/extension-db.js";
+import {
+  type IsolatedPgBorrowDiagnostic,
+  isolationPgBorrowDiagnostics,
+} from "../../src/extensions/isolated/diagnostics.js";
 import { IsolatedDbCredential } from "../../src/extensions/isolated/pg-credential.js";
 import {
   type PgLaneSocket,
@@ -594,4 +598,41 @@ it("freezes a paused connection's idle-in-transaction limit: a slow leader that 
   await until(() => steady.received.filter((m) => m.type === "Z").length === 3);
   expect(errorCodes(steady)).toEqual([]);
   expect(fake.queries).toContain(body.slice(0, -1));
+});
+
+it("traces a borrow's backend wait, prelude and execution for diagnostics (#1519)", async () => {
+  const events: IsolatedPgBorrowDiagnostic[] = [];
+  const sink = (event: unknown) => events.push(event as IsolatedPgBorrowDiagnostic);
+  isolationPgBorrowDiagnostics.subscribe(sink);
+  try {
+    const controller = new AbortController();
+    leases.push(controller);
+    const client = new pg.Client({
+      host: childDir,
+      port: 5432,
+      user: LOGIN,
+      database: DB,
+      password: async () =>
+        lane.lease({ orgId: "org-a", signal: controller.signal, diagnosticCallId: "call-1" }),
+    });
+    client.on("error", () => {});
+    clients.push(client);
+    await client.connect();
+    await client.query("select 1");
+    await until(() => events.length === 1);
+    const [borrow] = events;
+    expect(borrow).toMatchObject({
+      lane: expect.any(String),
+      callId: "call-1",
+      outcome: "released",
+    });
+    const { queuedAt, assignedAt, preparedAt, endedAt } = borrow as IsolatedPgBorrowDiagnostic;
+    expect(assignedAt).not.toBeNull();
+    expect(preparedAt).not.toBeNull();
+    expect(queuedAt).toBeLessThanOrEqual(assignedAt as number);
+    expect(assignedAt).toBeLessThanOrEqual(preparedAt as number);
+    expect(preparedAt).toBeLessThanOrEqual(endedAt);
+  } finally {
+    isolationPgBorrowDiagnostics.unsubscribe(sink);
+  }
 });

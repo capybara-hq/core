@@ -1,5 +1,6 @@
 import type { ExtensionContext } from "@capybara-hq/plugin-sdk";
 import type { Redis } from "ioredis";
+import { isolationRedisDiagnostics, tracedRedis } from "../extensions/isolated/diagnostics.js";
 import { assertNamespace } from "./namespace.js";
 
 /** 首次创建时原子设置 TTL；已存在的键不重置 TTL。 */
@@ -20,17 +21,32 @@ export function createKv(redis: Redis, namespace: string): ExtensionContext["kv"
   assertNamespace(namespace);
   const k = (key: string) => `cap:${namespace}:kv:${key}`;
   return {
-    get: (key) => redis.get(k(key)),
+    // a command is timed only for a traced isolated callback (#1519); without a subscriber no
+    // closure is allocated
+    get: (key) =>
+      isolationRedisDiagnostics.hasSubscribers
+        ? tracedRedis(redis, "kv.get", () => redis.get(k(key)))
+        : redis.get(k(key)),
     async set(key, value, opts) {
       assertTtl("ttlSeconds", opts?.ttlSeconds);
-      await redis.set(k(key), value, "EX", opts.ttlSeconds);
+      if (!isolationRedisDiagnostics.hasSubscribers)
+        await redis.set(k(key), value, "EX", opts.ttlSeconds);
+      else
+        await tracedRedis(redis, "kv.set", () => redis.set(k(key), value, "EX", opts.ttlSeconds));
     },
     async del(key) {
-      await redis.del(k(key));
+      if (!isolationRedisDiagnostics.hasSubscribers) await redis.del(k(key));
+      else await tracedRedis(redis, "kv.del", () => redis.del(k(key)));
     },
     async incr(key, opts) {
       assertTtl("ttlSeconds", opts?.ttlSeconds);
-      return Number(await redis.eval(INCR_WITH_TTL, 1, k(key), opts.ttlSeconds));
+      if (!isolationRedisDiagnostics.hasSubscribers)
+        return Number(await redis.eval(INCR_WITH_TTL, 1, k(key), opts.ttlSeconds));
+      return Number(
+        await tracedRedis(redis, "kv.incr", () =>
+          redis.eval(INCR_WITH_TTL, 1, k(key), opts.ttlSeconds),
+        ),
+      );
     },
   };
 }

@@ -554,6 +554,12 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
             join(options.outDir, "pg-acquires.json"),
             JSON.stringify(driven.pgAcquires),
           );
+        // #1519: RPC frame stages per replica and phase, beside the per-call kernel traces.
+        if (infra.diagnostics && kind === "isolated")
+          await writeFile(
+            join(options.outDir, "rpc-frames.json"),
+            JSON.stringify(await arm.rpcFrames()),
+          );
         const samples = classify(driven);
         let upstreamDropped: number | undefined;
         let diagnostics: Pick<ArmReport, "serviceProbes" | "resourceDiagnostics"> = {};

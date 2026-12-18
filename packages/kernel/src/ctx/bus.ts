@@ -1,6 +1,7 @@
 import type { ExtensionContext, Logger } from "@capybara-hq/plugin-sdk";
 import type { Redis } from "ioredis";
 import { withoutEnableDecision } from "../catalog/enable-decision.js";
+import { isolationRedisDiagnostics, tracedRedis } from "../extensions/isolated/diagnostics.js";
 import { withoutOrgScope } from "../infra/database/org-scope.js";
 import { runOutsideTransaction } from "../infra/database/transaction-host.js";
 import { withoutLogContext } from "../log-context.js";
@@ -127,7 +128,10 @@ export function createBus(
   const ch = (topic: string) => busChannel(namespace, topic);
   return {
     async publish(topic, payload) {
-      await pub.publish(ch(topic), JSON.stringify(payload));
+      const message = JSON.stringify(payload);
+      // timed only for a traced isolated callback (#1519); no closure without a subscriber
+      if (!isolationRedisDiagnostics.hasSubscribers) await pub.publish(ch(topic), message);
+      else await tracedRedis(pub, "bus.publish", () => pub.publish(ch(topic), message));
     },
     subscribe(topic, handler) {
       return subscriber.subscribe(ch(topic), (message) => {

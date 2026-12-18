@@ -147,6 +147,14 @@ export const CAPACITY_FIELDS = {
       "Event-loop utilization percentage above which a replica rate-limits brokered isolated callbacks and splits them fairly between principals",
     presets: { dev: 60, standard: 60, large: 60 },
   },
+  callbacksPerPrincipal: {
+    min: 1,
+    max: 1_024,
+    hot: true,
+    description:
+      "Brokered callback permits of one principal per isolated extension and replica, at any event-loop utilization: a callback within them waits for a full extension instead of being refused; beyond them a principal may borrow as many again (at most half the extension's 32 callbacks per replica, stream reads included) while no other principal waits, otherwise its callbacks wait and a released one goes to the next waiting principal in turn; stream reads take no permit",
+    presets: { dev: 8, standard: 8, large: 8 },
+  },
   adaptiveCapLoopTargetPercent: {
     min: 1,
     max: 100,

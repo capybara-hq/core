@@ -117,6 +117,8 @@ async function call(request: Request): Promise<unknown> {
       return replica.serviceProbes();
     case "pgAcquires":
       return replica.pgAcquires();
+    case "rpcFrames":
+      return replica.rpcFrames();
   }
 }
 

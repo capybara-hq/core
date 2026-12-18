@@ -3603,6 +3603,9 @@ describe("model pool", () => {
       ISOLATED_CALLBACK_DIAGNOSTICS: "fixture.callback",
       ISOLATED_PREFLIGHT_DIAGNOSTICS: "fixture.preflight",
       ISOLATED_PRESSURE_DIAGNOSTICS: "fixture.pressure",
+      ISOLATED_PG_BORROW_DIAGNOSTICS: "fixture.pgBorrow",
+      ISOLATED_REDIS_DIAGNOSTICS: "fixture.redis",
+      ISOLATED_RPC_FRAME_DIAGNOSTICS: "fixture.rpcFrame",
     }));
     vi.doMock("../src/kernel-helpers.js", () => ({ waitFor: vi.fn() }));
     vi.doMock("../src/isolation-load/infra.js", () => ({
