@@ -1685,6 +1685,7 @@ async function bind(
           signal,
           authoritySignal: grant.authoritySignal,
           toolCall,
+          ...(toolCall === undefined && dispatchCall !== undefined && { watchCall: dispatchCall }),
           receivedAt,
           grantChecked: grant.checked === true,
           ...(codec && { codec }),

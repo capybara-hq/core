@@ -282,6 +282,11 @@ export interface Invocation {
   providerProbe?: boolean;
   privateSearch?: boolean;
   toolCall?: unknown;
+  /**
+   * A watched wait's watcher call (`watch: true`), never a handler's: only its `ifRunning`
+   * `ctx.deviceAccess.request` reads it (5.1e PR 2b). Nothing else treats it as a tool call.
+   */
+  watchCall?: unknown;
   cleanup?: Set<() => Promise<unknown> | undefined>;
   /** `performance.now()` when the kernel took the call, for the call overhead metric. */
   receivedAt?: number;
@@ -507,6 +512,9 @@ const BINARY_BROKER_METHODS: ReadonlySet<string> = new Set([
   // a codec invocation's result chunks (plan task 3.2e)
   "broker.codec.write",
   "broker.target.chunk",
+  // device access uploads and one-chunk request bodies (5.1e PR 2b)
+  "broker.deviceAccess.write",
+  "broker.deviceAccess.request",
 ]);
 const CRASH_HISTORY_MS = 120_000;
 const CLEANUP_RETRY_MS = 250;

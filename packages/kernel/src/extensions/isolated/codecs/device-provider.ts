@@ -12,6 +12,7 @@ import {
   deviceErrorText,
   parseDeviceError,
 } from "./device-provider-errors.js";
+import { envName, plain, relative } from "./device-service-spec.js";
 import { type CodecMethod, codecValue, type ExtensionCodec } from "./index.js";
 
 type Callback = keyof NonNullable<sdk.DeviceProvider["dialIn"]>;
@@ -196,20 +197,6 @@ const bytes = z.instanceof(Uint8Array).transform((v) => Uint8Array.from(v));
 const body = bytes.refine((v) => v.byteLength <= sdk.DEVICE_SERVICE_MAX_MESSAGE);
 const connection = object({ orgId: id, machineId: id, connectionId: id }).readonly();
 const callback = { deviceId: id, connection };
-const plain = z.string().refine((v) => !v.includes("\0"));
-// Match sandbox/device-services.ts without importing the Nest service graph in a child.
-const envName = z
-  .string()
-  .regex(/^[A-Za-z_][A-Za-z0-9_]*$/)
-  .refine(
-    (k) =>
-      !/^(NODE_.*|PATH|SSL_CERT_FILE|SSL_CERT_DIR|OPENSSL_CONF|OPENSSL_ENGINES|LD_.*|DYLD_.*|CAPYBARA_.*|(HTTPS?|NO|ALL|FTP)_PROXY)$/i.test(
-        k,
-      ),
-  );
-const relative = plain.refine(
-  (v) => !v.includes("\\") && v.split("/").every((part) => part && part !== "." && part !== ".."),
-);
 const spec = object({
   name: service,
   runtime: z.literal("node"),

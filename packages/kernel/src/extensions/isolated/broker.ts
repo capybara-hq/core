@@ -1126,7 +1126,7 @@ export function createIsolatedBroker(options: BrokerOptions): IsolatedBroker {
   dispatch["models.close"] = ([id], _org, scope) => readers.close(scope, id);
   dispatch["net.close"] = ([id], _org, scope) => readers.close(scope, id);
   dispatch["storage.close"] = ([id], _org, scope) => readers.close(scope, id);
-  Object.assign(dispatch, deviceAccessDispatch(ctx));
+  Object.assign(dispatch, deviceAccessDispatch(ctx, options.modelUploadBudget));
 
   /**
    * Child text as a kernel log line may hold it, or `undefined` when it must not be logged now:
