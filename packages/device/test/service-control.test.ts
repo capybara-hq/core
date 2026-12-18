@@ -43,7 +43,7 @@ let lines: string[];
 let calls: string[][];
 beforeEach(() => {
   home = realpathSync(mkdtempSync(join(tmpdir(), "device-control-")));
-  stateDir = join(home, ".config", "capybara-device");
+  stateDir = join(home, ".capybara", "device", "connections", "e1");
   mkdirSync(stateDir, { recursive: true });
   writeCredential(stateDir, {
     url: "http://x.test",

@@ -1,6 +1,7 @@
 import { rmSync } from "node:fs";
 import { type FetchFn, logoutAtDeployment } from "../api.js";
-import { DEVICE_ID_PATTERN } from "../connections.js";
+import { DEVICE_ID_PATTERN, machineDirOfConnection } from "../connections.js";
+import { ConnectionBusy, type LogoutOwner, withLogoutOwner } from "../logout-ownership.js";
 import { isAlive, type ProcessLookup, readRunningPid } from "../pid.js";
 import { needsUninstall } from "../service/installed.js";
 import type { RunSystem } from "../service/manager.js";
@@ -43,6 +44,24 @@ const POLL_MS = 100;
 export async function logout(
   conn: { stateDir: string; deviceId: string },
   deps: LogoutDeps,
+): Promise<number> {
+  const err = deps.err ?? deps.out;
+  try {
+    const machineDir = machineDirOfConnection(conn.stateDir);
+    return await withLogoutOwner({ machineDir, deviceId: conn.deviceId }, (owner) =>
+      logoutOwned(conn, deps, owner),
+    );
+  } catch (e) {
+    if (!(e instanceof ConnectionBusy)) throw e;
+    err(e.message);
+    return 1;
+  }
+}
+
+async function logoutOwned(
+  conn: { stateDir: string; deviceId: string },
+  deps: LogoutDeps,
+  owner: LogoutOwner,
 ): Promise<number> {
   const { stateDir, deviceId } = conn;
   const { out } = deps;
@@ -109,6 +128,29 @@ export async function logout(
       return 1;
     }
   }
+  // the running program holds the runtime lock through its last write: wait for its release
+  let runtime: Awaited<ReturnType<LogoutOwner["acquireRuntime"]>>;
+  try {
+    runtime = await owner.acquireRuntime(deps.waitMs);
+  } catch (e) {
+    if (!(e instanceof ConnectionBusy)) throw e;
+    err(`${e.message} The credential was kept. Retry logout after it stops.`);
+    return 1;
+  }
+  try {
+    return await forget(stateDir, pin, deps);
+  } finally {
+    runtime.release();
+  }
+}
+
+async function forget(
+  stateDir: string,
+  pin: ReturnType<typeof pinCredential>,
+  deps: LogoutDeps,
+): Promise<number> {
+  const { out } = deps;
+  const err = deps.err ?? out;
   const file = credentialPath(stateDir);
   if ("refused" in pin) {
     out("Not logged in.");

@@ -41,6 +41,7 @@ import { overlayUpperProblem } from "../exec/overlay-fs.js";
 import { STAGED_RUNTIME_DIR } from "../exec/runtime-source.js";
 import { SANDBOX_INSTALL_HINT } from "../exec/sandbox-messages.js";
 import { prepareDeviceDir } from "../exec/shared.js";
+import { acquireMutation, ConnectionBusy, type MutationHandle } from "../logout-ownership.js";
 import { pidPath } from "../pid.js";
 import { oldStateDirs } from "../rules/fixed.js";
 import { hasLoginService } from "../service/installed.js";
@@ -367,6 +368,7 @@ export async function login(
       1,
     );
 
+  let mutation: MutationHandle | undefined;
   try {
     const auth = await authorize(fetchFn, baseUrl, {
       name: (deps.hostname ?? hostname()).slice(0, 64) || "device",
@@ -408,6 +410,13 @@ export async function login(
           );
         }
         const deviceId = granted.deviceId;
+        // the connection's writes wait for no logout and race none
+        try {
+          mutation = await acquireMutation({ machineDir: deps.machineDir, deviceId });
+        } catch (e) {
+          if (!(e instanceof ConnectionBusy)) throw e;
+          return fail("connection_busy", e.message, 1);
+        }
         const connDir = connectionDir(deps.machineDir, deviceId);
         // lstat before any mkdir: a symlinked connections/ or connection directory is refused
         // (the listing never follows one) and nothing is created at its target
@@ -618,6 +627,8 @@ export async function login(
       `login failed: ${(e as Error).message}`,
       1,
     );
+  } finally {
+    mutation?.release();
   }
 }
 

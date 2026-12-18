@@ -22,6 +22,7 @@ import {
 } from "./connections.js";
 import { consentLanguage } from "./consent/texts.js";
 import { stamped } from "./log-timestamp.js";
+import { ConnectionBusy, withLogoutOwner } from "./logout-ownership.js";
 import type { ProcessLookup } from "./pid.js";
 import { hasLoginService, needsUninstall } from "./service/installed.js";
 import { type RunSystem, startedByOldLoginService } from "./service/manager.js";
@@ -340,24 +341,35 @@ export async function runCli(argv: string[], io: CliEnv = {}): Promise<number> {
         err((e as Error).message);
         return 1;
       }
-      return serviceCommand(
-        cmd.action,
-        {
-          stateDir: conn.stateDir,
-          deviceId: conn.deviceId,
-          ...(conn.canRemoveOrphan && { canRemoveOrphan: conn.canRemoveOrphan }),
-          home,
-          platform,
-          env: io.env ?? process.env,
-          out,
-          err,
-          ...(io.runSystem && { run: io.runSystem }),
-          ...(io.sleep && { sleep: io.sleep }),
-          ...(io.kill && { kill: io.kill }),
-          ...(io.ps && { ps: io.ps }),
-        },
-        { json: cmd.json === true },
-      );
+      const action = cmd.action;
+      const serve = () =>
+        serviceCommand(
+          action,
+          {
+            stateDir: conn.stateDir,
+            deviceId: conn.deviceId,
+            ...(conn.canRemoveOrphan && { canRemoveOrphan: conn.canRemoveOrphan }),
+            home,
+            platform,
+            env: io.env ?? process.env,
+            out,
+            err,
+            ...(io.runSystem && { run: io.runSystem }),
+            ...(io.sleep && { sleep: io.sleep }),
+            ...(io.kill && { kill: io.kill }),
+            ...(io.ps && { ps: io.ps }),
+          },
+          { json: cmd.json === true },
+        );
+      // a service change is a change of the connection: it waits for no logout and races none
+      if (action === "status") return serve();
+      try {
+        return await withLogoutOwner({ machineDir, deviceId: conn.deviceId }, serve);
+      } catch (e) {
+        if (!(e instanceof ConnectionBusy)) throw e;
+        err(e.message);
+        return 1;
+      }
     }
   }
 }

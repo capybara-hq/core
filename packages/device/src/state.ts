@@ -402,7 +402,7 @@ const STATE_LOCK_RETRY_MS = 25;
 const STATE_LOCK_BOOT_MARGIN_MS = 5_000;
 
 /** When this machine last booted, in epoch milliseconds. */
-function bootTimeMs(): number {
+export function bootTimeMs(): number {
   return Date.now() - uptime() * 1000;
 }
 
@@ -432,7 +432,7 @@ function holderAlive(lock: string): boolean {
  * checks the renamed file is the one judged stale. If a fresh lock was renamed instead, it is
  * linked back (unless a new one exists already). The caller then retries the exclusive create.
  */
-function takeOver(lock: string, judged: { ino: number; mtimeMs: number }): void {
+export function takeOver(lock: string, judged: { ino: number; mtimeMs: number }): void {
   const aside = `${lock}.${process.pid}.${randomBytes(6).toString("hex")}.stale`;
   try {
     renameSync(lock, aside);

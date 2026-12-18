@@ -2,11 +2,17 @@ import type { spawn } from "node:child_process";
 import { homedir } from "node:os";
 import type { Connection } from "../client.js";
 import { CommandLog } from "../command-log.js";
-import { DEVICE_ID_PATTERN } from "../connections.js";
+import { DEVICE_ID_PATTERN, machineDirOfConnection } from "../connections.js";
 import type { LiveStatus } from "../control/protocol.js";
 import { startControlServer } from "../control/server.js";
 import { SANDBOX_INSTALL_HINT } from "../exec/sandbox-messages.js";
 import { KeepAwake } from "../keep-awake.js";
+import {
+  acquireMutation,
+  ConnectionBusy,
+  type MutationHandle,
+  type RuntimeOwner,
+} from "../logout-ownership.js";
 import { type ProcessLookup, readRunningPid, removePid, writePid } from "../pid.js";
 import { hasLoginService } from "../service/installed.js";
 import { rotateServiceLog } from "../service/launchd.js";
@@ -105,12 +111,53 @@ export async function start(deps: StartDeps): Promise<number> {
       `capybara-device runs as a login service on this machine. Restart it with: capybara-device service restart -c ${cred.deviceId}`,
     );
   }
+  // registration happens under the connection's mutation lock; the runtime lock is held from
+  // here through the last write and the pid file's removal
+  let mutation: MutationHandle;
+  let runtime: RuntimeOwner;
+  try {
+    mutation = await acquireMutation({
+      machineDir: machineDirOfConnection(stateDir),
+      deviceId: cred.deviceId,
+    });
+  } catch (e) {
+    if (!(e instanceof ConnectionBusy)) throw e;
+    err(e.message);
+    return 1;
+  }
+  try {
+    runtime = await mutation.acquireRuntime(0);
+  } catch (e) {
+    mutation.release();
+    if (!(e instanceof ConnectionBusy)) throw e;
+    err(
+      `capybara-device is already running. Stop it first: capybara-device stop -c ${cred.deviceId}`,
+    );
+    return 1;
+  }
+  try {
+    return await registered(deps, cred, proc, where, mutation);
+  } finally {
+    mutation.release();
+    runtime.release();
+  }
+}
+
+async function registered(
+  deps: StartDeps,
+  cred: Credential,
+  proc: Pick<NodeJS.Process, "on" | "off" | "pid">,
+  where: { home: string; platform: NodeJS.Platform },
+  mutation: MutationHandle,
+): Promise<number> {
+  const { stateDir, out, err } = deps;
   rotateServiceLog(stateDir);
   const running = readRunningPid(stateDir, {
     ...(deps.kill && { kill: deps.kill }),
     ...(deps.ps && { ps: deps.ps }),
   });
   if (running !== undefined && running !== proc.pid) {
+    mutation.release();
     err(
       `capybara-device is already running (pid ${running}). Stop it first: capybara-device stop -c ${cred.deviceId}`,
     );
@@ -221,6 +268,8 @@ export async function start(deps: StartDeps): Promise<number> {
   if ("unavailable" in control)
     err(`capybara-device: control socket unavailable: ${control.unavailable}`);
   else publish = (s) => control.publish(s);
+  // registered: logout may now take the mutation lock and ask this program to stop
+  mutation.release();
   try {
     return await serveStaged(deps, cred, {
       stopRequested: () => stopRequested,
