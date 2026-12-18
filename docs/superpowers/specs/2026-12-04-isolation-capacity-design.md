@@ -130,17 +130,24 @@ plus four 5k orgs**: 3,600 concurrent streams, 720 tool invocations/s and 240 in
 
 | Target | Value | Note |
 | --- | --- | --- |
-| Added warm p95 / p99, unary, cached grant | **≤ 8 ms / ≤ 10 ms** | Amended 2026-12-15 from ≤ 5 ms (see ruling below). p99 is unchanged. Both are measured at the per-replica target load below, not only at 32 concurrency. |
-| Added cold-grant p95 / p99 | **≤ 40 ms / ≤ 40 ms** | Amended 2026-12-15 from ≤ 20 ms (see ruling below). Includes the grant read and config resolution, as ruled. |
-| Model stream | ≤ 10 ms added p95 time to first delta, ≤ 5% throughput loss | Unchanged from the isolation design. Measured at target stream count. |
-| Lane cold start (no warm process) | p95 ≤ 1.5 s, p99 ≤ 3 s from admission to `initialize` returning | New. Lane starts sit outside the per-call budget, so prewarming (§3) must keep them off the hot path. Restated below as an increment over the host's own container start. |
+| Added warm p95 / p99, unary, cached grant | **≤ the host's expectation** (below); 4 vCPU reference values 8 ms / 10 ms, reported only | Since 2026-12-19 (ruling below) the judged value is computed from the run host's own calibration, not a fixed figure. Both are measured at the per-replica target load below, not only at 32 concurrency. |
+| Added cold-grant p95 / p99 | **≤ the host's expectation**; reference values 40 ms / 40 ms, reported only | Includes the grant read and config resolution, as ruled. |
+| Model stream | Added p95 time to first delta **≤ the host's expectation** (reference value 10 ms, reported only); ≤ 5% throughput loss | The throughput ratio is unchanged. Measured at target stream count. |
+| Lane cold start (no warm process) | p95 / p99 from admission to `initialize` returning **≤ the host's expectation**; reference values 1.5 s / 3 s, reported only | Lane starts sit outside the per-call budget, so prewarming (§3) must keep them off the hot path. |
 | Calls that wait on a lane cold start | ≤ 0.1% of invocations of a hot extension over 10 min at steady load | New. This is what keeps lane starts out of the p99. |
 | Rejections (`overloaded`) at target load | 0 | Backpressure queues within the deadline. Rejection is for overload beyond the configured capacity. |
 | Per-replica throughput, planning estimate (4 vCPU / 8 GiB kernel container, sandboxes on the same node) | 500 concurrent isolated streams, 25,000 delta frames/s, 300 unary invocations/s, 900 broker callbacks/s | Kernel-side isolation cost ≤ 1 vCPU at that load. An estimate for §4 only: the measured single-node capacity of §8 replaces it in sizing. |
 | Horizontal scale | Sustainable capacity of N replicas on N reference hosts ≥ 0.8 × N × the single-node capacity, for N = 2 and 3 | No cross-replica coordination on the call path (§5). Measured by the §8 `scale` profile. |
 | Revocation | ≤ 5 s after commit on every replica | The #1373 bound, unchanged. |
 
-Maintainer ruling 2026-12-15: the warm p95 budget moved from 5 ms to 8 ms and the cold-grant p95 budget from 20 ms to 40 ms, based on reference-host measurements (+5.1–6.1 ms warm, +24–29 ms cold); optimisation of the host callback path continues as headroom.
+Maintainer ruling 2026-12-15: the warm p95 budget moved from 5 ms to 8 ms and the cold-grant p95 budget from 20 ms to 40 ms, based on reference-host measurements (+5.1–6.1 ms warm, +24–29 ms cold); optimisation of the host callback path continues as headroom. Superseded for the verdict by the 2026-12-19 ruling: these figures are now the 4 vCPU reference values.
+
+Maintainer ruling 2026-12-19 (#1519): performance budgets are no longer fixed milliseconds. A run
+computes a reasonable expectation from the measured cost of the run host's own hardware, and a
+result that meets it is reasonable ([Hardware-derived expectations](#hardware-derived-expectations)).
+Functional and security gates are unchanged hard gates: zero `overloaded` rejections, revocation
+≤ 5 s, the grant epoch fence, and fairness including its valid control. The ruling does not relax
+any gate: every expectation comes from measurement before the judged arm, never from its results.
 
 ### Form of the latency budgets
 
@@ -165,8 +172,9 @@ lane start take this form:
 - **Host classes apply to capacity sizing only** (§8: how many members a host carries), not to
   latency budgets.
 
-The values are decided in 4.3 on data from several hosts. Until then the per-call values in the
-table above stay the advisory figures the harness reports. For reference only, on a single host
+The judged values come from the run host's calibration
+([Hardware-derived expectations](#hardware-derived-expectations), ruled 2026-12-19); the fixed and
+per-callback parts below stay as reference. For reference only, on a single host
 (prod: 4 vCPU / 15 GiB, Docker 26.1.3, Linux 4.18; `ci` profile with diagnostics, steady phase,
 member warm connector calls), pending 4.3's multi-host data:
 
@@ -180,6 +188,101 @@ On that host the kernel's CPU is about a quarter of a callback's latency (about 
 callback); the rest is the child's work and scheduling on both sides, which is why the p95 is
 about three times the p50. Per-frame timestamps in the child and the kernel could split that
 remainder further; they are diagnostics only and are added in 4.3 if needed.
+
+### Hardware-derived expectations
+
+Maintainer ruling 2026-12-19 (#1519). The latency rows of the budgets table are judged against an
+**expectation** that the harness computes for each run on the run host. The formula below is fixed
+here and in `packages/testing/src/isolation-load` (`expectation.ts`). It runs automatically, and
+no input can be set by hand after a run.
+
+**1. Calibration.** Before the first step of every `ci`, `capacity` and `scale` run, on each kernel
+host, with the run's stack up and no load, the harness measures the host's basic costs. Each
+probe is minimal code of its own, never the platform path it stands in for, so that the platform's
+own overhead is never part of its expectation.
+
+| Probe | What it measures | Samples |
+| --- | --- | --- |
+| `unix` | A Unix socket RPC round trip between two Node processes in `capybara-kernel.slice`: a 256-byte length-prefixed frame and its answer | 2,000 |
+| `ipc` | The same round trip with the answering process in a probe container on the isolation Engine, in `capybara-lanes.slice` with a lane's CPU quota, user namespace and socket mount (inside to outside the container) | 2,000 |
+| `pg` | A PostgreSQL round trip (`SELECT 1` on an open connection) from the kernel host to the run's PostgreSQL | 2,000 |
+| `start` | A container start on the isolation Engine with the runtime image and a no-op `node` command, to its first byte on the socket | 30 |
+| `sched` | Scheduling wait under load: a sender in `capybara-kernel.slice` writes a timestamp every 5 ms to two receivers, one in `capybara-kernel.slice` and one in the lanes probe container; wait = arrival minus send, minus the idle one-way p50 of the same pair, floored at 0 | every window, see below |
+
+The four idle probes record p50, p95 and p99 per probe. The `sched` probe runs during the
+**in-process control arm** of every window, at that window's offered load: it measures how this
+host schedules under the run's load without the isolated arm's own CPU, so isolation's cost is
+never in its own expectation. It keeps a distribution per receiver (kernel side `S_k`, lane side
+`S_l`) for each window, costs under 1% of a CPU, and runs in both arms so the arms stay identical.
+
+**2. Hop inventory.** Each judged call kind has a fixed inventory of the serial crossings that the
+isolated arm makes and the in-process control does not, taken from the stage trace. The inventory
+is a table in `expectation.ts`; a test runs one traced call of each kind on the fixtures and fails
+if the trace's crossings differ from it, so a code change that adds or removes a hop updates the
+inventory in the same PR. For the `isolation-load` connector fixture after #2234 (pre-issued lease),
+from the warm-tail trace of 2026-12-19 (confirmed by that test when it lands):
+
+| Kind | `ipc` round trips | `unix` round trips | `pg` round trips | Wakes: kernel `w_k` / lane `w_l` |
+| --- | --- | --- | --- | --- |
+| Warm call | invoke frame and answer 1; callbacks 4 (`kv.get`, `net.fetch`, `net.read`, `kv.set`); lane PG socket: client connect 2 and one leg per borrowed query 2 = **9** | 0 | the scope prelude per borrow = **2** | one per round trip on each side: **11 / 9** |
+| Cold-grant call | warm + 0 | warm + 0 | warm + the cold preflight's PostgreSQL round trips counted by the kernel I/O trace (grant read, config resolution) | warm + one kernel wake per added `pg` round trip |
+| Model stream, first delta | request frame 1, first delta frame 1 | 0 | 0 | 2 / 2 |
+| Lane start | the start protocol's frames to `initialize` returning | supervisor and guard round trips | 0 | one per round trip on each side |
+
+The implementing PR fills in the counts marked "counted" from the trace and pins them in the
+test; the inventory never takes a count from a judged run.
+
+**3. Formula.** For call kind `x` in window `W`, at quantile `q` (p95 or p99):
+
+```
+E_q(x, W) = base(x) + J_q(x, W)
+base(x)   = Σ_h n_h(x) · p50_h                    h ∈ {ipc, unix, pg}; lane start adds p50_start
+J_q(x, W) = quantile q of  Σ_{i=1..w_k(x)} a_i + Σ_{j=1..w_l(x)} b_j
+            a_i drawn from S_k(W), b_j drawn from S_l(W), independently
+```
+
+`base` is the host's cost of the inventory's crossings without contention. `J_q` is the host's
+scheduling jitter on those wakes under the window's load: the quantile `q` of the sum of
+`w_k + w_l` independent waits drawn from the measured distributions, computed by 100,000 draws
+with a seed fixed in `expectation.ts`, so the same calibration always gives the same expectation.
+For lane start, `p50_start` is the `start` probe's median and `J_q` also adds the `start` probe's
+`p_q − p50`. No other term, factor or margin exists. In particular the kernel's and the child's
+own work on the path (preflight, admission, broker handlers, frame coding, the multiplexer) has no
+term: it is the platform overhead that the expectation judges.
+
+**4. Verdict.** A latency row of a window passes when all of these hold:
+- The measured added p95 and p99 (isolated minus control, as before) are each at most `E_q`.
+- The window has enough samples: 1,000 isolated warm samples for warm p99 and 100 cold samples
+  for cold p99, in both arms, as already ruled. Too few samples is no data, judged a miss.
+- **Every tail sample is attributed.** Tail samples are the isolated samples at or above the
+  arm's p99 in the window. Each must carry its stage trace (formal runs trace every call; the
+  tracing cost falls on the isolated arm and can only make the result worse). A sample is
+  attributed when its stages account for its duration within 10% and its largest excess over
+  its stage medians lies in a named stage with a named cause.
+- **No tail sample's largest excess is our own.** Own causes: a GC pause or event-loop stall in
+  the kernel or the child (the #2186 child stall report, the kernel's loop monitor), CFS
+  throttling of the call's lane during the call (the lane's `cpu.stat`), a wait on a kernel lock,
+  admission or the PostgreSQL multiplexer's backend pool, and a leak (heap after GC, open handles,
+  lanes or PostgreSQL backends higher at the end of the window's steady phase than at its start
+  and not back after the burst). Such a sample misses the row even when p95 and p99 are within
+  `E_q`. External causes are the host's own: scheduling wait outside our processes (runqueue,
+  co-resident agents such as the cloud security agents of §8), the upstream and PostgreSQL
+  server time, which the control also sees.
+- A calibration that failed, has too few samples or was skipped makes every latency row no data,
+  judged a miss.
+
+The 8 / 10 / 40 ms, 10 ms and 1.5 / 3 s figures in the budgets table are the 4 vCPU reference
+values. The report lists them next to the measured values and the expectation; they decide
+nothing. Ratio budgets (throughput loss ≤ 5%, cold wait ≤ 0.1%, the fairness rise) and the
+functional and security gates are unchanged.
+
+**5. Report.** Every report has a section "Hardware-derived expectations" with: the calibration
+table (probe, samples, p50, p95, p99, run host, time), per window the `sched` distribution of each
+receiver (p50, p95, p99, samples), the inventory used for each kind, `base`, `J_95`, `J_99` and
+`E_95`, `E_99` with each term of the sum written out, the measured added p95 and p99 and the 4
+vCPU reference values side by side, and the tail sample table (call, duration, largest excess
+stage, cause, own or external, verdict). The raw calibration samples are kept in the artifacts so
+that the computation can be repeated.
 
 By the planning estimate, the reference large deployment needs about 8 worker replicas for
 streams (3,600 / 500, with 10% headroom), 3 API replicas and 2 gateway replicas. Actual sizing
@@ -690,10 +793,10 @@ fixes target what surrounds the IPC:
    payloads as credit streams or kernel handles. The RPC in-flight limit (`rpc.ts:71`, 32)
    becomes the lane class's unary plus stream limits.
 
-If after these changes the platform-following warm path misses 8 ms (amended from 5 ms by
-maintainer ruling 2026-12-15) below the §1 planning load on the reference hardware (the §8
-`capacity` run's sustainable load falls short of it), the profile from that run decides the next
-step. The budget itself is not raised without a maintainer ruling.
+If after these changes the platform-following warm path misses its hardware-derived expectation
+(§1, ruled 2026-12-19; 8 ms is the 4 vCPU reference value) below the §1 planning load on the
+reference hardware (the §8 `capacity` run's sustainable load falls short of it), the profile from
+that run decides the next step. The formula is not changed without a maintainer ruling.
 
 ## 7. Observability
 
@@ -723,7 +826,8 @@ also counts lane exits by reason (`capybara_isolation_lane_exits_total`: normal,
 crash, killed) and failed lane starts (`capybara_isolation_lane_start_failures_total`, with a
 guard capacity refusal as its own reason that is not a crash).
 
-Alerts, shipped as examples in `docs/deploy`: added warm p95 above 8 ms for 10 min; cold-wait
+Alerts, shipped as examples in `docs/deploy`: added warm p95 above 8 ms (the 4 vCPU reference
+value; set it from the host's calibration) for 10 min; cold-wait
 ratio above 0.1% for 10 min; any rejection with reason `overloaded` or `node budget` sustained
 for 5 min; a group at `maxLanesPerGroup` with queue time above 1 s; a node above 90% of its
 sandbox budget; grant epoch lag above 3 s.
@@ -770,8 +874,8 @@ never stops them to improve a result (coordinator ruling 2026-12-18, #1519).
 
 | Profile | Where | Scale | Pass |
 | --- | --- | --- | --- |
-| `ci` | Linux runners with the isolation profile, on PRs touching `extensions/isolated` and nightly on `main` | 2 replicas, 1k-member org plus one heavy principal, 5 min | Warm p95 ≤ 8 ms, cold p95 ≤ 40 ms, zero rejections, the heavy principal's queue time does not raise other members' p95 by more than 20%, revocation within 5 s on the sibling replica. Misses are advisory benchmark alerts, as ruled 2026-12-04 |
-| `capacity` | Manual workflow, one replica on one reference-class host | Ramp mode: load rises in steps (each held 5 min at steady state, then a 3% burst step) per workload mix until a §1 budget is missed; the last step that meets every budget is the sustainable load | Records, per mix: sustainable concurrent isolated calls and streams, invocations/s and callbacks/s, lane count, memory per lane and per node, kernel CPU, PostgreSQL backends, and the members that load maps to under the §1 model (sustainable concurrent runs ÷ 2% steady, ÷ 3% burst; the smaller is the rating). Lanes and memory per lane within 20% of §4, or §4 is updated with the measured figures in the same PR. Zero `overloaded` rejections at the sustainable load |
+| `ci` | Linux runners with the isolation profile, on PRs touching `extensions/isolated` and nightly on `main` | 2 replicas, 1k-member org plus one heavy principal, 5 min | Warm and cold p95 within the runner's calibrated expectation (§1), zero rejections, the heavy principal's queue time does not raise other members' p95 by more than 20%, revocation within 5 s on the sibling replica. Misses are advisory benchmark alerts, as ruled 2026-12-04 |
+| `capacity` | Manual workflow, one replica on one reference-class host | Ramp mode: load rises in steps (each held 5 min at steady state, then a 3% burst step) per workload mix until a §1 budget (a latency expectation or a hard gate) is missed; the last step that meets every budget is the sustainable load | Records, per mix: sustainable concurrent isolated calls and streams, invocations/s and callbacks/s, lane count, memory per lane and per node, kernel CPU, PostgreSQL backends, and the members that load maps to under the §1 model (sustainable concurrent runs ÷ 2% steady, ÷ 3% burst; the smaller is the rating). Lanes and memory per lane within 20% of §4, or §4 is updated with the measured figures in the same PR. Zero `overloaded` rejections at the sustainable load |
 | `scale` | Manual workflow, N replicas on N reference-class hosts, N = 2 and 3 | The same ramp for the reference mix, across the replicas; 30 min steady at the sustainable load plus a burst; a rolling upgrade and a revision cutover during the run | Sustainable load ≥ 0.8 × N × the `capacity` result for that mix. At that load: revocation ≤ 5 s after commit on every replica, the grant epoch fence holds through an epoch outage (refusals and fences within 5 s, recovery after), fair queuing holds (a heavy principal or org raises others' p95 by at most 20%), every §1 latency budget holds, zero `overloaded` rejections |
 
 **Fairness on shared runners (maintainer decision 2026-12-08).** The `ci` profile's 20% member
@@ -817,7 +921,8 @@ with `--heavy-rate`. It is no longer a closed loop of 12 concurrent back-to-back
 
 **Warm p99 needs 1000 samples per budget window (maintainer ruling 2026-12-18, #1519).** A budget window judges its warm p99 only on at least 1000 isolated warm
 member samples. Below that the budget is no data, judged a miss, as the cold p99 already is below
-100 cold samples. The 10 ms limit is unchanged.
+100 cold samples. The judged limit is the window's expectation (§1, since 2026-12-19); 10 ms is the
+reference value.
 - **Why.** The formal 4.3a run on load2 (frozen at 2c4773d23) missed only the burst window's warm
   p99, at 10.59 ms. That window lasts 1 min, so it held 170 isolated warm samples, and its p99 was
   in effect its second largest sample. The steady window's 5 min held 639. Four runs at the same
@@ -907,7 +1012,8 @@ All four open questions were resolved by accepting the recommendations.
    isolated tool calls per run per second) and the budgets: added warm p95 ≤ 8 ms and cold-grant
    p95 ≤ 40 ms (amended 2026-12-15 from 5 ms and 20 ms), p99 ≤ 10 ms warm and ≤ 40 ms cold, lane
    cold start p95 ≤ 1.5 s (p99 ≤ 3 s), and at most 0.1% of a hot extension's invocations waiting on
-   a lane cold start (§1).
+   a lane cold start (§1). Since 2026-12-19 the millisecond figures are 4 vCPU reference values and
+   the latency verdict is the hardware-derived expectation (§1).
 4. **D4 gate:** derived from hardware (amended 2026-12-05; the original gate was a literal
    `full` run of one 100k org plus four 5k orgs on one deployment). The hard gate for #1373 step 4
    is (1) a `capacity` run on reference-class hardware (4 vCPU / 16 GiB) that ramps each workload
