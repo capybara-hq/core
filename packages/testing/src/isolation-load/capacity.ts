@@ -44,6 +44,11 @@ export interface CapacityOptions {
   minColdSamples?: number;
   /** Skip the fairness phase (self-tests). */
   skipFairness?: boolean;
+  /**
+   * The fairness phase's heavy demand in calls/s (`--heavy-rate`, set per business scenario);
+   * default the profile's `load.heavy.fairnessRate`, a closed loop without either.
+   */
+  heavyRate?: number;
   seed?: number;
   /** `extensionHost.capacity` of both arms. */
   capacity?: CapacityConfig;
@@ -107,6 +112,8 @@ export interface FairnessResult {
   controlRise: number | null;
   /** Over the 20% budget: becomes a fix task before phase 3 (maintainer decision 2026-12-08). */
   overBudget: boolean | null;
+  /** The heavy principal's fixed demand in calls/s; null for a closed loop. */
+  heavyRate: number | null;
 }
 
 /** Record-only observations for 2.2g–2.2i (coordinator decision 2026-12-11). */
@@ -428,6 +435,7 @@ export async function runCapacity(options: CapacityOptions): Promise<CapacityRep
       let perCall: number | null = null;
       if (!options.skipFairness) {
         const fairnessMs = options.fairnessMs ?? profile.durationMs;
+        const heavyRate = options.heavyRate ?? profile.load.heavy.fairnessRate;
         const fairness = async (name: string, override: CapacityConfig) => {
           log(`Fairness phase at ${sustainable.members} members (${name})`);
           const outDir = join(options.outDir, mix, `fairness-${name}`);
@@ -437,6 +445,7 @@ export async function runCapacity(options: CapacityOptions): Promise<CapacityRep
             outDir,
             capacity: { ...capacity, ...override },
             diagnostics: true,
+            ...(heavyRate !== undefined && { heavyRate }),
           });
           if (report.status === "skipped") return undefined;
           return { report, samples: await readSamples(outDir, "isolated") };
@@ -463,6 +472,7 @@ export async function runCapacity(options: CapacityOptions): Promise<CapacityRep
             isolated?.fairness.rise == null
               ? null
               : isolated.fairness.rise > profile.budgets.heavyPrincipalP95Rise,
+          heavyRate: heavyRate ?? null,
         };
         mixResult.observations = {
           heavyCalls: {

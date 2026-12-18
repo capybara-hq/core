@@ -27,7 +27,8 @@ const USAGE = `Usage: pnpm --filter @capybara-hq/testing isolation-load [options
   --spans             add connector subspans to diagnostics (ci only)
   --diagnostics       collect per-call and shared resource diagnostics
   --heavy-rate <n>    offer heavy connector calls at n per second (open loop, evenly spaced; the
-                      profile's heavy concurrency becomes the in-flight cap) instead of the closed loop
+                      profile's heavy concurrency becomes the in-flight cap) instead of the closed loop;
+                      with capacity, the fairness phase's demand (default the profile's 50/s)
   --stall             record and attribute isolated replica 0's heavy-phase stalls (CPU profile,
                       GC, timer gaps, scheduler samples) into <out>/stall
   --capacity <json>   extensionHost.capacity of both arms, e.g. '{"preset":"large"}' or
@@ -277,6 +278,7 @@ export async function main(argv: string[]): Promise<number> {
         ...(run.seed !== undefined && { seed: run.seed }),
         ...(run.capacity !== undefined && { capacity: run.capacity }),
         ...(run.referenceHost && { referenceHost: true }),
+        ...(run.heavyRate !== undefined && { heavyRate: run.heavyRate }),
         ...(prodEnv && { prodEnv }),
         log: (line) => console.error(`[isolation-load] ${line}`),
       });

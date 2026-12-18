@@ -579,6 +579,35 @@ describe("capacity orchestration", () => {
     },
   );
 
+  it("drives the fairness phase's heavy principal at a fixed demand (ruling 2026-12-18, #1519)", async () => {
+    const outDir = await mkdtemp(join(tmpdir(), "fairness-"));
+    try {
+      const run = async (heavyRate?: number) => {
+        const calls: RunOptions[] = [];
+        const result = await runCapacity({
+          profile: capacityProfile,
+          outDir,
+          mixes: ["reference"],
+          ramp: { startMembers: 500, growth: 2, maxSteps: 1, bisect: false },
+          runner: fakeRunner(500, calls),
+          ...(heavyRate !== undefined && { heavyRate }),
+        });
+        return { calls, fairness: result.mixes[0]?.fairness };
+      };
+      // The profile's real heavy user: 50 calls/s on both fairness runs, never on a ramp step.
+      const profiled = await run();
+      expect(capacityProfile.load.heavy.fairnessRate).toBe(50);
+      expect(profiled.calls.map((c) => c.heavyRate)).toEqual([undefined, 50, 50]);
+      expect(profiled.fairness?.heavyRate).toBe(50);
+      // A business scenario sets its own demand.
+      const scenario = await run(20);
+      expect(scenario.calls.map((c) => c.heavyRate)).toEqual([undefined, 20, 20]);
+      expect(scenario.fairness?.heavyRate).toBe(20);
+    } finally {
+      await rm(outDir, { recursive: true, force: true });
+    }
+  });
+
   it.each([2, 3])("withholds a skipped fairness workload at call %i", async (stop) => {
     const outDir = await mkdtemp(join(tmpdir(), "fairness-"));
     try {
