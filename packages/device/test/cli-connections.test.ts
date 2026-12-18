@@ -4,8 +4,10 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  renameSync,
   rmSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -14,6 +16,14 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { runCli } from "../src/cli.js";
 import { connectionDir, connectionLine, listConnections } from "../src/connections.js";
 import { ConsentStore } from "../src/consent/consent-store.js";
+import {
+  acquireMutation,
+  ConnectionBusy,
+  LockLost,
+  lockPath,
+  setOwnershipForTest,
+} from "../src/logout-ownership.js";
+import { readOperations } from "../src/operations.js";
 import { writePid } from "../src/pid.js";
 import { needsUninstall, pendingUninstallPath } from "../src/service/installed.js";
 import { plistPath } from "../src/service/launchd.js";
@@ -705,5 +715,123 @@ describe("service uninstall|status of a connection whose credential is gone", ()
     expect(await run(["service", "install", "-c", "dev-c"], { runSystem })).toBe(1);
     expect(await run(["service", "uninstall", "-c", "dev-d"], { runSystem })).toBe(1);
     expect(err.join("\n")).toContain("No connection matches");
+  });
+});
+
+describe("logout ownership", () => {
+  afterEach(() => setOwnershipForTest(undefined));
+  const target = () => ({ machineDir: machine(), deviceId: "dev-a" });
+  const holder = (h: { pid: number; bootId: string | null; startedAt: string | null }) => {
+    const lock = lockPath(target(), "mutation");
+    mkdirSync(dirname(lock), { recursive: true });
+    writeFileSync(lock, JSON.stringify(h));
+    return lock;
+  };
+
+  it("a held mutation lock refuses logout, service restart and start; a sibling proceeds", async () => {
+    const a = connect("dev-a");
+    connect("dev-b", "y.test");
+    const owner = await acquireMutation(target());
+    try {
+      const effects: string[] = [];
+      const over = {
+        fetch: async () => {
+          effects.push("fetch");
+          return new Response(null, { status: 204 });
+        },
+        runSystem: ((cmd: string, args: string[]) => {
+          effects.push([cmd, ...args].join(" "));
+          return "";
+        }) as never,
+        kill: ((pid: number) => {
+          effects.push(`kill ${pid}`);
+          return true;
+        }) as typeof process.kill,
+        createStaged: () => {
+          effects.push("staged");
+          throw new Error("no");
+        },
+      };
+      for (const argv of [["logout"], ["service", "restart"], ["start"]]) {
+        err.length = 0;
+        expect(await run([...argv, "-c", "dev-a"], over)).toBe(1);
+        expect(err.join("\n")).toMatch(/Retry when it has finished/);
+      }
+      expect(effects).toEqual([]);
+      expect(readCredential(a)).toEqual(cred("dev-a"));
+      expect(existsSync(join(a, "pid"))).toBe(false);
+      expect(await run(["logout", "-c", "dev-b"])).toBe(0);
+    } finally {
+      owner.release();
+    }
+  });
+
+  it("a dead holder's lock is taken over", async () => {
+    holder({ pid: 2 ** 22 + 17, bootId: null, startedAt: null });
+    setOwnershipForTest({
+      kill: (() => {
+        throw Object.assign(new Error("ESRCH"), { code: "ESRCH" });
+      }) as typeof process.kill,
+    });
+    (await acquireMutation(target())).release();
+  });
+
+  it("a previous boot's lock is taken over", async () => {
+    setOwnershipForTest({ bootId: () => "boot-now" });
+    holder({ pid: process.pid, bootId: "boot-before", startedAt: new Date().toISOString() });
+    (await acquireMutation(target())).release();
+  });
+
+  it("a live holder is never taken over by age", async () => {
+    const started = new Date();
+    setOwnershipForTest({
+      bootId: () => "boot-now",
+      ps: () => ({ command: "capybara-device", started }),
+      bootTime: () => started.getTime() - 3_600_000,
+    });
+    const lock = holder({ pid: process.pid, bootId: "boot-now", startedAt: started.toISOString() });
+    const hourAgo = new Date(Date.now() - 3_600_000);
+    utimesSync(lock, hourAgo, hourAgo);
+    await expect(acquireMutation(target())).rejects.toBeInstanceOf(ConnectionBusy);
+  });
+
+  it("a reused pid does not hold the lock", async () => {
+    const recorded = new Date(Date.now() - 600_000);
+    setOwnershipForTest({
+      bootId: () => "boot-now",
+      bootTime: () => recorded.getTime() - 3_600_000,
+      // the pid now names a process that started later than the holder did
+      ps: () => ({ command: "other", started: new Date() }),
+    });
+    holder({ pid: process.pid, bootId: "boot-now", startedAt: recorded.toISOString() });
+    (await acquireMutation(target())).release();
+  });
+
+  it("a holder that lost its lock stops before writing", async () => {
+    const owner = await acquireMutation(target());
+    const lock = lockPath(target(), "mutation");
+    renameSync(lock, `${lock}.aside`);
+    writeFileSync(lock, JSON.stringify({ pid: process.pid, bootId: null, startedAt: null }));
+    expect(() => owner.update((r) => ({ ...(r ?? { revision: 0 }) }))).toThrow(LockLost);
+    expect(readOperations(machine(), "dev-a")).toBe("absent");
+  });
+
+  it("acquireRuntime waits for the previous run's release, else throws ConnectionBusy", async () => {
+    const first = await acquireMutation(target());
+    const running = await first.acquireRuntime();
+    first.release();
+    const second = await acquireMutation(target());
+    try {
+      await expect(second.acquireRuntime(0)).rejects.toBeInstanceOf(ConnectionBusy);
+      setOwnershipForTest({
+        sleep: async () => {
+          running.release();
+        },
+      });
+      const next = await second.acquireRuntime(60_000);
+      next.release();
+    } finally {
+      second.release();
+    }
   });
 });
