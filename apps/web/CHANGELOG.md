@@ -1,5 +1,43 @@
 # @capybara-hq/web
 
+## 0.1.0-rc.222
+
+### Patch Changes
+
+- 31e3f09: Fix auto-mode picker and inline grant editor follow-ups: show pending-stop and unavailable-scope reasons, drop out-of-ceiling kept extras with a note, and avoid duplicate inline hints and summaries.
+- 3ab60c7: Switch to Approve for me or Auto on your own device without a confirmation dialog; extra permissions are added inline on the device page.
+- 02f81d2: Keep the latest prompt visible while scrolling through a reply. Show when a model request
+  includes an inserted message, keep the latest four steps in view, and let readers expand
+  earlier steps, commands and output independently.
+- b739637: Record one durable decision per proposed local device replacement. Only the original computer
+  can commit it, and only by revoking exactly the approved machine; resolve cancels or reads it.
+  
+  Show the exact reviewed and issued machine IDs during approval, sign-in recovery and sign-out.
+- afb7dcd: Retire public host catalog requests. Remove pending and decided requests of this kind
+  while retaining historical audits, approved settings and other requests. Private host
+  approvals and Browser port grants remain separate.
+  
+  Before migration, close the old filing and org decision routes on every replica,
+  including direct access. Stop old writers, prevent automatic restart or rollback,
+  and confirm all in-flight writes have committed or rolled back. Capture request counts,
+  audit and settings for comparison. If the exclusive lock times out after five seconds,
+  keep writers stopped, clear contention, confirm the drain and rerun the migrator.
+  
+  Before reopening on updated replicas only, verify zero retired rows, both validated
+  catalog request checks, unchanged surviving requests, audit history and settings.
+  Verify the removed POST and stale decisions return 404 and surviving requests still
+  appear in the inbox.
+- 6ef6ab7: Set public access for devices without an owner at the platform level and let
+  organizations restrict it. Show the configured and confirmed networks separately.
+  Remove per-device public network editing and administrative project reach and
+  outside-sandbox settings. Keep owner consent and Browser port approvals separate.
+  
+  Use the offline cutover in docs/development.md for migration 0286. The database
+  baseline denies public access by default. Verify the new publication and worker
+  convergence before reopening traffic. After migration, use only the new code.
+- Updated dependencies [02f81d2]
+  - @capybara-hq/design@0.2.0-rc.73
+
 ## 0.1.0-rc.221
 
 No changes in this release.

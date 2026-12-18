@@ -1,5 +1,31 @@
 # @capybara-hq/capybara
 
+## 0.1.0-rc.222
+
+### Patch Changes
+
+- 0b18464: Show background tasks in the agent map and preserve navigation back to task details.
+- 5a11b9e: Let device owners enable outside-sandbox commands when reviewing auto mode for a conversation or task. Show when this turns on the device-wide switch and reject changes that would activate another grant.
+- 011d4c7: Explain when a device can start with an empty workspace and where to ask about file recovery.
+  Remove sign-out instructions that could discard the original device connection.
+- 6c16e0e: Prevent device settings and one-time approvals from activating existing outside-sandbox grants. Require active device consent before granting outside-sandbox access.
+- 6bb914e: Fade messages above the floating composer on narrow and touch screens so text and links do not show through gaps between controls.
+- 9e9acaa: Reduce the per-request cost of pooled extension HTTP egress (`ctx.net.fetch`) without changing its checks: one Response per request, no per-request dispatcher Proxy, wait stats read only when the pool is busy, remembered address checks and fingerprints of the plugin's own credential headers, and one linked signal per request.
+  
+  Count extension egress bytes for `capybara.extension.net.bytes` in-process and report them when the metric is collected, and add a response's received bytes once its body ends: org usage still counts every chunk as it arrives.
+- Updated dependencies [b3aecad]
+- Updated dependencies [5a11b9e]
+- Updated dependencies [b739637]
+- Updated dependencies [6c16e0e]
+- Updated dependencies [21bdc1f]
+- Updated dependencies [e36dce8]
+- Updated dependencies [db1ac64]
+- Updated dependencies [9e9acaa]
+- Updated dependencies [afb7dcd]
+- Updated dependencies [6ef6ab7]
+- Updated dependencies [121a714]
+  - @capybara-hq/kernel@0.1.0-rc.193
+
 ## 0.1.0-rc.221
 
 ### Patch Changes

@@ -1,5 +1,58 @@
 # @capybara-hq/kernel
 
+## 0.1.0-rc.193
+
+### Patch Changes
+
+- b3aecad: Document device access method requirements in a private inventory and validate loopback listings and access errors. Isolated extensions still cannot use device access.
+- 5a11b9e: Let device owners enable outside-sandbox commands when reviewing auto mode for a conversation or task. Show when this turns on the device-wide switch and reject changes that would activate another grant.
+- b739637: Record one durable decision per proposed local device replacement. Only the original computer
+  can commit it, and only by revoking exactly the approved machine; resolve cancels or reads it.
+  
+  Show the exact reviewed and issued machine IDs during approval, sign-in recovery and sign-out.
+- 6c16e0e: Prevent device settings and one-time approvals from activating existing outside-sandbox grants. Require active device consent before granting outside-sandbox access.
+- 21bdc1f: Isolated extensions: each principal holds `extensionHost.capacity.callbacksPerPrincipal` brokered
+  callback permits (new hot, platform-only field, default 8) per extension and replica at any
+  event-loop utilization. A callback within them waits for a full extension instead of being
+  refused. Beyond them a principal may borrow as many again, stream reads included (which take no
+  permit), while no other principal waits; a released callback goes to the next waiting principal in
+  turn. While the replica is saturated, the dominant principal's unary starts are spread evenly over
+  each window on virtual time at about its recent rate, and other principals start at once; pacing
+  waits are counted as `cap=paced` (#1519).
+- e36dce8: Isolated PostgreSQL: a database lease carries the call's kernel-derived principal, and borrows
+  waiting for a backend rotate between an org's principals at transaction boundaries, so a member's
+  transaction no longer waits behind every queued borrow of a heavy principal (#1519).
+- db1ac64: Isolated extensions: stream reads (`net.read`, `storage.read`, `models.read`) of all principals
+  hold at most half of an extension's brokered callbacks per replica, and one principal at most half
+  of that; a read over either waits (refused as `read_quota` past its wait), and a principal's
+  waiting reads never hold up its other callbacks (#1519).
+- 9e9acaa: Reduce the per-request cost of pooled extension HTTP egress (`ctx.net.fetch`) without changing its checks: one Response per request, no per-request dispatcher Proxy, wait stats read only when the pool is busy, remembered address checks and fingerprints of the plugin's own credential headers, and one linked signal per request.
+  
+  Count extension egress bytes for `capybara.extension.net.bytes` in-process and report them when the metric is collected, and add a response's received bytes once its body ends: org usage still counts every chunk as it arrives.
+- afb7dcd: Retire public host catalog requests. Remove pending and decided requests of this kind
+  while retaining historical audits, approved settings and other requests. Private host
+  approvals and Browser port grants remain separate.
+  
+  Before migration, close the old filing and org decision routes on every replica,
+  including direct access. Stop old writers, prevent automatic restart or rollback,
+  and confirm all in-flight writes have committed or rolled back. Capture request counts,
+  audit and settings for comparison. If the exclusive lock times out after five seconds,
+  keep writers stopped, clear contention, confirm the drain and rerun the migrator.
+  
+  Before reopening on updated replicas only, verify zero retired rows, both validated
+  catalog request checks, unchanged surviving requests, audit history and settings.
+  Verify the removed POST and stale decisions return 404 and surviving requests still
+  appear in the inbox.
+- 6ef6ab7: Set public access for devices without an owner at the platform level and let
+  organizations restrict it. Show the configured and confirmed networks separately.
+  Remove per-device public network editing and administrative project reach and
+  outside-sandbox settings. Keep owner consent and Browser port approvals separate.
+  
+  Use the offline cutover in docs/development.md for migration 0286. The database
+  baseline denies public access by default. Verify the new publication and worker
+  convergence before reopening traffic. After migration, use only the new code.
+- 121a714: Exclude queued fetches cancelled before they start from the extension pool wait histogram.
+
 ## 0.1.0-rc.192
 
 ### Patch Changes
