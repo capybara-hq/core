@@ -35,7 +35,7 @@ of `ci.yml` (every edit to it reruns the whole suite). The rules for each custom
   same change. Never infer the expected list from a CI run.
 
 - **Run everything** when the diff touches root `package.json`, `pnpm-lock.yaml`, `pnpm-workspace.yaml`, `vitest.config.*`, `tsconfig*.json`, `biome.json`, `.github/**` (except the files listed in `GITHUB_NO_TESTS` and `EXTRA_INPUTS` below), `tools/ci/**`, `packages/testing/**`, any file that is neither a doc nor inside a workspace package (e.g. `docker/**`, `tools/fixtures/**`, `commitlint.config.ts`), or when the diff can't be computed.
-- **Docs-only** diffs (`.github/CODEOWNERS` and the workflows `cla.yml`, `community.yml`, `pr-event.yml`, `merge-queue.yml`, `visual-update.yml`, `reference-update.yml` (`GITHUB_NO_TESTS`), `docs/**` except `docs/config.md`, `docs/design/spec.md` and `docs/design/tokens.json`, `*.md` outside packages, `.gitignore`, `.agents/**`, `.claude/**` except hooks and `settings.json`) skip test / web / e2e / visual / docker / device-linux / device-macos.
+- **Docs-only** diffs (`.github/CODEOWNERS` and the workflows `cla.yml`, `community.yml`, `pr-event.yml`, `merge-queue.yml`, `visual-update.yml`, `reference-update.yml`, `node-bump.yml` (`GITHUB_NO_TESTS`), `docs/**` except `docs/config.md`, `docs/design/spec.md` and `docs/design/tokens.json`, `*.md` outside packages, `.gitignore`, `.agents/**`, `.claude/**` except hooks and `settings.json`) skip test / web / e2e / visual / docker / device-linux / device-macos.
 - Files outside packages that tests read are mapped in `EXTRA_INPUTS` in `affected.ts` (`.github/workflows/release.yml` -> `tools/release`; `.github/workflows/isolation-load.yml` -> `tools/ci`; `.claude/hooks/**`, `.claude/settings.json` -> `tools/worktree`; `docs/config.md` -> `tools/checks`; `docs/design/tokens.json` -> `tools/checks`, `packages/design` and `apps/web`; `docs/design/spec.md` -> `packages/design` and `apps/web`; an entry may name several packages); add an entry when a new test reads such a file.
 
 - **`pnpm verify --fast`** (`tools/dev/src/verify.ts`, `fastSteps`) is the local, advisory mirror of the cheap static part: lint, typecheck, `pnpm check`, the `ci` job's PR-only `check:english-comments` and `check:applied-migrations` plus commitlint against the local upstream `main` (resolved with `git rev-parse`, never fetched; a missing ref is a warning and those steps are skipped), and the vitest projects `kernel-unit`, `tools`, `design`, `plugin-client` and `web`. It never starts a container, computes no plan and fetches nothing; about 70 s on a dev Mac (70 s on 2026-11-25 with `web`, against 57 s before it joined and 47 s for the step set before core#842). The jsdom projects `design` and `web` run in the `vmForks` pool (a vm context per file in a reused worker instead of a new process: alone on 2026-11-25, web 31 s → 17 s, design 13.7 s → 6 s); `check:api-changeset` stays a manual local step (`pnpm check:api-changeset --base origin/main`).
@@ -52,11 +52,25 @@ The `main-quality` ruleset requires `ci-ok` and `issue-linked` but not that a PR
 that pass apart can still break together; the full run on `main` catches that, and a follow-up PR
 fixes it.
 
-A new push to `main` cancels the run still going for an older `main` commit (the same
-`cancel-in-progress` as on PRs): the newest commit contains every earlier one, so its full run
-covers them, and merging several PRs in a row costs one full run instead of one each. The price:
-a red run on `main` may span several merged PRs, so finding the culprit can take a look at each;
-and only a run that finishes writes the Docker layer cache.
+A run on `main` is never cancelled; only a PR's older run is (`cancel-in-progress: ${{
+github.event_name == 'pull_request' }}` in `ci.yml` and `isolation-load.yml`, since 2026-12-18:
+before, 12 of 18 `main` runs in a day were cancelled and the backstop rarely finished). GitHub
+keeps the running `main` run and at most one pending run per group, and a newer push replaces the
+pending one, so a burst of merges costs two full runs, the second covering every later commit. The
+price: the newest commit's result can arrive one run later (about 15 min), and a red run may span
+several merged PRs, so finding the culprit can take a look at each.
+
+### Node version
+
+Every workflow's `setup-node` reads `.node-version` (`node-version-file`), one exact Node 24
+release, so a new Node patch cannot change CI under unrelated PRs (24.24.0 arriving on the
+runners failed six runs across PRs and `main` in one day). `.node-version` belongs to no package,
+so changing it runs everything. `pnpm doctor:env` warns when the local Node differs. Every Monday
+`.github/workflows/node-bump.yml` (also `workflow_dispatch`) opens `chore: bump Node to <version>`
+when a newer 24.x exists, with `RELEASE_PR_TOKEN` so CI runs on it (it fails without the secret). To upgrade: wait for `ci-ok` on
+that PR, fix what the new version breaks on its branch (never merge it red), merge, then install the
+version locally (`fnm install <version>`, or nvm, mise). The images' Node base image is pinned
+separately by digest (`NODE_IMAGE` in `docker/*.Dockerfile`).
 
 `ci.yml` also runs on `merge_group`, and `merge-queue.yml` reports `issue-linked` on a merge
 group's commit (`community.yml` sets it on PR heads only), so a GitHub merge queue can be turned on

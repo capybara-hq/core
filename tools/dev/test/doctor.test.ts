@@ -73,6 +73,19 @@ describe("runDoctor", () => {
     expect(byId(checks, "remotes").detail).toContain('upstream is "upstream"');
   });
 
+  it("warns when the Node patch version differs from .node-version", async () => {
+    const pinned = (p: string) =>
+      p === "/repo/.node-version" ? "24.24.0\n" : p.endsWith("lock.yaml") ? "lock-v1" : null;
+    const same = await runDoctor(makeEnv({ nodeVersion: "v24.24.0", readFile: pinned }));
+    expect(byId(same, "node").status).toBe("pass");
+    const other = byId(
+      await runDoctor(makeEnv({ nodeVersion: "v24.15.0", readFile: pinned })),
+      "node",
+    );
+    expect(other).toMatchObject({ status: "warn", detail: expect.stringContaining("24.24.0") });
+    expect(other.fix).toMatch(/24\.24\.0/);
+  });
+
   it("node 22 fails node", async () => {
     const checks = await runDoctor(makeEnv({ nodeVersion: "v22.3.0" }));
     expect(byId(checks, "node").status).toBe("fail");

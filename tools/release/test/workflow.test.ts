@@ -58,6 +58,19 @@ describe("release.yml", () => {
       expect(job.permissions).toEqual({ contents: "write", "pull-requests": "write" });
     });
 
+    // ci.yml and isolation-load.yml skip drafts, so a Version Packages PR nobody is releasing yet
+    // costs no runners. A person marks it ready to release (docs/deploy/release.md).
+    it("turns the Version Packages PR back into a draft after every update", () => {
+      const at = job.steps.findIndex((s) => s.uses?.startsWith("changesets/action@"));
+      const cs = job.steps[at] as Step & { id?: string };
+      expect(cs.id).toBe("changesets");
+      const draft = job.steps[at + 1];
+      expect(draft?.if).toBe("steps.changesets.outputs.pr-number != ''");
+      expect(draft?.env?.PR).toBe("${{ steps.changesets.outputs.pr-number }}");
+      expect(draft?.env?.GH_TOKEN).toBe("${{ secrets.RELEASE_PR_TOKEN || secrets.GITHUB_TOKEN }}");
+      expect(draft?.run).toContain('gh pr ready --undo "$PR"');
+    });
+
     it("runs changesets/action without a publish command and never touches npm", () => {
       const cs = job.steps.filter((s) => s.uses?.startsWith("changesets/action@"));
       expect(cs).toHaveLength(1);

@@ -1,6 +1,6 @@
 // test-plugins-check: ignore-file -- plugin paths here are synthetic diffs, not plugin loads.
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
@@ -116,6 +116,7 @@ describe("planFromFiles: docs-only fast path", () => {
     [[".github/workflows/visual-update.yml", ".github/workflows/reference-update.yml"]],
     [[".github/workflows/merge-queue.yml"]],
     [[".github/workflows/pr-event.yml"]],
+    [[".github/workflows/node-bump.yml"]],
     [[]],
     [["", "  "]],
   ])("%j runs nothing", (files) => {
@@ -558,5 +559,36 @@ describe("isolation-load workflow triggers", () => {
     expect(paths).toContain("packages/kernel/src/net/safe-fetch.ts");
     expect(paths).toContain("packages/kernel/src/net/pinned-client-pool.ts");
     expect(paths).toContain("packages/testing/test/extension-engine-proxy.container.test.ts");
+  });
+});
+
+describe("workflow Node version and cancellation", () => {
+  const dir = new URL("../../../.github/workflows/", import.meta.url);
+  const workflows = readdirSync(dir)
+    .filter((f) => f.endsWith(".yml"))
+    .map((f) => ({ name: f, text: readFileSync(new URL(f, dir), "utf8") }));
+
+  it("pins the Node patch version in .node-version", () => {
+    const pinned = readFileSync(new URL("../../../.node-version", import.meta.url), "utf8");
+    expect(pinned).toMatch(/^24\.\d+\.\d+\n$/);
+  });
+
+  it("every setup-node step reads .node-version", () => {
+    for (const { name, text } of workflows) {
+      const steps = text.split(/\n\s+- /).filter((s) => s.includes("actions/setup-node@"));
+      for (const step of steps) {
+        expect(step, name).toContain("node-version-file: .node-version");
+        expect(step, name).not.toMatch(/node-version: /);
+      }
+    }
+  });
+
+  it("cancels superseded runs on PRs only, so a main run always finishes", () => {
+    for (const name of ["ci.yml", "isolation-load.yml"]) {
+      const text = workflows.find((w) => w.name === name)?.text ?? "";
+      expect(text, name).toMatch(
+        /^concurrency:\n(?: {2}.*\n)*? {2}cancel-in-progress: \$\{\{ github\.event_name == 'pull_request' \}\}$/m,
+      );
+    }
   });
 });
