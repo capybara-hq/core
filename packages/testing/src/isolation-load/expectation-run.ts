@@ -49,44 +49,73 @@ export function kindSamples(
   });
 }
 
+type Stage = NonNullable<NonNullable<Sample["kernel"]>["stages"]>[number];
+
+/** A stage's time without the thread's run-queue wait over it (schedstat; Linux only). */
+const ownTime = (stage: Stage) =>
+  Math.max(0, stage.endedAt - stage.startedAt - (stage.waitMs ?? 0));
+
+/** The kernel's own PostgreSQL round trips inside a stage: external, the chain probe's. */
+function queriesIn(sample: Sample, stage: Stage): number {
+  let sum = 0;
+  for (const q of sample.kernel?.kernelQueries ?? []) {
+    if (q.endedAt === null || q.startedAt < stage.startedAt || q.endedAt > stage.endedAt) continue;
+    sum += q.endedAt - q.startedAt;
+  }
+  return sum;
+}
+
+/** The components with a separate `m_c` in the cold inventory: not the preflight's own time. */
+const PREFLIGHT_NESTED = ["preflight-slot", "config-resolution", "policy-read"] as const;
+
 /**
- * Component `c`'s stage time in one traced call, where the kernel trace carries the stage with
- * the external time removed; undefined when it does not. The thread's schedstat wait over the
- * stage is not sampled per stage yet, so it is not subtracted (the times are an upper bound).
+ * Component `c`'s stage time `T_c` in one traced call: the kernel trace's stages of `c` (#1519),
+ * summed over the call, each without the thread's schedstat run-queue wait over it, and without
+ * the external time the chain probe carries (the kernel's own PostgreSQL round trips, the Redis
+ * commands, the upstream's time). Off Linux the wait is unavailable and not subtracted (an upper
+ * bound). Undefined when the call carries no such stage, and for the components a call does not
+ * trace per stage: frame coding, the multiplexer borrow (its hand-off and prelude are not
+ * separable from the prelude's PostgreSQL round trip) and the supervisor's lane start (a lane
+ * start sample, not a call).
  */
 export function stageTime(sample: Sample, component: PathComponent): number | undefined {
   const kernel = sample.kernel;
   if (!kernel) return undefined;
-  const handling = (family: string) =>
-    kernel.methods?.reduce(
-      (sum, m) =>
-        m.method.startsWith(`broker.${family}.`) || m.method.startsWith(`${family}.`)
-          ? sum + Math.max(0, m.settledAt - (m.dispatchedAt ?? m.settledAt))
-          : sum,
-      0,
-    );
+  const stages = kernel.stages ?? [];
+  const of = (name: Stage["stage"]) => stages.filter((s) => s.stage === name);
+  const sum = (list: readonly Stage[], time: (s: Stage) => number = ownTime) =>
+    list.length === 0 ? undefined : list.reduce((total, s) => total + time(s), 0);
+  const withoutQueries = (s: Stage) => Math.max(0, ownTime(s) - queriesIn(sample, s));
+  const cold = sample.kind === "cold";
   switch (component) {
-    case "preflight":
-      return kernel.preflightMs === undefined
-        ? undefined
-        : Math.max(0, kernel.preflightMs - (kernel.preflightGrantMs ?? 0));
+    case "preflight": {
+      const total = sum(of("preflight"));
+      if (total === undefined) return undefined;
+      // the slot's queue wait, the config resolution, the policy read and (cold) the grant check
+      // are another component's, a wait or external
+      const nested = [...PREFLIGHT_NESTED, ...(cold ? (["grant-check"] as const) : [])];
+      const inner = nested.reduce((t, name) => t + (sum(of(name)) ?? 0), 0);
+      return Math.max(0, total - inner);
+    }
     case "grant-check":
-      return kernel.preflightGrantMs;
+      return sum(of("grant-check"), withoutQueries);
+    case "config-resolution":
+      return sum(of("config-resolution"), withoutQueries);
+    case "admission":
+      return sum(of("admission"));
     case "kv-handler": {
-      const total = handling("kv");
+      const total = sum(of("kv-handler"));
       // the Redis round trips are the in-process control's too
       return total === undefined || !kernel.io ? undefined : Math.max(0, total - kernel.io.redisMs);
     }
     case "net-handler": {
-      const total = handling("net");
+      const total = sum(of("net-handler"));
       // the upstream's own time is external
       return total === undefined || sample.mcp?.serverMs === undefined
         ? undefined
         : Math.max(0, total - sample.mcp.serverMs);
     }
     default:
-      // admission, frame coding, the multiplexer borrow, config resolution and the supervisor's
-      // lane start are not traced per call
       return undefined;
   }
 }
@@ -136,20 +165,26 @@ export function tailTable(
     .filter((c) => c.ms >= cut)
     .map(({ sample, ms }, index) => {
       const timing = sample.timing;
+      // the fair queue's and lane admission's time above their medians: a wait, so not the
+      // admission stage's path time too
+      const queueExcess = timing
+        ? WAIT_STAGES.reduce(
+            (sum, stage) => sum + Math.max(0, timing[stage] - (waitMedian[stage] ?? 0)),
+            0,
+          )
+        : 0;
       const waits: SourceTime =
         timing && sample.kernel?.io
-          ? {
-              ms:
-                WAIT_STAGES.reduce(
-                  (sum, stage) => sum + Math.max(0, timing[stage] - (waitMedian[stage] ?? 0)),
-                  0,
-                ) + Math.max(0, sample.kernel.io.pgWaitMs - (pgWaitMedian ?? 0)),
-            }
+          ? { ms: queueExcess + Math.max(0, sample.kernel.io.pgWaitMs - (pgWaitMedian ?? 0)) }
           : null;
       let pathOver = 0;
       let pathKnown = true;
       for (const [component, m] of componentsOf(kind)) {
-        const t = stageTime(sample, component);
+        const traced = stageTime(sample, component);
+        const t =
+          traced !== undefined && component === "admission"
+            ? Math.max(0, traced - queueExcess)
+            : traced;
         const bench = pathSamples[component];
         const p99 = bench && bench.length > 0 ? summarize(bench).p99 : null;
         if (t === undefined || p99 === null) pathKnown = false;

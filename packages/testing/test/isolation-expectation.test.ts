@@ -361,35 +361,59 @@ describe("the run's expectation verdict", () => {
     expect(judged.window.rows).toHaveLength(1);
   });
 
-  it("reads T_c from the kernel trace without the external time", () => {
+  it("reads T_c from the traced stages without the wait and the external time", () => {
+    const stage = (name: string, startedAt: number, endedAt: number, waitMs: number | null) => ({
+      stage: name,
+      startedAt,
+      endedAt,
+      waitMs,
+    });
     const sample = {
+      kind: "cold",
       mcp: { requests: 1, completed: 1, serverMs: 0.5, roles: [] },
       kernel: {
         callbacks: 2,
         callbackAdmissionMs: 0,
         callbackHandlingMs: 0,
-        preflightMs: 0.4,
-        preflightGrantMs: 0.1,
-        methods: [
-          { method: "broker.kv.get", arrivedAt: 0, dispatchedAt: 1, settledAt: 1.3, ok: true },
-          { method: "broker.net.fetch", arrivedAt: 0, dispatchedAt: 2, settledAt: 3, ok: true },
+        stages: [
+          stage("preflight", 0, 2, 0.2),
+          stage("preflight-slot", 0, 0.3, 0.1),
+          stage("config-resolution", 0.3, 0.8, 0),
+          stage("grant-check", 0.8, 1.6, 0.1),
+          stage("admission", 2, 2.25, null),
+          stage("kv-handler", 3, 3.3, 0),
+          stage("kv-handler", 4, 4.2, 0.05),
+          stage("net-handler", 5, 6, 0),
+        ],
+        kernelQueries: [
+          { statement: "select", startedAt: 0.4, endedAt: 0.6, ok: true },
+          { statement: "select", startedAt: 1, endedAt: 1.4, ok: true },
+          // outside every stage: not subtracted
+          { statement: "select", startedAt: 7, endedAt: 8, ok: true },
         ],
         io: {
           pgBorrows: 0,
           pgWaitMs: 0,
           pgPreludeMs: 0,
           pgExecMs: 0,
-          redisCommands: 1,
+          redisCommands: 2,
           redisMs: 0.2,
           redisQueueMax: null,
         },
       },
     } as unknown as Sample;
-    expect(stageTime(sample, "preflight")).toBeCloseTo(0.3, 9);
-    expect(stageTime(sample, "grant-check")).toBe(0.1);
-    expect(stageTime(sample, "kv-handler")).toBeCloseTo(0.1, 9);
+    // 1.8 own, less the slot 0.2, the config resolution 0.5 and the cold grant check 0.7
+    expect(stageTime(sample, "preflight")).toBeCloseTo(0.4, 9);
+    expect(stageTime(sample, "grant-check")).toBeCloseTo(0.3, 9);
+    expect(stageTime(sample, "config-resolution")).toBeCloseTo(0.3, 9);
+    // no schedstat off Linux: nothing subtracted
+    expect(stageTime(sample, "admission")).toBeCloseTo(0.25, 9);
+    expect(stageTime(sample, "kv-handler")).toBeCloseTo(0.25, 9);
     expect(stageTime(sample, "net-handler")).toBeCloseTo(0.5, 9);
     expect(stageTime(sample, "frame-coding")).toBeUndefined();
+    expect(stageTime(sample, "multiplexer-borrow")).toBeUndefined();
+    // a warm call's grant check is the cached admission, inside the preflight
+    expect(stageTime({ ...sample, kind: "warm" } as Sample, "preflight")).toBeCloseTo(1.1, 9);
   });
 });
 
