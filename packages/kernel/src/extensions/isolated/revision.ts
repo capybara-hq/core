@@ -119,6 +119,7 @@ import {
   deviceCallArgs,
   invokeDeviceMethod,
   isDeviceWorkMethod,
+  sandboxNameOf,
 } from "./codecs/device-arguments.js";
 import {
   type DeviceCall,
@@ -1216,7 +1217,7 @@ export async function invokeIsolatedDevice(
     const args = call.args as Record<string, unknown>;
     const device = args.device as DeviceRef | undefined;
     const handle = (args.h ?? device?.handle) as { id?: unknown } | null | undefined;
-    const name = args.name;
+    const name = sandboxNameOf(call);
     if (
       !isIsolatedPoint(point) ||
       !Number.isFinite(bound.parentDeadline) ||
@@ -1930,8 +1931,8 @@ async function bind(
         }
       };
       impl.report = (...args: unknown[]) => dispatch("report", args);
-      // Advertised work methods only. An absent optional method stays absent, and services,
-      // streams and dial-in callbacks keep refusing until their own paths exist.
+      // Advertised work methods only. An absent optional method stays absent, and streams
+      // and dial-in callbacks keep refusing until their own paths exist.
       for (const method of snapshot.methods)
         if (isDeviceWorkMethod(method))
           impl[method] = (...args: unknown[]) => dispatch(method, args);

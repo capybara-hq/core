@@ -7,6 +7,7 @@ import type { DeviceCall } from "./device-provider.js";
  * report runs in the child without a step. Streams and dial-in callbacks have their own paths. */
 export const DEVICE_WORK_METHODS = [
   "lowerCeiling",
+  "stopTree",
   "createFileSystem",
   "destroyFileSystem",
   "destroyFileSystemByName",
@@ -25,6 +26,12 @@ export const DEVICE_WORK_METHODS = [
   "stat",
   "list",
   "scan",
+  "ensureService",
+  "serviceStatus",
+  "stopService",
+  "stopHostService",
+  "serviceRequest",
+  "syncServiceNetwork",
 ] as const satisfies readonly DeviceCall["method"][];
 export type DeviceWorkMethod = (typeof DEVICE_WORK_METHODS)[number];
 export type DeviceWorkCall = Extract<DeviceCall, { method: DeviceWorkMethod }>;
@@ -37,6 +44,21 @@ export function isDeviceWorkMethod(method: string): method is DeviceWorkMethod {
 /** Stops travel on the reserved control path; the host refuses any other pairing. */
 export function deviceBrokerMethod(method: DeviceWorkMethod): "step" | "control" {
   return deviceControlFor(`device-provider.${method}`) ? "control" : "step";
+}
+
+// Only these methods name the device's sandbox or file system. A service method's name is a
+// service ID, bound through its handle instead.
+const SANDBOX_NAMED: readonly DeviceHostMethod[] = [
+  "createFileSystem",
+  "create",
+  "destroyByName",
+  "destroyFileSystemByName",
+];
+
+/** The sandbox name a call carries, which must be the bound device's own. */
+export function sandboxNameOf(call: { method: string; args: unknown }): unknown {
+  if (!SANDBOX_NAMED.some((m) => m === call.method)) return undefined;
+  return (call.args as { name?: unknown }).name;
 }
 
 function refused(): never {
@@ -132,6 +154,51 @@ export function deviceCallArgs(
     }
     case "scan":
       return { args: { h: a[0], base: a[1] }, signal: signalOf(record(a[2]).signal) };
+    case "stopTree":
+      return { args: { h: a[0], tree: a[1] }, signal: signalOf(a[2]) };
+    case "ensureService": {
+      const s = record(a[1]);
+      const o = record(a[2]);
+      return {
+        args: {
+          h: a[0],
+          spec: {
+            name: s.name,
+            runtime: s.runtime,
+            entry: s.entry,
+            args: s.args,
+            files: s.files,
+            ...(s.env !== undefined && { env: s.env }),
+            ...(s.host !== undefined && { host: s.host }),
+          },
+          rules: o.rules,
+          ...(o.ifRunning !== undefined && { ifRunning: o.ifRunning }),
+          ...(o.placement !== undefined && { placement: o.placement }),
+        },
+        signal: signalOf(a[3]),
+      };
+    }
+    case "serviceStatus":
+    case "stopService":
+      return { args: { h: a[0], name: a[1] }, signal: signalOf(a[2]) };
+    case "stopHostService":
+      return { args: { h: a[0], stop: a[1] }, signal: signalOf(a[2]) };
+    case "syncServiceNetwork":
+      return { args: { h: a[0], snapshot: a[1] }, signal: signalOf(a[2]) };
+    case "serviceRequest": {
+      const o = record(a[3]);
+      return {
+        args: {
+          h: a[0],
+          name: a[1],
+          body: a[2],
+          timeoutMs: o.timeoutMs,
+          ...(o.admission !== undefined && { admission: o.admission }),
+          ...(o.route !== undefined && { route: o.route }),
+        },
+        signal: signalOf(o.signal),
+      };
+    }
   }
 }
 
@@ -188,5 +255,22 @@ export async function invokeDeviceMethod(
       return run(call.args.h, call.args.path, { limit: call.args.limit, signal });
     case "scan":
       return run(call.args.h, call.args.base, { signal });
+    case "stopTree":
+      return run(call.args.h, call.args.tree, signal);
+    case "ensureService": {
+      const { h, spec, ...opts } = call.args;
+      return run(h, spec, opts, signal);
+    }
+    case "serviceStatus":
+    case "stopService":
+      return run(call.args.h, call.args.name, signal);
+    case "stopHostService":
+      return run(call.args.h, call.args.stop, signal);
+    case "syncServiceNetwork":
+      return run(call.args.h, call.args.snapshot, signal);
+    case "serviceRequest": {
+      const { h, name, body, ...opts } = call.args;
+      return run(h, name, body, { ...opts, signal });
+    }
   }
 }

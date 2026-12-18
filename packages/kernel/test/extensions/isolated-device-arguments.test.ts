@@ -50,6 +50,19 @@ const cases: Record<DeviceWorkMethod, [args: Record<string, unknown>, positional
   stat: [{ h, path: "/w/a", rules }, [h, { path: "/w/a", rules }, S]],
   list: [{ h, path: "/w", limit: 10 }, [h, "/w", { limit: 10, signal: S }]],
   scan: [{ h, base: "/w" }, [h, "/w", { signal: S }]],
+  stopTree: [{ h, tree: { treeId: "t" } }, [h, { treeId: "t" }, S]],
+  ensureService: [
+    { h, spec: { name: "a.b", runtime: "node", entry: "m", args: [], files: {} }, rules },
+    [h, { name: "a.b", runtime: "node", entry: "m", args: [], files: {} }, { rules }, S],
+  ],
+  serviceStatus: [{ h, name: "a.b" }, [h, "a.b", S]],
+  stopService: [{ h, name: "a.b" }, [h, "a.b", S]],
+  stopHostService: [{ h, stop: { service: "a.b" } }, [h, { service: "a.b" }, S]],
+  serviceRequest: [
+    { h, name: "a.b", body: bytes, timeoutMs: 9 },
+    [h, "a.b", bytes, { timeoutMs: 9, signal: S }],
+  ],
+  syncServiceNetwork: [{ h, snapshot: { epoch: "e" } }, [h, { epoch: "e" }, S]],
 };
 
 function withSignal(positional: unknown[], signal: AbortSignal): unknown[] {

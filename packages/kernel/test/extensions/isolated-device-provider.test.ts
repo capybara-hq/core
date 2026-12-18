@@ -17,7 +17,11 @@ import * as failures from "../../src/extensions/isolated/codecs/device-provider-
 import { CodecSinkBudget } from "../../src/extensions/isolated/codecs/index.js";
 import * as steps from "../../src/extensions/isolated/device-provider-broker.js";
 import { IsolatedExtensionQuota, type IsolatedLanes } from "../../src/extensions/isolated/lanes.js";
-import { invokeDeviceFixture, isolatedRevision } from "../../src/extensions/isolated/revision.js";
+import {
+  invokeDeviceFixture,
+  invokeIsolatedDevice,
+  isolatedRevision,
+} from "../../src/extensions/isolated/revision.js";
 import { IsolatedRpcError } from "../../src/extensions/isolated/rpc-frame.js";
 import { startExtensionSandbox } from "../../src/extensions/isolated/sandbox.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
@@ -384,6 +388,78 @@ it("registers a real device child only through the test grant", async () => {
       "device-provider.lowerCeiling",
     ]);
     receiver.done();
+    // Services: an advertised method is one broker step, a stop takes the control path.
+    // An optional method the child does not advertise stays absent on the host.
+    for (const absent of [
+      "ensureService",
+      "serviceRequest",
+      "stopHostService",
+      "syncServiceNetwork",
+      "stopTree",
+      "openStream",
+    ] as const)
+      expect(point[absent]).toBeUndefined();
+    const service = { h: device.handle, name: "demo.echo" };
+    async function serviceCall(
+      method: "serviceStatus" | "stopService",
+      step: "status" | "stopService",
+      id: string,
+    ) {
+      const machine = capture("local", [step]);
+      const route = {
+        ...gateway,
+        requestId: () => id,
+        send: vi.fn(async (wire: string, _signal: AbortSignal) => machine.receiveJson(wire)),
+      };
+      const attempt = bound(method);
+      const before = stepsSeen.mock.calls.length;
+      const value = await withOrgScope("o7", () =>
+        invokeIsolatedDevice(point, attempt, { method, args: service } as never, {
+          gateway: route,
+          timeoutMs: 10000,
+        }),
+      );
+      released(attempt);
+      machine.done();
+      expect(route.send).toHaveBeenCalledOnce();
+      return { value, brokered: stepsSeen.mock.calls.slice(before).map(([m]) => m) };
+    }
+    expect(await serviceCall("serviceStatus", "status", "r22")).toEqual({
+      value: {
+        name: "demo.echo",
+        state: "stopped",
+        startedAt: null,
+        stateDir: "/state",
+        codeDir: "/code",
+      },
+      brokered: ["broker.device.step"],
+    });
+    expect(await serviceCall("stopService", "stopService", "r21")).toEqual({
+      value: null,
+      brokered: ["broker.device.control"],
+    });
+    // Refused before any lane call: no bound call, a call for another method, another handle.
+    const serviceLanes = invoke.mock.calls.length;
+    const unbound = withOrgScope("o7", () =>
+      point.serviceStatus?.(device.handle, "demo.echo", controller.signal),
+    );
+    await expect(unbound).rejects.toMatchObject({ code: "refused" });
+    for (const [method, args] of [
+      ["stopService", service],
+      ["serviceStatus", { ...service, h: { id: "other" } }],
+    ] as const) {
+      const attempt = bound("serviceStatus");
+      await expect(
+        withOrgScope("o7", () =>
+          invokeIsolatedDevice(point, attempt, { method, args } as never, {
+            gateway,
+            timeoutMs: 10000,
+          }),
+        ),
+      ).rejects.toMatchObject({ code: "refused" });
+      released(attempt);
+    }
+    expect(invoke).toHaveBeenCalledTimes(serviceLanes);
     invoke.mockClear();
     for (const method of Object.keys(point).filter(
       (key) => !["declarations", "dialIn", "report", "lowerCeiling"].includes(key),
