@@ -1652,6 +1652,69 @@ describe("ctx.deviceAccess loopback port grants", () => {
       });
   });
 
+  it("compares the listing's expected key inside the lookup (5.1e PR 3a)", async () => {
+    const view = await grantLoopbackPortInOrg(LOOPBACK, { ...scopeOf(), port: 3999 });
+    const { service } = scopeOf();
+    const expected = {
+      orgId,
+      ownerAccountId: s.accountId,
+      conversationId: s.conversationId,
+      rootConversationId: s.conversationId,
+      deviceId: s.deviceId,
+      serviceId: ID,
+    };
+    const lookup = (key: typeof expected, svc = service) =>
+      withOrgScope(orgId, () => access.loopbackListing(LOOPBACK, key, svc));
+    await expect(lookup(expected)).resolves.toEqual({
+      key: expected,
+      unattended: false,
+      views: [view],
+    });
+    // any field that differs from what the backend resolves refuses, before any row is read
+    for (const changed of [
+      { rootConversationId: randomUUID() },
+      { deviceId: randomUUID() },
+      { serviceId: "fake-device-access.other" },
+    ])
+      expect((await refusal(lookup({ ...expected, ...changed }))).code).toBe("invalid_request");
+    expect((await refusal(lookup({ ...expected, ownerAccountId: other.accountId }))).code).toBe(
+      "not_owner",
+    );
+    // a replaced device is never followed
+    const replacement = randomUUID();
+    await db
+      .insertInto("devices")
+      .values({
+        id: replacement,
+        org_id: orgId,
+        owner_kind: "personal",
+        owner_account_id: s.accountId,
+        name: "Replacement",
+        provider: "device-fake",
+      })
+      .execute();
+    await db
+      .updateTable("conversations")
+      .set({ device_id: replacement })
+      .where("id", "=", s.conversationId)
+      .execute();
+    expect((await refusal(lookup(expected))).code).toBe("invalid_request");
+    const live = await withOrgScope(orgId, () =>
+      access.listingLive({ orgId, conversationId: s.conversationId }),
+    );
+    expect(live).toEqual({
+      conversation: { orgId, accountId: s.accountId, rootConversationId: s.conversationId },
+      root: { accountId: s.accountId, deviceId: replacement },
+      unattended: false,
+    });
+    // another org's conversation reads as missing
+    await expect(
+      withOrgScope(orgId, () =>
+        access.listingLive({ orgId: "other-org", conversationId: s.conversationId }),
+      ),
+    ).resolves.toEqual({ conversation: undefined, root: undefined, unattended: false });
+  });
+
   it("refuses a non-owner", async () => {
     await grantLoopbackPortInOrg(LOOPBACK, { ...scopeOf(), port: 3999 });
     const theirs = scopeOf({ accountId: other.accountId });
