@@ -417,6 +417,12 @@ export async function login(
           if (!(e instanceof ConnectionBusy)) throw e;
           return fail("connection_busy", e.message, 1);
         }
+        if (mutation.record()?.logout !== undefined && mutation.record()?.logout?.phase !== "done")
+          return fail(
+            "logout_open",
+            `A logout of device ${deviceId} is open on this machine; nothing was stored. Finish it first: capybara-device logout -c ${deviceId}`,
+            1,
+          );
         const connDir = connectionDir(deps.machineDir, deviceId);
         // lstat before any mkdir: a symlinked connections/ or connection directory is refused
         // (the listing never follows one) and nothing is created at its target

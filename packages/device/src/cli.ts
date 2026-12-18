@@ -9,7 +9,7 @@ import { outsideSandboxCommand } from "./commands/outside-sandbox.js";
 
 import { serviceCommand } from "./commands/service.js";
 import { servicesCommand } from "./commands/services.js";
-import { start } from "./commands/start.js";
+import { type StartDeps, start } from "./commands/start.js";
 import { status } from "./commands/status.js";
 import { stop } from "./commands/stop.js";
 import {
@@ -40,6 +40,8 @@ export interface CliEnv {
   err?: (line: string) => void;
   /** Builds the program's parts (the binder and the operation backends). */
   createStaged?: (cred: Credential) => Promise<StagedDevice> | StagedDevice;
+  /** Connects a staged program (a test seam for logout's settle-only session). */
+  connectStaged?: StartDeps["connectStaged"];
   kill?: typeof process.kill;
   /** Runs a system command for `service` and `stop` and returns its output (default: execFileSync). */
   runSystem?: RunSystem;
@@ -228,6 +230,9 @@ export async function runCli(argv: string[], io: CliEnv = {}): Promise<number> {
         err,
         home,
         platform,
+        ...(cmd.cancel && { cancel: true }),
+        createStaged: io.createStaged ?? defaultCreateStaged(conn.stateDir, home, out),
+        ...(io.connectStaged && { connectStaged: io.connectStaged }),
         ...(io.fetch && { fetch: io.fetch }),
         ...(io.env && { env: io.env }),
         ...(io.runSystem && { run: io.runSystem }),
@@ -283,6 +288,7 @@ export async function runCli(argv: string[], io: CliEnv = {}): Promise<number> {
         out: stamped(out),
         err: stamped(err),
         createStaged: io.createStaged ?? defaultCreateStaged(dir, home, stamped(out)),
+        ...(io.connectStaged && { connectStaged: io.connectStaged }),
         ...(io.env && { env: io.env }),
         ...(io.kill && { kill: io.kill }),
         ...(io.ps && { ps: io.ps }),

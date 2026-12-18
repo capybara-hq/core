@@ -14,7 +14,7 @@ import {
   markReconciled,
   needsReconcile,
 } from "../logout-confirmation.js";
-import { inspectStores } from "../logout-evidence.js";
+import { hasStores, inspectStores } from "../logout-evidence.js";
 import {
   acquireMutation,
   ConnectionBusy,
@@ -360,7 +360,7 @@ async function serveStaged(
   const { stateDir, out, err } = deps;
   const { machineDir, deviceId } = ctx.target;
   const previous = readOperations(machineDir, deviceId);
-  const reconcile = needsReconcile(previous);
+  const reconcile = needsReconcile(previous, hasStores(machineDir, deviceId));
   if (typeof previous !== "string" && previous.run?.state === "running") markCrashed(ctx.runtime);
   let device: StagedDevice;
   try {

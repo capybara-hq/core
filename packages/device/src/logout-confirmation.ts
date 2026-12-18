@@ -16,13 +16,19 @@ export function operationOpen(r: OperationRecord | undefined): boolean {
 }
 
 /**
- * Whether the previous run must be reconciled before new work: no record or an unreadable one
- * (a connection from before the record), or a run that never wrote its stop. Called under the
+ * Whether the previous run must be reconciled before new work: an unreadable record, no run while
+ * the connection holds stores (a connection from before the record), or a run that never wrote its
+ * stop. Called under the
  * runtime lock, so a `running` run belongs to a process that is gone.
  */
-export function needsReconcile(raw: OperationRecord | "absent" | "unreadable"): boolean {
-  if (typeof raw === "string") return true;
-  return raw.run?.state === "running" || raw.run?.state === "crashed";
+export function needsReconcile(
+  raw: OperationRecord | "absent" | "unreadable",
+  stores: boolean,
+): boolean {
+  if (raw === "unreadable") return true;
+  const run = raw === "absent" ? undefined : raw.run;
+  if (run === undefined) return stores;
+  return run.state === "running" || run.state === "crashed";
 }
 
 /** A run of `start` this process owns. */

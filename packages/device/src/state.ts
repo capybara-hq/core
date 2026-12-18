@@ -358,6 +358,19 @@ export interface CredentialPin {
 export function pinCredential(dir: string): CredentialPin | { refused: string } {
   const loaded = loadCredential(dir);
   if ("refused" in loaded) return { refused: loaded.reason };
+  return pinOf(loaded);
+}
+
+/** The selected credential and its pin, from one read. */
+export function selectPinned(
+  dir: string,
+): { cred: Credential; pin: CredentialPin } | { refused: CredentialRefusal; reason: string } {
+  const loaded = loadCredential(dir);
+  if ("refused" in loaded) return loaded;
+  return { cred: loaded.cred, pin: pinOf(loaded) };
+}
+
+function pinOf(loaded: { cred: Credential; read: NoFollowRead }): CredentialPin {
   return {
     deviceId: loaded.cred.deviceId,
     deployment: loaded.cred.url,
@@ -366,6 +379,26 @@ export function pinCredential(dir: string): CredentialPin | { refused: string } 
     ino: loaded.read.ino,
     sha256: createHash("sha256").update(loaded.read.bytes).digest("hex"),
   };
+}
+
+/**
+ * Removes the credential file only while it is still the pinned one (same `dev`/`ino`, same
+ * bytes), then syncs its directory: `changed` when another file took its place, `absent` when gone.
+ */
+export function unlinkPinned(dir: string, pin: CredentialPin): "removed" | "changed" | "absent" {
+  const file = credentialPath(dir);
+  let read: NoFollowRead;
+  try {
+    read = readNoFollow(file);
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return "absent";
+    return "changed";
+  }
+  const sha256 = createHash("sha256").update(read.bytes).digest("hex");
+  if (read.dev !== pin.dev || read.ino !== pin.ino || sha256 !== pin.sha256) return "changed";
+  rmSync(file);
+  syncDir(dir);
+  return "removed";
 }
 
 /** Whether two pins name the same file holding the same bytes for the same connection. */
