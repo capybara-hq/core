@@ -29,7 +29,7 @@ const snapshotArgs = (pids: number[]) => [
 ];
 const options = { encoding: "utf8", env: { LC_ALL: "C", TZ: "UTC0" }, timeout: 10000 } as const;
 
-/** Host session observation is synchronous, as in the launcher. */
+/** A synchronous fixture snapshot; the launcher awaits whatever its seam returns. */
 export function macFixtureProcesses(...pids: number[]) {
   const { stdout, stderr, status } = spawnSync("/usr/bin/python3", snapshotArgs(pids), options);
   if (status !== 0 || stderr) throw Error("Incomplete fixture process snapshot");

@@ -193,12 +193,14 @@ async function fixture(
             },
           }),
         }),
-      verifyHostExit: (service) =>
-        sweepHostLeftovers(records, {
-          containment,
-          ...(service && { service }),
-          confirmExit: (name, token) => ledger.confirmExit(name, token),
-        })?.length === 0,
+      verifyHostExit: async (service) =>
+        (
+          await sweepHostLeftovers(records, {
+            containment,
+            ...(service && { service }),
+            confirmExit: (name, token) => ledger.confirmExit(name, token),
+          })
+        )?.length === 0,
     });
     cleanups.push(async () => {
       const stop = supervisor.stopAll({ includeHost: true, signal: signal() });
@@ -399,7 +401,7 @@ it.runIf(process.platform === "linux")(
     const sweep = () => sweepHostLeftovers(records, { confirmExit, kill });
     try {
       denied.vanished = 8;
-      expect(() => hostSessions()).toThrow();
+      await expect(hostSessions()).rejects.toThrow();
       denied.vanished = 0;
       for (const code of ["EACCES", "EPERM"]) {
         denied.code = code;
@@ -408,15 +410,15 @@ it.runIf(process.platform === "linux")(
         expect(() => readSweepProcesses()).toThrow();
         // An unrelated process may vanish during the session scan. Only a
         // complete scan can confirm that the protected process is unrelated.
-        await vi.waitFor(() => expect(sweep()).toEqual([]));
+        await vi.waitFor(async () => expect(await sweep()).toEqual([]));
         expect(confirmExit).toHaveBeenCalledWith(KEY, rec.token);
         confirmExit.mockClear();
 
         recordHostProcess(records, KEY, { ...rec, tracked: [process.pid] });
-        expect(sweep()).toBeNull();
+        expect(await sweep()).toBeNull();
         recordHostProcess(records, KEY, rec);
         denied.path = `/proc/${process.pid}/cmdline`;
-        expect(sweep()).toBeNull();
+        expect(await sweep()).toBeNull();
         expect(confirmExit).not.toHaveBeenCalled();
         expect(kill).not.toHaveBeenCalled();
       }
@@ -443,21 +445,22 @@ it("keeps an inaccessible environment pending for every related identity", async
   const deniedRow = { pid: 502, text: "other", environmentDenied: true as const };
   const kill = vi.fn(() => true as const);
   const confirmExit = vi.fn();
-  const check = (rows: ReturnType<typeof hostSessions>, proc = deniedRow) =>
+  const check = (rows: Awaited<ReturnType<typeof hostSessions>>, proc = deniedRow) =>
     sweepHostLeftovers(records, {
       sessions: () => rows,
       processes: () => [proc],
       kill,
       confirmExit,
     });
-  expect(check([])).toBeNull();
-  for (const pid of [500, 501]) expect(check([{ ...row, pid }], { ...deniedRow, pid })).toBeNull();
+  expect(await check([])).toBeNull();
+  for (const pid of [500, 501])
+    expect(await check([{ ...row, pid }], { ...deniedRow, pid })).toBeNull();
   for (const identity of [{ pgid: 500 }, { sid: 500 }, { ppid: 500 }, { ppid: 501 }])
-    expect(check([{ ...row, ...identity }])).toBeNull();
-  expect(check([row], { ...deniedRow, text: rec.token })).toBeNull();
+    expect(await check([{ ...row, ...identity }])).toBeNull();
+  expect(await check([row], { ...deniedRow, text: rec.token })).toBeNull();
   expect(kill).not.toHaveBeenCalled();
   expect(confirmExit).not.toHaveBeenCalled();
-  expect(check([row])).toEqual([]);
+  expect(await check([row])).toEqual([]);
   expect(confirmExit).toHaveBeenCalledWith(KEY, rec.token);
 });
 
@@ -470,10 +473,10 @@ it("requires independent boot evidence for an unobserved exit", async () => {
     sweepHostLeftovers(records, { sessions: () => [], processes: () => [], confirmExit });
   const rec = { pid: 500, pgid: 500, entry: "main.cjs", startMs: 1, token: "a".repeat(32) };
   recordHostProcess(records, KEY, rec);
-  expect(sweep()).toEqual([]);
+  expect(await sweep()).toEqual([]);
   for (const bootId of ["", "not-a-boot", boot.toUpperCase()]) {
     recordHostProcess(records, KEY, { ...rec, observation: "pending", bootId });
-    expect(sweep()).toBeNull();
+    expect(await sweep()).toBeNull();
   }
   expect(confirmExit).not.toHaveBeenCalled();
   recordHostProcess(records, KEY, {
@@ -481,7 +484,7 @@ it("requires independent boot evidence for an unobserved exit", async () => {
     observation: "pending",
     bootId: "01234567-89ab-4abc-8123-456789abcdef",
   });
-  expect(sweep()).toEqual([]);
+  expect(await sweep()).toEqual([]);
   expect(confirmExit).toHaveBeenCalledWith(KEY, rec.token);
 });
 
@@ -756,13 +759,13 @@ it("keeps complete identity pairs when a token disappears and recovers after reb
       processes: () => (visible ? [{ pid: 502, text: token }] : []),
       kill: () => true,
     });
-  expect(sweep(true)).toBeNull();
+  expect(await sweep(true)).toBeNull();
   const pending = JSON.parse(readFileSync(join(records, KEY + ".json"), "utf8"));
   expect(pending).toMatchObject({ ...base, observation: "pending" });
-  expect(sweep(false)).toBeNull();
+  expect(await sweep(false)).toBeNull();
   expect(confirmExit).not.toHaveBeenCalled();
   recordHostProcess(records, KEY, { ...pending, bootId: "01234567-89ab-4abc-8123-456789abcdef" });
-  expect(sweep(false)).toEqual([]);
+  expect(await sweep(false)).toEqual([]);
   expect(confirmExit).toHaveBeenCalledWith(KEY, token);
 });
 it.runIf(process.platform === "linux")(

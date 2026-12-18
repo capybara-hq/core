@@ -270,7 +270,7 @@ it("cannot discharge a pending launch with a stale token or missing process reco
   store.begin(KEY, "p", TOKEN_A);
   const dir = await recordsOf(TOKEN_B);
   expect(
-    sweepHostLeftovers(dir, {
+    await sweepHostLeftovers(dir, {
       processes: () => [],
       sessions: () => [],
       confirmExit: (name, token) => store.confirmExit(name, token),
@@ -887,9 +887,9 @@ it.runIf(process.platform === "darwin")(
     });
     // This host is a single detached process. Keep the actual token scan and both real PIDs.
     const sessions = () => macFixtureProcesses(pid);
-    expect(sweepHostLeftovers(records, { sessions })).toEqual([pid]);
+    expect(await sweepHostLeftovers(records, { sessions })).toEqual([pid]);
     await gone;
-    expect(sweepHostLeftovers(records, { sessions })).toEqual([]);
+    expect(await sweepHostLeftovers(records, { sessions })).toEqual([]);
     expect(readdirSync(records)).toEqual([]);
   },
 );
@@ -1141,9 +1141,9 @@ it.runIf(process.platform === "darwin")(
     const exited = new Promise((resolve) => leader.once("exit", resolve));
     process.kill(pid, "SIGKILL");
     await exited;
-    expect(sweepHostLeftovers(records)).toEqual([gc]);
+    expect(await sweepHostLeftovers(records)).toEqual([gc]);
     await untilGone(gc);
-    expect(sweepHostLeftovers(records)).toEqual([]);
+    expect(await sweepHostLeftovers(records)).toEqual([]);
     expect(readdirSync(records)).toEqual([]);
   },
 );
@@ -1181,12 +1181,12 @@ it("withholds exit on uncertain scans and on a tracked helper after a session ch
         confirmed = true;
       },
     });
-  expect(run()).toBeNull();
+  expect(await run()).toBeNull();
   expect(JSON.parse(readFileSync(rec, "utf8")).tracked).toContain(701);
   rows = [{ pid: 701, ppid: 1, pgid: 701, sid: 701 }];
-  expect(run()).toBeNull();
+  expect(await run()).toBeNull();
   expect(
-    sweepHostLeftovers(dir, {
+    await sweepHostLeftovers(dir, {
       sessions: () => {
         throw Error("incomplete");
       },
@@ -1195,13 +1195,13 @@ it("withholds exit on uncertain scans and on a tracked helper after a session ch
   ).toBeNull();
   expect(confirmed).toBe(false);
   rows = [];
-  expect(run()).toEqual([]);
+  expect(await run()).toEqual([]);
   expect(confirmed).toBe(true);
 });
 it("the sweep leaves a reused pgid without the token alone", async () => {
   const dir = await recordsOf(TOKEN_A);
   const sent: number[] = [];
-  const killed = sweepHostLeftovers(dir, {
+  const killed = await sweepHostLeftovers(dir, {
     sessions: () => [],
     processes: () => [
       // the recorded pid and group id, now another process: no token, never touched
@@ -1218,14 +1218,14 @@ it("the sweep leaves a reused pgid without the token alone", async () => {
   expect(killed).toEqual([503, 504]);
   expect(sent).toEqual([503, 504]);
   expect(readdirSync(dir)).toHaveLength(1);
-  expect(sweepHostLeftovers(dir, { processes: () => [], sessions: () => [] })).toEqual([]);
+  expect(await sweepHostLeftovers(dir, { processes: () => [], sessions: () => [] })).toEqual([]);
   expect(readdirSync(dir)).toEqual([]);
 });
 it("a signal alone never erases an unverified record", async () => {
   const dir = await recordsOf(TOKEN_A, 1000000);
   const processes = () => [{ pid: 503, text: `node //${TOKEN_A}` }];
   expect(
-    sweepHostLeftovers(dir, { processes, sessions: () => [], kill: recordingKill([]) }),
+    await sweepHostLeftovers(dir, { processes, sessions: () => [], kill: recordingKill([]) }),
   ).toEqual([503]);
   expect(readdirSync(dir)).toHaveLength(1);
 });
@@ -1235,7 +1235,7 @@ it("a ps failure does not block start, but keeps host services off", async () =>
   const warnings: string[] = [];
   const sent: number[] = [];
   expect(
-    sweepHostLeftovers(dir, {
+    await sweepHostLeftovers(dir, {
       processes: () => {
         throw new Error("ps: operation not permitted");
       },

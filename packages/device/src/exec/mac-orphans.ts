@@ -1,12 +1,18 @@
 import { execFile } from "node:child_process";
 import type { TrustedLaunchIdentity } from "./operation-worker.js";
 
-/** One live process as the process table reports it (zombies and exiting processes left out). */
+/**
+ * One process as the process table reports it. A Darwin session listing ({@link DARWIN_SNAPSHOT})
+ * also keeps the zombie and exiting (Z/E) rows that may hide a fork made during the listing, as
+ * `exiting` rows without a session ({@link exitPending}); every other reader leaves them out.
+ */
 export interface ProcessRow {
   pid: number;
   ppid: number;
   pgid: number;
   sid?: number;
+  /** A zombie or exiting process: never a live member, only a veto on exit evidence. */
+  exiting?: true;
   /**
    * Start time in epoch milliseconds, truncated to the second as `ps` reports it: the process
    * started somewhere in `[startMs, startMs + 1000)`.
@@ -46,6 +52,57 @@ export const LAUNCH_SLACK_MS = 60_000;
 export const LEGACY_MARGIN_MS = 60 * 60 * 1000;
 const SECOND = 1000;
 
+/** The live rows of a listing: zombie and exiting rows are only {@link exitPending} evidence. */
+export function liveRows<T extends Pick<ProcessRow, "exiting">>(rows: readonly T[]): T[] {
+  return rows.filter((row) => !row.exiting);
+}
+
+/** The tree a listing is checked against: its root, observed descendants and start bound. */
+export interface ExitRoot {
+  pid: number;
+  tracked?: readonly number[];
+  /** No member of the tree started before this (epoch ms); unknown: any start. */
+  notBeforeMs?: number;
+}
+
+/**
+ * Whether a listing's zombie or exiting rows withhold exit evidence for `root`. A Darwin listing
+ * spans several instants: a member can fork after its child's row was read, then exit before its
+ * own row is, so only its Z/E row shows that a child may run unlisted. Such a row counts when it
+ * can belong to the tree: its pid or group is the root's, it was tracked, or its parent is in the
+ * tree (followed through live and exiting rows). When its parent is gone entirely, it counts if
+ * that parent is absent from the listing (a reparenting still in flight), or if launchd (pid 1)
+ * adopted it and it started no earlier than the tree. Other exits are unrelated churn and never
+ * block: the snapshot drops a row already exiting in its previous listing, so one exited before
+ * the listing began (a frozen parent's unreaped child) counts once at most.
+ */
+export function exitPending(
+  rows: readonly (Pick<ProcessRow, "pid" | "ppid" | "pgid" | "sid" | "exiting"> & {
+    startMs?: number;
+  })[],
+  root: ExitRoot,
+): boolean {
+  if (!rows.some((row) => row.exiting)) return false;
+  const family = new Set<number>([root.pid, ...(root.tracked ?? [])]);
+  for (const row of rows) if (row.pgid === root.pid || row.sid === root.pid) family.add(row.pid);
+  for (;;) {
+    const size = family.size;
+    for (const row of rows) if (family.has(row.ppid)) family.add(row.pid);
+    if (family.size === size) break;
+  }
+  const listed = new Set(rows.map((row) => row.pid));
+  return rows.some(
+    (row) =>
+      row.exiting &&
+      (family.has(row.pid) ||
+        (row.ppid > 1 && !listed.has(row.ppid)) ||
+        (row.ppid === 1 &&
+          (root.notBeforeMs === undefined ||
+            row.startMs === undefined ||
+            row.startMs + SECOND > root.notBeforeMs))),
+  );
+}
+
 /**
  * Every launch is a detached spawn (`setsid`): the launched process leads its own session and
  * process group, so pid = pgid, and a session leader can never move to another group. While the
@@ -63,6 +120,29 @@ const SECOND = 1000;
  * leader, or a later process reused the pid as a group): unprovable.
  */
 export function orphanVerdict(
+  identity: TrustedLaunchIdentity,
+  admitBeforeMs: number,
+  listing: readonly ProcessRow[],
+): OrphanVerdict {
+  // A Z/E row that may hide an unlisted member turns every "gone" into unprovable.
+  const verdict = orphanLiveVerdict(identity, admitBeforeMs, liveRows(listing));
+  return verdict === "gone" && exitPending(listing, identityRoot(identity))
+    ? "unprovable"
+    : verdict;
+}
+
+/** The tree of a launch identity: no member started before its launch window. */
+export function identityRoot(identity: TrustedLaunchIdentity): ExitRoot {
+  return {
+    pid: identity.pid,
+    ...(identity.tracked && { tracked: identity.tracked }),
+    ...(identity.launchedAtMs !== undefined && {
+      notBeforeMs: identity.launchedAtMs - LAUNCH_SLACK_MS,
+    }),
+  };
+}
+
+function orphanLiveVerdict(
   identity: TrustedLaunchIdentity,
   admitBeforeMs: number,
   table: readonly ProcessRow[],
@@ -122,9 +202,10 @@ async function freezeAndKill(
   let rows: ProcessRow[] = [];
   let leaderOurs = false;
   for (let round = 0; round < FREEZE_ROUNDS; round++) {
-    rows = await processes.list();
+    const listing = await processes.list();
+    rows = liveRows(listing);
     // re-proved on every read, the last one just before the kill
-    const verdict = orphanVerdict(identity, admitBeforeMs, rows);
+    const verdict = orphanVerdict(identity, admitBeforeMs, listing);
     leaderOurs = verdict === "ours";
     if (!leaderOurs) {
       if (frozen.size === 0) return verdict;
@@ -182,15 +263,16 @@ export async function reapOrphans(
     }
   }
   const remains = (
-    rows: readonly ProcessRow[],
-    { pid: pgid, tracked }: TrustedLaunchIdentity,
+    listing: readonly ProcessRow[],
+    identity: TrustedLaunchIdentity,
     tree: Map<number, number>,
   ) =>
-    rows.some(
+    exitPending(listing, identityRoot(identity)) ||
+    liveRows(listing).some(
       (row) =>
-        row.pgid === pgid ||
-        row.sid === pgid ||
-        tracked?.includes(row.pid) ||
+        row.pgid === identity.pid ||
+        row.sid === identity.pid ||
+        identity.tracked?.includes(row.pid) ||
         tree.get(row.pid) === row.startMs,
     );
   for (let attempt = 0; killed.size && attempt < KILL_VERIFY_ATTEMPTS; attempt++) {
@@ -212,9 +294,10 @@ export async function verifyMacCompletion(
   processes: OrphanProcesses = macOrphanProcesses,
 ) {
   if (forced || identity.incompleteTree) throw Error("Darwin process exit remains pending");
-  const rows = await processes.list();
+  const listing = await processes.list();
   if (
-    rows.some(
+    exitPending(listing, identityRoot(identity)) ||
+    liveRows(listing).some(
       (row) =>
         !Number.isSafeInteger(row.sid) ||
         !row.sid ||
@@ -249,28 +332,35 @@ function parseUtcStart(text: string): number | undefined {
 
 /**
  * Parses `ps -axo pid=,ppid=,pgid=,stat=,lstart=` (C locale, UTC); zombies and exiting processes
- * dropped. UTC has no repeated hour, so no start time is ambiguous.
+ * dropped. UTC has no repeated hour, so no start time is ambiguous. With `sessions`, each line
+ * starts with its session ({@link DARWIN_SNAPSHOT}), and a Z/E row, whose session `-` cannot be
+ * read, is kept as an `exiting` row ({@link exitPending}).
  */
 export function parseProcessTable(text: string, sessions = false): ProcessRow[] {
   const rows: ProcessRow[] = [];
   for (const line of text.split("\n")) {
     if (!line.trim()) continue;
-    const sid = sessions ? Number(line.split(" ", 1)[0]) : undefined;
-    if (sessions && (!Number.isSafeInteger(sid) || !sid)) throw Error("Missing session");
+    const field = sessions ? line.split(" ", 1)[0] : undefined;
+    const sid = field === "-" ? undefined : field === undefined ? undefined : Number(field);
+    if (sessions && field !== "-" && (!Number.isSafeInteger(sid) || !sid))
+      throw Error("Missing session");
     const match = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(.+?)\s*$/.exec(
       sessions ? line.slice(line.indexOf(" ") + 1) : line,
     );
     if (!match) throw Error("Invalid process row");
     const [, pid, ppid, pgid, stat, lstart] = match as unknown as string[];
-    if (stat?.startsWith("Z") || stat?.includes("E")) continue;
+    const exiting = stat?.startsWith("Z") || stat?.includes("E");
+    if (exiting && !sessions) continue;
+    if (field === "-" && !exiting) throw Error("Missing session");
     const startMs = parseUtcStart(lstart as string);
     if (startMs === undefined) throw Error("Invalid process start");
     rows.push({
-      ...(sessions ? { sid: Number(sid) } : {}),
+      ...(sid !== undefined && { sid }),
       pid: Number(pid),
       ppid: Number(ppid),
       pgid: Number(pgid),
       startMs,
+      ...(exiting && { exiting: true as const }),
     });
   }
   if (sessions && (!rows.length || new Set(rows.map((r) => r.pid)).size !== rows.length))
@@ -287,6 +377,10 @@ const ignoreGone = (send: () => void) => {
 };
 // Darwin ps masks sess. A process lost before getsid may have forked since ps,
 // so reconcile against a second full listing, including new groups and orphans.
+// A listing spans several instants, so a Z/E row may hide a child forked after
+// its slot was read. Such rows are printed with session '-' for the caller to
+// judge against its tree. Any Z/E row also takes a second listing, which drops
+// a row already exiting in the first: it exited before that listing began.
 export const DARWIN_SNAPSHOT = `
 import os, subprocess, time
 until = time.monotonic() + 4
@@ -307,6 +401,7 @@ def listing():
     if ps.returncode:
         raise RuntimeError('Process table unavailable')
     table = {}
+    exiting = {}
     seen = set()
     for line in data.splitlines():
         fields = line.split()
@@ -314,19 +409,27 @@ def listing():
         if pid in seen:
             raise RuntimeError('Duplicate process')
         seen.add(pid)
-        if pid == ps.pid or fields[3].startswith('Z') or 'E' in fields[3]:
+        if pid == ps.pid:
+            continue
+        if fields[3].startswith('Z') or 'E' in fields[3]:
+            exiting[pid] = line
             continue
         table[pid] = line
     if not table:
         raise RuntimeError('Empty process table')
-    return table, seen
+    return table, seen, exiting
+
+def identity(line):
+    fields = line.split(None, 4)
+    return fields[2], fields[4].strip()
 
 for attempt in range(128):
     if attempt:
         check_time()
         time.sleep((1 + os.urandom(1)[0] % 8) / 1000)
     started = time.time()
-    table, _ = listing()
+    table, _, exiting = listing()
+    previous = {}
     sessions = {}
     missing = set()
     for pid in table:
@@ -334,8 +437,8 @@ for attempt in range(128):
             sessions[pid] = os.getsid(pid)
         except ProcessLookupError:
             missing.add(pid)
-    if missing:
-        current, seen = listing()
+    if missing or exiting:
+        current, seen, current_exiting = listing()
         ended = time.time()
         if missing.intersection(seen) or not 0 <= ended - started <= 4:
             continue
@@ -358,7 +461,11 @@ for attempt in range(128):
         if not consistent:
             continue
         table = current
+        previous = exiting
+        exiting = current_exiting
     rows = [str(sessions[pid])+' '+line for pid, line in table.items()]
+    rows += ['- '+line for pid, line in exiting.items()
+             if pid not in previous or identity(previous[pid]) != identity(line)]
     check_time()
     print(*rows, sep='\\n')
     break
