@@ -22,17 +22,22 @@ import {
   windowValidity,
 } from "../src/isolation-load/expectation.js";
 import { judgeExpectationWindow, stageTime } from "../src/isolation-load/expectation-run.js";
+import { framesUntil } from "../src/isolation-load/kernel-io-trace.js";
 import { D3_BUDGETS } from "../src/isolation-load/profile.js";
 import { runRamp, type StepVerdict } from "../src/isolation-load/ramp.js";
 import type { BudgetResult } from "../src/isolation-load/report.js";
+import { inSlice, KERNEL_SLICE, LANES_SLICE } from "../src/isolation-load/slices.js";
 
 /**
  * The SHA-256 of the inventory, the pins and the rule constants (capacity spec §1
  * "Hardware-derived expectations"). Changing any of them can raise E, so it needs a coordinator
  * ruling recorded in the ledger; update this constant only with that ruling's reference.
- * Last ruling: #1519 code PR, 2026-12-19 (pins unset pending the load2 reference calibration).
+ * Last change: #2245 second pass, 2026-12-19: lane start `unix` 2 -> 4 (the guard's Engine check,
+ * image check, launch and attach), from the sandbox start's request sequence; pending the
+ * coordinator's ruling and the traced-call container test's Linux run. Pins unset pending the
+ * load2 reference calibration.
  */
-const RULES_SHA256 = "7d1bbf8d3c45285b0c57c89a66e17ac861ccf1c8120eb88131186ea73f3cb8f1";
+const RULES_SHA256 = "f220eed534cb175bbaf7ba3aff6201b7ff6da10d0aa5d39ef6e2deac21e74439";
 
 const constant = (count: number, ms: number) => Array.from({ length: count }, () => ms);
 const ramp = (count: number, from: number, to: number) =>
@@ -407,5 +412,48 @@ describe("the ramp", () => {
     expect(result.stop).toBe("saturated");
     expect(result.steps.map((s) => s.members)).toEqual([500, 1_000]);
     expect(result.sustainable?.members).toBe(500);
+  });
+});
+
+describe("calibration placement and traced crossings", () => {
+  it("places a process in a slice by its cgroup v2 path segments", () => {
+    const kernel = "0::/capybara.slice/capybara-kernel.slice/harness.scope\n";
+    expect(inSlice(kernel, KERNEL_SLICE)).toBe(true);
+    expect(inSlice(kernel, LANES_SLICE)).toBe(false);
+    // a name that only contains the slice's name is another slice
+    expect(inSlice("0::/user.slice/x-capybara-kernel.slice\n", KERNEL_SLICE)).toBe(false);
+    // cgroup v1 lines and an unreadable file never place a process
+    expect(inSlice("4:cpu:/capybara-kernel.slice\n", KERNEL_SLICE)).toBe(false);
+    expect(inSlice("", KERNEL_SLICE)).toBe(false);
+  });
+
+  it("counts a model call's frames from its acceptance to its first delta", () => {
+    const frame = (kind: "sent" | "data" | "reply", at: number, lane: string | null = "l") => ({
+      lane,
+      kind,
+      id: 1,
+      method: null,
+      bytes: 10,
+      receivedAt: at,
+      decodedAt: at,
+      dispatchedAt: null,
+      settledAt: null,
+      encodedAt: null,
+      writtenAt: kind === "sent" ? at : null,
+    });
+    expect(
+      framesUntil(
+        [
+          frame("sent", 5),
+          frame("sent", 10),
+          frame("data", 12),
+          frame("sent", 13, null),
+          frame("data", 20),
+          frame("reply", 30),
+        ],
+        10,
+        20,
+      ),
+    ).toEqual({ sent: 1, received: 2 });
   });
 });

@@ -18,7 +18,7 @@ import { FIXTURE_NAMES, type Infra, upstreamUrls, WORKLOADS, type Workload } fro
 import type { RpcFrameRow } from "./kernel-io-trace.js";
 import type { LoadWorker } from "./process-group.js";
 import type { Phase, ProcessPhase } from "./process-metrics.js";
-import type { CallResult } from "./process-protocol.js";
+import type { CallResult, LaneStartTrace } from "./process-protocol.js";
 import type { ServiceProbe } from "./resource-diagnostics.js";
 import type { ScaleRound } from "./scale-round.js";
 
@@ -53,6 +53,8 @@ export interface Arm {
   pgAcquires(): Promise<IsolatedPgAcquireDiagnostic[]>;
   /** RPC frame stages per replica (#1519 instrumentation; empty without diagnostics). */
   rpcFrames(): Promise<(RpcFrameRow & { replica: number })[]>;
+  /** Lane starts with their start frames per replica (#1519; empty without diagnostics). */
+  laneStarts(): Promise<(LaneStartTrace & { replica: number })[]>;
   serviceProbes(): Promise<ServiceProbe[][]>;
   close(): Promise<void>;
 }
@@ -277,6 +279,13 @@ export async function startArm(opts: {
         if (kind === "control") return [];
         const rows = await Promise.all(
           workers.map((worker) => worker.request("rpcFrames", undefined)),
+        );
+        return rows.flatMap((replica, index) => replica.map((row) => ({ ...row, replica: index })));
+      },
+      async laneStarts() {
+        if (kind === "control") return [];
+        const rows = await Promise.all(
+          workers.map((worker) => worker.request("laneStarts", undefined)),
         );
         return rows.flatMap((replica, index) => replica.map((row) => ({ ...row, replica: index })));
       },

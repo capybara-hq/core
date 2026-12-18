@@ -42,6 +42,7 @@ import {
 import {
   callbackDispatched,
   callbackPressure,
+  diagnosticClock,
   type IsolatedChildPauseDiagnostic,
   type IsolatedPgAcquireDiagnostic,
   type IsolatedServingDiagnostic,
@@ -52,6 +53,7 @@ import {
   type LaneStartSample,
   publishCallback,
   startDiagnostics,
+  timeStage,
   traceCallback,
 } from "./diagnostics.js";
 import type { LaunchPriority } from "./engine-admission.js";
@@ -1759,15 +1761,17 @@ export class IsolatedLanes {
               deadline,
               parent?.slot,
             )
-          : await this.admit(
-              mode,
-              orgId,
-              role,
-              work,
-              callSignal,
-              deadline,
-              scope,
-              callback.startsWith("device-provider."),
+          : await timeStage(scope.diagnosticCallId, "admission", () =>
+              this.admit(
+                mode,
+                orgId,
+                role,
+                work,
+                callSignal,
+                deadline,
+                scope,
+                callback.startsWith("device-provider."),
+              ),
             );
         serving = reserved.slot;
         release = reserved.release;
@@ -1791,11 +1795,15 @@ export class IsolatedLanes {
           // still capped by the parent deadline, and the limit starts once the lane is ready.
           codec.suspendForColdStart();
           deadlineAt = Math.min(codec.deadline, callCap);
-          lane = await this.waitForColdLane(serving, labels, deadlineAt, callSignal, codec);
+          lane = await timeStage(scope.diagnosticCallId, "lane-start", () =>
+            this.waitForColdLane(serving as ServingLane, labels, deadlineAt, callSignal, codec),
+          );
         } else {
           observer?.coldWait(labels);
           cold = true;
-          lane = await this.waitForServingLane(serving, labels, deadline, callSignal);
+          lane = await timeStage(scope.diagnosticCallId, "lane-start", () =>
+            this.waitForServingLane(serving as ServingLane, labels, deadline, callSignal),
+          );
         }
       }
       if (codec) {
@@ -3159,6 +3167,9 @@ export class IsolatedLanes {
   ): Promise<Lane> {
     const kind = mode === "registration" || mode === "setupCheck" ? mode : "serving";
     const startedAt = performance.now();
+    // Diagnostics only: the start's wall clock and guard requests (#1519)
+    const startedWall = startDiagnostics.hasSubscribers ? diagnosticClock() : 0;
+    let engineRequests = 0;
     const labels: CallLabels = {
       laneClass: kind === "serving" ? this.laneClass : "control",
       mode,
@@ -3261,6 +3272,7 @@ export class IsolatedLanes {
         priority: launchPriority(measure.reason),
         signal: admission,
       });
+      engineRequests = sandbox.engineRequests ?? 0;
       const slots = measure.slots ?? laneSlots(this.limits, this.laneClass);
       const rpc = new IsolatedRpcPeer(sandbox.output, sandbox.input, {
         diagnosticLane: nonce,
@@ -3431,13 +3443,19 @@ export class IsolatedLanes {
                 if (callback.signal.aborted || invocations.get(scope.id) !== scope)
                   throw new IsolatedRpcError("cancelled");
               }
-              const result = await this.options.broker(
-                method,
-                binary ? [...frame.args, binary.bytes] : frame.args,
-                scope,
-                callback.signal,
-                scope.codec ? codecScope(identity, scope) : undefined,
-              );
+              const handler = traced ? handlerStage(method) : undefined;
+              const args = binary ? [...frame.args, binary.bytes] : frame.args;
+              const run = () =>
+                this.options.broker(
+                  method,
+                  args,
+                  scope,
+                  callback.signal,
+                  scope.codec ? codecScope(identity, scope) : undefined,
+                );
+              const result = await (handler
+                ? timeStage(scope.diagnosticCallId, handler, run)
+                : run());
               ok = true;
               return result;
             } finally {
@@ -3524,6 +3542,10 @@ export class IsolatedLanes {
           kind,
           reason: measure.reason,
           milliseconds,
+          lane: nonce,
+          startedAt: startedWall,
+          initializedAt: diagnosticClock(),
+          engineRequests,
         } satisfies LaneStartSample);
       let updating: Promise<void> | undefined;
       const prepareIngress = (limits: IsolatedCapacity): Promise<void> | undefined => {
@@ -3714,4 +3736,13 @@ export class IsolatedLanes {
     });
     return this.closing;
   }
+}
+
+/** The inventory's broker handler stage of a callback method (#1519 diagnostics only). */
+function handlerStage(method: string): "kv-handler" | "net-handler" | undefined {
+  return method.startsWith("broker.kv.")
+    ? "kv-handler"
+    : method.startsWith("broker.net.")
+      ? "net-handler"
+      : undefined;
 }

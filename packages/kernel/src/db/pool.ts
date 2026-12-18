@@ -1,6 +1,7 @@
 import { Kysely, type PostgresPool } from "kysely";
 import pg from "pg";
 import { unscopedQueryCheck } from "../infra/database/org-scope.js";
+import { traceCheckout } from "../infra/database/query-trace.js";
 import {
   captureUnscopedQueryOrigins,
   type RlsMode,
@@ -114,6 +115,9 @@ export function createPgPool(
   });
   pool.on("error", onError);
   pool.on("connect", (client) => client.on("error", opts.onClientError ?? onError));
+  // Diagnostics only: a traced isolated preflight's round trips (#1519); a no-op without a
+  // subscriber
+  pool.on("acquire", traceCheckout);
   return pool;
 }
 

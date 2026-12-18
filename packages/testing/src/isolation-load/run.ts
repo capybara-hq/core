@@ -582,11 +582,16 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
     if (isolation) {
       log("Calibrating the run host (hardware-derived expectations)");
       try {
+        const stack = infra.isolation;
+        if (!stack) throw new Error("The isolation stack is not up");
         probe = await startCalibrationProbe({
           outDir: options.outDir,
           engineSocket: isolation.engineSocket,
+          engineUrl: stack.engineUrl,
+          stagingDir: stack.socketDir,
           image: isolation.image,
           pgUrl: infra.pgAdminUrl,
+          ...(options.referenceHost && { referenceHost: true }),
           log,
         });
         before ??= await probe.calibrate({ laneStart: true });

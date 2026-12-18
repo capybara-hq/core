@@ -1,9 +1,13 @@
-import { createHash } from "node:crypto";
-import { request } from "node:http";
+import { createHash, randomUUID } from "node:crypto";
 import { connect, createServer, type Server, type Socket } from "node:net";
-import { decodeFrame, encodeFrame, readFrameHeader } from "@capybara-hq/kernel";
+import {
+  decodeFrame,
+  encodeFrame,
+  IsolatedRpcPeer,
+  readFrameHeader,
+  startExtensionSandbox,
+} from "@capybara-hq/kernel";
 import pg from "pg";
-import { ENGINE_API } from "../isolation/engine.js";
 import {
   type ChainKind,
   INVENTORY,
@@ -39,11 +43,14 @@ export type ProbeRequest =
   | {
       op: "lane-start";
       count: number;
-      engineSocket: string;
-      /** The probe container's create body, with the socket mount for this probe. */
-      container: Record<string, unknown>;
-      /** The socket that container connects to. */
-      socket: string;
+      /** The guard's origin (HAProxy in front of it), as the kernel's lanes use it. */
+      engineUrl: string;
+      image: string;
+      /** The guard's stage: the kernel's `extensionHost.isolation.socketDir`. */
+      stagingDir: string;
+      /** The probe extension's package tree and its entry. */
+      packageRoot: string;
+      entry: string;
     }
   | { op: "close" };
 
@@ -195,66 +202,34 @@ function pathBenchmarks() {
   return { path, missing };
 }
 
-function engine(socket: string, method: string, path: string, body?: unknown) {
-  return new Promise<{ status: number; body: string }>((resolve, reject) => {
-    const data = body === undefined ? undefined : JSON.stringify(body);
-    const req = request(
-      {
-        socketPath: socket,
-        path: `${ENGINE_API}${path}`,
-        method,
-        timeout: 30_000,
-        ...(data !== undefined && {
-          headers: {
-            "content-type": "application/json",
-            "content-length": Buffer.byteLength(data),
-          },
-        }),
-      },
-      (res) => {
-        const chunks: Buffer[] = [];
-        res.on("data", (chunk: Buffer) => chunks.push(chunk));
-        res.on("end", () =>
-          resolve({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString("utf8") }),
-        );
-        res.on("error", reject);
-      },
-    );
-    req.on("timeout", () => req.destroy(new Error("The Engine did not answer in time")));
-    req.on("error", reject);
-    req.end(data);
-  });
-}
-
 /**
- * One lane-start-shaped sample: a container start on the isolation Engine with the runtime image
- * and a probe `node` that connects to the socket mount, then the start protocol's crossings
- * (`ipc` with the container, `unix` on the kernel host). Removing the container is not timed.
+ * One lane-start-shaped sample through the guard, the path a lane start takes: the kernel's own
+ * `startExtensionSandbox` (the guard's Engine and image checks, the launch and the attach, then
+ * the RPC socket's credential handshake) with the runtime image and a probe extension, then the
+ * `initialize` request and its reply. Closing the lane and removing its container is not timed.
  */
 async function laneStartSample(probe: Extract<ProbeRequest, { op: "lane-start" }>) {
-  const { server, peer } = accept(probe.socket);
-  await new Promise((resolve) => server.once("listening", resolve));
-  const { chmod } = await import("node:fs/promises");
-  await chmod(probe.socket, 0o666);
   const started = performance.now();
-  let id: string | undefined;
+  const sandbox = await startExtensionSandbox({
+    engineUrl: probe.engineUrl,
+    image: probe.image,
+    packageRoot: probe.packageRoot,
+    stagingDir: probe.stagingDir,
+    sandboxId: randomUUID(),
+    laneClass: "standard",
+    priority: "demand",
+  });
+  const rpc = new IsolatedRpcPeer(sandbox.output, sandbox.input, { lease: "grant" });
   try {
-    const created = await engine(probe.engineSocket, "POST", "/containers/create", probe.container);
-    if (created.status !== 201) throw new Error(`Probe container create: HTTP ${created.status}`);
-    id = (JSON.parse(created.body) as { Id: string }).Id;
-    const run = await engine(probe.engineSocket, "POST", `/containers/${id}/start`);
-    if (run.status !== 204) throw new Error(`Probe container start: HTTP ${run.status}`);
-    const echo = new Echo(await peer);
-    for (let i = 0; i < INVENTORY["lane-start"].ipc; i++) await echo.roundTrip();
-    for (let i = 0; i < INVENTORY["lane-start"].unix; i++) await unix?.roundTrip();
-    const ms = performance.now() - started;
-    echo.close();
-    return ms;
+    await rpc.call(
+      "initialize",
+      { entry: probe.entry, nonce: randomUUID(), mode: "registration" },
+      { timeoutMs: 30_000 },
+    );
+    return performance.now() - started;
   } finally {
-    server.close();
-    if (id) await engine(probe.engineSocket, "DELETE", `/containers/${id}?force=true`);
-    const { rm } = await import("node:fs/promises");
-    await rm(probe.socket, { force: true });
+    rpc.close();
+    await sandbox.close();
   }
 }
 

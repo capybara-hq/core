@@ -305,8 +305,11 @@ judged against `E_q = Q_q(loaded chain) + Σ m_c · p50_c`, computed on the run 
 With the isolation profile every run:
 
 - calibrates before its first arm (a capacity run once, before its first step): the idle chain
-  probe (2,000 per kind), the lane start probe (100 container starts with a lane's resources on
-  the isolation Engine), the CPU probe and the `path` benchmarks;
+  probe (2,000 per kind), the lane start probe (100 lane starts through the guard, the kernel's
+  own `startExtensionSandbox` with a probe extension, to `initialize` returning), the CPU probe
+  and the `path` benchmarks; on a `--reference-host` run the probe processes must be in
+  `capybara-kernel.slice` and the chain probe's container in `capybara-lanes.slice`, or the
+  calibration refuses (no data);
 - runs the loaded chain probe during each window of both arms at the rate that plans 1,100
   samples per kind (at least 5/s); only the control arm's samples enter `E`;
 - writes `expectations.json` (E, its inputs and their SHA-256) before the isolated arm starts;

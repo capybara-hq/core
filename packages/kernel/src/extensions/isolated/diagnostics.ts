@@ -1,5 +1,14 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { channel } from "node:diagnostics_channel";
+import { readFileSync } from "node:fs";
+
+// The kernel's own PostgreSQL round trips in a traced preflight (#1519).
+export {
+  KERNEL_QUERY_DIAGNOSTICS,
+  type KernelQueryDiagnostic,
+  type KernelQueryStatement,
+  traceKernelQueries,
+} from "../../infra/database/query-trace.js";
 
 // A brokered net.fetch's stages are traced inside the kernel's net client (#1519).
 export {
@@ -185,11 +194,20 @@ export function callbackPressure(
 
 export const ISOLATED_START_DIAGNOSTICS = "capybara.isolation.laneStart";
 export const startDiagnostics = channel(ISOLATED_START_DIAGNOSTICS);
+/**
+ * One lane start to `initialize` returning. `lane` is the lane's diagnostic id (its RPC frames
+ * carry it), `startedAt` and `initializedAt` are on the host wall clock and `engineRequests`
+ * counts the guard requests the sandbox start made (#1519 hardware-derived expectations).
+ */
 export interface LaneStartSample {
   plugin: string;
   kind: string;
   reason: string;
   milliseconds: number;
+  lane: string;
+  startedAt: number;
+  initializedAt: number;
+  engineRequests: number;
 }
 
 /** The family of a broker method, from a fixed list: never an untrusted frame name. */
@@ -235,7 +253,13 @@ export const ISOLATED_RPC_FRAME_DIAGNOSTICS = "capybara.isolation.rpcFrame";
  */
 export interface IsolatedRpcFrameDiagnostic {
   lane: string | null;
-  kind: "request" | "reply";
+  /**
+   * `request` and `reply` as above; `data` a stream record the peer sent for a call this side made
+   * (received and decoded, `settledAt` handed to the reader); `sent` any frame this side wrote
+   * (`frame` its type, every time mark its write).
+   */
+  kind: "request" | "reply" | "data" | "sent";
+  frame?: "request" | "reply" | "error" | "data" | "credit" | "cancel" | "renew";
   id: number;
   method: RpcMethodClass | null;
   bytes: number;
@@ -378,3 +402,103 @@ export interface IsolatedPgConnectDiagnostic {
 }
 
 export const isolationPgConnectDiagnostics = channel(ISOLATED_PG_CONNECT_DIAGNOSTICS);
+
+export const ISOLATED_STAGE_DIAGNOSTICS = "capybara.isolation.stage";
+
+/**
+ * The platform path stages of a traced isolated call (#1519 hardware-derived expectations), each
+ * named after the inventory component it times, plus the timed waits the tail attribution reads:
+ * `preflight` (the whole preflight, its parts below included), `preflight-slot` (the wait for an
+ * org preflight slot), `config-resolution`, `grant-check`, `policy-read`, `admission` (the fair
+ * queue and lane admission to the request frame's send), `kv-handler` and `net-handler` (the
+ * broker handler of one callback), `lane-start` (a lane start the call waited for).
+ */
+export type IsolatedStage =
+  | "preflight"
+  | "preflight-slot"
+  | "config-resolution"
+  | "grant-check"
+  | "policy-read"
+  | "admission"
+  | "kv-handler"
+  | "net-handler"
+  | "lane-start";
+
+/**
+ * One stage on the host wall clock. `waitMs` is the kernel main thread's run-queue wait over the
+ * stage (Linux `schedstat`, sampled at both boundaries), null where the platform has none.
+ */
+export interface IsolatedStageDiagnostic {
+  callId: string;
+  stage: IsolatedStage;
+  startedAt: number;
+  endedAt: number;
+  waitMs: number | null;
+}
+
+export const isolationStageDiagnostics = channel(ISOLATED_STAGE_DIAGNOSTICS);
+
+let schedstatReadable = process.platform === "linux";
+
+/**
+ * The calling thread's run-queue wait so far in milliseconds (the second field of
+ * `/proc/thread-self/schedstat`), or null off Linux or when it cannot be read. Read only for a
+ * traced stage, so an untraced call never reads it.
+ */
+export function threadWaitMs(): number | null {
+  if (!schedstatReadable) return null;
+  try {
+    const wait = Number(readFileSync("/proc/thread-self/schedstat", "utf8").split(" ")[1]);
+    return Number.isFinite(wait) ? wait / 1e6 : null;
+  } catch {
+    schedstatReadable = false;
+    return null;
+  }
+}
+
+/** A stage in progress. */
+export interface StageMark {
+  callId: string;
+  stage: IsolatedStage;
+  startedAt: number;
+  wait: number | null;
+}
+
+/**
+ * Starts a stage, or returns undefined without a subscriber or a diagnostic call id: then
+ * nothing is allocated, the clock is not read and schedstat is not sampled.
+ */
+export function stageStart(
+  callId: string | undefined,
+  stage: IsolatedStage,
+): StageMark | undefined {
+  if (!isolationStageDiagnostics.hasSubscribers || callId === undefined) return undefined;
+  return { callId, stage, startedAt: wallClock(), wait: threadWaitMs() };
+}
+
+export function stageEnd(mark: StageMark | undefined): void {
+  if (!mark) return;
+  const endedAt = wallClock();
+  const wait = threadWaitMs();
+  isolationStageDiagnostics.publish({
+    callId: mark.callId,
+    stage: mark.stage,
+    startedAt: mark.startedAt,
+    endedAt,
+    waitMs: wait === null || mark.wait === null ? null : Math.max(0, wait - mark.wait),
+  } satisfies IsolatedStageDiagnostic);
+}
+
+/**
+ * Times `run` as a stage when traced; returns its promise unchanged otherwise (no extra await on
+ * an untraced call).
+ */
+export function timeStage<T>(
+  callId: string | undefined,
+  stage: IsolatedStage,
+  run: () => Promise<T>,
+): Promise<T> {
+  const mark = stageStart(callId, stage);
+  if (!mark) return run();
+  return run().finally(() => stageEnd(mark));
+}

@@ -211,7 +211,15 @@ import {
   reserveLaneStream,
   reserveOrgStream,
 } from "./device-provider-stream.js";
-import { publishPreflight, timeGrantCheck, tracePreflight } from "./diagnostics.js";
+import {
+  publishPreflight,
+  stageEnd,
+  stageStart,
+  timeGrantCheck,
+  timeStage,
+  traceKernelQueries,
+  tracePreflight,
+} from "./diagnostics.js";
 import { type AdmissionIdentity, fairnessKey, type OrgAdmissionPolicy } from "./fair-queue.js";
 import { HttpExchange } from "./http-exchange.js";
 import {
@@ -1593,6 +1601,10 @@ async function bind(
       let releaseAdmission: () => void;
       // Diagnostics only: the preflight's hold time or refusal, for the load harness.
       const preflightTrace = setupCheck ? undefined : tracePreflight(dispatchCall?.callId);
+      // Diagnostics only (#1519): the preflight's path stages and the kernel's own PostgreSQL
+      // round trips in it, for the load harness; nothing without a subscriber.
+      const stageId = setupCheck ? undefined : dispatchCall?.callId;
+      const preflightStage = stageStart(stageId, "preflight");
       try {
         // A serving call may wait briefly for a slot, never past its own deadline (2.2h).
         const slot = quota.admitPreflight(
@@ -1605,8 +1617,10 @@ async function bind(
           // a call on a session lease runs on the call budget its lease holds
           !(pin && "lease" in pin),
         );
-        releaseAdmission = slot instanceof Promise ? await slot : slot;
+        releaseAdmission =
+          slot instanceof Promise ? await timeStage(stageId, "preflight-slot", () => slot) : slot;
       } catch (error) {
+        stageEnd(preflightStage);
         if (error instanceof IsolatedRejection && error.reason === "preflight_limit") {
           if (preflightTrace) publishPreflight(preflightTrace, "preflight_limit");
         }
@@ -1626,74 +1640,87 @@ async function bind(
       let orgAdmissionPolicy: OrgAdmissionPolicy | undefined;
       let grant: IsolatedInvocationGrant | undefined;
       try {
-        if (codecCall?.credentialOperation && orgId !== undefined) {
-          const resolved = await withOrgScope(orgId, () => effective(orgId));
-          codec?.remainingMs();
-          if (
-            !resolved.ok ||
-            meta.signal?.aborted ||
-            (!resolved.source && manifest.permissions?.credentialPlacements?.length)
-          )
-            throw new IsolatedRpcError("refused");
-          config = resolved.config;
-          if (resolved.source)
-            credentialConfig = {
-              operation: codecCall.credentialOperation,
-              config,
-              source: resolved.source,
-            };
-        } else if (orgId !== undefined && !setupCheck && !Object.hasOwn(meta, "config")) {
-          // A dispatcher with a resolved snapshot supplies it, even when it is undefined.
-          if (!orgIngress) throw new IsolatedRpcError("refused");
-          const resolved = await withOrgScope(orgId, () => effective(orgId));
-          codec?.remainingMs();
-          if (!resolved.ok || meta.signal?.aborted) throw new IsolatedRpcError("refused");
-          config = resolved.config;
-        }
-        if (lanes.frozen) {
-          const deadline = codec?.deadline ?? facts?.deadlineAt;
-          if (pin || setupCheck) await lanes.waitForDecision(meta.signal, deadline);
-          else await lanes.beforeAdmission(meta.signal, deadline);
-        }
-        grant = preflightTrace
-          ? await timeGrantCheck(preflightTrace, () =>
-              authorize(orgId, codecCall?.storage ? { signal: meta.signal } : undefined),
-            )
-          : await authorize(orgId, codecCall?.storage ? { signal: meta.signal } : undefined);
-        // Record it before the admission policy read: a fence during that read names itself too.
-        if (grant && exchange?.channel?.method === "connect")
-          gatewayAuthority = grant.authoritySignal;
-        if (grant && orgId !== undefined && !setupCheck && readOrgAdmissionPolicy) {
-          // Capacity reads may call through to PostgreSQL when the cache is unavailable.
-          const read = linkSignals([grant.signal, meta.signal, codec?.signal]);
-          let policyStart: number | undefined;
-          try {
-            orgAdmissionPolicy = await readBoundedAdmissionPolicy(
-              () => {
-                if (preflightTrace) policyStart = performance.now();
-                return readOrgAdmissionPolicy(orgId);
-              },
-              read.signal,
-              codec?.deadline ?? facts?.deadlineAt,
-              manifest.name,
-              ctx.log,
-              observer,
+        await traceKernelQueries(stageId, async () => {
+          if (codecCall?.credentialOperation && orgId !== undefined) {
+            const resolved = await timeStage(stageId, "config-resolution", () =>
+              withOrgScope(orgId, () => effective(orgId)),
             );
-          } finally {
-            read.dispose();
-            if (preflightTrace && policyStart !== undefined)
-              preflightTrace.policyMs = performance.now() - policyStart;
+            codec?.remainingMs();
+            if (
+              !resolved.ok ||
+              meta.signal?.aborted ||
+              (!resolved.source && manifest.permissions?.credentialPlacements?.length)
+            )
+              throw new IsolatedRpcError("refused");
+            config = resolved.config;
+            if (resolved.source)
+              credentialConfig = {
+                operation: codecCall.credentialOperation,
+                config,
+                source: resolved.source,
+              };
+          } else if (orgId !== undefined && !setupCheck && !Object.hasOwn(meta, "config")) {
+            // A dispatcher with a resolved snapshot supplies it, even when it is undefined.
+            if (!orgIngress) throw new IsolatedRpcError("refused");
+            const resolved = await timeStage(stageId, "config-resolution", () =>
+              withOrgScope(orgId, () => effective(orgId)),
+            );
+            codec?.remainingMs();
+            if (!resolved.ok || meta.signal?.aborted) throw new IsolatedRpcError("refused");
+            config = resolved.config;
           }
-        }
+          if (lanes.frozen) {
+            const deadline = codec?.deadline ?? facts?.deadlineAt;
+            if (pin || setupCheck) await lanes.waitForDecision(meta.signal, deadline);
+            else await lanes.beforeAdmission(meta.signal, deadline);
+          }
+          grant = await timeStage(stageId, "grant-check", () =>
+            preflightTrace
+              ? timeGrantCheck(preflightTrace, () =>
+                  authorize(orgId, codecCall?.storage ? { signal: meta.signal } : undefined),
+                )
+              : authorize(orgId, codecCall?.storage ? { signal: meta.signal } : undefined),
+          );
+          // Record it before the admission policy read: a fence during that read names itself too.
+          if (grant && exchange?.channel?.method === "connect")
+            gatewayAuthority = grant.authoritySignal;
+          if (grant && orgId !== undefined && !setupCheck && readOrgAdmissionPolicy) {
+            // Capacity reads may call through to PostgreSQL when the cache is unavailable.
+            const read = linkSignals([grant.signal, meta.signal, codec?.signal]);
+            let policyStart: number | undefined;
+            const policyStage = stageStart(stageId, "policy-read");
+            try {
+              orgAdmissionPolicy = await readBoundedAdmissionPolicy(
+                () => {
+                  if (preflightTrace) policyStart = performance.now();
+                  return readOrgAdmissionPolicy(orgId);
+                },
+                read.signal,
+                codec?.deadline ?? facts?.deadlineAt,
+                manifest.name,
+                ctx.log,
+                observer,
+              );
+            } finally {
+              read.dispose();
+              stageEnd(policyStage);
+              if (preflightTrace && policyStart !== undefined)
+                preflightTrace.policyMs = performance.now() - policyStart;
+            }
+          }
+        });
       } catch (error) {
         // Dispatch takes ownership only after preflight succeeds.
         grant?.release();
         throw error;
       } finally {
         releaseAdmission();
+        stageEnd(preflightStage);
         if (preflightTrace) publishPreflight(preflightTrace, "admitted");
       }
       if (!grant) throw new IsolatedRpcError("refused");
+      // assigned inside the traced preflight closure, so narrowed here for the closures below
+      const admitted: IsolatedInvocationGrant = grant;
       // The caller's signal may follow long-lived sources: a linked signal for this invocation,
       // detached when it ends. Handles it opened close with the invocation (lanes cleanup).
       // A leased codec call also ends when its revision starts to drain (replaced, upgraded or
@@ -1753,7 +1780,7 @@ async function bind(
           ...exchange,
           ...(exchange?.channel && {
             channelConfirm: async () =>
-              !signal.aborted && (await grant.confirm?.()) === true && !signal.aborted,
+              !signal.aborted && (await admitted.confirm?.()) === true && !signal.aborted,
           }),
           ...(connectorCall && { connector: connectorCall }),
           // a leased codec method holds a stream slot under an RPC lease bounded by the codec

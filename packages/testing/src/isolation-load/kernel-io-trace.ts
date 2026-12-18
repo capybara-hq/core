@@ -231,6 +231,8 @@ export class RpcFrameAggregator {
   >();
 
   observe(frame: IsolatedRpcFrameDiagnostic, phase: Phase | null): void {
+    // a frame this side wrote has no receive stages
+    if (frame.kind === "sent") return;
     const key = JSON.stringify([phase ?? "none", frame.kind, frame.method]);
     let group = this.groups.get(key);
     if (!group) {
@@ -276,4 +278,25 @@ export class RpcFrameAggregator {
           (a.method ?? "").localeCompare(b.method ?? ""),
       );
   }
+}
+
+/**
+ * The frames the kernel wrote and received between a model call's acceptance and its first delta
+ * (#1519 hardware-derived expectations: the first-delta kind's crossings).
+ */
+export function framesUntil(
+  frames: readonly IsolatedRpcFrameDiagnostic[],
+  from: number,
+  until: number,
+): { sent: number; received: number } {
+  let sent = 0;
+  let received = 0;
+  for (const frame of frames) {
+    if (frame.lane === null) continue;
+    const at = frame.kind === "sent" ? (frame.writtenAt ?? frame.receivedAt) : frame.receivedAt;
+    if (at < from || at > until) continue;
+    if (frame.kind === "sent") sent++;
+    else received++;
+  }
+  return { sent, received };
 }

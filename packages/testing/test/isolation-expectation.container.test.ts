@@ -6,14 +6,16 @@ import { afterAll, describe, expect, it } from "vitest";
 import { type Arm, startArm } from "../src/isolation-load/arm.js";
 import { dockerUnavailable, probeIsolationProfile } from "../src/isolation-load/environment.js";
 import { INVENTORY } from "../src/isolation-load/expectation.js";
-import { type Infra, startInfra, upstreamUrls } from "../src/isolation-load/infra.js";
+import { type Infra, startInfra, upstreamUrls, WORKLOADS } from "../src/isolation-load/infra.js";
 import type { RpcFrameRow } from "../src/isolation-load/kernel-io-trace.js";
 
 // The hardware-derived expectation's inventory (isolation capacity spec §1, item 1) is a set of
 // constants: a judged run never reads a count from its own trace. This test runs one traced call
 // of a kind on the isolation-load fixtures and fails when its crossings or components differ from
-// the inventory, so the constants cannot drift from the code. It needs the isolation profile
-// (Linux, the dedicated Engine, the runtime image) and skips with the probe's reason without it.
+// the inventory, so the constants cannot drift from the code: the crossings, the kernel's own
+// PostgreSQL reads of a cold preflight, a model stream's frames to its first delta and a lane
+// start's guard and start protocol crossings. It needs the isolation profile (Linux, the
+// dedicated Engine, the runtime image) and skips with the probe's reason without it.
 
 const docker = dockerUnavailable();
 const probe = await probeIsolationProfile();
@@ -79,10 +81,16 @@ describe.skipIf(skip !== null)("the expectation inventory against a traced call"
         frames(before, "reply");
       expect(1 + received).toBe(row.path["frame-coding"]);
       expect(trace.preflight?.outcome).toBe("admitted");
+      // a warm preflight reads nothing from PostgreSQL: its grant and config are cached
+      expect(trace.kernelQueries ?? []).toHaveLength(row.pgIndexedRow);
+      // every traced path component of the kind has its stage
+      const stages = new Set(trace.stages?.map((stage) => stage.stage));
+      for (const stage of ["preflight", "admission", "kv-handler", "net-handler"] as const)
+        expect(stages.has(stage)).toBe(true);
     });
   });
 
-  it("a cold-grant call adds the grant check to the warm call", async () => {
+  it("a cold-grant call adds the grant check and the cold preflight's reads", async () => {
     await withArm(async (arm, infra) => {
       const url = upstreamUrls(infra, "isolated").mcp;
       await arm.call(0, "connector", { url, key: "warm-up" }, randomUUID());
@@ -99,13 +107,53 @@ describe.skipIf(skip !== null)("the expectation inventory against a traced call"
         (trace.pgBorrows?.length ?? 0);
       expect(crossings).toBe(INVENTORY.cold.ipc);
       expect(trace.pgBorrows?.length ?? 0).toBe(INVENTORY.cold.pgSelect);
+      // each kernel round trip of the cold preflight is modelled as one indexed row read
+      expect(trace.kernelQueries?.length ?? 0).toBe(INVENTORY.cold.pgIndexedRow);
+      const stages = new Set(trace.stages?.map((stage) => stage.stage));
+      expect(stages.has("grant-check")).toBe(true);
+      expect(stages.has("config-resolution")).toBe(
+        (INVENTORY.cold.path["config-resolution"] ?? 0) > 0,
+      );
     });
   });
 
-  // Not observable yet: the kernel traces neither its own PostgreSQL reads in a cold preflight
-  // nor a stream's frames up to the first delta, nor the guard and start protocol crossings of a
-  // lane start per lane. Each needs kernel instrumentation (#1519 follow-up).
-  it.todo("counts the cold preflight's indexed row reads (INVENTORY.cold.pgIndexedRow)");
-  it.todo("counts a model stream's frames to the first delta (INVENTORY['first-delta'].ipc)");
-  it.todo("counts a lane start's protocol and guard crossings (INVENTORY['lane-start'])");
+  it("a model stream's first delta takes the inventory's frames", async () => {
+    await withArm(async (arm, infra) => {
+      const url = upstreamUrls(infra, "isolated").model;
+      const input = { url, deltas: 3, intervalMs: 0 };
+      // the first stream starts the model lane
+      const first = await arm.call(0, "model", input, randomUUID());
+      if (!first.ok) throw new Error(first.error.message);
+      const traced = await arm.call(0, "model", input, randomUUID());
+      if (!traced.ok) throw new Error(traced.error.message);
+      const counted = traced.answer.kernelFrames;
+      if (!counted) throw new Error("The stream carried no frame count");
+      const row = INVENTORY["first-delta"];
+      // the request frame the kernel wrote and the frames it received up to the first delta
+      expect(counted.sent + counted.received).toBe(row.ipc);
+      // the kernel codes each of them once
+      expect(counted.sent + counted.received).toBe(row.path["frame-coding"]);
+    });
+  });
+
+  it("a lane start makes the inventory's guard and start protocol crossings", async () => {
+    await withArm(async (arm, infra) => {
+      const url = upstreamUrls(infra, "isolated").mcp;
+      const first = await arm.call(0, "connector", { url, key: "start" }, randomUUID());
+      expect(first.ok).toBe(true);
+      const starts = (await arm.laneStarts()).filter(
+        (start) => start.plugin === WORKLOADS.connector.plugin && start.kind === "serving",
+      );
+      expect(starts.length).toBeGreaterThan(0);
+      const row = INVENTORY["lane-start"];
+      for (const start of starts) {
+        // the guard requests: the Engine check, the image check, the launch and the attach
+        expect(start.engineRequests).toBe(row.unix);
+        // the RPC socket's credential handshake, then `initialize` and its reply
+        expect(start.frames).toEqual({ sent: 1, received: 1 });
+        expect(1 + (start.frames.sent + start.frames.received) / 2).toBe(row.ipc);
+        expect(start.initializedAt).toBeGreaterThan(start.startedAt);
+      }
+    });
+  });
 });

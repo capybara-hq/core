@@ -654,6 +654,7 @@ export class IsolatedRpcPeer {
         if (!pending || pending.cancellation) return;
         if (!pending.reader) throw new IsolatedRpcError("invalid");
         pending.reader.data(frame.payload);
+        if (received) this.publishReceived("data", frame.id, received);
         return;
       }
       case "credit": {
@@ -762,9 +763,14 @@ export class IsolatedRpcPeer {
 
   /** A reply to this side's call reached its caller (diagnostics only). */
   private publishReply(id: number, received: FrameReceipt): void {
+    this.publishReceived("reply", id, received);
+  }
+
+  /** A reply or stream record for this side's call reached its caller (diagnostics only). */
+  private publishReceived(kind: "reply" | "data", id: number, received: FrameReceipt): void {
     isolationRpcFrameDiagnostics.publish({
       lane: this.options.diagnosticLane ?? null,
-      kind: "reply",
+      kind,
       id,
       method: null,
       ...received,
@@ -929,6 +935,24 @@ export class IsolatedRpcPeer {
     if (trace) trace.encodedAt = diagnosticClock();
     this.output.write(encoded);
     if (trace) trace.writtenAt = diagnosticClock();
+    if (isolationRpcFrameDiagnostics.hasSubscribers) {
+      // Diagnostics only: every frame this side wrote (#1519 hardware-derived expectations).
+      const at = diagnosticClock();
+      isolationRpcFrameDiagnostics.publish({
+        lane: this.options.diagnosticLane ?? null,
+        kind: "sent",
+        frame: frame.t,
+        id: frame.id,
+        method: frame.t === "request" ? rpcMethodClass(frame.method) : null,
+        bytes: encoded.length,
+        receivedAt: at,
+        decodedAt: at,
+        dispatchedAt: null,
+        settledAt: null,
+        encodedAt: at,
+        writtenAt: at,
+      } satisfies IsolatedRpcFrameDiagnostic);
+    }
   }
 }
 

@@ -280,6 +280,7 @@ export {
   ISOLATED_REDIS_DIAGNOSTICS,
   ISOLATED_RPC_FRAME_DIAGNOSTICS,
   ISOLATED_SERVING_DIAGNOSTICS,
+  ISOLATED_STAGE_DIAGNOSTICS,
   ISOLATED_START_DIAGNOSTICS,
   type IsolatedCallbackDiagnostic,
   type IsolatedChildPauseDiagnostic,
@@ -291,10 +292,14 @@ export {
   type IsolatedRedisDiagnostic,
   type IsolatedRpcFrameDiagnostic,
   type IsolatedServingDiagnostic,
+  type IsolatedStage,
+  type IsolatedStageDiagnostic,
+  KERNEL_QUERY_DIAGNOSTICS,
+  type KernelQueryDiagnostic,
   type LaneStartSample,
 } from "./extensions/isolated/diagnostics.js";
 // Isolation load harness only (#1519 hardware-derived expectations): the calibration's probe
-// container takes a lane's resources, and the `path` benchmark runs the real frame coding.
+// container takes a lane's resources, and the `path` benchmarks run the real path code.
 export { guardCapacity } from "./extensions/isolated/engine-admission.js";
 export {
   extensionContainerOptions,
@@ -303,12 +308,16 @@ export {
 } from "./extensions/isolated/engine-policy.js";
 // Isolation load harness only: the adaptive cap's provisional constants, reported by 2.7a.
 export { CAP_DECREASE, CAP_FLOOR, CAP_INCREASE } from "./extensions/isolated/principal-cap.js";
+export { IsolatedRpcPeer } from "./extensions/isolated/rpc.js";
 export {
   decodeFrame,
   encodeFrame,
   type RpcFrame,
   readFrameHeader,
 } from "./extensions/isolated/rpc-frame.js";
+// Isolation load harness only (#1519): the lane start probe starts a sandbox through the guard
+// as a lane start does.
+export { startExtensionSandbox } from "./extensions/isolated/sandbox.js";
 export {
   ExtensionLifecycle,
   PLUGINS_RECONCILE_JOB,

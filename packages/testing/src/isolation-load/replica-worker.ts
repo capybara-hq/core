@@ -21,6 +21,8 @@ import {
   ISOLATED_REDIS_DIAGNOSTICS,
   ISOLATED_RPC_FRAME_DIAGNOSTICS,
   ISOLATED_SERVING_DIAGNOSTICS,
+  ISOLATED_STAGE_DIAGNOSTICS,
+  ISOLATED_START_DIAGNOSTICS,
   type IsolatedCallbackDiagnostic,
   type IsolatedChildPauseDiagnostic,
   type IsolatedNetFetchDiagnostic,
@@ -31,9 +33,13 @@ import {
   type IsolatedRedisDiagnostic,
   type IsolatedRpcFrameDiagnostic,
   type IsolatedServingDiagnostic,
+  type IsolatedStageDiagnostic,
   isIsolatedPoint,
   KERNEL_FIXTURE_TRUST,
+  KERNEL_QUERY_DIAGNOSTICS,
+  type KernelQueryDiagnostic,
   kernelAppHttp,
+  type LaneStartSample,
   ProviderRegistry,
   startKernelApp,
   withOrgScope,
@@ -50,13 +56,14 @@ import { type ChannelInput, openChannel } from "./channel-session.js";
 import { now } from "./clock.js";
 import { installHostMetrics } from "./host-metrics.js";
 import { FIXTURE_NAMES, loadFixtureSeam, modelLoadMembers, WORKLOADS } from "./infra.js";
-import { RpcFrameAggregator } from "./kernel-io-trace.js";
+import { framesUntil, RpcFrameAggregator } from "./kernel-io-trace.js";
 import type { Phase } from "./process-metrics.js";
 import {
   type Argument,
   type CallResult,
   type FixtureObservation,
   type KernelTrace,
+  type LaneStartTrace,
   remoteError,
   type WorkerStart,
 } from "./process-protocol.js";
@@ -205,8 +212,52 @@ export async function startReplica(config: Extract<WorkerStart, { role: "replica
     trace.netFetches ??= [];
     trace.netFetches.push(fetch);
   };
-  const observeFrame = (event: unknown) =>
-    frames.observe(event as IsolatedRpcFrameDiagnostic, currentPhase);
+  // #1519 hardware-derived expectations: each traced call's path stages and the kernel's own
+  // PostgreSQL round trips in its preflight
+  const stageChannel = channel(ISOLATED_STAGE_DIAGNOSTICS);
+  const queryChannel = channel(KERNEL_QUERY_DIAGNOSTICS);
+  const observeStage = (event: unknown) => {
+    const { callId, ...stage } = event as IsolatedStageDiagnostic;
+    const trace = traces.get(callId);
+    if (!trace) return;
+    trace.stages ??= [];
+    trace.stages.push(stage);
+  };
+  const observeQuery = (event: unknown) => {
+    const { callId, ...query } = event as KernelQueryDiagnostic;
+    const trace = traces.get(callId);
+    if (!trace) return;
+    trace.kernelQueries ??= [];
+    trace.kernelQueries.push(query);
+  };
+  // #1519: every lane start with the RPC frames its lane carried until `initialize` returned
+  const startChannel = channel(ISOLATED_START_DIAGNOSTICS);
+  const laneStarts: LaneStartTrace[] = [];
+  const startFrames = new Map<string, { sent: number; received: number }>();
+  const startedLanes = new Set<string>();
+  const observeStart = (event: unknown) => {
+    const sample = event as LaneStartSample;
+    laneStarts.push({
+      ...sample,
+      frames: startFrames.get(sample.lane) ?? { sent: 0, received: 0 },
+    });
+    startFrames.delete(sample.lane);
+    startedLanes.add(sample.lane);
+  };
+  // #1519: the frames of a model stream to its first delta, kept only while one model call runs
+  let modelCalls = 0;
+  let modelFrames: IsolatedRpcFrameDiagnostic[] | undefined;
+  const observeFrame = (event: unknown) => {
+    const frame = event as IsolatedRpcFrameDiagnostic;
+    frames.observe(frame, currentPhase);
+    if (frame.lane !== null && !startedLanes.has(frame.lane)) {
+      const counts = startFrames.get(frame.lane) ?? { sent: 0, received: 0 };
+      if (frame.kind === "sent") counts.sent++;
+      else counts.received++;
+      startFrames.set(frame.lane, counts);
+    }
+    modelFrames?.push(frame);
+  };
 
   const pressure = channel(ISOLATED_PRESSURE_DIAGNOSTICS);
   const counts = new Map<string, number>();
@@ -227,6 +278,9 @@ export async function startReplica(config: Extract<WorkerStart, { role: "replica
     pauseChannel.subscribe(observePause);
     netFetchChannel.subscribe(observeNetFetch);
     frameChannel.subscribe(observeFrame);
+    stageChannel.subscribe(observeStage);
+    queryChannel.subscribe(observeQuery);
+    startChannel.subscribe(observeStart);
   }
 
   const probes = config.diagnostics ? serviceProbes(config.config) : undefined;
@@ -249,11 +303,15 @@ export async function startReplica(config: Extract<WorkerStart, { role: "replica
         pauseChannel.unsubscribe(observePause);
         netFetchChannel.unsubscribe(observeNetFetch);
         frameChannel.unsubscribe(observeFrame);
+        stageChannel.unsubscribe(observeStage);
+        queryChannel.unsubscribe(observeQuery);
+        startChannel.unsubscribe(observeStart);
       }
       await closeKernelApp(app);
     },
     pgAcquires: () => pgAcquires,
     rpcFrames: () => frames.rows(),
+    laneStarts: () => laneStarts,
     phase: (phase: Phase | null) => {
       currentPhase = phase;
       return probes?.setPhase(phase);
@@ -311,15 +369,26 @@ export async function startReplica(config: Extract<WorkerStart, { role: "replica
         latencyMs: performance.now() - begun,
       });
       if (workload === "model") {
+        // A lone traced model call keeps its lanes' frames, counted up to the first delta.
+        const capture = tracing && ++modelCalls === 1 ? [] : undefined;
+        if (tracing && modelCalls > 1) modelFrames = undefined;
+        else if (capture) modelFrames = capture;
         try {
           const answer = await withOrgScope(orgId, () =>
             members.run(orgId, accountId, () =>
               runModelStream(providers, orgId, input, AbortSignal.timeout(60_000), config.kind),
             ),
           );
+          if (capture && modelFrames === capture && answer.firstDeltaAt !== undefined)
+            answer.kernelFrames = framesUntil(capture, acceptedAt, answer.firstDeltaAt);
           return { ok: true, answer, ...timing() };
         } catch (error) {
           return { ok: false, error: remoteError(error), ...timing() };
+        } finally {
+          if (tracing) {
+            modelCalls--;
+            if (modelFrames === capture) modelFrames = undefined;
+          }
         }
       }
       if (workload === "channel") {

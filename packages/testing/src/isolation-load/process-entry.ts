@@ -119,6 +119,8 @@ async function call(request: Request): Promise<unknown> {
       return replica.pgAcquires();
     case "rpcFrames":
       return replica.rpcFrames();
+    case "laneStarts":
+      return replica.laneStarts();
   }
 }
 

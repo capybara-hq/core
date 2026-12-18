@@ -8,7 +8,10 @@ import type {
   IsolatedPreflightDiagnostic,
   IsolatedRedisDiagnostic,
   IsolatedServingDiagnostic,
+  IsolatedStageDiagnostic,
   KernelConfig,
+  KernelQueryDiagnostic,
+  LaneStartSample,
 } from "@capybara-hq/kernel";
 import type { ChannelInput } from "./channel-session.js";
 import type { MetricPoint } from "./host-metrics.js";
@@ -36,6 +39,16 @@ export interface FixtureObservation {
     upstreamMs: number;
   };
   kernelTrace?: KernelTrace;
+  /**
+   * A lone traced model call's frames, written and received by the kernel, from its acceptance to
+   * its first delta (#1519 hardware-derived expectations).
+   */
+  kernelFrames?: { sent: number; received: number };
+}
+
+/** A lane start with the RPC frames its lane carried until `initialize` returned (#1519). */
+export interface LaneStartTrace extends LaneStartSample {
+  frames: { sent: number; received: number };
 }
 
 /** The kernel's own view of an isolated call: its brokered callbacks and its preflight. */
@@ -53,6 +66,10 @@ export interface KernelTrace {
   childPause?: Omit<IsolatedChildPauseDiagnostic, "callId">;
   /** The stages of the call's brokered upstream fetches (#1519). */
   netFetches?: Omit<IsolatedNetFetchDiagnostic, "callId">[];
+  /** The call's path stages with their schedstat wait (#1519 hardware-derived expectations). */
+  stages?: Omit<IsolatedStageDiagnostic, "callId">[];
+  /** The kernel's own PostgreSQL round trips in the call's preflight (#1519). */
+  kernelQueries?: Omit<KernelQueryDiagnostic, "callId">[];
 }
 
 /** Timing values are captured inside the replica even when the handler refuses the call. */
@@ -157,6 +174,7 @@ interface Methods {
   metrics: [undefined, MetricPoint[]];
   pgAcquires: [undefined, IsolatedPgAcquireDiagnostic[]];
   rpcFrames: [undefined, RpcFrameRow[]];
+  laneStarts: [undefined, LaneStartTrace[]];
   createOrg: [{ login: string }, string];
   call: [{ orgId: string; workload: Workload; input: unknown; accountId: string }, CallResult];
   fence: [{ orgId: string }, null];

@@ -97,8 +97,10 @@ export const INVENTORY: Readonly<Record<ExpectationKind, InventoryRow>> = {
     // the start protocol to `initialize` returning: the RPC socket's credential handshake 1 and
     // the `initialize` request and reply 1
     ipc: 2,
-    // the guard's launch (create and start) 1 and the attach 1
-    unix: 2,
+    // the guard requests of a sandbox start (`startExtensionSandbox`): the Engine check
+    // (`GET /info`), the image check, the launch (create and start) and the attach = 4
+    // (corrected from the provisional 2 by the code's request sequence, #1519)
+    unix: 4,
     pgSelect: 0,
     pgIndexedRow: 0,
     path: { "supervisor-lane-start": 1 },

@@ -1,7 +1,7 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { closeSync, openSync } from "node:fs";
-import { chmod, mkdir, mkdtemp, rm, stat } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { extname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -16,6 +16,7 @@ import { runnerArgv, runnerEnv } from "../dual-replica.js";
 import { engineGet, engineRequest } from "../isolation/engine.js";
 import type { LoadedSample, ProbeRequest } from "./calibration-entry.js";
 import { type Calibration, CHAIN_KINDS, type ChainKind, probeRate, RULES } from "./expectation.js";
+import { KERNEL_SLICE, LANES_SLICE, requireSlice } from "./slices.js";
 
 /**
  * The calibration's harness side (#1519 hardware-derived expectations): it prepares the probes
@@ -68,6 +69,13 @@ export async function laneProbeContainer(
   };
 }
 
+/**
+ * The lane start probe's extension: a manifest with an empty setup, the least a lane start can
+ * initialize. Plain files, staged by the kernel's own sandbox start like any package tree.
+ */
+const START_PROBE_ENTRY = "probe.mjs";
+const START_PROBE_SOURCE = `export default { name: "isolation-load-start-probe", version: "0.1.0", sdk: ">=0.0.0-0", setup() {} };\n`;
+
 /** The 100,000-row calibration table for the indexed row reads, in the run's PostgreSQL. */
 async function prepareCalibrationTable(pgUrl: string): Promise<void> {
   const client = new pg.Client({ connectionString: pgUrl });
@@ -107,8 +115,13 @@ export interface CalibrationProbe {
 export async function startCalibrationProbe(opts: {
   outDir: string;
   engineSocket: string;
+  /** The guard's origin and stage, for the lane start probe. */
+  engineUrl: string;
+  stagingDir: string;
   image: string;
   pgUrl: string;
+  /** A `--reference-host` run: the probe must run in the kernel slice, its container in lanes. */
+  referenceHost?: boolean;
   log?: (line: string) => void;
 }): Promise<CalibrationProbe> {
   const log = opts.log ?? (() => {});
@@ -118,6 +131,10 @@ export async function startCalibrationProbe(opts: {
   await chmod(dir, 0o755);
   const unixSocket = join(dir, "unix.sock");
   const ipcSocket = join(dir, "ipc.sock");
+  const startProbe = join(dir, "start-probe");
+  await mkdir(startProbe, { mode: 0o755 });
+  await writeFile(join(startProbe, "package.json"), '{"type":"module"}\n', { mode: 0o644 });
+  await writeFile(join(startProbe, START_PROBE_ENTRY), START_PROBE_SOURCE, { mode: 0o644 });
   const echo = spawn(process.execPath, ["-e", ECHO_SOURCE, unixSocket], {
     stdio: ["pipe", "ignore", "ignore"],
   });
@@ -165,6 +182,12 @@ export async function startCalibrationProbe(opts: {
     await rm(dir, { recursive: true, force: true });
   };
   try {
+    if (opts.referenceHost) {
+      if (child.pid === undefined || echo.pid === undefined)
+        throw new Error("The calibration processes did not start");
+      await requireSlice(child.pid, KERNEL_SLICE, "the calibration probe process");
+      await requireSlice(echo.pid, KERNEL_SLICE, "the calibration echo process");
+    }
     await call({ op: "open", ipcSocket, unixSocket, pgUrl: opts.pgUrl });
     const created = await engineRequest(opts.engineSocket, {
       method: "POST",
@@ -182,6 +205,14 @@ export async function startCalibrationProbe(opts: {
     });
     if (started.status !== 204)
       throw new Error(`The probe container did not start (HTTP ${started.status})`);
+    if (opts.referenceHost) {
+      // the chain probe's lane side runs where lanes run
+      const inspected = await engineGet(opts.engineSocket, `/containers/${container}/json`);
+      const pid = (JSON.parse(inspected.body) as { State?: { Pid?: unknown } }).State?.Pid;
+      if (typeof pid !== "number" || pid <= 0)
+        throw new Error("The probe container has no process to place");
+      await requireSlice(pid, LANES_SLICE, "the chain probe container");
+    }
   } catch (error) {
     await close();
     throw error;
@@ -203,14 +234,15 @@ export async function startCalibrationProbe(opts: {
       const { path, missing } = await call<Pick<Calibration, "path" | "missing">>({ op: "path" });
       let laneStartSamples: number[] | undefined;
       if (laneStart) {
-        log(`Calibration: lane start probe (${RULES.laneStartSamples} container starts)`);
-        const socket = join(dir, "start.sock");
+        log(`Calibration: lane start probe (${RULES.laneStartSamples} starts through the guard)`);
         laneStartSamples = await call<number[]>({
           op: "lane-start",
           count: RULES.laneStartSamples,
-          engineSocket: opts.engineSocket,
-          container: await laneProbeContainer(opts.engineSocket, opts.image, socket),
-          socket,
+          engineUrl: opts.engineUrl,
+          image: opts.image,
+          stagingDir: opts.stagingDir,
+          packageRoot: startProbe,
+          entry: START_PROBE_ENTRY,
         });
       }
       return {
