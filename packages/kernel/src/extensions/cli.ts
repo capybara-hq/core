@@ -123,8 +123,8 @@ export function parseDeploymentConfig(
 /**
  * The CLI's extension management context (C18, F-Q): a Nest application context with
  * the extensions module over the database and a lazy Redis connection used only for publishing
- * and the bootstrap lock. It loads no extension and runs no extension's `setup` (a catalog import
- * sets up the declared object-store extension itself, see `openCatalogCli`). Packages the CLI
+ * and the bootstrap lock. It loads no extension and runs no extension's `setup` (not even an
+ * object store's: see `openCatalogCli`). Packages the CLI
  * imports are always stored in PG (`blob_store = 'pg'`); replicas read by `blob_store`. Install /
  * enable / disable / uninstall share {@link ExtensionAdminOps} with the admin console (actor null,
  * audits without an actor); after writing PG it publishes `kernel.plugins.changed` and running

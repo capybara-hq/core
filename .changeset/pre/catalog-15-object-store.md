@@ -1,9 +1,10 @@
 ---
 "@capybara-hq/plugin-sdk": patch
 "@capybara-hq/kernel": patch
+"@capybara-hq/testing": patch
+"@capybara-hq/capybara": patch
 ---
 
-Permission catalog 15 marks `object-store@1` isolatable, so the brokered `object-store-s3` can
-require an SDK that knows the mark. The kernel holds object storage in process until it pins that
-build (#2204): placement, admission and forcing-key retirement still treat `object-store@1` as not
-isolatable, and the review hashes change only with the catalog version.
+Permission catalog 15 marks `object-store@1` isolatable. On a host with isolation an object store
+is placed isolated and must provide the brokered store; the host's S3 transport holds its
+`accessKeyId` and `secretAccessKey`. The `objectStoreFixture` admission flag changes nothing now.

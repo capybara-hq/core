@@ -24,6 +24,9 @@ CAPYBARA_DB__MIGRATION_URL=postgres://capybara_owner:owner@localhost:5432/capyba
 pnpm dev:kernel           # capybara start with readable logs, also written to /tmp/capybara-dev-kernel.log; listens on :8080 (change with CAPYBARA_HTTP__PORT)
 ```
 
+The kernel starts only with the isolated extension tier configured: see
+[Isolated extension host](#isolated-extension-host).
+
 `pnpm dev:kernel` is `pnpm capybara start` with `CAPYBARA_LOG__FORMAT=pretty` and `FORCE_COLOR=1`,
 its output copied with `tee` to `/tmp/capybara-dev-kernel.log` (colors in the terminal, none in the
 file); extra
@@ -53,10 +56,6 @@ for each revision. Local third-party development requires the
 `CAPYBARA_EXTENSIONS` accepts packed `.tgz` paths or file URLs for that tier.
 `model-fake` is provided through the automated test harness.
 
-For a local Linux host with a dedicated sandbox Engine, see the
-[isolated extension development host setup](../tools/dev/isolation-vm/README.md). It covers Ubuntu
-24.04 and 26.04, including arm64 Parallels guests, and the isolation-load harness.
-
 Extension permissions: an extension loads only when its exact revision (version and package digest) has a live revision grant; extensions that depend on it are not loaded either. A new extension, or an upgrade that asks for a new or broadened permission, waits for a review. An upgrade that asks for the same or fewer permissions, with the same purposes and publisher, continues the earlier grant and loads directly. A required bootstrap or config-declared revision without a grant stops the kernel from starting: run `capybara bootstrap review` and approve the batch hash it prints. In production, don't enable `autoApprove`; instead the super admin reviews and approves in the web app on the plugin's Extension tab ("Admin → Plugins"), or uses the CLI (it connects to PG directly and runs the kernel migrations first). After approval, running replicas load the extension **without a restart** (the CLI writes to PG and notifies the replicas through Redis; if the notification fails, the next reconcile cycle picks it up):
 
 ```bash
@@ -65,6 +64,26 @@ pnpm capybara extensions approve <name> --review-hash <hash>   # confirm in the 
 ```
 
 Verify from another terminal with `curl localhost:8080/healthz`.
+
+## Isolated extension host
+
+The kernel needs the isolated extension tier (`extensionHost.isolation`) to start: object storage
+(`object-store-s3`, a required bootstrap plugin) runs only isolated, and a replica without
+isolation refuses its object store and does not start. There is no development switch around it.
+`pnpm doctor:env` warns (`dev-isolation`) when neither the shell, `.env` nor
+`CAPYBARA_CONFIG_FILE` sets it. Tests don't need it.
+
+The isolated tier needs Linux with cgroup v2 and a second, dedicated Docker Engine the kernel
+reaches through its restricted Engine API proxy. macOS cannot host it directly: run the dev kernel
+inside a Linux VM that meets these requirements (on Apple Silicon, an arm64 Ubuntu guest, for
+example in Parallels). The
+[isolated extension development host setup](../tools/dev/isolation-vm/README.md) prepares such a
+host (Ubuntu 24.04 and 26.04, arm64 and amd64): the dedicated Engine, the state filesystem, the
+runtime image and the `CAPYBARA_EXTENSION_HOST__ISOLATION__*` settings, and it runs the source
+kernel on TCP 18080. On macOS without Parallels, a colima VM runs the same script (steps in that
+README, "colima on macOS"). Production hosts
+in the RHEL 8 family use [docker/isolation-host](../docker/isolation-host/README.md); the keys are
+in [docs/config.md](config.md) (`extensionHost.isolation.*`).
 
 ## Talk to an agent in the web app
 

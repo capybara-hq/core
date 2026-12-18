@@ -17,10 +17,12 @@
  * `object-store-s3` plugin, for the attachment upload cases (the browser posts the presigned form
  * cross-origin). object-store-s3 (required) and openai-compatible (an optional preinstall) are the
  * bootstrap plugins: downloaded at the versions packages/kernel/bootstrap.json pins from the npm
- * registry and checked against their
- * sha512 by `capybara bootstrap` (as the compose init does; the only network access of this setup,
- * `CAPYBARA_PACKAGES__NPM_REGISTRY` names a mirror, and a matching tgz in the repository's
- * `./bootstrap` is used instead), before the fixture kernel starts and finds the step done.
+ * registry into an offline bootstrap directory (checked against their sha512; the only network
+ * access of this setup, `CAPYBARA_PACKAGES__NPM_REGISTRY` names a mirror, and a matching tgz in
+ * the repository's `./bootstrap` is used instead). `capybara bootstrap` installs them (as the
+ * compose init does); the CLI has no object store, so the builtin entries (skills-core,
+ * file-preview) are left to the fixture kernel's own bootstrap pass, which imports them from that
+ * directory through its store.
  * `model-fake`'s fake-1 declares image and document support. The device provider is the kernel
  * test fixture `device-fake` (a real /bin/sh, instance directories under a temp dir, for tests
  * only; the device providers among the bootstrap plugins, `device-docker` and `device-local`, are
@@ -76,6 +78,57 @@ const fixtureKernel = join(webDir, "e2e/fixture-kernel.mjs");
 /** Where the bootstrap plugins are downloaded from (the kernel's default). */
 const BOOTSTRAP_REGISTRY =
   process.env.CAPYBARA_PACKAGES__NPM_REGISTRY || "https://registry.npmjs.org/";
+/**
+ * The bootstrap pins of packages/kernel/bootstrap.json in an offline directory the CLI and the
+ * fixture kernel both read (`bootstrap.dir`): a matching tgz in the repository's `./bootstrap`,
+ * else the package from {@link BOOTSTRAP_REGISTRY}, each checked against its pinned sha512.
+ */
+async function offlineBootstrapDir(dir: string): Promise<string> {
+  const manifest = JSON.parse(
+    await readFile(join(repoRoot, "packages/kernel/bootstrap.json"), "utf8"),
+  ) as {
+    plugins: { name: string; source: string; npm?: string; version: string; integrity?: string }[];
+  };
+  const out = join(dir, "bootstrap");
+  await mkdir(out, { recursive: true });
+  const sha512 = (bytes: Uint8Array) =>
+    `sha512-${createHash("sha512").update(bytes).digest("base64")}`;
+  await Promise.all(
+    manifest.plugins.map(async (entry) => {
+      if (entry.source !== "npm" || !entry.npm || !entry.integrity) return;
+      const file = `${entry.name}-${entry.version}.tgz`;
+      const local = join(repoRoot, "bootstrap", file);
+      let bytes: Uint8Array | undefined;
+      if (existsSync(local)) {
+        const candidate = new Uint8Array(await readFile(local));
+        if (sha512(candidate) === entry.integrity) bytes = candidate;
+      }
+      if (bytes === undefined) {
+        const registry = BOOTSTRAP_REGISTRY.endsWith("/")
+          ? BOOTSTRAP_REGISTRY
+          : `${BOOTSTRAP_REGISTRY}/`;
+        const meta = await fetch(`${registry}${entry.npm.replace("/", "%2f")}`);
+        if (!meta.ok)
+          throw new Error(`bootstrap pin ${entry.npm}: registry answered ${meta.status}`);
+        const doc = (await meta.json()) as {
+          versions?: Record<string, { dist?: { tarball?: string } }>;
+        };
+        const tarball = doc.versions?.[entry.version]?.dist?.tarball;
+        if (!tarball)
+          throw new Error(`bootstrap pin ${entry.npm}@${entry.version} is not published`);
+        const res = await fetch(tarball);
+        if (!res.ok) throw new Error(`bootstrap pin ${entry.npm}: tarball answered ${res.status}`);
+        bytes = new Uint8Array(await res.arrayBuffer());
+      }
+      if (sha512(bytes) !== entry.integrity) {
+        throw new Error(`bootstrap pin ${entry.npm}@${entry.version} does not match its integrity`);
+      }
+      await writeFile(join(out, file), bytes);
+    }),
+  );
+  return out;
+}
+
 /** Fake MCP server, loaded by source path to keep the web package independent of the kernel. */
 const fakeMcpModule = join(repoRoot, "packages/testing/src/fake-mcp-server.ts");
 const containersModule = join(repoRoot, "packages/testing/src/containers.ts");
@@ -713,6 +766,9 @@ export default async function globalSetup(): Promise<Cleanup> {
           },
         },
       },
+      // The bootstrap pins, offline: the fixture kernel's own bootstrap pass imports the builtin
+      // entries the CLI cannot (it has no object store) from here, not from the fake registry
+      bootstrap: { dir: await offlineBootstrapDir(dir) },
       // The official marketplace points at the fake one; extension packages and plugins download
       // from the fake npm registry (all local http)
       packages: { npmRegistry: catalogFixtures.registryUrl },
@@ -788,8 +844,8 @@ export default async function globalSetup(): Promise<Cleanup> {
       }
     }
 
-    // The bootstrap plugins: the pinned npm packages from the public registry (or the mirror in
-    // CAPYBARA_PACKAGES__NPM_REGISTRY), never the fake catalog registry the config names
+    // The bootstrap plugins, from the offline directory above (never the fake catalog registry
+    // the config names)
     const bootstrap = run(
       process.execPath,
       [cli, "--no-env-file", "bootstrap"],
@@ -803,12 +859,14 @@ export default async function globalSetup(): Promise<Cleanup> {
     if ((await exited(bootstrap)) !== 0) {
       throw new Error(`capybara bootstrap failed:\n${await tail(logs.bootstrap)}`);
     }
-    // Exit 0 also covers "optional or builtin plugins could not be installed" (nothing recorded
-    // as done): the fixture kernel would then rerun the step against the fake catalog registry
-    // and fail with a misleading 404. Require the done line, so the real cause shows here.
+    // Exit 0 with the builtin entries left as warnings: the CLI has no object store (object
+    // storage runs only isolated outside test fixtures), so the fixture kernel's own pass imports
+    // them from the offline directory. Every required pin must be installed here.
     const bootstrapLog = await readFile(logs.bootstrap, "utf8");
-    if (!/Bootstrap (done|already done)/.test(bootstrapLog)) {
-      throw new Error(`capybara bootstrap did not complete:\n${await tail(logs.bootstrap)}`);
+    if (!/^object-store-s3 \S+: (installed|upgraded|kept)$/m.test(bootstrapLog)) {
+      throw new Error(
+        `capybara bootstrap did not install the object store:\n${await tail(logs.bootstrap)}`,
+      );
     }
     // Every extension login desired active is made ready before the kernel starts, as compose's
     // init does (the start gate keeps an extension off until its login is ready)
@@ -859,6 +917,27 @@ export default async function globalSetup(): Promise<Cleanup> {
     await waitFor(`http://127.0.0.1:${kernelPort}/readyz`, kernel, 60_000).catch(async (e) => {
       throw new Error(`${(e as Error).message}\n${await tail(logs.kernel)}`);
     });
+    // The kernel's own bootstrap pass imported what the CLI left (skills-core) and recorded the
+    // step done; the start waits for it, so a failure here is the real cause
+    {
+      const done = await pg.exec([
+        "psql",
+        "-tA",
+        "-v",
+        "ON_ERROR_STOP=1",
+        "-U",
+        pg.getUsername(),
+        "-d",
+        pg.getDatabase(),
+        "-c",
+        "SELECT (SELECT count(*) FROM capybara.bootstrap_runs) || ',' || (SELECT count(*) FROM capybara.catalog_items WHERE name = 'skills-core' AND builtin AND deleted_at IS NULL)",
+      ]);
+      if (done.exitCode !== 0 || done.output.trim() !== "1,1") {
+        throw new Error(
+          `the fixture kernel did not complete the bootstrap step (runs, skills-core: ${done.output.trim()}):\n${await tail(logs.kernel)}`,
+        );
+      }
+    }
 
     await webBuilt;
     const web = run(

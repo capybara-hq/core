@@ -2,6 +2,7 @@ import {
   CREDENTIAL_ORIGIN_KEYWORD,
   credentialPlacementConfigError,
   extensionPointRefs,
+  ISOLATED_EXTENSION_POINTS,
   ISOLATED_SURFACE_SINCE,
   type PluginExtensionSection,
   pushCredentialFields,
@@ -13,7 +14,6 @@ import { configFields, unreachableSecrets } from "../../config/fields.js";
 import type { OfficialNpmRevision } from "../../packages/official-publisher.js";
 import { UNTRUSTED_SCHEMA_MAX_BYTES } from "../../tools/validate.js";
 import { identitySourceShapeFits } from "../execution-realm.js";
-import { KERNEL_ISOLATED_EXTENSION_POINTS } from "../isolatable-points.js";
 import { admitsModelFixture, type ModelFixtureGrant } from "../isolation-test-seam.js";
 import { fieldLevels, pathLevel } from "../org-levels.js";
 import { permissionSetOfSection } from "../package.js";
@@ -389,18 +389,14 @@ export function secretMarkMismatches(section: SecretSection): string[] {
  * refuses it: the one predicate both read. A field is secret when either the compiled schema or
  * the manifest marks it, and one whose marks differ ({@link secretMarkMismatches}) counts as
  * unbrokered even when a broker names it, so a review never shows a broker for a value the kernel
- * would hand the child. Sorted paths; empty when every secret is brokered.
+ * would hand the child. An object store's `accessKeyId` and `secretAccessKey` are held by the
+ * host's S3 transport (`reviewedStorageConfig`), its broker. Sorted paths; empty when every secret
+ * is brokered.
  */
-export function unbrokeredSecretFields(
-  section: SecretSection,
-  testPoints?: readonly string[],
-): string[] {
+export function unbrokeredSecretFields(section: SecretSection): string[] {
   const permissions = section.manifest.permissions ?? {};
   const named = new Set<string>();
-  if (
-    testPoints?.includes("object-store@1") &&
-    extensionPointRefs(section.manifest.provides ?? []).includes("object-store@1")
-  ) {
+  if (extensionPointRefs(section.manifest.provides ?? []).includes("object-store@1")) {
     named.add("accessKeyId");
     named.add("secretAccessKey");
   }
@@ -434,7 +430,7 @@ export interface IsolatedSectionGrant extends ModelFixtureGrant {
   identitySourceFixture?: true;
   /** Exercised the push broker isolated before catalog 10 marked push-provider@1 (2.5b): no-op. */
   pushProviderFixture?: true;
-  /** Test-only admission for the brokered storage archive before catalog marking. */
+  /** No-op since catalog 15. Kept for existing isolation harness callers. */
   objectStoreFixture?: true;
   /** Device-provider registration remains restricted to isolated test fixtures. */
   deviceProviderFixture?: true;
@@ -489,10 +485,9 @@ export function assertIsolatedSection(
     !manifest.optional.length;
   const identitySource = provides.includes("identity-source@1");
   const isolatedPoint = (point: string) =>
-    KERNEL_ISOLATED_EXTENSION_POINTS.includes(point) ||
+    ISOLATED_EXTENSION_POINTS.includes(point) ||
     (grant.identitySourceFixture === true && point === "identity-source@1" && identitySource) ||
     (deviceFixture && point === "device-provider@2") ||
-    (grant.objectStoreFixture === true && point === "object-store@1") ||
     (grant.pushProviderFixture === true && point === "push-provider@1") ||
     (grant.channelFixture === true && point === "channel@1") ||
     (grant.conversationTargetFixture === true && point === "conversation-target@1");
@@ -528,8 +523,7 @@ export function assertIsolatedSection(
     // raw egress opens its own connections: only the server full-access realm carries it
     permissions?.fullAccess?.rawEgress ||
     // a secret no reviewed broker uses would have to reach the child (3.3a prerequisite (b))
-    unbrokeredSecretFields(section, grant.objectStoreFixture ? ["object-store@1"] : undefined)
-      .length > 0
+    unbrokeredSecretFields(section).length > 0
   ) {
     throw new Error("This extension declares a capability that requires trusted execution");
   }

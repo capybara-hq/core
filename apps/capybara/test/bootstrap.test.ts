@@ -202,8 +202,8 @@ describe("capybara bootstrap (a manifest of npm pins, an offline directory)", ()
 
 /**
  * A fresh deployment whose manifest adds a declarative plugin: its catalog files need the object
- * store, which is the bootstrap object store (fake-object-store) the same run installs, so the CLI
- * runs the step a second time with a context that has the installed store.
+ * store, which runs only isolated (P5.2), so the CLI never has one. The second pass warns and
+ * leaves those entries to the next kernel start, whose isolated store imports them.
  */
 describe("capybara bootstrap with a declarative entry (second pass)", () => {
   let pg2: TestContainer;
@@ -223,9 +223,9 @@ describe("capybara bootstrap with a declarative entry (second pass)", () => {
   });
 
   // The store's grant comes from an operator's approval before the step, or, outside production,
-  // from autoApprove when the second pass opens the store (as a kernel start applies it)
+  // from autoApprove when the second pass opens its context (as a kernel start applies it)
   it.each(["approved before", "autoApprove"] as const)(
-    "installs the extensions, then imports the declarative and builtin plugins through the installed store (%s)",
+    "installs the extensions and leaves the declarative and builtin plugins to the kernel start (%s)",
     async (mode) => {
       const notes = await skillPlugin("notes", { version: "1.2.0" });
       await writeFile(join(dir2, "notes-1.2.0.tgz"), notes);
@@ -306,8 +306,7 @@ describe("capybara bootstrap with a declarative entry (second pass)", () => {
         expect(approval.stdout).toContain(`${B} ${B_V}: approved (grant generation 1)`);
       }
 
-      // Substitute the image manifest for this test only. The CLI still checks that the
-      // installed store matches an exact pin before its setup can run in-process.
+      // Substitute the image manifest for this test only.
       const loadManifest = bootstrapManifests.loadBootstrapManifest;
       const builtin = vi
         .spyOn(bootstrapManifests, "loadBootstrapManifest")
@@ -320,12 +319,12 @@ describe("capybara bootstrap with a declarative entry (second pass)", () => {
       expect(r.code, r.stderr).toBe(0);
       expect(r.stdout).toContain(`${A} ${A_V}: installed\n`);
       expect(r.stdout).toContain(`${B} ${B_V}: installed\n`);
-      expect(r.stdout).toContain("notes 1.2.0: imported into the catalog\n");
-      expect(r.stdout).toContain("guide 1.0.0: imported into the catalog\n");
-      // notes fails the first pass (no object store yet) and is logged; guide is never tried there
-      const out = `${r.stdout}${r.stderr}`;
-      expect(out).toContain('"plugin":"notes"');
-      expect(out).not.toContain('"plugin":"guide"');
+      expect(r.stdout).not.toContain("imported into the catalog");
+      for (const name of ["notes", "guide"]) {
+        expect(r.stderr).toMatch(
+          new RegExp(`capybara: bootstrap: warning: ${name}: .*object storage is not running yet`),
+        );
+      }
       const raw = createDb(dbUrl, 1);
       try {
         const db = kernelDb(raw);
@@ -338,19 +337,17 @@ describe("capybara bootstrap with a declarative entry (second pass)", () => {
               .execute(),
           ).toEqual([{ plugin: B, source: "auto" }]);
         }
+        // nothing is recorded as done: the next start retries them with its store
         expect(
           await db.selectFrom("bootstrap_runs").select("manifest_sha256").execute(),
-        ).toHaveLength(1);
-        expect(
-          await db.selectFrom("catalog_items").select("name").where("name", "=", "notes").execute(),
-        ).toHaveLength(1);
+        ).toHaveLength(0);
         expect(
           await db
             .selectFrom("catalog_items")
-            .select(["builtin", "scope", "disabled"])
-            .where("name", "=", "guide")
+            .select("name")
+            .where("name", "in", ["notes", "guide"])
             .execute(),
-        ).toEqual([{ builtin: true, scope: "all", disabled: false }]);
+        ).toEqual([]);
       } finally {
         await raw.destroy();
         if (dbName !== undefined) {

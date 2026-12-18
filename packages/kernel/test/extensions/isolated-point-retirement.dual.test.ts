@@ -215,7 +215,7 @@ it.each([
     expect((await grants.live(revision))?.retiredForcing).toEqual({});
     if (catalog !== null) {
       // A reused ID with a fresh heartbeat but a stale catalog report cannot release the gate.
-      await sql`UPDATE capybara.extension_replica_isolation SET catalog_version = 14,
+      await sql`UPDATE capybara.extension_replica_isolation SET catalog_version = 15,
         heartbeat_at = catalog_reported_at + interval '1 second'
         WHERE replica_id = 'previous-image'`.execute(raw);
       await Promise.all(lifecycles.map((l) => l.reconcile("periodic")));

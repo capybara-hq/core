@@ -293,18 +293,13 @@ describe("supplied required store preparation", () => {
     }
   });
 
-  it.each(["missing seam", "extra forcing key", "missing archive"])(
+  // No "missing seam" case since catalog 15: object-store@1 is isolatable without the seam.
+  it.each(["extra forcing key", "missing archive"])(
     "blocks approval and child launch on %s",
     async (fault) => {
       const approve = vi.spyOn(service, "approve");
       const review = vi.spyOn(service, "review");
-      if (fault === "missing seam") {
-        const open = kernel.openExtensionCli;
-        vi.spyOn(kernel, "openExtensionCli").mockImplementation((config, log, options) => {
-          const { [kernel.KERNEL_ISOLATION_TEST_SEAMS]: seams, ...rest } = options ?? {};
-          return open(config, log, seams?.admission?.[identity.name] ? rest : options);
-        });
-      } else if (fault === "extra forcing key") {
+      if (fault === "extra forcing key") {
         const forced = await packStore(true);
         input.requiredStoreArchive.file = forced.file;
         input.requiredStoreArchive.integrity = integrity(await readFile(forced.file));

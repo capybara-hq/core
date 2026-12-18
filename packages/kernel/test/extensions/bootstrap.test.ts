@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { EventEmitter } from "node:events";
 import { existsSync } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -15,6 +16,7 @@ import {
 import {
   type FakeNpmPackage,
   type FakeNpmRegistry,
+  registerTestExtensionNames,
   startFakeNpmRegistry,
   startTestPostgres,
   startTestRedis,
@@ -22,7 +24,12 @@ import {
 } from "@capybara-hq/testing";
 import { Redis } from "ioredis";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { KERNEL_FIXTURE_TRUST } from "../../src/app.js";
+import {
+  buildKernelApp,
+  closeKernelApp,
+  KERNEL_FIXTURE_TRUST,
+  startBuiltKernelApp,
+} from "../../src/app.js";
 import { PluginImport } from "../../src/catalog/plugin-import.js";
 import { PlatformPluginUpdater } from "../../src/catalog/plugin-upgrade.js";
 import type { KernelConfig } from "../../src/config/schema.js";
@@ -79,6 +86,7 @@ import {
   createOrgWithProviders,
   gate,
   PW,
+  prepareRlsTestConfig,
   type Req,
   runConfig,
   session,
@@ -1623,6 +1631,89 @@ describe("a declarative entry", () => {
         { name: "delta", action: "imported", version: "1.0.0" },
       ],
     });
+  });
+});
+
+describe("a required object store without fixture trust (P5.2)", () => {
+  afterAll(stopAll);
+
+  /** Starts a kernel as production does: no fixture trust and no extensionHost.isolation. */
+  async function refusedStart(declared: Record<string, string>, message: string) {
+    const fx = await fixture([{ bytes: await packFake("fake-bootstrap-b") }]);
+    // archives are not fixture modules: their names are registered here, not by the helper
+    await registerTestExtensionNames(Object.keys(declared));
+    const prepared = await prepareRlsTestConfig(
+      runConfig(
+        { pg: pgc.url, redis: rd.url },
+        {
+          roles: ["api", "worker"],
+          extensions: [],
+          extensionHost: { dir: extensionsDir },
+          log: { level: "error" },
+          ...OBJECT_STORE_CONFIG,
+        },
+      ),
+    );
+    const config = { ...prepared, extensions: Object.values(declared) };
+    const { logger, lines } = recordingLogger();
+    const app = await buildKernelApp(config, {
+      env: {},
+      logger,
+      bootstrap: { dir: fx.dir },
+      bootstrapManifest: fx.manifest,
+    });
+    try {
+      await expect(
+        startBuiltKernelApp(app, config, { signals: new EventEmitter() }),
+      ).rejects.toThrow(message);
+      expect(app.get(StorageService).available).toBe(false);
+      return { host: app.get(ExtensionHost), lines };
+    } finally {
+      await closeKernelApp(app);
+    }
+  }
+  const refusals = async () =>
+    (await db.selectFrom("extension_admission_refusals").select("plugin").execute()).map(
+      (r) => r.plugin,
+    );
+
+  it("refuses to run it in the kernel process and does not start", async () => {
+    await reset();
+    await db.deleteFrom("extension_admission_refusals").execute();
+    const { host, lines } = await refusedStart(
+      {},
+      "Required object storage fake-bootstrap-b runs only in the isolated extension tier; configure extensionHost.isolation",
+    );
+    expect(host.current("fake-bootstrap-b")).toBeUndefined();
+    expect(lines).toContainEqual({
+      level: "error",
+      msg: "Extension revision refused",
+      fields: expect.objectContaining({
+        plugin: "fake-bootstrap-b",
+        detail:
+          "Object storage runs only in the isolated extension tier, never in the kernel process; configure extensionHost.isolation",
+        action: "Configure extensionHost.isolation and restart the replica.",
+      }),
+    });
+    expect(await refusals()).toContain("fake-bootstrap-b");
+  });
+
+  it("refuses a config-declared store beside it", async () => {
+    await reset();
+    await db.deleteFrom("extension_admission_refusals").execute();
+    const archive = join(extensionsDir, "other-store.tgz");
+    await writeFile(
+      archive,
+      await pluginTgz({
+        manifest: { name: "other-store", version: "1.0.0" },
+        extension: { manifest: { provides: ["object-store@1"] } as never },
+      }),
+    );
+    await refusedStart(
+      { "other-store": archive },
+      "Configured extension other-store was refused: other-store provides object-store@1 beside the required plugin fake-bootstrap-b, which alone provides object storage; remove other-store from the extensions list",
+    );
+    expect(await refusals()).toContain("other-store");
   });
 });
 

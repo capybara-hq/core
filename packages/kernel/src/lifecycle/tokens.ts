@@ -29,7 +29,7 @@ export interface IsolationTestAdmission {
    * stop passing it.
    */
   pushProviderFixture?: true;
-  /** Test-only admission for the brokered storage archive before catalog marking. */
+  /** No-op since catalog 15. Kept for existing isolation harness callers. */
   objectStoreFixture?: true;
   /** Device-provider registration remains restricted to isolated test fixtures. */
   deviceProviderFixture?: true;

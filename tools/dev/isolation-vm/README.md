@@ -5,6 +5,10 @@ Use a dedicated Ubuntu Server VM or development host. Supported targets are Ubun
 choose the arm64 installer in Parallels. Use a private network for the VM. The source kernel
 listens on TCP 18080 on the VM's interfaces.
 
+The dev kernel needs this host: object storage runs only in the isolated tier, so a kernel
+without `extensionHost.isolation` does not start
+([docs/development.md](../../../docs/development.md#isolated-extension-host)).
+
 CI checks Bash syntax, ShellCheck, the Compose configuration, and a digest pull through a
 loopback registry. It runs the dry-run plan inside Ubuntu 24.04 and 26.04 containers on amd64
 and arm64. CI also starts and restarts the dedicated Engine on Linux and validates the read-only
@@ -70,9 +74,31 @@ host privileges. Use this setup for one operator on a dedicated dev host.
   on loopback ports 15432, 16379 and 18333. PostgreSQL also exposes a Unix socket to the kernel
   for per-lane PostgreSQL gateways. Setup provisions split roles, enables RLS enforcement,
   and packs and declares the `isolation-load-connector` fixture as an isolated extension. It
-  auto-approves the development manifest and runs migrations before starting the kernel.
+  auto-approves the development manifest, runs migrations and installs the bootstrap pins (the
+  required isolated object store needs its extension login) before starting the kernel.
   Credentials stay in private files under `~/.local/state/capybara-isolation-vm`. Preserve that
   directory alongside the project's database volume.
+
+### colima on macOS
+
+colima's default VM (Ubuntu 24.04, cgroup v2, a Docker runtime) works as this host; on Apple
+Silicon it is arm64. From the main checkout on the Mac (a worktree's `.git` points outside it),
+give colima its own Docker config so `colima start` does not switch the Mac's Docker context,
+mount only the checkout, read-only (colima mounts it at the same path), and clone it in the VM:
+
+```bash
+DOCKER_CONFIG="$HOME/.colima-capybara-docker" colima start --profile capybara-isolation \
+  --vm-type vz --cpu 6 --memory 12 --disk 60 --runtime docker --mount "$PWD:r"
+colima ssh -p capybara-isolation
+# in the VM, with the Mac checkout's path and the branch to run:
+git clone --branch <branch> <checkout path> ~/src/capybara-core
+cd ~/src/capybara-core && tools/dev/isolation-vm/setup.sh
+```
+
+`colima ssh` reuses one SSH connection, so signing out does not pick up the groups the first run
+adds: run the second invocation in a fresh login with `sudo -iu "$USER"`, from the checkout.
+The kernel listens on TCP 18080 inside the VM. Stop the VM with
+`colima stop -p capybara-isolation`; `colima delete -p capybara-isolation` removes it.
 
 ### Updating a VM set up by the first version
 

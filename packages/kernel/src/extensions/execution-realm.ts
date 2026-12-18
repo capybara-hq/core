@@ -3,12 +3,12 @@ import {
   DEVICE_HOST_KEY_PREFIX,
   IDENTITY_EXCHANGE_KEY_PREFIX,
   ISOLATED_CLIENT_REALM_AVAILABLE,
+  ISOLATED_EXTENSION_POINTS,
   ISOLATED_SURFACE_SINCE,
   PERMISSION_REALM_FIT,
   PROVIDER_CONTRACTS,
   permissionCatalogMatches,
 } from "@capybara-hq/plugin-sdk";
-import { KERNEL_ISOLATED_EXTENSION_POINTS } from "./isolatable-points.js";
 
 /**
  * TESTS ONLY: the entry of `ExecutionInput.testIsolatedPoints` the isolation test seam's
@@ -95,7 +95,7 @@ export interface ExecutionInput {
    * TESTS ONLY: extension points the isolated test harness treats as isolatable for this revision,
    * sourced only from `KERNEL_ISOLATION_TEST_SEAMS` through `testIsolatedPointsFor` (never config,
    * manifest, catalog, CLI or HTTP). A provided or consumed point listed here fits isolation like
-   * one of `KERNEL_ISOLATED_EXTENSION_POINTS`: it can only drop that point's forcing key, never add a
+   * one of `ISOLATED_EXTENSION_POINTS`: it can only drop that point's forcing key, never add a
    * realm or change any other key. Absent in production.
    */
   testIsolatedPoints?: readonly string[] | undefined;
@@ -172,7 +172,7 @@ function forcedRealm(
       return { realm: fit, forcingKey: key };
     case "point": {
       const point = match.declaration;
-      if (KERNEL_ISOLATED_EXTENSION_POINTS.includes(point)) return undefined;
+      if (ISOLATED_EXTENSION_POINTS.includes(point)) return undefined;
       // tests only (the isolation test seam): a fixture point treated as isolatable
       const provided = match.family === "provides" || match.family === "provides.standard";
       // the device access seam entry names no point, so it can never stand for one

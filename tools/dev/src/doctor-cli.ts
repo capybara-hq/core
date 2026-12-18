@@ -53,6 +53,7 @@ const env: DoctorEnv = {
       socket.once("error", () => done(false));
     });
   },
+  envVar: (name) => process.env[name],
   home: homedir(),
   nodeVersion: process.version,
 };

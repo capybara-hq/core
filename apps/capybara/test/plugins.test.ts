@@ -1,5 +1,4 @@
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createDb, kernelDb } from "@capybara-hq/kernel";
@@ -14,7 +13,6 @@ import {
   type TestS3,
 } from "@capybara-hq/testing";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { loadFixtureAsStrings } from "../../../packages/kernel/test/catalog/claude-fixtures.js";
 import { skillPlugin, templatePlugin } from "../../../packages/kernel/test/catalog/packages.js";
 import {
   fixturePublisherProof,
@@ -48,7 +46,7 @@ beforeAll(async () => {
     packFakeBootstrapDir(),
   ]);
   work = await mkdtemp(join(tmpdir(), "capybara-plugins-"));
-  // Catalog imports use the object-store revision installed and approved during deployment init.
+  // Deployment init installs and approves the bootstrap pins; the CLI never runs their store.
   const paths = ["--dir", boot.dir, "--manifest", boot.manifest];
   const env = testEnv(true, []);
   const r = await runCliInProcess(["bootstrap", ...paths], env);
@@ -78,7 +76,8 @@ afterAll(async () => {
 
 /**
  * The CLI's environment: the bootstrap object store fake-object-store (installed in `beforeAll`) is
- * configured through the deployment config; without `withStore` it is not configured.
+ * configured through the deployment config (the CLI still never sets it up); without `withStore`
+ * it is not configured.
  */
 function testEnv(withStore: boolean, extensions: string[]): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
@@ -183,33 +182,6 @@ async function markFixtureObjectStoreVerified(): Promise<void> {
 
 const NO_MANIFEST = /plugin\.json not found in the package/;
 
-/**
- * The Redis keys matching `pattern`, in the database of `url` (bare RESP inline commands: the CLI
- * tests have no Redis client).
- */
-function redisKeys(url: string, pattern: string): Promise<string[]> {
-  const u = new URL(url);
-  const db = u.pathname.replace("/", "") || "0";
-  return new Promise((resolve, reject) => {
-    const sock = connect(Number(u.port || 6379), u.hostname, () => {
-      sock.write(`SELECT ${db}\r\nKEYS ${pattern}\r\n`);
-    });
-    let out = "";
-    sock.on("data", (d) => {
-      out += String(d);
-      // "+OK\r\n", then "*<n>\r\n" and n bulk strings ("$<len>\r\n<key>\r\n")
-      const lines = out.split("\r\n");
-      const head = lines[1];
-      if (head === undefined || !head.startsWith("*")) return;
-      const n = Number(head.slice(1));
-      if (lines.length < 3 + 2 * n) return;
-      sock.end();
-      resolve(Array.from({ length: n }, (_, i) => lines[3 + 2 * i] as string));
-    });
-    sock.on("error", reject);
-  });
-}
-
 describe("capybara plugins list / import", () => {
   it("list shows the bootstrap plugins (imported into the catalog by bootstrap)", async () => {
     const r = await run(["plugins", "list"]);
@@ -226,96 +198,30 @@ describe("capybara plugins list / import", () => {
     ]);
   }, 90_000);
 
-  it("import prints the review and asks; an interactive no imports nothing", async () => {
-    const file = join(work, "notes.tgz");
-    await writeFile(file, await skillPlugin("notes", { version: "1.2.0" }));
+  // The CLI has no object store (P5.2): a plugin whose files need one is refused before its
+  // review, and the admin console imports it instead
+  it("a plugin with files is refused with the actionable reason and nothing is imported", async () => {
+    const notes = join(work, "notes.tgz");
+    await writeFile(notes, await skillPlugin("notes", { version: "1.2.0" }));
+    const template = join(work, "github.tgz");
+    await writeFile(template, await templatePlugin("github"));
     // The real process (`pnpm capybara`: argument parsing, the cli.ts dispatch, a piped stdin);
     // the other cases run the same commands in process
-    const r = await runCli(["plugins", "import", file], testEnv(true, []), "n\n");
+    const r = await runCli(["plugins", "import", notes], testEnv(true, []), "y\n");
     expect(r.code).toBe(1);
-    expect(r.stdout).toContain("notes 1.2.0");
-    expect(r.stdout).toContain("Skill notes");
-    expect(r.stdout).toMatch(/Import notes 1\.2\.0\? \[y\/N\]/);
-    expect(r.stdout).toContain("Not imported");
-    expect((await run(["plugins", "list"])).stdout).not.toContain("notes");
-  }, 90_000);
-
-  it("import --yes puts the item into the catalog and list shows it", async () => {
-    const file = join(work, "notes.tgz");
-    const r = await run(["plugins", "import", file, "--yes"]);
-    expect(r.code, r.stderr).toBe(0);
-    expect(r.stdout).toContain("Imported notes 1.2.0");
-    const list = await run(["plugins", "list"]);
-    expect(list.code, list.stderr).toBe(0);
-    expect(list.stdout).toMatch(/notes\t1\.2\.0\t1 skill\toptional/);
-  }, 90_000);
-
-  it("import --yes of a new version of an all item owes one effect job per org", async () => {
-    const item = await query((db) =>
-      db
-        .selectFrom("catalog_items")
-        .select("id")
-        .where("name", "=", "notes")
-        .where("deleted_at", "is", null)
-        .executeTakeFirstOrThrow(),
+    expect(r.stderr).toMatch(
+      /capybara: plugins import failed: Object storage is not available to the CLI: object storage runs only in the isolated extension tier and the CLI has no isolated host; import plugins from \/admin\/plugins in the admin console/,
     );
-    const orgIds = ["catalog-effects-a", "catalog-effects-b"];
-    await query((db) =>
-      db
-        .insertInto("orgs")
-        .values(orgIds.map((id) => ({ id, slug: id, name: id, created_by: null })))
-        .execute(),
-    );
-    await query((db) =>
-      db.updateTable("catalog_items").set({ scope: "all" }).where("id", "=", item.id).execute(),
-    );
-    const file = join(work, "notes-1.3.0.tgz");
-    await writeFile(file, await skillPlugin("notes", { version: "1.3.0" }));
-    const r = await run(["plugins", "import", file, "--yes"]);
-    expect(r.code, r.stderr).toBe(0);
-    expect(r.stdout).toContain("Imported notes 1.3.0");
-    const pairs = await query((db) =>
-      db
-        .selectFrom("plugin_effect_work")
-        .select(["org_id", "generation", "state"])
-        .where("item_id", "=", item.id)
-        .orderBy("org_id")
-        .execute(),
-    );
-    expect(pairs).toEqual(orgIds.map((org_id) => ({ org_id, generation: "1", state: "pending" })));
-
-    // The CLI can hand the outbox entries to BullMQ before exiting. There is no worker.
-    const queue = "cap-kernel-plugin-effects";
-    const prefix = `bull:${queue}:`;
-    const expectedIds = orgIds.map((orgId) => `${item.id}-${orgId}-1`);
-    const rows = await query((db) =>
-      db
-        .selectFrom("outbox")
-        .select(["job_name", "job_id", "data", "org_id"])
-        .where("queue", "=", queue)
-        .where("job_id", "like", `${item.id}-%`)
-        .execute(),
-    );
-    const queued = (await redisKeys(rd.url, `${prefix}${item.id}-*`)).map((k) =>
-      k.slice(prefix.length),
-    );
-    for (const { job_name, job_id, data, org_id } of rows) {
-      expect(job_name).toBe("plugin-effect");
-      expect(job_id).toBe(`${item.id}-${org_id}-1`);
-      expect(data).toEqual({ kind: "chunk", itemId: item.id, orgIds: [org_id] });
+    for (const file of [notes, template]) {
+      const yes = await run(["plugins", "import", file, "--yes"]);
+      expect(yes.code).toBe(1);
+      expect(yes.stderr).toMatch(
+        /capybara: plugins import failed: Object storage is not available to the CLI: object storage runs only in the isolated extension tier and the CLI has no isolated host; import plugins from \/admin\/plugins in the admin console/,
+      );
     }
-    expect([...new Set([...rows.map((r) => r.job_id), ...queued])].sort()).toEqual(expectedIds);
-  }, 90_000);
-
-  it("a template of another connector extension is imported with static checks only", async () => {
-    const file = join(work, "github.tgz");
-    await writeFile(file, await templatePlugin("github"));
-    const r = await run(["plugins", "import", file, "--yes"]);
-    expect(r.code, r.stderr).toBe(0);
-    expect(r.stdout).toContain("Connector template github: fake-connector / fake");
-    expect((await run(["plugins", "list"])).stdout).toMatch(
-      /github\t1\.0\.0\t1 connector template/,
-    );
+    const list = (await run(["plugins", "list"])).stdout;
+    expect(list).not.toContain("notes");
+    expect(list).not.toContain("github");
   }, 90_000);
 
   it("a plugin with an extension: the review lists permissions; the snapshot is written with source cli, and it is installed and enabled", async () => {
@@ -352,38 +258,20 @@ describe("capybara plugins list / import", () => {
     expect(row).toEqual({ name: "withext", desired_state: "enabled" });
   }, 90_000);
 
-  it("a plugin with client code stores its client build in the CLI's object store", async () => {
+  it("a plugin with client code is refused: its client build needs object storage", async () => {
     const packed = await packFixture("fake-client", work);
-    const incomplete = await run(["plugins", "import", packed.file], "acknowledge browser\n");
-    expect(incomplete.code, incomplete.stderr).toBe(1);
-    expect(incomplete.stdout).toContain("Full access in the browser realm");
-    expect(incomplete.stdout).toContain('type "acknowledge browser server"');
-    expect(incomplete.stdout).toContain("Not imported");
-
     const r = await run(["plugins", "import", packed.file], "acknowledge browser server\n");
-    expect(r.code, r.stderr).toBe(0);
+    expect(r.code).toBe(1);
+    expect(r.stderr).toMatch(/Object storage is not available to the CLI/);
     const row = await query((db) =>
       db
         .selectFrom("extension_client_builds")
-        .select(["plugin", "object_prefix"])
+        .select("plugin")
         .where("package_sha256", "=", packed.sha256)
         .executeTakeFirst(),
     );
-    expect(row).toEqual({
-      plugin: "fake-client",
-      object_prefix: `platform/client/fake-client/${packed.sha256}/`,
-    });
-    // the row is inserted only after its files were written to the CLI's object store
-    expect(r.stdout).toContain("Extension fake-client 0.1.0");
+    expect(row).toBeUndefined();
   }, 120_000);
-
-  it("a plugin with files needs object storage; the error says so", async () => {
-    const file = join(work, "more.tgz");
-    await writeFile(file, await skillPlugin("more"));
-    const r = await run(["plugins", "import", file, "--yes"], "", false);
-    expect(r.code).toBe(1);
-    expect(r.stderr).toMatch(/capybara: plugins import failed: .*Object storage is not available/);
-  }, 90_000);
 
   it("a pre-0.1.0 tgz is refused naming the manifest path from plugins import", async () => {
     for (const appYaml of [false, true]) {
@@ -570,57 +458,18 @@ describe("capybara plugins import git:", () => {
     expect(npm.some((l) => l.includes("differs from the attested repository"))).toBe(true);
   });
 
-  it("imports a plugin folder from a git repo: the review shows the source, --yes imports it", async () => {
-    const head = await git.commit("multi", {
+  it("a plugin folder from a git repo with files is refused like a file import", async () => {
+    await git.commit("multi", {
       "plugins/gitnotes/skills/gitnotes/SKILL.md": SKILL_MD("gitnotes"),
       "README.md": "multi\n",
     });
     const target = `git:${git.url("multi")}#main:plugins/gitnotes`;
-    const r = await run(["plugins", "import", target], "n\n");
-    expect(r.code, r.stderr).toBe(1);
-    expect(r.stdout).toContain(`gitnotes 0.0.0-git.g${head.slice(0, 12)}`);
-    expect(r.stdout).toContain(`commit ${head} (ref main, follows the branch)`);
-    expect(r.stdout).toContain("path plugins/gitnotes");
-    expect(r.stdout).toContain("Skill gitnotes");
-    expect(r.stdout).toContain("Not imported");
-
-    const ok = await run(["plugins", "import", target, "--yes"]);
-    expect(ok.code, ok.stderr).toBe(0);
-    expect(ok.stdout).toContain(`Imported gitnotes 0.0.0-git.g${head.slice(0, 12)}`);
-    const row = await query((db) =>
-      db
-        .selectFrom("catalog_item_versions")
-        .innerJoin("catalog_items", "catalog_items.id", "catalog_item_versions.item_id")
-        .select(["catalog_item_versions.source", "catalog_item_versions.source_detail"])
-        .where("catalog_items.name", "=", "gitnotes")
-        .executeTakeFirst(),
+    const r = await run(["plugins", "import", target, "--yes"]);
+    expect(r.code).toBe(1);
+    expect(r.stderr).toMatch(
+      /capybara: plugins import failed: Object storage is not available to the CLI: object storage runs only in the isolated extension tier and the CLI has no isolated host; import plugins from \/admin\/plugins in the admin console/,
     );
-    expect(row).toMatchObject({
-      source: "git",
-      source_detail: { path: "plugins/gitnotes", commit: head, followsBranch: true },
-    });
-  }, 90_000);
-
-  it("a Claude Code plugin from git: the review prints the translation report", async () => {
-    await git.commit("superpowers", loadFixtureAsStrings("superpowers"));
-    const r = await run(["plugins", "import", `git:${git.url("superpowers")}`], "n\n");
-    expect(r.code, r.stderr).toBe(1);
-    expect(r.stdout).toContain("superpowers 7.0.1 by Jesse Vincent");
-    expect(r.stdout).toContain(
-      "Translated from a Claude Code plugin: imported 9, converted 0, needs input 0, ignored 2, warnings 1",
-    );
-    expect(r.stdout).toContain(
-      "Agent template superpowers:code-reviewer: Use this agent when a major project step has been completed",
-    );
-    expect(r.stdout).toContain("(model inherit; tools: the agent's tools)");
-    expect(r.stdout).toContain(
-      "  ignored: hooks_not_run SessionStart (hooks/hooks.json) handlers=command",
-    );
-    // phase D: the command brainstorm is imported as a skill (not an ignored item)
-    expect(r.stdout).not.toContain("command_manual_invocation");
-    expect(r.stdout).toContain("  warnings: session_start_hook SessionStart");
-    expect(r.stdout).toContain("  license text: 1070 bytes (stored with the version)");
-    expect(r.stdout).toContain("Skill using-superpowers");
+    expect((await run(["plugins", "list"])).stdout).not.toContain("gitnotes");
   }, 90_000);
 
   it("a git failure is reported with the kernel's message", async () => {

@@ -845,6 +845,33 @@ export function storageCandidates(desired: DesiredExtension[]) {
   });
 }
 
+/** Whether a record's reviewed manifest provides object-store@1 (a malformed one does not). */
+function providesObjectStore(d: DesiredExtension): boolean {
+  try {
+    return extensionPointRefs(d.section.manifest.provides).includes(OBJECT_STORE_EXTENSION_POINT);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The required install providing object-store@1 (the bootstrap pin), if any. No other provider,
+ * config-declared or installed, runs beside it (P5.2): each is refused with
+ * {@link competingStoreRefusal}, never elected instead.
+ */
+function requiredStoreOf(desired: readonly DesiredExtension[]): DesiredExtension | undefined {
+  return desired.find((d) => d.required && providesObjectStore(d));
+}
+
+const competingStoreRefusal = (name: string, required: string) =>
+  `${name} provides object-store@1 beside the required plugin ${required}, which alone provides object storage`;
+
+/** Why an object store is refused outside the isolated tier (P5.2; test fixtures excepted). */
+const IN_PROCESS_STORE_REFUSAL =
+  "Object storage runs only in the isolated extension tier, never in the kernel process; configure extensionHost.isolation";
+const IN_PROCESS_STORE_FULL_ACCESS =
+  "Object storage runs only in the isolated extension tier, never in the kernel process; this revision needs full access, so it cannot run";
+
 /** Only the elected provider and its storage-independent prerequisites may run in this pass. */
 export function storagePrerequisites(
   provider: DesiredExtension,
@@ -1960,6 +1987,20 @@ export class ExtensionHost {
     const declaredStore = entries.find((e) =>
       e.manifest.provides.includes(OBJECT_STORE_EXTENSION_POINT),
     );
+    // a config-declared store never runs beside (or in place of) the required one
+    const requiredStore = requiredStoreOf(desired ?? []);
+    if (declaredStore && requiredStore && !this.fixtureTrust()) {
+      const name = declaredStore.manifest.name;
+      const detail = `${competingStoreRefusal(name, requiredStore.name)}; remove ${name} from the extensions list`;
+      if (declaredStore.isolated)
+        await this.reportAdmissionRefusal(
+          name,
+          declaredStore.isolated.digest,
+          detail,
+          `Remove ${name} from the extensions list.`,
+        );
+      throw new Error(`Configured extension ${name} was refused: ${detail}`);
+    }
     const owner = electSingleProviders(candidates).owners.get(OBJECT_STORE_EXTENSION_POINT);
     const provider = declaredStore ? undefined : inventory.find((d) => d.name === owner);
     if (declaredStore?.isolated) {
@@ -2532,8 +2573,17 @@ export class ExtensionHost {
     const placements: RevisionPlacement[] = [];
     const host = this.hostIsolation();
     const grantsBySha = await this.grantSurfaces(electAmong);
+    const requiredStore = requiredStoreOf(electAmong.filter((d) => !declared.has(d.name)));
     for (const d of electAmong) {
       if (declared.has(d.name)) continue;
+      if (requiredStore && d.name !== requiredStore.name && providesObjectStore(d)) {
+        rejected.set(
+          d.name,
+          `${competingStoreRefusal(d.name, requiredStore.name)}; disable ${d.name}`,
+        );
+        rejectedActions.set(d.name, `Disable ${d.name}.`);
+        continue;
+      }
       try {
         // The stored manifest can outlive a change to the supported majors with no pin change.
         const refusal = incompatibleExtensionPoint(extensionPointRefs(d.section.manifest.provides));
@@ -3410,6 +3460,24 @@ export class ExtensionHost {
       if (a.isolated) retryLater();
       return undefined;
     };
+    // P5.2: an object store never runs in the kernel process (test fixtures excepted), and no
+    // other provider is elected in its place: before any of its code is imported
+    if (
+      !a.isolated &&
+      !this.fixtureTrust() &&
+      manifest.provides.includes(OBJECT_STORE_EXTENSION_POINT)
+    ) {
+      const isolation = this.config.get().extensionHost.isolation !== undefined;
+      return failSoft(
+        "setup_failed",
+        new Error(isolation ? IN_PROCESS_STORE_FULL_ACCESS : IN_PROCESS_STORE_REFUSAL),
+        {
+          action: isolation
+            ? "Install a store revision whose capabilities all fit the isolated tier."
+            : "Configure extensionHost.isolation and restart the replica.",
+        },
+      );
+    }
     // Approved trusted installs may import here. Pending installs use only their static manifest.
     if (a.importModule && decision.action !== "pending") {
       try {
@@ -4182,6 +4250,11 @@ export class ExtensionHost {
     else void this.prewarmAtStartup([inst], AbortSignal.timeout(STARTUP_LANE_WARMUP_MS));
   }
 
+  /** A kernel started with the repository's test fixtures (`KERNEL_FIXTURE_TRUST`, tests only). */
+  private fixtureTrust(): boolean {
+    return this.options[KERNEL_FIXTURE_TRUST] !== undefined;
+  }
+
   private isBrokeredStorage(provider: DesiredExtension) {
     return (
       revisionPlacementOf(provider, this.hostIsolation(), undefined, this.testPoints(provider.name))
@@ -4209,14 +4282,17 @@ export class ExtensionHost {
       this.requiredStorage = undefined;
       return;
     }
-    this.requiredStorage = !this.isBrokeredStorage(provider)
-      ? undefined
-      : {
-          name: provider.name,
-          sha256: provider.sha256,
-          mayBeNew:
-            provider.migratedSha === null && !inventory.some((d) => d.blobStore === "object"),
-        };
+    // Outside test fixtures a required store that would run in process is refused (activate), so
+    // it stays tracked and never becomes ready: storage fails closed.
+    this.requiredStorage =
+      this.fixtureTrust() && !this.isBrokeredStorage(provider)
+        ? undefined
+        : {
+            name: provider.name,
+            sha256: provider.sha256,
+            mayBeNew:
+              provider.migratedSha === null && !inventory.some((d) => d.blobStore === "object"),
+          };
   }
 
   assertStorageReady() {
@@ -4238,6 +4314,10 @@ export class ExtensionHost {
       !this.storageGates.get(current)?.ready() ||
       this.grantEpoch.fresh() === undefined
     ) {
+      if (!this.config.get().extensionHost.isolation && !this.fixtureTrust())
+        throw new Error(
+          `Required object storage ${required.name} runs only in the isolated extension tier; configure extensionHost.isolation`,
+        );
       if (this.storageReason === "approval")
         throw new Error(
           `Required object storage ${required.name} has no serving grant for its installed revision ${required.sha256}. Review it at /admin/plugins/pending. Upgrade required stores only through isolated cutover (#1919).`,

@@ -657,7 +657,7 @@ type ExtensionState =
 
 @Injectable()
 export class PluginImport {
-  /** Where plugin files go (the kernel's object storage; the CLI's own, see {@link useCliStorage}). */
+  /** Where plugin files go (the kernel's object storage; none in the CLI, see {@link useCliStorage}). */
   private files: PrefixedStorage;
   /**
    * false: this process loads no connectors (the CLI), so a template of an unknown connector gets
@@ -705,8 +705,8 @@ export class PluginImport {
   }
 
   /**
-   * CLI only (like `ExtensionHost.noteInspected`): plugin files go to the object store the CLI set
-   * up itself, and connector templates get static checks only (the CLI loads no connector). Called
+   * CLI only (like `ExtensionHost.noteInspected`): the CLI has no object store, so plugin files are
+   * refused, and connector templates get static checks only (the CLI loads no connector). Called
    * once, right after the command's context is created.
    */
   useCliStorage(storage: PrefixedStorage): void {

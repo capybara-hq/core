@@ -81,7 +81,7 @@ if "$dry_run"; then
   say 'Install the pinned Node and pnpm, then install workspace dependencies.'
   say 'Build the native extension runtime, resolve its digest, and load it on the dedicated Engine.'
   say 'Start PostgreSQL, Valkey, object storage, the Engine guard and HAProxy on the default Engine.'
-  say 'Provision PostgreSQL roles, migrate, and write private kernel and harness environment files.'
+  say 'Provision PostgreSQL roles, migrate, install the bootstrap pins, and write private kernel and harness environment files.'
   if "$start_kernel"; then
     say 'Start the kernel in the foreground.'
     say 'The kernel runs in capybara-kernel.slice (systemd-run).'
@@ -528,6 +528,9 @@ CAPYBARA_DB__MIGRATION_URL=postgres://capybara_owner:$owner_password@127.0.0.1:$
 ENV
   env -i PATH="$PATH" HOME="$HOME" pnpm capybara --env-file "$migrate_env" migrate
 )
+# Install the bootstrap pins as compose init does, so the required isolated object store has its
+# extension login before the kernel starts: start fails closed on a store whose login is not ready.
+env -i PATH="$PATH" HOME="$HOME" pnpm capybara --env-file "$kernel_env" bootstrap
 # Init's last database step: every active extension login provisioned and ready.
 env -i PATH="$PATH" HOME="$HOME" pnpm capybara --env-file "$kernel_env" extensions db-login reconcile
 cat >"$work_dir/test.env" <<ENV

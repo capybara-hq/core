@@ -7,6 +7,10 @@ It switches the host to cgroup v2, adds a second rootful Docker Engine with `use
 creates a size-bounded state filesystem, loads the release's extension runtime and installs the
 guard and HAProxy overlay.
 
+Every replica needs this tier: object storage runs only isolated, and a replica without
+`extensionHost.isolation` does not start. For a development host see
+[docs/development.md](../../docs/development.md#isolated-extension-host).
+
 It does not change the default Engine's configuration (`/run/docker.sock`, `docker0`,
 `/etc/docker/daemon.json`) or its existing networks and containers. On the default Engine it adds
 only the guard and HAProxy containers and their two internal networks. Every change is

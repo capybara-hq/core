@@ -34,7 +34,7 @@ import {
   extensionPointRefs,
   SDK_VERSION,
 } from "@capybara-hq/plugin-sdk";
-import { createFreshDatabase, startTestRedis, startTestS3, type TestS3 } from "../containers.js";
+import { createFreshDatabase, startTestRedis, type TestS3 } from "../containers.js";
 import { packFixture } from "../fixtures.js";
 import {
   assertOfflineOfficialMarketplace,
@@ -52,12 +52,12 @@ export interface IsolationSeamsInput {
   /**
    * Per plugin name, the fixture admissions the isolated tier grants a config-declared archive:
    * `identitySourceFixture` and `pushProviderFixture` change nothing since the catalog marks
-   * `identity-source@1` (catalog 11) and `push-provider@1` (catalog 10) isolatable; they stay
-   * accepted until callers stop passing them. `browserFullAccess` lets a plugin's client
-   * run in the page beside its isolated server. `objectStoreFixture` exercises the storage broker before catalog marking.
-   * `deviceProviderFixture` admits a plugin that provides only `device-provider@2` (P5.1); the
-   * isolated child serves the provider methods the kernel's device codec opens so far.
-   * `channelFixture` admits `channel@1` before its catalog marking.
+   * `identity-source@1` (catalog 11) and `push-provider@1` (catalog 10) isolatable, and so does
+   * `objectStoreFixture` since catalog 15 marks `object-store@1`; they stay accepted until callers
+   * stop passing them. `browserFullAccess` lets a plugin's client run in the page beside its
+   * isolated server. `deviceProviderFixture` admits a plugin that provides only
+   * `device-provider@2` (P5.1); the isolated child serves the provider methods the kernel's
+   * device codec opens so far. `channelFixture` admits `channel@1` before its catalog marking.
    */
   admission?: Record<string, IsolationTestAdmission>;
   /**
@@ -269,7 +269,6 @@ export function admissionPoints(flags: IsolationTestAdmission | undefined): stri
   if (flags?.conversationTargetFixture === true) points.push("conversation-target@1");
   if (flags?.pushProviderFixture === true) points.push("push-provider@1");
   if (flags?.deviceProviderFixture === true) points.push("device-provider@2");
-  if (flags?.objectStoreFixture === true) points.push("object-store@1");
   return points.length > 0 ? points : undefined;
 }
 
@@ -402,18 +401,17 @@ export interface IsolatedTestKernelInput extends IsolationSeamsInput {
   /** JSON log lines at `log.level` and above (discarded by default). */
   log?: { level: LogLevel; write: (line: string) => void };
   /**
-   * Install a required offline fixture with an operator grant. By default the full-access
-   * fake runs in process (true starts SeaweedFS, or supply s3). With isolated: true the
-   * brokered archive must run isolated and joins the asserted plugins on every replica.
-   * Requires the optional peer @capybara-hq/plugin-tools to pack the fixture.
+   * Install a required offline fixture with an operator grant: the brokered store archive, which
+   * runs isolated and joins the asserted plugins on every replica. Only `{ isolated: true, s3 }` is
+   * accepted (object storage never runs in the kernel process): the S3 endpoint is https, reached
+   * through `net`; `publicEndpoint` is where browsers (and `uploadLibraryFile`) send presigned
+   * requests. Requires the optional peer @capybara-hq/plugin-tools to pack the fixture.
    */
-  storage?: true | { s3: Omit<TestS3, "stop">; isolated?: true };
+  storage?: true | { s3: Omit<TestS3, "stop">; isolated?: true; publicEndpoint?: string };
 }
 
-const brokeredStore = "isolation-object-store";
-
-/** The plugin name of the object store the `storage` option installs (in process, full access). */
-export const ISOLATION_STORAGE_PLUGIN = "fake-object-store";
+/** The plugin name of the object store the `storage` option installs (isolated, brokered). */
+export const ISOLATION_STORAGE_PLUGIN = "isolation-object-store";
 
 export interface RequiredStoreArchive {
   file: string;
@@ -467,10 +465,7 @@ async function readStoreSnapshot(pin: SuppliedStore, maxBytes: number) {
   return { bytes, version: pin.version, sha256: pkg.sha256, integrity };
 }
 
-async function generatedStore(
-  name: typeof brokeredStore | typeof ISOLATION_STORAGE_PLUGIN,
-  work: string,
-) {
+async function generatedStore(name: typeof ISOLATION_STORAGE_PLUGIN, work: string) {
   const { bytes } = await packFixture(name, work);
   const pkg = await readExtensionPackage(bytes, {
     maxBytes: archiveLimit,
@@ -487,7 +482,7 @@ async function generatedStore(
 /** What the `storage` option prepared: the bootstrap pin, its offline directory and its config. */
 interface PreparedStorage {
   name: string;
-  mode: "supplied" | "generated" | "in-process";
+  mode: "supplied" | "generated";
   revision: { version: string; sha512: string; sha256: string };
   dir: string;
   manifest: BootstrapManifest;
@@ -506,20 +501,16 @@ async function prepareStorage(
 ): Promise<PreparedStorage | undefined> {
   const storage = supplied ? { isolated: true, s3: supplied.s3 } : input.storage;
   if (storage === undefined) return undefined;
-  let s3: Omit<TestS3, "stop">;
-  if (storage === true) {
-    const started = await startTestS3();
-    cleanups.push(() => started.stop());
-    s3 = started;
-  } else {
-    s3 = storage.s3;
+  if (storage === true || storage.isolated !== true) {
+    throw new Error(
+      "Object storage runs only isolated: pass storage: { isolated: true, s3 } with an https endpoint reached through net",
+    );
   }
+  const { s3 } = storage;
   const work = await mkdtemp(join(tmpdir(), "capybara-isolated-storage-"));
   cleanups.push(() => rm(work, { recursive: true, force: true }));
-  const mode =
-    supplied?.mode ?? (storage !== true && storage.isolated ? "generated" : "in-process");
-  const fixture = mode === "generated" ? brokeredStore : ISOLATION_STORAGE_PLUGIN;
-  const name = supplied?.name ?? fixture;
+  const mode = supplied?.mode ?? "generated";
+  const name = supplied?.name ?? ISOLATION_STORAGE_PLUGIN;
   const packed = supplied
     ? await readStoreSnapshot(
         supplied,
@@ -528,7 +519,7 @@ async function prepareStorage(
           KernelConfigSchema.shape.packages.parse(input.config?.packages ?? {}).maxBytes,
         ),
       )
-    : await generatedStore(fixture, work);
+    : await generatedStore(ISOLATION_STORAGE_PLUGIN, work);
   const entry = {
     name,
     source: "workspace" as const,
@@ -558,6 +549,8 @@ async function prepareStorage(
       accessKeyId: s3.accessKey,
       secretAccessKey: s3.secretKey,
       forcePathStyle: true,
+      ...("publicEndpoint" in storage &&
+        storage.publicEndpoint !== undefined && { publicEndpoint: storage.publicEndpoint }),
     },
   };
 }
@@ -589,25 +582,23 @@ async function approveStoragePin(
         declared: false,
       });
       const review = await service.review(inputs);
-      if (storage.mode !== "in-process") {
-        const [entry] = review.entries;
-        if (
-          !review.complete ||
-          review.entries.length !== 1 ||
-          !entry ||
-          entry.origin !== "manifest" ||
-          !entry.required ||
-          entry.status !== "approvable" ||
-          entry.name !== storage.name ||
-          entry.version !== storage.revision.version ||
-          entry.sha512 !== storage.revision.sha512 ||
-          !entry.display ||
-          Object.keys(entry.display.execution.realms).length !== 0
-        ) {
-          throw new Error(
-            `Expected a complete isolated bootstrap review for ${storage.name} without full access`,
-          );
-        }
+      const [entry] = review.entries;
+      if (
+        !review.complete ||
+        review.entries.length !== 1 ||
+        !entry ||
+        entry.origin !== "manifest" ||
+        !entry.required ||
+        entry.status !== "approvable" ||
+        entry.name !== storage.name ||
+        entry.version !== storage.revision.version ||
+        entry.sha512 !== storage.revision.sha512 ||
+        !entry.display ||
+        Object.keys(entry.display.execution.realms).length !== 0
+      ) {
+        throw new Error(
+          `Expected a complete isolated bootstrap review for ${storage.name} without full access`,
+        );
       }
       await service.approve(inputs, review.hash, "cli");
     });
@@ -714,7 +705,7 @@ export async function prepareIsolatedKernel(
     );
   }
   const admission = { ...input.admission };
-  if (storage && storage.mode !== "in-process") {
+  if (storage) {
     plugins.push(storage.name);
     admission[storage.name] = { objectStoreFixture: true };
   }
@@ -730,9 +721,7 @@ export async function prepareIsolatedKernel(
   }
   const fresh = await createFreshDatabase(postgres.adminUrl);
   cleanups.push(() => fresh.drop());
-  await registerTestExtensionNames(
-    storage?.mode === "in-process" ? [...plugins, storage.name] : plugins,
-  );
+  await registerTestExtensionNames(plugins);
   const db = await prepareRlsTestDb({
     ...KernelConfigSchema.shape.db.parse({ url: fresh.url }),
     rls: "enforce",
@@ -776,9 +765,7 @@ export async function prepareIsolatedKernel(
       .map((u) => `${u.plugin} needs full access (${u.realms.join(", ")})`)
       .join("; "),
     ...(storage !== undefined && {
-      ...(storage.mode !== "in-process" && {
-        installedRevision: { name: storage.name, mode: storage.mode, ...storage.revision },
-      }),
+      installedRevision: { name: storage.name, mode: storage.mode, ...storage.revision },
       bootstrap: { bootstrap: { dir: storage.dir }, bootstrapManifest: storage.manifest },
     }),
   };
@@ -858,14 +845,6 @@ export async function startIsolatedTestKernel(
     }
     try {
       for (const plugin of plugins) await expectIsolated({ app }, plugin);
-      if (input.storage !== undefined && (input.storage === true || !input.storage.isolated)) {
-        const tier = executionTierOf({ app }, ISOLATION_STORAGE_PLUGIN);
-        if (tier !== "in_process") {
-          throw new Error(
-            `the storage option's ${ISOLATION_STORAGE_PLUGIN} should run in the kernel process, but it is ${tier}`,
-          );
-        }
-      }
     } catch (error) {
       await closeKernel();
       throw error;

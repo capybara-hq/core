@@ -70,9 +70,9 @@ export function testSectionGrantFor(
  * The other points are derived from the plugin's admission flags, never listed freely:
  * `conversationTargetFixture` gives `conversation-target@1`,
  * `identitySourceFixture` gives `identity-source@1`, `pushProviderFixture` gives `push-provider@1`,
- * `objectStoreFixture` gives `object-store@1` with its two host-only credential fields,
  * `deviceAccessFixture` gives the seam entry `device-access` (`DEVICE_ACCESS_SEAM_ENTRY`), which
- * drops the server forcing keys of the device-access families but not the host family's.
+ * drops the server forcing keys of the device-access families but not the host family's
+ * (`objectStoreFixture` gives nothing since catalog 15 marks `object-store@1`).
  * The execution decision ({@link ExecutionInput.testIsolatedPoints}) only drops those points'
  * provider forcing keys; it never adds a realm. Undefined when the plugin is not named in the seam
  * or names no point flag, so every other plugin is decided exactly as without the seam.
@@ -92,7 +92,6 @@ export function testIsolatedPointsFor(
   if (flags?.conversationTargetFixture === true) points.push("conversation-target@1");
   if (flags?.pushProviderFixture === true) points.push("push-provider@1");
   if (flags?.deviceProviderFixture === true) points.push("device-provider@2");
-  if (flags?.objectStoreFixture === true) points.push("object-store@1");
   if (flags?.deviceAccessFixture === true) points.push(DEVICE_ACCESS_SEAM_ENTRY);
   return points.length > 0 ? points : undefined;
 }

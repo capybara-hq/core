@@ -54,8 +54,8 @@ import {
 } from "../src/kernel-helpers.js";
 
 // The isolation harness's `storage` option (#1519): an isolated test kernel gets a real object
-// store (the fake-object-store fixture on SeaweedFS, in the kernel process with the full access
-// its review asks for) next to the isolated plugin under test, so a test can upload a library file
+// store (the brokered isolation-object-store fixture on SeaweedFS, isolated like every object
+// store) next to the isolated plugin under test, so a test can upload a library file
 // and the kernel's file routes read its bytes back. Isolation profile only, like
 // isolation.container.test.ts.
 
@@ -90,17 +90,30 @@ describe.skipIf(skip !== null)(
       });
       try {
         const archive = await packPluginArchive(fakeExtensionDir(PLUGIN), work);
+        const s3 = await startTestS3();
+        const proxy = await gateway(s3);
         const kernel = await startIsolatedTestKernel({
           stack,
           extensions: [archive.file],
-          storage: true,
+          net: proxy.net,
+          storage: {
+            isolated: true,
+            s3: { ...s3, endpoint: proxy.config.endpoint },
+            // the upload below posts the presigned form from the test process
+            publicEndpoint: s3.endpoint,
+          },
           config: { roles: ["api", "worker"] },
+        }).catch(async (error: unknown) => {
+          proxy.close();
+          await s3.stop();
+          throw error;
         });
         try {
-          // the plugin under test stays isolated; the store runs in the kernel process
-          expect(kernel.plugins).toEqual([PLUGIN]);
+          // the plugin under test and the store both run isolated (object storage never runs in
+          // the kernel process)
+          expect(kernel.plugins).toEqual([PLUGIN, ISOLATION_STORAGE_PLUGIN]);
           expect(executionTierOf(kernel, PLUGIN)).toBe("isolated");
-          expect(executionTierOf(kernel, ISOLATION_STORAGE_PLUGIN)).toBe("in_process");
+          expect(executionTierOf(kernel, ISOLATION_STORAGE_PLUGIN)).toBe("isolated");
           const raw = createDb(kernel.db.adminUrl, 1);
           try {
             await createLocalAccount(kernelDb(raw), "storage-owner");
@@ -134,6 +147,8 @@ describe.skipIf(skip !== null)(
           });
         } finally {
           await kernel.close();
+          proxy.close();
+          await s3.stop();
         }
       } finally {
         await stack.stop();
@@ -156,7 +171,7 @@ function deployment(s3: TestS3) {
 }
 
 // This also runs without a user-namespaced Engine. Exercise the packed schema and actual
-// backend independently of the runtime, including the default refusal before catalog marking.
+// backend independently of the runtime; catalog 15 admits it without a fixture flag.
 it.skipIf(docker !== null)(
   "packs a brokered store and signs a SeaweedFS listing, write and range read",
   async () => {
@@ -167,8 +182,7 @@ it.skipIf(docker !== null)(
       maxBytes: 64 * 1024 * 1024,
       hostSdkVersion: SDK_VERSION,
     });
-    expect(() => assertIsolatedSection(section)).toThrow();
-    assertIsolatedSection(section, { objectStoreFixture: true });
+    expect(() => assertIsolatedSection(section)).not.toThrow();
     const schema = isolatedDeploymentSchema(section.configSchemas?.deployment);
     const s3 = await startTestS3();
     let proxy: Awaited<ReturnType<typeof gateway>> | undefined;

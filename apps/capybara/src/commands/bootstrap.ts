@@ -76,10 +76,10 @@ const entryLine = (r: BootstrapEntryResult): string =>
  * Redis lock `lock:bootstrap` shared with starting kernels, so this command needs Redis; done once
  * per manifest). Prints what it did per plugin; a
  * re-run for the same manifest does nothing. When only optional entries failed, it opens the CLI
- * context again and runs once more (a declarative entry's catalog files need the object store,
- * which on a fresh deployment is itself a bootstrap plugin installed by the first pass); the
- * `builtin` entries are left to that second pass, and one that still fails there is a warning like
- * an optional entry. The extra manifest (`--extra-manifest`, else config `bootstrap.extraManifest`) is
+ * context again and runs once more (grants the batch's review applies there may admit entries);
+ * the `builtin` entries are left to that second pass, and one that still fails there is a warning
+ * like an optional entry. The CLI has no object store (it runs only isolated), so an entry whose
+ * catalog files need one always ends as such a warning: the next kernel start imports it. The extra manifest (`--extra-manifest`, else config `bootstrap.extraManifest`) is
  * merged into the built-in one first. Running
  * replicas pick the new install records up through `kernel.plugins.changed` (published by the
  * install and enable operations).

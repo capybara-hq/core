@@ -24,10 +24,6 @@ import {
   surfacePrefix,
 } from "../../src/extensions/execution-realm.js";
 import {
-  KERNEL_ISOLATED_EXTENSION_POINTS,
-  KERNEL_ISOLATED_SINCE,
-} from "../../src/extensions/isolatable-points.js";
-import {
   assertIsolatedSection,
   deploymentConfigIsolatable,
   secretMarkMismatches,
@@ -62,15 +58,13 @@ describe("executionDecision: spec rows", () => {
     expect(fullAccessKeys(d)).toEqual([]);
   });
 
-  it("holds object storage in process although catalog 15 marks it", () => {
+  it("isolates object storage from catalog 15 (P5.2)", () => {
     expect(ISOLATED_SINCE["object-store@1"]).toBe(15);
     expect(ISOLATED_EXTENSION_POINTS).toContain("object-store@1");
-    expect(KERNEL_ISOLATED_EXTENSION_POINTS).not.toContain("object-store@1");
-    expect(KERNEL_ISOLATED_SINCE).not.toHaveProperty("object-store@1");
     expect(
       executionDecision({ keys: ["provides:object-store@1"], server: true, host: "available" })
         .server.mode,
-    ).toBe("full-access");
+    ).toBe("isolated");
   });
 
   it("an isolated point (trigger-source@1) stays isolated", () => {
@@ -500,6 +494,25 @@ describe("parity with today's isolated admission", () => {
   ])("secrets: %s: the decision agrees with admission", (_name, section, isolated) => {
     expect(decided(section)).toBe(isolated);
     expect(admitted(section)).toBe(isolated);
+  });
+
+  it("brokers an object store's S3 credentials through the host transport (catalog 15)", () => {
+    const store = (paths: string[]) => {
+      const section = withSecrets(paths, {});
+      return {
+        ...section,
+        manifest: { ...section.manifest, provides: ["object-store@1"] },
+      } as PluginExtensionSection;
+    };
+    const brokered = store(["accessKeyId", "secretAccessKey"]);
+    expect(unbrokeredSecretFields(brokered)).toEqual([]);
+    expect(decided(brokered)).toBe(true);
+    expect(admitted(brokered)).toBe(true);
+    // only the two fields the transport holds: any other secret still forces full access
+    const other = store(["accessKeyId", "secretAccessKey", "apiKey"]);
+    expect(unbrokeredSecretFields(other)).toEqual(["apiKey"]);
+    expect(decided(other)).toBe(false);
+    expect(admitted(other)).toBe(false);
   });
 
   it("refuses a revision whose manifest and config schema disagree on a secret, even a brokered one (#1880 L1)", () => {
