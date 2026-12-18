@@ -190,15 +190,26 @@ container shims also stay in `system.slice`, on the lanes' data path; a formal l
   Engine the caps come from `host.env`), sets `"cgroup-parent": "capybara-lanes.slice"` in the
   given daemon JSON (only that key; mode and owner kept), and adds the drop-in
   `/etc/systemd/system/UNIT.d/capybara-slice.conf` with `Slice=capybara-kernel.slice`, which also
-  records the previous `cgroup-parent`. It restarts the unit only when one of those changed (or
-  the unit still runs outside the kernel slice), and refuses before writing anything while the
-  Engine runs containers. It creates no dockerd, account, bridge, sysctl or mount, needs neither
-  the RHEL 8 family nor the state filesystem, and refuses the dedicated and the default Engine's
-  unit, config and socket. `rollback-load-engine` restores the recorded `cgroup-parent`, removes
-  the drop-in, restarts the unit under the same rule, and removes the slices unless the dedicated
-  Engine is installed (a slice that still holds something stops when it empties). The harness's
-  test containers (PostgreSQL, Valkey, HAProxy) go to `capybara-data.slice` through their own
-  dockerd's `cgroup-parent`; the harness itself starts with `systemd-run
+  records the previous `cgroup-parent`. Before its first change it keeps the daemon JSON and any
+  slice file already there (hand-written ones, or the dedicated Engine's) as they were, with mode
+  and owner, in `/var/lib/capybara-load-engine/UNIT/`. It restarts the unit only when one of those
+  changed (or the unit still runs outside the kernel slice), and refuses before writing anything
+  while the Engine runs containers. It creates no dockerd, account, bridge, sysctl or mount, and
+  needs neither the RHEL 8 family nor the state filesystem.
+
+  The three options must name one Engine, and never the default or the dedicated one: paths are
+  compared after `realpath -m` (so `/etc/docker//daemon.json` or `/run/./docker.sock` is refused
+  like the plain path), the unit's `ExecStart` must pass `--config-file` with the given config,
+  the socket must be in the config's `hosts` or an `-H` of `ExecStart`, and the Engine answering on
+  the socket must not have the default or the dedicated Engine's ID.
+
+  `rollback-load-engine` puts the kept daemon JSON back byte for byte (if the file changed since,
+  it restores only the `cgroup-parent` and leaves the copy for you), removes the drop-in, restarts
+  the unit under the same rule, puts kept slice files back and leaves those slices running, and
+  removes the others unless the dedicated Engine is installed (a slice that still holds something
+  stops when it empties; `capybara.slice` stays as the parent of a kept slice, without its weight).
+  The harness's test containers (PostgreSQL, Valkey, HAProxy) go to `capybara-data.slice` through
+  their own dockerd's `cgroup-parent`; the harness itself starts with `systemd-run
   --slice=capybara-kernel.slice`: the [reference host steps](../../packages/testing/src/isolation-load/README.md#on-a-deployment-host---reference-host).
 - **Kubernetes.** The kubelet sets each pod's CPU weight from its CPU request (requests share the
   node in proportion; `BestEffort` pods get the minimum). Give the kernel pods a sized CPU request
@@ -412,10 +423,16 @@ runner (`--any-os`) runs `precheck`, `inventory` and `compare`, then state, engi
 extension runtime built from the checkout, compose with the real guard and HAProxy against a
 PostgreSQL that requires passwords (and refuses one that trusts local logins), staged and
 activated, `preflight`, an Engine restart, and every rollback with `--purge`, checking that the
-default Engine's bridge and a running container survive. A separate Ubuntu job runs a stand-in
-load harness Engine (an instance of a template unit) through `load-engine`: the refusal while it
-runs a container, the slices, cgroup-parent and drop-in, a container landing in the lanes slice,
-a second run that changes and restarts nothing, that nothing of the production setup appeared,
-and `rollback-load-engine` restoring the config (also one that already named the lanes slice). The same sequence ran in a Rocky Linux 8
-container booting systemd 239 with Docker CE 26.1.3. Neither runs the 4.18 kernel; `precheck` and
-the sandbox probe check the kernel on the host itself.
+default Engine's bridge and a running container survive. That sequence also ran in a Rocky
+Linux 8 container booting systemd 239 with Docker CE 26.1.3. Neither runs the 4.18 kernel;
+`precheck` and the sandbox probe check the kernel on the host itself.
+
+For `load-engine`, the dry runs also refuse other spellings of the default and dedicated Engines'
+config and socket paths, and a separate Ubuntu job runs a stand-in load harness Engine (an
+instance of a template unit): refusals for a doubled slash, `/./`, a config the unit does not
+start with, a socket the config does not serve and a bind-mounted alias of the default Engine's
+socket; the refusal while it runs a container; the slices, cgroup-parent and drop-in, and a
+container landing in the lanes slice; a second run that changes and restarts nothing; that nothing
+of the production setup appeared; and `rollback-load-engine` restoring the daemon JSON's bytes and
+mode and a hand-written slice with its drop-in, also for a config that already named the lanes
+slice. The job's sequence was also run in that Rocky Linux 8 systemd 239 container.

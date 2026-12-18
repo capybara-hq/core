@@ -832,8 +832,9 @@ LOAD_ENGINE=(--engine-unit capybara-load-@engine.service --engine-config /etc/ca
 docker --host "$TEST" ps -aq | xargs -r docker --host "$TEST" rm -f
 docker --host "$ENGINE" ps -aq | xargs -r docker --host "$ENGINE" rm -f
 systemctl stop capybara-load-@docker.service capybara-load-@engine.service
-# The Engine's cgroup-parent and drop-in, and the slices unless the dedicated Engine uses them;
-# a slice that still holds something keeps running until it empties.
+# Puts back the Engine's JSON as it was and any slice file that was there before step 5, removes
+# the drop-in and the other slices (unless the dedicated Engine uses them); a slice that still
+# holds something keeps running until it empties.
 bash /root/capybara-load-setup.sh rollback-load-engine "${LOAD_ENGINE[@]}"
 rm -f /etc/systemd/system/capybara-load-@.service /root/capybara-load-setup.sh
 systemctl daemon-reload
