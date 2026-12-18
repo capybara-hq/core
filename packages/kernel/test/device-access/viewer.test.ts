@@ -38,7 +38,7 @@ import { createLogger } from "../../src/log.js";
 import { DeviceServices } from "../../src/sandbox/device-services.js";
 import { SandboxService } from "../../src/sandbox/sandbox.service.js";
 import type { SandboxUseContext } from "../../src/sandbox/use-context.js";
-import { viewerProtocol } from "../../src/ui/viewer-binding.js";
+import { currentViewer, viewerProtocol } from "../../src/ui/viewer-binding.js";
 import { echoServiceSpec } from "../fixtures/extensions/fake-device-access/index.js";
 import { legacyDbFor } from "../helpers/conversations.js";
 import { accountsFor, apiTokensFor } from "../helpers/identity.js";
@@ -194,7 +194,9 @@ function pairFor(ticket: string) {
 const mintTicketInOrg = async (...args: Parameters<DeviceAccessService["mintTicket"]>) => {
   const pair = await viewerSession(k.app, redis, args[0]);
   const ticket = await pair.run(() =>
-    withOrgScope(args[0].orgId, () => access.mintTicket(...args)),
+    withOrgScope(args[0].orgId, () =>
+      access.mintTicket(args[0], args[1], { ...args[2], viewer: currentViewer() ?? null }),
+    ),
   );
   pairs.set(ticket.id, pair);
   return ticket;

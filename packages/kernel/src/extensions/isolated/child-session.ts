@@ -734,6 +734,8 @@ export function createChildSession(
       signal,
       reports: [],
       toolCall: invocationToolCall(call.callback, call.args),
+      // an HTTP route invocation: its viewer methods cross, the host admits only a unary org embed
+      route: call.callback.startsWith("http:"),
       ...(call.dbLease !== undefined &&
         mode === "org" && {
           dbLease: {

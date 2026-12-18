@@ -13,6 +13,7 @@ import type { FastifyError, FastifyInstance, FastifyReply, FastifyRequest } from
 import type { Route } from "../ctx/create-ctx.js";
 import { ApiError, ERROR_CODES, errorBody } from "../errors.js";
 import { ExtensionDrainingError } from "../extensions/inflight.js";
+import { DEVICE_ACCESS_ROUTE_BUDGET_MS } from "../extensions/isolated/codecs/device-access.js";
 import { IsolatedRpcError } from "../extensions/isolated/rpc-frame.js";
 import { RouteSlots } from "../extensions/routes/rate-limits.js";
 import { forwardedRequestHeaders, pathEscapes, routeInput } from "../extensions/routes/request.js";
@@ -205,6 +206,8 @@ export async function registerPluginDispatch(
       route: Route;
       caller: RouteCaller;
       params: Record<string, string>;
+      /** When `onRequest` saw the request (`performance.now()`): a unary route's budget starts here. */
+      receivedAt: number;
       /** A WebSocket upgrade's validated input and slot, taken before the upgrade. */
       upgrade?: { input: RouteInput; held: Held | undefined };
     }
@@ -273,6 +276,7 @@ export async function registerPluginDispatch(
   };
 
   const authorize = async (req: FastifyRequest, reply: FastifyReply) => {
+    const receivedAt = performance.now();
     const path = req.url.split("?")[0] as string;
     // the router matches decoded paths (`/plugins/%70/x` is `/plugins/p/x`), so the gate and the
     // org-mount guard read them decoded too; a malformed escape matches nothing
@@ -326,7 +330,7 @@ export async function registerPluginDispatch(
       return reply.code(500).send(errorBody("internal", "Internal error"));
     }
     if (!upgrade) {
-      resolved.set(req, { route: match.route, caller, params: match.params });
+      resolved.set(req, { route: match.route, caller, params: match.params, receivedAt });
       return;
     }
     // a WebSocket upgrade: everything a client can be refused for is answered over HTTP, before
@@ -358,6 +362,7 @@ export async function registerPluginDispatch(
       route: match.route,
       caller,
       params: match.params,
+      receivedAt,
       upgrade: { input, held },
     });
   };
@@ -367,7 +372,7 @@ export async function registerPluginDispatch(
     const entry = resolved.get(req);
     // onRequest answered every request it did not resolve; this is only a guard
     if (!entry) return reply.code(500).send(errorBody("internal", "Internal error"));
-    const { route, caller, params } = entry;
+    const { route, caller, params, receivedAt } = entry;
     // the route stopped being served while the body was read (onRequest matched it before)
     if (!servesNow(route)) {
       return unavailable(reply, route.plugin, `Route ${req.method} ${path} is not available now`);
@@ -433,7 +438,12 @@ export async function registerPluginDispatch(
     }
     let res: Response;
     try {
-      res = await withViewerCaller(caller, async () => routeHandler(webReq, caller, input));
+      // a unary route's device access budget counts from receipt, the body read included
+      const unary =
+        route.declaration.response !== "stream" && route.declaration.response !== "websocket";
+      res = await withViewerCaller(caller, async () => routeHandler(webReq, caller, input), {
+        ...(unary && { deadline: receivedAt + DEVICE_ACCESS_ROUTE_BUDGET_MS }),
+      });
     } catch (err) {
       if (
         err instanceof ExtensionDrainingError ||

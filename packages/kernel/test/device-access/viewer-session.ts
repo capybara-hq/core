@@ -20,10 +20,11 @@ export async function viewerSession(
   return {
     ...pair,
     sessionId,
-    run<T>(work: () => Promise<T>) {
+    /** Runs `work` as the handler of a route request by this viewer (`deadline`: a unary one). */
+    run<T>(work: () => Promise<T>, opts: { deadline?: number } = {}) {
       const caller = {};
       bindViewerCaller(caller, { ...origin, binding: pair.binding });
-      return withViewerCaller(caller, work);
+      return withViewerCaller(caller, work, opts);
     },
   };
 }

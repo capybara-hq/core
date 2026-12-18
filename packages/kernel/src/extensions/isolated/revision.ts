@@ -81,6 +81,7 @@ import type { LocalGateway } from "../../sandbox/provider-transports/local.js";
 import { toolCallDeadlines } from "../../tools/call-deadline.js";
 import { callScopeOf } from "../../tools/call-scope.js";
 import { canonicalJson } from "../../tools/canonical-json.js";
+import { currentRouteDeadline, currentViewer } from "../../ui/viewer-binding.js";
 import { untilAborted } from "../../until-aborted.js";
 import { admitsModelFixture, modelFixtureFor } from "../isolation-test-seam.js";
 import { closeByKernel, ROUTE_SOCKET_CLOSE } from "../routes/socket.js";
@@ -114,6 +115,7 @@ import {
   counterReadRequest,
   counterRequest,
 } from "./codecs/counter.js";
+import { DEVICE_ACCESS_ROUTE_BUDGET_MS } from "./codecs/device-access.js";
 import {
   type DeviceHostMethod,
   deviceCallArgs,
@@ -533,6 +535,24 @@ async function settleGateway(pending: Promise<void>) {
  *
  * The registry decides the default policy using the revision's reviewed grant.
  */
+/**
+ * The host-only device access scope of a route invocation (5.1e PR 3b): for a unary route the
+ * guard's own caller object, the viewer read now (the handler still runs in the request's
+ * context) and the route budget from the request's receipt; a stream or socket route gets none.
+ */
+export function routeScopeOf(
+  caller: RouteCaller,
+  response: "unary" | "stream" | "websocket" | string,
+): Invocation["route"] {
+  if (response !== "unary") return undefined;
+  return Object.freeze({
+    caller,
+    viewer: currentViewer() ?? null,
+    // from the request's receipt (the dispatcher's), not from after its body was read (#2275 F3)
+    deadline: currentRouteDeadline() ?? performance.now() + DEVICE_ACCESS_ROUTE_BUDGET_MS,
+  });
+}
+
 export function registeredCallbacks(
   value: unknown,
   tools: readonly string[],
@@ -1464,7 +1484,7 @@ async function bind(
        */
       failed?: (error: unknown, codec: CodecInvocation<unknown, unknown>) => unknown;
       /** An HTTP route invocation's exchange, and a lease for a stream or socket (3.2b). */
-      exchange?: Pick<Invocation, "http" | "lease" | "work" | "channel" | "channelProbe">;
+      exchange?: Pick<Invocation, "http" | "lease" | "work" | "channel" | "channelProbe" | "route">;
       /** A connector session call: on its lease, or on a new one (plan task 3.2d). */
       pin?: ConnectorPin;
       connectorCall?: IsolatedConnectorCallScope;
@@ -2020,6 +2040,7 @@ async function bind(
         frame: HttpRequestFrame,
         http: HttpExchange,
         signal: AbortSignal,
+        route?: Invocation["route"],
       ) => {
         const orgId = "orgId" in caller ? caller.orgId : undefined;
         // the caller without its config: the child gets the effective config only through the
@@ -2033,7 +2054,7 @@ async function bind(
             ...("config" in caller && { config: caller.config }),
             signal,
           },
-          { exchange: { http, ...(response !== "unary" && leaseFor()) } },
+          { exchange: { http, ...(response !== "unary" && leaseFor()), ...(route && { route }) } },
         );
       };
       const encode = async (req: Request, input: RouteInput, mode: HttpRequestFrame["mode"]) => {
@@ -2074,7 +2095,11 @@ async function bind(
       const handler: RouteHandler = async (req, caller, input) => {
         const { frame, pulled } = await encode(req, input, response);
         const http = new HttpExchange(pulled);
-        const reply = invoke(caller, frame, http, req.signal);
+        // A unary route carries its scope for device access (5.1e PR 3b): the guard's own caller
+        // object, the viewer read now, while the handler still runs in the request's context, and
+        // the route budget. A stream or socket route carries none: its viewer methods refuse.
+        const route = routeScopeOf(caller, response);
+        const reply = invoke(caller, frame, http, req.signal, route);
         reply.then(
           () => http.finish(),
           (error: unknown) => http.finish(error),

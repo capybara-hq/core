@@ -11,7 +11,13 @@ export const proofDigest = (proof: string) => createHash("sha256").update(proof)
 
 type ViewerScope = DeviceAccessScope & { extension: string; contribution: string };
 type Invocation = ViewerScope & { binding: string };
-const invocation = new AsyncLocalStorage<{ value?: Invocation }>();
+/**
+ * The verified viewer of one route request, read once while its handler runs (5.1e PR 3b). It is
+ * carried explicitly (`DeviceAccessCaller.viewer`) and checked again at use: its record in Redis,
+ * its expiry and its session.
+ */
+export type ViewerSnapshot = Readonly<Invocation>;
+const invocation = new AsyncLocalStorage<{ value?: Invocation; deadline?: number }>();
 const verified = new WeakMap<object, Invocation>();
 
 /** Only the route authenticator associates a verified caller with an invocation. */
@@ -19,16 +25,37 @@ export function bindViewerCaller(caller: object, value: Invocation): void {
   verified.set(caller, value);
 }
 
-export async function withViewerCaller<T>(caller: object, run: () => Promise<T>): Promise<T> {
+/**
+ * Runs a route handler with its verified viewer, if any, and a unary route's device access
+ * `deadline` ({@link currentRouteDeadline}; a stream or socket route has none).
+ */
+export async function withViewerCaller<T>(
+  caller: object,
+  run: () => Promise<T>,
+  opts: { deadline?: number } = {},
+): Promise<T> {
   const value = verified.get(caller);
   verified.delete(caller);
-  const slot: { value?: Invocation } = value ? { value } : {};
+  const slot: { value?: Invocation; deadline?: number } = value ? { value } : {};
+  if (opts.deadline !== undefined) slot.deadline = opts.deadline;
   try {
     return await invocation.run(slot, run);
   } finally {
     // Detached callbacks must not retain the authority of a completed request.
     delete slot.value;
+    delete slot.deadline;
   }
+}
+
+/** The device access deadline (`performance.now()` clock) of the unary route running now. */
+export function currentRouteDeadline(): number | undefined {
+  return invocation.getStore()?.deadline;
+}
+
+/** The viewer of the route request running now, if its authenticator verified one. */
+export function currentViewer(): ViewerSnapshot | undefined {
+  const value = invocation.getStore()?.value;
+  return value && Object.freeze({ ...value });
 }
 
 export async function issueViewerBinding(
@@ -49,8 +76,13 @@ export async function issueViewerBinding(
   return { binding, viewerProof };
 }
 
-export async function viewerBinding(redis: Redis, scope: DeviceAccessScope, extension: string) {
-  const ctx = invocation.getStore()?.value;
+export async function viewerBinding(
+  redis: Redis,
+  scope: DeviceAccessScope,
+  extension: string,
+  viewer: ViewerSnapshot | null | undefined,
+) {
+  const ctx = viewer;
   if (
     !ctx ||
     ctx.extension !== extension ||

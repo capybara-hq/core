@@ -3,8 +3,10 @@ import { DEVICE_SERVICE_MAX_MESSAGE, DeviceAccessError } from "@capybara-hq/plug
 import type { InvokeBroker } from "./child-streams.js";
 import {
   DEVICE_TRANSFER_CHUNK,
+  type DeviceRouteMethod,
   deviceAccessInventory,
   deviceAccessReplyValue,
+  deviceRouteReplyValue,
   parseAnswerRef,
 } from "./codecs/device-access.js";
 import { IsolatedRpcError, RpcByteChunk } from "./rpc.js";
@@ -22,6 +24,8 @@ export interface DeviceAccessInvocation {
   toolCall?: (CallIdentity & { watch?: true }) | undefined;
   /** `reportBlockedHosts` frames still in flight; the invocation settles them before it answers. */
   reports: Promise<unknown>[];
+  /** An HTTP route invocation (5.1e PR 3b): the viewer methods cross for the host to admit. */
+  route?: boolean;
 }
 
 /** The identity fields of a tool call the extension passed, or nothing when they are not strings. */
@@ -125,6 +129,40 @@ export function childDeviceAccess(
   };
 
   methods.request = (async (call, req) => {
+    // A route's panel request (5.1e PR 3b'): the extension passes the viewer's scope; only its
+    // org, account and conversation cross, the host runs it ifRunning with the route's viewer,
+    // the body at most one chunk.
+    if (inRoute()) {
+      const body = req?.body;
+      if (!(body instanceof Uint8Array)) throw invalid("The request body must be a Uint8Array");
+      if (body.byteLength > DEVICE_TRANSFER_CHUNK)
+        throw invalid(`A panel request body exceeds ${DEVICE_TRANSFER_CHUNK} bytes`);
+      const reply = await broker<unknown>(
+        "deviceAccess",
+        "route.request",
+        [
+          {
+            scope: {
+              orgId: (call as { orgId?: unknown } | null)?.orgId,
+              accountId: (call as { accountId?: unknown } | null)?.accountId,
+              conversationId: (call as { conversationId?: unknown } | null)?.conversationId,
+            },
+            service: req.service,
+            timeoutMs: req.timeoutMs,
+          },
+        ],
+        undefined,
+        body.byteLength === 0 ? undefined : body,
+      );
+      if (reply instanceof RpcByteChunk) {
+        const { ok } = (reply.metadata ?? {}) as { ok?: unknown };
+        if (ok !== true || Object.keys(reply.metadata as object).length !== 1)
+          throw new IsolatedRpcError("invalid");
+        return Uint8Array.from(reply.bytes);
+      }
+      const value = deviceRouteReplyValue("request", reply);
+      return value === undefined ? new Uint8Array(0) : readAnswer(value);
+    }
     const identity = passed(call, { watch: true });
     const body = req?.body;
     if (!(body instanceof Uint8Array)) throw invalid("The request body must be a Uint8Array");
@@ -213,9 +251,81 @@ export function childDeviceAccess(
     await ask("requestSiteAccess", { call: passed(call), ask: siteAsk });
   }) satisfies DeviceAccessCtx["requestSiteAccess"];
 
+  /** A route invocation's viewer method: the scope the extension passed, which the host checks. */
+  const routeAsk = async (
+    method: DeviceRouteMethod,
+    scope: unknown,
+    fields: Record<string, unknown>,
+    bytes?: Uint8Array,
+  ) => {
+    if (current()?.route !== true || scope === null || typeof scope !== "object") throw refusal();
+    const { orgId, accountId, conversationId } = scope as Record<string, unknown>;
+    const frame = { scope: { orgId, accountId, conversationId }, ...fields };
+    return deviceRouteReplyValue(
+      method,
+      await broker("deviceAccess", `route.${method}`, [frame], undefined, bytes),
+    );
+  };
+  /** Outside a tool invocation, a route's viewer method; in one, the tool method. */
+  const inRoute = () => {
+    const state = current();
+    return state?.route === true && state.toolCall === undefined;
+  };
+
+  methods.streamTicket = (async (scope) =>
+    (await routeAsk("streamTicket", scope, { service: scope?.service })) as Awaited<
+      ReturnType<DeviceAccessCtx["streamTicket"]>
+    >) satisfies DeviceAccessCtx["streamTicket"];
+
+  methods.addNetworkHosts = (async (scope) => {
+    if (current()?.route !== true) throw refusal();
+    // pure input validation, before any frame, with the backend's own TypeError
+    const hosts = scope?.hosts;
+    const wildcard = Array.isArray(hosts)
+      ? hosts.find((h) => typeof h !== "string" || h.includes("*"))
+      : undefined;
+    if (wildcard !== undefined)
+      throw new TypeError(
+        `${String(wildcard)} is not an exact host name: ctx.deviceAccess.addNetworkHosts takes exact host names only (no "*." wildcard).`,
+      );
+    await routeAsk("addNetworkHosts", scope, { hosts });
+  }) satisfies DeviceAccessCtx["addNetworkHosts"];
+
+  methods.answerHandoff = (async (scope) => {
+    await routeAsk("answerHandoff", scope, {
+      callId: scope?.callId,
+      handoffConversationId: scope?.handoffConversationId,
+      done: scope?.done,
+    });
+  }) satisfies DeviceAccessCtx["answerHandoff"];
+
+  methods.grantLoopbackPort = (async (scope) =>
+    (await routeAsk("grantLoopbackPort", scope, {
+      service: scope?.service,
+      port: scope?.port,
+    })) as Awaited<
+      ReturnType<DeviceAccessCtx["grantLoopbackPort"]>
+    >) satisfies DeviceAccessCtx["grantLoopbackPort"];
+
+  methods.revokeLoopbackPort = (async (scope) => {
+    await routeAsk("revokeLoopbackPort", scope, { service: scope?.service, port: scope?.port });
+  }) satisfies DeviceAccessCtx["revokeLoopbackPort"];
+
+  methods.revokeSiteGrant = (async (scope) => {
+    await routeAsk("revokeSiteGrant", scope, {
+      service: scope?.service,
+      origin: scope?.origin,
+      action: scope?.action,
+    });
+  }) satisfies DeviceAccessCtx["revokeSiteGrant"];
+
   methods.siteGrants = (async (scope) => {
+    if (inRoute())
+      return (await routeAsk("siteGrants", scope, { service: scope?.service })) as Awaited<
+        ReturnType<DeviceAccessCtx["siteGrants"]>
+      >;
     const live = current()?.toolCall;
-    // A route `siteGrants` arrives with plan PR 3; here only a tool invocation's own conversation.
+    // a tool invocation's own conversation
     if (!live || live.watch === true || scope === null || typeof scope !== "object")
       throw refusal();
     const call = { callId: live.callId, conversationId: scope.conversationId };
@@ -225,9 +335,12 @@ export function childDeviceAccess(
   }) satisfies DeviceAccessCtx["siteGrants"];
 
   methods.loopbackPorts = (async (scope) => {
+    if (inRoute())
+      return (await routeAsk("loopbackPorts", scope, { service: scope?.service })) as Awaited<
+        ReturnType<DeviceAccessCtx["loopbackPorts"]>
+      >;
     const live = current()?.toolCall;
-    // A route `loopbackPorts` arrives with plan PR 3b; here only a tool invocation's own
-    // conversation, as `siteGrants`.
+    // a tool invocation's own conversation, as `siteGrants`
     if (!live || live.watch === true || scope === null || typeof scope !== "object")
       throw refusal();
     const call = { callId: live.callId, conversationId: scope.conversationId };
