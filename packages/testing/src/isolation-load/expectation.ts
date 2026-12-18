@@ -64,11 +64,13 @@ const WARM: InventoryRow = {
   // lane's PostgreSQL socket: connect 2, one leg per query 2
   ipc: 10,
   unix: 0,
-  // kernel-side: the scope prelude 1 and the capacity policy read 1
-  // (extension_capacity_overrides); the extension's borrows make as many round trips as the
-  // control's statements, so they add none (PostgreSQL statement log, log_statement=all with
-  // marker statements, 10 samples, load2 2026-12-19; coordinator ruling)
-  pgSelect: 2,
+  // round trips (coordinator ruling 2026-12-19), measured by the traced call on load2 at
+  // 1d83605ce (2026-12-19, umask 077): the kernel's capacity policy read 1
+  // (extension_capacity_overrides; its scope prelude shares the statement's Sync, so it is no
+  // round trip of its own), plus the extension's borrows 4 (2 borrows, each a pipelined
+  // DISCARD ALL and scope, then the query; #2270 would remove the first) minus the control's
+  // statements 2: 1 + 4 - 2
+  pgSelect: 3,
   pgIndexedRow: 0,
   path: {
     preflight: 1,
@@ -100,15 +102,14 @@ export const INVENTORY: Readonly<Record<ExpectationKind, InventoryRow>> = {
   // (load2 2026-12-19; coordinator ruling)
   cold: {
     ...WARM,
-    // the grant read 1 (extension_revision_grants), the scope prelude 2 and the capacity policy
-    // read 1; no indexed row reads and no config resolution (PostgreSQL statement log, 10
-    // samples, load2 2026-12-19; coordinator ruling). The one sample with prelude 1 is the log's
-    // window, not the path: the fence starts the grant read just before the call, and in that
-    // sample the call's begin marker was logged between the read's pipelined prelude and the
-    // read itself, which PostgreSQL logs 3-4 ms later after planning it. Every call sent the
-    // same messages. The kernel's scoped dialect pipelines each prelude with its statement
-    // (one Sync), so the prelude is no round trip of its own: the traced count is the final
-    // round's to confirm (coordinator ruling pending, 2026-12-19).
+    // round trips, measured the same way over 10 fenced cold calls, all equal: the grant read 1
+    // (extension_revision_grants) and the capacity policy read 1, each with its scope prelude in
+    // the same Sync, plus the borrows 4 minus the control's 2, as warm: 2 + 4 - 2. No indexed
+    // row reads and no config resolution (PostgreSQL statement log, load2 2026-12-19). The one
+    // statement-log sample of 10 with one prelude fewer was the log's window, not the path:
+    // the fence starts the grant read just before the call, and there the call's begin marker
+    // was logged between the read's pipelined prelude and the read itself, which PostgreSQL
+    // logs 3-4 ms later after planning it.
     pgSelect: 4,
     path: { ...WARM.path, "grant-check": 1 },
   },

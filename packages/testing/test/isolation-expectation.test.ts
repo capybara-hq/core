@@ -57,7 +57,7 @@ import { inSlice, KERNEL_SLICE, LANES_SLICE } from "../src/isolation-load/slices
  * provisional; first delta ipc 3, frame coding ×6, net handler ×2; every pin set from the load2
  * calibration (measured ratio × 1.2, 2,000 samples, CPU probe p50 37.61 ms).
  */
-const RULES_SHA256 = "7b9d8941d57b6a8aa7c114f0490e4a9d1e6bca92de855ab1718499ad6e836cf3";
+const RULES_SHA256 = "7bd76bcfa22c52884a1f01779948cb3d61d643dfb15112aa9fe9cbf099e85c13";
 
 const constant = (count: number, ms: number) => Array.from({ length: count }, () => ms);
 const ramp = (count: number, from: number, to: number) =>
@@ -88,8 +88,9 @@ describe("hardware-derived expectation rules", () => {
 
   it("states the spec's inventory", () => {
     // the warm row as recorded on load2 on 2026-12-19 (coordinator ruling)
-    // PostgreSQL in round trips: the kernel's scope prelude and capacity policy read (load2)
-    expect(INVENTORY.warm).toMatchObject({ ipc: 10, unix: 0, pgSelect: 2, pgIndexedRow: 0 });
+    // PostgreSQL in round trips, measured on load2 at 1d83605ce: the kernel's capacity policy
+    // read 1 plus the borrows 4 minus the control's statements 2 (coordinator ruling)
+    expect(INVENTORY.warm).toMatchObject({ ipc: 10, unix: 0, pgSelect: 3, pgIndexedRow: 0 });
     expect(INVENTORY.warm.path).toEqual({
       preflight: 1,
       admission: 1,
@@ -513,8 +514,10 @@ describe("the recorded path frames", () => {
       "broker.net.read",
       "broker.kv.set",
     ]);
-    // invoke 1, the callbacks, the lane's PostgreSQL connect 2 and one leg per query 2
-    expect(1 + callbacks.length + 2 + INVENTORY.warm.pgSelect).toBe(INVENTORY.warm.ipc);
+    // invoke 1, the callbacks, the lane's PostgreSQL connect 2 and one leg per borrow 2
+    expect(1 + callbacks.length + 2 + (INVENTORY.warm.path["multiplexer-borrow"] ?? 0)).toBe(
+      INVENTORY.warm.ipc,
+    );
     const limit = 16 * 1024 * 1024;
     // a byte chunk compares by its metadata and its bytes (the decoder hands back a Buffer)
     const plain = (frame: RpcFrame) =>
