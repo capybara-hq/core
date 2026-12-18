@@ -1,5 +1,12 @@
 # @capybara-hq/web
 
+## 0.1.0-rc.224
+
+### Patch Changes
+
+- 93dcf51: Clarify the predecessor machine label and reconciliation guidance on the device link page, and move
+  shared device identity labels into their own message namespace.
+
 ## 0.1.0-rc.223
 
 No changes in this release.
