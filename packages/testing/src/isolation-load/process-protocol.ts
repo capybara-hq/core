@@ -3,6 +3,7 @@ import type {
   IsolatedChildPauseDiagnostic,
   IsolatedPgAcquireDiagnostic,
   IsolatedPgBorrowDiagnostic,
+  IsolatedPgConnectDiagnostic,
   IsolatedPreflightDiagnostic,
   IsolatedRedisDiagnostic,
   IsolatedServingDiagnostic,
@@ -43,6 +44,8 @@ export interface KernelTrace {
   preflight?: Omit<IsolatedPreflightDiagnostic, "callId">;
   /** The call's PostgreSQL borrows (#1519 instrumentation). */
   pgBorrows?: Omit<IsolatedPgBorrowDiagnostic, "callId">[];
+  /** The call's PostgreSQL connection handshakes (#1519 instrumentation). */
+  pgConnects?: Omit<IsolatedPgConnectDiagnostic, "callId">[];
   /** The Redis commands of the call's callbacks (#1519 instrumentation). */
   redis?: Omit<IsolatedRedisDiagnostic, "callId">[];
   /** The child's longest event-loop stall and GC pause while the call ran (#1519). */

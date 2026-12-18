@@ -378,6 +378,40 @@ describe("isolation load kernel trace (plan 2.2h step 0)", () => {
     expect(kernelTiming({ callbacks: [] })).not.toHaveProperty("io");
   });
 
+  it("splits a call's PostgreSQL connection handshakes into their stages (#1519)", () => {
+    const kernel = kernelTiming({
+      callbacks: [],
+      pgConnects: [
+        {
+          lane: "l",
+          acceptedAt: 100,
+          startupAt: 101,
+          issuedAt: 104,
+          authAt: 106,
+          readyAt: 106.5,
+          outcome: "ready",
+        },
+        // Refused at its token: no lease issued, the rest of its time is the token check.
+        {
+          lane: "l",
+          acceptedAt: 200,
+          startupAt: 202,
+          issuedAt: null,
+          authAt: null,
+          readyAt: null,
+          outcome: "refused",
+        },
+      ],
+    });
+    expect(kernel.io).toMatchObject({
+      pgConnects: 2,
+      pgStartupMs: 3,
+      pgLeaseMs: 3,
+      pgAuthMs: 2,
+      pgReadyMs: 0.5,
+    });
+  });
+
   it("aggregates RPC frame stages by phase, kind and method class (#1519)", () => {
     const frames = new RpcFrameAggregator();
     const base = { lane: "l", id: 1, bytes: 10, receivedAt: 0, decodedAt: 1 };

@@ -14,6 +14,7 @@ import {
   ISOLATED_CHILD_PAUSE_DIAGNOSTICS,
   ISOLATED_PG_ACQUIRE_DIAGNOSTICS,
   ISOLATED_PG_BORROW_DIAGNOSTICS,
+  ISOLATED_PG_CONNECT_DIAGNOSTICS,
   ISOLATED_PREFLIGHT_DIAGNOSTICS,
   ISOLATED_PRESSURE_DIAGNOSTICS,
   ISOLATED_REDIS_DIAGNOSTICS,
@@ -23,6 +24,7 @@ import {
   type IsolatedChildPauseDiagnostic,
   type IsolatedPgAcquireDiagnostic,
   type IsolatedPgBorrowDiagnostic,
+  type IsolatedPgConnectDiagnostic,
   type IsolatedPreflightDiagnostic,
   type IsolatedRedisDiagnostic,
   type IsolatedRpcFrameDiagnostic,
@@ -158,6 +160,7 @@ export async function startReplica(config: Extract<WorkerStart, { role: "replica
   // #1519: each traced call's PostgreSQL borrows and Redis commands, and every lane's RPC frame
   // stages by phase (borrows and frames carry what lanes.ts hands the multiplexer and the pipe).
   const borrowChannel = channel(ISOLATED_PG_BORROW_DIAGNOSTICS);
+  const connectChannel = channel(ISOLATED_PG_CONNECT_DIAGNOSTICS);
   const redisChannel = channel(ISOLATED_REDIS_DIAGNOSTICS);
   const frameChannel = channel(ISOLATED_RPC_FRAME_DIAGNOSTICS);
   const pauseChannel = channel(ISOLATED_CHILD_PAUSE_DIAGNOSTICS);
@@ -169,6 +172,14 @@ export async function startReplica(config: Extract<WorkerStart, { role: "replica
     if (!trace) return;
     trace.pgBorrows ??= [];
     trace.pgBorrows.push(borrow);
+  };
+  // #1519: each traced call's PostgreSQL connection handshakes (lease, accept, auth, ready)
+  const observeConnect = (event: unknown) => {
+    const { callId, ...connect } = event as IsolatedPgConnectDiagnostic;
+    const trace = callId === null ? undefined : traces.get(callId);
+    if (!trace) return;
+    trace.pgConnects ??= [];
+    trace.pgConnects.push(connect);
   };
   const observeRedis = (event: unknown) => {
     const { callId, ...command } = event as IsolatedRedisDiagnostic;
@@ -200,6 +211,7 @@ export async function startReplica(config: Extract<WorkerStart, { role: "replica
     callbackChannel.subscribe(observeCallback);
     preflightChannel.subscribe(observePreflight);
     borrowChannel.subscribe(observeBorrow);
+    connectChannel.subscribe(observeConnect);
     redisChannel.subscribe(observeRedis);
     pauseChannel.subscribe(observePause);
     frameChannel.subscribe(observeFrame);
@@ -219,6 +231,7 @@ export async function startReplica(config: Extract<WorkerStart, { role: "replica
       if (tracing) {
         callbackChannel.unsubscribe(observeCallback);
         preflightChannel.unsubscribe(observePreflight);
+        connectChannel.unsubscribe(observeConnect);
         borrowChannel.unsubscribe(observeBorrow);
         redisChannel.unsubscribe(observeRedis);
         pauseChannel.unsubscribe(observePause);
