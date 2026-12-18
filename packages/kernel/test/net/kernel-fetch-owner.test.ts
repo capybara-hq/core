@@ -18,6 +18,10 @@ beforeAll(async () => {
     requests++;
     handler(req, res);
   });
+  // The socket counts assert reuse, so idle time must never retire a socket. At Node's default of
+  // 5 s the server advertises `Keep-Alive: timeout=5`, and undici drops an idle socket after about
+  // 3 s: a test worker starved that long between two requests opened a second socket.
+  server.keepAliveTimeout = 120_000;
   server.on("connection", () => sockets++);
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
   port = (server.address() as AddressInfo).port;
