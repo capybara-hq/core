@@ -114,3 +114,4 @@ other three device-access families to an isolated surface must fix the prefix sl
 - Multi-replica: no process-memory state beyond one invocation. Shared grants stay in PG and Redis.
 - Tests: unit tests are listed, and the container evidence lives in the `container` project. No
   fixed sleeps.
+- A format replaced before 0.1.0 gets no reader, job, CLI or upgrade note.
