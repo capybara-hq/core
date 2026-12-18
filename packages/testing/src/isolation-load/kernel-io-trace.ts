@@ -1,4 +1,6 @@
 import type {
+  IsolatedCallbackDiagnostic,
+  IsolatedNetFetchDiagnostic,
   IsolatedPgBorrowDiagnostic,
   IsolatedPgConnectDiagnostic,
   IsolatedRedisDiagnostic,
@@ -92,6 +94,116 @@ export function kernelIoTiming(
       pgReadyMs,
     }),
   };
+}
+
+/**
+ * One call's upstream fetches through `ctx.net.fetch` (#1519), summed over its fetches. The stages
+ * follow one another: callback admission, the wait for the broker handler, policy, the egress
+ * check, the dispatch (with the connect of a new socket), the response headers and the reply.
+ * A stage whose marks a fetch never reached (a refusal, a failure) adds nothing.
+ */
+export interface KernelNetTiming {
+  fetches: number;
+  /** Fetches that ended in a refusal or failure. */
+  failed: number;
+  /** The `net.fetch` frame's arrival in the kernel to callback admission. */
+  fetchAdmissionMs: number;
+  /**
+   * Admission to the broker's `net.fetch` handler entered (model confirmation, org scope, the
+   * broker's checks); absent when the callbacks and fetches do not pair one to one.
+   */
+  fetchWaitMs?: number;
+  /** The broker's egress policy and `ctx.net`'s destination authorization. */
+  policyMs: number;
+  /** The egress check: URL and scheme rules, proxy decision and address resolution. */
+  lookupMs: number;
+  /** Real DNS resolutions (none for an IP literal, a proxied or a test-mapped host). */
+  lookups: number;
+  /** Egress check done to undici writing the request on a socket, including `connectMs`. */
+  dispatchMs: number;
+  /** Sockets opened for the call's fetches, and their TCP and TLS time. */
+  connects: number;
+  connectMs: number;
+  /** Requests written on a socket the fetch did not open. */
+  reused: number;
+  /** Request written to the response headers: the upstream, its server time included. */
+  headersMs: number;
+  /** Response headers to the `net.fetch` callback settled (the response handed to the RPC). */
+  replyMs?: number;
+  /** `net.read` callbacks: the body delivered to the child, one chunk (or its end) each. */
+  bodyReads: number;
+  /** Their frame arrival to callback admission, summed. */
+  bodyReadAdmissionMs: number;
+  /** Their admission to settlement (the upstream body read included), summed. */
+  bodyReadMs: number;
+}
+
+const FETCH_METHOD = "broker.net.fetch";
+const READ_METHOD = "broker.net.read";
+
+const span = (from: number | null, to: number | null) =>
+  from === null || to === null ? 0 : Math.max(0, to - from);
+
+export function kernelNetTiming(
+  fetches: readonly Omit<IsolatedNetFetchDiagnostic, "callId">[] = [],
+  callbacks: readonly Omit<IsolatedCallbackDiagnostic, "callId">[] = [],
+): KernelNetTiming | undefined {
+  const fetchCallbacks = callbacks.filter((callback) => callback.method === FETCH_METHOD);
+  const reads = callbacks.filter((callback) => callback.method === READ_METHOD);
+  if (fetches.length === 0 && fetchCallbacks.length === 0 && reads.length === 0) return undefined;
+  const timing: KernelNetTiming = {
+    fetches: fetches.length,
+    failed: fetches.filter((fetch) => !fetch.ok).length,
+    fetchAdmissionMs: 0,
+    policyMs: 0,
+    lookupMs: 0,
+    lookups: 0,
+    dispatchMs: 0,
+    connects: 0,
+    connectMs: 0,
+    reused: 0,
+    headersMs: 0,
+    bodyReads: reads.length,
+    bodyReadAdmissionMs: 0,
+    bodyReadMs: 0,
+  };
+  for (const callback of fetchCallbacks)
+    timing.fetchAdmissionMs += span(
+      callback.arrivedAt,
+      callback.dispatchedAt ?? callback.settledAt,
+    );
+  for (const read of reads) {
+    const admitted = read.dispatchedAt ?? read.settledAt;
+    timing.bodyReadAdmissionMs += span(read.arrivedAt, admitted);
+    timing.bodyReadMs += span(admitted, read.settledAt);
+  }
+  for (const fetch of fetches) {
+    timing.policyMs += span(fetch.startedAt, fetch.checkStartedAt);
+    timing.lookupMs += span(fetch.checkStartedAt, fetch.checkedAt);
+    timing.lookups += fetch.lookups;
+    timing.dispatchMs += span(fetch.checkedAt, fetch.requestStartedAt);
+    timing.connects += fetch.connects;
+    timing.connectMs += fetch.connectMs;
+    timing.reused += fetch.reused;
+    timing.headersMs += span(fetch.requestStartedAt, fetch.headersAt);
+  }
+  // Each admitted net.fetch callback runs one broker fetch: pair them in order when they match.
+  const admitted = fetchCallbacks
+    .filter((callback) => callback.dispatchedAt !== null)
+    .sort((a, b) => (a.dispatchedAt as number) - (b.dispatchedAt as number));
+  if (admitted.length === fetches.length && fetches.length > 0) {
+    const ordered = [...fetches].sort((a, b) => a.startedAt - b.startedAt);
+    let fetchWaitMs = 0;
+    let replyMs = 0;
+    ordered.forEach((fetch, index) => {
+      const callback = admitted[index] as (typeof admitted)[number];
+      fetchWaitMs += span(callback.dispatchedAt, fetch.startedAt);
+      replyMs += span(fetch.headersAt, callback.settledAt);
+    });
+    timing.fetchWaitMs = fetchWaitMs;
+    timing.replyMs = replyMs;
+  }
+  return timing;
 }
 
 export interface RpcFrameRow {

@@ -87,6 +87,25 @@ With diagnostics on, traced calls also ask their child for its event-loop stall 
 a child from an older image refuses the invoke frame's `diagnostics` field, so every traced call
 fails instead of only losing its pauses.
 
+Traced calls also split the `ctx.net.fetch` path (`kernelTiming.net`, #1519), summed over the
+call's fetches:
+- `fetchAdmissionMs` is the `net.fetch` frame's wait for callback admission;
+- `fetchWaitMs` is the time from admission until the broker handler starts;
+- `policyMs` covers the broker's egress policy and the destination authorization in `ctx.net`;
+- `lookupMs` is the egress check: URL rules, proxy decision and address resolution, with
+  `lookups` real DNS resolutions;
+- `dispatchMs` is the client checkout until undici writes the request on a socket;
+- `connects` and `reused` count new and reused upstream sockets, and `connectMs` is the TCP and
+  TLS time of the new ones, included in `dispatchMs`;
+- `headersMs` runs from the request written to the response headers, including the upstream's
+  own time;
+- `replyMs` runs from the headers to the callback settled;
+- `bodyReads`, `bodyReadAdmissionMs` and `bodyReadMs` are the `net.read` callbacks that deliver
+  the body to the child, one chunk each.
+
+A socket counts on the fetch in whose async context undici opened it. Proxied connections
+are not timed.
+
 The driver stamps send and receive, the replica stamps acceptance and completion, and the
 fixture stamps its own operation spans. Fake MCP service time begins at its HTTP callback
 and ends when the response finishes. Only the per-call ID and request metadata enter its

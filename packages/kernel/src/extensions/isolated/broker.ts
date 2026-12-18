@@ -42,7 +42,12 @@ import { consumeIdentityExchange } from "./codecs/identity-source.js";
 import type { CodecScope, CodecSinkBudget } from "./codecs/index.js";
 import { type ConfigCredentialBroker, inheritedOrgModel } from "./credential-broker.js";
 import { deviceCallback, dispatchDeviceStep } from "./device-provider-broker.js";
-import { isolationRedisDiagnostics, redisCallContext } from "./diagnostics.js";
+import {
+  isolationNetFetchDiagnostics,
+  isolationRedisDiagnostics,
+  redisCallContext,
+  tracedNetFetch,
+} from "./diagnostics.js";
 import type { BrokerCall, Invocation } from "./lanes.js";
 import type { CallLabels, IsolationObserver, StreamKind } from "./metrics.js";
 import { ModelUpload } from "./model-upload.js";
@@ -1471,6 +1476,16 @@ export function createIsolatedBroker(options: BrokerOptions): IsolatedBroker {
         isolationRedisDiagnostics.hasSubscribers
       )
         return redisCallContext.run(callId, () =>
+          dispatch[name]?.(args, org, scope, signal, requester),
+        );
+      // Diagnostics only (#1519): the stages of a traced call's upstream fetch.
+      // An untraced fetch takes the plain path below: no closure, no extra await.
+      if (
+        callId !== undefined &&
+        name === "net.fetch" &&
+        isolationNetFetchDiagnostics.hasSubscribers
+      )
+        return tracedNetFetch(callId, async () =>
           dispatch[name]?.(args, org, scope, signal, requester),
         );
       return dispatch[name]?.(args, org, scope, signal, requester);
