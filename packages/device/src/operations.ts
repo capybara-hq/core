@@ -26,7 +26,40 @@ export interface LogoutRecord {
   id: string;
   pin: CredentialPin;
   phase: LogoutPhase;
-  outcome?: "acknowledged" | "offline";
+  /** `revoked`: nothing was sent, the deployment had revoked the credential already. */
+  outcome?: "acknowledged" | "offline" | "revoked";
+  /**
+   * The deployment's own refusal of the pinned credential for good, seen by this attempt's
+   * settle-only session: what is only owed as a report to it (a debt report, the /8 settlement)
+   * no longer keeps the credential. Local work must still be confirmed stopped.
+   */
+  forget?: "credential_invalid" | "revoked" | "deleted";
+}
+
+/**
+ * An open re-login of the connection (re-login Task 4): written before its staging starts and
+ * cleared only once the outcome is verified and published. While it exists ordinary `start`
+ * settles only, logout refuses and so does another login of the device.
+ *
+ * - `preparing`: reserved, the staged pair may be partial; nothing can have been sent, so
+ *   recovery discards only this attempt's staging;
+ * - `sent`: the staged pair is synced and verified (its digests below), and the commit may have
+ *   left: only `resolve` with the staged secret may follow, never another commit;
+ * - `publishing`: the deployment committed `successorId`; the pointer switch may be under way.
+ */
+export interface ReloginRecord {
+  attempt: string;
+  phase: "preparing" | "sent" | "publishing";
+  deployment: string;
+  orgId: string;
+  deviceId: string;
+  /** The machine the proposal replaces (A). */
+  predecessorId: string;
+  /** The generation that was current, and its credential's pin. */
+  original: { generation: string | null; pin: CredentialPin };
+  /** The staged generation; from `sent` on, the SHA-256 of its credential and consent files. */
+  candidate: { generation: string; credential?: string; consent?: string };
+  successorId?: string;
 }
 
 /**
@@ -37,8 +70,8 @@ export interface OperationRecord {
   revision: number;
   run?: RunRecord;
   logout?: LogoutRecord;
-  /** An open re-login operation; its shape is owned by re-login. Blocks logout and dispatch. */
-  relogin?: Record<string, unknown>;
+  /** An open re-login operation. Blocks logout, ordinary dispatch and another login. */
+  relogin?: ReloginRecord;
 }
 
 /** `<machineDir>/operations/<deviceId>.json`. */
@@ -68,12 +101,36 @@ function parseRecord(text: string): OperationRecord {
       typeof l.pin !== "object" ||
       l.pin === null ||
       !LOGOUT_PHASES.includes(l.phase) ||
-      (l.outcome !== undefined && l.outcome !== "acknowledged" && l.outcome !== "offline")
+      (l.outcome !== undefined && !["acknowledged", "offline", "revoked"].includes(l.outcome)) ||
+      (l.forget !== undefined && !["credential_invalid", "revoked", "deleted"].includes(l.forget))
     )
       throw Error("Invalid logout in the operation record");
   }
-  if (raw.relogin !== undefined && (typeof raw.relogin !== "object" || raw.relogin === null))
-    throw Error("Invalid re-login in the operation record");
+  if (raw.relogin !== undefined) {
+    const r = raw.relogin;
+    const str = (v: unknown) => typeof v === "string" && v !== "";
+    if (
+      typeof r !== "object" ||
+      r === null ||
+      !str(r.attempt) ||
+      !["preparing", "sent", "publishing"].includes(r.phase) ||
+      !str(r.deployment) ||
+      !str(r.orgId) ||
+      !str(r.deviceId) ||
+      !str(r.predecessorId) ||
+      typeof r.original !== "object" ||
+      r.original === null ||
+      (r.original.generation !== null && !str(r.original.generation)) ||
+      typeof r.original.pin !== "object" ||
+      r.original.pin === null ||
+      typeof r.candidate !== "object" ||
+      r.candidate === null ||
+      !str(r.candidate.generation) ||
+      (r.phase !== "preparing" && (!str(r.candidate.credential) || !str(r.candidate.consent))) ||
+      (r.phase === "publishing" && !str(r.successorId))
+    )
+      throw Error("Invalid re-login in the operation record");
+  }
   return raw;
 }
 

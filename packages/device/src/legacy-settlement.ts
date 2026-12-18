@@ -3,7 +3,12 @@ import { lstatSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DEVICE_SERVICE_ID_RE } from "@capybara-hq/plugin-sdk";
 import { currentBootId } from "./boot-id.js";
-import { macOrphanProcesses, type OrphanProcesses, reapOrphans } from "./exec/mac-orphans.js";
+import {
+  macOrphanProcesses,
+  type OrphanProcesses,
+  orphanVerdict,
+  reapOrphans,
+} from "./exec/mac-orphans.js";
 import { digest } from "./exec/operation-types.js";
 import type { TrustedLaunchIdentity } from "./exec/operation-worker.js";
 import { type HostProcessRecord, readSweepProcesses } from "./services/host-launcher.js";
@@ -171,6 +176,58 @@ function inventory(text: string, device: string) {
   }
   return journal;
 }
+/** The process table the /8 recovery reads on `platform`. */
+export function legacyProcessTable(platform: NodeJS.Platform): OrphanProcesses {
+  return platform === "linux" ? linuxProcesses() : macOrphanProcesses;
+}
+
+/**
+ * What the original /8 journal launched that may still run here, read-only: each entry a settlement
+ * would reap must have a launch identity whose process (leader and group) is provably gone. A
+ * journal that cannot be read as trusted evidence, or a process table that cannot be read, is
+ * reported too. Never signals and never writes; an absent journal leaves nothing.
+ */
+export async function legacyWorkLeft(
+  dir: string,
+  deviceId: string,
+  platform: NodeJS.Platform,
+  processes?: OrphanProcesses,
+): Promise<string[]> {
+  const path = join(dir, "operation-journal-" + digest(deviceId) + ".json");
+  let journal: { version?: unknown; entries?: unknown };
+  try {
+    journal = JSON.parse(evidence(path)) as typeof journal;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    return [`the /8 journal ${path} cannot be verified (${(error as Error).message})`];
+  }
+  if (journal?.version !== 1 || !Array.isArray(journal.entries))
+    return [`the /8 journal ${path} cannot be verified`];
+  const live = (journal.entries as Partial<OldEntry>[]).filter((e) =>
+    ["running", "completed", "unknown"].includes(String(e?.state)),
+  );
+  if (live.length === 0) return [];
+  let rows: Awaited<ReturnType<OrphanProcesses["list"]>>;
+  try {
+    rows = await (processes ?? legacyProcessTable(platform)).list();
+  } catch (error) {
+    return [`the processes of the /8 journal cannot be checked (${(error as Error).message})`];
+  }
+  const left: string[] = [];
+  for (const e of live) {
+    const id = String(e.ref?.operationId ?? "?");
+    const identity = e.identity;
+    const known =
+      identity !== undefined &&
+      Number.isSafeInteger(identity.pid) &&
+      identity.pid > 1 &&
+      Number.isSafeInteger(e.admitBeforeMs);
+    if (!known || orphanVerdict(identity, e.admitBeforeMs as number, rows) !== "gone")
+      left.push(`/8 operation ${id} may still run`);
+  }
+  return left;
+}
+
 /** Read cleanup identity only. Never restore requests, results or authority. */
 export async function settleLegacyOperations(
   dir: string,

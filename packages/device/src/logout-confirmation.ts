@@ -90,8 +90,13 @@ export async function finishRun(run: RunHandle, failures: readonly unknown[]): P
 /**
  * The confirmation that the connection's work stopped: a `stopped` or `reconciled` run whose
  * stores the cold reader also finds settled, or a connection never used (no run and no stores).
+ * `revoked`: the deployment refused the credential for good, so items only owed as reports to it
+ * do not count.
  */
-export function readConfirmation(owner: Pick<LogoutOwner, "target">): Confirmation | undefined {
+export function readConfirmation(
+  owner: Pick<LogoutOwner, "target">,
+  opts: { revoked?: boolean } = {},
+): Confirmation | undefined {
   const { machineDir, deviceId } = owner.target;
   const raw = readOperations(machineDir, deviceId);
   if (raw === "unreadable") return undefined;
@@ -99,7 +104,9 @@ export function readConfirmation(owner: Pick<LogoutOwner, "target">): Confirmati
   if (run === undefined) return hasStores(machineDir, deviceId) ? undefined : { unused: true };
   if (run.state !== "stopped" && run.state !== "reconciled") return undefined;
   const found = inspectStores(machineDir, deviceId, raw);
-  return found.outstanding.length === 0 && found.indeterminate.length === 0 ? { run } : undefined;
+  // a credential the deployment revoked for good owes it no report any more
+  const owed = found.outstanding.filter((o) => !(opts.revoked && o.reportOnly));
+  return owed.length === 0 && found.indeterminate.length === 0 ? { run } : undefined;
 }
 
 /** Marks a run that never wrote its stop as crashed (before its leftovers are recovered). */

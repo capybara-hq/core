@@ -29,7 +29,7 @@ import { type ProcessLookup, readRunningPid, removePid, writePid } from "../pid.
 import { hasLoginService } from "../service/installed.js";
 import { rotateServiceLog } from "../service/launchd.js";
 import { startedByServiceManager } from "../service/manager.js";
-import { connectStaged, type StagedConnectOptions } from "../staged-connect.js";
+import { connectStaged, type Revocation, type StagedConnectOptions } from "../staged-connect.js";
 import type { StagedDevice } from "../staged-device.js";
 import {
   type Credential,
@@ -348,7 +348,7 @@ type Served = { code: number; settleOnly?: "settled" | "unsettled"; open?: boole
  * it reports what is owed and admits no new work.
  */
 async function serveStaged(
-  deps: StartDeps & { settleMs?: number },
+  deps: StartDeps & { settleMs?: number; onRevoked?: (why: Revocation) => void },
   cred: Credential,
   ctx: RunContext,
   signals: {
@@ -431,6 +431,7 @@ async function serveStaged(
       }
     },
     ...(settleOnly && { settleOnly: true }),
+    ...(deps.onRevoked && { onRevoked: deps.onRevoked }),
   });
   signals.connected(conn);
   if (signals.drainRequested()) conn.drain();
@@ -488,13 +489,19 @@ export async function settleConnection(
   cred: Credential,
   target: OwnershipTarget,
   runtime: RuntimeOwner,
-): Promise<number> {
+): Promise<{ code: number; revoked?: Revocation }> {
   if (deps.createStaged === undefined) {
     deps.err("capybara-device logout: no execution backend is available in this build");
-    return 1;
+    return { code: 1 };
   }
+  let revoked: Revocation | undefined;
   const served = await serveStaged(
-    deps,
+    {
+      ...deps,
+      onRevoked: (why) => {
+        revoked = why;
+      },
+    },
     cred,
     { target, runtime, pid: process.pid },
     {
@@ -506,5 +513,5 @@ export async function settleConnection(
       onSettings: () => {},
     },
   );
-  return served.code;
+  return { code: served.code, ...(revoked !== undefined && { revoked }) };
 }

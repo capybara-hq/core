@@ -80,6 +80,46 @@ export interface StagedConnectOptions {
    * settlement, but admits no new work for its whole life.
    */
   settleOnly?: boolean;
+  /**
+   * The deployment itself refused this credential for good: a 401 naming
+   * `device.credential_invalid` at the upgrade, or a 4003 close (revoked or deleted) after it
+   * admitted the credential. Reported only from an https or loopback deployment
+   * ({@link refusalTrusted}); a network error, another status or code never reports it.
+   */
+  onRevoked?: (why: Revocation) => void;
+}
+
+/** How the deployment refused a credential for good ({@link StagedConnectOptions.onRevoked}). */
+export type Revocation = "credential_invalid" | "revoked" | "deleted";
+
+/**
+ * Whether a refusal from `connectUrl` can count as the deployment's own: TLS authenticates an
+ * https deployment, and a loopback one is this computer's. A refusal over plain http from
+ * anywhere else could come from whatever sits on the path.
+ */
+export function refusalTrusted(connectUrl: string): boolean {
+  let u: URL;
+  try {
+    u = new URL(connectUrl);
+  } catch {
+    return false;
+  }
+  if (u.protocol === "wss:" || u.protocol === "https:") return true;
+  if (u.protocol !== "ws:" && u.protocol !== "http:") return false;
+  const host = u.hostname.replace(/^\[|\]$/g, "");
+  return host === "localhost" || host === "::1" || /^127\.\d+\.\d+\.\d+$/.test(host);
+}
+
+/** Whether a refusal body names the kernel's invalid machine credential. */
+function namesInvalidCredential(body: string): boolean {
+  try {
+    return (
+      (JSON.parse(body) as { error?: { code?: unknown } }).error?.code ===
+      "device.credential_invalid"
+    );
+  } catch {
+    return false;
+  }
 }
 
 type SessionEnd = { exit: number; message?: string } | { reconnect: true };
@@ -146,6 +186,15 @@ export function connectStaged(device: StagedDevice, opts: StagedConnectOptions =
     }
   };
 
+  /** Reports the deployment's own refusal of `cred` for good (never from an untrusted origin). */
+  const revoked = (why: Revocation, cred: Credential): void => {
+    if (!refusalTrusted(cred.connectUrl)) return;
+    try {
+      opts.onRevoked?.(why);
+    } catch {
+      // an observer never affects the connection
+    }
+  };
   const endSession = (end: SessionEnd): void => {
     const s = session;
     session = undefined;
@@ -354,10 +403,18 @@ export function connectStaged(device: StagedDevice, opts: StagedConnectOptions =
           });
           return;
         }
+        failure = `Connecting to ${cred.connectUrl} failed: HTTP ${status}.`;
+        if (status === 401) {
+          // the body says whether the deployment refused this credential for good
+          void refusalBody(res).then((body) => {
+            sock.terminate();
+            if (namesInvalidCredential(body)) revoked("credential_invalid", cred);
+            endSession({ exit: 0, message: DISCONNECTED_MESSAGE });
+          });
+          return;
+        }
         res.resume();
         sock.terminate();
-        failure = `Connecting to ${cred.connectUrl} failed: HTTP ${status}.`;
-        if (status === 401) return endSession({ exit: 0, message: DISCONNECTED_MESSAGE });
         reportFailure(`Connecting to ${cred.connectUrl} failed: HTTP ${status}.`);
         endSession({ reconnect: true });
       });
@@ -418,6 +475,8 @@ export function connectStaged(device: StagedDevice, opts: StagedConnectOptions =
         if (code === 4003) {
           // the kernel closes a deleted device's machine with the same code as a revoked one
           const deleted = /\bdeleted\b/i.test(reason.toString("utf8"));
+          // only after the upgrade: the deployment admitted this credential, then ended it
+          if (opened) revoked(deleted ? "deleted" : "revoked", cred);
           return endSession({ exit: 0, message: deleted ? DELETED_MESSAGE : DISCONNECTED_MESSAGE });
         }
         // the kernel stopped this program: whatever closes the socket now, it does not reconnect

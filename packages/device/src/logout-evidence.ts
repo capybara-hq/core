@@ -13,10 +13,16 @@ import { digest } from "./exec/operation-types.js";
 import type { OperationRecord } from "./operations.js";
 import { type CredentialPin, deviceDir } from "./state.js";
 
-/** One item a stop or settlement still owes; `settleable` when a settle-only session clears it. */
+/**
+ * One item a stop or settlement still owes; `settleable` when a settle-only session clears it.
+ * `reportOnly`: it only waits to be reported to the deployment with this credential (a debt
+ * report, the /8 settlement); no local work depends on it, so once the deployment revoked the
+ * credential for good nothing can or needs to report it.
+ */
 export interface Outstanding {
   item: string;
   settleable: boolean;
+  reportOnly?: true;
 }
 
 /** What the cold reader found: either list non-empty blocks logout. */
@@ -105,7 +111,8 @@ export function inspectStores(
   record: OperationRecord | "absent" | "unreadable",
 ): Inspection {
   const found: Inspection = { outstanding: [], indeterminate: [] };
-  const owe = (item: string, settleable: boolean) => found.outstanding.push({ item, settleable });
+  const owe = (item: string, settleable: boolean, reportOnly = false) =>
+    found.outstanding.push({ item, settleable, ...(reportOnly && { reportOnly: true as const }) });
   const conn = connectionDir(machineDir, deviceId);
   if (record === "unreadable") found.indeterminate.push("the operation record cannot be read");
   else {
@@ -141,7 +148,7 @@ export function inspectStores(
       for (const file of list(path, found)) {
         if (!/^[0-9a-f]{64}\.json$/.test(file)) continue;
         const key = parse(join(path, file), found) as { pending?: unknown } | undefined;
-        if (key?.pending) owe(`debt ${file.slice(0, 12)} is not reported`, true);
+        if (key?.pending) owe(`debt ${file.slice(0, 12)} is not reported`, true, true);
       }
     } else if (name === HOST_RECORD_DIR_NAME) {
       for (const file of list(path, found))
@@ -149,13 +156,10 @@ export function inspectStores(
     }
   }
   const legacy = legacyDependency(machineDir, deviceId);
-  if (legacy !== "none")
-    owe(
-      legacy === "known"
-        ? "the original /8 credential still owes its settlement"
-        : "the original /8 credential may still owe its settlement",
-      true,
-    );
+  // a known dependency only waits for its report; a possible one is a store that cannot be read
+  if (legacy === "known") owe("the original /8 credential still owes its settlement", true, true);
+  else if (legacy === "possible")
+    owe("the original /8 credential may still owe its settlement", true);
   const placements = join(deviceDir(machineDir, deviceId), "placements");
   for (const file of list(placements, found)) {
     if (!file.endsWith(".json")) continue;

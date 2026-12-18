@@ -29,6 +29,7 @@ import { acquireMutation } from "../src/logout-ownership.js";
 import {
   type OperationRecord,
   operationsPath,
+  type ReloginRecord,
   type RunRecord,
   readOperations,
   updateOperations,
@@ -45,6 +46,18 @@ import {
   writeCredential,
 } from "../src/state.js";
 import { WakeDetector } from "../src/wake.js";
+
+/** An open re-login of e1, as login records it before staging. */
+const reloginRecord = (attempt: string, pin: CredentialPin): ReloginRecord => ({
+  attempt,
+  phase: "preparing",
+  deployment: pin.deployment,
+  orgId: pin.orgId,
+  deviceId: "e1",
+  predecessorId: "m-A",
+  original: { generation: null, pin },
+  candidate: { generation: attempt },
+});
 
 /** `ps` for a test: every pid is a capybara-device that started long ago. */
 const ps: ProcessLookup = () => ({
@@ -748,7 +761,7 @@ describe("runs: reconciliation before dispatch", () => {
     const pin = { deviceId: "e1", deployment: cred.url, orgId: "o", dev: 1, ino: 1, sha256: "x" };
     for (const open of [
       { logout: { id: "l", pin, phase: "pending" as const } },
-      { relogin: { id: "r" } },
+      { relogin: reloginRecord("r", pin) },
     ]) {
       rmSync(operationsPath(m, "e1"), { force: true });
       seed(open);
@@ -859,7 +872,17 @@ describe("runs: reconciliation before dispatch", () => {
       [
         "operation record",
         () =>
-          updateOperations(m, "e1", (r) => ({ ...(r ?? { revision: 0 }), relogin: { id: "x" } })),
+          updateOperations(m, "e1", (r) => ({
+            ...(r ?? { revision: 0 }),
+            relogin: reloginRecord("x", {
+              deviceId: "e1",
+              deployment: cred.url,
+              orgId: "o",
+              dev: 1,
+              ino: 1,
+              sha256: "x",
+            }),
+          })),
         () => (readOperations(m, "e1") as OperationRecord).relogin !== undefined,
       ],
     ];

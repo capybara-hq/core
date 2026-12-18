@@ -1,6 +1,7 @@
 import {
   chmodSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -75,7 +76,7 @@ beforeEach(async () => {
         res.writeHead(status, { "content-type": "application/json" });
         res.end(JSON.stringify(json));
       };
-      if (req.url === "/api/v1/device/authorize") {
+      if (req.url === "/api/v1/device/authorize-local") {
         send(200, {
           deviceCode: "cap_dvc_x",
           userCode: "BCDF-GHJK",
@@ -153,6 +154,7 @@ const run = (
 const granted = {
   status: 200,
   body: {
+    kind: "issued",
     credential: "cap_dev_secret",
     orgId: "org-1",
     deviceId: "env-1",
@@ -251,10 +253,10 @@ describe("login --json", () => {
     // the consent text says what the web can approve and the macOS listener residual
     expect(err.join("\n")).toContain(CONSENT_TEXT.en);
     out.length = 0;
-    tokenAnswers = [granted];
+    tokenAnswers = [grantedAs({ deviceId: "env-2" })];
     expect(await run(["login", "--url", base, "--json"])).toBe(0);
     expect(events().map((e) => e.event)).toEqual(["verification", "question", "question", "done"]);
-    expect(new ConsentStore(stateDir()).read().hostServices).toBe(false);
+    expect(new ConsentStore(stateDir("env-2")).read().hostServices).toBe(false);
   });
 
   it("--json without a yes answer stores off (ask on the first request)", async () => {
@@ -289,28 +291,34 @@ describe("login --json", () => {
   it.each([
     ["another deployment", { url: "localhost" }],
     ["another organization", { orgId: "org-2" }],
-  ])("the same device id from %s is refused and nothing is written", async (_, change) => {
-    tokenAnswers = [grantedAs({ deviceId: "dev-a" })];
-    expect(await run(["login", "--url", base])).toBe(0);
-    const conn = stateDir("dev-a");
-    new ConsentStore(conn).set("hostServices", true);
-    const consentFile = join(conn, "ceiling.json");
-    const before = [credentialPath(conn), consentFile].map((f) => readFileSync(f, "utf8"));
-    out.length = 0;
-    const url = "url" in change ? base.replace("127.0.0.1", "localhost") : base;
-    tokenAnswers = [
-      grantedAs({
-        deviceId: "dev-a",
-        credential: "cap_dev_other",
-        ...("orgId" in change && change),
-      }),
-    ];
-    expect(await run(["login", "--url", url, "--json"])).toBe(1);
-    const last = events().at(-1);
-    expect(last).toMatchObject({ event: "error", code: "device_id_in_use" });
-    expect(String(last?.message)).toContain("capybara-device logout -c dev-a");
-    expect([credentialPath(conn), consentFile].map((f) => readFileSync(f, "utf8"))).toEqual(before);
-  });
+  ])(
+    "a new device with the id of a connection from %s is refused and nothing is written",
+    async (_, change) => {
+      tokenAnswers = [grantedAs({ deviceId: "dev-a" })];
+      expect(await run(["login", "--url", base])).toBe(0);
+      const conn = stateDir("dev-a");
+      new ConsentStore(conn).set("hostServices", true);
+      const consentFile = join(conn, "ceiling.json");
+      const before = [credentialPath(conn), consentFile].map((f) => readFileSync(f, "utf8"));
+      out.length = 0;
+      const url = "url" in change ? base.replace("127.0.0.1", "localhost") : base;
+      tokenAnswers = [
+        grantedAs({
+          deviceId: "dev-a",
+          credential: "cap_dev_other",
+          ...("orgId" in change && change),
+        }),
+      ];
+      expect(await run(["login", "--url", url, "--json"])).toBe(1);
+      const last = events().at(-1);
+      expect(last).toMatchObject({ event: "error", code: "device_id_in_use" });
+      expect(String(last?.message)).toContain("nothing was stored");
+      expect(String(last?.message)).toContain("Open Devices");
+      expect([credentialPath(conn), consentFile].map((f) => readFileSync(f, "utf8"))).toEqual(
+        before,
+      );
+    },
+  );
 
   it("an empty device or org name is not stored", async () => {
     tokenAnswers = [grantedAs({ deviceName: "", orgName: "" })];
@@ -346,17 +354,18 @@ describe("login --json", () => {
     expect(readdirSync(target)).toEqual([]);
   });
 
-  it("a symlinked credential.json is replaced, not followed", async () => {
+  it("a symlinked credential.json is neither followed nor replaced", async () => {
     mkdirSync(stateDir(), { recursive: true, mode: 0o700 });
     const real = join(home, "real-credential.json");
     writeCredential(home, { ...flatCredential(), credential: "cap_dev_old", dir: join(home, "w") });
     renameSync(join(home, "credential.json"), real);
+    const before = readFileSync(real, "utf8");
     symlinkSync(real, credFile());
     tokenAnswers = [granted];
-    expect(await run(["login", "--url", base])).toBe(0);
-    expect(err.join("\n")).toContain("is a symlink");
-    // a new connection: the default directory, not the symlink target's
-    expect(readCredential(stateDir())?.dir).toBe(join(home, ".capybara", "devices", "env-1"));
+    expect(await run(["login", "--url", base])).toBe(1);
+    expect(err.join("\n")).toContain("nothing was stored");
+    expect(readFileSync(real, "utf8")).toBe(before);
+    expect(lstatSync(credFile()).isSymbolicLink()).toBe(true);
   });
 
   it("an expired code ends with an error event", async () => {
@@ -426,6 +435,8 @@ describe("login", () => {
     writeFileSync(join(workspace, "kept"), "x");
     rmSync(dir, { recursive: true });
     rmSync(workspace, { recursive: true });
+    // the deployment issues a new device only for an unused id: a fresh connection dir
+    rmSync(stateDir(), { recursive: true });
     tokenAnswers = [granted];
     expect(await run(["login", "--url", base])).toBe(0);
     for (const sub of ["skills", "tmp", ".capybara-device"]) {
@@ -435,6 +446,7 @@ describe("login", () => {
     expect(existsSync(join(workspace, "kept"))).toBe(false);
     // A lost root under a kept directory is recreated as well.
     rmSync(join(dir, "skills"), { recursive: true });
+    rmSync(stateDir(), { recursive: true });
     tokenAnswers = [granted];
     expect(await run(["login", "--url", base])).toBe(0);
     expect(existsSync(join(dir, "skills"))).toBe(true);
@@ -588,21 +600,13 @@ describe("login", () => {
     expect(err.join("\n")).toContain("expired");
   });
 
-  it("replaces an unusable credential file with a warning", async () => {
+  it("never overwrites an unusable credential file", async () => {
     mkdirSync(stateDir(), { recursive: true });
     writeFileSync(credFile(), "{not json", { mode: 0o600 });
     tokenAnswers = [granted];
-    expect(await run(["login", "--url", base])).toBe(0);
-    expect(err.join("\n")).toContain("credential.json");
-    expect(JSON.parse(readFileSync(credFile(), "utf8")).deviceId).toBe("env-1");
-
-    writeFileSync(credFile(), "{}", { mode: 0o600 });
-    chmodSync(credFile(), 0o644);
-    err.length = 0;
-    tokenAnswers = [granted];
-    expect(await run(["login", "--url", base])).toBe(0);
-    expect(err.join("\n")).toContain("readable by other users");
-    expect(statSync(credFile()).mode & 0o777).toBe(0o600);
+    expect(await run(["login", "--url", base])).toBe(1);
+    expect(err.join("\n")).toContain("nothing was stored");
+    expect(readFileSync(credFile(), "utf8")).toBe("{not json");
   });
 
   it("retries network and 5xx errors at the normal interval", async () => {
@@ -648,9 +652,9 @@ describe("login", () => {
     expect(await run(["login", "--url", base])).toBe(0);
     expect(readCredential(stateDir())).toMatchObject({ deviceName: "Laptop", orgName: "Acme" });
     // a device without a name (null) stores none
-    tokenAnswers = [grantedAs({ deviceName: null, orgName: "Acme" })];
+    tokenAnswers = [grantedAs({ deviceId: "env-2", deviceName: null, orgName: "Acme" })];
     expect(await run(["login", "--url", base])).toBe(0);
-    const cred = readCredential(stateDir());
+    const cred = readCredential(stateDir("env-2"));
     expect(cred?.orgName).toBe("Acme");
     expect(cred && "deviceName" in cred).toBe(false);
   });
@@ -736,7 +740,7 @@ describe("login", () => {
     for (const gone of ["ceiling", "project reach", "allowlist"]) expect(text).not.toContain(gone);
   });
 
-  it("a new login removes an earlier release's state directory and every connection's leftovers", async () => {
+  it("a new login removes an earlier release's state directory and never sweeps another connection", async () => {
     // an earlier release's state, with a credential of a device it served
     const old = join(home, ".config", "capybara-device");
     mkdirSync(join(old, "connections", "dev-old"), { recursive: true });
@@ -749,10 +753,8 @@ describe("login", () => {
     expect(await run(["login", "--url", base])).toBe(0);
     expect(existsSync(old)).toBe(false);
     expect(out).toContain(`Removed the state directory of an earlier release: ${old}`);
-    expect(existsSync(join(other, "policy.json"))).toBe(false);
-    expect(existsSync(join(other, "operation-runtime"))).toBe(false);
-    expect(out.join("\n")).toContain("It will be staged again at the next start.");
-    expect(out.join("\n")).not.toMatch(/old-format.*operation-runtime/);
+    expect(existsSync(join(other, "policy.json"))).toBe(true);
+    expect(existsSync(join(other, "operation-runtime"))).toBe(true);
     expect(existsSync(credFile())).toBe(true);
   });
 
@@ -855,7 +857,7 @@ describe("login", () => {
     writeFileSync(join(elsewhere, "state", "machine.json"), "{}");
     symlinkSync(join(elsewhere, "state"), old);
     out.length = 0;
-    tokenAnswers = [granted];
+    tokenAnswers = [grantedAs({ deviceId: "env-2" })];
     expect(await run(["login", "--url", base])).toBe(0);
     expect(existsSync(join(elsewhere, "state", "machine.json"))).toBe(true);
     expect(out.join("\n")).toContain(`Left ${old} in place`);
@@ -988,7 +990,7 @@ describe("logout and re-login refuse each other", () => {
     }));
     tokenAnswers = [granted];
     expect(await run(["login", "--url", base])).toBe(1);
-    expect(err.join("\n")).toContain("capybara-device logout -c env-1");
+    expect(err.join("\n")).toContain("nothing was stored");
     expect(existsSync(join(connectionDir(machineDir(), "env-1"), "credential.json"))).toBe(false);
   });
 
@@ -996,7 +998,19 @@ describe("logout and re-login refuse each other", () => {
     const connDir = connectionDir(machineDir(), "env-1");
     mkdirSync(connDir, { recursive: true, mode: 0o700 });
     writeCredential(connDir, { ...flatCredential(), deviceId: "env-1" });
-    updateOperations(machineDir(), "env-1", () => ({ revision: 0, relogin: { id: "r" } }));
+    updateOperations(machineDir(), "env-1", () => ({
+      revision: 0,
+      relogin: {
+        attempt: "r",
+        phase: "preparing",
+        deployment: base,
+        orgId: "org-1",
+        deviceId: "env-1",
+        predecessorId: "m-A",
+        original: { generation: null, pin },
+        candidate: { generation: "r" },
+      },
+    }));
     expect(await run(["logout"])).toBe(1);
     expect(err.join("\n")).toContain("re-login");
     expect(existsSync(join(connDir, "credential.json"))).toBe(true);

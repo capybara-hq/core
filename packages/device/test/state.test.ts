@@ -2,6 +2,7 @@ import {
   chmodSync,
   copyFileSync,
   fsyncSync,
+  mkdirSync,
   mkdtempSync,
   openSync,
   readdirSync,
@@ -16,6 +17,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DEVICE_DEFAULT_STATE_PATH } from "@capybara-hq/plugin-sdk";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { ConsentStore } from "../src/consent/consent-store.js";
+import { outsideWithdrawal } from "../src/exec/operation-worker.js";
 import { operationsPath, readOperations, updateOperations } from "../src/operations.js";
 import {
   type Credential,
@@ -24,13 +27,17 @@ import {
   credentialPath,
   deviceDir,
   deviceWorkspace,
+  GENERATION_POINTER,
+  generationPath,
   isCurrentCredential,
   OLD_FORMAT_FILES,
   pinCredential,
+  publishGeneration,
   readCredential,
   removeOldFormatFiles,
   samePin,
   selectCredential,
+  selectedGeneration,
   setFsForTest,
   stateDir,
   writeCredential,
@@ -168,6 +175,72 @@ describe("credential pin", () => {
     expect(selectCredential(dir)).toEqual({ refused: "unreadable" });
     writeCredential(dir, cred);
     expect(selectCredential(dir)).toEqual({ cred, file: credentialPath(dir) });
+  });
+});
+
+describe("login generations", () => {
+  const next: Credential = { ...cred, credential: "cap_dev_next" };
+  /** Stages `c` as generation `g` with its own consent, as re-login does. */
+  const stage = (g: string, c: Credential) => {
+    const d = generationPath(dir, g);
+    mkdirSync(d, { recursive: true, mode: 0o700 });
+    writeCredential(d, c);
+    new ConsentStore(d).initialize(false, true, c.credential);
+    return d;
+  };
+
+  it("every reader selects the published generation, even with the old files present", () => {
+    writeCredential(dir, cred);
+    new ConsentStore(dir).initialize(true, false, cred.credential);
+    const before = pinCredential(dir) as CredentialPin;
+    stage("g1", next);
+    // staged only: the original stays selected
+    expect(readCredential(dir)).toEqual(cred);
+    expect(new ConsentStore(dir).readFile()).toMatchObject({ outsideSandbox: true });
+    publishGeneration(dir, "g1");
+    expect(selectedGeneration(dir)).toBe("g1");
+    expect(readCredential(dir)).toEqual(next);
+    expect(credentialPath(dir)).toBe(join(generationPath(dir, "g1"), "credential.json"));
+    expect(new ConsentStore(dir).readFile()).toMatchObject({
+      outsideSandbox: false,
+      hostServices: true,
+    });
+    expect(samePin(before, pinCredential(dir) as CredentialPin)).toBe(false);
+    // the original pair is kept byte for byte
+    expect(JSON.parse(readFileSync(join(dir, "credential.json"), "utf8"))).toEqual(cred);
+  });
+
+  it("an outside-sandbox command rechecks the published generation's consent", () => {
+    writeCredential(dir, cred);
+    new ConsentStore(dir).initialize(true, false, cred.credential);
+    stage("g1", next);
+    new ConsentStore(generationPath(dir, "g1")).set("outsideSandbox", true);
+    publishGeneration(dir, "g1");
+    const store = new ConsentStore(dir);
+    const binding = store.binding("outsideSandbox") as string;
+    const check = outsideWithdrawal(dir, binding);
+    expect(check.file).toBe(join(generationPath(dir, "g1"), "ceiling.json"));
+    // what the worker reads at execute matches the binding it was admitted under
+    const { consent, withdrawals } = JSON.parse(readFileSync(check.file, "utf8"));
+    expect(`${consent.epoch}.${withdrawals.outsideSandbox}`).toBe(binding);
+  });
+
+  it("a removed or damaged current generation never selects a retained predecessor", () => {
+    writeCredential(dir, cred);
+    stage("g1", next);
+    publishGeneration(dir, "g1");
+    rmSync(credentialPath(dir));
+    expect(selectCredential(dir)).toEqual({ refused: "absent" });
+    expect(readCredential(dir)).toBeUndefined();
+    writeFileSync(join(dir, GENERATION_POINTER), "{nope", { mode: 0o600 });
+    expect(selectCredential(dir)).toEqual({ refused: "unreadable" });
+    writeFileSync(join(dir, GENERATION_POINTER), JSON.stringify({ generation: "../x" }), {
+      mode: 0o600,
+    });
+    expect(selectCredential(dir)).toEqual({ refused: "unreadable" });
+    rmSync(join(dir, GENERATION_POINTER));
+    symlinkSync(join(dir, "elsewhere"), join(dir, GENERATION_POINTER));
+    expect(selectCredential(dir)).toEqual({ refused: "unreadable" });
   });
 });
 

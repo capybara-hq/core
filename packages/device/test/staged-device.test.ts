@@ -54,6 +54,7 @@ import {
   connectStaged,
   KERNEL_STOPPED_MESSAGE,
   PROVIDER_OFF_MESSAGE,
+  refusalTrusted,
 } from "../src/staged-connect.js";
 import { createStagedDevice, HOST_RECORD_DIR } from "../src/staged-device.js";
 import { PROGRAM_RUN_ID } from "../src/staged-session.js";
@@ -1516,6 +1517,75 @@ describe("staged connection (W3-M)", () => {
       expect(errs).toContain(expected);
     });
   }
+
+  // Only the deployment's own refusal of this credential is evidence it was revoked: a 401 naming
+  // `device.credential_invalid`, or a 4003 close after it admitted the credential.
+  for (const [what, status, body, expected] of [
+    [
+      "a 401 naming the invalid credential",
+      401,
+      { error: { code: "device.credential_invalid", message: "revoked" } },
+      "credential_invalid",
+    ],
+    ["a bare 401", 401, undefined, undefined],
+    ["a 401 with another code", 401, { error: { code: "auth.required", message: "x" } }, undefined],
+    [
+      "a 403 naming the invalid credential",
+      403,
+      { error: { code: "device.credential_invalid", message: "x" } },
+      undefined,
+    ],
+  ] as const) {
+    it(`${what} is ${expected === undefined ? "not " : ""}revocation evidence`, async () => {
+      const k = await kernel();
+      k.rejectWith = status;
+      k.rejectBody = body;
+      const s = staged({ cred: credential({ connectUrl: k.url }) });
+      const seen: string[] = [];
+      const conn = connectStaged(s.device, {
+        err: () => {},
+        bootId: null,
+        sleep: async () => {},
+        onRevoked: (why) => seen.push(why),
+      });
+      if (status === 403) {
+        // a 403 reconnects: stop it once it was refused
+        await vi.waitFor(() => expect(k.headers.length).toBeGreaterThan(0));
+        conn.stop();
+      }
+      await conn.done;
+      expect(seen).toEqual(expected === undefined ? [] : [expected]);
+    });
+  }
+
+  for (const [reason, expected] of [
+    ["the machine was disconnected", "revoked"],
+    ["the device was deleted", "deleted"],
+  ] as const)
+    it(`a 4003 close (${reason}) is revocation evidence`, async () => {
+      const k = await kernel();
+      const s = staged({ cred: credential({ connectUrl: k.url }) });
+      const seen: string[] = [];
+      const conn = connectStaged(s.device, {
+        err: () => {},
+        bootId: null,
+        onRevoked: (why) => seen.push(why),
+      });
+      await k.waitFor("hello", () => k.of("hello")[0]);
+      k.sockets[0]?.close(4003, reason);
+      expect(await conn.done).toBe(0);
+      expect(seen).toEqual([expected]);
+    });
+
+  it("a refusal is evidence only from an https or loopback deployment", () => {
+    expect(refusalTrusted("wss://capy.example/device/connect")).toBe(true);
+    expect(refusalTrusted("ws://127.0.0.1:8080/device/connect")).toBe(true);
+    expect(refusalTrusted("ws://[::1]:8080/device/connect")).toBe(true);
+    expect(refusalTrusted("ws://localhost:8080/device/connect")).toBe(true);
+    expect(refusalTrusted("ws://10.8.0.2:8080/device/connect")).toBe(false);
+    expect(refusalTrusted("ws://capy.example/device/connect")).toBe(false);
+    expect(refusalTrusted("not a url")).toBe(false);
+  });
 
   it("reads the kernel's own 426 sentence: plugin names and the install hint never match first", () => {
     const body = (expected: string) =>

@@ -932,6 +932,178 @@ describe("logout phases", () => {
     expect(readCredential(a)).toBeUndefined();
   });
 
+  describe("forget a credential the deployment revoked", () => {
+    /** A legacy /8 journal with one launched operation, its settlement still owed. */
+    const legacyJournal = (dir: string, pid = 4242) => {
+      const file = join(dir, `operation-journal-${digest("dev-a")}.json`);
+      writeFileSync(
+        file,
+        JSON.stringify({
+          version: 1,
+          entries: [
+            {
+              ref: { instanceId: "dev-a", operationId: "op-1", instanceGeneration: "g1" },
+              hash: "h",
+              state: "running",
+              admitBeforeMs: 1_000,
+              identity: { pid, token: "t", launchedAtMs: 1_000 },
+            },
+          ],
+        }),
+        { mode: 0o600 },
+      );
+      return file;
+    };
+    /** A process table: empty unless rows are given. */
+    const table = (
+      rows: { pid: number; ppid?: number; pgid?: number; startMs: number }[] = [],
+    ) => ({
+      list: async () => rows.map((r) => ({ ppid: 1, pgid: r.pid, ...r })),
+      signal: () => {},
+      killGroup: () => {},
+      pause: async () => {},
+    });
+    /** A settle-only session refused by the deployment with `why`. */
+    const refusedWith =
+      (
+        why: "credential_invalid" | "revoked" | "deleted" | undefined,
+      ): LogoutDeps["connectStaged"] =>
+      (_device, opts) => {
+        expect(opts?.settleOnly).toBe(true);
+        if (why !== undefined) opts?.onRevoked?.(why);
+        return {
+          done: Promise.resolve(why === undefined ? 1 : 0),
+          drain: () => {},
+          stop: () => {},
+        };
+      };
+
+    it.each(["credential_invalid", "revoked", "deleted"] as const)(
+      "logout forgets a revoked credential that owes a /8 settlement (%s)",
+      async (why) => {
+        const a = connect("dev-a");
+        legacyJournal(a);
+        const g = giveUps();
+        const code = await logout(
+          conn(),
+          deps({ fetch: g.fetch, connectStaged: refusedWith(why), legacyProcesses: table() }),
+        );
+        expect(err.join("\n")).toBe("");
+        expect(code).toBe(0);
+        expect(readCredential(a)).toBeUndefined();
+        expect(phase()).toMatchObject({ phase: "done", forget: why });
+        expect(out.join("\n")).toContain("revoked");
+        // no longer listed
+        expect(listConnections(machine())).toEqual([]);
+      },
+    );
+
+    it("a network error never forgets: M7 keeps the credential byte for byte", async () => {
+      const a = connect("dev-a");
+      legacyJournal(a);
+      const bytes = readFileSync(credentialPath(a));
+      const g = giveUps();
+      for (let i = 0; i < 2; i++)
+        expect(
+          await logout(
+            conn(),
+            deps({
+              fetch: g.fetch,
+              connectStaged: refusedWith(undefined),
+              legacyProcesses: table(),
+            }),
+          ),
+        ).toBe(1);
+      expect(g.sent).toEqual([]);
+      expect(readFileSync(credentialPath(a))).toEqual(bytes);
+      expect(phase()?.forget).toBeUndefined();
+    });
+
+    it("a revoked credential is kept while its /8 work may still run", async () => {
+      const a = connect("dev-a");
+      legacyJournal(a, 4242);
+      const bytes = readFileSync(credentialPath(a));
+      const g = giveUps();
+      const code = await logout(
+        conn(),
+        deps({
+          fetch: g.fetch,
+          connectStaged: refusedWith("credential_invalid"),
+          // the launched leader still runs, started right at its launch
+          legacyProcesses: table([{ pid: 4242, startMs: 1_000 }]),
+        }),
+      );
+      expect(code).toBe(1);
+      expect(err.join("\n")).toContain("may still run");
+      expect(g.sent).toEqual([]);
+      expect(readFileSync(credentialPath(a))).toEqual(bytes);
+    });
+
+    it("a revoked credential is kept while a stop is unconfirmed here", async () => {
+      const a = connect("dev-a");
+      legacyJournal(a);
+      writeFileSync(
+        join(a, `operation-control-${digest("x")}.json`),
+        JSON.stringify({ tag: "cmd-1", stop: "cancel-pending" }),
+        { mode: 0o600 },
+      );
+      const g = giveUps();
+      const code = await logout(
+        conn(),
+        deps({
+          fetch: g.fetch,
+          connectStaged: refusedWith("credential_invalid"),
+          legacyProcesses: table(),
+        }),
+      );
+      expect(code).toBe(1);
+      expect(err.join("\n")).toContain("the stop of command cmd-1 is unconfirmed");
+      expect(g.sent).toEqual([]);
+      expect(readCredential(a)).toEqual(cred("dev-a"));
+    });
+
+    it("an unreadable /8 journal is not verified: the credential is kept", async () => {
+      const a = connect("dev-a");
+      writeFileSync(join(a, `operation-journal-${digest("dev-a")}.json`), "{}", { mode: 0o600 });
+      const code = await logout(
+        conn(),
+        deps({
+          fetch: giveUps().fetch,
+          connectStaged: refusedWith("credential_invalid"),
+          legacyProcesses: table(),
+        }),
+      );
+      expect(code).toBe(1);
+      expect(readCredential(a)).toEqual(cred("dev-a"));
+    });
+
+    it("a forget interrupted after the gate resumes without another session", async () => {
+      const a = connect("dev-a");
+      legacyJournal(a);
+      const g = giveUps();
+      await expect(
+        logout(
+          conn(),
+          deps({
+            fetch: g.fetch,
+            connectStaged: refusedWith("revoked"),
+            legacyProcesses: table(),
+            crashAt: crashAt("after stopped"),
+          }),
+        ),
+      ).rejects.toThrow("crash after stopped");
+      expect(phase()).toMatchObject({ phase: "stopped", forget: "revoked" });
+      // resumed: the recorded evidence carries it, even when the deployment is unreachable now
+      expect(
+        await logout(
+          conn(),
+          deps({ fetch: g.fetch, connectStaged: refusedWith(undefined), legacyProcesses: table() }),
+        ),
+      ).toBe(0);
+      expect(readCredential(a)).toBeUndefined();
+    });
+  });
+
   it("logout phases: logout --cancel before giveUpSent reopens start; after it, refused", async () => {
     connect("dev-a");
     const g = giveUps();
