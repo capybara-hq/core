@@ -54,12 +54,15 @@ const ps: ProcessLookup = () => ({
 /** The machine directory, and `dir` the connection directory in it. */
 let m: string;
 let dir: string;
+let root: string;
 beforeEach(() => {
-  m = mkdtempSync(join(tmpdir(), "device-start-"));
+  // the machine directory's parent holds the devices' own directories: private to each test
+  root = mkdtempSync(join(tmpdir(), "device-start-"));
+  m = join(root, "device");
   dir = connectionDir(m, "e1");
   mkdirSync(dir, { recursive: true, mode: 0o700 });
 });
-afterEach(() => rmSync(m, { recursive: true, force: true }));
+afterEach(() => rmSync(root, { recursive: true, force: true }));
 
 const cred = {
   url: "http://x.test",
@@ -729,7 +732,8 @@ describe("runs: reconciliation before dispatch", () => {
     expect(await s.p).toBe(0);
     expect(s.seen.map((x) => x.phase)).toEqual(["recover", "ready"]);
     // marked crashed before recovery; reconciled, then a new run, before the session is ready
-    expect((s.seen[0]?.record as OperationRecord).run?.state).toBe("crashed");
+    const recovering = s.seen[0]?.record as OperationRecord;
+    expect(recovering.run?.state).toBe("crashed");
     const ready = s.seen[1]?.record as OperationRecord;
     expect(ready.run?.state).toBe("running");
     expect(ready.run?.id).not.toBe("old");

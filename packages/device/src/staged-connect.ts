@@ -75,6 +75,11 @@ export interface StagedConnectOptions {
    * the reason after it failed or closed, draining (for good) once a drain began.
    */
   onState?: (s: { connection: LiveStatus["connection"]; reason?: string }) => void;
+  /**
+   * Settle only (an open logout or re-login): the session reports what it owes and answers
+   * settlement, but admits no new work for its whole life.
+   */
+  settleOnly?: boolean;
 }
 
 type SessionEnd = { exit: number; message?: string } | { reconnect: true };
@@ -127,7 +132,9 @@ export function connectStaged(device: StagedDevice, opts: StagedConnectOptions =
   /** The provider-off line was said since the last connection that got ready. */
   let providerOffSaid = false;
   let session: ((end: SessionEnd) => void) | undefined;
+  const settleOnly = opts.settleOnly === true;
   let state: StagedSessionState = device.states.for(started);
+  if (settleOnly) state.draining = true;
 
   /** Reports the connection state; a drain is final, so later socket changes are not reported. */
   const setState = (connection: LiveStatus["connection"], reason?: string): void => {
@@ -387,7 +394,7 @@ export function connectStaged(device: StagedDevice, opts: StagedConnectOptions =
           if (kernelStopped) {
             kernelStopped = false;
             clearTimeout(kernelStopTimer);
-            if (!draining) {
+            if (!draining && !settleOnly) {
               cancelling = undefined;
               state.draining = false;
               resumed = device.resumeAdmission();
@@ -430,6 +437,7 @@ export function connectStaged(device: StagedDevice, opts: StagedConnectOptions =
         // another credential: its state replaces (discards) ours; our work does not outlive it
         // (stopped as the program ends, below)
         state = device.states.for(cred);
+        if (settleOnly) state.draining = true;
         err(CREDENTIAL_CHANGED_MESSAGE);
         return 1;
       }

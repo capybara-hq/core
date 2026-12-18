@@ -8,11 +8,21 @@ import { startControlServer } from "../control/server.js";
 import { SANDBOX_INSTALL_HINT } from "../exec/sandbox-messages.js";
 import { KeepAwake } from "../keep-awake.js";
 import {
+  beginRun,
+  finishRun,
+  markCrashed,
+  markReconciled,
+  needsReconcile,
+} from "../logout-confirmation.js";
+import { inspectStores } from "../logout-evidence.js";
+import {
   acquireMutation,
   ConnectionBusy,
   type MutationHandle,
+  type OwnershipTarget,
   type RuntimeOwner,
 } from "../logout-ownership.js";
+import { readOperations } from "../operations.js";
 import { type ProcessLookup, readRunningPid, removePid, writePid } from "../pid.js";
 import { hasLoginService } from "../service/installed.js";
 import { rotateServiceLog } from "../service/launchd.js";
@@ -32,6 +42,8 @@ import { WakeDetector } from "../wake.js";
 
 export interface StartDeps {
   stateDir: string;
+  /** How long a settle-only session waits for what it owes to be acknowledged (default 60 s). */
+  settleMs?: number;
   out: (line: string) => void;
   err: (line: string) => void;
   /** Where the login service would be installed, and on which platform (default: this machine). */
@@ -136,7 +148,7 @@ export async function start(deps: StartDeps): Promise<number> {
     return 1;
   }
   try {
-    return await registered(deps, cred, proc, where, mutation);
+    return await registered(deps, cred, proc, where, mutation, runtime);
   } finally {
     mutation.release();
     runtime.release();
@@ -149,6 +161,7 @@ async function registered(
   proc: Pick<NodeJS.Process, "on" | "off" | "pid">,
   where: { home: string; platform: NodeJS.Platform },
   mutation: MutationHandle,
+  runtime: RuntimeOwner,
 ): Promise<number> {
   const { stateDir, out, err } = deps;
   rotateServiceLog(stateDir);
@@ -270,20 +283,36 @@ async function registered(
   else publish = (s) => control.publish(s);
   // registered: logout may now take the mutation lock and ask this program to stop
   mutation.release();
+  const managed = startedByServiceManager(deps.env ?? process.env, cred.deviceId, proc.pid);
   try {
-    return await serveStaged(deps, cred, {
-      stopRequested: () => stopRequested,
-      drainRequested: () => drainRequested,
-      built: (d) => {
-        device = d;
-        d.owner?.running?.subscribe(() => refresh());
+    const served = await serveStaged(
+      deps,
+      cred,
+      { target: mutation.target, runtime, pid: proc.pid },
+      {
+        stopRequested: () => stopRequested,
+        drainRequested: () => drainRequested,
+        built: (d) => {
+          device = d;
+          d.owner?.running?.subscribe(() => refresh());
+        },
+        connected: (c) => {
+          conn = c;
+        },
+        onState: setState,
+        onSettings,
       },
-      connected: (c) => {
-        conn = c;
-      },
-      onState: setState,
-      onSettings,
-    });
+    );
+    if (served.settleOnly === undefined) return served.code;
+    // an open logout or re-login: what was owed is reported, no new work was taken. Under the
+    // service manager a deliberate exit 0 (no KeepAlive / Restart= loop); run directly, nonzero
+    if (managed) return 0;
+    err(
+      served.settleOnly === "settled"
+        ? `A logout or re-login of ${cred.deviceId} is open: nothing new runs. Finish it: capybara-device logout -c ${cred.deviceId}`
+        : `A logout or re-login of ${cred.deviceId} is open and not everything owed was reported. Finish it: capybara-device logout -c ${cred.deviceId}`,
+    );
+    return 1;
   } finally {
     clearInterval(ticker);
     keepAwake.dispose();
@@ -295,13 +324,30 @@ async function registered(
   }
 }
 
+/** How long a settle-only session waits for what it owes to be acknowledged (default 60 s). */
+export const SETTLE_ONLY_MS = 60_000;
+
+/** The run a {@link serveStaged} call belongs to. */
+interface RunContext {
+  target: OwnershipTarget;
+  runtime: RuntimeOwner;
+  pid: number;
+}
+
+/** The end of a served run: its exit code, and for a settle-only session whether it settled. */
+type Served = { code: number; settleOnly?: "settled" | "unsettled" };
+
 /**
- * The start proper (device protocol 10): runtime verification and command journal recovery, then
- * {@link connectStaged}.
+ * The start proper (device protocol 10), under the runtime lock: a previous run that never wrote
+ * its stop is marked crashed and reconciled (runtime verification and command journal recovery:
+ * leftovers are stopped or reported lost, never started again) before anything is admitted; then
+ * a new run and {@link connectStaged}. With a logout or re-login open the session settles only:
+ * it reports what is owed and admits no new work.
  */
 async function serveStaged(
-  deps: StartDeps,
+  deps: StartDeps & { settleMs?: number },
   cred: Credential,
+  ctx: RunContext,
   signals: {
     stopRequested: () => boolean;
     drainRequested: () => boolean;
@@ -310,14 +356,18 @@ async function serveStaged(
     onState: NonNullable<StagedConnectOptions["onState"]>;
     onSettings: NonNullable<StagedConnectOptions["onSettings"]>;
   },
-): Promise<number> {
+): Promise<Served> {
   const { stateDir, out, err } = deps;
+  const { machineDir, deviceId } = ctx.target;
+  const previous = readOperations(machineDir, deviceId);
+  const reconcile = needsReconcile(previous);
+  if (typeof previous !== "string" && previous.run?.state === "running") markCrashed(ctx.runtime);
   let device: StagedDevice;
   try {
     device = await (deps.createStaged as NonNullable<StartDeps["createStaged"]>)(cred);
   } catch (e) {
     err(`Cannot start: ${(e as Error).message}`);
-    return 1;
+    return { code: 1 };
   }
   signals.built(device);
   try {
@@ -325,16 +375,32 @@ async function serveStaged(
   } catch (error) {
     err(`Cannot verify this device or recover its command journal: ${(error as Error).message}`);
     await device.dispose().catch(() => {});
-    return 1;
+    return { code: 1 };
   }
+  if (reconcile) markReconciled(ctx.runtime, ctx.pid);
   if (signals.stopRequested()) {
     // stopped before it connected: release what construction acquired
     await device.dispose().catch((e: unknown) => err(`Cleanup failed: ${(e as Error).message}`));
-    return 0;
+    return { code: 0 };
   }
+  // the open-operation check and the new run are one record update: a logout that opened first
+  // is seen here, one that opens later finds the run and stops it
+  const run = await beginRun({ target: ctx.target }, ctx.runtime, ctx.pid);
+  const settleOnly = run === undefined;
+  if (settleOnly) {
+    try {
+      device.drainTarget?.().lifecycle.beginDrain();
+    } catch {
+      // no backend to drain: nothing can be admitted through it either
+    }
+  }
+  let online = false;
   const conn = (deps.connectStaged ?? connectStaged)(device, {
     err,
-    onState: signals.onState,
+    onState: (s) => {
+      if (s.connection === "online") online = true;
+      signals.onState(s);
+    },
     onSettings: signals.onSettings,
     // read before each reconnect only: a new login while running discards the old credential's
     // state (B-3)
@@ -345,19 +411,81 @@ async function serveStaged(
         return undefined; // unreadable now: keep serving the credential it started with
       }
     },
+    ...(settleOnly && { settleOnly: true }),
   });
   signals.connected(conn);
   if (signals.drainRequested()) conn.drain();
-  out(`capybara-device: serving device ${cred.deviceId}`);
+  let settled = false;
+  let watch: NodeJS.Timeout | undefined;
+  let deadline: NodeJS.Timeout | undefined;
+  if (settleOnly) {
+    out(`capybara-device: settling device ${cred.deviceId} (a logout or re-login is open)`);
+    // ends once connected and the cold reader finds nothing a session clears, or at the deadline
+    watch = setInterval(() => {
+      if (!online || settled) return;
+      const left = inspectStores(machineDir, deviceId, readOperations(machineDir, deviceId));
+      if (left.outstanding.some((o) => o.settleable) || left.indeterminate.length > 0) return;
+      settled = true;
+      conn.drain();
+    }, deps.tickMs ?? 2000);
+    watch.unref();
+    deadline = setTimeout(() => conn.stop(), deps.settleMs ?? SETTLE_ONLY_MS);
+    deadline.unref();
+  } else out(`capybara-device: serving device ${cred.deviceId}`);
+  const failures: unknown[] = [];
+  let code: number;
   try {
-    return await conn.done;
+    code = await conn.done;
   } finally {
+    clearInterval(watch);
+    clearTimeout(deadline);
     // The connection ends only for good (a network loss reconnects inside it and never gets
     // here): stopped or drained here (`stop`, `drain`, SIGTERM / SIGINT), the deployment's stop,
     // the machine deleted or revoked (4003), its credential refused (401), replaced (4002), a new
     // login, an outdated program (426). The program ends, and every service it runs ends with it,
     // host services included, so nothing outside the sandbox outlives the program and the process
     // can exit (the kernel relies on it to settle a deleted device's owed host service stops).
-    await device.dispose().catch((e: unknown) => err(`Cleanup failed: ${(e as Error).message}`));
+    await device.dispose().catch((e: unknown) => {
+      failures.push(e);
+      err(`Cleanup failed: ${(e as Error).message}`);
+    });
+    if (run !== undefined) await finishRun(run, failures);
   }
+  return settleOnly ? { code, settleOnly: settled ? "settled" : "unsettled" } : { code };
+}
+
+/**
+ * Logout's own settle-only session, under the owner's runtime lock: reconciles a crashed run and
+ * reports what a session clears, admitting no new work. Whether everything was then found settled
+ * is for the caller's gates to judge.
+ */
+export async function settleConnection(
+  deps: Pick<
+    StartDeps,
+    "stateDir" | "out" | "err" | "createStaged" | "connectStaged" | "tickMs"
+  > & {
+    settleMs?: number;
+  },
+  cred: Credential,
+  target: OwnershipTarget,
+  runtime: RuntimeOwner,
+): Promise<number> {
+  if (deps.createStaged === undefined) {
+    deps.err("capybara-device logout: no execution backend is available in this build");
+    return 1;
+  }
+  const served = await serveStaged(
+    deps,
+    cred,
+    { target, runtime, pid: process.pid },
+    {
+      stopRequested: () => false,
+      drainRequested: () => false,
+      built: () => {},
+      connected: () => {},
+      onState: () => {},
+      onSettings: () => {},
+    },
+  );
+  return served.code;
 }
