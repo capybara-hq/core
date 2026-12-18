@@ -548,7 +548,8 @@ jobs:
           as_agent() { sudo -u capyscale-ci /usr/local/libexec/capybara-scale-agent; }
           instances() { systemctl list-units --plain --no-legend 'capybara-scale-agent@*.service' | grep -c . || true; }
           # ExecStopPost removes an instance's TMPDIR as the unit stops, after it leaves the list.
-          wait_gone() { for attempt in $(seq 1 30); do [ -e "$1" ] || return 0; sleep 1; done; echo "::error::still present: $1"; exit 1; }
+          wait_gone() { for attempt in $(seq 1 30); do [ -e "$1" ] || return 0; sleep 1; done; echo "::error::still present: $1"
+            systemctl list-units --all --no-pager 'capybara-scale-agent*'; journalctl --no-pager -n 40 -u 'capybara-scale-agent@*'; exit 1; }
           wait_instances() { for attempt in $(seq 1 30); do [ "$(instances)" = "$1" ] && return 0; sleep 1; done; echo "::error::instances: $(instances), expected $1"; exit 1; }
 
           # Refusals, before anything is written. First sshd: the account's defaults allow forwarding.
