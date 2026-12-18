@@ -22,7 +22,9 @@ import {
 // Type only: the web e2e loads this module by path, and importing @capybara-hq/testing's index
 // would pull the kernel source into that loader (see packFake)
 import type { FakeExtensionName } from "@capybara-hq/testing";
-// The subpath has no imports, so it is safe for that loader too
+// Subpaths without kernel or container imports, so unit tests and the web e2e loader stay fast
+// and never pull the full `@capybara-hq/testing` barrel inside test bodies.
+import { registerTestExtensionNames } from "@capybara-hq/testing/fixture-names";
 import {
   FIXTURE_PURPOSES_SOURCE,
   withFixturePurposes,
@@ -168,11 +170,10 @@ function entryWithFixturePurposes(code: string): string | undefined {
 
 /**
  * Provisions a packed extension's database login in the vitest process's prepared test databases.
- * Browser tests (Playwright's global setup) prepare none and cannot load the kernel source.
+ * Browser tests (Playwright's global setup) prepare none.
  */
 async function registerFixtureName(name: string): Promise<void> {
   if (process.env.VITEST === undefined) return;
-  const { registerTestExtensionNames } = await import("@capybara-hq/testing");
   await registerTestExtensionNames([name]);
 }
 /**
@@ -774,8 +775,7 @@ export async function bootstrapFixture(
       hostSdkVersion: SDK_VERSION,
     });
     if (manifest.extension) {
-      const { registerTestExtensionNames } = await import("@capybara-hq/testing");
-      await registerTestExtensionNames([manifest.name]);
+      await registerFixtureName(manifest.name);
     }
     const common = {
       name: manifest.name,
