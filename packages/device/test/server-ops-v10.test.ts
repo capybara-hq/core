@@ -64,6 +64,8 @@ const done = {
 const outsideSandbox = vi.fn(async () => {});
 let home: string, skills: string;
 let log: CommandLog;
+/** The backend's frozen clock: retention is judged against this, never the live clock. */
+let backendNow: number;
 let backend: MacOperationBackend;
 beforeEach(async () => {
   home = realpathSync(mkdtempSync(join(tmpdir(), "cap-v9-")));
@@ -73,7 +75,8 @@ beforeEach(async () => {
   skills = join(home, ".capybara", "devices", DEVICE, "skills");
   mkdirSync(skills, { recursive: true });
   outsideSandbox.mockClear();
-  backend = await createBackend();
+  backendNow = Date.now();
+  backend = await createBackend(backendNow);
 });
 function createBackend(now = Date.now()) {
   return createMacOperationBackend(
@@ -513,7 +516,7 @@ describe("protocol 10", () => {
     const background = {
       taskId: "bt_abcdef",
       outputPath: join(home, "own-output"),
-      retainUntilMs: Date.now() - 1,
+      retainUntilMs: backendNow,
     };
     expect(await serve("backgroundStart", { ...exec, background })).toMatchObject({
       ok: false,

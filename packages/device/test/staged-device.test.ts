@@ -61,6 +61,7 @@ import { type Credential, writeCredential } from "../src/state.js";
 import { FakeKernel } from "./fake-kernel.js";
 import { commandTag } from "./helpers/command-tag.js";
 import { legacyJournal, proof } from "./helpers/legacy-journal.js";
+import { scopedSweepHostLeftovers } from "./helpers/scoped-sweep.js";
 import { listenEcho } from "./service-fixture.js";
 
 /** The home: `~/.capybara/device` (state), `devices/<id>`, `workspace/<id>` beside it. */
@@ -203,6 +204,8 @@ function staged(
   const verifications: { stageIn: string }[] = [];
   const environments: EnvironmentInputs[] = [];
   const device = createStagedDevice({
+    // the sweep sees only this device's own host services, not other workers' process churn
+    sweepHostLeftovers: scopedSweepHostLeftovers,
     cred: o.cred ?? credential(),
     stateDir: state,
     home: o.home ?? root,
