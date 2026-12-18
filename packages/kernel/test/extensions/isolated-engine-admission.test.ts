@@ -11,7 +11,11 @@ import {
   SandboxAdmission,
   type SchedulerTimers,
 } from "../../src/extensions/isolated/engine-admission.js";
-import { extensionContainerOptions } from "../../src/extensions/isolated/engine-policy.js";
+import {
+  extensionContainerOptions,
+  LANE_CPU_PERIOD_US,
+  laneCpuQuota,
+} from "../../src/extensions/isolated/engine-policy.js";
 import { EngineVaults, VAULT_CLASS_FILE } from "../../src/extensions/isolated/engine-vaults.js";
 
 const MIB = 1024 * 1024;
@@ -30,10 +34,30 @@ describe("guard capacity from the node (plan task 3.1b)", () => {
       );
       const { Cmd, HostConfig } = extensionContainerOptions("image", [], "owner", cls, capacity);
       const { memoryBytes, nanoCpus } = capacity.classes[cls];
-      expect(HostConfig).toMatchObject({ Memory: memoryBytes, NanoCpus: nanoCpus });
+      expect(HostConfig).toMatchObject({
+        Memory: memoryBytes,
+        CpuPeriod: LANE_CPU_PERIOD_US,
+        CpuQuota: (nanoCpus / 1e9) * LANE_CPU_PERIOD_US,
+      });
+      expect(HostConfig).not.toHaveProperty("NanoCpus");
       expect(Cmd).toEqual([String(memoryBytes), String(nanoCpus), String(4 * GIB), "4"]);
     },
   );
+
+  it("limits CPUs over a 10 ms CFS period, never above the class (#1519)", () => {
+    // A lane out of quota waits at most for the rest of a 10 ms period, not of Docker's 100 ms.
+    expect(LANE_CPU_PERIOD_US).toBe(10_000);
+    expect(laneCpuQuota(500_000_000)).toBe(5_000);
+    expect(laneCpuQuota(1_250_000_000)).toBe(12_500);
+    // The smallest class the sandbox accepts (0.1 CPU) keeps the kernel's 1 ms minimum quota.
+    expect(laneCpuQuota(100_000_000)).toBe(1_000);
+    // Below it Docker would read the quota as unlimited: refused (review L4).
+    for (const nanoCpus of [99_999_999, 50_000, 0, -1, Number.NaN])
+      expect(() => laneCpuQuota(nanoCpus)).toThrow(/CPU quota below 1000/);
+    // Rounds down: the sandbox's own check refuses a quota above its class.
+    expect(laneCpuQuota(333_333_333)).toBe(3_333);
+    expect(3_333 * 1e9).toBeLessThanOrEqual(LANE_CPU_PERIOD_US * 333_333_333);
+  });
 
   it("computes every default from the Engine's memory and CPUs", () => {
     const prod = guardCapacity({}, { memTotal: Math.round(15.1 * GIB), ncpu: 4 });

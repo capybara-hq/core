@@ -29,54 +29,56 @@ export type SandboxCheck = { name: Check; observed: string };
 const readFailure = /^read failed: (?:ENOENT|EACCES|EPERM|EIO|unavailable)$/;
 
 type CpuCounters = {
+  /** Microseconds, monotonic. */
   stamp: number;
   usage: number;
-  periods: number;
-  throttled: number;
+  /** The cgroup's total throttled time (`throttled_usec`), in microseconds. */
+  throttledUsec: number;
   quota: number;
   period: number;
 };
 
-const cpuLine =
-  /^capybara-cpu-v1 (\d{1,16}) (\d{1,16}) (\d{1,16}) (\d{1,16}) (\d{1,16}) (\d{1,16})$/;
+const cpuLine = /^capybara-cpu-v2 (\d{1,16}) (\d{1,16}) (\d{1,16}) (\d{1,16}) (\d{1,16})$/;
 
 function cpuCounters(line: string): CpuCounters | undefined {
   const match = cpuLine.exec(line);
   if (!match) return;
-  const [stamp = 0, usage = 0, periods = 0, throttled = 0, quota = 0, period = 0] = match
+  const [stamp = 0, usage = 0, throttledUsec = 0, quota = 0, period = 0] = match
     .slice(1)
     .map(Number);
   if (
-    ![stamp, usage, periods, throttled, quota, period].every(Number.isSafeInteger) ||
+    ![stamp, usage, throttledUsec, quota, period].every(Number.isSafeInteger) ||
     stamp <= 0 ||
     quota <= 0 ||
-    period <= 0 ||
-    throttled > periods
+    period <= 0
   )
     return;
-  return { stamp, usage, periods, throttled, quota, period };
+  return { stamp, usage, throttledUsec, quota, period };
 }
 
+/**
+ * CPU use of the quota, and the share of elapsed time the lane spent throttled. Throttled time
+ * per elapsed time means the same at any CFS period; a share of throttled periods does not (with
+ * 10 ms periods far more periods see a short throttle than with 100 ms ones, #1519).
+ */
 function cpuPressure(previous: CpuCounters, current: CpuCounters): LanePressure | undefined {
   const elapsed = current.stamp - previous.stamp;
   const usage = current.usage - previous.usage;
-  const periods = current.periods - previous.periods;
-  const throttled = current.throttled - previous.throttled;
+  const throttled = current.throttledUsec - previous.throttledUsec;
   if (
     elapsed < 500_000 ||
     elapsed > 3_000_000 ||
     usage < 0 ||
-    periods < 0 ||
     throttled < 0 ||
-    throttled > periods ||
     current.quota !== previous.quota ||
     current.period !== previous.period
   )
     return;
   const cpu = usage / ((elapsed * current.quota) / current.period);
-  // Quota periods can straddle a sample boundary. Ignore physically implausible reports.
+  // Quota periods can straddle a sample boundary. Ignore physically implausible CPU reports.
   if (cpu > 2) return;
-  return { cpu: Math.min(cpu, 1), throttled: periods === 0 ? 0 : throttled / periods };
+  // At most the whole interval was throttled; a boundary straddle can report a little more.
+  return { cpu: Math.min(cpu, 1), throttled: Math.min(throttled / elapsed, 1) };
 }
 
 function startupCheck(line: string): SandboxCheck | undefined {
@@ -104,7 +106,7 @@ export function readSandboxCheck(
   let previous: CpuCounters | undefined;
   let sampleAt = -Infinity;
   const readLine = (line: string) => {
-    if (line.startsWith("capybara-cpu-v1 ")) {
+    if (line.startsWith("capybara-cpu-v2 ")) {
       const time = now();
       if (!onPressure || time - sampleAt < 500) return;
       const current = cpuCounters(line);

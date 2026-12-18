@@ -50,7 +50,8 @@ const validProcFiles = {
   "/sys/fs/cgroup/memory.max": "201326592",
   "/sys/fs/cgroup/memory.swap.max": "0",
   "/sys/fs/cgroup/pids.max": "32",
-  "/sys/fs/cgroup/cpu.max": "50000 100000",
+  // the 10 ms CFS period the guard sets (#1519)
+  "/sys/fs/cgroup/cpu.max": "5000 10000",
 };
 
 const standard = ["201326592", "500000000", "4294967296", "4"];
@@ -93,7 +94,7 @@ it("starts the worker with the stream class limits", async () => {
   await runEntry(
     {
       "/sys/fs/cgroup/memory.max": "402653184",
-      "/sys/fs/cgroup/cpu.max": "100000 100000",
+      "/sys/fs/cgroup/cpu.max": "10000 10000",
     },
     ["402653184", "1000000000", "4294967296", "4"],
   );
@@ -126,8 +127,33 @@ it.each([
 });
 
 it.each([
+  // the former 100 ms period: the check bounds quota per period at any period (#1519 review L5)
+  ["standard", standard, "50000 100000"],
+  ["standard", standard, "5000 10000"],
+  ["stream", ["402653184", "1000000000", "4294967296", "4"], "100000 100000"],
+])("accepts the %s class at cpu.max = %s %s", async (_cls, args, cpuMax) => {
+  await runEntry(
+    {
+      "/sys/fs/cgroup/memory.max": args[0] ?? "",
+      "/sys/fs/cgroup/cpu.max": cpuMax,
+    },
+    args,
+  );
+});
+
+it("refuses a stream sandbox whose quota is above its class at the 10 ms period", async () => {
+  await expect(
+    runEntry(
+      { "/sys/fs/cgroup/memory.max": "402653184", "/sys/fs/cgroup/cpu.max": "10001 10000" },
+      ["402653184", "1000000000", "4294967296", "4"],
+    ),
+  ).rejects.toMatchObject({ code: 78, stderr: expect.stringContaining("cpu_limit") });
+});
+
+it.each([
   ["memory_limit", "/sys/fs/cgroup/memory.max", "402653184"],
   ["cpu_limit", "/sys/fs/cgroup/cpu.max", "50001 100000"],
+  ["cpu_limit", "/sys/fs/cgroup/cpu.max", "5001 10000"],
   ["cpu_limit", "/sys/fs/cgroup/cpu.max", "max 100000"],
 ])("enforces the standard %s against %s = %s", async (check, path, value) => {
   await expect(runEntry({ [path]: value })).rejects.toMatchObject({
@@ -296,7 +322,7 @@ describe.skipIf(isolationSkip !== null)(
       const stderr = await lane.stderr;
       expect(stderr).not.toContain(STDERR_SECRET);
       expect(stderr).not.toContain(ERROR_SECRET);
-      expect(stderr).toMatch(/^(?:capybara-cpu-v1(?: \d{1,16}){6}\n)*$/);
+      expect(stderr).toMatch(/^(?:capybara-cpu-v2(?: \d{1,16}){5}\n)*$/);
     });
 
     it.each(["standard", "stream"] as const)(
@@ -323,7 +349,7 @@ describe.skipIf(isolationSkip !== null)(
         );
         await lane.sandbox.close();
         const stderr = await lane.stderr;
-        expect(stderr).toMatch(/^(?:capybara-cpu-v1(?: \d{1,16}){6}\n)*$/);
+        expect(stderr).toMatch(/^(?:capybara-cpu-v2(?: \d{1,16}){5}\n)*$/);
       },
     );
   },

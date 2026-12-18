@@ -102,6 +102,11 @@ export type LaneCpuPhase = {
   throttledPeriods: number;
   throttledFraction: number | null;
   throttledUsec: number;
+  /**
+   * Throttled time per elapsed time: the same at any CFS period, unlike `throttledFraction`
+   * (#1519, sandboxes moved from 100 ms to 10 ms periods).
+   */
+  throttledShare: number;
   meanCores: number;
 };
 
@@ -139,6 +144,7 @@ export function summarizeLaneCpu(
       throttledPeriods,
       throttledFraction: periods > 0 ? throttledPeriods / periods : null,
       throttledUsec: last.throttledUsec - first.throttledUsec,
+      throttledShare: (last.throttledUsec - first.throttledUsec) / ((last.at - first.at) * 1_000),
       meanCores: (last.usageUsec - first.usageUsec) / ((last.at - first.at) * 1_000),
     };
   }

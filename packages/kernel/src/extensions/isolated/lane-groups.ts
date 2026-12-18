@@ -41,12 +41,23 @@ const SCALE_UP_UTILIZATION = 0.7;
 const SCALE_DOWN_UTILIZATION = 0.3;
 
 const CPU_SCALE_UP = 0.65;
-const THROTTLED_SCALE_UP = 0.05;
+/**
+ * Throttled time per elapsed time that opens another lane. It replaced 5% of CFS periods
+ * throttled, calibrated on 100 ms periods: in 18,435 five-second lane windows on the 4.3
+ * reference host with 100 ms periods, windows with 4 to 10% of periods throttled spent a median
+ * 2.3 to 3.2% of their time throttled (#1519). A time share keeps that meaning at the 10 ms period.
+ */
+export const THROTTLED_SCALE_UP = 0.025;
+// A throttled time share is about half the throttled-period share it replaced at the scale-up
+// threshold (#1519), so it weighs twice the former 2 in a lane's placement score.
+const THROTTLED_PLACEMENT_WEIGHT = 4;
 // Placement cost of another burst's home lane: as much as one full lane of load.
 const HOME_LANE_PENALTY = 1;
 
 export interface LanePressure {
+  /** CPU used, as a share of the lane's quota. */
   cpu: number;
+  /** The share of elapsed time the lane's cgroup was throttled. */
   throttled: number;
 }
 
@@ -183,7 +194,7 @@ export class LaneGroup<Slot extends LaneReservationState, Admission extends { qu
         slot.calls.unary / capOf(slot, capacity, "unary") +
         slot.calls.stream / capOf(slot, capacity, "stream") +
         (pressure?.cpu ?? 0) +
-        2 * (pressure?.throttled ?? 0) +
+        THROTTLED_PLACEMENT_WEIGHT * (pressure?.throttled ?? 0) +
         (homes.has(slot) && slot !== home ? HOME_LANE_PENALTY : 0);
       if (matching > affinity || (matching === affinity && score < lowest)) {
         preferred = slot;

@@ -196,20 +196,21 @@ describe("isolation load lane placement acceptance", () => {
     connectorTiming: { kvMs: brokeredMs, sqlMs: 0, upstreamMs: 0 },
     timing: timing(laneId),
   });
-  // The lane's cgroup counters: cumulative usage (µs), periods and throttled periods per second.
+  // The lane's cgroup counters: cumulative usage (µs), periods, throttled periods and throttled
+  // time (µs), per second, over 10 ms periods.
   const cpu = (
     laneId: string,
-    rows: [at: number, usage: number, periods: number, throttled: number][],
+    rows: [at: number, usage: number, periods: number, throttled: number, throttledUsec: number][],
   ) =>
     rows.map(
-      ([at, usageUsec, periods, throttledPeriods]): LaneCpuSample => ({
+      ([at, usageUsec, periods, throttledPeriods, throttledUsec]): LaneCpuSample => ({
         laneId,
         at,
-        quota: "50000 100000",
+        quota: "5000 10000",
         usageUsec,
         periods,
         throttledPeriods,
-        throttledUsec: 0,
+        throttledUsec,
       }),
     );
 
@@ -218,15 +219,15 @@ describe("isolation load lane placement acceptance", () => {
     const heavyStartedAt = 4_000;
     // "fresh" starts in the heavy phase: its first second is a throttled start-up burst.
     const fresh = cpu("fresh", [
-      [5_000, 0, 0, 0],
-      [6_000, 500_000, 10, 8],
-      [7_000, 520_000, 20, 8],
-      [10_000, 580_000, 50, 8],
+      [5_000, 0, 0, 0, 0],
+      [6_000, 500_000, 10, 8, 400_000],
+      [7_000, 520_000, 20, 8, 400_000],
+      [10_000, 580_000, 50, 8, 400_000],
     ]);
     const home = cpu("home", [
-      [1_000, 0, 0, 0],
-      [4_000, 30_000, 30, 0],
-      [10_000, 2_130_000, 90, 6],
+      [1_000, 0, 0, 0, 0],
+      [4_000, 30_000, 30, 0, 0],
+      [10_000, 2_130_000, 90, 6, 60_000],
     ]);
     const samples = [
       call("steady-a", "member", 0, "home", 1_000, 10, 9.9),
@@ -237,15 +238,21 @@ describe("isolation load lane placement acceptance", () => {
     ];
     const ready = laneReadyTimes(samples);
     expect(ready.get("fresh")).toBe(6_000);
+    // Many short throttles at 10 ms periods: half of its periods, but 1% of its time (review M1).
     const other = cpu("other", [
-      [1_000, 0, 0, 0],
-      [4_000, 10_000, 30, 0],
-      [10_000, 40_000, 90, 0],
+      [1_000, 0, 0, 0, 0],
+      [4_000, 10_000, 30, 0, 0],
+      [10_000, 40_000, 90, 30, 60_000],
     ]);
     const lanes = summarizeLaneCpu([...fresh, ...home, ...other], window, heavyStartedAt, ready);
     const freshLane = lanes.find((lane) => lane.laneId === "fresh");
     expect(freshLane?.heavy?.throttledFraction).toBeCloseTo(8 / 50);
+    expect(freshLane?.heavy?.throttledShare).toBeCloseTo(0.08);
     expect(freshLane?.heavyAfterReady?.throttledFraction).toBe(0);
+    expect(freshLane?.heavyAfterReady?.throttledShare).toBe(0);
+    const otherLane = lanes.find((lane) => lane.laneId === "other");
+    expect(otherLane?.heavy?.throttledFraction).toBeCloseTo(0.5);
+    expect(otherLane?.heavy?.throttledShare).toBeCloseTo(0.01);
     expect(freshLane?.heavyAfterReady?.meanCores).toBeCloseTo(0.02);
 
     const placement = checkPlacement(samples, lanes);
@@ -255,6 +262,8 @@ describe("isolation load lane placement acceptance", () => {
       ["other", true],
     ]);
     expect(placement.lanes[1]?.wholePhase?.throttledFraction).toBeCloseTo(8 / 50);
+    expect(placement.lanes[1]?.wholePhase?.throttledShare).toBeCloseTo(0.08);
+    expect(placement.limits.laneThrottled).toBe(0.025);
     // The member's in-lane time is 0.1 ms in both phases; its handler tripled on replica 0.
     expect(placement.inLane[0]).toMatchObject({ replica: 0, heavy: true, pass: true });
     expect(placement.inLane[0]?.handlerRise).toBeCloseTo(2);
@@ -265,9 +274,9 @@ describe("isolation load lane placement acceptance", () => {
   it("fails a member lane under pressure after it was ready and a member's in-lane rise", () => {
     const lanes = summarizeLaneCpu(
       cpu("shared", [
-        [1_000, 0, 0, 0],
-        [4_000, 30_000, 30, 0],
-        [10_000, 2_130_000, 90, 6],
+        [1_000, 0, 0, 0, 0],
+        [4_000, 30_000, 30, 0, 0],
+        [10_000, 2_130_000, 90, 6, 180_000],
       ]),
       { start: 0, end: 11_000 },
       4_000,
@@ -279,8 +288,9 @@ describe("isolation load lane placement acceptance", () => {
       call("steady-b", "member", 0, "shared", 5_000, 14, 10),
     ];
     const placement = checkPlacement(samples, lanes);
-    // 2.1 cores-seconds over 6 s on a 0.5-core quota is 70%; 6 of 60 periods were throttled.
+    // 2.1 cores-seconds over 6 s on a 0.5-core quota is 70%; 180 ms of 6 s (3%) was throttled.
     expect(placement.lanes[0]?.afterReady?.cpuOfQuota).toBeCloseTo(0.7);
+    expect(placement.lanes[0]?.afterReady?.throttledShare).toBeCloseTo(0.03);
     expect(placement.lanes[0]?.pass).toBe(false);
     expect(placement.inLane[0]).toMatchObject({
       baselineMs: 1,

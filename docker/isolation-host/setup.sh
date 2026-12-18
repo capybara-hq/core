@@ -1644,18 +1644,40 @@ verify_engine() {
 }
 
 # A real sandbox on the dedicated Engine: remapped non-root user, seccomp, cgroup v2 limits.
+# Its CPU limit has the guard's shape, a 10 ms CFS period (#1519). With the systemd cgroup driver
+# only systemd 242 or later holds a quota period (CPUQuotaPeriodUSec); systemd 239 (RHEL 8) keeps
+# its own 100 ms and rewrites cpu.max to it on a daemon-reload. That fallback is a performance
+# cost, not a security one: the sandbox's PID 1 accepts any period and checks that the quota never
+# exceeds its class, and so does this probe (quota equal to its period, one CPU). `reload`
+# (runtime only, which changes the host anyway) runs that daemon-reload and reads cpu.max again.
 probe_sandbox() {
-  local image=$1 output
-  # shellcheck disable=SC2016 # expanded by the sandbox shell
-  output=$(docker_isolated run --rm --pull never --network none --cap-drop ALL \
+  local image=$1 reload=${2:-false} output cid pid path host_cpu period systemd_version keeps_period
+  systemd_version=$(systemctl --version 2>/dev/null | awk 'NR == 1 { print $2 }')
+  keeps_period=false
+  [[ $systemd_version =~ ^[0-9]+$ ]] && ((systemd_version >= 242)) && keeps_period=true
+  # The sandbox waits on its open stdin (a shell builtin), so the probe can read it from outside.
+  cid=$(docker_isolated run -d -i --rm --pull never --network none --cap-drop ALL \
     --security-opt no-new-privileges --read-only --cgroupns private \
-    --memory 128m --memory-swap 128m --pids-limit 32 --cpus 1 \
-    --label com.capybara.isolation-host.probe=1 --entrypoint /bin/sh "$image" -ec '
+    --memory 128m --memory-swap 128m --pids-limit 32 --cpu-period 10000 --cpu-quota 10000 \
+    --label com.capybara.isolation-host.probe=1 --entrypoint /bin/sh "$image" -ec 'read -r line') ||
+    die "A remapped sandbox could not start. Check journalctl -u $engine_service."
+  probe_fail() {
+    docker_isolated rm -f "$cid" >/dev/null 2>&1 || true
+    die "$1"
+  }
+  # One CPU: the quota equals the period, 10 ms, or systemd's 100 ms where it cannot keep 10 ms.
+  cpu_ok() {
+    local quota period
+    read -r quota period <<<"$1"
+    [[ $quota == "$period" ]] && { [[ $period == 10000 ]] || { ! "$keeps_period" && [[ $period == 100000 ]]; }; }
+  }
+  # shellcheck disable=SC2016 # expanded by the sandbox shell
+  output=$(docker_isolated exec "$cid" /bin/sh -ec '
       id -u; cat /proc/self/uid_map; grep "^Seccomp:" /proc/self/status
       echo "memory.max $(cat /sys/fs/cgroup/memory.max)"
       echo "pids.max $(cat /sys/fs/cgroup/pids.max)"
       echo "cpu.max $(cat /sys/fs/cgroup/cpu.max)"') ||
-    die "A remapped sandbox could not start. Check journalctl -u $engine_service."
+    probe_fail "The probe sandbox could not be read. Check journalctl -u $engine_service."
   printf '%s\n' "$output" | indent
   awk '
     NR == 1 { nonroot = ($1 == 10001) }
@@ -1663,10 +1685,31 @@ probe_sandbox() {
     $1 == "Seccomp:" && $2 == 2 { filtered = 1 }
     $1 == "memory.max" && $2 == 134217728 { memory = 1 }
     $1 == "pids.max" && $2 == 32 { pids = 1 }
-    $1 == "cpu.max" && $2 == 100000 && $3 == 100000 { cpu = 1 }
-    END { exit !(nonroot && mapped && filtered && memory && pids && cpu) }
-  ' <<<"$output" || die 'The probe did not see UID remapping, seccomp filtering and the cgroup v2 limits.'
-  printf '  probe: UID 10001 remapped, seccomp filtering, memory/pids/cpu limits applied\n'
+    END { exit !(nonroot && mapped && filtered && memory && pids) }
+  ' <<<"$output" ||
+    probe_fail 'The probe did not see UID remapping, seccomp filtering and the cgroup v2 limits.'
+  cpu_ok "$(awk '$1 == "cpu.max" { print $2, $3 }' <<<"$output")" ||
+    probe_fail 'The probe did not see its CPU limit (one CPU) in the sandbox cpu.max.'
+  pid=$(docker_isolated inspect --format '{{.State.Pid}}' "$cid") || pid=
+  path=$(awk -F: '$1 == "0" { print $3 }' "/proc/$pid/cgroup" 2>/dev/null) || path=
+  [[ $pid =~ ^[1-9][0-9]*$ && $path == /* && -r /sys/fs/cgroup$path/cpu.max ]] ||
+    probe_fail 'The probe sandbox has no readable host cgroup.'
+  if "$keeps_period"; then
+    period=$(systemctl show "${path##*/}" -p CPUQuotaPeriodUSec --value 2>/dev/null) || period=
+    [[ $period == 10ms ]] ||
+      probe_fail "systemd $systemd_version keeps no 10 ms CPU quota period for sandboxes (CPUQuotaPeriodUSec=${period:-unset})."
+  else
+    warn "systemd ${systemd_version:-unknown} cannot keep a sandbox's 10 ms CPU quota period (242 or later can): after a daemon-reload sandboxes run with 100 ms periods, so a lane that spends its quota early can pause up to about 50 ms instead of 5 ms. CPU limits are unchanged."
+  fi
+  if "$reload"; then
+    run systemctl daemon-reload
+    host_cpu=$(cat "/sys/fs/cgroup$path/cpu.max" 2>/dev/null) || host_cpu=
+    cpu_ok "$host_cpu" ||
+      probe_fail "The sandbox CPU limit changed to cpu.max=${host_cpu:-unreadable} after a daemon-reload."
+  fi
+  docker_isolated rm -f "$cid" >/dev/null 2>&1 || true
+  printf '  probe: UID 10001 remapped, seccomp filtering, memory/pids/cpu limits applied%s\n' \
+    "$("$reload" && echo ', CPU limit kept across a daemon-reload')"
 }
 
 cmd_runtime() {
@@ -1682,7 +1725,7 @@ cmd_runtime() {
   if [[ $(runtime_value VERSION) == "$version" && $(runtime_value DIGEST) == "$runtime_digest" && -n $id ]] &&
     engine_active && docker_isolated image inspect "$id" >/dev/null 2>&1; then
     printf '  already loaded as %s\n' "$id"
-    if ! "$dry_run"; then say 'Probe a sandbox'; probe_sandbox "$id"; fi
+    if ! "$dry_run"; then say 'Probe a sandbox'; probe_sandbox "$id" true; fi
     finish_changes
     return
   fi
@@ -1717,7 +1760,7 @@ IMAGE_ID=<the image ID the dedicated Engine reports>"
     die 'The runtime image must be a Linux image without declared volumes.'
   printf '  image ID on the dedicated Engine: %s\n' "$id"
   say 'Probe a sandbox'
-  probe_sandbox "$id"
+  probe_sandbox "$id" true
   put_file "$runtime_env" 0644 "VERSION=$version
 DIGEST=$runtime_digest
 IMAGE_ID=$id"
