@@ -6,14 +6,28 @@ export const ENGINE_API = "/v1.44";
 /** A request to the Engine API over its Unix socket; the body is read whole. */
 export function engineRequest(
   socket: string,
-  opts: { method?: "GET" | "POST"; path: string; timeoutMs?: number; signal?: AbortSignal },
+  opts: {
+    method?: "GET" | "POST" | "DELETE";
+    path: string;
+    /** A JSON request body. */
+    body?: unknown;
+    timeoutMs?: number;
+    signal?: AbortSignal;
+  },
 ): Promise<{ status: number; body: string }> {
   return new Promise((resolve, reject) => {
+    const body = opts.body === undefined ? undefined : JSON.stringify(opts.body);
     const req = request(
       {
         socketPath: socket,
         path: `${ENGINE_API}${opts.path}`,
         method: opts.method ?? "GET",
+        ...(body !== undefined && {
+          headers: {
+            "content-type": "application/json",
+            "content-length": Buffer.byteLength(body),
+          },
+        }),
         timeout: opts.timeoutMs ?? 5_000,
         ...(opts.signal !== undefined && { signal: opts.signal }),
       },
@@ -28,7 +42,7 @@ export function engineRequest(
     );
     req.on("timeout", () => req.destroy(new Error("The Engine did not answer in time")));
     req.on("error", reject);
-    req.end();
+    req.end(body);
   });
 }
 

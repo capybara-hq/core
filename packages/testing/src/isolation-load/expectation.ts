@@ -1,0 +1,781 @@
+import { createHash } from "node:crypto";
+import { percentile, type Summary, summarize } from "./stats.js";
+
+/**
+ * Hardware-derived expectations (isolation capacity spec §1 "Hardware-derived expectations",
+ * maintainer ruling 2026-12-19, #1519). A latency row is judged against `E`, computed for each run
+ * on the run host from measurements taken before the judged arm:
+ *
+ *     E_q(x, W) = Q_q(chain_x under W's control load) + Σ_c m_c(x) · p50_c
+ *
+ * Everything here is pure: the inventory, the pins, the formula, the validity rules and the
+ * verdict. The probes that feed it live in `calibration.ts`. Any change to the inventory, a pin or
+ * a rule constant changes {@link expectationRulesHash}, and a test pins that hash: such a change
+ * needs a coordinator ruling recorded in the ledger (the principle itself, a maintainer ruling).
+ */
+
+/** The judged call kinds. */
+export const EXPECTATION_KINDS = ["warm", "cold", "first-delta", "lane-start"] as const;
+export type ExpectationKind = (typeof EXPECTATION_KINDS)[number];
+/** The kinds whose chain probe runs under the control arm's load (lane start has its own probe). */
+export const CHAIN_KINDS = ["warm", "cold", "first-delta"] as const;
+export type ChainKind = (typeof CHAIN_KINDS)[number];
+
+/** The platform components a call runs: each benchmarked alone with its real code. */
+export const PATH_COMPONENTS = [
+  "preflight",
+  "admission",
+  "frame-coding",
+  "kv-handler",
+  "net-handler",
+  "multiplexer-borrow",
+  "grant-check",
+  "config-resolution",
+  "supervisor-lane-start",
+] as const;
+export type PathComponent = (typeof PATH_COMPONENTS)[number];
+
+/**
+ * One kind's serial crossings that the isolated arm makes and the in-process control does not,
+ * and the platform components it runs (`m_c`). All counts are constants: a judged run never reads
+ * a count from its own trace.
+ */
+export interface InventoryRow {
+  /** Round trips between the host and the lane container (256-byte frames in the chain probe). */
+  ipc: number;
+  /** Round trips between two processes on the kernel host. */
+  unix: number;
+  /** PostgreSQL round trips of the `SELECT 1` shape. */
+  pgSelect: number;
+  /** PostgreSQL indexed row reads (a primary-key read of the calibration table). */
+  pgIndexedRow: number;
+  path: Partial<Record<PathComponent, number>>;
+}
+
+const WARM: InventoryRow = {
+  // invoke frame and answer 1; callbacks 4 (kv.get, net.fetch, net.read, kv.set); the lane's
+  // PostgreSQL socket: connect 2, one leg per query 2
+  ipc: 9,
+  unix: 0,
+  // the scope prelude of each borrow
+  pgSelect: 2,
+  pgIndexedRow: 0,
+  path: {
+    preflight: 1,
+    admission: 1,
+    // invocation, answer and the 4 callbacks
+    "frame-coding": 6,
+    "kv-handler": 2,
+    "net-handler": 2,
+    "multiplexer-borrow": 2,
+  },
+};
+
+/**
+ * The inventory of the `isolation-load` connector fixture after #2234 (pre-issued lease), from
+ * the warm-tail trace of 2026-12-19. The traced-call container test
+ * (`isolation-expectation.container.test.ts`) fails when a traced call differs from it.
+ */
+export const INVENTORY: Readonly<Record<ExpectationKind, InventoryRow>> = {
+  warm: WARM,
+  cold: {
+    ...WARM,
+    // the cold preflight's reads, each an indexed row read: the grant read and the config
+    // resolution's read of the org's effective config
+    pgIndexedRow: 2,
+    path: { ...WARM.path, "grant-check": 1, "config-resolution": 1 },
+  },
+  "first-delta": {
+    // request frame 1, first delta frame 1
+    ipc: 2,
+    unix: 0,
+    pgSelect: 0,
+    pgIndexedRow: 0,
+    path: { preflight: 1, admission: 1, "frame-coding": 2 },
+  },
+  "lane-start": {
+    // the start protocol to `initialize` returning: the RPC socket's credential handshake 1 and
+    // the `initialize` request and reply 1
+    ipc: 2,
+    // the guard's launch (create and start) 1 and the attach 1
+    unix: 2,
+    pgSelect: 0,
+    pgIndexedRow: 0,
+    path: { "supervisor-lane-start": 1 },
+  },
+};
+
+/** A component's pin: the largest allowed ratio of its p50 and p99 to the CPU probe's. */
+export interface Pin {
+  p50: number | null;
+  p99: number | null;
+}
+
+/**
+ * Each pin is the ratio measured on the reference host × {@link PIN_FACTOR}, set by the code PR's
+ * coordinator ruling. No reference measurement exists yet (the load2 reference calibration is
+ * pending), so every pin is unset: a formal run is no data until a ruling fills them.
+ */
+export const PINS: Readonly<Record<PathComponent, Pin>> = Object.fromEntries(
+  PATH_COMPONENTS.map((component) => [component, { p50: null, p99: null }]),
+) as Record<PathComponent, Pin>;
+
+/** A pin is the reference-measured ratio times this. */
+export const PIN_FACTOR = 1.2;
+
+/** The validity, sample and verdict constants of the spec, all part of the pinned hash. */
+export const RULES = {
+  /** A window's control member p95 may rise at most this much over the first step's control. */
+  controlRise: 0.2,
+  /** The pin of the host's CPU pressure (`some`, averaged over the control arm only). */
+  cpuPressure: 0.1,
+  /** The pin of the post-run recalibration: no p50 may move more than this. */
+  recalibrationDrift: 0.2,
+  /** Idle chain samples per kind, CPU probe and `path` samples per component. */
+  idleChainSamples: 2_000,
+  cpuSamples: 2_000,
+  cpuProbeRounds: 1_000,
+  cpuProbeBytes: 64 * 1024,
+  pathSamples: 2_000,
+  pathWarmup: 500,
+  /** Lane start probe samples, at least. */
+  laneStartSamples: 100,
+  /** Loaded chain samples a window needs per kind, and the number the probe rate plans for. */
+  loadedChainFloor: 1_000,
+  loadedChainPlan: 1_100,
+  /** The loaded probe's minimum rate, probe calls per second. */
+  minProbeRate: 5,
+  /** The chain probe's `ipc` and `unix` frame size. */
+  frameBytes: 256,
+  /** Rows of the PostgreSQL calibration table read by primary key. */
+  calibrationRows: 100_000,
+  /** Isolated and control samples a window needs: warm p99 and cold p99. */
+  warmP99Floor: 1_000,
+  coldP99Floor: 100,
+  /** Leak check: at most this much above the window's start, this long after the burst ends. */
+  leakRise: 0.1,
+  leakDelayMs: 30_000,
+  /** A tail whose own time is at least this share of its excess is our own. */
+  ownShare: 0.5,
+  /** A tail whose stages account for less than this share of its duration is unattributed. */
+  stageCoverage: 0.9,
+} as const;
+
+/** Canonical JSON: object keys sorted, so the hash does not depend on declaration order. */
+export function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
+  if (value !== null && typeof value === "object") {
+    const entries = Object.entries(value as Record<string, unknown>)
+      .filter(([, v]) => v !== undefined)
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+    return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${canonicalJson(v)}`).join(",")}}`;
+  }
+  return JSON.stringify(value);
+}
+
+export const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
+
+/** The SHA-256 of the inventory, the pins and the rule constants. */
+export function expectationRulesHash(): string {
+  return sha256(canonicalJson({ inventory: INVENTORY, pins: PINS, pinFactor: PIN_FACTOR, RULES }));
+}
+
+/** The components a kind runs, with their multiplicity. */
+export function componentsOf(kind: ExpectationKind): Array<[PathComponent, number]> {
+  return PATH_COMPONENTS.flatMap((c) => {
+    const m = INVENTORY[kind].path[c] ?? 0;
+    return m > 0 ? [[c, m] as [PathComponent, number]] : [];
+  });
+}
+
+/** The components any kind runs: every one of them needs a benchmark. */
+export function inventoryComponents(): PathComponent[] {
+  return PATH_COMPONENTS.filter((c) =>
+    EXPECTATION_KINDS.some((k) => (INVENTORY[k].path[c] ?? 0) > 0),
+  );
+}
+
+/**
+ * The loaded chain probe's rate per kind over a window: 1,100 planned samples, never fewer than 5
+ * probe calls per second (a 1 min burst window needs about 19).
+ */
+export function probeRate(windowMs: number): number {
+  const seconds = windowMs / 1_000;
+  if (!(seconds > 0)) return RULES.minProbeRate;
+  return Math.max(RULES.minProbeRate, Math.ceil(RULES.loadedChainPlan / seconds));
+}
+
+// ---------------------------------------------------------------------------------------------
+// Calibration
+// ---------------------------------------------------------------------------------------------
+
+/** The raw samples of one calibration (milliseconds), kept in the artifacts. */
+export interface Calibration {
+  at: string;
+  /** Idle chain probe per kind (2,000 each). */
+  chainIdle: Partial<Record<ChainKind, number[]>>;
+  /** Lane start probe (at least 100); the calibration after the run does not repeat it. */
+  laneStart?: number[];
+  /** SHA-256 over a constant 64 KiB buffer, 1,000 times (2,000 samples). */
+  cpu: number[];
+  /**
+   * Each component alone with its real code, after its warm-up. A component without a benchmark
+   * is absent, with the reason in `missing`.
+   */
+  path: Partial<Record<PathComponent, number[]>>;
+  missing?: Partial<Record<PathComponent, string>>;
+}
+
+/**
+ * `formal`: a `--reference-host` run; pins gate the calibration and an unset pin is no data.
+ * `ci`: `ci` and self-test runs; with pins unset the ratios are reported, not gated, and marked.
+ */
+export type CalibrationMode = "formal" | "ci";
+
+export interface ComponentCalibration {
+  component: PathComponent;
+  count: number;
+  p50: number | null;
+  p99: number | null;
+  ratioP50: number | null;
+  ratioP99: number | null;
+  pin: Pin;
+  status: "within pin" | "above pin" | "pin unset" | "pin unset (gate not applied)" | "missing";
+  note?: string;
+}
+
+export interface CalibrationCheck {
+  /** False: the run is no data, judged a miss. */
+  usable: boolean;
+  /** Why it is not usable. */
+  reasons: string[];
+  mode: CalibrationMode;
+  /** Whether the pin gate was applied (`ci` with pins unset reports ratios only). */
+  pinGate: "applied" | "not applied: pins unset";
+  cpu: Summary;
+  chainIdle: Partial<Record<ChainKind, Summary>>;
+  laneStart: Summary | null;
+  components: ComponentCalibration[];
+}
+
+const p50Of = (samples: readonly number[] | undefined) =>
+  samples && samples.length > 0 ? summarize(samples).p50 : null;
+
+/** Checks one calibration: sample counts, every inventory component present, ratios vs pins. */
+export function checkCalibration(
+  calibration: Calibration,
+  mode: CalibrationMode,
+  options: { laneStart?: boolean } = {},
+): CalibrationCheck {
+  const reasons: string[] = [];
+  const cpu = summarize(calibration.cpu);
+  if (cpu.count < RULES.cpuSamples)
+    reasons.push(`CPU probe: ${cpu.count} samples, fewer than ${RULES.cpuSamples}`);
+  const chainIdle: CalibrationCheck["chainIdle"] = {};
+  for (const kind of CHAIN_KINDS) {
+    const summary = summarize(calibration.chainIdle[kind] ?? []);
+    chainIdle[kind] = summary;
+    if (summary.count < RULES.idleChainSamples)
+      reasons.push(
+        `idle chain probe (${kind}): ${summary.count} samples, fewer than ${RULES.idleChainSamples}`,
+      );
+  }
+  let laneStart: Summary | null = null;
+  if (options.laneStart !== false) {
+    laneStart = summarize(calibration.laneStart ?? []);
+    if (laneStart.count < RULES.laneStartSamples)
+      reasons.push(
+        `lane start probe: ${laneStart.count} samples, fewer than ${RULES.laneStartSamples}`,
+      );
+  }
+  const pinsSet = inventoryComponents().every((c) => PINS[c].p50 !== null && PINS[c].p99 !== null);
+  const gate = mode === "formal" || pinsSet;
+  const components = inventoryComponents().map((component): ComponentCalibration => {
+    const pin = PINS[component];
+    const samples = calibration.path[component];
+    if (!samples) {
+      const note = calibration.missing?.[component] ?? "no benchmark";
+      reasons.push(`path benchmark missing: ${component} (${note})`);
+      return {
+        component,
+        count: 0,
+        p50: null,
+        p99: null,
+        ratioP50: null,
+        ratioP99: null,
+        pin,
+        status: "missing",
+        note,
+      };
+    }
+    const summary = summarize(samples);
+    if (summary.count < RULES.pathSamples)
+      reasons.push(`path ${component}: ${summary.count} samples, fewer than ${RULES.pathSamples}`);
+    const ratio = (value: number | null, base: number | null) =>
+      value === null || base === null || base <= 0 ? null : value / base;
+    const ratioP50 = ratio(summary.p50, cpu.p50);
+    const ratioP99 = ratio(summary.p99, cpu.p99);
+    let status: ComponentCalibration["status"];
+    if (pin.p50 === null || pin.p99 === null) {
+      status = gate ? "pin unset" : "pin unset (gate not applied)";
+      if (gate) reasons.push(`pin unset: ${component}`);
+    } else if (ratioP50 === null || ratioP99 === null || ratioP50 > pin.p50 || ratioP99 > pin.p99) {
+      status = "above pin";
+      reasons.push(`path ${component}: ratio above its pin`);
+    } else status = "within pin";
+    return {
+      component,
+      count: summary.count,
+      p50: summary.p50,
+      p99: summary.p99,
+      ratioP50,
+      ratioP99,
+      pin,
+      status,
+    };
+  });
+  return {
+    usable: reasons.length === 0,
+    reasons,
+    mode,
+    pinGate: gate ? "applied" : "not applied: pins unset",
+    cpu,
+    chainIdle,
+    laneStart,
+    components,
+  };
+}
+
+export interface DriftRow {
+  name: string;
+  before: number | null;
+  after: number | null;
+  change: number | null;
+  over: boolean;
+}
+
+/**
+ * The calibration repeated after the run (idle chain, CPU probe and `path`) against the one
+ * before: a p50 that moved more than 20%, or one that cannot be compared, makes the run no data.
+ */
+export function recalibrationDrift(
+  before: Calibration,
+  after: Calibration,
+): { ok: boolean; rows: DriftRow[] } {
+  const pairs: Array<[string, readonly number[] | undefined, readonly number[] | undefined]> = [
+    ...CHAIN_KINDS.map(
+      (k) =>
+        [`chain ${k}`, before.chainIdle[k], after.chainIdle[k]] as [string, number[], number[]],
+    ),
+    ["cpu", before.cpu, after.cpu],
+    ...inventoryComponents().map(
+      (c) => [`path ${c}`, before.path[c], after.path[c]] as [string, number[], number[]],
+    ),
+  ];
+  const rows = pairs.map(([name, a, b]): DriftRow => {
+    const p0 = p50Of(a);
+    const p1 = p50Of(b);
+    const change = p0 === null || p1 === null || p0 <= 0 ? null : Math.abs(p1 - p0) / p0;
+    return {
+      name,
+      before: p0,
+      after: p1,
+      change,
+      over: change === null || change > RULES.recalibrationDrift,
+    };
+  });
+  return { ok: rows.every((row) => !row.over), rows };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Formula
+// ---------------------------------------------------------------------------------------------
+
+export interface ExpectationTerm {
+  component: PathComponent;
+  m: number;
+  p50: number | null;
+  product: number | null;
+}
+
+export interface Expectation {
+  kind: ExpectationKind;
+  /** The loaded chain samples of the window (lane start: the lane start probe). */
+  chain: { count: number; q95: number | null; q99: number | null; samplesSha256: string };
+  path: { terms: ExpectationTerm[]; total: number | null };
+  e95: number | null;
+  e99: number | null;
+  /** Set when E cannot be computed: the kind's rows are no data, judged a miss. */
+  noData?: string;
+}
+
+/**
+ * `E_q(x, W) = Q_q(chain_x under W's control load) + Σ_c m_c(x) · p50_c`. `Q_q` is the empirical
+ * (nearest-rank) quantile of the window's loaded chain samples, or of the lane start probe for
+ * lane start. No other term, factor or margin.
+ */
+export function computeExpectation(
+  kind: ExpectationKind,
+  chainSamples: readonly number[],
+  pathSamples: Partial<Record<PathComponent, readonly number[]>>,
+): Expectation {
+  const sorted = chainSamples.filter(Number.isFinite).sort((a, b) => a - b);
+  const floor = kind === "lane-start" ? RULES.laneStartSamples : RULES.loadedChainFloor;
+  const terms = componentsOf(kind).map(([component, m]): ExpectationTerm => {
+    const p50 = p50Of(pathSamples[component] as number[] | undefined);
+    return { component, m, p50, product: p50 === null ? null : m * p50 };
+  });
+  const missing = terms.filter((t) => t.product === null).map((t) => t.component);
+  const total = missing.length > 0 ? null : terms.reduce((sum, t) => sum + (t.product ?? 0), 0);
+  const q95 = percentile(sorted, 95);
+  const q99 = percentile(sorted, 99);
+  const noData =
+    sorted.length < floor
+      ? `${sorted.length} ${kind === "lane-start" ? "lane start probe" : "loaded chain"} samples, fewer than ${floor}`
+      : missing.length > 0
+        ? `no path p50 for ${missing.join(", ")}`
+        : undefined;
+  const plus = (q: number | null) => (noData || q === null || total === null ? null : q + total);
+  return {
+    kind,
+    chain: { count: sorted.length, q95, q99, samplesSha256: sha256(canonicalJson(sorted)) },
+    path: { terms, total },
+    e95: plus(q95),
+    e99: plus(q99),
+    ...(noData && { noData }),
+  };
+}
+
+/** A window's expectations, sealed before its isolated arm starts. */
+export interface SealedExpectations {
+  window: string;
+  writtenAt: string;
+  rulesSha256: string;
+  calibrationSha256: string;
+  expectations: Expectation[];
+  /** SHA-256 of the canonical JSON of every field above. */
+  sha256: string;
+}
+
+export function sealExpectations(body: Omit<SealedExpectations, "sha256">): SealedExpectations {
+  return { ...body, sha256: sha256(canonicalJson(body)) };
+}
+
+/** Whether a sealed record is unchanged since it was written. */
+export function verifySeal(sealed: SealedExpectations): boolean {
+  const { sha256: digest, ...body } = sealed;
+  return sha256(canonicalJson(body)) === digest;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Validity
+// ---------------------------------------------------------------------------------------------
+
+export interface WindowValidity {
+  status: "valid" | "invalid: host saturated" | "no data";
+  controlRise: number | null;
+  cpuPressure: number | null;
+  reason?: string;
+}
+
+/** CPU pressure (`some`) averaged over an interval, from two `total` readings in µs. */
+export function averagePressure(
+  start: { at: number; totalUs: number } | null,
+  end: { at: number; totalUs: number } | null,
+): number | null {
+  if (!start || !end || !(end.at > start.at)) return null;
+  return Math.max(0, end.totalUs - start.totalUs) / ((end.at - start.at) * 1_000);
+}
+
+/**
+ * A step or window is `invalid: host saturated` when its control member p95 rose more than 20%
+ * over the first step's control, or the CPU pressure of its control arm is above its pin.
+ * Unreadable pressure is no data, judged a miss.
+ */
+export function windowValidity(input: {
+  controlP95: number | null;
+  firstControlP95: number | null;
+  cpuPressure: number | null;
+}): WindowValidity {
+  const { controlP95, firstControlP95, cpuPressure } = input;
+  const controlRise =
+    controlP95 === null || firstControlP95 === null || firstControlP95 <= 0
+      ? null
+      : controlP95 / firstControlP95 - 1;
+  if (cpuPressure === null)
+    return { status: "no data", controlRise, cpuPressure, reason: "CPU pressure unreadable" };
+  if (controlRise === null)
+    return { status: "no data", controlRise, cpuPressure, reason: "no control member p95" };
+  if (controlRise > RULES.controlRise)
+    return {
+      status: "invalid: host saturated",
+      controlRise,
+      cpuPressure,
+      reason: `control p95 rose ${(controlRise * 100).toFixed(1)}% over the first step's`,
+    };
+  if (cpuPressure > RULES.cpuPressure)
+    return {
+      status: "invalid: host saturated",
+      controlRise,
+      cpuPressure,
+      reason: `control-arm CPU pressure ${(cpuPressure * 100).toFixed(1)}% above its pin`,
+    };
+  return { status: "valid", controlRise, cpuPressure };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Verdict parts
+// ---------------------------------------------------------------------------------------------
+
+/** Resources at the window's start and 30 s after the burst ends; null: not measured. */
+export interface LeakMetrics {
+  kernelHeapAfterGcBytes: number | null;
+  kernelHandles: number | null;
+  laneHeapAfterGcBytes: number | null;
+  lanes: number | null;
+  pgBackends: number | null;
+}
+
+export interface LeakCheck {
+  status: "pass" | "leak" | "no data";
+  rows: Array<{
+    metric: keyof LeakMetrics;
+    start: number | null;
+    after: number | null;
+    over: boolean | null;
+  }>;
+}
+
+/** No leak: every metric 30 s after the burst is at most 10% above the window's start. */
+export function leakCheck(start: LeakMetrics, after: LeakMetrics): LeakCheck {
+  const rows = (Object.keys(start) as (keyof LeakMetrics)[]).map((metric) => {
+    const a = start[metric];
+    const b = after[metric];
+    const over = a === null || b === null ? null : b > a * (1 + RULES.leakRise);
+    return { metric, start: a, after: b, over };
+  });
+  const status = rows.some((r) => r.over === null)
+    ? "no data"
+    : rows.some((r) => r.over)
+      ? "leak"
+      : "pass";
+  return { status, rows };
+}
+
+export interface PathStageRow {
+  component: PathComponent;
+  m: number;
+  /** Median of T_c over the window's isolated samples of the kind; null when not traced. */
+  median: number | null;
+  /** L_c = m_c · p99_c. */
+  limit: number | null;
+  status: "pass" | "above L_c" | "no data";
+}
+
+/**
+ * `T_c` is component `c`'s stage time in one isolated call, its thread's schedstat wait over the
+ * stage subtracted; the row misses when the median of `T_c` is above `L_c = m_c · p99_c`.
+ */
+export function pathStageCheck(
+  kind: ExpectationKind,
+  stageTimes: Partial<Record<PathComponent, readonly number[]>>,
+  pathSamples: Partial<Record<PathComponent, readonly number[]>>,
+): { status: "pass" | "miss" | "no data"; rows: PathStageRow[] } {
+  const rows = componentsOf(kind).map(([component, m]): PathStageRow => {
+    const samples = pathSamples[component];
+    const p99 = samples && samples.length > 0 ? summarize(samples).p99 : null;
+    const limit = p99 === null ? null : m * p99;
+    const times = stageTimes[component];
+    const median = times && times.length > 0 ? summarize(times).p50 : null;
+    const status =
+      median === null || limit === null ? "no data" : median > limit ? "above L_c" : "pass";
+    return { component, m, median, limit, status };
+  });
+  const status = rows.some((r) => r.status === "no data")
+    ? "no data"
+    : rows.some((r) => r.status === "above L_c")
+      ? "miss"
+      : "pass";
+  return { status, rows };
+}
+
+export interface Interval {
+  start: number;
+  end: number;
+}
+
+/** The own-time sources, in the spec's fixed order. */
+export const OWN_SOURCES = ["gc", "stalls", "throttled", "waits", "path"] as const;
+export type OwnSource = (typeof OWN_SOURCES)[number];
+
+/**
+ * A source as intervals on the call's clock, or as a duration without a position (the lane's
+ * `throttled_usec` delta, a path stage's time above `L_c`). Null: not measured for this call.
+ */
+export type SourceTime = { intervals: Interval[] } | { ms: number } | null;
+
+export interface TailCall {
+  id: string;
+  start: number;
+  end: number;
+  sources: Record<OwnSource, SourceTime>;
+  /** The schedstat wait of the call's threads plus the upstream and PostgreSQL server time. */
+  externalMs: number | null;
+  /** Time of the call covered by its traced stages. */
+  stagesMs: number | null;
+}
+
+export interface TailRow {
+  id: string;
+  durationMs: number;
+  excessMs: number;
+  own: Record<OwnSource, number | null>;
+  ownMs: number | null;
+  externalMs: number | null;
+  verdict: "external" | "own" | "unattributed";
+  note?: string;
+}
+
+function mergeIntervals(intervals: readonly Interval[]): Interval[] {
+  const sorted = [...intervals].filter((i) => i.end > i.start).sort((a, b) => a.start - b.start);
+  const merged: Interval[] = [];
+  for (const i of sorted) {
+    const last = merged.at(-1);
+    if (last && i.start <= last.end) last.end = Math.max(last.end, i.end);
+    else merged.push({ ...i });
+  }
+  return merged;
+}
+
+const length = (intervals: readonly Interval[]) =>
+  intervals.reduce((sum, i) => sum + (i.end - i.start), 0);
+
+function clip(intervals: readonly Interval[], window: Interval): Interval[] {
+  return intervals.flatMap((i) => {
+    const start = Math.max(i.start, window.start);
+    const end = Math.min(i.end, window.end);
+    return end > start ? [{ start, end }] : [];
+  });
+}
+
+/**
+ * Attributes one tail sample. Its own time is the union of the sources within the call, taken in
+ * the fixed order: each source counts only time no earlier source covered (a positionless
+ * duration counts against the time still uncovered). Own time at least 50% of the excess is our
+ * own; stages covering less than 90% of the duration, or a source not measured, is unattributed.
+ * Either misses the row.
+ */
+export function attributeTail(call: TailCall, medianMs: number): TailRow {
+  const durationMs = call.end - call.start;
+  const excessMs = durationMs - medianMs;
+  const window = { start: call.start, end: call.end };
+  const own = Object.fromEntries(OWN_SOURCES.map((s) => [s, null])) as Record<
+    OwnSource,
+    number | null
+  >;
+  let covered: Interval[] = [];
+  let positionless = 0;
+  const missing: OwnSource[] = [];
+  for (const source of OWN_SOURCES) {
+    const time = call.sources[source];
+    if (time === null) {
+      missing.push(source);
+      continue;
+    }
+    const before = length(covered) + positionless;
+    if ("intervals" in time) {
+      covered = mergeIntervals([...covered, ...clip(time.intervals, window)]);
+      own[source] = Math.max(0, length(covered) + positionless - before);
+    } else {
+      const free = Math.max(0, durationMs - before);
+      const add = Math.min(Math.max(0, time.ms), free);
+      positionless += add;
+      own[source] = add;
+    }
+  }
+  const ownMs = missing.length > 0 ? null : length(covered) + positionless;
+  const base = { id: call.id, durationMs, excessMs, own, ownMs, externalMs: call.externalMs };
+  if (missing.length > 0)
+    return { ...base, verdict: "unattributed", note: `not measured: ${missing.join(", ")}` };
+  if (call.stagesMs === null || call.stagesMs < RULES.stageCoverage * durationMs)
+    return {
+      ...base,
+      verdict: "unattributed",
+      note:
+        call.stagesMs === null
+          ? "stages not traced"
+          : `stages cover ${((call.stagesMs / durationMs) * 100).toFixed(1)}%`,
+    };
+  if (ownMs !== null && excessMs > 0 && ownMs >= RULES.ownShare * excessMs)
+    return { ...base, verdict: "own" };
+  return { ...base, verdict: "external" };
+}
+
+/** The tail samples of an arm in a window: at or above its p99. */
+export function tailCut(durations: readonly number[]): number | null {
+  return percentile(
+    [...durations].sort((a, b) => a - b),
+    99,
+  );
+}
+
+export type LatencyStatus = "PASS" | "MISS" | "invalid: host saturated";
+
+export interface LatencyVerdict {
+  status: LatencyStatus;
+  /** The judged limit, E_q; null when it could not be computed. */
+  expectation: number | null;
+  reasons: string[];
+}
+
+/**
+ * A latency row of a window. It is judged only when the calibration is usable, the window valid
+ * and E computed; then it passes when the added quantile is at most E_q, the sample floors hold,
+ * no leak, the path stages are within L_c and no tail sample is ours or unattributed. An invalid
+ * window is never a pass.
+ */
+export function judgeLatency(input: {
+  quantile: "p95" | "p99";
+  added: number | null;
+  expectation: Expectation | undefined;
+  calibration: { usable: boolean; reasons: string[] };
+  validity: WindowValidity;
+  floors?: { isolated: number; control: number; minimum: number };
+  leak: LeakCheck["status"];
+  pathStages: "pass" | "miss" | "no data";
+  tails: readonly Pick<TailRow, "verdict">[];
+}): LatencyVerdict {
+  const e = input.expectation
+    ? input.quantile === "p95"
+      ? input.expectation.e95
+      : input.expectation.e99
+    : null;
+  if (input.validity.status === "invalid: host saturated")
+    return {
+      status: "invalid: host saturated",
+      expectation: e,
+      reasons: [input.validity.reason ?? "host saturated"],
+    };
+  const reasons: string[] = [];
+  if (!input.calibration.usable)
+    reasons.push(`no data: calibration (${input.calibration.reasons.join("; ")})`);
+  if (input.validity.status === "no data")
+    reasons.push(`no data: validity (${input.validity.reason ?? "unknown"})`);
+  if (!input.expectation) reasons.push("no data: no expectation");
+  else if (input.expectation.noData) reasons.push(`no data: ${input.expectation.noData}`);
+  if (input.floors) {
+    const { isolated, control, minimum } = input.floors;
+    if (isolated < minimum || control < minimum)
+      reasons.push(`no data: isolated N=${isolated}, control N=${control}, fewer than ${minimum}`);
+  }
+  if (input.added === null) reasons.push("no data: no measured added value");
+  else if (e !== null && input.added > e) reasons.push("added value above E");
+  if (input.leak !== "pass") reasons.push(input.leak === "leak" ? "leak" : "no data: leak check");
+  if (input.pathStages !== "pass")
+    reasons.push(input.pathStages === "miss" ? "T_c above L_c" : "no data: T_c");
+  const own = input.tails.filter((t) => t.verdict === "own").length;
+  const unattributed = input.tails.filter((t) => t.verdict === "unattributed").length;
+  if (own > 0) reasons.push(`${own} tail sample(s) our own`);
+  if (unattributed > 0) reasons.push(`${unattributed} tail sample(s) unattributed`);
+  return { status: reasons.length === 0 ? "PASS" : "MISS", expectation: e, reasons };
+}

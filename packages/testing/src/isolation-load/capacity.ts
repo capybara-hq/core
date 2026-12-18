@@ -10,6 +10,7 @@ import {
 } from "./cgroup-placement.js";
 import type { ChannelColdStart } from "./channel-windows.js";
 import type { Sample } from "./driver.js";
+import type { Calibration } from "./expectation.js";
 import { describeHost, type ServiceDescription } from "./host.js";
 import type { summarizePreflight } from "./kernel-trace.js";
 import {
@@ -27,10 +28,12 @@ import {
   ISOLATED_CHANNEL_BACKLOG,
   ISOLATED_MODEL_FAILURE,
   type IsolationLoadReport,
+  SATURATED,
   stepMisses,
 } from "./report.js";
 import {
   COLD_P99_MIN_SAMPLES,
+  type ExpectationWindowName,
   type RunOptions,
   type RunResult,
   runIsolationLoad,
@@ -151,7 +154,8 @@ export interface MixResult {
   mix: Mix;
   durationMs: number;
   steps: (Omit<StepVerdict<CapacityStep>, "detail"> & CapacityStep)[];
-  stop: "miss" | "max-steps";
+  /** `saturated`: a step was `invalid: host saturated`, so the host saturated first (#1519). */
+  stop: "miss" | "max-steps" | "saturated";
   sustainable?: SustainableLoad;
   fairness?: FairnessResult;
   observations?: Observations;
@@ -402,6 +406,10 @@ export async function runCapacity(options: CapacityOptions): Promise<CapacityRep
   let skipped: string | undefined;
   // The Engine must be entirely free before the first run; later runs follow the harness's own.
   let first = true;
+  // Calibrated before the first step and reused by the later runs (#1519); the first step's
+  // control p95 is the base of every later step's control rise.
+  let calibration: Calibration | undefined;
+  let firstControlP95: Partial<Record<ExpectationWindowName, number | null>> | undefined;
   /**
    * Only a ramp step can turn isolated load shedding into a miss and bisect.
    * Missing measurements, control failures and broken fairness runs end the ramp.
@@ -410,15 +418,20 @@ export async function runCapacity(options: CapacityOptions): Promise<CapacityRep
     runOptions: RunOptions,
     overload?: (reason: string) => void,
   ): Promise<IsolationLoadReport> => {
-    const { report, broken } = await run({
+    const outcome = await run({
       ...runOptions,
+      ...(calibration && { calibration }),
+      ...(firstControlP95 && runOptions.step && { firstControlP95 }),
       ...(options.seed !== undefined && { seed: options.seed }),
       ...(options.referenceHost && { referenceHost: true }),
       ...(options.prodEnv && { prodEnv: options.prodEnv }),
       engineCheck: first && options.referenceHost ? "strict" : "running",
       log,
     });
+    const { report, broken } = outcome;
     first = false;
+    calibration ??= outcome.calibration;
+    if (runOptions.step && !broken) firstControlP95 ??= outcome.controlP95;
     if (
       broken &&
       overload &&
@@ -485,6 +498,7 @@ export async function runCapacity(options: CapacityOptions): Promise<CapacityRep
         members,
         pass: misses.length === 0,
         misses,
+        ...(misses.some((miss) => miss.endsWith(SATURATED)) && { saturated: true }),
         detail: {
           members,
           dir,

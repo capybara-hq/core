@@ -1,0 +1,440 @@
+import type { Sample } from "./driver.js";
+import {
+  attributeTail,
+  type Calibration,
+  type CalibrationCheck,
+  componentsOf,
+  type DriftRow,
+  type ExpectationKind,
+  judgeLatency,
+  type LatencyVerdict,
+  type LeakCheck,
+  type PathComponent,
+  pathStageCheck,
+  RULES,
+  type SealedExpectations,
+  type SourceTime,
+  type TailRow,
+  tailCut,
+  type WindowValidity,
+} from "./expectation.js";
+import type { Budgets } from "./profile.js";
+import type { BudgetResult } from "./report.js";
+import { summarize } from "./stats.js";
+
+/**
+ * Applies the hardware-derived expectations (`expectation.ts`) to a run's measurements: the
+ * per-call stage times `T_c`, the tail table and the latency rows of each window.
+ */
+
+/** The isolated samples of a kind, with the duration the kind judges. */
+export function kindSamples(
+  samples: readonly Sample[],
+  kind: ExpectationKind,
+): Array<{ sample: Sample; ms: number }> {
+  return samples.flatMap((sample) => {
+    if (!sample.ok || sample.principal !== "member") return [];
+    if (kind === "warm" && sample.workload === "connector" && sample.kind === "warm")
+      return [{ sample, ms: sample.latencyMs }];
+    if (kind === "cold" && sample.workload === "connector" && sample.kind === "cold")
+      return [{ sample, ms: sample.latencyMs }];
+    if (
+      kind === "first-delta" &&
+      sample.workload === "model" &&
+      sample.kind === "warm" &&
+      sample.firstDeltaMs !== undefined
+    )
+      return [{ sample, ms: sample.firstDeltaMs }];
+    return [];
+  });
+}
+
+/**
+ * Component `c`'s stage time in one traced call, where the kernel trace carries the stage with
+ * the external time removed; undefined when it does not. The thread's schedstat wait over the
+ * stage is not sampled per stage yet, so it is not subtracted (the times are an upper bound).
+ */
+export function stageTime(sample: Sample, component: PathComponent): number | undefined {
+  const kernel = sample.kernel;
+  if (!kernel) return undefined;
+  const handling = (family: string) =>
+    kernel.methods?.reduce(
+      (sum, m) =>
+        m.method.startsWith(`broker.${family}.`) || m.method.startsWith(`${family}.`)
+          ? sum + Math.max(0, m.settledAt - (m.dispatchedAt ?? m.settledAt))
+          : sum,
+      0,
+    );
+  switch (component) {
+    case "preflight":
+      return kernel.preflightMs === undefined
+        ? undefined
+        : Math.max(0, kernel.preflightMs - (kernel.preflightGrantMs ?? 0));
+    case "grant-check":
+      return kernel.preflightGrantMs;
+    case "kv-handler": {
+      const total = handling("kv");
+      // the Redis round trips are the in-process control's too
+      return total === undefined || !kernel.io ? undefined : Math.max(0, total - kernel.io.redisMs);
+    }
+    case "net-handler": {
+      const total = handling("net");
+      // the upstream's own time is external
+      return total === undefined || sample.mcp?.serverMs === undefined
+        ? undefined
+        : Math.max(0, total - sample.mcp.serverMs);
+    }
+    default:
+      // admission, frame coding, the multiplexer borrow, config resolution and the supervisor's
+      // lane start are not traced per call
+      return undefined;
+  }
+}
+
+export function stageTimes(
+  samples: readonly Sample[],
+  kind: ExpectationKind,
+): Partial<Record<PathComponent, number[]>> {
+  const calls = kindSamples(samples, kind);
+  const out: Partial<Record<PathComponent, number[]>> = {};
+  for (const [component] of componentsOf(kind)) {
+    const times = calls.flatMap(({ sample }) => {
+      const t = stageTime(sample, component);
+      return t === undefined ? [] : [t];
+    });
+    if (times.length > 0) out[component] = times;
+  }
+  return out;
+}
+
+const WAIT_STAGES = ["fairQueueMs", "laneAdmissionMs"] as const;
+
+/**
+ * The tail table of a kind in a window: the isolated samples at or above the arm's p99, each
+ * attributed (`attributeTail`). Kernel GC pauses, kernel event-loop stalls and the lane's
+ * throttled time per call are not collected per call yet: such a tail is unattributed.
+ */
+export function tailTable(
+  samples: readonly Sample[],
+  kind: ExpectationKind,
+  pathSamples: Calibration["path"],
+): TailRow[] {
+  const calls = kindSamples(samples, kind);
+  const cut = tailCut(calls.map((c) => c.ms));
+  if (cut === null) return [];
+  const median = summarize(calls.map((c) => c.ms)).p50 ?? 0;
+  const waitMedian = Object.fromEntries(
+    WAIT_STAGES.map((stage) => [
+      stage,
+      summarize(calls.flatMap(({ sample }) => (sample.timing ? [sample.timing[stage]] : []))).p50,
+    ]),
+  ) as Record<(typeof WAIT_STAGES)[number], number | null>;
+  const pgWaitMedian = summarize(
+    calls.flatMap(({ sample }) => (sample.kernel?.io ? [sample.kernel.io.pgWaitMs] : [])),
+  ).p50;
+  return calls
+    .filter((c) => c.ms >= cut)
+    .map(({ sample, ms }, index) => {
+      const timing = sample.timing;
+      const waits: SourceTime =
+        timing && sample.kernel?.io
+          ? {
+              ms:
+                WAIT_STAGES.reduce(
+                  (sum, stage) => sum + Math.max(0, timing[stage] - (waitMedian[stage] ?? 0)),
+                  0,
+                ) + Math.max(0, sample.kernel.io.pgWaitMs - (pgWaitMedian ?? 0)),
+            }
+          : null;
+      let pathOver = 0;
+      let pathKnown = true;
+      for (const [component, m] of componentsOf(kind)) {
+        const t = stageTime(sample, component);
+        const bench = pathSamples[component];
+        const p99 = bench && bench.length > 0 ? summarize(bench).p99 : null;
+        if (t === undefined || p99 === null) pathKnown = false;
+        else pathOver += Math.max(0, t - m * p99);
+      }
+      const stagesMs = timing
+        ? timing.preflightMs +
+          timing.fairQueueMs +
+          timing.laneAdmissionMs +
+          timing.requestTransportMs +
+          timing.childMs +
+          timing.responseTransportMs
+        : null;
+      return attributeTail(
+        {
+          id: sample.diagnosticId ?? `${kind}-${index}`,
+          start: 0,
+          end: ms,
+          sources: {
+            gc: null,
+            stalls: null,
+            throttled: null,
+            waits,
+            path: pathKnown ? { ms: pathOver } : null,
+          },
+          externalMs: null,
+          stagesMs,
+        },
+        median,
+      );
+    });
+}
+
+/** The latency rows the expectation judges, and the kind and quantile each judges. */
+export const LATENCY_ROWS: ReadonlyArray<{
+  id: string;
+  kind: ExpectationKind;
+  quantile: "p95" | "p99";
+  reference: (budgets: Budgets) => number;
+  floor?: number;
+}> = [
+  { id: "warm-p95", kind: "warm", quantile: "p95", reference: (b) => b.warmP95Ms },
+  {
+    id: "warm-p99",
+    kind: "warm",
+    quantile: "p99",
+    reference: (b) => b.warmP99Ms,
+    floor: RULES.warmP99Floor,
+  },
+  { id: "cold-p95", kind: "cold", quantile: "p95", reference: (b) => b.coldP95Ms },
+  {
+    id: "cold-p99",
+    kind: "cold",
+    quantile: "p99",
+    reference: (b) => b.coldP99Ms,
+    floor: RULES.coldP99Floor,
+  },
+  {
+    id: "model-first-delta",
+    kind: "first-delta",
+    quantile: "p95",
+    reference: (b) => b.modelFirstDeltaP95Ms,
+  },
+  { id: "lane-start-p95", kind: "lane-start", quantile: "p95", reference: (b) => b.laneStartP95Ms },
+  { id: "lane-start-p99", kind: "lane-start", quantile: "p99", reference: (b) => b.laneStartP99Ms },
+];
+
+export interface ExpectationRow {
+  id: string;
+  kind: ExpectationKind;
+  quantile: "p95" | "p99";
+  measured: number | null;
+  /** The 4 vCPU reference value: reported, it decides nothing. */
+  reference: number;
+  verdict: LatencyVerdict;
+}
+
+export interface ExpectationWindow {
+  window: "run" | "steady" | "burst";
+  sealed: SealedExpectations;
+  /** The loaded chain samples of the isolated arm: recorded for symmetry, never used in E. */
+  isolatedChainSamples: number;
+  validity: WindowValidity;
+  leak: LeakCheck;
+  pathStages: Partial<Record<ExpectationKind, ReturnType<typeof pathStageCheck>>>;
+  tails: Partial<Record<ExpectationKind, TailRow[]>>;
+  rows: ExpectationRow[];
+}
+
+export interface ExpectationReport {
+  rulesSha256: string;
+  mode: "formal" | "ci";
+  before: CalibrationCheck;
+  after?: CalibrationCheck;
+  drift?: { ok: boolean; rows: DriftRow[] };
+  /** False: the run is no data (calibration failed or too few samples, or it drifted). */
+  usable: boolean;
+  reasons: string[];
+  windows: ExpectationWindow[];
+}
+
+/**
+ * Judges a window's latency rows against its sealed expectations and replaces their fixed-ms
+ * verdicts. Rows already invalid for another reason (a lane start count mismatch) and a lane start
+ * row of a window without a lane start keep their status.
+ */
+export function judgeExpectationWindow(input: {
+  budgets: BudgetResult[];
+  reference: Budgets;
+  window: Omit<ExpectationWindow, "rows" | "pathStages" | "tails">;
+  calibration: { usable: boolean; reasons: string[] };
+  isolatedSamples: readonly Sample[];
+  controlSamples: readonly Sample[];
+  pathSamples: Calibration["path"];
+}): { budgets: BudgetResult[]; window: ExpectationWindow } {
+  const pathStages: ExpectationWindow["pathStages"] = {};
+  const tails: ExpectationWindow["tails"] = {};
+  const rows: ExpectationRow[] = [];
+  const budgets = input.budgets.map((budget) => {
+    const spec = LATENCY_ROWS.find((row) => row.id === budget.id);
+    if (!spec || budget.status === "SKIPPED") return budget;
+    if (budget.status === "invalid: lane start count mismatch") return budget;
+    if (budget.nullPolicy === "no-lane-start") return budget;
+    const { kind } = spec;
+    pathStages[kind] ??= pathStageCheck(
+      kind,
+      stageTimes(input.isolatedSamples, kind),
+      input.pathSamples,
+    );
+    tails[kind] ??= tailTable(input.isolatedSamples, kind, input.pathSamples);
+    const expectation = input.window.sealed.expectations.find((e) => e.kind === kind);
+    const count = (samples: readonly Sample[]) => kindSamples(samples, kind).length;
+    const verdict = judgeLatency({
+      quantile: spec.quantile,
+      added: budget.value,
+      expectation,
+      calibration: input.calibration,
+      validity: input.window.validity,
+      ...(spec.floor !== undefined && {
+        floors: {
+          isolated: count(input.isolatedSamples),
+          control: count(input.controlSamples),
+          minimum: spec.floor,
+        },
+      }),
+      leak: input.window.leak.status,
+      pathStages: pathStages[kind]?.status ?? "no data",
+      tails: tails[kind] ?? [],
+    });
+    const reference = spec.reference(input.reference);
+    rows.push({
+      id: spec.id,
+      kind,
+      quantile: spec.quantile,
+      measured: budget.value,
+      reference,
+      verdict,
+    });
+    const e = verdict.expectation;
+    const noData = verdict.reasons.some((r) => r.startsWith("no data"));
+    const { note: _previous, ...rest } = budget;
+    return {
+      ...rest,
+      target: `<= E_${spec.quantile.slice(1)} ${e === null ? "(n/a)" : `${e.toFixed(2)} ms`} (4 vCPU reference ${reference} ms)`,
+      status: verdict.status,
+      ...(noData && budget.value === null && { nullPolicy: "expectation-no-data" as const }),
+      ...(verdict.reasons.length > 0 && { note: verdict.reasons.join("; ") }),
+    };
+  });
+  return { budgets, window: { ...input.window, pathStages, tails, rows } };
+}
+
+const ms = (value: number | null | undefined) =>
+  value === null || value === undefined ? "n/a" : `${value.toFixed(3)} ms`;
+const pct = (value: number | null | undefined) =>
+  value === null || value === undefined ? "n/a" : `${(value * 100).toFixed(1)}%`;
+
+/** The report section "Hardware-derived expectations" (capacity spec §1, item 6). */
+export function renderExpectations(report: ExpectationReport): string[] {
+  const lines = [
+    "## Hardware-derived expectations",
+    "",
+    `Inventory and pins SHA-256: \`${report.rulesSha256}\`. Mode: ${report.mode}; pin gate: ${report.before.pinGate}.`,
+    `Run: ${report.usable ? "usable" : `**no data** (${report.reasons.join("; ")})`}.`,
+    "",
+    "### Calibration",
+    "",
+    "| Probe | Before p50 | Before p99 | After p50 | After p99 | Samples |",
+    "| --- | ---: | ---: | ---: | ---: | ---: |",
+  ];
+  const after = report.after;
+  for (const kind of ["warm", "cold", "first-delta"] as const) {
+    const b = report.before.chainIdle[kind];
+    const a = after?.chainIdle[kind];
+    lines.push(
+      `| idle chain (${kind}) | ${ms(b?.p50)} | ${ms(b?.p99)} | ${ms(a?.p50)} | ${ms(a?.p99)} | ${b?.count ?? 0} |`,
+    );
+  }
+  const lane = report.before.laneStart;
+  lines.push(
+    `| lane start | ${ms(lane?.p50)} | ${ms(lane?.p99)} | - | - | ${lane?.count ?? 0} |`,
+    `| CPU probe | ${ms(report.before.cpu.p50)} | ${ms(report.before.cpu.p99)} | ${ms(after?.cpu.p50)} | ${ms(after?.cpu.p99)} | ${report.before.cpu.count} |`,
+    "",
+    "| Path component | p50 | p99 | Ratio p50 | Ratio p99 | Pin p50 | Pin p99 | Status |",
+    "| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |",
+  );
+  for (const c of report.before.components) {
+    const pin = (v: number | null) => (v === null ? "unset" : v.toFixed(3));
+    const ratio = (v: number | null) => (v === null ? "n/a" : v.toFixed(4));
+    lines.push(
+      `| ${c.component} | ${ms(c.p50)} | ${ms(c.p99)} | ${ratio(c.ratioP50)} | ${ratio(c.ratioP99)} | ${pin(c.pin.p50)} | ${pin(c.pin.p99)} | ${c.status}${c.note ? `: ${c.note}` : ""} |`,
+    );
+  }
+  if (report.drift) {
+    lines.push(
+      "",
+      `Recalibration after the run: ${report.drift.ok ? "within" : "**over**"} the ${pct(RULES.recalibrationDrift)} pin on every p50.`,
+      "",
+      "| Probe | p50 before | p50 after | Change |",
+      "| --- | ---: | ---: | ---: |",
+      ...report.drift.rows.map(
+        (r) =>
+          `| ${r.name} | ${ms(r.before)} | ${ms(r.after)} | ${pct(r.change)}${r.over ? " (over)" : ""} |`,
+      ),
+    );
+  }
+  for (const w of report.windows) {
+    lines.push(
+      "",
+      `### Window: ${w.window}`,
+      "",
+      `Expectations written ${w.sealed.writtenAt}, SHA-256 \`${w.sealed.sha256}\` (calibration \`${w.sealed.calibrationSha256}\`). Isolated-arm chain samples (recorded, unused): ${w.isolatedChainSamples}.`,
+      `Validity: ${w.validity.status}; control rise ${pct(w.validity.controlRise)} (pin ${pct(RULES.controlRise)}), control-arm CPU pressure ${pct(w.validity.cpuPressure)} (pin ${pct(RULES.cpuPressure)})${w.validity.reason ? `: ${w.validity.reason}` : ""}.`,
+      "",
+      "| Kind | Loaded chain N | Q95 | Q99 | Path term | E_95 | E_99 | Note |",
+      "| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |",
+    );
+    for (const e of w.sealed.expectations) {
+      const terms = e.path.terms.map((t) => `${t.component} ${t.m}×${ms(t.p50)}`).join(", ");
+      lines.push(
+        `| ${e.kind} | ${e.chain.count} | ${ms(e.chain.q95)} | ${ms(e.chain.q99)} | ${ms(e.path.total)} (${terms}) | ${ms(e.e95)} | ${ms(e.e99)} | ${e.noData ?? ""} |`,
+      );
+    }
+    lines.push(
+      "",
+      "| Row | Measured | E | 4 vCPU reference | Result | Reasons |",
+      "| --- | ---: | ---: | ---: | --- | --- |",
+      ...w.rows.map(
+        (r) =>
+          `| ${r.id} | ${ms(r.measured)} | ${ms(r.verdict.expectation)} | ${r.reference} ms | ${r.verdict.status} | ${r.verdict.reasons.join("; ")} |`,
+      ),
+      "",
+      `Leak check (${RULES.leakDelayMs / 1000} s after the burst, at most ${pct(RULES.leakRise)} above the window's start): ${w.leak.status}.`,
+      "",
+      "| Metric | Start | After | Over |",
+      "| --- | ---: | ---: | --- |",
+      ...w.leak.rows.map(
+        (r) =>
+          `| ${r.metric} | ${r.start ?? "not measured"} | ${r.after ?? "not measured"} | ${r.over === null ? "n/a" : r.over ? "yes" : "no"} |`,
+      ),
+      "",
+      "| Kind | Component | m | Median T_c | L_c | Status |",
+      "| --- | --- | ---: | ---: | ---: | --- |",
+    );
+    for (const [kind, check] of Object.entries(w.pathStages)) {
+      for (const r of check?.rows ?? [])
+        lines.push(
+          `| ${kind} | ${r.component} | ${r.m} | ${ms(r.median)} | ${ms(r.limit)} | ${r.status} |`,
+        );
+    }
+    lines.push(
+      "",
+      "| Kind | Call | Duration | Excess | GC | Stalls | Throttled | Waits | Path | External | Verdict |",
+      "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |",
+    );
+    for (const [kind, rows] of Object.entries(w.tails)) {
+      for (const t of rows ?? [])
+        lines.push(
+          `| ${kind} | ${t.id} | ${ms(t.durationMs)} | ${ms(t.excessMs)} | ${ms(t.own.gc)} | ${ms(t.own.stalls)} | ${ms(t.own.throttled)} | ${ms(t.own.waits)} | ${ms(t.own.path)} | ${ms(t.externalMs)} | ${t.verdict}${t.note ? ` (${t.note})` : ""} |`,
+        );
+    }
+  }
+  lines.push(
+    "",
+    "Raw calibration and loaded chain samples: `calibration-before.json`, `calibration-after.json`, `chain-samples.json`; the sealed expectations: `expectations.json`.",
+  );
+  return lines;
+}

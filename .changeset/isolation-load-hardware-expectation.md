@@ -1,0 +1,12 @@
+---
+"@capybara-hq/kernel": patch
+"@capybara-hq/testing": patch
+---
+
+The isolation load harness judges its latency rows (warm and cold p95 / p99, model first delta,
+lane start) against an expectation computed on the run host instead of fixed milliseconds
+(#1519): it calibrates the host (chain, lane start, CPU and `path` probes), writes the
+expectation and its SHA-256 before the isolated arm, marks a saturated window invalid (which ends
+a capacity ramp), and reports a "Hardware-derived expectations" section. The fixed figures stay
+as 4 vCPU reference values. The kernel exports the lane container options and the RPC frame
+coding for the harness's calibration only.

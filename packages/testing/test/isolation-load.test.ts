@@ -3329,6 +3329,12 @@ describe("model pool", () => {
       upstreamUrls: blockConnection,
     }));
     vi.doMock("../src/isolation-load/arm.js", () => ({ startArm }));
+    // The calibration needs the real stack: offline it fails, and the latency rows are no data.
+    vi.doMock("../src/isolation-load/calibration.js", () => ({
+      startCalibrationProbe: async () => {
+        throw new Error("offline calibration");
+      },
+    }));
     vi.doMock("../src/isolation-load/revocation.js", () => ({ checkSiblingRevocation: revoke }));
     vi.doMock("../src/isolation-load/monitor.js", () => ({ startMonitor: monitor }));
     vi.doMock("../src/isolation-load/process-metrics.js", () => ({

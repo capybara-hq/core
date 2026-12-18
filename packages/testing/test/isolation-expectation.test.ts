@@ -1,0 +1,411 @@
+import { describe, expect, it } from "vitest";
+import type { Sample } from "../src/isolation-load/driver.js";
+import {
+  attributeTail,
+  averagePressure,
+  type Calibration,
+  checkCalibration,
+  computeExpectation,
+  expectationRulesHash,
+  INVENTORY,
+  inventoryComponents,
+  judgeLatency,
+  leakCheck,
+  PINS,
+  pathStageCheck,
+  probeRate,
+  RULES,
+  recalibrationDrift,
+  sealExpectations,
+  type TailCall,
+  verifySeal,
+  windowValidity,
+} from "../src/isolation-load/expectation.js";
+import { judgeExpectationWindow, stageTime } from "../src/isolation-load/expectation-run.js";
+import { D3_BUDGETS } from "../src/isolation-load/profile.js";
+import { runRamp, type StepVerdict } from "../src/isolation-load/ramp.js";
+import type { BudgetResult } from "../src/isolation-load/report.js";
+
+/**
+ * The SHA-256 of the inventory, the pins and the rule constants (capacity spec §1
+ * "Hardware-derived expectations"). Changing any of them can raise E, so it needs a coordinator
+ * ruling recorded in the ledger; update this constant only with that ruling's reference.
+ * Last ruling: #1519 code PR, 2026-12-19 (pins unset pending the load2 reference calibration).
+ */
+const RULES_SHA256 = "7d1bbf8d3c45285b0c57c89a66e17ac861ccf1c8120eb88131186ea73f3cb8f1";
+
+const constant = (count: number, ms: number) => Array.from({ length: count }, () => ms);
+const ramp = (count: number, from: number, to: number) =>
+  Array.from({ length: count }, (_, i) => from + ((to - from) * i) / (count - 1));
+
+function calibration(overrides: Partial<Calibration> = {}): Calibration {
+  return {
+    at: "2026-12-19T00:00:00.000Z",
+    chainIdle: {
+      warm: constant(RULES.idleChainSamples, 1),
+      cold: constant(RULES.idleChainSamples, 1.5),
+      "first-delta": constant(RULES.idleChainSamples, 0.3),
+    },
+    laneStart: constant(RULES.laneStartSamples, 900),
+    cpu: constant(RULES.cpuSamples, 2),
+    path: Object.fromEntries(
+      inventoryComponents().map((c) => [c, constant(RULES.pathSamples, 0.01)]),
+    ),
+    ...overrides,
+  };
+}
+
+describe("hardware-derived expectation rules", () => {
+  it("pins the inventory, the pins and the rule constants by hash", () => {
+    // A failure here means the inventory, a pin or a rule changed: ask for a coordinator ruling.
+    expect(expectationRulesHash()).toBe(RULES_SHA256);
+  });
+
+  it("states the spec's inventory", () => {
+    expect(INVENTORY.warm).toMatchObject({ ipc: 9, unix: 0, pgSelect: 2, pgIndexedRow: 0 });
+    expect(INVENTORY.warm.path).toEqual({
+      preflight: 1,
+      admission: 1,
+      "frame-coding": 6,
+      "kv-handler": 2,
+      "net-handler": 2,
+      "multiplexer-borrow": 2,
+    });
+    expect(INVENTORY.cold.path).toMatchObject({ "grant-check": 1, "config-resolution": 1 });
+    expect(INVENTORY["first-delta"]).toMatchObject({ ipc: 2, unix: 0, pgSelect: 0 });
+    expect(INVENTORY["lane-start"].path).toEqual({ "supervisor-lane-start": 1 });
+  });
+
+  it("leaves every pin unset until the reference calibration's ruling", () => {
+    for (const pin of Object.values(PINS)) expect(pin).toEqual({ p50: null, p99: null });
+  });
+
+  it("plans 1,100 loaded samples per window at no less than 5 probe calls per second", () => {
+    expect(probeRate(60_000)).toBe(19);
+    expect(probeRate(600_000)).toBe(5);
+    expect(probeRate(0)).toBe(5);
+  });
+});
+
+describe("calibration", () => {
+  it("makes a formal run no data while a pin is unset", () => {
+    const check = checkCalibration(calibration(), "formal");
+    expect(check.usable).toBe(false);
+    expect(check.pinGate).toBe("applied");
+    expect(check.reasons).toContain("pin unset: frame-coding");
+    expect(check.components.find((c) => c.component === "frame-coding")).toMatchObject({
+      status: "pin unset",
+      ratioP50: 0.005,
+    });
+  });
+
+  it("reports ratios without the pin gate in ci, and marks it", () => {
+    const check = checkCalibration(calibration(), "ci");
+    expect(check.usable).toBe(true);
+    expect(check.pinGate).toBe("not applied: pins unset");
+    expect(check.components.every((c) => c.status === "pin unset (gate not applied)")).toBe(true);
+  });
+
+  it("fails on too few samples and on a missing benchmark", () => {
+    const short = calibration({ cpu: constant(10, 2), laneStart: constant(99, 900) });
+    const { path } = calibration();
+    delete path["kv-handler"];
+    const check = checkCalibration({ ...short, path, missing: { "kv-handler": "no seam" } }, "ci");
+    expect(check.usable).toBe(false);
+    expect(check.reasons).toEqual(
+      expect.arrayContaining([
+        "CPU probe: 10 samples, fewer than 2000",
+        "lane start probe: 99 samples, fewer than 100",
+        "path benchmark missing: kv-handler (no seam)",
+      ]),
+    );
+  });
+
+  it("makes the run no data when a p50 moved more than 20% after the run", () => {
+    const before = calibration();
+    expect(recalibrationDrift(before, calibration()).ok).toBe(true);
+    const slower = calibration({ cpu: constant(RULES.cpuSamples, 2.5) });
+    const drift = recalibrationDrift(before, slower);
+    expect(drift.ok).toBe(false);
+    expect(drift.rows.find((r) => r.name === "cpu")).toMatchObject({ change: 0.25, over: true });
+  });
+});
+
+describe("the formula", () => {
+  it("adds the loaded chain quantile and the pinned-checked path medians, nothing else", () => {
+    const e = computeExpectation("warm", ramp(1_000, 1, 2), calibration().path);
+    // nearest rank: the 950th and 990th of 1,000 evenly spaced samples
+    expect(e.chain.q95).toBeCloseTo(1 + 949 / 999, 9);
+    expect(e.chain.q99).toBeCloseTo(1 + 989 / 999, 9);
+    // 1 + 1 + 6 + 2 + 2 + 2 = 14 component runs at 0.01 ms
+    expect(e.path.total).toBeCloseTo(0.14, 9);
+    expect(e.e95).toBeCloseTo((e.chain.q95 ?? 0) + 0.14, 9);
+    expect(e.e99).toBeCloseTo((e.chain.q99 ?? 0) + 0.14, 9);
+    expect(e.noData).toBeUndefined();
+  });
+
+  it("has no expectation below 1,000 loaded samples or without a path median", () => {
+    expect(computeExpectation("warm", constant(999, 1), calibration().path)).toMatchObject({
+      e95: null,
+      noData: "999 loaded chain samples, fewer than 1000",
+    });
+    const { path } = calibration();
+    delete path["grant-check"];
+    expect(computeExpectation("cold", constant(1_000, 1), path).noData).toBe(
+      "no path p50 for grant-check",
+    );
+    expect(computeExpectation("lane-start", constant(100, 900), path).e99).toBeCloseTo(900.01, 9);
+  });
+
+  it("seals E and its inputs with their SHA-256", () => {
+    const sealed = sealExpectations({
+      window: "steady",
+      writtenAt: "2026-12-19T00:00:00.000Z",
+      rulesSha256: expectationRulesHash(),
+      calibrationSha256: "c",
+      expectations: [computeExpectation("warm", constant(1_000, 1), calibration().path)],
+    });
+    expect(verifySeal(sealed)).toBe(true);
+    expect(verifySeal({ ...sealed, writtenAt: "2026-12-19T00:00:01.000Z" })).toBe(false);
+  });
+});
+
+describe("validity", () => {
+  it("averages CPU pressure over the control arm and judges the rise and the pin", () => {
+    expect(averagePressure({ at: 0, totalUs: 0 }, { at: 1_000, totalUs: 50_000 })).toBe(0.05);
+    expect(averagePressure(null, { at: 1, totalUs: 1 })).toBeNull();
+    expect(windowValidity({ controlP95: 11, firstControlP95: 10, cpuPressure: 0.05 }).status).toBe(
+      "valid",
+    );
+    expect(windowValidity({ controlP95: 12.5, firstControlP95: 10, cpuPressure: 0 }).status).toBe(
+      "invalid: host saturated",
+    );
+    expect(windowValidity({ controlP95: 10, firstControlP95: 10, cpuPressure: 0.11 }).status).toBe(
+      "invalid: host saturated",
+    );
+    expect(
+      windowValidity({ controlP95: 10, firstControlP95: 10, cpuPressure: null }),
+    ).toMatchObject({ status: "no data", reason: "CPU pressure unreadable" });
+  });
+});
+
+describe("the verdict", () => {
+  const usable = { usable: true, reasons: [] };
+  const valid = windowValidity({ controlP95: 10, firstControlP95: 10, cpuPressure: 0 });
+  const expectation = computeExpectation("warm", constant(1_000, 3), calibration().path);
+  const base = {
+    quantile: "p95" as const,
+    added: 3,
+    expectation,
+    calibration: usable,
+    validity: valid,
+    leak: "pass" as const,
+    pathStages: "pass" as const,
+    tails: [],
+  };
+
+  it("passes at or below E and misses above it", () => {
+    expect(judgeLatency(base).status).toBe("PASS");
+    expect(judgeLatency({ ...base, added: 3.2 })).toMatchObject({
+      status: "MISS",
+      reasons: ["added value above E"],
+    });
+  });
+
+  it("never passes an invalid window, a failed calibration, a short sample or a leak", () => {
+    const saturated = windowValidity({ controlP95: 13, firstControlP95: 10, cpuPressure: 0 });
+    expect(judgeLatency({ ...base, validity: saturated }).status).toBe("invalid: host saturated");
+    expect(
+      judgeLatency({ ...base, calibration: { usable: false, reasons: ["pin unset: preflight"] } })
+        .status,
+    ).toBe("MISS");
+    expect(
+      judgeLatency({ ...base, floors: { isolated: 999, control: 1_200, minimum: 1_000 } }).status,
+    ).toBe("MISS");
+    expect(judgeLatency({ ...base, leak: "leak" }).status).toBe("MISS");
+    expect(judgeLatency({ ...base, pathStages: "no data" }).status).toBe("MISS");
+    expect(judgeLatency({ ...base, tails: [{ verdict: "own" }] }).status).toBe("MISS");
+    expect(judgeLatency({ ...base, tails: [{ verdict: "unattributed" }] }).status).toBe("MISS");
+    expect(judgeLatency({ ...base, tails: [{ verdict: "external" }] }).status).toBe("PASS");
+  });
+
+  it("checks the leak at 10% above the window's start, and no data when not measured", () => {
+    const start = {
+      kernelHeapAfterGcBytes: 100,
+      kernelHandles: 10,
+      laneHeapAfterGcBytes: 100,
+      lanes: 10,
+      pgBackends: 10,
+    };
+    expect(leakCheck(start, { ...start, lanes: 11 }).status).toBe("pass");
+    expect(leakCheck(start, { ...start, pgBackends: 12 }).status).toBe("leak");
+    expect(leakCheck(start, { ...start, kernelHandles: null }).status).toBe("no data");
+  });
+
+  it("compares the median T_c with L_c = m_c · p99_c", () => {
+    const path = calibration().path;
+    const within = Object.fromEntries(inventoryComponents().map((c) => [c, [0.01, 0.01, 0.5]]));
+    expect(pathStageCheck("first-delta", within, path).status).toBe("pass");
+    // frame coding runs twice in a first delta: L = 2 × 0.01
+    const over = { ...within, "frame-coding": [0.03, 0.03] };
+    expect(pathStageCheck("first-delta", over, path)).toMatchObject({ status: "miss" });
+    expect(pathStageCheck("first-delta", {}, path).status).toBe("no data");
+  });
+});
+
+describe("tail attribution", () => {
+  const tail = (sources: Partial<TailCall["sources"]>, stagesMs: number | null = 10): TailCall => ({
+    id: "t",
+    start: 0,
+    end: 10,
+    sources: {
+      gc: { intervals: [] },
+      stalls: { intervals: [] },
+      throttled: { ms: 0 },
+      waits: { ms: 0 },
+      path: { ms: 0 },
+      ...sources,
+    },
+    externalMs: 0,
+    stagesMs,
+  });
+
+  it("takes the sources in order and counts overlapping time once", () => {
+    const row = attributeTail(
+      tail({
+        gc: { intervals: [{ start: 1, end: 3 }] },
+        stalls: { intervals: [{ start: 2, end: 4 }] },
+        throttled: { ms: 1 },
+      }),
+      4,
+    );
+    expect(row.own).toMatchObject({ gc: 2, stalls: 1, throttled: 1, waits: 0, path: 0 });
+    expect(row.ownMs).toBe(4);
+    // excess 6, own 4 >= 3: ours
+    expect(row.verdict).toBe("own");
+  });
+
+  it("is external below half of the excess, unattributed under 90% stage coverage", () => {
+    expect(attributeTail(tail({ throttled: { ms: 2 } }), 4).verdict).toBe("external");
+    expect(attributeTail(tail({}, 8.9), 4)).toMatchObject({ verdict: "unattributed" });
+    expect(attributeTail(tail({ gc: null }), 4)).toMatchObject({
+      verdict: "unattributed",
+      note: "not measured: gc",
+    });
+  });
+});
+
+describe("the run's expectation verdict", () => {
+  it("replaces a fixed-ms row with the expectation and leaves a window without a lane start", () => {
+    const budgets: BudgetResult[] = [
+      { id: "warm-p95", label: "w", target: "<= 8 ms", value: 1, unit: "ms", status: "PASS" },
+      {
+        id: "lane-start-p95",
+        label: "l",
+        target: "<= 1500 ms",
+        value: null,
+        unit: "ms",
+        status: "PASS",
+        nullPolicy: "no-lane-start",
+      },
+    ];
+    const cal = calibration();
+    const sealed = sealExpectations({
+      window: "run",
+      writtenAt: "2026-12-19T00:00:00.000Z",
+      rulesSha256: expectationRulesHash(),
+      calibrationSha256: "c",
+      expectations: [computeExpectation("warm", constant(1_000, 3), cal.path)],
+    });
+    const judged = judgeExpectationWindow({
+      budgets,
+      reference: D3_BUDGETS,
+      window: {
+        window: "run",
+        sealed,
+        isolatedChainSamples: 0,
+        validity: windowValidity({ controlP95: 10, firstControlP95: 10, cpuPressure: 0 }),
+        leak: leakCheck(
+          {
+            kernelHeapAfterGcBytes: null,
+            kernelHandles: null,
+            laneHeapAfterGcBytes: null,
+            lanes: 1,
+            pgBackends: 1,
+          },
+          {
+            kernelHeapAfterGcBytes: null,
+            kernelHandles: null,
+            laneHeapAfterGcBytes: null,
+            lanes: 1,
+            pgBackends: 1,
+          },
+        ),
+      },
+      calibration: { usable: true, reasons: [] },
+      isolatedSamples: [],
+      controlSamples: [],
+      pathSamples: cal.path,
+    });
+    expect(judged.budgets[0]).toMatchObject({
+      status: "MISS",
+      target: "<= E_95 3.14 ms (4 vCPU reference 8 ms)",
+    });
+    expect(judged.budgets[0]?.note).toContain("no data: leak check");
+    expect(judged.budgets[1]).toEqual(budgets[1]);
+    expect(judged.window.rows).toHaveLength(1);
+  });
+
+  it("reads T_c from the kernel trace without the external time", () => {
+    const sample = {
+      mcp: { requests: 1, completed: 1, serverMs: 0.5, roles: [] },
+      kernel: {
+        callbacks: 2,
+        callbackAdmissionMs: 0,
+        callbackHandlingMs: 0,
+        preflightMs: 0.4,
+        preflightGrantMs: 0.1,
+        methods: [
+          { method: "broker.kv.get", arrivedAt: 0, dispatchedAt: 1, settledAt: 1.3, ok: true },
+          { method: "broker.net.fetch", arrivedAt: 0, dispatchedAt: 2, settledAt: 3, ok: true },
+        ],
+        io: {
+          pgBorrows: 0,
+          pgWaitMs: 0,
+          pgPreludeMs: 0,
+          pgExecMs: 0,
+          redisCommands: 1,
+          redisMs: 0.2,
+          redisQueueMax: null,
+        },
+      },
+    } as unknown as Sample;
+    expect(stageTime(sample, "preflight")).toBeCloseTo(0.3, 9);
+    expect(stageTime(sample, "grant-check")).toBe(0.1);
+    expect(stageTime(sample, "kv-handler")).toBeCloseTo(0.1, 9);
+    expect(stageTime(sample, "net-handler")).toBeCloseTo(0.5, 9);
+    expect(stageTime(sample, "frame-coding")).toBeUndefined();
+  });
+});
+
+describe("the ramp", () => {
+  it("ends at an invalid step without a bisection", async () => {
+    const verdict = (members: number): StepVerdict<null> =>
+      members <= 500
+        ? { members, pass: true, misses: [], detail: null }
+        : {
+            members,
+            pass: false,
+            misses: ["warm-p95 (steady): invalid: host saturated"],
+            saturated: true,
+            detail: null,
+          };
+    const result = await runRamp(
+      { startMembers: 500, growth: 2, maxSteps: 5, bisect: true },
+      async (members) => verdict(members),
+    );
+    expect(result.stop).toBe("saturated");
+    expect(result.steps.map((s) => s.members)).toEqual([500, 1_000]);
+    expect(result.sustainable?.members).toBe(500);
+  });
+});

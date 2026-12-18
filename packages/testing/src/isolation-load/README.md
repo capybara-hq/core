@@ -269,8 +269,9 @@ gauges the samples inside it, summed over the arm's replicas; histogram percenti
 upper bounds. Added overhead stays a harness measurement, because it compares the two arms. The
 report says so under "How this was measured".
 
-Budgets (D3): warm p95 ≤ 5 ms and p99 ≤ 10 ms, cold p95 ≤ 20 ms and p99 ≤ 40 ms, zero rejections,
-and revocation on the sibling replica within 5 s. The absolute budget for the isolated arm's
+Budgets (D3): the latency rows (warm and cold p95 / p99, model first delta p95, lane start
+p95 / p99) are judged against the run host's hardware-derived expectation (below); zero
+rejections and revocation on the sibling replica within 5 s. The absolute budget for the isolated arm's
 member p95 rise is 20%. It is marked `invalid: host/harness saturated` when control rises by
 more than 20%. The same rise flags heavy-phase model diagnostics as saturated.
 
@@ -293,8 +294,34 @@ and control failures end the run. The CI profile requires zero failed steady mod
 The isolated-minus-control rise check always reports PASS or MISS against
 its 20 percentage point limit. Each arm's rise is shown overall and per replica, alongside
 the count of heavy calls on each replica.
-Also reported are the cold-wait ratio (≤ 0.1%), lane start p95 (≤ 1.5 s) and p99 (≤ 3 s),
-added model time to first delta (≤ 10 ms) and throughput loss (≤ 5%).
+Also reported are the cold-wait ratio (≤ 0.1%) and the throughput loss (≤ 5%).
+
+### Hardware-derived expectations
+
+Since 2026-12-19 (#1519, capacity design §1 "Hardware-derived expectations") a latency row is
+judged against `E_q = Q_q(loaded chain) + Σ m_c · p50_c`, computed on the run host
+(`expectation.ts`: the inventory, the pins, the formula and the rules; `calibration.ts` and
+`calibration-entry.ts`: the probes; `expectation-run.ts`: the verdict and the report section).
+With the isolation profile every run:
+
+- calibrates before its first arm (a capacity run once, before its first step): the idle chain
+  probe (2,000 per kind), the lane start probe (100 container starts with a lane's resources on
+  the isolation Engine), the CPU probe and the `path` benchmarks;
+- runs the loaded chain probe during each window of both arms at the rate that plans 1,100
+  samples per kind (at least 5/s); only the control arm's samples enter `E`;
+- writes `expectations.json` (E, its inputs and their SHA-256) before the isolated arm starts;
+- reads the leak check's resources 30 s after the isolated arm, and recalibrates after it.
+
+A window is `invalid: host saturated` when its control member p95 rose more than 20% over the
+first step's or its control-arm CPU pressure is above 10%; that ends a capacity ramp (`Ramp
+stopped at: saturated`). The 8 / 10 / 40 ms, 10 ms and 1.5 / 3 s figures are listed as the
+4 vCPU reference values and decide nothing. The pins are unset until the load2 reference
+calibration's ruling, so a `--reference-host` run is no data; `ci` and self-test runs report the
+ratios without the pin gate and say so. Components without a standalone benchmark (all but frame
+coding), `T_c` of untraced stages, the kernel and lane heap and handles of the leak check, and
+the per-call GC, stall and throttle sources of the tail table are reported as not measured, which
+makes the row no data, a miss, until they land. Raw samples: `calibration-before.json`,
+`calibration-after.json`, `chain-samples.json`.
 
 ### Channel cold start
 

@@ -293,8 +293,22 @@ export {
   type IsolatedServingDiagnostic,
   type LaneStartSample,
 } from "./extensions/isolated/diagnostics.js";
+// Isolation load harness only (#1519 hardware-derived expectations): the calibration's probe
+// container takes a lane's resources, and the `path` benchmark runs the real frame coding.
+export { guardCapacity } from "./extensions/isolated/engine-admission.js";
+export {
+  extensionContainerOptions,
+  SANDBOX_RPC_SOCKET,
+  sandboxBind,
+} from "./extensions/isolated/engine-policy.js";
 // Isolation load harness only: the adaptive cap's provisional constants, reported by 2.7a.
 export { CAP_DECREASE, CAP_FLOOR, CAP_INCREASE } from "./extensions/isolated/principal-cap.js";
+export {
+  decodeFrame,
+  encodeFrame,
+  type RpcFrame,
+  readFrameHeader,
+} from "./extensions/isolated/rpc-frame.js";
 export {
   ExtensionLifecycle,
   PLUGINS_RECONCILE_JOB,
