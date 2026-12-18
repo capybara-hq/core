@@ -277,6 +277,17 @@ function build(
     case "suspend":
     case "destroy":
       return ordinary(c.method, {});
+    // A device-local file system is the machine's own disk: its record has no request.
+    case "createFileSystem":
+    case "destroyFileSystemByName":
+      if (c.args.name !== `cap-device-${call.deviceId}`) refuse();
+      return null;
+    case "destroyFileSystem":
+      if (c.args.fileSystem.id !== call.deviceId) refuse();
+      return null;
+    case "destroyByName":
+      if (c.args.name !== `cap-device-${call.deviceId}`) refuse();
+      return ordinary("destroy", {});
     case "exec":
     case "startBackground": {
       const { req } = c.args;
@@ -494,7 +505,11 @@ export function prepareLocal(call: BoundDeviceCall, options: Options): Prepared 
       let value: unknown;
       let error: DeviceFailure | undefined;
       let openedTickets: z.infer<typeof streamTickets> | undefined;
-      if (c.method === "openStream") {
+      if (body === null) {
+        // No machine request: the outcome is the kernel's own file system record.
+        await verify(call.signal);
+        value = c.method === "createFileSystem" ? { id: call.deviceId } : null;
+      } else if (c.method === "openStream") {
         const open = g.openStream;
         if (!open) refuse();
         const ticket = controls.openStream(body, async (id, target, opts) => {

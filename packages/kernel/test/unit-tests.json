@@ -109,6 +109,7 @@
   "extensions/isolated-demand.test.ts",
   "extensions/isolated-device-access.test.ts",
   "extensions/isolated-device-admission.test.ts",
+  "extensions/isolated-device-arguments.test.ts",
   "extensions/isolated-device-broker.test.ts",
   "extensions/isolated-device-callbacks.test.ts",
   "extensions/isolated-device-capture.test.ts",

@@ -391,20 +391,30 @@ async function invokeBound(
       await active.check();
       const outcome = await prepared.dispatch(active);
       await active.check();
-      const wire = deviceJson(outcome, CODEC_CONTROL_BYTES);
-      // Scan the complete logical response, including echoes split between output fields.
-      const parts: string[] = [];
-      JSON.parse(wire, (_k, v: unknown) => {
-        if (typeof v === "string") parts.push(v);
-        return v;
-      });
-      const joined = parts.join("");
-      deviceJson(joined, CODEC_CONTROL_BYTES);
-      for (const value of protectedValues) requireBound(!joined.includes(value));
-      // Never expose variable response fields on a credential-bearing exchange. Only
-      // an exact echo of this one-use receipt can settle the independently held outcome.
-      const projection =
-        observed && Object.keys(credentials).length ? { receipt: randomUUID() } : outcome;
+      const secret = Object.keys(credentials).length > 0;
+      if (secret) {
+        const wire = deviceJson(outcome, CODEC_CONTROL_BYTES);
+        // Scan the complete logical response, including echoes split between output fields.
+        const parts: string[] = [];
+        JSON.parse(wire, (_k, v: unknown) => {
+          if (typeof v === "string") parts.push(v);
+          return v;
+        });
+        const joined = parts.join("");
+        deviceJson(joined, CODEC_CONTROL_BYTES);
+        for (const value of protectedValues) requireBound(!joined.includes(value));
+      }
+      // The child relays work it never performs, so it never needs the result: file bytes,
+      // command output and receipts stay on the host. Only an exact echo of this one-use
+      // receipt settles the independently held outcome. A reduction alone returns the
+      // outcome, because the provider checks its own acknowledgement against it.
+      const projection = !observed
+        ? outcome
+        : secret
+          ? { receipt: randomUUID() }
+          : bound.method === "lowerCeiling"
+            ? outcome
+            : { method: bound.method, receipt: randomUUID() };
       // An aborted, oversized or rejected callback never becomes settlement evidence.
       return {
         projection,

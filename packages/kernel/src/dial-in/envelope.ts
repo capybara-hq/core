@@ -353,6 +353,34 @@ export function isolatedKeys(deviceId: string, connectionId: string) {
   };
 }
 
+/** The ordinary machine requests a host-built isolated device call may carry (5.1b T13).
+ * Services, streams and host controls stay on their own paths. */
+export const ISOLATED_WORK_OPS = [
+  "create",
+  "resume",
+  "suspend",
+  "destroy",
+  "exec",
+  "backgroundStart",
+  "backgroundStatus",
+  "backgroundTail",
+  "kill",
+  "readFile",
+  "writeFile",
+  "stat",
+  "list",
+  "scan",
+] as const;
+export type IsolatedWorkOp = (typeof ISOLATED_WORK_OPS)[number];
+
+/** Strict SDK frame parse, then the closed op list. Throws on anything else. */
+export function isolatedWorkBody(body: unknown) {
+  const parsed = parseDeviceFrame(body, "req");
+  if (!(ISOLATED_WORK_OPS as readonly string[]).includes(parsed.op)) malformed();
+  // The wire form: absent optional fields drop out, as they do on the socket.
+  return JSON.parse(JSON.stringify(parsed)) as Extract<typeof parsed, { op: IsolatedWorkOp }>;
+}
+
 export function isolatedFrame({ id, request }: IsolatedItem) {
   return { type: "req" as const, id, deadlineMs: request.deadlineMs, body: request.body };
 }
@@ -372,7 +400,7 @@ function canonical(value: unknown) {
     request.body = parsed;
   } else if (op === "service.network") {
     request.body = { op, ...parseServiceNetworkSnapshot(fields) };
-  } else malformed();
+  } else request.body = isolatedWorkBody(request.body);
   const raw = JSON.stringify(item);
   const size = Buffer.byteLength(JSON.stringify(isolatedFrame(item)));
   if (size > pin.maxFrameBytes || Buffer.byteLength(raw) > size + 4096) malformed();
