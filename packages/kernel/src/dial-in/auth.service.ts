@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import type { LocalizedName } from "@capybara-hq/plugin-sdk";
+import { DEVICE_DIAL_IN_PROTOCOL } from "@capybara-hq/plugin-sdk/device-protocol";
 import { Inject, Injectable } from "@nestjs/common";
 import type { Redis } from "ioredis";
 import { sql } from "kysely";
@@ -18,8 +19,10 @@ import { Transactional } from "../infra/database/transactional.decorator.js";
 import { KERNEL_LOGGER, REDIS } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
 import { authorizeOrgAction } from "../orgs/org.guard.js";
+import { can } from "../orgs/roles.js";
 import { DialInHandlers } from "./handlers.js";
-import { DialInMachines } from "./machines.js";
+import { DialInMachines, MACHINE_CREDENTIAL_PREFIX } from "./machines.js";
+import { cancelElapsed, cancelPending, lockDevice } from "./relogin-ownership.js";
 
 /** The 20 consonants a user code is made of (no vowels: no words; no look-alike letters). */
 export const USER_CODE_ALPHABET = "BCDFGHJKLMNPQRSTVWXZ";
@@ -38,6 +41,9 @@ export const DEVICE_CONNECT_PATH = "/device/connect";
 /** The sign-in state of one device code: `capk:device-auth:v9:<sha256(deviceCode)>` (a hash). */
 export const deviceAuthKey = (deviceCode: string): string => authKeyOf(sha256Hex(deviceCode));
 const authKeyOf = (deviceCodeHash: string) => `capk:device-auth:v9:${deviceCodeHash}`;
+/** The reviewed snapshot of one existing local device: `capk:device-review:v1:<reference>`. */
+const reviewKey = (reference: string) => `capk:device-review:v1:${reference}`;
+const REVIEW_PREFIX = "cap_sel_";
 /** The user code's pointer to its device code's hash: `capk:device-user:v9:<XXXX-XXXX>`. */
 export const deviceUserKey = (userCode: string): string => `capk:device-user:v9:${userCode}`;
 
@@ -96,12 +102,21 @@ export interface DeviceMachineInfo {
 export interface DialInProviderChoice {
   plugin: string;
   displayName: LocalizedName;
-  devices: { id: string; name: string }[];
+  devices: {
+    id: string;
+    name: string;
+    /** An existing local device of a deferred code: its active machine A under review. */
+    machineId?: string;
+    /** The opaque reference to that exact snapshot, required at confirm. */
+    selection?: string;
+  }[];
   canCreate?: false;
 }
 
 interface CodeInfo {
   machine: DeviceMachineInfo;
+  /** Set by authorize-local: existing local devices are replaced only by a finished proposal. */
+  deferred?: boolean;
   userCode: string;
   expiresAt: string;
 }
@@ -111,6 +126,30 @@ interface Grant {
   orgId: string;
   deviceId: string;
 }
+
+/** What a confirmation reviewed: the code, session, person, org, provider, device and machine A. */
+interface Review {
+  codeHash: string;
+  accountId: string;
+  sessionId: string;
+  orgId: string;
+  provider: string;
+  deviceId: string;
+  machineId: string;
+}
+
+/** A proposal recorded for an existing local device, its candidate secret not yet parked. */
+interface Proposed {
+  deviceId: string;
+  orgId: string;
+  candidate: string;
+  predecessorId: string;
+}
+
+/** The confirmation's answer: an issued machine, or a replacement waiting for its finish. */
+export type ConfirmResult =
+  | { deviceId: string; machineId: string }
+  | { deviceId: string; pending: true; predecessorId: string };
 
 /** A machine committed by a confirmation, its credential not yet parked. */
 interface Issued {
@@ -136,7 +175,15 @@ export interface DeviceAuthorization {
   expiresIn: number;
 }
 
-export interface DeviceGrant extends Grant {
+/** The parked result of a deferred replacement: a staged secret, no machine, no dispatch rights. */
+interface ReplacementGrant {
+  orgId: string;
+  deviceId: string;
+  candidate: string;
+  expectedMachineId: string;
+}
+
+interface Connection {
   connectUrl: string;
   reconnectGraceSeconds: number;
   /** `devices.dialIn.maxFrameBytes`: the program never sends a larger frame (ruling R26). */
@@ -146,6 +193,12 @@ export interface DeviceGrant extends Grant {
   /** The organization's name (`orgs.name`), for `capybara-device status`. */
   orgName: string;
 }
+
+/** A machine issued at once (creation); the program installs its credential. */
+export type IssuedDeviceGrant = Grant & Connection & { kind: "issued" };
+/** A proposed replacement: the program stages the candidate and finishes on the original machine. */
+export type ReplacementDeviceGrant = ReplacementGrant & Connection & { kind: "replacement" };
+export type DeviceGrant = IssuedDeviceGrant | ReplacementDeviceGrant;
 
 const codeInvalid = () =>
   new ApiError(
@@ -205,7 +258,7 @@ export class DialInAuthService {
   ) {}
 
   /** A new code pair for a machine. Needs `http.publicUrl` (the page and the connection URL). */
-  async authorize(machine: DeviceMachineInfo): Promise<DeviceAuthorization> {
+  async authorize(machine: DeviceMachineInfo, deferred = false): Promise<DeviceAuthorization> {
     const web = this.publicUrl();
     const { authCodeTtlSeconds: ttl, pollIntervalSeconds: interval } =
       this.config.get().devices.dialIn;
@@ -221,6 +274,7 @@ export class DialInAuthService {
       }
       const info: CodeInfo = {
         machine,
+        ...(deferred && { deferred }),
         userCode,
         expiresAt: new Date(Date.now() + ttl * 1000).toISOString(),
       };
@@ -262,32 +316,34 @@ export class DialInAuthService {
     )) as [string, string?];
     switch (r[0]) {
       case "approved": {
-        const grant = JSON.parse(r[1] as string) as Grant;
+        const parked = JSON.parse(r[1] as string) as Grant | ReplacementGrant;
         const dialIn = this.config.get().devices.dialIn;
-        const [device, org] = await withOrgScope(grant.orgId, () =>
+        const [device, org] = await withOrgScope(parked.orgId, () =>
           Promise.all([
             this.db.db
               .selectFrom("devices")
               .select("name")
-              .where("org_id", "=", grant.orgId)
-              .where("id", "=", grant.deviceId)
+              .where("org_id", "=", parked.orgId)
+              .where("id", "=", parked.deviceId)
               .executeTakeFirst(),
             this.db.db
               .selectFrom("orgs")
               .select("name")
-              .where("id", "=", grant.orgId)
+              .where("id", "=", parked.orgId)
               // the grant's org exists: the device row it names references it
               .executeTakeFirstOrThrow(),
           ]),
         );
-        return {
-          ...grant,
+        const connection = {
           connectUrl,
           reconnectGraceSeconds: dialIn.reconnectGraceSeconds,
           maxFrameBytes: dialIn.maxFrameBytes,
           deviceName: device?.name ?? null,
           orgName: org.name,
         };
+        return "candidate" in parked
+          ? { kind: "replacement", ...parked, ...connection }
+          : { kind: "issued", ...parked, ...connection };
       }
       case "slow_down":
         throw new ApiError(
@@ -339,7 +395,7 @@ export class DialInAuthService {
     input: { orgId: string; userCode: string },
   ): Promise<{ providers: DialInProviderChoice[]; requiredProtocol?: string }> {
     await authorizeOrgAction(this.db.db, principal, input.orgId, "agents.use");
-    const { info } = await this.lookup(input.userCode, "pending");
+    const { info, hash } = await this.lookup(input.userCode, "pending");
     const available = await this.dialIn.onInOrg(input.orgId);
     const served = available.filter((p) => p.protocol === info.machine.protocol);
     if (served.length === 0) {
@@ -349,7 +405,8 @@ export class DialInAuthService {
         : { providers: [] };
     }
     const plugins = served.map((p) => p.plugin);
-    const [names, rows] = await Promise.all([
+    const local = info.machine.protocol === DEVICE_DIAL_IN_PROTOCOL;
+    const [names, found] = await Promise.all([
       this.displayNames.many(plugins),
       this.db
         .selectFrom("devices")
@@ -363,6 +420,38 @@ export class DialInAuthService {
         .orderBy("id")
         .execute(),
     ]);
+    // An existing local device is offered only to a deferred code, with its active machine A and
+    // a reference to this exact snapshot; one without an active machine has nothing to replace.
+    const rows: ((typeof found)[number] & { machineId?: string; selection?: string })[] = [];
+    if (principal.via !== "session") return { providers: [] };
+    const actives = local
+      ? await this.db
+          .selectFrom("device_machines")
+          .select(["id", "device_id"])
+          .where("org_id", "=", input.orgId)
+          .where("account_id", "=", principal.account.id)
+          .where("device_id", "in", found.length ? found.map((r) => r.id) : [""])
+          .where("revoked_at", "is", null)
+          .execute()
+      : [];
+    for (const row of found) {
+      if (!local) {
+        rows.push(row);
+        continue;
+      }
+      const active = actives.find((m) => m.device_id === row.id);
+      if (!info.deferred || !active) continue;
+      const review: Review = {
+        codeHash: hash,
+        accountId: principal.account.id,
+        sessionId: principal.sessionId,
+        orgId: input.orgId,
+        provider: row.provider as string,
+        deviceId: row.id,
+        machineId: active.id,
+      };
+      rows.push({ ...row, machineId: active.id, selection: await this.review(review, info) });
+    }
     return {
       providers: served
         .map(({ plugin, canCreate }) => ({
@@ -370,7 +459,12 @@ export class DialInAuthService {
           displayName: names.get(plugin) ?? { en: plugin, zh: plugin },
           devices: rows
             .filter((r) => r.provider === plugin)
-            .map((r) => ({ id: r.id, name: r.name ?? "" })),
+            .map((r) => ({
+              id: r.id,
+              name: r.name ?? "",
+              ...(r.machineId !== undefined && { machineId: r.machineId }),
+              ...(r.selection !== undefined && { selection: r.selection }),
+            })),
           ...(!canCreate && { canCreate: false as const }),
         }))
         .filter(({ canCreate, devices }) => canCreate !== false || devices.length > 0),
@@ -396,13 +490,55 @@ export class DialInAuthService {
       provider: string;
       deviceId?: string | undefined;
       name?: string | undefined;
+      selection?: string | undefined;
     },
-  ): Promise<{ deviceId: string }> {
+  ): Promise<ConfirmResult> {
     await authorizeOrgAction(this.db.db, principal, input.orgId, "agents.use");
     if (principal.via !== "session")
       throw new ApiError("auth.session_required", "Sign in to connect a machine");
     const { info, hash } = await this.lookup(input.userCode, "pending");
+    // An existing local device is never replaced here: only a reviewed, deferred proposal.
+    const deferred =
+      input.deviceId !== undefined &&
+      (await this.dialIn.onInOrg(input.orgId)).find((p) => p.plugin === input.provider)
+        ?.protocol === DEVICE_DIAL_IN_PROTOCOL;
+    let review: Review | undefined;
+    if (deferred) {
+      review = await this.claimReview(input.selection, info, {
+        codeHash: hash,
+        accountId: principal.account.id,
+        sessionId: principal.sessionId,
+        orgId: input.orgId,
+        provider: input.provider,
+        deviceId: input.deviceId as string,
+      });
+    }
     if (!(await this.transition(hash, "pending", "claimed"))) throw codeInvalid();
+    if (review !== undefined) {
+      let proposed: Proposed;
+      try {
+        proposed = await this.proposeIn(
+          principal.account.id,
+          principal.sessionId,
+          hash,
+          review,
+          info,
+        );
+      } catch (e) {
+        await this.transition(hash, "claimed", "pending").catch(() => undefined);
+        throw e;
+      }
+      const grant: ReplacementGrant = {
+        orgId: proposed.orgId,
+        deviceId: proposed.deviceId,
+        candidate: proposed.candidate,
+        expectedMachineId: proposed.predecessorId,
+      };
+      await this.park(hash, info, JSON.stringify(grant), proposed, () =>
+        this.cancelProposal(proposed),
+      );
+      return { deviceId: proposed.deviceId, pending: true, predecessorId: proposed.predecessorId };
+    }
     let issued: Issued;
     try {
       issued = await this.confirmIn(principal.account.id, principal.sessionId, input, info).catch(
@@ -418,20 +554,153 @@ export class DialInAuthService {
       await this.transition(hash, "claimed", "pending").catch(() => undefined);
       throw e;
     }
-    await this.park(hash, info, issued);
-    return { deviceId: issued.deviceId };
+    await this.park(hash, info, JSON.stringify(issued.grant), issued, () => this.abandon(issued));
+    return { deviceId: issued.deviceId, machineId: issued.machineId };
+  }
+
+  /** Stores the snapshot of one reviewed device for the rest of the code's life; the reference. */
+  private async review(review: Review, info: CodeInfo): Promise<string> {
+    const reference = REVIEW_PREFIX + randomBytes(32).toString("base64url");
+    const ttl = Math.max(1, Math.ceil((Date.parse(info.expiresAt) - Date.now()) / 1000));
+    await this.redis.set(reviewKey(reference), JSON.stringify(review), "EX", ttl);
+    return reference;
   }
 
   /**
-   * Parks the committed machine's credential for the poll. When that fails (the code expired
-   * meanwhile, or Redis failed) the machine is revoked again, so no credential nobody holds stays
-   * valid, and the person is told to start over: `device_sign_in.expired` / `device_sign_in.unavailable`.
+   * Claims a reference once and requires its snapshot to be exactly this confirmation's code,
+   * session, person, org, provider and device. A missing, used or other snapshot needs a fresh
+   * review; the reference is spent either way.
    */
-  private async park(hash: string, info: CodeInfo, issued: Issued): Promise<void> {
+  private async claimReview(
+    reference: string | undefined,
+    info: CodeInfo,
+    now: Omit<Review, "machineId">,
+  ): Promise<Review> {
+    const stale = () =>
+      new ApiError(
+        "device_sign_in.code_invalid",
+        "This device review is unknown or stale; reload the page and review the device again",
+      );
+    if (!info.deferred || reference === undefined || !reference.startsWith(REVIEW_PREFIX))
+      throw stale();
+    const raw = await this.redis.getdel(reviewKey(reference));
+    if (raw === null) throw stale();
+    const review = JSON.parse(raw) as Review;
+    const { machineId: _a, ...bound } = review;
+    if (JSON.stringify(Object.entries(bound).sort()) !== JSON.stringify(Object.entries(now).sort()))
+      throw stale();
+    return review;
+  }
+
+  /**
+   * Records one pending proposal for the reviewed device under the existing authority locks
+   * (org, membership, account, session, then the device). The device's active machine must still be
+   * exactly the reviewed A. Nothing is revoked, reset or audited here, and the old machine
+   * keeps working. An elapsed proposal of the device becomes a minimal cancellation first.
+   */
+  @Transactional()
+  private async proposeIn(
+    accountId: string,
+    sessionId: string,
+    codeHash: string,
+    review: Review,
+    info: CodeInfo,
+  ): Promise<Proposed> {
+    const { orgId, provider, deviceId } = review;
+    const org = await this.db
+      .selectFrom("orgs")
+      .select("deleted_at")
+      .where("id", "=", orgId)
+      .forShare()
+      .executeTakeFirst();
+    const member = await this.db
+      .selectFrom("memberships")
+      .select("role")
+      .where("org_id", "=", orgId)
+      .where("account_id", "=", accountId)
+      .forShare()
+      .executeTakeFirst();
+    await this.assertSession(accountId, sessionId);
+    if (!org || org.deleted_at || !member || !can(member.role, "agents.use"))
+      throw new ApiError("auth.session_revoked", "Session has been revoked");
+    const served = (await this.dialIn.onInOrg(orgId)).find((p) => p.plugin === provider);
+    if (served === undefined || served.protocol !== info.machine.protocol) {
+      throw dialInProviderUnavailable(provider);
+    }
+    const device = await lockDevice(this.db.db, orgId, deviceId);
+    if (
+      !device ||
+      device.deleted_at ||
+      device.owner_kind !== "personal" ||
+      device.owner_account_id !== accountId ||
+      device.provider !== provider
+    )
+      throw deviceNotFound();
+    await cancelElapsed(this.db.db, orgId, deviceId);
+    const active = await this.db
+      .selectFrom("device_machines")
+      .select(["id", "account_id"])
+      .where("org_id", "=", orgId)
+      .where("device_id", "=", deviceId)
+      .where("revoked_at", "is", null)
+      .forUpdate()
+      .executeTakeFirst();
+    if (active?.id !== review.machineId || active.account_id !== accountId)
+      throw new ApiError(
+        "device_sign_in.code_invalid",
+        "This device review is unknown or stale; reload the page and review the device again",
+      );
+    const candidate = MACHINE_CREDENTIAL_PREFIX + randomBytes(32).toString("base64url");
+    const inserted = await this.db
+      .insertInto("device_relogin")
+      .values({
+        candidate_hash: sha256Hex(candidate),
+        code_hash: codeHash,
+        org_id: orgId,
+        device_id: deviceId,
+        predecessor_id: active.id,
+        outcome: "pending",
+        account_id: accountId,
+        session_id: sessionId,
+        provider,
+        machine: JSON.stringify(info.machine),
+        expires_at: new Date(info.expiresAt),
+      })
+      .onConflict((oc) => oc.column("code_hash").doNothing())
+      .returning("candidate_hash")
+      .executeTakeFirst();
+    if (!inserted) throw codeInvalid();
+    return { deviceId, orgId, candidate, predecessorId: active.id };
+  }
+
+  /** A proposal whose secret could not be parked was never delivered: cancel it. */
+  @Transactional()
+  private async cancelProposal(proposed: Proposed): Promise<void> {
+    await cancelPending(
+      this.db.db,
+      proposed.orgId,
+      proposed.deviceId,
+      sha256Hex(proposed.candidate),
+    );
+  }
+
+  /**
+   * Parks the committed result for the poll. When that fails (the code expired meanwhile, or
+   * Redis failed) `undo` withdraws it (an issued machine is revoked again, a proposal is
+   * cancelled; the old machine is untouched), and the person is told to start over:
+   * `device_sign_in.expired` / `device_sign_in.unavailable`.
+   */
+  private async park(
+    hash: string,
+    info: CodeInfo,
+    grant: string,
+    subject: { deviceId: string },
+    undo: () => Promise<void>,
+  ): Promise<void> {
     let parked: boolean;
     let failure: unknown;
     try {
-      parked = await this.transition(hash, "claimed", "approved", JSON.stringify(issued.grant));
+      parked = await this.transition(hash, "claimed", "approved", grant);
     } catch (e) {
       parked = false;
       failure = e;
@@ -442,12 +711,11 @@ export class DialInAuthService {
       });
       return;
     }
-    this.log.warn("device credential could not be parked; the machine is revoked", {
-      deviceId: issued.deviceId,
-      machineId: issued.machineId,
+    this.log.warn("device result could not be parked; it is withdrawn", {
+      deviceId: subject.deviceId,
       err: failure,
     });
-    await this.abandon(issued);
+    await undo();
     // the program's next poll then ends with device_sign_in.expired instead of waiting out the TTL
     await this.redis.del(authKeyOf(hash), deviceUserKey(info.userCode)).catch(() => undefined);
     if (failure === undefined) throw expired();
@@ -505,24 +773,7 @@ export class DialInAuthService {
     },
     info: CodeInfo,
   ): Promise<Issued> {
-    // Serialize issuance with global sign-out and recheck the initiating session under the lock.
-    const account = await this.db
-      .selectFrom("accounts")
-      .select("id")
-      .where("id", "=", accountId)
-      .where("status", "=", "active")
-      .forShare()
-      .executeTakeFirst();
-    const session = await this.db
-      .selectFrom("sessions")
-      .select("id")
-      .where("account_id", "=", accountId)
-      .where("id", "=", sessionId)
-      .where("revoked_at", "is", null)
-      .where("expires_at", ">", sql<Date>`now()`)
-      .executeTakeFirst();
-    if (!account || !session)
-      throw new ApiError("auth.session_revoked", "Session has been revoked");
+    await this.assertSession(accountId, sessionId);
     const { orgId, provider } = input;
     const { machine } = info;
     // the provider takes machines in this org and speaks this program's protocol
@@ -530,6 +781,9 @@ export class DialInAuthService {
     if (served === undefined || served.protocol !== machine.protocol) {
       throw dialInProviderUnavailable(provider);
     }
+    // Never issue into an existing local device here: its replacement waits for its own finish.
+    if (input.deviceId !== undefined && served.protocol === DEVICE_DIAL_IN_PROTOCOL)
+      throw codeInvalid();
     let deviceId: string;
     if (input.name !== undefined) {
       const name = await this.freeName(orgId, accountId, input.name);
@@ -571,6 +825,28 @@ export class DialInAuthService {
       accountId,
       grant: { credential, orgId, deviceId },
     };
+  }
+
+  /** Serializes issuance with global sign-out and rechecks the initiating session under the lock. */
+  private async assertSession(accountId: string, sessionId: string): Promise<void> {
+    const account = await this.db
+      .selectFrom("accounts")
+      .select("id")
+      .where("id", "=", accountId)
+      .where("status", "=", "active")
+      .forShare()
+      .executeTakeFirst();
+    const session = await this.db
+      .selectFrom("sessions")
+      .select("id")
+      .where("account_id", "=", accountId)
+      .where("id", "=", sessionId)
+      .where("revoked_at", "is", null)
+      .where("expires_at", ">", sql<Date>`now()`)
+      .forShare()
+      .executeTakeFirst();
+    if (!account || !session)
+      throw new ApiError("auth.session_revoked", "Session has been revoked");
   }
 
   /** `name`, or `name 2`, `name 3`, … : the first that is none of the person's live names. */

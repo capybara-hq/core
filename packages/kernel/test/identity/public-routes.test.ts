@@ -42,6 +42,8 @@ const PUBLIC_ROUTES = new Set([
   "GET /api/v1/platform/icon/:purpose",
   // Device sign-in (environments spec §13.3): the program has no credential yet
   "POST /api/v1/device/authorize",
+  "POST /api/v1/device/authorize-local",
+  "POST /api/v1/device/finish",
   "POST /api/v1/device/token",
   "POST /api/v1/device/logout",
   // Native-app sign-in (desktop client spec §6.5): the app has only its one-time code

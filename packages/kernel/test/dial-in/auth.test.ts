@@ -375,6 +375,7 @@ describe("device authorization", () => {
     expect(t.statusCode, t.body).toBe(200);
     const g = t.json() as Granted;
     expect(g).toEqual({
+      kind: "issued",
       credential: expect.stringMatching(/^cap_dev_[A-Za-z0-9_-]{43}$/),
       orgId,
       deviceId,

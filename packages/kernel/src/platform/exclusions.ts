@@ -455,6 +455,18 @@ export const PLATFORM_EXCLUSIONS: readonly {
       "Issues a sign-in code pair to the capybara-device program, which has no credential yet",
   },
   {
+    route: "POST /api/v1/device/authorize-local",
+    category: "transport",
+    reason:
+      "Issues a sign-in code pair to the matched capybara-device program, whose existing local devices are replaced only after the program finishes the proposal",
+  },
+  {
+    route: "POST /api/v1/device/finish",
+    category: "transport",
+    reason:
+      "The capybara-device program commits or resolves its staged replacement with the secret it staged and its original credential; the person approved it in the browser",
+  },
+  {
     route: "POST /api/v1/device/token",
     category: "transport",
     reason: "The capybara-device program polls for its machine credential",

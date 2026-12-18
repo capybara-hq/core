@@ -1,4 +1,5 @@
 import { DIAL_IN_PROTOCOL_RE } from "@capybara-hq/plugin-sdk";
+import { DEVICE_DIAL_IN_PROTOCOL } from "@capybara-hq/plugin-sdk/device-protocol";
 import { z } from "zod";
 import { DeviceName } from "../devices/dto.js";
 import { createZodDto } from "../infra/validation/create-zod-dto.js";
@@ -14,6 +15,16 @@ export const DeviceAuthorizeBody = z
     protocol: z.string().regex(DIAL_IN_PROTOCOL_RE),
   })
   .strict();
+
+/**
+ * `POST /api/v1/device/authorize-local`: the matched `capybara-device` program, whose existing
+ * local devices are replaced only after it finishes the proposal (`/finish`). An old server
+ * answers 404 here, before the program displays a code.
+ */
+export const DeviceAuthorizeLocalBody = DeviceAuthorizeBody.refine(
+  (b) => b.protocol === DEVICE_DIAL_IN_PROTOCOL,
+  { message: `Local sign-in speaks ${DEVICE_DIAL_IN_PROTOCOL}`, path: ["protocol"] },
+);
 
 /** `POST /api/v1/device/token`: the secret device code from `authorize`. */
 export const DeviceTokenBody = z.object({ deviceCode: z.string().min(1).max(200) }).strict();
@@ -46,17 +57,50 @@ export const DeviceConfirmBody = z
     provider: ProviderName,
     deviceId: z.uuid().optional(),
     name: DeviceName.optional(),
+    /** The reference the providers list returned for the reviewed existing local device. */
+    selection: z.string().min(1).max(100).optional(),
   })
   .strict()
   .refine((b) => (b.deviceId === undefined) !== (b.name === undefined), {
     message: "Give exactly one of deviceId and name",
     path: ["deviceId"],
+  })
+  .refine((b) => b.selection === undefined || b.deviceId !== undefined, {
+    message: "A selection belongs to an existing device",
+    path: ["selection"],
+  });
+
+const FinishTarget = {
+  orgId: z.string().min(1).max(100),
+  deviceId: z.string().min(1).max(100),
+  /** The staged machine secret the polling program received. */
+  candidate: z.string().min(1).max(200),
+};
+/**
+ * `POST /api/v1/device/finish`: the original computer commits the replacement with the original
+ * credential, or resolves a lost attempt (cancels a pending one, reads a winner).
+ */
+export const DeviceFinishBody = z
+  .object({
+    mode: z.enum(["commit", "resolve"]),
+    ...FinishTarget,
+    original: z.string().min(1).max(200).optional(),
+  })
+  .strict()
+  .refine((b) => (b.mode === "commit") === (b.original !== undefined), {
+    message: "Commit needs the original credential; resolve takes none",
+    path: ["original"],
   });
 
 export class DeviceAuthorizeBodyDto extends createZodDto(
   DeviceAuthorizeBody,
   "DeviceAuthorizeBody",
 ) {}
+export class DeviceAuthorizeLocalBodyDto extends createZodDto(
+  DeviceAuthorizeLocalBody,
+  "DeviceAuthorizeLocalBody",
+) {}
+export class DeviceFinishBodyDto extends createZodDto(DeviceFinishBody, "DeviceFinishBody") {}
 export class DeviceTokenBodyDto extends createZodDto(DeviceTokenBody, "DeviceTokenBody") {}
 export class DeviceLogoutBodyDto extends createZodDto(DeviceLogoutBody, "DeviceLogoutBody") {}
 export class DeviceUserCodeParamsDto extends createZodDto(
