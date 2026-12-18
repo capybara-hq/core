@@ -140,19 +140,34 @@ export const issueConversationGrant = (
 export const sandboxGrant = (
   m: Machine | undefined,
   latest: Grant | undefined,
+  declarations?: {
+    outsideSandbox?: boolean;
+    privateHosts?: boolean;
+    hostServices?: boolean;
+  } | null,
 ): GrantInput | undefined => {
   const binding = m && !m.pending && !m.retirement ? enrollment(m) : undefined;
   if (!binding || latest?.stopPending) return undefined;
   const consent = m?.consents.find((c) => c.kind === "outsideSandbox");
-  // kept only while its server switch is on: a switch never turns one on again
-  const outside = consent?.revokedAt === null;
+  // kept only while its server switch and ceiling are on: a switch never turns one on again
+  const outside =
+    m?.ceiling?.outsideSandbox === true &&
+    declarations?.outsideSandbox !== false &&
+    consent?.revokedAt === null;
+  const keepHosts = declarations?.privateHosts !== false;
+  const keepServices = m?.ceiling?.hostServices !== false && declarations?.hostServices !== false;
   const scope: Scope = activeGrant(latest)
     ? {
-        kinds: latest.scope.kinds.filter((k) => k !== "outside-sandbox" || outside),
+        kinds: latest.scope.kinds.filter(
+          (k) =>
+            (k !== "outside-sandbox" || outside) &&
+            (k !== "private-host" || keepHosts) &&
+            (k !== "host-service" || keepServices),
+        ),
         directories: [...latest.scope.directories],
-        hosts: [...latest.scope.hosts],
-        services: [...latest.scope.services],
-        serviceScopes: { ...latest.scope.serviceScopes },
+        hosts: keepHosts ? [...latest.scope.hosts] : [],
+        services: keepServices ? [...latest.scope.services] : [],
+        serviceScopes: keepServices ? { ...latest.scope.serviceScopes } : {},
       }
     : { kinds: [], directories: [], hosts: [], services: [], serviceScopes: {} };
   return {

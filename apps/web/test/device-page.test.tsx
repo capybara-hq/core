@@ -9,7 +9,7 @@ import { RESET_POLL_DEADLINE_MS, RESET_POLL_MS, resetPollInterval } from "../src
 import { bodyOf, type Call, json, lastStubRoutes, stubApi } from "./support/api";
 import { permissionsView } from "./support/conversation";
 import { resetNavigation } from "./support/navigation";
-import { ownerRoutes } from "./support/owner";
+import { machine, ownerRoutes } from "./support/owner";
 import { personAvatarSrc } from "./support/person";
 import { renderRouteEmptyCache, renderRouteWithCache } from "./support/query";
 import { expectNoFirstPaintFetch } from "./support/server";
@@ -396,6 +396,9 @@ describe("one device page for every provider", () => {
     });
     const user = userEvent.setup();
     await user.click(await screen.findByText(en.owner.extra));
+    // Inline mode does not duplicate withdrawHint or the grant summary shown by OwnerSections
+    expect(screen.getAllByText(en.owner.withdrawHint)).toHaveLength(1);
+    expect(screen.getAllByText(en.owner.baseline)).toHaveLength(1);
     await user.click(screen.getByText(en.owner.details));
     await user.type(screen.getByLabelText(en.owner.host), "printer.lan:9100");
     const submit = screen.getByRole("button", { name: en.owner.grant });
@@ -413,6 +416,273 @@ describe("one device page for every provider", () => {
         hosts: ["printer.lan:9100"],
       }),
     );
+  });
+
+  it("shows the conflict message and does not retry when an inline grant edit hits 409", async () => {
+    const grant = {
+      id: "g1",
+      revision: 3,
+      conversationId: "c1",
+      taskId: null,
+      profile: "approve-for-me",
+      profileRevision: 5,
+      targetTitle: "Report",
+      stopPending: false,
+      revokedAt: null,
+      scope: { kinds: [], directories: [], hosts: [], services: [], serviceScopes: {} },
+    };
+    await renderDevice(dev({ provider: "device-local", online: true, report: REPORT }), {
+      routes: {
+        [`GET ${BASE}/e1/delegations`]: () => json(200, { delegations: [grant] }),
+        [`POST ${BASE}/e1/delegations`]: () =>
+          json(409, { error: { code: "conflict", message: "Changed" } }),
+        "GET /api/v1/orgs/o1/conversations/c1/permissions": () =>
+          json(200, permissionsView({ rootConversationId: "c1" })),
+      },
+    });
+    const user = userEvent.setup();
+    await user.click(await screen.findByText(en.owner.extra));
+    await user.click(screen.getByText(en.owner.details));
+    await user.type(screen.getByLabelText(en.owner.host), "printer.lan:9100");
+    const submit = screen.getByRole("button", { name: en.owner.grant });
+    await vi.waitFor(() => expect(submit.hasAttribute("disabled")).toBe(false));
+    await user.click(submit);
+    expect(await screen.findByText(en.owner.stale)).toBeTruthy();
+    expect(calls.filter((c) => c.method === "POST" && c.url.endsWith("/delegations"))).toHaveLength(
+      1,
+    );
+  });
+
+  it.each(["outside edit", "outside conflict"] as const)(
+    "handles outside-sandbox consent in the inline editor (%s)",
+    async (scenario) => {
+      const grant = {
+        id: "g1",
+        revision: 3,
+        conversationId: "c1",
+        taskId: null,
+        profile: "approve-for-me",
+        profileRevision: 5,
+        targetTitle: "Report",
+        stopPending: false,
+        revokedAt: null,
+        scope: { kinds: [], directories: [], hosts: [], services: [], serviceScopes: {} },
+      };
+      await renderDevice(dev({ provider: "device-local", online: true, report: REPORT }), {
+        routes: {
+          [`GET ${BASE}/e1/delegations`]: () => json(200, { delegations: [grant] }),
+          [`POST ${BASE}/e1/delegations`]: () =>
+            scenario === "outside conflict"
+              ? json(409, { error: { code: "outside_grant_conflict", message: "Conflict" } })
+              : json(201, {}),
+          "GET /api/v1/orgs/o1/conversations/c1/permissions": () =>
+            json(200, permissionsView({ rootConversationId: "c1" })),
+        },
+      });
+      const user = userEvent.setup();
+      await user.click(await screen.findByText(en.owner.extra));
+      await user.click(screen.getByText(en.owner.details));
+      await user.click(screen.getByRole("checkbox", { name: en.owner.outsideSandbox }));
+      expect(screen.getByText(en.owner.enableOutsideDevice)).toBeTruthy();
+      const submit = screen.getByRole("button", { name: en.owner.grant });
+      await vi.waitFor(() => expect(submit.hasAttribute("disabled")).toBe(false));
+      const beforeMachineReads = calls.filter((c) => c.url.endsWith("/machine-consents")).length;
+      await user.click(submit);
+      const writes = calls.filter((c) => c.method === "POST" && c.url.endsWith("/delegations"));
+      await vi.waitFor(() => expect(writes).toHaveLength(1));
+      expect(bodyOf(writes[0])).toMatchObject({
+        conversationId: "c1",
+        profile: "approve-for-me",
+        kinds: ["outside-sandbox"],
+        outsideConsent: { enabled: false, revision: 0, enable: true },
+      });
+      if (scenario === "outside conflict") {
+        expect(await screen.findByText(en.errors.outside_grant_conflict)).toBeTruthy();
+        expect(screen.queryByText(en.owner.stale)).toBeNull();
+      } else {
+        await vi.waitFor(() =>
+          expect(calls.filter((c) => c.url.endsWith("/machine-consents")).length).toBeGreaterThan(
+            beforeMachineReads,
+          ),
+        );
+      }
+      expect(
+        calls.filter((c) => c.method === "POST" && c.url.endsWith("/delegations")),
+      ).toHaveLength(1);
+    },
+  );
+
+  it.each(["private-host", "host-service"] as const)(
+    "drops out-of-ceiling %s extras from inline edits with a short note",
+    async (kind) => {
+      const grant = {
+        id: "g1",
+        revision: 3,
+        conversationId: "c1",
+        taskId: null,
+        profile: "approve-for-me",
+        profileRevision: 5,
+        targetTitle: "Report",
+        stopPending: false,
+        revokedAt: null,
+        scope:
+          kind === "private-host"
+            ? {
+                kinds: ["private-host"],
+                directories: [],
+                hosts: ["printer.lan:9100"],
+                services: [],
+                serviceScopes: {},
+              }
+            : {
+                kinds: ["host-service"],
+                directories: [],
+                hosts: [],
+                services: ["local-agents.agents"],
+                serviceScopes: {
+                  "local-agents.agents": {
+                    initiators: ["agent"],
+                    agents: ["claude"],
+                    modes: ["manual"],
+                    roots: ["~/.capybara/workspace/e1"],
+                  },
+                },
+              },
+      };
+      const baseDevice = dev({ provider: "device-local", online: true, report: REPORT });
+      const device =
+        kind === "private-host"
+          ? {
+              ...baseDevice,
+              provider: {
+                ...baseDevice.provider,
+                declarations: { ...baseDevice.provider.declarations, privateHosts: false },
+              },
+            }
+          : baseDevice;
+      await renderDevice(device, {
+        routes: {
+          [`GET ${BASE}/e1/machine-consents`]: () =>
+            json(200, {
+              ...machine,
+              ceiling: { ...machine.ceiling, hostServices: kind !== "host-service" },
+            }),
+          [`GET ${BASE}/e1/delegations`]: () => json(200, { delegations: [grant] }),
+          [`POST ${BASE}/e1/delegations`]: () => json(201, {}),
+          "GET /api/v1/orgs/o1/extensions": () => json(200, { extensions: [] }),
+          "GET /api/v1/orgs/o1/conversations/c1/permissions": () =>
+            json(200, permissionsView({ rootConversationId: "c1" })),
+        },
+      });
+      const user = userEvent.setup();
+      await user.click(await screen.findByText(en.owner.extra));
+      const droppedLabel = kind === "private-host" ? "printer.lan:9100" : "local-agents.agents";
+      expect(
+        await screen.findByText(en.owner.droppedCeiling.replace("{items}", droppedLabel)),
+      ).toBeTruthy();
+      expect(
+        screen.queryByRole("checkbox", {
+          name: en.owner.include.replace("{value}", droppedLabel),
+        }),
+      ).toBeNull();
+      const submit = screen.getByRole("button", { name: en.owner.grant });
+      await vi.waitFor(() => expect(submit.hasAttribute("disabled")).toBe(false));
+      await user.click(submit);
+      await vi.waitFor(() =>
+        expect(bodyOf(lastCall(`POST ${BASE}/e1/delegations`))).toMatchObject({
+          conversationId: "c1",
+          kinds: [],
+          hosts: [],
+          services: [],
+          serviceScopes: {},
+        }),
+      );
+    },
+  );
+
+  it("shows a reason when the inline Grant button is disabled because scopeRevision is null", async () => {
+    const grant = {
+      id: "g1",
+      revision: 3,
+      conversationId: "c1",
+      taskId: null,
+      profile: "full-access",
+      profileRevision: 5,
+      targetTitle: "Report",
+      stopPending: false,
+      revokedAt: null,
+      scope: { kinds: [], directories: [], hosts: [], services: [], serviceScopes: {} },
+    };
+    await renderDevice(dev({ provider: "device-local", online: true, report: REPORT }), {
+      routes: {
+        [`GET ${BASE}/e1/delegations`]: () => json(200, { delegations: [grant] }),
+        "GET /api/v1/orgs/o1/conversations/c1/permissions": () =>
+          json(
+            200,
+            permissionsView({
+              rootConversationId: "c1",
+              profile: "full-access",
+              scopeRevision: null,
+            }),
+          ),
+      },
+    });
+    const user = userEvent.setup();
+    await user.click(await screen.findByText(en.owner.extra));
+    expect(await screen.findByText(en.owner.scopeUnavailable)).toBeTruthy();
+    expect(screen.getByRole("button", { name: en.owner.grant }).hasAttribute("disabled")).toBe(
+      true,
+    );
+  });
+
+  it("shows the pending-stop reason rather than check failed in the inline editor while retiring", async () => {
+    const grant = {
+      id: "g1",
+      revision: 3,
+      conversationId: "c1",
+      taskId: null,
+      profile: "full-access",
+      profileRevision: 5,
+      targetTitle: "Report",
+      stopPending: false,
+      revokedAt: null,
+      scope: { kinds: [], directories: [], hosts: [], services: [], serviceScopes: {} },
+    };
+    await renderDevice(dev({ provider: "device-local", online: true, report: REPORT }), {
+      routes: {
+        [`GET ${BASE}/e1/machine-consents`]: () =>
+          json(200, {
+            machineId: null,
+            ceiling: null,
+            pending: false,
+            consents: [],
+            retirement: { machineId: "old", fence: "f1" },
+          }),
+        [`GET ${BASE}/e1/delegations`]: () => json(200, { delegations: [grant] }),
+        "GET /api/v1/orgs/o1/conversations/c1/permissions": () =>
+          json(
+            200,
+            permissionsView({
+              rootConversationId: "c1",
+              profile: "full-access",
+              scopeRevision: null,
+            }),
+          ),
+      },
+    });
+    const user = userEvent.setup();
+    await user.click(await screen.findByText(en.owner.extra));
+    const delegationsSection = document.getElementById("delegations") as HTMLElement;
+    expect(
+      within(delegationsSection).getByText(en.owner.pendingStop.replace("{product}", "Capybara")),
+    ).toBeTruthy();
+    expect(within(delegationsSection).queryByText(en.owner.unknown)).toBeNull();
+    expect(within(delegationsSection).queryByText(en.owner.scopeUnavailable)).toBeNull();
+    expect(
+      within(delegationsSection)
+        .getByRole("button", { name: en.owner.grant })
+        .hasAttribute("disabled"),
+    ).toBe(true);
   });
 
   it("does not re-consent full access when editing extras after the scope widened", async () => {

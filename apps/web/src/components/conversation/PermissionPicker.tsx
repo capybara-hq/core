@@ -100,7 +100,7 @@ export function recordedProfile(
 /** The model-purposes settings where an org admin sets the review model. */
 export const REVIEW_MODEL_SETTINGS = "/capabilities/models?tab=purposes";
 
-type Reason = "checking" | "checkFailed";
+type Reason = "checking" | "checkFailed" | "pendingStop" | "pending";
 
 /**
  * Why a profile cannot be chosen yet (undefined: it can). Every profile is offered whatever the
@@ -327,19 +327,25 @@ export function usePermissionChoice(input: PermissionChoiceInput): {
     enabled: grantRead && input.conversationId !== undefined,
     retry: false,
   });
+  const latestGrant = delegationRead.data?.delegations.find(
+    (g) => g.conversationId === input.conversationId,
+  );
+  const declarations =
+    shown?.availability.state === "supported" ? shown.availability.declarations : undefined;
   const ownerGrant =
     grantRead && (input.conversationId === undefined || delegationRead.isSuccess)
-      ? sandboxGrant(
-          machine.data,
-          delegationRead.data?.delegations.find((g) => g.conversationId === input.conversationId),
-        )
+      ? sandboxGrant(machine.data, latestGrant, declarations)
       : undefined;
   const grantReason: Reason | undefined =
     ownerGrant !== undefined
       ? undefined
-      : machine.isPending || (input.conversationId !== undefined && delegationRead.isPending)
-        ? "checking"
-        : "checkFailed";
+      : latestGrant?.stopPending || machine.data?.retirement
+        ? "pendingStop"
+        : machine.data?.pending
+          ? "pending"
+          : machine.isPending || (input.conversationId !== undefined && delegationRead.isPending)
+            ? "checking"
+            : "checkFailed";
   const fallback =
     !ownerDevice && allowed.includes(DEFAULT_PERMISSION_PROFILE)
       ? DEFAULT_PERMISSION_PROFILE
@@ -485,7 +491,9 @@ export function usePermissionChoice(input: PermissionChoiceInput): {
         items: allowed.map((p) => {
           const reason =
             ownerDevice && p !== "request-approval"
-              ? (reasons["full-access"] ?? grantReason)
+              ? grantReason === "pendingStop" || grantReason === "pending"
+                ? grantReason
+                : (reasons["full-access"] ?? grantReason)
               : reasons[p];
           return {
             id: p,
