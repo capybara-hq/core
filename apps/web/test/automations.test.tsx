@@ -1,4 +1,4 @@
-import { act, cleanup, screen, within } from "@testing-library/react";
+import { act, cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
@@ -1339,6 +1339,74 @@ describe("plugin automation templates", () => {
     const post = calls.find((c) => c.method === "POST" && c.url.endsWith("/template-update"));
     expect(bodyOf(post)).toEqual({ action: "apply", hash: "sha256-u" });
     expect(await screen.findByText(E.templateUpdate.applied)).toBeTruthy();
+  });
+
+  it("a stale preview on activation previews again, so Confirm sends the new hash", async () => {
+    let previews = 0;
+    const calls = stubApi(
+      listRoutes({
+        [`POST ${BASE}/templates/preview`]: () => {
+          previews += 1;
+          return json(200, {
+            template: TEMPLATE,
+            agentPreview: null,
+            previewHash: `sha256-t.p${previews}`,
+            grants: TEMPLATE.grants,
+            prompt: TEMPLATE.prompt,
+          });
+        },
+        [`POST ${BASE}/templates/activate`]: (c: { body: unknown }) =>
+          JSON.parse(String(c.body)).previewHash === "sha256-t.p1"
+            ? json(409, {
+                error: { code: "automation.template_preview_stale", message: "Changed" },
+              })
+            : json(201, { task: task({ id: "s9", origin: "plugin" }) }),
+      }),
+    );
+    await renderRouteWithCache("/automations?view=list", lastStubRoutes());
+    await userEvent.click(screen.getByRole("button", { name: E.templates.title }));
+    const dialog = within(await screen.findByRole("dialog"));
+    await userEvent.click(await dialog.findByRole("button", { name: E.templates.activate }));
+    await dialog.findByText("Review the last hour.");
+    await userEvent.click(dialog.getByRole("button", { name: E.templates.confirm }));
+    await waitFor(() => expect(previews).toBe(2));
+    await userEvent.click(dialog.getByRole("button", { name: E.templates.confirm }));
+    const posts = calls.filter((c) => c.url.endsWith("/templates/activate")).map(bodyOf);
+    expect(posts.map((b) => (b as { previewHash: string }).previewHash)).toEqual([
+      "sha256-t.p1",
+      "sha256-t.p2",
+    ]);
+  });
+
+  it("a template update shows the schedule change in words", async () => {
+    resetNavigation("/automations/s1");
+    const over = {
+      origin: "plugin",
+      templateRef: { plugin: "ops", name: "hourly-review", version: "1.0.0", hash: "sha256-t" },
+      templateUpdate: "available",
+    };
+    stubApi({
+      ...common,
+      [`GET ${BASE}/s1`]: ok({ task: task(over) }),
+      [`GET ${BASE}/s1/runs`]: ok({ items: [] }),
+      [`GET ${BASE}/s1/grants`]: ok({ items: [] }),
+      [`GET ${BASE}/s1/template-update`]: ok({
+        trigger: [
+          { kind: "event", source: "ops", types: ["alert.fired"] },
+          { kind: "cron", expr: "30 9 * * *" },
+        ],
+        grantsAdded: [],
+        grantsRemoved: [],
+        hash: "sha256-u",
+        version: "1.1.0",
+      }),
+    });
+    await renderRouteWithCache("/automations/s1", lastStubRoutes());
+    await userEvent.click(screen.getByRole("button", { name: E.templateUpdate.review }));
+    const dialog = within(await screen.findByRole("dialog"));
+    expect(await dialog.findByText(/09:30/)).toBeTruthy();
+    expect(dialog.getByText(/alert\.fired/)).toBeTruthy();
+    expect(dialog.queryByText(/"kind"/)).toBeNull();
   });
 
   it("zh: the From plugins action and the template title", async () => {

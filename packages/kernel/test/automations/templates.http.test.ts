@@ -568,4 +568,19 @@ describe("plugin automation templates: final review fixes", () => {
     expect(r.statusCode, r.body).toBe(200);
     expect(r.json().task.trigger).toMatchObject({ kind: "cron", expr: "7 * * * *" });
   });
+
+  it("a deleted agent template of the plugin is not used to preview a new agent", async () => {
+    await importAndInstall(await plugin());
+    await env.db
+      .updateTable("platform_agent_templates")
+      .set({ deleted_at: new Date() })
+      .where("plugin_name", "=", "ops")
+      .execute();
+    const r = await env.mem({
+      method: "POST",
+      url: url("/preview"),
+      payload: { plugin: "ops", name: "hourly-review", agent: { kind: "new" } },
+    });
+    expect(errCode(r), r.body).toBe("automation.template_not_found");
+  });
 });
