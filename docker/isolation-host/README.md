@@ -95,6 +95,7 @@ bash $S preflight
 | `runtime` | Pulls `capybara-extension-runtime:<version>@sha256:<digest>` on the dedicated Engine, or with `--image-source default` pulls it on the default Engine and loads it into the dedicated one (the image ID is the config digest, so it matches). Probes a sandbox and writes `/etc/capybara-isolation/runtime.env`. |
 | `compose` | Checks the PostgreSQL socket, copies `compose.extension-isolation.yaml`, `extension-engine-proxy/haproxy.cfg` and `compose.isolation-host.yaml` (which also sets each service's [slice](#cpu-weights)) into the Compose directory, writes the settings to `.env.isolation`, validates the isolated model and starts the guard and HAProxy. Compose does not read `.env.isolation` on its own, so routine `docker compose` commands keep the serving roles unchanged. |
 | `compose --activate` | Also writes a marked block into `.env` (backup first) with `COMPOSE_FILE`, `COMPOSE_PROFILES` and the settings. From then on, every `docker compose up -d` in that directory runs the serving roles on the isolated tier. Run it only in the window. |
+| `load-engine` | Only for a load harness's own Engine, not part of a deployment: the four slices, the given Engine's `cgroup-parent` and a `Slice=` drop-in for its unit ([CPU weights](#cpu-weights)). |
 | `preflight` | The [host preflight](../../docs/deploy/README.md#host-preflight), the slices' CPU weights, plus a probe sandbox that must land in `capybara-lanes.slice`; for the recorded deployment, the guard, HAProxy, the PostgreSQL password check, the serving roles' isolation settings and the slice of every running Capybara container. |
 
 A dry run lists every change, including what `compose` would start on the default Engine. Where
@@ -174,6 +175,31 @@ container shims also stay in `system.slice`, on the lanes' data path; a formal l
   or set `Slice=capybara-kernel.slice` in its service unit. The
   [load harness](../../packages/testing/src/isolation-load/README.md) refuses a `--reference-host`
   run outside it.
+- **A load harness Engine.** A formal load run uses this layout with its own Engine, a systemd unit
+  beside the default Engine, on a host that may have no dedicated Engine at all. `load-engine`
+  applies the layout to it and does nothing else:
+
+  ```sh
+  LOAD=(--engine-unit capybara-load-@engine.service --engine-config /etc/capybara-load/engine.json
+    --engine-socket /run/capybara-load-engine/engine.sock)
+  bash $S load-engine "${LOAD[@]}"            # again: "Nothing changed"
+  bash $S rollback-load-engine "${LOAD[@]}"
+  ```
+
+  It installs the four slices (the same units and caps as `engine`; on a host with the dedicated
+  Engine the caps come from `host.env`), sets `"cgroup-parent": "capybara-lanes.slice"` in the
+  given daemon JSON (only that key; mode and owner kept), and adds the drop-in
+  `/etc/systemd/system/UNIT.d/capybara-slice.conf` with `Slice=capybara-kernel.slice`, which also
+  records the previous `cgroup-parent`. It restarts the unit only when one of those changed (or
+  the unit still runs outside the kernel slice), and refuses before writing anything while the
+  Engine runs containers. It creates no dockerd, account, bridge, sysctl or mount, needs neither
+  the RHEL 8 family nor the state filesystem, and refuses the dedicated and the default Engine's
+  unit, config and socket. `rollback-load-engine` restores the recorded `cgroup-parent`, removes
+  the drop-in, restarts the unit under the same rule, and removes the slices unless the dedicated
+  Engine is installed (a slice that still holds something stops when it empties). The harness's
+  test containers (PostgreSQL, Valkey, HAProxy) go to `capybara-data.slice` through their own
+  dockerd's `cgroup-parent`; the harness itself starts with `systemd-run
+  --slice=capybara-kernel.slice`: the [reference host steps](../../packages/testing/src/isolation-load/README.md#on-a-deployment-host---reference-host).
 - **Kubernetes.** The kubelet sets each pod's CPU weight from its CPU request (requests share the
   node in proportion; `BestEffort` pods get the minimum). Give the kernel pods a sized CPU request
   rather than none, and size the sandbox node's requests so lanes do not outweigh the kernel: the
@@ -375,6 +401,8 @@ what it removes.
 
 Isolation can stay off on a cgroup v2 host; step 4 is only for workloads that need v1.
 
+`rollback-load-engine` undoes `load-engine` on its own; it is not part of a deployment's order.
+
 ## Tests
 
 CI (`.github/workflows/isolation-host.yml`) runs ShellCheck and validates the overlays; dry-runs
@@ -384,6 +412,10 @@ runner (`--any-os`) runs `precheck`, `inventory` and `compare`, then state, engi
 extension runtime built from the checkout, compose with the real guard and HAProxy against a
 PostgreSQL that requires passwords (and refuses one that trusts local logins), staged and
 activated, `preflight`, an Engine restart, and every rollback with `--purge`, checking that the
-default Engine's bridge and a running container survive. The same sequence ran in a Rocky Linux 8
+default Engine's bridge and a running container survive. A separate Ubuntu job runs a stand-in
+load harness Engine (an instance of a template unit) through `load-engine`: the refusal while it
+runs a container, the slices, cgroup-parent and drop-in, a container landing in the lanes slice,
+a second run that changes and restarts nothing, that nothing of the production setup appeared,
+and `rollback-load-engine` restoring the config (also one that already named the lanes slice). The same sequence ran in a Rocky Linux 8
 container booting systemd 239 with Docker CE 26.1.3. Neither runs the 4.18 kernel; `precheck` and
 the sandbox probe check the kernel on the host itself.

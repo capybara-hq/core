@@ -170,7 +170,9 @@ slice layout of [docker/isolation-host](../../../../docker/isolation-host/README
 (#1519): the harness, and with it the kernel replicas, the guard and the drivers it starts, runs
 below `capybara.slice/capybara-kernel.slice`; the harness Engine's `cgroup-parent` is
 `capybara-lanes.slice`; the test dockerd's is `capybara-data.slice` (PostgreSQL, Valkey and HAProxy).
-Start it with `systemd-run --slice=capybara-kernel.slice` (step 5 below), or on a self-hosted
+`docker/isolation-host/setup.sh load-engine` installs the slices and sets the harness Engine's part
+(step 5 below); a formal run prepares the host with it, not by hand. Start the harness with
+`systemd-run --slice=capybara-kernel.slice` (the same as `-p Slice=capybara-kernel.slice`; step 5), or on a self-hosted
 runner set `Slice=capybara-kernel.slice` in the runner's service unit
 (`systemctl edit actions.runner.<name>.service`, `[Service]` section, then restart it). Before it
 starts, the harness reads `/proc/self/cgroup` and each slice's `cpu.weight` and refuses, naming the
@@ -633,31 +635,10 @@ echo "capybara-load-remap:$next:65536" >>/etc/subuid
 echo "capybara-load-remap:$next:65536" >>/etc/subgid
 ```
 
-**3. The slices and the two dockerds.** A host prepared by `docker/isolation-host/setup.sh engine`
-already has the slices; check them:
-
-```sh
-systemctl show -p Id -p CPUWeight capybara.slice capybara-kernel.slice capybara-data.slice \
-  capybara-lanes.slice   # 1000, 400, 400, 100
-```
-
-On a host without them, write the same weights (the setup script also caps the lanes slice:
-`MemoryMax=4G`, `CPUQuota=200%`, `TasksMax=4096` by default; add those lines to match a
-deployment's host):
-
-```sh
-slice() {   # $1: unit, $2: CPUWeight
-  printf '[Unit]\nDescription=Capybara %s\nBefore=slices.target\n\n[Slice]\nCPUAccounting=yes\nCPUWeight=%s\n' \
-    "$1" "$2" >"/etc/systemd/system/$1"
-}
-slice capybara.slice 1000; slice capybara-kernel.slice 400; slice capybara-data.slice 400
-slice capybara-lanes.slice 100
-systemctl daemon-reload
-systemctl start capybara.slice capybara-kernel.slice capybara-data.slice capybara-lanes.slice
-```
-
-The cleanup in step 6 leaves them: they are the host's layout, not the run's. The test dockerd
-pulls its images itself, through the same proxy the deployment's dockerd uses
+**3. The two dockerds**, as instances of one service unit: `capybara-load-@docker.service` for the
+test containers and `capybara-load-@engine.service` for the sandboxes. Step 5 moves the harness
+Engine's unit into `capybara-kernel.slice`; it needs a unit for that, not a background process.
+The test dockerd pulls its images itself, through the same proxy the deployment's dockerd uses
 (`systemctl show docker --property=Environment`), if any:
 
 ```sh
@@ -667,8 +648,22 @@ ip link add capyload0 type bridge && ip addr add 10.213.9.1/24 dev capyload0
 ip link add capyload1 type bridge && ip addr add 10.213.10.1/24 dev capyload1
 ip link set capyload0 up && ip link set capyload1 up
 
+cat >/etc/systemd/system/capybara-load-@.service <<'UNIT'
+[Unit]
+Description=Capybara load harness dockerd (%i)
+After=containerd.service network-online.target
+[Service]
+EnvironmentFile=-/etc/capybara-load/%i.env
+ExecStart=/usr/bin/dockerd --config-file=/etc/capybara-load/%i.json
+LimitNOFILE=1048576
+TasksMax=infinity
+UNIT
+printf '%s\n' HTTP_PROXY=http://127.0.0.1:7890 HTTPS_PROXY=http://127.0.0.1:7890 \
+  NO_PROXY=localhost,127.0.0.1 >/etc/capybara-load/docker.env   # only with a proxy
+
 # Test containers (PostgreSQL, Valkey, the testcontainers reaper; HAProxy on the host's network):
-# ports publish on loopback only, through docker-proxy.
+# ports publish on loopback only, through docker-proxy. Its cgroup-parent puts them in
+# capybara-data.slice; the unit itself stays in system.slice, as the deployment's dockerd does.
 cat >/etc/capybara-load/docker.json <<'JSON'
 {
   "hosts": ["unix:///run/capybara-load-docker/docker.sock"],
@@ -690,7 +685,8 @@ cat >/etc/capybara-load/docker.json <<'JSON'
 }
 JSON
 # Isolated sandboxes: user namespace remapping to the account above, cgroup v2, the built-in
-# seccomp profile, as the deploy guide's "Supervised third-party extensions" describes.
+# seccomp profile, as the deploy guide's "Supervised third-party extensions" describes. Step 5
+# sets its cgroup-parent (capybara-lanes.slice).
 cat >/etc/capybara-load/engine.json <<'JSON'
 {
   "userns-remap": "capybara-load-remap",
@@ -702,7 +698,6 @@ cat >/etc/capybara-load/engine.json <<'JSON'
   "containerd-namespace": "capyengine",
   "containerd-plugins-namespace": "capyengine-plugins",
   "exec-opts": ["native.cgroupdriver=systemd"],
-  "cgroup-parent": "capybara-lanes.slice",
   "bridge": "capyload1",
   "iptables": false,
   "ip6tables": false,
@@ -720,12 +715,11 @@ namespaces_set() {
       { echo "$file lacks its containerd namespaces: stop"; return 1; }
   done
 }
-PROXY='HTTP_PROXY=http://127.0.0.1:7890 HTTPS_PROXY=http://127.0.0.1:7890 NO_PROXY=localhost,127.0.0.1'
-namespaces_set && {
-  sh -c "env $PROXY dockerd --config-file /etc/capybara-load/docker.json >/run/capybara-load-docker/log 2>&1 &"
-  sh -c 'dockerd --config-file /etc/capybara-load/engine.json >/run/capybara-load-engine/log 2>&1 &'
-}
+systemctl daemon-reload
+namespaces_set && systemctl start capybara-load-@docker.service capybara-load-@engine.service
 ```
+
+Their logs are in `journalctl -u capybara-load-@docker -u capybara-load-@engine`.
 
 **4. Node, the checkout and the runtime image**, as the harness user. Node and pnpm live in its
 home, and so do npm's cache, pnpm's store and Docker's client config (so no builder selected
@@ -767,7 +761,31 @@ docker save capybara-extension-runtime:load \
 SH
 ```
 
-**5. The run**, as the harness user in `capybara-kernel.slice`. The guard state directory is new,
+**5. The slices, then the run.** As root, `docker/isolation-host/setup.sh load-engine` gives the
+harness the production [CPU weights](../../../../docker/isolation-host/README.md#cpu-weights): it
+installs `capybara.slice` (1000) with `capybara-kernel.slice` (400), `capybara-data.slice` (400) and
+`capybara-lanes.slice` (100, capped at `--slice-memory` 4G, `--slice-cpu` 200% and `--slice-tasks`
+4096 unless the dedicated Engine's layout on this host says otherwise), sets `"cgroup-parent":
+"capybara-lanes.slice"` in the harness Engine's JSON, and adds a `Slice=capybara-kernel.slice`
+drop-in to its unit, as `engine` does for the dedicated Engine. It restarts that unit only when
+something changed, and refuses while it runs containers. It creates no dockerd, account, bridge,
+sysctl or mount, and needs neither the RHEL 8 family nor the dedicated Engine. Run it before every
+formal run; when the host is ready it prints `Nothing changed`. Root runs its own copy, at the
+commit of the harness's checkout, never a file the harness user can change:
+
+```sh
+commit=$(git -C /opt/capybara-load/core rev-parse HEAD)
+curl -fsSL -o /root/capybara-load-setup.sh \
+  "https://raw.githubusercontent.com/capybara-hq/core/$commit/docker/isolation-host/setup.sh"
+LOAD_ENGINE=(--engine-unit capybara-load-@engine.service --engine-config /etc/capybara-load/engine.json
+  --engine-socket /run/capybara-load-engine/engine.sock)
+bash /root/capybara-load-setup.sh load-engine "${LOAD_ENGINE[@]}" --dry-run   # the plan
+bash /root/capybara-load-setup.sh load-engine "${LOAD_ENGINE[@]}"
+systemctl show -p Id -p CPUWeight capybara.slice capybara-kernel.slice capybara-data.slice \
+  capybara-lanes.slice   # 1000, 400, 400, 100
+```
+
+The harness runs as the harness user in `capybara-kernel.slice`. The guard state directory is new,
 owned by that user, and not group or other writable:
 
 ```sh
@@ -805,13 +823,20 @@ find /mnt/data/capybara-load/state/binds -mindepth 1 -maxdepth 1 -type d -empty 
 `/mnt/data/capybara-load/out` first.
 
 ```sh
-# Containers of the run, then the two dockerds by their own pidfiles. Every docker command names
+# Containers of the run, then the two dockerds by their own units. Every docker command names
 # its daemon, so nothing here can reach the deployment's.
 TEST=unix:///run/capybara-load-docker/docker.sock
 ENGINE=unix:///run/capybara-load-engine/engine.sock
+LOAD_ENGINE=(--engine-unit capybara-load-@engine.service --engine-config /etc/capybara-load/engine.json
+  --engine-socket /run/capybara-load-engine/engine.sock)
 docker --host "$TEST" ps -aq | xargs -r docker --host "$TEST" rm -f
 docker --host "$ENGINE" ps -aq | xargs -r docker --host "$ENGINE" rm -f
-kill "$(cat /run/capybara-load-docker/docker.pid)" "$(cat /run/capybara-load-engine/docker.pid)"
+systemctl stop capybara-load-@docker.service capybara-load-@engine.service
+# The Engine's cgroup-parent and drop-in, and the slices unless the dedicated Engine uses them;
+# a slice that still holds something keeps running until it empties.
+bash /root/capybara-load-setup.sh rollback-load-engine "${LOAD_ENGINE[@]}"
+rm -f /etc/systemd/system/capybara-load-@.service /root/capybara-load-setup.sh
+systemctl daemon-reload
 # With a system containerd, the run's namespaces must hold nothing; ctr refuses to remove a
 # namespace that still does. The image build leaves leases (moby-image-*) pinning snapshots and
 # content in the test dockerd's namespace: release those first. Anything else is a leftover to
