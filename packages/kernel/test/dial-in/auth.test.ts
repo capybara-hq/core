@@ -9,6 +9,7 @@ import {
   type TestContainer,
 } from "@capybara-hq/testing";
 import { Redis } from "ioredis";
+import { sql } from "kysely";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
@@ -20,6 +21,7 @@ import {
   USER_CODE_ALPHABET,
 } from "../../src/dial-in/auth.service.js";
 import { DialInMachines } from "../../src/dial-in/machines.js";
+import { sha256Hex } from "../../src/identity/hash.js";
 import { SessionService } from "../../src/identity/sessions.js";
 import { asPlatform, currentScope, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { KERNEL_BUS } from "../../src/infra/tokens.js";
@@ -1423,6 +1425,302 @@ describe("the sign-in chooses a dial-in provider", () => {
       deviceId: first.deviceId,
     });
     expect(errCode(reuse)).toBe("device_sign_in.code_invalid");
+  });
+});
+
+describe("deferred confirmation of an existing local device", () => {
+  const LOCAL = { ...MACHINE, protocol: DEVICE_DIAL_IN_PROTOCOL };
+  let localOrg: string;
+  beforeAll(async () => {
+    localOrg = await createOrg(owner, "Local");
+    await enableExtensions(raw, localOrg, LOCAL_DIAL_IN);
+  });
+
+  const authorizeLocal = async (): Promise<Authorized> => {
+    const res = await publicPost("/api/v1/device/authorize-local", LOCAL);
+    expect(res.statusCode, res.body).toBe(200);
+    return res.json() as Authorized;
+  };
+  const confirmLocal = (req: Req, body: Record<string, unknown>) =>
+    confirm(req, { orgId: localOrg, provider: LOCAL_DIAL_IN, ...body });
+  const finish = (body: Record<string, unknown>) => publicPost("/api/v1/device/finish", body);
+  const decisionOf = (candidate: string) =>
+    db
+      .selectFrom("device_relogin")
+      .selectAll()
+      .where("candidate_hash", "=", sha256Hex(candidate))
+      .executeTakeFirst();
+  const activeMachineId = async (deviceId: string) =>
+    (
+      await db
+        .selectFrom("device_machines")
+        .select("id")
+        .where("device_id", "=", deviceId)
+        .where("revoked_at", "is", null)
+        .executeTakeFirst()
+    )?.id;
+
+  /** A local device with its first machine, created directly (creation stays immediate). */
+  async function enroll(req: Req, name: string) {
+    const a = await authorizeLocal();
+    const c = await confirmLocal(req, { userCode: a.userCode, name });
+    expect(c.statusCode, c.body).toBe(200);
+    const created = c.json() as { deviceId: string; machineId: string };
+    const t = await token(a.deviceCode);
+    expect(t.statusCode, t.body).toBe(200);
+    const grant = t.json() as Granted & { kind: string };
+    expect(grant.kind).toBe("issued");
+    expect(Object.hasOwn(grant, "outsideSandbox")).toBe(false);
+    expect(await activeMachineId(created.deviceId)).toBe(created.machineId);
+    return { ...created, credential: grant.credential };
+  }
+
+  /** The reviewed choice for one device: the displayed A and the reference to that snapshot. */
+  async function review(req: Req, userCode: string, deviceId: string) {
+    const res = await providers(req, { orgId: localOrg, userCode });
+    expect(res.statusCode, res.body).toBe(200);
+    const list = res.json() as {
+      providers: { devices: { id: string; machineId?: string; selection?: string }[] }[];
+    };
+    const choice = list.providers.flatMap((p) => p.devices).find((d) => d.id === deviceId);
+    expect(choice?.selection).toBeTypeOf("string");
+    return choice as { id: string; machineId: string; selection: string };
+  }
+
+  async function propose(req: Req, deviceId: string) {
+    const a = await authorizeLocal();
+    const choice = await review(req, a.userCode, deviceId);
+    const c = await confirmLocal(req, {
+      userCode: a.userCode,
+      deviceId,
+      selection: choice.selection,
+    });
+    expect(c.statusCode, c.body).toBe(200);
+    const t = await token(a.deviceCode);
+    expect(t.statusCode, t.body).toBe(200);
+    return { a, choice, confirmed: c.json(), polled: t.json() as Record<string, unknown> };
+  }
+
+  it("authorize-local needs the CSRF header and the local protocol", async () => {
+    const bare = await k.http.inject({
+      method: "POST",
+      url: "/api/v1/device/authorize-local",
+      payload: LOCAL,
+    });
+    expect(bare.statusCode).toBe(403);
+    const other = await publicPost("/api/v1/device/authorize-local", MACHINE);
+    expect(other.statusCode, other.body).toBe(400);
+  });
+
+  it("an unbound code can neither see nor confirm an existing local device", async () => {
+    const dev = await enroll(owner, "unbound");
+    const plain = await authorize(LOCAL);
+    const listed = await providers(owner, { orgId: localOrg, userCode: plain.userCode });
+    expect(JSON.stringify(listed.json())).not.toContain(dev.deviceId);
+    const c = await confirmLocal(owner, { userCode: plain.userCode, deviceId: dev.deviceId });
+    expect(c.statusCode, c.body).toBeGreaterThanOrEqual(400);
+    // a bound code without its reviewed reference is refused as well
+    const bound = await authorizeLocal();
+    const bare = await confirmLocal(owner, { userCode: bound.userCode, deviceId: dev.deviceId });
+    expect(bare.statusCode, bare.body).toBeGreaterThanOrEqual(400);
+    expect(await activeMachineId(dev.deviceId)).toBe(dev.machineId);
+  });
+
+  it("parks a pending replacement and changes nothing until finish", async () => {
+    const dev = await enroll(owner, "defer");
+    const { confirmed, polled, choice } = await propose(owner, dev.deviceId);
+    expect(choice.machineId).toBe(dev.machineId);
+    expect(confirmed).toEqual({
+      deviceId: dev.deviceId,
+      pending: true,
+      predecessorId: dev.machineId,
+    });
+    expect(polled).toMatchObject({
+      kind: "replacement",
+      deviceId: dev.deviceId,
+      orgId: localOrg,
+      expectedMachineId: dev.machineId,
+    });
+    expect(Object.hasOwn(polled, "credential")).toBe(false);
+    expect(Object.hasOwn(polled, "outsideSandbox")).toBe(false);
+    const candidate = polled.candidate as string;
+    expect(await activeMachineId(dev.deviceId)).toBe(dev.machineId);
+    expect(await authenticate(candidate)).toBeNull();
+    expect(await authenticate(dev.credential)).not.toBeNull();
+    expect(await decisionOf(candidate)).toMatchObject({
+      outcome: "pending",
+      predecessor_id: dev.machineId,
+    });
+
+    const done = await finish({
+      mode: "commit",
+      orgId: localOrg,
+      deviceId: dev.deviceId,
+      candidate,
+      original: dev.credential,
+    });
+    expect(done.statusCode, done.body).toBe(200);
+    const body = done.json() as { outcome: string; successorId: string; current: boolean };
+    expect(body).toMatchObject({ outcome: "committed", predecessorId: dev.machineId });
+    expect(body.current).toBe(true);
+    expect(await activeMachineId(dev.deviceId)).toBe(body.successorId);
+    expect(await authenticate(dev.credential)).toBeNull();
+    expect(await authenticate(candidate)).not.toBeNull();
+    // a replay reads the winner and issues nothing
+    const again = await finish({
+      mode: "resolve",
+      orgId: localOrg,
+      deviceId: dev.deviceId,
+      candidate,
+    });
+    expect(again.json()).toMatchObject({ outcome: "committed", successorId: body.successorId });
+  });
+
+  it("validates finish strictly", async () => {
+    const bad = [
+      { mode: "commit", orgId: localOrg, deviceId: "d", candidate: "c" },
+      { mode: "resolve", orgId: localOrg, deviceId: "d", candidate: "c", original: "o" },
+      { mode: "other", orgId: localOrg, deviceId: "d", candidate: "c" },
+    ];
+    for (const b of bad) expect((await finish(b)).statusCode).toBe(400);
+    const nothing = await k.http.inject({
+      method: "POST",
+      url: "/api/v1/device/finish",
+      payload: { mode: "resolve", orgId: localOrg, deviceId: "d", candidate: "c" },
+    });
+    expect(nothing.statusCode).toBe(403);
+  });
+
+  it("rejects a stale reference after the reviewed machine was replaced", async () => {
+    const dev = await enroll(owner, "stale");
+    const a = await authorizeLocal();
+    const choice = await review(owner, a.userCode, dev.deviceId);
+    const first = await propose(owner, dev.deviceId);
+    const won = await finish({
+      mode: "commit",
+      orgId: localOrg,
+      deviceId: dev.deviceId,
+      candidate: first.polled.candidate,
+      original: dev.credential,
+    });
+    expect(won.statusCode, won.body).toBe(200);
+    const successor = (won.json() as { successorId: string }).successorId;
+    const late = await confirmLocal(owner, {
+      userCode: a.userCode,
+      deviceId: dev.deviceId,
+      selection: choice.selection,
+    });
+    expect(late.statusCode, late.body).toBeGreaterThanOrEqual(400);
+    expect(await activeMachineId(dev.deviceId)).toBe(successor);
+    const rows = await db
+      .selectFrom("device_relogin")
+      .select("outcome")
+      .where("device_id", "=", dev.deviceId)
+      .execute();
+    expect(rows).toEqual([{ outcome: "committed" }]);
+  });
+
+  it("binds a reference to its session, its code and one claim", async () => {
+    const dev = await enroll(owner, "bound");
+    const a = await authorizeLocal();
+    const choice = await review(owner, a.userCode, dev.deviceId);
+    const otherSession = await session(k, "owner");
+    const swapped = await confirmLocal(otherSession, {
+      userCode: a.userCode,
+      deviceId: dev.deviceId,
+      selection: choice.selection,
+    });
+    expect(swapped.statusCode, swapped.body).toBeGreaterThanOrEqual(400);
+    const b = await authorizeLocal();
+    const foreign = await confirmLocal(owner, {
+      userCode: b.userCode,
+      deviceId: dev.deviceId,
+      selection: (await review(owner, a.userCode, dev.deviceId)).selection,
+    });
+    expect(foreign.statusCode, foreign.body).toBeGreaterThanOrEqual(400);
+    // two claims of one reference: exactly one proposal
+    const fresh = await review(owner, b.userCode, dev.deviceId);
+    const body = { userCode: b.userCode, deviceId: dev.deviceId, selection: fresh.selection };
+    const results = await Promise.all([confirmLocal(owner, body), confirmLocal(owner, body)]);
+    expect(results.map((r) => r.statusCode).sort()).toEqual([200, expect.any(Number)]);
+    const rows = await db
+      .selectFrom("device_relogin")
+      .select("outcome")
+      .where("device_id", "=", dev.deviceId)
+      .execute();
+    expect(rows).toEqual([{ outcome: "pending" }]);
+    expect(await activeMachineId(dev.deviceId)).toBe(dev.machineId);
+  });
+
+  it("a failed parking cancels the proposal and keeps the old machine", async () => {
+    const dev = await enroll(owner, "parking");
+    const a = await authorizeLocal();
+    const choice = await review(owner, a.userCode, dev.deviceId);
+    interceptParking(async () => false);
+    const c = await confirmLocal(owner, {
+      userCode: a.userCode,
+      deviceId: dev.deviceId,
+      selection: choice.selection,
+    });
+    expect(c.statusCode, c.body).toBeGreaterThanOrEqual(400);
+    expect(await activeMachineId(dev.deviceId)).toBe(dev.machineId);
+    expect(await authenticate(dev.credential)).not.toBeNull();
+    const rows = await db
+      .selectFrom("device_relogin")
+      .select(["outcome", "account_id"])
+      .where("device_id", "=", dev.deviceId)
+      .execute();
+    expect(rows).toEqual([{ outcome: "cancelled", account_id: null }]);
+  });
+
+  it("cancels an expired proposal when another code is confirmed, and never recreates it", async () => {
+    const dev = await enroll(owner, "expired");
+    const lost = await propose(owner, dev.deviceId);
+    const lostCandidate = lost.polled.candidate as string;
+    await sql`update capybara.device_relogin set expires_at = clock_timestamp() - interval '1 minute'
+      where candidate_hash = ${sha256Hex(lostCandidate)}`.execute(raw);
+    const next = await propose(owner, dev.deviceId);
+    expect(await decisionOf(lostCandidate)).toMatchObject({
+      outcome: "cancelled",
+      account_id: null,
+      session_id: null,
+      provider: null,
+      machine: null,
+      expires_at: null,
+    });
+    expect(await decisionOf(next.polled.candidate as string)).toMatchObject({ outcome: "pending" });
+    // the lost proposal's finish reads the retained cancellation and issues nothing
+    for (const mode of ["commit", "resolve"] as const) {
+      const res = await finish({
+        mode,
+        orgId: localOrg,
+        deviceId: dev.deviceId,
+        candidate: lostCandidate,
+        ...(mode === "commit" && { original: dev.credential }),
+      });
+      expect(res.json()).toMatchObject({ outcome: "cancelled", current: true });
+    }
+    expect(await activeMachineId(dev.deviceId)).toBe(dev.machineId);
+    // after a purge the outcome is unknown and nothing is rebuilt
+    await db.deleteFrom("device_relogin").where("device_id", "=", dev.deviceId).execute();
+    for (const mode of ["commit", "resolve"] as const) {
+      const res = await finish({
+        mode,
+        orgId: localOrg,
+        deviceId: dev.deviceId,
+        candidate: lostCandidate,
+        ...(mode === "commit" && { original: dev.credential }),
+      });
+      expect(errCode(res)).toBe("device_sign_in.code_invalid");
+    }
+    expect(
+      await db
+        .selectFrom("device_relogin")
+        .select("candidate_hash")
+        .where("device_id", "=", dev.deviceId)
+        .execute(),
+    ).toEqual([]);
+    expect(await activeMachineId(dev.deviceId)).toBe(dev.machineId);
   });
 });
 
