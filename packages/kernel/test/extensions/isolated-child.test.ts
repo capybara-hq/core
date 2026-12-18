@@ -1180,3 +1180,91 @@ it("refuses every device access method in the child without a broker frame (5.1e
   });
   expect(broker).not.toHaveBeenCalled();
 });
+
+it("brokers the tool-scoped device access methods and settles reports before the result (5.1e PR 2)", async () => {
+  const report = deferred<unknown>();
+  const { handle, broker } = await fixture(
+    `
+    export default {
+      name: "test-plugin", version: "1.0.0", sdk: "*", provides: [],
+      permissions: { tools: ["probe"] },
+      setup(ctx) {
+        ctx.tools.register({name: "probe", description: "Probe", inputSchema: {}},
+          async (_input, call) => {
+            const scope = { orgId: "org-a", accountId: "owner", conversationId: call.conversationId };
+            const reported = ctx.deviceAccess.reportBlockedHosts(
+              call, [{ host: "intranet.example", layer: "org" }], { url: "https://a.test/" });
+            const grants = await ctx.deviceAccess.siteGrants({ ...scope, service: "browser" });
+            let refusal;
+            try {
+              await ctx.deviceAccess.requestSiteAccess(call,
+                { service: "browser", action: "evaluate", origin: "https://a.test", detail: "1" });
+            } catch (e) {
+              refusal = { name: e.name, code: e.code, message: e.message };
+            }
+            return { reported: reported === undefined, grants, refusal };
+          });
+      }
+    };
+  `,
+    async (method) => {
+      if (method === "broker.deviceAccess.reportBlockedHosts") return report.promise;
+      if (method === "broker.deviceAccess.siteGrants")
+        return { ok: true, value: [{ origin: "https://a.test", action: "evaluate" }] };
+      return {
+        ok: false,
+        error: { kind: "access", code: "not_owner", message: "Device access was refused" },
+      };
+    },
+  );
+  await handle("initialize", initialize, signal);
+  await prepareFixtureConfig(handle);
+  let settled = false;
+  const result = handle(
+    "invoke",
+    {
+      callback: "tool:probe",
+      invocation: "probe",
+      configVersion: fixtureConfigVersion,
+      args: [null, { callId: "call-1", conversationId: "conv-1", orgId: "org-a" }],
+    },
+    signal,
+  ).then((value) => {
+    settled = true;
+    return value;
+  });
+  await vi.waitFor(() =>
+    expect(broker.mock.calls.map(([method]) => method)).toEqual([
+      "broker.deviceAccess.reportBlockedHosts",
+      "broker.deviceAccess.siteGrants",
+      "broker.deviceAccess.requestSiteAccess",
+    ]),
+  );
+  await new Promise((resolve) => setImmediate(resolve));
+  // the handler returned, but its report frame has not been answered yet
+  expect(settled).toBe(false);
+  report.resolve({ ok: true });
+  expect(await result).toEqual({
+    reported: true,
+    grants: [{ origin: "https://a.test", action: "evaluate" }],
+    refusal: { name: "DeviceAccessError", code: "not_owner", message: "Device access was refused" },
+  });
+  const identity = { callId: "call-1", conversationId: "conv-1" };
+  // only data and the call identity cross: never the child's call object or its scope fields
+  expect(broker.mock.calls.map(([, payload]) => (payload as { args: unknown[] }).args)).toEqual([
+    [
+      {
+        call: identity,
+        hosts: [{ host: "intranet.example", layer: "org" }],
+        opts: { url: "https://a.test/" },
+      },
+    ],
+    [{ call: identity, service: "browser" }],
+    [
+      {
+        call: identity,
+        ask: { service: "browser", action: "evaluate", origin: "https://a.test", detail: "1" },
+      },
+    ],
+  ]);
+});
