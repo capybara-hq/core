@@ -818,7 +818,23 @@ describe("ctx 按权限清单构造", () => {
         const invoke = vi.fn(() =>
           method === "open" ? Promise.resolve(resultValue) : resultValue,
         );
-        ctx.provide(point, { [method]: invoke });
+        // an object store also carries the ObjectStore members ctx.provide checks
+        const members =
+          point === "object-store@1"
+            ? Object.fromEntries(
+                [
+                  "put",
+                  "get",
+                  "head",
+                  "delete",
+                  "deletePrefix",
+                  "list",
+                  "presignGet",
+                  "presignPut",
+                ].map((m) => [m, vi.fn()]),
+              )
+            : {};
+        ctx.provide(point, { ...members, [method]: invoke });
         const served = ctx.provided.get(point) as Record<typeof method, () => Promise<unknown>>;
         try {
           await started.promise;

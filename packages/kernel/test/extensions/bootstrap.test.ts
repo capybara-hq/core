@@ -28,6 +28,7 @@ import {
   buildKernelApp,
   closeKernelApp,
   KERNEL_FIXTURE_TRUST,
+  type KernelAppOptions,
   startBuiltKernelApp,
 } from "../../src/app.js";
 import { PluginImport } from "../../src/catalog/plugin-import.js";
@@ -1638,7 +1639,11 @@ describe("a required object store without fixture trust (P5.2)", () => {
   afterAll(stopAll);
 
   /** Starts a kernel as production does: no fixture trust and no extensionHost.isolation. */
-  async function refusedStart(declared: Record<string, string>, message: string) {
+  async function refusedStart(
+    declared: Record<string, string>,
+    message: string,
+    trust: Pick<KernelAppOptions, typeof KERNEL_FIXTURE_TRUST> = {},
+  ) {
     const fx = await fixture([{ bytes: await packFake("fake-bootstrap-b") }]);
     // archives are not fixture modules: their names are registered here, not by the helper
     await registerTestExtensionNames(Object.keys(declared));
@@ -1661,6 +1666,7 @@ describe("a required object store without fixture trust (P5.2)", () => {
       logger,
       bootstrap: { dir: fx.dir },
       bootstrapManifest: fx.manifest,
+      ...trust,
     });
     try {
       await expect(
@@ -1696,6 +1702,27 @@ describe("a required object store without fixture trust (P5.2)", () => {
       }),
     });
     expect(await refusals()).toContain("fake-bootstrap-b");
+  });
+
+  it("refuses it in process inside a fixture-trust kernel too: a bootstrap install is no fixture", async () => {
+    await reset();
+    await db.deleteFrom("extension_admission_refusals").execute();
+    // the browser-test kernel's trust: config-declared source fixtures and pinned install digests
+    const { host, lines } = await refusedStart(
+      {},
+      "Required object storage fake-bootstrap-b is unavailable (setup_failed)",
+      { [KERNEL_FIXTURE_TRUST]: { config: true, installDigests: [] } },
+    );
+    expect(host.current("fake-bootstrap-b")).toBeUndefined();
+    expect(lines).toContainEqual({
+      level: "error",
+      msg: "Extension revision refused",
+      fields: expect.objectContaining({
+        plugin: "fake-bootstrap-b",
+        detail:
+          "Object storage runs only in the isolated extension tier, never in the kernel process; configure extensionHost.isolation",
+      }),
+    });
   });
 
   it("refuses a config-declared store beside it", async () => {

@@ -3464,7 +3464,7 @@ export class ExtensionHost {
     // other provider is elected in its place: before any of its code is imported
     if (
       !a.isolated &&
-      !this.fixtureTrust() &&
+      !this.fixtureRevision(a) &&
       manifest.provides.includes(OBJECT_STORE_EXTENSION_POINT)
     ) {
       const isolation = this.config.get().extensionHost.isolation !== undefined;
@@ -4255,6 +4255,21 @@ export class ExtensionHost {
     return this.options[KERNEL_FIXTURE_TRUST] !== undefined;
   }
 
+  /**
+   * Whether this activation is a repository test fixture: `KERNEL_FIXTURE_TRUST` is set (it has no
+   * config, environment or CLI representation, {@link KERNEL_FIXTURE_TRUST}) and, unless it is
+   * `true` (kernel tests), the revision is a config-declared source fixture or an install whose
+   * digest the test pinned. A bootstrap or marketplace install in such a kernel is no fixture.
+   */
+  private fixtureRevision(a: Pick<Activation, "source" | "sha256">): boolean {
+    const fixtures = this.options[KERNEL_FIXTURE_TRUST];
+    if (fixtures === undefined) return false;
+    if (fixtures === true) return true;
+    return a.source === "config"
+      ? fixtures.config
+      : a.sha256 !== null && fixtures.installDigests.includes(a.sha256);
+  }
+
   private isBrokeredStorage(provider: DesiredExtension) {
     return (
       revisionPlacementOf(provider, this.hostIsolation(), undefined, this.testPoints(provider.name))
@@ -4282,10 +4297,11 @@ export class ExtensionHost {
       this.requiredStorage = undefined;
       return;
     }
-    // Outside test fixtures a required store that would run in process is refused (activate), so
-    // it stays tracked and never becomes ready: storage fails closed.
+    // Unless it is a test fixture revision, a required store that would run in process is refused
+    // (activate), so it stays tracked and never becomes ready: storage fails closed.
     this.requiredStorage =
-      this.fixtureTrust() && !this.isBrokeredStorage(provider)
+      this.fixtureRevision({ source: "install", sha256: provider.sha256 }) &&
+      !this.isBrokeredStorage(provider)
         ? undefined
         : {
             name: provider.name,

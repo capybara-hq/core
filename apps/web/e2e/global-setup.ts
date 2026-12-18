@@ -13,14 +13,15 @@
  * `docs://handbook`) serves the tool / approval / slash command / resource reference cases; a
  * small pets API (an operations document for `fake-openapi` and the operations behind an API key
  * request header) serves the OpenAPI install wizard case. A SeaweedFS (S3-compatible) container
- * is the object store through the
- * `object-store-s3` plugin, for the attachment upload cases (the browser posts the presigned form
- * cross-origin). object-store-s3 (required) and openai-compatible (an optional preinstall) are the
- * bootstrap plugins: downloaded at the versions packages/kernel/bootstrap.json pins from the npm
+ * is the object store through the test fixture `fake-object-store` (in process: this kernel has no
+ * isolated host, and the official `object-store-s3` runs only isolated; the compose smoke test
+ * covers it), for the attachment upload cases (the browser posts the presigned form cross-origin).
+ * The bootstrap plugins are those packages/kernel/bootstrap.json pins less `object-store-s3`
+ * (written to a manifest of this run, {@link E2E_BOOTSTRAP_EXCLUDED}): downloaded from the npm
  * registry into an offline bootstrap directory (checked against their sha512; the only network
  * access of this setup, `CAPYBARA_PACKAGES__NPM_REGISTRY` names a mirror, and a matching tgz in
- * the repository's `./bootstrap` is used instead). `capybara bootstrap` installs them (as the
- * compose init does); the CLI has no object store, so the builtin entries (skills-core,
+ * the repository's `./bootstrap` is used instead). `capybara bootstrap --manifest` installs them
+ * (as the compose init does); the CLI has no object store, so the builtin entries (skills-core,
  * file-preview) are left to the fixture kernel's own bootstrap pass, which imports them from that
  * directory through its store.
  * `model-fake`'s fake-1 declares image and document support. The device provider is the kernel
@@ -79,14 +80,32 @@ const fixtureKernel = join(webDir, "e2e/fixture-kernel.mjs");
 const BOOTSTRAP_REGISTRY =
   process.env.CAPYBARA_PACKAGES__NPM_REGISTRY || "https://registry.npmjs.org/";
 /**
+ * The pins this kernel leaves out: `object-store-s3` runs only on the isolated tier, which the
+ * browser-test kernel has not; `fake-object-store` is its object store.
+ */
+const E2E_BOOTSTRAP_EXCLUDED = new Set(["object-store-s3"]);
+/** packages/kernel/bootstrap.json less {@link E2E_BOOTSTRAP_EXCLUDED}, written into `dir`. */
+async function e2eBootstrapManifest(dir: string): Promise<string> {
+  const manifest = JSON.parse(
+    await readFile(join(repoRoot, "packages/kernel/bootstrap.json"), "utf8"),
+  ) as { plugins: { name: string }[] };
+  const file = join(dir, "bootstrap.json");
+  await writeFile(
+    file,
+    JSON.stringify({
+      ...manifest,
+      plugins: manifest.plugins.filter((entry) => !E2E_BOOTSTRAP_EXCLUDED.has(entry.name)),
+    }),
+  );
+  return file;
+}
+/**
  * The bootstrap pins of packages/kernel/bootstrap.json in an offline directory the CLI and the
  * fixture kernel both read (`bootstrap.dir`): a matching tgz in the repository's `./bootstrap`,
  * else the package from {@link BOOTSTRAP_REGISTRY}, each checked against its pinned sha512.
  */
-async function offlineBootstrapDir(dir: string): Promise<string> {
-  const manifest = JSON.parse(
-    await readFile(join(repoRoot, "packages/kernel/bootstrap.json"), "utf8"),
-  ) as {
+async function offlineBootstrapDir(dir: string, manifestFile: string): Promise<string> {
+  const manifest = JSON.parse(await readFile(manifestFile, "utf8")) as {
     plugins: { name: string; source: string; npm?: string; version: string; integrity?: string }[];
   };
   const out = join(dir, "bootstrap");
@@ -722,6 +741,7 @@ export default async function globalSetup(): Promise<Cleanup> {
 
     const [kernelPort, webPort] = [await freePort(), await freePort()];
     const configFile = join(dir, "capybara.yaml");
+    const bootstrapManifest = await e2eBootstrapManifest(dir);
     const config = {
       db: { url: dbLogin("capybara_runtime"), provisionerUrl: dbLogin("capybara_provisioner") },
       redis: { url: `redis://${valkey.getHost()}:${valkey.getMappedPort(6379)}` },
@@ -733,7 +753,7 @@ export default async function globalSetup(): Promise<Cleanup> {
         "model-fake": {
           models: [{ id: "fake-1", vision: true, documents: true }, { id: "fake-2" }],
         },
-        "object-store-s3": {
+        "fake-object-store": {
           endpoint: s3.endpoint,
           region: s3.region,
           bucket: s3.bucket,
@@ -752,23 +772,11 @@ export default async function globalSetup(): Promise<Cleanup> {
       // The platform's default device provider: a person's default device (and a new device that
       // names no provider) is made on device-fake once an org switches it on (signIn does)
       devices: { defaultProvider: "device-fake" },
-      // Extensions' ctx.net.fetch may reach the fake servers on loopback http. object-store-s3
-      // reaches its endpoint through ctx.net (from 0.1.0-rc.15): the object-store alias admits the
-      // S3 container as the compose files do, also where testcontainers' host is not loopback (a
-      // private address the bootstrap preflight would refuse without it)
-      net: {
-        allowInsecureLoopback: true,
-        privateEndpoints: {
-          "object-store": {
-            origin: new URL(s3.endpoint).origin,
-            plugins: ["object-store-s3"],
-            allowLoopback: true,
-          },
-        },
-      },
+      // Extensions' ctx.net.fetch may reach the fake servers on loopback http
+      net: { allowInsecureLoopback: true },
       // The bootstrap pins, offline: the fixture kernel's own bootstrap pass imports the builtin
       // entries the CLI cannot (it has no object store) from here, not from the fake registry
-      bootstrap: { dir: await offlineBootstrapDir(dir) },
+      bootstrap: { dir: await offlineBootstrapDir(dir, bootstrapManifest) },
       // The official marketplace points at the fake one; extension packages and plugins download
       // from the fake npm registry (all local http)
       packages: { npmRegistry: catalogFixtures.registryUrl },
@@ -806,7 +814,12 @@ export default async function globalSetup(): Promise<Cleanup> {
     };
     // YAML 是 JSON 的超集
     await writeFile(configFile, JSON.stringify(config, null, 2));
-    const kernelEnv = { CAPYBARA_CONFIG_SOURCE: "file", CAPYBARA_CONFIG_FILE: configFile };
+    const kernelEnv = {
+      CAPYBARA_CONFIG_SOURCE: "file",
+      CAPYBARA_CONFIG_FILE: configFile,
+      // read by fixture-kernel.mjs: the bootstrap manifest of this run
+      E2E_BOOTSTRAP_MANIFEST: bootstrapManifest,
+    };
 
     // The owner login only for the migration (serving processes refuse db.migrationUrl); the
     // migrate action also desires the fixture extensions' logins active
@@ -848,7 +861,7 @@ export default async function globalSetup(): Promise<Cleanup> {
     // the config names)
     const bootstrap = run(
       process.execPath,
-      [cli, "--no-env-file", "bootstrap"],
+      [cli, "--no-env-file", "bootstrap", "--manifest", bootstrapManifest],
       {
         ...kernelEnv,
         CAPYBARA_EXTENSIONS: "[]",
@@ -859,15 +872,8 @@ export default async function globalSetup(): Promise<Cleanup> {
     if ((await exited(bootstrap)) !== 0) {
       throw new Error(`capybara bootstrap failed:\n${await tail(logs.bootstrap)}`);
     }
-    // Exit 0 with the builtin entries left as warnings: the CLI has no object store (object
-    // storage runs only isolated outside test fixtures), so the fixture kernel's own pass imports
-    // them from the offline directory. Every required pin must be installed here.
-    const bootstrapLog = await readFile(logs.bootstrap, "utf8");
-    if (!/^object-store-s3 \S+: (installed|upgraded|kept)$/m.test(bootstrapLog)) {
-      throw new Error(
-        `capybara bootstrap did not install the object store:\n${await tail(logs.bootstrap)}`,
-      );
-    }
+    // Exit 0 with the builtin entries left as warnings: the CLI has no object store, so the fixture
+    // kernel's own pass imports them from the offline directory.
     // Every extension login desired active is made ready before the kernel starts, as compose's
     // init does (the start gate keeps an extension off until its login is ready)
     const reconcile = run(
