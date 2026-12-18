@@ -12,7 +12,7 @@ import {
 } from "@capybara-hq/testing";
 import { sql } from "kysely";
 import pg from "pg";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { pluginSchemaName } from "../../src/ctx/create-ctx.js";
 import { createKeyring } from "../../src/ctx/secrets.js";
 import {
@@ -426,6 +426,37 @@ describe.each(["socket", "tcp+tls"] as const)("over a %s upstream", (transport) 
       for (const call of calls) call.end();
       expect(busy.preissue(lease(ORG_A))).toEqual(expect.any(String));
     } finally {
+      await busy.close();
+    }
+  });
+
+  it("expires unused tokens after 10 s, freeing a long call's pre-issued headroom (#1519)", async () => {
+    // The TTL is the only release for tokens pre-issued to calls that stay live: skew the clock.
+    const realNow = performance.now.bind(performance);
+    let skew = 0;
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => realNow() + skew);
+    const busy = await mux.openLane(randomUUID());
+    try {
+      const busyDir = await laneDir(busy, `ttl-${randomUUID()}`);
+      const calls = Array.from({ length: 16 }, () => lease(ORG_A));
+      const tokens = calls.map((call) => busy.preissue(call));
+      expect(tokens.every((token) => token !== undefined)).toBe(true);
+      const next = lease(ORG_A);
+      expect(busy.preissue(next)).toBeUndefined();
+      // just inside the TTL: still held
+      skew = 9_900;
+      expect(busy.preissue(next)).toBeUndefined();
+      // past it: every unused token is gone, though its call still lives
+      skew = 10_100;
+      expect(calls.every((call) => !call.signal.aborted)).toBe(true);
+      expect(busy.preissue(next)).toEqual(expect.any(String));
+      const [first] = calls;
+      if (!first) throw new Error("Expected a call");
+      expect(await refusal(child(first, busy, busyDir, tokens[0]))).toMatchObject({
+        code: "28000",
+      });
+    } finally {
+      clock.mockRestore();
       await busy.close();
     }
   });
