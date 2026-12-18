@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { defineConfig } from "vitest/config";
+import { DurationSequencer } from "./tools/ci/src/duration-sequencer.ts";
 
 // 内部包 exports 里的 "@capybara-hq/source" 条件指向 src，测试直接跑源码而非可能过期的 dist。
 // 其余是 Vite 服务端默认条件（设置 conditions 会替换默认值，所以要写全）。
@@ -64,6 +65,9 @@ export default defineConfig({
     // Local runs only: a cap for a machine that must stay responsive (see maxWorkersFromEnv). It
     // relies on every project keeping `extends: true` (Vitest 5 errors otherwise).
     ...(maxWorkers === undefined ? {} : { maxWorkers }),
+    // `--shard=i/n` (the CI test jobs) splits the files of all projects by measured duration from
+    // tools/ci/test-durations.json, not by count; the order inside a run stays vitest's default.
+    sequence: { sequencer: DurationSequencer },
     projects: [
       // Node 环境：所有包的 *.test.ts（含 apps/web 的代理路由测试）。
       {

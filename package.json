@@ -15,6 +15,7 @@
     "doctor:env": "node tools/dev/src/doctor-cli.ts",
     "verify": "tsx tools/dev/src/verify-cli.ts",
     "lint": "biome check .",
+    "ci:durations": "node tools/ci/src/test-durations.ts",
     "format": "biome check --write .",
     "build": "tsc -b",
     "typecheck": "tsc -b && tsc -p tsconfig.test.json && pnpm --filter @capybara-hq/web typecheck",
