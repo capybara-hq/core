@@ -16,7 +16,14 @@ import {
   DEVICE_DIAL_IN_PROTOCOL,
   DEVICE_PROTOCOL_VERSION,
 } from "@capybara-hq/plugin-sdk/device-protocol";
-import { ApiError, authorize, type FetchFn, programVersion, token } from "../api.js";
+import {
+  ApiError,
+  authorizeLocal,
+  type FetchFn,
+  programVersion,
+  type ReplacementToken,
+  token,
+} from "../api.js";
 import type { Command } from "../args.js";
 import {
   connectionDir,
@@ -41,19 +48,37 @@ import { overlayUpperProblem } from "../exec/overlay-fs.js";
 import { STAGED_RUNTIME_DIR } from "../exec/runtime-source.js";
 import { SANDBOX_INSTALL_HINT } from "../exec/sandbox-messages.js";
 import { prepareDeviceDir } from "../exec/shared.js";
-import { acquireMutation, ConnectionBusy, type MutationHandle } from "../logout-ownership.js";
+import { hasStores } from "../logout-evidence.js";
+import {
+  acquireMutation,
+  ConnectionBusy,
+  type MutationHandle,
+  withLogoutOwner,
+} from "../logout-ownership.js";
+import { readOperations } from "../operations.js";
 import { pidPath } from "../pid.js";
+import {
+  type CrashAt,
+  checkOriginal,
+  commitOnce,
+  originalFor,
+  ReloginBlocked,
+  type ReloginOutcome,
+  recoverLogin,
+  resumeRelogin,
+  stageReplacement,
+} from "../relogin.js";
 import { oldStateDirs } from "../rules/fixed.js";
 import { hasLoginService } from "../service/installed.js";
 import {
   type Credential,
-  credentialPath,
   DEFAULT_MAX_FRAME_BYTES,
   deviceDir,
   deviceWorkspace,
+  GENERATION_POINTER,
   OLD_FORMAT_FILES,
-  readCredential,
   removeOldFormatFiles,
+  selectCredential,
   syncDir,
   writeCredential,
 } from "../state.js";
@@ -146,6 +171,8 @@ export interface LoginDeps {
   lang?: ConsentLanguage;
   /** The environment (default: this process's): where an earlier release kept its state. */
   env?: NodeJS.ProcessEnv;
+  /** A test seam: called after each durable step of a re-login; a throw is a crash there. */
+  crashAt?: CrashAt;
 }
 
 /**
@@ -215,39 +242,6 @@ function prepareMachineDir(machineDir: string): void {
     );
   }
   chmodSync(machineDir, 0o700);
-}
-
-/**
- * The connection this machine already serves for a device: its credential when it is readable and
- * names that device. An unusable file is reported and replaced like a new connection.
- */
-function servedCredential(
-  connDir: string,
-  deviceId: string,
-  err: (line: string) => void,
-): Credential | undefined {
-  let cred: Credential | undefined;
-  try {
-    // lstat like the listing: a symlinked credential.json is unusable, never followed
-    if (lstatSync(credentialPath(connDir)).isSymbolicLink()) {
-      err(`Replacing the unusable credential file: ${credentialPath(connDir)} is a symlink`);
-      return undefined;
-    }
-  } catch {
-    // missing (or not examinable): readCredential below reports what it finds
-  }
-  try {
-    cred = readCredential(connDir);
-  } catch (e) {
-    err(`Replacing the unusable credential file: ${(e as Error).message}`);
-    return undefined;
-  }
-  if (cred === undefined) return undefined;
-  if (cred.deviceId !== deviceId) {
-    err(`Replacing the credential in ${connDir}: it names device ${JSON.stringify(cred.deviceId)}`);
-    return undefined;
-  }
-  return cred;
 }
 
 /**
@@ -370,9 +364,49 @@ export async function login(
       1,
     );
 
+  const crash = deps.crashAt ?? (() => {});
+  // Interrupted re-logins of this deployment first, before any code: an unsent one is discarded,
+  // one that may have been sent is resolved (never committed again). A finished recovery ends
+  // the login; one that stays blocked leaves the other connections usable.
+  {
+    const recovered = await recoverOpenRelogins(deps.machineDir, baseUrl, fetchFn, crash, {
+      out,
+      err,
+      emit,
+    });
+    if (recovered.finished > 0) return recovered.blocked > 0 ? 1 : 0;
+  }
+
   let mutation: MutationHandle | undefined;
+  /** Asks the two consent questions after printing the consent text: a fresh consent. */
+  const askConsent = async (): Promise<{ outsideSandbox: boolean; hostServices: boolean }> => {
+    out(CONSENT_TEXT[lang]);
+    // One iterator preserves both answers even when stdin receives them in one write.
+    const input =
+      json && !deps.readLine
+        ? (await import("node:readline")).createInterface({
+            input: process.stdin,
+            terminal: false,
+          })
+        : undefined;
+    const lines = input?.[Symbol.asyncIterator]();
+    const choices = {
+      json,
+      lang,
+      emit,
+      ask: deps.ask,
+      readLine: deps.readLine ?? (async () => (await lines?.next())?.value),
+    };
+    try {
+      const hostServices = await askMaximum("host-services", choices);
+      const outsideSandbox = await askMaximum("outside-sandbox", choices);
+      return { outsideSandbox, hostServices };
+    } finally {
+      input?.close();
+    }
+  };
   try {
-    const auth = await authorize(fetchFn, baseUrl, {
+    const auth = await authorizeLocal(fetchFn, baseUrl, {
       name: (deps.hostname ?? hostname()).slice(0, 64) || "device",
       os: platform,
       arch,
@@ -412,6 +446,27 @@ export async function login(
           );
         }
         const deviceId = granted.deviceId;
+        if (granted.kind === "replacement")
+          return await replaceDevice(granted, {
+            ...deps,
+            baseUrl,
+            fetchFn,
+            crash,
+            out,
+            err,
+            emit,
+            fail,
+            askConsent,
+            lang,
+            platform,
+          });
+        if (granted.kind !== "issued")
+          return fail(
+            "invalid_grant",
+            "The deployment answered with a login this program does not know; nothing was stored. " +
+              "Update capybara-device, or report this to the deployment's administrator.",
+            1,
+          );
         // the connection's writes wait for no logout and race none
         try {
           mutation = await acquireMutation({ machineDir: deps.machineDir, deviceId });
@@ -419,13 +474,18 @@ export async function login(
           if (!(e instanceof ConnectionBusy)) throw e;
           return fail("connection_busy", e.message, 1);
         }
-        if (mutation.record()?.logout !== undefined && mutation.record()?.logout?.phase !== "done")
+        const connDir = connectionDir(deps.machineDir, deviceId);
+        // A new device goes only into a destination never used: never over another connection,
+        // its record, its stores or a credential of any generation.
+        const used = destinationInUse(deps.machineDir, deviceId, mutation.record() !== undefined);
+        if (used !== undefined)
           return fail(
-            "logout_open",
-            `A logout of device ${deviceId} is open on this machine; nothing was stored. Finish it first: capybara-device logout -c ${deviceId}`,
+            "device_id_in_use",
+            `This computer already has a connection for device ${deviceId} ` +
+              `(${servedLine(deps.machineDir, deviceId)}: ${used}); nothing was stored. ` +
+              issuedButUnstored(baseUrl, deviceId),
             1,
           );
-        const connDir = connectionDir(deps.machineDir, deviceId);
         // lstat before any mkdir: a symlinked connections/ or connection directory is refused
         // (the listing never follows one) and nothing is created at its target
         for (const d of [connectionsDir(deps.machineDir), connDir]) {
@@ -433,38 +493,14 @@ export async function login(
           if (problem !== undefined) return fail("machine_dir_unusable", problem, 1);
         }
         chmodSync(connDir, 0o700);
-        // A device this machine already serves: the kernel has just replaced its credential, so
-        // the new one goes into the same connection, keeping its directories and its consent.
-        const served = servedCredential(connDir, deviceId, err);
-        // Only the same device of the same deployment and org is replaced in place: another
-        // deployment (a restored dump, a moved or hostile one) handing out this id never takes
-        // over the connection, its directories or its consent.
-        if (served !== undefined && (served.url !== baseUrl || served.orgId !== granted.orgId)) {
-          return fail(
-            "device_id_in_use",
-            `This machine already has a connection with device id ${deviceId} to another ` +
-              `deployment or organization (${servedLine(deps.machineDir, deviceId)}); nothing ` +
-              "was stored. To replace it, log it out first: " +
-              `\`capybara-device logout -c ${deviceId}\`, then log in again.`,
-            1,
-          );
-        }
         // the device's own directory and its workspace sit in ~/.capybara, beside the state
         const dir = deviceDir(deps.machineDir, deviceId);
         const workspace = deviceWorkspace(deps.machineDir, deviceId);
         // Recreates a lost directory, marker or root: the device starts afresh.
         prepareDeviceDir(dir, workspace);
-        // the old format is never read: what it left in this connection or the state directory goes
-        let connectionDirs: string[] = [];
-        try {
-          // a symlinked entry is not followed: only real directories are cleaned
-          connectionDirs = readdirSync(connectionsDir(deps.machineDir))
-            .map((id) => join(connectionsDir(deps.machineDir), id))
-            .filter(isOwnDirectory);
-        } catch {
-          // none yet
-        }
-        for (const d of [...new Set([connDir, ...connectionDirs]), deps.machineDir])
+        // the old format is never read: what it left in this connection or the state directory
+        // goes; other connections are never swept
+        for (const d of [connDir, deps.machineDir])
           try {
             const removed = removeOldFormatFiles(d);
             // the staged runtime of a connection whose program is not running is staged again
@@ -494,45 +530,32 @@ export async function login(
         /** Why sandboxed work cannot run here: the OS sandbox is missing. */
         let noSandbox: string | undefined;
         if (!available.ok) noSandbox = available.reason;
-        out(CONSENT_TEXT[lang]);
-        // One iterator preserves both answers even when stdin receives them in one write.
-        const input =
-          json && !deps.readLine
-            ? (await import("node:readline")).createInterface({
-                input: process.stdin,
-                terminal: false,
-              })
-            : undefined;
-        const lines = input?.[Symbol.asyncIterator]();
-        const choices = {
-          json,
-          lang,
-          emit,
-          ask: deps.ask,
-          readLine: deps.readLine ?? (async () => (await lines?.next())?.value),
-        };
-        let host: boolean, outside: boolean;
+        const { outsideSandbox: outside, hostServices: host } = await askConsent();
         try {
-          host = await askMaximum("host-services", choices);
-          outside = await askMaximum("outside-sandbox", choices);
-        } finally {
-          input?.close();
+          new ConsentStore(connDir).initialize(outside, host, granted.credential);
+          writeCredential(connDir, {
+            url: baseUrl,
+            connectUrl: granted.connectUrl,
+            credential: granted.credential,
+            orgId: granted.orgId,
+            deviceId,
+            dir,
+            protocol: DEVICE_PROTOCOL_VERSION,
+            reconnectGraceSeconds: granted.reconnectGraceSeconds,
+            maxFrameBytes: granted.maxFrameBytes ?? DEFAULT_MAX_FRAME_BYTES,
+            // names only when they say something: an empty one shows as the id instead
+            ...(nonEmpty(granted.deviceName) && { deviceName: granted.deviceName }),
+            ...(nonEmpty(granted.orgName) && { orgName: granted.orgName }),
+          });
+        } catch (e) {
+          // issued at the deployment, not stored here: never retried, never cleaned up by itself
+          return fail(
+            "login_not_stored",
+            `The login of the new device ${deviceId} could not be stored ` +
+              `(${(e as Error).message}). ${issuedButUnstored(baseUrl, deviceId)}`,
+            1,
+          );
         }
-        new ConsentStore(connDir).initialize(outside, host, granted.credential);
-        writeCredential(connDir, {
-          url: baseUrl,
-          connectUrl: granted.connectUrl,
-          credential: granted.credential,
-          orgId: granted.orgId,
-          deviceId,
-          dir,
-          protocol: DEVICE_PROTOCOL_VERSION,
-          reconnectGraceSeconds: granted.reconnectGraceSeconds,
-          maxFrameBytes: granted.maxFrameBytes ?? DEFAULT_MAX_FRAME_BYTES,
-          // names only when they say something: an empty one shows as the id instead
-          ...(nonEmpty(granted.deviceName) && { deviceName: granted.deviceName }),
-          ...(nonEmpty(granted.orgName) && { orgName: granted.orgName }),
-        });
         // the state directory of an earlier release goes once the new login is stored: it holds
         // credentials of devices this program no longer serves
         for (const old of oldStateDirs(deps.home, deps.env ?? process.env)) {
@@ -566,41 +589,14 @@ export async function login(
             );
           }
         }
-        const replaced = served !== undefined;
-        emit({ event: "done", deviceId, orgId: granted.orgId, dir, workspace, replaced });
-        const installed = hasLoginService(deps.home, platform, deviceId);
-        if (lang === "zh") {
-          out(
-            replaced
-              ? `已重新登录。设备 ${deviceId} 保留原连接，工作区为 ${workspace}。`
-              : `已登录。设备 ${deviceId}，工作区为 ${workspace}。`,
-          );
-          if (noSandbox !== undefined)
-            out(
-              `系统沙箱不可用（${noSandbox}），暂时无法运行沙箱任务。请安装沙箱依赖（Linux 需要 bubblewrap 和 socat）并重启 capybara-device。`,
-            );
-          out(
-            installed
-              ? `请运行 capybara-device service restart -c ${deviceId} 重启登录服务以使用新凭据。`
-              : `运行 capybara-device start -c ${deviceId} 连接设备，或运行 capybara-device service install -c ${deviceId} 在登录时自动连接。`,
-          );
-          return 0;
-        }
-        out(
-          replaced
-            ? `Logged in again. Device ${deviceId} keeps its connection, workspace ${workspace}`
-            : `Logged in. Device ${deviceId}, workspace ${workspace}`,
-        );
-        if (noSandbox !== undefined) out(restrictedUnavailableLoginLine(noSandbox));
-        // An installed service stays stopped after a deliberate exit (not logged in, logged out):
-        // it needs starting again, not a second program.
-        out(
-          installed
-            ? "The login service is installed: restart it to use the new credential: " +
-                `\`capybara-device service restart -c ${deviceId}\`.`
-            : `Run \`capybara-device start -c ${deviceId}\` to bring it online (or ` +
-                `\`capybara-device service install -c ${deviceId}\` to connect at login).`,
-        );
+        emit({ event: "done", deviceId, orgId: granted.orgId, dir, workspace, replaced: false });
+        loggedInLines(out, lang, {
+          deviceId,
+          workspace,
+          replaced: false,
+          noSandbox,
+          installed: hasLoginService(deps.home, platform, deviceId),
+        });
         return 0;
       } catch (e) {
         if (!(e instanceof ApiError)) throw e;
@@ -760,4 +756,258 @@ export function removeOldState(dir: string): string[] {
   }
   if (rmdirIfEmpty(dir)) return [];
   return readdirSync(dir).sort();
+}
+
+/** What `login` says once a login is stored: which device, and how to bring it online. */
+function loggedInLines(
+  out: (line: string) => void,
+  lang: ConsentLanguage,
+  o: {
+    deviceId: string;
+    workspace: string;
+    replaced: boolean;
+    noSandbox?: string | undefined;
+    installed: boolean;
+  },
+): void {
+  const { deviceId, workspace, replaced, noSandbox, installed } = o;
+  if (lang === "zh") {
+    out(
+      replaced
+        ? `已重新登录。设备 ${deviceId} 保留原连接，工作区为 ${workspace}。`
+        : `已登录。设备 ${deviceId}，工作区为 ${workspace}。`,
+    );
+    if (noSandbox !== undefined)
+      out(
+        `系统沙箱不可用（${noSandbox}），暂时无法运行沙箱任务。请安装沙箱依赖（Linux 需要 bubblewrap 和 socat）并重启 capybara-device。`,
+      );
+    out(
+      installed
+        ? `请运行 capybara-device service restart -c ${deviceId} 重启登录服务以使用新凭据。`
+        : `运行 capybara-device start -c ${deviceId} 连接设备，或运行 capybara-device service install -c ${deviceId} 在登录时自动连接。`,
+    );
+    return;
+  }
+  out(
+    replaced
+      ? `Logged in again. Device ${deviceId} keeps its connection, workspace ${workspace}`
+      : `Logged in. Device ${deviceId}, workspace ${workspace}`,
+  );
+  if (noSandbox !== undefined) out(restrictedUnavailableLoginLine(noSandbox));
+  // An installed service stays stopped after a deliberate exit (not logged in, logged out):
+  // it needs starting again, not a second program.
+  out(
+    installed
+      ? "The login service is installed: restart it to use the new credential: " +
+          `\`capybara-device service restart -c ${deviceId}\`.`
+      : `Run \`capybara-device start -c ${deviceId}\` to bring it online (or ` +
+          `\`capybara-device service install -c ${deviceId}\` to connect at login).`,
+  );
+}
+
+/**
+ * Why the connection directory of a newly issued device is not an unused destination: a
+ * credential of any generation, a generation pointer, an operation record or stores a run left.
+ */
+function destinationInUse(
+  machineDir: string,
+  deviceId: string,
+  hasRecord: boolean,
+): string | undefined {
+  const dir = connectionDir(machineDir, deviceId);
+  try {
+    lstatSync(dir);
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT")
+      return hasRecord ? "it has an operation record" : undefined;
+    return `it cannot be examined (${(e as Error).message})`;
+  }
+  if (hasRecord) return "it has an operation record";
+  const selected = selectCredential(dir);
+  if (!("refused" in selected) || selected.refused !== "absent") return "it holds a login";
+  if (existsSync(join(dir, GENERATION_POINTER))) return "it holds a login generation";
+  if (hasStores(machineDir, deviceId)) return "it holds what an earlier run left";
+  return undefined;
+}
+
+/** What to do about a machine the deployment issued that this computer did not store. */
+function issuedButUnstored(baseUrl: string, deviceId: string): string {
+  return (
+    `The deployment may have issued a new machine for device ${deviceId} that is not in use. ` +
+    `Open Devices on ${baseUrl}, find exactly the device and machine you just approved, sign ` +
+    "that machine out only if it was never used, check it shows as signed out, then log in " +
+    "again with a new code and a new device. If anything is unclear, ask the deployment's " +
+    "administrator; never remove another device or machine to make room."
+  );
+}
+
+type Say = {
+  out: (line: string) => void;
+  err: (line: string) => void;
+  emit: (event: Record<string, unknown>) => void;
+};
+
+/**
+ * Recovers the open re-logins of `baseUrl` on this computer, each under its connection's locks:
+ * counts the attempts that ended (published or cancelled) and those that stay blocked. An unsent
+ * attempt that was discarded counts as neither: the login goes on.
+ */
+async function recoverOpenRelogins(
+  machineDir: string,
+  baseUrl: string,
+  fetchFn: FetchFn,
+  crash: CrashAt,
+  say: Say,
+): Promise<{ finished: number; blocked: number }> {
+  let names: string[] = [];
+  try {
+    names = readdirSync(join(machineDir, "operations")).filter((n) => n.endsWith(".json"));
+  } catch {
+    // no records yet
+  }
+  let finished = 0;
+  let blocked = 0;
+  for (const name of names.sort()) {
+    const deviceId = name.slice(0, -".json".length);
+    if (!DEVICE_ID_PATTERN.test(deviceId)) continue;
+    const record = readOperations(machineDir, deviceId);
+    if (typeof record === "string" || record.relogin?.deployment !== baseUrl) continue;
+    try {
+      const outcome = await withLogoutOwner({ machineDir, deviceId }, async (owner) => {
+        const runtime = await owner.acquireRuntime();
+        try {
+          return await resumeRelogin(owner, fetchFn, crash);
+        } finally {
+          runtime.release();
+        }
+      });
+      if (outcome === "discarded") {
+        say.out(`Discarded the unsent re-login of device ${deviceId}; its login is unchanged.`);
+        continue;
+      }
+      if (outcome === undefined) continue;
+      finished++;
+      say.emit({ event: "recovered", deviceId, outcome });
+      say.out(recoveredLine(deviceId, outcome));
+    } catch (e) {
+      if (!(e instanceof ReloginBlocked) && !(e instanceof ConnectionBusy)) throw e;
+      blocked++;
+      say.err(e.message);
+      say.emit({ event: "error", code: "relogin_blocked", deviceId, message: e.message });
+    }
+  }
+  return { finished, blocked };
+}
+
+const recoveredLine = (deviceId: string, outcome: ReloginOutcome): string =>
+  outcome === "replaced"
+    ? `Finished the re-login of device ${deviceId}: the new login is in use. Restart it to connect.`
+    : `The re-login of device ${deviceId} was cancelled; its original login stays.`;
+
+/**
+ * The replacement of an existing device of this computer: under the connection's mutation lock
+ * and its runtime lock (no program runs; a running one is refused, never stopped), the original
+ * login must be here and settled; then a fresh generation is staged, the commit sent once and the
+ * decision applied ({@link recoverLogin}). Nothing is sent on any veto.
+ */
+async function replaceDevice(
+  grant: ReplacementToken,
+  o: LoginDeps &
+    Say & {
+      baseUrl: string;
+      fetchFn: FetchFn;
+      crash: CrashAt;
+      fail: (code: string, message: string, exit: number) => number;
+      askConsent: () => Promise<{ outsideSandbox: boolean; hostServices: boolean }>;
+      lang: ConsentLanguage;
+      platform: NodeJS.Platform;
+    },
+): Promise<number> {
+  const { deviceId } = grant;
+  for (const key of ["orgId", "candidate", "expectedMachineId", "connectUrl"] as const)
+    if (typeof grant[key] !== "string" || grant[key] === "")
+      return o.fail(
+        "invalid_grant",
+        `The deployment's replacement has no ${key}; nothing was stored.`,
+        1,
+      );
+  const target = { machineDir: o.machineDir, deviceId };
+  try {
+    return await withLogoutOwner(target, async (owner) => {
+      const record = owner.record();
+      if (record?.relogin !== undefined)
+        throw new ReloginBlocked(
+          `A re-login of device ${deviceId} is still open; nothing was sent. Run ` +
+            `\`capybara-device login --url ${record.relogin.deployment}\` again once it can be resolved.`,
+        );
+      if (record?.logout !== undefined && record.logout.phase !== "done")
+        throw new ReloginBlocked(
+          `A logout of device ${deviceId} is open on this computer; nothing was sent. Finish it first: capybara-device logout -c ${deviceId}`,
+        );
+      const original = originalFor(owner, o.baseUrl, grant);
+      // a running program holds the runtime lock: refused, never stopped from here
+      let runtime: Awaited<ReturnType<typeof owner.acquireRuntime>>;
+      try {
+        runtime = await owner.acquireRuntime(0);
+      } catch (e) {
+        if (!(e instanceof ConnectionBusy)) throw e;
+        throw new ReloginBlocked(
+          `Device ${deviceId} is running on this computer; nothing was sent. Stop it first ` +
+            `(capybara-device stop -c ${deviceId}, or capybara-device service stop -c ${deviceId}), then log in again.`,
+        );
+      }
+      try {
+        checkOriginal(owner, original.pin);
+        const consent = await o.askConsent();
+        const sent = stageReplacement(owner, {
+          baseUrl: o.baseUrl,
+          grant,
+          original,
+          consent,
+          crash: o.crash,
+        });
+        const decision = await commitOnce(o.fetchFn, sent, original.cred, grant.candidate);
+        const outcome = recoverLogin(owner, sent, decision, o.crash);
+        if (outcome === "cancelled")
+          return o.fail(
+            "relogin_cancelled",
+            `Device ${deviceId} was not replaced: the deployment cancelled the proposal. Its original login stays; log in again to retry.`,
+            1,
+          );
+        const workspace = deviceWorkspace(o.machineDir, deviceId);
+        // a lost device directory, marker or root is recreated, as at a first login; the
+        // workspace and everything in it stay
+        try {
+          prepareDeviceDir(deviceDir(o.machineDir, deviceId), workspace);
+        } catch (e) {
+          o.err(`Cannot prepare the directories of device ${deviceId}: ${(e as Error).message}`);
+        }
+        o.emit({
+          event: "done",
+          deviceId,
+          orgId: grant.orgId,
+          dir: deviceDir(o.machineDir, deviceId),
+          workspace,
+          replaced: true,
+        });
+        loggedInLines(o.out, o.lang, {
+          deviceId,
+          workspace,
+          replaced: true,
+          installed: hasLoginService(o.home, o.platform, deviceId),
+        });
+        return 0;
+      } finally {
+        runtime.release();
+      }
+    });
+  } catch (e) {
+    if (e instanceof ReloginBlocked || e instanceof ConnectionBusy)
+      return o.fail(
+        e instanceof ConnectionBusy ? "connection_busy" : "relogin_blocked",
+        e.message,
+        1,
+      );
+    throw e;
+  }
 }

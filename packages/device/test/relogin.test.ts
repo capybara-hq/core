@@ -435,7 +435,8 @@ describe("re-login replaces a device only through a finished decision", () => {
     "a crash %s discards only the unsent staging, with no request",
     async (at) => {
       const d = connectOriginal();
-      await expect(runLogin({ crashAt: crashAt(at) })).rejects.toThrow(`crash ${at}`);
+      expect(await runLogin({ crashAt: crashAt(at) })).toBe(1);
+      expect(err.join("\n")).toContain(`crash ${at}`);
       expect(record().relogin).toMatchObject({ phase: "preparing" });
       calls = [];
       tokenAnswers = [
@@ -453,7 +454,8 @@ describe("re-login replaces a device only through a finished decision", () => {
 
   it("a crash after the send intent resolves and never commits again", async () => {
     const d = connectOriginal();
-    await expect(runLogin({ crashAt: crashAt("after sent") })).rejects.toThrow("crash after sent");
+    expect(await runLogin({ crashAt: crashAt("after sent") })).toBe(1);
+    expect(err.join("\n")).toContain("crash after sent");
     expect(finishes()).toHaveLength(0);
     expect(await runLogin()).toBe(0);
     expect(finishes("commit")).toHaveLength(0);
@@ -468,7 +470,8 @@ describe("re-login replaces a device only through a finished decision", () => {
     "a crash %s publishes on the next login",
     async (at) => {
       const d = connectOriginal();
-      await expect(runLogin({ crashAt: crashAt(at) })).rejects.toThrow(`crash ${at}`);
+      expect(await runLogin({ crashAt: crashAt(at) })).toBe(1);
+      expect(err.join("\n")).toContain(`crash ${at}`);
       expect(operationOpen(record())).toBe(true);
       expect(await runLogin()).toBe(0);
       expect(finishes("commit")).toHaveLength(1);
@@ -503,6 +506,42 @@ describe("re-login replaces a device only through a finished decision", () => {
       }),
     ).toBe(0);
     expect(settleOnly).toBe(false);
+  });
+});
+
+describe("logout after a recovered publication", () => {
+  it("gives up the successor once and never falls back to the original", async () => {
+    const d = connectOriginal();
+    expect(await runLogin({ crashAt: crashAt("after pointer") })).toBe(1);
+    expect(await runLogin()).toBe(0);
+    calls = [];
+    const code = await logout(
+      { stateDir: d, deviceId: "dev-a" },
+      {
+        out: (l) => out.push(l),
+        err: (l) => err.push(l),
+        home,
+        platform: "linux",
+        fetch,
+        ps: () => ({ command: "capybara-device", started: new Date(0) }),
+        sleep: async () => {},
+        createStaged: () =>
+          ({ initialize: async () => {}, dispose: async () => {} }) as unknown as StagedDevice,
+      },
+    );
+    expect(code).toBe(0);
+    const giveUps = calls.filter((c) => c.path === "/api/v1/device/logout");
+    expect(giveUps.map((c) => c.body.credential)).toEqual([CANDIDATE]);
+    // the original pair is still on disk, never selected again
+    expect(existsSync(join(d, "credential.json"))).toBe(true);
+    expect(readCredential(d)).toBeUndefined();
+    expect(
+      await logout(
+        { stateDir: d, deviceId: "dev-a" },
+        { out: (l) => out.push(l), home, platform: "linux", fetch },
+      ),
+    ).toBe(0);
+    expect(calls.filter((c) => c.path === "/api/v1/device/logout")).toHaveLength(1);
   });
 });
 

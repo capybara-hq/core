@@ -99,8 +99,72 @@ export function deviceWorkspace(machineDir: string, deviceId: string): string {
   return join(dirname(machineDir), "workspace", deviceId);
 }
 
+/**
+ * The generation pointer of a connection (`<connection>/generation.json`, `{ "generation": id }`):
+ * which login generation, a credential and consent pair, is current. Absent: the pair at the
+ * connection's top level (a first login). A re-login stages its pair in
+ * `generations/<id>/` and publishes it by writing this one file; every reader and writer selects
+ * through it, and a missing or damaged current generation never falls back to an older pair.
+ */
+export const GENERATION_POINTER = "generation.json";
+const GENERATION_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+
+/** Where generation `id` of the connection `dir` keeps its pair. */
+export function generationPath(dir: string, id: string): string {
+  if (!GENERATION_ID_RE.test(id)) throw new Error(`Invalid login generation ${JSON.stringify(id)}`);
+  return join(dir, "generations", id);
+}
+
+/**
+ * The connection's current generation: null for the top-level pair, the generation's id, or why
+ * the pointer cannot be used (read without following a link).
+ */
+export function readGeneration(dir: string): string | null | { refused: string } {
+  const file = join(dir, GENERATION_POINTER);
+  let read: NoFollowRead;
+  try {
+    read = readNoFollow(file);
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code;
+    if (code === "ENOENT") return null;
+    return { refused: `${file} cannot be read (${(e as Error).message}); log in again` };
+  }
+  try {
+    const id = (JSON.parse(read.bytes.toString("utf8")) as { generation?: unknown }).generation;
+    if (typeof id === "string" && GENERATION_ID_RE.test(id)) return id;
+  } catch {
+    // reported below
+  }
+  return { refused: `${file} does not name a login generation; log in again` };
+}
+
+/** The current generation's id (null: the top-level pair); throws when the pointer is unusable. */
+export function selectedGeneration(dir: string): string | null {
+  const g = readGeneration(dir);
+  if (g !== null && typeof g === "object") throw new Error(g.refused);
+  return g;
+}
+
+/**
+ * The directory holding the connection's current pair: the connection itself, the published
+ * generation's directory, or the pointer file itself when the pointer cannot be used (so every
+ * reader refuses it instead of reading an older pair).
+ */
+export function currentPairDir(dir: string): string {
+  const g = readGeneration(dir);
+  if (g === null) return dir;
+  if (typeof g === "object") return join(dir, GENERATION_POINTER);
+  return generationPath(dir, g);
+}
+
+/** Publishes generation `id` as current: one atomic, synced write of the pointer. */
+export function publishGeneration(dir: string, id: string): void {
+  generationPath(dir, id);
+  writePrivate(join(dir, GENERATION_POINTER), `${JSON.stringify({ generation: id })}\n`);
+}
+
 export function credentialPath(dir: string): string {
-  return join(dir, "credential.json");
+  return join(currentPairDir(dir), "credential.json");
 }
 
 /** The lock file that serializes read-modify-writes of a connection's state across processes. */
@@ -249,6 +313,11 @@ function readNoFollow(file: string): NoFollowRead {
   }
 }
 
+/** The SHA-256 of a regular file read without following a link (throws otherwise). */
+export function digestNoFollow(file: string): string {
+  return createHash("sha256").update(readNoFollow(file).bytes).digest("hex");
+}
+
 /** Why the credential file cannot be selected: none there, a symlink, or anything else. */
 export type CredentialRefusal = "unreadable" | "symlink" | "absent";
 
@@ -258,6 +327,9 @@ type LoadedCredential =
 
 /** The one credential reader: never follows a symlink, never mistakes a broken file for absence. */
 function loadCredential(dir: string): LoadedCredential {
+  const generation = readGeneration(dir);
+  if (generation !== null && typeof generation === "object")
+    return { refused: "unreadable", reason: generation.refused };
   const file = credentialPath(dir);
   let kind: ReturnType<typeof lstatSync>;
   try {
@@ -393,7 +465,7 @@ export function unlinkPinned(dir: string, pin: CredentialPin): "removed" | "chan
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code === "ENOENT") {
       // gone already (a crash right after the unlink): make the removal durable before `done`
-      syncDir(dir);
+      syncDir(dirname(file));
       return "absent";
     }
     return "changed";
@@ -401,7 +473,7 @@ export function unlinkPinned(dir: string, pin: CredentialPin): "removed" | "chan
   const sha256 = createHash("sha256").update(read.bytes).digest("hex");
   if (read.dev !== pin.dev || read.ino !== pin.ino || sha256 !== pin.sha256) return "changed";
   rmSync(file);
-  syncDir(dir);
+  syncDir(dirname(file));
   return "removed";
 }
 

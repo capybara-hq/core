@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { type FSWatcher, lstatSync, readFileSync, watch } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import {
   type LowerCeiling,
   type MachineConsent,
@@ -8,7 +8,7 @@ import {
   parseMachineConsent,
 } from "@capybara-hq/plugin-sdk";
 import { digest } from "../exec/operation-types.js";
-import { readCredential, withStateLock, writePrivate } from "../state.js";
+import { currentPairDir, readCredential, withStateLock, writePrivate } from "../state.js";
 import { isSafeText } from "./texts.js";
 export const CONSENT_FILE = "ceiling.json";
 export const CONSENT_POLL_MS = 2000;
@@ -65,7 +65,8 @@ export class ConsentStore {
     private readonly dir: string,
     private readonly credential?: string,
   ) {
-    this.file = join(dir, CONSENT_FILE);
+    // the current login generation's consent ({@link currentPairDir})
+    this.file = join(currentPairDir(dir), CONSENT_FILE);
   }
   exists() {
     try {
@@ -92,6 +93,10 @@ export class ConsentStore {
         credential,
       ),
     );
+  }
+  /** Whether a reduction was applied here but not yet acknowledged by the deployment. */
+  pendingReductions(): boolean {
+    return this.load()?.receipts.some((r) => !r.complete) ?? false;
   }
   /** A raise cannot make work from before a withdrawal current again. */
   binding(key: Switch) {
@@ -222,7 +227,7 @@ export class ConsentStore {
     };
     let watcher: FSWatcher | undefined;
     try {
-      watcher = watch(this.dir, { persistent: false }, (_event, name) => {
+      watcher = watch(dirname(this.file), { persistent: false }, (_event, name) => {
         if (name === null || name === CONSENT_FILE || name.startsWith(`${CONSENT_FILE}.`)) fire();
       });
       watcher.on("error", () => watcher?.close());

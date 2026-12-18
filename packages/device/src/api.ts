@@ -9,10 +9,8 @@ export interface AuthorizeResponse {
   expiresIn: number;
 }
 
-export interface TokenResponse {
-  credential: string;
-  orgId: string;
-  deviceId: string;
+/** What a token answer carries besides the login itself: how to reach the deployment. */
+interface Connection {
   connectUrl: string;
   reconnectGraceSeconds: number;
   /** The program uses 16 MiB when it is absent. */
@@ -26,6 +24,39 @@ export interface TokenResponse {
   deviceName?: string | null;
   /** The organization's name at the deployment; stored only when a string. */
   orgName?: string;
+}
+
+/** A machine issued at once for a new device: the program installs its credential. */
+export interface IssuedToken extends Connection {
+  kind: "issued";
+  credential: string;
+  orgId: string;
+  deviceId: string;
+}
+
+/**
+ * A proposed replacement of an existing device of this computer: no machine yet. The program
+ * stages `candidate` and finishes on the original computer (`finish`).
+ */
+export interface ReplacementToken extends Connection {
+  kind: "replacement";
+  orgId: string;
+  deviceId: string;
+  candidate: string;
+  /** The machine the proposal replaces (A): the one the original credential belongs to. */
+  expectedMachineId: string;
+}
+
+export type TokenResponse = IssuedToken | ReplacementToken;
+
+/** The deployment's decision on a proposed replacement (`POST /device/finish`). */
+export interface ReplacementDecision {
+  outcome: "committed" | "cancelled";
+  deviceId: string;
+  predecessorId: string;
+  successorId: string | null;
+  /** Whether the winner (A when cancelled) is the device's active machine now. */
+  current: boolean;
 }
 
 /** An error response of the kernel: `{ error: { code, message } }`. */
@@ -101,6 +132,45 @@ export function authorize(
   },
 ): Promise<AuthorizeResponse> {
   return post(fetchFn, `${baseUrl}/api/v1/device/authorize`, body);
+}
+
+/**
+ * `authorize` for the matched program (`/device/authorize-local`): an existing device of this
+ * computer is then replaced only through a finished proposal. An older deployment answers 404
+ * before any code is shown.
+ */
+export function authorizeLocal(
+  fetchFn: FetchFn,
+  baseUrl: string,
+  body: Parameters<typeof authorize>[2],
+): Promise<AuthorizeResponse> {
+  return post(fetchFn, `${baseUrl}/api/v1/device/authorize-local`, body);
+}
+
+/**
+ * Finishes a proposed replacement: `commit` (with the original credential) replaces the machine,
+ * `resolve` cancels a pending proposal or reads its winner. Both secrets travel only in the body.
+ */
+export async function finishReplacement(
+  fetchFn: FetchFn,
+  baseUrl: string,
+  body:
+    | { mode: "commit"; orgId: string; deviceId: string; candidate: string; original: string }
+    | { mode: "resolve"; orgId: string; deviceId: string; candidate: string },
+): Promise<ReplacementDecision> {
+  const d = await post<unknown>(fetchFn, `${baseUrl}/api/v1/device/finish`, body);
+  const r = d as Partial<ReplacementDecision> | undefined;
+  if (
+    typeof r !== "object" ||
+    r === null ||
+    (r.outcome !== "committed" && r.outcome !== "cancelled") ||
+    typeof r.deviceId !== "string" ||
+    typeof r.predecessorId !== "string" ||
+    (r.successorId !== null && typeof r.successorId !== "string") ||
+    typeof r.current !== "boolean"
+  )
+    throw new ApiError("invalid_decision", "The deployment answered finish with no decision", 200);
+  return r as ReplacementDecision;
 }
 
 export function token(
