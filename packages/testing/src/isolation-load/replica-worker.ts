@@ -12,6 +12,7 @@ import {
   ExtensionRegistry,
   ISOLATED_CALLBACK_DIAGNOSTICS,
   ISOLATED_CHILD_PAUSE_DIAGNOSTICS,
+  ISOLATED_NET_FETCH_DIAGNOSTICS,
   ISOLATED_PG_ACQUIRE_DIAGNOSTICS,
   ISOLATED_PG_BORROW_DIAGNOSTICS,
   ISOLATED_PG_CONNECT_DIAGNOSTICS,
@@ -22,6 +23,7 @@ import {
   ISOLATED_SERVING_DIAGNOSTICS,
   type IsolatedCallbackDiagnostic,
   type IsolatedChildPauseDiagnostic,
+  type IsolatedNetFetchDiagnostic,
   type IsolatedPgAcquireDiagnostic,
   type IsolatedPgBorrowDiagnostic,
   type IsolatedPgConnectDiagnostic,
@@ -164,6 +166,7 @@ export async function startReplica(config: Extract<WorkerStart, { role: "replica
   const redisChannel = channel(ISOLATED_REDIS_DIAGNOSTICS);
   const frameChannel = channel(ISOLATED_RPC_FRAME_DIAGNOSTICS);
   const pauseChannel = channel(ISOLATED_CHILD_PAUSE_DIAGNOSTICS);
+  const netFetchChannel = channel(ISOLATED_NET_FETCH_DIAGNOSTICS);
   const frames = new RpcFrameAggregator();
   let currentPhase: Phase | null = null;
   const observeBorrow = (event: unknown) => {
@@ -194,6 +197,14 @@ export async function startReplica(config: Extract<WorkerStart, { role: "replica
     const trace = traces.get(callId);
     if (trace) trace.childPause = pause;
   };
+  // #1519: the stages of each traced call's brokered upstream fetches
+  const observeNetFetch = (event: unknown) => {
+    const { callId, ...fetch } = event as IsolatedNetFetchDiagnostic;
+    const trace = traces.get(callId);
+    if (!trace) return;
+    trace.netFetches ??= [];
+    trace.netFetches.push(fetch);
+  };
   const observeFrame = (event: unknown) =>
     frames.observe(event as IsolatedRpcFrameDiagnostic, currentPhase);
 
@@ -214,6 +225,7 @@ export async function startReplica(config: Extract<WorkerStart, { role: "replica
     connectChannel.subscribe(observeConnect);
     redisChannel.subscribe(observeRedis);
     pauseChannel.subscribe(observePause);
+    netFetchChannel.subscribe(observeNetFetch);
     frameChannel.subscribe(observeFrame);
   }
 
@@ -235,6 +247,7 @@ export async function startReplica(config: Extract<WorkerStart, { role: "replica
         borrowChannel.unsubscribe(observeBorrow);
         redisChannel.unsubscribe(observeRedis);
         pauseChannel.unsubscribe(observePause);
+        netFetchChannel.unsubscribe(observeNetFetch);
         frameChannel.unsubscribe(observeFrame);
       }
       await closeKernelApp(app);

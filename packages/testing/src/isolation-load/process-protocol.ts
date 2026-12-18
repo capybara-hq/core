@@ -1,6 +1,7 @@
 import type {
   IsolatedCallbackDiagnostic,
   IsolatedChildPauseDiagnostic,
+  IsolatedNetFetchDiagnostic,
   IsolatedPgAcquireDiagnostic,
   IsolatedPgBorrowDiagnostic,
   IsolatedPgConnectDiagnostic,
@@ -50,6 +51,8 @@ export interface KernelTrace {
   redis?: Omit<IsolatedRedisDiagnostic, "callId">[];
   /** The child's longest event-loop stall and GC pause while the call ran (#1519). */
   childPause?: Omit<IsolatedChildPauseDiagnostic, "callId">;
+  /** The stages of the call's brokered upstream fetches (#1519). */
+  netFetches?: Omit<IsolatedNetFetchDiagnostic, "callId">[];
 }
 
 /** Timing values are captured inside the replica even when the handler refuses the call. */

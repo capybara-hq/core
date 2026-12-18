@@ -441,6 +441,85 @@ describe("isolation load kernel trace (plan 2.2h step 0)", () => {
     expect(kernel.io).toMatchObject({ pgStartupMs: 1, pgLeaseMs: 0, pgAuthMs: 2, pgReadyMs: 0.5 });
   });
 
+  it("splits a call's ctx.net.fetch path into its stages and body reads (#1519)", () => {
+    const callback = (
+      method: string,
+      arrivedAt: number,
+      dispatchedAt: number,
+      settledAt: number,
+    ) => ({
+      method,
+      arrivedAt,
+      dispatchedAt,
+      settledAt,
+      ok: true,
+    });
+    const kernel = kernelTiming({
+      callbacks: [
+        callback("broker.kv.get", 0, 0.5, 1),
+        callback("broker.net.fetch", 10, 10.5, 16),
+        callback("broker.net.read", 17, 17.25, 18),
+        callback("broker.net.read", 18.5, 18.5, 18.75),
+      ],
+      netFetches: [
+        {
+          startedAt: 10.75,
+          checkStartedAt: 11,
+          checkedAt: 11.25,
+          lookups: 0,
+          requestStartedAt: 13.25,
+          headersAt: 15.5,
+          connects: 1,
+          connectMs: 1.5,
+          reused: 0,
+          endedAt: 15.75,
+          ok: true,
+        },
+      ],
+    });
+    expect(kernel.net).toEqual({
+      fetches: 1,
+      failed: 0,
+      fetchAdmissionMs: 0.5,
+      fetchWaitMs: 0.25,
+      policyMs: 0.25,
+      lookupMs: 0.25,
+      lookups: 0,
+      dispatchMs: 2,
+      connects: 1,
+      connectMs: 1.5,
+      reused: 0,
+      headersMs: 2.25,
+      replyMs: 0.5,
+      bodyReads: 2,
+      bodyReadAdmissionMs: 0.25,
+      bodyReadMs: 1,
+    });
+    // A refused fetch adds no stage it never reached; untraced calls carry no net block.
+    const refused = kernelTiming({
+      callbacks: [callback("broker.net.fetch", 0, 1, 3)],
+      netFetches: [
+        {
+          startedAt: 1.5,
+          checkStartedAt: null,
+          checkedAt: null,
+          lookups: 0,
+          requestStartedAt: null,
+          headersAt: null,
+          connects: 0,
+          connectMs: 0,
+          reused: 0,
+          endedAt: 2,
+          ok: false,
+        },
+      ],
+    });
+    expect(refused.net).toMatchObject({ fetches: 1, failed: 1, policyMs: 0, headersMs: 0 });
+    expect(kernelTiming({ callbacks: [callback("broker.kv.get", 0, 1, 2)] })).not.toHaveProperty(
+      "net",
+    );
+  });
+
   it("aggregates RPC frame stages by phase, kind and method class (#1519)", () => {
     const frames = new RpcFrameAggregator();
     const base = { lane: "l", id: 1, bytes: 10, receivedAt: 0, decodedAt: 1 };

@@ -1,6 +1,14 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { channel } from "node:diagnostics_channel";
 
+// A brokered net.fetch's stages are traced inside the kernel's net client (#1519).
+export {
+  ISOLATED_NET_FETCH_DIAGNOSTICS,
+  type IsolatedNetFetchDiagnostic,
+  isolationNetFetchDiagnostics,
+  tracedNetFetch,
+} from "../../net/fetch-trace.js";
+
 export const ISOLATED_SERVING_DIAGNOSTICS = "capybara.isolation.serving";
 
 export interface IsolatedServingReservation {

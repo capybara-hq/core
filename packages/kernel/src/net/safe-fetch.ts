@@ -7,6 +7,7 @@ import {
   FormData as UndiciFormData,
   fetch as undiciFetch,
 } from "undici";
+import { type NetFetchTrace, netFetchTrace, netTraceClock } from "./fetch-trace.js";
 import { bypassesProxy, proxyAgent } from "./proxy.js";
 import {
   checkPublicAddresses,
@@ -101,8 +102,11 @@ export function pinnedAgent(
   const port = tls.port === undefined ? undefined : String(tls.port);
   return new Agent({
     ...(tls.allowH2 && { allowH2: true, connections: tls.connections ?? 1 }),
-    connect(opts, callback) {
+    connect(opts, done) {
       const target = port === undefined ? opts : { ...opts, port };
+      // Diagnostics only (#1519): a socket opened for a traced brokered fetch counts on it.
+      const trace = netFetchTrace();
+      const callback = trace ? tracedConnect(trace, done) : done;
       if (!signal) {
         connect(target, callback);
         return;
@@ -118,6 +122,42 @@ export function pinnedAgent(
       if (signal.aborted) stop();
       else if (!connected) signal.addEventListener("abort", stop, { once: true });
     },
+  });
+}
+
+type ConnectCallback = Parameters<buildConnector.connector>[1];
+
+/** Counts a socket the connector opened (TCP and TLS) on the traced fetch. */
+function tracedConnect(trace: NetFetchTrace, callback: ConnectCallback): ConnectCallback {
+  const began = netTraceClock();
+  return ((error: Error | null, socket: unknown) => {
+    if (error === null) {
+      trace.connects++;
+      trace.connectMs += netTraceClock() - began;
+    }
+    (callback as (error: Error | null, socket: unknown) => void)(error, socket);
+  }) as ConnectCallback;
+}
+
+/**
+ * Marks when undici wrote the traced fetch's request on a socket and when its response headers
+ * arrived; a request written without a socket opened since its dispatch went on a reused one.
+ */
+function tracedDispatcher(inner: Dispatcher, trace: NetFetchTrace): Dispatcher {
+  return new InterceptedDispatcher(inner, (dispatch) => (options, handler) => {
+    const opened = trace.connects;
+    return dispatch(options, {
+      ...handler,
+      onRequestStart(controller, context) {
+        trace.requestStartedAt ??= netTraceClock();
+        if (trace.connects === opened) trace.reused++;
+        handler.onRequestStart?.call(this, controller, context);
+      },
+      onResponseStart(controller, statusCode, headers, statusMessage) {
+        trace.headersAt ??= netTraceClock();
+        handler.onResponseStart?.call(this, controller, statusCode, headers, statusMessage);
+      },
+    });
   });
 }
 
@@ -501,6 +541,8 @@ function checkEgressNow(
   if (isIP(host) !== 0) return checked(checkPublicAddresses(host, [host], policy, target.origin));
   // behind the proxy a name is not resolved here: the proxy resolves it
   if (proxied) return checked([]);
+  const trace = netFetchTrace();
+  if (trace) trace.lookups++;
   return resolveUnlessAborted(host, policy, opts.lookup, target.origin, signal).then(checked);
 }
 
@@ -530,8 +572,12 @@ async function safeFetchOnce(
   policy: NetPolicy,
   opts: SafeFetchOptions,
 ): Promise<Response> {
+  // Diagnostics only (#1519): the egress check and the request's stages of a traced brokered fetch.
+  const trace = netFetchTrace();
+  if (trace) trace.checkStartedAt ??= netTraceClock();
   const egress = checkEgressNow(url, policy, opts, init.signal);
   const { target, host, route, mapped } = egress instanceof Promise ? await egress : egress;
+  if (trace) trace.checkedAt = netTraceClock();
   const { ips } = route;
   const proxied = route.proxyUrl !== undefined;
   const testPort = route.port;
@@ -551,7 +597,7 @@ async function safeFetchOnce(
   try {
     // Node and npm undici have different FormData brands. Preserve ordered entries
     // and native File objects without reading the file contents into another buffer.
-    let dispatcher: Dispatcher = agent;
+    let dispatcher: Dispatcher = trace ? tracedDispatcher(agent, trace) : agent;
     let form: UndiciFormData | undefined;
     if (init.body instanceof FormData) {
       form = new UndiciFormData();
@@ -562,7 +608,7 @@ async function safeFetchOnce(
       // Observe encoded payloads, excluding HTTP headers and transport framing.
       // The per-request wrapper preserves the pooled dispatcher's existing hooks.
       dispatcher = new InterceptedDispatcher(
-        agent,
+        dispatcher,
         (dispatch) => (options, handler) =>
           dispatch(options, {
             ...handler,

@@ -13,7 +13,12 @@ import { now } from "./clock.js";
 import { monitorRunnerCpu, type RunnerCpu } from "./cpu-diagnostics.js";
 import type { Infra, Workload } from "./infra.js";
 import { upstreamUrls } from "./infra.js";
-import { type KernelIoTiming, kernelIoTiming } from "./kernel-io-trace.js";
+import {
+  type KernelIoTiming,
+  type KernelNetTiming,
+  kernelIoTiming,
+  kernelNetTiming,
+} from "./kernel-io-trace.js";
 import {
   comparisonReplicas,
   type Mix,
@@ -91,6 +96,8 @@ export interface KernelTiming {
   preflight?: "admitted" | "preflight_limit";
   /** PostgreSQL borrow and Redis stages (#1519 instrumentation), when traced. */
   io?: KernelIoTiming;
+  /** The `ctx.net.fetch` path's stages and body delivery (#1519), when traced. */
+  net?: KernelNetTiming;
 }
 
 export function kernelTiming(trace: KernelTrace): KernelTiming {
@@ -102,8 +109,10 @@ export function kernelTiming(trace: KernelTrace): KernelTiming {
     callbackHandlingMs += Math.max(0, settledAt - dispatched);
   }
   const io = kernelIoTiming(trace.pgBorrows, trace.redis, trace.pgConnects);
+  const net = kernelNetTiming(trace.netFetches, trace.callbacks);
   return {
     ...(io && { io }),
+    ...(net && { net }),
     ...(trace.childPause && { childPause: trace.childPause }),
     ...(trace.policyMs !== undefined && {
       methods: trace.callbacks,

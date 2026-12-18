@@ -3718,6 +3718,7 @@ describe("model pool", () => {
       ISOLATED_RPC_FRAME_DIAGNOSTICS: "fixture.rpcFrame",
       ISOLATED_CHILD_PAUSE_DIAGNOSTICS: "fixture.childPause",
       ISOLATED_PG_CONNECT_DIAGNOSTICS: "fixture.pgConnect",
+      ISOLATED_NET_FETCH_DIAGNOSTICS: "fixture.netFetch",
     }));
     vi.doMock("../src/kernel-helpers.js", () => ({ waitFor: vi.fn() }));
     vi.doMock("../src/isolation-load/infra.js", () => ({
