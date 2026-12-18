@@ -27,6 +27,7 @@ import { IsolatedDbCredential } from "../../src/extensions/isolated/pg-credentia
 import {
   type PgLaneSocket,
   type PgLease,
+  PgLeaseLimitError,
   type PgMultiplexer,
   type PgMultiplexerLimits,
   startPgMultiplexer,
@@ -408,18 +409,20 @@ describe.each(["socket", "tcp+tls"] as const)("over a %s upstream", (transport) 
     await closed;
   });
 
-  it("pre-issues tokens only within half the lane's unused token cap, freed when calls end", async () => {
+  it("caps pre-issued tokens apart: asked tokens keep all 32 slots beside 16 pre-issued", async () => {
     const busy = await mux.openLane(randomUUID());
     try {
       const calls = Array.from({ length: 16 }, () => lease(ORG_A));
       expect(calls.map((call) => busy.preissue(call)).every((token) => token !== undefined)).toBe(
         true,
       );
-      // past half the cap: none pre-issued, a child's request still gets one
-      const next = lease(ORG_A);
-      expect(busy.preissue(next)).toBeUndefined();
-      expect(busy.lease(next)).toEqual(expect.any(String));
-      // unused tokens die with their invocations: the headroom comes back
+      // past the pre-issue cap: none pre-issued
+      expect(busy.preissue(lease(ORG_A))).toBeUndefined();
+      // the children's requests still get all 32 of theirs, then are refused at their own cap
+      const asking = lease(ORG_A);
+      for (let i = 0; i < 32; i++) expect(busy.lease(asking)).toEqual(expect.any(String));
+      expect(() => busy.lease(asking)).toThrow(PgLeaseLimitError);
+      // which does not take from the pre-issue cap either: unused tokens die with their calls
       for (const call of calls) call.end();
       expect(busy.preissue(lease(ORG_A))).toEqual(expect.any(String));
     } finally {

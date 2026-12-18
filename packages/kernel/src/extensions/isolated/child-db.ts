@@ -35,6 +35,11 @@ export interface ChildDbOptions {
   acquired?: (seconds: number) => void;
 }
 
+/** The lane socket refused the lease token (`invalid_authorization_specification`). */
+function refusedToken(error: unknown): boolean {
+  return (error as { code?: unknown } | null)?.code === "28000";
+}
+
 /** Connections one invocation holds at a time; more checkouts wait for one. */
 export const CHILD_DB_CONNECTIONS = 2;
 const CONNECT_TIMEOUT_MS = 3_000;
@@ -108,8 +113,10 @@ class InvocationPool implements PostgresPool {
     if (preissued !== undefined) {
       try {
         return await this.dial(async () => preissued);
-      } catch {
-        // a token refused on the way (late, or its lane busy): ask for a new one, as without it
+      } catch (error) {
+        // only a refused token (late, spent or its call ended) asks for a new one; any other
+        // connect failure is the connection's, as without a pre-issued token
+        if (!refusedToken(error)) throw error;
         invocation.signal.throwIfAborted();
       }
     }

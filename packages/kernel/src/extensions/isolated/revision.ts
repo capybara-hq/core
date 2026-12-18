@@ -701,6 +701,11 @@ interface RevisionOptions {
   section: PluginExtensionSection;
   /** What the revision's grant admits beside the isolated server (its browser full access). */
   grant?: IsolatedSectionGrant | undefined;
+  /**
+   * Whether the revision's kernel-derived permission set has tables (parsed from its migration
+   * SQL): only then does an invocation's request carry a database lease (#1519).
+   */
+  declaresTables?: boolean | undefined;
   /** `postgresSocket`: `extensionHost.isolation.postgresSocket`, absent for a TCP upstream. */
   sandbox: IsolatedLaneOptions["sandbox"] & { postgresSocket?: string | undefined };
   /**
@@ -967,6 +972,7 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
         revision: options.revision,
         socketDir: options.socketDir,
         manifest: section.manifest,
+        declaresTables: options.declaresTables === true,
         entry: packagePath(section.entry),
         configSchemas: section.configSchemas,
         credential: {

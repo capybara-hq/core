@@ -509,9 +509,11 @@ revision's first org lane), a transaction-mode pool in the style of PgBouncer:
   to its lane, org and signal. There is no lane-lifetime lease, dedicated lanes included: the
   connection serves that invocation only and closes when it ends; a token from another lane, a spent
   or expired one, or one whose invocation ended is refused.
-  For a revision that declares tables, the kernel issues the invocation's first token with its
-  request frame, after admission and the grant (#1519): the same token, binding and lifetime, and
-  never more than half of the lane's unused token cap; further connections ask with `db.lease`.
+  For a revision whose kernel-derived permission set has tables (from its migration SQL), the
+  kernel issues the invocation's first token with its request frame, after admission and the grant
+  (#1519): the same token, binding and lifetime. A lane holds at most 16 unused pre-issued tokens,
+  counted apart from the 32 asked for; further connections ask with `db.lease`, and the child asks
+  instead only when the lane refused the pre-issued token (`28000`).
 - Each client transaction borrows a backend from the login's pool. Before the client's first
   message is forwarded, the multiplexer runs `DISCARD ALL` and sets the org scope
   (`capybara.org_id`, `capybara.scope`, `capybara.rls`) and the plugin's search path at session

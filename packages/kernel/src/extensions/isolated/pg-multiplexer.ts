@@ -157,8 +157,9 @@ export interface PgLaneSocket {
   lease(lease: PgLease): string;
   /**
    * A token like {@link lease}'s, issued with the invocation's request frame before the child
-   * asks (#1519): the same single use, lifetime and binding. Undefined when the lane holds half
-   * of its unused token cap or more, so pre-issued tokens never crowd out tokens asked for.
+   * asks (#1519): the same single use, lifetime and binding. Undefined when the lane holds
+   * {@link MAX_PREISSUED_TOKENS} unused pre-issued tokens. They are counted apart from the tokens
+   * asked for, which keep all {@link MAX_TOKENS} of theirs.
    */
   preissue(lease: PgLease): string | undefined;
   close(): Promise<void>;
@@ -200,9 +201,10 @@ const STARTUP_BYTES = 1024;
 const AUTH_MS = 5_000;
 const TOKEN_TTL_MS = 10_000;
 const TOKEN_BYTES = 32;
+/** Unused tokens a lane holds that its children asked for (`db.lease`). */
 const MAX_TOKENS = 32;
-/** Unused tokens past which a lane pre-issues none: the rest stay for the children's requests. */
-const MAX_PREISSUED_TOKENS = MAX_TOKENS / 2;
+/** Unused tokens a lane holds that went with requests, counted apart from {@link MAX_TOKENS}. */
+const MAX_PREISSUED_TOKENS = 16;
 const MAX_PASSWORD_MESSAGE = 4 + 128;
 /** One frontend or backend message relayed through the multiplexer. */
 const MAX_MESSAGE = 32 * 1024 * 1024;
@@ -1107,18 +1109,23 @@ interface LeaseRecord {
   clients: Set<ClientConnection>;
 }
 
-/** The unused tokens of one lane, by SHA-256 digest; each is accepted once. */
+/**
+ * The unused tokens of one lane, by SHA-256 digest; each is accepted once. Tokens asked for and
+ * tokens pre-issued with a request have separate caps: neither kind is refused for the other's.
+ */
 class LaneLeases {
   private readonly issued = new Map<
     Buffer,
-    { expires: number; record: LeaseRecord; issuedAt?: number }
+    { expires: number; record: LeaseRecord; preissued: boolean; issuedAt?: number }
   >();
   private readonly records = new Map<PgLease, LeaseRecord>();
 
-  issue(lease: PgLease, onEnd: (record: LeaseRecord) => void, limit = MAX_TOKENS): string {
+  issue(lease: PgLease, onEnd: (record: LeaseRecord) => void, preissued = false): string {
     if (lease.signal.aborted) throw new Error("The invocation has ended");
     this.prune();
-    if (this.issued.size >= limit) throw new PgLeaseLimitError();
+    let held = 0;
+    for (const entry of this.issued.values()) if (entry.preissued === preissued) held++;
+    if (held >= (preissued ? MAX_PREISSUED_TOKENS : MAX_TOKENS)) throw new PgLeaseLimitError();
     let record = this.records.get(lease);
     if (!record) {
       const created: LeaseRecord = { lease, clients: new Set() };
@@ -1140,6 +1147,7 @@ class LaneLeases {
     this.issued.set(createHash("sha256").update(token).digest(), {
       expires: performance.now() + TOKEN_TTL_MS,
       record,
+      preissued,
       // diagnostics only (#1519): when the token was issued (asked for, or with the request)
       ...(isolationPgConnectDiagnostics.hasSubscribers && { issuedAt: diagnosticClock() }),
     });
@@ -1880,7 +1888,7 @@ export async function startPgMultiplexer(options: PgMultiplexerOptions): Promise
       preissue: (lease) => {
         if (stopping || lease.signal.aborted) return undefined;
         try {
-          return owned.leases.issue(lease, endLease, MAX_PREISSUED_TOKENS);
+          return owned.leases.issue(lease, endLease, true);
         } catch {
           return undefined;
         }

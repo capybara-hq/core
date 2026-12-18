@@ -357,6 +357,12 @@ export interface IsolatedLaneOptions {
   postgres?: UpstreamTarget | undefined;
   entry: string;
   manifest: StaticExtensionManifest;
+  /**
+   * Whether the revision's kernel-derived permission set has tables (its migration SQL, as its
+   * grant was reviewed; not the manifest's `migrations.tables` annotation). Only then does an
+   * invocation's request carry its first database lease (#1519). Absent: none is pre-issued.
+   */
+  declaresTables?: boolean | undefined;
   configSchemas?: unknown;
   /**
    * The child's database endpoint: its login, database and a URL without a password, and the
@@ -1016,8 +1022,9 @@ interface Lane {
   requestBus: LaneRequestBus;
   /**
    * A lease token for the first database connection of `scope`, a call bound to this lane, sent
-   * with its request frame (#1519): only for an org lane of a revision that declares tables, a
-   * call that may lease (the `db.lease` callback's rules) and a lane with token headroom.
+   * with its request frame (#1519): only for an org lane of a revision whose permission set has
+   * tables, a call that may lease (the `db.lease` callback's rules) and a lane with headroom for
+   * pre-issued tokens.
    */
   preissueDbLease(scope: BoundInvocation): string | undefined;
 }
@@ -3546,7 +3553,7 @@ export class IsolatedLanes {
           // a device control asks for no lease (the callback refuses it); a model transfer and a
           // revision without tables use no database
           if (
-            !this.options.manifest.tables?.length ||
+            this.options.declaresTables !== true ||
             scope.mode !== "org" ||
             scope.orgId !== orgId ||
             scope.model ||
