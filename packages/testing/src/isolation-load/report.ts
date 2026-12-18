@@ -1155,14 +1155,14 @@ function renderPlacement(lines: string[], placement: NonNullable<ArmReport["plac
   }
   lines.push(
     "",
-    `Lanes serving warm connector calls in the heavy phase. Lanes with members must stay at or below ${percent(limits.laneThrottled)} throttled periods and ${percent(limits.laneCpuOfQuota)} CPU of quota, judged after the lane was ready (its first handler start); the whole phase is a reference.`,
+    `Lanes serving warm connector calls in the heavy phase. Lanes with members must stay at or below ${percent(limits.laneThrottled)} of their time throttled and ${percent(limits.laneCpuOfQuota)} CPU of quota, judged after the lane was ready (its first handler start); the whole phase is a reference.`,
     "",
-    "| Lane | Replicas | Heavy calls | Member calls | Ready | CPU / quota after ready | Throttled after ready | CPU / quota whole phase | Throttled whole phase | Result |",
-    "| --- | --- | ---: | ---: | --- | ---: | ---: | ---: | ---: | --- |",
+    "| Lane | Replicas | Heavy calls | Member calls | Ready | CPU / quota after ready | Throttled time after ready | Throttled periods after ready | CPU / quota whole phase | Throttled time whole phase | Result |",
+    "| --- | --- | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: | --- |",
   );
   for (const lane of placement.lanes) {
     lines.push(
-      `| ${lane.laneId.slice(0, 8)} | ${lane.replicas.join(", ")} | ${lane.heavyCalls} | ${lane.memberCalls} | ${lane.readyAt ?? "n/a"} | ${percent(lane.afterReady?.cpuOfQuota)} | ${percent(lane.afterReady?.throttledFraction)} | ${percent(lane.wholePhase?.cpuOfQuota)} | ${percent(lane.wholePhase?.throttledFraction)} | ${lane.memberCalls === 0 ? "not judged" : verdict(lane.pass)} |`,
+      `| ${lane.laneId.slice(0, 8)} | ${lane.replicas.join(", ")} | ${lane.heavyCalls} | ${lane.memberCalls} | ${lane.readyAt ?? "n/a"} | ${percent(lane.afterReady?.cpuOfQuota)} | ${percent(lane.afterReady?.throttledShare)} | ${percent(lane.afterReady?.throttledFraction)} | ${percent(lane.wholePhase?.cpuOfQuota)} | ${percent(lane.wholePhase?.throttledShare)} | ${lane.memberCalls === 0 ? "not judged" : verdict(lane.pass)} |`,
     );
   }
   lines.push(

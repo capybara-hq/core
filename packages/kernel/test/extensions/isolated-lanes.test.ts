@@ -32,7 +32,12 @@ import {
   type IsolatedCallbackDiagnostic,
 } from "../../src/extensions/isolated/diagnostics.js";
 import { LaunchScheduler } from "../../src/extensions/isolated/engine-admission.js";
-import { LaneGroup, laneClassOf, laneSlots } from "../../src/extensions/isolated/lane-groups.js";
+import {
+  LaneGroup,
+  laneClassOf,
+  laneSlots,
+  THROTTLED_SCALE_UP,
+} from "../../src/extensions/isolated/lane-groups.js";
 import {
   type BrokerCall,
   type Invocation,
@@ -574,22 +579,44 @@ it("accepts bounded CPU counter deltas and keeps startup checks separate", () =>
   const record = vi.fn();
   let now = 0;
   const check = readSandboxCheck(stream, record, () => now);
-  stream.write("capybara-cpu-v1 1000000 10000 ");
-  stream.write("10 1 50000 100000\n");
-  stream.write("capybara-cpu-v1 2000000 999999 20 20 50000 100000\n");
+  stream.write("capybara-cpu-v2 1000000 10000 ");
+  stream.write("1000 5000 10000\n");
+  stream.write("capybara-cpu-v2 2000000 999999 999999 5000 10000\n");
   expect(record).not.toHaveBeenCalled();
   now = 1000;
   stream.write("x".repeat(10_000));
-  stream.write("\ncapybara-cpu-v1 2000000 260000 20 3 50000 100000\n");
+  // 250 ms of CPU over 1 s at half a CPU, and 200 ms of the second throttled
+  stream.write("\ncapybara-cpu-v2 2000000 260000 201000 5000 10000\n");
   expect(record).toHaveBeenCalledExactlyOnceWith({ cpu: 0.5, throttled: 0.2 }, 1000);
   now = 2000;
+  // the former six-field line, and implausible CPU, are ignored
   stream.write("capybara-cpu-v1 3000000 270000 30 25 50000 100000\n");
-  stream.write("capybara-cpu-v1 3000000 9999999 40 3 50000 100000\n");
+  stream.write("capybara-cpu-v2 3000000 9999999 201000 5000 10000\n");
   expect(record).toHaveBeenCalledTimes(1);
   stream.write(
     "The extension sandbox failed its mandatory Linux isolation check: cpu_limit (cpu.max=50000 100000).\n",
   );
   expect(check()).toEqual({ name: "cpu_limit", observed: "cpu.max=50000 100000" });
+});
+
+it("reports throttled time per elapsed time, the same at any CFS period (#1519 review M1)", () => {
+  const record = vi.fn();
+  for (const [quota, period] of [
+    [5_000, 10_000],
+    [50_000, 100_000],
+  ]) {
+    const stream = new PassThrough();
+    let now = 0;
+    readSandboxCheck(stream, record, () => now);
+    stream.write(`capybara-cpu-v2 1000000 0 0 ${quota} ${period}\n`);
+    now = 1000;
+    // 30 ms throttled in one second: 3% of the time, however many periods it was spread over
+    stream.write(`capybara-cpu-v2 2000000 100000 30000 ${quota} ${period}\n`);
+  }
+  expect(record.mock.calls).toEqual([
+    [{ cpu: 0.2, throttled: 0.03 }, 1000],
+    [{ cpu: 0.2, throttled: 0.03 }, 1000],
+  ]);
 });
 
 it("does not debit a new demand history when a revoked reservation finishes", async () => {
@@ -2462,6 +2489,26 @@ describe("lane groups and classes", () => {
     expect(group.shouldGrow(STANDARD_CAPACITY, "standard", 50)).toBe(true);
   });
 
+  it("opens a lane for throttled time from 2.5% of elapsed time, not for short throttles (#1519 review M1)", () => {
+    const grows = (throttled: number) => {
+      const group = new LaneGroup("group", "org", "a");
+      group.slots.add({
+        ready: true,
+        closing: false,
+        calls: { unary: 1, stream: 0 },
+        idleSince: 0,
+        unaryByPrincipal: new Map<string, number>(),
+        pressure: () => ({ cpu: 0.1, throttled }),
+      });
+      return group.shouldGrowForPressure(STANDARD_CAPACITY, "standard", 0);
+    };
+    expect(THROTTLED_SCALE_UP).toBe(0.025);
+    // At 10 ms periods a lane can be throttled in many periods for a few ms each: 2% of its
+    // time throttled stays where 5% of 100 ms periods would have stayed.
+    expect(grows(0.02)).toBe(false);
+    expect(grows(THROTTLED_SCALE_UP)).toBe(true);
+  });
+
   it("keeps a dominant principal together as members arrive, until its work drains", () => {
     const group = new LaneGroup("group", "org", "a");
     const limits = { ...STANDARD_CAPACITY, callsPerLane: 8 };
@@ -2610,33 +2657,31 @@ describe("lane groups and classes", () => {
         lane: FixtureLane,
         stamp: number,
         usage: number,
-        periods: number,
-        throttled: number,
+        throttledUsec: number,
       ) => {
-        lane.stderr.write(
-          `capybara-cpu-v1 ${stamp} ${usage} ${periods} ${throttled} 50000 100000\n`,
-        );
+        lane.stderr.write(`capybara-cpu-v2 ${stamp} ${usage} ${throttledUsec} 5000 10000\n`);
       };
       try {
         await entered.promise;
-        signalPressure(a, 1_000_000, 0, 0, 0);
-        signalPressure(b, 1_000_000, 0, 0, 0);
+        signalPressure(a, 1_000_000, 0, 0);
+        signalPressure(b, 1_000_000, 0, 0);
         await vi.advanceTimersByTimeAsync(500);
         // Consume the available start token, without retaining a process charge.
         const start = quota.process("serving");
         expect(start).toBeDefined();
         start?.release();
-        signalPressure(a, 2_000_000, 45_000, 10, 1);
-        signalPressure(b, 2_000_000, 0, 0, 0);
+        // 3% of the second throttled, at 9% CPU of its quota
+        signalPressure(a, 2_000_000, 45_000, 30_000);
+        signalPressure(b, 2_000_000, 0, 0);
         await vi.advanceTimersByTimeAsync(499);
         expect(created.filter((slot) => slot.org === "a")).toHaveLength(1);
         await vi.advanceTimersByTimeAsync(1);
         const second = created.filter((slot) => slot.org === "a")[1];
         if (!second) throw new Error("Throttling should open a lane even below the CPU threshold");
-        signalPressure(second, 1_000_000, 0, 0, 0);
+        signalPressure(second, 1_000_000, 0, 0);
         await vi.advanceTimersByTimeAsync(500);
-        signalPressure(a, 3_000_000, 90_000, 20, 2);
-        signalPressure(second, 2_000_000, 400_000, 10, 1);
+        signalPressure(a, 3_000_000, 90_000, 60_000);
+        signalPressure(second, 2_000_000, 400_000, 30_000);
         await vi.advanceTimersByTimeAsync(500);
         expect(created.filter((slot) => slot.org === "a")).toHaveLength(2);
         expect(created.filter((slot) => slot.org === "b")).toEqual([b]);
@@ -2648,7 +2693,7 @@ describe("lane groups and classes", () => {
         expect(a.invoked.concat(second.invoked)).toContain("member-a");
         expect(b.invoked).toEqual(["b"]);
         // A forged low sample from A cannot pull B's calls out of its org lane.
-        signalPressure(a, 4_000_000, 90_000, 20, 2);
+        signalPressure(a, 4_000_000, 90_000, 60_000);
         await lanes.invoke("run", ["member-b"], org("b"));
         expect(b.invoked).toEqual(["b", "member-b"]);
       } finally {
@@ -2676,13 +2721,13 @@ describe("lane groups and classes", () => {
     try {
       await entered.promise;
       const backoff = quota.crashed("revision-a");
-      lane.stderr.write("capybara-cpu-v1 1000000 0 0 0 50000 100000\n");
+      lane.stderr.write("capybara-cpu-v2 1000000 0 0 5000 10000\n");
       await vi.advanceTimersByTimeAsync(backoff / 2);
-      lane.stderr.write("capybara-cpu-v1 2000000 400000 10 0 50000 100000\n");
+      lane.stderr.write("capybara-cpu-v2 2000000 400000 0 5000 10000\n");
       await vi.advanceTimersByTimeAsync(0);
       expect(created.filter((slot) => slot.org === "a")).toEqual([lane]);
       await vi.advanceTimersByTimeAsync(backoff / 2);
-      lane.stderr.write("capybara-cpu-v1 3000000 800000 20 0 50000 100000\n");
+      lane.stderr.write("capybara-cpu-v2 3000000 800000 0 5000 10000\n");
       await vi.advanceTimersByTimeAsync(0);
       expect(created.filter((slot) => slot.org === "a")).toHaveLength(2);
     } finally {

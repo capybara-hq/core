@@ -51,6 +51,9 @@ describe("guard capacity from the node (plan task 3.1b)", () => {
     expect(laneCpuQuota(1_250_000_000)).toBe(12_500);
     // The smallest class the sandbox accepts (0.1 CPU) keeps the kernel's 1 ms minimum quota.
     expect(laneCpuQuota(100_000_000)).toBe(1_000);
+    // Below it Docker would read the quota as unlimited: refused (review L4).
+    for (const nanoCpus of [99_999_999, 50_000, 0, -1, Number.NaN])
+      expect(() => laneCpuQuota(nanoCpus)).toThrow(/CPU quota below 1000/);
     // Rounds down: the sandbox's own check refuses a quota above its class.
     expect(laneCpuQuota(333_333_333)).toBe(3_333);
     expect(3_333 * 1e9).toBeLessThanOrEqual(LANE_CPU_PERIOD_US * 333_333_333);

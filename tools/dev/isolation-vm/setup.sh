@@ -388,16 +388,20 @@ docker_isolated pull --platform "linux/$arch" "$digest_ref"
 runtime_image=$(docker_isolated image inspect "$digest_ref" --format '{{.Id}}')
 [[ $runtime_image =~ ^sha256:[0-9a-f]{64}$ ]] || die 'Could not read the runtime image ID.'
 # Exercise a real sandbox user and the built-in seccomp profile, even on hosts with newer AppArmor defaults.
+# The CPU limit has the guard's shape, a 10 ms CFS period (#1519).
+# shellcheck disable=SC2016 # expanded by the sandbox shell
 sandbox_probe=$(docker_isolated run --rm --pull never --network none --cap-drop ALL \
-  --security-opt no-new-privileges --memory 128m --memory-swap 128m --pids-limit 32 --cpus 1 \
-  --entrypoint /bin/sh "$runtime_image" -ec   'id -u; cat /proc/self/uid_map; grep "^Seccomp:" /proc/self/status') ||
+  --security-opt no-new-privileges --memory 128m --memory-swap 128m --pids-limit 32 \
+  --cpu-period 10000 --cpu-quota 10000 --entrypoint /bin/sh "$runtime_image" -ec \
+  'id -u; cat /proc/self/uid_map; grep "^Seccomp:" /proc/self/status; echo "cpu.max $(cat /sys/fs/cgroup/cpu.max)"') ||
   die "A remapped sandbox could not start. Check sudo journalctl -u $service and AppArmor audit logs."
 awk '
   NR == 1 { nonroot = ($1 == 10001) }
-  NR > 1 && $1 == 0 && $2 > 0 && $3 > 10001 { mapped = 1 }
+  NR > 1 && NF == 3 && $1 == 0 && $2 > 0 && $3 > 10001 { mapped = 1 }
   $1 == "Seccomp:" && $2 == 2 { filtered = 1 }
-  END { exit !(nonroot && mapped && filtered) }
-' <<<"$sandbox_probe" || die 'The sandbox probe did not see UID remapping and seccomp filtering.'
+  $1 == "cpu.max" && $2 == 10000 && $3 == 10000 { cpu = 1 }
+  END { exit !(nonroot && mapped && filtered && cpu) }
+' <<<"$sandbox_probe" || die 'The sandbox probe did not see UID remapping, seccomp filtering and a 10 ms CPU period.'
 cat >>"$work_dir/compose.env" <<ENV
 CAPYBARA_IMAGE_PREFIX=$registry/
 CAPYBARA_VERSION=vm

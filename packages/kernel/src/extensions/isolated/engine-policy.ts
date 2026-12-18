@@ -68,9 +68,18 @@ export function sandboxBind(source: string, target: string) {
 /** The CFS period of a sandbox's CPU limit, in microseconds (#1519). */
 export const LANE_CPU_PERIOD_US = 10_000;
 
-/** The CFS quota per {@link LANE_CPU_PERIOD_US} for `nanoCpus`, rounded down. */
+/** The smallest CFS quota Linux accepts, in microseconds. */
+const MIN_CPU_QUOTA_US = 1_000;
+
+/**
+ * The CFS quota per {@link LANE_CPU_PERIOD_US} for `nanoCpus`, rounded down. Throws below the
+ * kernel's 1 ms minimum: Docker would read a quota of 0 as no limit (#1519 review L4).
+ */
 export function laneCpuQuota(nanoCpus: number): number {
-  return Math.floor((nanoCpus * LANE_CPU_PERIOD_US) / 1e9);
+  const quota = Math.floor((nanoCpus * LANE_CPU_PERIOD_US) / 1e9);
+  if (!Number.isSafeInteger(quota) || quota < MIN_CPU_QUOTA_US)
+    throw new Error(`A sandbox CPU quota below ${MIN_CPU_QUOTA_US} µs per period: ${nanoCpus}`);
+  return quota;
 }
 
 /** The create request of one sandbox of class `cls`, sized by the guard (`resources`). */

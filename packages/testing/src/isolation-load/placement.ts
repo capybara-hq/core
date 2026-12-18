@@ -6,7 +6,12 @@ import { summarize } from "./stats.js";
 const IN_LANE_RISE = 0.2;
 const IN_LANE_FLOOR_MS = 1;
 const LANE_CPU_LIMIT = 0.65;
-const LANE_THROTTLED_LIMIT = 0.05;
+/**
+ * Throttled time per elapsed time (the kernel's lane scale-up threshold). It replaced 5% of CFS
+ * periods throttled, calibrated on 100 ms periods (#1519: the median time share at 4 to 10% of
+ * periods throttled was 2.3 to 3.2% on the reference host).
+ */
+const LANE_THROTTLED_LIMIT = 0.025;
 
 type LaneCpu = ReturnType<typeof summarizeLaneCpu>[number];
 
@@ -42,7 +47,11 @@ function cpuShare(phase: LaneCpuPhase | null) {
   const [quota, period] = phase.quota.split(" ").map(Number);
   const cpuOfQuota =
     quota && period && Number.isFinite(quota) ? (phase.meanCores * period) / quota : null;
-  return { cpuOfQuota, throttledFraction: phase.throttledFraction };
+  return {
+    cpuOfQuota,
+    throttledShare: phase.throttledShare,
+    throttledFraction: phase.throttledFraction,
+  };
 }
 
 export function checkPlacement(samples: readonly Sample[], laneCpu: readonly LaneCpu[] = []) {
@@ -110,10 +119,10 @@ export function checkPlacement(samples: readonly Sample[], laneCpu: readonly Lan
     const pass =
       lane.members === 0
         ? null
-        : afterReady?.cpuOfQuota == null || afterReady.throttledFraction === null
+        : afterReady?.cpuOfQuota == null
           ? null
           : afterReady.cpuOfQuota <= LANE_CPU_LIMIT &&
-            afterReady.throttledFraction <= LANE_THROTTLED_LIMIT;
+            afterReady.throttledShare <= LANE_THROTTLED_LIMIT;
     return {
       laneId,
       replicas: [...lane.replicas].sort((a, b) => a - b),

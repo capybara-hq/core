@@ -190,10 +190,12 @@ function sampleCpu() {
         .split("\n")
         .map((line) => line.trim().split(/\s+/)),
     );
-    const counters = [values.usage_usec, values.nr_periods, values.nr_throttled, quota, period];
+    // Throttled time, not throttled periods: its share of elapsed time means the same at any
+    // CFS period (#1519).
+    const counters = [values.usage_usec, values.throttled_usec, quota, period];
     if (!counters.every((value) => /^[0-9]{1,16}$/.test(value ?? ""))) return;
     const stamp = process.hrtime.bigint() / 1000n;
-    process.stderr.write(`capybara-cpu-v1 ${stamp} ${counters.join(" ")}\n`);
+    process.stderr.write(`capybara-cpu-v2 ${stamp} ${counters.join(" ")}\n`);
   } catch {
     // CPU accounting is advisory; an unavailable counter leaves ordinary admission in place.
   }

@@ -257,6 +257,10 @@ it("launches only sealed extension binds and refuses unrelated requests through 
     for (const extra of [
       { CapAdd: ["NET_ADMIN"] },
       { NetworkMode: "host" },
+      // CPU limits come only from the guard's class (#1519 review L5)
+      { HostConfig: { CpuPeriod: 1_000_000, CpuQuota: 1_000_000 } },
+      { HostConfig: { NanoCpus: 4_000_000_000 } },
+      { CpuQuota: -1 },
       { Binds: ["placeholder"] },
       { packageRoot: "../outside" },
       { packageRoot: "/outside" },

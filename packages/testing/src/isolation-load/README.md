@@ -351,7 +351,7 @@ replica carrying the heavy connector calls. The replica timestamps preflight, qu
 reservation, sandbox request send and handler completion. The fixture timestamps its own handler
 start and finish, using the same host's clock as the replica. The report also records
 child-reported PostgreSQL acquisition time by lane as untrusted telemetry and separates the host's direct and queued admission histograms. Linux runners with a readable
-cgroup v2 collect each sandbox lane's CPU use and throttled periods. These diagnostics leave the
+cgroup v2 collect each sandbox lane's CPU use, throttled periods and throttled time. These diagnostics leave the
 end-to-end member p95 calculation and the offered workload unchanged.
 
 The 2.2a acceptance section checks that the heavy principal reaches its configured in-flight cap
@@ -365,7 +365,11 @@ The 2.2g lane placement section (`placement.ts`) needs diagnostics. On the repli
 the heavy principal, it checks the members' time inside their own lane, which is the child
 handler minus the brokered `ctx.kv`, `ctx.db` and `ctx.net` spans. The p95 of that time may rise
 by at most 20% or 1 ms, whichever is larger. Every lane that serves member calls in the heavy
-phase must stay at or below 5% throttled periods and 65% CPU of its quota. A lane is judged from
+phase must stay at or below 2.5% of its time throttled and 65% CPU of its quota. The throttle
+limit is throttled time per elapsed time, so it means the same at any CFS period. It replaced 5%
+of throttled periods, calibrated on 100 ms periods, when sandboxes moved to 10 ms periods (#1519):
+on the 4.3 reference host, lane windows with 4 to 10% of periods throttled spent a median 2.3 to
+3.2% of their time throttled. The report still lists the throttled periods. A lane is judged from
 its first sample after it was ready, which is the first handler start on that lane. A lane that
 starts during the phase is therefore not charged for its own start-up burst. The report also
 shows the whole-phase values for reference, and the loaded replica's handler p95 rise minus the
