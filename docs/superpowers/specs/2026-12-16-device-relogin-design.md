@@ -8,8 +8,9 @@ Keep `capybara-device login --url <deployment-url>` and browser selection. For a
 existing personal local device, confirmation authorizes **one proposed replacement**.
 Only the original computer can finish it, after verifying shutdown and durably
 staging the complete new login. Keep the logical `deviceId`. This resolves the
-remote choice in the separate logout design
-(`docs/superpowers/specs/2026-12-16-device-logout-stop-design.md` at `9df8ac8f5`).
+remote choice in the separate logout design, now
+[the accident-model logout design](2026-12-18-device-logout-accident-model-design.md)
+(it supersedes the unmerged `device-logout-stop` draft at `9df8ac8f5`).
 Local exclusion and proof are prerequisites owned by that separate work.
 
 At the design baseline, `dial-in/auth.service.ts` calls `machines.issue` inside `confirmIn`.
@@ -89,7 +90,7 @@ Never guess by name, revoke a sibling or reclaim the orphan via replacement.
 
 - Before any target preparation, chmod, cleanup or consent initialization, pin the
   canonical deployment, org, device, OS account, roots, credential bytes and run
-  under the logout-stop guard. Require its positive complete stop proof and cold
+  under the logout owner of the accident-model logout design. Require its positive complete stop proof and cold
   checks, no pending logout, restart, writers or unresolved recovery dependency.
   Refuse busy or uncertain state without sending finish. Ask the owner to finish
   work, stop explicitly and verify recovery. Never auto-stop or sweep siblings.
