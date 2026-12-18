@@ -1,17 +1,13 @@
 "use client";
 
-import { WizardPage } from "@capybara-hq/design";
+import { ContentSection, Disclosure, Stack, Text, WizardPage } from "@capybara-hq/design";
 import { useTranslations } from "next-intl";
-import { useState } from "react";
 import {
+  ConsentArea,
   PermissionReview,
-  useAcknowledgeLabel,
+  useReviewConsent,
 } from "../../components/plugins/review/PermissionReview";
-import {
-  type FullAccessAcknowledgement,
-  fullAccessAcknowledgement,
-  type RevisionPermissionReview,
-} from "../../lib/permission-review";
+import type { RevisionPermissionReview } from "../../lib/permission-review";
 
 export const PERMISSION_REVIEW_FIXTURE: RevisionPermissionReview = {
   hash: `review:v1:${"1".repeat(64)}`,
@@ -123,61 +119,106 @@ const SILENT_TOOL_ROW: RevisionPermissionReview["display"]["rows"][number] = {
   change: "added",
 };
 
+/** An ordinary update: a sensitive permission added, no full access. */
+const ORDINARY_REVIEW: RevisionPermissionReview = {
+  ...PERMISSION_REVIEW_FIXTURE,
+  acknowledge: [],
+  display: {
+    ...PERMISSION_REVIEW_FIXTURE.display,
+    rows: PERMISSION_REVIEW_FIXTURE.display.rows.filter((row) => row.risk !== "fullAccess"),
+    execution: {
+      realms: {},
+      server: "isolated",
+      browser: "none",
+      device: "none",
+    },
+  },
+};
+
+/** Lark: server full access and the platform credentials the super admin must confirm. */
+const LARK_REVIEW: RevisionPermissionReview = {
+  ...PERMISSION_REVIEW_FIXTURE,
+  acknowledge: ["server"],
+  display: {
+    ...PERMISSION_REVIEW_FIXTURE.display,
+    rows: [
+      ...PERMISSION_REVIEW_FIXTURE.display.rows,
+      {
+        key: "permissions.credentialPlacements:lark-app",
+        family: "permissions.credentialPlacements",
+        en: "Use the platform's Lark app credentials for organization calls",
+        zh: "组织调用时使用平台的飞书应用凭据",
+        risk: "sensitive",
+        reason: null,
+        change: "added",
+        platformCredential: true,
+      },
+    ],
+  },
+};
+
 export function PermissionReviewCatalog({
   endpoints,
+  variant = "full",
 }: {
   /** One private endpoint state alone; without it the page shows every state at once. */
   endpoints?: keyof typeof ENDPOINT_STATES;
+  /** The review's kind: an ordinary update, full access (default), or lark's credential consent. */
+  variant?: "ordinary" | "full" | "lark";
 } = {}) {
   const t = useTranslations("catalog.admin.review");
-  const [checked, setChecked] = useState<FullAccessAcknowledgement>();
-  const acknowledgeLabel = useAcknowledgeLabel();
+  const tu = useTranslations("catalog.update");
+  const tp = useTranslations("catalog.admin.permissionReview");
+  const base =
+    variant === "ordinary"
+      ? ORDINARY_REVIEW
+      : variant === "lark"
+        ? LARK_REVIEW
+        : REVIEW_WITH_ENDPOINTS;
   const review =
-    endpoints === undefined
+    endpoints === undefined && variant === "full"
       ? {
-          ...REVIEW_WITH_ENDPOINTS,
-          display: {
-            ...REVIEW_WITH_ENDPOINTS.display,
-            rows: [SILENT_TOOL_ROW, ...REVIEW_WITH_ENDPOINTS.display.rows],
-          },
+          ...base,
+          display: { ...base.display, rows: [SILENT_TOOL_ROW, ...base.display.rows] },
         }
-      : REVIEW_WITH_ENDPOINTS;
+      : base;
+  const consented = useReviewConsent(review, { sensitive: true });
   return (
     <WizardPage
       header={{ path: [{ label: t("title") }], title: t("title") }}
       current={1}
       steps={[t("steps.source"), t("steps.reviewConfirm")]}
       actionRow={{
-        consent: [
-          {
-            label: acknowledgeLabel(review.acknowledge),
-            checked: fullAccessAcknowledgement(review, checked) !== undefined,
-            onChange: (value) =>
-              setChecked(
-                value ? { reviewHash: review.hash, realms: review.acknowledge } : undefined,
-              ),
-          },
-        ],
+        ...(consented.pending && { note: tp("consentWaitingShort") }),
         primary: {
           label: t("confirm"),
           onSelect: () => {},
-          disabled: !fullAccessAcknowledgement(PERMISSION_REVIEW_FIXTURE, checked),
+          disabled: consented.pending,
         },
       }}
     >
-      <PermissionReview
-        review={review}
-        version="1.4.0"
-        privateEndpoints={
-          endpoints === undefined
-            ? PRIVATE_ENDPOINTS
-            : {
-                declared: [...ENDPOINT_STATES[endpoints].declared],
-                undeclared: [...ENDPOINT_STATES[endpoints].undeclared],
-              }
-        }
-        plugin="calendar-sync"
-      />
+      <Stack gap={16}>
+        <ContentSection title={tu("after")} description={tu("hint", { version: "v1.4.0" })}>
+          <Text variant="prose">calendar-sync v1.3.0 → v1.4.0 · Acme, Globex</Text>
+        </ContentSection>
+        <PermissionReview
+          review={review}
+          version="1.4.0"
+          privateEndpoints={
+            endpoints === undefined
+              ? PRIVATE_ENDPOINTS
+              : {
+                  declared: [...ENDPOINT_STATES[endpoints ?? "undeclared"].declared],
+                  undeclared: [...ENDPOINT_STATES[endpoints ?? "undeclared"].undeclared],
+                }
+          }
+          plugin="calendar-sync"
+        />
+        <Disclosure summary={tu("details")}>
+          <Text variant="prose">pdf-tools, csv-tools, calendar-agent</Text>
+        </Disclosure>
+        <ConsentArea consent={consented} />
+      </Stack>
     </WizardPage>
   );
 }

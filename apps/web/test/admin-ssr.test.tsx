@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
 import zh from "../messages/zh.json";
 import { bodyOf, json, kernelPage, noContent, stubApi } from "./support/api";
+import { openUpdateDetails } from "./support/consent";
 import { resetNavigation, router } from "./support/navigation";
 import {
   hydrateRouteWithCache,
@@ -1110,6 +1111,8 @@ describe("first paint comes from the hydrated cache (no browser read)", () => {
     cleanup();
     const { calls } = await renderRouteWithCache("/admin/plugins/import?staging=st1", ROUTES);
     expect(calls.map((c) => c.url)).toContain("/api/v1/admin/catalog/imports/st1");
+    // the package line sits in the update review's collapsed details
+    await openUpdateDetails();
     expect(screen.getByText("@acme/plugin-crm", { exact: false })).toBeTruthy();
     await settle();
     expect(browser).toEqual([]);
@@ -1149,6 +1152,7 @@ describe("first paint comes from the hydrated cache (no browser read)", () => {
       const { release } = await renderHeld(path, held);
       await expectLoading(name, text);
       await release();
+      if (name === "WizardPage") await openUpdateDetails();
       expect((await screen.findAllByText(text, { exact: false })).length).toBeGreaterThan(0);
       await vi.waitFor(() => expect(document.querySelector("[aria-busy='true']")).toBeNull());
     },

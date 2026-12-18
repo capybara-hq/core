@@ -52,16 +52,11 @@ test("admin extensions: import the plugin tgz -> review (acknowledge sensitive i
 
   // 3. Confirm requires both the sensitive permission acknowledgement and server full access.
   const confirm = page.getByRole("button", { name: zh.catalog.admin.review.confirm });
-  const permissions = zh.catalog.admin.permissionReview;
-  // one acknowledgement naming every realm, in the action row (#1512)
-  const fullAccess = page.getByRole("checkbox", {
-    name: permissions.acknowledgeAll.replace("{realms}", permissions.realmAck.server),
-  });
+  // one consent naming the sensitive items read and every realm, above the confirm (#1512)
+  const consent = page.getByRole("checkbox", { name: /^(我已查看|我授予：)/ });
   await expect(confirm).toBeDisabled();
-  await expect(fullAccess).not.toBeChecked();
-  await page.getByRole("checkbox", { name: zh.catalog.admin.review.ack }).check();
-  await expect(confirm).toBeDisabled();
-  await fullAccess.check();
+  await expect(consent).not.toBeChecked();
+  await consent.check();
   await expect(confirm).toBeEnabled();
   await confirm.click();
   // A successful confirm opens the plugin's page; wait for it before leaving

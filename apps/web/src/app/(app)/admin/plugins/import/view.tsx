@@ -5,8 +5,8 @@ import {
   Button,
   Callout,
   Card,
-  Checkbox,
   ContentSection,
+  Disclosure,
   Field,
   FilePicker,
   Input,
@@ -32,9 +32,9 @@ import { fromReview } from "../../../../../components/plugin-contents/from-revie
 import { PluginContents } from "../../../../../components/plugin-contents/PluginContents";
 import { withUpdateMarks } from "../../../../../components/plugin-contents/update-marks";
 import {
+  ConsentArea,
   PermissionReview,
-  useAcknowledgeLabel,
-  usePlatformCredentialConsent,
+  useReviewConsent,
 } from "../../../../../components/plugins/review/PermissionReview";
 import { usePagePath, usePathWord } from "../../../../../components/shell/path";
 import { useAdminThemeName } from "../../../../../components/ThemeImpact";
@@ -60,10 +60,6 @@ import {
 } from "../../../../../lib/catalog";
 import { capabilityOfPoint } from "../../../../../lib/extension-capabilities";
 import { extensionLabel, labelLocale } from "../../../../../lib/extension-label";
-import {
-  type FullAccessAcknowledgement,
-  fullAccessAcknowledgement,
-} from "../../../../../lib/permission-review";
 import { adminExtensionHref } from "../../../../../lib/plugin-surface";
 import {
   adminOrgsQuery,
@@ -241,8 +237,6 @@ function PluginImportWizard({ initial, orgId }: { initial: StagedImport; orgId: 
   const [fetching, setFetching] = useState(false);
   const [fetchError, setFetchError] = useState<Problem>();
   const [prepared, setPrepared] = useState<PluginPrepared | null>(loaded);
-  const [ack, setAck] = useState(false);
-  const [realmChecks, setRealmChecks] = useState<FullAccessAcknowledgement>();
   /** The scope the admin picked; until then the default (see `defaultScope`). */
   const [scopeChoice, setScopeChoice] = useState<{ scope: PluginScope; orgs: string[] }>();
   const [submitting, setSubmitting] = useState(false);
@@ -268,6 +262,7 @@ function PluginImportWizard({ initial, orgId }: { initial: StagedImport; orgId: 
     code: string;
   } | null>(null);
   const tu = useTranslations("catalog.update");
+  const tcn = useTranslations("catalog.admin.permissionReview");
   const tcm = useTranslations("common");
   const locale = useLocale();
   const leftDisabledLine = useLeftDisabledLine();
@@ -328,8 +323,7 @@ function PluginImportWizard({ initial, orgId }: { initial: StagedImport; orgId: 
     // A new package decides install or update afresh (the last one's choice does not carry over)
     mode.current = null;
     setPrepared(p);
-    setAck(false);
-    setRealmChecks(undefined);
+    consented.reset();
     setUpdateNotice(undefined);
     setStep(1);
   };
@@ -452,42 +446,31 @@ function PluginImportWizard({ initial, orgId }: { initial: StagedImport; orgId: 
     (scopedRead.data === undefined || scopedRead.isFetching || scopedRead.isError);
   const review = (scopeReviewNeeded ? scopedRead.data?.review : undefined) ?? baseReview;
   const revision = review?.extension?.revision;
-  const realmAck = fullAccessAcknowledgement(revision, realmChecks);
-  const platform = usePlatformCredentialConsent(revision, realmAck);
-  const acknowledgement = platform.ack;
+  const sensitive = review !== null && pluginReviewSensitive(review);
+  const updateSensitive = review !== null && updateAddsSensitive(review);
+  // One consent beside the confirm button: the sensitive items read, the full-access realms and
+  // the platform credentials; the kernel still gets each acknowledgement it requires
+  const consented = useReviewConsent(revision, {
+    sensitive: shownUpdating ? updateSensitive : sensitive,
+    key: review?.reviewHash,
+    disabled: submitting,
+  });
+  const acknowledgement = consented.ack;
   const fullAccessPending =
-    platform.pending ||
+    consented.pending ||
     scopeReviewPending ||
     revision?.blocked !== undefined ||
     (!!revision?.acknowledge.length && acknowledgement === undefined);
   const permissionReview =
     revision === undefined ? null : (
       <PermissionReview
-        platformConsent={platform.control}
         review={revision}
         version={review?.version}
         privateEndpoints={review?.extension?.privateEndpoints}
         plugin={review?.extension?.name}
       />
     );
-  // The acknowledgement names the review currently displayed for the selected scope.
-  const acknowledgeLabel = useAcknowledgeLabel();
-  const consent =
-    revision !== undefined && !revision.blocked && revision.acknowledge.length > 0
-      ? [
-          {
-            label: acknowledgeLabel(revision.acknowledge),
-            checked: realmAck !== undefined,
-            disabled: submitting,
-            onChange: (value: boolean) =>
-              setRealmChecks(
-                value ? { reviewHash: revision.hash, realms: revision.acknowledge } : undefined,
-              ),
-          },
-        ]
-      : undefined;
-  const sensitive = review !== null && pluginReviewSensitive(review);
-  const updateSensitive = review !== null && updateAddsSensitive(review);
+  const waitingNote = consented.pending ? tcn("consentWaitingShort") : undefined;
   const deployable = review?.extension !== undefined && review.extension.action !== "keep";
   // Loaded from the address: there is no source step to go back to
   const fromElsewhere = staged !== null;
@@ -608,7 +591,7 @@ function PluginImportWizard({ initial, orgId }: { initial: StagedImport; orgId: 
         }
       : step === 1 && !shownUpdating
         ? {
-            ...(consent !== undefined && { consent }),
+            ...(waitingNote !== undefined && { note: waitingNote }),
             cancel,
             ...(!fromElsewhere && {
               secondary: { label: tw("back"), onSelect: back, disabled: submitting },
@@ -626,12 +609,11 @@ function PluginImportWizard({ initial, orgId }: { initial: StagedImport; orgId: 
                 result !== null ||
                 requestsPending ||
                 scopeInvalid ||
-                fullAccessPending ||
-                (sensitive && !ack),
+                fullAccessPending,
             },
           }
         : {
-            ...(consent !== undefined && importedNotUpdated === null && { consent }),
+            ...(waitingNote !== undefined && importedNotUpdated === null && { note: waitingNote }),
             cancel,
             ...(!fromElsewhere && {
               secondary: {
@@ -652,8 +634,7 @@ function PluginImportWizard({ initial, orgId }: { initial: StagedImport; orgId: 
                 updatePreview === null ||
                 requestsPending ||
                 importedNotUpdated !== null ||
-                fullAccessPending ||
-                (updateSensitive && !ack),
+                fullAccessPending,
             },
           };
 
@@ -752,14 +733,11 @@ function PluginImportWizard({ initial, orgId }: { initial: StagedImport; orgId: 
       )}
       {step === 1 && review !== null && modeKnown && shownUpdating && (
         <Stack gap={16}>
-          {permissionReview}
-          <UpdateContents
-            review={review}
-            installedVersion={installedItem?.latestVersion ?? null}
-            preview={updatePreview}
-            mismatch={prepared?.permissionsMismatch ?? null}
-          />
-          <ContentSection title={tu("after")}>
+          {/* 1. What changes: the version move and the orgs it reaches */}
+          <ContentSection
+            title={tu("after")}
+            description={tu("hint", { version: versionLabel(review.version) })}
+          >
             {updatePreview !== null ? (
               <UpdatePreview preview={updatePreview} />
             ) : updateRead.error ? (
@@ -770,19 +748,20 @@ function PluginImportWizard({ initial, orgId }: { initial: StagedImport; orgId: 
               </Text>
             )}
           </ContentSection>
-          <Text variant="small" tone="muted">
-            {tu("hint", { version: versionLabel(review.version) })}
-          </Text>
+          {/* 2. New permissions and warnings */}
+          {permissionReview}
+          {/* 3. Contents and dependencies: details, never required */}
+          <Disclosure summary={tu("details")}>
+            <UpdateContents
+              review={review}
+              installedVersion={installedItem?.latestVersion ?? null}
+              preview={updatePreview}
+              mismatch={prepared?.permissionsMismatch ?? null}
+            />
+          </Disclosure>
           {/* A stale confirm read the preview again: said next to the confirm it concerns */}
           {updateNotice !== undefined && <Callout tone="warn">{updateNotice}</Callout>}
-          {updateSensitive && importedNotUpdated === null && (
-            <Stack gap={8}>
-              <Text variant="prose" tone="warn">
-                {tu("ackHint")}
-              </Text>
-              <Checkbox checked={ack} onChange={setAck} label={tu("ack")} />
-            </Stack>
-          )}
+          {importedNotUpdated === null && <ConsentArea consent={consented} />}
           {importedNotUpdated !== null && (
             <Callout tone="warn">
               <Stack gap={4}>
@@ -864,14 +843,7 @@ function PluginImportWizard({ initial, orgId }: { initial: StagedImport; orgId: 
                   )}
                 </Stack>
               </Card>
-              {sensitive && (
-                <Stack gap={8}>
-                  <Text variant="prose" tone="warn">
-                    {t("ackHint")}
-                  </Text>
-                  <Checkbox checked={ack} onChange={setAck} label={t("ack")} />
-                </Stack>
-              )}
+              <ConsentArea consent={consented} />
               {scopedRead.isError && scopeReviewNeeded && (
                 <ProminentError problem={problem(scopedRead.error)} />
               )}

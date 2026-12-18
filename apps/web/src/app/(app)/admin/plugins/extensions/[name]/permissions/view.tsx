@@ -3,10 +3,10 @@
 import {
   Button,
   Callout,
-  Checkbox,
   ContentSection,
   Stack,
   Text,
+  TextLink,
   useToast,
   versionLabel,
   WizardPage,
@@ -22,9 +22,9 @@ import {
   PermissionReview as LegacyPermissionDetails,
 } from "../../../../../../../components/PermissionReview";
 import {
+  ConsentArea,
   PermissionReview,
-  useAcknowledgeLabel,
-  usePlatformCredentialConsent,
+  useReviewConsent,
 } from "../../../../../../../components/plugins/review/PermissionReview";
 import { RestorePermissionKeys } from "../../../../../../../components/plugins/review/RestorePermissionKeys";
 import { usePagePath, usePathWord } from "../../../../../../../components/shell/path";
@@ -38,8 +38,6 @@ import { safeReturnTo } from "../../../../../../../lib/auth-sources";
 import {
   type ExtensionPermissionApproval,
   type ExtensionPermissionRestore,
-  type FullAccessAcknowledgement,
-  fullAccessAcknowledgement,
   scopeReviewSearch,
   type TargetApprovalScope,
   targetApprovalScope,
@@ -86,10 +84,10 @@ function Review({
   returnTo: string | undefined;
 }) {
   const t = useTranslations("admin.extensions.approve");
+  const tc = useTranslations("catalog.admin.permissionReview");
   const common = useTranslations("common");
   const extensions = useTranslations("extensions");
   const scopes = useTranslations("catalog.scope");
-  const acknowledgeLabel = useAcknowledgeLabel();
   const path = usePagePath("admin");
   const pw = usePathWord("admin");
   const router = useRouter();
@@ -99,8 +97,6 @@ function Review({
   const query = extensionPermissionReviewQuery(name, target);
   const read = usePageQuery(query);
   const live = usePageQuery(adminExtensionQuery(name));
-  const [checked, setChecked] = useState<FullAccessAcknowledgement>();
-  const [warningsReadAt, setWarningsReadAt] = useState<string>();
   const [error, setError] = useState<{ code: string; message: string }>();
   const back = `/admin/plugins/extensions/${encodeURIComponent(name)}`;
   const approval = useAppMutation({
@@ -134,11 +130,14 @@ function Review({
   const warnings = live.kind === "ready" ? live.data.warnings : [];
   const warningKey =
     live.kind === "ready" && review ? `${review.hash}:${live.data.reviewHash}` : undefined;
-  const warningsPending =
-    warnings.some((warning) => warning.sensitive) && warningsReadAt !== warningKey;
-  const realmAck = fullAccessAcknowledgement(review, checked);
-  const platform = usePlatformCredentialConsent(review, realmAck);
-  const acknowledgement = platform.ack;
+  // One consent beside the submit button: sensitive items read, full-access realms, platform
+  // credentials (the kernel still gets each acknowledgement it requires)
+  const consented = useReviewConsent(review, {
+    sensitive: warnings.some((warning) => warning.sensitive),
+    key: warningKey,
+    disabled: approval.isPending,
+  });
+  const acknowledgement = consented.ack;
   if (read.kind === "notFound" || live.kind === "notFound") return <NotFound />;
   const unavailable =
     read.kind === "error" && read.code === "extension.permission_review_unavailable";
@@ -149,14 +148,12 @@ function Review({
     error?.code === "extension.permission_review_stale" ||
     error?.code === "plugin.full_access_ack_invalid";
   const blocked = review?.blocked !== undefined;
-  const needsAck = review !== undefined && !blocked && review.acknowledge.length > 0;
 
   const submit = async () => {
     if (
       data === undefined ||
       blocked ||
-      warningsPending ||
-      platform.pending ||
+      consented.pending ||
       (data.review.acknowledge.length > 0 && acknowledgement === undefined)
     )
       return;
@@ -201,20 +198,7 @@ function Review({
       current={0}
       actionRow={{
         // the acknowledgement sits beside the button it unlocks (option A)
-        ...(needsAck &&
-          review !== undefined && {
-            consent: [
-              {
-                label: acknowledgeLabel(review.acknowledge),
-                checked: realmAck !== undefined,
-                disabled: approval.isPending,
-                onChange: (value: boolean) =>
-                  setChecked(
-                    value ? { reviewHash: review.hash, realms: review.acknowledge } : undefined,
-                  ),
-              },
-            ],
-          }),
+        ...(consented.pending && { note: tc("consentWaitingShort") }),
         ...(blocked && { note: t("blockedNote") }),
         cancel: { label: common("cancel"), onSelect: () => router.push(returnTo ?? back) },
         primary: unavailable
@@ -231,8 +215,7 @@ function Review({
                 stale ||
                 restore.isPending ||
                 blocked ||
-                warningsPending ||
-                platform.pending ||
+                consented.pending ||
                 (data.review.acknowledge.length > 0 && acknowledgement === undefined),
             },
       }}
@@ -263,8 +246,7 @@ function Review({
               <Button
                 loading={read.kind === "ready" && read.refreshing}
                 onClick={() => {
-                  setChecked(undefined);
-                  setWarningsReadAt(undefined);
+                  consented.reset();
                   void Promise.all([
                     qc.refetchQueries({ queryKey: query.queryKey }, { throwOnError: true }),
                     qc.refetchQueries(
@@ -280,19 +262,18 @@ function Review({
               </Button>
             </Stack>
           )}
+          {live.kind === "ready" && live.data.canonicalItemId && (
+            <Text variant="prose" tone="muted">
+              {t("updateElsewhere")}{" "}
+              <TextLink href={`/admin/plugins/${encodeURIComponent(live.data.canonicalItemId)}`}>
+                {t("updateElsewhereLink")}
+              </TextLink>
+            </Text>
+          )}
           {warnings.length > 0 && (
             <LegacyPermissionDetails plugin={name} groups={[]} warnings={warnings} />
           )}
-          {warnings.some((warning) => warning.sensitive) && (
-            <Checkbox
-              label={t("ack")}
-              checked={!warningsPending}
-              disabled={approval.isPending}
-              onChange={(value) => setWarningsReadAt(value ? warningKey : undefined)}
-            />
-          )}
           <PermissionReview
-            platformConsent={platform.control}
             review={review}
             placement={data.placement}
             isolation={data.isolation}
@@ -342,6 +323,7 @@ function Review({
               </Stack>
             </ContentSection>
           )}
+          <ConsentArea consent={consented} />
         </Stack>
       )}
     </WizardPage>
