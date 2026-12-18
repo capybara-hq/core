@@ -129,8 +129,9 @@ export function childDeviceAccess(
   };
 
   methods.request = (async (call, req) => {
-    // A route's panel request (5.1e PR 3b): the extension's placeholder call names only the
-    // scope; the host runs it ifRunning with the route's viewer, the body at most one chunk.
+    // A route's panel request (5.1e PR 3b'): the extension passes the viewer's scope; only its
+    // org, account and conversation cross, the host runs it ifRunning with the route's viewer,
+    // the body at most one chunk.
     if (inRoute()) {
       const body = req?.body;
       if (!(body instanceof Uint8Array)) throw invalid("The request body must be a Uint8Array");

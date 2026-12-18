@@ -100,7 +100,14 @@ export function attachCallScope(
   facts?: CallFacts,
   opts: { watch?: boolean } = {},
 ): CallScope {
-  const scope: CallScope = {
+  const scope = newCallScope(facts, opts);
+  (ctx as Scoped)[CALL_SCOPE] = scope;
+  return scope;
+}
+
+/** A fresh scope on no call (a viewer's panel request: nothing reads it after the request). */
+export function newCallScope(facts?: CallFacts, opts: { watch?: boolean } = {}): CallScope {
+  return {
     device: null,
     review: null,
     blocked: null,
@@ -110,8 +117,6 @@ export function attachCallScope(
     ...(facts !== undefined && { facts }),
     ...(opts.watch === true && { watch: true as const }),
   };
-  (ctx as Scoped)[CALL_SCOPE] = scope;
-  return scope;
 }
 
 /** The call's scope, or null for a context the pipeline did not make (no scope attached). */

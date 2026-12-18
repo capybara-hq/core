@@ -253,11 +253,18 @@ export interface DeviceAccessCtx {
   /**
    * One request to the service's socket; resolves its answer. `ifRunning`: only a running
    * instance with the service running answers, otherwise {@link DeviceAccessError}
-   * `not_running`; nothing is resumed or started (a running instance's last use is refreshed). A
+   * `not_running`; nothing is resumed, started or bound (a conversation without a device stays
+   * without one; a running instance's last use is refreshed). A
    * watcher's requests ({@link ToolWatcher}) always run so.
+   *
+   * `at` is the tool call, or, in a unary route handler serving the verified viewer of the
+   * extension's panel, that viewer's {@link DeviceAccessScope} (its org, account and conversation,
+   * field by field): such a request always runs `ifRunning`, and its timeout is cut to what is left
+   * of the route's device access budget. A scope anywhere else (another route, a job, a tool
+   * handler) refuses with `not_owner`.
    */
   request(
-    call: ToolCallContext,
+    at: ToolCallContext | DeviceAccessScope,
     req: { service: string; body: Uint8Array; timeoutMs: number; ifRunning?: boolean },
   ): Promise<Uint8Array>;
   /**

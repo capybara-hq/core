@@ -1,6 +1,14 @@
-import { DEVICE_LOOPBACK_PORTS_KEY, DeviceAccessError } from "@capybara-hq/plugin-sdk";
+import {
+  DEVICE_LOOPBACK_PORTS_KEY,
+  type DeviceAccessCtx,
+  DeviceAccessError,
+} from "@capybara-hq/plugin-sdk";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { DeviceAccessRoute, KernelExtensionContext } from "../../src/ctx/create-ctx.js";
+import {
+  type DeviceAccessRoute,
+  type KernelExtensionContext,
+  setRouteDeviceAccess,
+} from "../../src/ctx/create-ctx.js";
 import type { ExtensionEffects } from "../../src/ctx/durable-effects.service.js";
 import { ApiError, ERROR_CODES, type ErrorCode } from "../../src/errors.js";
 import { createIsolatedBroker } from "../../src/extensions/isolated/broker.js";
@@ -53,11 +61,11 @@ const grant = {
 };
 const ctx = {
   log: createLogger("info", { write: () => {} }),
-  routeDeviceAccess: (route: DeviceAccessRoute) => {
-    routes.push(route);
-    return backend;
-  },
 } as unknown as KernelExtensionContext;
+setRouteDeviceAccess(ctx, (route: DeviceAccessRoute) => {
+  routes.push(route);
+  return backend as unknown as DeviceAccessCtx;
+});
 const signal = new AbortController().signal;
 let broker: ReturnType<typeof createIsolatedBroker>;
 
@@ -193,6 +201,8 @@ describe("route viewer methods of an isolated child (5.1e PR 3b)", () => {
       routed({}, { caller: caller({ orgId: "org-b" }) }),
       routed({ orgId: "org-b" }),
       routed({}, { deadline: performance.now() - 1 }),
+      // an embed token past its expiry at the point of use (#2275 F4)
+      routed({}, { caller: caller({ exp: Math.floor(Date.now() / 1000) - 1 }) }),
     ];
     for (const scope of refusals)
       await expect(
@@ -214,7 +224,7 @@ describe("route viewer methods of an isolated child (5.1e PR 3b)", () => {
     // an extra frame field is not part of the frame
     await expect(
       call("streamTicket", { service: "browser", deviceId: "dev-9" }),
-    ).rejects.toBeDefined();
+    ).rejects.toMatchObject({ name: "IsolatedRpcError", code: "invalid" });
     expect(backend.grantLoopbackPort).not.toHaveBeenCalled();
     expect(backend.streamTicket).not.toHaveBeenCalled();
   });
@@ -302,7 +312,7 @@ describe("route viewer methods of an isolated child (5.1e PR 3b)", () => {
       );
   });
 
-  it("runs a viewer request ifRunning on the host's call, only with the route's viewer", async () => {
+  it("runs a viewer request ifRunning on the host's scope, only with the route's viewer", async () => {
     const reply = await call(
       "request",
       { service: "browser", timeoutMs: 2_000_000_000 },
@@ -315,7 +325,9 @@ describe("route viewer methods of an isolated child (5.1e PR 3b)", () => {
       Record<string, unknown>,
       { ifRunning: boolean; timeoutMs: number; body: Uint8Array },
     ];
-    expect(passed).toMatchObject({ ...own, ownerAccountId: "owner" });
+    // the viewer scope form (5.1e PR 3b'): exactly the host's scope, no call fields
+    expect(passed).toEqual(own);
+    expect(Object.isFrozen(passed)).toBe(true);
     expect(req.ifRunning).toBe(true);
     expect(req.body).toEqual(new Uint8Array([1]));
     // never past the route budget
@@ -512,6 +524,14 @@ describe("the route scope a unary route invocation carries (5.1e PR 3b)", () => 
     expect(Object.isFrozen(scope?.viewer)).toBe(true);
     expect(scope?.deadline).toBeGreaterThanOrEqual(before + 30_000);
     expect(scope?.deadline).toBeLessThanOrEqual(performance.now() + 30_000);
+    // the dispatcher's deadline from the request's receipt wins (#2275 F3): a slow body read
+    // does not stretch the budget
+    const received = performance.now() - 5_000;
+    bindViewerCaller(verified, value);
+    const early = await withViewerCaller(verified, async () => routeScopeOf(guard, "unary"), {
+      deadline: received + 30_000,
+    });
+    expect(early?.deadline).toBe(received + 30_000);
     // no verified viewer: null, never read later from elsewhere
     expect(
       (await withViewerCaller({}, async () => routeScopeOf(guard, "unary")))?.viewer,

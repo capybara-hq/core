@@ -163,8 +163,23 @@ The host builds the scope when a route invocation starts. The child supplies not
     isolated unary routes keep their 60 s ceiling.
   - Viewer `request` refuses a route without a verified viewer, and its body is at most one chunk
     beside the frame (no upload): a panel request is a small command.
-  - The broker runs each viewer method through a host-only `routeDeviceAccess(route)` that builds
-    the revision's `ctx.deviceAccess` with the route's viewer and deadline in `caller`.
+  - The broker runs each viewer method through a host-only route device access (a module-private
+    `WeakMap` read by `routeDeviceAccessOf(ctx)`, never a property of the ctx an extension gets)
+    that builds the revision's `ctx.deviceAccess` with the route's viewer and deadline in `caller`.
+  - The route deadline counts from the request's receipt (the dispatcher's `onRequest`), in process
+    too: the in-process ctx reads it from the request like the viewer. Under it a loopback refresh
+    takes `min(8 s, remaining - 1 s)`, so a committed grant or revoke answers before the deadline.
+  - Admission also refuses an embed caller whose `exp` has passed at use.
+- **As built (PR 3b'): the viewer scope form of `request`.**
+  - `ctx.deviceAccess.request(at, req)` takes a `DeviceAccessScope` instead of a tool call. The
+    backend accepts it only with `caller.viewer` and `caller.routeDeadline`, with the scope equal
+    to the viewer's org, account and conversation field by field, a live binding and session; else
+    `not_owner`. It always runs `ifRunning`, with `timeout(min(timeoutMs, remaining))` as its
+    signal. In process and brokered the same backend check runs; the child only sends the scope.
+  - Browser's tool call path requires the live tool call: a call object that is not one is refused,
+    so no synthetic `ToolCallContext` reaches the daemon.
+  - An `ifRunning` request (a panel's, a handler's, a watcher's) binds no device to a conversation
+    without one: `not_running`.
 - **No loopback grant from a tool (finding g).** The broker refuses `grantLoopbackPort` in any
   invocation that carries a `toolCall` or `watchCall`. It does not rely on the backend's
   `currentExecutionClaim()` guard, whose AsyncLocalStorage is absent in broker dispatch.

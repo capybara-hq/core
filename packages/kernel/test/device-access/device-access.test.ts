@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   DeviceAccessError,
+  type DeviceAccessScope,
   deviceServiceFilesDigest,
   type ToolCallContext,
   ToolError,
@@ -15,7 +16,7 @@ import { sql } from "kysely";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { type AutomationInsert, AutomationStore } from "../../src/automations/store.js";
 import type { ConversationEvent } from "../../src/conversations/events.js";
-import type { LoopbackListingSupport } from "../../src/ctx/create-ctx.js";
+import { type LoopbackListingSupport, setRouteDeviceAccess } from "../../src/ctx/create-ctx.js";
 import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import {
@@ -24,6 +25,10 @@ import {
   type DeviceAccessCaller,
   DeviceAccessService,
 } from "../../src/device-access/device-access.service.js";
+import { createIsolatedBroker } from "../../src/extensions/isolated/broker.js";
+import { DEVICE_ACCESS_ROUTE_BUDGET_MS } from "../../src/extensions/isolated/codecs/device-access.js";
+import { CodecSinkBudget } from "../../src/extensions/isolated/codecs/index.js";
+import type { Invocation } from "../../src/extensions/isolated/lanes.js";
 import { createListingHost } from "../../src/extensions/isolated/listing-host.js";
 import {
   LISTING_CALL_FIELDS,
@@ -32,7 +37,11 @@ import {
   type ListingOutcome,
   LoopbackListing,
 } from "../../src/extensions/isolated/loopback-listing.js";
+import { IsolationObserver } from "../../src/extensions/isolated/metrics.js";
+import { routeScopeOf } from "../../src/extensions/isolated/revision.js";
+import { RpcByteChunk } from "../../src/extensions/isolated/rpc.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
+import { createLogger } from "../../src/log.js";
 import { DeviceServices } from "../../src/sandbox/device-services.js";
 import { PermissionFacts } from "../../src/sandbox/permission-facts.js";
 import { DeviceProviders } from "../../src/sandbox/providers.js";
@@ -42,7 +51,7 @@ import { SandboxProviderUnreachableError } from "../../src/sandbox/unreachable.j
 import type { SandboxUseContext } from "../../src/sandbox/use-context.js";
 import { SANDBOX_UNREACHABLE_TEXT } from "../../src/tools/builtins/sandbox/common.js";
 import { attachCallScope, callScopeOf } from "../../src/tools/call-scope.js";
-import { currentViewer, viewerBinding } from "../../src/ui/viewer-binding.js";
+import { currentRouteDeadline, currentViewer, viewerBinding } from "../../src/ui/viewer-binding.js";
 import {
   echoServiceSpec,
   fakeListingSupport,
@@ -1294,6 +1303,159 @@ describe("ctx.deviceAccess in a watcher's scope and ifRunning (browser long wait
   });
 });
 
+/**
+ * A viewer's panel request (5.1e PR 3b'): `request` with the viewer's own scope instead of a tool
+ * call, only inside a unary route of that verified viewer, against the real backend, in process
+ * (the ctx's caller from the request) and brokered for an isolated child (#2275 F1).
+ */
+describe("ctx.deviceAccess.request with a viewer scope in a route (5.1e PR 3b')", () => {
+  const scopeOf = () => ({ orgId, accountId: s.accountId, conversationId: s.conversationId });
+  const ping = { service: "echo", body: new TextEncoder().encode("ping"), timeoutMs: 10_000 };
+  /** The caller the in-process ctx builds for a call made in the current request. */
+  const inRoute = (): DeviceAccessCaller => {
+    const routeDeadline = currentRouteDeadline();
+    return {
+      ...CALLER,
+      viewer: currentViewer() ?? null,
+      ...(routeDeadline !== undefined && { routeDeadline }),
+    };
+  };
+  const ask = (caller: DeviceAccessCaller, at: DeviceAccessScope) =>
+    withOrgScope(at.orgId, () => access.request(caller, at, ping));
+  const unary = () => ({ deadline: performance.now() + DEVICE_ACCESS_ROUTE_BUDGET_MS });
+  const running = async () => {
+    allowReview();
+    await ensureServiceInOrg(CALLER, callOf(), echoServiceSpec());
+  };
+
+  it("answers in process, inside the viewer's unary route", async () => {
+    await running();
+    const pair = await viewerSession(k.app, redis, scopeOf());
+    const answer = await pair.run(() => ask(inRoute(), scopeOf()), unary());
+    expect(new TextDecoder().decode(answer)).toBe("ping");
+  });
+
+  it("answers through the isolated broker on the host's scope, with the real backend", async () => {
+    await running();
+    const pair = await viewerSession(k.app, redis, scopeOf());
+    const brokerCtx = { log: createLogger("info", { write: () => {} }) } as never;
+    // the revision's route ctx, as `deviceAccessFor(route)` builds it: the route's viewer and
+    // deadline in the caller
+    setRouteDeviceAccess(brokerCtx, (route) => {
+      const caller = { ...CALLER, viewer: route.viewer, routeDeadline: route.deadline };
+      return {
+        request: (at: DeviceAccessScope | ToolCallContext, req: typeof ping) =>
+          access.request(caller, at, req),
+        streamTicket: (at: DeviceAccessScope & { service: string }) =>
+          access.streamTicket(caller, at),
+      } as never;
+    });
+    const broker = createIsolatedBroker({
+      ctx: brokerCtx,
+      modelUploadBudget: new CodecSinkBudget(1024 * 1024),
+      observer: new IsolationObserver("fake-device-access", "test", () => "other"),
+      plugin: "fake-device-access",
+      current: () => true,
+      network: async () => false,
+      effects: () => ({}) as never,
+      keys: () => {
+        throw new Error("No keyring in this fixture");
+      },
+    });
+    const scope = scopeOf();
+    await pair.run(async () => {
+      const invocation = {
+        mode: "org",
+        orgId,
+        role: "api",
+        cleanup: new Set(),
+        signal: new AbortController().signal,
+        route: routeScopeOf(
+          {
+            access: "embed",
+            scope: "org",
+            ...scope,
+            role: "member",
+            contribution: "viewer",
+            exp: Math.floor(Date.now() / 1000) + 300,
+            config: {},
+          } as never,
+          "unary",
+        ),
+      } as unknown as Invocation;
+      const dispatch = (method: string, frame: Record<string, unknown>, bytes?: Uint8Array) =>
+        withOrgScope(orgId, () =>
+          broker(
+            `broker.deviceAccess.route.${method}`,
+            bytes === undefined ? [{ scope, ...frame }] : [{ scope, ...frame }, bytes],
+            invocation,
+            new AbortController().signal,
+          ),
+        );
+      const reply = await dispatch("request", { service: "echo", timeoutMs: 10_000 }, ping.body);
+      expect(reply).toBeInstanceOf(RpcByteChunk);
+      expect(new TextDecoder().decode((reply as RpcByteChunk).bytes)).toBe("ping");
+      // a scope method crosses the same way
+      expect(await dispatch("streamTicket", { service: "echo" })).toMatchObject({
+        ok: true,
+        value: { url: expect.stringContaining("ticket=") },
+      });
+    }, unary());
+  });
+
+  it("refuses outside a route, without a viewer, with any differing field, or a lapsed binding", async () => {
+    await running();
+    const scope = scopeOf();
+    const pair = await viewerSession(k.app, redis, scope);
+    // a scope from a job, a tool handler or a stream route: no route deadline
+    expect((await refusal(ask(CALLER, scope))).code).toBe("not_owner");
+    expect((await refusal(pair.run(() => ask(inRoute(), scope)))).code).toBe("not_owner");
+    // a unary route without a verified viewer
+    const { viewer: _none, ...noViewer } = await pair.run(async () => inRoute(), unary());
+    expect(
+      (await refusal(ask({ ...noViewer, routeDeadline: performance.now() + 10_000 }, scope))).code,
+    ).toBe("not_owner");
+    // each scope field must be the viewer's own
+    for (const changed of [
+      { orgId: randomUUID() },
+      { accountId: other.accountId },
+      { conversationId: randomUUID() },
+    ])
+      expect(
+        (await refusal(pair.run(() => ask(inRoute(), { ...scope, ...changed }), unary()))).code,
+      ).toBe("not_owner");
+    // the viewer's binding has lapsed
+    const key = `capk:viewer-binding:${pair.binding}`;
+    const record = JSON.parse((await redis.get(key)) as string);
+    await redis.set(key, JSON.stringify({ ...record, exp: 1 }), "EX", 60);
+    expect((await refusal(pair.run(() => ask(inRoute(), scope), unary()))).code).toBe("not_owner");
+    // a spent route budget sends nothing
+    await redis.set(key, JSON.stringify(record), "EX", 60);
+    expect(
+      (await refusal(pair.run(() => ask(inRoute(), scope), { deadline: performance.now() - 1 })))
+        .code,
+    ).toBe("not_running");
+  });
+
+  it("binds no device to an unbound conversation (#2275 F2)", async () => {
+    await db
+      .updateTable("conversations")
+      .set({ device_id: null })
+      .where("id", "=", s.conversationId)
+      .execute();
+    const pair = await viewerSession(k.app, redis, scopeOf());
+    expect((await refusal(pair.run(() => ask(inRoute(), scopeOf()), unary()))).code).toBe(
+      "not_running",
+    );
+    const conv = await db
+      .selectFrom("conversations")
+      .select("device_id")
+      .where("id", "=", s.conversationId)
+      .executeTakeFirstOrThrow();
+    expect(conv.device_id).toBeNull();
+  });
+});
+
 describe("ctx.deviceAccess.answerHandoff across a conversation tree", () => {
   const HANDOFF_PROMPT = `tool:${HANDOFF_TOOL}:{}`;
 
@@ -1836,7 +1998,7 @@ describe("ctx.deviceAccess loopback port grants", () => {
     await expect(read()).rejects.toMatchObject({ code: "refused" });
   });
 
-  it("clamps the refresh to 8 s under a route deadline (5.1e PR 3b)", async () => {
+  it("clamps the refresh to 8 s under a route deadline, leaving the answer a second (5.1e PR 3b)", async () => {
     const timeouts = vi.spyOn(AbortSignal, "timeout");
     try {
       await grantLoopbackPortInOrg(LOOPBACK, { ...scopeOf(), port: 3999 });
@@ -1849,13 +2011,14 @@ describe("ctx.deviceAccess loopback port grants", () => {
       // the refresh's own bound (another 30 s timeout on this path is not the refresh's)
       expect(timeouts.mock.calls.map(([ms]) => ms)).toContain(8_000);
       timeouts.mockClear();
-      // a route with less left than that gets only what is left
+      // a route with less left than that gets what is left less the answer's second (#2275 F6)
       await revokeLoopbackPortInOrg(
-        { ...LOOPBACK, routeDeadline: performance.now() + 2_000 },
+        { ...LOOPBACK, routeDeadline: performance.now() + 3_000 },
         { ...scopeOf(), port: 4000 },
       );
       const ms = timeouts.mock.calls.map(([v]) => v);
       expect(ms.some((v) => v > 0 && v <= 2_000)).toBe(true);
+      expect(ms.some((v) => v > 2_000 && v <= 3_000)).toBe(false);
     } finally {
       timeouts.mockRestore();
     }

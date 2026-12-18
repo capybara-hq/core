@@ -62,6 +62,7 @@ import {
   type CallScope,
   callScopeOf,
   liveCallIdentity,
+  newCallScope,
   serviceHostKey,
   strongerLayer,
   whileDeviceStarting,
@@ -180,6 +181,11 @@ function refusal(e: unknown, log: Pick<Logger, "warn">): unknown {
 const REFRESH_TIMEOUT_MS = 30_000;
 /** The refresh bound under a route deadline (routes design, "Panel refresh within the route budget"). */
 const ROUTE_REFRESH_TIMEOUT_MS = 8_000;
+/**
+ * What a clamped refresh leaves of the route budget for the answer (#2275 F6): the refresh times
+ * out first, so a committed grant or revoke answers before the route's hard deadline.
+ */
+const ROUTE_ANSWER_MARGIN_MS = 1_000;
 
 /**
  * The launch as it runs: `env K=V … node <codeDir ?? stateDir>/<entry> <args…>` (no `env` without
@@ -625,42 +631,34 @@ export class DeviceAccessService {
   /**
    * One request to the service's socket in the call's device. `ifRunning` (forced in a watcher's
    * call scope): only a running instance with the service running answers, else
-   * `DeviceAccessError("not_running")`; nothing is resumed or started.
+   * `DeviceAccessError("not_running")`; nothing is resumed, started or bound.
+   *
+   * `at` is a tool call, or a viewer scope ({@link viewerRequest}): a plain
+   * `{orgId, accountId, conversationId}` without the call's own fields.
    */
   async request(
     caller: DeviceAccessCaller,
-    call: ToolCallContext,
+    at: ToolCallContext | DeviceAccessScope,
     req: { service: string; body: Uint8Array; timeoutMs: number; ifRunning?: boolean },
   ): Promise<Uint8Array> {
+    assertDeclared(caller, req.service);
+    if (!isToolCall(at)) return this.viewerRequest(caller, at, req);
+    const call = at;
     const service = req.service;
-    assertDeclared(caller, service);
     assertCallOwner(call);
     const scope = callScopeOf(call) ?? attachCallScope(call);
     const browser = caller.extension === "browser" && service === "browser";
     const identity = browser ? liveCallIdentity(call) : undefined;
-    const origin = {
-      orgId: call.orgId,
-      accountId: call.accountId,
-      conversationId: call.conversationId,
-    };
-    // Panel refreshes have no tool invocation. Require the exact authenticated
-    // viewer origin, never the synthetic call object's claim of ownership.
-    const panel =
-      browser && !identity
-        ? await viewerBinding(this.redis, origin, caller.extension, caller.viewer)
-        : null;
-    if (
-      browser &&
-      !identity &&
-      (!panel || !(await this.liveViewer(panel.sessionId, origin.accountId)))
-    )
+    // Browser's daemon acts on the live tool call only; a panel request is a viewer scope (5.1e
+    // PR 3b'), never a call object's claim of ownership.
+    if (browser && !identity)
       throw new DeviceAccessError("not_owner", DEVICE_ACCESS_NOT_OWNER_TEXT);
-    const ifRunning =
-      req.ifRunning === true || scope.watch === true || identity?.watch === true || !!panel;
-    const root = browser
-      ? (identity?.rootConversationId ?? (await this.rootOf(origin.conversationId)))
-      : (scope.facts?.rootConversationId ?? (await this.rootOf(call.conversationId)));
-    const use = await this.callUse(call, root, scope);
+    const ifRunning = req.ifRunning === true || scope.watch === true || identity?.watch === true;
+    const root =
+      identity?.rootConversationId ??
+      scope.facts?.rootConversationId ??
+      (await this.rootOf(call.conversationId));
+    const use = await this.callUse(call, root, scope, ifRunning);
     // from here the service may act: a timeout of this call never says nothing was sent
     scope.reached = true;
     try {
@@ -672,6 +670,78 @@ export class DeviceAccessService {
         call.signal,
         {
           ifRunning,
+          ...(identity && {
+            browser: {
+              orgId: use.orgId,
+              deviceId: use.deviceId,
+              conversationId: use.holderConversationId,
+              accountId: call.accountId,
+              caller,
+              attended: identity.attended === true,
+              activity: true,
+              trusted: () =>
+                use.orgId === call.orgId &&
+                use.holderConversationId === call.conversationId &&
+                liveCallIdentity(call) === identity,
+            },
+          }),
+        },
+      );
+    } catch (e) {
+      throw refusal(e, this.log);
+    }
+  }
+
+  /**
+   * A panel request (routes design, "Viewer request"; 5.1e PR 3b'): only in a unary route whose
+   * verified viewer is exactly `at` (org, account, conversation, field by field), its binding live
+   * and its session the account's; always `ifRunning`; the timeout cut to the route's remaining
+   * device access budget. The same check in process and for a brokered isolated child: both reach
+   * here with `caller.viewer` and `caller.routeDeadline` from the route. Anything else refuses
+   * `not_owner`.
+   */
+  private async viewerRequest(
+    caller: DeviceAccessCaller,
+    at: DeviceAccessScope,
+    req: { service: string; body: Uint8Array; timeoutMs: number },
+  ): Promise<Uint8Array> {
+    const notOwner = () => new DeviceAccessError("not_owner", DEVICE_ACCESS_NOT_OWNER_TEXT);
+    const viewer = caller.viewer;
+    const deadline = caller.routeDeadline;
+    if (
+      viewer == null ||
+      deadline === undefined ||
+      typeof at?.orgId !== "string" ||
+      typeof at.accountId !== "string" ||
+      typeof at.conversationId !== "string" ||
+      viewer.orgId !== at.orgId ||
+      viewer.accountId !== at.accountId ||
+      viewer.conversationId !== at.conversationId
+    )
+      throw notOwner();
+    const origin: DeviceAccessScope = {
+      orgId: viewer.orgId,
+      accountId: viewer.accountId,
+      conversationId: viewer.conversationId,
+    };
+    const panel = await viewerBinding(this.redis, origin, caller.extension, viewer);
+    if (!panel || !(await this.liveViewer(panel.sessionId, origin.accountId))) throw notOwner();
+    const remaining = Math.floor(deadline - performance.now());
+    if (remaining <= 0) throw new DeviceAccessError("not_running", ROUTE_BUDGET_SPENT_TEXT);
+    const timeoutMs = Math.min(req.timeoutMs, remaining);
+    const scope = newCallScope();
+    const root = await this.rootOf(origin.conversationId);
+    const use = await this.callUse(origin, root, scope, true);
+    const browser = caller.extension === "browser" && req.service === "browser";
+    try {
+      return await this.services.request(
+        use,
+        deviceServiceId(caller.extension, req.service),
+        req.body,
+        timeoutMs,
+        AbortSignal.timeout(timeoutMs),
+        {
+          ifRunning: true,
           ...(browser && {
             browser: {
               orgId: use.orgId,
@@ -679,14 +749,12 @@ export class DeviceAccessService {
               conversationId: use.holderConversationId,
               accountId: origin.accountId,
               caller,
-              attended: identity?.attended === true,
-              activity: !!identity,
+              attended: false,
+              activity: false,
               trusted: () =>
                 use.orgId === origin.orgId &&
                 use.holderConversationId === origin.conversationId &&
-                (identity
-                  ? liveCallIdentity(call) === identity
-                  : !!panel && panel.proofExp * 1000 > Date.now()),
+                panel.proofExp * 1000 > Date.now(),
             },
           }),
         },
@@ -1127,13 +1195,17 @@ export class DeviceAccessService {
     serviceId: string,
     routeDeadline?: number,
   ): Promise<void> {
-    // under a route deadline the refresh never outlasts its share of the route budget
+    // under a route deadline the refresh never outlasts its share of the route budget, and ends
+    // early enough for the committed change to answer
     const ms =
       routeDeadline === undefined
         ? REFRESH_TIMEOUT_MS
         : Math.max(
             1,
-            Math.min(ROUTE_REFRESH_TIMEOUT_MS, Math.floor(routeDeadline - performance.now())),
+            Math.min(
+              ROUTE_REFRESH_TIMEOUT_MS,
+              Math.floor(routeDeadline - performance.now()) - ROUTE_ANSWER_MARGIN_MS,
+            ),
           );
     try {
       await this.services.refreshLoopback(d.orgId, d.deviceId, serviceId, AbortSignal.timeout(ms));
@@ -1402,9 +1474,10 @@ export class DeviceAccessService {
 
   /** The use of the call's device (bound now when the conversation has none yet, as tools do). */
   private async callUse(
-    call: ToolCallContext,
+    call: DeviceAccessScope,
     rootConversationId: string,
     scope: CallScope,
+    ifRunning = false,
   ): Promise<SandboxUseContext> {
     const conv = await this.db
       .selectFrom("conversations")
@@ -1420,7 +1493,9 @@ export class DeviceAccessService {
       throw new DeviceAccessError("not_owner", DEVICE_ACCESS_NOT_OWNER_TEXT);
     // a watcher binds nothing: an unbound conversation has nothing running (browser long waits
     // spec §5.3)
-    if (scope.watch === true && conv.device_id === null)
+    // nor does an ifRunning request (a panel's above all): a click never picks the tree's device
+    // (#2275 F2)
+    if ((scope.watch === true || ifRunning) && conv.device_id === null)
       throw new DeviceAccessError(
         "not_running",
         "The conversation has no device; nothing was bound, resumed or started.",
@@ -1557,6 +1632,21 @@ function assertSiteAccessCaller(caller: DeviceAccessCaller, service: string): vo
   }
   assertDeclared(caller, service);
 }
+
+/**
+ * A tool call context, not a viewer scope: the call's own fields are there (a scope names only
+ * the org, account and conversation).
+ */
+function isToolCall(at: ToolCallContext | DeviceAccessScope): at is ToolCallContext {
+  return (
+    at !== null &&
+    typeof at === "object" &&
+    ("callId" in at || "signal" in at || "ownerAccountId" in at || "agentId" in at)
+  );
+}
+
+const ROUTE_BUDGET_SPENT_TEXT =
+  "The route's device access time is spent; nothing was sent. Load the panel again.";
 
 function assertCallOwner(call: ToolCallContext): void {
   if (call.ownerAccountId === undefined || call.accountId !== call.ownerAccountId)

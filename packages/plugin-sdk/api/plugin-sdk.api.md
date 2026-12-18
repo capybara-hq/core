@@ -1628,7 +1628,7 @@ export interface DeviceAccessCtx {
         url?: string;
         service?: string;
     }): void;
-    request(call: ToolCallContext, req: {
+    request(at: ToolCallContext | DeviceAccessScope, req: {
         service: string;
         body: Uint8Array;
         timeoutMs: number;

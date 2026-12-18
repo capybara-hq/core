@@ -2,9 +2,10 @@ import { randomUUID } from "node:crypto";
 import {
   DEVICE_SERVICE_MAX_MESSAGE,
   DeviceAccessError,
+  type DeviceAccessScope,
   type ToolCallContext,
 } from "@capybara-hq/plugin-sdk";
-import type { KernelExtensionContext } from "../../ctx/create-ctx.js";
+import { type KernelExtensionContext, routeDeviceAccessOf } from "../../ctx/create-ctx.js";
 import { ApiError } from "../../errors.js";
 import { linkSignals } from "../../linked-signal.js";
 import { liveCallIdentity } from "../../tools/call-scope.js";
@@ -292,7 +293,9 @@ function routeUse(scope: Invocation, org: string, sent: DeviceRouteScope): Route
     caller.conversationId === "" ||
     typeof caller.contribution !== "string" ||
     typeof caller.role !== "string" ||
-    typeof caller.exp !== "number"
+    typeof caller.exp !== "number" ||
+    // the embed token's expiry at the point of use, not only at the guard (#2275 F4)
+    !(caller.exp * 1000 > Date.now())
   )
     return refuse();
   const own = {
@@ -631,7 +634,7 @@ export function deviceAccessDispatch(
 
 /**
  * The viewer methods of a unary route invocation (5.1e PR 3b): each runs the revision's
- * `ctx.deviceAccess` for this route (`routeDeviceAccess`) with the route's viewer snapshot and
+ * `ctx.deviceAccess` for this route (`routeDeviceAccessOf`) with the route's viewer snapshot and
  * deadline, on the host's scope from the guard caller.
  */
 function routeMethods(
@@ -639,7 +642,7 @@ function routeMethods(
   budget: CodecSinkBudget | undefined,
 ): Record<string, Dispatch> {
   const apiFor = (use: RouteUse) => {
-    const access = ctx.routeDeviceAccess?.({
+    const access = routeDeviceAccessOf(ctx)?.({
       viewer: use.route.viewer,
       deadline: use.route.deadline,
     });
@@ -782,8 +785,8 @@ function routeMethods(
       ),
     ),
     // A panel request (routes design, "Viewer request"): only with the route's verified viewer,
-    // forced ifRunning, the body at most one chunk beside the frame. The backend runs its panel
-    // path on the host's own call object for this route, checked against caller.viewer.
+    // forced ifRunning, the body at most one chunk beside the frame. The backend runs it on the
+    // host's own scope for this route, checked against caller.viewer and its deadline.
     one(
       "request",
       async (frame, use, scope, signal, args) => {
@@ -798,17 +801,14 @@ function routeMethods(
           return refuse();
         const body = inline instanceof Uint8Array ? Uint8Array.from(inline) : new Uint8Array(0);
         if (!roomBesides(scope, undefined)) return refuse();
-        const call = Object.freeze({
-          ...use.own,
-          ownerAccountId: use.own.accountId,
-          callId: `route:${randomUUID()}`,
-          signal,
-        }) as unknown as ToolCallContext;
+        // the viewer scope form (5.1e PR 3b'): the backend checks it against caller.viewer, as
+        // it does in process
+        const at: DeviceAccessScope = Object.freeze({ ...use.own });
         const reply = await answer(
           scope,
           signal,
           () =>
-            apiFor(use).request(call, {
+            apiFor(use).request(at, {
               service: frame.service,
               body,
               timeoutMs: Math.min(frame.timeoutMs, remainingMs(scope)),

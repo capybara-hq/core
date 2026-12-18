@@ -81,7 +81,7 @@ import type { LocalGateway } from "../../sandbox/provider-transports/local.js";
 import { toolCallDeadlines } from "../../tools/call-deadline.js";
 import { callScopeOf } from "../../tools/call-scope.js";
 import { canonicalJson } from "../../tools/canonical-json.js";
-import { currentViewer } from "../../ui/viewer-binding.js";
+import { currentRouteDeadline, currentViewer } from "../../ui/viewer-binding.js";
 import { untilAborted } from "../../until-aborted.js";
 import { admitsModelFixture, modelFixtureFor } from "../isolation-test-seam.js";
 import { closeByKernel, ROUTE_SOCKET_CLOSE } from "../routes/socket.js";
@@ -538,7 +538,7 @@ async function settleGateway(pending: Promise<void>) {
 /**
  * The host-only device access scope of a route invocation (5.1e PR 3b): for a unary route the
  * guard's own caller object, the viewer read now (the handler still runs in the request's
- * context) and the route budget from now; a stream or socket route gets none.
+ * context) and the route budget from the request's receipt; a stream or socket route gets none.
  */
 export function routeScopeOf(
   caller: RouteCaller,
@@ -548,7 +548,8 @@ export function routeScopeOf(
   return Object.freeze({
     caller,
     viewer: currentViewer() ?? null,
-    deadline: performance.now() + DEVICE_ACCESS_ROUTE_BUDGET_MS,
+    // from the request's receipt (the dispatcher's), not from after its body was read (#2275 F3)
+    deadline: currentRouteDeadline() ?? performance.now() + DEVICE_ACCESS_ROUTE_BUDGET_MS,
   });
 }
 

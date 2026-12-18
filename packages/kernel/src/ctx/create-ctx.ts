@@ -160,7 +160,7 @@ import {
   type UiQueryHandler,
   type UiRender,
 } from "../ui/registry.js";
-import { currentViewer, type ViewerSnapshot } from "../ui/viewer-binding.js";
+import { currentRouteDeadline, currentViewer, type ViewerSnapshot } from "../ui/viewer-binding.js";
 import { type BusSubscriber, createBus } from "./bus.js";
 import { checkDeviceProvider, LEGACY_DEVICE_PROVIDER_ERROR } from "./device-provider-check.js";
 import {
@@ -309,6 +309,28 @@ export interface KernelDeps {
 export interface DeviceAccessRoute {
   readonly viewer: ViewerSnapshot | null;
   readonly deadline: number;
+}
+
+/**
+ * The revision's `ctx.deviceAccess` for one brokered route invocation (5.1e PR 3b), host-only
+ * (#2275 F5): kept off the ctx object an extension receives, so an in-process extension cannot
+ * pass a viewer of its own. Present with `permissions.deviceAccess`.
+ */
+const routeDeviceAccess = new WeakMap<object, (route: DeviceAccessRoute) => DeviceAccessCtx>();
+
+/** Registers a ctx's route device access (the ctx builder; a broker unit test's fake ctx). */
+export function setRouteDeviceAccess(
+  ctx: object,
+  access: (route: DeviceAccessRoute) => DeviceAccessCtx,
+): void {
+  routeDeviceAccess.set(ctx, access);
+}
+
+/** The host's route device access of a ctx built by {@link createExtensionContext}. */
+export function routeDeviceAccessOf(
+  ctx: object,
+): ((route: DeviceAccessRoute) => DeviceAccessCtx) | undefined {
+  return routeDeviceAccess.get(ctx);
 }
 
 /** The PG change history a loopback listing compares (routes design "Change history in PG"). */
@@ -728,12 +750,6 @@ export type KernelExtensionContext = Omit<ExtensionContext, "net"> & {
    * permission. Present with `permissions.deviceAccess.loopbackPorts`.
    */
   loopbackListing?: LoopbackListingSupport;
-  /**
-   * The revision's `ctx.deviceAccess` for one brokered route invocation (5.1e PR 3b), never part of
-   * the SDK ctx: the viewer and deadline come from the host's route scope, not from the current
-   * request. Present with `permissions.deviceAccess`.
-   */
-  routeDeviceAccess?: (route: DeviceAccessRoute) => DeviceAccessCtx;
   scopedSecrets?: ScopedSecrets;
   modelGateway?: ModelGateway;
   pushEgress?: ReturnType<typeof createPushEgress>;
@@ -1579,22 +1595,25 @@ export function createExtensionContext(
           const nameOf = (spec: unknown) => (spec as { name?: unknown } | null)?.name;
           const serviceOf = (req: unknown) => (req as { service?: unknown } | null)?.service;
           // The viewer travels explicitly (routes design, 5.1e PR 3b): a route invocation brokered for
-          // an isolated child passes the snapshot its handler read; in process it is read from the
-          // current request at each call, never kept past it.
+          // an isolated child passes the snapshot its handler read and its deadline; in process
+          // both are read from the current request at each call, never kept past it.
           return (route?: DeviceAccessRoute): DeviceAccessCtx => {
-            const who = (): DeviceAccessCaller => ({
-              ...caller,
-              viewer: route ? route.viewer : (currentViewer() ?? null),
-              ...(route && { routeDeadline: route.deadline }),
-            });
+            const who = (): DeviceAccessCaller => {
+              const routeDeadline = route ? route.deadline : currentRouteDeadline();
+              return {
+                ...caller,
+                viewer: route ? route.viewer : (currentViewer() ?? null),
+                ...(routeDeadline !== undefined && { routeDeadline }),
+              };
+            };
             return {
               ensureService: async (call, spec) => {
                 await service(nameOf(spec));
                 return backend().ensureService(who(), call, spec);
               },
-              request: async (call, req) => {
+              request: async (at, req) => {
                 await service(serviceOf(req));
-                return backend().request(who(), call, req);
+                return backend().request(who(), at, req);
               },
               reportBlockedHosts: async (call, hosts, opts) => {
                 await anyService();
@@ -3028,8 +3047,7 @@ export function createExtensionContext(
   gated("devices", devicesApi, `provides ${DEVICE_PROVIDER_EXTENSION_POINT}`);
   gated("deviceAccess", deviceAccessApi);
   if (loopbackListingSupport) Object.assign(ctx, { loopbackListing: loopbackListingSupport });
-  if (deviceAccessFor)
-    Object.assign(ctx, { routeDeviceAccess: (route: DeviceAccessRoute) => deviceAccessFor(route) });
+  if (deviceAccessFor) setRouteDeviceAccess(ctx, (route) => deviceAccessFor(route));
   gated("triggers", triggersApi);
   gated("inbox", inboxApi);
   gated("agents", agentsApi);
