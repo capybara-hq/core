@@ -244,7 +244,11 @@ describe("插件生命周期", () => {
     const legacy = await startTestPostgres();
     try {
       await migrate(legacy.url, { schema: KERNEL_SCHEMA, dir: KERNEL_MIGRATIONS_DIR });
-      await stopDuringMigration("capybara", cfg({ db: { url: legacy.url, poolMax: 3 } }));
+      await stopDuringMigration(
+        "capybara",
+        // no worker: an unprepared database has no provisioner login
+        cfg({ db: { url: legacy.url, poolMax: 3 }, roles: ["api"] }),
+      );
     } finally {
       await legacy.stop();
     }
@@ -350,7 +354,10 @@ describe("超时", () => {
     const port = (server.address() as { port: number }).port;
     try {
       const k = await buildKernelWithConfig(
-        cfg({ db: { url: `postgres://u:p@127.0.0.1:${port}/db`, connectTimeoutMs: 500 } }),
+        cfg({
+          db: { url: `postgres://u:p@127.0.0.1:${port}/db`, connectTimeoutMs: 500 },
+          roles: ["api"],
+        }),
       );
       kernels.push(k);
       const t0 = Date.now();

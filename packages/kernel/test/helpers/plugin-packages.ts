@@ -193,10 +193,8 @@ export async function pluginTgz(opts: {
   const entries: { name: string; data: string | Buffer }[] = [];
   let extension: Record<string, unknown> | undefined;
   if (ext !== undefined) {
-    if (process.env.CAPYBARA_TEST_RLS === "enforce") {
-      const { registerTestExtensionNames } = await import("@capybara-hq/testing");
-      await registerTestExtensionNames([name]);
-    }
+    const { registerTestExtensionNames } = await import("@capybara-hq/testing");
+    await registerTestExtensionNames([name]);
     const real: ExtensionManifest = defineExtension({
       name,
       version,
@@ -629,13 +627,11 @@ export async function packPluginDir(
     const files = (await readdir(out)).filter((f) => f.endsWith(".tgz"));
     if (files.length !== 1) throw new Error(`pack-plugin produced ${files.length} packages`);
     const bytes = new Uint8Array(await readFile(join(out, files[0] as string)));
-    if (process.env.CAPYBARA_TEST_RLS === "enforce") {
-      const manifest = JSON.parse(await readFile(join(copy, PLUGIN_MANIFEST_FILE), "utf8")) as {
-        name: string;
-      };
-      const { registerTestExtensionNames } = await import("@capybara-hq/testing");
-      await registerTestExtensionNames([manifest.name]);
-    }
+    const manifest = JSON.parse(await readFile(join(copy, PLUGIN_MANIFEST_FILE), "utf8")) as {
+      name: string;
+    };
+    const { registerTestExtensionNames } = await import("@capybara-hq/testing");
+    await registerTestExtensionNames([manifest.name]);
     return bytes;
   } finally {
     await rm(work, { recursive: true, force: true });
@@ -770,7 +766,7 @@ export async function bootstrapFixture(
       maxBytes: 64 * 1024 * 1024,
       hostSdkVersion: SDK_VERSION,
     });
-    if (manifest.extension && process.env.CAPYBARA_TEST_RLS === "enforce") {
+    if (manifest.extension) {
       const { registerTestExtensionNames } = await import("@capybara-hq/testing");
       await registerTestExtensionNames([manifest.name]);
     }

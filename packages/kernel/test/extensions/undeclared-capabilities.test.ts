@@ -9,7 +9,6 @@ import { createBusSubscriber } from "../../src/ctx/bus.js";
 import type { KernelDeps } from "../../src/ctx/create-ctx.js";
 import { createKeyring } from "../../src/ctx/secrets.js";
 import { kernelDb } from "../../src/db/kernel-schema.js";
-import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
 import type { ExtensionHost } from "../../src/extensions/host.js";
 import { ExtensionRegistry } from "../../src/extensions/registry.js";
@@ -20,7 +19,7 @@ import {
   declaredFixtureFacts,
   grantDeclaredRevision,
 } from "../helpers/approve-configured-fixture.js";
-import { testHost } from "../helpers/extensions.js";
+import { prepareHostTestDb, testHost } from "../helpers/extensions.js";
 
 /**
  * #1519: `kv`, `lock`, `bus` and `queue` are never granted implicitly. A trusted (in-process)
@@ -42,10 +41,7 @@ const noop = (): void => {};
 
 beforeAll(async () => {
   [pg, rd] = await Promise.all([startTestPostgres(), startTestRedis()]);
-  await migrate(pg.url, {
-    schema: "capybara",
-    dir: fileURLToPath(new URL("../../src/migrations", import.meta.url)),
-  });
+  await prepareHostTestDb(pg.url, [PLUGIN]);
   redis = new Redis(rd.url);
   sub = createBusSubscriber(() => new Redis(rd.url));
   deps = {

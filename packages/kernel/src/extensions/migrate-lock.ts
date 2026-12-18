@@ -34,15 +34,16 @@ export interface MigrateLockDeps {
   dbUrl: string;
   /**
    * The schema migrations authenticate independently of the install record lock. A function is
-   * called only when a migration runs (split mode unseals the extension's password then).
+   * called only when a migration runs (the extension's password is unsealed then). Without one
+   * (lock tests only) the migration runs on `dbUrl`.
    */
   extensionDb?: ExtensionDbSource;
   /**
-   * Split mode: the extension's current and pending credentials, re-read when PostgreSQL refuses
+   * The extension's current and pending credentials, re-read when PostgreSQL refuses
    * the password (`28P01`), so the migration retries once with the one that authenticates.
    */
   extensionCandidates?: () => Promise<ExtensionDbConnection[]>;
-  /** Split mode: the per-replica bound of that `28P01` path and its owed reconcile. */
+  /** The per-replica bound of that `28P01` path and its owed reconcile. */
   extensionRecovery?: ExtensionCredentialRecovery;
   connectTimeoutMs?: number | undefined;
   /** 发布 `plugins.migrated`（kernel bus）。 */
@@ -122,8 +123,7 @@ export async function ensureMigrated(
           {
             connectTimeoutMs: d.connectTimeoutMs,
             signal: signals.length > 0 ? AbortSignal.any(signals) : undefined,
-            extensionLogin: connection?.separate ? connection.login : undefined,
-            extensionDedicated: connection?.dedicated,
+            extensionLogin: connection?.login,
             expandOnly: staged !== undefined,
             ...(d.timeoutMs !== undefined && {
               statementTimeoutMs: d.timeoutMs,
@@ -203,7 +203,7 @@ export async function unrunMigrations(
 ): Promise<string[]> {
   if (files.length === 0) return [];
   const identity = await connectionOf(source);
-  if (!identity?.separate) return readUnrunMigrations(db, name, files);
+  if (!identity) return readUnrunMigrations(db, name, files);
   const pool = extensionDbPool(identity, name, {
     rls: "off",
     connectTimeoutMs,

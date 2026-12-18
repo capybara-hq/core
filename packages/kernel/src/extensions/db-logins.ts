@@ -67,12 +67,11 @@ export async function purgeBlockers(
 }
 
 /**
- * The desired state of each extension's login in split mode (`extension_db_logins`, provisioning
+ * The desired state of each extension's login (`extension_db_logins`, provisioning
  * spec "Desired state and reconcile"). Every writer changes `desired` (or retries) in the caller's
  * transaction, bumps `generation` and owes the reconcile `extension-db-reconcile-<name>-<generation>`
  * through the outbox in that same transaction, so a job never exists without the row (intent
  * first). The reconcile itself runs only under `WorkerModule` ({@link ExtensionDbLoginReconciler}).
- * In single mode every writer is a no-op: no rows, no jobs.
  */
 @Injectable()
 export class ExtensionDbLogins {
@@ -88,11 +87,6 @@ export class ExtensionDbLogins {
 
   private get db(): KernelSchemaDb {
     return this.kdb.db;
-  }
-
-  /** Split database mode: the only mode with login rows. */
-  get split(): boolean {
-    return this.config.get().db.mode === "split";
   }
 
   private login(name: string): string {
@@ -113,7 +107,7 @@ export class ExtensionDbLogins {
    */
   @Transactional({ propagation: "mandatory" })
   async desire(name: string, desired: ExtensionDbLoginDesire): Promise<void> {
-    if (!this.split || !EXTENSION_NAME_RE.test(name)) return;
+    if (!EXTENSION_NAME_RE.test(name)) return;
     const row = await this.lockRow(name);
     let generation: number;
     if (!row) {
@@ -155,7 +149,6 @@ export class ExtensionDbLogins {
    */
   @Transactional({ propagation: "mandatory" })
   async desireOnGrant(name: string, opts: { declared?: boolean } = {}): Promise<void> {
-    if (!this.split) return;
     const install = await this.db
       .selectFrom("extension_installs")
       .select("desired_state")
@@ -182,7 +175,6 @@ export class ExtensionDbLogins {
     auditDetail?: Record<string, unknown>,
   ): Promise<{ generation: number }> {
     if (actor !== null) await this.adminLock.lockAndAuthorize(actor);
-    this.assertSplit();
     const row = await this.lockRow(name);
     if (!row) {
       throw new ApiError(
@@ -222,7 +214,6 @@ export class ExtensionDbLogins {
     actorTokenId?: string,
   ): Promise<{ generation: number }> {
     await this.adminLock.lockAndAuthorize(actor);
-    this.assertSplit();
     if (!EXTENSION_NAME_RE.test(name)) {
       throw new ApiError("extension.db_login_not_found", `Invalid extension name: ${name}`);
     }
@@ -293,7 +284,6 @@ export class ExtensionDbLogins {
    */
   @Transactional()
   async rotate(name: string): Promise<{ revision: number; generation: number }> {
-    this.assertSplit();
     const row = await this.db
       .selectFrom("extension_db_logins")
       .select(["desired", "password_revision", "password_sealed", "pending_revision"])
@@ -329,7 +319,6 @@ export class ExtensionDbLogins {
    */
   @Transactional()
   async oweHandoffRepair(name: string): Promise<boolean> {
-    if (!this.split) return false;
     const row = await this.db
       .updateTable("extension_db_logins")
       .set({
@@ -357,7 +346,6 @@ export class ExtensionDbLogins {
    */
   @Transactional({ propagation: "requires_new" })
   async oweVerifierReassert(name: string): Promise<boolean> {
-    if (!this.split) return false;
     const row = await this.db
       .updateTable("extension_db_logins")
       .set({
@@ -378,15 +366,6 @@ export class ExtensionDbLogins {
     });
     await oweExtensionDbReconcile(this.outbox, name, row.generation);
     return true;
-  }
-
-  private assertSplit(): void {
-    if (!this.split) {
-      throw new ApiError(
-        "extension.db_login_unavailable",
-        "Extension database logins exist only in split database mode (db.mode: split)",
-      );
-    }
   }
 
   /** A new password sealed as pending `revision` (the columns of a bump). */

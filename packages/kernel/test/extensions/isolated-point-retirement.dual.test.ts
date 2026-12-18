@@ -3,11 +3,15 @@ import { EventEmitter } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { startTestPostgres, startTestRedis } from "@capybara-hq/testing";
+import {
+  prepareRlsTestDb,
+  registerTestExtensionNames,
+  startTestPostgres,
+  startTestRedis,
+} from "@capybara-hq/testing";
 import { sql } from "kysely";
 import { expect, it, vi } from "vitest";
 import { closeKernelApp, startKernelApp } from "../../src/app.js";
-import { ConfiguredExtensionDbIdentity } from "../../src/db/extension-db.js";
 import { kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { openExtensionCli } from "../../src/extensions/cli.js";
@@ -20,7 +24,6 @@ import {
   fullAccessKey,
 } from "../../src/extensions/revision-grants.js";
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
-import { prepareKernelDatabase } from "../../src/kernel.js";
 import { createLogger } from "../../src/log.js";
 import { pluginTgz } from "../helpers/plugin-packages.js";
 import { runConfig } from "../helpers/runs.js";
@@ -70,14 +73,6 @@ it.each([
   /** One entry per isolated setup that ran, with the replica it ran on. */
   const served: number[] = [];
   let starting = 0;
-  const resolve = ConfiguredExtensionDbIdentity.prototype.resolve;
-  vi.spyOn(ConfiguredExtensionDbIdentity.prototype, "resolve").mockImplementation(async function (
-    this: ConfiguredExtensionDbIdentity,
-    plugin,
-  ) {
-    const resolved = await resolve.call(this, plugin);
-    return plugin === name ? { ...resolved, dedicated: true } : resolved;
-  });
   // only the sandbox adapter is substituted: the isolated generation provides its point
   vi.mocked(isolatedRevision).mockImplementation(async ({ manifest }) => ({
     ...manifest,
@@ -93,7 +88,9 @@ it.each([
       served.push(starting);
     },
   }));
-  await prepareKernelDatabase(config.db);
+  // split database roles: the extension's own login, provisioned like the worker does
+  await registerTestExtensionNames([name]);
+  config.db = await prepareRlsTestDb(config.db);
   const cli = await openExtensionCli(config, log);
   try {
     const bytes = await pluginTgz({

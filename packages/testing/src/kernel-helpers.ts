@@ -14,6 +14,7 @@ import {
   type ConversationEvent,
   closeKernelApp,
   createLogger,
+  declaredExtensionNames,
   ExtensionRevisionGrants,
   KERNEL_FIXTURE_TRUST,
   type KernelConfig,
@@ -35,7 +36,12 @@ import {
 import { SDK_VERSION } from "@capybara-hq/plugin-sdk";
 import { type Kysely, sql } from "kysely";
 import { type ChannelFixture, channelFixtureOptions } from "./channel-fixture.js";
-import { TEST_MASTER_KEY, testDbModeConfig } from "./rls-test-db.js";
+import {
+  prepareRlsTestDb,
+  registerTestExtensionNames,
+  TEST_MASTER_KEY,
+  testDbRolesConfig,
+} from "./rls-test-db.js";
 import { type SourceFixtureGrant, sourceFixtureOptions } from "./source-fixture-grant.js";
 
 /**
@@ -101,8 +107,8 @@ export function testKernelConfigInput(
 ): Record<string, unknown> {
   const { runtime, marketplaces, http, ...rest } = overrides;
   return {
-    // a database prepared for split roles needs the matching db.mode
-    db: { url: urls.pg, poolMax: 5, ...testDbModeConfig(urls.pg) },
+    // a prepared database's provisioner, for the worker's login reconcile
+    db: { url: urls.pg, poolMax: 5, ...testDbRolesConfig(urls.pg) },
     redis: { url: urls.redis },
     masterKey: TEST_MASTER_KEY,
     // loopback only: a test kernel is reached from this machine; `http.host` widens it for a test
@@ -253,10 +259,12 @@ export interface TestKernel {
  * The kernel gets no process-wide signal handlers: a test stops it with `close()`. Logs are
  * discarded unless `log` is given (JSON lines at `log.level` and above go to `log.write`, e.g. to
  * assert a secret never reaches the log). Extensions named by package resolve from `resolveFrom`
- * (default `process.cwd()`). The test harness runs its repository fixtures in process.
+ * (default `process.cwd()`). The test harness runs its repository fixtures in process. The
+ * database gets the split roles first ({@link prepareRlsTestDb}): the kernel runs as the
+ * restricted runtime login, with each configured extension's login provisioned.
  */
 export async function startTestKernel(
-  config: KernelConfig,
+  input: KernelConfig,
   opts: {
     resolveFrom?: string;
     log?: { level: LogLevel; write: (line: string) => void };
@@ -266,7 +274,18 @@ export async function startTestKernel(
     sourceFixtureGrant?: SourceFixtureGrant;
   } = {},
 ): Promise<TestKernel> {
-  assertOfflineOfficialMarketplace(config, opts.allowOfficialMarketplace);
+  assertOfflineOfficialMarketplace(input, opts.allowOfficialMarketplace);
+  if (input.extensions.length > 0) {
+    await registerTestExtensionNames(
+      await declaredExtensionNames(input.extensions, opts.resolveFrom, {
+        [KERNEL_FIXTURE_TRUST]: true,
+      }),
+    );
+  }
+  const config: KernelConfig = {
+    ...input,
+    db: await prepareRlsTestDb(input.db, undefined, { masterKey: input.masterKey }),
+  };
   const app = await startKernelApp(
     config,
     {

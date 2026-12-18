@@ -361,7 +361,7 @@ describe("confirm and the full-access acknowledgement (1.3d)", () => {
     const { stagingId } = initial;
     const { review } = scoped.json();
     const permission = review.extension.revision;
-    // the confirm's grant asks for the extension's login itself (split mode), not only the
+    // the confirm's grant asks for the extension's login itself, not only the
     // legacy approval beside it
     const logins = k.app.get(ExtensionDbLogins);
     const desireOnGrant = logins.desireOnGrant.bind(logins);
@@ -381,15 +381,13 @@ describe("confirm and the full-access acknowledgement (1.3d)", () => {
       spy.mockRestore();
     }
     expect(callers.some((stack) => stack.includes("src/extensions/revision-review.ts"))).toBe(true);
-    if (k.app.get(ExtensionDbLogins).split) {
-      expect(
-        await db
-          .selectFrom("extension_db_logins")
-          .select("desired")
-          .where("name", "=", "rr-grant")
-          .executeTakeFirst(),
-      ).toEqual({ desired: "active" });
-    }
+    expect(
+      await db
+        .selectFrom("extension_db_logins")
+        .select("desired")
+        .where("name", "=", "rr-grant")
+        .executeTakeFirst(),
+    ).toEqual({ desired: "active" });
     expect(res.statusCode, res.body).toBe(201);
     expect(res.json()).toMatchObject({ grant: { status: "granted", generation: 1 } });
     const [grant] = await grantRows("rr-grant");

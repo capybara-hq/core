@@ -227,7 +227,7 @@ function AdminPlugins({
     capability,
     (e) => e.permissions,
   ).filter((e) => matchesSearch(needle, extensionLabel(e, lang), e.name));
-  // Uninstalled extensions whose data is kept (split database mode); they run nothing, so a
+  // Uninstalled extensions whose data is kept; they run nothing, so a
   // capability filter leaves them out
   const dataKept = extensionsRead?.dataKept ?? [];
   const kept = capability === "all" ? dataKept.filter((e) => matchesSearch(needle, e.name)) : [];

@@ -1,17 +1,25 @@
 # Development: run from source
 
-You need Node 24.15 or later in the Node 24 series, pnpm, Docker and openssl. The database must be PostgreSQL 15 or newer (migrations use `UNIQUE NULLS NOT DISTINCT`; development and CI use 17).
+You need Node 24.15 or later in the Node 24 series, pnpm, Docker and openssl. The database must be PostgreSQL 16 or newer (Capybara runs split database roles; development and CI use 17).
 
 ```bash
 pnpm install
 docker compose -f docker/compose.dev.yaml up -d      # postgres:5432 + valkey:6379 + seaweedfs (S3 API 8333)
 
-export CAPYBARA_DB__URL=postgres://capybara:capybara@localhost:5432/capybara
+# split database roles (the only mode): create the owner, runtime and provisioner logins once
+# with docker/db-roles.sql as the dev superuser (reruns only validate them)
+{ printf "BEGIN;\nREVOKE CONNECT ON DATABASE postgres FROM PUBLIC;\nSELECT set_config('capybara.bootstrap_owner_password', 'owner', true), set_config('capybara.bootstrap_runtime_password', 'runtime', true), set_config('capybara.bootstrap_provisioner_password', 'provisioner', true);\n"
+  cat docker/db-roles.sql; printf '\nCOMMIT;\n'; } |
+  docker compose -f docker/compose.dev.yaml exec -T postgres psql -X -q -v ON_ERROR_STOP=1 -U capybara -d capybara
+
+export CAPYBARA_DB__URL=postgres://capybara_runtime:runtime@localhost:5432/capybara
+export CAPYBARA_DB__PROVISIONER_URL=postgres://capybara_provisioner:provisioner@localhost:5432/capybara
 export CAPYBARA_REDIS__URL=redis://localhost:6379
 export CAPYBARA_MASTER_KEY=$(openssl rand -base64 32)
 export CAPYBARA_EXTENSION_PERMISSIONS__AUTO_APPROVE=true   # local trials only: auto-approve extension permissions (keep it off in production)
 
-pnpm capybara migrate     # migrate the kernel and extension schemas
+# migrate the kernel (as the owner) and extension schemas; the worker reconciles the extension logins
+CAPYBARA_DB__MIGRATION_URL=postgres://capybara_owner:owner@localhost:5432/capybara pnpm capybara migrate
 
 pnpm dev:kernel           # capybara start with readable logs, also written to /tmp/capybara-dev-kernel.log; listens on :8080 (change with CAPYBARA_HTTP__PORT)
 ```

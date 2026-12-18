@@ -470,7 +470,7 @@ export class ExtensionsAdminOperations implements OnModuleInit {
       defineOperation({
         id: "extensions.platform-get",
         description:
-          "Read one extension on the platform (super admin): status with the reason and your next step, each replica's last report, its permissions and what changed since they were approved, whether its deployment config is valid (never the values), scope and how many orgs have it on, and in split database mode its database login (dbLogin: desired, state, cause). An uninstalled extension whose data is kept returns installed: false with its dbLogin (a data deletion in progress included).",
+          "Read one extension on the platform (super admin): status with the reason and your next step, each replica's last report, its permissions and what changed since they were approved, whether its deployment config is valid (never the values), scope and how many orgs have it on, and its database login (dbLogin: desired, state, cause). An uninstalled extension whose data is kept returns installed: false with its dbLogin (a data deletion in progress included).",
         input: NameInput,
         example: EXAMPLE,
         authz: { superAdmin: true },
@@ -492,7 +492,7 @@ export class ExtensionsAdminOperations implements OnModuleInit {
             return detail(await this.admin.get(input.name));
           } catch (err) {
             if (!(err instanceof ApiError && err.code === "extension.not_found")) throw err;
-            // uninstalled, its data kept (split database mode)
+            // uninstalled, its data kept
             const [kept] = await this.dataPurge.dataKept(input.name);
             if (kept === undefined) throw err;
             return {
@@ -708,7 +708,7 @@ export class ExtensionsAdminOperations implements OnModuleInit {
       defineOperation({
         id: "extensions.retry-db-login",
         description:
-          "Retry the provisioning of an extension's dedicated database login (super admin, split database mode): the worker reconciles the login again, e.g. after its cause was fixed. The extension stays off while its login is not ready; extensions.platform-get shows the login state (dbLogin) and its cause.",
+          "Retry the provisioning of an extension's dedicated database login (super admin): the worker reconciles the login again, e.g. after its cause was fixed. The extension stays off while its login is not ready; extensions.platform-get shows the login state (dbLogin) and its cause.",
         input: NameInput,
         example: EXAMPLE,
         authz: { superAdmin: true },
@@ -718,10 +718,6 @@ export class ExtensionsAdminOperations implements OnModuleInit {
           {
             code: "extension.db_login_not_found",
             next: "The extension has no database login yet (it gets one once its permissions are approved); check the name with extensions.platform-list.",
-          },
-          {
-            code: "extension.db_login_unavailable",
-            next: "This deployment runs every extension on one database login (db.mode single); there is nothing to retry.",
           },
         ],
         summary: async (i) => {
@@ -748,7 +744,7 @@ export class ExtensionsAdminOperations implements OnModuleInit {
       defineOperation({
         id: "extensions.delete-data",
         description:
-          "Check whether an extension's data can be deleted (super admin, split database mode) and open its page in the admin console, where a person confirms uninstalling it and permanently deleting its data: its database schema and login. blockers lists what must go first: declared in the startup config, required, or each catalog plugin (any owner) that still ships it; the person deletes those plugins through their own delete flow, this never deletes a plugin. Only a person confirms the deletion on the web; this never deletes anything.",
+          "Check whether an extension's data can be deleted (super admin) and open its page in the admin console, where a person confirms uninstalling it and permanently deleting its data: its database schema and login. blockers lists what must go first: declared in the startup config, required, or each catalog plugin (any owner) that still ships it; the person deletes those plugins through their own delete flow, this never deletes a plugin. Only a person confirms the deletion on the web; this never deletes anything.",
         input: NameInput,
         example: EXAMPLE,
         authz: { superAdmin: true },
@@ -759,10 +755,6 @@ export class ExtensionsAdminOperations implements OnModuleInit {
           {
             code: "extension.not_found",
             next: "Check the extension name with extensions.platform-list.",
-          },
-          {
-            code: "extension.db_login_unavailable",
-            next: "This deployment runs every extension on one database login (db.mode single); its data is not deleted this way.",
           },
         ],
         run: async (input, ctx) => {

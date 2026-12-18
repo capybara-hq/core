@@ -20,8 +20,8 @@ vi.mock("next/navigation", () => ({
 }));
 
 /**
- * The super admin's view of an extension's dedicated database login (split database mode,
- * provisioning spec "The start gate", "Purge needs a separate durable confirmation"): "Database
+ * The super admin's view of an extension's dedicated database login (provisioning spec "The start
+ * gate", "Purge needs a separate durable confirmation"): "Database
  * login not ready" with the cause and Retry, the login fact, "Uninstall and delete data" typed by
  * the name, the kept-data page of an uninstalled extension, and the kept-data block of the list.
  */

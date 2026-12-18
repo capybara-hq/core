@@ -31,7 +31,7 @@ const PASSWORD = "disposable-db-role-test";
  * `testKernelConfig`. A kernel started on a prepared database must use the sealing key.
  */
 export const TEST_MASTER_KEY = Buffer.alloc(32, 7).toString("base64");
-type RuntimeDb = Pick<KernelConfig["db"], "url" | "mode" | "rls" | "provisionerUrl">;
+type RuntimeDb = Pick<KernelConfig["db"], "url" | "rls" | "provisionerUrl">;
 
 /** One prepared database: its runtime config, extension passwords and sealing key. */
 interface PreparedDb {
@@ -44,32 +44,26 @@ interface PreparedDb {
 }
 
 const setupByUrl = new Map<string, Promise<PreparedDb>>();
-/** Prepared databases by admin URL and by runtime URL: these run split roles. */
+/** Prepared databases by admin URL and by runtime URL. */
 const preparedByUrl = new Map<string, RuntimeDb>();
 
 /**
- * The split-mode db fields (`mode`, and `provisionerUrl` for the worker's login reconcile) of a
- * database {@link prepareRlsTestDb} prepared, addressed by its admin or runtime URL; `{}` for any
- * other database, which stays in single mode. A process
- * configured for a prepared database without them is refused (there is no downgrade from split
- * to single roles). Its master key must be the database's sealing key ({@link TEST_MASTER_KEY}
- * unless the preparation named another) to unseal the extension logins.
+ * The provisioner URL (`provisionerUrl`, for the worker's login reconcile) of a database
+ * {@link prepareRlsTestDb} prepared, addressed by its admin or runtime URL; `{}` for any other
+ * database. A process on a prepared database must use its sealing key as master key
+ * ({@link TEST_MASTER_KEY} unless the preparation named another) to unseal the extension logins.
  */
-export function testDbModeConfig(
+export function testDbRolesConfig(
   url: string,
-): Partial<Pick<KernelConfig["db"], "mode" | "provisionerUrl">> {
+): Partial<Pick<KernelConfig["db"], "provisionerUrl">> {
   const prepared = preparedByUrl.get(url);
-  return prepared?.provisionerUrl !== undefined
-    ? { mode: prepared.mode, provisionerUrl: prepared.provisionerUrl }
-    : {};
+  return prepared?.provisionerUrl !== undefined ? { provisionerUrl: prepared.provisionerUrl } : {};
 }
 
-/** {@link testDbModeConfig} as `CAPYBARA_DB__*` variables, for a spawned `capybara` command. */
-export function testDbModeEnv(url: string): Record<string, string> {
-  const db = testDbModeConfig(url);
-  return db.mode !== undefined && db.provisionerUrl !== undefined
-    ? { CAPYBARA_DB__MODE: db.mode, CAPYBARA_DB__PROVISIONER_URL: db.provisionerUrl }
-    : {};
+/** {@link testDbRolesConfig} as `CAPYBARA_DB__*` variables, for a spawned `capybara` command. */
+export function testDbRolesEnv(url: string): Record<string, string> {
+  const db = testDbRolesConfig(url);
+  return db.provisionerUrl !== undefined ? { CAPYBARA_DB__PROVISIONER_URL: db.provisionerUrl } : {};
 }
 
 const fixtureNames = new Set<string>();
@@ -87,8 +81,12 @@ export async function registerTestExtensionNames(names: Iterable<string>): Promi
   await Promise.all(active);
 }
 
-export function enforceTestRls(): boolean {
-  return process.env.CAPYBARA_TEST_RLS === "enforce";
+/**
+ * The local control run (`CAPYBARA_TEST_RLS=off`, never in CI): prepared databases keep the
+ * configured `db.rls` instead of `enforce`. The split roles are prepared either way.
+ */
+function testRlsOff(): boolean {
+  return !process.env.CI && process.env.CAPYBARA_TEST_RLS === "off";
 }
 
 function asLogin(url: string, login: string): string {
@@ -191,6 +189,7 @@ const keyringOf = (masterKey: string) => createKeyring(Buffer.from(masterKey, "b
 async function prepare(
   adminUrl: string,
   masterKey: string,
+  rls: KernelConfig["db"]["rls"],
   inspect?: AfterMigrate,
   redisUrl?: string,
 ): Promise<PreparedDb> {
@@ -212,7 +211,7 @@ async function prepare(
   // Same attributes and grants; the provisioner operations act as whoever connects.
   const provisioner = testProvisionerRole(adminUrl);
   const provisionerUrl = asLogin(adminUrl, provisioner);
-  const runtime: RuntimeDb = { url: runtimeUrl, mode: "split", rls: "enforce", provisionerUrl };
+  const runtime: RuntimeDb = { url: runtimeUrl, rls, provisionerUrl };
   await lock.connect();
   try {
     try {
@@ -234,9 +233,6 @@ async function prepare(
     }
 
     await migrate(ownerUrl, { schema: "capybara", dir: KERNEL_MIGRATIONS_DIR });
-    // The fixture provisions extension logins directly instead of through the one-shot
-    // conversion, so it persists the split mode the conversion would have written.
-    await admin.query("UPDATE capybara.database_mode SET mode = 'split', changed_at = now()");
     await inspect?.(runtime);
     const {
       rows: [current],
@@ -344,15 +340,17 @@ export async function prepareRlsTestDb(
   inspect?: AfterMigrate,
   opts: { masterKey?: string; redisUrl?: string } = {},
 ): Promise<KernelConfig["db"]> {
-  if (!inspect && db.rls !== "enforce" && !enforceTestRls()) return db;
   const masterKey = opts.masterKey ?? TEST_MASTER_KEY;
+  // Enforce unless the local control run keeps the configured mode (an explicit enforce or an
+  // inspection always enforces).
+  const rls = testRlsOff() && db.rls !== "enforce" && !inspect ? db.rls : "enforce";
   let ready = setupByUrl.get(db.url);
   if (ready === undefined) {
     if (!isDisposableTestDatabase(db.url)) {
       throw new Error("RLS fixtures require a disposable database allocated by the test harness");
     }
     const adminUrl = db.url;
-    ready = prepare(adminUrl, masterKey, inspect, opts.redisUrl).then((prepared) => {
+    ready = prepare(adminUrl, masterKey, rls, inspect, opts.redisUrl).then((prepared) => {
       setupByUrl.set(prepared.runtime.url, Promise.resolve(prepared));
       preparedByUrl.set(adminUrl, prepared.runtime);
       preparedByUrl.set(prepared.runtime.url, prepared.runtime);

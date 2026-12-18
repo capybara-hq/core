@@ -82,7 +82,7 @@ export interface ExtensionCli {
   }>;
   /** The revision review and operator approval of an install (plan task 1.4a). */
   permissions: ExtensionPermissions;
-  /** Split mode: the extension logins' desired state (`capybara extensions db-login rotate`). */
+  /** The extension logins' desired state (`capybara extensions db-login rotate`). */
   dbLogins: ExtensionDbLogins;
   /** The bootstrap step (`capybara bootstrap`), under the same `lock:bootstrap` as the kernel. */
   bootstrap: BootstrapService;

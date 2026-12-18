@@ -3,12 +3,17 @@ import { EventEmitter } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { grantPackageRevision, startTestPostgres, startTestRedis } from "@capybara-hq/testing";
+import {
+  grantPackageRevision,
+  prepareRlsTestDb,
+  registerTestExtensionNames,
+  startTestPostgres,
+  startTestRedis,
+} from "@capybara-hq/testing";
 import { sql } from "kysely";
 import { expect, it, vi } from "vitest";
 import { closeKernelApp, startKernelApp } from "../../src/app.js";
 import { ScopeWriter } from "../../src/catalog/scope-writer.js";
-import { ConfiguredExtensionDbIdentity } from "../../src/db/extension-db.js";
 import { kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { openExtensionCli } from "../../src/extensions/cli.js";
@@ -17,7 +22,6 @@ import type { IsolatedInvocationGrant } from "../../src/extensions/isolated/auth
 import { isolatedRevision } from "../../src/extensions/isolated/revision.js";
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
-import { prepareKernelDatabase } from "../../src/kernel.js";
 import { createLogger } from "../../src/log.js";
 import { pluginTgz } from "../helpers/plugin-packages.js";
 import { runConfig } from "../helpers/runs.js";
@@ -60,14 +64,6 @@ it("bounds a missed revocation and an epoch outage to 5 s on the sibling, and ke
   const apps: Awaited<ReturnType<typeof startKernelApp>>[] = [];
   const callbacks: ((org: string) => Promise<string>)[] = [];
   const authorizers: ((org: string) => Promise<IsolatedInvocationGrant | undefined>)[] = [];
-  const resolve = ConfiguredExtensionDbIdentity.prototype.resolve;
-  vi.spyOn(ConfiguredExtensionDbIdentity.prototype, "resolve").mockImplementation(async function (
-    this: ConfiguredExtensionDbIdentity,
-    plugin,
-  ) {
-    const resolved = await resolve.call(this, plugin);
-    return plugin === name ? { ...resolved, dedicated: true } : resolved;
-  });
   // Substitute the sandbox adapter, keeping the real host's grant cache and scoped SQL.
   vi.mocked(isolatedRevision).mockImplementation(async ({ manifest, authorize }) => ({
     ...manifest,
@@ -81,7 +77,9 @@ it("bounds a missed revocation and an epoch outage to 5 s on the sibling, and ke
       });
     },
   }));
-  await prepareKernelDatabase(config.db);
+  // split database roles: the extension's own login, provisioned like the worker does
+  await registerTestExtensionNames([name]);
+  config.db = await prepareRlsTestDb(config.db);
   const cli = await openExtensionCli(config, log);
   try {
     await db

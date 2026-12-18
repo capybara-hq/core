@@ -96,7 +96,7 @@ describe("0123_pgvector on a server with pgvector", () => {
   it("only raises a notice for a role that may not create extensions", async () => {
     const db = track(await startTestPostgres());
     const role = `cap_noext_${Math.random().toString(36).slice(2, 10)}`;
-    // test databases admit no PUBLIC CONNECT (split mode's cluster rule): granted explicitly
+    // test databases admit no PUBLIC CONNECT (the split roles' cluster rule): granted explicitly
     const database = new URL(db.url).pathname.slice(1);
     await withClient(db.url, (c) =>
       c.query(

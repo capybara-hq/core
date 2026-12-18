@@ -3,7 +3,7 @@ import { fileURLToPath } from "node:url";
 import {
   prepareRlsTestDb,
   registerTestExtensionNames,
-  testDbModeConfig,
+  testDbRolesConfig,
 } from "@capybara-hq/testing";
 import type { NestFastifyApplication } from "@nestjs/platform-fastify";
 import { type Kysely, sql } from "kysely";
@@ -121,8 +121,8 @@ export function runConfig(
       url: urls.pg,
       poolMax: 5,
       connectTimeoutMs: TEST_PG_CONNECT_TIMEOUT_MS,
-      // a database prepared for split roles needs the matching db.mode
-      ...testDbModeConfig(db?.url ?? urls.pg),
+      // a prepared database's provisioner, for the worker's login reconcile
+      ...testDbRolesConfig(db?.url ?? urls.pg),
       ...db,
     },
     redis: { url: urls.redis },
@@ -149,7 +149,7 @@ export async function prepareRlsTestConfig(
   resolveFrom?: string,
 ): Promise<KernelConfig> {
   const sized = withTestConnectTimeout(config);
-  if (process.env.CAPYBARA_TEST_RLS === "enforce" && sized.extensions.length > 0) {
+  if (sized.extensions.length > 0) {
     await registerTestExtensionNames(
       await ExtensionHost.declaredNames(sized.extensions, {
         [KERNEL_FIXTURE_TRUST]: true,

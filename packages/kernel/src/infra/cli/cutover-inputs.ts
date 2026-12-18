@@ -17,7 +17,7 @@ function gate(ok: unknown): asserts ok {
   if (!ok) throw new Error("Maintenance configuration refused");
 }
 const schema = z.strictObject({
-  db: z.strictObject({ url: z.string(), mode: z.literal("split"), rls: z.literal("enforce") }),
+  db: z.strictObject({ url: z.string(), rls: z.literal("enforce") }),
   redis: z.strictObject({ url: z.literal("redis://127.0.0.1:1") }),
   masterKey: z.string(),
   masterKeyPrevious: z.tuple([]).optional(),
@@ -66,7 +66,6 @@ export async function loadMaintenanceConfig(env: NodeJS.ProcessEnv, path: string
   gate(
     config.db.url === parsed.db.url &&
       config.db.rls === "enforce" &&
-      config.db.mode === "split" &&
       config.redis.url === parsed.redis.url &&
       config.masterKey === parsed.masterKey &&
       config.masterKeyPrevious.length === 0,

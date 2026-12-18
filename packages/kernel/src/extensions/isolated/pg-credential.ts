@@ -45,7 +45,7 @@ export function refusalWarnings(
 
 function secretOf(login: string, connection: ExtensionDbConnection): PgUpstreamSecret {
   const url = URL.canParse(connection.url) ? new URL(connection.url) : undefined;
-  if (!url?.password || connection.login !== login || !connection.dedicated) {
+  if (!url?.password || connection.login !== login) {
     throw new Error("The isolated extension credential is not its dedicated password login");
   }
   return { revision: connection.revision, password: decodeURIComponent(url.password) };
@@ -55,7 +55,7 @@ function secretOf(login: string, connection: ExtensionDbConnection): PgUpstreamS
  * The password of one isolated revision's dedicated login, held in the host and read only by its
  * lanes' PostgreSQL gates. The host tracks it like a `ctx.db` pool, so the
  * `extension-db-login-changed` hint pushes a promoted password here; new upstream connections
- * use it and open ones finish. Split mode passes `credentials`; without them it never rotates.
+ * use it and open ones finish. The host passes `credentials`; without them it never rotates.
  *
  * Recovery (a refused password or a replaced verifier) runs at most once per
  * {@link RECOVERY_WINDOW_MS} with jitter: a child can make its own logins fail (it can change its

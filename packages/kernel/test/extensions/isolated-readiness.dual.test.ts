@@ -4,11 +4,16 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
-import { grantPackageRevision, startTestPostgres, startTestRedis } from "@capybara-hq/testing";
+import {
+  grantPackageRevision,
+  prepareRlsTestDb,
+  registerTestExtensionNames,
+  startTestPostgres,
+  startTestRedis,
+} from "@capybara-hq/testing";
 import { expect, it, vi } from "vitest";
 import { closeKernelApp, startKernelApp } from "../../src/app.js";
 import * as busModule from "../../src/ctx/bus.js";
-import { ConfiguredExtensionDbIdentity } from "../../src/db/extension-db.js";
 import { kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { openExtensionCli } from "../../src/extensions/cli.js";
@@ -22,7 +27,6 @@ import { startExtensionSandbox } from "../../src/extensions/isolated/sandbox.js"
 import { ExtensionRegistry } from "../../src/extensions/registry.js";
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { ReplicaPresence } from "../../src/infra/presence/replica-presence.js";
-import { prepareKernelDatabase } from "../../src/kernel.js";
 import { KernelLifecycle } from "../../src/lifecycle/kernel-lifecycle.js";
 import { createLogger } from "../../src/log.js";
 import { GatewayRole } from "../../src/roles/gateway-role.js";
@@ -81,14 +85,6 @@ it("holds the joining replica until enabled policy groups without history are wa
     },
   );
   const apps: Awaited<ReturnType<typeof startKernelApp>>[] = [];
-  const resolve = ConfiguredExtensionDbIdentity.prototype.resolve;
-  vi.spyOn(ConfiguredExtensionDbIdentity.prototype, "resolve").mockImplementation(async function (
-    this: ConfiguredExtensionDbIdentity,
-    plugin,
-  ) {
-    const resolved = await resolve.call(this, plugin);
-    return plugin === name ? { ...resolved, dedicated: true } : resolved;
-  });
   const entered = gate();
   const release = gate();
   const warmed: string[] = [];
@@ -235,7 +231,9 @@ it("holds the joining replica until enabled policy groups without history are wa
         new AbortController().signal,
       ),
     );
-  await prepareKernelDatabase(config.db);
+  // split database roles: the extension's own login, provisioned like the worker does
+  await registerTestExtensionNames([name]);
+  config.db = await prepareRlsTestDb(config.db);
   const cli = await openExtensionCli(config, log);
   try {
     await db.insertInto("orgs").values({ id: orgId, name: "Policy org", slug: "policy" }).execute();

@@ -100,12 +100,11 @@ export {
   unsealExtensionDbPassword,
 } from "./ctx/secrets.js";
 export {
-  type DatabaseMode,
   initProvisionerUrlProblem,
   MIN_SPLIT_PG_VERSION_NUM,
   publicConnectMessage,
   splitRolesVersionMessage,
-} from "./db/database-mode.js";
+} from "./db/database-roles.js";
 export {
   EXTENSION_DB_LOGIN_CHANGED_TOPIC,
   type ExtensionDbConnection,
@@ -115,10 +114,6 @@ export {
   extensionDbLoginReader,
   publishExtensionDbLoginChanged,
 } from "./db/extension-db.js";
-export {
-  convertToSplitRoles,
-  type SplitConversionReport,
-} from "./db/extension-login-conversion.js";
 export { extensionLoginName } from "./db/extension-login-name.js";
 export {
   ExtensionLoginError,

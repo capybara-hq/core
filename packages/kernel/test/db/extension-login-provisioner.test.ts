@@ -595,7 +595,6 @@ describe("extension login provisioner operations (PostgreSQL 17, no superuser)",
   it("cannot reach the kernel roles, kernel data or predefined roles", async () => {
     const own = pg.escapeIdentifier(loginOf("alpha"));
     for (const statement of [
-      "select * from capybara.database_mode",
       "select * from capybara._migrations",
       "alter role capybara_runtime connection limit 1",
       "alter role capybara_runtime nologin",

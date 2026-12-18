@@ -153,7 +153,7 @@ export class ExtensionAdmin {
     @Inject(PluginIcons) private readonly icons: PluginIcons,
     /** The plugin scope sync an approval of an enabled extension owes. */
     @Inject(OutboxService) readonly _outbox: Pick<OutboxService, "add" | "addMany">,
-    /** An approval wants the extension's login active; the view reads its state (split mode). */
+    /** An approval wants the extension's login active; the view reads its state. */
     @Inject(ExtensionDbLogins) private readonly dbLogins: ExtensionDbLogins,
     /** Whether each extension's revision is admitted by its own grant (`pending_approval`). */
     @Inject(ExtensionRevisionApprovals)
@@ -420,25 +420,23 @@ export class ExtensionAdmin {
       if (block) blocked.set(s.name, block);
     }
     const { clients, reports } = await this.clientsOf(subjects, rows);
-    const logins = this.dbLogins.split ? await readExtensionDbLoginStates(this.db, names) : null;
+    const logins = await readExtensionDbLoginStates(this.db, names);
     const { admitted, approvedKeys, revisionKeys } = await this.admitted(subjects);
     return subjects.map((s) => {
       const of = items.get(s.name);
-      const login = logins?.get(s.name);
+      const login = logins.get(s.name);
       const clientFields = {
         client: clients.get(s.name) ?? null,
         clientReports: reports.get(s.name) ?? [],
-        ...(logins && {
-          dbLogin: login
-            ? {
-                desired: login.desired,
-                state: login.state,
-                errorCode: login.error_code,
-                generation: login.generation,
-                provisionedAt: login.provisioned_at?.toISOString() ?? null,
-              }
-            : null,
-        }),
+        dbLogin: login
+          ? {
+              desired: login.desired,
+              state: login.state,
+              errorCode: login.error_code,
+              generation: login.generation,
+              provisionedAt: login.provisioned_at?.toISOString() ?? null,
+            }
+          : null,
       };
       const builtin = of?.some((i) => i.builtin) === true || s.install?.required === true;
       const scopeInfo = {

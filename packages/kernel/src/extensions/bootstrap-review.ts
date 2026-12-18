@@ -519,7 +519,7 @@ export class BootstrapReviewService {
     @Inject(ExtensionBlobs) private readonly blobs: Pick<ExtensionBlobs, "get">,
     @Inject(KernelConfigService) private readonly config: KernelConfigService,
     @Inject(KERNEL_LOGGER) private readonly log: KernelLogger,
-    /** A minted grant wants the extension's login active (split mode, enabled installs). */
+    /** A minted grant wants the extension's login active (enabled installs). */
     @Optional()
     @Inject(ExtensionDbLogins)
     private readonly dbLogins?: Pick<ExtensionDbLogins, "desireOnGrant">,

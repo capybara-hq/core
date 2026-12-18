@@ -180,14 +180,14 @@ export interface AdminExtension {
    */
   enableBlocked?: SingleProviderBlock;
   /**
-   * Split database mode only (absent otherwise): the extension's dedicated database login (kernel
-   * `AdminExtensionView.dbLogin`); null while it has none yet.
+   * The extension's dedicated database login (kernel `AdminExtensionView.dbLogin`); null while it
+   * has none yet.
    */
   dbLogin?: ExtensionDbLogin | null;
 }
 
 /**
- * An extension's dedicated database login (kernel `extension_db_logins`, split database mode).
+ * An extension's dedicated database login (kernel `extension_db_logins`).
  * The extension starts only while it is desired `active` and `ready`.
  */
 export interface ExtensionDbLogin {
@@ -339,7 +339,7 @@ export const getAdminExtension = (name: string) => apiFetch<AdminExtension>(one(
 
 /**
  * Every extension; `drainSeconds`: how long in-flight tool calls drain on a disable or upgrade;
- * `dataKept` (split database mode): uninstalled extensions whose data is kept.
+ * `dataKept`: uninstalled extensions whose data is kept.
  */
 export const listAdminExtensions = () =>
   apiFetch<{
@@ -393,11 +393,11 @@ export const enableExtension = (name: string) =>
 export const disableExtension = (name: string) =>
   apiFetch<AdminExtension>(`${one(name)}/disable`, post());
 export const uninstallExtension = (name: string) => apiFetch<void>(one(name), { method: "DELETE" });
-/** Retries the extension's database login reconcile (split database mode). */
+/** Retries the extension's database login reconcile. */
 export const retryExtensionDbLogin = (name: string) =>
   apiFetch<{ generation: number }>(`${one(name)}/db-login/retry`, post());
 /**
- * "Uninstall and delete data" (split database mode, a human session only), confirmed with the
+ * "Uninstall and delete data" (a human session only), confirmed with the
  * extension's name: turns the extension off, uninstalls it and confirms the data purge.
  */
 export const deleteExtensionData = (name: string) =>

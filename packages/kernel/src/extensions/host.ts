@@ -65,7 +65,6 @@ import {
   ConfiguredExtensionDbIdentity,
   type ExtensionDbConnection,
   type ExtensionDbIdentity,
-  extensionDbIdentity,
   extensionDbPool,
 } from "../db/extension-db.js";
 import {
@@ -75,11 +74,6 @@ import {
   type ExtensionDbPoolControl,
   withExtensionCredential,
 } from "../db/extension-db-pool.js";
-import { ensureLocalExtensionHandoff } from "../db/extension-handoff-schema.js";
-import {
-  convertToSplitRoles,
-  type SplitConversionReport,
-} from "../db/extension-login-conversion.js";
 import { kernelDb } from "../db/kernel-schema.js";
 import { migrate } from "../db/migrator.js";
 import { createDb } from "../db/pool.js";
@@ -639,19 +633,22 @@ function warnPending(log: KernelDeps["log"], p: PendingExtension): void {
 }
 
 /**
- * The identity of a host built without dependency injection: single mode as configured. Split
- * mode needs the kernel's sealed logins (`ConfiguredExtensionDbIdentity`), so it fails here.
+ * The identity of a host built without dependency injection: extension logins need the kernel's
+ * sealed rows (`ConfiguredExtensionDbIdentity`), so every use fails.
  */
-function singleModeIdentity(db: KernelConfig["db"]): ExtensionDbIdentity {
-  if (db.mode === "split") {
-    throw new Error(
-      "An extension host in split database mode needs the kernel's ConfiguredExtensionDbIdentity",
-    );
-  }
-  return extensionDbIdentity(db);
-}
+const missingIdentity: ExtensionDbIdentity = {
+  login() {
+    throw new Error("An extension host needs the kernel's ConfiguredExtensionDbIdentity");
+  },
+  resolve: async () => {
+    throw new Error("An extension host needs the kernel's ConfiguredExtensionDbIdentity");
+  },
+  candidates: async () => {
+    throw new Error("An extension host needs the kernel's ConfiguredExtensionDbIdentity");
+  },
+};
 
-/** The split-mode refusal of a login that is not ready (`extension.db_login_not_ready`). */
+/** The refusal of a login that is not ready (`extension.db_login_not_ready`). */
 function isLoginNotReady(error: unknown): boolean {
   return error instanceof ApiError && error.code === "extension.db_login_not_ready";
 }
@@ -678,8 +675,7 @@ async function migratePlugin(
       {
         connectTimeoutMs,
         signal,
-        extensionLogin: connection.separate ? connection.login : undefined,
-        extensionDedicated: connection.dedicated,
+        extensionLogin: connection.login,
       },
     );
     return { schema, applied };
@@ -942,8 +938,7 @@ export class ExtensionHost {
     opts: KernelFixtureTrust &
       KernelIsolationTestSeams & {
         dbUrl: string;
-        extensionIdentity?: ExtensionDbIdentity;
-        extensionProvisioning?: KernelConfig["db"];
+        extensionIdentity: ExtensionDbIdentity;
         resolveFrom?: string;
         connectTimeoutMs?: number;
         migrationTimeoutMs?: number;
@@ -952,11 +947,9 @@ export class ExtensionHost {
         /** `extensionHost.isolation` is configured (the host profile the realms are decided for). */
         isolationConfigured?: boolean;
         onPending?: (pending: PendingExtension[]) => void;
-        /** The one-shot conversion to split roles ran (`extensionProvisioning` with its URL). */
-        onConversion?: (report: SplitConversionReport) => void;
         /**
-         * Split mode: extensions whose login is not ready yet, not migrated here; the host migrates
-         * each once the reconcile made its login ready.
+         * Extensions whose login is not ready yet, not migrated here; the host migrates each once
+         * the reconcile made its login ready.
          */
         onLoginPending?: (plugins: string[]) => void;
       },
@@ -978,12 +971,7 @@ export class ExtensionHost {
       SDK_VERSION,
     );
     for (const manifest of ordered) assertSecretsReachable(manifest);
-    const identity =
-      opts.extensionIdentity ?? extensionDbIdentity({ url: opts.dbUrl, mode: "single" });
-    if (opts.extensionProvisioning?.extensionProvisioningUrl) {
-      const report = await convertToSplitRoles(opts.extensionProvisioning, dirs.keys());
-      opts.onConversion?.(report);
-    }
+    const identity = opts.extensionIdentity;
     let toMigrate = ordered;
     if (ordered.length > 0) {
       const sets = await permissionSets(ordered, dirs, isolation);
@@ -1032,16 +1020,13 @@ export class ExtensionHost {
         target = await identity.resolve(name);
       } catch (error) {
         // the start gate's rule: no migration before the login is ready, never another login
-        if (identity.mode !== "split" || !isLoginNotReady(error)) throw error;
+        if (!isLoginNotReady(error)) throw error;
         waiting.push(name);
         continue;
       }
       const source = isolation.get(name);
       if (source) {
         assertIsolatedSection(source.section, testSectionGrantFor(opts, name, source));
-        if (!target.dedicated) {
-          throw new Error("Isolated extension migrations require the dedicated login");
-        }
       }
       const r = await migratePlugin(
         target,
@@ -1350,7 +1335,7 @@ export class ExtensionHost {
     /** Tests only: `ctx.net`'s DNS and dispatcher seams (`EXTENSION_NET_SEAMS`). */
     @Optional() @Inject(EXTENSION_NET_SEAMS) netSeams?: ExtensionNetSeams,
     @Inject(ConfiguredExtensionDbIdentity)
-    private readonly dbIdentity: ExtensionDbIdentity = singleModeIdentity(config.get().db),
+    private readonly dbIdentity: ExtensionDbIdentity = missingIdentity,
     /**
      * Revision approvals (plan task 1.5a): every admission decides by the revision's own grant.
      * A host without them (a hand-built one that passes none) admits nothing: it fails closed.
@@ -1361,7 +1346,7 @@ export class ExtensionHost {
       ExtensionRevisionApprovals,
       "startGate" | "installedRevision" | "promoteIfCurrent" | "decideRevisionWithGrant"
     >,
-    /** Split mode: the `28P01` path owes the reconcile that re-asserts a changed verifier. */
+    /** The `28P01` path owes the reconcile that re-asserts a changed verifier. */
     @Optional()
     @Inject(ExtensionDbLogins)
     private readonly dbLogins?: Pick<ExtensionDbLogins, "oweVerifierReassert">,
@@ -3549,12 +3534,9 @@ export class ExtensionHost {
       this.reportSecrets(schema, config);
     }
     if (this.closed) throw new Error(CLOSED_DURING_LOAD);
-    // The start gate (split mode): without a ready login the extension stays off, before its
-    // migration step, with the cause in its status; it never falls back to another login
-    const gate =
-      this.dbIdentity.mode === "split"
-        ? dbLoginGate(await readExtensionDbLoginState(kernelDb(this.deps.db), name))
-        : undefined;
+    // The start gate: without a ready login the extension stays off, before its migration step,
+    // with the cause in its status; it never falls back to another login
+    const gate = dbLoginGate(await readExtensionDbLoginState(kernelDb(this.deps.db), name));
     if (gate) {
       retryLater();
       await this.writeStatus({ ...base, ...gate });
@@ -3573,10 +3555,7 @@ export class ExtensionHost {
     }
     if (a.isolated) {
       try {
-        const identity = await this.dbIdentity.resolve(name);
-        if (!identity.dedicated) {
-          throw new Error("Isolated extension migrations require the dedicated login");
-        }
+        await this.dbIdentity.resolve(name);
       } catch {
         return failSoft(
           "migration_failed",
@@ -3598,7 +3577,7 @@ export class ExtensionHost {
           // a refused password tries the current, then the pending one, once (28P01 seam)
           return withExtensionCredential(
             identity,
-            this.dbIdentity.mode === "split" ? () => this.dbIdentity.candidates(name) : undefined,
+            () => this.dbIdentity.candidates(name),
             (connection) =>
               migratePlugin(
                 connection,
@@ -3609,7 +3588,7 @@ export class ExtensionHost {
               ),
             {
               connectTimeoutMs: this.deps.connectTimeoutMs,
-              ...(this.dbIdentity.mode === "split" && { recovery: this.credentialRecovery(name) }),
+              recovery: this.credentialRecovery(name),
             },
           );
         });
@@ -5120,12 +5099,11 @@ export class ExtensionHost {
       name,
       this.config.get().db,
       (err) => this.log.warn("extension database pool error", { plugin: name, err }),
-      // single mode never rotates: its pools stay exactly as before
-      this.dbIdentity.mode === "split" ? this.dbCredentials(name) : undefined,
+      this.dbCredentials(name),
     );
   }
 
-  /** The rotation source of one extension's split-mode pool, tracked for the hint once used. */
+  /** The rotation source of one extension's pool, tracked for the hint once used. */
   private dbCredentials(name: string): ExtensionDbCredentials {
     return {
       candidates: () => this.dbIdentity.candidates(name),
@@ -5435,7 +5413,7 @@ export class ExtensionHost {
           grant: stage ? spec.isolated.grant : await this.isolatedGrantFor(spec),
           identity,
           // the revision's gate follows rotations: the hint and the 28P01 path re-read the row
-          credentials: this.dbIdentity.mode === "split" ? this.dbCredentials(name) : undefined,
+          credentials: this.dbCredentials(name),
           sandbox: {
             engineUrl: isolation.engineUrl,
             image: isolation.image,
@@ -5558,14 +5536,6 @@ export class ExtensionHost {
               ),
           },
         });
-      }
-      if (!identity.separate) {
-        await ensureLocalExtensionHandoff(
-          this.deps.db,
-          this.deps.dbUrl,
-          pluginSchemaName(name),
-          this.deps.connectTimeoutMs,
-        );
       }
       const declaredSha512 =
         spec.source === "install"

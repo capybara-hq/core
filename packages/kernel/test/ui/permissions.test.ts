@@ -7,7 +7,6 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import { createBusSubscriber } from "../../src/ctx/bus.js";
 import type { KernelDeps } from "../../src/ctx/create-ctx.js";
 import { createKeyring } from "../../src/ctx/secrets.js";
-import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
 import type { ExtensionHost } from "../../src/extensions/host.js";
 import {
@@ -28,7 +27,7 @@ import {
   declaredFixtureFacts,
   grantDeclaredRevision,
 } from "../helpers/approve-configured-fixture.js";
-import { testHost } from "../helpers/extensions.js";
+import { prepareHostTestDb, testHost } from "../helpers/extensions.js";
 
 /**
  * UI permissions (spec §4.1, review focus 5): `ui.view:*` and `ui.embed:*` are keys of the
@@ -226,10 +225,7 @@ describe("ExtensionHost.load: an upgrade adding a view or an embed, and a rollba
 
   beforeAll(async () => {
     [pg, rd] = await Promise.all([startTestPostgres(), startTestRedis()]);
-    await migrate(pg.url, {
-      schema: "capybara",
-      dir: fileURLToPath(new URL("../../src/migrations", import.meta.url)),
-    });
+    await prepareHostTestDb(pg.url, ["ui-a", "ui-demo"]);
     redis = new Redis(rd.url);
     sub = createBusSubscriber(() => new Redis(rd.url));
     deps = {

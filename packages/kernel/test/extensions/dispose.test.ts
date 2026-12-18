@@ -7,7 +7,6 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 import { createBusSubscriber } from "../../src/ctx/bus.js";
 import type { KernelDeps } from "../../src/ctx/create-ctx.js";
 import { createKeyring } from "../../src/ctx/secrets.js";
-import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
 import type { ExtensionHost } from "../../src/extensions/host.js";
 import {
@@ -26,7 +25,7 @@ import everythingModule, { everythingProbe } from "../fixtures/plugins/everythin
 import { consumerProbe } from "../fixtures/plugins/everything-consumer/index.js";
 import { dependentProbe } from "../fixtures/plugins/everything-dependent/index.js";
 import { hangReload } from "../fixtures/plugins/hang-reload/index.js";
-import { type TestHostOptions, testHost } from "../helpers/extensions.js";
+import { prepareHostTestDb, type TestHostOptions, testHost } from "../helpers/extensions.js";
 
 /**
  * 注册追踪与撤销（T12，C17）的单副本测试：everything 插件把每一种登记都做一遍，
@@ -80,10 +79,16 @@ const subscribers = async () =>
 
 beforeAll(async () => {
   [pg, rd] = await Promise.all([startTestPostgres(), startTestRedis()]);
-  await migrate(pg.url, {
-    schema: "capybara",
-    dir: fileURLToPath(new URL("../../src/migrations", import.meta.url)),
-  });
+  await prepareHostTestDb(pg.url, [
+    "diamond-b",
+    "diamond-c",
+    "diamond-d",
+    "everything",
+    "everything-consumer",
+    "everything-dependent",
+    "hang-dispose",
+    "hang-reload",
+  ]);
   redis = new Redis(rd.url);
   sub = createBusSubscriber(() => new Redis(rd.url));
   deps = {

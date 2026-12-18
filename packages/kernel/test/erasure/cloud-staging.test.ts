@@ -110,7 +110,7 @@ it("refuses staging outside an irreversible org erasure", async () => {
   await expect(f.step()).rejects.toThrow();
   expect(f.due).not.toHaveBeenCalled();
 });
-it("clears implicit PUBLIC access on single-login upgrade and stages only after the ACL check", async () => {
+it("clears implicit PUBLIC access and stages only after the ACL check", async () => {
   expect(await cloudRoleProblem(db)).toBeUndefined();
   const f = await fixture(true);
   const action = await f.step();

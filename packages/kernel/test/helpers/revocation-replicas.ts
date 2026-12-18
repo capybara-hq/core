@@ -13,7 +13,12 @@ import {
   staticManifestOf,
   type UiContribution,
 } from "@capybara-hq/plugin-sdk";
-import { startTestPostgres, startTestRedis } from "@capybara-hq/testing";
+import {
+  prepareRlsTestDb,
+  registerTestExtensionNames,
+  startTestPostgres,
+  startTestRedis,
+} from "@capybara-hq/testing";
 import { sql } from "kysely";
 import { vi } from "vitest";
 import {
@@ -39,7 +44,6 @@ import {
 import { revisionExecutionInput } from "../../src/extensions/revision-review.js";
 import { ExtensionRevocations } from "../../src/extensions/revocation.js";
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
-import { prepareKernelDatabase } from "../../src/kernel.js";
 import { createLogger } from "../../src/log.js";
 import type { KernelOverride } from "../../src/overrides.js";
 import { SetupChecksService } from "../../src/setup/setup-checks.service.js";
@@ -408,7 +412,9 @@ export async function startRevocationReplicas(
   globalThis.__revocationCtxs = [];
   globalThis.__revocationBus = [];
   globalThis.__revocationJobs = [];
-  await prepareKernelDatabase(config.db);
+  // split database roles: the fixture's own login, provisioned like the worker does
+  await registerTestExtensionNames([REVOCATION_FIXTURE]);
+  config.db = await prepareRlsTestDb(config.db);
   const cli = await openExtensionCli(config, log);
   const close = async () => {
     await Promise.allSettled(apps.map((app) => closeKernelApp(app)));

@@ -25,7 +25,7 @@ export async function appendEffect(
   } catch (error) {
     if (typeof error === "object" && error !== null && "code" in error && error.code === "42P01") {
       throw new Error(
-        `Extension handoff for ${plugin} is unavailable. Run capybara migrate using the split-role schema provisioning procedure.`,
+        `Extension handoff for ${plugin} is unavailable: the extension login reconcile provisions it (capybara extensions db-login reconcile).`,
         { cause: error },
       );
     }
@@ -34,14 +34,13 @@ export async function appendEffect(
 }
 
 /**
- * Which handoff relation the relay may claim from. `login`: the extension's own login in split
- * mode (the table must never be its), null in single mode (the table is the kernel login's).
- * `expected`: split mode, the relation the reconcile recorded (`extension_handoff_tables`): any
- * other relation of that name, a dropped and recreated one included, claims nothing.
+ * Which handoff relation the relay may claim from. `login`: the extension's own login (the table
+ * must never be its). `expected`: the relation the reconcile recorded (`extension_handoff_tables`):
+ * any other relation of that name, a dropped and recreated one included, claims nothing.
  */
 export interface HandoffGuard {
-  login: string | null;
-  expected?: { oid: string; owner: string };
+  login: string;
+  expected: { oid: string; owner: string };
 }
 
 export interface HandoffRow {
@@ -65,18 +64,14 @@ async function withVerifiedHandoff<T>(
     const relation = async () => {
       const { rows } = await sql<{ valid: boolean; oid: string; owner: string }>`
         select c.relkind = 'r' and
-          case when ${extensionLogin}::text is null then
-            pg_catalog.pg_get_userbyid(c.relowner) = current_user
-          else
-            pg_catalog.pg_get_userbyid(c.relowner) <> ${extensionLogin}
-          end as valid,
+          pg_catalog.pg_get_userbyid(c.relowner) <> ${extensionLogin} as valid,
           c.oid::text as oid, pg_catalog.pg_get_userbyid(c.relowner) as owner
         from pg_catalog.pg_class c where c.oid = pg_catalog.to_regclass(${name})
       `.execute(tx);
       const row = rows[0];
-      // split mode: only the relation the reconcile recorded, owned by the recorded owner
+      // only the relation the reconcile recorded, owned by the recorded owner
       const { expected } = guard;
-      if (row && expected && (row.oid !== expected.oid || row.owner !== expected.owner)) {
+      if (row && (row.oid !== expected.oid || row.owner !== expected.owner)) {
         throw new ExtensionEffectFailure(
           "handoff_foreign",
           "The extension handoff table is not the provisioned one",

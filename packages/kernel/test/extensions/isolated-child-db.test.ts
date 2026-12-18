@@ -154,10 +154,7 @@ beforeAll(async () => {
   });
   database = databaseOf(db.url);
   admin = createDb(postgres.url, 2);
-  identity = extensionDbIdentity(
-    { url: db.url, mode: "split" },
-    { rows: extensionDbLoginReader(admin), keyring },
-  );
+  identity = extensionDbIdentity({ url: db.url }, { rows: extensionDbLoginReader(admin), keyring });
   const connection = await identity.resolve(NAME);
   passwords.push(decodeURIComponent(new URL(connection.url).password));
   credential = new IsolatedDbCredential(connection.login, connection, {

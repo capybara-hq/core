@@ -5,13 +5,23 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { defineExtension, staticManifestOf } from "@capybara-hq/plugin-sdk";
-import { grantPackageRevision, startTestPostgres, startTestRedis } from "@capybara-hq/testing";
+import {
+  grantPackageRevision,
+  prepareRlsTestDb,
+  registerTestExtensionNames,
+  startTestPostgres,
+  startTestRedis,
+} from "@capybara-hq/testing";
 import { expect, it, vi } from "vitest";
 import { closeKernelApp, KERNEL_FIXTURE_TRUST, startKernelApp } from "../../src/app.js";
 import { kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { ExtensionBlobs } from "../../src/extensions/blobs.js";
 import { openExtensionCli } from "../../src/extensions/cli.js";
+import {
+  ExtensionDbLoginReconcileModule,
+  ExtensionDbLoginReconciler,
+} from "../../src/extensions/db-login-reconcile.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
 import { childInvokeSchema } from "../../src/extensions/isolated/child-protocol.js";
 import { IsolatedExtensionQuota, IsolatedLanes } from "../../src/extensions/isolated/lanes.js";
@@ -19,7 +29,6 @@ import { IsolatedRpcPeer } from "../../src/extensions/isolated/rpc.js";
 import { startExtensionSandbox } from "../../src/extensions/isolated/sandbox.js";
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { KernelEvents } from "../../src/infra/events/kernel-events.js";
-import { prepareKernelDatabase } from "../../src/kernel.js";
 import { createLogger } from "../../src/log.js";
 import { lifePkg } from "../helpers/plugin-packages.js";
 import { runConfig } from "../helpers/runs.js";
@@ -45,8 +54,11 @@ it("both replicas enforce an approved policy through startup, reclassification a
   );
   const apps: Awaited<ReturnType<typeof startKernelApp>>[] = [];
   const lanes: IsolatedLanes[] = [];
-  await prepareKernelDatabase(config.db);
-  const cli = await openExtensionCli(config, log);
+  // split database roles: the extension's own login, provisioned like the worker does
+  await registerTestExtensionNames([name]);
+  config.db = await prepareRlsTestDb(config.db);
+  // the login reconcile too: an enable after a disable owes its login a reconcile (no worker here)
+  const cli = await openExtensionCli(config, log, { modules: [ExtensionDbLoginReconcileModule] });
   try {
     const trusted = await lifePkg({ name, version: "1.0.0", policy: true });
     const isolated = await lifePkg({ name, version: "2.0.0", policy: true });
@@ -137,6 +149,7 @@ it("both replicas enforce an approved policy through startup, reclassification a
       });
     });
     await asPlatform("enable policy while replicas load it", () => cli.ops.enable(name, null));
+    await cli.app.get(ExtensionDbLoginReconciler).reconcile(name);
     const warming = converge();
     try {
       await vi.waitFor(
@@ -298,7 +311,9 @@ it("runs a full-access-granted uploaded policy revision in process and enforces 
     },
   );
   let app: Awaited<ReturnType<typeof startKernelApp>> | undefined;
-  await prepareKernelDatabase(config.db);
+  // split database roles: the extension's own login, provisioned like the worker does
+  await registerTestExtensionNames([name]);
+  config.db = await prepareRlsTestDb(config.db);
   const cli = await openExtensionCli(config, log);
   try {
     const uploaded = await lifePkg({ name, version: "2.0.0", policy: true });

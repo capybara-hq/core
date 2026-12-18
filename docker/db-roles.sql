@@ -9,16 +9,12 @@ DECLARE
   provisioner_limit int := coalesce(
     nullif(current_setting('capybara.bootstrap_provisioner_connection_limit', true), '')::int, 16
   );
-  -- The provisioner and split extension logins need PostgreSQL 16: from 16 on, CREATEROLE reaches
-  -- only the roles the provisioner holds ADMIN on. On 15 it reaches every non-superuser role, the
-  -- kernel's included. Owner and runtime logins (one login for extensions) work on 15.
-  split_capable boolean := current_setting('server_version_num')::int >= 160000;
 BEGIN
-  IF NOT split_capable AND (
-    coalesce(current_setting('capybara.bootstrap_provisioner_password', true), '') <> ''
-    OR EXISTS (SELECT FROM pg_roles WHERE rolname = 'capybara_provisioner')
-  ) THEN
-    RAISE EXCEPTION 'capybara_provisioner and split extension logins need PostgreSQL 16 or newer (server is %); upgrade PostgreSQL or leave capybara.bootstrap_provisioner_password unset to prepare only the owner and runtime logins (Docker Compose: PostgreSQL 16 or newer; the bundled image is 17)',
+  -- The provisioner and the dedicated extension logins need PostgreSQL 16: from 16 on, CREATEROLE
+  -- reaches only the roles the provisioner holds ADMIN on. On 15 it reaches every non-superuser
+  -- role, the kernel's included.
+  IF current_setting('server_version_num')::int < 160000 THEN
+    RAISE EXCEPTION 'Capybara''s database roles need PostgreSQL 16 or newer (server is %); upgrade PostgreSQL (Docker Compose: the bundled image is 17)',
       current_setting('server_version');
   END IF;
   IF provisioner_limit NOT BETWEEN 1 AND 1000 THEN
@@ -56,7 +52,7 @@ BEGIN
   END LOOP;
 
   -- The provisioner may create roles. Those get no CONNECT through PUBLIC, only explicit grants.
-  IF split_capable AND NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'capybara_provisioner') THEN
+  IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'capybara_provisioner') THEN
     IF coalesce(current_setting('capybara.bootstrap_provisioner_password', true), '') = '' THEN
       RAISE EXCEPTION 'Missing bootstrap password for %', 'capybara_provisioner';
     END IF;
@@ -78,21 +74,18 @@ BEGIN
   EXECUTE format('REVOKE CONNECT, CREATE, TEMPORARY ON DATABASE %I FROM PUBLIC', current_database());
   EXECUTE format('GRANT CONNECT, CREATE, TEMPORARY ON DATABASE %I TO capybara_owner', current_database());
   EXECUTE format('GRANT CONNECT ON DATABASE %I TO capybara_runtime', current_database());
-  IF split_capable THEN
-    EXECUTE format('GRANT CONNECT, CREATE ON DATABASE %I TO capybara_provisioner', current_database());
-    -- The provisioner grants CONNECT to each login it creates, and revokes it as the grantor on
-    -- purge. temp_file_limit, a role default of every login, is a superuser-only parameter.
-    EXECUTE format('GRANT CONNECT ON DATABASE %I TO capybara_provisioner WITH GRANT OPTION', current_database());
-    -- Dynamic, so PostgreSQL 14 (no GRANT ON PARAMETER) reaches the version check above.
-    EXECUTE 'GRANT SET ON PARAMETER temp_file_limit TO capybara_provisioner';
-    -- Nothing an extension creates in its schema can capture a provisioner call.
-    ALTER ROLE capybara_provisioner SET search_path TO pg_catalog, pg_temp;
-  END IF;
-  -- The previous application login relied on PUBLIC's CONNECT. Dedicated extension logins get
-  -- none here: a login the provisioner administers has its CONNECT from the provisioner (a grant
-  -- by another role would block its purge and its reconcile refuses it), and a login it does not
-  -- administer is either a file-era login of an older release, which already holds the operator's
-  -- explicit grant until the conversion replaces it, or an orphan that must not be reopened.
+  EXECUTE format('GRANT CONNECT, CREATE ON DATABASE %I TO capybara_provisioner', current_database());
+  -- The provisioner grants CONNECT to each login it creates, and revokes it as the grantor on
+  -- purge. temp_file_limit, a role default of every login, is a superuser-only parameter.
+  EXECUTE format('GRANT CONNECT ON DATABASE %I TO capybara_provisioner WITH GRANT OPTION', current_database());
+  -- Dynamic, so PostgreSQL 14 (no GRANT ON PARAMETER) reaches the version check above.
+  EXECUTE 'GRANT SET ON PARAMETER temp_file_limit TO capybara_provisioner';
+  -- Nothing an extension creates in its schema can capture a provisioner call.
+  ALTER ROLE capybara_provisioner SET search_path TO pg_catalog, pg_temp;
+  -- The bootstrap administrator keeps an explicit CONNECT. Dedicated extension logins get none
+  -- here: a login the provisioner administers has its CONNECT from the provisioner (a grant by
+  -- another role would block its purge and its reconcile refuses it), and a login it does not
+  -- administer is an orphan that must not be reopened.
   IF EXISTS (SELECT FROM pg_roles WHERE rolname = legacy_role) THEN
     EXECUTE format('GRANT CONNECT ON DATABASE %I TO %I', current_database(), legacy_role);
   END IF;
@@ -229,8 +222,8 @@ $core_inventory$;
 
 ALTER SCHEMA capybara OWNER TO capybara_owner;
 
--- Move core objects from an existing single-login installation, without transferring anything
--- in plugin schemas or public. Table ownership changes also transfer sequences owned by columns.
+-- Move core objects the bootstrap administrator (capybara.bootstrap_legacy_role) created to the
+-- owner, without transferring anything in plugin schemas or public. Table ownership changes also transfer sequences owned by columns.
 DO $ownership$
 DECLARE
   object record;
@@ -276,14 +269,6 @@ CREATE TABLE IF NOT EXISTS capybara._migrations (
   applied_at timestamptz NOT NULL DEFAULT now()
 );
 ALTER TABLE capybara._migrations OWNER TO capybara_owner;
--- The persisted database mode, as migration 0241 defines it. Only the one-shot conversion
--- writes it, so it is provisioned here too and runtime gets SELECT only.
-CREATE TABLE IF NOT EXISTS capybara.database_mode (
-  singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
-  mode text NOT NULL CHECK (mode IN ('single', 'split')),
-  changed_at timestamptz NOT NULL DEFAULT now()
-);
-ALTER TABLE capybara.database_mode OWNER TO capybara_owner;
 
 
 REVOKE ALL ON SCHEMA capybara FROM PUBLIC, capybara_runtime;
@@ -309,8 +294,6 @@ REVOKE ALL ON capybara._migrations FROM capybara_runtime;
 REVOKE ALL (name, checksum, applied_at) ON capybara._migrations
   FROM PUBLIC, capybara_runtime;
 GRANT SELECT ON capybara._migrations TO capybara_runtime;
-REVOKE ALL ON capybara.database_mode FROM capybara_runtime;
-GRANT SELECT ON capybara.database_mode TO capybara_runtime;
 
 -- PostgreSQL grants EXECUTE on new routines to PUBLIC by default. That default is global for
 -- the creating role, so revoke it globally before granting runtime execution in capybara.
@@ -322,7 +305,7 @@ ALTER DEFAULT PRIVILEGES FOR ROLE capybara_owner IN SCHEMA capybara
 ALTER DEFAULT PRIVILEGES FOR ROLE capybara_owner IN SCHEMA capybara
   GRANT EXECUTE ON ROUTINES TO capybara_runtime;
 
--- Runtime gets nothing in plugin schemas, except what the effect relay needs in split mode: the
+-- Runtime gets nothing in plugin schemas, except what the effect relay needs: the
 -- runtime login relays the effects an extension hands off through the handoff table the
 -- provisioner owns (USAGE on its schema, SELECT, DELETE and UPDATE of the delivery columns on that
 -- table). Those grants stay, so a rerun never strands the owed rows of an extension, a disabled
@@ -370,7 +353,7 @@ BEGIN
 END
 $plugins$;
 
--- The provisioner's own validator, on PostgreSQL 16 or newer. The one above for the other roles
+-- The provisioner's own validator. The one above for the other roles
 -- rejects CREATEROLE and any membership; the provisioner needs CREATEROLE and holds memberships
 -- in the logins it administers.
 DO $provisioner$
@@ -382,9 +365,6 @@ DECLARE
   connlimit int;
   unexpected text;
 BEGIN
-  IF current_setting('server_version_num')::int < 160000 THEN
-    RETURN;
-  END IF;
   IF EXISTS (
     SELECT FROM pg_roles r WHERE r.oid = provisioner AND (
       NOT r.rolcanlogin OR NOT r.rolcreaterole OR
@@ -483,7 +463,7 @@ END
 $provisioner$;
 
 -- Split roles also need every other database of the cluster closed to PUBLIC: extension logins
--- are cluster-wide roles, and the kernel's split-mode preflight refuses to start while any
+-- are cluster-wide roles, and the kernel's preflight refuses to start while any
 -- database that accepts connections still grants CONNECT to PUBLIC. This script closes only the
 -- Capybara database; the others belong to their administrators, so it names them here.
 DO $cluster$

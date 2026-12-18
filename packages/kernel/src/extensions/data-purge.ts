@@ -45,7 +45,7 @@ export interface DeleteDataPreflight {
 }
 
 /**
- * An uninstalled extension whose data the deployment still keeps (split database mode): its
+ * An uninstalled extension whose data the deployment still keeps: its
  * login row outlives the install until the super admin deletes the data. The admin pages show it
  * with the login state, the retry and "delete data".
  */
@@ -139,16 +139,9 @@ export class ExtensionDataPurge {
 
   /**
    * What the confirmation needs to know, read only: the blockers, whether it is installed and on.
-   * 409 `extension.db_login_unavailable` in single database mode; 404 `extension.not_found` for a
-   * name with no install, no login row and no declaration.
+   * 404 `extension.not_found` for a name with no install, no login row and no declaration.
    */
   async preflight(name: string): Promise<DeleteDataPreflight> {
-    if (!this.dbLogins.split) {
-      throw new ApiError(
-        "extension.db_login_unavailable",
-        "Extension data is deleted this way only in split database mode (db.mode: split)",
-      );
-    }
     if (!EXTENSION_NAME_RE.test(name)) throw notFound(name);
     const install = await this.db
       .selectFrom("extension_installs")
@@ -237,11 +230,10 @@ export class ExtensionDataPurge {
 
   /**
    * The uninstalled extensions whose data is kept: login rows without an install record or a
-   * startup-config declaration (split mode; empty in single mode), by name. With `name`, only
+   * startup-config declaration, by name. With `name`, only
    * that one.
    */
   async dataKept(name?: string): Promise<DataKeptExtension[]> {
-    if (!this.dbLogins.split) return [];
     const declared = this.registry.declared();
     let q = this.db
       .selectFrom("extension_db_logins as l")

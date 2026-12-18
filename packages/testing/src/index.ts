@@ -280,8 +280,8 @@ export {
   prepareRlsTestDb,
   registerTestExtensionNames,
   TEST_MASTER_KEY,
-  testDbModeConfig,
-  testDbModeEnv,
+  testDbRolesConfig,
+  testDbRolesEnv,
   testExtensionDbUrl,
   testMigrationUrl,
 } from "./rls-test-db.js";

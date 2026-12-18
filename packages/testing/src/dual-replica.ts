@@ -1,5 +1,4 @@
 import { type ChildProcess, spawn } from "node:child_process";
-import { randomBytes } from "node:crypto";
 import { createRequire } from "node:module";
 import { extname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -19,11 +18,10 @@ import {
   type TestContainer,
 } from "./containers.js";
 import {
-  enforceTestRls,
   prepareRlsTestDb,
   registerTestExtensionNames,
   TEST_MASTER_KEY,
-  testDbModeEnv,
+  testDbRolesEnv,
 } from "./rls-test-db.js";
 import type { SourceFixtureGrant } from "./source-fixture-grant.js";
 
@@ -173,7 +171,7 @@ export interface Harness {
   dbUrl: string;
   /**
    * The `CAPYBARA_DB__*` variables a spawned `capybara` command needs besides `CAPYBARA_DB__URL`
-   * = `dbUrl`: the split-mode fields when the database was prepared for split roles, else none.
+   * = `dbUrl`: the prepared database's provisioner URL.
    */
   dbEnv: Record<string, string>;
   /** The Redis the replicas share (tests may read kernel keys from it). */
@@ -490,33 +488,25 @@ export async function createDualReplicaHarness(opts: DualReplicaOptions): Promis
     await opts.beforeStart?.(db.url);
     const overrides = opts.config ?? {};
     const fixtureDb = typeof overrides.db === "object" ? overrides.db : undefined;
-    const explicitEnforce =
-      fixtureDb !== null &&
-      fixtureDb !== undefined &&
-      "rls" in fixtureDb &&
-      fixtureDb.rls === "enforce";
-    if (enforceTestRls() && opts.extensions.length > 0) {
+    if (opts.extensions.length > 0) {
       await registerTestExtensionNames(
         await declaredExtensionNames(opts.extensions, opts.resolveFrom, {
           [KERNEL_FIXTURE_TRUST]: true,
         }),
       );
     }
-    const prepareDb = enforceTestRls() || explicitEnforce;
     // The replicas unseal the prepared database's extension logins with its sealing key.
-    const masterKey = prepareDb ? TEST_MASTER_KEY : randomBytes(32).toString("base64");
-    const replicaDb = prepareDb
-      ? await prepareRlsTestDb(
-          KernelConfigSchema.shape.db.parse({
-            url: db.url,
-            poolMax: 3,
-            connectTimeoutMs: 30_000,
-            ...fixtureDb,
-          }),
-          undefined,
-          { masterKey },
-        )
-      : undefined;
+    const masterKey = TEST_MASTER_KEY;
+    const replicaDb = await prepareRlsTestDb(
+      KernelConfigSchema.shape.db.parse({
+        url: db.url,
+        poolMax: 3,
+        connectTimeoutMs: 30_000,
+        ...fixtureDb,
+      }),
+      undefined,
+      { masterKey },
+    );
     const bootstrapConfig = (b: DualReplicaOptions["bootstrap"]) =>
       b === undefined
         ? {}
@@ -528,7 +518,7 @@ export async function createDualReplicaHarness(opts: DualReplicaOptions): Promis
             bootstrapManifest: b.manifest,
           };
     const config = {
-      dbUrl: replicaDb?.url ?? db.url,
+      dbUrl: replicaDb.url,
       redisUrl,
       masterKey,
       extensions: opts.extensions,
@@ -539,7 +529,7 @@ export async function createDualReplicaHarness(opts: DualReplicaOptions): Promis
       extensionConfig: opts.extensionConfig ?? {},
       ...(opts.sourceFixtureGrant && { sourceFixtureGrant: opts.sourceFixtureGrant }),
       ...(opts.channelFixture && { channelFixture: opts.channelFixture }),
-      overrides: replicaDb ? { ...overrides, db: replicaDb } : overrides,
+      overrides: { ...overrides, db: replicaDb },
       stoppedCrons: opts.stoppedCrons ?? [],
     };
     const roles: [string[], string[]] = opts.roles ?? [ALL_ROLES, ALL_ROLES];
@@ -611,7 +601,7 @@ export async function createDualReplicaHarness(opts: DualReplicaOptions): Promis
     return {
       replicas,
       dbUrl: db.url,
-      dbEnv: testDbModeEnv(db.url),
+      dbEnv: testDbRolesEnv(db.url),
       redisUrl,
       stop,
       kill,

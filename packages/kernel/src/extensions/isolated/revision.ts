@@ -710,7 +710,7 @@ interface RevisionOptions {
   allowInsecureLoopback?: boolean | undefined;
   identity: ExtensionDbConnection;
   /**
-   * Split mode: where the login's credentials are re-read. The revision's gate credential follows
+   * Where the login's credentials are re-read. The revision's gate credential follows
    * the rotation hint and the `28P01` path through it.
    */
   credentials?: ExtensionDbCredentials | undefined;
@@ -787,7 +787,7 @@ async function verifyDatabase(options: RevisionOptions, upstream: UpstreamTarget
     await connection.connect();
     const schema = pluginSchemaName(options.manifest.name);
     await assertExtensionSession(connection, options.identity.login, schema);
-    await assertExtensionSchemaOwner(connection, schema, options.identity.login, true);
+    await assertExtensionSchemaOwner(connection, schema, options.identity.login);
     await assertSameMigrationDatabase(runtime, connection);
   } catch (error) {
     if (error instanceof PgUpstreamAuthError && error.reason === "upstream_tls_refused") {
@@ -837,9 +837,6 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
       throw new IsolatedRpcError("refused");
   }
   const { postgresSocket, ...sandbox } = options.sandbox;
-  if (!identity.dedicated) {
-    throw new Error("Isolated extensions require a dedicated PostgreSQL identity");
-  }
   // a configuration that would reach PostgreSQL without verified TLS refuses the start here
   const upstream = await resolveUpstreamTarget({
     url: identity.url,

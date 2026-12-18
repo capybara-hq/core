@@ -64,7 +64,6 @@ async function provisioning(name: string, provisioner: string) {
 it("provisions each fixture login through the reconcile path and the database's own provisioner", async () => {
   await registerTestExtensionNames([FIRST]);
   const db = await prepareRlsTestDb(dbConfig());
-  expect(db.mode).toBe("split");
   const provisioner = new URL(db.provisionerUrl as string).username;
   const { rows: provisionerRole } = await admin.query(
     `select (rolsuper or rolbypassrls or rolreplication or rolcreatedb) as elevated,

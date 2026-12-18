@@ -6,13 +6,18 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ConversationTarget } from "@capybara-hq/plugin-sdk";
-import { grantPackageRevision, startTestPostgres, startTestRedis } from "@capybara-hq/testing";
+import {
+  grantPackageRevision,
+  prepareRlsTestDb,
+  registerTestExtensionNames,
+  startTestPostgres,
+  startTestRedis,
+} from "@capybara-hq/testing";
 import { Redis } from "ioredis";
 import { expect, it, vi } from "vitest";
 import { closeKernelApp, startKernelApp } from "../../src/app.js";
 import { ExternalConversationsService } from "../../src/conversations/external/external-conversations.service.js";
 import { draftQueueKey } from "../../src/conversations/external/ordered-drafts.js";
-import { ConfiguredExtensionDbIdentity } from "../../src/db/extension-db.js";
 import { kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { issuePersonHandle, revokePersonHandle } from "../../src/device-access/person-handles.js";
@@ -24,7 +29,6 @@ import { ExtensionPointDefaults } from "../../src/extensions/point-defaults.js";
 import { ExtensionRegistry } from "../../src/extensions/registry.js";
 import { ExtensionRevocations } from "../../src/extensions/revocation.js";
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
-import { prepareKernelDatabase } from "../../src/kernel.js";
 import { KERNEL_ISOLATION_TEST_SEAMS } from "../../src/lifecycle/tokens.js";
 import { createLogger } from "../../src/log.js";
 import { accountsFor } from "../helpers/identity.js";
@@ -89,14 +93,6 @@ it("runs targets on two apps with real child RPC, ordered drafts and grant withd
     },
   );
   const apps: Awaited<ReturnType<typeof startKernelApp>>[] = [];
-  const resolve = ConfiguredExtensionDbIdentity.prototype.resolve;
-  vi.spyOn(ConfiguredExtensionDbIdentity.prototype, "resolve").mockImplementation(async function (
-    this: ConfiguredExtensionDbIdentity,
-    plugin,
-  ) {
-    const resolved = await resolve.call(this, plugin);
-    return plugin === name ? { ...resolved, dedicated: true } : resolved;
-  });
   const url = new URL(postgres.url);
   vi.mocked(resolveUpstreamTarget).mockResolvedValue({
     kind: "tcp",
@@ -199,7 +195,9 @@ it("runs targets on two apps with real child RPC, ordered drafts and grant withd
     },
   });
   await writeFile(join(root, "fixture.tgz"), bytes);
-  await prepareKernelDatabase(config.db);
+  // split database roles: the extension's own login, provisioned like the worker does
+  await registerTestExtensionNames([name]);
+  config.db = await prepareRlsTestDb(config.db);
   const cli = await openExtensionCli(config, log, {
     [KERNEL_ISOLATION_TEST_SEAMS]: { admission: { [name]: { conversationTargetFixture: true } } },
   });

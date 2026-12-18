@@ -113,7 +113,7 @@ export class PluginScopeSync {
       .where("name", "=", m.name)
       .executeTakeFirst();
     if (install?.desired_state !== "enabled") return true;
-    // Split mode: an enabled extension whose database login the reconcile is still bringing up
+    // An enabled extension whose database login the reconcile is still bringing up
     // (after an enable or approval) is about to load; it waits like a replica still loading it.
     const login = await this.db
       .selectFrom("extension_db_logins")

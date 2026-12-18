@@ -383,10 +383,8 @@ export class KernelLifecycle
                   db: this.kdb.db,
                   dbUrl: config.db.url,
                   extensionDb: () => this.extensionDbIdentity.resolve(d.name),
-                  ...(this.extensionDbIdentity.mode === "split" && {
-                    extensionCandidates: () => this.extensionDbIdentity.candidates(d.name),
-                    extensionRecovery: this.host.credentialRecovery(d.name),
-                  }),
+                  extensionCandidates: () => this.extensionDbIdentity.candidates(d.name),
+                  extensionRecovery: this.host.credentialRecovery(d.name),
                   connectTimeoutMs: config.db.connectTimeoutMs,
                   bus: this.bus,
                   log: this.log,

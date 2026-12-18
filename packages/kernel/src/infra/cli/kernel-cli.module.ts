@@ -14,7 +14,7 @@ import type { Kysely } from "kysely";
 import type { KernelAppOptions } from "../../app.js";
 import type { KernelConfig } from "../../config/schema.js";
 import { type BusSubscriber, createBus } from "../../ctx/bus.js";
-import { checkDatabaseMode } from "../../db/database-mode.js";
+import { checkSplitRolesServer } from "../../db/database-roles.js";
 import {
   KERNEL_APP_OPTIONS,
   KERNEL_ISOLATION_TEST_SEAMS,
@@ -200,7 +200,7 @@ function createCliContext(module: DynamicModule): Promise<INestApplicationContex
 /**
  * Opens a CLI command's application context ({@link KernelCliModule.forRoot}); the caller closes
  * it (`app.close()`: the pool, and the Redis connection when the context has one). Like every
- * process, it first refuses a `db.mode` that differs from the database's persisted mode.
+ * process, it first refuses a server the split database roles cannot run on.
  */
 export async function openKernelCli(
   config: KernelConfig,
@@ -208,7 +208,7 @@ export async function openKernelCli(
 ): Promise<INestApplicationContext> {
   // The fenced command must not let the probe pool print raw connection errors.
   let idleFailure = false;
-  await checkDatabaseMode(
+  await checkSplitRolesServer(
     config.db,
     opts.rejectOutbox
       ? () => {

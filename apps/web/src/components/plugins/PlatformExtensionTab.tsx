@@ -159,8 +159,8 @@ function newerPackageVersion(item: CatalogItemDetail["item"]): string | null {
  *   newer version, linking to the package's 版本 tab), the replicas' list (open only when a replica
  *   failed, waits or runs another version, decision 5), the lines that explain a single-provider
  *   block, a conflict or a package that cannot be read, and a caption: the version follows the
- *   package (spec §2: no upgrade here). In split database mode a login that keeps the extension
- *   off says "Database login not ready" with its cause and Retry. 清空配置, 卸载扩展 and "Uninstall
+ *   package (spec §2: no upgrade here). A login that keeps the extension off
+ *   says "Database login not ready" with its cause and Retry. 清空配置, 卸载扩展 and "Uninstall
  *   and delete data" are the head's ⋯ menu ({@link usePlatformExtensionActions}, decision 3).
  * - **权限确认**, while an approval waits: the review and its approval.
  * - **One section per provided capability** in the manifest's order (`ExtensionCapabilitySection`):
@@ -172,7 +172,7 @@ function newerPackageVersion(item: CatalogItemDetail["item"]): string | null {
  * - **接入指南**: the platform setup guides that name no provided capability.
  * - **扩展详情**: capabilities, permissions (the grant it runs under and a link to the package's
  *   权限 tab; without a package, approved when and the folded review), source, the extension id,
- *   the package digest, the database login (split database mode) and the desired state when it
+ *   the package digest, the database login and the desired state when it
  *   differs; then the interfaces the platform left out and the client code.
  *
  * english-comments-ok: quotes the zh UI labels the spec names.
@@ -380,7 +380,7 @@ export function PlatformExtensionTab({
               ]
             : []),
           ...(sha !== null ? [{ k: t("detail.fields.sha"), v: sha, mono: true }] : []),
-          // split database mode: the extension's own database login
+          // the extension's own database login
           ...(p.dbLogin !== undefined
             ? [{ k: tl("fact"), v: tl(`state.${dbLoginWord(p.dbLogin)}`) }]
             : []),
@@ -419,7 +419,7 @@ export function usePlatformExtensionActions({
   const router = useRouter();
   const qc = useQueryClient();
   const installed = p.source === "install";
-  // "Uninstall and delete data" (split database mode): not for a required extension or one a
+  // "Uninstall and delete data": not for a required extension or one a
   // built-in plugin ships (bootstrap imports it again), which the kernel refuses
   const canDeleteData =
     installed && p.dbLogin !== undefined && p.removable && !p.required && p.builtin !== true;

@@ -32,13 +32,13 @@
 # Secrets: nothing secret is written here; values come from .env (POSTGRES_PASSWORD,
 # CAPYBARA_DB_*_PASSWORD, CAPYBARA_MASTER_KEY, CAPYBARA_S3_*) and from the admin password file.
 #
-# Database: split roles with row level security enforced (db.mode split, db.rls enforce). The
+# Database: split roles with row level security enforced (db.rls enforce). The
 # kernel roles serve as capybara_runtime, which owns nothing and is subject to the org policies;
 # init migrates as capybara_owner; every extension connects as a login of its own, which the
 # kernel provisions through capybara_provisioner (init and the worker only) with a password it
 # keeps sealed in PostgreSQL. db-roles creates those three logins on the first `up` and validates
-# them on every later one. A database that still runs one login (a volume from an earlier release)
-# is converted by the next init, as the bundled superuser (POSTGRES_USER), in one transaction.
+# them on every later one. A database that still runs one login (a volume from an earlier
+# release) is not supported: reset the deployment (docs/deploy/upgrade.md).
 #
 # Super admin: with CAPYBARA_INIT_ADMIN_PASSWORD_FILE set in .env, init creates the admin
 # (login CAPYBARA_INIT_ADMIN_LOGIN) on the first start and skips on every later start. Without it,
@@ -58,7 +58,6 @@ x-kernel-env: &kernel-env
   # `:?` here, so an override that sets the whole URL needs no password variable: db-roles and
   # init refuse to run with a missing one instead.
   CAPYBARA_DB__URL: postgres://capybara_runtime:${CAPYBARA_DB_RUNTIME_PASSWORD:-}@postgres:5432/capybara
-  CAPYBARA_DB__MODE: split
   CAPYBARA_DB__RLS: enforce
   CAPYBARA_REDIS__URL: redis://valkey:6379
   CAPYBARA_MASTER_KEY: ${CAPYBARA_MASTER_KEY:?set CAPYBARA_MASTER_KEY in .env (openssl rand -base64 32)}
@@ -289,8 +288,7 @@ services:
     restart: "no"
 
   # One-shot, on every `up`, after db-roles: migrate (as capybara_owner; fails on PostgreSQL older
-  # than 16), and, on a database that still runs one login, convert it to split roles as the
-  # bundled superuser first; bootstrap; reconcile the extension logins; then create the
+  # than 16); bootstrap; reconcile the extension logins; then create the
   # super admin if the password file exists and no admin exists yet. A failure here keeps
   # api, worker and gateway from starting (on an upgrade, run `docker compose run --rm init`
   # before `up -d`: see the top of this file). The first bootstrap downloads the pinned plugins from
@@ -331,12 +329,7 @@ services:
       <<: *kernel-env
       # The schema owner, for capybara migrate only.
       CAPYBARA_DB__MIGRATION_URL: ${CAPYBARA_DB__MIGRATION_URL:-postgres://capybara_owner:${CAPYBARA_DB_OWNER_PASSWORD:-}@postgres:5432/capybara}
-      # The bootstrap administrator (the bundled superuser), for the one-shot conversion of a
-      # database that still runs one login; on a converted database migrate never connects with
-      # it. Set CAPYBARA_DB__EXTENSION_PROVISIONING_URL= (empty) in .env to leave it out of init
-      # once the database is converted.
-      CAPYBARA_DB__EXTENSION_PROVISIONING_URL: ${CAPYBARA_DB__EXTENSION_PROVISIONING_URL-postgres://capybara:${POSTGRES_PASSWORD:-}@postgres:5432/capybara}
-      # The provisioner login init converts and reconciles with (the worker has it too).
+      # The provisioner login init reconciles with (the worker has it too).
       CAPYBARA_DB__PROVISIONER_URL: &provisioner-url ${CAPYBARA_DB__PROVISIONER_URL:-postgres://capybara_provisioner:${CAPYBARA_DB_PROVISIONER_PASSWORD:-}@postgres:5432/capybara}
       CAPYBARA_INIT_ADMIN_LOGIN: ${CAPYBARA_INIT_ADMIN_LOGIN:-admin}
       CAPYBARA_INIT_ADMIN_NAME: ${CAPYBARA_INIT_ADMIN_NAME:-Administrator}
@@ -357,7 +350,6 @@ services:
         empty_password "$${CAPYBARA_DB__URL}" CAPYBARA_DB_RUNTIME_PASSWORD
         empty_password "$${CAPYBARA_DB__MIGRATION_URL:-}" CAPYBARA_DB_OWNER_PASSWORD
         empty_password "$${CAPYBARA_DB__PROVISIONER_URL:-}" CAPYBARA_DB_PROVISIONER_PASSWORD
-        empty_password "$${CAPYBARA_DB__EXTENSION_PROVISIONING_URL:-}" POSTGRES_PASSWORD
         # An isolation-host overlay copied by an earlier docker/isolation-host/setup.sh still sets
         # INIT_BOOTSTRAP_APPROVE and gives init no isolation config: init would review and preseed
         # the profile without isolation. Refuse until setup.sh compose copies the current overlay.
@@ -368,14 +360,11 @@ services:
         if [ -z "$${CAPYBARA_DB__MIGRATION_URL}" ]; then
           unset CAPYBARA_DB__MIGRATION_URL
         fi
-        if [ -z "$${CAPYBARA_DB__EXTENSION_PROVISIONING_URL}" ]; then
-          unset CAPYBARA_DB__EXTENSION_PROVISIONING_URL
-        fi
         if [ -z "$${CAPYBARA_DB__PROVISIONER_URL}" ]; then
           unset CAPYBARA_DB__PROVISIONER_URL
         fi
         node /app/bin/capybara.mjs migrate
-        unset CAPYBARA_DB__MIGRATION_URL CAPYBARA_DB__EXTENSION_PROVISIONING_URL
+        unset CAPYBARA_DB__MIGRATION_URL
         # The plugins packages/kernel/bootstrap.json pins, from /app/bootstrap when a file there has
         # the pinned sha512, else downloaded from npm (checked against the pin); done once per
         # manifest, so a later start does nothing and needs no network
@@ -391,10 +380,9 @@ services:
           node /app/bin/capybara.mjs bootstrap approve || echo "init: the bootstrap approval preseed was not applied; approve the batch with capybara bootstrap review and capybara bootstrap approve --review-hash <hash>"
         fi
         # Reconcile every extension login desired active, one at a time, so the replicas start
-        # with each login ready (the conversion's logins get fresh sealed passwords). Another
-        # extension whose login is not ready is a warning: it stays off, the others serve. Only a
-        # required bootstrap extension's login that is not ready fails init (after the admin
-        # step), since the kernel does not serve without it. Single mode: nothing to do.
+        # with each login ready. Another extension whose login is not ready is a warning: it stays
+        # off, the others serve. Only a required bootstrap extension's login that is not ready
+        # fails init (after the admin step), since the kernel does not serve without it.
         logins=0
         node /app/bin/capybara.mjs extensions db-login reconcile || logins=$$?
         pw=/run/secrets/admin_password

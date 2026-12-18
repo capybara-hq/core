@@ -21,7 +21,11 @@ import { AccountsService } from "../../../packages/kernel/src/identity/accounts.
 import { ApiTokenService } from "../../../packages/kernel/src/identity/api-tokens.ts";
 import { ACCESS_COOKIE } from "../../../packages/kernel/src/identity/cookies.ts";
 import { LockedIntervalScheduler } from "../../../packages/kernel/src/infra/schedule/locked-interval.ts";
-import { KERNEL_MIGRATIONS_DIR, migrateAll } from "../../../packages/kernel/src/kernel.ts";
+import {
+  declaredExtensionNames,
+  KERNEL_MIGRATIONS_DIR,
+  migrateAll,
+} from "../../../packages/kernel/src/kernel.ts";
 import { createLogger } from "../../../packages/kernel/src/log.ts";
 import { toolsCountState } from "../../../packages/kernel/test/fixtures/plugins/tools-count/index.ts";
 import { builtinsOff } from "../../../packages/kernel/test/helpers/disabled-tools.ts";
@@ -61,8 +65,7 @@ const masterKey = Buffer.alloc(32, 7).toString("base64");
 const config = KernelConfigSchema.parse({
   db: {
     url: runtimeUrl,
-    mode: "split",
-    // the worker role reconciles extension logins in split mode
+    // the worker role reconciles extension logins
     provisionerUrl: conn("capybara_provisioner"),
     rls: mode === "enforce" ? "enforce" : "off",
     poolMax: 10,
@@ -81,18 +84,13 @@ const config = KernelConfigSchema.parse({
 });
 // Use the test harness trust path for the two repository source fixtures.
 const fixtureTrust = { [KERNEL_FIXTURE_TRUST]: true } as const;
-// The database starts with one login; init converts it to split roles and reconciles each login.
+// The owner migrates; each declared extension's login is desired active (as an approval would),
+// then reconciled through the provisioner like init.
 await migrate(conn("capybara_owner"), { schema: "capybara", dir: KERNEL_MIGRATIONS_DIR });
-await migrateAll(
-  {
-    ...config,
-    db: {
-      ...config.db,
-      migrationUrl: conn("capybara_owner"),
-      extensionProvisioningUrl: conn("postgres"),
-    },
-  },
-  fixtureTrust,
+await probe.query(
+  `INSERT INTO capybara.extension_db_logins (name, desired)
+   SELECT unnest($1::text[]), 'active' ON CONFLICT (name) DO NOTHING`,
+  [[...(await declaredExtensionNames(config.extensions, undefined, fixtureTrust))]],
 );
 const cli = await openExtensionCli({ ...config, extensions: [] }, createLogger("error"), {
   modules: [ExtensionDbLoginReconcileModule],

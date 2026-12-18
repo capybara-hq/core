@@ -237,7 +237,7 @@ export class ExtensionRevocations {
         ...(by.reason !== undefined && { reason: by.reason }),
       },
     });
-    // Split mode: a whole-grant revocation disables the extension's login. No key withdraws
+    // A whole-grant revocation disables the extension's login. No key withdraws
     // database use on its own (`ctx.db` needs no key, and table keys are revoked only with the
     // whole grant).
     if (after.state === "revoked") {

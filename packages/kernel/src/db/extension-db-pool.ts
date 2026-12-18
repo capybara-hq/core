@@ -17,7 +17,7 @@ export function isAuthenticationFailure(error: unknown): boolean {
 
 /** A live extension pool as the host's hint registry sees it. */
 export interface ExtensionDbPoolControl {
-  /** The revision of the password the pool opens new connections with (split mode). */
+  /** The revision of the password the pool opens new connections with. */
   readonly revision: number | undefined;
   /**
    * The `extension-db-login-changed` hint: when `revision` is newer than the pool's, re-read the
@@ -78,7 +78,7 @@ export interface ExtensionDbCredentials {
    * never needs ending); the returned function runs when the pool ends.
    */
   track?(pool: ExtensionDbPoolControl): () => void;
-  /** Split mode: the per-replica bound and the owed reconcile of the `28P01` path. */
+  /** The per-replica bound and the owed reconcile of the `28P01` path. */
   recovery?: ExtensionCredentialRecovery;
 }
 
@@ -148,7 +148,7 @@ export async function authenticatesExtensionCredential(
  * Runs `work` with `first`; when PostgreSQL refuses its password (`28P01`, as the error or a
  * wrapped cause), goes through {@link recoverExtensionCredential} and runs `work` once more with
  * the credential that authenticates. Used for one-off sessions such as migrations, which fail at
- * connect before running anything. Without `candidates` (single mode) it only runs `work`.
+ * connect before running anything. Without `candidates` it only runs `work`.
  */
 export async function withExtensionCredential<T>(
   first: ExtensionDbConnection,

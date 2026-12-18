@@ -50,7 +50,7 @@ export function dbLoginWord(login: ExtensionDbLogin | null): DbLoginWord {
 }
 
 /**
- * Whether the page says "Database login not ready" (split database mode only): the extension
+ * Whether the page says "Database login not ready": the extension
  * should run (enabled, or declared in the startup config) but its login is not desired active and
  * ready, so the start gate keeps it off; or the login's last reconcile failed, whatever it was for.
  */

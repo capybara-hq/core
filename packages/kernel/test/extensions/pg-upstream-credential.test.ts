@@ -53,8 +53,6 @@ const leases: AbortController[] = [];
 const connection = (password: string, revision: number): ExtensionDbConnection => ({
   login: LOGIN,
   url: `postgresql://${LOGIN}:${password}@localhost/${DB}`,
-  separate: true,
-  dedicated: true,
   revision,
 });
 
@@ -391,7 +389,7 @@ it("warns when an upstream login fails without a refusal, never silently", async
   expect(refusals).toEqual(["upstream_failed"]);
 });
 
-it("never recovers without a credential source (single mode)", async () => {
+it("never recovers without a credential source", async () => {
   const fixed = new IsolatedDbCredential(LOGIN, connection(FIRST, 1));
   await fixed.refresh(5);
   expect(fixed.revision).toBe(1);

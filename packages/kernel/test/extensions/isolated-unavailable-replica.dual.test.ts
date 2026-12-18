@@ -11,7 +11,13 @@ import {
   type ToolSpec,
   type TriggerSource,
 } from "@capybara-hq/plugin-sdk";
-import { grantPackageRevision, startTestPostgres, startTestRedis } from "@capybara-hq/testing";
+import {
+  grantPackageRevision,
+  prepareRlsTestDb,
+  registerTestExtensionNames,
+  startTestPostgres,
+  startTestRedis,
+} from "@capybara-hq/testing";
 import { getQueueToken } from "@nestjs/bullmq";
 import type { Queue } from "bullmq";
 import { sql } from "kysely";
@@ -20,7 +26,6 @@ import { z } from "zod";
 import { closeKernelApp, startKernelApp } from "../../src/app.js";
 import { TRIGGER_DISPATCH_JOB, triggerDispatchJobId } from "../../src/automations/job-ids.js";
 import { ClientBuilds } from "../../src/client/client-builds.service.js";
-import { ConfiguredExtensionDbIdentity } from "../../src/db/extension-db.js";
 import { kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { ExtensionAdmin } from "../../src/extensions/admin-view.js";
@@ -40,7 +45,6 @@ import { ExtensionRevisionGrants } from "../../src/extensions/revision-grants.js
 import { ExtensionRevocations } from "../../src/extensions/revocation.js";
 import { ISOLATION_UNAVAILABLE, ReplicaStatusStore } from "../../src/extensions/sources.js";
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
-import { prepareKernelDatabase } from "../../src/kernel.js";
 import { createLogger } from "../../src/log.js";
 import { MaintenanceProcessor } from "../../src/runtime/maintenance.js";
 import { MAINTENANCE_QUEUE_NAME } from "../../src/runtime/maintenance-queue.js";
@@ -114,14 +118,6 @@ async function startIsolatedReplicas(o: {
   /** One entry per isolated setup that ran: a call through that generation. */
   const served: { replica: number; call: () => Promise<string> }[] = [];
   let starting = 0;
-  const resolve = ConfiguredExtensionDbIdentity.prototype.resolve;
-  vi.spyOn(ConfiguredExtensionDbIdentity.prototype, "resolve").mockImplementation(async function (
-    this: ConfiguredExtensionDbIdentity,
-    plugin,
-  ) {
-    const resolved = await resolve.call(this, plugin);
-    return plugin === name ? { ...resolved, dedicated: true } : resolved;
-  });
   vi.mocked(isolatedRevision).mockImplementation(async ({ manifest, authorize, section }) => ({
     ...manifest,
     ...(section.configSchemas?.deployment && {
@@ -154,7 +150,9 @@ async function startIsolatedReplicas(o: {
     vi.restoreAllMocks();
     await Promise.all([postgres.stop(), redis.stop(), rm(root, { force: true, recursive: true })]);
   };
-  await prepareKernelDatabase(config.db);
+  // split database roles: the extension's own login, provisioned like the worker does
+  await registerTestExtensionNames([name]);
+  config.db = await prepareRlsTestDb(config.db);
   const cli = await openExtensionCli(config, log);
   // a package with client code stores its build in object storage: an in-memory one
   const objects = new MemoryObjectStore();

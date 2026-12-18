@@ -122,10 +122,7 @@ beforeAll(async () => {
   });
   database = databaseOf(db.url);
   admin = createDb(postgres.url, 2);
-  identity = extensionDbIdentity(
-    { url: db.url, mode: "split" },
-    { rows: extensionDbLoginReader(admin), keyring },
-  );
+  identity = extensionDbIdentity({ url: db.url }, { rows: extensionDbLoginReader(admin), keyring });
   root = await mkdtemp("/tmp/cap-pg-mux-dual-");
   upstreamSocket = join(root, ".s.PGSQL.5432");
   relay = await startRelay(upstreamSocket, postgres.url);

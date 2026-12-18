@@ -110,7 +110,7 @@ export class WorkerRole {
     // device service events, after the extensions registered their handlers
     this.serviceEventProcessor.start();
     this.externalCallsProcessor.start();
-    // extension login reconciles (`cap-extension-db-reconcile`, split mode)
+    // extension login reconciles (`cap-extension-db-reconcile`)
     this.extensionDbReconcileProcessor.start();
     this.channelOutbound.startWorker(this.channelsProcessor.worker);
     this.usageReport.startWorker(this.usageProcessor.worker);

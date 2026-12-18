@@ -63,6 +63,7 @@ describe("createKernelApp build failure", () => {
       redis: { url: "redis://127.0.0.1:1" },
       masterKey: Buffer.alloc(32, 7).toString("base64"),
       marketplaces: { official: { enabled: false } },
+      roles: ["api"],
     });
     await expect(
       createKernelApp(config, { env: {}, logger: createLogger("error", { write: () => {} }) }),

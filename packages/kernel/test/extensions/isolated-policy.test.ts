@@ -220,8 +220,6 @@ beforeAll(async () => {
     identity: {
       login: "ext_isolation_policy",
       url: "postgresql://ext_isolation_policy:dedicated-password@localhost/db",
-      separate: true,
-      dedicated: true,
     },
     sandbox: {
       postgresSocket: "/tmp/.s.PGSQL.5432",

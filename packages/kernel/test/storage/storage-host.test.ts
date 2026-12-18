@@ -13,7 +13,6 @@ import { createBusSubscriber } from "../../src/ctx/bus.js";
 import type { KernelDeps } from "../../src/ctx/create-ctx.js";
 import { createKeyring } from "../../src/ctx/secrets.js";
 import { kernelDb } from "../../src/db/kernel-schema.js";
-import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
 import { type AdmissionGrant, planAdmission, SERVING } from "../../src/extensions/admission.js";
 import type { ExtensionHost } from "../../src/extensions/host.js";
@@ -24,7 +23,7 @@ import { createLogger } from "../../src/log.js";
 import { purgeDeletedOrgStorage } from "../../src/storage/purge.js";
 import { PrefixedStorage } from "../../src/storage/storage.service.js";
 import { EmbedTickets } from "../../src/ui/embed-tickets.js";
-import { testHost } from "../helpers/extensions.js";
+import { prepareHostTestDb, testHost } from "../helpers/extensions.js";
 import { MemoryObjectStore } from "./memory-store.js";
 
 let pg: Awaited<ReturnType<typeof startTestPostgres>>;
@@ -50,10 +49,7 @@ const host = () => {
 
 beforeAll(async () => {
   [pg, rd] = await Promise.all([startTestPostgres(), startTestRedis()]);
-  await migrate(pg.url, {
-    schema: "capybara",
-    dir: fileURLToPath(new URL("../../src/migrations", import.meta.url)),
-  });
+  await prepareHostTestDb(pg.url, ["mem-store", "storage-user"]);
   redis = new Redis(rd.url);
   sub = createBusSubscriber(() => new Redis(rd.url));
   deps = {

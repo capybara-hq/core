@@ -139,8 +139,6 @@ it("registers a real device child only through the test grant", async () => {
     identity: {
       login: "extension_login",
       url: "postgresql://extension_login:dedicated-password@localhost/db",
-      separate: true,
-      dedicated: true,
     },
     sandbox: {
       postgresSocket: "/tmp/.s.PGSQL.5432",

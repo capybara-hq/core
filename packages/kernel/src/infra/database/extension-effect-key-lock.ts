@@ -42,10 +42,9 @@ export async function handoffKeysInUse(
     oid: number;
     ordinary: boolean;
     owner: string;
-    login: string;
   }>`
     select n.nspname as schema, c.oid, c.relkind = 'r' and not c.relrowsecurity as ordinary,
-      pg_catalog.pg_get_userbyid(c.relowner) as owner, current_user as login
+      pg_catalog.pg_get_userbyid(c.relowner) as owner
     from pg_catalog.pg_class c
     join pg_catalog.pg_namespace n on n.oid = c.relnamespace
     where pg_catalog.left(n.nspname, ${prefix.length}) = ${prefix}
@@ -58,11 +57,11 @@ export async function handoffKeysInUse(
   // A temporarily missing table may still hold envelopes when it is restored.
   if (expected.some(({ schema_name }) => !present.has(schema_name))) return new Set(keyIds);
   const used = new Set<string>();
-  for (const { schema, oid, ordinary, owner, login } of tables) {
+  for (const { schema, oid, ordinary, owner } of tables) {
     const plugin = schema.slice(prefix.length).replaceAll("_", "-");
     if (!EXTENSION_NAME_RE.test(plugin) || pluginSchemaName(plugin) !== schema) continue;
-    const extension = identity.login(plugin);
-    if (!ordinary || (extension.separate ? owner === extension.login : owner !== login)) {
+    // the handoff table is never the extension login's own (the provisioner owns it)
+    if (!ordinary || owner === identity.login(plugin).login) {
       throw new Error("Cannot verify extension effect handoff owner during key retirement");
     }
     const table = sql.id(schema, EXTENSION_EFFECT_HANDOFF);

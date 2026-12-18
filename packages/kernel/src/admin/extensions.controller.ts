@@ -385,9 +385,8 @@ export class AdminExtensionsController {
   }
 
   /**
-   * Split database mode: retries the extension's login reconcile (a new generation, one owed
-   * reconcile; audited `extension.db_login.retry_requested`). No login row -> 404
-   * `extension.db_login_not_found`; single mode -> 409 `extension.db_login_unavailable`.
+   * Retries the extension's login reconcile (a new generation, one owed reconcile; audited
+   * `extension.db_login.retry_requested`). No login row -> 404 `extension.db_login_not_found`.
    */
   @Post(":name/db-login/retry")
   @HttpCode(200)
@@ -400,9 +399,9 @@ export class AdminExtensionsController {
   }
 
   /**
-   * What "uninstall and delete data" would do and what blocks it (split database mode, read
-   * only): declared, required, or each live catalog item of any owner still offering it; whether
-   * it is installed and on. Unknown -> 404 `extension.not_found`.
+   * What "uninstall and delete data" would do and what blocks it (read only): declared,
+   * required, or each live catalog item of any owner still offering it; whether it is installed
+   * and on. Unknown -> 404 `extension.not_found`.
    */
   @Get(":name/delete-data")
   deleteDataPreflight(
@@ -412,7 +411,7 @@ export class AdminExtensionsController {
   }
 
   /**
-   * "Uninstall and delete data" (split database mode), confirmed by the super admin in a human
+   * "Uninstall and delete data", confirmed by the super admin in a human
    * session with the extension's name typed (`confirm`; a different name -> 400): turns the
    * extension off, then uninstalls it and writes the purge confirmation together; the worker
    * drops the schema and the login afterwards ({@link ExtensionDataPurge}). 202 with the

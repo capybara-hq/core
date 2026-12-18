@@ -469,8 +469,6 @@ async function realChannel(uploadProbe: boolean) {
     identity: {
       login: "ext_test_channel",
       url: "postgresql://ext_test_channel:dedicated-password@localhost/db",
-      separate: true,
-      dedicated: true,
     },
     sandbox: {
       postgresSocket: "/tmp/.s.PGSQL.5432",

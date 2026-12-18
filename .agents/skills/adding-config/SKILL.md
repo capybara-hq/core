@@ -13,13 +13,10 @@ AGENTS.md keeps one line per rule below and points here; this is the full text a
 
 - **Config:** env prefix `CAPYBARA_`, nesting with `__`, env wins. Database URLs are secret and
   non-hot. `db.url` is the runtime connection, `db.migrationUrl` is passed only to the one-shot
-  core migrator. `db.mode` (`single` or `split`) is not secret, is read by every role and is
-  confirmed by the conversion's persisted marker. In split mode the extension endpoint derives
-  from `db.url`; `db.extensionsUrl`, `db.extensionCredentialsDir` and the shared
-  `capybara_extensions` login are gone. `db.provisionerUrl` (the `capybara_provisioner` login) is
-  secret and not hot and is passed to init and the worker only: the first elevated database URL a
-  long-running role holds. `db.extensionProvisioningUrl` (the bootstrap administrator) is only the
-  one-shot conversion's input in init. Split mode needs PostgreSQL 16+, one Capybara database
+  core migrator. The database always runs split roles (there is no single-login mode): each
+  extension's endpoint derives from `db.url`. `db.provisionerUrl` (the `capybara_provisioner`
+  login) is secret and not hot and is passed to init and the worker only: the first elevated
+  database URL a long-running role holds. Split roles need PostgreSQL 16+, one Capybara database
   per cluster per `capybara_provisioner`, and no other database in the cluster granting PUBLIC
   CONNECT. Serving and administrative
   processes with split roles verify the migration journal read-only before using the runtime URL.

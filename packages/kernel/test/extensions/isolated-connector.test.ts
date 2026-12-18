@@ -333,8 +333,6 @@ async function revision(capacity = STANDARD_CAPACITY) {
     identity: {
       login: "ext_fake_connector",
       url: "postgresql://ext_fake_connector:dedicated-password@localhost/db",
-      separate: true,
-      dedicated: true,
     },
     sandbox: {
       postgresSocket: "/tmp/.s.PGSQL.5432",
