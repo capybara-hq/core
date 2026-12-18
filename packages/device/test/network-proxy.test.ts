@@ -762,7 +762,16 @@ it.each(["complete", "expired", "premature"])(
       ].join("\r\n"),
     );
     const [origin] = await accepted;
-    origin.resume();
+    // Answer only after the forwarded request head arrives, like a real origin. Node's
+    // HTTP client rejects response bytes that precede its request ("socket hang up").
+    let head = "";
+    await new Promise<void>((resolve) => {
+      origin.on("data", (b) => {
+        head += b;
+        if (head.includes("\r\n\r\n")) resolve();
+      });
+    });
+    expect(head).toMatch(/^GET \/ HTTP\/1\.1\r\n/);
     origin.write(
       "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n4\r\nhold\r\n",
     );
