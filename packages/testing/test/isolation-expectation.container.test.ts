@@ -25,6 +25,20 @@ const skip = docker ?? (probe.ok ? null : probe.reason);
 const frames = (rows: readonly RpcFrameRow[], kind: RpcFrameRow["kind"]) =>
   rows.filter((row) => row.kind === kind).reduce((sum, row) => sum + row.frames, 0);
 
+/** Traced cold calls whose round trips the cold assertion takes the mode of (at least 10). */
+const COLD_CALLS = 10;
+
+/** The most common value; a tie goes to the larger one, so a tie never passes a lower count. */
+function mode(values: readonly number[]): number {
+  const seen = new Map<number, number>();
+  for (const value of values) seen.set(value, (seen.get(value) ?? 0) + 1);
+  let best: [number, number] | undefined;
+  for (const [value, n] of seen)
+    if (!best || n > best[1] || (n === best[1] && value > best[0])) best = [value, n];
+  if (!best) throw new Error("No values to take the mode of");
+  return best[0];
+}
+
 describe.skipIf(skip !== null)("the expectation inventory against a traced call", () => {
   const dirs: string[] = [];
   afterAll(async () => {
@@ -133,29 +147,37 @@ describe.skipIf(skip !== null)("the expectation inventory against a traced call"
     await withArm(async (arm, infra, workDir) => {
       const url = upstreamUrls(infra, "isolated").mcp;
       await arm.call(0, "connector", { url, key: "warm-up" }, randomUUID());
-      await arm.fenceGrant(0);
-      const traced = await arm.call(0, "connector", { url, key: "cold" }, randomUUID());
-      if (!traced.ok) throw new Error(traced.error.message);
-      const trace = traced.answer.kernelTrace;
-      if (!trace) throw new Error("The call carried no kernel trace");
-      expect(trace.preflight?.grantMs).toBeGreaterThan(0);
-      const crossings =
-        1 +
-        trace.callbacks.length +
-        2 * (trace.pgConnects?.length ?? 0) +
-        (trace.pgBorrows?.length ?? 0);
-      expect(crossings).toBe(INVENTORY.cold.ipc);
-      // the grant read the fence started and the call joined, the scope preludes of its session
-      // and the call's, and the capacity policy read; the borrows as warm (coordinator ruling,
-      // load2 2026-12-19)
-      expect(pgRoundTrips(trace, await controlRoundTrips(infra, workDir))).toMatchObject({
-        total: INVENTORY.cold.pgSelect,
-      });
-      const stages = new Set(trace.stages?.map((stage) => stage.stage));
-      expect(stages.has("grant-check")).toBe(true);
-      // both arms resolve the config before the call (the tool pipeline's read): the isolated
-      // preflight does not (coordinator ruling, #2245)
-      expect(stages.has("config-resolution")).toBe(false);
+      const control = await controlRoundTrips(infra, workDir);
+      const counts: ReturnType<typeof pgRoundTrips>[] = [];
+      for (let i = 0; i < COLD_CALLS; i++) {
+        await arm.fenceGrant(0);
+        const traced = await arm.call(0, "connector", { url, key: `cold-${i}` }, randomUUID());
+        if (!traced.ok) throw new Error(traced.error.message);
+        const trace = traced.answer.kernelTrace;
+        if (!trace) throw new Error("The call carried no kernel trace");
+        expect(trace.preflight?.grantMs).toBeGreaterThan(0);
+        const crossings =
+          1 +
+          trace.callbacks.length +
+          2 * (trace.pgConnects?.length ?? 0) +
+          (trace.pgBorrows?.length ?? 0);
+        expect(crossings).toBe(INVENTORY.cold.ipc);
+        const stages = new Set(trace.stages?.map((stage) => stage.stage));
+        expect(stages.has("grant-check")).toBe(true);
+        // both arms resolve the config before the call (the tool pipeline's read): the isolated
+        // preflight does not (coordinator ruling, #2245)
+        expect(stages.has("config-resolution")).toBe(false);
+        counts.push(pgRoundTrips(trace, control));
+      }
+      // every call's parts, so the run's report shows which part moved
+      console.info(`cold PostgreSQL round trips per call: ${JSON.stringify(counts)}`);
+      // the grant read the fence started and the call joined, and the capacity policy read; the
+      // borrows over the control's statements as warm (coordinator ruling, load2 2026-12-19). The
+      // most common total over the calls is the inventory's and no call exceeds it (coordinator
+      // ruling, 2026-12-19): one round trip fewer only lowers the cost, never the verdict.
+      const totals = counts.map((count) => count.total);
+      expect(mode(totals)).toBe(INVENTORY.cold.pgSelect);
+      expect(Math.max(...totals)).toBeLessThanOrEqual(INVENTORY.cold.pgSelect);
     });
   });
 

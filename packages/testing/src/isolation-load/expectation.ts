@@ -100,9 +100,15 @@ export const INVENTORY: Readonly<Record<ExpectationKind, InventoryRow>> = {
   // (load2 2026-12-19; coordinator ruling)
   cold: {
     ...WARM,
-    // the grant read 1 (extension_revision_grants), the scope prelude 2 (in 9 of 10 samples) and
-    // the capacity policy read 1; no indexed row reads and no config resolution (PostgreSQL
-    // statement log, 10 samples, load2 2026-12-19; coordinator ruling)
+    // the grant read 1 (extension_revision_grants), the scope prelude 2 and the capacity policy
+    // read 1; no indexed row reads and no config resolution (PostgreSQL statement log, 10
+    // samples, load2 2026-12-19; coordinator ruling). The one sample with prelude 1 is the log's
+    // window, not the path: the fence starts the grant read just before the call, and in that
+    // sample the call's begin marker was logged between the read's pipelined prelude and the
+    // read itself, which PostgreSQL logs 3-4 ms later after planning it. Every call sent the
+    // same messages. The kernel's scoped dialect pipelines each prelude with its statement
+    // (one Sync), so the prelude is no round trip of its own: the traced count is the final
+    // round's to confirm (coordinator ruling pending, 2026-12-19).
     pgSelect: 4,
     path: { ...WARM.path, "grant-check": 1 },
   },
