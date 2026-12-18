@@ -240,10 +240,11 @@ function ConfirmDevice({ code, org }: { code: string; org?: string | undefined }
               orgId={outcome.orgId}
               deviceId={outcome.deviceId}
               machineId={outcome.machineId}
+              machineRole={outcome.kind === "replacement" ? "predecessor" : "current"}
             />
           ) : (
             outcome.kind === "unverified" &&
-            outcome.reviewed && <DeviceIdentity {...outcome.reviewed} />
+            outcome.reviewed && <DeviceIdentity {...outcome.reviewed} machineRole="predecessor" />
           )}
           {outcome.kind === "confirmed" && outcome.created && (
             <Text variant="prose">{t("lostDelivery")}</Text>
@@ -528,7 +529,12 @@ function ConfirmForm({
           )}
           {selected?.machineId && (
             <>
-              <DeviceIdentity orgId={orgId} deviceId={selected.id} machineId={selected.machineId} />
+              <DeviceIdentity
+                orgId={orgId}
+                deviceId={selected.id}
+                machineId={selected.machineId}
+                machineRole="predecessor"
+              />
               <Text variant="prose">{t("reviewHint")}</Text>
             </>
           )}

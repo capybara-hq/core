@@ -4310,6 +4310,12 @@
     "doneTitle": "Done",
     "doneHint": "Returned to {product}. You can close this page."
   },
+  "deviceIdentity": {
+    "orgId": "Organization ID",
+    "deviceId": "Device ID",
+    "machineId": "Machine ID",
+    "predecessorMachineId": "Machine to be replaced"
+  },
   "deviceLink": {
     "title": "Connect this machine",
     "subtitle": "Check that this code matches the one in your terminal.",
@@ -4330,9 +4336,6 @@
     "disclosure": "Once sign-in finishes, you and your agents can run commands on this machine. Command output and the file contents your agents read become part of conversations and are sent to models. Disconnect any time on the device's page, or run capybara-device stop on this machine. Confirming does not let commands run outside the sandbox. You choose the permission limits on this machine at login. After that, the machine shows no approval prompts.",
     "confirm": "Connect",
     "deny": "Deny",
-    "orgId": "Organization ID",
-    "deviceId": "Device ID",
-    "machineId": "Machine ID",
     "reviewAgain": "The available devices changed. Select a device again and check its IDs.",
     "reviewHint": "Check these IDs against the original computer. Approval lets that computer finish the replacement.",
     "approvedTitle": "Replacement approved",
@@ -4341,8 +4344,8 @@
     "doneHint": "Return to the terminal to check that sign-in finished.",
     "lostDelivery": "If the terminal lost the response or could not save the sign-in, keep any files on this computer. Compare all three IDs in the sign-out dialog in Devices. Sign out only an exact match you know was never used. Verify revocation, then use a new code and create a new device ID. If any ID differs or use is uncertain, stop and reconcile the records.",
     "reconcileTitle": "Sign-in unverified",
-    "reconcileHint": "Keep any files on this computer. Without the confirmation and all three matching IDs, stop and reconcile the records. Do not sign out a computer by name or start another sign-in.",
-    "reconcileReplacementHint": "This page issued nothing and cannot tell whether the original sign-in is still active or was replaced. Keep the files on this computer. Compare the IDs below with this machine in Devices, then reconcile the records. Do not retry, match by name or create a new device.",
+    "reconcileHint": "Keep any files on this computer. Without a confirmation showing the organization ID, device ID, and machine ID to compare against the Devices page entry, stop and check the terminal first. Do not sign out a computer by name, retry, or create a new device.",
+    "reconcileReplacementHint": "This page issued nothing and cannot tell whether the original sign-in is still active or was replaced. Keep the files on this computer. Compare the organization ID, device ID, and machine ID shown here with the entry on the Devices page before taking action. Do not retry, match by name, or create a new device.",
     "openDevice": "Open device",
     "deniedTitle": "Denied",
     "deniedHint": "This machine will not be connected.",
