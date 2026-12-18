@@ -154,6 +154,10 @@ describe.skipIf(skip !== null)("the expectation inventory against a traced call"
         expect(1 + (start.frames.sent + start.frames.received) / 2).toBe(row.ipc);
         expect(start.initializedAt).toBeGreaterThan(start.startedAt);
       }
+      // the leak check's kernel inputs: every replica's heap after GC and open handles
+      const resources = await arm.kernelResources();
+      expect(resources.heapAfterGcBytes).toBeGreaterThan(0);
+      expect(resources.handles).toBeGreaterThan(0);
     });
   });
 });

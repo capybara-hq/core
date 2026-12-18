@@ -18,7 +18,7 @@ import { FIXTURE_NAMES, type Infra, upstreamUrls, WORKLOADS, type Workload } fro
 import type { RpcFrameRow } from "./kernel-io-trace.js";
 import type { LoadWorker } from "./process-group.js";
 import type { Phase, ProcessPhase } from "./process-metrics.js";
-import type { CallResult, LaneStartTrace } from "./process-protocol.js";
+import type { CallResult, KernelResources, LaneStartTrace } from "./process-protocol.js";
 import type { ServiceProbe } from "./resource-diagnostics.js";
 import type { ScaleRound } from "./scale-round.js";
 
@@ -55,6 +55,8 @@ export interface Arm {
   rpcFrames(): Promise<(RpcFrameRow & { replica: number })[]>;
   /** Lane starts with their start frames per replica (#1519; empty without diagnostics). */
   laneStarts(): Promise<(LaneStartTrace & { replica: number })[]>;
+  /** Every replica's heap after a full GC and open handles, summed (#1519 leak check). */
+  kernelResources(): Promise<KernelResources>;
   serviceProbes(): Promise<ServiceProbe[][]>;
   close(): Promise<void>;
 }
@@ -288,6 +290,18 @@ export async function startArm(opts: {
           workers.map((worker) => worker.request("laneStarts", undefined)),
         );
         return rows.flatMap((replica, index) => replica.map((row) => ({ ...row, replica: index })));
+      },
+      async kernelResources() {
+        const rows = await Promise.all(
+          workers.map((worker) => worker.request("kernelResources", undefined)),
+        );
+        return rows.reduce(
+          (sum, row) => ({
+            heapAfterGcBytes: sum.heapAfterGcBytes + row.heapAfterGcBytes,
+            handles: sum.handles + row.handles,
+          }),
+          { heapAfterGcBytes: 0, handles: 0 },
+        );
       },
       async metrics() {
         const batches = await Promise.all(

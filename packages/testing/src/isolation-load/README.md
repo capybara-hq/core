@@ -320,10 +320,17 @@ first step's or its control-arm CPU pressure is above 10%; that ends a capacity 
 stopped at: saturated`). The 8 / 10 / 40 ms, 10 ms and 1.5 / 3 s figures are listed as the
 4 vCPU reference values and decide nothing. The pins are unset until the load2 reference
 calibration's ruling, so a `--reference-host` run is no data; `ci` and self-test runs report the
-ratios without the pin gate and say so. Components without a standalone benchmark (all but frame
-coding), `T_c` of untraced stages, the kernel and lane heap and handles of the leak check, and
-the per-call GC, stall and throttle sources of the tail table are reported as not measured, which
-makes the row no data, a miss, until they land. Raw samples: `calibration-before.json`,
+ratios without the pin gate and say so. The `path` benchmarks run each component's real code with
+its I/O answered in process (frame coding in the probe, the others through the kernel's
+`openPathBenches`: 500 warm-up and 2,000 timed samples each). `T_c` is read from the traced
+stages, each without the thread's schedstat run-queue wait (Linux; off Linux nothing is
+subtracted) and the external time the chain probe carries; frame coding, the multiplexer borrow
+and the supervisor's lane start have no per-call stage, so their path-stage check is no data. The
+tail table reads the replica's GC pauses and event-loop stalls (a 10 ms timer's late ticks, each
+with its schedstat wait) and the child's longest stall per traced call; the leak check reads every
+replica's heap after a full GC and open handles (timers excluded). Not measured yet, so the row is
+no data, a miss: the lane's throttled time per call (tail table), timed kernel lock waits, and the
+lanes' heap after GC (leak check). Raw samples: `calibration-before.json`,
 `calibration-after.json`, `chain-samples.json`.
 
 ### Channel cold start

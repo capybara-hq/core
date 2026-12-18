@@ -7,7 +7,7 @@ export const LANES_SLICE = "capybara-lanes.slice";
 /** Whether a `/proc/<pid>/cgroup` (cgroup v2) places the process under `slice`. */
 export function inSlice(cgroup: string, slice: string): boolean {
   const line = cgroup.split("\n").find((entry) => entry.startsWith("0::"));
-  return line !== undefined && line.slice(3).split("/").includes(slice);
+  return line?.slice(3).split("/").includes(slice) ?? false;
 }
 
 /**

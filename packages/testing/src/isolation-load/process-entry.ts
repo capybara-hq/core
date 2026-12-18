@@ -121,6 +121,8 @@ async function call(request: Request): Promise<unknown> {
       return replica.rpcFrames();
     case "laneStarts":
       return replica.laneStarts();
+    case "kernelResources":
+      return replica.kernelResources();
   }
 }
 

@@ -399,22 +399,23 @@ const NOT_MEASURED: LeakMetrics = {
 };
 
 /**
- * The leak check's resources (#1519). Lanes and PostgreSQL backends are read here; the kernel's
- * and the lanes' heap after GC and the kernel's open handles are not collected yet (null: the
- * leak check is no data).
+ * The leak check's resources (#1519): the lanes and PostgreSQL backends, and every replica's heap
+ * after a full GC and open handles, summed. The lanes' heap after GC is not collected yet (it
+ * needs a request the lane's child answers; null: the leak check is no data).
  */
-async function leakMetrics(engineSocket: string, adminUrl: string, database: string) {
+async function leakMetrics(arm: Arm, engineSocket: string, adminUrl: string): Promise<LeakMetrics> {
   const lanes = await engineGet(engineSocket, `/containers/json?filters=${SANDBOX_FILTER}`).then(
     (answer) => (answer.status === 200 ? (JSON.parse(answer.body) as unknown[]).length : null),
     () => null,
   );
+  const kernel = await arm.kernelResources().catch(() => null);
   const client = new pg.Client({ connectionString: adminUrl });
   let pgBackends: number | null = null;
   try {
     await client.connect();
     const result = await client.query<{ n: number }>(
       "SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = $1",
-      [database],
+      [arm.database],
     );
     pgBackends = result.rows[0]?.n ?? null;
   } catch {
@@ -422,7 +423,13 @@ async function leakMetrics(engineSocket: string, adminUrl: string, database: str
   } finally {
     await client.end().catch(() => {});
   }
-  return { ...NOT_MEASURED, lanes, pgBackends };
+  return {
+    ...NOT_MEASURED,
+    kernelHeapAfterGcBytes: kernel?.heapAfterGcBytes ?? null,
+    kernelHandles: kernel?.handles ?? null,
+    lanes,
+    pgBackends,
+  };
 }
 
 async function readPressure(): Promise<{ at: number; totalUs: number } | null> {
@@ -680,11 +687,7 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
           if (!opening) return;
           if (kind === "control") pressure[opening] = { start: await readPressure(), end: null };
           else if (isolation)
-            leakStart[opening] = await leakMetrics(
-              isolation.engineSocket,
-              infra.pgAdminUrl,
-              arm.database,
-            );
+            leakStart[opening] = await leakMetrics(arm, isolation.engineSocket, infra.pgAdminUrl);
           await probe.startLoaded(windowMs(opening));
           openWindow = opening;
         };
@@ -762,7 +765,7 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
           // The leak check reads the resources again 30 s after the burst ends (#1519).
           log(`Leak check in ${RULES.leakDelayMs / 1000} s`);
           await delay(RULES.leakDelayMs);
-          leakAfter = await leakMetrics(isolation.engineSocket, infra.pgAdminUrl, arm.database);
+          leakAfter = await leakMetrics(arm, isolation.engineSocket, infra.pgAdminUrl);
         }
         // The persisted offer describes control. Validate the other arm independently too.
         if (options.fairnessMix) {

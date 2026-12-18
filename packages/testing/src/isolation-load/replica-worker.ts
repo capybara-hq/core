@@ -1,6 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
 import { channel } from "node:diagnostics_channel";
 import { EventEmitter } from "node:events";
+import { setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
 import {
   asPlatform,
   type CallbackPressure,
@@ -63,6 +65,7 @@ import {
   type Argument,
   type CallResult,
   type FixtureObservation,
+  type KernelResources,
   type KernelTrace,
   type LaneStartTrace,
   remoteError,
@@ -72,6 +75,22 @@ import { runModelStream } from "./provider-stream.js";
 import { serviceProbes } from "./service-probes.js";
 
 const CALL_SHAPE = { agentId: "isolation-load-agent", conversationId: "isolation-load" };
+
+/**
+ * The replica's heap after a full GC and its open handles, for the leak check (#1519): the GC
+ * runs synchronously (V8's `gc`, exposed for this call), then the heap in use is read. Handles
+ * count the active resources other than timers and immediates (the harness's own come and go).
+ */
+function kernelResources(): KernelResources {
+  setFlagsFromString("--expose-gc");
+  (runInNewContext("gc") as () => void)();
+  return {
+    heapAfterGcBytes: process.memoryUsage().heapUsed,
+    handles: process
+      .getActiveResourcesInfo()
+      .filter((kind) => kind !== "Timeout" && kind !== "Immediate").length,
+  };
+}
 
 export async function startReplica(config: Extract<WorkerStart, { role: "replica" }>) {
   const metrics = installHostMetrics(WORKLOADS.model.plugin);
@@ -316,6 +335,7 @@ export async function startReplica(config: Extract<WorkerStart, { role: "replica
     pgAcquires: () => pgAcquires,
     rpcFrames: () => frames.rows(),
     laneStarts: () => laneStarts,
+    kernelResources,
     phase: (phase: Phase | null) => {
       currentPhase = phase;
       return probes?.setPhase(phase);

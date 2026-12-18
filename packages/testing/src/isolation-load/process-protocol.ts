@@ -53,6 +53,12 @@ export interface LaneStartTrace extends LaneStartSample {
 }
 
 /** The kernel's own view of an isolated call: its brokered callbacks and its preflight. */
+export interface KernelResources {
+  heapAfterGcBytes: number;
+  /** Active handles and requests (`process.getActiveResourcesInfo`), timers excluded. */
+  handles: number;
+}
+
 export interface KernelTrace {
   policyMs?: number;
   callbacks: Omit<IsolatedCallbackDiagnostic, "callId">[];
@@ -178,6 +184,8 @@ interface Methods {
   pgAcquires: [undefined, IsolatedPgAcquireDiagnostic[]];
   rpcFrames: [undefined, RpcFrameRow[]];
   laneStarts: [undefined, LaneStartTrace[]];
+  /** The replica's heap after a full GC and its open handles (#1519 leak check). */
+  kernelResources: [undefined, KernelResources];
   createOrg: [{ login: string }, string];
   call: [{ orgId: string; workload: Workload; input: unknown; accountId: string }, CallResult];
   fence: [{ orgId: string }, null];
