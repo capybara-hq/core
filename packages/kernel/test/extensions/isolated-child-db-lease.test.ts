@@ -6,15 +6,16 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 import {
-  childReplyEnvelopeSchema,
   ISOLATED_DB_LEASE,
   ISOLATED_DB_LEASE_PREISSUED_MS,
 } from "../../src/extensions/isolated/child-protocol.js";
 import { createChildSession } from "../../src/extensions/isolated/child-session.js";
+import { IsolatedRpcError } from "../../src/extensions/isolated/rpc.js";
+import type { RpcTerminal } from "../../src/extensions/isolated/rpc-frame.js";
 
 // Which lease token the isolated child's ctx.db presents (#1519), without a database: a fake lane
 // socket asks for the password, records it and refuses the login with a chosen SQLSTATE, or
-// accepts it (`refuseWith = null`) for a checkout that runs no statement.
+// accepts it (`refuseWith = null`) and fails every statement with `statementError`.
 const NAME = "isolated-child-db-lease";
 const signal = new AbortController().signal;
 const gates = globalThis as { leaseTestGate?: Promise<void> };
@@ -26,10 +27,12 @@ const sockets = new Set<Socket>();
 const presented: string[] = [];
 /** The SQLSTATE each login is refused with; null accepts it. */
 let refuseWith: string | null = "28000";
+/** The SQLSTATE an accepted connection fails each statement with. */
+let statementError = "53300";
 
 /** One PostgreSQL error message (`E`) with severity, code and text. */
-function errorResponse(code: string): Buffer {
-  const fields = Buffer.from(`SFATAL\0C${code}\0Mrefused by the fake lane\0\0`);
+function errorResponse(code: string, severity = "FATAL"): Buffer {
+  const fields = Buffer.from(`S${severity}\0C${code}\0Mrefused by the fake lane\0\0`);
   const header = Buffer.alloc(5);
   header.write("E", 0);
   header.writeInt32BE(4 + fields.length, 1);
@@ -46,8 +49,22 @@ function fakeLane(path: string): Promise<Server> {
     let started = false;
     let accepted = false;
     socket.on("data", (bytes: Buffer) => {
-      if (accepted) return;
       buffered = Buffer.concat([buffered, bytes]);
+      if (accepted) {
+        // the extended protocol: answer each Sync with the statement's error and ReadyForQuery
+        while (buffered.length >= 5 && buffered.length >= 1 + buffered.readInt32BE(1)) {
+          const type = String.fromCharCode(buffered[0] ?? 0);
+          buffered = buffered.subarray(1 + buffered.readInt32BE(1));
+          if (type === "S" || type === "Q")
+            socket.write(
+              Buffer.concat([
+                errorResponse(statementError, "ERROR"),
+                Buffer.from([0x5a, 0, 0, 0, 5, 0x49]),
+              ]),
+            );
+        }
+        return;
+      }
       if (!started) {
         if (buffered.length < 4 || buffered.length < buffered.readInt32BE(0)) return;
         buffered = buffered.subarray(buffered.readInt32BE(0));
@@ -63,6 +80,7 @@ function fakeLane(path: string): Promise<Server> {
         return;
       }
       accepted = true;
+      buffered = Buffer.alloc(0);
       // AuthenticationOk, then ReadyForQuery (idle)
       socket.write(Buffer.from([0x52, 0, 0, 0, 8, 0, 0, 0, 0, 0x5a, 0, 0, 0, 5, 0x49]));
     });
@@ -80,6 +98,8 @@ afterEach(() => {
   vi.useRealTimers();
   presented.length = 0;
   refuseWith = "28000";
+  statementError = "53300";
+  leaseWith = "token";
   delete gates.leaseTestGate;
 });
 
@@ -94,6 +114,9 @@ afterAll(async () => {
  * `checkout` tool takes a connection and runs nothing, `checkoutFails` then throws, and `idle`
  * takes none.
  */
+/** How the fake kernel answers `db.lease`: a token, the lease limit's refusal, or never. */
+let leaseWith: "token" | "overloaded" | "hang" = "token";
+
 async function session() {
   const pkg = join(root, `package-${randomUUID()}`);
   await mkdir(pkg);
@@ -124,9 +147,17 @@ async function session() {
   const asked: string[] = [];
   /** Every broker callback the child made, by method. */
   const calls: string[] = [];
-  const broker = async (method: string, payload: unknown) => {
+  const broker = async (method: string, payload: unknown, options: { signal: AbortSignal }) => {
     calls.push(method);
     if (method !== ISOLATED_DB_LEASE) throw new Error(`Unexpected broker call ${method}`);
+    // the kernel answers a PgLeaseLimitError as `overloaded`
+    if (leaseWith === "overloaded") throw new IsolatedRpcError("overloaded");
+    if (leaseWith === "hang") {
+      await new Promise((resolve) =>
+        options.signal.addEventListener("abort", resolve, { once: true }),
+      );
+      throw new IsolatedRpcError("cancelled");
+    }
     asked.push((payload as { invocation: string }).invocation);
     return `asked-${asked.length}`;
   };
@@ -153,6 +184,8 @@ async function session() {
     dbLease?: string,
     flags: { pgAcquire?: true; diagnostics?: true } = {},
     tool = "query",
+    terminal: RpcTerminal = {},
+    remote = signal,
   ) =>
     child.handle(
       "invoke",
@@ -164,7 +197,8 @@ async function session() {
         ...(dbLease !== undefined && { dbLease }),
         ...flags,
       },
-      signal,
+      remote,
+      terminal,
     );
   return { child, asked, calls, invoke };
 }
@@ -222,49 +256,92 @@ it("does not retry a connect error other than a refused token", async () => {
   }
 });
 
-it("carries the checkout waits on the answer, with the callbacks of a plain call (#1519)", async () => {
+const FLAGS = [{}, { pgAcquire: true }, { pgAcquire: true, diagnostics: true }] as const;
+
+it("puts the checkout waits on the terminal frame, with the callbacks of a plain call (#1519)", async () => {
   refuseWith = null;
   const s = await session();
   try {
-    expect(await s.invoke("plain", undefined, {}, "checkout")).toBe("held");
-    const measured = await s.invoke("measured", undefined, { pgAcquire: true }, "checkout");
-    expect(measured).toEqual({ value: "held", pgAcquire: [expect.any(Number)] });
-    const traced = await s.invoke(
-      "traced",
-      undefined,
-      { pgAcquire: true, diagnostics: true },
-      "checkout",
-    );
-    expect(traced).toEqual({
-      value: "held",
-      childPause: expect.any(Object),
-      pgAcquire: [expect.any(Number)],
-    });
-    // the kernel's reply schema takes both answers
-    for (const reply of [measured, traced])
-      expect(childReplyEnvelopeSchema.safeParse(reply).success).toBe(true);
+    const terminals: RpcTerminal[] = [];
+    const answers: unknown[] = [];
+    for (const [i, flags] of FLAGS.entries()) {
+      const terminal: RpcTerminal = {};
+      terminals.push(terminal);
+      answers.push(await s.invoke(`call-${i}`, undefined, flags, "checkout", terminal));
+    }
+    // the answer itself is unchanged: the waits ride on the frame, not in the value
+    expect(answers).toEqual(["held", "held", { value: "held", childPause: expect.any(Object) }]);
+    expect(terminals).toEqual([
+      {},
+      { pgAcquire: [expect.any(Number)] },
+      { pgAcquire: [expect.any(Number)] },
+    ]);
     // one db.lease callback each and nothing else: no metric callback of its own
     expect(s.calls).toEqual([ISOLATED_DB_LEASE, ISOLATED_DB_LEASE, ISOLATED_DB_LEASE]);
-    expect(s.asked).toEqual(["plain", "measured", "traced"]);
+    // a call that took no connection attaches nothing
+    const idle: RpcTerminal = {};
+    expect(await s.invoke("idle", undefined, { pgAcquire: true }, "idle", idle)).toBe("idle");
+    expect(idle).toEqual({});
   } finally {
     await s.child.close();
   }
 });
 
-it("answers without waits when the call took no connection, and drops a failed call's", async () => {
-  refuseWith = null;
+/**
+ * Runs the failing `tool` once per flag set and returns each terminal and the callbacks it made:
+ * the error's terminal frame carries the waits, with the callbacks of an untraced call.
+ */
+async function failing(
+  tool: string,
+  expected: Record<string, unknown>,
+  remote?: () => { signal: AbortSignal; abort: () => void },
+) {
   const s = await session();
   try {
-    // still the envelope the kernel asked for, without a waits field
-    expect(await s.invoke("idle", undefined, { pgAcquire: true }, "idle")).toEqual({
-      value: "idle",
-    });
-    await expect(
-      s.invoke("failed", "sent-token", { pgAcquire: true }, "checkoutFails"),
-    ).rejects.toThrow("the tool failed");
-    // the failed call used its pre-issued token: no callback at all, its waits are dropped
-    expect(s.calls).toEqual([]);
+    const terminals: RpcTerminal[] = [];
+    const callbacks: number[] = [];
+    for (const [i, flags] of FLAGS.entries()) {
+      const terminal: RpcTerminal = {};
+      terminals.push(terminal);
+      const before = s.calls.length;
+      const controller = remote?.();
+      const call = s.invoke(`fail-${i}`, undefined, flags, tool, terminal, controller?.signal);
+      if (controller) {
+        await expect.poll(() => s.calls.length).toBe(before + 1);
+        controller.abort();
+      }
+      await expect(call).rejects.toMatchObject(expected);
+      callbacks.push(s.calls.length - before);
+    }
+    expect(callbacks).toEqual([1, 1, 1]);
+    expect(terminals[0]).toEqual({});
+    for (const terminal of terminals.slice(1)) expect(terminal.pgAcquire).toHaveLength(1);
+    return terminals;
   } finally {
     await s.child.close();
   }
+}
+
+it("keeps the waits of a call failed by the lease limit (#1519)", async () => {
+  leaseWith = "overloaded";
+  await failing("checkout", { code: "overloaded" });
+});
+
+it("keeps the waits of a call whose statement found the backend pool exhausted (#1519)", async () => {
+  refuseWith = null;
+  statementError = "53300";
+  await failing("query", { code: "53300" });
+});
+
+it("keeps the waits of a call cancelled at its deadline while it waited for a lease (#1519)", async () => {
+  leaseWith = "hang";
+  const terminals = await failing("checkout", { name: "IsolatedRpcError" }, () => {
+    const controller = new AbortController();
+    return {
+      signal: controller.signal,
+      abort: () => controller.abort(new IsolatedRpcError("deadline")),
+    };
+  });
+  // the wait lasted until the deadline: it is what the metric shows
+  for (const terminal of terminals.slice(1)) expect(terminal.pgAcquire?.[0]).toBeGreaterThan(0);
 });

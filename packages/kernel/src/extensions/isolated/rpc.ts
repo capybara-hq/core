@@ -17,6 +17,7 @@ import {
   isMethod,
   type RpcFrame,
   type RpcRequest,
+  type RpcTerminal,
   readFrameHeader,
   sanitizeChildErrorDetail,
   VERSION,
@@ -45,6 +46,7 @@ export {
   IsolatedRpcError,
   type IsolatedRpcErrorCode,
   RpcByteChunk,
+  type RpcTerminal,
   sanitizeChildErrorDetail,
 } from "./rpc-frame.js";
 
@@ -177,6 +179,8 @@ export type RpcHandler = (
   method: string,
   payload: unknown,
   signal: AbortSignal,
+  /** Filled by the handler before it exits; sent on the request's terminal frame, whatever it is. */
+  terminal: RpcTerminal,
 ) => unknown | Promise<unknown>;
 
 type RpcCloseCause = "transport" | "supervisor" | "grace" | "protocol" | "pressure";
@@ -254,6 +258,12 @@ export interface RpcCallOptions {
   lease?: { hardMs: number };
   /** Keep the call pending through cancellation until its handler exits or this grace expires. */
   cancelGraceMs?: number;
+  /**
+   * Takes the connection checkout waits on the call's terminal frame (#1519): an answer, an error
+   * or, within `cancelGraceMs`, the error that acknowledges a cancellation or deadline. Without
+   * it, a terminal frame that carries them is invalid.
+   */
+  pgAcquire?: (samples: readonly number[]) => void;
 }
 
 interface Pending {
@@ -265,6 +275,7 @@ interface Pending {
   cleanup(): void;
   cancellation?: IsolatedRpcError;
   graceTimer?: ReturnType<typeof setTimeout>;
+  pgAcquire?: (samples: readonly number[]) => void;
 }
 
 /** A frame's receipt, for diagnostics only (#1519). */
@@ -380,6 +391,7 @@ export class IsolatedRpcPeer {
       timeoutMs = this.limits.timeoutMs,
       cancelGraceMs,
       lease,
+      pgAcquire,
     }: RpcCallOptions = {},
   ): Promise<unknown> {
     if (this.failure) throw this.failure;
@@ -445,6 +457,7 @@ export class IsolatedRpcPeer {
       };
       const pending: Pending = {
         ...(transfer !== undefined && { transferExpired: () => performance.now() >= expiresAt }),
+        ...(pgAcquire && { pgAcquire }),
         resolve,
         reject,
         cleanup: () => {
@@ -708,6 +721,14 @@ export class IsolatedRpcPeer {
         if (frame.id > this.lastSent) throw new IsolatedRpcError("invalid");
         const live = this.outgoing.get(frame.id);
         if (live?.replied) throw new IsolatedRpcError("invalid");
+        if (frame.pgAcquire && live) {
+          if (!live.pgAcquire) throw new IsolatedRpcError("invalid");
+          try {
+            live.pgAcquire(frame.pgAcquire);
+          } catch {
+            // metrics must leave the call's outcome intact
+          }
+        }
         if (frame.t === "reply" && live?.reader && !live.cancellation) {
           live.replied = true;
           live.reader.finish(frame.payload);
@@ -784,6 +805,8 @@ export class IsolatedRpcPeer {
     if (reserved) this.incomingControls.add(reserved);
     else if (this.options.waits?.methods.has(frame.method)) this.waiting.add(frame.id);
     let terminal: RpcFrame;
+    // what the handler attaches to the terminal frame, whichever it turns out to be
+    const attached: RpcTerminal = {};
     try {
       const handler = (this.accepted ?? this.options.streams)?.get(frame.method);
       let result: unknown;
@@ -803,7 +826,7 @@ export class IsolatedRpcPeer {
       } else {
         if (!this.options.handle) throw new IsolatedRpcError("refused");
         if (trace) trace.dispatchedAt = diagnosticClock();
-        result = await this.options.handle(frame.method, frame.payload, ctrl.signal);
+        result = await this.options.handle(frame.method, frame.payload, ctrl.signal, attached);
       }
       terminal = { v: VERSION, t: "reply", id: frame.id, payload: result ?? null };
     } catch (error) {
@@ -841,6 +864,15 @@ export class IsolatedRpcPeer {
         id: frame.id,
         code: safeError(ctrl.signal.reason, "cancelled").code,
       };
+    }
+    if (attached.pgAcquire?.length && (terminal.t === "reply" || terminal.t === "error")) {
+      try {
+        this.write({ ...terminal, pgAcquire: attached.pgAcquire }, trace);
+        if (trace) isolationRpcFrameDiagnostics.publish(trace);
+        return;
+      } catch {
+        // an answer at the frame budget's edge: the waits must never fail it, sent without them
+      }
     }
     this.writeOrClose(terminal, trace);
     if (trace) isolationRpcFrameDiagnostics.publish(trace);

@@ -1,3 +1,5 @@
+import { PG_ACQUIRE_MAX_SECONDS, PG_ACQUIRE_SAMPLE_LIMIT } from "./pg-acquire-metrics.js";
+
 export const STREAM_FRAME_BYTES = 8 * 1024;
 export const VERSION = 1;
 export const HEADER_BYTES = 4;
@@ -117,12 +119,21 @@ export type RpcFrame =
   | RpcRequest
   | (Message & { t: "data"; payload: RpcByteChunk<number> })
   | (Message & { t: "credit"; bytes: number; events: number })
-  | (Message & { t: "reply"; payload: unknown })
+  /**
+   * `pgAcquire` (reply and error): the connection checkout waits of the request's handler, from
+   * the child only when the request asked for them (#1519, {@link RpcTerminal}).
+   */
+  | (Message & { t: "reply"; payload: unknown; pgAcquire?: number[] })
   /**
    * `detail`: only from a peer configured to send it (the child), only on `failed`: the sanitized
    * message of its handler's own error, for the receiver's warn log (see `childErrorDetail`).
    */
-  | (Message & { t: "error"; code: IsolatedRpcErrorCode; detail?: string })
+  | (Message & {
+      t: "error";
+      code: IsolatedRpcErrorCode;
+      detail?: string;
+      pgAcquire?: number[];
+    })
   | (Message & { t: "cancel"; code?: CancelReason })
   /**
    * A lease renewal (see `IsolatedRpcPeer`): the granting peer extends its leased outgoing
@@ -135,6 +146,28 @@ export const isId = (value: unknown): value is number =>
 
 export const isMethod = (value: unknown): value is string =>
   typeof value === "string" && value.length <= MAX_METHOD_LENGTH && METHOD.test(value);
+
+/** A terminal frame's checkout waits: 1 to {@link PG_ACQUIRE_SAMPLE_LIMIT} bounded seconds. */
+const isPgAcquire = (value: unknown): value is number[] =>
+  Array.isArray(value) &&
+  value.length > 0 &&
+  value.length <= PG_ACQUIRE_SAMPLE_LIMIT &&
+  value.every(
+    (seconds) =>
+      typeof seconds === "number" &&
+      Number.isFinite(seconds) &&
+      seconds >= 0 &&
+      seconds <= PG_ACQUIRE_MAX_SECONDS,
+  );
+
+/**
+ * What a handler attaches to its request's terminal frame, whatever ends it (#1519): its answer,
+ * its error, or the cancellation or deadline error the peer answers once it has exited.
+ */
+export interface RpcTerminal {
+  /** The connection checkout waits of the call, in seconds (bounded on decode). */
+  pgAcquire?: number[];
+}
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === "object" && !Array.isArray(value);
@@ -168,7 +201,12 @@ export function decodeFrame(
   if (!isRecord(value) || value.v !== VERSION || !isId(value.id)) {
     throw new IsolatedRpcError("invalid");
   }
-  const count = Object.keys(value).length;
+  const terminalWaits =
+    (value.t === "reply" || value.t === "error") && Object.hasOwn(value, "pgAcquire");
+  if (terminalWaits && !isPgAcquire(value.pgAcquire)) throw new IsolatedRpcError("invalid");
+  const pgAcquire = terminalWaits ? { pgAcquire: value.pgAcquire as number[] } : undefined;
+  // the frame's own fields, apart from the terminal waits
+  const count = Object.keys(value).length - (pgAcquire ? 1 : 0);
   const common = { v: VERSION, id: value.id } as const;
   const payload = binaryPayload ? new RpcByteChunk(value.payload, binaryPayload) : value.payload;
   switch (value.t) {
@@ -226,7 +264,7 @@ export function decodeFrame(
     }
     case "reply":
       if (count === 4 && Object.hasOwn(value, "payload")) {
-        return { ...common, t: "reply", payload };
+        return { ...common, t: "reply", payload, ...pgAcquire };
       }
       break;
     case "error":
@@ -245,6 +283,7 @@ export function decodeFrame(
           t: "error",
           code: value.code as IsolatedRpcErrorCode,
           ...(count === 5 && { detail: value.detail as string }),
+          ...pgAcquire,
         };
       }
       break;

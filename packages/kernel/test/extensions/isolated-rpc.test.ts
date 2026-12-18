@@ -389,6 +389,92 @@ describe("isolated extension RPC", () => {
   });
 });
 
+describe("checkout waits on the terminal frame (#1519)", () => {
+  /** A handler that attaches `waits`, then answers, fails or waits for its cancellation. */
+  function attaching(waits: number[], outcome: "answer" | "fail" | "cancelled") {
+    const started = gate();
+    const handle: RpcHandler = async (_method, _payload, signal, terminal) => {
+      terminal.pgAcquire = waits;
+      started.open();
+      if (outcome === "answer") return "ok";
+      if (outcome === "fail") throw new Error("private failure");
+      await new Promise((resolve) => signal.addEventListener("abort", resolve, { once: true }));
+      throw new Error("aborted");
+    };
+    return { handle, started };
+  }
+
+  it("delivers them from an answer, an error and a cancellation within the grace", async () => {
+    const seen: (readonly number[])[] = [];
+    const pgAcquire = (samples: readonly number[]) => seen.push(samples);
+    const answer = attaching([0.001], "answer");
+    await expect(pair(answer.handle).caller.call("test.ok", null, { pgAcquire })).resolves.toBe(
+      "ok",
+    );
+    const failure = attaching([0.002], "fail");
+    await expect(
+      pair(failure.handle).caller.call("test.fail", null, { pgAcquire }),
+    ).rejects.toMatchObject({ code: "failed" });
+    const cancelled = attaching([0.003, 3], "cancelled");
+    const controller = new AbortController();
+    const call = pair(cancelled.handle).caller.call("test.wait", null, {
+      pgAcquire,
+      signal: controller.signal,
+      cancelGraceMs: 500,
+    });
+    await cancelled.started.done;
+    controller.abort();
+    await expect(call).rejects.toMatchObject({ code: "cancelled" });
+    expect(seen).toEqual([[0.001], [0.002], [0.003, 3]]);
+  });
+
+  it("delivers them from the deadline error of a call that ran out of time", async () => {
+    const seen: (readonly number[])[] = [];
+    const deadline = attaching([0.5], "cancelled");
+    const call = pair(deadline.handle).caller.call("test.wait", null, {
+      pgAcquire: (samples) => seen.push(samples),
+      timeoutMs: 20,
+      cancelGraceMs: 500,
+    });
+    await expect(call).rejects.toMatchObject({ code: "deadline" });
+    expect(seen).toEqual([[0.5]]);
+  });
+
+  it("sends no field without waits, and closes on waits the call did not ask for", async () => {
+    const none = attaching([], "answer");
+    const writes: string[] = [];
+    const { caller, one } = pair(none.handle);
+    one.on("data", (chunk: Buffer) => writes.push(chunk.toString()));
+    await expect(caller.call("test.ok", null)).resolves.toBe("ok");
+    expect(writes.join("")).toContain('"t":"reply"');
+    expect(writes.join("")).not.toContain("pgAcquire");
+    const unasked = attaching([0.1], "answer");
+    const other = pair(unasked.handle);
+    await expect(other.caller.call("test.ok", null)).rejects.toMatchObject({ code: "invalid" });
+    expect(other.caller.closed).toBe(true);
+  });
+
+  it("refuses waits out of bounds on decode", () => {
+    for (const pgAcquire of [[], [-1], [61], ["0.1"], Array(65).fill(0)]) {
+      const body = Buffer.from(JSON.stringify({ v: 1, t: "reply", id: 1, payload: 1, pgAcquire }));
+      expect(() => framing.decodeFrame(body, false, 1_000)).toThrow(
+        expect.objectContaining({ code: "invalid" }),
+      );
+    }
+    const body = Buffer.from(
+      JSON.stringify({ v: 1, t: "error", id: 1, code: "failed", detail: "x", pgAcquire: [0.1] }),
+    );
+    expect(framing.decodeFrame(body, false, 1_000)).toEqual({
+      v: 1,
+      t: "error",
+      id: 1,
+      code: "failed",
+      detail: "x",
+      pgAcquire: [0.1],
+    });
+  });
+});
+
 describe("call leases (plan task 3.2b; a general capability)", () => {
   function leasePair(handle: RpcHandler) {
     const one = new PassThrough();

@@ -67,6 +67,7 @@ import { ChildTarget } from "./codecs/target-wire.js";
 import { MODEL_FIXTURE_PLUGINS } from "./model-fixture-names.js";
 import { PgAcquireReservoir } from "./pg-acquire-metrics.js";
 import { IsolatedRpcError, RpcByteChunk, sanitizeChildErrorDetail } from "./rpc.js";
+import type { RpcTerminal } from "./rpc-frame.js";
 import type { StreamHandler, StreamWriter } from "./rpc-stream.js";
 
 type Invocation = DeviceAccessInvocation & {
@@ -81,7 +82,7 @@ type Invocation = DeviceAccessInvocation & {
    * it or {@link ISOLATED_DB_LEASE_PREISSUED_MS} after the frame arrived; never reused.
    */
   dbLease?: { token: string; until: number } | undefined;
-  /** Its connection checkout waits, when the kernel takes them on its answer (#1519). */
+  /** Its connection checkout waits, when the kernel takes them on its terminal frame (#1519). */
   pgAcquire?: PgAcquireReservoir | undefined;
 };
 
@@ -205,7 +206,10 @@ export function createChildSession(
   let pool: ReturnType<typeof dbFor>;
   let database: ReturnType<typeof guardDb> | undefined;
 
-  /** A checkout wait of a live invocation; one that ends before its answer is not reported. */
+  /**
+   * A checkout wait of a live invocation, failed checkouts included (an exhausted lease limit or a
+   * cancelled wait is what makes calls time out).
+   */
   function acquired(invocation: DbInvocation, seconds: number): void {
     const state = invocation as Invocation;
     if (state.active) state.pgAcquire?.add(seconds);
@@ -601,7 +605,7 @@ export function createChildSession(
             [...MODEL_TRANSFERS.keys()].map((method) => [
               method,
               async (payload, signal, writer) => {
-                await invoke(payload, signal, { method, writer });
+                await invoke(payload, signal, undefined, { method, writer });
               },
             ]),
           ),
@@ -678,6 +682,7 @@ export function createChildSession(
   async function invoke(
     value: unknown,
     remoteSignal: AbortSignal,
+    terminal?: RpcTerminal,
     transfer?: { method: string; writer: StreamWriter },
   ): Promise<unknown> {
     if (!ready || mode === "registration")
@@ -736,7 +741,7 @@ export function createChildSession(
             until: performance.now() + ISOLATED_DB_LEASE_PREISSUED_MS,
           },
         }),
-      ...(call.pgAcquire === true && { pgAcquire: new PgAcquireReservoir() }),
+      ...(call.pgAcquire === true && terminal && { pgAcquire: new PgAcquireReservoir() }),
     };
     const traced = call.diagnostics === true ? pauses.begin() : undefined;
     try {
@@ -745,20 +750,17 @@ export function createChildSession(
         // the invocation's reportBlockedHosts frames reach the host before its result
         () => Promise.allSettled(state.reports),
       );
-      if (traced === undefined && state.pgAcquire === undefined) return value;
-      // The answer carries what the kernel asked for (childReplyEnvelopeSchema): the
-      // invocation's own frame, never an extra broker callback that would add a hop (#1519).
-      const pgAcquire = state.pgAcquire?.take();
-      return {
-        value,
-        ...(traced !== undefined && { childPause: pauses.end(traced) }),
-        ...(pgAcquire !== undefined && { pgAcquire }),
-      };
+      if (traced === undefined) return value;
+      return { value, childPause: pauses.end(traced) };
     } catch (error) {
-      // an error frame carries no envelope: a failed invocation's checkout waits are dropped
       if (traced !== undefined) pauses.end(traced);
       throw error;
     } finally {
+      // The checkout waits ride on the terminal frame, an answer or an error alike (the peer's
+      // cancellation and deadline errors included), never on a broker callback of their own,
+      // which would add a hop (#1519).
+      const pgAcquire = state.pgAcquire?.take();
+      if (pgAcquire && terminal) terminal.pgAcquire = pgAcquire;
       state.active = false;
       state.dbLease = undefined;
       state.pgAcquire = undefined;
@@ -783,7 +785,12 @@ export function createChildSession(
     }
   }
 
-  async function handle(method: string, payload: unknown, signal: AbortSignal): Promise<unknown> {
+  async function handle(
+    method: string,
+    payload: unknown,
+    signal: AbortSignal,
+    terminal?: RpcTerminal,
+  ): Promise<unknown> {
     switch (method) {
       case "initialize":
         return initialize(payload, signal);
@@ -796,7 +803,7 @@ export function createChildSession(
         options.raiseReceiveBudget?.(childIngressSchema.parse(payload));
         return null;
       case "invoke":
-        return invoke(payload, signal);
+        return invoke(payload, signal, terminal);
       case "dispose":
         await close();
         return null;

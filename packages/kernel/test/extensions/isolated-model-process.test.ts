@@ -86,9 +86,9 @@ async function spawnPeer() {
     lease: "grant",
     budget: rpcBudget,
     transfers: MODEL_TRANSFERS,
-    async handle(method, payload, signal) {
+    async handle(method, payload, signal, terminal) {
       if (!activeHandle) throw new IsolatedRpcError("refused");
-      return activeHandle(method, payload, signal);
+      return activeHandle(method, payload, signal, terminal);
     },
   });
   const terminate = async () => {
@@ -118,12 +118,13 @@ async function spawnPeer() {
       8,
     );
     let pulls = 0;
-    activeHandle = async (method, payload, signal) => {
+    activeHandle = async (method, payload, signal, terminal) => {
       if (method === "fixture.pull") {
         pulls++;
         // This fixture peer serves exactly one org and revision. Recheck its authority
         // before each read, including when the epoch changes between two credits.
-        if (flags.includes("pausePull") && pulls === 2) await handle?.("pull", null, signal);
+        if (flags.includes("pausePull") && pulls === 2)
+          await handle?.("pull", null, signal, terminal);
         const readGrant = await grants.issue(
           scope,
           async () => authorized,
@@ -140,7 +141,7 @@ async function spawnPeer() {
         }
       }
       if (!handle) throw new IsolatedRpcError("refused");
-      return handle(method, payload, signal);
+      return handle(method, payload, signal, terminal);
     };
     const close = async () => {
       instance.abort();

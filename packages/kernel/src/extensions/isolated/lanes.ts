@@ -20,7 +20,7 @@ import {
   laneIngressFactor,
 } from "./child-ingress.js";
 import {
-  childReplyEnvelopeSchema,
+  childPausedReplySchema,
   type DeviceControl,
   deviceControlFor,
   ISOLATED_DB_LEASE,
@@ -989,32 +989,17 @@ function codecScope(
 }
 
 /**
- * The reply to an invocation sent with `diagnostics` or `pgAcquire` (#1519): publishes the child's
- * pauses for a traced call (`callId`), hands its connection checkout waits (bounded by the schema)
- * to `pgAcquired`, and returns the value. A reply outside the shape the kernel asked for (pauses
- * exactly when traced, waits only when asked for) fails the call as malformed.
+ * A traced invocation's reply: publishes the child's pauses (bounded, diagnostics only) and returns
+ * the value. A reply outside the shape the kernel asked for fails the call as malformed.
  */
-export function envelopedValue(
-  reply: unknown,
-  callId: string | undefined,
-  pgAcquired?: (samples: readonly number[]) => void,
-): unknown {
-  const parsed = childReplyEnvelopeSchema.safeParse(reply);
-  if (
-    !parsed.success ||
-    (callId !== undefined) !== (parsed.data.childPause !== undefined) ||
-    (parsed.data.pgAcquire !== undefined && !pgAcquired)
-  )
-    throw new IsolatedRpcError("invalid");
-  const { value, childPause, pgAcquire } = parsed.data;
-  if (callId !== undefined && childPause) {
-    isolationChildPauseDiagnostics.publish({
-      callId,
-      ...childPause,
-    } satisfies IsolatedChildPauseDiagnostic);
-  }
-  if (pgAcquire) pgAcquired?.(pgAcquire);
-  return value;
+export function pausedValue(reply: unknown, callId: string): unknown {
+  const parsed = childPausedReplySchema.safeParse(reply);
+  if (!parsed.success) throw new IsolatedRpcError("invalid");
+  isolationChildPauseDiagnostics.publish({
+    callId,
+    ...parsed.data.childPause,
+  } satisfies IsolatedChildPauseDiagnostic);
+  return parsed.data.value;
 }
 
 interface Lane {
@@ -1039,8 +1024,9 @@ interface Lane {
   preissueDbLease(scope: BoundInvocation): string | undefined;
   /**
    * Where the connection checkout waits of `scope`, a call bound to this lane, go when they
-   * arrive on its answer (#1519): only for an org lane of a revision whose permission set has
-   * tables and a call that may use the database; undefined otherwise (no field on the frame).
+   * arrive on its terminal frame, an answer or an error (#1519): only for an org lane of a
+   * revision whose permission set has tables and a call that may use the database; undefined
+   * otherwise (no field on the request frame).
    */
   pgAcquireSink(scope: BoundInvocation): ((samples: readonly number[]) => void) | undefined;
 }
@@ -2151,7 +2137,8 @@ export class IsolatedLanes {
       // The first database connection's lease travels with the request (#1519): issued here,
       // after admission and the grant, bound to this call's signal, so it dies with the call.
       const dbLease = !model && scope ? lane.preissueDbLease(scope) : undefined;
-      // Its connection checkout waits travel on its answer, never in a callback of their own.
+      // Its connection checkout waits travel on its terminal frame, never in a callback of their
+      // own: an answer, an error, or the error that acknowledges a cancellation within the grace.
       const pgAcquired = !model && scope ? lane.pgAcquireSink(scope) : undefined;
       const sent = lane.rpc.call(
         model?.stream ? model.method : "invoke",
@@ -2171,12 +2158,11 @@ export class IsolatedLanes {
           ...(lease && { lease }),
           ...(control && { reservedSlot: control }),
           ...(model?.stream && { stream: model.stream }),
+          ...(pgAcquired && { pgAcquire: pgAcquired }),
         },
       );
       const pending =
-        tracedCall === undefined && pgAcquired === undefined
-          ? sent
-          : sent.then((reply) => envelopedValue(reply, tracedCall, pgAcquired));
+        tracedCall === undefined ? sent : sent.then((reply) => pausedValue(reply, tracedCall));
       if (scope?.deviceWork === "exec" && scope.settleExec) {
         call.follow(lane.ended);
         const reply = await pending;
