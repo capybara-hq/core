@@ -6,6 +6,7 @@ import {
   mkdtempSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -19,11 +20,29 @@ import { drain, drainAndWait } from "../src/commands/drain.js";
 import { start } from "../src/commands/start.js";
 import { stop } from "../src/commands/stop.js";
 import { connectionDir } from "../src/connections.js";
+import { ConsentStore } from "../src/consent/consent-store.js";
 import { queryControl } from "../src/control/client.js";
 import { controlSocketPath } from "../src/control/protocol.js";
+import { readConfirmation } from "../src/logout-confirmation.js";
+import { inspectLogout } from "../src/logout-evidence.js";
+import { acquireMutation } from "../src/logout-ownership.js";
+import {
+  type OperationRecord,
+  operationsPath,
+  readOperations,
+  updateOperations,
+} from "../src/operations.js";
 import { type ProcessLookup, pidPath, readRunning, removePid, writePid } from "../src/pid.js";
+import { Placements } from "../src/services/placements.js";
 import type { StagedDevice } from "../src/staged-device.js";
-import { LOG_IN_AGAIN_MESSAGE, writeCredential } from "../src/state.js";
+import {
+  type CredentialPin,
+  deviceDir,
+  LOG_IN_AGAIN_MESSAGE,
+  pinCredential,
+  setFsForTest,
+  writeCredential,
+} from "../src/state.js";
 import { WakeDetector } from "../src/wake.js";
 
 /** `ps` for a test: every pid is a capybara-device that started long ago. */
@@ -663,6 +682,203 @@ describe("start: two connections on one machine", () => {
     for (const r of runners) {
       expect(await queryControl(r.d, "stop")).toBeNull();
       expect(await r.p).toBe(0);
+    }
+  });
+});
+
+describe("runs: reconciliation before dispatch", () => {
+  const opsTarget = () => ({ machineDir: m, deviceId: "e1" });
+  const record = () => readOperations(m, "e1") as OperationRecord;
+  const crashedRun = { id: "old", pid: 2 ** 22 + 9, bootId: "b", startedAt: "t", state: "running" };
+  const seed = (r: Omit<OperationRecord, "revision">) =>
+    updateOperations(m, "e1", () => ({ revision: 0, ...r }) as OperationRecord);
+  const serve = (over: Partial<Parameters<typeof start>[0]> = {}) => {
+    const seen: { phase: string; record: OperationRecord | string }[] = [];
+    let launched = 0;
+    const err: string[] = [];
+    const p = start({
+      stateDir: dir,
+      out: () => {},
+      err: (l) => err.push(l),
+      env: {},
+      proc: Object.assign(new EventEmitter(), { pid: 4700 }) as never,
+      createStaged: () =>
+        ({
+          initialize: async () => {
+            seen.push({ phase: "recover", record: readOperations(m, "e1") });
+          },
+          dispose: async () => {},
+          launch: () => launched++,
+        }) as unknown as StagedDevice,
+      connectStaged: (_d, opts) => {
+        seen.push({
+          phase: opts?.settleOnly ? "settle" : "ready",
+          record: readOperations(m, "e1"),
+        });
+        return { done: Promise.resolve(0), drain: () => {}, stop: () => {} };
+      },
+      ...over,
+    });
+    return { p, seen, err, launched: () => launched };
+  };
+
+  it("start reconciles a crashed run before ready", async () => {
+    writeCredential(dir, cred);
+    seed({ run: crashedRun as OperationRecord["run"] });
+    const s = serve();
+    expect(await s.p).toBe(0);
+    expect(s.seen.map((x) => x.phase)).toEqual(["recover", "ready"]);
+    // marked crashed before recovery; reconciled, then a new run, before the session is ready
+    expect((s.seen[0]?.record as OperationRecord).run?.state).toBe("crashed");
+    const ready = s.seen[1]?.record as OperationRecord;
+    expect(ready.run?.state).toBe("running");
+    expect(ready.run?.id).not.toBe("old");
+    expect(ready.revision).toBe(4);
+    expect(s.launched()).toBe(0);
+    expect(record().run?.state).toBe("stopped");
+  });
+
+  it("start settles only while logout or re-login is open", async () => {
+    writeCredential(dir, cred);
+    const pin = { deviceId: "e1", deployment: cred.url, orgId: "o", dev: 1, ino: 1, sha256: "x" };
+    for (const open of [
+      { logout: { id: "l", pin, phase: "pending" as const } },
+      { relogin: { id: "r" } },
+    ]) {
+      rmSync(operationsPath(m, "e1"), { force: true });
+      seed(open);
+      const direct = serve();
+      expect(await direct.p).toBe(1);
+      expect(direct.seen.map((x) => x.phase)).toEqual(["recover", "settle"]);
+      expect(direct.err.join("\n")).toContain("capybara-device logout");
+      expect(record().run?.state).not.toBe("running");
+      // under its service manager the refusal is a deliberate exit: no restart loop
+      const managed = serve({ env: { XPC_SERVICE_NAME: "top.capybara.device.e1" } });
+      expect(await managed.p).toBe(0);
+      expect(managed.seen.at(-1)?.phase).toBe("settle");
+    }
+  });
+
+  it("a record-less connection is reconciled", async () => {
+    writeCredential(dir, cred);
+    writeFileSync(join(dir, "operation-journal-v9-x.json"), "{}");
+    const s = serve();
+    expect(await s.p).toBe(0);
+    expect(s.seen[0]).toEqual({ phase: "recover", record: "absent" });
+    const ready = s.seen[1]?.record as OperationRecord;
+    // a reconciled run, then a new one
+    expect(ready.revision).toBe(2);
+    expect(ready.run?.state).toBe("running");
+  });
+
+  it("recovery failure dispatches nothing", async () => {
+    writeCredential(dir, cred);
+    seed({ run: crashedRun as OperationRecord["run"] });
+    const s = serve({
+      createStaged: () =>
+        ({
+          initialize: async () => {
+            throw new Error("journal unreadable");
+          },
+          dispose: async () => {},
+        }) as unknown as StagedDevice,
+    });
+    expect(await s.p).toBe(1);
+    expect(s.err.join("\n")).toContain("Cannot verify this device or recover its command journal");
+    expect(s.seen).toEqual([]);
+    expect(record().run?.state).toBe("crashed");
+  });
+
+  it("finishRun keeps running on a cleanup failure", async () => {
+    writeCredential(dir, cred);
+    const s = serve({
+      createStaged: () =>
+        ({
+          initialize: async () => {},
+          dispose: async () => {
+            throw new Error("sandbox disposal failed");
+          },
+        }) as unknown as StagedDevice,
+    });
+    await s.p;
+    expect(record().run?.state).toBe("running");
+    const owner = await acquireMutation(opsTarget());
+    try {
+      expect(readConfirmation(owner)).toBeUndefined();
+    } finally {
+      owner.release();
+    }
+  });
+
+  it("confirmation needs settled stores", async () => {
+    writeCredential(dir, cred);
+    seed({ run: { ...crashedRun, state: "stopped" } as OperationRecord["run"] });
+    const store = new Placements(deviceDir(m, "e1"));
+    store.install("svc", { placementId: "p", generation: 1 }, "digest", "entry");
+    store.reserve({ service: "svc", placementId: "p", treeId: "t1" });
+    const pin = pinCredential(dir) as CredentialPin;
+    const inspected = inspectLogout(m, pin, readOperations(m, "e1"));
+    expect(inspected.outstanding.length).toBeGreaterThan(0);
+    const owner = await acquireMutation(opsTarget());
+    try {
+      expect(readConfirmation(owner)).toBeUndefined();
+    } finally {
+      owner.release();
+    }
+  });
+
+  it("no record and no stores is first use", async () => {
+    writeCredential(dir, cred);
+    const owner = await acquireMutation(opsTarget());
+    try {
+      expect(readConfirmation(owner)).toEqual({ unused: true });
+    } finally {
+      owner.release();
+    }
+  });
+
+  it("owed items survive a crash at each write", () => {
+    const store = () => new Placements(deviceDir(m, "e1"));
+    store().install("svc", { placementId: "p", generation: 1 }, "digest", "entry");
+    const owed: Array<[string, () => void, () => boolean]> = [
+      [
+        "pending stop",
+        () => store().fence({ service: "svc", placementId: "p", treeId: "t1" }),
+        () => store().read("svc")?.stopping.includes("t1") === true,
+      ],
+      [
+        "receipt",
+        () => new ConsentStore(dir).initialize(true, false),
+        () => new ConsentStore(dir).exists(),
+      ],
+      [
+        "operation record",
+        () =>
+          updateOperations(m, "e1", (r) => ({ ...(r ?? { revision: 0 }), relogin: { id: "x" } })),
+        () => (readOperations(m, "e1") as OperationRecord).relogin !== undefined,
+      ],
+    ];
+    for (const [name, write, present] of owed) {
+      for (const at of ["before rename", "after rename", "none"] as const) {
+        setFsForTest({
+          renameSync: (from, to) => {
+            if (at === "before rename") throw new Error(`crash ${name}`);
+            renameSync(from, to);
+            if (at === "after rename") throw new Error(`crash ${name}`);
+          },
+        });
+        let acknowledged = false;
+        try {
+          write();
+          acknowledged = true;
+        } catch {
+          // crashed: not acknowledged
+        } finally {
+          setFsForTest(undefined);
+        }
+        expect(acknowledged).toBe(at === "none");
+        if (acknowledged) expect(present()).toBe(true);
+      }
     }
   });
 });
