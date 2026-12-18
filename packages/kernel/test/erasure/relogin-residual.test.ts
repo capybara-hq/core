@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { startTestPostgres } from "@capybara-hq/testing";
-import { afterAll, beforeAll, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, expect, it } from "vitest";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
@@ -18,7 +18,11 @@ beforeAll(async () => {
   await migrate(server.url, { schema: "capybara", dir: KERNEL_MIGRATIONS_DIR });
   pool = createDb(server.url, 2);
 });
+// The tool is deployment-wide, so every case starts and ends with no decisions of any case.
+const clearDecisions = () => kernelDb(pool).deleteFrom("device_relogin").execute();
+beforeEach(clearDecisions);
 afterAll(async () => {
+  await clearDecisions();
   await pool?.destroy();
   await server?.stop();
 });
