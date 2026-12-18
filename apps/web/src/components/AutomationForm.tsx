@@ -106,7 +106,15 @@ export interface AutomationDraft {
   effort: string;
   /** The end date `YYYY-MM-DD` in the task's zone; "" = never (or the org's default on create). */
   expires: string;
+  /** Event automations: the coalescing window in whole seconds; "" = the org's. */
+  coalesce: string;
 }
+
+/** The largest coalescing window the kernel takes (the deployment cap still applies). */
+export const COALESCE_MAX_SECONDS = 86_400;
+
+const coalesceValid = (v: string): boolean =>
+  v === "" || (/^\d+$/.test(v) && Number(v) >= 1 && Number(v) <= COALESCE_MAX_SECONDS);
 
 /** The modes whose runs start their own conversations: they take a model and effort. */
 const withPick = (mode: AutomationMode): boolean => mode === "new" || mode === "subject";
@@ -126,6 +134,7 @@ export const emptyDraft = (agentId: string): AutomationDraft => ({
   model: "",
   effort: "",
   expires: "",
+  coalesce: "",
 });
 
 // an event automation has no schedule or zone: its time part starts from the default schedule,
@@ -146,6 +155,7 @@ export const draftOf = (task: Automation): AutomationDraft => ({
   model: task.model === null ? "" : encodeModel(task.model),
   effort: task.effort ?? "",
   expires: task.expiresAt === null ? "" : dateIn(task.expiresAt, zoneOf(task.trigger) ?? "UTC"),
+  coalesce: task.coalesceSeconds == null ? "" : String(task.coalesceSeconds),
 });
 
 /** Whether the draft can be sent (the kernel checks the rest: cron, interval, target). */
@@ -154,6 +164,7 @@ export const draftValid = (d: AutomationDraft): boolean =>
   d.prompt.trim() !== "" &&
   d.agentId !== "" &&
   (d.triggerKind === "event" ? eventDraftValid(d.event) : presetValid(d.preset)) &&
+  coalesceValid(d.coalesce) &&
   // `subject` needs events, `chat` needs the clock
   (d.triggerKind === "event" ? d.mode !== "chat" : d.mode !== "subject") &&
   (d.mode !== "conversation" || d.conversationId !== "") &&
@@ -189,6 +200,7 @@ export function createBodyOf(
       ? { expiresAt: endOfDayIn(d.expires, displayZone) }
       : {}),
     ...(grants.length > 0 ? { grants: grants.map((toolKey) => ({ toolKey })) } : {}),
+    ...(event && d.coalesce !== "" ? { coalesceSeconds: Number(d.coalesce) } : {}),
   };
 }
 
@@ -246,6 +258,9 @@ export function patchOf(
   if (d.expires !== saved.expires && d.triggerKind === "time" && d.preset.kind !== "once") {
     const zone = d.timeZone ?? saved.timeZone ?? "UTC";
     p.expiresAt = d.expires === "" ? null : endOfDayIn(d.expires, zone);
+  }
+  if (d.coalesce !== saved.coalesce) {
+    p.coalesceSeconds = d.coalesce === "" ? null : Number(d.coalesce);
   }
   return p;
 }
@@ -418,6 +433,26 @@ export function AutomationFormSections({
               disabled={readOnly}
               onChange={(f) => setDraft((d) => ({ ...d, event: f(d.event) }))}
             />
+          )}
+          {isEvent && (
+            <Field
+              label={t("coalesce.label")}
+              optional
+              help={t("coalesce.hint")}
+              {...(!coalesceValid(draft.coalesce) && {
+                error: t("coalesce.invalid", { max: COALESCE_MAX_SECONDS }),
+              })}
+            >
+              <Input
+                type="number"
+                name="coalesce"
+                min={1}
+                max={COALESCE_MAX_SECONDS}
+                value={draft.coalesce}
+                disabled={readOnly}
+                onChange={(e) => set("coalesce", e.target.value.trim())}
+              />
+            </Field>
           )}
           {!isEvent && (
             <>

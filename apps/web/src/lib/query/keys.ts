@@ -156,6 +156,24 @@ export const keys = {
       automation: (id: string): readonly unknown[] => [...all, "automation", id],
       automationRuns: (id: string): readonly unknown[] => [...all, "automation", id, "runs"],
       automationGrants: (id: string): readonly unknown[] => [...all, "automation", id, "grants"],
+      /** A plugin automation's pending template update (under the task: applying refreshes it). */
+      automationTemplateUpdate: (id: string): readonly unknown[] => [
+        ...all,
+        "automation",
+        id,
+        "template-update",
+      ],
+      /** The plugins' automation templates offered to me (under `automationsAll`). */
+      automationTemplates: (): readonly unknown[] => [...all, "automations", "templates"],
+      /** One template's activation preview with the chosen agent. */
+      automationTemplatePreview: (ref: object, agent: object): readonly unknown[] => [
+        ...all,
+        "automations",
+        "templates",
+        "preview",
+        ref,
+        agent,
+      ],
       /** The chats a `chat` task of mine can post into. */
       automationChatTargets: (): readonly unknown[] => [...all, "automations", "chatTargets"],
       automationEventSourceSettings: (): readonly unknown[] => [

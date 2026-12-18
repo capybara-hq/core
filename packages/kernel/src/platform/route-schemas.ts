@@ -10,6 +10,7 @@ import { OVERVIEW_ROUTES } from "../admin/overview.schemas.js";
 import { AGENT_ROUTES } from "../agents/agents.schemas.js";
 import { AGENT_TEMPLATE_ROUTES } from "../agents/templates.schemas.js";
 import { AUTOMATION_ROUTES } from "../automations/automations.schemas.js";
+import { AUTOMATION_TEMPLATE_ROUTES } from "../automations/templates.schemas.js";
 import { BACKGROUND_ROUTES } from "../background/background.schemas.js";
 import { ADMIN_CATALOG_ROUTES } from "../catalog/admin-catalog.schemas.js";
 import { APPEARANCE_ROUTES } from "../catalog/appearance.schemas.js";
@@ -116,6 +117,7 @@ export const ROUTE_SCHEMAS: readonly RouteSchemas[] = [
   ...ADMIN_ITEM_ROUTES,
   // automations (scheduled tasks spec §10)
   ...AUTOMATION_ROUTES,
+  ...AUTOMATION_TEMPLATE_ROUTES,
   // the admin overview and the platform-level audit log (admin overview spec §5.2)
   ...OVERVIEW_ROUTES,
   ...AUDIT_ROUTES,

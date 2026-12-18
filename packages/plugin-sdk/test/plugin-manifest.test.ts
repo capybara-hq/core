@@ -333,6 +333,25 @@ describe("parsePluginManifest", () => {
       /^agents: /,
     ],
     [
+      "automation path not a .json file",
+      skillsOnly({ automations: [{ path: "./automations/a.md" }] }),
+      /^automations\.0\.path: .*\.json/,
+    ],
+    [
+      "duplicate automation path",
+      skillsOnly({
+        automations: [{ path: "./automations/a.json" }, { path: "./automations/a.json" }],
+      }),
+      /^automations\.1\.path: duplicate automation template path/,
+    ],
+    [
+      "more than 32 automations",
+      skillsOnly({
+        automations: Array.from({ length: 33 }, (_, i) => ({ path: `./automations/a${i}.json` })),
+      }),
+      /^automations: /,
+    ],
+    [
       "nothing in it",
       skillsOnly({ skills: [], connectorTemplates: [] }),
       /a plugin must contain an extension, a skill, a connector template, an agent template, a theme or a stylesheet/,

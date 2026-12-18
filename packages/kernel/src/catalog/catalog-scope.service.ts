@@ -653,6 +653,7 @@ export class CatalogScopeService {
     if (shareable) return;
     const narrowed = await narrowItemOnUnshare(this.db, this.hints, actor, item);
     await this.scopeWriter.oweProvidersWentOff(providers, "a plugin no longer shared");
+    await this.scopeWriter.syncPluginAutomations();
     for (const kind of COMPONENT_KINDS) {
       for (const c of await loadComponents(this.db, kind, { itemId, forUpdate: true })) {
         await narrowComponentOnUnshare(this.db, this.hints, actor, c);

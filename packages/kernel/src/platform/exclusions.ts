@@ -991,6 +991,36 @@ export const PLATFORM_EXCLUSIONS: readonly {
       "Clicks a button of the person's own inbox item, which runs a plugin's UI action as that person; an agent never presses it for them (dismissing is an operation)",
   },
   {
+    route: "GET /api/v1/orgs/:orgId/automations/templates",
+    category: "internal",
+    reason:
+      "The web's From plugins sheet: the automation templates of the org's plugins, read only to activate one, which is a person's own act",
+  },
+  {
+    route: "POST /api/v1/orgs/:orgId/automations/templates/preview",
+    category: "internal",
+    reason:
+      "The read-only preview the web shows before a person activates a plugin automation template; its hash only feeds that activation",
+  },
+  {
+    route: "POST /api/v1/orgs/:orgId/automations/templates/activate",
+    category: "human-only",
+    reason:
+      "Activating a plugin automation template approves its tools for unattended runs as the person: consent is the person's own act, never an agent's (plugin automation templates spec §4.3)",
+  },
+  {
+    route: "GET /api/v1/orgs/:orgId/automations/:id/template-update",
+    category: "internal",
+    reason:
+      "The web's review of a plugin automation's template update, read only to apply or dismiss it, which is the owner's own act",
+  },
+  {
+    route: "POST /api/v1/orgs/:orgId/automations/:id/template-update",
+    category: "human-only",
+    reason:
+      "Applying a template update approves the template's new tools for unattended runs as the owner: consent is the person's own act, never an agent's (plugin automation templates spec §4.4)",
+  },
+  {
     route: "POST /api/v1/orgs/:orgId/automations/offers/:id/accept",
     category: "human-only",
     reason:

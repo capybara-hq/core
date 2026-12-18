@@ -53,6 +53,9 @@ function task(id: string, over: Partial<Automation> = {}): Automation {
     consecutiveFailures: 0,
     createdAt: new Date("2026-11-01T00:00:00Z"),
     updatedAt: new Date("2026-11-01T00:00:00Z"),
+    templateRef: null,
+    templateUpdate: null,
+    coalesceSeconds: null,
     ...over,
   };
 }

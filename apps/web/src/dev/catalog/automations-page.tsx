@@ -122,6 +122,9 @@ const listTask = (t: CalendarTask): AutomationListItem => ({
   lastRun: null,
   createdAt: T,
   updatedAt: T,
+  templateRef: null,
+  templateUpdate: null,
+  coalesceSeconds: null,
 });
 
 /** The instant of a local day and `HH:MM` in the zone. */

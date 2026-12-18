@@ -241,7 +241,12 @@ export class TriggerDispatcher {
     await this.record(
       ev,
       matching.filter((a) => admitted.has(a.accountId)).map((a) => a.id),
-      { decl, cause, coalesceSeconds: settings.coalesceSeconds },
+      {
+        decl,
+        cause,
+        coalesceSeconds: settings.coalesceSeconds,
+        coalesceSecondsCap: settings.coalesceSecondsCap,
+      },
     );
   }
 
@@ -286,9 +291,9 @@ export class TriggerDispatcher {
       decl: TriggerEventDeclaration;
       cause: EventCause;
       coalesceSeconds: number;
+      coalesceSecondsCap: number;
     },
   ): Promise<void> {
-    const { decl, cause, coalesceSeconds } = match;
     const db = this.kdb.db;
     const orgId = ev.org_id;
     const held = await db
@@ -299,11 +304,7 @@ export class TriggerDispatcher {
       .forUpdate()
       .executeTakeFirst();
     if (held?.state !== "pending") return;
-    await deliverEvent({ db, outbox: this.outbox, log: this.log }, ev, automationIds, {
-      decl,
-      cause,
-      coalesceSeconds,
-    });
+    await deliverEvent({ db, outbox: this.outbox, log: this.log }, ev, automationIds, match);
     await this.setState(orgId, ev.id, "dispatched");
   }
 
@@ -357,7 +358,8 @@ export class TriggerDispatcher {
   }
 
   /**
-   * The active, unexpired event automations people made in the org on `plugin` whose types include
+   * The active, unexpired event automations people made (by hand or from a plugin's template) in
+   * the org on `plugin` whose types include
    * `type` (one past its `expires_at` gets nothing; the scan ends it). Acceptance automations take
    * only directed events, through the acceptance routing.
    */
@@ -367,7 +369,7 @@ export class TriggerDispatcher {
       .select(["id", "account_id", "agent_id", "trigger"])
       .where("org_id", "=", orgId)
       .where("status", "=", "active")
-      .where("origin", "=", "person")
+      .where("origin", "in", ["person", "plugin"])
       .where("deleted_at", "is", null)
       .where((eb) => eb.or([eb("expires_at", "is", null), eb("expires_at", ">", sql<Date>`now()`)]))
       .where(sql<boolean>`trigger->>'kind' = 'event'`)

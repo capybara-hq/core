@@ -104,6 +104,8 @@ export const AutomationCreateBody = z
     grants: z.array(AutomationGrantInput).max(50).optional(),
     /** What a question in an unattended run does; absent or null: the org's default. */
     unattendedAsk: UnattendedAsk.nullable().optional(),
+    /** Overrides the org's coalescing window (the deployment cap still applies); null = the org's. */
+    coalesceSeconds: z.number().int().min(1).max(86_400).nullable().optional(),
   })
   .strict();
 
@@ -126,6 +128,8 @@ export const AutomationUpdateBody = z
     expiresAt: ExpiresAt.nullable().optional(),
     /** Null: the org's default. */
     unattendedAsk: UnattendedAsk.nullable().optional(),
+    /** Overrides the org's coalescing window (the deployment cap still applies); null = the org's. */
+    coalesceSeconds: z.number().int().min(1).max(86_400).nullable().optional(),
   })
   .strict();
 

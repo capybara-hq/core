@@ -15,6 +15,7 @@ import {
 import { Inject, Injectable } from "@nestjs/common";
 import semver from "semver";
 import { revertTemplateVersionIn, softDeleteTemplateIn } from "../agents/templates.js";
+import { syncPluginAutomations } from "../automations/plugin-lifecycle.js";
 import type {
   KernelSchemaDb,
   PluginEffectError,
@@ -1902,6 +1903,8 @@ export class PluginInstaller {
       .where("id", "=", installId)
       .where("org_id", "=", orgId)
       .execute();
+    // its members' automations pause, kept for a reinstall (spec §4.5)
+    await syncPluginAutomations(t, this.outbox, { orgId, forceOffItem: row.item_id });
     await audit(t, {
       actorAccountId: actor,
       ...(ctx.opts.actorTokenId !== undefined && { actorTokenId: ctx.opts.actorTokenId }),

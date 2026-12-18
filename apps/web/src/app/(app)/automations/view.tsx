@@ -14,6 +14,7 @@ import {
   useAutomationWords,
   useEventSourceName,
 } from "../../../components/AutomationParts";
+import { AutomationTemplatesSheet } from "../../../components/AutomationTemplateActivateSheet";
 import { ErrorFrame } from "../../../components/ErrorFrame";
 import { NoAccess } from "../../../components/NoAccess";
 import { usePagePath, usePathWord } from "../../../components/shell/path";
@@ -84,6 +85,8 @@ function Automations({
   const t = useTranslations("automations");
   const tr = useTranslations("acceptance");
   const [url, setUrl] = useAutomationsUrl(initial);
+  // read only when opened: no first-paint read for a list most members never open
+  const [fromPlugins, setFromPlugins] = useState(false);
   const settingsQ = orgSettingsQuery(orgId);
   const off =
     useQuery({ ...settingsQ, retryOnMount: retryOnMountOf(settingsQ.queryKey) }).data?.settings
@@ -103,6 +106,11 @@ function Automations({
             },
           ]
         : []),
+      {
+        label: t("templates.title"),
+        variant: "default" as const,
+        onSelect: () => setFromPlugins(true),
+      },
       { label: t("new"), variant: "primary" as const, href: "/automations/new" },
     ],
     tabs: [
@@ -116,11 +124,14 @@ function Automations({
     activeTab: url.view,
   };
   const sheet = (
-    <AcceptanceRulesSheet
-      orgId={orgId}
-      open={url.rules}
-      onOpenChange={(open) => setUrl({ ...url, rules: open })}
-    />
+    <>
+      <AcceptanceRulesSheet
+        orgId={orgId}
+        open={url.rules}
+        onOpenChange={(open) => setUrl({ ...url, rules: open })}
+      />
+      <AutomationTemplatesSheet orgId={orgId} open={fromPlugins} onOpenChange={setFromPlugins} />
+    </>
   );
   if (url.view === "calendar") {
     return (

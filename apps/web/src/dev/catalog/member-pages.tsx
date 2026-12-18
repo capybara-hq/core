@@ -202,6 +202,9 @@ export const AUTOMATIONS: AutomationListItem[] = TASKS.map(([id, name, agentId, 
   lastRun: null,
   createdAt: T,
   updatedAt: T,
+  templateRef: null,
+  templateUpdate: null,
+  coalesceSeconds: null,
 }));
 
 const conversation = (id: string, agentId: string, title: string, at: string): Conversation => ({

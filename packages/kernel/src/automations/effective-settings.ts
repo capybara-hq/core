@@ -17,8 +17,23 @@ export interface AutomationBounds {
   maxEventRunsPerSubjectPerHourCap: number;
 }
 
-/** The org's automation settings after clamping to the platform bounds. */
-export type EffectiveAutomationSettings = AutomationsSettings;
+/**
+ * The org's automation settings after clamping to the platform bounds, plus the deployment's
+ * coalescing cap (an automation's own window is bounded by it too).
+ */
+export type EffectiveAutomationSettings = AutomationsSettings & { coalesceSecondsCap: number };
+
+/**
+ * The coalescing window of one automation (plugin automation templates spec §4.6): its own value
+ * when set, else the org's, never above the deployment cap.
+ */
+export function effectiveCoalesceSeconds(
+  automation: { coalesceSeconds: number | null },
+  org: number,
+  cap: number,
+): number {
+  return Math.min(automation.coalesceSeconds ?? org, cap);
+}
 
 /**
  * An org value outside the platform bounds is clamped: the interval up, the counts, the event
@@ -37,6 +52,7 @@ export function effectiveAutomationSettings(
     maxRunsPerHour: Math.min(org.maxRunsPerHour, bounds.maxRunsPerHourCap),
     maxEventDepth: Math.min(org.maxEventDepth, bounds.maxEventDepthCap),
     coalesceSeconds: Math.min(org.coalesceSeconds, bounds.coalesceSecondsCap),
+    coalesceSecondsCap: bounds.coalesceSecondsCap,
     maxEventRunsPerSubjectPerHour: Math.min(
       org.maxEventRunsPerSubjectPerHour,
       bounds.maxEventRunsPerSubjectPerHourCap,

@@ -269,7 +269,12 @@ export class AcceptanceService {
       { db, outbox: this.outbox, log: this.log },
       ev,
       [automationId],
-      { decl: ctx.decl, cause: ctx.cause, coalesceSeconds: ctx.settings.coalesceSeconds },
+      {
+        decl: ctx.decl,
+        cause: ctx.cause,
+        coalesceSeconds: ctx.settings.coalesceSeconds,
+        coalesceSecondsCap: ctx.settings.coalesceSecondsCap,
+      },
     );
     await this.settle(orgId, ev.id, "dispatched");
     if (added === 0) {
@@ -819,6 +824,7 @@ export class AcceptanceService {
         decl,
         cause: null,
         coalesceSeconds: settings.coalesceSeconds,
+        coalesceSecondsCap: settings.coalesceSecondsCap,
       },
     );
     if (added === 0) {

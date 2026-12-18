@@ -19,9 +19,11 @@ import { promisify } from "node:util";
 import { gzip } from "node:zlib";
 import {
   AGENT_TEMPLATE_LIMITS,
+  type AutomationTemplate,
   appearanceIssues,
   type ClientRealm,
   checkEntryImports,
+  crossCheckAutomationTemplates,
   defineExtension,
   type ExtensionManifest,
   HOST_PROVIDED_PACKAGES,
@@ -31,6 +33,7 @@ import {
   type PluginExtensionSection,
   type PluginManifest,
   parseAgentTemplate,
+  parseAutomationTemplate,
   parseConnectorTemplateFile,
   parsePluginManifest,
   parseSetupGuide,
@@ -424,6 +427,9 @@ async function contentFiles(
   templates: number;
   agents: number;
   themes: number;
+  agentNames: Set<string>;
+  connectorTemplateIds: Set<string>;
+  automations: AutomationTemplate[];
 }> {
   const files = new Map<string, Buffer>();
   const addTree = async (rel: string) => {
@@ -500,6 +506,25 @@ async function contentFiles(
     agentNames.set(t.template.name, rel);
   }
 
+  // Automation templates: listed, else scanned from automations/*.json (automation templates
+  // spec §4.1); cross-checked in packPlugin once the extension's permissions are known
+  const automationPaths: string[] = [];
+  if (m.automations === undefined && existsSync(join(dir, "automations"))) {
+    for (const e of (await readdir(join(dir, "automations"), { withFileTypes: true })).sort(
+      (a, b) => a.name.localeCompare(b.name),
+    )) {
+      if (e.isFile() && e.name.endsWith(".json")) automationPaths.push(`automations/${e.name}`);
+    }
+  }
+  for (const a of m.automations ?? []) automationPaths.push(stripDot(a.path));
+  const automations: AutomationTemplate[] = [];
+  for (const rel of automationPaths) {
+    await addFile(rel, "automation template");
+    const t = parseAutomationTemplate((files.get(rel) as Buffer).toString("utf8"));
+    if ("errors" in t) throw new Error(`${label}: ${rel}: ${t.errors.join("; ")}`);
+    automations.push(t.template);
+  }
+
   // Themes: listed, else scanned from themes/*.json; each is parsed, its assets are checked and
   // shipped (spec §4-§5), so a bad theme fails the pack before import
   const { paths: themePaths } = themePathsOf(dir);
@@ -574,6 +599,11 @@ async function contentFiles(
     templates: m.connectorTemplates?.length ?? templates.length,
     agents: agents.length,
     themes: themePaths.length,
+    agentNames: new Set(agentNames.keys()),
+    connectorTemplateIds: new Set(
+      [...new Set([...templates, ...listedTemplates])].map((p) => posix.basename(p, ".json")),
+    ),
+    automations,
   };
 }
 
@@ -851,6 +881,17 @@ export async function packPlugin(pluginDir: string, outDir: string): Promise<Pac
     );
   }
   const warnings = checkSetupGuides(label, source, content.files, ext?.extension.manifest);
+  // extension tool keys are registered at runtime, so own-tool grants are checked at activation
+  const automationErrors = crossCheckAutomationTemplates(content.automations, {
+    agentNames: content.agentNames,
+    emitTypes: new Set(
+      (ext?.extension.manifest.permissions?.triggers?.emit ?? []).flatMap((e) =>
+        typeof e === "string" ? [e] : "value" in e ? [e.value] : e.covers,
+      ),
+    ),
+    connectorTemplateIds: content.connectorTemplateIds,
+  });
+  if (automationErrors.length > 0) throw new Error(`${label}: ${automationErrors.join("; ")}`);
 
   const files = new Map<string, Buffer>([...(ext?.files ?? []), ...clientFiles, ...content.files]);
   const extra = await extraFiles(dir, srcPkg.files);

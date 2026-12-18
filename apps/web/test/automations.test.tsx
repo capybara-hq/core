@@ -1218,3 +1218,133 @@ describe("automations at 390", () => {
     expect(within(compact).getByText(E.runs.skip.overlap)).toBeTruthy();
   });
 });
+
+describe("plugin automation templates", () => {
+  const TEMPLATE = {
+    plugin: "ops",
+    version: "1.0.0",
+    name: "hourly-review",
+    title: { en: "Hourly review", zh: "每小时复盘" },
+    description: "Reviews every hour.",
+    agent: "reviewer",
+    prompt: "Review the last hour.",
+    trigger: { kind: "event", types: ["alert.fired"], filter: [] },
+    mode: "subject",
+    grants: [{ toolKey: "ops__ack_alert", connector: "ops-bridge" }],
+    unattendedAsk: "fail",
+    coalesceSeconds: 5,
+    hash: "sha256-t",
+    activeAutomationId: null,
+  };
+  const listRoutes = (over: Record<string, unknown> = {}) => ({
+    ...common,
+    [`GET ${BASE}`]: ok(kernelPage([task()])),
+    [`GET ${BASE}/templates`]: ok({ items: [TEMPLATE] }),
+    [`POST ${BASE}/templates/preview`]: (c: { body: unknown }) => {
+      const body = JSON.parse(String(c.body));
+      return json(200, {
+        template: TEMPLATE,
+        agentPreview: null,
+        previewHash: `sha256-t.${body.agent.kind === "new" ? "p1" : "existing"}`,
+        grants: TEMPLATE.grants,
+        prompt: TEMPLATE.prompt,
+      });
+    },
+    [`POST ${BASE}/templates/activate`]: ok({ task: task({ id: "s9", origin: "plugin" }) }),
+    ...over,
+  });
+
+  beforeEach(() => resetNavigation("/automations"));
+
+  it("From plugins lists the templates; activating sends the preview's hash with a new agent", async () => {
+    const calls = stubApi(listRoutes());
+    await renderRouteWithCache("/automations?view=list", lastStubRoutes());
+    await userEvent.click(screen.getByRole("button", { name: E.templates.title }));
+    const dialog = within(await screen.findByRole("dialog"));
+    expect(await dialog.findByText("Hourly review")).toBeTruthy();
+    await userEvent.click(dialog.getByRole("button", { name: E.templates.activate }));
+    expect(await dialog.findByText("Review the last hour.")).toBeTruthy();
+    expect(dialog.getByText("ops__ack_alert")).toBeTruthy();
+    expect(dialog.getByRole("radio", { name: E.templates.agentNew })).toHaveProperty(
+      "checked",
+      true,
+    );
+    await userEvent.click(dialog.getByRole("button", { name: E.templates.confirm }));
+    const post = calls.find((c) => c.method === "POST" && c.url.endsWith("/templates/activate"));
+    expect(bodyOf(post)).toEqual({
+      plugin: "ops",
+      name: "hourly-review",
+      agent: { kind: "new" },
+      previewHash: "sha256-t.p1",
+    });
+    expect(await screen.findByText(E.templates.activated)).toBeTruthy();
+  });
+
+  it("choosing one of my agents previews again with it", async () => {
+    const calls = stubApi(listRoutes());
+    await renderRouteWithCache("/automations?view=list", lastStubRoutes());
+    await userEvent.click(screen.getByRole("button", { name: E.templates.title }));
+    const dialog = within(await screen.findByRole("dialog"));
+    await userEvent.click(await dialog.findByRole("button", { name: E.templates.activate }));
+    await dialog.findByText("Review the last hour.");
+    await userEvent.click(dialog.getByRole("radio", { name: E.templates.agentExisting }));
+    await userEvent.click(dialog.getByRole("button", { name: E.templates.confirm }));
+    const previews = calls.filter((c) => c.url.endsWith("/templates/preview")).map(bodyOf);
+    expect(previews.at(-1)).toMatchObject({ agent: { kind: "existing", agentId: "ag1" } });
+    const post = calls.find((c) => c.url.endsWith("/templates/activate"));
+    expect(bodyOf(post)).toMatchObject({
+      agent: { kind: "existing", agentId: "ag1" },
+      previewHash: "sha256-t.existing",
+    });
+  });
+
+  it("a paused plugin automation says why", async () => {
+    stubApi({
+      ...common,
+      [`GET ${BASE}`]: ok(
+        kernelPage([task({ status: "paused", pauseReason: "plugin_off", nextRunAt: null })]),
+      ),
+    });
+    await renderRouteWithCache("/automations?view=list", lastStubRoutes());
+    expect(screen.getAllByText(E.state.paused.plugin_off).length).toBeGreaterThan(0);
+  });
+
+  it("the task page offers a template update; Apply sends its hash", async () => {
+    resetNavigation("/automations/s1");
+    const over = {
+      origin: "plugin",
+      templateRef: { plugin: "ops", name: "hourly-review", version: "1.0.0", hash: "sha256-t" },
+      templateUpdate: "available",
+    };
+    const calls = stubApi({
+      ...common,
+      [`GET ${BASE}/s1`]: ok({ task: task(over) }),
+      [`GET ${BASE}/s1/runs`]: ok({ items: [] }),
+      [`GET ${BASE}/s1/grants`]: ok({ items: [] }),
+      [`GET ${BASE}/s1/template-update`]: ok({
+        prompt: ["Summarize yesterday.", "Summarize the last two days."],
+        grantsAdded: ["ops__new_tool"],
+        grantsRemoved: [],
+        hash: "sha256-u",
+        version: "1.1.0",
+      }),
+      [`POST ${BASE}/s1/template-update`]: ok({ task: task({ ...over, templateUpdate: null }) }),
+    });
+    await renderRouteWithCache("/automations/s1", lastStubRoutes());
+    await userEvent.click(screen.getByRole("button", { name: E.templateUpdate.review }));
+    const dialog = within(await screen.findByRole("dialog"));
+    expect(await dialog.findByText("Summarize the last two days.")).toBeTruthy();
+    expect(dialog.getByText("ops__new_tool")).toBeTruthy();
+    await userEvent.click(dialog.getByRole("button", { name: E.templateUpdate.apply }));
+    const post = calls.find((c) => c.method === "POST" && c.url.endsWith("/template-update"));
+    expect(bodyOf(post)).toEqual({ action: "apply", hash: "sha256-u" });
+    expect(await screen.findByText(E.templateUpdate.applied)).toBeTruthy();
+  });
+
+  it("zh: the From plugins action and the template title", async () => {
+    stubApi(listRoutes());
+    await renderRouteWithCache("/automations?view=list", lastStubRoutes(), { locale: "zh" });
+    await userEvent.click(screen.getByRole("button", { name: Z.templates.title }));
+    expect(await screen.findByText("每小时复盘")).toBeTruthy();
+  });
+});

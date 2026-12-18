@@ -41,7 +41,7 @@ export type UnattendedAsk = "fail" | "wait";
  * Who made an automation: its owner, or the platform from the owner's acceptance rule for a
  * source that assigns work (it accepts that source's work for its agent, collaboration spec §4.4).
  */
-export type AutomationOrigin = "person" | "acceptance";
+export type AutomationOrigin = "person" | "acceptance" | "plugin";
 
 /** What work a source assigns to me does: run it, offer it in my inbox, or nothing. */
 export type AcceptanceMode = "auto" | "confirm" | "off";
@@ -65,6 +65,8 @@ export const PAUSE_REASONS = [
   "org_disabled",
   "expired",
   "invalid_schedule",
+  "template_removed",
+  "plugin_off",
 ] as const;
 export type AutomationPauseReason = (typeof PAUSE_REASONS)[number];
 
@@ -124,7 +126,66 @@ export interface Automation {
   consecutiveFailures: number;
   createdAt: string;
   updatedAt: string;
+  /** The plugin template it was activated from (`origin: plugin`), else null. */
+  templateRef: AutomationTemplateRef | null;
+  /** `available`: its template changed since; the owner applies or dismisses the update. */
+  templateUpdate: "available" | null;
+  /** Null: the org's coalescing window. */
+  coalesceSeconds: number | null;
 }
+
+export interface AutomationTemplateRef {
+  plugin: string;
+  name: string;
+  version: string;
+  hash: string;
+}
+
+type Localized = string | { en: string; zh?: string };
+
+/** A plugin's automation template offered to me (`GET automations/templates`). */
+export interface OfferedAutomationTemplate {
+  plugin: string;
+  version: string;
+  name: string;
+  title: Localized;
+  description: Localized;
+  agent: string;
+  prompt: string;
+  trigger: { kind: "cron"; expr: string } | { kind: "event"; types: string[]; filter: unknown[] };
+  mode: "new" | "subject";
+  grants: { toolKey: string; connector?: string }[];
+  unattendedAsk: UnattendedAsk | null;
+  coalesceSeconds: number | null;
+  hash: string;
+  activeAutomationId: string | null;
+}
+
+export interface AutomationTemplatePreview {
+  template: OfferedAutomationTemplate;
+  previewHash: string;
+  grants: OfferedAutomationTemplate["grants"];
+  prompt: string;
+}
+
+export type ActivationAgent = { kind: "new" } | { kind: "existing"; agentId: string };
+
+/** What applying a template update changes; absent fields stay as they are. */
+export interface AutomationTemplateDiff {
+  prompt?: [string, string];
+  trigger?: [unknown, unknown];
+  mode?: [string, string];
+  coalesceSeconds?: [number | null, number | null];
+  unattendedAsk?: [string | null, string | null];
+  grantsAdded: string[];
+  grantsRemoved: string[];
+  hash: string;
+  version: string;
+}
+
+/** A template's text in the locale (English when it has no translation). */
+export const localizedText = (t: Localized, locale: string): string =>
+  typeof t === "string" ? t : locale.startsWith("zh") && t.zh ? t.zh : t.en;
 
 /** The latest settled non-trial run of a task, as the list carries it. */
 export interface TaskLastRun {
@@ -236,6 +297,8 @@ export interface AutomationCreateBody {
   expiresAt?: string | null;
   /** Tools by key, domains as `network:<host>` (one exact host). */
   grants?: { toolKey: string }[];
+  /** Event automations: this one's coalescing window; absent or null = the org's. */
+  coalesceSeconds?: number | null;
   /** Absent or null: the org's default. */
   unattendedAsk?: UnattendedAsk | null;
 }
@@ -254,6 +317,7 @@ export interface AutomationUpdateBody {
   effort?: AutomationEffort | null;
   expiresAt?: string | null;
   unattendedAsk?: UnattendedAsk | null;
+  coalesceSeconds?: number | null;
 }
 
 /** The org's automations settings (`orgs.settings.automations`, spec §9). */
@@ -427,6 +491,34 @@ export const listGrantableTools = (orgId: string, agentId: string) =>
 
 export const getAutomation = (orgId: string, id: string) =>
   apiFetch<{ task: Automation }>(one(orgId, id));
+
+export const listAutomationTemplates = (orgId: string) =>
+  apiFetch<{ items: OfferedAutomationTemplate[] }>(`${base(orgId)}/templates`);
+
+export const previewAutomationTemplate = (
+  orgId: string,
+  body: { plugin: string; name: string; agent: ActivationAgent },
+) => apiFetch<AutomationTemplatePreview>(`${base(orgId)}/templates/preview`, post(body));
+
+export const activateAutomationTemplate = (
+  orgId: string,
+  body: {
+    plugin: string;
+    name: string;
+    agent: ActivationAgent;
+    previewHash: string;
+    timeZone?: string;
+  },
+) => apiFetch<{ task: Automation }>(`${base(orgId)}/templates/activate`, post(body));
+
+export const getTemplateUpdate = (orgId: string, id: string) =>
+  apiFetch<AutomationTemplateDiff>(`${one(orgId, id)}/template-update`);
+
+export const decideTemplateUpdate = (
+  orgId: string,
+  id: string,
+  body: { action: "apply" | "dismiss"; hash: string },
+) => apiFetch<{ task: Automation }>(`${one(orgId, id)}/template-update`, post(body));
 
 export const createAutomation = (orgId: string, body: AutomationCreateBody) =>
   apiFetch<{ task: Automation }>(base(orgId), post(body));

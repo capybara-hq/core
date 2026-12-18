@@ -6,6 +6,7 @@ import {
 } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable, type OnModuleDestroy } from "@nestjs/common";
 import { sql } from "kysely";
+import { syncPluginAutomations } from "../automations/plugin-lifecycle.js";
 import type { TranslationReport } from "../claude-code/report.js";
 import type { KernelSchemaDb, SourceFormat } from "../db/kernel-schema.js";
 import { ApiError } from "../errors.js";
@@ -1058,6 +1059,8 @@ export class CatalogService implements OnModuleDestroy {
     // admin's delete locked their orgs first; an owner's delete or an org deletion removes an
     // item no other org uses (P3-19), so its connectors are the owner org's, already locked
     await switchOffItemConnectors(t, this.hints, itemId, this.egress);
+    // its members' automations pause (`plugin_off`), kept like the rest of an uninstall
+    await syncPluginAutomations(t, this.outbox);
     // Pending requests for a deleted item are pointless: cancel them in the same transaction
     await cancelPendingRequests(t, this.hints, { itemId }, actor, "item_removed", opts);
     await audit(t, {

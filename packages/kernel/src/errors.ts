@@ -802,6 +802,14 @@ export const ERROR_CODES = {
    * item, the agent cannot be used, automations are off, or the acceptance automation is paused.
    */
   "automation.offer_unavailable": 409,
+  /** No such automation template, or its plugin is not usable in the org. */
+  "automation.template_not_found": 404,
+  /** The template or its agent changed since the activation preview. */
+  "automation.template_preview_stale": 409,
+  /** The member already has a live automation from the template (details: `automationId`). */
+  "automation.template_active": 409,
+  /** A template update was offered for another hash than the template's current one. */
+  "automation.template_update_stale": 409,
   "skill.not_found": 404,
   /** The skill's file routes: no such version of the skill, or no such path in that version. */
   "skill.file_not_found": 404,

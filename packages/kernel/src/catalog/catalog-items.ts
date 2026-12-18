@@ -2,6 +2,7 @@
 // kept out of catalog.service.ts so plugin-import.ts never imports a module whose provider injects
 // PluginImport (an ESM import cycle would run that class's decorators before PluginImport exists).
 import type {
+  AutomationTemplate,
   Connector,
   ConnectorTemplateSpec,
   LocalizedName,
@@ -193,6 +194,8 @@ export interface CatalogVersionWrite {
   licenseText?: string | null;
   /** The root LICENSE was too long (or not UTF-8) to store. */
   licenseTruncated?: boolean;
+  /** The version's automation templates with their hashes (default none). */
+  automationTemplates?: { template: AutomationTemplate; hash: string }[];
   /** Merged into the detail of the `catalog.imported` audit. */
   auditDetail?: Record<string, unknown>;
 }
@@ -471,6 +474,7 @@ export async function writeCatalogVersion(
       translation: w.translation != null ? JSON.stringify(w.translation) : null,
       license_text: w.licenseText ?? null,
       license_truncated: w.licenseTruncated === true,
+      automation_templates: JSON.stringify(w.automationTemplates ?? []),
       // an org's version is usable only once applied (ruling P3-52)
       ...(w.keepLatest === true && { applied_at: null }),
     })

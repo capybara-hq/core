@@ -1,6 +1,7 @@
 import semver from "semver";
 import { z } from "zod";
 import { AGENT_TEMPLATE_LIMITS } from "./agent-template.js";
+import { AUTOMATION_TEMPLATE_LIMITS } from "./automation-template.js";
 import { channelCredentialsSchema, channelSecretFields } from "./channel-credentials.js";
 import {
   CLIENT_REALMS,
@@ -62,13 +63,14 @@ import { parseSlotRef, uiSlot } from "./ui-slots.js";
  * package/connectors/<id>.json          connector templates ({@link ConnectorTemplateFile})
  * package/agents/<name>.md              agent templates (parsed by `parseAgentTemplate`)
  * package/themes/<id>.json              themes (parsed by `parseThemeFile`)
+ * package/automations/<name>.json       automation templates (parsed by `parseAutomationTemplate`)
  * package/dist/index.mjs                extension entry (only with an extension)
  * package/migrations/*.sql, package/ui/**
  * ```
  *
  * Paths start with `./` and stay inside the plugin root. Omitting `skills` / `connectorTemplates`
- * / `agents` / `themes` means "scan `skills/*\/SKILL.md` / `connectors/*.json` / `agents/*.md` /
- * `themes/*.json`" (done by the kernel when it reads the package). `extension` is written by the packer, never by hand.
+ * / `agents` / `themes` / `automations` means "scan `skills/*\/SKILL.md` / `connectors/*.json` / `agents/*.md` /
+ * `themes/*.json` / `automations/*.json`" (done by the kernel when it reads the package). `extension` is written by the packer, never by hand.
  *
  * The committed JSON Schema (`schemas/plugin.v1.schema.json`) is generated from
  * {@link PluginManifestSchema} by `pnpm gen:package-schemas` and drift-checked by
@@ -95,6 +97,8 @@ export const PLUGIN_MANIFEST_LIMITS = {
   agents: AGENT_TEMPLATE_LIMITS.perPlugin,
   /** Themes ({@link THEME_LIMITS}`.perPlugin`). */
   themes: THEME_LIMITS.perPlugin,
+  /** Automation templates ({@link AUTOMATION_TEMPLATE_LIMITS}`.perPlugin`). */
+  automations: AUTOMATION_TEMPLATE_LIMITS.perPlugin,
   descriptionChars: 1024,
   publisherChars: 100,
   displayNameChars: 100,
@@ -122,6 +126,12 @@ export interface PluginConnectorTemplateRef {
 }
 
 /** An agent template of the plugin: a `./…/<name>.md` file (see `parseAgentTemplate`). */
+/** An automation template file of the plugin. */
+export interface PluginAutomationRef {
+  /** `./automations/<name>.json`. */
+  path: string;
+}
+
 export interface PluginAgentRef {
   path: string;
 }
@@ -195,6 +205,8 @@ export interface PluginManifest {
   agents?: PluginAgentRef[];
   /** Themes; omitted = scan `themes/*.json`. */
   themes?: PluginThemeRef[];
+  /** Automation templates; omitted = scan `automations/*.json`. */
+  automations?: PluginAutomationRef[];
   /**
    * Setup guides (spec `2026-11-09-setup-guides-v2-design.md`): Markdown documents at
    * `guides/<id>.md` (+ `guides/<id>.zh.md`) the kernel renders for a place; see
@@ -493,6 +505,14 @@ const schema = z
       )
       .max(L.agents)
       .optional(),
+    automations: z
+      .array(
+        z.strictObject({
+          path: dotPath("path").regex(/\.json$/, { message: "path must be a .json file" }),
+        }),
+      )
+      .max(L.automations)
+      .optional(),
     themes: z
       .array(
         z.strictObject({
@@ -546,6 +566,12 @@ const schema = z
       if (agentPaths.has(a.path))
         issue(["agents", i, "path"], `duplicate agent template path ${a.path}`);
       agentPaths.add(a.path);
+    });
+    const automationPaths = new Set<string>();
+    m.automations?.forEach((a, i) => {
+      if (automationPaths.has(a.path))
+        issue(["automations", i, "path"], `duplicate automation template path ${a.path}`);
+      automationPaths.add(a.path);
     });
     const themeIds = new Set<string>();
     m.themes?.forEach((t, i) => {

@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import {
   type AgentTemplate,
   type AgentTemplateTier,
+  type AutomationTemplate,
   appearanceIssues,
   type ConnectorTemplateSpec,
   type LocalizedName,
@@ -297,6 +298,15 @@ export interface PluginReviewAgentTemplate {
   connectors: PluginReviewAgentConnector[];
 }
 
+/** One automation template in a review: the template as written and its hash. */
+export interface PluginReviewAutomationTemplate {
+  name: string;
+  /** Relative to the plugin root. */
+  path: string;
+  template: AutomationTemplate;
+  hash: string;
+}
+
 /** One connector an agent template needs, as its review shows it. */
 export type PluginReviewAgentConnector =
   | { template: string }
@@ -404,6 +414,11 @@ export interface PluginReview {
    * so the digests of plugins without themes are unchanged.
    */
   themes?: PluginReviewTheme[];
+  /**
+   * Automation templates (plugin automation templates spec §4.2). Absent without any; left out of
+   * {@link pluginReviewHash} when empty, so other plugins' digests are unchanged.
+   */
+  automationTemplates?: PluginReviewAutomationTemplate[];
   /**
    * Each dependency with the highest imported catalog version satisfying its range (null when
    * nothing does yet: the import still completes, an org install is refused until it is imported).
@@ -1064,6 +1079,14 @@ export class PluginImport {
       connectorTemplates: content.templates,
       ...(content.agentTemplates.length > 0 && { agentTemplates: content.agentTemplates }),
       ...(content.themes.length > 0 && { themes: content.themes }),
+      ...(pkg.automationTemplates.length > 0 && {
+        automationTemplates: pkg.automationTemplates.map(({ name, path, template, hash }) => ({
+          name,
+          path,
+          template,
+          hash,
+        })),
+      }),
       dependencies,
       source: src,
       provenance: (opts.provenance ?? NOT_NPM).provenance,
@@ -1871,6 +1894,10 @@ export class PluginImport {
       translation: staged.translation ?? null,
       licenseText: staged.licenseText ?? null,
       licenseTruncated: staged.licenseTruncated === true,
+      automationTemplates: (review.automationTemplates ?? []).map(({ template, hash }) => ({
+        template,
+        hash,
+      })),
       auditDetail: {
         stagingId,
         ...(src.detail && "registry" in src.detail && src.detail.publisherProof
@@ -2508,7 +2535,7 @@ export class PluginImport {
  * scanned when the manifest omitted them).
  */
 function normalizedManifest(pkg: PluginContents): PluginManifest {
-  const { agents: _, themes: __, ...manifest } = pkg.manifest;
+  const { agents: _, themes: __, automations: ___, ...manifest } = pkg.manifest;
   return {
     ...manifest,
     skills: pkg.skills.map((s) => ({ path: `./${s.dir}` })),
@@ -2518,6 +2545,9 @@ function normalizedManifest(pkg: PluginContents): PluginManifest {
       agents: pkg.agentTemplates.map((a) => ({ path: `./${a.path}` })),
     }),
     ...(pkg.themes.length > 0 && { themes: pkg.themes.map((t) => ({ path: `./${t.path}` })) }),
+    ...(pkg.automationTemplates.length > 0 && {
+      automations: pkg.automationTemplates.map((a) => ({ path: `./${a.path}` })),
+    }),
   };
 }
 
@@ -2574,6 +2604,7 @@ export function pluginReviewHash(
     | "connectorTemplates"
     | "agentTemplates"
     | "themes"
+    | "automationTemplates"
     | "skills"
     | "dependencies"
     | "source"
@@ -2633,6 +2664,10 @@ export function pluginReviewHash(
     // themes, only when there are any, tagged (never read as agent templates)
     ...((r.themes ?? []).length > 0
       ? [{ themes: (r.themes ?? []).map((t) => [t.id, canonicalJson(t)]) }]
+      : []),
+    // automation templates, only when there are any, tagged
+    ...((r.automationTemplates ?? []).length > 0
+      ? [{ automations: (r.automationTemplates ?? []).map((a) => [a.path, a.hash]) }]
       : []),
   ]);
   return createHash("sha256").update(canonical).digest("hex").slice(0, 32);
