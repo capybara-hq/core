@@ -379,6 +379,54 @@ describe.each(["socket", "tcp+tls"] as const)("over a %s upstream", (transport) 
     expect(() => lane.lease(ended)).toThrow();
   });
 
+  it("holds a token pre-issued with a request to the same rules as one asked for (#1519)", async () => {
+    const live = lease(ORG_A);
+    const token = lane.preissue(live);
+    if (token === undefined) throw new Error("Expected a pre-issued token");
+    const connected = await child(live, lane, childDir, token);
+    expect(
+      (await connected.query("select pg_catalog.current_setting('capybara.org_id') as org")).rows,
+    ).toEqual([{ org: ORG_A }]);
+    // spent: single use
+    expect(await refusal(child(live, lane, childDir, token))).toMatchObject({ code: "28000" });
+    // another lane's pre-issued token
+    expect(await refusal(child(live, lane, childDir, otherLane.preissue(live)))).toMatchObject({
+      code: "28000",
+    });
+    // its invocation ended (or was aborted, or its grant revoked) before the child used it
+    const ended = lease(ORG_A);
+    const unused = lane.preissue(ended);
+    ended.end();
+    expect(await refusal(child(ended, lane, childDir, unused))).toMatchObject({ code: "28000" });
+    // none for an invocation that already ended
+    expect(lane.preissue(ended)).toBeUndefined();
+    // a connection made with it is bound to its invocation: closed when it ends
+    const held = lease(ORG_A);
+    const bound = await child(held, lane, childDir, lane.preissue(held));
+    const closed = ends(bound);
+    held.end();
+    await closed;
+  });
+
+  it("pre-issues tokens only within half the lane's unused token cap, freed when calls end", async () => {
+    const busy = await mux.openLane(randomUUID());
+    try {
+      const calls = Array.from({ length: 16 }, () => lease(ORG_A));
+      expect(calls.map((call) => busy.preissue(call)).every((token) => token !== undefined)).toBe(
+        true,
+      );
+      // past half the cap: none pre-issued, a child's request still gets one
+      const next = lease(ORG_A);
+      expect(busy.preissue(next)).toBeUndefined();
+      expect(busy.lease(next)).toEqual(expect.any(String));
+      // unused tokens die with their invocations: the headroom comes back
+      for (const call of calls) call.end();
+      expect(busy.preissue(lease(ORG_A))).toEqual(expect.any(String));
+    } finally {
+      await busy.close();
+    }
+  });
+
   it("cancels a transaction held past the statement timeout, from the kernel", async () => {
     limits.statementTimeoutMs = 300;
     const a = await child(lease(ORG_A));

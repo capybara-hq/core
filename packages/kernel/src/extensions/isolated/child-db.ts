@@ -26,6 +26,11 @@ export interface ChildDbOptions {
   current: () => DbInvocation;
   /** A lease token for one new connection of `invocation`. */
   lease: (invocation: DbInvocation) => Promise<string>;
+  /**
+   * The token the kernel sent with `invocation`'s request, taken once (#1519): its first
+   * connection uses it without asking; undefined when there is none or it is stale.
+   */
+  preissued?: (invocation: DbInvocation) => string | undefined;
   /** How long a checkout waited, in seconds (the lane's pg acquire metric). */
   acquired?: (seconds: number) => void;
 }
@@ -99,12 +104,25 @@ class InvocationPool implements PostgresPool {
   }
 
   private async open(invocation: DbInvocation): Promise<pg.Client> {
+    const preissued = this.settings.preissued?.(invocation);
+    if (preissued !== undefined) {
+      try {
+        return await this.dial(async () => preissued);
+      } catch {
+        // a token refused on the way (late, or its lane busy): ask for a new one, as without it
+        invocation.signal.throwIfAborted();
+      }
+    }
+    return this.dial(() => this.settings.lease(invocation));
+  }
+
+  private async dial(password: () => Promise<string>): Promise<pg.Client> {
     const client = new pg.Client({
       host: this.settings.host,
       port: this.settings.port,
       user: this.settings.user,
       database: this.settings.database,
-      password: () => this.settings.lease(invocation),
+      password,
       connectionTimeoutMillis: CONNECT_TIMEOUT_MS,
     });
     client.on("error", () => {});

@@ -101,24 +101,31 @@ async function laneOf(): Promise<{ mux: PgMultiplexer; lane: PgLaneSocket; dir: 
   return { mux, lane, dir };
 }
 
-/** The broker side of `db.lease`: one lease per invocation, ended with `end(invocation)`. */
+/**
+ * The broker side of `db.lease`: one lease per invocation, ended with `end(invocation)`;
+ * `preissue(invocation)` is the token the kernel sends with its request.
+ */
 function leaseBroker(lane: PgLaneSocket, orgId: string) {
   const live = new Map<string, AbortController>();
   const sent: { method: string; payload: unknown }[] = [];
+  const leaseOf = (invocation: string) => {
+    let controller = live.get(invocation);
+    if (!controller) {
+      controller = new AbortController();
+      live.set(invocation, controller);
+    }
+    return { orgId, principal: "service", signal: controller.signal };
+  };
   return {
     sent,
     end: (invocation: string) => live.get(invocation)?.abort(),
+    preissue: (invocation: string) => lane.preissue(leaseOf(invocation)),
     broker: async (method: string, payload: unknown) => {
       sent.push({ method, payload });
       if (method === PG_ACQUIRE_METRIC) return null;
       if (method !== ISOLATED_DB_LEASE) throw new Error(`Unexpected broker call ${method}`);
       const { invocation } = payload as { invocation: string };
-      let controller = live.get(invocation);
-      if (!controller) {
-        controller = new AbortController();
-        live.set(invocation, controller);
-      }
-      return lane.lease({ orgId, principal: "service", signal: controller.signal });
+      return lane.lease(leaseOf(invocation));
     },
   };
 }
@@ -204,8 +211,18 @@ async function session(code: string) {
     { orgId, version: configVersion, config: {}, retire: [] },
     signal,
   );
-  const invoke = (callback: string, invocation: string) =>
-    child.handle("invoke", { callback, invocation, args: [{}, {}], configVersion }, signal);
+  const invoke = (callback: string, invocation: string, dbLease?: string) =>
+    child.handle(
+      "invoke",
+      {
+        callback,
+        invocation,
+        args: [{}, {}],
+        configVersion,
+        ...(dbLease !== undefined && { dbLease }),
+      },
+      signal,
+    );
   return { mux, child, init, orgId, invoke, ...leases };
 }
 
@@ -247,6 +264,48 @@ it("connects with a lease per invocation, as the provisioned login, holding no p
     ]);
     const seen = JSON.stringify({ init: s.init, sent: s.sent });
     for (const password of passwords) expect(seen).not.toContain(password);
+  } finally {
+    await s.child.close();
+  }
+});
+
+/** The db.lease callbacks the child made, by invocation. */
+function asked(sent: { method: string; payload: unknown }[]): unknown[] {
+  return sent
+    .filter((call) => call.method === ISOLATED_DB_LEASE)
+    .map((call) => (call.payload as { invocation: string }).invocation);
+}
+
+it("connects with the token sent with the request and asks only for a second connection (#1519)", async () => {
+  const s = await session(`export default {
+    name: ${JSON.stringify(NAME)}, version: "1.0.0", sdk: "*", provides: [],
+    permissions: { tools: ["one", "two"] },
+    setup(ctx) {
+      const org = (db) => db
+        .selectNoFrom((eb) => [eb.fn("current_setting", [eb.val("capybara.org_id")]).as("org")])
+        .executeTakeFirstOrThrow();
+      ctx.tools.register({ name: "one", description: "One", inputSchema: {} }, async () =>
+        org(ctx.db));
+      // the transaction holds one connection while the second query needs another
+      ctx.tools.register({ name: "two", description: "Two", inputSchema: {} }, async () =>
+        ctx.db.transaction().execute(async (trx) => [await org(trx), await org(ctx.db)]));
+    },
+  };`);
+  try {
+    // the fast path: one connection, no db.lease callback
+    expect(await s.invoke("tool:one", "fast", s.preissue("fast"))).toEqual({ org: s.orgId });
+    expect(asked(s.sent)).toEqual([]);
+    // a second connection in the same invocation still asks
+    expect(await s.invoke("tool:two", "pair", s.preissue("pair"))).toEqual([
+      { org: s.orgId },
+      { org: s.orgId },
+    ]);
+    expect(asked(s.sent)).toEqual(["pair"]);
+    // a token the lane refuses (spent, ended, another lane's): the child asks instead
+    const ended = s.preissue("stale");
+    s.end("stale");
+    expect(await s.invoke("tool:one", "late", ended)).toEqual({ org: s.orgId });
+    expect(asked(s.sent)).toEqual(["pair", "late"]);
   } finally {
     await s.child.close();
   }

@@ -48,6 +48,7 @@ import {
   ISOLATED_CONFIG_VERSIONS,
   ISOLATED_DB_LEASE,
   ISOLATED_DB_LEASE_MAX,
+  ISOLATED_DB_LEASE_PREISSUED_MS,
   ISOLATED_MODEL_RESULT_BYTES,
   ISOLATED_STREAM_CHUNK,
 } from "./child-protocol.js";
@@ -74,6 +75,11 @@ type Invocation = {
   modelUpload?: boolean;
   config: unknown;
   signal: AbortSignal;
+  /**
+   * The lease token the kernel sent with the request (#1519), until its first connection takes
+   * it or {@link ISOLATED_DB_LEASE_PREISSUED_MS} after the frame arrived; never reused.
+   */
+  dbLease?: { token: string; until: number } | undefined;
 };
 
 /** Disabled capability groups fail at access instead of exposing a partial service. */
@@ -108,6 +114,7 @@ function dbFor(
   postgresDir: string,
   current: () => DbInvocation,
   lease: (invocation: DbInvocation) => Promise<string>,
+  preissued: (invocation: DbInvocation) => string | undefined,
   acquired: (seconds: number) => void,
 ) {
   if (init.mode !== "org") return undefined;
@@ -124,6 +131,7 @@ function dbFor(
     database: client.database ?? "",
     current,
     lease,
+    preissued,
     acquired,
   });
 }
@@ -272,6 +280,17 @@ export function createChildSession(
     if (typeof token !== "string" || token.length === 0 || token.length > ISOLATED_DB_LEASE_MAX)
       throw new Error("Invalid isolated database lease token");
     return token;
+  }
+
+  /** The token the kernel sent with `state`'s request, taken once while it is fresh. */
+  function preissuedLease(state: DbInvocation): string | undefined {
+    const live = state as Invocation;
+    const lease = live.dbLease;
+    if (!lease) return undefined;
+    live.dbLease = undefined;
+    return live.active && !state.signal.aborted && performance.now() < lease.until
+      ? lease.token
+      : undefined;
   }
 
   async function stage(
@@ -555,7 +574,14 @@ export function createChildSession(
     if (!loaded.default) throw new Error("The isolated extension has no manifest");
     const declared = defineExtension(loaded.default);
     manifest = declared;
-    pool = dbFor(init, options.postgresDir ?? POSTGRES_DIR, invocation, databaseLease, acquired);
+    pool = dbFor(
+      init,
+      options.postgresDir ?? POSTGRES_DIR,
+      invocation,
+      databaseLease,
+      preissuedLease,
+      acquired,
+    );
     database =
       pool &&
       guardDb(pool.withSchema(pluginSchemaName(manifest.name)), manifest.name, transactions);
@@ -702,7 +728,7 @@ export function createChildSession(
       link.dispose();
       signal.throwIfAborted();
     }
-    const state = {
+    const state: Invocation = {
       id: call.invocation,
       config:
         call.configVersion === undefined
@@ -718,6 +744,13 @@ export function createChildSession(
         call.callback === "web-search.configured" ||
         call.callback === "counter.configured",
       signal,
+      ...(call.dbLease !== undefined &&
+        mode === "org" && {
+          dbLease: {
+            token: call.dbLease,
+            until: performance.now() + ISOLATED_DB_LEASE_PREISSUED_MS,
+          },
+        }),
     };
     const traced = call.diagnostics === true ? pauses.begin() : undefined;
     try {
@@ -731,6 +764,7 @@ export function createChildSession(
     } finally {
       reportPgAcquires(state);
       state.active = false;
+      state.dbLease = undefined;
       // its request bus subscriptions end with it (the kernel ends its side as the call ends)
       requestBus.end(state);
       if (call.callback.startsWith("channel.")) link.abort();

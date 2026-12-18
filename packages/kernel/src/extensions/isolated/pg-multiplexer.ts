@@ -48,7 +48,9 @@ import {
  * - **Leases.** A client connection authenticates with a single-use lease token, issued by the
  *   kernel for one live invocation on that lane and bound to its org and signal. The connection is
  *   bound to that invocation and closed when it ends; a token from another lane, a spent one, an
- *   expired one or one whose invocation ended is refused. There is no lane-lifetime lease.
+ *   expired one or one whose invocation ended is refused. There is no lane-lifetime lease. The
+ *   kernel may issue an invocation's first token with its request frame (`preissue`, #1519),
+ *   after admission and the grant: the same token, binding and lifetime, one round trip fewer.
  * - **Transaction pooling.** Each client transaction borrows a backend from the login's pool
  *   (`backendsPerLogin` per replica) and returns it when the backend is idle again
  *   (`ReadyForQuery` `I` with no Sync outstanding). Before the client's first message is forwarded,
@@ -153,6 +155,12 @@ export interface PgLaneSocket {
    * {@link TOKEN_TTL_MS}, while the lease is live.
    */
   lease(lease: PgLease): string;
+  /**
+   * A token like {@link lease}'s, issued with the invocation's request frame before the child
+   * asks (#1519): the same single use, lifetime and binding. Undefined when the lane holds half
+   * of its unused token cap or more, so pre-issued tokens never crowd out tokens asked for.
+   */
+  preissue(lease: PgLease): string | undefined;
   close(): Promise<void>;
 }
 
@@ -193,6 +201,8 @@ const AUTH_MS = 5_000;
 const TOKEN_TTL_MS = 10_000;
 const TOKEN_BYTES = 32;
 const MAX_TOKENS = 32;
+/** Unused tokens past which a lane pre-issues none: the rest stay for the children's requests. */
+const MAX_PREISSUED_TOKENS = MAX_TOKENS / 2;
 const MAX_PASSWORD_MESSAGE = 4 + 128;
 /** One frontend or backend message relayed through the multiplexer. */
 const MAX_MESSAGE = 32 * 1024 * 1024;
@@ -1105,10 +1115,10 @@ class LaneLeases {
   >();
   private readonly records = new Map<PgLease, LeaseRecord>();
 
-  issue(lease: PgLease, onEnd: (record: LeaseRecord) => void): string {
+  issue(lease: PgLease, onEnd: (record: LeaseRecord) => void, limit = MAX_TOKENS): string {
     if (lease.signal.aborted) throw new Error("The invocation has ended");
     this.prune();
-    if (this.issued.size >= MAX_TOKENS) throw new PgLeaseLimitError();
+    if (this.issued.size >= limit) throw new PgLeaseLimitError();
     let record = this.records.get(lease);
     if (!record) {
       const created: LeaseRecord = { lease, clients: new Set() };
@@ -1130,7 +1140,7 @@ class LaneLeases {
     this.issued.set(createHash("sha256").update(token).digest(), {
       expires: performance.now() + TOKEN_TTL_MS,
       record,
-      // diagnostics only (#1519): when the child's db.lease callback got the token
+      // diagnostics only (#1519): when the token was issued (asked for, or with the request)
       ...(isolationPgConnectDiagnostics.hasSubscribers && { issuedAt: diagnosticClock() }),
     });
     return token;
@@ -1858,13 +1868,22 @@ export async function startPgMultiplexer(options: PgMultiplexerOptions): Promise
     server.on("error", () => void lane?.close().catch(() => undefined));
     lanes.add(lane);
     const owned = lane;
+    const endLease = (record: LeaseRecord) => {
+      for (const client of [...record.clients]) client.close();
+    };
     return {
       socket,
       lease: (lease) => {
         if (stopping) throw new Error("The isolated PostgreSQL multiplexer is closed");
-        return owned.leases.issue(lease, (record) => {
-          for (const client of [...record.clients]) client.close();
-        });
+        return owned.leases.issue(lease, endLease);
+      },
+      preissue: (lease) => {
+        if (stopping || lease.signal.aborted) return undefined;
+        try {
+          return owned.leases.issue(lease, endLease, MAX_PREISSUED_TOKENS);
+        } catch {
+          return undefined;
+        }
       },
       close: async () => {
         lanes.delete(owned);

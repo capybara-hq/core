@@ -110,7 +110,8 @@ Only truly read-only constants (such as regex tables or fixed lookup tables) are
   a dedicated database identity and obtains outbound network access through `ctx.net`.
   The child never holds a database password: each replica's PostgreSQL multiplexer of the
   login (`isolated/pg-multiplexer.ts`) gives each lane a socket, admits single-use lease tokens
-  issued for one invocation (`db.lease`; the connection serves only that invocation), pools
+  issued for one invocation (the first sent with its request when the revision declares
+  tables, the rest asked with `db.lease`; the connection serves only that invocation), pools
   transactions (`DISCARD ALL` and the org scope set by the kernel before each one, session state
   refused by `pg-sql-guard.ts`) and logs in upstream by SCRAM-SHA-256 with the password the host
   keeps (`isolated/pg-credential.ts`, which follows rotations like a `ctx.db` pool).
