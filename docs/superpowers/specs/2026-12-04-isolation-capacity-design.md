@@ -335,6 +335,47 @@ Admission uses hierarchical deficit round robin per lane group:
 3. **Conversation level.** Round robin across a principal's conversations, so one
    conversation with parallel sub-agents cannot starve that person's other conversations.
 
+**Revision 2026-12-18 (#1519, 4.3 single-host fairness).** At 500 members under a heavy
+principal, ordinary warm p95 rose 62.83% against the +20% gate. The fairness root-cause
+report (`1519-43-fairness-rootcause.md`, measured commit 16979473b) found two places where
+fairness ended past lane admission: brokered callbacks had a per-extension ceiling (32 per
+replica) but no per-principal one, and the dominant principal's unary replenishment arrived in
+bursts on the shared loop, PostgreSQL pool and Redis client. A lower trigger or larger pools
+would not have addressed either, so three mechanisms are added. All of them stay replica-local,
+with no cluster quota, and keep grant freshness, RLS, control reservations, hard ceilings, queue
+bounds and deadlines:
+
+- **Callback permits per principal.** Each `(org, principal)` holds `callbacksPerPrincipal`
+  permits per extension and replica (hot, default 8, the unary cap), whatever the utilization.
+  - A callback within its permits is owed a place. When the extension is full it waits instead
+    of being refused, and the next freed callback goes to it.
+  - Beyond its permits a principal may borrow as many again, at most half the extension. It may
+    borrow only while no other principal waits and that many callbacks stay free, so a lone
+    principal is not capped on an idle replica. A waiting principal stops all borrowing, so
+    borrowed callbacks return to the others as they end.
+  - Otherwise its callbacks wait, and a release hands the callback to the next waiting principal
+    in turn.
+  - Stream reads (`net.read`, `storage.read`, `models.read`) take no permit, so a principal's
+    other callbacks never queue behind its open streams. They count against the same borrow
+    bound, and against the extension's hard limit and rate.
+  - Stream reads can wait indefinitely, so the reads of all principals together hold at most
+    half the extension's callbacks, and one principal at most half of that (#2147). A read over
+    either limit waits in a queue separate from its principal's other callbacks, and past its
+    wait it is refused as `read_quota`.
+  - A wait its own limits time out is refused as `principal_limit`.
+- **Dominant unary pacing.** While the adaptive cap marks a principal dominant, its unary starts
+  across the extension's lanes are spread over each 250 ms window. They run on virtual time
+  (GCRA) at a budget of its previous window's starts plus 12.5%, never under the cap floor.
+  - A window in which pacing held it back does not lower the budget, so pacing smooths and does
+    not shed.
+  - The adaptive in-flight cap is unchanged. Every other principal starts at once.
+  - Pacing waits count as `principal_deferrals{cap="paced"}`.
+- **PostgreSQL borrow rotation.** See §4 PostgreSQL.
+
+Unit tests prove these invariants only. The 4.3 acceptance is the repeated paired ramp and
+fairness protocol on the reference host, with the gate unchanged at +20%. Each change is compared
+at matched heavy throughput, so simple load shedding is not counted as fairness.
+
 Departments have no kernel entity today. The hierarchy admits an extra level between org and
 principal, so a department share can be added once a directory group attribute exists. That is
 a later feature, not part of capacity.
@@ -506,6 +547,13 @@ revision's first org lane), a transaction-mode pool in the style of PgBouncer:
   idle-in-transaction timeout, or a message over 32 MiB closes the connection with a FATAL error.
   Borrows waiting for a backend are served one org at a time in turn, at most 128 per pool and 32
   per org; past that a borrow is refused (`53300`) with an actionable message.
+  - Within an org, waiting borrows are also served one principal at a time in turn (revision
+    2026-12-18, #1519). The principal comes from the lease, which the kernel derives from the
+    invocation's admission identity and never from the child.
+  - A borrow is one transaction, so the rotation happens at transaction boundaries and never
+    interrupts a held transaction.
+  - No broker permit is held while a borrow waits: the lease is answered before callback
+    admission, and the child's transactions wait on the multiplexer socket.
 - A cancelled backend goes to no other borrower until PostgreSQL closed the cancel connection
   (the cancel landed); one whose cancel is not confirmed within a second is destroyed. A backend
   left with extended-protocol messages after its last Sync (a Flush pipeline) is destroyed, never
