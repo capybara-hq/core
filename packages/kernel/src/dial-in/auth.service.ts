@@ -395,6 +395,8 @@ export class DialInAuthService {
     input: { orgId: string; userCode: string },
   ): Promise<{ providers: DialInProviderChoice[]; requiredProtocol?: string }> {
     await authorizeOrgAction(this.db.db, principal, input.orgId, "agents.use");
+    // a code is reviewed only through a web session (the selection is bound to its session)
+    if (principal.via !== "session") return { providers: [] };
     const { info, hash } = await this.lookup(input.userCode, "pending");
     const available = await this.dialIn.onInOrg(input.orgId);
     const served = available.filter((p) => p.protocol === info.machine.protocol);
@@ -423,7 +425,6 @@ export class DialInAuthService {
     // An existing local device is offered only to a deferred code, with its active machine A and
     // a reference to this exact snapshot; one without an active machine has nothing to replace.
     const rows: ((typeof found)[number] & { machineId?: string; selection?: string })[] = [];
-    if (principal.via !== "session") return { providers: [] };
     const actives = local
       ? await this.db
           .selectFrom("device_machines")
@@ -715,9 +716,12 @@ export class DialInAuthService {
       deviceId: subject.deviceId,
       err: failure,
     });
-    await undo();
-    // the program's next poll then ends with device_sign_in.expired instead of waiting out the TTL
-    await this.redis.del(authKeyOf(hash), deviceUserKey(info.userCode)).catch(() => undefined);
+    try {
+      await undo();
+    } finally {
+      // the program's next poll then ends with device_sign_in.expired instead of waiting out the TTL
+      await this.redis.del(authKeyOf(hash), deviceUserKey(info.userCode)).catch(() => undefined);
+    }
     if (failure === undefined) throw expired();
     throw new ApiError(
       "device_sign_in.unavailable",

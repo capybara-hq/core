@@ -1095,7 +1095,7 @@ it("rolls back after cancellation and after page deletion", async () => {
       settled((await Promise.allSettled([(await rivalOn(b, w))()]))[0] as never),
       label,
     ).toEqual({
-      removed: rival === "org" ? 2 : 2,
+      removed: 2,
     });
     expect(await decisions(w.d.deviceId), label).toEqual([]);
     // Nothing of the decisions is left to remove; an org purge moves on to its next table.

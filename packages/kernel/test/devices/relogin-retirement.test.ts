@@ -280,7 +280,10 @@ it("rolls back retirement and offboarding after cancellation", async () => {
   expect(await snapshot(who, [live])).toEqual(before);
   expect(await rowOf(p.hash)).toMatchObject({ outcome: "pending" });
 
-  expect((await leave("removed", who, live)).statusCode).toBe(204);
+  expect(
+    (await ownerReq({ method: "DELETE", url: `/api/v1/orgs/${orgId}/members/${who.id}` }))
+      .statusCode,
+  ).toBe(204);
   expect(await rowOf(p.hash)).toMatchObject({ outcome: "cancelled", ...nulls });
   const audits = await db
     .selectFrom("audit_events")
