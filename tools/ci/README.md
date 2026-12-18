@@ -51,27 +51,36 @@ The `test` jobs keep `vitest run --shard=i/n`, but `vitest.config.ts` sets the r
 `tools/ci/src/duration-sequencer.ts`. Vitest hands the root sequencer's `shard()` the files of every
 project at once; it packs them longest first onto the shard with the least time so far
 (`duration-shards.ts`; ties by path, project, then shard index, so every job computes the same
-split) using `tools/ci/test-durations.json` (repo-relative path -> seconds). A file missing from it
-weighs the median, so a new test runs at once; stale entries are ignored. `sort()` is vitest's
+split) using `tools/ci/test-durations.json` (`<project>:<repo-relative path>` -> seconds: the unit
+vitest shards is a file in one project, so a file two projects run has two entries and is never
+counted twice). A file missing from it, or moved to another project, weighs the median, so a new test runs at once; stale entries are ignored. `sort()` is vitest's
 default. On a PR the directory filters shrink the set and the same packing runs over what is left.
 
 The seconds are each file's run time as vitest's default reporter prints it in the shard logs
-(hooks and tests, not module import), averaged over the runs given. Before this (2026-12-18, three
-green full `main` runs) the shards' summed file time ranged 817-1,617 s, 970-1,975 s and
-905-2,007 s; the duration split of the same files gives about 1,347 s each, and replayed against a
-fourth run it was not fitted to, 1,190-1,298 s (that run's own shards: 910-1,821 s).
+(hooks and tests, not module import), averaged over the runs given. Import and setup add a share of
+about the same size to every file: over 60 shards a shard's vitest wall time was 0.45-0.51 of its
+summed file time (r = 0.985), whatever its mix of projects.
+
+Measured on 2026-12-18: the slowest test job of a full `main` run took 785-941 s (mean 870 s) over
+the five runs before the switch and 811-895 s (mean 847 s) over the first three after it. The
+split's prediction holds per shard once the runner's speed is factored in: a shard's measured file
+time is its predicted time times the median of measured/recorded over its files (0.74-1.25 per
+shard). That factor changes between runs for the same shard and does not follow the shard's
+content (its share of container tests: r = 0.00), so it is the runner, and it now sets the slowest
+shard; better weights cannot remove it.
 
 **Refresh** when shards drift apart by minutes or many test files were added, moved or became much
 slower (a stale file only makes the shards less even, never drops a test):
 
 ```bash
-gh run list --workflow ci.yml --branch main --status success --limit 3   # green full runs
+gh run list --workflow ci.yml --branch main --event push --status success --limit 5
 pnpm ci:durations <run-id> [<run-id>…]   # rewrites tools/ci/test-durations.json, prints the balance
 ```
 
-It reads the `test (i/n)` job logs through `gh` (refusing a run whose test jobs did not all
-succeed); `--log <file>…` takes one run's shard logs saved earlier. Commit the file alone: a
-`tools/ci/**` change runs everything, which measures the new split.
+It reads the `test (i/n)` job logs through `gh` and accepts only full push runs of ci.yml on
+`main` with all `FULL_SHARDS` test shards green; a PR run (only the affected directories), a
+dispatch, another branch or a partial run is refused. Commit the file alone: a `tools/ci/**`
+change runs everything, which measures the new split.
 
 ## Merging without being up to date, and the merge queue (prepared, off)
 
