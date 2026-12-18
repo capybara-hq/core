@@ -34,7 +34,11 @@ import type { ModelRef } from "../agents/definition.js";
 import { ApiError } from "../errors.js";
 import { deploymentConfigHash } from "../extensions/config-hash.js";
 import { EffectiveConfigs } from "../extensions/effective-config.js";
-import { inheritIsolatedPoint, isIsolatedPoint } from "../extensions/isolated/cold-start.js";
+import {
+  inheritIsolatedPoint,
+  isIsolatedPoint,
+  isolatedCallBudget,
+} from "../extensions/isolated/cold-start.js";
 import { MODEL_RESOLUTION, type ModelResolution } from "../extensions/isolated/model-resolution.js";
 import { missingOverridable } from "../extensions/org-levels.js";
 import {
@@ -592,13 +596,19 @@ export class ProviderRegistry {
 
   /**
    * `listModels()` with a time limit: a timeout counts as a failure; the provider's call runs on in
-   * the background and its result is dropped.
+   * the background and its result is dropped. An isolated provider's limit adds the lane cold start
+   * budget ({@link isolatedCallBudget}).
    */
   private async listModelsWithTimeout(
     impl: ModelProvider,
     call: ModelCallOptions,
   ): Promise<ModelInfo[]> {
-    const ms = this.listTimeoutOverride ?? this.config.get().models.listTimeoutMs;
+    // An isolated provider's first listing may wait for its lane to start: as for every
+    // isolated call (#1824), the cold start is outside the configured limit (#1519).
+    const ms = isolatedCallBudget(
+      impl,
+      this.listTimeoutOverride ?? this.config.get().models.listTimeoutMs,
+    );
     let timer: NodeJS.Timeout | undefined;
     const controller = isIsolatedPoint(impl) ? new AbortController() : undefined;
     const options = controller

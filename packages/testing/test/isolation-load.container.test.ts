@@ -307,6 +307,29 @@ async function startCutoverFixture(
 // The short smoke warmup can end before the first gateway connects. Observe
 // the real cold paths on both arms, outside the scheduled sample cohorts.
 async function runSmoke(options: RunOptions) {
+  try {
+    return await driveSmoke(options);
+  } catch (error) {
+    await keepFailedSmokeLogs(options.outDir);
+    throw error;
+  }
+}
+
+/**
+ * A failed smoke's kernel and upstream logs go to the workflow artifact (`$OUT/smoke-failures`),
+ * since its temporary directory is removed after the suite (#1519: a refusal before the drive left
+ * no record). Only on failure, so a passing run's artifact keeps its size.
+ */
+async function keepFailedSmokeLogs(dir: string): Promise<void> {
+  if (!required || process.env.GITHUB_ACTIONS !== "true" || !process.env.OUT) return;
+  const target = join(process.env.OUT, "smoke-failures", basename(dir));
+  await cp(dir, target, {
+    recursive: true,
+    filter: (source) => !/\.(jsonl|tgz)$/.test(source) && !source.includes("/cache-"),
+  }).catch((error: unknown) => console.warn("could not keep the failed smoke's logs", error));
+}
+
+async function driveSmoke(options: RunOptions) {
   const result = await runIsolationLoad({
     ...options,
     async beforeDrive(arm, infra) {
@@ -320,7 +343,7 @@ async function runSmoke(options: RunOptions) {
         );
         if (!ready.ok)
           throw new Error(
-            `${arm.kind} model startup failed (${ready.error.code ?? ready.error.name})`,
+            `${arm.kind} model startup failed (${ready.error.code ?? ready.error.name}: ${ready.error.message})`,
           );
         expect(ready.answer.deltas).toBe(8);
       }

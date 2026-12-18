@@ -1,6 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import type { ImageGenerateResult, ModelCallOptions, ModelInfo } from "@capybara-hq/plugin-sdk";
+import type {
+  ImageGenerateResult,
+  Logger,
+  ModelCallOptions,
+  ModelInfo,
+} from "@capybara-hq/plugin-sdk";
 import { ApiError } from "../../errors.js";
 import { currentScope, withOrgScope } from "../../infra/database/org-scope.js";
 import {
@@ -43,6 +48,8 @@ export interface FixtureHost {
   draining: AbortSignal;
   authorize(orgId?: string): Promise<IsolatedInvocationGrant | undefined>;
   config(orgId?: string): Promise<{ ok: boolean; config?: unknown; source?: string }>;
+  /** Where a refused call's bounded reason is logged ({@link ModelFixtureRefusal}). */
+  log?: Pick<Logger, "warn"> | undefined;
   policy?(
     orgId: string,
     signal: AbortSignal,
@@ -50,8 +57,48 @@ export interface FixtureHost {
   ): Promise<OrgAdmissionPolicy | undefined>;
 }
 
-function refused(): never {
-  throw new ApiError("agent.model_unavailable", "Model fixture unavailable");
+/**
+ * Why the isolated model fixture refused a call: a fixed set, so the reason can be logged and shown
+ * to a caller without carrying any request content (#1519).
+ */
+export type ModelRefusalReason =
+  | "role"
+  | "credential_source"
+  | "credential_scope"
+  | "model_info"
+  | "resolution"
+  | "transfer_limit"
+  | "fixture_digest"
+  | "call_shape"
+  | "run_scheduling"
+  | "load_member"
+  | "grant"
+  | "config_changed"
+  | "credential_schema"
+  | "media_facts"
+  | "image_info"
+  | "embedding_info"
+  | "token_count";
+
+/** `agent.model_unavailable` with the fixture's bounded reason, in the message and on `reason`. */
+export class ModelFixtureRefusal extends ApiError {
+  constructor(readonly reason: ModelRefusalReason) {
+    super("agent.model_unavailable", `Model fixture unavailable (${reason})`);
+  }
+}
+
+function refused(reason: ModelRefusalReason): never {
+  throw new ModelFixtureRefusal(reason);
+}
+
+/** Logs a refusal's reason once, where the host is known; other errors pass through unlogged. */
+function noteRefusal(host: FixtureHost, method: string, error: unknown): void {
+  if (error instanceof ModelFixtureRefusal)
+    host.log?.warn("Isolated model provider refused a call", {
+      revision: host.revision,
+      method,
+      reason: error.reason,
+    });
 }
 
 /** The selection is local to one registry call. No RPC input can choose the role or deployment scope. */
@@ -64,7 +111,7 @@ function servingRole(roles: readonly ServingRole[]): ServingRole {
       : roles.includes("worker")
         ? "worker"
         : roles[0];
-  if (!role || !roles.includes(role)) refused();
+  if (!role || !roles.includes(role)) refused("role");
   return role;
 }
 
@@ -88,15 +135,15 @@ function credentialCall(
   snapshot: { source?: string; config?: unknown },
 ): ModelCredentialConfig {
   const { source, config } = snapshot;
-  if (source !== "platform" && source !== "copy") refused();
+  if (source !== "platform" && source !== "copy") refused("credential_source");
   if (resolution.scope === "platform") {
-    if (method !== "listModels" || source !== "platform") refused();
+    if (method !== "listModels" || source !== "platform") refused("credential_scope");
     return { scope: "platform", source, config, operation: "model-provider.listModels" };
   }
   const orgId = resolution.orgId;
   if (method === "listModels")
     return { scope: "org", orgId, source, config, operation: "model-provider.listModels" };
-  if (!resolution.info) refused();
+  if (!resolution.info) refused("model_info");
   return {
     scope: "org",
     orgId,
@@ -108,7 +155,17 @@ function credentialCall(
   };
 }
 
-function dispatch(
+/** {@link dispatchCall}, with a refusal before the call starts logged as well. */
+function dispatch(...args: Parameters<typeof dispatchCall>): ReturnType<typeof dispatchCall> {
+  try {
+    return dispatchCall(...args);
+  } catch (error) {
+    noteRefusal(args[0], args[2], error);
+    throw error;
+  }
+}
+
+function dispatchCall(
   host: FixtureHost,
   lanes: IsolatedLanes,
   method: Method,
@@ -116,11 +173,11 @@ function dispatch(
   project: Projection | undefined,
   readLoadMember?: () => Readonly<{ orgId: string; accountId: string }> | undefined,
 ) {
-  const resolution = opts[MODEL_RESOLUTION] ?? refused();
+  const resolution = opts[MODEL_RESOLUTION] ?? refused("resolution");
   const orgId = opts.orgId;
   const ambient = currentScope();
-  const max = MODEL_TRANSFERS.get(`model.${method}`) ?? refused();
-  const sha512 = lanes.modelFixtureDigest ?? refused();
+  const max = MODEL_TRANSFERS.get(`model.${method}`) ?? refused("transfer_limit");
+  const sha512 = lanes.modelFixtureDigest ?? refused("fixture_digest");
   if (
     !opts.signal ||
     (method === "listModels" ? !Number.isFinite(resolution.deadline) : !resolution.info) ||
@@ -130,17 +187,18 @@ function dispatch(
     (orgId !== undefined && !orgId) ||
     (ambient?.kind === "org" && ambient.orgId !== orgId)
   )
-    refused();
+    refused("call_shape");
   // Capture at invocation, never on a provider shared by calls or on a catalog refresh.
   const scheduling = method === "listModels" ? undefined : modelSchedulingForRun();
   if (
     scheduling &&
     (ambient?.kind !== "org" || scheduling.claim.orgId !== orgId || !scheduling.live())
   )
-    refused();
+    refused("run_scheduling");
   // A real claim wins even when its account is absent. The load driver runs outside a claim.
   const member = !scheduling && method === "stream" ? readLoadMember?.() : undefined;
-  if (member && (!member.accountId || member.orgId !== orgId || ambient?.kind !== "org")) refused();
+  if (member && (!member.accountId || member.orgId !== orgId || ambient?.kind !== "org"))
+    refused("load_member");
   const admission =
     scheduling?.admission ?? (member && Object.freeze({ accountId: member.accountId }));
   const role = servingRole(host.roles);
@@ -181,7 +239,7 @@ function dispatch(
     let view: ReturnType<typeof projectModelConfig> | undefined;
     const check = () => {
       checkModelCancellation(live);
-      if (scheduling && !scheduling.live()) refused();
+      if (scheduling && !scheduling.live()) refused("run_scheduling");
       codec.remainingMs();
     };
     const config = () => (orgId ? withOrgScope(orgId, () => host.config(orgId)) : host.config());
@@ -210,14 +268,15 @@ function dispatch(
             );
             throw error;
           }
-          if (!grant) refused();
+          if (!grant) refused("grant");
           lifetime.follow(grant.signal);
           authority = grant.authoritySignal;
           lifetime.follow(authority);
           check();
           const initial = await untilAborted(config(), live);
           check();
-          if (!initial.ok || !isDeepStrictEqual(initial.config, opts.config)) refused();
+          if (!initial.ok || !isDeepStrictEqual(initial.config, opts.config))
+            refused("config_changed");
           const snapshot = structuredClone(initial);
           if (project) {
             credentialConfig = credentialCall(method, resolution, snapshot);
@@ -297,6 +356,7 @@ function dispatch(
           },
         );
       } catch (error) {
+        noteRefusal(host, method, error);
         try {
           checkModelCancellation(live);
           settlementError = error;
@@ -345,11 +405,11 @@ export function registryFixture(
   host: FixtureHost,
 ) {
   const digest = lanes.modelFixtureDigest;
-  if (!digest) refused();
+  if (!digest) refused("fixture_digest");
   const deployment = section.configSchemas?.deployment;
   const schema = deployment === undefined ? undefined : isolatedDeploymentSchema(deployment);
   const placements = section.manifest.permissions?.credentialPlacements ?? [];
-  if (placements.length && !schema) refused();
+  if (placements.length && !schema) refused("credential_schema");
   const project: Projection | undefined = schema
     ? (call) => projectModelConfig(schema, call, placements)
     : undefined;
@@ -369,14 +429,14 @@ export function registryFixture(
     async list(opts: Options = {}) {
       return (await resultRequest(
         { method: "listModels" },
-        refused,
+        () => refused("token_count"),
         dispatch(host, lanes, "listModels", opts, project),
       )) as ModelInfo[];
     },
     chat(request, opts: Options) {
       const info = resolved(opts, request.model, "chat");
       const facts = opts[MODEL_RESOLUTION];
-      if (!facts?.idleMs || facts.mediaBytes === undefined) refused();
+      if (!facts?.idleMs || facts.mediaBytes === undefined) refused("media_facts");
       return chatRequest(
         request,
         info,
@@ -387,10 +447,10 @@ export function registryFixture(
     },
     async image(request, opts: Options) {
       const info = resolved(opts, request.model, "image_generation").imageGeneration;
-      if (!info) refused();
+      if (!info) refused("image_info");
       return (await resultRequest(
         { method: "generateImage", info, request },
-        refused,
+        () => refused("token_count"),
         dispatch(host, lanes, "generateImage", opts, project),
       )) as ImageGenerateResult;
     },
@@ -402,7 +462,7 @@ export function registryFixture(
         info.defaultDimensions !== 8 ||
         !isDeepStrictEqual(info.dimensions, [8, 16])
       )
-        refused();
+        refused("embedding_info");
       return dispatch(host, lanes, "embed", opts, project);
     },
   });
