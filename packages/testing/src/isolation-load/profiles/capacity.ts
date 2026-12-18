@@ -26,7 +26,8 @@ export const capacityProfile = defineProfile({
     zipfExponent: 1.1,
     model: { tokensPerSecond: 20, streamLength: 40 },
     channel: { updatesPerInbound: 2 },
-    heavy: { concurrency: 12 },
+    // 4.3 fairness: a fixed-demand heavy user (maintainer ruling 2026-12-18, #1519)
+    heavy: { concurrency: 12, fairnessRate: 50 },
     cold: { bursts: 40, burstSize: 8 },
   },
   budgets: D3_BUDGETS,

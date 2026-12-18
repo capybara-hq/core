@@ -374,7 +374,8 @@ bounds and deadlines:
 
 Unit tests prove these invariants only. The 4.3 acceptance is the repeated paired ramp and
 fairness protocol on the reference host, with the gate unchanged at +20%. Each change is compared
-at matched heavy throughput, so simple load shedding is not counted as fairness.
+at matched heavy throughput, so simple load shedding is not counted as fairness. The heavy
+principal of that protocol is a fixed-demand real heavy user (ruling 2026-12-18, §8).
 
 Departments have no kernel entity today. The hierarchy admits an extra level between org and
 principal, so a department share can be added once a directory group attribute exists. That is
@@ -779,6 +780,30 @@ shared one Node event loop. Two rules follow:
     baseline, whichever is larger) to the members' p95.
   - The absolute 20% rise is measured on reference-class hardware at sustainable load: recorded by
     the step 2 baseline, and a hard gate in the `scale` run (4.3b).
+
+**Fairness heavy principal: a fixed-demand real heavy user (maintainer ruling 2026-12-18,
+#1519).** In the 4.3 fairness phase (`capacity` and `scale`), the heavy principal is a real heavy
+user. It sends connector calls at a fixed demand: 50 calls/s by default, set per business scenario
+with `--heavy-rate`. It is no longer a closed loop of 12 concurrent back-to-back calls.
+- **Unchanged.** The +20% member rise gate, and its precondition that the in-process control arm
+  rises by at most 20% (otherwise the run is invalid, never a pass).
+- **Configuration.** The `capacity` profile carries the demand as `load.heavy.fairnessRate` (50).
+  The concurrency of 12 stays the heavy principal's in-flight cap. Both fairness runs (adaptive cap
+  on and off) use the demand, never a ramp step. The report states the demand, and flags a
+  comparison whose control rose over 20% as invalid.
+- **Why.** The closed loop measures host saturation, not fairness.
+  - On the reference host (load2, frozen at db1ac64cb, defaults), the closed loop raised the
+    in-process control by 39.33%, so that run was invalid. The isolated rise was 54.56%.
+  - Every isolated stage grew together, PostgreSQL prelude and execution and Redis about ×2,
+    while backend wait and callback admission did not grow.
+  - The same commit at a fixed 50/s gave a valid control (−24.89%) and an isolated rise of −5.28%.
+    Every isolated stage stayed flat: backend wait 0.012→0.006 ms, prelude 0.48→0.55 ms,
+    execution 0.43→0.57 ms, Redis 0.48→0.58 ms.
+  - Evidence: `capybara-ops/plans/4.3-post2114/retest-20261218` (closed loop) and its `fixed/`
+    (50/s).
+- **What it does not cover.** The closed loop remains available only as a host-saturation
+  diagnostic, never a fairness verdict. The warm p99 budget is unaffected by this ruling, and the
+  formal 4.3a run waits until warm p99 is resolved.
 
 The workload mixes are the §1 ratios (the reference mix) plus three skewed mixes: model-stream
 heavy (×3 streams), channel heavy (×3 inbound and sends) and connector heavy (×3 tool invocations

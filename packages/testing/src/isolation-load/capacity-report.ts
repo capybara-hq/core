@@ -70,6 +70,9 @@ function renderMix(lines: string[], mix: MixResult): void {
       `### Fairness at ${f.members} members`,
       "",
       `Members' connector p95 rise with one heavy principal: isolated ${percent(f.memberRise)}, in-process control ${percent(f.controlRise)}.${f.overBudget ? " **Above 20%: a fix task before phase 3.**" : ""}`,
+      "",
+      // The heavy demand and the control's validity, as the 2026-12-18 ruling judges them (#1519).
+      `Heavy principal: ${f.heavyRate === null ? "closed loop (diagnostic only)" : `fixed demand of ${f.heavyRate} calls/s`}.${f.controlRise !== null && f.controlRise > 0.2 ? " **The control rose over 20%: the comparison is invalid.**" : ""}`,
     );
   }
   const o = mix.observations;

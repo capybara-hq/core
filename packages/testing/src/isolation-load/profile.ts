@@ -79,8 +79,19 @@ export const ProfileSchema = z.strictObject({
     zipfExponent: z.number().positive(),
     model: z.strictObject({ tokensPerSecond: z.number().positive(), streamLength: positiveInt }),
     channel: z.strictObject({ updatesPerInbound: z.number().int().nonnegative() }),
-    /** Concurrent back-to-back connector calls of each heavy principal. */
-    heavy: z.strictObject({ concurrency: positiveInt }),
+    /**
+     * Concurrent back-to-back connector calls of each heavy principal; with `fairnessRate`, the
+     * most a heavy principal holds in flight while it sends at that fixed rate.
+     */
+    heavy: z.strictObject({
+      concurrency: positiveInt,
+      /**
+       * A capacity fairness phase's heavy principal: a real heavy user at this fixed demand
+       * (calls/s), not a closed loop that saturates the host (maintainer ruling 2026-12-18, #1519;
+       * capacity design §3 "Fair queuing").
+       */
+      fairnessRate: z.number().positive().optional(),
+    }),
     /** Cold-grant probes per replica: bursts of concurrent calls right after a grant fence. */
     cold: z.strictObject({ bursts: positiveInt, burstSize: positiveInt }),
   }),

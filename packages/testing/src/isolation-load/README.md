@@ -461,6 +461,12 @@ pnpm --filter @capybara-hq/testing isolation-load --profile capacity --mixes ref
   - with the adaptive cap;
   - with it off (`adaptiveCapLoopTargetPercent: 100`).
 
+  The heavy principal is a real heavy user at a fixed demand: the profile's
+  `load.heavy.fairnessRate`, 50 calls/s, or `--heavy-rate <n>` for a business scenario. Its
+  concurrency of 12 is the in-flight cap. Neither fairness run uses the closed loop, which only
+  diagnoses host saturation (maintainer ruling 2026-12-18, #1519; capacity design §8). A control
+  arm that rises over 20% makes the comparison invalid.
+
   It records the members' p95 rise and the 2.2g–2.2i observations (record only):
   1. the heavy principal's throughput with and without the cap;
   2. the loop targets and constants, the share of 250 ms windows in which the cap held, the heavy
