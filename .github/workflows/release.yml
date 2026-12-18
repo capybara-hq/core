@@ -15,7 +15,8 @@ name: Release
 # - Images wait for npm-pinned bootstrap plugins: while packages/kernel/bootstrap.json has a
 #   `"source": "workspace"` entry, images-plan plans nothing (a dry run still builds).
 # - Afterwards: changesets. On push to main, if .changeset/ has pending changesets, the `version-pr`
-#   job opens or updates the "Version Packages" PR. On every push the `publish` job runs `pnpm release
+#   job opens or updates the "Version Packages" PR and keeps it a draft until a person marks it
+#   ready to release (docs/deploy/release.md). On every push the `publish` job runs `pnpm release
 #   --auto`: it publishes whatever versions in the committed main tree are not on npm yet. Versions on
 #   main only change when a reviewed PR (the Version Packages PR) merges, so an ordinary push finds
 #   everything already published and does nothing. There is deliberately no "did this push bump a
@@ -127,7 +128,7 @@ jobs:
       - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: 24
+          node-version-file: .node-version
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - name: Note when CI will not run on the Version Packages PR
@@ -146,12 +147,26 @@ jobs:
       # 1 folder and fails on .changeset/pre/changes.md. v2 takes the token only as `github-token`
       # (a differing GITHUB_TOKEN env fails it).
       - name: Version Packages PR
+        id: changesets
         uses: changesets/action@ae32849d5ba541f9ae29e40e22a623bc13562f51 # v2.1.2
         with:
           version-script: pnpm version-packages
           pr-title: "chore: version packages"
           commit-message: "chore: version packages"
           github-token: ${{ secrets.RELEASE_PR_TOKEN || secrets.GITHUB_TOKEN }}
+      # The PR stays a draft until someone releases: ci.yml and isolation-load.yml skip drafts, so
+      # every merge to main no longer starts a full CI run on it. To release, mark it ready
+      # (`gh pr ready <number>`), wait for ci-ok and merge it; a merge to main in between turns it
+      # back into a draft (docs/deploy/release.md).
+      - name: Keep the Version Packages PR a draft
+        if: steps.changesets.outputs.pr-number != ''
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_PR_TOKEN || secrets.GITHUB_TOKEN }}
+          PR: ${{ steps.changesets.outputs.pr-number }}
+        run: |
+          if [ "$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json isDraft -q .isDraft)" != true ]; then
+            gh pr ready --undo "$PR" --repo "$GITHUB_REPOSITORY"
+          fi
 
   publish:
     # Forks never publish. Independent of version-pr: no `needs`, nothing shared.
@@ -178,7 +193,7 @@ jobs:
       - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: 24
+          node-version-file: .node-version
           cache: pnpm
           registry-url: https://registry.npmjs.org
       - run: pnpm install --frozen-lockfile
@@ -248,7 +263,7 @@ jobs:
       - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: 24
+          node-version-file: .node-version
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - name: Plan the image release

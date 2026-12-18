@@ -21,12 +21,22 @@ export async function runDoctor(env: DoctorEnv): Promise<Check[]> {
   const at = (p: string) => `${env.root}/${p}`;
 
   const nodeMajor = major(env.nodeVersion);
+  // CI runs the exact version in .node-version; another patch can behave differently.
+  const pinned = env.readFile(at(".node-version"))?.trim();
+  const found = env.nodeVersion.trim().replace(/^v/, "");
+  const patchDiffers = nodeMajor === 24 && pinned !== undefined && pinned !== found;
   checks.push({
     id: "node",
     title: "Node.js 24",
-    status: nodeMajor === 24 ? "pass" : "fail",
-    detail: `found ${env.nodeVersion}`,
-    ...(nodeMajor === 24 ? {} : { fix: "Install Node.js 24 (for example with nvm, fnm or mise)." }),
+    status: nodeMajor !== 24 ? "fail" : patchDiffers ? "warn" : "pass",
+    detail: patchDiffers
+      ? `found ${env.nodeVersion}, CI runs ${pinned}`
+      : `found ${env.nodeVersion}`,
+    ...(nodeMajor !== 24
+      ? { fix: "Install Node.js 24 (for example with nvm, fnm or mise)." }
+      : patchDiffers
+        ? { fix: `Install Node.js ${pinned} (.node-version), e.g. fnm install ${pinned}` }
+        : {}),
   });
 
   const pnpm = env.exec("pnpm", ["--version"]);

@@ -1,0 +1,78 @@
+name: Node bump
+
+# Weekly: when a newer Node 24 release than .node-version exists, open a PR that changes
+# .node-version. Every workflow runs that exact version, so a Node change fails in its own PR
+# instead of in every PR at once. The PR body lists the upgrade steps; tools/ci/README.md
+# ("Node version") describes the flow.
+on:
+  schedule:
+    - cron: '17 3 * * 1'
+  workflow_dispatch:
+
+concurrency:
+  group: node-bump
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  bump:
+    if: github.repository == 'capybara-hq/core'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # pushes the chore/node-<version> branch
+      pull-requests: write # opens the PR
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Find the latest Node 24 release
+        id: latest
+        shell: bash
+        run: |
+          latest=$(curl -fsSL https://nodejs.org/dist/index.json \
+            | jq -r '[.[] | select(.version | startswith("v24."))][0].version | ltrimstr("v")')
+          [[ "$latest" =~ ^24\.[0-9]+\.[0-9]+$ ]] || { echo "::error::Unexpected version '$latest'"; exit 1; }
+          echo "version=$latest" >> "$GITHUB_OUTPUT"
+      # RELEASE_PR_TOKEN, as for the Version Packages PR: a PR opened with GITHUB_TOKEN would not
+      # start ci.yml, and the bump is only useful once CI ran on it.
+      - name: Open the bump PR
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_PR_TOKEN || secrets.GITHUB_TOKEN }}
+          LATEST: ${{ steps.latest.outputs.version }}
+        shell: bash
+        run: |
+          current=$(tr -d '[:space:]' < .node-version)
+          if [ "$LATEST" = "$current" ]; then
+            echo "Node $current is the latest 24.x"
+            exit 0
+          fi
+          branch="chore/node-$LATEST"
+          if [ -n "$(gh pr list --head "$branch" --state all --json number -q '.[0].number')" ]; then
+            echo "A PR for Node $LATEST already exists"
+            exit 0
+          fi
+          printf '%s\n' "$LATEST" > .node-version
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$branch"
+          git commit -am "chore: bump Node to $LATEST" \
+            -m "Weekly bump of .node-version from $current (node-bump.yml)."
+          git push "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "$branch"
+          cat > "$RUNNER_TEMP/body.md" <<EOF
+          Bumps \`.node-version\` from $current to $LATEST ([release notes](https://github.com/nodejs/node/releases/tag/v$LATEST)).
+          Every workflow's \`setup-node\` reads that file, so this PR is the first run on the new version.
+
+          Upgrade steps:
+
+          1. Wait for \`ci-ok\` (\`.node-version\` belongs to no package, so CI runs everything).
+          2. If a test fails, fix it on this branch or in a PR that this one waits for; do not merge
+             a red bump. A Node-caused failure here is the point of the pin.
+          3. Merge. Then run \`fnm install $LATEST\` (or nvm, mise) locally; \`pnpm doctor:env\` warns
+             until your Node matches \`.node-version\`.
+          4. The images pin their own Node base image by digest (\`NODE_IMAGE\` in
+             \`docker/*.Dockerfile\`); moving them is a separate change.
+          EOF
+          gh pr create --base main --head "$branch" --title "chore: bump Node to $LATEST" \
+            --body-file "$RUNNER_TEMP/body.md"
