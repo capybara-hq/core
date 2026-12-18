@@ -259,6 +259,25 @@ it("reports a network failure as upstream_failed, not a TLS refusal", async () =
   expect(refusals).not.toContain("upstream_tls_refused");
 });
 
+it("turns Nagle off on the TCP upstream socket, under TLS and plain", async () => {
+  // Node keeps the socket's setting under an internal symbol only; a TLS socket's TCP socket is
+  // its parent. With Nagle on, each statement waited for a delayed ACK (~40 ms) on a remote host.
+  const noDelay = (socket: object) => {
+    const tcp = (socket as { _parent?: object })._parent ?? socket;
+    const key = Object.getOwnPropertySymbols(tcp).find((s) => s.description === "kSetNoDelay");
+    return key === undefined ? undefined : (tcp as Record<symbol, unknown>)[key];
+  };
+  const secure = await connectUpstream(tls(), new AbortController().signal);
+  expect(noDelay(secure)).toBe(true);
+  secure.destroy();
+  const plain = await connectUpstream(
+    { kind: "tcp", host: "127.0.0.1", port: fake.port, tls: false },
+    new AbortController().signal,
+  );
+  expect(noDelay(plain)).toBe(true);
+  plain.destroy();
+});
+
 it("connects over plain TCP to a loopback host only under net.allowInsecureLoopback", async () => {
   const url = connection(FIRST, 1).url;
   await expect(resolveUpstreamTarget({ url, allowInsecureLoopback: false })).rejects.toThrow(
