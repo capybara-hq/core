@@ -203,12 +203,15 @@ type Store = ReturnType<typeof store>;
 function host(data: Store, clock = manualClock()) {
   const calls = { live: 0, resolve: 0, expected: [] as ListingExpectation[] };
   // test hooks run inside the host calls: advance the clock, abort or fail
-  const hooks: { live?: () => void; resolve?: () => void } = {};
+  const hooks: {
+    live?: () => void | Promise<void>;
+    resolve?: (signal: AbortSignal) => void | Promise<void>;
+  } = {};
   const listingHost: ListingHost = {
     now: clock.now,
     live: async ({ extension, conversationId, rootConversationId }) => {
       calls.live++;
-      hooks.live?.();
+      await hooks.live?.();
       const conversation = data.conversations.get(conversationId);
       const root = data.roots.get(rootConversationId);
       const rootOwner = data.conversations.get(rootConversationId)?.accountId;
@@ -228,10 +231,10 @@ function host(data: Store, clock = manualClock()) {
             : undefined,
       };
     },
-    resolve: async (expected) => {
+    resolve: async (expected, signal) => {
       calls.resolve++;
       calls.expected.push(expected);
-      hooks.resolve?.();
+      await hooks.resolve?.(signal);
       const rows =
         data.ports.get(
           `${expected.orgId}/${expected.rootConversationId}/${expected.deviceId}/${expected.serviceId.replace(".", ":")}`,
@@ -982,3 +985,205 @@ it("refuses each single embed, tool, shape and live scope check on its own", asy
   for (const [, make] of embedCases) await run(make(embed()));
   for (const [, make] of toolCases) await run(make(tool()));
 });
+
+// ---- Task 3: bound reads and retire the invocation ----
+
+// A controllable promise; the work it gates ignores abort, like a stuck backend call.
+function deferred() {
+  let resolve!: () => void;
+  let reject!: (error: Error) => void;
+  const promise = new Promise<void>((ok, fail) => {
+    resolve = ok;
+    reject = fail;
+  });
+  return { promise, resolve, reject };
+}
+
+async function bound(name: keyof typeof sources, parent?: AbortSignal) {
+  const data = store();
+  const built = host(data);
+  const { source, facts } = sources[name]();
+  const call = facts();
+  const listing = new LoopbackListing(built.listingHost, call, parent);
+  const reference = await listing.bind(source);
+  const read = () => listing.read(request(reference), call, signal());
+  return { ...built, data, listing, read, reference, call };
+}
+
+// Lets pending host callbacks run up to their gate.
+const settle = () => new Promise<void>((done) => setImmediate(done));
+
+for (const name of ["tool", "embed"] as const) {
+  it(`refuses absent, non-finite, past and exactly reached ${name} deadlines`, async () => {
+    for (const deadline of [undefined, Number.NaN, Number.POSITIVE_INFINITY, START - 1, START]) {
+      const { listingHost, calls } = host(store());
+      const { source, facts } = sources[name]();
+      const listing = new LoopbackListing(
+        listingHost,
+        facts({ deadline: deadline as unknown as number }),
+      );
+      await refusedAtBind(listing, source, calls);
+      expect(calls.live).toBe(0);
+    }
+  });
+
+  for (const stage of ["live", "resolve"] as const) {
+    it(`refuses an overlapping ${name} read at once while the first is held in ${stage}`, async () => {
+      const t = await bound(name);
+      const gate = deferred();
+      t.hooks[stage] = () => gate.promise;
+      const first = t.read();
+      await settle();
+      const before = { ...t.calls };
+      // the second attempt fails immediately, without any host call
+      await expect(t.read()).rejects.toThrow(IsolatedRpcError);
+      expect(t.calls).toMatchObject({ live: before.live, resolve: before.resolve });
+      expect(t.listing.counts.outstanding).toBe(1);
+      gate.resolve();
+      expect(await first).toHaveLength(1);
+      expect(t.listing.counts).toMatchObject({ outstanding: 0, deliveries: 1 });
+      // a fresh sequential read repeats every check under the original deadline and sees new data
+      delete t.hooks[stage];
+      t.data.ports.set(`${ORG}/${ROOT}/${DEVICE}/${EXTENSION}:${SERVICE}`, [
+        { port: 3000, source: "owner-panel", expiresAt: START + 60_000 },
+        { port: 8080, source: "human", expiresAt: START + 60_000 },
+      ]);
+      t.clock.advance(10_000);
+      expect(await t.read()).toHaveLength(2);
+      expect(t.calls.resolve).toBe(2);
+      expect(t.listing.counts).toMatchObject({ outstanding: 0, deliveries: 2, discards: 0 });
+    });
+  }
+
+  for (const end of ["success", "error", "abort", "expiry"] as const) {
+    for (const outcome of ["resolve", "reject"] as const) {
+      it(`retires a ${name} invocation ended by ${end} while a read is blocked (${outcome})`, async () => {
+        const parent = new AbortController();
+        const t = await bound(name, parent.signal);
+        const gate = deferred();
+        let resolverSignal: AbortSignal | undefined;
+        t.hooks.resolve = (signal) => {
+          resolverSignal = signal;
+          return gate.promise;
+        };
+        const pending = t.read();
+        await settle();
+        expect(t.listing.counts.outstanding).toBe(1);
+        if (end === "abort") parent.abort();
+        else if (end === "expiry") {
+          t.clock.advance(30_000);
+          // the host's expiry seals; a read noticing the deadline would seal the same way
+          t.listing.seal();
+        } else t.listing.seal();
+        // sealed synchronously, before any disposal: the pending work is told to stop
+        expect(resolverSignal?.aborted).toBe(true);
+        // disposal paused: replay the reference, seal again and try to bind again
+        await expect(t.read()).rejects.toThrow(IsolatedRpcError);
+        t.listing.seal();
+        const { source } = sources[name]();
+        await expect(t.listing.bind(source)).rejects.toThrow(IsolatedRpcError);
+        // the stuck read stays charged until it settles
+        expect(t.listing.counts).toMatchObject({ outstanding: 1, deliveries: 0 });
+        if (outcome === "resolve") gate.resolve();
+        else gate.reject(new Error(`${DEVICE} late failure`));
+        await expect(pending).rejects.toThrow(/^Isolated RPC call refused$/);
+        expect(t.listing.counts).toMatchObject({ outstanding: 0, discards: 1, deliveries: 0 });
+        // settlement cannot reopen the invocation or hand its slot on
+        await expect(t.read()).rejects.toThrow(IsolatedRpcError);
+        expect(t.calls.resolve).toBe(1);
+        expect(t.listing.counts.outstanding).toBe(0);
+      });
+    }
+  }
+
+  it(`notices a reached ${name} deadline at delivery and seals`, async () => {
+    const t = await bound(name);
+    const gate = deferred();
+    t.hooks.resolve = () => gate.promise;
+    const pending = t.read();
+    await settle();
+    t.clock.advance(30_000);
+    gate.resolve();
+    await expect(pending).rejects.toThrow(IsolatedRpcError);
+    expect(t.listing.counts).toMatchObject({ outstanding: 0, discards: 1, deliveries: 0 });
+    t.clock.advance(-30_000);
+    // sealed: turning the clock back does not reopen it
+    await expect(t.read()).rejects.toThrow(IsolatedRpcError);
+    expect(t.calls.resolve).toBe(1);
+  });
+
+  it(`discards a ${name} read whose own signal aborts while pending, without sealing`, async () => {
+    const t = await bound(name);
+    const gate = deferred();
+    let resolverSignal: AbortSignal | undefined;
+    t.hooks.resolve = (signal) => {
+      resolverSignal = signal;
+      return gate.promise;
+    };
+    const controller = new AbortController();
+    const pending = t.listing.read(request(t.reference), t.call, controller.signal);
+    await settle();
+    controller.abort();
+    expect(resolverSignal?.aborted).toBe(true);
+    // a stuck read stays charged after cancellation and holds the only slot
+    expect(t.listing.counts.outstanding).toBe(1);
+    await expect(t.read()).rejects.toThrow(IsolatedRpcError);
+    gate.resolve();
+    await expect(pending).rejects.toThrow(IsolatedRpcError);
+    expect(t.listing.counts).toMatchObject({ outstanding: 0, discards: 1, deliveries: 0 });
+    delete t.hooks.resolve;
+    expect(await t.read()).toHaveLength(1);
+  });
+
+  it(`settles a ${name} refresh started before retirement late and starts none after it`, async () => {
+    // Browser's unawaited refresh after streamTicket (routes.ts 163-173); no ticket is issued
+    const before = await bound(name);
+    const gate = deferred();
+    before.hooks.resolve = () => gate.promise;
+    const refresh = before.read();
+    refresh.catch(() => undefined);
+    await settle();
+    before.listing.seal();
+    expect(before.listing.counts.outstanding).toBe(1);
+    gate.resolve();
+    await expect(refresh).rejects.toThrow(IsolatedRpcError);
+    expect(before.listing.counts).toMatchObject({ outstanding: 0, discards: 1, deliveries: 0 });
+    const after = await bound(name);
+    after.listing.seal();
+    const attempt = after.read();
+    // refused before the slot: a sealed invocation never charges or transfers capacity
+    expect(after.listing.counts.outstanding).toBe(0);
+    await expect(attempt).rejects.toThrow(IsolatedRpcError);
+    expect(after.calls).toMatchObject({ live: 1, resolve: 0 });
+    expect(after.listing.counts).toMatchObject({ outstanding: 0, resolverCalls: 0 });
+  });
+
+  it(`refuses a ${name} binding sealed during its live check`, async () => {
+    const { listingHost, calls, hooks } = host(store());
+    const { source, facts } = sources[name]();
+    const listing = new LoopbackListing(listingHost, facts());
+    hooks.live = () => listing.seal();
+    await refusedAtBind(listing, source, calls);
+    const parent = new AbortController();
+    parent.abort();
+    const early = host(store());
+    const next = sources[name]();
+    await refusedAtBind(
+      new LoopbackListing(early.listingHost, next.facts(), parent.signal),
+      next.source,
+      early.calls,
+    );
+    expect(early.calls.live).toBe(0);
+  });
+
+  it(`refuses a non-string ${name} service before any host call`, async () => {
+    const { listingHost, calls } = host(store());
+    const { source, facts } = sources[name]();
+    const listing = new LoopbackListing(
+      listingHost,
+      facts({ service: [SERVICE] as unknown as string }),
+    );
+    await refusedAtBind(listing, source, calls);
+    expect(calls.live).toBe(0);
+  });
+}

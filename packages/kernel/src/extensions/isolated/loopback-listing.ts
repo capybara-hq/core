@@ -4,6 +4,7 @@
 // Spec: docs/superpowers/specs/2026-12-18-isolated-browser-device-listing-design.md.
 import { randomBytes } from "node:crypto";
 import { DEVICE_LOOPBACK_PORTS_KEY, deviceServiceId, type UiRole } from "@capybara-hq/plugin-sdk";
+import { linkSignals } from "../../linked-signal.js";
 import { parseLoopbackPortsRequest, parseLoopbackPortsResult } from "./codecs/device-access.js";
 import { IsolatedRpcError } from "./rpc-frame.js";
 
@@ -223,6 +224,8 @@ function checkSource(source: ListingSource, facts: ListingFacts, now: number): v
     facts.mode !== "org" ||
     (facts.role !== "api" && facts.role !== "worker") ||
     facts.action !== "loopbackPorts" ||
+    // deviceServiceId would coerce a non-string such as ["browser"]
+    typeof facts.service !== "string" ||
     // the acting account must own the exact conversation and its root
     facts.accountId !== facts.ownerAccountId ||
     expired(facts, now) ||
@@ -290,12 +293,23 @@ function checkLive(live: ListingLive, facts: ListingFacts): void {
 /**
  * One invocation's listing state, owned by the host for that invocation only (no registry).
  * It binds at most one verified source and refuses every request that does not match it.
+ *
+ * Lifetime: one read at a time, its slot reserved before the first await. The parent's end
+ * (success, failure, abort or expiry) seals the invocation synchronously: the reference stops
+ * working before any asynchronous disposal, and a sealed invocation never reopens. Work already
+ * started stays counted in `outstanding` until it actually settles, and its late result or error
+ * never reaches the caller.
  */
 export class LoopbackListing {
   readonly #host: ListingHost;
   readonly #facts: ListingFacts;
+  readonly #parent: AbortSignal | undefined;
+  // aborts the resolver signal of pending work when the invocation is sealed
+  readonly #controller = new AbortController();
   #binding: Binding | undefined;
   #attempted = false;
+  #sealed = false;
+  #reading = false;
   readonly #counts: ListingCounts = {
     allocations: 0,
     entryRefusals: 0,
@@ -306,13 +320,38 @@ export class LoopbackListing {
     outstanding: 0,
   };
 
-  constructor(host: ListingHost, facts: ListingFacts) {
+  /** `parent` is the parent invocation's signal: its abort seals this listing. */
+  constructor(host: ListingHost, facts: ListingFacts, parent?: AbortSignal) {
     this.#host = host;
     this.#facts = snapshotFacts(facts);
+    this.#parent = parent;
+    if (parent?.aborted) this.seal();
+    else parent?.addEventListener("abort", this.#onAbort, { once: true });
   }
 
   get counts(): Readonly<ListingCounts> {
     return { ...this.#counts };
+  }
+
+  /**
+   * Ends the invocation when its parent succeeds, fails, aborts or expires. Synchronous and
+   * idempotent: the reference is invalid from here on, pending work is told to stop, and its
+   * accounting stays until it settles.
+   */
+  seal(): void {
+    if (this.#sealed) return;
+    this.#sealed = true;
+    this.#binding = undefined;
+    this.#parent?.removeEventListener("abort", this.#onAbort);
+    this.#controller.abort(new IsolatedRpcError("refused"));
+  }
+
+  readonly #onAbort = () => this.seal();
+
+  /** Seals on a reached deadline or viewer expiry; true while the invocation is still open. */
+  #open(): boolean {
+    if (!this.#sealed && expired(this.#facts, this.#host.now())) this.seal();
+    return !this.#sealed;
   }
 
   /**
@@ -321,7 +360,7 @@ export class LoopbackListing {
    */
   async bind(source: ListingSource): Promise<string> {
     try {
-      if (this.#attempted) refused();
+      if (this.#attempted || this.#sealed) refused();
       this.#attempted = true;
       const facts = this.#facts;
       checkSource(source, facts, this.#host.now());
@@ -335,7 +374,7 @@ export class LoopbackListing {
         serviceId,
       });
       checkLive(await this.#host.live({ ...expected, extension: facts.extension }), facts);
-      if (expired(facts, this.#host.now())) refused();
+      if (!this.#open()) refused();
       const reference = randomBytes(16).toString("hex");
       this.#binding = Object.freeze({ facts, reference, expected });
       this.#counts.allocations++;
@@ -346,8 +385,27 @@ export class LoopbackListing {
     }
   }
 
-  /** One read for the bound invocation: the request must match the binding exactly. */
+  /**
+   * One read for the bound invocation: the request must match the binding exactly. A read while
+   * another is pending is refused at once; the pending one is not queued, cancelled or released.
+   */
   async read(request: unknown, call: ListingCall, signal: AbortSignal): Promise<unknown> {
+    // Synchronous up to the reservation: no await may come before it.
+    if (!this.#open() || this.#reading) {
+      this.#counts.entryRefusals++;
+      throw new IsolatedRpcError("refused");
+    }
+    this.#reading = true;
+    this.#counts.outstanding++;
+    try {
+      return await this.#read(request, call, signal);
+    } finally {
+      this.#counts.outstanding--;
+      this.#reading = false;
+    }
+  }
+
+  async #read(request: unknown, call: ListingCall, signal: AbortSignal): Promise<unknown> {
     let binding: Binding;
     try {
       const parsed = parseLoopbackPortsRequest(request);
@@ -357,15 +415,15 @@ export class LoopbackListing {
         parsed.reference !== binding.reference ||
         parsed.service !== binding.facts.service ||
         LISTING_CALL_FIELDS.some((field) => call[field] !== binding.facts[field]) ||
-        signal.aborted ||
-        expired(binding.facts, this.#host.now())
+        // the deadline and viewer expiry were checked synchronously by read()
+        signal.aborted
       )
         refused();
       checkLive(
         await this.#host.live({ ...binding.expected, extension: binding.facts.extension }),
         binding.facts,
       );
-      if (signal.aborted || expired(binding.facts, this.#host.now())) refused();
+      if (signal.aborted || !this.#open()) refused();
     } catch (error) {
       this.#counts.entryRefusals++;
       throw bare(error);
@@ -373,11 +431,24 @@ export class LoopbackListing {
     this.#counts.resolverCalls++;
     // Until task 4 decodes authorized backend failures, every resolver failure is a refusal.
     let result: unknown;
+    let failure: unknown;
+    let failed = false;
+    // the caller's signal may outlive this read: link it and release the link when it settles
+    const linked = linkSignals([signal, this.#controller.signal]);
     try {
-      result = parseLoopbackPortsResult(await this.#host.resolve(binding.expected, signal));
+      result = parseLoopbackPortsResult(await this.#host.resolve(binding.expected, linked.signal));
     } catch (error) {
-      throw bare(error);
+      failed = true;
+      failure = error;
+    } finally {
+      linked.dispose();
     }
+    // Late success and late error alike: once sealed, aborted or expired, nothing is delivered.
+    if (signal.aborted || !this.#open()) {
+      this.#counts.discards++;
+      throw new IsolatedRpcError("refused");
+    }
+    if (failed) throw bare(failure);
     this.#counts.deliveries++;
     return result;
   }

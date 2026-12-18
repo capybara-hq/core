@@ -119,6 +119,6 @@ git diff --check
 - [ ] Leave T13 placement, completion and lease questions open. Require a separate proposal
   for real sources and deadlines (a real source must prove its origin object is created once
   per invocation and never reaches a watcher, retry or panel call), watcher authority,
-  bounded refresh, stuck work and broker concurrency, backend comparison at lines 892–938 and cross-replica history or exclusion
-  through delivery. Keep Linux, Browser per-tab behavior, mutation and revocation evidence,
-  P5.1 and 5.3a outside this component.
+  bounded refresh, stuck work and broker concurrency, backend comparison at lines 892–938
+  and cross-replica history or exclusion through delivery. Keep Linux, Browser per-tab
+  behavior, mutation and revocation evidence, P5.1 and 5.3a outside this component.
