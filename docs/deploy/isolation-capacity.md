@@ -16,6 +16,14 @@ image, and the guard. Never point the harness at deployment databases, Redis, ne
 data directories or volumes. Do not source a deployment environment file. Leave external service
 variables unset. Keep normal SSH host key verification enabled.
 
+Every kernel host runs the harness in the production CPU weight layout
+([CPU weights](../../docker/isolation-host/README.md#cpu-weights), #1519): the slices with weights
+1000 / 400 / 400 / 100, the harness below `capybara-kernel.slice`, the harness Engine's lanes in
+`capybara-lanes.slice`. The harness refuses a `--reference-host` run started anywhere else and
+records the weights in the report. On a self-hosted runner, add `Slice=capybara-kernel.slice` to
+the runner service's `[Service]` section (`systemctl edit actions.runner.<name>.service`) and
+restart it.
+
 ### Single node (4.3a)
 
 Use **Isolation load capacity** on the `isolation-capacity` runner group. Select one mix per
@@ -43,10 +51,19 @@ The report records host descriptions and mean PostgreSQL round-trip time. Local 
 and fake upstreams on every host and the first host's data services consume measured CPU
 and memory. Keep that placement fixed when comparing results.
 
-1. Install the same clean checkout, dependencies, Node 24, OpenSSL and pnpm on each host.
+1. **Blocked until the 4.3b agent unit ships (#1519).** A `--reference-host` scale run started
+   through the sshd wrapper described here refuses to start; do not run scale until the systemd
+   unit below replaces it.
+   Install the same clean checkout, dependencies, Node 24, OpenSSL and pnpm on each host.
    In the load account create an executable `$HOME/capybara-scale-agent` outside the repository.
    Set the dedicated engine variables there, change to the checkout root and end with
    the command below. Keep stdout clear for the handshake and disable shell tracing.
+   sshd starts the wrapper in the load account's session, outside `capybara-kernel.slice`, and the
+   load account cannot move itself there, so a `--reference-host` scale run refuses to start that
+   way. The agent instead runs as a systemd service with `Slice=capybara-kernel.slice`, installed by
+   root (`setup.sh` or the scale preparation script); the load account may only start and stop
+   that one unit (a polkit rule or the unit's own settings), never general sudo. That service is
+   delivered with the 4.3b preparation (coordinator ruling 2026-12-19, #1519).
 
    ```sh
    exec node_modules/.bin/tsx --tsconfig tsconfig.base.json --conditions=@capybara-hq/source \

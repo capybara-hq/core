@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { type CapacityConfig, resolveCapacity } from "@capybara-hq/kernel";
 import { withRedis } from "../containers.js";
 import { type Arm, type ArmKind, startArm } from "./arm.js";
+import { cgroupPlacementProblem, readCgroupPlacement } from "./cgroup-placement.js";
 import type { ChannelProbe } from "./channel-windows.js";
 import { classify, drive, type StepSchedule } from "./driver.js";
 import {
@@ -404,6 +405,9 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
       isolation?.engineSocket,
     );
     if (daemons) throw new Error(`Refusing to run on a reference host: ${daemons}`);
+    // The kernel under test runs in the production slice layout (#1519).
+    const placement = cgroupPlacementProblem(await readCgroupPlacement());
+    if (placement) throw new Error(`Refusing to run on a reference host: ${placement}`);
     // The start-slot helpers fall back to a shared Redis only without this.
     process.env.CAPYBARA_TEST_NO_SHARED = "1";
   }

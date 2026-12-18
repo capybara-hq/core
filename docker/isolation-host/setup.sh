@@ -19,9 +19,24 @@ config_dir=/etc/capybara-isolation
 daemon_config=$config_dir/daemon.json
 runtime_env=$config_dir/runtime.env
 unit_file=/etc/systemd/system/$engine_service
-# No hyphen: systemd reads a hyphen in a slice name as nesting.
-slice=capyiso.slice
+# CPU weights (#1519). capybara.slice sits at the root beside system.slice and the host's other
+# top-level groups (weight 100 each, cloud security agents included), so under contention all of
+# Capybara together gets ten shares to their one. systemd nests NAME-SUB.slice under NAME.slice:
+# inside it the kernel roles and their data services outweigh all sandbox lanes together.
+top_slice=capybara.slice
+top_weight=1000
+kernel_slice=capybara-kernel.slice
+kernel_weight=400
+data_slice=capybara-data.slice
+data_weight=400
+# The dedicated Engine's cgroup-parent: every sandbox lane, capped together (--slice-*).
+slice=capybara-lanes.slice
+lanes_weight=100
 slice_file=/etc/systemd/system/$slice
+# The weighted parents and siblings of the lanes slice, as UNIT:WEIGHT.
+weight_slices="$top_slice:$top_weight $kernel_slice:$kernel_weight $data_slice:$data_weight"
+# The sandbox slice before #1519, a root-level sibling of system.slice: engine removes it.
+legacy_slice_file=/etc/systemd/system/capyiso.slice
 engine_socket=/run/capybara-isolation-engine/engine.sock
 bridge=capyiso0
 sysctl_file=/etc/sysctl.d/90-capybara-isolation.conf
@@ -68,12 +83,14 @@ Read-only:
   inventory [DIR]     Save a snapshot of units, mounts, routes, firewall rules, listening ports
                       and containers before a reboot (default /var/lib/capybara-isolation/inventory/TIME).
   compare DIR         Compare the host now with a saved snapshot, after the reboot.
-  preflight           The host preflight of docs/deploy/README.md plus a real sandbox probe
-                      (creates and removes one probe container on the dedicated Engine).
+  preflight           The host preflight of docs/deploy/README.md, the slice CPU weights, plus a
+                      real sandbox probe (creates and removes one probe container on the
+                      dedicated Engine; it must land in capybara-lanes.slice).
 
 Changes (each idempotent; --dry-run prints every change without making it):
   cgroup-v2           Add systemd.unified_cgroup_hierarchy=1 to every kernel entry. Reboot yourself.
-  engine              subuid/subgid, the socket group, the sandbox slice, the dedicated Engine.
+  engine              subuid/subgid, the socket group, the CPU-weighted slices (capybara.slice and
+                      its kernel, data and lanes slices), the dedicated Engine.
   state               The size-bounded ext4 state filesystem and the guard's directories.
   runtime             Load the release's extension runtime on the dedicated Engine and probe it.
   compose             Check the PostgreSQL socket, install the overlays, stage the settings in
@@ -522,6 +539,9 @@ ExecStart=/usr/bin/dockerd --config-file=$daemon_config
 # (or failed to start) on the default Engine. At boot the default Engine is not up yet.
 ExecStartPost=-/bin/sh -c 'systemctl is-active --quiet docker.service || exit 0; ids=\$\$(/usr/bin/docker --host unix:///run/docker.sock ps -q --filter label=com.docker.compose.service=extension-engine-guard --filter status=running --filter status=created); [ -z "\$\$ids" ] || /usr/bin/docker --host unix:///run/docker.sock restart \$\$ids'
 RuntimeDirectory=capybara-isolation-engine
+# Lane traffic (create, start, attach streams) passes through this dockerd: it weighs with the
+# kernel, not with system.slice (#1519). The host containerd and its shims stay in system.slice.
+Slice=$kernel_slice
 Delegate=yes
 KillMode=process
 Restart=on-failure
@@ -535,13 +555,15 @@ UNIT
 
 render_slice() {
   cat <<SLICE
-# Managed by docker/isolation-host/setup.sh. Caps all extension sandboxes together.
+# Managed by docker/isolation-host/setup.sh. Caps all extension sandboxes together; inside
+# $top_slice they weigh less than the kernel ($kernel_slice) and its data services.
 [Unit]
 Description=Capybara isolated extension sandboxes
 Documentation=https://github.com/capybara-hq/core/blob/main/docker/isolation-host/README.md
 Before=slices.target
 
 [Slice]
+CPUWeight=$lanes_weight
 MemoryAccounting=yes
 MemoryMax=$slice_memory
 CPUAccounting=yes
@@ -549,6 +571,62 @@ CPUQuota=$slice_cpu
 TasksAccounting=yes
 TasksMax=$slice_tasks
 SLICE
+}
+
+# A CPU-weighted slice without caps: capybara.slice, capybara-kernel.slice, capybara-data.slice.
+render_weight_slice() { # unit weight
+  local description
+  case "$1" in
+    "$top_slice") description="Capybara: the kernel, its data services and the extension sandboxes" ;;
+    "$kernel_slice") description="Capybara kernel roles, the Engine guard and HAProxy" ;;
+    "$data_slice") description="Capybara PostgreSQL and Valkey on this host" ;;
+  esac
+  cat <<SLICE
+# Managed by docker/isolation-host/setup.sh. CPU weight only, no caps (README.md, CPU weights).
+[Unit]
+Description=$description
+Documentation=https://github.com/capybara-hq/core/blob/main/docker/isolation-host/README.md
+Before=slices.target
+
+[Slice]
+CPUAccounting=yes
+CPUWeight=$2
+SLICE
+}
+
+# The cgroup v2 path of a slice below /sys/fs/cgroup: systemd nests capybara-X.slice in capybara.slice.
+slice_cgroup() {
+  if [[ $1 == "$top_slice" ]]; then printf '%s' "$top_slice"; else printf '%s/%s' "$top_slice" "$1"; fi
+}
+
+# Whether every managed slice file matches this script's.
+slices_match() {
+  local entry
+  [[ -r $slice_file && $(<"$slice_file") == "$(render_slice)" ]] || return 1
+  for entry in $weight_slices; do
+    [[ -r /etc/systemd/system/${entry%%:*} &&
+      $(<"/etc/systemd/system/${entry%%:*}") == "$(render_weight_slice "${entry%%:*}" "${entry##*:}")" ]] || return 1
+  done
+}
+
+# Report each slice's CPU weight as systemd holds it and, where the cgroup exists, as the kernel
+# applies it. A slice with no members yet has no cgroup; systemd creates it with the weight.
+check_slice_weights() {
+  local entry unit want weight file
+  for entry in $weight_slices "$slice:$lanes_weight"; do
+    unit=${entry%%:*} want=${entry##*:}
+    weight=$(systemctl show "$unit" -p CPUWeight --value 2>/dev/null || true)
+    if [[ $weight != "$want" ]]; then
+      block "$unit has CPUWeight=${weight:-unknown}, expected $want: run engine to install the slices"
+      continue
+    fi
+    file=/sys/fs/cgroup/$(slice_cgroup "$unit")/cpu.weight
+    if [[ -r $file ]] && [[ $(<"$file") != "$want" ]]; then
+      block "$file is $(<"$file"), expected $want: run engine to apply the slice weights"
+      continue
+    fi
+    ok "$unit CPUWeight=$want"
+  done
 }
 
 render_mount() {
@@ -772,6 +850,13 @@ check_docker() {
   info "$summary"
   default_id=$(docker_default info --format '{{.ID}}' 2>/dev/null || true)
   cgroup_version=$(docker_default info --format '{{.CgroupVersion}}' 2>/dev/null || true)
+  # compose.isolation-host.yaml names slices as cgroup parents: with cgroupfs they would become
+  # plain directories at the root, outside capybara.slice and its weights.
+  local cgroup_driver
+  cgroup_driver=$(docker_default info --format '{{.CgroupDriver}}' 2>/dev/null || true)
+  if [[ $cgroup_version == 2 && $cgroup_driver != systemd ]]; then
+    block "the default Engine uses the ${cgroup_driver:-unknown} cgroup driver; the CPU weight slices need systemd: set \"exec-opts\": [\"native.cgroupdriver=systemd\"] in /etc/docker/daemon.json and restart docker.service in a window (README.md, CPU weights)"
+  fi
   security=$'\n'$(docker_default info --format '{{range .SecurityOptions}}{{println .}}{{end}}' 2>/dev/null || true)
   if [[ $security == *$'\n'name=userns* || $security == *$'\n'name=rootless* ]]; then
     block 'the default Engine uses userns-remap or rootless; the guard needs host UIDs'
@@ -788,7 +873,9 @@ check_docker() {
   elif [[ -r /etc/docker/daemon.json ]]; then
     local driver
     driver=$(jq -r '(."exec-opts" // [])[] | select(startswith("native.cgroupdriver=")) | sub("native.cgroupdriver="; "")' /etc/docker/daemon.json 2>/dev/null || true)
-    if [[ -n $driver ]]; then info "/etc/docker/daemon.json pins the cgroup driver to $driver"
+    if [[ -n $driver && $driver != systemd ]]; then
+      block "/etc/docker/daemon.json pins the cgroup driver to $driver; the CPU weight slices need systemd: change it to native.cgroupdriver=systemd and restart docker.service in a window (README.md, CPU weights)"
+    elif [[ -n $driver ]]; then info "/etc/docker/daemon.json pins the cgroup driver to $driver"
     elif [[ $cgroup_version == 1 ]]; then
       info 'the default Engine uses cgroupfs on v1 and switches to the systemd driver on v2 (see the reboot checklist)'
     fi
@@ -830,10 +917,11 @@ check_engine() {
   local state_now=missing
   [[ -f $unit_file ]] && state_now=installed
   if [[ $state_now == installed && -r $unit_file && $(<"$unit_file") == "$(render_unit)" && -r $daemon_config &&
-    $(<"$daemon_config") == "$(render_daemon_json)" && -r $slice_file && $(<"$slice_file") == "$(render_slice)" ]]; then
-    ok "$engine_service, $daemon_config and $slice match"
-  elif [[ $state_now == installed ]]; then todo "$engine_service, $daemon_config or $slice differ from this script's (engine updates them)"
-  else todo "install $engine_service, $daemon_config and $slice"; fi
+    $(<"$daemon_config") == "$(render_daemon_json)" ]] && slices_match; then
+    ok "$engine_service, $daemon_config and the slices ($top_slice, $kernel_slice, $data_slice, $slice) match"
+  elif [[ $state_now == installed ]]; then todo "$engine_service, $daemon_config or the slices differ from this script's (engine updates them)"
+  else todo "install $engine_service, $daemon_config and the slices $top_slice, $kernel_slice, $data_slice and $slice"; fi
+  [[ ! -e $legacy_slice_file ]] || todo "$legacy_slice_file is the sandbox slice before capybara-lanes.slice (engine removes it)"
   if engine_active; then
     check_engine_runtime
   elif [[ $state_now == installed ]]; then todo "$engine_service is not running"
@@ -1599,29 +1687,57 @@ user.max_user_namespaces = 15000"
       "$(awk -F: -v n="$remap_user" '$1 == n { print $2 "+" $3; exit }' /etc/subgid)"
   fi
 
-  say 'Engine configuration, sandbox slice and unit'
+  say 'Engine configuration, CPU-weighted slices and unit'
   write_host_env
   ensure_lib_parent "$data_root"
   # The marker lets rollback-engine --purge recognise this data root.
   # dockerd owns its mode and group (0710, the remapped root's GID) once it runs.
   [[ -d $data_root ]] || run install -d -m 0710 "$data_root"
   put_file "$data_root/$data_marker" 0644 "Data root of $engine_service, managed by docker/isolation-host/setup.sh."
-  local restart=false reload=false slice_changed=false
+  local restart=false reload=false slice_changed=false entry unit changed_weights=()
+  for entry in $weight_slices; do
+    unit=${entry%%:*}
+    put_file "/etc/systemd/system/$unit" 0644 "$(render_weight_slice "$unit" "${entry##*:}")"
+    if "$file_changed"; then reload=true; changed_weights+=("$entry"); fi
+  done
   put_file "$daemon_config" 0644 "$(render_daemon_json)"; "$file_changed" && restart=true
   put_file "$slice_file" 0644 "$(render_slice)"; "$file_changed" && slice_changed=true
   put_file "$unit_file" 0644 "$(render_unit)"; "$file_changed" && restart=true
   { "$restart" || "$slice_changed"; } && reload=true
   if "$reload"; then run systemctl daemon-reload; fi
+  # Apply new weights and caps to running slices without stopping what runs in them.
+  for entry in "${changed_weights[@]}"; do
+    unit=${entry%%:*}
+    if systemctl is-active --quiet "$unit" 2>/dev/null; then
+      run systemctl set-property --runtime "$unit" "CPUWeight=${entry##*:}"
+    fi
+  done
   if "$slice_changed" && systemctl is-active --quiet "$slice" 2>/dev/null; then
-    # Apply new caps to the running slice without stopping its sandboxes.
-    run systemctl set-property --runtime "$slice" "MemoryMax=$slice_memory" "CPUQuota=$slice_cpu" "TasksMax=$slice_tasks"
+    run systemctl set-property --runtime "$slice" "CPUWeight=$lanes_weight" "MemoryMax=$slice_memory" "CPUQuota=$slice_cpu" "TasksMax=$slice_tasks"
   fi
+  # Slices start on demand when a unit or container joins them; start them now so their weights
+  # are in place (and visible to preflight) before anything runs there.
+  for unit in "$top_slice" "$kernel_slice" "$data_slice" "$slice"; do
+    systemctl is-active --quiet "$unit" 2>/dev/null || run systemctl start "$unit"
+  done
+  # Sandboxes left in the slice of earlier releases move only when the Engine restarts, also after
+  # a run interrupted between writing daemon.json and restarting.
+  local legacy=false
+  if [[ -e $legacy_slice_file ]]; then legacy=true; restart=true; fi
   if engine_active && "$restart"; then
     printf '  the configuration changed: restarting the dedicated Engine stops its running sandboxes\n'
     run systemctl restart "$engine_service"
   fi
   if ! systemctl is-enabled --quiet "$engine_service" 2>/dev/null || ! engine_active; then
     run systemctl enable --now "$engine_service"
+  fi
+  # After the restart no sandbox is left in the old slice.
+  if "$legacy"; then
+    remove_file "$legacy_slice_file"
+    run systemctl daemon-reload
+    if systemctl is-active --quiet "${legacy_slice_file##*/}" 2>/dev/null; then
+      run systemctl stop "${legacy_slice_file##*/}"
+    fi
   fi
   if "$dry_run"; then finish_changes; return; fi
   verify_engine "$default_bridge" "$default_index" "$running_before"
@@ -1638,6 +1754,8 @@ verify_engine() {
     die 'A default Engine container stopped while the dedicated Engine started.'
   printf '  default bridge %s unchanged; default Engine containers still running\n' "$default_bridge"
   blocks=0
+  check_slice_weights
+  ((blocks == 0)) || die 'The slice CPU weights did not apply. Check systemctl status on the slices above.'
   check_engine_runtime
   ((blocks == 0)) || die "Dedicated Engine preflight failed. Check journalctl -u $engine_service."
   printf '\nThe dedicated Engine is ready. Next: runtime --runtime-digest ...\n'
@@ -1694,6 +1812,10 @@ probe_sandbox() {
   path=$(awk -F: '$1 == "0" { print $3 }' "/proc/$pid/cgroup" 2>/dev/null) || path=
   [[ $pid =~ ^[1-9][0-9]*$ && $path == /* && -r /sys/fs/cgroup$path/cpu.max ]] ||
     probe_fail 'The probe sandbox has no readable host cgroup.'
+  # Lanes must weigh against the kernel inside capybara.slice, not against the host in system.slice.
+  [[ $path == "/$(slice_cgroup "$slice")/"* ]] ||
+    probe_fail "The probe sandbox runs in the cgroup $path, not below /$(slice_cgroup "$slice"): $daemon_config needs \"cgroup-parent\": \"$slice\" (run engine: it rewrites the file and restarts the Engine)."
+  printf '  probe cgroup %s\n' "$path"
   if "$keeps_period"; then
     period=$(systemctl show "${path##*/}" -p CPUQuotaPeriodUSec --value 2>/dev/null) || period=
     [[ $period == 10ms ]] ||
@@ -2040,12 +2162,35 @@ verify_proxy() {
   printf '  HAProxy at %s reaches the guard and the dedicated Engine\n' "$ip"
 }
 
+# Whether a running Compose service's containers sit in their slice (README.md, CPU weights). The
+# path comes from the container's first process, so it shows where the kernel really schedules it.
+check_service_cgroup() { # service slice strict
+  local service=$1 want strict=$3 id ids pid path
+  want="/$(slice_cgroup "$2")/"
+  ids=$(compose_isolation ps -q --status running "$service" 2>/dev/null || true)
+  [[ -n $ids ]] || { info "$service is not running"; return 0; }
+  for id in $ids; do
+    pid=$(docker_default inspect --format '{{.State.Pid}}' "$id" 2>/dev/null || true)
+    path=''
+    [[ $pid =~ ^[1-9][0-9]*$ ]] && path=$(awk -F: '$1 == "0" { print $3 }' "/proc/$pid/cgroup" 2>/dev/null || true)
+    if [[ $path == "$want"* ]]; then
+      ok "$service runs in $2"
+    elif "$strict"; then
+      block "$service runs in the cgroup ${path:-unknown}, not below $want: recreate it with the overlays (docker compose up -d), and check that the default Engine uses the systemd cgroup driver"
+    else
+      info "$service runs in ${path:-an unknown cgroup}; it moves to $2 when recreated after activation"
+    fi
+  done
+}
+
 cmd_preflight() {
   [[ $EUID -eq 0 ]] || die 'Run preflight as root.'
   printf 'Capybara isolated extension host preflight\n'
   section 'cgroup v2'
   if is_cgroup2 && has_controllers; then ok "cgroup v2 with $(cgroup_controllers)"
   else block "cgroup v2 with cpu, memory and pids is required ($(cgroup_fs): $(cgroup_controllers))"; fi
+  section 'CPU weights'
+  check_slice_weights
   section 'Dedicated Engine'
   if engine_active; then check_engine_runtime; else block "$engine_service is not running"; fi
   section 'State filesystem'
@@ -2088,6 +2233,17 @@ cmd_preflight() {
         env=$(docker_default inspect "$env" --format '{{json .Config.Env}}' |
           jq -r 'map(select(startswith("CAPYBARA_EXTENSION_HOST__ISOLATION__"))) | join(" ")')
         if [[ -n $env ]]; then ok "$role: $env"; else info "$role runs without isolation (recreate it in the window)"; fi
+      done
+      # The guard and HAProxy run from the overlay since the compose phase; the serving roles and
+      # the data services move into their slices when they are recreated after activation.
+      local strict entry service
+      for entry in extension-engine-guard:$kernel_slice extension-engine-proxy:$kernel_slice api:$kernel_slice \
+        worker:$kernel_slice gateway:$kernel_slice postgres:$data_slice valkey:$data_slice; do
+        service=${entry%%:*}
+        strict=false
+        [[ $service == extension-engine-* ]] && strict=true
+        env_block_present && strict=true
+        check_service_cgroup "$service" "${entry#*:}" "$strict"
       done
     else block "$(staged_env) is missing (compose)"; fi
   fi
@@ -2165,6 +2321,30 @@ NEXT
   finish_changes
 }
 
+# Whether nothing runs in a slice's cgroup or below it (a slice that never started has none).
+slice_empty() {
+  local dir
+  dir=/sys/fs/cgroup/$(slice_cgroup "$1")
+  [[ ! -d $dir ]] || [[ -z $(find "$dir" -name cgroup.procs -exec cat {} + 2>/dev/null) ]]
+}
+
+# Drop the slices' runtime weights and caps (set-property --runtime) and stop the empty ones,
+# innermost first. A slice that still holds something keeps running until it empties or the host
+# reboots; stopping it would stop what runs inside.
+stop_empty_slices() {
+  local unit
+  for unit in "$slice" "$kernel_slice" "$data_slice" "$top_slice"; do
+    systemctl is-active --quiet "$unit" 2>/dev/null || continue
+    if slice_empty "$unit"; then
+      # Nothing to revert is not a failure (systemd 239 may report a unit whose file is gone).
+      run systemctl revert "$unit" || true
+      run systemctl stop "$unit"
+    else
+      printf '  %s still holds processes; it stops when they end or at the next boot\n' "$unit"
+    fi
+  done
+}
+
 cmd_rollback_engine() {
   require_root
   take_lock
@@ -2192,7 +2372,8 @@ cmd_rollback_engine() {
     run systemctl disable --now "$engine_service"
   fi
   # KillMode=process can leave the Engine's containerd behind; stop what remains in its cgroup.
-  local procs=/sys/fs/cgroup/system.slice/$engine_service/cgroup.procs pids
+  local procs pids
+  procs=/sys/fs/cgroup/$(slice_cgroup "$kernel_slice")/$engine_service/cgroup.procs
   if [[ -r $procs ]]; then
     pids=$(tr '\n' ' ' <"$procs")
     if [[ -n ${pids// /} ]]; then
@@ -2203,9 +2384,14 @@ cmd_rollback_engine() {
   if "$purge" && ! "$dry_run" && [[ -d $data_root && $(findmnt -rn -o TARGET) == *"$data_root/"* ]]; then
     die "Mounts remain under $data_root after stopping the Engine; unmount them or reboot, then rerun."
   fi
-  say 'Remove the unit, slice, configuration and bridge'
+  say 'Remove the unit, slices, configuration and bridge'
   remove_file "$unit_file"
   remove_file "$slice_file"
+  # The serving roles left the kernel and data slices when rollback-compose's 'docker compose up -d'
+  # recreated them; anything still inside loses only its weight.
+  local entry
+  for entry in $weight_slices; do remove_file "/etc/systemd/system/${entry%%:*}"; done
+  remove_file "$legacy_slice_file"
   remove_file "$daemon_config"
   remove_file "$runtime_env"
   if [[ -f $sysctl_file ]] && grep -q 'docker/isolation-host/setup.sh' "$sysctl_file"; then
@@ -2213,6 +2399,7 @@ cmd_rollback_engine() {
     printf '  user.max_user_namespaces keeps its value until the next boot\n'
   fi
   if "$removed"; then run systemctl daemon-reload; fi
+  stop_empty_slices
   if [[ -d /sys/class/net/$bridge ]]; then run ip link delete "$bridge"; fi
   if "$purge"; then
     say 'Purge the data root, the remap account and the socket group'

@@ -2,6 +2,12 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { CAP_DECREASE, CAP_FLOOR, CAP_INCREASE, type CapacityConfig } from "@capybara-hq/kernel";
 import { writeCapacityReport } from "./capacity-report.js";
+import {
+  type CgroupCounters,
+  type CgroupPlacement,
+  readCgroupCounters,
+  readCgroupPlacement,
+} from "./cgroup-placement.js";
 import type { ChannelColdStart } from "./channel-windows.js";
 import type { Sample } from "./driver.js";
 import { describeHost, type ServiceDescription } from "./host.js";
@@ -166,6 +172,10 @@ export interface CapacityReport {
     services?: ServiceDescription;
     source?: IsolationLoadReport["source"];
     image?: string;
+    /** The harness's cgroup and the CPU weights around it (#1519), on Linux. */
+    cgroup?: CgroupPlacement;
+    /** `system.slice` CPU pressure and the lanes slice's `cpu.stat` at the start and now. */
+    cgroupCounters?: { start: CgroupCounters; end: CgroupCounters };
   };
   replicas: number;
   ramp: RampConfig & { steadyMs: number; burstMs: number };
@@ -319,6 +329,15 @@ export async function runCapacity(options: CapacityOptions): Promise<CapacityRep
   const log = options.log ?? (() => {});
   const capacity: CapacityConfig = { laneClass: "standard", ...options.capacity };
   const startedAt = new Date();
+  const cgroup = await readCgroupPlacement();
+  const countersAtStart = await readCgroupCounters();
+  /** The report with the counters read now: the run so far is their difference. */
+  const withCounters = async (report: CapacityReport): Promise<CapacityReport> => {
+    const end = countersAtStart && (await readCgroupCounters());
+    return end && countersAtStart
+      ? { ...report, host: { ...report.host, cgroupCounters: { start: countersAtStart, end } } }
+      : report;
+  };
   const result: CapacityReport = {
     harness: "isolation-load",
     kind: "capacity",
@@ -331,6 +350,7 @@ export async function runCapacity(options: CapacityOptions): Promise<CapacityRep
       node: process.version,
       ...(options.hosts?.postgres && { postgres: options.hosts.postgres }),
       ...(options.hosts?.redis && { redis: options.hosts.redis }),
+      ...(cgroup && { cgroup }),
     },
     replicas,
     ramp: {
@@ -563,13 +583,17 @@ export async function runCapacity(options: CapacityOptions): Promise<CapacityRep
     mixResult.durationMs = Date.now() - mixStarted;
     result.mixes.push(mixResult);
     // Written after every mix: a run split over several windows keeps what it measured.
-    await writeCapacityReport(options.outDir, { ...result, finishedAt: new Date().toISOString() });
+    await writeCapacityReport(
+      options.outDir,
+      await withCounters({ ...result, finishedAt: new Date().toISOString() }),
+    );
   }
   if (skipped) {
     result.status = "skipped";
     result.skipReason = skipped;
   }
   result.finishedAt = new Date().toISOString();
-  await writeCapacityReport(options.outDir, result);
-  return result;
+  const final = await withCounters(result);
+  await writeCapacityReport(options.outDir, final);
+  return final;
 }

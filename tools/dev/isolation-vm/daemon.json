@@ -6,6 +6,7 @@
   "pidfile": "/run/capybara-isolation-engine/dockerd.pid",
   "userns-remap": "capybara-isolate-remap",
   "exec-opts": ["native.cgroupdriver=systemd"],
+  "cgroup-parent": "capybara-lanes.slice",
   "bridge": "capyiso0",
   "iptables": false,
   "ip6tables": false,

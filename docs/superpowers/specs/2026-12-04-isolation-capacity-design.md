@@ -893,7 +893,8 @@ memory, CPU and PostgreSQL backends.
 Capacity is derived from hardware, not asserted on one box. A run states its reference hardware:
 the kernel and sandbox node class (**reference class: 4 vCPU / 16 GiB**, the class of a typical
 production host; a host within 10% of either figure counts), the PostgreSQL and Redis hosts and
-their sizes, and the kernel, image and supervisor versions. A smaller host (for example 4 vCPU /
+their sizes, the kernel, image and supervisor versions, and the host's CPU weight layout. A
+smaller host (for example 4 vCPU /
 7 GiB) serves the `ci` profile and self-tests only; a larger one records its own row in the
 sizing table and never replaces the reference row.
 
@@ -903,6 +904,25 @@ reference hosts run the cloud provider's security and monitoring agents (Alibaba
 scheduler trace (2026-12-18) they preempted kernel threads for about 0.9 s over a 31-minute run.
 They are part of the real environment: a formal run keeps them running and records them, and
 never stops them to improve a result (coordinator ruling 2026-12-18, #1519).
+
+The agents' cgroups (`aegis`, `aegisMonitor`, `aegisRtap0`, `aegisRtap1`) sit at the cgroup root
+with `cpu.weight` 100 each, beside `system.slice` (100), which held all of Capybara: kernel, both
+Docker Engines, PostgreSQL, Redis and every lane at 100 each. So each agent competed as an equal of
+the whole stack, and dozens of lanes outweighed the kernel. Formal runs and production therefore
+use one CPU weight layout, set up by `docker/isolation-host/setup.sh engine` (its README, "CPU
+weights"; coordinator-approved, #1519): `capybara.slice` at the root with `CPUWeight=1000`, and
+inside it `capybara-kernel.slice` (400; the kernel, the dedicated Engine's dockerd, the guard and HAProxy, and the harness with its
+replicas in a formal run), `capybara-data.slice` (400; PostgreSQL and Redis on the host) and
+`capybara-lanes.slice` (100; every lane, the dedicated Engine's `cgroup-parent`). The agents'
+groups, `docker.service` and `containerd.service` keep their weights and caps, and per-lane
+`cpu.max` quotas are unchanged. A `--reference-host` run refuses to start outside
+`capybara-kernel.slice` or with other weights, and the formal run records the weights it ran
+under: the harness's cgroup and the `cpu.weight` of every top-level group (the agents' included)
+and of the Capybara slices, in the capacity report's host description. The report also records,
+over the run, `system.slice`'s CPU pressure (the host containerd and the container shims stay
+there; the dedicated Engine's dockerd runs in `capybara-kernel.slice`) and the lanes slice's
+`cpu.stat` (usage and throttling), so the lanes' floor of 1/9 of Capybara's share when the kernel
+and data slices both saturate is measured before these weights become shipped defaults.
 
 | Profile | Where | Scale | Pass |
 | --- | --- | --- | --- |

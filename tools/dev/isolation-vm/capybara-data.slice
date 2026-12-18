@@ -1,0 +1,8 @@
+# CPU weights as docker/isolation-host/setup.sh sets them (#1519; its README.md, CPU weights).
+[Unit]
+Description=Capybara PostgreSQL and Valkey
+Before=slices.target
+
+[Slice]
+CPUAccounting=yes
+CPUWeight=400

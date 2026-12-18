@@ -2,5 +2,7 @@ services:
   extension-engine-guard:
     pull_policy: never
     restart: "no"
+    cgroup_parent: capybara-kernel.slice
   extension-engine-proxy:
     restart: "no"
+    cgroup_parent: capybara-kernel.slice

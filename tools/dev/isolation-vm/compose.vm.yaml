@@ -1,5 +1,7 @@
+# CPU weights as on a production host: setup.sh installs the slices (docker/isolation-host/README.md).
 services:
   postgres:
+    cgroup_parent: capybara-data.slice
     environment:
       POSTGRES_PASSWORD: ${CAPYBARA_VM_PG_PASSWORD:?}
     ports: !override
@@ -16,6 +18,7 @@ services:
       timeout: 2s
       retries: 30
   valkey:
+    cgroup_parent: capybara-data.slice
     ports: !override
       - "127.0.0.1:16379:6379"
   seaweedfs:
