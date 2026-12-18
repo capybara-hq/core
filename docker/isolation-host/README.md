@@ -53,6 +53,15 @@ phases start a real sandbox and read its `memory.max`, `pids.max` and `cpu.max`,
 lists a controller but does not enforce it fails there. With `CONFIG_RT_GROUP_SCHED`, the `cpu`
 controller cannot be enabled below a real-time process; `precheck` lists such processes.
 
+The guard gives each sandbox its class CPUs as a CFS quota over a 10 ms period, so a lane that
+spends its quota early pauses for at most the rest of 10 ms. With the systemd cgroup driver only
+systemd 242 or later keeps that period (`CPUQuotaPeriodUSec`). systemd 239 on the RHEL 8 family
+falls back to its own 100 ms period at the next `systemctl daemon-reload`, and `runtime` and
+`preflight` warn about it. The CPUs a sandbox gets stay the same and the sandbox still refuses a
+quota above its class, so the fallback costs latency, not isolation: a throttled lane can pause
+for up to about 50 ms instead of 5 ms. On the 4.3 reference host, 4 of 22 warm tail calls above
+14 ms ran in a throttled lane at the 100 ms period (#1519).
+
 ## Phases
 
 Run as root from the release checkout. Pass the same layout options to every phase, or none:

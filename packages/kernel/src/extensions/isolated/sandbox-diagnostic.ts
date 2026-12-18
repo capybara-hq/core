@@ -75,10 +75,10 @@ function cpuPressure(previous: CpuCounters, current: CpuCounters): LanePressure 
   )
     return;
   const cpu = usage / ((elapsed * current.quota) / current.period);
-  const share = throttled / elapsed;
-  // Quota periods can straddle a sample boundary. Ignore physically implausible reports.
-  if (cpu > 2 || share > 2) return;
-  return { cpu: Math.min(cpu, 1), throttled: Math.min(share, 1) };
+  // Quota periods can straddle a sample boundary. Ignore physically implausible CPU reports.
+  if (cpu > 2) return;
+  // At most the whole interval was throttled; a boundary straddle can report a little more.
+  return { cpu: Math.min(cpu, 1), throttled: Math.min(throttled / elapsed, 1) };
 }
 
 function startupCheck(line: string): SandboxCheck | undefined {

@@ -619,6 +619,18 @@ it("reports throttled time per elapsed time, the same at any CFS period (#1519 r
   ]);
 });
 
+it("clamps a throttled share above the elapsed time to the whole interval (#2221 re-review)", () => {
+  const stream = new PassThrough();
+  const record = vi.fn();
+  let now = 0;
+  readSandboxCheck(stream, record, () => now);
+  stream.write("capybara-cpu-v2 1000000 0 0 5000 10000\n");
+  now = 1000;
+  // 2.5 s throttled reported over 1 s: counted as fully throttled, not dropped
+  stream.write("capybara-cpu-v2 2000000 400000 2500000 5000 10000\n");
+  expect(record).toHaveBeenCalledExactlyOnceWith({ cpu: 0.8, throttled: 1 }, 1000);
+});
+
 it("does not debit a new demand history when a revoked reservation finishes", async () => {
   vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
   const report = vi.fn();
