@@ -53,6 +53,7 @@ const connectionId = "8b5ba645-21fa-4528-9456-f2377cbe0349";
 const connection = { machineId, connectionId, leaseGeneration: "lease7" };
 const identity = {
   orgId: "o7",
+  accountId: "a7",
   deviceId: "d7",
   instanceId: "i7",
   generation: "7",
@@ -241,6 +242,7 @@ function setup(
     send,
     current,
     requestId: () => `r${id}`,
+    answerMarginMs: 1000,
     queuedAt: 1999999984900,
     now: () => 1999999985000,
   };
@@ -296,6 +298,53 @@ it.each(
   await expect(transport.dispatch(call, transport.step)).rejects.toBeDefined();
   expect(send).not.toHaveBeenCalled();
   expect(secretEnv).not.toHaveBeenCalled();
+});
+
+const worker = { kind: "worker" } as const;
+it.each([
+  ["another account", "stat", { h, path, rules }, { ...actor, kind: "account", accountId: "b7" }],
+  ["a worker reading", "stat", { h, path, rules }, worker],
+  ["a worker writing", "writeFile", { h, path, bytes, rules }, worker],
+  ["a worker running", "exec", { h, req }, worker],
+  ["a worker resuming", "resume", { h, rules }, worker],
+] as const)("refuses %s on the owner's device before any frame", (_, method, args, principal) => {
+  const { call, options, send } = setup(method, args);
+  try {
+    expect(() => prepareLocal({ ...call, principal }, options)).toThrow();
+    expect(send).not.toHaveBeenCalled();
+  } finally {
+    call.dispose();
+  }
+});
+
+it.each([
+  ["kill", { h, tags: [tag] }],
+  ["suspend", { h }],
+  ["destroy", { h, fence: { token: 1 } }],
+] as const)("lets a worker stop work with %s", (method, args) => {
+  const { call, options, send } = setup(method, args);
+  try {
+    expect(prepareLocal({ ...call, principal: worker }, options).step.step).toBe(method);
+    expect(send).not.toHaveBeenCalled();
+  } finally {
+    call.dispose();
+  }
+});
+
+it.each([
+  [9000, true],
+  [9001, false],
+])("admits an exec of %i ms only when its answer fits the budget", (timeoutMs, fits) => {
+  // The budget is 10000 ms and the answer margin 1000 ms.
+  const { call, options, send } = setup("exec", { h, req: { ...req, timeoutMs } });
+  try {
+    const prepare = () => prepareLocal(call, options);
+    if (fits) expect(prepare().step.step).toBe("exec");
+    else expect(prepare).toThrow();
+    expect(send).not.toHaveBeenCalled();
+  } finally {
+    call.dispose();
+  }
 });
 
 it("rejects every extra child field and substituted reference before sending", async () => {

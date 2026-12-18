@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   type DeviceProvider,
+  isSandboxOperationOutcomeUnknownError,
   parseDialInKernelFrame,
   parseLowerCeilingAck,
   parseMachineConsent,
@@ -1153,7 +1154,7 @@ it.each(["take", "claim", "reserve", "reserved", "disposal"])(
     if (stage === "reserved") c.dispose();
     const outcome = await sent;
     if (stage === "reserved") {
-      expect(outcome).toMatchObject({ message: "Isolated request outcome unknown" });
+      expect(outcome).toSatisfy(isSandboxOperationOutcomeUnknownError);
       expect(await x.cache.hget(key, "phase")).toBe("may-have-sent");
     } else expect(isDeviceRequestNotSent(outcome)).toBe(true);
     expect(requests(x.socket)).toEqual([]);
@@ -1212,7 +1213,7 @@ it.each(["abort", "same-run", "new-run", "generation"])(
         : x.socket;
     if (kind === "abort") {
       c.dispose();
-      expect(await sent).toMatchObject({ message: "Isolated request outcome unknown" });
+      expect(await sent).toSatisfy(isSandboxOperationOutcomeUnknownError);
     }
     await completedReply(next, req.id, { ok: true, result: x.debt.pair.expected });
     await unanswered(x, req.id, next);
@@ -1221,7 +1222,7 @@ it.each(["abort", "same-run", "new-run", "generation"])(
       expect(await x.cache.hexists(x.keys.state(req.id), "closed")).toBe(0);
       c.dispose();
     }
-    expect(await sent).toMatchObject({ message: "Isolated request outcome unknown" });
+    expect(await sent).toSatisfy(isSandboxOperationOutcomeUnknownError);
     expect(requests(x.socket).map((frame) => frame.id)).toEqual([req.id]);
     if (next !== x.socket) expect(requests(next)).toEqual([]);
     await unchanged(x, next);
@@ -1267,7 +1268,7 @@ it("does not convert absolute expiry into an unsent result after reservation", a
   const c = await x.capture(2000);
   const sent = transmit(c, 2000);
   const req = await waitFor(async () => requests(x.socket)[0]);
-  expect(await sent).toMatchObject({ message: "Isolated request outcome unknown" });
+  expect(await sent).toSatisfy(isSandboxOperationOutcomeUnknownError);
   await completedReply(x.socket, req.id, { ok: true, result: x.debt.pair.expected });
   await unanswered(x, req.id);
   await unchanged(x);
@@ -1493,6 +1494,7 @@ async function childRevision() {
       c: Captured,
       call: DeviceWorkCall,
       principal: BoundDeviceCall["principal"] = { kind: "worker" },
+      timeoutMs = 10000,
     ) =>
       scoped(async () => {
         const leases = b.app.get(SandboxLeases);
@@ -1530,10 +1532,7 @@ async function childRevision() {
         };
         try {
           invocation = binding;
-          return await invokeIsolatedDevice(point, binding, call, {
-            gateway: g,
-            timeoutMs: 10000,
-          });
+          return await invokeIsolatedDevice(point, binding, call, { gateway: g, timeoutMs });
         } finally {
           invocation = undefined;
           await held.release();
@@ -1752,7 +1751,7 @@ it("keeps the shortened T08 budget through final revalidation after the answer",
   });
   expect(c.signal.aborted).toBe(false);
   final.release();
-  expect(await sent).toMatchObject({ message: "Isolated request outcome unknown" });
+  expect(await sent).toSatisfy(isSandboxOperationOutcomeUnknownError);
   expect(await x.cache.llen(x.keys.list)).toBe(0);
   expect(await x.cache.zcard(x.keys.pending)).toBe(0);
   expect(requests(x.socket)).toHaveLength(1);
@@ -1861,7 +1860,7 @@ it("does not treat an old id or a bus notification as a newer reply", async () =
     sent = transmit(first);
   const old = await waitFor(async () => requests(x.socket)[0]);
   first.dispose();
-  expect(await sent).toMatchObject({ message: "Isolated request outcome unknown" });
+  expect(await sent).toSatisfy(isSandboxOperationOutcomeUnknownError);
   const second = await x.capture(),
     next = transmit(second);
   const fresh = await waitFor(async () => requests(x.socket)[1]);
@@ -1960,6 +1959,11 @@ it("runs lifecycle, file and command work through the real child", async () => {
     const h = { id: x.deviceId };
     const tag = "01d1a949-e568-7000-8000-000000000007";
     const actor = { accountId: x.m.who.accountId, conversationId: randomUUID(), runId: "run7" };
+    const owner = {
+      kind: "account",
+      accountId: actor.accountId,
+      conversationId: actor.conversationId,
+    } as const;
     const req = {
       command: "printf ok",
       cwd: "/w",
@@ -1983,6 +1987,7 @@ it("runs lifecycle, file and command work through the real child", async () => {
         body: { op: "stat", args: { path: "/w/a.txt", rules: workRules } },
         result: { size: 3, isDir: false },
         value: { size: 3, isDir: false },
+        principal: owner,
       },
       {
         call: {
@@ -1992,6 +1997,7 @@ it("runs lifecycle, file and command work through the real child", async () => {
         body: { op: "readFile", args: { path: "/w/a.txt", maxBytes: 16, rules: workRules } },
         result: { dataB64: Buffer.from("ok\n").toString("base64"), truncated: false },
         value: { data: Uint8Array.from(Buffer.from("ok\n")), truncated: false },
+        principal: owner,
       },
       {
         call: {
@@ -2013,17 +2019,14 @@ it("runs lifecycle, file and command work through the real child", async () => {
         },
         result: null,
         value: null,
+        principal: owner,
       },
       {
         call: { method: "exec", args: { h, req } } as never,
         body: { op: "exec", args: req },
         result: { exitCode: 0, timedOut: false, stdout: "ok", stderr: "", truncated: false },
         value: { exitCode: 0, timedOut: false, stdout: "ok", stderr: "", truncated: false },
-        principal: {
-          kind: "account",
-          accountId: actor.accountId,
-          conversationId: actor.conversationId,
-        },
+        principal: owner,
       },
       {
         call: { method: "kill", args: { h, tags: [tag] } } as never,
@@ -2039,9 +2042,12 @@ it("runs lifecycle, file and command work through the real child", async () => {
       },
     ];
     for (const item of cases) {
-      const c = await x.capture();
+      // A command's answer must fit its budget: its own timeout plus the relay answer margin
+      // (30 s in this configuration).
+      const budget = item.call.method === "exec" ? 40000 : 10000;
+      const c = await x.capture(budget);
       const before = requests(x.socket).length;
-      const sent = child.work(c, item.call, item.principal).then(
+      const sent = child.work(c, item.call, item.principal, budget).then(
         (value) => ({ ok: true as const, value }),
         (error) => ({ ok: false as const, error }),
       );
@@ -2072,17 +2078,29 @@ it("creates through the real child before the instance has a handle", async () =
     const limits = { cpu: 1, memoryMb: 512, diskMb: 1024, maxCommandSeconds: 30 };
     const baseline = { ...workRules, writeRoots: [] };
     // A device-local file system is a record only: no machine request.
-    const fs = await child.work(await x.capture(), {
-      method: "createFileSystem",
-      args: { name, limits },
-    } as never);
+    const owner = { kind: "account", accountId: x.m.who.accountId, conversationId: null } as const;
+    const fs = await child.work(
+      await x.capture(),
+      { method: "createFileSystem", args: { name, limits } } as never,
+      owner,
+    );
     expect(fs).toStrictEqual({ id: x.deviceId });
     expect(requests(x.socket)).toHaveLength(0);
     const c = await x.capture();
-    const sent = child.work(c, {
-      method: "create",
-      args: { name, limits, fileSystem: { id: x.deviceId }, rules: baseline, fence: { token: 1 } },
-    } as never);
+    const sent = child.work(
+      c,
+      {
+        method: "create",
+        args: {
+          name,
+          limits,
+          fileSystem: { id: x.deviceId },
+          rules: baseline,
+          fence: { token: 1 },
+        },
+      } as never,
+      owner,
+    );
     const frame = await waitFor(async () => requests(x.socket)[0]);
     if (frame.type !== "req") throw Error("Expected a request");
     expect(frame.body).toStrictEqual({ op: "create", args: { limits, rules: baseline } });
@@ -2103,11 +2121,13 @@ it("refuses mismatched or absent work before any frame", async () => {
     expect(child.point.list).toBeUndefined();
     // The instance is suspended: only resume and destroy may target it.
     await instanceStatus(x.deviceId, "suspended");
+    const owner = { kind: "account", accountId: x.m.who.accountId, conversationId: null } as const;
     await expect(
-      child.work(await x.capture(), {
-        method: "stat",
-        args: { h, path: "/w/a.txt", rules: workRules },
-      } as never),
+      child.work(
+        await x.capture(),
+        { method: "stat", args: { h, path: "/w/a.txt", rules: workRules } } as never,
+        owner,
+      ),
     ).rejects.toThrow();
     // A handle for another instance never reaches the broker.
     await instanceStatus(x.deviceId, "running");
@@ -2124,4 +2144,86 @@ it("refuses mismatched or absent work before any frame", async () => {
   } finally {
     await child.close();
   }
+});
+
+it.each(["epoch", "revision", "revocation"] as const)(
+  "refuses a work item whose machine %s changes between take and write",
+  async (change) => {
+    const x = await workSetup();
+    const child = await childRevision();
+    try {
+      const owner = {
+        kind: "account",
+        accountId: x.m.who.accountId,
+        conversationId: null,
+      } as const;
+      const block = barrier(a, "take");
+      const c = await x.capture();
+      const sent = child
+        .work(
+          c,
+          {
+            method: "stat",
+            args: { h: { id: x.deviceId }, path: "/w/a.txt", rules: workRules },
+          } as never,
+          owner,
+        )
+        .then(
+          () => undefined,
+          (error: unknown) => error,
+        );
+      await block.hit;
+      const machines = db
+        .updateTable("device_machines")
+        .where("org_id", "=", orgId)
+        .where("id", "=", x.m.machineId);
+      if (change === "epoch")
+        await machines
+          .set({ consent: sql`jsonb_set(consent, '{epoch}', to_jsonb(${randomUUID()}::text))` })
+          .execute();
+      if (change === "revision") await advance(x.m);
+      if (change === "revocation") await machines.set({ revoked_at: new Date() }).execute();
+      block.release();
+      const outcome = await sent;
+      expect(isDeviceRequestNotSent(outcome)).toBe(true);
+      expect(requests(x.socket)).toEqual([]);
+    } finally {
+      await child.close();
+    }
+  },
+);
+
+it("refuses a command frame acting for another account before it is queued", async () => {
+  const x = await workSetup();
+  const c = await x.capture();
+  const g = c.gateway;
+  const body = {
+    op: "exec",
+    args: {
+      command: "printf ok",
+      cwd: "/w",
+      env: {},
+      timeoutMs: 5000,
+      maxOutputBytes: 4096,
+      tag: "01d1a949-e568-7000-8000-000000000007",
+      actor: { accountId: randomUUID(), conversationId: randomUUID() },
+      rules: workRules,
+      authoritySource: "auto",
+    },
+  };
+  const outcome = await scoped(() =>
+    g.send(
+      JSON.stringify({
+        deviceId: g.deviceId,
+        expectedConnectionId: g.connectionId,
+        maxFrameBytes: g.maxFrameBytes,
+        frame: { type: "req", id: g.requestId(), deadlineMs: 10000, body },
+      }),
+      c.signal,
+    ),
+  ).catch((error: unknown) => error);
+  expect(isDeviceRequestNotSent(outcome)).toBe(true);
+  expect(requests(x.socket)).toEqual([]);
+  expect(await x.cache.exists(isolatedKeys(x.deviceId, x.socket.ready.connectionId).list)).toBe(0);
+  c.dispose();
 });

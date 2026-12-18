@@ -1,6 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { DEVICE_PROVIDER_EXTENSION_POINT } from "@capybara-hq/plugin-sdk";
+import {
+  DEVICE_PROVIDER_EXTENSION_POINT,
+  DeviceRequestNotSentError,
+  isDeviceRequestNotSent,
+  SandboxOperationOutcomeUnknownError,
+} from "@capybara-hq/plugin-sdk";
 import { currentScope, withOrgScope } from "../../infra/database/org-scope.js";
 import { linkSignals } from "../../linked-signal.js";
 import type { BoundDeviceCall } from "../../sandbox/provider-dispatch.js";
@@ -68,6 +73,23 @@ function publicFailure(error: unknown) {
 type Step = { step: string; localIds: readonly string[] };
 type Prepared = { step: Step; dispatch: (bound: BoundDeviceCall) => Promise<unknown> };
 
+/** Mark the attempt before anything leaves: any send may have an effect. A definite
+ * "not sent" from the transport clears it again (one send per prepared call). */
+function attempting<A extends unknown[], R>(
+  send: (...args: A) => Promise<R>,
+  attempt: (sent: boolean) => void,
+): (...args: A) => Promise<R> {
+  return async (...args) => {
+    attempt(true);
+    try {
+      return await send(...args);
+    } catch (error) {
+      if (isDeviceRequestNotSent(error)) attempt(false);
+      throw error;
+    }
+  };
+}
+
 // The child never gets a general engine client. A cloud acceptance is not a terminal result.
 function prepare(
   engine: Engine,
@@ -76,6 +98,9 @@ function prepare(
   credentials: ExecCredentials,
   store: DeviceCredentialStore | undefined,
   observe: (e: DeviceEvidence) => void,
+  /** Called before anything that may reach the device or the engine, and again with false
+   * when the transport answers that the request was definitely not sent. */
+  attempt: (sent: boolean) => void,
 ): Prepared {
   requireBound(
     bound.provider === engine.kind &&
@@ -115,7 +140,7 @@ function prepare(
             send: async (wire, signal) => {
               await active.check();
               signal.throwIfAborted();
-              return gateway.send(wire, signal);
+              return attempting(gateway.send, attempt)(wire, signal);
             },
           },
           args: call.args,
@@ -149,7 +174,7 @@ function prepare(
   const id = randomUUID();
   const localIds = bound.method === "create" || bound.method === "createFileSystem" ? [] : [id];
   if (engine.kind === "device-docker") {
-    const route = { ...engine.route };
+    const route = { ...engine.route, send: attempting(engine.route.send, attempt) };
     const profile = structuredClone(engine.profile);
     const work = { ...engine.work, ...credentials };
     const step = { step: work.method, localIds };
@@ -176,7 +201,7 @@ function prepare(
   requireBound(engine.kind === "device-e2b");
   const host = {
     ...engine.host,
-    route: { ...engine.host.route },
+    route: { ...engine.host.route, send: attempting(engine.host.route.send, attempt) },
     profile: { ...engine.host.profile },
   };
   const generation = engine.generation;
@@ -305,6 +330,9 @@ async function invokeBound(
 ): Promise<DeviceOutcome> {
   const lifetime = linkSignals([bound.signal, codec.signal]);
   let cancelExec: (() => void) | undefined;
+  let observed: DeviceEvidence | undefined;
+  let attempted = false;
+  let notSent = false;
   try {
     const { role, revision, orgId, mode } = codec.scope;
     const org = currentScope();
@@ -340,13 +368,23 @@ async function invokeBound(
     requireBound(!effectiveConfig.plaintextRequired && !("credentials" in effectiveConfig));
     const protectedValues = new Set<string>();
     const credentials = pinCredentials(execInputs?.(bound) ?? {}, (v) => protectedValues.add(v));
-    let observed: DeviceEvidence | undefined;
     let evidence: DeviceEvidence | undefined;
     let expected: unknown;
     let live: (() => boolean) | undefined;
-    const prepared = prepare(effectiveConfig.engine, bound, codec, credentials, store, (e) => {
-      observed = e;
-    });
+    const prepared = prepare(
+      effectiveConfig.engine,
+      bound,
+      codec,
+      credentials,
+      store,
+      (e) => {
+        observed = e;
+      },
+      (sent) => {
+        attempted = sent;
+        notSent ||= !sent;
+      },
+    );
     await check();
     const callback = `device-provider.${bound.method}`;
     const deviceWork = bound.method === "exec" ? "exec" : deviceControlFor(callback);
@@ -411,7 +449,7 @@ async function invokeBound(
       const projection = !observed
         ? outcome
         : secret
-          ? { receipt: randomUUID() }
+          ? { method: bound.method, receipt: randomUUID() }
           : bound.method === "lowerCeiling"
             ? outcome
             : { method: bound.method, receipt: randomUUID() };
@@ -469,6 +507,17 @@ async function invokeBound(
       lifetime.signal,
     );
     return settled ?? (await verify(result));
+  } catch (error) {
+    // Once a frame may have reached the machine, a lost, withheld or tampered answer leaves
+    // the effect unknown. Only an observed definite "not sent" stays a definite failure.
+    const seen = observed?.outcome as { ok?: unknown; error?: { kind?: unknown } } | undefined;
+    if (seen && seen.ok === false && seen.error?.kind === "notSent")
+      throw decodeDeviceError(seen.error, { deviceId: bound.deviceId, timeoutMs: 0 });
+    if (observed || attempted)
+      throw new SandboxOperationOutcomeUnknownError("The device operation outcome is unknown");
+    // The transport said the request never left; a later authority loss does not change that.
+    if (notSent) throw new DeviceRequestNotSentError("The device request was not sent");
+    throw error;
   } finally {
     if (cancelExec) cancel?.removeEventListener("abort", cancelExec);
     lifetime.abort();

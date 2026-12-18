@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { getEventListeners } from "node:events";
 import { DEVICE_PROVIDER_EXTENSION_POINT } from "@capybara-hq/plugin-sdk";
 import { DEVICE_DIAL_IN_PROTOCOL } from "@capybara-hq/plugin-sdk/device-protocol";
@@ -153,6 +154,7 @@ function fixture(local = false, now = () => performance.now()) {
   };
 }
 const step = { step: "exec", localIds: ["opaque"] } as const;
+const unknown = "Device operation outcome is unknown";
 const denied = { ok: false, error: { kind: "ordinary", message: "Device provider failed" } };
 it.each([secrets.secretEnv, secrets.secureInput])(
   "refuses an echoed credential split across a supervisor reply",
@@ -427,7 +429,11 @@ it.each([
     );
     return { method: "exec", ok: true, value: null };
   });
-  await expect(t.run()).rejects.toThrow("Device provider failed");
+  const sent =
+    branch.startsWith("fragmented") ||
+    ["send failure", "after reply", "secret read"].includes(branch);
+  // A request that may have reached the engine leaves its effect unknown.
+  await expect(t.run()).rejects.toThrow(sent ? unknown : "Device provider failed");
   expect(callback).toStrictEqual(denied);
   expect(spy).toHaveBeenCalledTimes(2);
   expect(f.route.send).toHaveBeenCalledTimes(
@@ -457,7 +463,7 @@ it("delivers two separate credentials only at the authenticated endpoint and con
     frames.push(replay, accepted);
     return { method: "exec", ok: true, value: accepted };
   });
-  await expect(t.run()).rejects.toThrow("Device provider failed");
+  await expect(t.run()).rejects.toThrow(unknown);
   expect(replay).toStrictEqual(denied);
   expect(accepted).toStrictEqual({ ok: true, value: { accepted: true } });
   expect(spy).toHaveBeenCalledTimes(2);
@@ -499,6 +505,7 @@ const connection = {
 };
 const localId = {
   orgId: "o7",
+  accountId: "a7",
   deviceId: "d7",
   instanceId: "i7",
   generation: "7",
@@ -528,9 +535,14 @@ it.each([
   "fragmented echo",
   "bearer",
   "cancel",
+  "tampered receipt",
+  "withheld receipt",
+  "kill on step",
 ])("verifies local %s against the authenticated gateway", async (branch) => {
   const f = fixture(true);
-  const kill = branch === "kill" || branch === "forged stop";
+  const kill = branch === "kill" || branch === "forged stop" || branch === "kill on step";
+  // A stop ticket presented on the work path is refused before any frame.
+  const onStep = branch === "kill on step";
   const call: BoundDeviceCall = {
     ...f.call,
     ...localId,
@@ -539,7 +551,7 @@ it.each([
     provider: "device-local",
     principal: { kind: "account", accountId: "a7", conversationId: "conv7" },
   };
-  const endpoint = capture("local", [kill ? "kill" : "secretExec"], secrets);
+  const endpoint = capture("local", onStep ? [] : [kill ? "kill" : "secretExec"], secrets);
   const frames: unknown[] = [];
   const pin = { invocation: lane.invocation };
   const cancel = new AbortController();
@@ -566,6 +578,7 @@ it.each([
             gateway: {
               ...localId,
               current: async () => localId,
+              answerMarginMs: 1000,
               queuedAt: 1999999984900,
               now: () => 1999999985000,
               requestId: () => (kill ? "r9" : "r5"),
@@ -602,7 +615,7 @@ it.each([
             scope.onExecBound?.(pin);
 
             const reply = (await f.broker(
-              kill ? "broker.device.control" : "broker.device.step",
+              kill && !onStep ? "broker.device.control" : "broker.device.step",
               [...args],
               scope,
               f.call.signal,
@@ -619,6 +632,9 @@ it.each([
               };
             if (branch === "forged stop")
               return { method: "kill", ok: true, value: { killed: [], stopped: [] } };
+            // The host holds the outcome; only the exact one-use receipt settles it.
+            if (branch === "tampered receipt") return { method: "exec", receipt: randomUUID() };
+            if (branch === "withheld receipt") return { method: "exec" };
             await scope.settleExec?.(reply.value, f.call.signal);
             return reply.value;
           },
@@ -628,15 +644,24 @@ it.each([
   if (["success", "kill", "cancel"].includes(branch)) {
     await expect(run()).resolves.toMatchObject({ method: call.method, ok: true });
     expect(spy).not.toHaveBeenCalled();
-    if (!kill) expect(callback).toStrictEqual({ ok: true, value: { receipt: expect.any(String) } });
+    if (!kill)
+      expect(callback).toStrictEqual({
+        ok: true,
+        value: { method: "exec", receipt: expect.any(String) },
+      });
     if (branch === "cancel") {
       expect(cancelScope).toHaveBeenCalledOnce();
       expect(cancelScope.mock.calls[0]?.[0].execPin).toBe(pin);
       expect(cancelScope.mock.calls[0]?.[0].deviceWork).toBe("cancel");
     }
   } else {
-    await expect(run()).rejects.toThrow("Device provider failed");
-    if (branch.startsWith("forged") || branch === "withdrawn before settlement") {
+    // Every other failing branch sent the frame: a lost, withheld or forged answer is unknown.
+    await expect(run()).rejects.toThrow(onStep ? "Device provider failed" : unknown);
+    if (
+      branch.startsWith("forged") ||
+      branch.endsWith("receipt") ||
+      branch === "withdrawn before settlement"
+    ) {
       expect(callback).toMatchObject({ ok: true });
       expect(spy).toHaveBeenCalledOnce();
     } else {
@@ -724,7 +749,7 @@ it("detaches an uncooperative engine and both abort listeners after a holder rev
     callback = f.broker("broker.device.step", args, scope, f.call.signal, lane);
     return callback;
   });
-  await expect(t.run()).rejects.toThrow("Device provider failed");
+  await expect(t.run()).rejects.toThrow(unknown);
   expect(f.route.send).toHaveBeenCalledOnce();
   await expect(callback).resolves.toStrictEqual(denied);
   closed(f);
@@ -772,7 +797,7 @@ it("cancels the in-flight Docker send at codec expiry and refuses a late inspect
     callback = f.broker("broker.device.step", args, scope, f.call.signal, lane);
     return callback;
   });
-  await expect(t.run()).rejects.toThrow("Device provider failed");
+  await expect(t.run()).rejects.toThrow(unknown);
   expect(signal?.aborted).toBe(true);
   release();
   await expect(callback).resolves.toStrictEqual(denied);

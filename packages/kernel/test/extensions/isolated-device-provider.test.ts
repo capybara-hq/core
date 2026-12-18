@@ -277,6 +277,7 @@ it("registers a real device child only through the test grant", async () => {
     };
     const route = {
       orgId: "o7",
+      accountId: "a7",
       deviceId: "d7",
       instanceId: "i7",
       generation: "7",
@@ -363,6 +364,7 @@ it("registers a real device child only through the test grant", async () => {
     const gateway = {
       ...route,
       requestId: () => "r15",
+      answerMarginMs: 1000,
       queuedAt: 1999999984900,
       now: () => 1999999985000,
       current: async () => route,

@@ -34,6 +34,8 @@ import type { DeviceMethod, DeviceTransport, ProcessIdentity, StopTransport } fr
 
 interface Route {
   orgId: string;
+  /** The device owner. Only the owner acts on the machine; a worker only stops work. */
+  accountId: string;
   deviceId: string;
   instanceId: string;
   generation: string;
@@ -49,6 +51,8 @@ interface Route {
  * fence synchronously at write and correlate input on that socket, never resolve a new one.
  * The queued and send samples come from the existing gateway timing challenge. */
 export interface LocalGateway extends Route {
+  /** How long after a command's own timeout its answer may still arrive (relay answer margin). */
+  answerMarginMs: number;
   current: () => Promise<Route | null>;
   send: (wire: string, signal: AbortSignal) => Promise<unknown>;
   requestId: () => string;
@@ -131,6 +135,8 @@ function transportFailure(reply: unknown): DeviceFailure | undefined {
       return { kind: "elsewhere" };
     case "unknownOutcome":
       return { kind: "answerTimeout" };
+    case "outcomeUnknown":
+      return encodeDeviceBrokerError(new sdk.SandboxOperationOutcomeUnknownError(""));
     case "notSent":
       return encodeDeviceBrokerError(new sdk.DeviceRequestNotSentError(""));
     default:
@@ -149,7 +155,10 @@ function pin(source: LocalGateway) {
     !g.leaseGeneration ||
     !g.epoch ||
     !g.orgId ||
+    !g.accountId ||
     !g.deviceId ||
+    !Number.isSafeInteger(g.answerMarginMs) ||
+    g.answerMarginMs < 0 ||
     !g.instanceId ||
     !g.generation ||
     !Number.isSafeInteger(g.maxFrameBytes) ||
@@ -163,6 +172,7 @@ function pin(source: LocalGateway) {
     if (!live || !isDeepStrictEqual(live.processIdentity, g.processIdentity)) refuse();
     for (const k of [
       "orgId",
+      "accountId",
       "deviceId",
       "instanceId",
       "generation",
@@ -253,6 +263,16 @@ interface Options extends ParametersOfCall {
 }
 type ParametersOfCall = Parameters<typeof parseDeviceCall>[1];
 
+const WORKER_METHODS = [
+  "suspend",
+  "destroy",
+  "destroyByName",
+  "destroyFileSystem",
+  "destroyFileSystemByName",
+  "kill",
+  "lowerCeiling",
+] as const;
+
 function build(
   call: BoundDeviceCall,
   c: DeviceCall,
@@ -263,6 +283,14 @@ function build(
   const { principal } = call;
   const a = c.args;
   if ("h" in a && a.h.id !== call.instanceId) refuse();
+  // The acting owner on their own device. A worker principal only narrows or stops: the
+  // sweeps suspend and destroy, the reconcile job kills owed commands, a reduction lowers.
+  if (
+    principal.kind === "account"
+      ? principal.accountId !== g.accountId
+      : !WORKER_METHODS.some((m) => m === c.method)
+  )
+    refuse();
   function ordinary(op: string, args: unknown) {
     return parseDeviceFrame({ op, args }, "req");
   }
@@ -461,6 +489,9 @@ export function prepareLocal(call: BoundDeviceCall, options: Options): Prepared 
   const c = parseDeviceCall({ method: call.method, args: options.args }, options);
   const ceiling = options.ceiling && sdk.parseMachineConsent(options.ceiling);
   const body = build(call, c, g, ceiling, options.storedDigest);
+  // The whole request, answer included, must fit the budget: refuse a command that could
+  // still be running when the host gives up, before any frame leaves.
+  if (c.method === "exec" && c.args.req.timeoutMs + g.answerMarginMs > timeoutMs) refuse();
   if (secretEnv && c.method !== "exec" && c.method !== "startBackground") refuse();
   const localIds = c.method === "create" ? [] : [randomBytes(16).toString("hex")];
   const step = { step: c.method, localIds: [...localIds] };
