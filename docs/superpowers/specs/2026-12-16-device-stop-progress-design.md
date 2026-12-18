@@ -211,11 +211,12 @@ can still hold its caller. Bounded failure reporting, coordination of terminal d
 with 4004, and recovery across process exit remain separate T8 work. This design
 provides no logout verdict or credential-removal authority.
 
-Linux legacy settlement proves /8 exits only by a later boot: /8 commands ran without
-recorded containment, so a descendant that left the session may outlive its leader. The
-revoked-credential logout gate (`legacyWorkLeft`) keeps the same blind spot by decision
-(2026-12-19): such a process cannot use the revoked credential, the gap only affects
-local cleanup, and no boot witness is added before 0.1.0.
+Legacy settlement proves /8 exits only by a later boot, on Linux and macOS: /8 commands
+ran without recorded containment, so a descendant that left the session may outlive its
+leader unobserved. On the same boot the device stops what it can prove ours, keeps the work
+owed and tells the user to restart. The revoked-credential logout gate (`legacyWorkLeft`)
+keeps the same blind spot by decision (2026-12-19): such a process cannot use the revoked
+credential, the gap only affects local cleanup, and no boot witness is added before 0.1.0.
 
 ## Acceptance scenarios
 
