@@ -156,6 +156,18 @@ acknowledgement is accepted, on these conditions.
   - the owed host stops are written in the revocation transaction.
 
   Today `create-ctx.ts` gates only the host key, so ④ adds the realm check if the test is red.
+- **As built (PR 4a).**
+  - Under the seam entry only, `executionDecision` no longer pushes host keys into server forcing.
+    The server stays isolated, and the host keys force the device realm alone.
+  - `isolatedSectionGrant` derives `deviceFullAccess` from the live grant's placement. Admission
+    accepts `hostServices` only with `deviceAccessFixture` and `deviceFullAccess`.
+    `withTestAdmission` drops any harness `deviceFullAccess`, so only the grant gives it.
+  - `grantHostServices` keeps host services under a device-only grant only for the seam's isolated
+    server (`isolatedDeviceAccessFor`). It applies both at the start check
+    (`grantCoversHostServiceLocked`) and to the stops a grant change owes. Production is unchanged:
+    the hostServices rule gives every grant with host keys the server realm.
+  - The revocation test was green without a new realm check in `create-ctx.ts`: the lease already
+    withdraws host keys with a revoked device realm.
 - **Consent UI (④b).** The review and consent screens:
   - show "server: isolated" and "device: full access" as separate lines;
   - name each host service as running as the person, outside the sandbox;
