@@ -42,7 +42,7 @@ import { SandboxProviderUnreachableError } from "../../src/sandbox/unreachable.j
 import type { SandboxUseContext } from "../../src/sandbox/use-context.js";
 import { SANDBOX_UNREACHABLE_TEXT } from "../../src/tools/builtins/sandbox/common.js";
 import { attachCallScope, callScopeOf } from "../../src/tools/call-scope.js";
-import { viewerBinding } from "../../src/ui/viewer-binding.js";
+import { currentViewer, viewerBinding } from "../../src/ui/viewer-binding.js";
 import {
   echoServiceSpec,
   fakeListingSupport,
@@ -172,11 +172,14 @@ interface Setup {
 }
 
 let s: Setup;
-// These direct calls stand in for the scoped tool and panel entry points.
+// These direct calls stand in for the scoped tool and panel entry points. Like the in-process
+// ctx, the viewer calls read the current request's viewer into the caller.
+const viewing = (caller: DeviceAccessCaller): DeviceAccessCaller =>
+  caller.viewer !== undefined ? caller : { ...caller, viewer: currentViewer() ?? null };
 const ensureServiceInOrg = (...args: Parameters<DeviceAccessService["ensureService"]>) =>
   withOrgScope(args[1].orgId, () => access.ensureService(...args));
 const requestInOrg = (...args: Parameters<DeviceAccessService["request"]>) =>
-  withOrgScope(args[1].orgId, () => access.request(...args));
+  withOrgScope(args[1].orgId, () => access.request(viewing(args[0]), args[1], args[2]));
 const addNetworkHostsInOrg = (...args: Parameters<DeviceAccessService["addNetworkHosts"]>) =>
   withOrgScope(args[1].orgId, () => access.addNetworkHosts(...args));
 const grantLoopbackPortInOrg = (...args: Parameters<DeviceAccessService["grantLoopbackPort"]>) =>
@@ -189,9 +192,9 @@ const loopbackPortsInOrg = (...args: Parameters<DeviceAccessService["loopbackPor
 const answerHandoffInOrg = (...args: Parameters<DeviceAccessService["answerHandoff"]>) =>
   withOrgScope(args[1].orgId, () => access.answerHandoff(...args));
 const mintTicketInOrg = (...args: Parameters<DeviceAccessService["mintTicket"]>) =>
-  withOrgScope(args[0].orgId, () => access.mintTicket(...args));
+  withOrgScope(args[0].orgId, () => access.mintTicket(args[0], args[1], viewing(args[2])));
 const streamTicketInOrg = (...args: Parameters<DeviceAccessService["streamTicket"]>) =>
-  withOrgScope(args[1].orgId, () => access.streamTicket(...args));
+  withOrgScope(args[1].orgId, () => access.streamTicket(viewing(args[0]), args[1]));
 
 /** Another member of the org (no device of theirs on the conversation). */
 let other: { accountId: string; login: string };
@@ -919,13 +922,21 @@ describe("ctx.deviceAccess", () => {
     });
     expect((await refusal(wrongConversation.run(issue))).code).toBe("not_owner");
     await pair.run(async () => {
-      expect(await viewerBinding(redis, scope, "another")).toBeNull();
+      const viewer = currentViewer();
+      expect(await viewerBinding(redis, scope, "another", viewer)).toBeNull();
       expect(
-        await viewerBinding(redis, { ...scope, accountId: other.accountId }, CALLER.extension),
+        await viewerBinding(
+          redis,
+          { ...scope, accountId: other.accountId },
+          CALLER.extension,
+          viewer,
+        ),
       ).toBeNull();
       expect(
-        await viewerBinding(redis, { ...scope, orgId: randomUUID() }, CALLER.extension),
+        await viewerBinding(redis, { ...scope, orgId: randomUUID() }, CALLER.extension, viewer),
       ).toBeNull();
+      // no viewer passed: nothing is read from the request
+      expect(await viewerBinding(redis, scope, CALLER.extension, null)).toBeNull();
       expect((await issue()).id).toBeTruthy();
     });
     for (const mismatch of [

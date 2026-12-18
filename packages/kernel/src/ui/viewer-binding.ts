@@ -11,6 +11,12 @@ export const proofDigest = (proof: string) => createHash("sha256").update(proof)
 
 type ViewerScope = DeviceAccessScope & { extension: string; contribution: string };
 type Invocation = ViewerScope & { binding: string };
+/**
+ * The verified viewer of one route request, read once while its handler runs (5.1e PR 3b). It is
+ * carried explicitly (`DeviceAccessCaller.viewer`) and checked again at use: its record in Redis,
+ * its expiry and its session.
+ */
+export type ViewerSnapshot = Readonly<Invocation>;
 const invocation = new AsyncLocalStorage<{ value?: Invocation }>();
 const verified = new WeakMap<object, Invocation>();
 
@@ -31,6 +37,12 @@ export async function withViewerCaller<T>(caller: object, run: () => Promise<T>)
   }
 }
 
+/** The viewer of the route request running now, if its authenticator verified one. */
+export function currentViewer(): ViewerSnapshot | undefined {
+  const value = invocation.getStore()?.value;
+  return value && Object.freeze({ ...value });
+}
+
 export async function issueViewerBinding(
   redis: Redis,
   keys: Keyring,
@@ -49,8 +61,13 @@ export async function issueViewerBinding(
   return { binding, viewerProof };
 }
 
-export async function viewerBinding(redis: Redis, scope: DeviceAccessScope, extension: string) {
-  const ctx = invocation.getStore()?.value;
+export async function viewerBinding(
+  redis: Redis,
+  scope: DeviceAccessScope,
+  extension: string,
+  viewer: ViewerSnapshot | null | undefined,
+) {
+  const ctx = viewer;
   if (
     !ctx ||
     ctx.extension !== extension ||

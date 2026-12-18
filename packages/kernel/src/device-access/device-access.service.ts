@@ -67,7 +67,7 @@ import {
   whileDeviceStarting,
 } from "../tools/call-scope.js";
 import { QuestionsService } from "../tools/questions.service.js";
-import { proofDigest, viewerBinding } from "../ui/viewer-binding.js";
+import { proofDigest, type ViewerSnapshot, viewerBinding } from "../ui/viewer-binding.js";
 import { HostServiceAccess } from "./host-services.js";
 import { assertSiteAccessAction, siteAccessInstallActive } from "./site-access-request.js";
 import { DeviceSiteGrants, type SiteGrantScope } from "./site-grants.js";
@@ -129,6 +129,17 @@ export interface DeviceAccessCaller {
    * the owner's machine outside the device sandbox ({@link HostServiceAccess}).
    */
   hostServices?: readonly string[];
+  /**
+   * The verified viewer of the route request this call serves (5.1e PR 3b), passed explicitly: the
+   * in-process ctx reads it from the current request, the isolated broker from its route scope.
+   * Absent or null: no viewer, and the panel paths refuse.
+   */
+  viewer?: ViewerSnapshot | null;
+  /**
+   * A route invocation's deadline (`performance.now()` clock): a loopback refresh is then clamped
+   * to {@link ROUTE_REFRESH_TIMEOUT_MS} so the route answers within its budget.
+   */
+  routeDeadline?: number;
 }
 
 /**
@@ -167,6 +178,8 @@ function refusal(e: unknown, log: Pick<Logger, "warn">): unknown {
 
 /** How long a service refresh after a loopback grant change may take. */
 const REFRESH_TIMEOUT_MS = 30_000;
+/** The refresh bound under a route deadline (routes design, "Panel refresh within the route budget"). */
+const ROUTE_REFRESH_TIMEOUT_MS = 8_000;
 
 /**
  * The launch as it runs: `env K=V … node <codeDir ?? stateDir>/<entry> <args…>` (no `env` without
@@ -633,7 +646,9 @@ export class DeviceAccessService {
     // Panel refreshes have no tool invocation. Require the exact authenticated
     // viewer origin, never the synthetic call object's claim of ownership.
     const panel =
-      browser && !identity ? await viewerBinding(this.redis, origin, caller.extension) : null;
+      browser && !identity
+        ? await viewerBinding(this.redis, origin, caller.extension, caller.viewer)
+        : null;
     if (
       browser &&
       !identity &&
@@ -859,7 +874,7 @@ export class DeviceAccessService {
         throw new DeviceAccessError("no_device", "The conversation does not exist.", { cause: e });
       throw e;
     }
-    await this.refreshLoopback(d, key.serviceId);
+    await this.refreshLoopback(d, key.serviceId, caller.routeDeadline);
     // the agent's pending ask for the same port is the owner's decision now: its call runs again
     try {
       const { failed } = await this.approvals.settleLoopbackAsks(d.orgId, scope.accountId, key);
@@ -891,7 +906,7 @@ export class DeviceAccessService {
   ): Promise<void> {
     const { d, key } = await this.loopbackKey(caller, scope, scope.port);
     if (await this.loopback.revoke(key, scope.accountId))
-      await this.refreshLoopback(d, key.serviceId);
+      await this.refreshLoopback(d, key.serviceId, caller.routeDeadline);
   }
 
   /**
@@ -1107,14 +1122,21 @@ export class DeviceAccessService {
   }
 
   /** Sends the service's live set now when it runs (best effort, logged on failure). */
-  private async refreshLoopback(d: ScopedDevice, serviceId: string): Promise<void> {
+  private async refreshLoopback(
+    d: ScopedDevice,
+    serviceId: string,
+    routeDeadline?: number,
+  ): Promise<void> {
+    // under a route deadline the refresh never outlasts its share of the route budget
+    const ms =
+      routeDeadline === undefined
+        ? REFRESH_TIMEOUT_MS
+        : Math.max(
+            1,
+            Math.min(ROUTE_REFRESH_TIMEOUT_MS, Math.floor(routeDeadline - performance.now())),
+          );
     try {
-      await this.services.refreshLoopback(
-        d.orgId,
-        d.deviceId,
-        serviceId,
-        AbortSignal.timeout(REFRESH_TIMEOUT_MS),
-      );
+      await this.services.refreshLoopback(d.orgId, d.deviceId, serviceId, AbortSignal.timeout(ms));
     } catch (err) {
       this.log.warn("device service not refreshed after a loopback grant change", {
         deviceId: d.deviceId,
@@ -1153,7 +1175,7 @@ export class DeviceAccessService {
       );
     const id = randomBytes(24).toString("base64url");
     const projectReach = await this.services.projectReachCeiling(d.orgId, d.deviceId);
-    const bound = await viewerBinding(this.redis, scope, caller.extension);
+    const bound = await viewerBinding(this.redis, scope, caller.extension, caller.viewer);
     if (!bound || !(await this.liveViewer(bound.sessionId, scope.accountId)))
       throw new DeviceAccessError("not_owner", DEVICE_ACCESS_NOT_OWNER_TEXT);
     const now = Date.now();

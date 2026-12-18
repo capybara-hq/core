@@ -101,6 +101,7 @@ import { OrderedDrafts } from "../conversations/external/ordered-drafts.js";
 import { pluginSchemaName } from "../db/extension-db.js";
 import { kernelDb } from "../db/kernel-schema.js";
 import type {
+  DeviceAccessCaller,
   DeviceAccessService,
   LoopbackListingKey,
 } from "../device-access/device-access.service.js";
@@ -159,6 +160,7 @@ import {
   type UiQueryHandler,
   type UiRender,
 } from "../ui/registry.js";
+import { currentViewer, type ViewerSnapshot } from "../ui/viewer-binding.js";
 import { type BusSubscriber, createBus } from "./bus.js";
 import { checkDeviceProvider, LEGACY_DEVICE_PROVIDER_ERROR } from "./device-provider-check.js";
 import {
@@ -297,6 +299,16 @@ export interface KernelDeps {
   startWorker?: (run: () => void) => void;
   /** 内核 logger（`debug` 可选：插件 Logger 没有它，测试可不给）。 */
   log: Logger & { debug?(msg: string, fields?: Record<string, unknown>): void };
+}
+
+/**
+ * What a route invocation brokered for an isolated child carries into `ctx.deviceAccess`
+ * (5.1e PR 3b): the viewer its handler read once from the request, or null, and its deadline on
+ * the `performance.now()` clock.
+ */
+export interface DeviceAccessRoute {
+  readonly viewer: ViewerSnapshot | null;
+  readonly deadline: number;
 }
 
 /** The PG change history a loopback listing compares (routes design "Change history in PG"). */
@@ -716,6 +728,12 @@ export type KernelExtensionContext = Omit<ExtensionContext, "net"> & {
    * permission. Present with `permissions.deviceAccess.loopbackPorts`.
    */
   loopbackListing?: LoopbackListingSupport;
+  /**
+   * The revision's `ctx.deviceAccess` for one brokered route invocation (5.1e PR 3b), never part of
+   * the SDK ctx: the viewer and deadline come from the host's route scope, not from the current
+   * request. Present with `permissions.deviceAccess`.
+   */
+  routeDeviceAccess?: (route: DeviceAccessRoute) => DeviceAccessCtx;
   scopedSecrets?: ScopedSecrets;
   modelGateway?: ModelGateway;
   pushEgress?: ReturnType<typeof createPushEgress>;
@@ -1527,130 +1545,144 @@ export function createExtensionContext(
     : undefined;
   // ctx.deviceAccess: only with permissions.deviceAccess, and each call only for a service the
   // approved manifest declares and only for the conversation's owner (DeviceAccessService checks)
-  const deviceAccessApi: DeviceAccessCtx | undefined = perms.deviceAccess
-    ? (() => {
-        const caller = {
-          extension: name,
-          services: [...(perms.deviceAccess?.services ?? [])],
-          sha256: identity.sha256,
-          ...(identity.revision !== undefined && { revision: identity.revision }),
-          // a draining instance (its successor is loaded) never rolls a service back to its files
-          superseded: () => disposing || lifecycle.signal.aborted,
-          // read from the approved manifest: an upgrade adding it waits for approval again
-          loopbackPorts: perms.deviceAccess?.loopbackPorts === true,
-          siteAccess: perms.deviceAccess?.siteAccess === true,
-          // read from the approved manifest: only these may run outside the device sandbox
-          hostServices: [...(perms.deviceAccess?.hostServices ?? [])],
-        };
-        const backend = (): DeviceAccessBackend => {
-          const b = deps.deviceAccess?.();
-          if (!b)
-            throw new DeviceAccessError(
-              "capability_missing",
-              "Device services are not available in this process.",
-            );
-          return b;
-        };
-        // revocation: a call naming a service needs that service's key; the others need any of
-        // the services still granted (plan task 1.3e)
-        const serviceKeys = caller.services.map((svc) => `${DEVICE_ACCESS_KEY_PREFIX}${svc}`);
-        const service = (svc: unknown) => revoked(`${DEVICE_ACCESS_KEY_PREFIX}${String(svc)}`);
-        const host = (svc: unknown) => revoked(`${DEVICE_HOST_KEY_PREFIX}${String(svc)}`);
-        const anyService = () => revokedAll(serviceKeys, "permissions.deviceaccess");
-        const nameOf = (spec: unknown) => (spec as { name?: unknown } | null)?.name;
-        const serviceOf = (req: unknown) => (req as { service?: unknown } | null)?.service;
-        return {
-          ensureService: async (call, spec) => {
-            await service(nameOf(spec));
-            return backend().ensureService(caller, call, spec);
-          },
-          request: async (call, req) => {
-            await service(serviceOf(req));
-            return backend().request(caller, call, req);
-          },
-          reportBlockedHosts: async (call, hosts, opts) => {
-            await anyService();
-            return backend().reportBlockedHosts(caller, call, hosts, opts);
-          },
-          streamTicket: async (scope) => {
-            await anyService();
-            return backend().streamTicket(caller, scope);
-          },
-          addNetworkHosts: async (scope) => {
-            await anyService();
-            return backend().addNetworkHosts(caller, scope);
-          },
-          answerHandoff: async (scope) => {
-            await anyService();
-            return backend().answerHandoff(caller, scope);
-          },
-          grantLoopbackPort: async (scope) => {
-            await revoked(DEVICE_LOOPBACK_PORTS_KEY);
-            return backend().grantLoopbackPort(caller, scope);
-          },
-          // withdrawing a grant stays possible after the permission is revoked
-          revokeLoopbackPort: async (scope) => backend().revokeLoopbackPort(caller, scope),
-          loopbackPorts: async (scope) => {
-            await revoked(DEVICE_LOOPBACK_PORTS_KEY);
-            return backend().loopbackPorts(caller, scope);
-          },
-          requestSiteAccess: async (call, ask) => {
-            await revoked(DEVICE_SITE_ACCESS_KEY);
-            return backend().requestSiteAccess(caller, call, ask);
-          },
-          siteGrants: async (scope) => {
-            await revoked(DEVICE_SITE_ACCESS_KEY);
-            return backend().siteGrants(caller, scope);
-          },
-          revokeSiteGrant: async (scope) => backend().revokeSiteGrant(caller, scope),
-          // host services: the approved manifest's hostServices, on the person's own machine
-          ensureHostService: async (at, spec) => {
-            await host(nameOf(spec));
-            return backend().ensureHostService(caller, at, spec);
-          },
-          hostRequest: async (at, req) => {
-            req = { ...req };
-            await host(serviceOf(req));
-            return backend().hostRequest(caller, at, req);
-          },
-          // stopping stays possible after the permission is revoked
-          stopHostService: async (at, service) => backend().stopHostService(caller, at, service),
-          personalDevices: async (args) => {
-            await anyService();
-            return backend().personalDevices(caller, args);
-          },
-          // during setup only, for a host service of the approved manifest: the deliveries
-          // (ServiceEvents, worker role) call it on whichever replica takes the job
-          onServiceEvent: (service, handler) => {
-            if (toolsSealed)
-              throw new Error(
-                `plugin ${name}: deviceAccess.onServiceEvent is only allowed during setup; setup has completed`,
-              );
-            if (typeof service !== "string" || !caller.hostServices.includes(service))
+  const deviceAccessFor: ((route?: DeviceAccessRoute) => DeviceAccessCtx) | undefined =
+    perms.deviceAccess
+      ? (() => {
+          const caller = {
+            extension: name,
+            services: [...(perms.deviceAccess?.services ?? [])],
+            sha256: identity.sha256,
+            ...(identity.revision !== undefined && { revision: identity.revision }),
+            // a draining instance (its successor is loaded) never rolls a service back to its files
+            superseded: () => disposing || lifecycle.signal.aborted,
+            // read from the approved manifest: an upgrade adding it waits for approval again
+            loopbackPorts: perms.deviceAccess?.loopbackPorts === true,
+            siteAccess: perms.deviceAccess?.siteAccess === true,
+            // read from the approved manifest: only these may run outside the device sandbox
+            hostServices: [...(perms.deviceAccess?.hostServices ?? [])],
+          };
+          const backend = (): DeviceAccessBackend => {
+            const b = deps.deviceAccess?.();
+            if (!b)
               throw new DeviceAccessError(
-                "host_not_declared",
-                `The host service ${JSON.stringify(service)} is not declared in permissions.deviceAccess.hostServices.`,
+                "capability_missing",
+                "Device services are not available in this process.",
               );
-            if (typeof handler !== "function")
-              throw new Error(
-                `plugin ${name}: onServiceEvent("${service}") needs a handler function`,
-              );
-            if (serviceEventHandlers.has(service))
-              throw new Error(`plugin ${name}: duplicate onServiceEvent handler for "${service}"`);
-            const gatedHandler = gate(handler, `${DEVICE_HOST_KEY_PREFIX}${service}`);
-            serviceEventHandlers.set(service, gatedHandler);
-            ledger.add({
-              kind: "service.event",
-              key: service,
-              dispose: async () => {
-                if (serviceEventHandlers.get(service) === gatedHandler)
-                  serviceEventHandlers.delete(service);
-              },
+            return b;
+          };
+          // revocation: a call naming a service needs that service's key; the others need any of
+          // the services still granted (plan task 1.3e)
+          const serviceKeys = caller.services.map((svc) => `${DEVICE_ACCESS_KEY_PREFIX}${svc}`);
+          const service = (svc: unknown) => revoked(`${DEVICE_ACCESS_KEY_PREFIX}${String(svc)}`);
+          const host = (svc: unknown) => revoked(`${DEVICE_HOST_KEY_PREFIX}${String(svc)}`);
+          const anyService = () => revokedAll(serviceKeys, "permissions.deviceaccess");
+          const nameOf = (spec: unknown) => (spec as { name?: unknown } | null)?.name;
+          const serviceOf = (req: unknown) => (req as { service?: unknown } | null)?.service;
+          // The viewer travels explicitly (routes design, 5.1e PR 3b): a route invocation brokered for
+          // an isolated child passes the snapshot its handler read; in process it is read from the
+          // current request at each call, never kept past it.
+          return (route?: DeviceAccessRoute): DeviceAccessCtx => {
+            const who = (): DeviceAccessCaller => ({
+              ...caller,
+              viewer: route ? route.viewer : (currentViewer() ?? null),
+              ...(route && { routeDeadline: route.deadline }),
             });
-          },
-        } satisfies DeviceAccessCtx;
-      })()
-    : undefined;
+            return {
+              ensureService: async (call, spec) => {
+                await service(nameOf(spec));
+                return backend().ensureService(who(), call, spec);
+              },
+              request: async (call, req) => {
+                await service(serviceOf(req));
+                return backend().request(who(), call, req);
+              },
+              reportBlockedHosts: async (call, hosts, opts) => {
+                await anyService();
+                return backend().reportBlockedHosts(who(), call, hosts, opts);
+              },
+              streamTicket: async (scope) => {
+                await anyService();
+                return backend().streamTicket(who(), scope);
+              },
+              addNetworkHosts: async (scope) => {
+                await anyService();
+                return backend().addNetworkHosts(who(), scope);
+              },
+              answerHandoff: async (scope) => {
+                await anyService();
+                return backend().answerHandoff(who(), scope);
+              },
+              grantLoopbackPort: async (scope) => {
+                await revoked(DEVICE_LOOPBACK_PORTS_KEY);
+                return backend().grantLoopbackPort(who(), scope);
+              },
+              // withdrawing a grant stays possible after the permission is revoked
+              revokeLoopbackPort: async (scope) => backend().revokeLoopbackPort(who(), scope),
+              loopbackPorts: async (scope) => {
+                await revoked(DEVICE_LOOPBACK_PORTS_KEY);
+                return backend().loopbackPorts(who(), scope);
+              },
+              requestSiteAccess: async (call, ask) => {
+                await revoked(DEVICE_SITE_ACCESS_KEY);
+                return backend().requestSiteAccess(who(), call, ask);
+              },
+              siteGrants: async (scope) => {
+                await revoked(DEVICE_SITE_ACCESS_KEY);
+                return backend().siteGrants(who(), scope);
+              },
+              revokeSiteGrant: async (scope) => backend().revokeSiteGrant(who(), scope),
+              // host services: the approved manifest's hostServices, on the person's own machine
+              ensureHostService: async (at, spec) => {
+                await host(nameOf(spec));
+                return backend().ensureHostService(who(), at, spec);
+              },
+              hostRequest: async (at, req) => {
+                req = { ...req };
+                await host(serviceOf(req));
+                return backend().hostRequest(who(), at, req);
+              },
+              // stopping stays possible after the permission is revoked
+              stopHostService: async (at, service) => backend().stopHostService(who(), at, service),
+              personalDevices: async (args) => {
+                await anyService();
+                return backend().personalDevices(who(), args);
+              },
+              // during setup only, for a host service of the approved manifest: the deliveries
+              // (ServiceEvents, worker role) call it on whichever replica takes the job
+              onServiceEvent: (service, handler) => {
+                if (toolsSealed)
+                  throw new Error(
+                    `plugin ${name}: deviceAccess.onServiceEvent is only allowed during setup; setup has completed`,
+                  );
+                if (typeof service !== "string" || !caller.hostServices.includes(service))
+                  throw new DeviceAccessError(
+                    "host_not_declared",
+                    `The host service ${JSON.stringify(service)} is not declared in permissions.deviceAccess.hostServices.`,
+                  );
+                if (typeof handler !== "function")
+                  throw new Error(
+                    `plugin ${name}: onServiceEvent("${service}") needs a handler function`,
+                  );
+                if (serviceEventHandlers.has(service))
+                  throw new Error(
+                    `plugin ${name}: duplicate onServiceEvent handler for "${service}"`,
+                  );
+                const gatedHandler = gate(handler, `${DEVICE_HOST_KEY_PREFIX}${service}`);
+                serviceEventHandlers.set(service, gatedHandler);
+                ledger.add({
+                  kind: "service.event",
+                  key: service,
+                  dispose: async () => {
+                    if (serviceEventHandlers.get(service) === gatedHandler)
+                      serviceEventHandlers.delete(service);
+                  },
+                });
+              },
+            } satisfies DeviceAccessCtx;
+          };
+        })()
+      : undefined;
+  const deviceAccessApi = deviceAccessFor?.();
   const loopbackListingSupport: LoopbackListingSupport | undefined =
     // The revision label is the content hash, else name@version as the host labels a path-loaded
     // revision elsewhere. A replaced ctx is never the live one: `active()` refuses it.
@@ -2996,6 +3028,8 @@ export function createExtensionContext(
   gated("devices", devicesApi, `provides ${DEVICE_PROVIDER_EXTENSION_POINT}`);
   gated("deviceAccess", deviceAccessApi);
   if (loopbackListingSupport) Object.assign(ctx, { loopbackListing: loopbackListingSupport });
+  if (deviceAccessFor)
+    Object.assign(ctx, { routeDeviceAccess: (route: DeviceAccessRoute) => deviceAccessFor(route) });
   gated("triggers", triggersApi);
   gated("inbox", inboxApi);
   gated("agents", agentsApi);
