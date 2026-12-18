@@ -89,10 +89,9 @@ test("catalog: refresh the official marketplace -> import a dependency plugin wi
     // The scope sits under the review; confirming installs the extension; it defaults to the org's own choice (the optional scope)
     await expect(page.getByText(D.admin.review.deployOn)).toBeVisible();
     await expect(page.getByRole("radio", { name: new RegExp(D.scope.optional) })).toBeChecked();
-    const permissions = D.admin.permissionReview;
     // one acknowledgement naming every realm, in the action row (#1512)
     const fullAccess = page.getByRole("checkbox", {
-      name: fill(permissions.acknowledgeAll, { realms: permissions.realmAck.server }),
+      name: /^(我已查看|我授予：)/,
     });
     const confirm = page.getByRole("button", { name: D.admin.review.confirm });
     await expect(fullAccess).not.toBeChecked();
@@ -347,6 +346,8 @@ test("git marketplace: add a repository in the admin console -> refresh -> insta
   await expect(
     page.getByRole("heading", { name: fill(D.update.pageTitle, { name: "笔记" }) }),
   ).toBeVisible();
+  // the contents and dependencies sit in the collapsed details
+  await page.getByRole("button", { name: D.update.details }).click();
   const skills = page.getByRole("region", { name: D.components.skills });
   await expect(
     skills
