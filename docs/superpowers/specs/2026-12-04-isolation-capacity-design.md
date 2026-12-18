@@ -197,9 +197,10 @@ here and in `packages/testing/src/isolation-load` (`expectation.ts`). It runs au
 no input can be set by hand after a run.
 
 **1. Calibration.** Before the first step of every `ci`, `capacity` and `scale` run, on each kernel
-host, with the run's stack up and no load, the harness measures the host's basic costs. Each
-probe is minimal code of its own, never the platform path it stands in for, so that the platform's
-own overhead is never part of its expectation.
+host, with the run's stack up and no load, the harness measures the host's basic costs. The
+round-trip probes are minimal code of their own, never the platform path they stand in for. The
+platform's own necessary work is measured separately by the `path` microbenchmarks, outside any
+judged run.
 
 | Probe | What it measures | Samples |
 | --- | --- | --- |
@@ -207,9 +208,10 @@ own overhead is never part of its expectation.
 | `ipc` | The same round trip with the answering process in a probe container on the isolation Engine, in `capybara-lanes.slice` with a lane's CPU quota, user namespace and socket mount (inside to outside the container) | 2,000 |
 | `pg` | A PostgreSQL round trip (`SELECT 1` on an open connection) from the kernel host to the run's PostgreSQL | 2,000 |
 | `start` | A container start on the isolation Engine with the runtime image and a no-op `node` command, to its first byte on the socket | 30 |
+| `path` | Microbenchmarks of the platform's necessary work on the call path, each component alone in one process with its real code and in-memory inputs: preflight with a cached grant, fair queue and lane admission, each broker callback handler of the inventory (`kv`, `net`, `db`) without its I/O, frame encode and decode for the invocation, answer and callback frames, the multiplexer's per-borrow work; and for a cold call, grant check and config resolution without their PostgreSQL reads | 2,000 per component, after 500 warm-up |
 | `sched` | Scheduling wait under load: a sender in `capybara-kernel.slice` writes a timestamp every 5 ms to two receivers, one in `capybara-kernel.slice` and one in the lanes probe container; wait = arrival minus send, minus the idle one-way p50 of the same pair, floored at 0 | every window, see below |
 
-The four idle probes record p50, p95 and p99 per probe. The `sched` probe runs during the
+The idle probes record p50, p95 and p99 per probe and per `path` component. The `sched` probe runs during the
 **in-process control arm** of every window, at that window's offered load: it measures how this
 host schedules under the run's load without the isolated arm's own CPU, so isolation's cost is
 never in its own expectation. It keeps a distribution per receiver (kernel side `S_k`, lane side
@@ -221,6 +223,11 @@ is a table in `expectation.ts`; a test runs one traced call of each kind on the 
 if the trace's crossings differ from it, so a code change that adds or removes a hop updates the
 inventory in the same PR. For the `isolation-load` connector fixture after #2234 (pre-issued lease),
 from the warm-tail trace of 2026-12-19 (confirmed by that test when it lands):
+
+The inventory also lists the `path` components each kind runs and how often (`m_c`): a warm call
+runs preflight, admission, one handler per callback, the frame coding of its invocation, answer and
+callbacks, and one multiplexer borrow per query; a cold call adds the grant check and config
+resolution.
 
 | Kind | `ipc` round trips | `unix` round trips | `pg` round trips | Wakes: kernel `w_k` / lane `w_l` |
 | --- | --- | --- | --- | --- |
@@ -236,19 +243,23 @@ test; the inventory never takes a count from a judged run.
 
 ```
 E_q(x, W) = base(x) + J_q(x, W)
-base(x)   = Σ_h n_h(x) · p50_h                    h ∈ {ipc, unix, pg}; lane start adds p50_start
+base(x)   = Σ_h n_h(x) · p50_h + Σ_c m_c(x) · p50_c
+            h ∈ {ipc, unix, pg} round trips; c the `path` components; lane start adds p50_start
 J_q(x, W) = quantile q of  Σ_{i=1..w_k(x)} a_i + Σ_{j=1..w_l(x)} b_j
             a_i drawn from S_k(W), b_j drawn from S_l(W), independently
 ```
 
-`base` is the host's cost of the inventory's crossings without contention. `J_q` is the host's
+`base` is the host's cost of the inventory's crossings and of the platform's necessary work on
+the path (`m_c(x)` is how many times kind `x` runs component `c`, from the same inventory), without
+contention. `J_q` is the host's
 scheduling jitter on those wakes under the window's load: the quantile `q` of the sum of
 `w_k + w_l` independent waits drawn from the measured distributions, computed by 100,000 draws
 with a seed fixed in `expectation.ts`, so the same calibration always gives the same expectation.
 For lane start, `p50_start` is the `start` probe's median and `J_q` also adds the `start` probe's
-`p_q − p50`. No other term, factor or margin exists. In particular the kernel's and the child's
-own work on the path (preflight, admission, broker handlers, frame coding, the multiplexer) has no
-term: it is the platform overhead that the expectation judges.
+`p_q − p50`. No other term, factor or margin exists. The `path` term is the necessary work at its
+measured median in isolation (coordinator ruling 2026-12-19); it never comes from the judged run.
+When the platform's work in the run is much slower than its microbenchmark, the run shows it as an
+own-cause tail (below), not as a larger expectation.
 
 **4. Verdict.** A latency row of a window passes when all of these hold:
 - The measured added p95 and p99 (isolated minus control, as before) are each at most `E_q`.
@@ -277,7 +288,7 @@ nothing. Ratio budgets (throughput loss ≤ 5%, cold wait ≤ 0.1%, the fairness
 functional and security gates are unchanged.
 
 **5. Report.** Every report has a section "Hardware-derived expectations" with: the calibration
-table (probe, samples, p50, p95, p99, run host, time), per window the `sched` distribution of each
+table (probe or `path` component, samples, p50, p95, p99, run host, time), per window the `sched` distribution of each
 receiver (p50, p95, p99, samples), the inventory used for each kind, `base`, `J_95`, `J_99` and
 `E_95`, `E_99` with each term of the sum written out, the measured added p95 and p99 and the 4
 vCPU reference values side by side, and the tail sample table (call, duration, largest excess
