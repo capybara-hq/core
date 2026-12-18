@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
   averageRuns,
+  durationKey,
   durationsFromLog,
+  fullMainRunShards,
   medianSeconds,
   packShards,
   type ShardFile,
@@ -10,14 +12,20 @@ import {
 
 const file = (path: string, project = "node"): ShardFile => ({ path, project });
 
+/** Durations of files in the `node` project, written by path. */
+function node(byPath: Record<string, number>): Record<string, number> {
+  return Object.fromEntries(Object.entries(byPath).map(([p, s]) => [durationKey("node", p), s]));
+}
+
 function keys(shards: ShardFile[][]): string[][] {
   return shards.map((s) => s.map((f) => `${f.project}:${f.path}`));
 }
 
 describe("packShards", () => {
   it("puts the longest files first onto the lightest shard", () => {
-    const durations = { a: 10, b: 9, c: 6, d: 5, e: 4, f: 3, g: 2, h: 1 };
-    const files = Object.keys(durations).map((p) => file(p));
+    const byPath = { a: 10, b: 9, c: 6, d: 5, e: 4, f: 3, g: 2, h: 1 };
+    const durations = node(byPath);
+    const files = Object.keys(byPath).map((p) => file(p));
     const shards = packShards(files, durations, 3);
     // a(10) | b(9) | c(6); d(5) -> c (11); e(4) -> b (13); f(3) -> a (13); g(2) -> c (13); h -> a
     expect(shards.map((s) => s.map((f) => f.path))).toEqual([
@@ -29,15 +37,16 @@ describe("packShards", () => {
   });
 
   it("balances far better than equal file counts when durations are skewed", () => {
-    const durations: Record<string, number> = { slow1: 100, slow2: 100 };
-    for (let i = 0; i < 20; i++) durations[`fast${String(i).padStart(2, "0")}`] = 10;
-    const files = Object.keys(durations).map((p) => file(p));
+    const byPath: Record<string, number> = { slow1: 100, slow2: 100 };
+    for (let i = 0; i < 20; i++) byPath[`fast${String(i).padStart(2, "0")}`] = 10;
+    const durations = node(byPath);
+    const files = Object.keys(byPath).map((p) => file(p));
     const loads = shardLoads(packShards(files, durations, 2), durations);
     expect(Math.max(...loads) - Math.min(...loads)).toBe(0);
   });
 
   it("weighs a file missing from the durations with the median of the known ones", () => {
-    const durations = { a: 1, b: 2, c: 30, d: 40, e: 50 };
+    const durations = node({ a: 1, b: 2, c: 30, d: 40, e: 50 });
     expect(medianSeconds(durations)).toBe(30);
     expect(medianSeconds({ a: 1, b: 3 })).toBe(2);
     expect(medianSeconds({})).toBe(1);
@@ -57,8 +66,9 @@ describe("packShards", () => {
     const files: ShardFile[] = [];
     for (let i = 0; i < 60; i++) {
       const path = `packages/p${i % 7}/test/f${i}.test.ts`;
-      durations[path] = (i * 37) % 11; // many equal weights: the tie-breaks decide
-      files.push(file(path, i % 3 === 0 ? "kernel-integration" : "node"));
+      const project = i % 3 === 0 ? "kernel-integration" : "node";
+      durations[durationKey(project, path)] = (i * 37) % 11; // many ties: the tie-breaks decide
+      files.push(file(path, project));
     }
     const first = keys(packShards(files, durations, 10));
     const reversed = keys(packShards([...files].reverse(), durations, 10));
@@ -78,7 +88,7 @@ describe("packShards", () => {
     const files: ShardFile[] = [];
     for (let i = 0; i < 97; i++) {
       const path = `t/${i}.test.ts`;
-      if (i % 4 !== 0) durations[path] = (i % 13) + 0.5;
+      if (i % 4 !== 0) durations[durationKey("node", path)] = (i % 13) + 0.5;
       files.push(file(path));
     }
     // the same path in two projects is two runs of it: both get placed
@@ -90,6 +100,22 @@ describe("packShards", () => {
       expect(new Set(placed).size).toBe(placed.length);
       expect([...placed].sort()).toEqual(keys([files]).flat().sort());
     }
+  });
+
+  it("weighs a file run by two projects per project, so its time is not counted twice", () => {
+    const durations = {
+      [durationKey("node", "shared.test.ts")]: 10,
+      [durationKey("kernel-unit", "shared.test.ts")]: 2,
+      [durationKey("node", "other.test.ts")]: 8,
+    };
+    const files = [file("shared.test.ts"), file("shared.test.ts", "kernel-unit")];
+    files.push(file("other.test.ts"));
+    const shards = packShards(files, durations, 2);
+    expect(keys(shards)).toEqual([
+      ["node:shared.test.ts"],
+      ["node:other.test.ts", "kernel-unit:shared.test.ts"],
+    ]);
+    expect(shardLoads(shards, durations)).toEqual([10, 10]);
   });
 
   it("rejects an invalid shard total", () => {
@@ -113,21 +139,91 @@ describe("durationsFromLog", () => {
 
   it("reads seconds per repo-relative file from vitest's per-file lines", () => {
     expect(durationsFromLog(log)).toEqual({
-      "packages/design/test/table.test.tsx": 1.2,
-      "packages/kernel/test/a b/x.test.ts": 61,
-      "packages/device/test/fast.test.ts": 0.1,
-      "packages/kernel/test/catalog/claude-live.test.ts": 0.1,
-      "packages/sdk/test/broken.test.ts": 2.5,
+      "design:packages/design/test/table.test.tsx": 1.2,
+      "kernel-integration:packages/kernel/test/a b/x.test.ts": 61,
+      "node:packages/device/test/fast.test.ts": 0.1,
+      "kernel-container:packages/kernel/test/catalog/claude-live.test.ts": 0.1,
+      "node:packages/sdk/test/broken.test.ts": 2.5,
     });
+  });
+
+  it("keeps one entry per project for a file two projects ran, never their sum", () => {
+    const twice = [
+      "2026-12-18T04:49:29.0000000Z  ✓  node  packages/x/test/shared.test.ts (3 tests) 4000ms",
+      "2026-12-18T04:49:30.0000000Z  ✓  kernel-unit  packages/x/test/shared.test.ts (3 tests) 1000ms",
+    ].join("\n");
+    const d = durationsFromLog(twice);
+    expect(d).toEqual({
+      "node:packages/x/test/shared.test.ts": 4,
+      "kernel-unit:packages/x/test/shared.test.ts": 1,
+    });
+    expect(Object.values(d).reduce((a, b) => a + b, 0)).toBe(5);
   });
 });
 
 describe("averageRuns", () => {
-  it("sums a file's shards within a run, then averages over the runs that ran it", () => {
-    const runA = [{ "b.test.ts": 10, "a.test.ts": 1 }, { "b.test.ts": 2 }];
-    const runB = [{ "b.test.ts": 4 }, { "c.test.ts": 0.25 }];
+  it("averages each file and project over the runs that ran it", () => {
+    const runA = [{ "node:b.test.ts": 10, "node:a.test.ts": 1 }, { "web:b.test.ts": 2 }];
+    const runB = [{ "node:b.test.ts": 4 }, { "node:c.test.ts": 0.25 }];
     const merged = averageRuns([runA, runB]);
-    expect(merged).toEqual({ "a.test.ts": 1, "b.test.ts": 8, "c.test.ts": 0.3 });
-    expect(Object.keys(merged)).toEqual(["a.test.ts", "b.test.ts", "c.test.ts"]);
+    expect(merged).toEqual({
+      "node:a.test.ts": 1,
+      "node:b.test.ts": 7,
+      "node:c.test.ts": 0.3,
+      "web:b.test.ts": 2,
+    });
+    expect(Object.keys(merged)).toEqual([
+      "node:a.test.ts",
+      "node:b.test.ts",
+      "node:c.test.ts",
+      "web:b.test.ts",
+    ]);
+  });
+});
+
+describe("fullMainRunShards", () => {
+  const run = { event: "push", head_branch: "main", path: ".github/workflows/ci.yml" };
+  const shardJobs = (n: number, total = n) =>
+    Array.from({ length: n }, (_, i) => ({
+      id: 100 + i,
+      name: `test (${i + 1}/${total})`,
+      conclusion: "success" as string | null,
+    }));
+  const other = { id: 1, name: "ci", conclusion: "success" };
+
+  it("returns the shard jobs of a full push run on main in shard order", () => {
+    const jobs = [other, ...shardJobs(10).reverse()];
+    expect(fullMainRunShards(run, jobs, 10).map((j) => j.name)).toEqual(
+      Array.from({ length: 10 }, (_, i) => `test (${i + 1}/10)`),
+    );
+  });
+
+  it("refuses a pull request run, a dispatch and another branch", () => {
+    expect(() => fullMainRunShards({ ...run, event: "pull_request" }, shardJobs(10), 10)).toThrow(
+      /push run on main.*pull_request/,
+    );
+    expect(() =>
+      fullMainRunShards({ ...run, event: "workflow_dispatch" }, shardJobs(10), 10),
+    ).toThrow(/push run on main/);
+    expect(() => fullMainRunShards({ ...run, head_branch: "fix/x" }, shardJobs(10), 10)).toThrow(
+      /push run on main.*fix\/x/,
+    );
+  });
+
+  it("refuses another workflow", () => {
+    const isolation = { ...run, path: ".github/workflows/isolation-load.yml" };
+    expect(() => fullMainRunShards(isolation, shardJobs(10), 10)).toThrow(/ci\.yml/);
+  });
+
+  it("refuses a partial run: fewer shards, missing or failed shards", () => {
+    expect(() => fullMainRunShards(run, shardJobs(1), 10)).toThrow(/10 test shards.*1\/1/);
+    expect(() => fullMainRunShards(run, shardJobs(9, 10), 10)).toThrow(/missing.*10\/10/);
+    const failed = shardJobs(10);
+    (failed[3] as { conclusion: string | null }).conclusion = "failure";
+    (failed[6] as { conclusion: string | null }).conclusion = null;
+    expect(() => fullMainRunShards(run, failed, 10)).toThrow(
+      /test \(4\/10\): failure, test \(7\/10\): running/,
+    );
+    expect(() => fullMainRunShards(run, [other], 10)).toThrow(/no "test \(i\/n\)" jobs/);
   });
 });
