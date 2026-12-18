@@ -21,6 +21,7 @@ import {
   fullAccessKeys,
   HOST_NO_ISOLATION_KEY,
   SECRET_UNBROKERED_KEY_PREFIX,
+  surfacePrefix,
 } from "../../src/extensions/execution-realm.js";
 import {
   KERNEL_ISOLATED_EXTENSION_POINTS,
@@ -276,6 +277,20 @@ describe("executionDecision: spec rows", () => {
     expect(
       describeExecution(executionDecision({ keys: [], server: false, host: "available" })),
     ).toBe("declarative only: no extension process");
+  });
+});
+
+describe("surfacePrefix", () => {
+  it("keeps a key without a colon whole and cuts a qualified key at its first colon", () => {
+    expect(surfacePrefix("permissions.deviceaccess.loopbackports")).toBe(
+      "permissions.deviceaccess.loopbackports",
+    );
+    expect(surfacePrefix("permissions.deviceaccess.siteaccess")).toBe(
+      "permissions.deviceaccess.siteaccess",
+    );
+    expect(surfacePrefix("permissions.hooks.policy:tool.before")).toBe("permissions.hooks.policy");
+    expect(surfacePrefix("ui.embed:board:x")).toBe("ui.embed");
+    expect(surfacePrefix("")).toBe("");
   });
 });
 

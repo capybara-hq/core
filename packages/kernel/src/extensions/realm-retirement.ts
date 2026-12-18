@@ -16,7 +16,7 @@ import { Transactional } from "../infra/database/transactional.decorator.js";
 import { KERNEL_BUS, KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
 import { freshReplica, replicaStaleSeconds } from "./approved-permissions.js";
-import { HOST_NO_ISOLATION_KEY } from "./execution-realm.js";
+import { HOST_NO_ISOLATION_KEY, surfacePrefix } from "./execution-realm.js";
 import { ExtensionHost } from "./host.js";
 import { KERNEL_ISOLATED_SINCE } from "./isolatable-points.js";
 import {
@@ -108,7 +108,7 @@ export function retirableForcingKey(
   marked: Readonly<Record<string, number>> = KERNEL_ISOLATED_SINCE,
 ): boolean {
   // Surface permissions retain their live grants. Only their server forcing reason expires.
-  const prefix = key.slice(0, key.indexOf(":"));
+  const prefix = surfacePrefix(key);
   if (Object.hasOwn(ISOLATED_SURFACE_SINCE, prefix)) {
     const since = ISOLATED_SURFACE_SINCE[prefix];
     return since !== undefined && since <= floor && permissionCatalogMatches(key).length === 1;
