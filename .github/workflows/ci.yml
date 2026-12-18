@@ -286,6 +286,7 @@ jobs:
           retention-days: 7
 
   visual:
+    name: visual (${{ matrix.shard }}/2)
     needs: changes
     if: needs.changes.outputs.visual == 'true'
     runs-on: ubuntu-latest
@@ -295,6 +296,10 @@ jobs:
     # @playwright/test in apps/web; change both together when upgrading).
     container: mcr.microsoft.com/playwright:v1.64.1-noble
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -304,11 +309,24 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - name: Screenshot regression (/dev/ui catalog page)
-        run: pnpm --filter @capybara-hq/web visual
+        env:
+          SHARD: ${{ matrix.shard }}/2
+        run: |
+          files=$(node apps/web/visual/shard.mjs "$SHARD")
+          echo "$files"
+          # shellcheck disable=SC2086 # one spec file per word
+          pnpm --filter @capybara-hq/web visual $files
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: visual-durations-${{ matrix.shard }}
+          path: apps/web/visual-report.json
+          if-no-files-found: ignore
+          retention-days: 7
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
-          name: visual-report
+          name: visual-report-${{ matrix.shard }}
           path: |
             apps/web/playwright-report
             apps/web/test-results

@@ -14,7 +14,11 @@ export default defineConfig({
   fullyParallel: true,
   forbidOnly: !!process.env.CI,
   retries: 0,
-  reporter: process.env.CI ? [["list"], ["html", { open: "never" }]] : "list",
+  // CI also writes visual-report.json so visual/durations.json can be refreshed from the shards'
+  // uploaded artifacts (`node visual/shard.mjs --update <reports>`).
+  reporter: process.env.CI
+    ? [["list"], ["html", { open: "never" }], ["json", { outputFile: "visual-report.json" }]]
+    : "list",
   expect: {
     toHaveScreenshot: { maxDiffPixelRatio: 0, animations: "disabled" },
   },
