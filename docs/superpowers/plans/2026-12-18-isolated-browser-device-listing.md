@@ -117,7 +117,8 @@ git diff --check
   every scenario has zero real dispatches, grant writes, service effects, viewer tickets
   and network openings. Attach results and independent review findings by task.
 - [ ] Leave T13 placement, completion and lease questions open. Require a separate proposal
-  for real sources and deadlines, watcher authority, bounded refresh, stuck work and broker
-  concurrency, backend comparison at lines 892–938 and cross-replica history or exclusion
+  for real sources and deadlines (a real source must prove its origin object is created once
+  per invocation and never reaches a watcher, retry or panel call), watcher authority,
+  bounded refresh, stuck work and broker concurrency, backend comparison at lines 892–938 and cross-replica history or exclusion
   through delivery. Keep Linux, Browser per-tab behavior, mutation and revocation evidence,
   P5.1 and 5.3a outside this component.
