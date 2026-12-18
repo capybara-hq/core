@@ -24,6 +24,7 @@ import {
   type DeviceAccessCaller,
   DeviceAccessService,
 } from "../../src/device-access/device-access.service.js";
+import { HostServiceAccess } from "../../src/device-access/host-services.js";
 import { issuePersonHandle, revokePersonHandle } from "../../src/device-access/person-handles.js";
 import { DevicesService } from "../../src/devices/devices.service.js";
 import { deviceLeaseKey } from "../../src/dial-in/keys.js";
@@ -32,13 +33,16 @@ import {
   type ApprovalScope,
   ExtensionRevisionGrants,
   fullAccessKey,
+  grantCoversHostServiceLocked,
   purposesDigest,
   type RevisionIdentity,
 } from "../../src/extensions/revision-grants.js";
 import { ExtensionRevocations } from "../../src/extensions/revocation.js";
+import { type GrantSurface, leaseStateOf } from "../../src/extensions/revocation-leases.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
+import { KERNEL_ISOLATION_TEST_SEAMS } from "../../src/lifecycle/tokens.js";
 import { PermissionCeilingWrites } from "../../src/sandbox/permission-ceiling-writes.js";
 import { DeviceProviders } from "../../src/sandbox/providers.js";
 import { echoHostServiceSpec } from "../fixtures/extensions/fake-device-access/index.js";
@@ -697,6 +701,71 @@ describe("host service stops on grant revocation", () => {
       k.app.get(ExtensionRevocations).revokeKeys(revision, [HOST_KEY], { accountId: null }),
     );
     await stoppedOn(m.deviceId);
+  });
+
+  it("under the seam, a device-only grant keeps host services until its device realm is revoked (5.1e PR 4)", async () => {
+    // the isolated server's grant: under the device access seam entry the host key forces only
+    // the device realm, so the grant records no server realm
+    const seam = {
+      [KERNEL_ISOLATION_TEST_SEAMS]: { admission: { [EXT]: { deviceAccessFixture: true } } },
+    };
+    const seamed = [
+      k.app.get(ExtensionRevisionGrants),
+      k.app.get(HostServiceAccess),
+    ] as unknown as {
+      appOptions?: unknown;
+    }[];
+    const before = seamed.map((service) => service.appOptions);
+    for (const service of seamed) service.appOptions = seam;
+    try {
+      const m = await started();
+      const revision = await granted({
+        purposes: [kv, host, { key: fullAccessKey("device"), zh: "设备", en: "Device access" }],
+        realms: { device: [HOST_KEY] },
+      });
+      // the host service is covered by the device realm alone: an unrelated revocation owes nothing
+      await asPlatform("revoke a key", () =>
+        k.app
+          .get(ExtensionRevocations)
+          .revokeKeys(revision, ["permissions.kv"], { accountId: null }),
+      );
+      expect(await placements(m.deviceId)).toEqual([
+        expect.objectContaining({ stop_owed_at: null }),
+      ]);
+      expect(
+        await asPlatform("read the grant", () =>
+          k.app.get(TransactionHost).run(() =>
+            grantCoversHostServiceLocked(k.app.get(KernelDb).db, revision, "echo-host", {
+              isolatedDeviceAccess: true,
+            }),
+          ),
+        ),
+      ).toBe(true);
+      // revoking only the device realm withdraws the host key from the lease and owes the stop
+      await asPlatform("revoke the device realm", () =>
+        k.app
+          .get(ExtensionRevocations)
+          .revokeKeys(revision, [fullAccessKey("device")], { accountId: null }),
+      );
+      const live = await asPlatform("read the grant", () =>
+        k.app.get(ExtensionRevisionGrants).get(revision),
+      );
+      expect(leaseStateOf(live as GrantSurface).refused.has(HOST_KEY)).toBe(true);
+      expect(
+        await asPlatform("read the grant", () =>
+          k.app.get(TransactionHost).run(() =>
+            grantCoversHostServiceLocked(k.app.get(KernelDb).db, revision, "echo-host", {
+              isolatedDeviceAccess: true,
+            }),
+          ),
+        ),
+      ).toBe(false);
+      await stoppedOn(m.deviceId);
+    } finally {
+      seamed.forEach((service, i) => {
+        service.appOptions = before[i];
+      });
+    }
   });
 
   it("revoking a host key recorded without realms still stops an existing placement", async () => {
