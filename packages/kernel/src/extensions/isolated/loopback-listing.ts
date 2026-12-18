@@ -151,7 +151,10 @@ export interface ListingCounts {
   resolverCalls: number;
   lookupMismatches: number;
   discards: number;
+  /** Views published to the caller. */
   deliveries: number;
+  /** Authorized failures published to the caller, counted apart from deliveries. */
+  failures: number;
   outstanding: number;
 }
 
@@ -325,6 +328,7 @@ export class LoopbackListing {
     lookupMismatches: 0,
     discards: 0,
     deliveries: 0,
+    failures: 0,
     outstanding: 0,
   };
 
@@ -408,7 +412,7 @@ export class LoopbackListing {
     publish: (outcome: ListingOutcome) => void,
   ): Promise<void> {
     // Synchronous up to the reservation: no await may come before it.
-    if (!this.#open() || this.#reading) {
+    if (typeof publish !== "function" || !this.#open() || this.#reading) {
       this.#counts.entryRefusals++;
       throw new IsolatedRpcError("refused");
     }
@@ -471,7 +475,13 @@ export class LoopbackListing {
       this.#counts.discards++;
       throw new IsolatedRpcError("refused");
     }
-    this.#counts.deliveries++;
-    publish(failed ? { ok: false, error: bare(failure) } : { ok: true, views: result });
+    // A publish that throws counts nothing and the read rejects with the fixed refusal.
+    try {
+      publish(failed ? { ok: false, error: bare(failure) } : { ok: true, views: result });
+    } catch {
+      throw new IsolatedRpcError("refused");
+    }
+    if (failed) this.#counts.failures++;
+    else this.#counts.deliveries++;
   }
 }

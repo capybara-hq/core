@@ -1329,3 +1329,51 @@ for (const name of ["tool", "embed"] as const) {
     }
   });
 }
+
+// ---- Task 4: compare the actual lookup and guard delivery ----
+
+for (const name of ["tool", "embed"] as const) {
+  it(`refuses a ${name} publish that is not a function or throws, without its error`, async () => {
+    for (const publish of [undefined, "publish", {}]) {
+      const t = await bound(name);
+      const counted = t.listing.counts;
+      await expect(
+        t.listing.read(
+          request(t.reference),
+          t.call,
+          signal(),
+          publish as unknown as (outcome: ListingOutcome) => void,
+        ),
+      ).rejects.toThrow(/^Isolated RPC call refused$/);
+      expect(t.listing.counts).toMatchObject({
+        entryRefusals: counted.entryRefusals + 1,
+        outstanding: 0,
+      });
+      expect(t.calls).toMatchObject({ live: 1, resolve: 0 });
+    }
+    const t = await bound(name);
+    let error: unknown;
+    try {
+      await t.listing.read(request(t.reference), t.call, signal(), () => {
+        throw new Error(`${DEVICE} ${t.data.credential}`);
+      });
+    } catch (e) {
+      error = e;
+    }
+    expect((error as Error).constructor).toBe(IsolatedRpcError);
+    expect((error as Error).cause).toBeUndefined();
+    expect(String(error)).not.toContain(DEVICE);
+    expect(t.listing.counts).toMatchObject({ deliveries: 0, failures: 0, outstanding: 0 });
+  });
+
+  it(`counts a published ${name} resolver failure apart from deliveries`, async () => {
+    const t = await bound(name);
+    t.hooks.resolve = () => {
+      throw new Error("backend");
+    };
+    await expect(views(t.listing, request(t.reference), t.call, signal())).rejects.toThrow(
+      IsolatedRpcError,
+    );
+    expect(t.listing.counts).toMatchObject({ deliveries: 0, failures: 1, discards: 0 });
+  });
+}
