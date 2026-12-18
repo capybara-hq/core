@@ -42,7 +42,7 @@ export interface AutomationTemplate {
   grants: AutomationTemplateGrant[];
   /** What a question in an unattended run does; absent = the org's default. */
   unattendedAsk?: "fail" | "wait";
-  /** Overrides the org's coalescing window (bounded by the deployment cap). */
+  /** Overrides the org's coalescing window, 1 to 86400 seconds (bounded by the deployment cap). */
   coalesceSeconds?: number;
 }
 
@@ -113,7 +113,7 @@ const Template = z
     mode: z.enum(["new", "subject"]),
     grants: z.array(Grant).max(L.grants).default([]),
     unattendedAsk: z.enum(["fail", "wait"]).optional(),
-    coalesceSeconds: z.number().int().min(1).optional(),
+    coalesceSeconds: z.number().int().min(1).max(86_400).optional(),
   })
   .strict();
 

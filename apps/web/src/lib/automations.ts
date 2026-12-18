@@ -173,7 +173,7 @@ export type ActivationAgent = { kind: "new" } | { kind: "existing"; agentId: str
 /** What applying a template update changes; absent fields stay as they are. */
 export interface AutomationTemplateDiff {
   prompt?: [string, string];
-  trigger?: [unknown, unknown];
+  trigger?: [AutomationTrigger, TriggerInput];
   mode?: [string, string];
   coalesceSeconds?: [number | null, number | null];
   unattendedAsk?: [string | null, string | null];

@@ -1,5 +1,4 @@
 // The platform plugin update (plugin and component management spec §7, plugin scope phase 2,
-
 // Task 7): a platform plugin has one version for the deployment, so an update is previewed and
 // confirmed once by the super admin, per component. The per-org upgrade routes are retired (ruling
 // F2).

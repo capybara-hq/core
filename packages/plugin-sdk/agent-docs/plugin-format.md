@@ -85,7 +85,7 @@ Rules that the schema cannot show:
   `permissions.triggers.emit`, or `{ kind: "cron", expr }`; never `once`), `mode` (`new`, or
   `subject` with an event trigger), `grants` (`{ toolKey, connector? }`: tools of this plugin's
   extension or of a connector template it bundles; no `network:` grants), optional `unattendedAsk`
-  (`fail` / `wait`) and `coalesceSeconds` (at least 1; the deployment cap applies). Installing the
+  (`fail` / `wait`) and `coalesceSeconds` (1 to 86400; the deployment cap applies). Installing the
   plugin creates no automation: a member activates a template for themselves, and an upgrade that
   changes a template only offers the member the update.
 - `themes`: at most 10 `<id>.json` files; the id is the file's base name. A theme file is checked

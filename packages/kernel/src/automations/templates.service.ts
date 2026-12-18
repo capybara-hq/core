@@ -193,13 +193,14 @@ export class AutomationTemplatesService {
     return t;
   }
 
-  /** The platform agent template `<plugin>:<agent>` of the template's plugin (its id). */
+  /** The live platform agent template `<plugin>:<agent>` of the template's plugin (its id). */
   private async agentTemplateId(t: OfferedAutomationTemplate): Promise<string> {
     const row = await this.kdb.db
       .selectFrom("platform_agent_templates")
       .select("id")
       .where("plugin_name", "=", t.plugin)
       .where("name", "=", t.agent)
+      .where("deleted_at", "is", null)
       .executeTakeFirst();
     if (!row) throw templateNotFound();
     return row.id;

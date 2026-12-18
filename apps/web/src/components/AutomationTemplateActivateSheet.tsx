@@ -18,6 +18,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useLocale, useTranslations } from "next-intl";
 import { useState } from "react";
 import { useRouter } from "../i18n/navigation";
+import { ApiClientError } from "../lib/api";
 import {
   type ActivationAgent,
   activateAutomationTemplate,
@@ -35,6 +36,7 @@ import { retryOnMountOf } from "../lib/query/client";
 import { keys } from "../lib/query/keys";
 import { useAppMutation } from "../lib/query/mutation";
 import { useErrorMessage } from "../lib/use-error-message";
+import { useAutomationWords } from "./AutomationParts";
 
 /**
  * `/automations`' From plugins sheet (plugin automation templates spec §4.3): the automation
@@ -157,6 +159,10 @@ function Activation({
       router.push(`/automations/${encodeURIComponent(task.id)}`);
     } catch (e) {
       toast.error(errorMessage(e));
+      // the template changed since the preview: show what it runs with now
+      if (e instanceof ApiClientError && e.code === "automation.template_preview_stale") {
+        void preview.refetch();
+      }
     }
   };
   return (
@@ -239,6 +245,7 @@ export function TemplateUpdateSheet({
   onOpenChange(open: boolean): void;
 }) {
   const t = useTranslations("automations.templateUpdate");
+  const when = useAutomationWords();
   const toast = useToast();
   const errorMessage = useErrorMessage();
   const diff = useQuery({ ...automationTemplateUpdateQuery(orgId, taskId), enabled: open });
@@ -304,7 +311,7 @@ export function TemplateUpdateSheet({
           {(() => {
             const rows = [
               ...pair(t("prompt"), d.prompt),
-              ...pair(t("trigger"), d.trigger),
+              ...pair(t("trigger"), d.trigger && [when(d.trigger[0]), when(d.trigger[1])]),
               ...pair(t("mode"), d.mode),
               ...pair(t("coalesce"), d.coalesceSeconds),
               ...pair(t("unattendedAsk"), d.unattendedAsk),

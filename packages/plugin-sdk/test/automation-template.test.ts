@@ -68,6 +68,11 @@ describe("parseAutomationTemplate", () => {
     expect(errorsOf({ ...valid, coalesceSeconds: 0 })).not.toEqual([]);
   });
 
+  it("caps coalesceSeconds at a day, like an automation's own setting", () => {
+    expect(errorsOf({ ...valid, coalesceSeconds: 86_400 })).toEqual([]);
+    expect(errorsOf({ ...valid, coalesceSeconds: 86_401 })).not.toEqual([]);
+  });
+
   it("rejects text that is not JSON", () => {
     expect("errors" in parseAutomationTemplate("{")).toBe(true);
   });
