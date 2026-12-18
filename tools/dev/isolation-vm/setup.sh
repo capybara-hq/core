@@ -75,13 +75,17 @@ if "$dry_run"; then
   say 'Install Docker Engine and Compose from the matching Docker suite or Ubuntu packages.'
   say 'Clone or reuse the checkout.'
   if "$update"; then say 'Fast-forward the checkout from its upstream.'; fi
+  say 'Install the CPU-weighted slices: capybara.slice 1000; kernel 400, data 400, lanes 100 inside it.'
   say 'Provision the dedicated userns-remapped Engine and verify both Engines.'
   say 'Mount the bounded ext4 state image and provision separate live and test staging directories.'
   say 'Install the pinned Node and pnpm, then install workspace dependencies.'
   say 'Build the native extension runtime, resolve its digest, and load it on the dedicated Engine.'
   say 'Start PostgreSQL, Valkey, object storage, the Engine guard and HAProxy on the default Engine.'
   say 'Provision PostgreSQL roles, migrate, and write private kernel and harness environment files.'
-  if "$start_kernel"; then say 'Start the kernel in the foreground.'; fi
+  if "$start_kernel"; then
+    say 'Start the kernel in the foreground.'
+    say 'The kernel runs in capybara-kernel.slice (systemd-run).'
+  fi
   exit 0
 fi
 
@@ -189,21 +193,25 @@ cd "$repo"
 repo=$(pwd -P)
 [[ $work_dir/ != "$repo/"* ]] || die 'Keep setup state and credentials outside the Docker build context.'
 
-# Upgrade the exact files emitted by the first setup. Leave operator edits for manual review.
+# Upgrade the exact files emitted by earlier setups (one sed edit of the current file each).
+# Leave operator edits for manual review.
 engine_upgrade=false
 check_engine_file() {
-  local source=$1 target=$2 legacy_edit=$3
+  local source=$1 target=$2 legacy_edit
+  shift 2
   if sudo test -L "$target"; then
     die "Refusing a symlink at $target."
   fi
   if ! sudo test -e "$target" || sudo cmp -s "$source" "$target"; then
     return
   fi
-  if sed "$legacy_edit" "$source" | sudo cmp -s - "$target"; then
-    engine_upgrade=true
-  else
-    die "$target already exists with different contents."
-  fi
+  for legacy_edit in "$@"; do
+    if sed "$legacy_edit" "$source" | sudo cmp -s - "$target"; then
+      engine_upgrade=true
+      return
+    fi
+  done
+  die "$target already exists with different contents."
 }
 
 say 'Start a separate user-namespaced Docker Engine'
@@ -230,15 +238,26 @@ bridge_index() {
 }
 default_bridge_index=$(bridge_index) ||
   die "The default Engine bridge $default_bridge is missing. See the VM guide for recovery."
-check_engine_file "$engine_files/daemon.json" "$daemon_config" 's/"bridge": "capyiso0"/"bridge": "none"/'
+# Before #1519 sandboxes ran in system.slice (no cgroup-parent); before that docker0 was removed.
+check_engine_file "$engine_files/daemon.json" "$daemon_config" '/"cgroup-parent"/d' \
+  '/"cgroup-parent"/d; s/"bridge": "capyiso0"/"bridge": "none"/'
 check_engine_file "$engine_files/$service" "$unit_file" '/^ExecStartPre=/d'
 if "$engine_upgrade"; then
-  say 'Upgrade the dedicated Engine bridge configuration'
+  say 'Upgrade the dedicated Engine configuration'
   sudo systemctl stop "$service"
 fi
+# CPU weights as on a production host (docker/isolation-host/README.md, CPU weights): lanes go to
+# capybara-lanes.slice through the Engine's cgroup-parent, PostgreSQL and Valkey to
+# capybara-data.slice, and the kernel started below to capybara-kernel.slice.
+slices=(capybara.slice capybara-kernel.slice capybara-data.slice capybara-lanes.slice)
+for slice in "${slices[@]}"; do
+  ! sudo test -L "/etc/systemd/system/$slice" || die "Refusing a symlink at /etc/systemd/system/$slice."
+  sudo install -C -m 0644 "$engine_files/$slice" "/etc/systemd/system/$slice"
+done
 sudo install -C -m 0644 "$engine_files/daemon.json" "$daemon_config"
 sudo install -C -m 0644 "$engine_files/$service" "$unit_file"
 sudo systemctl daemon-reload
+sudo systemctl start "${slices[@]}"
 sudo systemctl enable --now "$service" || die "Check sudo journalctl -u $service for the startup error."
 
 say 'Verify the default Engine bridge and container startup'
@@ -402,6 +421,12 @@ awk '
   $1 == "cpu.max" && $2 == 10000 && $3 == 10000 { cpu = 1 }
   END { exit !(nonroot && mapped && filtered && cpu) }
 ' <<<"$sandbox_probe" || die 'The sandbox probe did not see UID remapping, seccomp filtering and a 10 ms CPU period.'
+# Lanes weigh against the kernel inside capybara.slice: the host cgroup namespace shows the path.
+lane_cgroup=$(docker_isolated run --rm --pull never --network none --cap-drop ALL --cgroupns host \
+  --entrypoint /bin/cat "$runtime_image" /proc/self/cgroup) ||
+  die 'The cgroup probe sandbox could not start.'
+[[ $lane_cgroup == 0::/capybara.slice/capybara-lanes.slice/* ]] ||
+  die "Sandboxes run in ${lane_cgroup#0::}, not capybara-lanes.slice: check cgroup-parent in $daemon_config."
 cat >>"$work_dir/compose.env" <<ENV
 CAPYBARA_IMAGE_PREFIX=$registry/
 CAPYBARA_VERSION=vm
@@ -518,7 +543,11 @@ say 'Isolation VM is prepared'
 printf 'Checkout: %s\nKernel settings: %s\nHarness settings: %s\n' \
   "$repo" "$kernel_env" "$work_dir/test.env"
 if "$start_kernel"; then
-  say "Starting the kernel in the foreground on TCP $kernel_port"
-  umask 027
-  exec env -i PATH="$PATH" HOME="$HOME" pnpm capybara --env-file "$kernel_env" start
+  say "Starting the kernel in the foreground on TCP $kernel_port, in capybara-kernel.slice"
+  # A transient unit as this user (with its groups), in this directory, with only PATH and HOME
+  # from here; Ctrl+C reaches it through the terminal. systemd-run resolves the command itself.
+  exec sudo systemd-run --quiet --pty --same-dir --collect --slice=capybara-kernel.slice \
+    --uid="$(id -u)" --gid="$(id -g)" --property=UMask=0027 \
+    --setenv=PATH="$PATH" --setenv=HOME="$HOME" \
+    "$(command -v pnpm)" capybara --env-file "$kernel_env" start
 fi

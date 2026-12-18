@@ -4,6 +4,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { runCapacity, stepWindows } from "../src/isolation-load/capacity.js";
+import {
+  type CgroupPlacement,
+  cgroupPlacementProblem,
+  readCgroupPlacement,
+} from "../src/isolation-load/cgroup-placement.js";
 import { parseCli } from "../src/isolation-load/cli.js";
 import type { Sample } from "../src/isolation-load/driver.js";
 import {
@@ -258,6 +263,91 @@ describe("keeping off a deployment (2.7a review M1, L4)", () => {
     expect(
       await referenceHostProblem({ DOCKER_HOST: "unix:///run/capybara-load-docker/docker.sock" }),
     ).toBeUndefined();
+  });
+});
+
+describe("the harness cgroup on a reference host (#1519)", () => {
+  const weights = {
+    "capybara.slice": 1000,
+    "capybara.slice/capybara-kernel.slice": 400,
+    "capybara.slice/capybara-data.slice": 400,
+    "capybara.slice/capybara-lanes.slice": 100,
+    "system.slice": 100,
+    aegis: 100,
+  };
+  const placement = (over: Partial<CgroupPlacement> = {}): CgroupPlacement => ({
+    path: "/capybara.slice/capybara-kernel.slice/run-u7.service",
+    weights,
+    ...over,
+  });
+
+  it("accepts the kernel slice with the production weights", () => {
+    expect(cgroupPlacementProblem(placement())).toBeUndefined();
+    // A lanes or data slice nothing has joined yet has no cgroup.
+    expect(
+      cgroupPlacementProblem(
+        placement({ weights: { ...weights, "capybara.slice/capybara-lanes.slice": null } }),
+      ),
+    ).toBeUndefined();
+  });
+
+  it("refuses another cgroup, a wrong or missing weight, and no cgroup v2", () => {
+    expect(
+      cgroupPlacementProblem(placement({ path: "/user.slice/user-1000.slice/session-3.scope" })),
+    ).toMatch(
+      /not below \/capybara\.slice\/capybara-kernel\.slice\/.*systemd-run --slice=capybara-kernel\.slice/,
+    );
+    expect(
+      cgroupPlacementProblem(placement({ weights: { ...weights, "capybara.slice": 100 } })),
+    ).toMatch(/capybara\.slice has cpu\.weight 100, expected 1000/);
+    expect(
+      cgroupPlacementProblem(
+        placement({ weights: { ...weights, "capybara.slice/capybara-lanes.slice": 400 } }),
+      ),
+    ).toMatch(/capybara-lanes\.slice has cpu\.weight 400, expected 100/);
+    expect(
+      cgroupPlacementProblem(
+        placement({ weights: { ...weights, "capybara.slice/capybara-kernel.slice": null } }),
+      ),
+    ).toMatch(/no readable cpu\.weight/);
+    expect(cgroupPlacementProblem(undefined)).toMatch(/no cgroup v2 path/);
+  });
+
+  it("reads its cgroup and the weights of the top-level groups and the Capybara slices", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "cgroup-"));
+    try {
+      const root = join(dir, "fs");
+      const group = async (path: string, weight?: string) => {
+        await mkdir(join(root, path), { recursive: true });
+        if (weight !== undefined) await writeFile(join(root, path, "cpu.weight"), weight);
+      };
+      await group("system.slice", "100\n");
+      await group("aegisRtap0", "100\n");
+      await group("capybara.slice", "1000\n");
+      await group("capybara.slice/capybara-kernel.slice", "400\n");
+      await group("init.scope");
+      const self = join(dir, "cgroup");
+      await writeFile(self, "0::/capybara.slice/capybara-kernel.slice/run-u7.service\n");
+      const read = await readCgroupPlacement({ root, self, platform: "linux" });
+      expect(read).toEqual({
+        path: "/capybara.slice/capybara-kernel.slice/run-u7.service",
+        weights: {
+          aegisRtap0: 100,
+          "capybara.slice": 1000,
+          "capybara.slice/capybara-data.slice": null,
+          "capybara.slice/capybara-kernel.slice": 400,
+          "capybara.slice/capybara-lanes.slice": null,
+          "init.scope": null,
+          "system.slice": 100,
+        },
+      });
+      expect(cgroupPlacementProblem(read)).toBeUndefined();
+      expect(await readCgroupPlacement({ root, self, platform: "darwin" })).toBeUndefined();
+      await writeFile(self, "12:cpu,cpuacct:/user.slice\n");
+      expect(await readCgroupPlacement({ root, self, platform: "linux" })).toBeUndefined();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });
 

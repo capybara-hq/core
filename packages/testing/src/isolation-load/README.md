@@ -146,6 +146,20 @@ the directory identity and removes that tree after shutdown only if the dedicate
 empty. A failed check leaves the tree for inspection and blocks strict reference-host reuse.
 The harness never sweeps a prior run's state.
 
+**CPU weights on a reference host.** A formal run (`--reference-host`) runs under the production
+slice layout of [docker/isolation-host](../../../../docker/isolation-host/README.md#cpu-weights)
+(#1519): the harness, and with it the kernel replicas, the guard and the drivers it starts, runs
+below `capybara.slice/capybara-kernel.slice`; the harness Engine's `cgroup-parent` is
+`capybara-lanes.slice`; the test dockerd's is `capybara-data.slice` (PostgreSQL, Valkey and HAProxy).
+Start it with `systemd-run --slice=capybara-kernel.slice` (step 5 below), or on a self-hosted
+runner set `Slice=capybara-kernel.slice` in the runner's service unit
+(`systemctl edit actions.runner.<name>.service`, `[Service]` section, then restart it). Before it
+starts, the harness reads `/proc/self/cgroup` and each slice's `cpu.weight` and refuses, naming the
+fix, when it runs elsewhere or a weight differs (1000, 400, 400, 100). `capacity-report.json`
+records the harness's cgroup and the `cpu.weight` of every top-level group (`system.slice`, the
+cloud agents' groups such as `aegis`) and of the Capybara slices (`host.cgroup`); the Markdown
+report prints them.
+
 The harness runs the guard from `packages/kernel/src/extensions/isolated/engine-proxy-main.ts` as its
 own process on 127.0.0.1:2376 and puts HAProxy with `docker/extension-engine-proxy/haproxy.cfg` in
 front of it, as production does: on the host's network, its one `bind` line changed to a free port
@@ -599,8 +613,32 @@ echo "capybara-load-remap:$next:65536" >>/etc/subuid
 echo "capybara-load-remap:$next:65536" >>/etc/subgid
 ```
 
-**3. The two dockerds.** The test dockerd pulls its images itself, through the same proxy the
-deployment's dockerd uses (`systemctl show docker --property=Environment`), if any:
+**3. The slices and the two dockerds.** A host prepared by `docker/isolation-host/setup.sh engine`
+already has the slices; check them:
+
+```sh
+systemctl show -p Id -p CPUWeight capybara.slice capybara-kernel.slice capybara-data.slice \
+  capybara-lanes.slice   # 1000, 400, 400, 100
+```
+
+On a host without them, write the same weights (the setup script also caps the lanes slice:
+`MemoryMax=4G`, `CPUQuota=200%`, `TasksMax=4096` by default; add those lines to match a
+deployment's host):
+
+```sh
+slice() {   # $1: unit, $2: CPUWeight
+  printf '[Unit]\nDescription=Capybara %s\nBefore=slices.target\n\n[Slice]\nCPUAccounting=yes\nCPUWeight=%s\n' \
+    "$1" "$2" >"/etc/systemd/system/$1"
+}
+slice capybara.slice 1000; slice capybara-kernel.slice 400; slice capybara-data.slice 400
+slice capybara-lanes.slice 100
+systemctl daemon-reload
+systemctl start capybara.slice capybara-kernel.slice capybara-data.slice capybara-lanes.slice
+```
+
+The cleanup in step 6 leaves them: they are the host's layout, not the run's. The test dockerd
+pulls its images itself, through the same proxy the deployment's dockerd uses
+(`systemctl show docker --property=Environment`), if any:
 
 ```sh
 mkdir -p /etc/capybara-load /mnt/data/capybara-load/docker /mnt/data/capybara-load/engine \
@@ -620,6 +658,8 @@ cat >/etc/capybara-load/docker.json <<'JSON'
   "pidfile": "/run/capybara-load-docker/docker.pid",
   "containerd-namespace": "capyload",
   "containerd-plugins-namespace": "capyload-plugins",
+  "exec-opts": ["native.cgroupdriver=systemd"],
+  "cgroup-parent": "capybara-data.slice",
   "bridge": "capyload0",
   "ip": "127.0.0.1",
   "iptables": false,
@@ -642,6 +682,7 @@ cat >/etc/capybara-load/engine.json <<'JSON'
   "containerd-namespace": "capyengine",
   "containerd-plugins-namespace": "capyengine-plugins",
   "exec-opts": ["native.cgroupdriver=systemd"],
+  "cgroup-parent": "capybara-lanes.slice",
   "bridge": "capyload1",
   "iptables": false,
   "ip6tables": false,
@@ -706,14 +747,17 @@ docker save capybara-extension-runtime:load \
 SH
 ```
 
-**5. The run**, as the harness user. The guard state directory is new, owned by that user, and
-not group or other writable:
+**5. The run**, as the harness user in `capybara-kernel.slice`. The guard state directory is new,
+owned by that user, and not group or other writable:
 
 ```sh
 install -d -o capybara-load -g capybara-load -m 755 /mnt/data/capybara-load/state \
   /mnt/data/capybara-load/state/stage /mnt/data/capybara-load/state/binds /mnt/data/capybara-load/out
-sudo -iu capybara-load bash <<'SH'
+# A transient unit in the kernel's slice, as the harness user in its home; stdin is the script.
+systemd-run --quiet --pipe --wait --collect --slice=capybara-kernel.slice \
+  --uid=capybara-load --gid=capybara-load --working-directory=/opt/capybara-load bash -l <<'SH'
 set -euo pipefail
+grep '^0::' /proc/self/cgroup   # 0::/capybara.slice/capybara-kernel.slice/run-….service
 export PATH=$HOME/node/bin:$PATH npm_config_store_dir=$HOME/pnpm-store
 export DOCKER_HOST=unix:///run/capybara-load-docker/docker.sock
 export CAPYBARA_ISOLATION_LOAD_ENGINE_SOCKET=/run/capybara-load-engine/engine.sock

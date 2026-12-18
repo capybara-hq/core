@@ -94,6 +94,13 @@ function renderMix(lines: string[], mix: MixResult): void {
   }
 }
 
+/** `cpu.weight` per group, e.g. `capybara.slice` 1000, `system.slice` 100, `aegis` 100. */
+function cpuWeights(weights: Record<string, number | null>): string {
+  const entries = Object.entries(weights);
+  if (entries.length === 0) return "no groups read";
+  return entries.map(([group, weight]) => `\`${group}\` ${weight ?? "n/a"}`).join(", ");
+}
+
 export function renderCapacityMarkdown(report: CapacityReport): string {
   const host = report.host;
   const lines: string[] = [`# Isolation capacity: \`${report.profile}\` profile`, ""];
@@ -106,6 +113,7 @@ export function renderCapacityMarkdown(report: CapacityReport): string {
     `- Host: ${host.os}, ${host.cpus} vCPU, ${(host.memoryBytes / GIB).toFixed(1)} GiB, Node ${host.node}. ${host.referenceClass ? "Reference class (4 vCPU / 16 GiB ± 10%)." : "**Not reference class: this result is its own row, never the reference row.**"}`,
     `- PostgreSQL: ${services?.postgres ? `${services.postgres.version}, max_connections ${services.postgres.maxConnections}, shared_buffers ${services.postgres.sharedBuffers}` : "unknown"}${host.postgres ? ` on ${host.postgres}` : ", a container on this host"}. Redis: ${services?.redis?.version ?? "unknown"}${host.redis ? ` on ${host.redis}` : ", a container on this host"}.`,
     `- Kernel checkout ${host.source?.checkout ?? "unknown"} (main base ${host.source?.mainBase ?? "unknown"}), runtime image ${host.image ?? "unknown"}.`,
+    `- CPU weights: ${host.cgroup ? `harness in \`${host.cgroup.path}\`; ${cpuWeights(host.cgroup.weights)}` : "not recorded (no cgroup v2 path)"}.`,
     `- Replicas: ${report.replicas}. Ramp: from ${report.ramp.startMembers} members, ×${report.ramp.growth} per step, at most ${report.ramp.maxSteps} steps, bisection ${report.ramp.bisect ? "on" : "off"}; each step ${minutes(report.ramp.steadyMs)} steady (2%) plus ${minutes(report.ramp.burstMs)} burst (3%), both arms.`,
     `- Capacity config: \`${JSON.stringify(report.capacity)}\`.`,
     `- Started ${report.startedAt}, finished ${report.finishedAt}.`,

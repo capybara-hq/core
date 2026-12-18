@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { CAP_DECREASE, CAP_FLOOR, CAP_INCREASE, type CapacityConfig } from "@capybara-hq/kernel";
 import { writeCapacityReport } from "./capacity-report.js";
+import { type CgroupPlacement, readCgroupPlacement } from "./cgroup-placement.js";
 import type { ChannelColdStart } from "./channel-windows.js";
 import type { Sample } from "./driver.js";
 import { describeHost, type ServiceDescription } from "./host.js";
@@ -166,6 +167,8 @@ export interface CapacityReport {
     services?: ServiceDescription;
     source?: IsolationLoadReport["source"];
     image?: string;
+    /** The harness's cgroup and the CPU weights around it (#1519), on Linux. */
+    cgroup?: CgroupPlacement;
   };
   replicas: number;
   ramp: RampConfig & { steadyMs: number; burstMs: number };
@@ -319,6 +322,7 @@ export async function runCapacity(options: CapacityOptions): Promise<CapacityRep
   const log = options.log ?? (() => {});
   const capacity: CapacityConfig = { laneClass: "standard", ...options.capacity };
   const startedAt = new Date();
+  const cgroup = await readCgroupPlacement();
   const result: CapacityReport = {
     harness: "isolation-load",
     kind: "capacity",
@@ -331,6 +335,7 @@ export async function runCapacity(options: CapacityOptions): Promise<CapacityRep
       node: process.version,
       ...(options.hosts?.postgres && { postgres: options.hosts.postgres }),
       ...(options.hosts?.redis && { redis: options.hosts.redis }),
+      ...(cgroup && { cgroup }),
     },
     replicas,
     ramp: {

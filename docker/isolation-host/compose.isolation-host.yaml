@@ -19,6 +19,14 @@ x-postgres-socket: &postgres-socket
   bind:
     create_host_path: false
 
+# CPU weights (#1519, README.md): setup.sh engine creates the slices. The kernel roles, the guard and
+# HAProxy share capybara-kernel.slice and the bundled PostgreSQL and Valkey capybara-data.slice,
+# both inside capybara.slice, which outweighs system.slice and the host's other top-level groups.
+# The default Engine must use the systemd cgroup driver (cgroup v2 default); preflight checks
+# where each running container landed.
+x-kernel-slice: &kernel-slice capybara-kernel.slice
+x-data-slice: &data-slice capybara-data.slice
+
 services:
   # init gets the isolation config too: the bootstrap review binds the host profile (configured
   # isolation, not the supervisor's readiness), so init reviews, applies the preseed and readies
@@ -26,12 +34,24 @@ services:
   # never reaches the Engine and needs no socket.
   init:
     environment: *isolation-env
+    cgroup_parent: *kernel-slice
   api:
     environment: *isolation-env
     volumes: [*postgres-socket]
+    cgroup_parent: *kernel-slice
   worker:
     environment: *isolation-env
     volumes: [*postgres-socket]
+    cgroup_parent: *kernel-slice
   gateway:
     environment: *isolation-env
     volumes: [*postgres-socket]
+    cgroup_parent: *kernel-slice
+  extension-engine-guard:
+    cgroup_parent: *kernel-slice
+  extension-engine-proxy:
+    cgroup_parent: *kernel-slice
+  postgres:
+    cgroup_parent: *data-slice
+  valkey:
+    cgroup_parent: *data-slice

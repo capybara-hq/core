@@ -16,6 +16,14 @@ image, and the guard. Never point the harness at deployment databases, Redis, ne
 data directories or volumes. Do not source a deployment environment file. Leave external service
 variables unset. Keep normal SSH host key verification enabled.
 
+Every kernel host runs the harness in the production CPU weight layout
+([CPU weights](../../docker/isolation-host/README.md#cpu-weights), #1519): the slices with weights
+1000 / 400 / 400 / 100, the harness below `capybara-kernel.slice`, the harness Engine's lanes in
+`capybara-lanes.slice`. The harness refuses a `--reference-host` run started anywhere else and
+records the weights in the report. On a self-hosted runner, add `Slice=capybara-kernel.slice` to
+the runner service's `[Service]` section (`systemctl edit actions.runner.<name>.service`) and
+restart it.
+
 ### Single node (4.3a)
 
 Use **Isolation load capacity** on the `isolation-capacity` runner group. Select one mix per
@@ -47,6 +55,12 @@ and memory. Keep that placement fixed when comparing results.
    In the load account create an executable `$HOME/capybara-scale-agent` outside the repository.
    Set the dedicated engine variables there, change to the checkout root and end with
    the command below. Keep stdout clear for the handshake and disable shell tracing.
+   sshd starts the wrapper in the load account's session, outside `capybara-kernel.slice`, and the
+   load account cannot move itself there. Have root start the agent in the slice instead: a
+   root-owned script, allowed to the load account by one `NOPASSWD` sudoers rule naming only that
+   script, runs `systemd-run --quiet --pipe --wait --collect --slice=capybara-kernel.slice
+   --uid=<load account> --working-directory=<checkout>` with the engine variables as `--setenv`
+   and the command below; `--pipe` keeps the handshake on stdin and stdout.
 
    ```sh
    exec node_modules/.bin/tsx --tsconfig tsconfig.base.json --conditions=@capybara-hq/source \

@@ -42,6 +42,12 @@ host privileges. Use this setup for one operator on a dedicated dev host.
   masquerading disabled, and the guard launches sandboxes with `--network none`. The default
   Engine runs the development services and Testcontainers. Setup verifies its bridge survives
   and that it can run an Alpine container before starting the build.
+- The host gets the production [CPU weight layout](../../../docker/isolation-host/README.md#cpu-weights):
+  `capybara.slice` (1000) with `capybara-kernel.slice` (400), `capybara-data.slice` (400) and
+  `capybara-lanes.slice` (100) inside it. Sandboxes land in the lanes slice through the dedicated
+  Engine's `cgroup-parent` (setup checks a sandbox's cgroup), PostgreSQL and Valkey in the data
+  slice, the guard and HAProxy in the kernel slice. The foreground kernel runs as a transient
+  `systemd-run` unit in the kernel slice, so stopping it with Ctrl+C works as before.
 - The [host preflight](../../../docs/deploy/README.md#host-preflight) checks the daemons have
   different IDs and verifies systemd cgroups, v2 CPU quota and period, memory, swap and PIDs,
   built-in seccomp and the user namespace. A real native container checks the subordinate UID

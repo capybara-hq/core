@@ -127,6 +127,7 @@ jobs:
           sudo install -m 0644 tools/dev/isolation-vm/daemon.json /etc/capybara-isolation-vm/daemon.json
           service=capybara-isolation-engine.service
           sudo install -m 0644 "tools/dev/isolation-vm/$service" "/etc/systemd/system/$service"
+          sudo install -m 0644 tools/dev/isolation-vm/capybara*.slice /etc/systemd/system/
           stop_engine() {
             local result=$?
             if ((result != 0)); then sudo journalctl -u "$service" --no-pager; fi
@@ -142,6 +143,12 @@ jobs:
             sudo docker --host unix:///run/capybara-isolation-engine/engine.sock info \
               --format '{{json .SecurityOptions}}' | jq -e 'index("name=userns") != null'
           done
+          # Sandboxes land in the lanes slice inside capybara.slice, with the slices' CPU weights.
+          sudo docker --host unix:///run/capybara-isolation-engine/engine.sock run --rm --network none \
+            --cgroupns host alpine:3.23 cat /proc/self/cgroup | grep -F '0::/capybara.slice/capybara-lanes.slice/'
+          sudo systemctl start capybara.slice capybara-lanes.slice
+          test "$(cat /sys/fs/cgroup/capybara.slice/cpu.weight)" = 1000
+          test "$(cat /sys/fs/cgroup/capybara.slice/capybara-lanes.slice/cpu.weight)" = 100
       - name: Smoke-test the read-only HAProxy service with Compose 5.8.1
         run: |
           case "$ARCH" in

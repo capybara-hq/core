@@ -91,11 +91,11 @@ bash $S preflight
 | `inventory [DIR]`, `compare DIR` | Writes only the snapshot directory (mode 0700). |
 | `cgroup-v2` | `grubby --update-kernel=ALL --args=systemd.unified_cgroup_hierarchy=1` (and removes `=0`), the same argument in `GRUB_CMDLINE_LINUX` of `/etc/default/grub` (backup first) so a later `grub2-mkconfig` keeps it, and an inventory. Never reboots. |
 | `state` | An ext4 image (`--state-size`, default 4G, fully reserved with `fallocate`) at `/var/lib/capybara-isolation/state.ext4`, the mount unit `srv-capyiso.mount` (loop, `nodev,nosuid`, `WantedBy=local-fs.target`), and `/srv/capyiso/state` with `binds` (10002:10002, 0755) and `stage` (10002:10001, 2770). |
-| `engine` | Group `capybara-isolate-engine`, locked system account `capybara-isolate-remap` with 65536 subordinate UIDs and GIDs above every allocation and local UID, `/etc/capybara-isolation/daemon.json`, `capyiso.slice`, `capybara-isolation-engine.service`, the data root with a marker file, and `user.max_user_namespaces` only when it is 0. |
+| `engine` | Group `capybara-isolate-engine`, locked system account `capybara-isolate-remap` with 65536 subordinate UIDs and GIDs above every allocation and local UID, `/etc/capybara-isolation/daemon.json`, the [CPU-weighted slices](#cpu-weights) `capybara.slice`, `capybara-kernel.slice`, `capybara-data.slice` and `capybara-lanes.slice` (started at once), `capybara-isolation-engine.service`, the data root with a marker file, and `user.max_user_namespaces` only when it is 0. It removes `capyiso.slice`, the sandbox slice of earlier releases. |
 | `runtime` | Pulls `capybara-extension-runtime:<version>@sha256:<digest>` on the dedicated Engine, or with `--image-source default` pulls it on the default Engine and loads it into the dedicated one (the image ID is the config digest, so it matches). Probes a sandbox and writes `/etc/capybara-isolation/runtime.env`. |
-| `compose` | Checks the PostgreSQL socket, copies `compose.extension-isolation.yaml`, `extension-engine-proxy/haproxy.cfg` and `compose.isolation-host.yaml` into the Compose directory, writes the settings to `.env.isolation`, validates the isolated model and starts the guard and HAProxy. Compose does not read `.env.isolation` on its own, so routine `docker compose` commands keep the serving roles unchanged. |
+| `compose` | Checks the PostgreSQL socket, copies `compose.extension-isolation.yaml`, `extension-engine-proxy/haproxy.cfg` and `compose.isolation-host.yaml` (which also sets each service's [slice](#cpu-weights)) into the Compose directory, writes the settings to `.env.isolation`, validates the isolated model and starts the guard and HAProxy. Compose does not read `.env.isolation` on its own, so routine `docker compose` commands keep the serving roles unchanged. |
 | `compose --activate` | Also writes a marked block into `.env` (backup first) with `COMPOSE_FILE`, `COMPOSE_PROFILES` and the settings. From then on, every `docker compose up -d` in that directory runs the serving roles on the isolated tier. Run it only in the window. |
-| `preflight` | The [host preflight](../../docs/deploy/README.md#host-preflight) plus a probe sandbox; for the recorded deployment, the guard, HAProxy, the PostgreSQL password check and the serving roles' isolation settings. |
+| `preflight` | The [host preflight](../../docs/deploy/README.md#host-preflight), the slices' CPU weights, plus a probe sandbox that must land in `capybara-lanes.slice`; for the recorded deployment, the guard, HAProxy, the PostgreSQL password check, the serving roles' isolation settings and the slice of every running Capybara container. |
 
 A dry run lists every change, including what `compose` would start on the default Engine. Where
 a real run would stop now (for example `engine` before the reboot), it prints `STOP` with the
@@ -121,10 +121,74 @@ reason, keeps listing the plan, and exits 2.
 - Every start creates a new socket, and the guard binds the socket file. The unit therefore
   restarts a running (or never started) guard after the Engine starts, including after a crash
   restart. At boot the default Engine is not up yet and starts the guard itself.
-- All sandboxes run in `capyiso.slice`, capped together at `--slice-memory` (4G),
-  `--slice-cpu` (200%) and `--slice-tasks` (4096), so extensions cannot starve the host's
-  other services. A changed cap is applied to the running slice without restarting the Engine.
-  Each sandbox keeps the guard's own limits (192 MiB, half a CPU, 32 processes).
+- All sandboxes run in `capybara-lanes.slice` (the Engine's `cgroup-parent`), capped together at
+  `--slice-memory` (4G), `--slice-cpu` (200%) and `--slice-tasks` (4096), so extensions cannot
+  starve the host's other services. A changed cap is applied to the running slice without
+  restarting the Engine. Each sandbox keeps the guard's own limits (192 MiB, half a CPU, 32
+  processes) and its own `cpu.max`.
+
+### CPU weights
+
+The caps bound how much the sandboxes may use; the weights decide who runs first when the CPUs
+are contended. Measured on the 4.3 reference host (Ubuntu, Linux 6.8, systemd 255, cgroup v2,
+Docker with the systemd driver, #1519): the Alibaba Cloud Security Center agent's groups `aegis`,
+`aegisMonitor`, `aegisRtap0` and `aegisRtap1` sit at the cgroup root beside `system.slice`, with
+weight 100 each and the vendor's own `cpu.max 9500 100000`. `system.slice`, also at 100, held all
+of Capybara: the kernel, both Docker Engines, PostgreSQL, Redis and every sandbox lane, each at
+100 inside it. Under contention each agent group counted as much as the whole Capybara stack, and
+dozens of lanes together outweighed the kernel that serves them. (Earlier releases of this script
+put the lanes in `capyiso.slice`, another weight-100 group at the root.)
+
+`engine` installs these slices; systemd nests `capybara-X.slice` inside `capybara.slice`:
+
+| Slice | `CPUWeight` | Holds |
+| --- | ---: | --- |
+| `capybara.slice` | 1000 | Everything below, at the root beside `system.slice`, `user.slice` and the agents' groups (100 each) |
+| `capybara.slice/capybara-kernel.slice` | 400 | The kernel roles (`init`, `api`, `worker`, `gateway`), the Engine guard and HAProxy; a kernel started outside Compose, such as a load run |
+| `capybara.slice/capybara-data.slice` | 400 | PostgreSQL and Valkey when they run on this host |
+| `capybara.slice/capybara-lanes.slice` | 100 | Every sandbox lane, with the caps above |
+
+Under full contention `capybara.slice` gets 1000 of every 1000 + 100 × (other top-level groups)
+shares, and inside it the kernel and the data services each get four times what all lanes
+together get. Weights only order CPU time under contention: an idle slice gives its share away,
+and a lane's `cpu.max` quota still bounds it. The script does not change the security agents,
+`docker.service`, `containerd.service` or their weights and caps; the default Engine keeps its
+own place in `system.slice`, only the containers we start move.
+
+- **Compose.** `compose.isolation-host.yaml` sets `cgroup_parent: capybara-kernel.slice` on
+  `init`, `api`, `worker`, `gateway`, `extension-engine-guard` and `extension-engine-proxy`, and
+  `cgroup_parent: capybara-data.slice` on `postgres` and `valkey`. The guard and HAProxy move when
+  `compose` recreates them; the serving roles and the data services when the activated
+  `docker compose up -d` recreates them in the window. The default Engine must use the systemd
+  cgroup driver (the default on cgroup v2), so the name is a slice and not a directory.
+  `preflight` reads each running container's cgroup and blocks a guard, HAProxy, or (once
+  activated) a serving role or data service outside its slice. PostgreSQL or Valkey on another
+  container or host keeps its own placement.
+- **A kernel outside Compose** (a source checkout, a load run): start it in
+  `capybara-kernel.slice`, for example
+  `systemd-run --uid=capybara --slice=capybara-kernel.slice --pty --same-dir pnpm capybara start`,
+  or set `Slice=capybara-kernel.slice` in its service unit. The
+  [load harness](../../packages/testing/src/isolation-load/README.md) refuses a `--reference-host`
+  run outside it.
+- **Kubernetes.** The kubelet sets each pod's CPU weight from its CPU request (requests share the
+  node in proportion; `BestEffort` pods get the minimum). Give the kernel pods a sized CPU request
+  rather than none, and size the sandbox node's requests so lanes do not outweigh the kernel: the
+  [Kubernetes notes](../../docs/deploy/README.md#kubernetes).
+- **Check.** `systemctl show -p CPUWeight capybara.slice capybara-kernel.slice capybara-data.slice
+  capybara-lanes.slice`, `cat /sys/fs/cgroup/capybara.slice/cpu.weight` and, for a container,
+  `cat /proc/$(docker inspect -f '{{.State.Pid}}' NAME)/cgroup`.
+
+To apply the layout on a host set up before it, from the new release checkout:
+
+```sh
+bash $S engine        # writes the slices and daemon.json; restarts the dedicated Engine (its
+                      # sandboxes stop and the kernel restarts them on demand), removes capyiso.slice
+bash $S runtime --runtime-digest <index digest> --compose-dir /opt/capybara   # probes the new slice
+bash $S compose --compose-dir /opt/capybara $PG   # recreates the guard and HAProxy in their slice
+# Already activated: add --activate to the line above. Then, in a window:
+cd /opt/capybara && docker compose up -d          # recreates the roles, postgres and valkey
+bash $S preflight
+```
 
 The state filesystem is a loop image because the root filesystem has no quota. An XFS
 filesystem mounted with `prjquota` and a project quota on the state directory also satisfies
@@ -297,7 +361,7 @@ what it removes.
    recreates `postgres`), and remove the two networks it prints. The `.env.bak-isolation-*`
    backups hold secrets; delete them when no longer needed.
 2. `rollback-engine` removes sandboxes, stops and disables the dedicated Engine and removes its
-   unit, slice, configuration, `runtime.env`, managed sysctl and bridge. `--purge` also deletes the
+   unit, the four slices, configuration, `runtime.env`, managed sysctl and bridge. `--purge` also deletes the
    recorded data root (only if it carries the marker or the remap directory), the Engine's
    containerd namespaces, the remap account with its subordinate IDs, and the socket group.
 3. `rollback-state` unmounts the state filesystem and removes its unit; it refuses while any

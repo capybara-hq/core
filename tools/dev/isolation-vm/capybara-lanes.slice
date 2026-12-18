@@ -1,0 +1,8 @@
+# CPU weights as docker/isolation-host/setup.sh sets them (#1519; its README.md, CPU weights).
+[Unit]
+Description=Capybara isolated extension sandboxes
+Before=slices.target
+
+[Slice]
+CPUAccounting=yes
+CPUWeight=100

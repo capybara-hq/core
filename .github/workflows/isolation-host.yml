@@ -75,6 +75,9 @@ jobs:
               ($s.postgres.volumes | any(.source == "/srv/capyiso/pg" and .target == "/var/run/postgresql")) and
               ($s["extension-engine-guard"].volumes | any(.source == "/run/capybara-isolation-engine/engine.sock")) and
               (($s["extension-engine-proxy"].ports // []) | length == 0) and
+              (["init", "api", "worker", "gateway", "extension-engine-guard", "extension-engine-proxy"] |
+                all(. as $r | $s[$r].cgroup_parent == "capybara-kernel.slice")) and
+              (["postgres", "valkey"] | all(. as $r | $s[$r].cgroup_parent == "capybara-data.slice")) and
               .networks["extension-engine"].internal and .networks["extension-engine-backend"].internal
             '
 
@@ -123,7 +126,10 @@ jobs:
           has 'would run: useradd --system --user-group --no-create-home --home-dir /nonexistent --shell /sbin/nologin capybara-isolate-remap'
           has 'would run: usermod --add-subuids'
           has '"userns-remap": "capybara-isolate-remap"'
-          has '"cgroup-parent": "capyiso.slice"'
+          has '"cgroup-parent": "capybara-lanes.slice"'
+          has 'CPUWeight=1000'
+          has 'CPUWeight=400'
+          has 'CPUWeight=100'
           has '"iptables": false'
           has 'ExecStart=/usr/bin/dockerd --config-file=/etc/capybara-isolation/daemon.json'
           has 'MemoryMax=4G'
@@ -239,11 +245,15 @@ jobs:
           "${setup[@]}" "${runtime[@]}" --image-source default
           test "$(sudo sed -n 's/^IMAGE_ID=//p' /etc/capybara-isolation/runtime.env)" = "$image_id"
 
-          # Sandboxes run in the capped slice.
+          # Sandboxes run in the capped lanes slice inside capybara.slice, with the CPU weights.
           sandbox=$("${isolated[@]}" run -d --rm --network none --entrypoint /bin/sleep "$image_id" 60)
           pid=$("${isolated[@]}" inspect --format '{{.State.Pid}}' "$sandbox")
-          grep -F '/capyiso.slice/docker-' "/proc/$pid/cgroup"
+          grep -F '/capybara.slice/capybara-lanes.slice/docker-' "/proc/$pid/cgroup"
           "${isolated[@]}" rm -f "$sandbox" >/dev/null
+          test "$(cat /sys/fs/cgroup/capybara.slice/cpu.weight)" = 1000
+          test "$(cat /sys/fs/cgroup/capybara.slice/capybara-kernel.slice/cpu.weight)" = 400
+          test "$(cat /sys/fs/cgroup/capybara.slice/capybara-data.slice/cpu.weight)" = 400
+          test "$(cat /sys/fs/cgroup/capybara.slice/capybara-lanes.slice/cpu.weight)" = 100
 
           # PostgreSQL: one that requires passwords on its socket, one that trusts local logins.
           sudo install -d -m 0700 /var/lib/capybara-isolation/postgres /var/lib/capybara-isolation/pg-trust
@@ -275,6 +285,11 @@ jobs:
           "${setup[@]}" preflight | tee /tmp/preflight.log
           grep -F 'reaches the guard and the dedicated Engine' /tmp/preflight.log
           grep -F 'PostgreSQL local socket logins require a password' /tmp/preflight.log
+          grep -F 'capybara.slice CPUWeight=1000' /tmp/preflight.log
+          grep -F 'capybara-lanes.slice CPUWeight=100' /tmp/preflight.log
+          grep -F 'probe cgroup /capybara.slice/capybara-lanes.slice/' /tmp/preflight.log
+          grep -F 'extension-engine-guard runs in capybara-kernel.slice' /tmp/preflight.log
+          grep -F 'extension-engine-proxy runs in capybara-kernel.slice' /tmp/preflight.log
 
           # An Engine restart replaces its socket; the unit restarts the guard onto the new one.
           guard=$(docker ps -q --filter label=com.docker.compose.service=extension-engine-guard)
@@ -304,6 +319,8 @@ jobs:
           "${setup[@]}" rollback-engine --purge
           "${setup[@]}" rollback-state --purge
           absent systemctl cat capybara-isolation-engine.service
+          absent test -e /etc/systemd/system/capybara.slice
+          absent test -e /etc/systemd/system/capybara-lanes.slice
           absent systemctl cat srv-capyiso.mount
           absent id capybara-isolate-remap
           absent getent group capybara-isolate-engine
