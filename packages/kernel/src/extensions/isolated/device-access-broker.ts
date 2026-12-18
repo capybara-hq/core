@@ -5,6 +5,7 @@ import {
   type ToolCallContext,
 } from "@capybara-hq/plugin-sdk";
 import type { KernelExtensionContext } from "../../ctx/create-ctx.js";
+import { linkSignals } from "../../linked-signal.js";
 import { liveCallIdentity } from "../../tools/call-scope.js";
 import {
   BLOCKED_HOST_LIMITS,
@@ -478,15 +479,21 @@ export function deviceAccessDispatch(
           LISTING_CALL_FIELDS.map((field) => [field, facts[field]]),
         ) as unknown as ListingCall;
         let outcome: ListingOutcome | undefined;
-        const ms = remainingMs(scope);
-        await listing.read(
-          { method: "loopbackPorts", reference, service: request.service },
-          callFacts,
-          AbortSignal.any([signal, AbortSignal.timeout(ms)]),
-          (published) => {
-            outcome = published;
-          },
-        );
+        // the call's signal and its deadline, released when the read settles
+        const linked = linkSignals([signal]);
+        linked.deadline(remainingMs(scope));
+        try {
+          await listing.read(
+            { method: "loopbackPorts", reference, service: request.service },
+            callFacts,
+            linked.signal,
+            (published) => {
+              outcome = published;
+            },
+          );
+        } finally {
+          linked.dispose();
+        }
         if (outcome === undefined) return refuse();
         if (!outcome.ok) throw outcome.error;
         return outcome.views;
