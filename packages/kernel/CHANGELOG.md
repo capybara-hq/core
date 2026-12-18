@@ -1,5 +1,15 @@
 # @capybara-hq/kernel
 
+## 0.1.0-rc.194
+
+### Patch Changes
+
+- 5d5f1bf: Add an internal, test-only host component for isolated loopback port listings. No runtime behavior changes: isolated extensions still cannot use device access.
+- ef49498: Isolated extensions: a callback waiting only on its own principal's limits (its read limit or
+  borrow bound) no longer pauses other principals' borrowing; only waiters a released callback could
+  serve count (#1519).
+- 8d9598a: Raise the default `net.maxConnectionsPerOrigin` from 32 to 64: at 32 concurrent provider streams to one origin, a request could wait for a pooled connection while the previous stream released its own.
+
 ## 0.1.0-rc.193
 
 ### Patch Changes

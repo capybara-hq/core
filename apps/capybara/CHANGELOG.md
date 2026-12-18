@@ -1,5 +1,15 @@
 # @capybara-hq/capybara
 
+## 0.1.0-rc.223
+
+### Patch Changes
+
+- 8d9598a: Raise the default `net.maxConnectionsPerOrigin` from 32 to 64: at 32 concurrent provider streams to one origin, a request could wait for a pooled connection while the previous stream released its own.
+- Updated dependencies [5d5f1bf]
+- Updated dependencies [ef49498]
+- Updated dependencies [8d9598a]
+  - @capybara-hq/kernel@0.1.0-rc.194
+
 ## 0.1.0-rc.222
 
 ### Patch Changes
