@@ -3,7 +3,7 @@ import { type ChildProcess, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmod, lstat, mkdir, mkdtemp } from "node:fs/promises";
 import { request } from "node:http";
-import { createConnection, isIP } from "node:net";
+import { createConnection, createServer, isIP } from "node:net";
 import { networkInterfaces } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -310,24 +310,37 @@ async function bridgeGateway(socketPath: string): Promise<string | undefined> {
 }
 
 /**
+ * Whether ADDRESS belongs to this host. `networkInterfaces()` lists only running links, and an
+ * Engine bridge with no container attached has no carrier: on a scale secondary, which runs no
+ * local containers, both bridges are down until the first sandbox starts. Binding to the address
+ * works regardless of the link state, and only for a local address.
+ */
+export async function localAddress(address: string) {
+  if (Object.values(networkInterfaces()).some((list) => list?.some((a) => a.address === address)))
+    return true;
+  return new Promise<boolean>((resolve) => {
+    const probe = createServer();
+    probe.once("error", () => resolve(false));
+    probe.listen({ host: address, port: 0, exclusive: true }, () =>
+      probe.close(() => resolve(true)),
+    );
+  });
+}
+
+/**
  * The host address the fake upstreams listen on with isolation: the bridge gateway of the
  * isolation Engine, else of the default Docker Engine (both a host interface the kernel reaches,
  * like the address of an internal endpoint), checked to be an address of this host. Throws when
  * there is none: never loopback, which an isolated extension's ctx.net must not reach.
  */
 async function upstreamHost(engineSocket: string): Promise<string> {
-  const local = new Set(
-    Object.values(networkInterfaces())
-      .flat()
-      .map((a) => a?.address),
-  );
   const candidates = [
     engineSocket,
     process.env.DOCKER_HOST?.replace(/^unix:\/\//, "") ?? "/var/run/docker.sock",
   ];
   for (const socket of candidates) {
     const gateway = await bridgeGateway(socket).catch(() => undefined);
-    if (gateway !== undefined && local.has(gateway)) return gateway;
+    if (gateway !== undefined && (await localAddress(gateway))) return gateway;
   }
   throw new Error(
     "No host address for the fake upstreams: neither the isolation Engine nor the default Docker Engine has a bridge network whose gateway is an address of this host. Isolated extensions never reach loopback, so the fakes cannot listen there",
