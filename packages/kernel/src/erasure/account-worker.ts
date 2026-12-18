@@ -20,6 +20,7 @@ import {
 import { accountHistoryPage, accountResidual } from "./account-residual.js";
 import { AccountDeviceCleanup } from "./device-cleanup.js";
 import { hasExternalDisposition, hasOpaqueExtensionHistory } from "./external-evidence.js";
+import { purgeReloginPage } from "./relogin.js";
 import { ErasureRequests, type ErasureRow } from "./requests.js";
 
 const RECHECK_MS = 5 * 60_000;
@@ -261,6 +262,11 @@ export class AccountErasure {
       .forNoKeyUpdate()
       .executeTakeFirst();
     if (!org) return { done: true };
+    // Replacement decisions go first, while the devices, machines, memberships and sessions
+    // that prove their owner still exist.
+    const relogin = await purgeReloginPage(this.db.db, orgId, accountId);
+    if (relogin.blocked) return { blocked: relogin.blocked };
+    if (relogin.removed) return { done: false };
 
     const cutoff = new Date(Date.now() - this.config.get().files.deletedRetentionDays * DAY);
     const file = await accountFileBatch(this.db.db, orgId, accountId, cutoff, priorFile);

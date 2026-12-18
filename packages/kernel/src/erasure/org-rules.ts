@@ -76,6 +76,9 @@ export const rowRules: OrgRule[] = [
     "connector_id, name",
     "connector_id IN (SELECT id FROM capybara.connectors WHERE org_id = (SELECT id FROM subject))",
   ),
+  // Replacement decisions, before the devices and machines that prove their owner. Their page
+  // helper deletes them (`purgeReloginPage`), never the generic mutation.
+  rule("device_relogin", "candidate_hash"),
   // Leaves of devices, conversations and approvals: removed before any of their parents.
   rule("conversation_device_directories", "id"),
   rule("device_delegations", "id"),
@@ -376,6 +379,7 @@ export const childReferences: Partial<Record<OrgTable, ReadonlyArray<[OrgTable, 
     ["device_service_network_history", "child.device_id = parent.id"],
     ["device_service_networks", "child.device_id = parent.id"],
     ["device_work_bindings", "child.device_id = parent.id"],
+    ["device_relogin", "child.device_id = parent.id"],
   ],
   agent_templates: [["agent_template_versions", "child.template_id = parent.id"]],
   agents: [
@@ -432,6 +436,7 @@ export const childReferences: Partial<Record<OrgTable, ReadonlyArray<[OrgTable, 
     ["device_work_bindings", "child.org_id = parent.org_id AND child.machine_id = parent.id"],
     ["device_service_placements", "child.org_id = parent.org_id AND child.machine_id = parent.id"],
     ["device_owner_consents", "child.org_id = parent.org_id AND child.machine_id = parent.id"],
+    ["device_relogin", "(child.predecessor_id = parent.id OR child.successor_id = parent.id)"],
   ],
   plugin_installs: [["plugin_install_components", "child.install_id = parent.id"]],
   skills: [

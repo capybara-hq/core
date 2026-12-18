@@ -11,6 +11,7 @@ import {
   type OrgTable,
   rowRules,
 } from "./org-rules.js";
+import { reloginAccountResidual } from "./relogin.js";
 
 type Result = { removed: number; blocked?: string };
 const blocked = (reason: string): Result => ({ removed: 0, blocked: reason });
@@ -670,6 +671,9 @@ export async function accountErasureBatch(
   if (orgId === null) {
     const removed = await redactBrowserKillAccount(db, accountId);
     if (removed > 0) return { removed };
+    // Every org's purge ran first. A surviving decision keeps the sessions that may prove it.
+    const relogin = await reloginAccountResidual(db, accountId);
+    if (relogin) return blocked(relogin);
   }
   const subject = sql`subject AS (SELECT ${accountId}::text AS account, ${orgId}::text AS id)`;
   const tests = rules.map(

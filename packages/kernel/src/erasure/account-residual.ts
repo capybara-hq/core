@@ -4,6 +4,7 @@ import { asPlatform, currentScope } from "../infra/database/org-scope.js";
 import { browserKillAccountReference } from "./browser-kill-reports.js";
 import { orgCatalogDrift } from "./org-catalog.js";
 import type { OrgTable } from "./org-rules.js";
+import { reloginAccountResidual } from "./relogin.js";
 
 // Static, read-only verification, including detached keys and all three FK delete actions.
 // A reference with no implemented disposition leaves the account and receipt intact.
@@ -118,6 +119,8 @@ export async function accountResidual(
   if (await browserKillAccountReference(db, accountId)) {
     return "account-reference-extension_kill_exposures";
   }
+  const relogin = await reloginAccountResidual(db, accountId);
+  if (relogin) return relogin;
   for (const [table, fields] of direct) {
     const comparisons = fields.split(" ").map((field) => sql`${sql.id(field)} = ${accountId}`);
     const otherAnonymousOrg =
