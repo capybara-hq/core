@@ -243,50 +243,75 @@ describe("brokered callback scheduler", () => {
 
 describe("per-principal callback permits (#1519)", () => {
   const H = 4;
-  /** Below the rate trigger: the heavy principal holds all H permits (its calls on two lanes). */
-  function saturatedPrincipal() {
-    const h = harness(32, 0.6, () => H);
+  /**
+   * Below the rate trigger, on an extension with 12 callbacks: one principal holds its H permits
+   * and borrows up to 8 in flight (12 - H stay free for a newcomer).
+   */
+  function atBorrowBound() {
+    const h = harness(12, 0.6, () => H);
     h.load(0.1);
-    const held = Array.from({ length: H }, () => immediate(h.scheduler.admit("org\u0000heavy")));
+    const held = Array.from({ length: 8 }, () => immediate(h.scheduler.admit("org\u0000heavy")));
     expect(h.scheduler.controlled).toBe(false);
     return { ...h, held };
   }
 
-  /** Settles once the promise does, recording only that it did. */
+  /** Records whether the promise settled. */
   function track<T>(pending: T | Promise<T>) {
-    const state: { settled: boolean; value?: T; error?: unknown } = { settled: false };
+    const state: { settled: boolean; error?: unknown } = { settled: false };
     void Promise.resolve(pending).then(
-      (value) => Object.assign(state, { settled: true, value }),
+      () => Object.assign(state, { settled: true }),
       (error) => Object.assign(state, { settled: true, error }),
     );
     return state;
   }
 
-  it("holds the principal's next callback, admits a member at once and resumes one per release", async () => {
-    const { scheduler, held } = saturatedPrincipal();
-    const next = scheduler.admit("org\u0000heavy");
-    const after = scheduler.admit("org\u0000heavy");
-    expect(next).toBeInstanceOf(Promise);
-    expect(after).toBeInstanceOf(Promise);
-    const first = track(next);
-    const second = track(after);
-    // The extension still has room: a member with no permit in flight starts at once.
+  it("never caps a principal alone on an idle replica below the newcomer headroom", () => {
+    const { scheduler, load } = harness(32, 0.6, () => 8);
+    load(0.1);
+    for (let index = 0; index < 24; index++) immediate(scheduler.admit("org\u0000service"));
+    expect(scheduler.inFlightOf("org\u0000service")).toBe(24);
+    expect(scheduler.admit("org\u0000service")).toBeInstanceOf(Promise);
+    // The headroom is the newcomer's: a member starts at once.
+    expect(immediate(scheduler.admit("org\u0000member")).waitedMs).toBe(0);
+  });
+
+  it("takes no permit for stream reads, so a principal's other callbacks pass its open streams", () => {
+    const { scheduler, load } = harness(32, 0.6, () => 8);
+    load(0.1);
+    for (let index = 0; index < 8; index++)
+      immediate(scheduler.admit("org\u0000heavy", [], undefined, { permit: false }));
+    expect(scheduler.inFlightOf("org\u0000heavy")).toBe(0);
+    // Its kv.get goes at once, even with 16 more reads open.
+    for (let index = 0; index < 16; index++)
+      immediate(scheduler.admit("org\u0000heavy", [], undefined, { permit: false }));
+    expect(immediate(scheduler.admit("org\u0000heavy")).waitedMs).toBe(0);
+    // Reads still count against the extension's hard limit.
+    for (let index = 0; index < 7; index++)
+      immediate(scheduler.admit("org\u0000heavy", [], undefined, { permit: false }));
+    expect(() => scheduler.admit("org\u0000heavy", [], undefined, { permit: false })).toThrow(
+      expect.objectContaining({ code: "overloaded", source: "hard_limit" }),
+    );
+  });
+
+  it("holds the principal at its borrow bound, admits a member at once and resumes one per release", async () => {
+    const { scheduler, held } = atBorrowBound();
+    const first = track(scheduler.admit("org\u0000heavy"));
+    const second = track(scheduler.admit("org\u0000heavy"));
     const member = immediate(scheduler.admit("org\u0000member"));
     expect(member.waitedMs).toBe(0);
     await Promise.resolve();
     expect(first.settled).toBe(false);
+    // The member now holds one of the extension's callbacks: the heavy principal's own release
+    // gives the freed callback back to its queue, one at a time.
     held[0]?.release();
-    // Releasing twice frees one permit only.
     held[0]?.release();
+    await Promise.resolve();
+    expect(first.settled).toBe(false);
+    member.release();
     await Promise.resolve();
     expect(first.settled).toBe(true);
     expect(second.settled).toBe(false);
-    expect(scheduler.inFlightOf("org\u0000heavy")).toBe(H);
     expect(scheduler.waiting).toBe(1);
-    member.release();
-    await Promise.resolve();
-    // A member's release does not give the heavy principal a permit over its limit.
-    expect(second.settled).toBe(false);
     held[1]?.release();
     await Promise.resolve();
     expect(second.settled).toBe(true);
@@ -294,63 +319,36 @@ describe("per-principal callback permits (#1519)", () => {
   });
 
   it("unlinks an aborted wait so a later release resumes no one", async () => {
-    const { scheduler, held } = saturatedPrincipal();
+    const { scheduler, held } = atBorrowBound();
     const controller = new AbortController();
     const waiting = scheduler.admit("org\u0000heavy", [controller.signal]);
     controller.abort();
     await expect(waiting).rejects.toMatchObject({ code: "cancelled" });
     expect(scheduler.waiting).toBe(0);
     held[0]?.release();
-    expect(scheduler.inFlightOf("org\u0000heavy")).toBe(H - 1);
-    // The freed permit is the principal's again.
+    expect(scheduler.inFlightOf("org\u0000heavy")).toBe(7);
     expect(immediate(scheduler.admit("org\u0000heavy")).waitedMs).toBe(0);
   });
 
-  it("refuses a wait at its deadline without taking a permit", async () => {
-    const { scheduler, held, advance, fire } = saturatedPrincipal();
+  it("refuses a permit wait at its deadline as principal_limit without taking a permit", async () => {
+    const { scheduler, held, advance, fire } = atBorrowBound();
     const waiting = scheduler.admit("org\u0000heavy", [], 50);
     advance(50);
     fire();
-    await expect(waiting).rejects.toMatchObject({ code: "overloaded", source: "queue_timeout" });
-    expect(scheduler.inFlightOf("org\u0000heavy")).toBe(H);
+    await expect(waiting).rejects.toMatchObject({
+      code: "overloaded",
+      source: "principal_limit",
+    });
+    expect(scheduler.inFlightOf("org\u0000heavy")).toBe(8);
     for (const admission of held) admission.release();
     expect(scheduler.inFlightOf("org\u0000heavy")).toBe(0);
   });
 
-  it("frees every permit once on teardown, and a waiter on the lane's end signal leaves", async () => {
-    const { scheduler, held } = saturatedPrincipal();
-    const end = new AbortController();
-    const request = new AbortController();
-    const waiting = scheduler.admit("org\u0000heavy", [request.signal, end.signal]);
-    // The lane ends: its waits are cancelled, and each held callback releases in its finally.
-    end.abort();
-    await expect(waiting).rejects.toMatchObject({ code: "cancelled" });
-    for (const admission of held) {
-      admission.release();
-      admission.release();
-    }
-    expect(scheduler.inFlightOf("org\u0000heavy")).toBe(0);
-    expect(scheduler.waiting).toBe(0);
-    // A new lane's callbacks get the full allowance back.
-    for (let index = 0; index < H; index++) immediate(scheduler.admit("org\u0000heavy"));
-    expect(scheduler.admit("org\u0000heavy")).toBeInstanceOf(Promise);
-    // The extension's hard limit still refuses at once.
-    const hard = harness(H + 1, 0.6, () => H);
-    for (let index = 0; index < H; index++) immediate(hard.scheduler.admit("org\u0000heavy"));
-    immediate(hard.scheduler.admit("org\u0000member"));
-    expect(() => hard.scheduler.admit("org\u0000other")).toThrow(
-      expect.objectContaining({ code: "overloaded", source: "hard_limit" }),
-    );
-  });
-
-  it("keeps principals of different orgs apart and reads the limit at each admission", () => {
-    let limit = 1;
-    const { scheduler, load } = harness(32, 0.6, () => limit);
+  it("keeps principals of different orgs apart", () => {
+    const { scheduler, load } = harness(4, 0.6, () => 1);
     load(0.1);
-    immediate(scheduler.admit("a\u0000account:1"));
-    immediate(scheduler.admit("b\u0000account:1"));
+    for (let index = 0; index < 3; index++) immediate(scheduler.admit("a\u0000account:1"));
     expect(scheduler.admit("a\u0000account:1")).toBeInstanceOf(Promise);
-    limit = 3;
     expect(immediate(scheduler.admit("b\u0000account:1")).waitedMs).toBe(0);
   });
 });

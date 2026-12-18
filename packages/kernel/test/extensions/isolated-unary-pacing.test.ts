@@ -78,7 +78,8 @@ describe("dominant unary pacing (#1519)", () => {
     h.advance(LOOP_WINDOW_MS - 1);
     // Starts spread evenly: at most the budget per window, however often the queue asks.
     const starts = fillWindow(h, "heavy");
-    expect(starts).toBeLessThanOrEqual(h.pacing.budget("heavy"));
+    // Virtual time lets one late slot catch up at the window's edge: at most one over the budget.
+    expect(starts).toBeLessThanOrEqual(h.pacing.budget("heavy") + 1);
     expect(starts).toBeGreaterThan(0);
   });
 
@@ -92,6 +93,38 @@ describe("dominant unary pacing (#1519)", () => {
     for (let window = 0; window < 4; window++) {
       expect(fillWindow(h, "heavy")).toBeGreaterThanOrEqual(CAP_FLOOR);
     }
+  });
+
+  it("keeps its budget when its starts fire late, so pacing never ratchets down (review H2)", () => {
+    const h = harness();
+    h.load(0.9);
+    // A saturated window of 40 starts, then the principal becomes dominant.
+    for (let index = 0; index < 40; index++) h.pacing.started("heavy", h.at());
+    h.advance(LOOP_WINDOW_MS);
+    h.cap.limit("member", 8, 1, 8);
+    h.cap.limit("heavy", 8, 6, 8);
+    const initial = h.pacing.budget("heavy");
+    h.pacing.started("heavy", h.at());
+    const budgets: number[] = [];
+    let windowStart = h.at();
+    // Demand persists: the queue asks at once, but every timer fires half an interval late.
+    for (let step = 0; step < 50_000 && budgets.length < 10; step++) {
+      // A member keeps using the extension, so the heavy principal stays dominant.
+      h.cap.limit("member", 8, 1, 8);
+      expect(h.cap.dominant("heavy") || step === 0).toBe(true);
+      h.cap.limit("heavy", 8, 6, 8);
+      const due = h.pacing.eligibleAt("heavy", h.at());
+      const late = due + (0.5 * LOOP_WINDOW_MS) / h.pacing.budget("heavy");
+      if (due > h.at()) h.advance(late - h.at());
+      h.cap.limit("heavy", 8, 6, 8);
+      if (h.pacing.eligibleAt("heavy", h.at()) <= h.at()) h.pacing.started("heavy", h.at());
+      if (h.at() - windowStart >= LOOP_WINDOW_MS) {
+        windowStart = h.at();
+        budgets.push(h.pacing.budget("heavy"));
+      }
+    }
+    expect(budgets).toHaveLength(10);
+    expect(Math.min(...budgets)).toBeGreaterThanOrEqual(initial);
   });
 
   it("stops pacing once the principal is no longer dominant", () => {
@@ -146,8 +179,10 @@ describe("isolated extension quota (#1519)", () => {
     const { shared, load } = quota({ callbacksPerPrincipal: 2 });
     load(0.1);
     const end = new AbortController();
-    immediate(shared.servingCallback("org\u0000heavy", [end.signal]));
-    immediate(shared.servingCallback("org\u0000heavy", [end.signal]));
+    // Two permits, then borrowing up to the extension's 32 minus the 2 kept for a newcomer.
+    for (let index = 0; index < 30; index++)
+      immediate(shared.servingCallback("org\u0000heavy", [end.signal]));
+    expect(shared.callbackPermits("org\u0000heavy")).toBe(30);
     const waiting = shared.servingCallback("org\u0000heavy", [end.signal]);
     expect(waiting).toBeInstanceOf(Promise);
     void Promise.resolve(waiting).catch(() => {});

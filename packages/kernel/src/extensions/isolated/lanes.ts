@@ -7,6 +7,7 @@ import { canonicalJson } from "../../tools/canonical-json.js";
 import { untilAborted } from "../../until-aborted.js";
 import { modelFixtureFor } from "../isolation-test-seam.js";
 import {
+  type AdmitOptions,
   type CallbackAdmission,
   CallbackRefusal,
   CallbackScheduler,
@@ -474,6 +475,17 @@ const SERVING_WAIT_METHODS: ReadonlySet<string> = new Set([
   "broker.net.receive",
   REQUEST_BUS_WAIT_METHOD,
 ]);
+/**
+ * Stream reads: each waits for remote bytes (a response body, an object, a model stream) and
+ * holds no loop work meanwhile. They count against the extension's callback limit and rate but
+ * take none of the principal's callback permits, so a principal's other callbacks never queue
+ * behind its open streams (#1519).
+ */
+const STREAM_READ_METHODS: ReadonlySet<string> = new Set([
+  "broker.net.read",
+  "broker.storage.read",
+  "broker.models.read",
+]);
 /** The broker methods that take bytes beside their arguments (an `RpcByteChunk`). */
 const BINARY_BROKER_METHODS: ReadonlySet<string> = new Set([
   "broker.storage.write",
@@ -920,8 +932,14 @@ export class IsolatedExtensionQuota {
     principal: string,
     signals?: readonly (AbortSignal | undefined)[],
     deadlineAt?: number,
+    options?: AdmitOptions,
   ): CallbackAdmission | Promise<CallbackAdmission> {
-    return this.callbacks.admit(principal, signals, deadlineAt);
+    return this.callbacks.admit(principal, signals, deadlineAt, options);
+  }
+
+  /** Callback permits `principal` holds on this replica (for tests and metrics). */
+  callbackPermits(principal: string): number {
+    return this.callbacks.inFlightOf(principal);
   }
 
   backoffRemaining(revision: string): number {
@@ -2419,7 +2437,7 @@ export class IsolatedLanes {
 
   private blocked(
     request: Omit<FairRequest, "admit">,
-  ): "principal" | "org" | "capacity" | undefined {
+  ): "principal" | "paced" | "org" | "capacity" | undefined {
     const { quota } = this.options;
     const limits = this.limits;
     const unary =
@@ -2436,7 +2454,7 @@ export class IsolatedLanes {
     if (blocked || request.work !== "unary") return blocked;
     // The dominant principal's starts are spread over the window (#1519): it waits its turn in
     // the fair queue, and the lanes' wake retries it when its pacing interval ends.
-    return quota.unaryPaced(request) ? "principal" : undefined;
+    return quota.unaryPaced(request) ? "paced" : undefined;
   }
 
   private tryAdmission(group: ServingGroup, admission: Admission): boolean {
@@ -2452,13 +2470,16 @@ export class IsolatedLanes {
     }
     const blocked = this.blocked(admission.request);
     if (blocked) {
-      if (blocked === "principal" && !admission.principalDeferred) {
+      if ((blocked === "principal" || blocked === "paced") && !admission.principalDeferred) {
         admission.principalDeferred = true;
         const adaptive =
           admission.request.work === "unary" &&
           this.options.quota.unaryLimit(admission.request, this.limits.maxUnaryPerPrincipal) <
             this.limits.maxUnaryPerPrincipal;
-        this.options.observer?.principalDeferred(admission.labels, adaptive);
+        this.options.observer?.principalDeferred(
+          admission.labels,
+          blocked === "paced" ? "paced" : adaptive ? "adaptive" : "fixed",
+        );
       }
       return false;
     }
@@ -3252,6 +3273,7 @@ export class IsolatedLanes {
                 `${org ?? ""}\u0000${principal}`,
                 [requestSignal, end, scope.signal],
                 scope.deadline,
+                { permit: !STREAM_READ_METHODS.has(method) },
               );
               const admitted = pending instanceof Promise ? await pending : pending;
               releaseService = admitted.release;

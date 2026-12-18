@@ -12,21 +12,27 @@ import { CAP_FLOOR, CAP_INCREASE } from "./principal-cap.js";
  *
  * So while a principal is dominant (only while the replica's loop is above the adaptive cap's
  * target, {@link AdaptivePrincipalCap.dominant}), its starts are spread evenly over each window:
- * at most `budget` per window, one every `LOOP_WINDOW_MS / budget` ms, where the budget is its
- * previous window's starts plus {@link CAP_INCREASE}, never under {@link CAP_FLOOR}. Pacing
- * smooths the principal's starts at about its current rate, it does not shed them: the in-flight
- * cap still sets how much it may hold. Every other principal starts at once.
+ * one every `LOOP_WINDOW_MS / budget` ms on virtual time (GCRA): each start moves the
+ * principal's next slot one interval on from the later of its previous slot and one interval
+ * ago, so a start that fires late (timer rounding, a busy loop) costs no slot later on. The
+ * budget is the previous window's starts plus {@link CAP_INCREASE}, never under
+ * {@link CAP_FLOOR}; but in a window where pacing held the principal back, the starts measure
+ * pacing itself, so the budget does not fall (only a fall in demand or the in-flight cap lowers
+ * it). Pacing smooths the principal's starts at about its current rate, it does not shed them:
+ * the in-flight cap still sets how much it may hold. Every other principal starts at once.
  *
  * All state is in process memory, per extension and replica, and bounded by the principals that
- * started in the last two windows.
+ * started or were held back in the last two windows.
  */
 export class UnaryPacing {
   /** Starts per principal in the current window. */
   private current = new Map<string, number>();
-  /** Starts per principal in the previous window. */
-  private previous = new Map<string, number>();
-  /** The last start of each paced principal. */
-  private readonly last = new Map<string, number>();
+  /** Principals pacing held back in the current window. */
+  private deferred = new Set<string>();
+  /** The start budget per window of each principal, from the previous window. */
+  private budgets = new Map<string, number>();
+  /** Each paced principal's next start slot (virtual time). */
+  private readonly next = new Map<string, number>();
   /** When each principal held back by pacing may next start, until it does. */
   private readonly due = new Map<string, number>();
 
@@ -35,24 +41,39 @@ export class UnaryPacing {
     private readonly dominant: (principal: string) => boolean,
   ) {
     saturation.onWindow((_utilization, _target, now) => {
-      this.previous = this.current;
+      const budgets = new Map<string, number>();
+      for (const principal of new Set([...this.current.keys(), ...this.deferred])) {
+        const grown = Math.max(
+          CAP_FLOOR,
+          Math.ceil((this.current.get(principal) ?? 0) * (1 + CAP_INCREASE)),
+        );
+        budgets.set(
+          principal,
+          this.deferred.has(principal) ? Math.max(grown, this.budget(principal)) : grown,
+        );
+      }
+      this.budgets = budgets;
       this.current = new Map();
-      for (const [principal, at] of this.last) {
-        if (now - at >= 2 * LOOP_WINDOW_MS) this.last.delete(principal);
+      this.deferred = new Set();
+      for (const [principal, at] of this.next) {
+        if (now - at >= 2 * LOOP_WINDOW_MS) this.next.delete(principal);
       }
     });
   }
 
   /** The start budget per window of a paced principal. */
   budget(principal: string): number {
-    const previous = this.previous.get(principal) ?? 0;
-    return Math.max(CAP_FLOOR, Math.ceil(previous * (1 + CAP_INCREASE)));
+    return this.budgets.get(principal) ?? CAP_FLOOR;
+  }
+
+  private interval(principal: string): number {
+    return LOOP_WINDOW_MS / this.budget(principal);
   }
 
   /**
-   * When `principal` may start its next unary call: `now` unless it is dominant and its last
-   * start was less than one pacing interval ago. A principal held back is remembered until it
-   * starts, for {@link UnaryPacing.nextDue}.
+   * When `principal` may start its next unary call: `now` unless it is dominant and its next
+   * pacing slot is still ahead. A principal held back is remembered until it starts, for
+   * {@link UnaryPacing.nextDue}.
    */
   eligibleAt(principal: string, now = this.saturation.now()): number {
     this.saturation.advance(now);
@@ -60,10 +81,9 @@ export class UnaryPacing {
       this.due.delete(principal);
       return now;
     }
-    const last = this.last.get(principal);
-    if (last === undefined) return now;
-    const at = last + LOOP_WINDOW_MS / this.budget(principal);
-    if (at <= now) return now;
+    const at = this.next.get(principal);
+    if (at === undefined || at <= now) return now;
+    this.deferred.add(principal);
     this.due.set(principal, at);
     return at;
   }
@@ -73,8 +93,13 @@ export class UnaryPacing {
     this.saturation.advance(now);
     this.current.set(principal, (this.current.get(principal) ?? 0) + 1);
     this.due.delete(principal);
-    if (this.dominant(principal)) this.last.set(principal, now);
-    else this.last.delete(principal);
+    if (!this.dominant(principal)) {
+      this.next.delete(principal);
+      return;
+    }
+    const interval = this.interval(principal);
+    // Virtual time: a late start takes the slot it was due, not one counted from its lateness.
+    this.next.set(principal, Math.max(this.next.get(principal) ?? now, now - interval) + interval);
   }
 
   /**

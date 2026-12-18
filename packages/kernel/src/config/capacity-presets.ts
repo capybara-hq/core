@@ -152,7 +152,7 @@ export const CAPACITY_FIELDS = {
     max: 1_024,
     hot: true,
     description:
-      "Brokered callbacks one principal may have in flight per isolated extension and replica, at any event-loop utilization; more wait their turn, and a released callback goes to the next waiting principal in turn (capped by the extension's 32 callbacks per replica)",
+      "Brokered callback permits of one principal per isolated extension and replica, at any event-loop utilization: over them a principal may borrow while no other principal waits and this many of the extension's 32 callbacks per replica stay free, otherwise its callbacks wait and a released one goes to the next waiting principal in turn; stream reads take no permit",
     presets: { dev: 8, standard: 8, large: 8 },
   },
   adaptiveCapLoopTargetPercent: {

@@ -3,7 +3,14 @@ import { IsolatedRpcError } from "./rpc.js";
 
 /** Local attribution only. The RPC error code remains overloaded. */
 export class CallbackRefusal extends IsolatedRpcError {
-  constructor(readonly source: "hard_limit" | "principal_queue" | "total_queue" | "queue_timeout") {
+  constructor(
+    readonly source:
+      | "hard_limit"
+      | "principal_queue"
+      | "total_queue"
+      | "queue_timeout"
+      | "principal_limit",
+  ) {
     super("overloaded");
   }
 }
@@ -16,11 +23,13 @@ export class CallbackRefusal extends IsolatedRpcError {
  * callbacks in flight stay far below the hard limit. So fairness acts on the dispatch rate, and
  * only while the loop is saturated:
  *
- * - Each principal (org and principal key) holds at most `principalLimit` callbacks in flight,
- *   whatever the utilization (#1519): one principal's fan-out cannot fill the extension's hard
- *   limit, and its callbacks over the limit wait in its queue. A release hands the freed permit
- *   to the next waiting principal in turn, so a principal with room never waits behind one
- *   that has none.
+ * - Each principal (org and principal key) holds `principalLimit` permits, whatever the
+ *   utilization (#1519). Over them it may borrow while nobody else waits and the extension keeps
+ *   `principalLimit` free callbacks for a newcomer; otherwise its callbacks wait in its queue,
+ *   and a release hands the freed permit to the next waiting principal in turn, so a principal
+ *   with room never waits behind one that has none. Waits for remote bytes (stream reads) take
+ *   no permit: they hold no loop work, and the principal's other callbacks must not queue
+ *   behind them ({@link AdmitOptions.permit}).
  * - Below the event-loop utilization target, a callback within its principal's limit is
  *   dispatched at once.
  * - Above it, the dispatch rate per window follows AIMD on the measured utilization, and the
@@ -64,6 +73,14 @@ export interface CallbackSchedulerOptions {
   saturation?: LoopSaturation;
 }
 
+export interface AdmitOptions {
+  /**
+   * Whether the callback takes one of its principal's permits (default true). A wait for remote
+   * bytes passes false: it still counts against the hard limit and the rate.
+   */
+  permit?: boolean;
+}
+
 export interface CallbackAdmission {
   release: () => void;
   /** Milliseconds the callback waited in the scheduler's queue (0 when dispatched at once). */
@@ -72,6 +89,7 @@ export interface CallbackAdmission {
 
 interface Waiter {
   principal: string;
+  permit: boolean;
   queuedAt: number;
   expiresAt: number;
   resolve: (admission: CallbackAdmission) => void;
@@ -135,7 +153,9 @@ export class CallbackScheduler {
     principal: string,
     signals: readonly (AbortSignal | undefined)[] = [],
     deadlineAt?: number,
+    options: AdmitOptions = {},
   ): CallbackAdmission | Promise<CallbackAdmission> {
+    const permit = options.permit ?? true;
     // The signals are only listened to while the callback waits: no allocation on the fast path.
     if (signals.some((signal) => signal?.aborted)) throw new IsolatedRpcError("cancelled");
     const now = this.now();
@@ -143,7 +163,8 @@ export class CallbackScheduler {
     if (this.inFlight >= this.options.hardLimit) throw new CallbackRefusal("hard_limit");
     this.count(this.demand, principal);
     // Another principal's queue never holds up one that is within its own share.
-    if (!this.queues.has(principal) && this.allowed(principal)) return this.dispatch(principal, 0);
+    if (!this.queues.has(principal) && this.allowed(principal, permit))
+      return this.dispatch(principal, 0, permit);
     const own = this.queues.get(principal);
     if ((own?.length ?? 0) >= CALLBACK_QUEUE_PER_PRINCIPAL || this.queued >= CALLBACK_QUEUE_TOTAL)
       throw new CallbackRefusal(
@@ -155,6 +176,7 @@ export class CallbackScheduler {
       };
       const waiter: Waiter = {
         principal,
+        permit,
         queuedAt: now,
         expiresAt: Math.min(deadlineAt ?? Number.POSITIVE_INFINITY, now + CALLBACK_MAX_WAIT_MS),
         resolve,
@@ -180,9 +202,19 @@ export class CallbackScheduler {
     return Math.max(1, Math.min(this.options.hardLimit, Math.floor(limit)));
   }
 
-  private allowed(principal: string): boolean {
+  /** Whether `principal` is held back by its permits (not by the rate or the hard limit). */
+  private overPermits(principal: string): boolean {
+    const limit = this.principalLimit();
+    if ((this.held.get(principal) ?? 0) < limit) return false;
+    // Work conserving: a principal alone may go on while a newcomer still finds `limit` free
+    // callbacks, so a lone principal is never capped at an idle replica.
+    const othersWaiting = this.queues.size > (this.queues.has(principal) ? 1 : 0);
+    return othersWaiting || this.inFlight >= this.options.hardLimit - limit;
+  }
+
+  private allowed(principal: string, permit = true): boolean {
     if (this.inFlight >= this.options.hardLimit) return false;
-    if ((this.held.get(principal) ?? 0) >= this.principalLimit()) return false;
+    if (permit && this.overPermits(principal)) return false;
     if (this.rate === undefined) return true;
     // A principal within its fair share is never held back: the window's rate only limits the
     // principals asking more than their share.
@@ -192,11 +224,11 @@ export class CallbackScheduler {
     return this.dispatchedTotal < this.rate;
   }
 
-  private dispatch(principal: string, waitedMs: number): CallbackAdmission {
+  private dispatch(principal: string, waitedMs: number, permit: boolean): CallbackAdmission {
     this.inFlight++;
     this.dispatchedTotal++;
     this.count(this.dispatched, principal);
-    this.count(this.held, principal);
+    if (permit) this.count(this.held, principal);
     let held = true;
     return {
       waitedMs,
@@ -204,9 +236,11 @@ export class CallbackScheduler {
         if (!held) return;
         held = false;
         this.inFlight--;
-        const remaining = (this.held.get(principal) ?? 1) - 1;
-        if (remaining > 0) this.held.set(principal, remaining);
-        else this.held.delete(principal);
+        if (permit) {
+          const remaining = (this.held.get(principal) ?? 1) - 1;
+          if (remaining > 0) this.held.set(principal, remaining);
+          else this.held.delete(principal);
+        }
         if (this.queued > 0) this.drain(this.now());
       },
     };
@@ -249,11 +283,16 @@ export class CallbackScheduler {
         if (!waiter) continue;
         if (now >= waiter.expiresAt) {
           this.remove(waiter);
-          waiter.reject(new CallbackRefusal("queue_timeout"));
+          // Attributed to the permits when they, not the rate, still hold the principal back.
+          waiter.reject(
+            new CallbackRefusal(
+              waiter.permit && this.overPermits(principal) ? "principal_limit" : "queue_timeout",
+            ),
+          );
           progress = true;
           continue;
         }
-        if (!this.allowed(principal)) continue;
+        if (!this.allowed(principal, waiter.permit)) continue;
         this.remove(waiter);
         // The served principal moves to the back, so the next turn starts with the one after it.
         const rest = this.queues.get(principal);
@@ -261,7 +300,7 @@ export class CallbackScheduler {
           this.queues.delete(principal);
           this.queues.set(principal, rest);
         }
-        waiter.resolve(this.dispatch(principal, now - waiter.queuedAt));
+        waiter.resolve(this.dispatch(principal, now - waiter.queuedAt, waiter.permit));
         progress = true;
       }
     }

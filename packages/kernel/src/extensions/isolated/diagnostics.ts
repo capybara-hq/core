@@ -143,6 +143,7 @@ export interface CallbackPressure {
     | "principal_queue"
     | "total_queue"
     | "queue_timeout"
+    | "principal_limit"
     | "control"
     | "other_refusal"
     | "admitted";

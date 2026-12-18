@@ -48,8 +48,6 @@ function quota(streams = 2) {
     standardStreamsPerLane: streams,
     maxLanesPerGroup: 1,
     idleReapMs: 1000,
-    // These tests fill the extension's callbacks from one principal.
-    callbacksPerPrincipal: 32,
   }));
 }
 async function start(
@@ -183,7 +181,9 @@ it("reaches stop and cancellation callbacks with every ordinary RPC and service 
   await vi.advanceTimersByTimeAsync(0);
   expect(events).toEqual(["ordinary", "ordinary"]);
   const held = await Promise.all(
-    Array.from({ length: 30 }, () => shared.servingCallback("ordinary")),
+    // 30 principals fill the extension's 32 serving callbacks (#1519: one principal alone keeps
+    // a newcomer's headroom free)
+    Array.from({ length: 30 }, (_, index) => shared.servingCallback(`ordinary-${index}`)),
   );
   expect(() => shared.servingCallback("extra")).toThrow();
   const settling = observe(control(lanes, "settlement", { config: { sentinel: "private" } }));

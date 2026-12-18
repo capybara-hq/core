@@ -1070,6 +1070,56 @@ it("wakes a pending deployment prewarm when crash backoff expires without anothe
   await expect(warming).resolves.toBe(true);
 });
 
+it("frees a principal's callback permits and waits once when its lane exits (#1519)", async () => {
+  const quota = new IsolatedExtensionQuota(() => ({
+    ...STANDARD_CAPACITY,
+    callbacksPerPrincipal: 16,
+  }));
+  const principal = "a\u0000service";
+  // Each callback runs until its lane ends.
+  const broker: BrokerCall = (_method, _args, _invocation, signal) =>
+    new Promise((_, reject) => {
+      signal?.addEventListener("abort", () => reject(new IsolatedRpcError("cancelled")), {
+        once: true,
+      });
+    });
+  const lanes = supervisor(quota, "revision-a", vi.fn(), broker);
+  await lanes.register();
+  handleInvocation = async (_method, payload) => {
+    const { invocation } = payload as Request;
+    const lane = created.at(-1);
+    if (!lane) throw new Error("Expected a serving lane");
+    // 16 permits held (alone, it borrows up to 32 - 16), then one waits.
+    await Promise.allSettled(
+      Array.from({ length: 17 }, () => lane.peer.call("broker.scope", { invocation, args: [] })),
+    );
+    return null;
+  };
+  const call = lanes.invoke("run", [], org("a")).catch((error: unknown) => error);
+  await vi.waitFor(() => {
+    expect(quota.callbackPermits(principal)).toBe(16);
+    expect(quota.waitingCallbacks).toBe(1);
+  });
+  // The child dies: the lane's real teardown ends every callback and wait of the lane.
+  created.at(-1)?.peer.close(new IsolatedRpcError("failed"));
+  await call;
+  await vi.waitFor(() => {
+    expect(quota.callbackPermits(principal)).toBe(0);
+    expect(quota.waitingCallbacks).toBe(0);
+  });
+  // A new lane (another revision: the crashed one backs off) gets the full allowance back.
+  const next = supervisor(quota, "revision-b", vi.fn(), broker);
+  await next.register();
+  const again = next.invoke("run", [], org("a")).catch((error: unknown) => error);
+  await vi.waitFor(() => {
+    expect(quota.callbackPermits(principal)).toBe(16);
+    expect(quota.waitingCallbacks).toBe(1);
+  });
+  await next.close();
+  await again;
+  expect(quota.callbackPermits(principal)).toBe(0);
+});
+
 it("backs off a crashed revision without blocking a different revision", async () => {
   vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
   const quota = new IsolatedExtensionQuota();
@@ -2827,8 +2877,6 @@ describe("lane groups and classes", () => {
       ...STANDARD_CAPACITY,
       // Give the RPC peer room to deliver more than 32 so the broker limit owns the refusal.
       callsPerLane: 32,
-      // One principal makes every callback: its own limit must not refuse first.
-      callbacksPerPrincipal: 32,
     }));
     const lanes = supervisor(quota, "revision-a", vi.fn(), async () => {
       if (++admitted > 32) return "unexpected callback";
@@ -2841,7 +2889,8 @@ describe("lane groups and classes", () => {
       const { invocation } = payload as Request;
       const lane = created.at(-1);
       if (!lane) throw new Error("Expected a serving lane");
-      const request = () => lane.peer.call("broker.scope", { invocation, args: [] });
+      // Stream reads take no principal permit (#1519), so one call can reach the hard limit.
+      const request = () => lane.peer.call("broker.net.read", { invocation, args: [] });
       const pending = Array.from({ length: 32 }, request);
       try {
         await entered.promise;
@@ -3846,8 +3895,6 @@ describe("request bus subscriptions on a lane (#1519 P3.2)", () => {
     const quota = new IsolatedExtensionQuota(() => ({
       ...STANDARD_CAPACITY,
       callsPerLane: 32,
-      // One principal holds all 32 callbacks.
-      callbacksPerPrincipal: 32,
     }));
     const lanes = supervisor(quota, "revision-a", vi.fn(), async (method, ...rest) => {
       if (method.startsWith("broker.bus.")) return busCalls(method, ...rest);
@@ -3863,13 +3910,14 @@ describe("request bus subscriptions on a lane (#1519 P3.2)", () => {
       const call = (method: string, args: unknown[] = []) =>
         lane.peer.call(method, { invocation, args });
       const id = await call("broker.bus.subscribe", ["board"]);
-      const pending = Array.from({ length: 32 }, () => call("broker.scope"));
+      // Stream reads take no principal permit (#1519), so one call can hold all 32.
+      const pending = Array.from({ length: 32 }, () => call("broker.net.read"));
       let next: Promise<unknown>;
       try {
         await entered.promise;
         // the serving callback allowance is spent; the wait is counted apart and admitted
         next = call("broker.bus.next");
-        await expect(call("broker.scope")).rejects.toMatchObject({ code: "overloaded" });
+        await expect(call("broker.net.read")).rejects.toMatchObject({ code: "overloaded" });
       } finally {
         release.resolve();
         await Promise.allSettled(pending);
