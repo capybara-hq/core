@@ -113,9 +113,10 @@ function noteRefusal(host: FixtureHost, method: string, error: unknown): void {
 }
 
 /**
- * The child's limit from its ready lane: a stream's transfer limit, a listing's own configured
- * limit (`models.listTimeoutMs`; the cold start budget covers only the lane start, #1519), else
- * the unary ceiling.
+ * The child's limit from its ready lane: a listing's own configured limit (`models.listTimeoutMs`;
+ * the cold start budget covers only the lane start, #1519; a listing without one is refused, never
+ * given a wider ceiling), else a streamed transfer's limit, else the unary ceiling. A listing's
+ * result is itself a streamed transfer (`MODEL_TRANSFERS`), so its own limit is checked first.
  */
 export function methodLimitMs(
   method: Method,
@@ -123,9 +124,12 @@ export function methodLimitMs(
   max: number,
   stream: boolean,
 ): number {
-  if (stream) return max;
-  if (method === "listModels" && resolution.limitMs !== undefined) return resolution.limitMs;
-  return 60000;
+  if (method === "listModels") {
+    const limit = resolution.limitMs;
+    if (limit === undefined || !Number.isFinite(limit) || limit <= 0) refused("call_shape");
+    return limit;
+  }
+  return stream ? max : 60000;
 }
 
 /** The selection is local to one registry call. No RPC input can choose the role or deployment scope. */

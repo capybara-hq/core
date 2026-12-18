@@ -333,4 +333,9 @@ export interface IsolatedChildPauseDiagnostic {
   gcCount: number;
 }
 
+/**
+ * Never subscribe in production: a subscriber turns on child-side sampling and reply wrapping for
+ * every isolated invocation that carries a diagnostic call id, which is every tool dispatch, not
+ * only load harness calls. Only the isolation load harness subscribes (#2186 review L1).
+ */
 export const isolationChildPauseDiagnostics = channel(ISOLATED_CHILD_PAUSE_DIAGNOSTICS);
