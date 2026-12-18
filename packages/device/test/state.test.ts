@@ -1,8 +1,11 @@
 import {
   chmodSync,
   copyFileSync,
+  fsyncSync,
   mkdtempSync,
+  openSync,
   readdirSync,
+  readFileSync,
   renameSync,
   rmSync,
   statSync,
@@ -13,6 +16,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DEVICE_DEFAULT_STATE_PATH } from "@capybara-hq/plugin-sdk";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { operationsPath, readOperations, updateOperations } from "../src/operations.js";
 import {
   type Credential,
   type CredentialPin,
@@ -27,8 +31,10 @@ import {
   removeOldFormatFiles,
   samePin,
   selectCredential,
+  setFsForTest,
   stateDir,
   writeCredential,
+  writePrivate,
 } from "../src/state.js";
 
 const cred: Credential = {
@@ -162,5 +168,78 @@ describe("credential pin", () => {
     expect(selectCredential(dir)).toEqual({ refused: "unreadable" });
     writeCredential(dir, cred);
     expect(selectCredential(dir)).toEqual({ cred, file: credentialPath(dir) });
+  });
+});
+
+describe("checked durable writes", () => {
+  afterEach(() => setFsForTest(undefined));
+
+  /** Records the path behind each descriptor the seam opens, and fsyncs by path. */
+  const tracking = (failDir?: string) => {
+    const paths = new Map<number, string>();
+    const synced: string[] = [];
+    setFsForTest({
+      openSync: ((path: string, ...rest: unknown[]) => {
+        const fd = (openSync as (...a: unknown[]) => number)(path, ...rest);
+        paths.set(fd, String(path));
+        return fd;
+      }) as typeof openSync,
+      fsyncSync: (fd: number) => {
+        const path = paths.get(fd) ?? "";
+        if (path === failDir) throw Object.assign(new Error("EIO"), { code: "EIO" });
+        synced.push(path);
+        fsyncSync(fd);
+      },
+    });
+    return synced;
+  };
+
+  it("writePrivate throws when the directory sync fails", () => {
+    tracking(dir);
+    expect(() => writePrivate(join(dir, "owed.json"), "{}")).toThrow(/EIO/);
+  });
+
+  it("a new parent directory is synced", () => {
+    const synced = tracking();
+    writePrivate(join(dir, "a", "b", "owed.json"), "{}");
+    expect(synced).toEqual(expect.arrayContaining([dir, join(dir, "a"), join(dir, "a", "b")]));
+  });
+
+  it("concurrent updates keep both fields", () => {
+    const pin: CredentialPin = {
+      deviceId: "d1",
+      deployment: "https://x.test",
+      orgId: "o",
+      dev: 1,
+      ino: 2,
+      sha256: "0".repeat(64),
+    };
+    const file = operationsPath(dir, "d1");
+    let fired = false;
+    setFsForTest({
+      readFileSync: ((path: unknown, ...rest: unknown[]) => {
+        const text = (readFileSync as (...a: unknown[]) => unknown)(path, ...rest);
+        if (String(path) === file && !fired) {
+          fired = true;
+          // another process's update lands between this reader's read and its write
+          updateOperations(dir, "d1", (r) => ({
+            ...(r ?? { revision: 0 }),
+            logout: { id: "l1", pin, phase: "pending" },
+          }));
+        }
+        return text;
+      }) as typeof readFileSync,
+    });
+    updateOperations(dir, "d1", (r) => ({ ...(r ?? { revision: 0 }) }));
+    fired = false;
+    const after = updateOperations(dir, "d1", (r) => ({
+      ...(r ?? { revision: 0 }),
+      run: { id: "r1", pid: 1, bootId: "b", startedAt: "t", state: "running" },
+    }));
+    expect(after.logout?.phase).toBe("pending");
+    expect(after.run?.state).toBe("running");
+    const read = readOperations(dir, "d1");
+    expect(read).toMatchObject({ logout: { phase: "pending" }, run: { state: "running" } });
+    expect(statSync(file).mode & 0o777).toBe(0o600);
   });
 });
