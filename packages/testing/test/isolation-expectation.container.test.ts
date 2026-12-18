@@ -60,10 +60,7 @@ describe.skipIf(skip !== null)("the expectation inventory against a traced call"
       if (!traced.ok) throw new Error(traced.error.message);
       const trace = traced.answer.kernelTrace;
       if (!trace) throw new Error("The call carried no kernel trace");
-      // the diagnostics-only `metrics.*` callbacks are the harness's, not the call's
-      const families = trace.callbacks
-        .map((c) => c.method.replace(/^broker\./, ""))
-        .filter((family) => !family.startsWith("metrics."));
+      const families = trace.callbacks.map((c) => c.method.replace(/^broker\./, ""));
       // as recorded on load2 (2026-12-19): the body and its end are two reads
       expect(families).toEqual(["kv.get", "net.fetch", "net.read", "net.read", "kv.set"]);
       const connects = trace.pgConnects?.length ?? 0;
@@ -76,16 +73,14 @@ describe.skipIf(skip !== null)("the expectation inventory against a traced call"
       expect(borrows).toBe(row.path["multiplexer-borrow"]);
       expect(families.filter((f) => f.startsWith("kv.")).length).toBe(row.path["kv-handler"]);
       expect(families.filter((f) => f.startsWith("net.")).length).toBe(row.path["net-handler"]);
-      // the kernel codes the invocation it sends, and every frame it receives: the callbacks'
-      // requests and the answer
+      // the kernel codes every frame it receives (the callbacks' requests and the answer)
       const received =
         frames(after, "request") -
         frames(before, "request") +
         frames(after, "reply") -
         frames(before, "reply");
-      // less the diagnostics-only callbacks' request frames
-      const diagnosticOnly = trace.callbacks.length - families.length;
-      expect(1 + received - diagnosticOnly).toBe(row.path["frame-coding"]);
+      // and every frame it sends: the invocation and its reply to each callback
+      expect(1 + families.length + received).toBe(row.path["frame-coding"]);
       expect(trace.preflight?.outcome).toBe("admitted");
       // a warm preflight reads nothing from PostgreSQL: its grant and config are cached
       expect(trace.kernelQueries ?? []).toHaveLength(row.pgIndexedRow);
@@ -110,8 +105,7 @@ describe.skipIf(skip !== null)("the expectation inventory against a traced call"
       expect(trace.preflight?.grantMs).toBeGreaterThan(0);
       const crossings =
         1 +
-        trace.callbacks.filter((c) => !c.method.replace(/^broker\./, "").startsWith("metrics."))
-          .length +
+        trace.callbacks.length +
         2 * (trace.pgConnects?.length ?? 0) +
         (trace.pgBorrows?.length ?? 0);
       expect(crossings).toBe(INVENTORY.cold.ipc);

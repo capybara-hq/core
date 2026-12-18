@@ -321,6 +321,7 @@ export { IsolatedRpcPeer } from "./extensions/isolated/rpc.js";
 export {
   decodeFrame,
   encodeFrame,
+  RpcByteChunk,
   type RpcFrame,
   readFrameHeader,
 } from "./extensions/isolated/rpc-frame.js";

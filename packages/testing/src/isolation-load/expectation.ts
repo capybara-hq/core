@@ -73,9 +73,9 @@ const WARM: InventoryRow = {
   path: {
     preflight: 1,
     admission: 1,
-    // the invocation the kernel encodes, and the 5 callbacks and the answer it decodes, as
-    // recorded (load2 2026-12-19; coordinator ruling: 6 → 7)
-    "frame-coding": 7,
+    // 12 frames recorded, 6 each way (invoke, 5 callback requests, 5 callback replies, answer),
+    // load2 2026-12-19; coordinator ruling (6 → 7 → 12: the kernel codes its callback replies too)
+    "frame-coding": 12,
     "kv-handler": 2,
     // net.fetch and the two net.read of the recorded frame (load2 2026-12-19; coordinator
     // ruling: 2 → 3)
@@ -95,6 +95,8 @@ const WARM: InventoryRow = {
  */
 export const INVENTORY: Readonly<Record<ExpectationKind, InventoryRow>> = {
   warm: WARM,
+  // the cold call's frames are the warm call's (its preflight differs, not its callbacks), so it
+  // inherits frame coding ×12; not recorded separately (listed for a ruling, #2245)
   cold: {
     ...WARM,
     // the cold preflight's reads, each an indexed row read: 2, provisional (by code reading the

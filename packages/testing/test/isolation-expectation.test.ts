@@ -1,4 +1,10 @@
-import { decodeFrame, encodeFrame, readFrameHeader } from "@capybara-hq/kernel";
+import {
+  decodeFrame,
+  encodeFrame,
+  RpcByteChunk,
+  type RpcFrame,
+  readFrameHeader,
+} from "@capybara-hq/kernel";
 import { describe, expect, it } from "vitest";
 import type { Sample } from "../src/isolation-load/driver.js";
 import {
@@ -42,11 +48,12 @@ import { inSlice, KERNEL_SLICE, LANES_SLICE } from "../src/isolation-load/slices
  * "Hardware-derived expectations"). Changing any of them can raise E, so it needs a coordinator
  * ruling recorded in the ledger; update this constant only with that ruling's reference.
  * Last change: #2245 coordinator rulings of 2026-12-19 (load2 diagnostic): lane start `unix` 4
- * approved; warm row as recorded (5 callbacks, ipc 10, frame coding ×7, net handler ×3); config
+ * approved; warm row as recorded (5 callbacks, ipc 10, frame coding ×12 with the 5 callback
+ * replies, net handler ×3); config
  * resolution replaced by config fingerprint ×1; the cold row provisional (no E); frame coding
  * pinned at p50 1.7552e-4, p99 5.5854e-4, the other pins unset until a recalibration.
  */
-const RULES_SHA256 = "00f714fc752d1ac2393cf4198d9ba97f7d0a6713eb5691797c727782acfb9eb3";
+const RULES_SHA256 = "57fe4aaa3d13bfb5a4c40a06430cfbe208815b815ef308855ffc5531c1ce2fd5";
 
 const constant = (count: number, ms: number) => Array.from({ length: count }, () => ms);
 const ramp = (count: number, from: number, to: number) =>
@@ -81,7 +88,7 @@ describe("hardware-derived expectation rules", () => {
     expect(INVENTORY.warm.path).toEqual({
       preflight: 1,
       admission: 1,
-      "frame-coding": 7,
+      "frame-coding": 12,
       "kv-handler": 2,
       "net-handler": 3,
       "multiplexer-borrow": 2,
@@ -118,6 +125,25 @@ describe("calibration", () => {
     });
     // frame coding's load2 pin applies: 0.005 is above 1.7552e-4
     expect(check.reasons).toContain("path frame-coding: ratio above its pin");
+    // formal 4.3a needs every pin: no component is ever reported without the gate
+    expect(check.components.some((c) => c.status.includes("gate not applied"))).toBe(false);
+  });
+
+  it("refuses a formal run with any single pin unset, even when every ratio is within its pin", () => {
+    // ratios far below frame coding's pin: only the unset pins can refuse the run
+    const path = Object.fromEntries(
+      inventoryComponents().map((c) => [c, constant(RULES.pathSamples, 1e-7)]),
+    );
+    const check = checkCalibration(calibration({ path }), "formal");
+    expect(check.usable).toBe(false);
+    expect(check.pinGate).toBe("applied");
+    expect(check.components.find((c) => c.component === "frame-coding")?.status).toBe("within pin");
+    const unset = check.components.filter((c) => c.component !== "frame-coding");
+    expect(unset.length).toBeGreaterThan(0);
+    for (const c of unset) {
+      expect(c.status).toBe("pin unset");
+      expect(check.reasons).toContain(`pin unset: ${c.component}`);
+    }
   });
 
   it("reports ratios without the pin gate in ci, and marks it", () => {
@@ -164,10 +190,10 @@ describe("the formula", () => {
     // nearest rank: the 950th and 990th of 1,000 evenly spaced samples
     expect(e.chain.q95).toBeCloseTo(1 + 949 / 999, 9);
     expect(e.chain.q99).toBeCloseTo(1 + 989 / 999, 9);
-    // 1 + 1 + 7 + 2 + 3 + 2 + 1 = 17 component runs at 0.01 ms
-    expect(e.path.total).toBeCloseTo(0.17, 9);
-    expect(e.e95).toBeCloseTo((e.chain.q95 ?? 0) + 0.17, 9);
-    expect(e.e99).toBeCloseTo((e.chain.q99 ?? 0) + 0.17, 9);
+    // 1 + 1 + 12 + 2 + 3 + 2 + 1 = 22 component runs at 0.01 ms
+    expect(e.path.total).toBeCloseTo(0.22, 9);
+    expect(e.e95).toBeCloseTo((e.chain.q95 ?? 0) + 0.22, 9);
+    expect(e.e99).toBeCloseTo((e.chain.q99 ?? 0) + 0.22, 9);
     expect(e.noData).toBeUndefined();
   });
 
@@ -237,7 +263,7 @@ describe("the verdict", () => {
 
   it("passes at or below E and misses above it", () => {
     expect(judgeLatency(base).status).toBe("PASS");
-    expect(judgeLatency({ ...base, added: 3.2 })).toMatchObject({
+    expect(judgeLatency({ ...base, added: 3.3 })).toMatchObject({
       status: "MISS",
       reasons: ["added value above E"],
     });
@@ -377,7 +403,7 @@ describe("the run's expectation verdict", () => {
     });
     expect(judged.budgets[0]).toMatchObject({
       status: "MISS",
-      target: "<= E_95 3.17 ms (4 vCPU reference 8 ms)",
+      target: "<= E_95 3.22 ms (4 vCPU reference 8 ms)",
     });
     expect(judged.budgets[0]?.note).toContain("no data: leak check");
     expect(judged.budgets[1]).toEqual(budgets[1]);
@@ -446,6 +472,8 @@ describe("the recorded path frames", () => {
     const callbacks = WARM_CALL_FRAMES.flatMap((f) =>
       f.t === "request" && f.method !== "invoke" ? [f.method] : [],
     );
+    // 6 each way: the invocation and the 5 replies out, the 5 requests and the answer in
+    expect(WARM_CALL_FRAMES.filter((f) => f.t === "reply")).toHaveLength(callbacks.length + 1);
     expect(callbacks).toEqual([
       "broker.kv.get",
       "broker.net.fetch",
@@ -456,12 +484,26 @@ describe("the recorded path frames", () => {
     // invoke 1, the callbacks, the lane's PostgreSQL connect 2 and one leg per query 2
     expect(1 + callbacks.length + 2 + INVENTORY.warm.pgSelect).toBe(INVENTORY.warm.ipc);
     const limit = 16 * 1024 * 1024;
+    // a byte chunk compares by its metadata and its bytes (the decoder hands back a Buffer)
+    const plain = (frame: RpcFrame) =>
+      "payload" in frame && frame.payload instanceof RpcByteChunk
+        ? {
+            ...frame,
+            payload: {
+              metadata: frame.payload.metadata,
+              bytes: Buffer.from(frame.payload.bytes).toString("base64"),
+            },
+          }
+        : frame;
+    // the net.read body is a binary frame
+    expect(
+      WARM_CALL_FRAMES.filter((f) => "payload" in f && f.payload instanceof RpcByteChunk),
+    ).toHaveLength(1);
     for (const frame of WARM_CALL_FRAMES) {
       const bytes = encodeFrame(frame, limit, limit);
       const header = readFrameHeader(bytes.subarray(0, 4));
-      expect(decodeFrame(bytes.subarray(4, 4 + header.length), header.binary, 60_000)).toEqual(
-        frame,
-      );
+      const decoded = decodeFrame(bytes.subarray(4, 4 + header.length), header.binary, 60_000);
+      expect(plain(decoded)).toEqual(plain(frame));
     }
     // the lease token stays a placeholder
     expect(JSON.stringify(RECORDED_WARM_FRAMES)).toContain("LEASE_TOKEN_PLACEHOLDER_");

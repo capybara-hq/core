@@ -166,7 +166,7 @@ const FRAMES = WARM_CALL_FRAMES;
 
 /**
  * One frame's coding with the kernel's real code: encode, read the header and decode, cycling
- * through the warm call's seven recorded frames.
+ * through the warm call's twelve recorded frames.
  */
 function frameCodingSample(index: number): number {
   const frame = FRAMES[index % FRAMES.length];
