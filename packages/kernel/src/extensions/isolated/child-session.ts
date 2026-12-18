@@ -65,11 +65,7 @@ import { MODEL_TRANSFERS } from "./codecs/model-transfer.js";
 import { storageNamingConfig } from "./codecs/object-store.js";
 import { ChildTarget } from "./codecs/target-wire.js";
 import { MODEL_FIXTURE_PLUGINS } from "./model-fixture-names.js";
-import {
-  PG_ACQUIRE_MAX_SECONDS,
-  PG_ACQUIRE_METRIC,
-  PG_ACQUIRE_SAMPLE_LIMIT,
-} from "./pg-acquire-metrics.js";
+import { PgAcquireReservoir } from "./pg-acquire-metrics.js";
 import { IsolatedRpcError, RpcByteChunk, sanitizeChildErrorDetail } from "./rpc.js";
 import type { StreamHandler, StreamWriter } from "./rpc-stream.js";
 
@@ -85,6 +81,8 @@ type Invocation = DeviceAccessInvocation & {
    * it or {@link ISOLATED_DB_LEASE_PREISSUED_MS} after the frame arrived; never reused.
    */
   dbLease?: { token: string; until: number } | undefined;
+  /** Its connection checkout waits, when the kernel takes them on its answer (#1519). */
+  pgAcquire?: PgAcquireReservoir | undefined;
 };
 
 /** Disabled capability groups fail at access instead of exposing a partial service. */
@@ -120,7 +118,7 @@ function dbFor(
   current: () => DbInvocation,
   lease: (invocation: DbInvocation) => Promise<string>,
   preissued: (invocation: DbInvocation) => string | undefined,
-  acquired: (seconds: number) => void,
+  acquired: (invocation: DbInvocation, seconds: number) => void,
 ) {
   if (init.mode !== "org") return undefined;
   if (!init.orgId || !init.db)
@@ -206,32 +204,11 @@ export function createChildSession(
   let context: ExtensionContext | undefined;
   let pool: ReturnType<typeof dbFor>;
   let database: ReturnType<typeof guardDb> | undefined;
-  let pgAcquireSamples: number[] = [];
-  let pgAcquires = 0;
-  let nextPgReport = 0;
 
-  function acquired(seconds: number): void {
-    // A per-lane reservoir keeps reports bounded at any query rate.
-    const count = ++pgAcquires;
-    const index = count <= PG_ACQUIRE_SAMPLE_LIMIT ? count - 1 : Math.floor(Math.random() * count);
-    if (index < PG_ACQUIRE_SAMPLE_LIMIT) {
-      pgAcquireSamples[index] = Math.min(PG_ACQUIRE_MAX_SECONDS, seconds);
-    }
-  }
-
-  function reportPgAcquires(state: Invocation): void {
-    const now = performance.now();
-    if (pgAcquireSamples.length === 0 || now < nextPgReport || state.signal.aborted) return;
-    const batch = pgAcquireSamples;
-    pgAcquireSamples = [];
-    pgAcquires = 0;
-    nextPgReport = now + 1_000;
-    // The telemetry frame precedes the terminal reply and needs no callback result.
-    void send(
-      PG_ACQUIRE_METRIC,
-      { invocation: state.id, args: batch },
-      { signal: state.signal },
-    ).catch(() => {});
+  /** A checkout wait of a live invocation; one that ends before its answer is not reported. */
+  function acquired(invocation: DbInvocation, seconds: number): void {
+    const state = invocation as Invocation;
+    if (state.active) state.pgAcquire?.add(seconds);
   }
 
   function invocation() {
@@ -759,6 +736,7 @@ export function createChildSession(
             until: performance.now() + ISOLATED_DB_LEASE_PREISSUED_MS,
           },
         }),
+      ...(call.pgAcquire === true && { pgAcquire: new PgAcquireReservoir() }),
     };
     const traced = call.diagnostics === true ? pauses.begin() : undefined;
     try {
@@ -767,15 +745,23 @@ export function createChildSession(
         // the invocation's reportBlockedHosts frames reach the host before its result
         () => Promise.allSettled(state.reports),
       );
-      if (traced === undefined) return value;
-      return { value, childPause: pauses.end(traced) };
+      if (traced === undefined && state.pgAcquire === undefined) return value;
+      // The answer carries what the kernel asked for (childReplyEnvelopeSchema): the
+      // invocation's own frame, never an extra broker callback that would add a hop (#1519).
+      const pgAcquire = state.pgAcquire?.take();
+      return {
+        value,
+        ...(traced !== undefined && { childPause: pauses.end(traced) }),
+        ...(pgAcquire !== undefined && { pgAcquire }),
+      };
     } catch (error) {
+      // an error frame carries no envelope: a failed invocation's checkout waits are dropped
       if (traced !== undefined) pauses.end(traced);
       throw error;
     } finally {
-      reportPgAcquires(state);
       state.active = false;
       state.dbLease = undefined;
+      state.pgAcquire = undefined;
       // its request bus subscriptions end with it (the kernel ends its side as the call ends)
       requestBus.end(state);
       if (call.callback.startsWith("channel.")) link.abort();

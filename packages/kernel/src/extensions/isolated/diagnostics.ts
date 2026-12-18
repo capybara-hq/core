@@ -332,7 +332,7 @@ export const ISOLATED_CHILD_PAUSE_DIAGNOSTICS = "capybara.isolation.childPause";
 /**
  * A traced invocation's pauses inside its child (#1519): the longest event-loop stall and the GC
  * pause time that overlapped it, as the child measured them. Child-reported, so the kernel bounds
- * every field before it publishes (`childPausedReplySchema`); diagnostics only, never a decision.
+ * every field before it publishes (`childReplyEnvelopeSchema`); diagnostics only, never a decision.
  */
 export interface IsolatedChildPauseDiagnostic {
   callId: string;

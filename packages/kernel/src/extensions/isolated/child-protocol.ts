@@ -11,6 +11,7 @@ import {
 import { z } from "zod";
 import { childIngressSchema } from "./child-ingress.js";
 import type { previewMetadata } from "./codecs/file-preview.js";
+import { PG_ACQUIRE_MAX_SECONDS, PG_ACQUIRE_SAMPLE_LIMIT } from "./pg-acquire-metrics.js";
 import {
   ISOLATED_REQUEST_SUBSCRIPTIONS_PER_CALL,
   ISOLATED_REQUEST_SUBSCRIPTIONS_PER_LANE,
@@ -143,10 +144,16 @@ export const childInvokeSchema = z
     args: z.array(z.unknown()).max(8),
     configVersion: configVersion.optional(),
     /**
-     * A traced invocation (diagnostics only, #1519): the child answers
-     * `{ value, childPause }` ({@link childPausedReplySchema}) instead of the bare value.
+     * A traced invocation (diagnostics only, #1519): the child answers with an envelope
+     * ({@link childReplyEnvelopeSchema}) carrying its pauses instead of the bare value.
      */
     diagnostics: z.literal(true).optional(),
+    /**
+     * The kernel takes the invocation's `ctx.db` connection checkout waits on its answer (#1519):
+     * the child answers with an envelope ({@link childReplyEnvelopeSchema}) instead of the bare
+     * value. Sent only to an org lane of a revision that declares tables.
+     */
+    pgAcquire: z.literal(true).optional(),
     /**
      * A lease token for the invocation's first database connection (#1519), as
      * {@link ISOLATED_DB_LEASE} would answer: an org lane of a revision that declares tables.
@@ -229,12 +236,24 @@ export type ChildBrokerCall = (
   options: { signal: AbortSignal },
 ) => Promise<unknown>;
 
-/** The reply to a traced invocation: its value and the child's pauses while it ran (#1519). */
-export const childPausedReplySchema = z.strictObject({
+/**
+ * The reply to an invocation sent with `diagnostics` or `pgAcquire` (#1519): its value, the
+ * child's pauses while it ran (exactly when traced) and its connection checkout waits (only when
+ * asked for and there were some). A failed invocation answers with an error frame, so its waits
+ * are dropped.
+ */
+export const childReplyEnvelopeSchema = z.strictObject({
   value: z.unknown(),
-  childPause: z.strictObject({
-    loopMaxMs: z.number().finite().min(0).max(600_000),
-    gcMs: z.number().finite().min(0).max(600_000),
-    gcCount: z.number().int().min(0).max(100_000),
-  }),
+  childPause: z
+    .strictObject({
+      loopMaxMs: z.number().finite().min(0).max(600_000),
+      gcMs: z.number().finite().min(0).max(600_000),
+      gcCount: z.number().int().min(0).max(100_000),
+    })
+    .optional(),
+  pgAcquire: z
+    .array(z.number().finite().min(0).max(PG_ACQUIRE_MAX_SECONDS))
+    .min(1)
+    .max(PG_ACQUIRE_SAMPLE_LIMIT)
+    .optional(),
 });

@@ -31,8 +31,8 @@ export interface ChildDbOptions {
    * connection uses it without asking; undefined when there is none or it is stale.
    */
   preissued?: (invocation: DbInvocation) => string | undefined;
-  /** How long a checkout waited, in seconds (the lane's pg acquire metric). */
-  acquired?: (seconds: number) => void;
+  /** How long a checkout of `invocation` waited, in seconds (the lane's pg acquire metric). */
+  acquired?: (invocation: DbInvocation, seconds: number) => void;
 }
 
 /** The lane socket refused the lease token (`invalid_authorization_specification`). */
@@ -66,7 +66,7 @@ class InvocationPool implements PostgresPool {
     invocation.signal.throwIfAborted();
     const clients = this.clientsOf(invocation);
     const client = await this.checkout(invocation, clients);
-    this.settings.acquired?.((performance.now() - started) / 1000);
+    this.settings.acquired?.(invocation, (performance.now() - started) / 1000);
     let released = false;
     return {
       query: client.query.bind(client) as PostgresPoolClient["query"],

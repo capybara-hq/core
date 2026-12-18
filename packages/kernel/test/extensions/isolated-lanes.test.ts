@@ -29,7 +29,9 @@ import { DEMAND_WINDOW_MS, ServingDemand } from "../../src/extensions/isolated/d
 import {
   ISOLATED_CALLBACK_DIAGNOSTICS,
   ISOLATED_CHILD_PAUSE_DIAGNOSTICS,
+  ISOLATED_PG_ACQUIRE_DIAGNOSTICS,
   type IsolatedCallbackDiagnostic,
+  type IsolatedPgAcquireDiagnostic,
 } from "../../src/extensions/isolated/diagnostics.js";
 import { LaunchScheduler } from "../../src/extensions/isolated/engine-admission.js";
 import {
@@ -832,6 +834,11 @@ it("gives an org lane lease tokens bound to a live call and never the database p
   expect(dbLanes).toHaveLength(1);
 });
 
+/** The child's answer to `frame`: an envelope when the kernel asked for checkout waits (#1519). */
+function answer(frame: unknown, value: unknown, pgAcquire?: number[]): unknown {
+  return (frame as ChildInvoke).pgAcquire ? { value, ...(pgAcquire && { pgAcquire }) } : value;
+}
+
 describe("an invocation's first database lease, sent with its request (#1519)", () => {
   /** A child that uses the token its request carried, or asks once with `db.lease`. */
   function databaseChild(frames: ChildInvoke[], second = false) {
@@ -843,7 +850,7 @@ describe("an invocation's first database lease, sent with its request (#1519)", 
       if (!lane) throw new Error("Expected a serving lane");
       const ask = () => lane.peer.call("db.lease", { invocation: frame.invocation, args: [] });
       const first = frame.dbLease ?? (await ask());
-      return second ? [first, await ask()] : [first];
+      return answer(frame, second ? [first, await ask()] : [first]);
     };
   }
 
@@ -904,7 +911,7 @@ describe("an invocation's first database lease, sent with its request (#1519)", 
     await tables.register();
     handleInvocation = async (_method, payload) => {
       frames.push(payload as ChildInvoke);
-      return null;
+      return answer(payload, null);
     };
     await tables.invoke("run", [], { mode: "deployment", role: "api" });
     // a provider probe may hold no lease at all
@@ -919,6 +926,8 @@ describe("an invocation's first database lease, sent with its request (#1519)", 
       undefined,
       undefined,
     ]);
+    // checkout waits are asked for on an org lane of a revision with tables only
+    expect(frames.map((frame) => frame.pgAcquire)).toEqual([undefined, undefined, true, true]);
     expect(dbLanes.flatMap((lane) => lane.preissued)).toEqual([]);
   });
 
@@ -929,7 +938,7 @@ describe("an invocation's first database lease, sent with its request (#1519)", 
     const frames: ChildInvoke[] = [];
     handleInvocation = async (_method, payload) => {
       frames.push(payload as ChildInvoke);
-      return null;
+      return answer(payload, null);
     };
     await lanes.invoke("device-provider.exec", [], {
       ...org("a"),
@@ -938,9 +947,9 @@ describe("an invocation's first database lease, sent with its request (#1519)", 
       deviceWork: "exec",
     });
     await lanes.invoke("device-provider.settlement", [], { ...org("a"), deviceWork: "settlement" });
-    expect(frames.map((frame) => [frame.callback, frame.dbLease])).toEqual([
-      ["device-provider.exec", "preissued-token-1"],
-      ["device-provider.settlement", undefined],
+    expect(frames.map((frame) => [frame.callback, frame.dbLease, frame.pgAcquire])).toEqual([
+      ["device-provider.exec", "preissued-token-1", true],
+      ["device-provider.settlement", undefined, undefined],
     ]);
   });
 
@@ -966,7 +975,7 @@ describe("an invocation's first database lease, sent with its request (#1519)", 
     const frames: ChildInvoke[] = [];
     handleInvocation = async (_method, payload) => {
       frames.push(payload as ChildInvoke);
-      return null;
+      return answer(payload, null);
     };
     const model = {
       method: "model.embed",
@@ -977,9 +986,9 @@ describe("an invocation's first database lease, sent with its request (#1519)", 
     };
     await lanes.invoke("model-provider.embed", [], { ...org("a"), model });
     await lanes.invoke("run", [], org("a"));
-    expect(frames.map((frame) => [frame.callback, frame.dbLease])).toEqual([
-      ["model-provider.embed", undefined],
-      ["run", "preissued-token-1"],
+    expect(frames.map((frame) => [frame.callback, frame.dbLease, frame.pgAcquire])).toEqual([
+      ["model-provider.embed", undefined, undefined],
+      ["run", "preissued-token-1", true],
     ]);
   });
 
@@ -1012,7 +1021,7 @@ describe("an invocation's first database lease, sent with its request (#1519)", 
       expect((payload as ChildInvoke).dbLease).toBe("preissued-token-1");
       received.resolve();
       await new Promise((resolve) => signal.addEventListener("abort", resolve, { once: true }));
-      return null;
+      return answer(payload, null);
     };
     const running = lanes.invoke("run", [], org("a", "api", grant.signal)).catch((e) => e);
     await received.promise;
@@ -2259,6 +2268,58 @@ describe("capacity limits and metrics (task 1.2c)", () => {
     );
     return { usage, observer };
   }
+
+  it("records checkout waits from the answer, with the callbacks of an untraced call (#1519)", async () => {
+    declaresTables = true;
+    const { observer } = observed("metrics-pg");
+    const lanes = supervisor(undefined, "revision-pg", vi.fn(), undefined, observer);
+    await lanes.register();
+    const frames: ChildInvoke[] = [];
+    let childCallbacks = 0;
+    handleInvocation = async (_method, payload) => {
+      const frame = childInvokeSchema.parse(payload);
+      frames.push(frame);
+      const lane = created.at(-1);
+      if (!lane) throw new Error("Expected a serving lane");
+      // the same work traced or not: one broker callback, two checkouts
+      childCallbacks++;
+      await lane.peer.call("broker.scope", { invocation: frame.invocation, args: [] });
+      const pause = { loopMaxMs: 1, gcMs: 0, gcCount: 0 };
+      return {
+        value: "ok",
+        ...(frame.diagnostics && { childPause: pause }),
+        pgAcquire: [0.004, 0.035],
+      };
+    };
+    const callbacks: IsolatedCallbackDiagnostic[] = [];
+    const waits: IsolatedPgAcquireDiagnostic[] = [];
+    const sinks = [
+      [ISOLATED_CALLBACK_DIAGNOSTICS, (e: unknown) => callbacks.push(e as never)],
+      [ISOLATED_PG_ACQUIRE_DIAGNOSTICS, (e: unknown) => waits.push(e as never)],
+      [ISOLATED_CHILD_PAUSE_DIAGNOSTICS, () => {}],
+    ] as const;
+    await expect(lanes.invoke("run", [], org("big"))).resolves.toBe("ok");
+    for (const [name, sink] of sinks) channel(name).subscribe(sink);
+    try {
+      await expect(
+        lanes.invoke("run", [], { ...org("big"), diagnosticCallId: "call-pg" }),
+      ).resolves.toBe("ok");
+    } finally {
+      for (const [name, sink] of sinks) channel(name).unsubscribe(sink);
+    }
+    expect(frames.map((frame) => [frame.pgAcquire, frame.diagnostics])).toEqual([
+      [true, undefined],
+      [true, true],
+    ]);
+    expect(childCallbacks).toBe(2);
+    // the traced call's only callback is its own work: its waits came on the answer
+    expect(callbacks.map((event) => [event.callId, event.method])).toEqual([
+      ["call-pg", "broker.scope"],
+    ]);
+    expect(waits).toEqual([expect.objectContaining({ samples: [0.004, 0.035] })]);
+    // the production histogram records both calls' waits
+    expect(await total("capybara.isolation.pg_acquire_seconds", { plugin: "metrics-pg" })).toBe(4);
+  });
 
   it("sends only a config version on warm invokes and keeps config out of telemetry", async () => {
     const { usage, observer } = observed("metrics-config");

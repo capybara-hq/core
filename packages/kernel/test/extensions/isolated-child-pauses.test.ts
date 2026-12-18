@@ -11,7 +11,11 @@ import {
   ISOLATED_CHILD_PAUSE_DIAGNOSTICS,
   type IsolatedChildPauseDiagnostic,
 } from "../../src/extensions/isolated/diagnostics.js";
-import { pausedValue } from "../../src/extensions/isolated/lanes.js";
+import { envelopedValue } from "../../src/extensions/isolated/lanes.js";
+import {
+  PG_ACQUIRE_SAMPLE_LIMIT,
+  PgAcquireReservoir,
+} from "../../src/extensions/isolated/pg-acquire-metrics.js";
 
 /** A monitor on a manual clock, timer and GC source; `timers` counts live timers. */
 function harness() {
@@ -148,13 +152,13 @@ describe("child pause monitor (#1519)", () => {
   });
 });
 
-describe("traced invocation reply (#1519)", () => {
+describe("enveloped invocation reply (#1519)", () => {
   it("publishes the child's bounded pauses and returns the value", () => {
     const events: IsolatedChildPauseDiagnostic[] = [];
     const sink = (event: unknown) => events.push(event as IsolatedChildPauseDiagnostic);
     channel(ISOLATED_CHILD_PAUSE_DIAGNOSTICS).subscribe(sink);
     try {
-      const value = pausedValue(
+      const value = envelopedValue(
         { value: { ok: 1 }, childPause: { loopMaxMs: 12.5, gcMs: 3, gcCount: 1 } },
         "call-1",
       );
@@ -173,9 +177,58 @@ describe("traced invocation reply (#1519)", () => {
       { value: 1, childPause: { loopMaxMs: 1, gcMs: 0, gcCount: 1.5 } },
       { value: 1, childPause: { loopMaxMs: 1, gcMs: 0, gcCount: 0 }, extra: true },
     ]) {
-      expect(() => pausedValue(reply, "call-1")).toThrow(
+      expect(() => envelopedValue(reply, "call-1")).toThrow(
         expect.objectContaining({ code: "invalid" }),
       );
     }
+  });
+
+  it("hands the checkout waits on the answer to the lane and returns the value", () => {
+    const seen: (readonly number[])[] = [];
+    const sink = (samples: readonly number[]) => seen.push(samples);
+    expect(envelopedValue({ value: 1, pgAcquire: [0.002, 0.000_5] }, undefined, sink)).toBe(1);
+    // traced too: both ride on the same answer
+    const pause = { loopMaxMs: 1, gcMs: 0, gcCount: 0 };
+    expect(envelopedValue({ value: 2, childPause: pause, pgAcquire: [0.1] }, "call-1", sink)).toBe(
+      2,
+    );
+    // a call that took no connection answers without waits
+    expect(envelopedValue({ value: 3 }, undefined, sink)).toBe(3);
+    expect(seen).toEqual([[0.002, 0.000_5], [0.1]]);
+  });
+
+  it("refuses waits it did not ask for, out of bounds, or pauses on an untraced call", () => {
+    const sink = () => {};
+    const pause = { loopMaxMs: 1, gcMs: 0, gcCount: 0 };
+    for (const [reply, pg] of [
+      [{ value: 1, pgAcquire: [0.1] }, undefined],
+      [{ value: 1, pgAcquire: [] }, sink],
+      [{ value: 1, pgAcquire: [-1] }, sink],
+      [{ value: 1, pgAcquire: [61] }, sink],
+      [{ value: 1, pgAcquire: ["0.1"] }, sink],
+      [{ value: 1, pgAcquire: Array(PG_ACQUIRE_SAMPLE_LIMIT + 1).fill(0) }, sink],
+      [{ value: 1, childPause: pause }, sink],
+      [1, sink],
+    ] as const) {
+      expect(() => envelopedValue(reply, undefined, pg)).toThrow(
+        expect.objectContaining({ code: "invalid" }),
+      );
+    }
+  });
+});
+
+describe("pg acquire reservoir (#1519)", () => {
+  it("keeps a bounded, rounded sample of one invocation's waits, taken once", () => {
+    const reservoir = new PgAcquireReservoir();
+    expect(reservoir.take()).toBeUndefined();
+    reservoir.add(0.001_234_567_8);
+    reservoir.add(120);
+    expect(reservoir.take()).toEqual([0.001_235, 60]);
+    expect(reservoir.take()).toBeUndefined();
+    for (let i = 0; i < PG_ACQUIRE_SAMPLE_LIMIT * 4; i++) reservoir.add(i / 1_000);
+    const samples = reservoir.take();
+    expect(samples).toHaveLength(PG_ACQUIRE_SAMPLE_LIMIT);
+    // the encoded waits stay well under a kilobyte of the reply frame
+    expect(JSON.stringify(samples).length).toBeLessThan(1_024);
   });
 });
