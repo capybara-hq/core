@@ -600,6 +600,96 @@ describe("one device page for every provider", () => {
     },
   );
 
+  it("keeps kept hosts when device is unavailable (unknown declarations) and lets the server decide", async () => {
+    const grant = {
+      id: "g1",
+      revision: 3,
+      conversationId: "c1",
+      taskId: null,
+      profile: "approve-for-me",
+      profileRevision: 5,
+      targetTitle: "Report",
+      stopPending: false,
+      revokedAt: null,
+      scope: {
+        kinds: ["private-host"],
+        directories: [],
+        hosts: ["printer.lan:9100"],
+        services: [],
+        serviceScopes: {},
+      },
+    };
+    await renderDevice(
+      dev({ provider: "device-local", available: false, online: true, report: REPORT }),
+      {
+        routes: {
+          [`GET ${BASE}/e1/delegations`]: () => json(200, { delegations: [grant] }),
+          [`POST ${BASE}/e1/delegations`]: () => json(201, {}),
+          "GET /api/v1/orgs/o1/conversations/c1/permissions": () =>
+            json(200, permissionsView({ rootConversationId: "c1" })),
+        },
+      },
+    );
+    const user = userEvent.setup();
+    await user.click(await screen.findByText(en.owner.extra));
+    expect(
+      screen.queryByText(en.owner.droppedCeiling.replace("{items}", "printer.lan:9100")),
+    ).toBeNull();
+    expect(
+      screen.getByRole("checkbox", {
+        name: en.owner.include.replace("{value}", "printer.lan:9100"),
+      }),
+    ).toBeTruthy();
+    const submit = screen.getByRole("button", { name: en.owner.grant });
+    await vi.waitFor(() => expect(submit.hasAttribute("disabled")).toBe(false));
+    await user.click(submit);
+    await vi.waitFor(() =>
+      expect(bodyOf(lastCall(`POST ${BASE}/e1/delegations`))).toMatchObject({
+        conversationId: "c1",
+        kinds: ["private-host"],
+        hosts: ["printer.lan:9100"],
+      }),
+    );
+  });
+
+  it("shows droppedCeiling note in the inline editor when kept outside-sandbox exceeds the ceiling", async () => {
+    const grant = {
+      id: "g1",
+      revision: 3,
+      conversationId: "c1",
+      taskId: null,
+      profile: "approve-for-me",
+      profileRevision: 5,
+      targetTitle: "Report",
+      stopPending: false,
+      revokedAt: null,
+      scope: {
+        kinds: ["outside-sandbox"],
+        directories: [],
+        hosts: [],
+        services: [],
+        serviceScopes: {},
+      },
+    };
+    await renderDevice(dev({ provider: "device-local", online: true, report: REPORT }), {
+      routes: {
+        [`GET ${BASE}/e1/machine-consents`]: () =>
+          json(200, {
+            ...machine,
+            ceiling: { ...machine.ceiling, outsideSandbox: false },
+          }),
+        [`GET ${BASE}/e1/delegations`]: () => json(200, { delegations: [grant] }),
+        "GET /api/v1/orgs/o1/conversations/c1/permissions": () =>
+          json(200, permissionsView({ rootConversationId: "c1" })),
+      },
+    });
+    const user = userEvent.setup();
+    await user.click(await screen.findByText(en.owner.extra));
+    expect(
+      await screen.findByText(en.owner.droppedCeiling.replace("{items}", en.owner.outsideSandbox)),
+    ).toBeTruthy();
+  });
+
   it("shows a reason when the inline Grant button is disabled because scopeRevision is null", async () => {
     const grant = {
       id: "g1",

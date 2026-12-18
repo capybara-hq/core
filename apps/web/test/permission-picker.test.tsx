@@ -1398,7 +1398,11 @@ it.each([true, false])(
     await renderRouteWithCache("/chat/c1", routes, { locale: "en" });
     const user = userEvent.setup();
     await user.click(modeButton());
-    const approve = within(screen.getByRole("menu")).getByRole("menuitemradio", {
+    const menu = screen.getByRole("menu");
+    const droppedText = en.owner.droppedCeiling.replace("{items}", en.owner.outsideSandbox);
+    if (switchOn) expect(within(menu).queryByText(droppedText)).toBeNull();
+    else expect(within(menu).getByText(droppedText)).toBeTruthy();
+    const approve = within(menu).getByRole("menuitemradio", {
       name: /^Approve for me/,
     });
     await waitFor(() => expect(approve.getAttribute("aria-disabled")).not.toBe("true"));
@@ -1419,7 +1423,122 @@ it.each([true, false])(
         deviceGrant: { scope: { kinds: [] } },
       });
       expect(body).not.toHaveProperty("deviceGrant.outsideConsent");
+      expect(await screen.findByText(droppedText)).toBeTruthy();
     }
+  },
+);
+
+it.each(["private-host", "host-service", "outside-sandbox"] as const)(
+  "drops out-of-ceiling %s on picker mode switch and shows the droppedCeiling note",
+  async (kind) => {
+    resetNavigation("/chat/c1");
+    const device = "/api/v1/orgs/o1/devices/e1";
+    const view = permissionsView({
+      profile: "full-access",
+      revision: 7,
+      owner: true,
+      deviceId: "e1",
+      scopeRevision: "r1",
+      availability: {
+        state: "supported",
+        declarations: {
+          owner: true,
+          outsideSandbox: true,
+          privateHosts: kind !== "private-host",
+          hostServices: true,
+          egressAllowlist: false,
+        },
+      },
+    });
+    const scope =
+      kind === "private-host"
+        ? {
+            kinds: ["private-host"],
+            hosts: ["printer.lan:9100"],
+            directories: [],
+            services: [],
+            serviceScopes: {},
+          }
+        : kind === "host-service"
+          ? {
+              kinds: ["host-service"],
+              hosts: [],
+              directories: [],
+              services: ["local-agents.agents"],
+              serviceScopes: {
+                "local-agents.agents": {
+                  initiators: ["agent"],
+                  agents: ["claude"],
+                  modes: ["manual"],
+                  roots: ["~/.capybara/workspace/e1"],
+                },
+              },
+            }
+          : {
+              kinds: ["outside-sandbox"],
+              hosts: [],
+              directories: [],
+              services: [],
+              serviceScopes: {},
+            };
+    const routes = {
+      ...chatRoutes("c1", { deviceId: "e1" }, view),
+      "GET /api/v1/orgs/o1/conversations/c1/device": () => json(200, { device: DEVICES.items[0] }),
+      "GET /api/v1/orgs/o1/extensions": () => json(200, { extensions: [] }),
+      ...grantRoutes(device),
+      [`GET ${device}/machine-consents`]: () =>
+        json(200, {
+          ...machine,
+          ceiling: {
+            ...machine.ceiling,
+            hostServices: kind !== "host-service",
+            outsideSandbox: kind !== "outside-sandbox",
+          },
+          consents: [outsideRow(2, null)],
+        }),
+      [`GET ${device}/delegations`]: () =>
+        json(200, {
+          delegations: [
+            {
+              id: "g",
+              conversationId: "c1",
+              profile: "full-access",
+              profileRevision: 7,
+              revision: 4,
+              revokedAt: null,
+              stopPending: false,
+              scope,
+            },
+          ],
+        }),
+      "PATCH /api/v1/orgs/o1/conversations/c1/permissions": () => json(200, { revision: 8 }),
+    };
+    const calls = stubApi(routes);
+    await renderRouteWithCache("/chat/c1", routes, { locale: "en" });
+    const user = userEvent.setup();
+    await user.click(modeButton());
+    const menu = screen.getByRole("menu");
+    const expectedItem =
+      kind === "private-host"
+        ? "printer.lan:9100"
+        : kind === "host-service"
+          ? "local-agents.agents"
+          : en.owner.outsideSandbox;
+    const droppedText = en.owner.droppedCeiling.replace("{items}", expectedItem);
+    expect(await within(menu).findByText(droppedText)).toBeTruthy();
+    const approve = within(menu).getByRole("menuitemradio", { name: /^Approve for me/ });
+    await waitFor(() => expect(approve.getAttribute("aria-disabled")).not.toBe("true"));
+    await user.click(approve);
+    await waitFor(() => expect(calls.filter((c) => c.method === "PATCH")).toHaveLength(1));
+    const body = bodyOf(calls.find((c) => c.method === "PATCH"));
+    expect(body).toMatchObject({
+      profile: "approve-for-me",
+      deviceGrant: {
+        scope: { kinds: [], hosts: [], services: [], serviceScopes: {} },
+      },
+    });
+    expect(body).not.toHaveProperty("deviceGrant.outsideConsent");
+    expect(await screen.findByText(droppedText)).toBeTruthy();
   },
 );
 

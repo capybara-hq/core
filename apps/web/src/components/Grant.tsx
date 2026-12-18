@@ -167,11 +167,16 @@ function useGrantForm({
       : null;
   const declared = declarations?.outsideSandbox === true;
   const allowed = declared && m?.ceiling?.outsideSandbox;
-  const privateHostsAllowed =
-    !device.isSuccess || (declarations != null && declarations.privateHosts !== false);
+  // When declarations are unknown (device unread, unavailable or null declarations), keep existing
+  // hosts/services and let the server decide; only drop when declarations or ceiling explicitly
+  // forbid them. Adding host services still requires a truthy ceiling.hostServices.
+  const privateHostsAllowed = declarations?.privateHosts !== false;
   const hostServicesAllowed =
-    m?.ceiling?.hostServices !== false &&
-    (!device.isSuccess || (declarations != null && declarations.hostServices !== false));
+    Boolean(m?.ceiling?.hostServices) && declarations?.hostServices !== false;
+  const keepHostServices =
+    (m?.ceiling ? m.ceiling.hostServices : true) && declarations?.hostServices !== false;
+  const outsideDisallowed =
+    m?.ceiling?.outsideSandbox === false || declarations?.outsideSandbox === false;
   const consent = m?.consents.find((c) => c.kind === "outsideSandbox");
   const outsideConsent: NonNullable<GrantInput["outsideConsent"]> =
     consent?.revokedAt === null
@@ -206,12 +211,12 @@ function useGrantForm({
   const keep = (group: "directories" | "hosts" | "services") =>
     (current?.scope[group] ?? []).filter((value) => !removed.includes(`${group}:${value}`));
   const keptHosts = privateHostsAllowed ? keep("hosts") : [];
-  const keptServices = hostServicesAllowed ? keep("services") : [];
+  const keptServices = keepHostServices ? keep("services") : [];
   const keepLocal = keptServices.includes("local-agents.agents");
   const removable = current
     ? (["directories", "hosts", "services"] as const).flatMap((group) => {
         if (group === "hosts" && !privateHostsAllowed) return [];
-        if (group === "services" && !hostServicesAllowed) return [];
+        if (group === "services" && !keepHostServices) return [];
         return current.scope[group].map((value) => ({
           key: `${group}:${value}`,
           label: group === "services" ? serviceName(value) : value,
@@ -221,7 +226,10 @@ function useGrantForm({
   const dropped = current
     ? [
         ...(!privateHostsAllowed ? current.scope.hosts : []),
-        ...(!hostServicesAllowed ? current.scope.services.map(serviceName) : []),
+        ...(!keepHostServices ? current.scope.services.map(serviceName) : []),
+        ...(current.scope.kinds.includes("outside-sandbox") && outsideDisallowed
+          ? [t("outsideSandbox")]
+          : []),
       ]
     : [];
   const [directory, setDirectory] = useState("");
