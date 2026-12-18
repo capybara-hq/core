@@ -1,4 +1,5 @@
 import { sql } from "kysely";
+import { oweBackgroundTasksOfRevokedMachine } from "../background/machine-revoked-job.js";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { detachRevokedWork } from "../devices/enrollment-debt.js";
 import { changeAuthority } from "../devices/grant-lifecycle.js";
@@ -54,5 +55,9 @@ export async function revokeEnrollment(
     .returning("id")
     .executeTakeFirstOrThrow();
   await detachRevokedWork(db, orgId, deviceId);
+  // Nothing reports the end of a background task on this machine any more (logout, sign-out,
+  // deletion, replacement by a re-enrollment, an account's credentials revoked): owe its end as
+  // `lost` with an unknown outcome. Merely offline machines keep their tasks running.
+  await oweBackgroundTasksOfRevokedMachine(db, outbox, { orgId, deviceId, machineId: active.id });
   return active.id;
 }

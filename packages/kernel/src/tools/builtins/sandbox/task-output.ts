@@ -438,7 +438,20 @@ async function managedTaskOutput(
     );
   } catch (e) {
     if (isSandboxGoneError(e)) seen = { kind: "other_instance" };
-    else throw managedReadError(env, task, e);
+    // an aborted call ends as aborted, never as an answer
+    else if (ctx.signal.aborted) throw e;
+    else if (task.status !== "running") {
+      // an ended task's status stands when its device cannot be read (offline, signed out)
+      const summary = await finishSummary(deps, task);
+      return result(task, [
+        statusLine(task),
+        "[Output unavailable: the machine that ran this task is offline or was signed out, so its output cannot be read.]",
+        ...(summary === null
+          ? []
+          : [`Last lines recorded when the task finished (not new output):\n${summary}`]),
+        ...(await finishedMergeNotes(deps, task)),
+      ]);
+    } else throw managedReadError(env, task, e);
   }
   if (seen.kind !== "ran") {
     if (task.status === "running") {

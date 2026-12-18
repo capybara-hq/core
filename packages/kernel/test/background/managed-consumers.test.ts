@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { DeviceOfflineError, deviceExecTag, EXEC_MERGE_COUNT_MAX } from "@capybara-hq/plugin-sdk";
 import { DeviceProtocolError } from "@capybara-hq/plugin-sdk/device-protocol";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
@@ -6,6 +6,11 @@ import { Redis } from "ioredis";
 import { sql } from "kysely";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { BackgroundTaskFinisher } from "../../src/background/finish.js";
+import { BackgroundMachineRevoked } from "../../src/background/machine-revoked.js";
+import {
+  BACKGROUND_MACHINE_REVOKED_JOB,
+  backgroundMachineRevokedJobId,
+} from "../../src/background/machine-revoked-job.js";
 import { BackgroundTaskPollJob } from "../../src/background/poll.job.js";
 import { renderBackgroundFinished } from "../../src/background/render.js";
 import { BACKGROUND_STOP_ATTEMPT_MS, BackgroundTaskStopper } from "../../src/background/stop.js";
@@ -15,7 +20,9 @@ import { EventLog } from "../../src/conversations/event-log.js";
 import type { EventPayload } from "../../src/conversations/events.js";
 import { type BackgroundExecution, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { DialInMachines } from "../../src/dial-in/machines.js";
 import type { Account, AccountsService } from "../../src/identity/accounts.js";
+import { sha256Hex } from "../../src/identity/hash.js";
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
@@ -60,7 +67,7 @@ let raw: ReturnType<typeof createDb>;
 let redis: Redis;
 let accounts: AccountsService;
 let owner: Account;
-let added: { name: string; jobId: string }[] = [];
+let added: { name: string; jobId: string; data?: unknown }[] = [];
 /** One exact stop attempt's time limit (`BACKGROUND_STOP_ATTEMPT_MS`, read at every attempt). */
 let stopAttemptMs = 20_000;
 
@@ -108,7 +115,7 @@ beforeEach(async () => {
   const outbox = k.app.get(OutboxService);
   const add = outbox.add.bind(outbox);
   vi.spyOn(outbox, "add").mockImplementation(async (job) => {
-    added.push({ name: job.name, jobId: job.jobId });
+    added.push({ name: job.name, jobId: job.jobId, data: job.data });
     return add(job);
   });
 });
@@ -1477,5 +1484,221 @@ describe("fix round 2: owed stops are applied fairly", () => {
     await poller().pollOnce();
     await poller().pollOnce();
     expect(await f.taskRow()).toMatchObject({ status: "stopped", launch_state: "terminal" });
+  });
+});
+
+/**
+ * A background task on a machine that is revoked (#1556: `capybara-device logout`, an admin's
+ * sign-out, the device's deletion) ends `lost` with an unknown outcome through the job the
+ * revocation owes in its transaction; a machine that is only offline keeps its task running, and
+ * a task bound to another machine of the same device is never touched.
+ */
+
+/** One managed task on the owner's machine, which has a real credential, and that machine's id. */
+async function revokedFixture() {
+  const f = await managedTaskFixture({
+    kernels: [k],
+    raw,
+    login: "owner",
+    password: PW,
+    accountId: owner.id,
+  });
+  const machineId = f.deviceGrant().machineId;
+  const credential = `cap_dev_${randomBytes(32).toString("base64url")}`;
+  await f.db
+    .updateTable("device_machines")
+    .set({ credential_hash: sha256Hex(credential) })
+    .where("id", "=", machineId)
+    .execute();
+  expect((await f.intent()).instance_machine_id).toBe(machineId);
+  return { ...f, machineId, credential };
+}
+
+/** `capybara-device logout`: the program gives its credential up. */
+async function logout(credential: string): Promise<void> {
+  const res = await k.http.inject({
+    method: "POST",
+    url: "/api/v1/device/logout",
+    payload: { credential },
+    headers: { "x-capybara-csrf": "1" },
+  });
+  expect({ status: res.statusCode, body: res.body }).toEqual({ status: 204, body: "" });
+}
+
+/** The owed job's run, as the maintenance worker does it (in the machine's org scope). */
+async function runOwedJob(machineId: string): Promise<number> {
+  const owed = added.filter((j) => j.jobId === backgroundMachineRevokedJobId(machineId));
+  expect(owed).toHaveLength(1);
+  const data = owed[0]?.data as { orgId: string; deviceId: string; machineId: string };
+  return withOrgScope(data.orgId, () => k.app.get(BackgroundMachineRevoked).finishTasks(data));
+}
+
+const listedTasks = async (f: Awaited<ReturnType<typeof revokedFixture>>) => {
+  const res = await f.req({
+    method: "GET",
+    url: `/api/v1/orgs/${f.orgId}/conversations/${f.conversationId}/background-tasks`,
+  });
+  return (res.json() as { tasks: { id: string; status: string; lostReason: string | null }[] })
+    .tasks;
+};
+
+describe("a background task on a revoked machine", () => {
+  it("a logout ends it as lost with an unknown outcome; TaskOutput says so", async () => {
+    const f = await revokedFixture();
+    // the machine stops answering, as on a logout: every read of the device fails
+    f.provider.state.offline = true;
+    // only offline: the task keeps running, its device may reconnect and report
+    await poller().pollOnce();
+    expect(await f.taskRow()).toMatchObject({ status: "running" });
+    await expect(f.taskOutput({})).rejects.toThrow(/offline/);
+
+    await logout(f.credential);
+    // the revocation's transaction owed the job; nothing else ended the task yet
+    expect(added.filter((j) => j.name === BACKGROUND_MACHINE_REVOKED_JOB)).toEqual([
+      {
+        name: BACKGROUND_MACHINE_REVOKED_JOB,
+        jobId: backgroundMachineRevokedJobId(f.machineId),
+        data: { orgId: f.orgId, deviceId: f.deviceId, machineId: f.machineId },
+      },
+    ]);
+    expect(await runOwedJob(f.machineId)).toBe(1);
+
+    expect(await f.taskRow()).toMatchObject({ status: "lost", lost_reason: "stop_unconfirmed" });
+    expect(await listedTasks(f)).toMatchObject([
+      { status: "lost", lostReason: "stop_unconfirmed" },
+    ]);
+    const [event] = await f.finishedEvents();
+    const payload = event?.payload as EventPayload<"background_task_finished">;
+    expect(payload).toMatchObject({ status: "lost", lostReason: "stop_unconfirmed" });
+    expect(renderBackgroundFinished(payload)).toMatch(/lost \(its final state is unknown/);
+
+    const out = await f.taskOutput({});
+    expect(out).toMatchObject({ isError: false });
+    expect(textOf(out)).toMatch(/^Status: lost \(its final state is unknown/);
+    expect(textOf(out)).toContain(
+      "[Output unavailable: the machine that ran this task is offline or was signed out, so its output cannot be read.]",
+    );
+
+    // a second delivery of the job finds nothing left to end
+    expect(await runOwedJob(f.machineId)).toBe(0);
+    expect(await f.finishedEvents()).toHaveLength(1);
+  });
+
+  it("a task bound to another machine of the same device keeps running", async () => {
+    const f = await revokedFixture();
+    const otherTask = await f.launchAnother();
+    // the other task's start was bound to an earlier enrollment of the device
+    const earlier = randomUUID();
+    await f.db
+      .insertInto("device_machines")
+      .values({
+        id: earlier,
+        org_id: f.orgId,
+        device_id: f.deviceId,
+        account_id: owner.id,
+        credential_hash: randomUUID(),
+        name: "Laptop",
+        os: "darwin",
+        arch: "arm64",
+        revoked_at: new Date(Date.now() - 60_000),
+      })
+      .execute();
+    const otherOp = (
+      await f.db
+        .selectFrom("background_tasks")
+        .select("operation_id")
+        .where("id", "=", otherTask)
+        .executeTakeFirstOrThrow()
+    ).operation_id as string;
+    await f.db
+      .updateTable("sandbox_operation_intents")
+      .set({ instance_machine_id: earlier })
+      .where("operation_id", "=", otherOp)
+      .execute();
+
+    await logout(f.credential);
+    expect(await runOwedJob(f.machineId)).toBe(1);
+    expect((await f.taskRow()).status).toBe("lost");
+    const other = await f.db
+      .selectFrom("background_tasks")
+      .select("status")
+      .where("id", "=", otherTask)
+      .executeTakeFirstOrThrow();
+    expect(other.status).toBe("running");
+  });
+
+  it("the device's deletion owes the same end", async () => {
+    const f = await revokedFixture();
+    await withOrgScope(f.orgId, () =>
+      k.app.get(DialInMachines).revokeActive(f.deviceId, "deleted"),
+    );
+    expect(await runOwedJob(f.machineId)).toBe(1);
+    expect(await f.taskRow()).toMatchObject({ status: "lost", lost_reason: "stop_unconfirmed" });
+  });
+
+  it("a re-enrollment that replaces the machine owes the same end", async () => {
+    const f = await revokedFixture();
+    await withOrgScope(f.orgId, () =>
+      k.app.get(DialInMachines).revokeActive(f.deviceId, "replaced", f.machineId),
+    );
+    expect(await runOwedJob(f.machineId)).toBe(1);
+    expect(await f.taskRow()).toMatchObject({ status: "lost", lost_reason: "stop_unconfirmed" });
+  });
+
+  it("a task that completes after the job is owed stays completed; the job ends nothing", async () => {
+    const f = await revokedFixture();
+    await logout(f.credential);
+    // the task's exit is recorded before the owed job runs
+    const row = await withOrgScope(f.orgId, async () =>
+      k.app.get(BackgroundTaskStore).get(f.taskId),
+    );
+    if (!row) throw new Error("task missing");
+    expect(
+      await withOrgScope(f.orgId, () =>
+        k.app
+          .get(BackgroundTaskFinisher)
+          .finish(row, { status: "completed", exitCode: 0 }, "done", false),
+      ),
+    ).toBe(true);
+    expect(await runOwedJob(f.machineId)).toBe(0);
+    expect(await f.taskRow()).toMatchObject({ status: "completed", exit_code: 0 });
+    expect(await f.finishedEvents()).toHaveLength(1);
+  });
+
+  it("one task's failing end never leaves the others running; the job fails and its retry ends it", async () => {
+    const f = await revokedFixture();
+    const second = await f.launchAnother();
+    await logout(f.credential);
+    const finisher = k.app.get(BackgroundTaskFinisher);
+    const finish = finisher.finish.bind(finisher);
+    const spy = vi
+      .spyOn(finisher, "finish")
+      .mockImplementation(async (task, ...rest) =>
+        task.id === f.taskId ? Promise.reject(new Error("db hiccup")) : finish(task, ...rest),
+      );
+    await expect(runOwedJob(f.machineId)).rejects.toThrow(/1 of 2 background tasks/);
+    const status = async (id: string) =>
+      (
+        await f.db
+          .selectFrom("background_tasks")
+          .select("status")
+          .where("id", "=", id)
+          .executeTakeFirstOrThrow()
+      ).status;
+    expect(await status(second)).toBe("lost");
+    expect(await status(f.taskId)).toBe("running");
+    spy.mockRestore();
+    // the job's retry ends the one left
+    expect(await runOwedJob(f.machineId)).toBe(1);
+    expect(await status(f.taskId)).toBe("lost");
+  });
+
+  it("a revocation with no task running on the machine owes nothing", async () => {
+    const f = await revokedFixture();
+    f.provider.exit(0);
+    await poller().pollOnce();
+    expect((await f.taskRow()).status).toBe("completed");
+    await logout(f.credential);
+    expect(added.filter((j) => j.name === BACKGROUND_MACHINE_REVOKED_JOB)).toEqual([]);
   });
 });

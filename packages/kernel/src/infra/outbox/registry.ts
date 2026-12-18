@@ -703,6 +703,22 @@ export const OUTBOX_JOBS = {
       removeOnFail: true,
     },
   },
+  // `background/machine-revoked-job.ts` BACKGROUND_MACHINE_REVOKED_JOB: owed by the transaction
+  // that revokes a device's machine (`revokeEnrollment`: a logout, a sign-out, a deletion, a
+  // replacement, an account sign-out) while a background task still runs on it, under
+  // `backgroundMachineRevokedJobId`
+  "background-machine-revoked": {
+    queue: "cap-kernel-maintenance",
+    idempotent:
+      "finishes only tasks still running on the revoked machine, each by one conditional update from running, so a second delivery finds none",
+    processedIn: "packages/kernel/src/runtime/maintenance.ts",
+    opts: {
+      attempts: 10,
+      backoff: { type: "exponential", delay: 5_000 },
+      removeOnComplete: true,
+      removeOnFail: true,
+    },
+  },
   // `device-access/host-service-stop.ts` HOST_SERVICES_STOP_JOB: owed by the transaction that
   // switches an extension off in an org (`OrgExtensionConfigs`) or on the deployment
   // (`ExtensionAdminOps`), under `hostServicesStopJobId` (local agents spec, call 5)
