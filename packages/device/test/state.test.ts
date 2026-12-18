@@ -1,18 +1,32 @@
-import { chmodSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  copyFileSync,
+  mkdtempSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DEVICE_DEFAULT_STATE_PATH } from "@capybara-hq/plugin-sdk";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   type Credential,
+  type CredentialPin,
   capybaraHome,
   credentialPath,
   deviceDir,
   deviceWorkspace,
   isCurrentCredential,
   OLD_FORMAT_FILES,
+  pinCredential,
   readCredential,
   removeOldFormatFiles,
+  samePin,
+  selectCredential,
   stateDir,
   writeCredential,
 } from "../src/state.js";
@@ -123,5 +137,30 @@ describe("state", () => {
   it("rejects an incomplete credential file", () => {
     writeFileSync(credentialPath(dir), "{}", { mode: 0o600 });
     expect(() => readCredential(dir)).toThrow(/missing url/);
+  });
+});
+
+describe("credential pin", () => {
+  it("pinCredential changes when the file is replaced with identical bytes", () => {
+    writeCredential(dir, cred);
+    const first = pinCredential(dir) as CredentialPin;
+    expect(first).toMatchObject({ deviceId: "e", deployment: "https://x.test", orgId: "o" });
+    expect(samePin(first, pinCredential(dir) as CredentialPin)).toBe(true);
+    copyFileSync(credentialPath(dir), `${credentialPath(dir)}.copy`);
+    renameSync(`${credentialPath(dir)}.copy`, credentialPath(dir));
+    const second = pinCredential(dir) as CredentialPin;
+    expect(second.sha256).toBe(first.sha256);
+    expect(samePin(first, second)).toBe(false);
+  });
+
+  it("selectCredential refuses a symlink, an unreadable file and reports absence", () => {
+    expect(selectCredential(dir)).toEqual({ refused: "absent" });
+    symlinkSync(join(dir, "elsewhere.json"), credentialPath(dir));
+    expect(selectCredential(dir)).toEqual({ refused: "symlink" });
+    rmSync(credentialPath(dir));
+    writeFileSync(credentialPath(dir), "{nope", { mode: 0o600 });
+    expect(selectCredential(dir)).toEqual({ refused: "unreadable" });
+    writeCredential(dir, cred);
+    expect(selectCredential(dir)).toEqual({ cred, file: credentialPath(dir) });
   });
 });

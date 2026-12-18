@@ -329,38 +329,47 @@ describe("logout -c", () => {
     },
   );
 
-  it("names an unreadable connection by its id and still removes it", async () => {
+  it("logout keeps an unreadable credential", async () => {
     connect("dev-a", "x.test");
     connect("dev-b", "y.test");
     const broken = connectionDir(machine(), "dev-c");
     mkdirSync(broken, { recursive: true });
     writeFileSync(credentialPath(broken), "{not json", { mode: 0o600 });
-    expect(await run(["logout", "-c", "dev-c"])).toBe(0);
-    expect(() => readCredential(broken)).not.toThrow();
-    expect(readCredential(broken)).toBeUndefined();
+    let calls = 0;
+    const fetch = async () => {
+      calls++;
+      return new Response(null, { status: 204 });
+    };
+    expect(await run(["logout", "-c", "dev-c"], { fetch })).toBe(1);
+    expect(calls).toBe(0);
+    expect(readFileSync(credentialPath(broken), "utf8")).toBe("{not json");
     expect(listConnections(machine())).toHaveLength(2);
   });
 });
 
 describe("logout -c of every unreadable shape", () => {
-  it("removes a dangling symlinked credential.json itself", async () => {
+  it("logout keeps a dangling symlink", async () => {
     connect("dev-b", "y.test");
     const broken = connectionDir(machine(), "dev-c");
     mkdirSync(broken, { recursive: true });
     writeFileSync(join(broken, "commands.log"), "");
     symlinkSync(join(home, "nowhere.json"), credentialPath(broken));
-    expect(await run(["logout", "-c", "dev-c"])).toBe(0);
-    expect(out.join("\n")).toContain("Logged out");
-    expect(() => lstatSync(credentialPath(broken))).toThrow();
+    let calls = 0;
+    const fetch = async () => {
+      calls++;
+      return new Response(null, { status: 204 });
+    };
+    expect(await run(["logout", "-c", "dev-c"], { fetch })).toBe(1);
+    expect(calls).toBe(0);
+    expect(lstatSync(credentialPath(broken)).isSymbolicLink()).toBe(true);
     expect(existsSync(join(broken, "commands.log"))).toBe(true);
-    expect(listConnections(machine()).map((c) => c.deviceId)).toEqual(["dev-b"]);
   });
 
   it("a directory at credential.json is reported with exit 1, never a crash", async () => {
     const broken = connectionDir(machine(), "dev-c");
     mkdirSync(credentialPath(broken), { recursive: true });
     expect(await run(["logout", "-c", "dev-c"])).toBe(1);
-    expect(err.join("\n")).toContain("is not a file");
+    expect(err.join("\n")).toContain("dev-c");
     expect(lstatSync(credentialPath(broken)).isDirectory()).toBe(true);
   });
 });
