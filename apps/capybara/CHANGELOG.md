@@ -1,5 +1,30 @@
 # @capybara-hq/capybara
 
+## 0.1.0-rc.226
+
+### Patch Changes
+
+- a54d3f9: The device link page offers the person's own local devices that have no active machine (logged
+  out, or signed out in Devices) again, and confirming attaches the new login to the device
+  directly, keeping its id, name, settings and conversation bindings.
+- 8a26ca4: The device link page now says "Connected" after a normal confirmation and tells the person to go
+  back to the terminal. The device IDs and the recovery steps moved behind a collapsed "Terminal
+  didn't confirm?" disclosure.
+- f291669: The extension sandbox starts its worker with a single-threaded garbage collector, so a collection
+  no longer spends a lane's whole CPU quota at once and stalls the worker's event loop.
+- 3b79465: Breaking: single-login database mode is removed. Every deployment runs split database roles on
+  PostgreSQL 16 or newer; `db.mode` and `db.extensionProvisioningUrl` are gone (the config refuses
+  them), and so are the conversion from one login to split roles, the `capybara.database_mode`
+  marker (dropped by migration 0288) and the `extension.db_login_unavailable` error. There is no
+  upgrade path: a database that still runs one login must be reset and reinstalled with split roles
+  (docs/deploy/upgrade.md). The testing helpers `testDbModeConfig` / `testDbModeEnv` are renamed
+  `testDbRolesConfig` / `testDbRolesEnv`, and `startTestKernel` always prepares split roles (#1519).
+- Updated dependencies [6c07c51]
+- Updated dependencies [a0e8c23]
+- Updated dependencies [1502738]
+- Updated dependencies [3b79465]
+  - @capybara-hq/kernel@0.1.0-rc.197
+
 ## 0.1.0-rc.225
 
 ### Patch Changes
