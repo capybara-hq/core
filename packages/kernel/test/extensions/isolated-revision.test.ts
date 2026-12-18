@@ -2548,7 +2548,7 @@ it.each(["recheck_failed", "recheck_deadline", "epoch_expired"] as const)(
 it.each(["in flight", "at the reopen"])(
   "never reopens a gateway whose grant was revoked %s (#2195)",
   async (when) => {
-    const authorize = vi.fn(async () => granted());
+    const authorize = vi.fn(async (): Promise<IsolatedInvocationGrant | undefined> => granted());
     if (when === "at the reopen") {
       transport.invoke.mockImplementationOnce(async () => {
         throw new IsolatedGrantUncertain("recheck_failed", "in_flight");
