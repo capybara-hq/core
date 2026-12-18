@@ -1015,6 +1015,7 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
           budget: options.codecSinkBudget,
           draining: ctx.draining,
           modelGateway: ctx.modelGateway,
+          log: ctx.log,
           authorize: options.authorize,
           config: async (orgId) =>
             orgId === undefined

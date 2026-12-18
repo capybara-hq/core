@@ -15,7 +15,10 @@ import type { ExtensionInstance } from "../../src/extensions/instance.js";
 import { IsolatedInvocationGrants } from "../../src/extensions/isolated/authorization.js";
 import { CodecSinkBudget } from "../../src/extensions/isolated/codecs/index.js";
 import { ModelInputs } from "../../src/extensions/isolated/codecs/model-input.js";
-import { markIsolatedPoint } from "../../src/extensions/isolated/cold-start.js";
+import {
+  LANE_COLD_START_BUDGET_MS,
+  markIsolatedPoint,
+} from "../../src/extensions/isolated/cold-start.js";
 import {
   readConfiguredExtensionPackage,
   stageConfiguredExtensionPackage,
@@ -492,6 +495,9 @@ it("keeps the same grant denial with and without a scheduling account", async ()
   for (const account of [undefined, "one", "two"]) {
     await expect(execution.withClaim(claim, () => true, attempt, account)).rejects.toMatchObject({
       code: "agent.model_unavailable",
+      // the refusal names its bounded reason, never request content (#1519)
+      reason: "grant",
+      message: "Model fixture unavailable (grant)",
     });
   }
 });
@@ -772,6 +778,7 @@ it("preserves a vendor authentication error and an outer grant denial", async ()
   allowed = false;
   await expect((await open(request("echo:test"))).next()).rejects.toMatchObject({
     code: "agent.model_unavailable",
+    reason: "grant",
   });
 });
 
@@ -818,9 +825,15 @@ it("cancels the real platform listing on the registry deadline", async () => {
     };
   };
   try {
-    const listing = registry.listWithStatus();
+    let ended = false;
+    const listing = registry.listWithStatus().finally(() => {
+      ended = true;
+    });
     await at.promise;
-    await clock.advanceTimersByTimeAsync(10000);
+    // An isolated listing's limit leaves out the lane's cold start budget (#1519, as #1824).
+    await clock.advanceTimersByTimeAsync(10000 + LANE_COLD_START_BUDGET_MS - 1);
+    expect(ended).toBe(false);
+    await clock.advanceTimersByTimeAsync(1);
     expect((await listing)[0]?.models).toEqual([]);
     await released.promise;
   } finally {

@@ -1,5 +1,6 @@
 import type {
   ExtensionPointRef,
+  ModelCallOptions,
   ModelInfo,
   ModelParameter,
   ModelProvider,
@@ -12,6 +13,14 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import { KernelConfigSchema } from "../../src/config/schema.js";
 import { ApiError } from "../../src/errors.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
+import {
+  LANE_COLD_START_BUDGET_MS,
+  markIsolatedPoint,
+} from "../../src/extensions/isolated/cold-start.js";
+import {
+  MODEL_RESOLUTION,
+  type ModelResolution,
+} from "../../src/extensions/isolated/model-resolution.js";
 import { ExtensionRegistry } from "../../src/extensions/registry.js";
 import { createLogger } from "../../src/log.js";
 import { ProviderListError, type ProviderRegistry } from "../../src/runtime/providers.js";
@@ -624,6 +633,78 @@ describe("model-provider@2", () => {
       "listModels timed out after 150ms",
     );
     expect(Date.now() - started).toBeLessThan(5_000);
+  });
+
+  it("an isolated provider's list limit leaves out its lane's cold start (#1519, as #1824)", async () => {
+    let release!: (models: ModelInfo[]) => void;
+    let deadline: number | undefined;
+    let limit: number | undefined;
+    let listing!: () => void;
+    let called = new Promise<void>((resolve) => {
+      listing = resolve;
+    });
+    const cold: ModelProvider = markIsolatedPoint({
+      // The first listing waits for its lane to start: it answers only when the test releases it.
+      listModels: (options?: ModelCallOptions) => {
+        const resolution = (options as Record<symbol, ModelResolution> | undefined)?.[
+          MODEL_RESOLUTION
+        ];
+        deadline = resolution?.deadline;
+        limit = resolution?.limitMs;
+        listing();
+        return new Promise<ModelInfo[]>((resolve) => {
+          release = resolve;
+        });
+      },
+      stream() {
+        throw new Error("unused");
+      },
+    });
+    const r = providerRegistryFor(
+      { list: () => [{ plugin: "cold", capability: "model-provider@2" as const, impl: cold }] },
+      redis,
+      undefined,
+      { configListTimeoutMs: 150 },
+    );
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    try {
+      const listed = performance.now();
+      const outcome = r.list(ORG);
+      await called;
+      // The child's deadline and the host's timer both allow the configured limit plus the start.
+      expect(deadline).toBe(listed + 150 + LANE_COLD_START_BUDGET_MS);
+      // Counted from the ready lane, the child's own limit is the configured 150 ms alone.
+      expect(limit).toBe(150);
+      // Well past the configured 150 ms, the cold lane is still starting: no timeout yet.
+      await vi.advanceTimersByTimeAsync(150 + LANE_COLD_START_BUDGET_MS - 1);
+      release([{ ...chatInfo("m"), parameters: [] }]);
+      expect(await outcome).toMatchObject([
+        { provider: "cold", models: [expect.objectContaining({ id: "m" })] },
+      ]);
+      // A listing that never answers still fails, at the limit plus the start budget.
+      const hung = providerRegistryFor(
+        { list: () => [{ plugin: "cold", capability: "model-provider@2" as const, impl: cold }] },
+        redis,
+        undefined,
+        { configListTimeoutMs: 150 },
+      );
+      await redis.flushdb();
+      called = new Promise<void>((resolve) => {
+        listing = resolve;
+      });
+      let ended = false;
+      const failing = hung.list(ORG).finally(() => {
+        ended = true;
+      });
+      await called;
+      await vi.advanceTimersByTimeAsync(150 + LANE_COLD_START_BUDGET_MS - 1);
+      expect(ended).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      // Past the limit plus the start budget the listing fails: the provider lists nothing.
+      expect(await failing).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("不支持的主版本被忽略并记 warn", async () => {
