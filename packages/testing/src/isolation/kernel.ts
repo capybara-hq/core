@@ -55,6 +55,9 @@ export interface IsolationSeamsInput {
    * `identity-source@1` (catalog 11) and `push-provider@1` (catalog 10) isolatable; they stay
    * accepted until callers stop passing them. `browserFullAccess` lets a plugin's client
    * run in the page beside its isolated server. `objectStoreFixture` exercises the storage broker before catalog marking.
+   * `deviceProviderFixture` admits a plugin that provides only `device-provider@2` (P5.1); the
+   * isolated child serves the provider methods the kernel's device codec opens so far.
+   * `channelFixture` admits `channel@1` before its catalog marking.
    */
   admission?: Record<string, IsolationTestAdmission>;
   /**
@@ -82,6 +85,8 @@ const ADMISSION_FLAGS = new Set([
   "pushProviderFixture",
   "objectStoreFixture",
   "conversationTargetFixture",
+  "channelFixture",
+  "deviceProviderFixture",
   "httpRoutesFixture",
   "connectorFixture",
   "webFetchFixture",
@@ -253,12 +258,17 @@ function isolatedConfigArgs(
   ];
 }
 
-/** The isolation test seam's fixture points of an admission (as the kernel's `testIsolatedPointsFor`). */
+/**
+ * The isolation test seam's fixture points of an admission, in the order of the kernel's
+ * `testIsolatedPointsFor` (extensions/isolation-test-seam.ts): keep the two in step.
+ */
 export function admissionPoints(flags: IsolationTestAdmission | undefined): string[] | undefined {
   const points: string[] = [];
   if (flags?.identitySourceFixture === true) points.push("identity-source@1");
+  if (flags?.channelFixture === true) points.push("channel@1");
   if (flags?.conversationTargetFixture === true) points.push("conversation-target@1");
   if (flags?.pushProviderFixture === true) points.push("push-provider@1");
+  if (flags?.deviceProviderFixture === true) points.push("device-provider@2");
   if (flags?.objectStoreFixture === true) points.push("object-store@1");
   return points.length > 0 ? points : undefined;
 }

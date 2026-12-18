@@ -209,6 +209,36 @@ describe("the isolated grants", () => {
     ]);
   });
 
+  it("maps the device provider and channel fixtures in the kernel's order", () => {
+    expect(admissionPoints({ deviceProviderFixture: true })).toEqual(["device-provider@2"]);
+    expect(admissionPoints({ channelFixture: true })).toEqual(["channel@1"]);
+    expect(
+      admissionPoints({
+        objectStoreFixture: true,
+        deviceProviderFixture: true,
+        pushProviderFixture: true,
+        conversationTargetFixture: true,
+        channelFixture: true,
+        identitySourceFixture: true,
+      }),
+    ).toEqual([
+      "identity-source@1",
+      "channel@1",
+      "conversation-target@1",
+      "push-provider@1",
+      "device-provider@2",
+      "object-store@1",
+    ]);
+    expect(
+      isolationTestSeams({ admission: { "device-e2b": { deviceProviderFixture: true } } }, [
+        "device-e2b",
+      ]),
+    ).toEqual({ admission: { "device-e2b": { deviceProviderFixture: true } } });
+    expect(
+      isolationTestSeams({ admission: { slack: { channelFixture: true } } }, ["slack"]),
+    ).toEqual({ admission: { slack: { channelFixture: true } } });
+  });
+
   it("accepts catalog 12 flags without adding fixture points", () => {
     expect(
       admissionPoints({
