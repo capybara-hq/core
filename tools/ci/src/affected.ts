@@ -539,11 +539,13 @@ export const FULL_LOAD_INPUTS: readonly string[] = [
 /**
  * Everything else a PR can touch that the workflow exercises: the isolated host, the kernel files
  * the isolation test seam's push delivery and sign-in go through, the isolation test kit and its
- * fixtures, the self-tests, the permission catalog (it marks points isolatable), the runtime image
- * and the workflow itself. With {@link FULL_LOAD_INPUTS} these start the workflow on a PR.
+ * fixtures, the self-tests, the permission catalog (it marks points isolatable), the runtime image,
+ * the workflow itself and the action that sets up its dedicated Engine (shared with ci.yml's docker
+ * job). With {@link FULL_LOAD_INPUTS} these start the workflow on a PR.
  */
 export const ISOLATION_LOAD_INPUTS: readonly string[] = [
   ".github/workflows/isolation-load.yml",
+  ".github/actions/isolated-engine/**",
   `${ISOLATED}/**`,
   "packages/kernel/src/lifecycle/tokens.ts",
   "packages/kernel/src/push/**",

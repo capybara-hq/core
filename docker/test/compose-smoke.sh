@@ -30,7 +30,9 @@
 #      converts on the next `up` with the defaults: db-roles, then init's conversion; the database
 #      records split mode, every extension login is ready, the org reads as capybara_runtime;
 #   9. a fresh isolation host (the isolation-host overlay's settings, no Engine): init reviews
-#      and preseeds the isolation profile, readies every login and imports skills-core;
+#      and preseeds the isolation profile, readies every login and imports skills-core with no
+#      Engine or supervisor (with SMOKE_ISOLATION_ENV too: its own project, host values and env
+#      file, none of the runner's isolation settings);
 #   and db-roles reruns on every `up` (2, 4) leave the effect relay's grants on extension schemas,
 #   for an enabled and a disabled extension;
 #   and the bootstrap review preseed (plan task 1.3f): the first up applies the release's preseed
@@ -48,6 +50,16 @@
 #   SMOKE_IMAGE_TAG=<tag>     the local image tag (default test)
 #   MODEL_FAKE_TGZ=<path>     use this model-fake package (e.g. from the pack-plugins CI job)
 #                             instead of packing it with pnpm
+#   SMOKE_ISOLATION_ENV=<file> run every kernel role on the isolated extension tier: the file sets
+#                             the isolation overlays' CAPYBARA_EXTENSION_* host values (a dedicated
+#                             Engine, its guard state directory with stage, the runtime image
+#                             loaded on that Engine as capybara-extension-runtime:<tag>, and a
+#                             host directory for the bundled postgres socket, as the docker job's
+#                             .github/actions/isolated-engine prepares them); the stack then loads
+#                             compose.extension-isolation.yaml, docker/isolation-host's
+#                             compose.isolation-host.yaml and compose.isolation-postgres.yaml and
+#                             docker/test/compose-isolation.yaml, and init preseeds the isolation
+#                             profile (reviews.available)
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -67,11 +79,29 @@ PW_FILE="$TMP/admin_password"
 PW="compose-smoke-password-123"
 ADMIN="root"
 
-dc() { docker compose -p "$PROJECT" --env-file "$ENV_FILE" -f "$COMPOSE" -f "$SMOKE_MODEL" "$@"; }
+ISOLATION_ENV="${SMOKE_ISOLATION_ENV:-}"
+# The isolated tier's host values and overlays (SMOKE_ISOLATION_ENV) for every project whose kernel
+# roles start. The values stay in an env file of their own: checks of the shipped model (dc_base)
+# never see the runner's isolation settings.
+ISO_ENV_FILE="$TMP/isolation.env"
+ISO_ARGS=()
+if [ -n "$ISOLATION_ENV" ]; then
+  ISO_ARGS=(--env-file "$ISO_ENV_FILE" -f "$ROOT/docker/compose.extension-isolation.yaml"
+    -f "$ROOT/docker/isolation-host/compose.isolation-host.yaml"
+    -f "$ROOT/docker/isolation-host/compose.isolation-postgres.yaml"
+    -f "$ROOT/docker/test/compose-isolation.yaml" --profile extension-isolation)
+fi
+# dc_base: the shipped model as it is (its config checks); dc: the running stack. The empty-array
+# form keeps bash 3.2 under set -u.
+dc_base() { docker compose -p "$PROJECT" --env-file "$ENV_FILE" -f "$COMPOSE" -f "$SMOKE_MODEL" "$@"; }
+dc() { dc_base ${ISO_ARGS[@]+"${ISO_ARGS[@]}"} "$@"; }
 dc14() { docker compose -p "$PROJECT14" --env-file "$ENV_FILE" -f "$COMPOSE" -f "$TMP/pg14.yaml" "$@"; }
 # The conversion project: dc_single starts it in the earlier single-login layout, dc_old with the
 # defaults on the same volumes.
-dc_old() { docker compose -p "$PROJECT_OLD" --env-file "$ENV_FILE" -f "$COMPOSE" "$@"; }
+dc_old() {
+  docker compose -p "$PROJECT_OLD" --env-file "$ENV_FILE" -f "$COMPOSE" \
+    ${ISO_ARGS[@]+"${ISO_ARGS[@]}"} "$@"
+}
 dc_single() { dc_old -f "$TMP/single-login.yaml" "$@"; }
 # A fresh isolation host's settings (docker/isolation-host/compose.isolation-host.yaml) without the
 # Engine overlay: the review binds the configured profile, never the supervisor's readiness.
@@ -138,6 +168,13 @@ CAPYBARA_INIT_ADMIN_NAME=Root
 CAPYBARA_SETUP_TOKEN=$SETUP_TOKEN
 CAPYBARA_OFFICIAL_MARKETPLACE=false
 EOF
+if [ -n "$ISOLATION_ENV" ]; then
+  [ -f "$ISOLATION_ENV" ] || fail "SMOKE_ISOLATION_ENV=$ISOLATION_ENV does not exist"
+  cat "$ISOLATION_ENV" >"$ISO_ENV_FILE"
+  # Interpolated by compose.extension-isolation.yaml only: compose-isolation.yaml runs the guard
+  # from the local tag instead of a registry digest
+  echo "CAPYBARA_EXTENSION_GUARD_DIGEST=$(printf '%064d' 0)" >>"$ISO_ENV_FILE"
+fi
 printf '%s\n' "$PW" >"$PW_FILE"
 printf 'services:\n  postgres:\n    image: postgres:14\n' >"$TMP/pg14.yaml"
 # The single-login layout of earlier releases on this release's images: every role connects as
@@ -171,8 +208,8 @@ echo "==> compose config: published ports and networks"
 CAPYBARA_DB__MIGRATION_URL=postgres://migration-probe@postgres/capybara \
   CAPYBARA_DB__EXTENSION_PROVISIONING_URL=postgres://provisioning-probe@postgres/capybara \
   CAPYBARA_DB__PROVISIONER_URL=postgres://provisioner-probe@postgres/capybara \
-  dc config --format json >"$TMP/config.json"
-dc config --format json >"$TMP/config-default.json"
+  dc_base config --format json >"$TMP/config.json"
+dc_base config --format json >"$TMP/config-default.json"
 node -e '
 const assert = require("node:assert/strict");
 const read = (file) => JSON.parse(require("node:fs").readFileSync(file, "utf8")).services;
@@ -244,17 +281,17 @@ console.log(`${on("frontend")} | ${on("objectstore")} | ${on("devices")} | ${net
   export CAPYBARA_EXTENSION_ENGINE_STATE_DIRECTORY=/opt/capybara/isolation
   export CAPYBARA_EXTENSION_ENGINE_SOCKET=/run/capybara-extension-docker/docker.sock
   overlay="$ROOT/docker/compose.extension-isolation.yaml"
-  if CAPYBARA_EXTENSION_GUARD_DIGEST= dc -f "$overlay" config --quiet 2>"$TMP/isolation-no-digest.log"; then
+  if CAPYBARA_EXTENSION_GUARD_DIGEST= dc_base -f "$overlay" config --quiet 2>"$TMP/isolation-no-digest.log"; then
     fail "extension-isolation accepted an empty guard image digest"
   fi
   grep -q 'CAPYBARA_EXTENSION_GUARD_DIGEST' "$TMP/isolation-no-digest.log" ||
     fail "extension-isolation did not report the missing guard image digest"
   CAPYBARA_EXTENSION_GUARD_DIGEST="$(printf '%064d' 1)" \
-    dc -f "$overlay" --profile extension-isolation config --format json >"$TMP/isolation-config.json"
+    dc_base -f "$overlay" --profile extension-isolation config --format json >"$TMP/isolation-config.json"
   echo "==> validate the read-only extension Engine proxy with $(docker compose version --short)"
   # A config-only render never creates the container or checks whether Compose can mount its config.
   CAPYBARA_EXTENSION_GUARD_DIGEST="$(printf '%064d' 1)" \
-    dc -f "$overlay" --profile extension-isolation run --rm -T --no-deps \
+    dc_base -f "$overlay" --profile extension-isolation run --rm -T --no-deps \
       -e EXTENSION_ENGINE_GUARD=127.0.0.1:2376 --entrypoint haproxy extension-engine-proxy \
       -c -f /usr/local/etc/haproxy/haproxy.cfg
 )
@@ -298,19 +335,19 @@ for (const [name, service] of Object.entries(services)) {
 # A quickstart .env without a login password fails loudly at db-roles, before anything connects
 # (not in interpolation, so an override that sets whole URLs needs no password variables)
 code=0
-missing_out="$(dc run --rm --no-deps -T -e CAPYBARA_DB_RUNTIME_PASSWORD= db-roles 2>&1)" || code=$?
+missing_out="$(dc_base run --rm --no-deps -T -e CAPYBARA_DB_RUNTIME_PASSWORD= db-roles 2>&1)" || code=$?
 [ "$code" = "1" ] && grep -qF "db-roles: set CAPYBARA_DB_RUNTIME_PASSWORD in .env" <<<"$missing_out" \
   || fail "db-roles did not refuse a missing password ($code): $missing_out"
 
 if [ "${ISOLATION_CONFIG_ONLY:-}" = "1" ]; then
   echo "==> validate the base sandbox proxy's inline configuration"
-  dc run --rm -T --no-deps --entrypoint haproxy sandbox-proxy -c -f /usr/local/etc/haproxy/haproxy.cfg
+  dc_base run --rm -T --no-deps --entrypoint haproxy sandbox-proxy -c -f /usr/local/etc/haproxy/haproxy.cfg
   exit 0
 fi
 
 if [ "${SKIP_BUILD:-}" != "1" ]; then
   echo "==> building the images (compose.build.yaml)"
-  dc -f "$COMPOSE_BUILD" build api worker gateway web
+  dc_base -f "$COMPOSE_BUILD" build api worker gateway web
 fi
 
 # init refuses a URL with an empty password (what Compose builds from a missing password
@@ -409,8 +446,11 @@ init_log_has "Bootstrap done" || fail "init did not finish bootstrap with the mi
 bootstrap_once
 echo "    init bootstrapped object-store-s3 (required, enabled)"
 # The release's bootstrap review preseed (docker/bootstrap-preseed.json, the compose default of
-# bootstrap.approvedReviews) matches this fresh deployment: init applied it, with no approval step
-QUICKSTART_HASH="$(node -p 'require(process.argv[1]).reviews.not_configured' "$ROOT/docker/bootstrap-preseed.json")"
+# bootstrap.approvedReviews) matches this fresh deployment: init applied it, with no approval step.
+# init has the isolation config with SMOKE_ISOLATION_ENV, so it reviews the isolation profile.
+PRESEED_PROFILE=not_configured
+[ -z "$ISOLATION_ENV" ] || PRESEED_PROFILE=available
+QUICKSTART_HASH="$(node -p 'require(process.argv[1]).reviews[process.argv[2]]' "$ROOT/docker/bootstrap-preseed.json" "$PRESEED_PROFILE")"
 init_log_has "the bootstrap batch $QUICKSTART_HASH (operator config)" \
   || fail "init did not apply the release's bootstrap preseed ($QUICKSTART_HASH)"
 [ "$(psql_q "SELECT count(*) FROM capybara.extension_revision_grants WHERE source <> 'operator_config'")" = "0" ] \
