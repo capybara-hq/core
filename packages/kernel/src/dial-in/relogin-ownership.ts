@@ -1,6 +1,7 @@
 import { type Selectable, sql } from "kysely";
 import type { DeviceReloginTable, KernelSchemaDb } from "../db/kernel-schema.js";
 import { asPlatform } from "../infra/database/org-scope.js";
+import { assertInTransaction } from "../infra/database/transaction-guard.js";
 
 /** The five approval fields. They exist only while a decision is pending. */
 export const clearApproval = {
@@ -26,9 +27,19 @@ export type OwnerDevice = {
 };
 export type LockedDecision = Selectable<DeviceReloginTable> & { elapsed: boolean | null };
 
+/**
+ * An EXISTS over `capybara.device_relogin o` for a decision aliased `r`: another decision of
+ * any org that names the same device or machines but another org or device.
+ */
+export const otherDecisionConflict = sql`EXISTS (SELECT FROM capybara.device_relogin o
+  WHERE o.candidate_hash <> r.candidate_hash
+    AND (o.device_id = r.device_id OR o.predecessor_id IN (r.predecessor_id, r.successor_id)
+      OR o.successor_id IN (r.predecessor_id, r.successor_id))
+    AND (o.org_id <> r.org_id OR o.device_id <> r.device_id))`;
+
 /** Row locks and the decision transitions are meaningful only inside the caller's transaction. */
 function assertTransaction(db: KernelSchemaDb): void {
-  if (!db.isTransaction) throw new Error("Replacement decision helpers need a transaction");
+  assertInTransaction(db, "Replacement decision helpers");
 }
 
 /**
@@ -106,9 +117,17 @@ export async function verifyOwnership(
       .where("id", "in", machineIds)
       .execute(),
   );
-  return machines.every(
-    (m) => m.org_id === orgId && m.device_id === deviceId && m.account_id === owner,
+  if (
+    !machines.every((m) => m.org_id === orgId && m.device_id === deviceId && m.account_id === owner)
+  )
+    return false;
+  // org-filter: deployment-wide read finds a decision of another org naming the same links.
+  const { rows } = await asPlatform("verify device replacement decision conflicts", () =>
+    sql`SELECT FROM capybara.device_relogin r
+      WHERE r.org_id = ${orgId} AND r.candidate_hash = ${decision.candidate_hash}
+        AND ${otherDecisionConflict} LIMIT 1`.execute(db),
   );
+  return rows.length === 0;
 }
 
 /**

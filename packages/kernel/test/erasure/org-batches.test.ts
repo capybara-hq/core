@@ -6,6 +6,7 @@ import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
 import { eraseOrgBatch, orgCatalogDrift, orgResidual } from "../../src/erasure/org-batches.js";
+import { ReloginPageChanged } from "../../src/erasure/relogin.js";
 import { sha256Hex } from "../../src/identity/hash.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
@@ -723,7 +724,7 @@ it("rediscovers a page whose candidates changed during a lock wait and rolls bac
     );
     parked.release();
     await parked.holder;
-    await expect(parked.page).rejects.toThrow();
+    await expect(parked.page).rejects.toBeInstanceOf(ReloginPageChanged);
     const all = [...seeded.hashes, late as string].sort();
     expect(
       (

@@ -1,5 +1,6 @@
 import { sql } from "kysely";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
+import { otherDecisionConflict } from "../dial-in/relogin-ownership.js";
 import { asPlatform, currentScope } from "../infra/database/org-scope.js";
 import { PURGE_BATCH_SIZE } from "../retention/purge-batch.js";
 
@@ -75,11 +76,7 @@ async function ownershipConflict(db: KernelSchemaDb, orgId: string, hashes: read
           WHERE m.id IN (r.predecessor_id, r.successor_id) AND (m.org_id <> r.org_id
             OR m.device_id <> r.device_id
             OR m.account_id <> coalesce(d.owner_account_id, r.account_id, m.account_id)))
-        OR EXISTS (SELECT FROM capybara.device_relogin o
-          WHERE o.candidate_hash <> r.candidate_hash
-            AND (o.device_id = r.device_id OR o.predecessor_id IN (r.predecessor_id, r.successor_id)
-              OR o.successor_id IN (r.predecessor_id, r.successor_id))
-            AND (o.org_id <> r.org_id OR o.device_id <> r.device_id)))
+        OR ${otherDecisionConflict})
       LIMIT 1`.execute(db),
   );
   return rows.length > 0;

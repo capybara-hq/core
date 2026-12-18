@@ -87,16 +87,16 @@ async function newDevice(owner: string, deletedAt: Date | null = null) {
 async function decide(
   deviceId: string,
   outcome: "pending" | "cancelled" | "committed",
-  o: { account?: string; expired?: boolean } = {},
+  o: { account?: string; expired?: boolean; org?: string; predecessor?: string } = {},
 ) {
   const candidate = `cap_dev_${randomBytes(32).toString("base64url")}`;
-  const predecessor = randomUUID();
+  const predecessor = o.predecessor ?? randomUUID();
   const pending = outcome === "pending";
   const owner = o.account ?? "";
   await sql`insert into capybara.device_relogin
     (candidate_hash, code_hash, org_id, device_id, predecessor_id, successor_id, outcome,
      account_id, session_id, provider, machine, expires_at)
-    values (${sha256Hex(candidate)}, ${sha256Hex(randomUUID())}, ${orgId}, ${deviceId},
+    values (${sha256Hex(candidate)}, ${sha256Hex(randomUUID())}, ${o.org ?? orgId}, ${deviceId},
       ${predecessor}, ${outcome === "committed" ? randomUUID() : null}, ${outcome},
       ${pending ? owner : null}, ${pending ? "s" : null},${pending ? "fake-local" : null},
       ${pending ? JSON.stringify(machine) : null}::jsonb,
@@ -136,6 +136,15 @@ const nulls = {
   expires_at: null,
 };
 
+const debtCount = async () =>
+  Number(
+    (
+      await sql<{ n: string }>`select count(*) as n from capybara.device_enrollment_debts`.execute(
+        raw,
+      )
+    ).rows[0]?.n,
+  );
+
 type Path = "removed" | "left" | "directory" | "device";
 async function leave(path: Path, who: Member, deviceId: string) {
   if (path === "removed")
@@ -168,6 +177,7 @@ it("retirement cancels every pending proposal and preserves winners", async () =
     const cancelledBefore = await rowOf(cancelled.hash);
     const untouchedBefore = await rowOf(untouched.hash);
     const owedBefore = await destroyTargets();
+    const debtsBefore = await debtCount();
 
     const res = await leave(path, who, live);
     if (typeof res === "object" && res !== null && "statusCode" in res)
@@ -187,7 +197,41 @@ it("retirement cancels every pending proposal and preserves winners", async () =
 
     const owed = [...(await destroyTargets())].filter((id) => !owedBefore.has(id));
     expect(owed).toEqual([deviceDestroyJobId(live)]);
+    // retirement cancels decisions only; it records no new debt receipt
+    expect(await debtCount()).toBe(debtsBefore);
   }
+});
+
+it("keeps pending decisions on ordinary sign-out", async () => {
+  const who = await newMember();
+  const live = await newDevice(who.id);
+  const machineId = randomUUID();
+  await db
+    .insertInto("device_machines")
+    .values({
+      id: machineId,
+      org_id: orgId,
+      account_id: who.id,
+      device_id: live,
+      credential_hash: randomUUID(),
+      os: "linux",
+      arch: "x64",
+      name: "box",
+    })
+    .execute();
+  const p = await decide(live, "pending", { account: who.id });
+  const before = await rowOf(p.hash);
+  await withOrgScope(orgId, () =>
+    k.app.get(DevicesService).signOutMachine(orgId, who.id, live, machineId),
+  );
+  const m = await db
+    .selectFrom("device_machines")
+    .select("revoked_at")
+    .where("id", "=", machineId)
+    .executeTakeFirstOrThrow();
+  expect(m.revoked_at).not.toBeNull();
+  expect(await rowOf(p.hash)).toEqual(before);
+  expect((await rowOf(p.hash))?.outcome).toBe("pending");
 });
 
 it("offboarding sweeps old soft deletes without expanding stop targets", async () => {
@@ -268,5 +312,25 @@ it("refuses to leave with a decision whose owner cannot be verified", async () =
     expect(body).toEqual({ status: 409, code: "device.relogin_unverifiable" });
     expect(await snapshot(who, [live])).toEqual(before);
     expect((await rowOf(bad.hash))?.outcome).toBe("pending");
+  }
+});
+
+it("refuses to leave while another org's decision names the same machine", async () => {
+  const otherOrg = await createOrg(ownerReq, "Foreign");
+  for (const path of ["removed", "device"] as const) {
+    const who = await newMember();
+    const live = await newDevice(who.id);
+    const mine = await decide(live, "pending", { account: who.id });
+    const predecessor = (await rowOf(mine.hash))?.predecessor_id as string;
+    await decide(`foreign-${live}`, "cancelled", { org: otherOrg, predecessor });
+    const before = await snapshot(who, [live]);
+    const res = await leave(path, who, live).catch((e: unknown) => e);
+    const status =
+      res instanceof Error
+        ? (res as { status?: number }).status
+        : (res as { statusCode: number }).statusCode;
+    expect(status).toBe(409);
+    expect(await snapshot(who, [live])).toEqual(before);
+    expect((await rowOf(mine.hash))?.outcome).toBe("pending");
   }
 });

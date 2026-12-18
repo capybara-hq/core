@@ -1357,8 +1357,36 @@ it("rejects incoming and outgoing foreign ownership links", async () => {
           predecessorId: f.predecessorId,
         };
       },
-      // Cancellation leaves a terminal row as it is either way.
-      "kept",
+      "refused",
+    ],
+    [
+      "another org's decision naming the predecessor of a pending one",
+      async (f) => {
+        const deviceId = `${f.deviceId}-foreign`;
+        await db
+          .insertInto("devices")
+          .values({
+            id: deviceId,
+            org_id: f.foreignOrg,
+            owner_kind: "personal",
+            owner_account_id: f.subject,
+          })
+          .execute();
+        await decide(db, {
+          orgId: f.foreignOrg,
+          deviceId,
+          outcome: "cancelled",
+          predecessorId: f.predecessorId,
+        });
+        return {
+          orgId: f.orgId,
+          deviceId: f.deviceId,
+          outcome: "pending",
+          accountId: f.subject,
+          predecessorId: f.predecessorId,
+        };
+      },
+      "refused",
     ],
   ];
   const fixture = async (prefix: string): Promise<Fixture> => {
