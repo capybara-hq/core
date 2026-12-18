@@ -1,5 +1,13 @@
 # @capybara-hq/kernel
 
+## 0.1.0-rc.196
+
+### Patch Changes
+
+- 65ceead: Attach at most one `error` listener per console output stream in `createLogger`, tracked across
+  module reloads on a process-wide WeakMap, so repeated logger creation on a shared stdout socket
+  no longer leaks listeners or triggers `MaxListenersExceededWarning` (#2082).
+
 ## 0.1.0-rc.195
 
 ### Patch Changes

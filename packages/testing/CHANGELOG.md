@@ -1,5 +1,16 @@
 # @capybara-hq/testing
 
+## 0.1.0-rc.103
+
+### Patch Changes
+
+- b12f210: Isolation load `capacity` profile: a budget window judges its warm p99 only on at least 1000
+  isolated warm member samples (otherwise no data, a miss), and each step lengthens its steady and
+  burst windows to reach that at its offered connector rate (#1519).
+- Updated dependencies [65ceead]
+  - @capybara-hq/kernel@0.1.0-rc.196
+  - @capybara-hq/plugin-tools@0.1.0-rc.47
+
 ## 0.1.0-rc.102
 
 ### Patch Changes
