@@ -217,7 +217,7 @@ summary). Added overhead is the isolated percentile minus the in-process percent
 | Saturation | `capybara.isolation.lanes` (by state) and `lane_utilization` per plugin, sampled every second |
 | Cold-wait ratio | `capybara.isolation.cold_wait` over calls admitted to a serving lane |
 | Lane starts | `capybara.isolation.lane_starts` by reason and `lane_start_seconds` (admission to `initialize` returning), with lane exits (`lane_exits`) and failed starts (`lane_start_failures`) by reason, from the arm's start (warm-up included, where lanes start) to the end of the steady window |
-| Rejections | `capybara.isolation.rejections` by reason (`queue_full`, `deadline`, `call_limit`, `preflight_limit`, `crash_backoff`; a lane's refused broker callbacks: `callback_budget`, `callback_limit`); the failed calls by error code as the harness saw them are listed too |
+| Rejections | `capybara.isolation.rejections` by reason (`queue_full`, `deadline`, `call_limit`, `preflight_limit`, `crash_backoff`; a lane's refused broker callbacks: `callback_budget`, `callback_limit`; grants that could not be confirmed, not revoked: `grant_recheck_failed`, `grant_recheck_deadline`, `grant_epoch_expired`, `grant_epoch_unconfirmed`, and `grant_gateway_closed` when a gateway connection gave up reopening); the failed calls by error code as the harness saw them are listed too |
 | Resources | Kernel replica CPU and RSS, per-process CPU and event-loop delay (driver, fake upstream and each replica), PostgreSQL backends of the arm's database by login, and sandbox count, memory and CPU from the Engine |
 | Revocation | See below |
 

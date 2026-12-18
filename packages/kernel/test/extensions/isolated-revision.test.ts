@@ -30,7 +30,10 @@ import type { ExtensionDbCredentials } from "../../src/db/extension-db-pool.js";
 import { ApiError } from "../../src/errors.js";
 import { isolatedConfigFingerprint } from "../../src/extensions/effective-config.js";
 import { assertIsolatedSection } from "../../src/extensions/isolated/admission.js";
-import type { IsolatedInvocationGrant } from "../../src/extensions/isolated/authorization.js";
+import {
+  IsolatedGrantUncertain,
+  type IsolatedInvocationGrant,
+} from "../../src/extensions/isolated/authorization.js";
 import { createChildSession } from "../../src/extensions/isolated/child-session.js";
 import { counterCodec } from "../../src/extensions/isolated/codecs/counter.js";
 import { identitySourceCodec } from "../../src/extensions/isolated/codecs/identity-source.js";
@@ -54,7 +57,11 @@ import type {
 } from "../../src/extensions/isolated/lanes.js";
 import { IsolatedExtensionQuota } from "../../src/extensions/isolated/lanes.js";
 import { IsolationObserver } from "../../src/extensions/isolated/metrics.js";
-import { isolatedRevision } from "../../src/extensions/isolated/revision.js";
+import {
+  gatewayReopenDelay,
+  isolatedRevision,
+  MAX_GATEWAY_GRANT_REOPENS,
+} from "../../src/extensions/isolated/revision.js";
 import { IsolatedRpcError, RpcByteChunk } from "../../src/extensions/isolated/rpc.js";
 import { ExternalIdentities } from "../../src/identity/external.js";
 import { LoginSourcesService } from "../../src/identity/login-sources.js";
@@ -2160,7 +2167,14 @@ it.each([
   }
 });
 
-async function channelAdapter(role: ServingRole) {
+async function channelAdapter(
+  role: ServingRole,
+  authorize: () => Promise<IsolatedInvocationGrant | undefined> = async () => ({
+    signal: new AbortController().signal,
+    confirm: async () => true,
+    release() {},
+  }),
+) {
   const connectionSchema = z.object({});
   const schema = configJsonSchema(connectionSchema);
   transport.register.mockResolvedValue([
@@ -2173,32 +2187,22 @@ async function channelAdapter(role: ServingRole) {
       sendFile: false,
     },
   ]);
-  const adapter = await fixture(
-    [role],
-    undefined,
-    async () => ({
-      signal: new AbortController().signal,
-      confirm: async () => true,
-      release() {},
-    }),
-    undefined,
-    {
-      section: {
-        entry: "./index.mjs",
-        manifest: staticManifestOf({
-          name: "isolated",
-          sdk: "*",
-          version: "1.0.0",
-          provides: ["channel@1"],
-          channelConnectionSchema: connectionSchema,
-          setup() {},
-        }),
-        configSchemas: { channel: schema },
-      },
-      context: { net: { fetch: vi.fn() }, identityExchangeGrant: vi.fn() },
-      network: async () => false,
+  const adapter = await fixture([role], undefined, authorize, undefined, {
+    section: {
+      entry: "./index.mjs",
+      manifest: staticManifestOf({
+        name: "isolated",
+        sdk: "*",
+        version: "1.0.0",
+        provides: ["channel@1"],
+        channelConnectionSchema: connectionSchema,
+        setup() {},
+      }),
+      configSchemas: { channel: schema },
     },
-  );
+    context: { net: { fetch: vi.fn() }, identityExchangeGrant: vi.fn() },
+    network: async () => false,
+  });
   return adapter;
 }
 it.each(["api", "gateway"] as const)(
@@ -2448,6 +2452,219 @@ it.each([false, true])(
     }
   },
 );
+
+const granted = (): IsolatedInvocationGrant => ({
+  signal: new AbortController().signal,
+  confirm: async () => true,
+  release() {},
+});
+
+/** Opens a gateway connection on fake timers, the reopen delay at its bound; `ended` reports how connect ended. */
+async function gateway(authorize: () => Promise<IsolatedInvocationGrant | undefined>) {
+  const adapter = await channelAdapter("gateway", authorize);
+  await adapter.setup();
+  const provider = adapter.providers.get("channel@1") as import("@capybara-hq/plugin-sdk").Channel;
+  const holder = new AbortController();
+  const random = vi.spyOn(Math, "random").mockReturnValue(1);
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  let ended: { ok: true } | { ok: false; error: unknown } | undefined;
+  const running = withOrgScope("org-a", () =>
+    provider.connect({
+      config: {},
+      connectionId: "one",
+      signal: holder.signal,
+      onEvent: async () => {},
+    }),
+  ).then(
+    () => {
+      ended = { ok: true };
+    },
+    (error: unknown) => {
+      ended = { ok: false, error };
+    },
+  );
+  return {
+    adapter,
+    holder,
+    ended: () => ended,
+    async close() {
+      holder.abort();
+      vi.useRealTimers();
+      random.mockRestore();
+      await running;
+      transport.invoke.mockReset();
+      await adapter.dispose();
+    },
+  };
+}
+
+/** A term that serves until its signal aborts. */
+const serving = async (_id: string, _args: readonly unknown[], scope: Invocation) => {
+  await new Promise<void>((resolve) =>
+    scope.signal?.addEventListener("abort", () => resolve(), { once: true }),
+  );
+  throw new Error("Term ended");
+};
+
+it("jitters a gateway reopen between half its doubling bound and the bound, capped at 8 s", () => {
+  expect([1, 2, 3, 4, 5, 6].map((n) => gatewayReopenDelay(n, () => 1))).toEqual([
+    500, 1_000, 2_000, 4_000, 8_000, 8_000,
+  ]);
+  expect([1, 5].map((n) => gatewayReopenDelay(n, () => 0))).toEqual([250, 4_000]);
+});
+
+it.each(["recheck_failed", "recheck_deadline", "epoch_expired"] as const)(
+  "stops a gateway term whose grant is unconfirmed (%s) and reopens it after a fresh check (#2195)",
+  async (reason) => {
+    const authorize = vi.fn(async () => granted());
+    transport.invoke
+      .mockImplementationOnce(async () => {
+        throw new IsolatedGrantUncertain(reason, "in_flight");
+      })
+      .mockImplementationOnce(serving);
+    const run = await gateway(authorize);
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      // The fenced term stopped; nothing serves until a new admission checks the grant again.
+      expect(transport.invoke).toHaveBeenCalledTimes(1);
+      expect(authorize).toHaveBeenCalledTimes(1);
+      expect(run.ended()).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(gatewayReopenDelay(1) - 1);
+      expect(authorize).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(authorize).toHaveBeenCalledTimes(2);
+      expect(transport.invoke).toHaveBeenCalledTimes(2);
+      expect(run.ended()).toBeUndefined();
+      const reopened = run.adapter.logs.find((line) => line.includes("reopening"));
+      expect(reopened).toContain(`"reason":"${reason}"`);
+      expect(reopened).toContain('"phase":"in_flight"');
+    } finally {
+      await run.close();
+    }
+    expect(run.ended()).toEqual({ ok: true });
+  },
+);
+
+it.each(["before dispatch", "racing the term's renewal"])(
+  "backs off a gateway term whose grant fence lands %s (#2195)",
+  async (when) => {
+    const authority = new AbortController();
+    const authorize = vi.fn(
+      async (): Promise<IsolatedInvocationGrant | undefined> => ({
+        ...granted(),
+        authoritySignal: authority.signal,
+      }),
+    );
+    transport.invoke
+      .mockImplementationOnce(async (_id, _args, scope) => {
+        authority.abort(new IsolatedGrantUncertain("recheck_failed", "in_flight"));
+        if (when === "before dispatch") throw new IsolatedRpcError("cancelled");
+        // An event's own confirmation failed: the exchange renews the term at the same time.
+        scope.channel?.renew?.();
+        throw new IsolatedRpcError("refused");
+      })
+      .mockImplementationOnce(serving);
+    authorize.mockResolvedValueOnce({ ...granted(), authoritySignal: authority.signal });
+    authorize.mockResolvedValueOnce(granted());
+    const run = await gateway(authorize);
+    try {
+      await vi.advanceTimersByTimeAsync(gatewayReopenDelay(1) - 1);
+      // Not a renewal and not the end: the connection waits out its backoff.
+      expect(authorize).toHaveBeenCalledTimes(1);
+      expect(run.ended()).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(authorize).toHaveBeenCalledTimes(2);
+      expect(transport.invoke).toHaveBeenCalledTimes(2);
+      expect(run.adapter.logs.find((line) => line.includes("reopening"))).toContain(
+        '"connectionId":"one"',
+      );
+    } finally {
+      await run.close();
+    }
+  },
+);
+
+it("returns at once when the connection is released during a reopen backoff (#2195)", async () => {
+  transport.invoke.mockImplementationOnce(async () => {
+    throw new IsolatedGrantUncertain("recheck_deadline", "in_flight");
+  });
+  const authorize = vi.fn(async () => granted());
+  const run = await gateway(authorize);
+  try {
+    await vi.advanceTimersByTimeAsync(1);
+    run.holder.abort();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(run.ended()).toEqual({ ok: true });
+    expect(authorize).toHaveBeenCalledTimes(1);
+  } finally {
+    await run.close();
+  }
+});
+
+it.each(["in flight", "at the reopen"])(
+  "never reopens a gateway whose grant was revoked %s (#2195)",
+  async (when) => {
+    const authorize = vi.fn(async (): Promise<IsolatedInvocationGrant | undefined> => granted());
+    if (when === "at the reopen") {
+      transport.invoke.mockImplementationOnce(async () => {
+        throw new IsolatedGrantUncertain("recheck_failed", "in_flight");
+      });
+      // the fresh admission's check denies: the grant is gone
+      authorize.mockResolvedValueOnce(granted()).mockResolvedValueOnce(undefined);
+    } else {
+      transport.invoke.mockImplementationOnce(async () => {
+        throw new IsolatedRpcError("refused");
+      });
+    }
+    transport.invoke.mockImplementation(serving);
+    const run = await gateway(authorize);
+    try {
+      await vi.advanceTimersByTimeAsync(60_000);
+      const ended = run.ended();
+      expect(ended).toMatchObject({ ok: false, error: { code: "refused" } });
+      expect(ended && !ended.ok && ended.error).not.toBeInstanceOf(IsolatedGrantUncertain);
+      expect(authorize).toHaveBeenCalledTimes(when === "at the reopen" ? 2 : 1);
+      expect(transport.invoke).toHaveBeenCalledTimes(1);
+    } finally {
+      await run.close();
+    }
+  },
+);
+
+it("backs off repeated inconclusive grant checks, then ends the gateway connection (#2195)", async () => {
+  const authorize = vi.fn(async (): Promise<IsolatedInvocationGrant | undefined> => {
+    throw new IsolatedGrantUncertain("recheck_failed", "admission");
+  });
+  authorize.mockResolvedValueOnce(granted());
+  transport.invoke.mockImplementationOnce(async () => {
+    throw new IsolatedGrantUncertain("recheck_failed", "in_flight");
+  });
+  transport.invoke.mockImplementation(serving);
+  const run = await gateway(authorize);
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    for (let attempt = 1; attempt <= MAX_GATEWAY_GRANT_REOPENS; attempt++) {
+      const delay = gatewayReopenDelay(attempt);
+      expect(delay).toBe(Math.min(500 * 2 ** (attempt - 1), 8_000));
+      // Closed while it backs off: no admission and no term before the delay.
+      await vi.advanceTimersByTimeAsync(delay - 1);
+      expect(authorize).toHaveBeenCalledTimes(attempt);
+      expect(run.ended()).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(authorize).toHaveBeenCalledTimes(attempt + 1);
+    }
+    expect(run.ended()).toMatchObject({
+      ok: false,
+      error: { code: "refused", reason: "recheck_failed", phase: "admission" },
+    });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(authorize).toHaveBeenCalledTimes(MAX_GATEWAY_GRANT_REOPENS + 1);
+    expect(transport.invoke).toHaveBeenCalledTimes(1);
+    expect(run.adapter.logs.some((line) => line.includes("grant still unconfirmed"))).toBe(true);
+  } finally {
+    await run.close();
+  }
+});
 
 it.each([true, false])(
   "bounds gateway cleanup when the child ignores cancellation (lane retires within grace %s)",

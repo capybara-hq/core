@@ -20,11 +20,19 @@ groups:
       - alert: IsolationCapacityRejections
         expr: |
           sum by (job, instance, plugin, reason) (
-            rate(capybara_isolation_rejections_total[5m])
+            rate(capybara_isolation_rejections_total{reason!~"grant_.*"}[5m])
           ) > 0
         for: 5m
         annotations:
           summary: Sustained isolation capacity refusals
+      - alert: IsolationGrantFences
+        expr: |
+          sum by (job, instance, plugin, reason) (
+            rate(capybara_isolation_rejections_total{reason=~"grant_.*"}[10m])
+          ) > 0
+        for: 10m
+        annotations:
+          summary: Isolated calls keep being refused or cancelled because their grant cannot be confirmed (look at PostgreSQL and the grant epoch lag)
       - alert: IsolationLaneGroupFull
         expr: |
           sum by (job, instance, plugin, revision, lane_class, mode, org) (

@@ -3,13 +3,16 @@ import { expect, it, vi } from "vitest";
 import {
   GRANT_FULL_REVALIDATION_MS,
   type GrantEpochView,
+  type GrantFence,
+  IsolatedGrantUncertain,
   IsolatedInvocationGrants,
 } from "../../src/extensions/isolated/authorization.js";
+import { IsolatedRpcError } from "../../src/extensions/isolated/rpc-frame.js";
 
 const instance = () => new AbortController();
 
 /** A grant cache over a controllable epoch: fresh at "1" unless the test changes it. */
-function epochGrants(capacity = 10_000) {
+function epochGrants(capacity = 10_000, onFence?: (fence: GrantFence) => void) {
   const state: { epoch: string | undefined; clock: number } = { epoch: "1", clock: 0 };
   const read = vi.fn(async () => state.epoch);
   const epochs: GrantEpochView = {
@@ -17,7 +20,13 @@ function epochGrants(capacity = 10_000) {
     fresh: () => state.epoch,
     ensureFresh: read,
   };
-  const grants = new IsolatedInvocationGrants(epochs, capacity, () => state.clock);
+  const grants = new IsolatedInvocationGrants(
+    epochs,
+    capacity,
+    () => state.clock,
+    GRANT_FULL_REVALIDATION_MS,
+    onFence,
+  );
   return { grants, state, read };
 }
 
@@ -262,7 +271,12 @@ it("refuses admission when the epoch cannot be confirmed and keeps running calls
     grants.issue({ plugin: "first", orgId: "org-a" }, check, onRevoked, generation);
   const active = await issue();
   state.epoch = undefined;
-  await expect(issue()).resolves.toBeUndefined();
+  // No decision was made: the refusal says so, for a caller that may reopen later (#2195).
+  await expect(issue()).rejects.toMatchObject({
+    code: "refused",
+    reason: "epoch_unconfirmed",
+    phase: "admission",
+  });
   expect(read).toHaveBeenCalled();
   expect(active?.signal.aborted).toBe(false);
   expect(onRevoked).not.toHaveBeenCalled();
@@ -492,4 +506,110 @@ it("confirms only the original grant through epoch changes and concurrent revoca
   replacement?.release();
   expect(await replacement?.confirm?.()).toBe(false);
   grant?.release();
+});
+
+it("names a fence that is not a revocation and reports it for in-flight calls only (#2195)", async () => {
+  const fences: GrantFence[] = [];
+  const { grants, state } = epochGrants(10_000, (fence) => fences.push(fence));
+  const generation = instance().signal;
+  const check = vi.fn(async () => true);
+  const onRevoked = vi.fn();
+  const scope = { plugin: "first", orgId: "org-a" };
+  const running = await grants.issue(scope, check, onRevoked, generation);
+  (
+    await grants.issue({ plugin: "first", orgId: "org-b" }, check, onRevoked, generation)
+  )?.release();
+  check.mockRejectedValue(new Error("Connection reset"));
+  await grants.refreshOrgIntent();
+  expect(running?.signal.reason).toBeInstanceOf(IsolatedGrantUncertain);
+  expect(running?.signal.reason).toMatchObject({
+    code: "refused",
+    reason: "recheck_failed",
+    phase: "in_flight",
+  });
+  expect(onRevoked).not.toHaveBeenCalled();
+  // The idle org-b grant was fenced too, but no live work was cancelled: nothing to report.
+  expect(fences).toEqual([{ plugin: "first", orgId: "org-a", reason: "recheck_failed", calls: 1 }]);
+  // A new admission whose own check fails made no decision either.
+  await expect(grants.issue(scope, check, onRevoked, generation)).rejects.toMatchObject({
+    reason: "recheck_failed",
+    phase: "admission",
+  });
+  check.mockResolvedValue(true);
+  const reopened = await grants.issue(scope, check, onRevoked, generation);
+  expect(reopened?.signal.aborted).toBe(false);
+  // Still unconfirmed at the settle deadline: fenced as uncertain and reported.
+  check.mockImplementation(() => new Promise(() => {}));
+  state.epoch = "2";
+  void grants.epochChanged();
+  grants.fenceStale();
+  expect(reopened?.signal.reason).toMatchObject({
+    reason: "recheck_deadline",
+    phase: "in_flight",
+  });
+  expect(fences.at(-1)).toEqual({
+    plugin: "first",
+    orgId: "org-a",
+    reason: "recheck_deadline",
+    calls: 1,
+  });
+  expect(onRevoked).not.toHaveBeenCalled();
+});
+
+it("reports an admission whose check found no epoch as unconfirmed even if a read lands after", async () => {
+  let fresh: string | undefined;
+  const ensureFresh = vi
+    .fn<() => Promise<string | undefined>>()
+    .mockResolvedValueOnce("1")
+    .mockResolvedValueOnce("1")
+    .mockImplementationOnce(async () => {
+      // The check's own epoch read fails while a concurrent read succeeds.
+      fresh = "1";
+      return undefined;
+    });
+  const grants = new IsolatedInvocationGrants(
+    { start: () => {}, fresh: () => fresh, ensureFresh },
+    10,
+    () => 0,
+  );
+  const check = vi.fn(async () => true);
+  await expect(
+    grants.issue({ plugin: "first", orgId: "org-a" }, check, undefined, instance().signal),
+  ).rejects.toMatchObject({ reason: "epoch_unconfirmed", phase: "admission" });
+  expect(check).not.toHaveBeenCalled();
+  expect(ensureFresh).toHaveBeenCalledTimes(3);
+});
+
+it("keeps a revocation and a denial plain refusals, never uncertain (#2195)", async () => {
+  const fences: GrantFence[] = [];
+  const { grants, state } = epochGrants(10_000, (fence) => fences.push(fence));
+  const generation = instance().signal;
+  const check = vi.fn(async () => true);
+  const scope = { plugin: "first", orgId: "org-a" };
+  const revoked = await grants.issue(scope, check, undefined, generation);
+  grants.revoke(scope);
+  expect(revoked?.signal.reason).toBeInstanceOf(IsolatedRpcError);
+  expect(revoked?.signal.reason).not.toBeInstanceOf(IsolatedGrantUncertain);
+  const denied = await grants.issue(scope, check, undefined, generation);
+  check.mockResolvedValue(false);
+  state.epoch = "2";
+  await grants.epochChanged();
+  expect(denied?.signal.aborted).toBe(true);
+  expect(denied?.signal.reason).not.toBeInstanceOf(IsolatedGrantUncertain);
+  await expect(grants.issue(scope, check, undefined, generation)).resolves.toBeUndefined();
+  expect(fences).toEqual([]);
+  // An expired epoch is not a revocation either.
+  check.mockResolvedValue(true);
+  const live = await grants.issue(scope, check, undefined, generation);
+  grants.fenceAll();
+  expect(live?.signal.reason).toMatchObject({ reason: "epoch_expired" });
+  // Both epoch paths are counted too: the in-flight fence and each unconfirmed admission.
+  state.epoch = undefined;
+  await expect(grants.issue(scope, check, undefined, generation)).rejects.toMatchObject({
+    reason: "epoch_unconfirmed",
+  });
+  expect(fences).toEqual([
+    { plugin: "first", orgId: "org-a", reason: "epoch_expired", calls: 1 },
+    { plugin: "first", orgId: "org-a", reason: "epoch_unconfirmed", calls: 1 },
+  ]);
 });

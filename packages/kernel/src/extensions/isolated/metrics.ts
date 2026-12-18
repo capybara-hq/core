@@ -9,6 +9,7 @@ import type {
   UpDownCounter,
 } from "@opentelemetry/api";
 import { kernelMeter } from "../../infra/metrics/kernel-metrics.js";
+import type { GrantUncertainReason } from "./authorization.js";
 import type { ExtensionUsageCounters, UsageCounter } from "./usage.js";
 
 /**
@@ -219,7 +220,7 @@ function create(meter: Meter): Instruments {
     rejections: meter.createCounter("capybara.isolation.rejections", {
       unit: "{call}",
       description:
-        "Isolated calls refused as overloaded before they reached a lane, and broker callbacks refused by a lane's budget or in-flight limit, by reason",
+        "Isolated calls refused as overloaded before they reached a lane, broker callbacks refused by a lane's budget or in-flight limit, and running calls whose grant could not be confirmed, by reason",
     }),
     searchLogsSuppressed: meter.createCounter("capybara.isolation.search_logs_suppressed", {
       unit: "{log}",
@@ -331,6 +332,18 @@ function instruments(): Instruments {
     detach: () => meter.removeBatchObservableCallback(observe, gauges),
   };
   return created;
+}
+
+/**
+ * A grant with calls in flight fenced without a revocation (#2195): its recheck query failed, or it
+ * was unconfirmed at the settle deadline. Counted as a rejection with a fixed `reason`.
+ */
+export function recordGrantFence(
+  plugin: string | undefined,
+  reason: GrantUncertainReason,
+  calls: number,
+): void {
+  instruments().rejections.add(calls, { plugin: plugin ?? "none", reason: `grant_${reason}` });
 }
 
 export function recordInvalidOrgOverride(plugin: string): void {
@@ -578,6 +591,15 @@ export class IsolationObserver {
   }
 
   /** `limit` names the full share for a preflight refusal: the org's slots or the principal's. */
+  /** A gateway connection gave up after repeated unconfirmed grants (#2195). */
+  gatewayGrantClosed(): void {
+    instruments().rejections.add(1, {
+      plugin: this.plugin,
+      revision: this.revisionLabel,
+      reason: "grant_gateway_closed",
+    });
+  }
+
   rejected(call: CallLabels, reason: RejectionReason, limit?: "org" | "principal"): void {
     instruments().rejections.add(1, { ...this.labels(call), reason, ...(limit && { limit }) });
   }

@@ -182,7 +182,11 @@ it("bounds a missed revocation and an epoch outage to 5 s on the sibling, and ke
       try {
         await vi.waitFor(
           async () => {
-            await expect(secondCallback(otherOrgId)).rejects.toThrow("Callback refused");
+            // No decision is made while the epoch is unreadable: refused as unconfirmed (#2195).
+            await expect(secondCallback(otherOrgId)).rejects.toMatchObject({
+              code: "refused",
+              reason: "epoch_unconfirmed",
+            });
             expect(otherInFlight.signal.aborted).toBe(true);
           },
           { timeout: 5_000, interval: 50 },
