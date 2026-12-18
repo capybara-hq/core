@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { type FetchFn, giveUpAtDeployment } from "../api.js";
 import { connectionDir, DEVICE_ID_PATTERN, machineDirOfConnection } from "../connections.js";
+import type { OrphanProcesses } from "../exec/mac-orphans.js";
+import { legacyWorkLeft } from "../legacy-settlement.js";
 import { needsReconcile, readConfirmation } from "../logout-confirmation.js";
 import { hasStores, inspectLogout } from "../logout-evidence.js";
 import {
@@ -50,6 +52,8 @@ export interface LogoutDeps {
   cancel?: boolean;
   /** A test seam: called after each phase write and effect; a throw is a crash there. */
   crashAt?: (label: string) => void;
+  /** The process table the /8 leftovers are checked against (default: the platform's). */
+  legacyProcesses?: OrphanProcesses;
 }
 
 const POLL_MS = 100;
@@ -76,20 +80,30 @@ export class LogoutBlocked extends Error {
  * connection's work confirmed stopped, and the cold reader finding nothing owed and nothing it
  * cannot judge, the original /8 credential's settlement included.
  */
-export function checkLogout(owner: LogoutOwner, pin: CredentialPin, phase: "giveUp" | "unlink") {
+export function checkLogout(
+  owner: LogoutOwner,
+  pin: CredentialPin,
+  phase: "giveUp" | "unlink",
+  opts: { revoked?: boolean } = {},
+) {
   const local: string[] = [];
   const report: string[] = [];
   const dir = connectionDir(owner.target.machineDir, owner.target.deviceId);
   const now = selectPinned(dir);
   if ("refused" in now || !samePin(now.pin, pin))
     local.push(`the credential is not the one this logout pinned (${phase})`);
-  if (readConfirmation(owner) === undefined) local.push("the last run is not confirmed stopped");
+  if (readConfirmation(owner, opts) === undefined)
+    local.push("the last run is not confirmed stopped");
   const found = inspectLogout(
     owner.target.machineDir,
     pin,
     readOperations(owner.target.machineDir, owner.target.deviceId),
   );
-  for (const o of found.outstanding) (o.settleable ? report : local).push(o.item);
+  for (const o of found.outstanding) {
+    // revoked for good: a report owed to the deployment can no longer be made, nor is it needed
+    if (opts.revoked && o.reportOnly) continue;
+    (o.settleable ? report : local).push(o.item);
+  }
   local.push(...found.indeterminate);
   if (local.length > 0 || report.length > 0) throw new LogoutBlocked(local, report);
 }
@@ -197,24 +211,49 @@ async function logoutOwned(
     return "cred" in now && samePin(now.pin, pin) ? now.cred : undefined;
   };
 
+  /**
+   * A gate. Once the deployment revoked the credential for good (`forget`), what is only owed as a
+   * report to it no longer keeps the credential; the /8 work the original journal launched must
+   * then be provably gone here, as every other local item must be.
+   */
+  const gate = async (at: "giveUp" | "unlink"): Promise<void> => {
+    const revoked = attempt?.forget !== undefined;
+    if (revoked) {
+      const left = await legacyWorkLeft(stateDir, deviceId, deps.platform, deps.legacyProcesses);
+      if (left.length > 0) throw new LogoutBlocked(left, []);
+    }
+    checkLogout(owner, pin, at, { revoked });
+  };
+
   if (attempt.phase === "pending") {
     // 3. stop the login service or the program, wait for its runtime lock, reconcile and settle
     const stopped = await stopWork(conn, deps, owner);
     if (stopped === undefined) return 1;
+    let revoked: LogoutRecord["forget"];
     try {
       crash("after stop");
       // a session that could not settle everything leaves it to the gate below to name
-      await settle(conn, deps, owner, stopped, pin, pinned);
+      revoked = (await settle(conn, deps, owner, stopped, pin, pinned)).revoked;
     } finally {
       stopped.release();
     }
+    // the deployment's own refusal of the pinned credential, recorded before any gate uses it
+    if (revoked !== undefined) attempt = setPhase("pending", { forget: revoked });
     // 4. gate 1: nothing is given up while anything here is unconfirmed or owed
-    checkLogout(owner, pin, "giveUp");
+    await gate("giveUp");
     attempt = setPhase("stopped");
     crash("after stopped");
   } else if (attempt.phase === "stopped") {
     // resumed before the give-up: gate 1 again, nothing may have opened meanwhile
-    checkLogout(owner, pin, "giveUp");
+    await gate("giveUp");
+  }
+  if (attempt.phase === "stopped" && attempt.forget !== undefined) {
+    // revoked at the deployment already: nothing to give up, no request
+    out(
+      `The deployment revoked the credential of ${deviceId} (${attempt.forget}); what it still owed there can no longer be reported and is dropped.`,
+    );
+    attempt = setPhase("givenUp", { outcome: "revoked" });
+    crash("after givenUp");
   }
   if (attempt.phase === "stopped" || attempt.phase === "giveUpSent") {
     // 5. give up, with the pinned credential only; a resumed attempt resends it (idempotent)
@@ -250,7 +289,7 @@ async function logoutOwned(
   }
   if (attempt.phase === "givenUp") {
     // 6. gate 2, then remove exactly the pinned file
-    checkLogout(owner, pin, "unlink");
+    await gate("unlink");
     attempt = setPhase("unlinking");
     crash("after unlinking");
   }
@@ -376,13 +415,13 @@ async function settle(
   runtime: RuntimeOwner,
   pin: CredentialPin,
   pinned: () => Credential | undefined,
-): Promise<number> {
+): Promise<{ code: number; revoked?: LogoutRecord["forget"] }> {
   const { machineDir, deviceId } = owner.target;
   const raw = readOperations(machineDir, deviceId);
   const owed = inspectLogout(machineDir, pin, raw).outstanding.some((o) => o.settleable);
-  if (!needsReconcile(raw, hasStores(machineDir, deviceId)) && !owed) return 0;
+  if (!needsReconcile(raw, hasStores(machineDir, deviceId)) && !owed) return { code: 0 };
   const cred = pinned();
-  if (cred === undefined || deps.createStaged === undefined) return 1;
+  if (cred === undefined || deps.createStaged === undefined) return { code: 1 };
   return settleConnection(
     {
       stateDir: conn.stateDir,

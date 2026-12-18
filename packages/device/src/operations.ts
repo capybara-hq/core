@@ -26,7 +26,14 @@ export interface LogoutRecord {
   id: string;
   pin: CredentialPin;
   phase: LogoutPhase;
-  outcome?: "acknowledged" | "offline";
+  /** `revoked`: nothing was sent, the deployment had revoked the credential already. */
+  outcome?: "acknowledged" | "offline" | "revoked";
+  /**
+   * The deployment's own refusal of the pinned credential for good, seen by this attempt's
+   * settle-only session: what is only owed as a report to it (a debt report, the /8 settlement)
+   * no longer keeps the credential. Local work must still be confirmed stopped.
+   */
+  forget?: "credential_invalid" | "revoked" | "deleted";
 }
 
 /**
@@ -68,7 +75,8 @@ function parseRecord(text: string): OperationRecord {
       typeof l.pin !== "object" ||
       l.pin === null ||
       !LOGOUT_PHASES.includes(l.phase) ||
-      (l.outcome !== undefined && l.outcome !== "acknowledged" && l.outcome !== "offline")
+      (l.outcome !== undefined && !["acknowledged", "offline", "revoked"].includes(l.outcome)) ||
+      (l.forget !== undefined && !["credential_invalid", "revoked", "deleted"].includes(l.forget))
     )
       throw Error("Invalid logout in the operation record");
   }

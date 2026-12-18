@@ -955,7 +955,9 @@ describe("logout phases", () => {
       return file;
     };
     /** A process table: empty unless rows are given. */
-    const table = (rows: { pid: number; ppid?: number; pgid?: number; startMs: number }[] = []) => ({
+    const table = (
+      rows: { pid: number; ppid?: number; pgid?: number; startMs: number }[] = [],
+    ) => ({
       list: async () => rows.map((r) => ({ ppid: 1, pgid: r.pid, ...r })),
       signal: () => {},
       killGroup: () => {},
@@ -963,33 +965,38 @@ describe("logout phases", () => {
     });
     /** A settle-only session refused by the deployment with `why`. */
     const refusedWith =
-      (why: "credential_invalid" | "revoked" | "deleted" | undefined): LogoutDeps["connectStaged"] =>
+      (
+        why: "credential_invalid" | "revoked" | "deleted" | undefined,
+      ): LogoutDeps["connectStaged"] =>
       (_device, opts) => {
         expect(opts?.settleOnly).toBe(true);
         if (why !== undefined) opts?.onRevoked?.(why);
-        return { done: Promise.resolve(why === undefined ? 1 : 0), drain: () => {}, stop: () => {} };
+        return {
+          done: Promise.resolve(why === undefined ? 1 : 0),
+          drain: () => {},
+          stop: () => {},
+        };
       };
 
-    it.each([
-      "credential_invalid",
-      "revoked",
-      "deleted",
-    ] as const)("logout forgets a revoked credential that owes a /8 settlement (%s)", async (why) => {
-      const a = connect("dev-a");
-      legacyJournal(a);
-      const g = giveUps();
-      const code = await logout(
-        conn(),
-        deps({ fetch: g.fetch, connectStaged: refusedWith(why), legacyProcesses: table() }),
-      );
-      expect(err.join("\n")).toBe("");
-      expect(code).toBe(0);
-      expect(readCredential(a)).toBeUndefined();
-      expect(phase()).toMatchObject({ phase: "done", forget: why });
-      expect(out.join("\n")).toContain("revoked");
-      // no longer listed
-      expect(listConnections(machine())).toEqual([]);
-    });
+    it.each(["credential_invalid", "revoked", "deleted"] as const)(
+      "logout forgets a revoked credential that owes a /8 settlement (%s)",
+      async (why) => {
+        const a = connect("dev-a");
+        legacyJournal(a);
+        const g = giveUps();
+        const code = await logout(
+          conn(),
+          deps({ fetch: g.fetch, connectStaged: refusedWith(why), legacyProcesses: table() }),
+        );
+        expect(err.join("\n")).toBe("");
+        expect(code).toBe(0);
+        expect(readCredential(a)).toBeUndefined();
+        expect(phase()).toMatchObject({ phase: "done", forget: why });
+        expect(out.join("\n")).toContain("revoked");
+        // no longer listed
+        expect(listConnections(machine())).toEqual([]);
+      },
+    );
 
     it("a network error never forgets: M7 keeps the credential byte for byte", async () => {
       const a = connect("dev-a");
@@ -1000,7 +1007,11 @@ describe("logout phases", () => {
         expect(
           await logout(
             conn(),
-            deps({ fetch: g.fetch, connectStaged: refusedWith(undefined), legacyProcesses: table() }),
+            deps({
+              fetch: g.fetch,
+              connectStaged: refusedWith(undefined),
+              legacyProcesses: table(),
+            }),
           ),
         ).toBe(1);
       expect(g.sent).toEqual([]);
