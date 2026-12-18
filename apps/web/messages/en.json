@@ -37,8 +37,8 @@
     "expiry": "Expires {at} local time · {remaining} left",
     "ended": "Decision expired",
     "baseline": "Sandbox access",
-    "scopeSandbox": "Sandbox access only · extra permissions are set on the device page",
-    "scopeExtra": "Includes extra permissions · change them on the device page",
+    "scopeSandbox": "Sandbox access only",
+    "scopeExtra": "Sandbox access plus {items}",
     "extra": "Add extra permissions",
     "droppedCeiling": "No longer allowed by this device’s limits and will be removed: {items}.",
     "scopeUnavailable": "Could not verify this conversation’s current device scope. Refresh and try again.",
@@ -2218,6 +2218,7 @@
         "runtime": "This device's runtime can't enforce its sandbox, so device tools can't run for now."
       },
       "configureReview": "Set up the review model",
+      "manageDevice": "Manage this device’s permissions",
       "locked": {
         "inherited": "Follows the main conversation's permissions",
         "scheduled": "Automations keep their own unattended approval rules"

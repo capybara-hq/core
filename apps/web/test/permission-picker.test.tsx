@@ -101,7 +101,6 @@ function Harness({ deviceId, project, deviceLabel = "Laptop", initial }: Where) 
       />
       <output data-testid="selection">{JSON.stringify(choice.selection ?? null)}</output>
       {choice.dialog}
-      {choice.scopeLine}
     </>
   );
 }
@@ -506,11 +505,17 @@ describe("Auto consent", () => {
           scope: { kinds: [], directories: [], hosts: [], services: [], serviceScopes: {} },
         },
       });
-      const t = (locale === "en" ? en : zh).owner;
-      expect(screen.getByText(t.scopeSandbox)).toBeTruthy();
-      expect(screen.getByRole("link", { name: t.manage }).getAttribute("href")).toContain(
-        "/devices/d1",
+      const copy = locale === "en" ? en : zh;
+      // no inline scope line: the scope is shown inside the mode menu, with the device link
+      expect(screen.queryByText(copy.owner.scopeSandbox)).toBeNull();
+      await user.click(
+        screen.getByRole("button", { name: locale === "en" ? /^Permissions: / : /^权限: / }),
       );
+      const menu = screen.getByRole("menu");
+      expect(within(menu).getByText(copy.owner.scopeSandbox)).toBeTruthy();
+      expect(
+        within(menu).getByRole("menuitem", { name: copy.chat.permission.manageDevice }),
+      ).toBeTruthy();
       if (locale === "zh") expect(document.body.textContent).not.toMatch(/agent|企业/i);
     },
   );
@@ -1162,7 +1167,12 @@ it.each(liveGrantScenarios)(
       return;
     }
     if (action === "off") {
-      await user.click(await screen.findByRole("button", { name: en.owner.turnOff }));
+      // turning Auto off is choosing Request approval in the menu: no separate button or block
+      expect(screen.queryByRole("button", { name: en.owner.turnOff })).toBeNull();
+      await user.click(modeButton());
+      await user.click(
+        within(screen.getByRole("menu")).getByRole("menuitemradio", { name: "Request approval" }),
+      );
       await waitFor(() =>
         expect(bodyOf(writes()[0])).toEqual({
           profile: "request-approval",
@@ -1172,15 +1182,23 @@ it.each(liveGrantScenarios)(
       );
       expect(await screen.findByText(en.chat.permission.changed)).toBeTruthy();
       expect(en.chat.permission.changed).not.toMatch(/keeps its starting permissions/);
-      expect(await screen.findByText(en.owner.stopping)).toBeTruthy();
+      // the stop-pending fact is the menu's notice, not a block above the composer
+      expect(screen.queryByText(en.owner.stopping)).toBeNull();
+      await user.click(modeButton());
+      expect(await within(screen.getByRole("menu")).findByText(en.owner.stopping)).toBeTruthy();
     } else {
-      // the inline line names the scope and links to the device page; no edit dialog
-      expect(await screen.findByText(en.owner.scopeExtra)).toBeTruthy();
-      expect(screen.getByRole("link", { name: en.owner.manage }).getAttribute("href")).toContain(
-        "/devices/e1",
-      );
+      // no block above the composer and no edit dialog; the scope and the device link are in the menu
+      const extra = "Sandbox access plus printer:443";
+      expect(screen.queryByText(extra)).toBeNull();
+      expect(screen.queryByRole("link", { name: en.owner.manage })).toBeNull();
       expect(screen.queryByRole("button", { name: en.owner.edit })).toBeNull();
       await user.click(modeButton());
+      expect(await within(screen.getByRole("menu")).findByText(extra)).toBeTruthy();
+      expect(
+        within(screen.getByRole("menu")).getByRole("menuitem", {
+          name: en.chat.permission.manageDevice,
+        }),
+      ).toBeTruthy();
       await user.click(
         within(screen.getByRole("menu")).getByRole("menuitemradio", { name: /^Approve for me/ }),
       );

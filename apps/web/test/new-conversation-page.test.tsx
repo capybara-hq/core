@@ -693,13 +693,19 @@ describe("the device picker (environments design §4.1)", () => {
       const item = await screen.findByRole("menuitemradio", { name: /^Approve for me/ });
       await vi.waitFor(() => expect(item.hasAttribute("disabled")).toBe(false));
       await pickerUser.click(item);
-      // no dialog, nothing written, the scope named inline with its way to the device page
+      // no dialog, nothing written, no inline scope line (no layout shift): the scope and the
+      // way to the device page are inside the mode menu
       expect(screen.queryByRole("dialog")).toBeNull();
       expect(calls.filter((c) => c.method !== "GET")).toEqual([]);
-      expect(await screen.findByText(en.owner.scopeSandbox)).toBeTruthy();
-      expect(screen.getByRole("link", { name: en.owner.manage }).getAttribute("href")).toContain(
-        "/devices/e1",
-      );
+      expect(screen.queryByText(en.owner.scopeSandbox)).toBeNull();
+      expect(screen.queryByRole("link", { name: en.owner.manage })).toBeNull();
+      await pickerUser.click(await screen.findByRole("button", { name: /^Permissions: Approve/ }));
+      const menu = await screen.findByRole("menu");
+      expect(within(menu).getByText(en.owner.scopeSandbox)).toBeTruthy();
+      expect(
+        within(menu).getByRole("menuitem", { name: en.chat.permission.manageDevice }),
+      ).toBeTruthy();
+      await pickerUser.keyboard("{Escape}");
       await send("go");
       const posts = () => calls.filter((c) => c.url.endsWith("first-message"));
       if (scenario === "conflict") {

@@ -629,7 +629,6 @@ export function useNewConversationPage(
           <Text tone="warn">{t("restarting")}</Text>
         )}
         {permission.dialog}
-        {permission.scopeLine}
         {device.create && devices ? (
           // the device picker's "New device": the Devices page's dialog (it opens the new device)
           <DeviceCreateDialog

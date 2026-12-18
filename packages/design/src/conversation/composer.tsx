@@ -119,6 +119,8 @@ export type PickerItem = {
    * accessible description, its name staying the label and tag.
    */
   description?: string;
+  /** A muted line right under the item (the mode menu's: the scope the current mode covers). */
+  detail?: string;
 };
 
 /**
@@ -174,6 +176,8 @@ export type PickerProps = {
    * that closes the menu, a ghost button in the phone sheet.
    */
   action?: { label: string; icon?: IconName; onSelect(): void };
+  /** A closing link after the action (the mode menu's "Manage this device's permissions"). */
+  manage?: { label: string; icon?: IconName; onSelect(): void };
   /**
    * Called as the menu (or the phone sheet holding it) opens: a picker whose list other people
    * change reads it again.
