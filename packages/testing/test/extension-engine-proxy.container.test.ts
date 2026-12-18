@@ -347,7 +347,8 @@ it("launches only sealed extension binds and refuses unrelated requests through 
     expect(committed?.HostConfig).toMatchObject({
       Memory: 384 * 1024 * 1024,
       MemorySwap: 384 * 1024 * 1024 + 1,
-      NanoCpus: 1_000_000_000,
+      CpuPeriod: 10_000,
+      CpuQuota: 10_000,
     });
     expect(committed?.Labels).toMatchObject({ "com.capybara.extension-sandbox.class": "stream" });
     const [pkg, lane, rpcBind] = committed?.HostConfig.Mounts ?? [];
@@ -772,7 +773,10 @@ it.each(["owner", "vault", "stage"])(
 async function capacityEngine(root: string, image: string, inventory: object[] = []) {
   const socket = join(root, "engine.sock");
   const arrivals: string[] = [];
-  const created = new Map<string, { HostConfig: { Memory: number; NanoCpus: number } }>();
+  const created = new Map<
+    string,
+    { HostConfig: { Memory: number; CpuPeriod: number; CpuQuota: number } }
+  >();
   let open!: () => void;
   let opened = false;
   const gate = new Promise<void>((resolve) => {
@@ -886,7 +890,8 @@ it("sizes sandboxes by class, refuses at the node budget, and rebuilds the budge
     expect((await stream.response).status).toBe(201);
     expect(engine.created.get(stream.name)?.HostConfig).toMatchObject({
       Memory: 384 * MIB,
-      NanoCpus: 1_000_000_000,
+      CpuPeriod: 10_000,
+      CpuQuota: 10_000,
     });
     // 768 MiB reserved: another stream sandbox passes the 1 GiB budget
     const refused = await (await g.launch(owner, "stream", "demand")).response;
@@ -901,7 +906,8 @@ it("sizes sandboxes by class, refuses at the node budget, and rebuilds the budge
     expect((await standard.response).status).toBe(201);
     expect(engine.created.get(standard.name)?.HostConfig).toMatchObject({
       Memory: 192 * MIB,
-      NanoCpus: 500_000_000,
+      CpuPeriod: 10_000,
+      CpuQuota: 5_000,
     });
     expect(await g.budget(owner)).toMatchObject({
       reservedBytes: (384 + 384 + 192) * MIB,

@@ -65,6 +65,14 @@ export function sandboxBind(source: string, target: string) {
   };
 }
 
+/** The CFS period of a sandbox's CPU limit, in microseconds (#1519). */
+export const LANE_CPU_PERIOD_US = 10_000;
+
+/** The CFS quota per {@link LANE_CPU_PERIOD_US} for `nanoCpus`, rounded down. */
+export function laneCpuQuota(nanoCpus: number): number {
+  return Math.floor((nanoCpus * LANE_CPU_PERIOD_US) / 1e9);
+}
+
 /** The create request of one sandbox of class `cls`, sized by the guard (`resources`). */
 export function extensionContainerOptions(
   image: string,
@@ -108,7 +116,12 @@ export function extensionContainerOptions(
       // difference from the scope (opencontainers/cgroups#74). One byte makes systemd
       // retain MemorySwapMax, while Linux cgroup v2 rounds it down to zero swap pages.
       MemorySwap: resources.memoryBytes + 1,
-      NanoCpus: resources.nanoCpus,
+      // The class's CPUs as a CFS quota over a 10 ms period rather than Docker's default 100 ms
+      // (`NanoCpus`): a lane that spends its quota early stops for at most the rest of 10 ms,
+      // not 100 ms. On the 4.3 reference host 4 of 22 warm tail calls ran in a throttled lane
+      // (#1519). The same CPUs; the quota rounds down, never above the class.
+      CpuPeriod: LANE_CPU_PERIOD_US,
+      CpuQuota: laneCpuQuota(resources.nanoCpus),
       PidsLimit: PROCESS_LIMIT,
       Ulimits: [
         { Name: "nofile", Soft: FD_LIMIT, Hard: FD_LIMIT },

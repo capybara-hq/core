@@ -1659,7 +1659,7 @@ probe_sandbox() {
   # shellcheck disable=SC2016 # expanded by the sandbox shell
   output=$(docker_isolated run --rm --pull never --network none --cap-drop ALL \
     --security-opt no-new-privileges --read-only --cgroupns private \
-    --memory 128m --memory-swap 128m --pids-limit 32 --cpus 1 \
+    --memory 128m --memory-swap 128m --pids-limit 32 --cpu-period 10000 --cpu-quota 10000 \
     --label com.capybara.isolation-host.probe=1 --entrypoint /bin/sh "$image" -ec '
       id -u; cat /proc/self/uid_map; grep "^Seccomp:" /proc/self/status
       echo "memory.max $(cat /sys/fs/cgroup/memory.max)"
@@ -1673,7 +1673,7 @@ probe_sandbox() {
     $1 == "Seccomp:" && $2 == 2 { filtered = 1 }
     $1 == "memory.max" && $2 == 134217728 { memory = 1 }
     $1 == "pids.max" && $2 == 32 { pids = 1 }
-    $1 == "cpu.max" && $2 == 100000 && $3 == 100000 { cpu = 1 }
+    $1 == "cpu.max" && $2 == 10000 && $3 == 10000 { cpu = 1 }
     END { exit !(nonroot && mapped && filtered && memory && pids && cpu) }
   ' <<<"$output" || die 'The probe did not see UID remapping, seccomp filtering and the cgroup v2 limits.'
   printf '  probe: UID 10001 remapped, seccomp filtering, memory/pids/cpu limits applied\n'
