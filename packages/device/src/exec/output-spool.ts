@@ -283,6 +283,7 @@ export class ManagedOutputSpool {
         existing: true,
         sameBoot: sameBoot(record),
       });
+      // a pre-reboot locator keeps its old bootId for life on purpose: its recorded dev is stale
       spool.record = structuredClone(record);
       return spool;
     } catch (error) {

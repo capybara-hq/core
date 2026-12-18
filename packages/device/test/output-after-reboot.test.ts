@@ -7,7 +7,10 @@ import { afterEach, expect, it, vi } from "vitest";
 const boot = vi.hoisted(() => ({ current: undefined as string | undefined }));
 vi.mock("../src/boot-id.js", () => ({ currentBootId: () => boot.current }));
 
-import { MacOperationSupervisor } from "../src/exec/operation-supervisor.js";
+import {
+  MacOperationSupervisor,
+  type SupervisorOptions,
+} from "../src/exec/operation-supervisor.js";
 import { digest } from "../src/exec/operation-types.js";
 import type { MacWorkerRequest } from "../src/exec/operation-worker.js";
 import { testDeviceId } from "./mac-temp-parent.js";
@@ -22,46 +25,62 @@ afterEach(async () => {
   await Promise.all(dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
 });
 
-/** A background command that wrote `prefix` to its managed output and exited, in boot BEFORE. */
-async function finishedBeforeReboot() {
-  boot.current = BEFORE;
-  const root = await realpath(await mkdtemp(join(tmpdir(), "cap-output-reboot-")));
-  dirs.push(root);
+/** A worker that runs nothing: the test emits its output and finishes it. */
+function fakeWorker() {
   let emit: NonNullable<MacWorkerRequest["onOutput"]> = async () => {};
-  let finish!: (value: typeof result) => void;
-  const supervisor = new MacOperationSupervisor({
-    stateDir: root,
-    deviceId: DEVICE_ID,
-    now: () => 1,
-    start: async (request) => {
-      emit = request.onOutput ?? (async () => {});
-      await request.beforeLaunch();
-      await request.onLaunch({ pid: 123, token: "owned-test-worker" });
-      return {
-        ready: Promise.resolve(),
-        completion: new Promise<typeof result>((r) => {
-          finish = r;
-        }),
-        cancel: async () => finish(result),
-      };
-    },
-  });
-  const request: MacWorkerRequest = {
+  let finish: (value: typeof result) => void = () => {};
+  const start: NonNullable<SupervisorOptions["start"]> = async (request) => {
+    emit = request.onOutput ?? (async () => {});
+    await request.beforeLaunch();
+    await request.onLaunch({ pid: 123, token: "owned-test-worker" });
+    return {
+      ready: Promise.resolve(),
+      completion: new Promise<typeof result>((r) => {
+        finish = r;
+      }),
+      cancel: async () => finish(result),
+    };
+  };
+  return {
+    start,
+    emit: (bytes: Buffer) => emit(bytes, "stdout"),
+    finish: () => finish(result),
+  };
+}
+function requestFor(root: string, tag: string, managed: boolean): MacWorkerRequest {
+  return {
     kind: "exec",
-    tag: "op",
+    tag,
     deviceId: DEVICE_ID,
     admitBeforeMs: 1000,
     rules: { writeRoots: [], privateHosts: [], publicNetwork: "open", outsideSandbox: true },
     fixed: { denyRead: [], protectedWrite: [], home: root, stateDir: root },
     stateDir: root,
-    managedOutput: { artifactRoot: root, outputPath: join(root, "task.out") },
+    ...(managed && {
+      managedOutput: { artifactRoot: root, outputPath: join(root, `${tag}.out`) },
+    }),
     args: { command: "unused", cwd: root, timeoutMs: 10000, maxOutputBytes: 4 },
     beforeLaunch: async () => {},
     onLaunch: async () => {},
   };
+}
+
+/** A background command that wrote `prefix` to its managed output and exited, in boot BEFORE. */
+async function finishedBeforeReboot() {
+  boot.current = BEFORE;
+  const root = await realpath(await mkdtemp(join(tmpdir(), "cap-output-reboot-")));
+  dirs.push(root);
+  const worker = fakeWorker();
+  const supervisor = new MacOperationSupervisor({
+    stateDir: root,
+    deviceId: DEVICE_ID,
+    now: () => 1,
+    start: worker.start,
+  });
+  const request = requestFor(root, "op", true);
   const ref = await supervisor.start(request, "stable", 2000, signal);
-  await emit(Buffer.from("prefix"), "stdout");
-  finish(result);
+  await worker.emit(Buffer.from("prefix"));
+  worker.finish();
   await supervisor.settled("op");
   supervisor.close();
   return { root, ref };
@@ -77,7 +96,7 @@ type Journal = {
  * last commit (with its predecessor and decision) is rewritten as if every locator had been
  * recorded with the old number, the digests linking them recomputed.
  */
-function renumberVolume(root: string) {
+function renumberVolume(root: string, opts: { dropBoot?: boolean } = {}) {
   const name = readdirSync(root).find(
     (n) => n.startsWith("operation-journal-v9-") && n.endsWith(".json"),
   ) as string;
@@ -85,6 +104,8 @@ function renumberVolume(root: string) {
   const shift = (l: Locator) => {
     l.identity.dev += 1;
     l.directory.dev += 1;
+    // a locator recorded without a boot id
+    if (opts.dropBoot) delete l.bootId;
   };
   const prior = JSON.parse(readFileSync(`${file}.rollback`, "utf8")) as Journal;
   const next = JSON.parse(readFileSync(file, "utf8")) as Journal;
@@ -116,38 +137,61 @@ async function readAll(supervisor: MacOperationSupervisor, ref: string) {
   return Buffer.from(r.data).toString();
 }
 
-it("output written before a reboot is recovered, read back and expired", async () => {
-  const { root, ref } = await finishedBeforeReboot();
-  const { file, locator } = renumberVolume(root);
-  expect(locator.bootId).toBe(BEFORE.toLowerCase());
-  boot.current = NOW;
-  let now = 1;
-  const recovered = new MacOperationSupervisor({
-    stateDir: root,
-    deviceId: DEVICE_ID,
-    now: () => now,
-  });
-  // no journal lock-up: the successor committed before the reboot is verified and taken, and
-  // the expiry below commits again
-  expect(await readAll(recovered, ref)).toBe("prefix");
-  now = 10_000_000;
-  await recovered.expireOutput(ref);
-  const after = JSON.parse(readFileSync(file, "utf8")) as {
-    entries: { output?: { cleaned?: boolean } }[];
-  };
-  expect(after.entries.find((e) => e.output)?.output?.cleaned).toBe(true);
-  expect(readdirSync(root).some((n) => n.endsWith(".spool"))).toBe(false);
-  expect(existsSync(join(root, "task.out"))).toBe(true);
-});
+/** The spool files left in `root`. */
+const spools = (root: string) => readdirSync(root).filter((n) => n.endsWith(".spool"));
+
+it.each([
+  ["recorded in an earlier boot", { dropBoot: false }, NOW],
+  ["recorded without a boot id", { dropBoot: true }, NOW],
+  ["read while the current boot id is unreadable", { dropBoot: false }, undefined],
+] as const)(
+  "output %s is recovered, read back and expired after a reboot",
+  async (_, opts, after) => {
+    const { root, ref } = await finishedBeforeReboot();
+    const { file, locator } = renumberVolume(root, opts);
+    expect(locator.bootId).toBe(opts.dropBoot ? undefined : BEFORE.toLowerCase());
+    boot.current = after;
+    let now = 1;
+    const worker = fakeWorker();
+    const recovered = new MacOperationSupervisor({
+      stateDir: root,
+      deviceId: DEVICE_ID,
+      now: () => now,
+      start: worker.start,
+    });
+    // no journal lock-up: a new command is admitted and its completion committed
+    const next = await recovered.start(requestFor(root, "op2", false), "stable", 2000, signal);
+    worker.finish();
+    await recovered.settled(next);
+    expect(await recovered.status(next, signal)).toMatchObject({ state: "exited", exitCode: 0 });
+    expect(await readAll(recovered, ref)).toBe("prefix");
+    now = 10_000_000;
+    await recovered.expireOutput(ref);
+    const journal = JSON.parse(readFileSync(file, "utf8")) as {
+      entries: { tag: string; output?: { cleaned?: boolean } }[];
+    };
+    expect(journal.entries.find((e) => e.tag === ref)?.output?.cleaned).toBe(true);
+    expect(spools(root)).toEqual([]);
+    expect(existsSync(join(root, "op.out"))).toBe(true);
+  },
+);
 
 it("a locator of the current boot still requires the same volume number", async () => {
   const { root, ref } = await finishedBeforeReboot();
   renumberVolume(root);
   // same boot: a different st_dev is a different volume, not a renumbered one
+  let now = 1;
   const recovered = new MacOperationSupervisor({
     stateDir: root,
     deviceId: DEVICE_ID,
-    now: () => 1,
+    now: () => now,
+    start: fakeWorker().start,
   });
-  await expect(readAll(recovered, ref)).rejects.toThrow();
+  await expect(readAll(recovered, ref)).rejects.toThrow("lost");
+  await expect(
+    recovered.start(requestFor(root, "op2", false), "stable", 2000, signal),
+  ).rejects.toThrow("Operation journal requires recovery after uncertain commit");
+  now = 10_000_000;
+  await recovered.expireOutput(ref).catch(() => {});
+  expect(spools(root)).toHaveLength(1);
 });
