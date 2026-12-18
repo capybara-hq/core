@@ -120,13 +120,18 @@ const reported = new WeakMap<Invocation, { frames: number; hosts: number }>();
 
 /**
  * The bytes of one upload or answer of an invocation (5.1e PR 2b), reserved whole in the
- * replica's codec sink budget before any byte is kept, released when taken, read to the end,
- * closed or when the invocation ends.
+ * replica's codec sink budget before any byte is kept. It counts toward
+ * {@link DEVICE_TRANSFERS_PER_CALL} until it is released: when the call that took it settled, when
+ * it was read to the end, refused or closed, or when the invocation ends. A call that misses its
+ * deadline or is aborted releases its upload at once, while the backend may still hold the body
+ * until its own timeout (clamped to the same deadline): a bounded overlap.
  */
 interface Transfer {
   kind: "upload" | "answer";
   data: Uint8Array;
   offset: number;
+  /** Taken by a call: no longer writable or takeable, still counted and reserved. */
+  taken: boolean;
   release: () => undefined;
 }
 
@@ -157,18 +162,29 @@ function openTransfer(
     scope.cleanup?.delete(release);
     budget.release(size);
   };
-  held.set(id, { kind, data: data(), offset: 0, release });
+  held.set(id, { kind, data: data(), offset: 0, taken: false, release });
   scope.cleanup?.add(release);
   return id;
 }
 
 function transfer(scope: Invocation, id: unknown, kind: Transfer["kind"]): Transfer {
   const entry = transfers.get(scope)?.get(parseTransferHandle(id));
-  if (!entry || entry.kind !== kind) return refuse();
+  if (!entry || entry.kind !== kind || entry.taken) return refuse();
   return entry;
 }
 
-/** A complete upload, removed from the invocation; the caller releases it once the call settled. */
+/**
+ * Whether the invocation has room for one more transfer besides `own` (the upload this call took
+ * and releases before it opens an answer). Checked before dispatch, so a call refused for the cap
+ * never reaches the backend.
+ */
+function roomBesides(scope: Invocation, own: Transfer | undefined): boolean {
+  let held = 0;
+  for (const entry of transfers.get(scope)?.values() ?? []) if (entry !== own) held++;
+  return held < DEVICE_TRANSFERS_PER_CALL;
+}
+
+/** A complete upload, marked taken; the caller releases it once the call settled. */
 function takeUpload(scope: Invocation, id: string, size?: number): Transfer {
   const upload = transfer(scope, id, "upload");
   if (
@@ -178,7 +194,7 @@ function takeUpload(scope: Invocation, id: string, size?: number): Transfer {
     upload.release();
     return refuse();
   }
-  transfers.get(scope)?.delete(id);
+  upload.taken = true;
   return upload;
 }
 
@@ -263,6 +279,12 @@ export function deviceAccessDispatch(
           return refuse();
         body = Uint8Array.from(inline);
       }
+      // Room for the answer is checked before dispatch. Past dispatch, `overloaded` (the
+      // replica's budget cannot hold the answer) does not mean the request was not sent.
+      if (!roomBesides(scope, upload)) {
+        upload?.release();
+        return refuse();
+      }
       try {
         const reply = await answer(scope, signal, () =>
           api().request(call, {
@@ -273,6 +295,8 @@ export function deviceAccessDispatch(
             ...(frame.ifRunning !== undefined && { ifRunning: frame.ifRunning }),
           }),
         );
+        // the backend settled: its body is no longer held
+        upload?.release();
         if (!reply.ok) return reply;
         const out = reply.value;
         if (!(out instanceof Uint8Array) || out.byteLength > DEVICE_SERVICE_MAX_MESSAGE)
@@ -295,7 +319,9 @@ export function deviceAccessDispatch(
     "deviceAccess.ensureService": async (args, org, scope, signal) => {
       if (args.length !== 1) return refuse();
       const frame = parseEnsureService(args[0]);
-      const { call } = liveCall(scope, org, frame.call);
+      const { call, identity } = liveCall(scope, org, frame.call);
+      // a watcher never starts a service (a second line: its scope carries no tool call)
+      if (identity.watch) return refuse();
       const total = frame.spec.files.reduce((sum, [, size]) => sum + size, 0);
       if ((total === 0) !== (frame.upload === undefined)) return refuse();
       const upload =
@@ -304,7 +330,8 @@ export function deviceAccessDispatch(
         const files: Record<string, Uint8Array> = Object.create(null);
         let offset = 0;
         for (const [path, size] of frame.spec.files) {
-          files[path] = (upload?.data ?? new Uint8Array(0)).slice(offset, offset + size);
+          // views of the reserved upload: nothing writes to it once it is taken
+          files[path] = (upload?.data ?? new Uint8Array(0)).subarray(offset, offset + size);
           offset += size;
         }
         const reply = await answer(scope, signal, () =>

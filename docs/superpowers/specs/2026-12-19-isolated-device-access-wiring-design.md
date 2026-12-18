@@ -90,8 +90,14 @@ Tool and route invocations have no `CodecInvocation`, so each call's deadline is
 - **Child `timeoutMs`:** clamped to the remaining budget, never extended.
 - **Grant, port, ticket and viewer expiry:** compared with wall-clock time from one injected
   clock, never `performance.now()`.
-- **Bytes:** request and response bytes, and reviewed service files, travel under Credit within
-  the existing body ceilings.
+- **Bytes:** request and response bytes, and reviewed service files, travel in 64 KiB chunks
+  within `DEVICE_SERVICE_MAX_MESSAGE` (8 MiB) per upload or answer. Up to one chunk travels beside
+  the frame. Larger bodies and files go through an upload bound to the invocation, and a larger
+  answer is read back in order. Each upload or answer reserves its whole size in the replica's
+  codec sink budget before anything is allocated, and counts toward a cap of two per invocation
+  until it is released. The cap is checked before dispatch. An answer is reserved only after the
+  backend returned it, so `overloaded` from `request` does not mean the request was not sent. A
+  per-lane sub-budget, as `DeviceProviderExchange` has, comes before PR 5.
 - **`reportBlockedHosts`:** the SDK returns void. The child sends it as an ordered frame that the
   host applies before it accepts that invocation's result. Per invocation: at most 32 frames,
   64 hosts per frame, 256 hosts in total, a host of at most 253 bytes, and a `url` of at most
@@ -163,7 +169,7 @@ acknowledgement is accepted, on these conditions.
 1. **Seam, admission and placement.** `deviceAccessFixture`, the placement seam entry with its
    parity test, and a child proxy that refuses every method without a frame.
 2. **Tool-scoped methods.** The tool-scoped methods and tool `siteGrants`; watcher runs limited to
-   `ifRunning` requests; the error codec; Credit; deadlines; `reportBlockedHosts` limits and
+   `ifRunning` requests; the error codec; byte transfers; deadlines; `reportBlockedHosts` limits and
    ordering.
 3. **Listing and embed routes.** The production `ListingHost` with the listing prerequisites; tool
    and route `loopbackPorts`; embed-route scope and the viewer methods; the viewer-scoped panel

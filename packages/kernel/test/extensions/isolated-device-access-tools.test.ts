@@ -597,6 +597,23 @@ describe("the byte methods of an isolated child's device access (5.1e PR 2b)", (
         signal,
       ),
     ).rejects.toMatchObject({ code: "refused" });
+    // a watcher's call carried as a tool call never starts a service (#2261 L3)
+    const manifest = {
+      name: "browser",
+      runtime: "node",
+      entry: "a.js",
+      args: [],
+      files: [["a.js", 0]],
+    };
+    await expect(
+      broker(
+        "broker.deviceAccess.ensureService",
+        [{ call: identity, spec: manifest }],
+        invocation(watcher),
+        signal,
+      ),
+    ).rejects.toMatchObject({ code: "refused" });
+    expect(ensureService).not.toHaveBeenCalled();
     // a handler's call carried as a watcher call is refused
     const handler = liveCall();
     await expect(
@@ -674,5 +691,164 @@ describe("the byte methods of an isolated child's device access (5.1e PR 2b)", (
       broker("broker.deviceAccess.ensureService", [{ call: identity, spec }], scope, signal),
     ).rejects.toMatchObject({ code: "refused" });
     expect(ensureService).toHaveBeenCalledTimes(1);
+  });
+
+  it("counts a taken upload toward the cap until its call settles (#2261 M1)", async () => {
+    const call = liveCall();
+    const scope = withCleanup(call);
+    const pending: ((value: Uint8Array) => void)[] = [];
+    request.mockImplementation(() => new Promise<Uint8Array>((resolve) => pending.push(resolve)));
+    const body = bytes(DEVICE_TRANSFER_CHUNK + 1);
+    const first = broker(
+      "broker.deviceAccess.request",
+      [frame({ upload: await send(scope, body) })],
+      scope,
+      signal,
+    );
+    const second = broker(
+      "broker.deviceAccess.request",
+      [frame({ upload: await send(scope, body) })],
+      scope,
+      signal,
+    );
+    await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(2));
+    // both uploads are still reserved and counted: a third is refused
+    expect(budget.usedBytes).toBe(2 * body.byteLength);
+    await expect(
+      broker("broker.deviceAccess.openUpload", [{ call: identity, size: 1 }], scope, signal),
+    ).rejects.toMatchObject({ code: "refused" });
+    // a request with no room for its answer is refused before dispatch
+    await expect(
+      broker("broker.deviceAccess.request", [frame()], scope, signal),
+    ).rejects.toMatchObject({ code: "refused" });
+    expect(request).toHaveBeenCalledTimes(2);
+    for (const resolve of pending) resolve(new Uint8Array(0));
+    await expect(first).resolves.toEqual({ ok: true });
+    await expect(second).resolves.toEqual({ ok: true });
+    expect(budget.usedBytes).toBe(0);
+    request.mockReset();
+  });
+
+  it("refuses a large answer at the cap after the side effect", async () => {
+    const call = liveCall();
+    const scope = withCleanup(call);
+    const pending: ((value: Uint8Array) => void)[] = [];
+    request.mockImplementation(() => new Promise<Uint8Array>((resolve) => pending.push(resolve)));
+    // one idle upload: each request still has room before dispatch
+    await broker("broker.deviceAccess.openUpload", [{ call: identity, size: 1 }], scope, signal);
+    const a = broker("broker.deviceAccess.request", [frame()], scope, signal);
+    const b = broker("broker.deviceAccess.request", [frame()], scope, signal);
+    await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(2));
+    const large = bytes(DEVICE_TRANSFER_CHUNK + 1);
+    pending[0]?.(large);
+    await expect(a).resolves.toMatchObject({ ok: true, value: { size: large.byteLength } });
+    pending[1]?.(large);
+    // the request was sent; only its answer is refused
+    await expect(b).rejects.toMatchObject({ code: "refused" });
+    await end(scope);
+    expect(budget.usedBytes).toBe(0);
+    request.mockReset();
+  });
+
+  it("releases an upload when its call is aborted or misses the deadline", async () => {
+    const call = liveCall();
+    request.mockImplementation(() => new Promise(() => {}));
+    const body = bytes(DEVICE_TRANSFER_CHUNK + 1);
+    const late = withCleanup(call, { deadline: performance.now() + 30 });
+    await expect(
+      broker(
+        "broker.deviceAccess.request",
+        [frame({ upload: await send(late, body) })],
+        late,
+        signal,
+      ),
+    ).rejects.toMatchObject({ code: "refused" });
+    expect(budget.usedBytes).toBe(0);
+    const abort = new AbortController();
+    const aborted = withCleanup(call);
+    const pendingCall = broker(
+      "broker.deviceAccess.request",
+      [frame({ upload: await send(aborted, body) })],
+      aborted,
+      abort.signal,
+    );
+    await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(2));
+    abort.abort();
+    await expect(pendingCall).rejects.toBeDefined();
+    expect(budget.usedBytes).toBe(0);
+    request.mockReset();
+  });
+
+  it("refuses the wrong kind of handle and a handle after close", async () => {
+    const call = liveCall();
+    const scope = withCleanup(call);
+    request.mockResolvedValueOnce(bytes(DEVICE_TRANSFER_CHUNK + 1));
+    const answer = (
+      (await broker("broker.deviceAccess.request", [frame()], scope, signal)) as {
+        value: { response: string };
+      }
+    ).value.response;
+    const upload = (await broker(
+      "broker.deviceAccess.openUpload",
+      [{ call: identity, size: 4 }],
+      scope,
+      signal,
+    )) as string;
+    await expect(
+      broker("broker.deviceAccess.read", [upload, 0], scope, signal),
+    ).rejects.toMatchObject({ code: "refused" });
+    await expect(
+      broker("broker.deviceAccess.write", [answer, 0, bytes(4)], scope, signal),
+    ).rejects.toMatchObject({ code: "refused" });
+    await broker("broker.deviceAccess.close", [upload], scope, signal);
+    await broker("broker.deviceAccess.close", [answer], scope, signal);
+    await expect(
+      broker("broker.deviceAccess.write", [upload, 0, bytes(4)], scope, signal),
+    ).rejects.toMatchObject({ code: "refused" });
+    await expect(
+      broker("broker.deviceAccess.read", [answer, 0], scope, signal),
+    ).rejects.toMatchObject({ code: "refused" });
+    expect(budget.usedBytes).toBe(0);
+  });
+
+  it("refuses a manifest that does not match its upload, absolute paths and NUL", async () => {
+    const call = liveCall();
+    const scope = withCleanup(call);
+    const spec = {
+      name: "browser",
+      runtime: "node",
+      entry: "main.js",
+      args: [],
+      files: [["main.js", 3]],
+    };
+    // the manifest says 3 bytes, the upload holds 2
+    await expect(
+      broker(
+        "broker.deviceAccess.ensureService",
+        [{ call: identity, spec, upload: await send(scope, bytes(2)) }],
+        scope,
+        signal,
+      ),
+    ).rejects.toMatchObject({ code: "refused" });
+    expect(budget.usedBytes).toBe(0);
+    const invalid = [
+      { ...spec, files: [["/etc/x", 3]], entry: "/etc/x" },
+      { ...spec, env: { MODE: "a\u0000b" } },
+      { ...spec, args: ["--x\u0000"] },
+      { ...spec, entry: "main.js\u0000" },
+    ];
+    for (const bad of invalid) {
+      await expect(
+        broker(
+          "broker.deviceAccess.ensureService",
+          [{ call: identity, spec: bad, upload: await send(scope, bytes(3)) }],
+          scope,
+          signal,
+        ),
+      ).rejects.toBeDefined();
+      await end(scope);
+    }
+    expect(ensureService).not.toHaveBeenCalled();
+    expect(budget.usedBytes).toBe(0);
   });
 });
