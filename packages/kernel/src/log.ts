@@ -244,6 +244,34 @@ function colorsOn(opts: LoggerOptions, isTTY: boolean): boolean {
   return isTTY;
 }
 
+/**
+ * Process-wide registry of console outputs that already carry our EPIPE guard, keyed by stream
+ * object so repeated `createLogger` calls — including across module reloads in one worker process
+ * — attach at most one `error` listener to a shared output such as `process.stdout`.
+ */
+const CONSOLE_OUTPUTS = Symbol.for("capybara.kernel.log.consoleOutputs");
+
+interface ConsoleOutputState {
+  broken: boolean;
+}
+
+function consoleOutputState(target: LogOutput): ConsoleOutputState {
+  const host = globalThis as { [CONSOLE_OUTPUTS]?: WeakMap<LogOutput, ConsoleOutputState> };
+  host[CONSOLE_OUTPUTS] ??= new WeakMap();
+  const existing = host[CONSOLE_OUTPUTS].get(target);
+  if (existing) return existing;
+  const state: ConsoleOutputState = { broken: false };
+  host[CONSOLE_OUTPUTS].set(target, state);
+  // A console whose reader is gone (the `tee` of `pnpm dev:kernel` stopped by Ctrl-C, a closed
+  // pipe) fails every write with EPIPE. Unhandled, each failure is an uncaught exception the
+  // process guard logs, which writes again: an endless chain that starves the event loop. So the
+  // first stream error ends console output for good (Loki, when configured, still gets records).
+  target.on?.("error", () => {
+    state.broken = true;
+  });
+  return state;
+}
+
 function consoleStream(opts: LoggerOptions): DestinationStream {
   if (opts.write) {
     const write = opts.write;
@@ -255,17 +283,10 @@ function consoleStream(opts: LoggerOptions): DestinationStream {
     throw new Error(`invalid log.format "${format}" (expected ${LOG_FORMATS.join(", ")})`);
   }
   const target = opts.out ?? process.stdout;
-  // A console whose reader is gone (the `tee` of `pnpm dev:kernel` stopped by Ctrl-C, a closed
-  // pipe) fails every write with EPIPE. Unhandled, each failure is an uncaught exception the
-  // process guard logs, which writes again: an endless chain that starves the event loop. So the
-  // first stream error ends console output for good (Loki, when configured, still gets records).
-  let broken = false;
-  target.on?.("error", () => {
-    broken = true;
-  });
+  const state = consoleOutputState(target);
   const out = {
     write: (s: string) => {
-      if (!broken) target.write(s);
+      if (!state.broken) target.write(s);
     },
   };
   const isTTY = opts.isTTY ?? process.stdout.isTTY === true;

@@ -1,6 +1,6 @@
 import { EventEmitter } from "node:events";
 import { secret } from "@capybara-hq/plugin-sdk";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { secretValues } from "../src/config/fields.js";
 import { createLogger } from "../src/log.js";
@@ -424,6 +424,69 @@ describe("console format", () => {
       logger.info("after");
       logger.error("still after");
       expect(out.writes).toBe(1);
+    }
+  });
+
+  it("repeated loggers on the same console stream attach one error listener and share its broken state", async () => {
+    const out = Object.assign(new EventEmitter(), {
+      writes: 0,
+      write: () => (out.writes++, true),
+    });
+    const warnings: string[] = [];
+    const onWarning = (w: Error) => warnings.push(w.name);
+    process.on("warning", onWarning);
+    try {
+      const loggers = Array.from({ length: 12 }, (_, i) =>
+        createLogger("info", {
+          format: i % 2 === 0 ? "json" : "pretty",
+          out,
+          colors: false,
+        }),
+      );
+      await new Promise((r) => setImmediate(r));
+      expect(out.listenerCount("error")).toBe(1);
+      expect(warnings).not.toContain("MaxListenersExceededWarning");
+
+      expect(() =>
+        out.emit("error", Object.assign(new Error("write EPIPE"), { code: "EPIPE" })),
+      ).not.toThrow();
+      loggers[0]?.info("dropped-first");
+      loggers.at(-1)?.error("dropped-last");
+      createLogger("info", { format: "json", out }).info("dropped-new");
+      expect(out.writes).toBe(0);
+      expect(out.listenerCount("error")).toBe(1);
+    } finally {
+      process.off("warning", onWarning);
+    }
+  });
+
+  it("reloading the log module in the same worker reuses the existing error listener on a shared stream", async () => {
+    const out = Object.assign(new EventEmitter(), {
+      writes: 0,
+      write: () => (out.writes++, true),
+    });
+    const warnings: string[] = [];
+    const onWarning = (w: Error) => warnings.push(w.name);
+    process.on("warning", onWarning);
+    try {
+      const loggers = [];
+      for (let i = 0; i < 12; i++) {
+        vi.resetModules();
+        const mod = await import("../src/log.js");
+        loggers.push(mod.createLogger("info", { format: "json", out }));
+      }
+      await new Promise((r) => setImmediate(r));
+      expect(out.listenerCount("error")).toBe(1);
+      expect(warnings).not.toContain("MaxListenersExceededWarning");
+
+      expect(() =>
+        out.emit("error", Object.assign(new Error("write EPIPE"), { code: "EPIPE" })),
+      ).not.toThrow();
+      loggers[0]?.info("dropped-first");
+      loggers.at(-1)?.error("dropped-last");
+      expect(out.writes).toBe(0);
+    } finally {
+      process.off("warning", onWarning);
     }
   });
 
