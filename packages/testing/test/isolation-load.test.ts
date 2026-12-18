@@ -42,7 +42,7 @@ import {
   scheduleArrivals,
 } from "../src/isolation-load/driver.js";
 import { probeIsolationProfile } from "../src/isolation-load/environment.js";
-import { guardState } from "../src/isolation-load/guard-state.js";
+import { closeGuardState, guardState } from "../src/isolation-load/guard-state.js";
 import {
   bucketSummary,
   callbackCoverage,
@@ -2756,8 +2756,14 @@ describe("isolation-load guard ownership", () => {
     await mkdir(join(root, "binds"));
     const engineSocket = join(root, "engine.sock");
     let containers: unknown[] = [];
+    let lists = 0;
+    let onList: ((count: number) => void) | undefined;
     const server = createServer((req, res) => {
       if (req.url !== "/v1.44/containers/json?all=1") res.writeHead(404);
+      else {
+        lists++;
+        onList?.(lists);
+      }
       res.end(JSON.stringify(containers));
     });
     await new Promise<void>((resolve, reject) =>
@@ -2766,9 +2772,13 @@ describe("isolation-load guard ownership", () => {
     return {
       root,
       open: () => guardState({ stateDirectory: root, engineSocket, image: "fixture" }),
-      occupy: () => {
-        containers = [{}];
+      occupy: (list: unknown[] = [{}]) => {
+        containers = list;
       },
+      onList: (handler: (count: number) => void) => {
+        onList = handler;
+      },
+      lists: () => lists,
       async [Symbol.asyncDispose]() {
         await new Promise<void>((resolve) => server.close(() => resolve()));
         await rm(root, { recursive: true, force: true });
@@ -2809,6 +2819,48 @@ describe("isolation-load guard ownership", () => {
     const state = await run.open();
     run.occupy();
     await expect(state.close()).rejects.toThrow(/Engine/);
+    expect((await lstat(state.profile.stateDirectory)).isDirectory()).toBe(true);
+  });
+
+  it("waits for this run's containers to disappear before closing guard state", async () => {
+    await using run = await fixture();
+    const state = await run.open();
+    const ownedMount = join(state.profile.stateDirectory, "binds", "owner", "sandbox", "rpc.sock");
+    run.occupy([{ Id: "a".repeat(64), Mounts: [{ Type: "bind", Source: ownedMount }] }]);
+    // Simulate delayed container removal (e.g. AutoRemove or mid-launch timeout finishing after stop).
+    run.onList((count) => {
+      if (count >= 3) run.occupy([]);
+    });
+    await closeGuardState(state, { timeoutMs: 2_000, pollMs: 10 });
+    expect(run.lists()).toBeGreaterThanOrEqual(3);
+    await expect(lstat(state.profile.stateDirectory)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("still refuses and retains guard state when this run's container remains past the wait bound", async () => {
+    await using run = await fixture();
+    const state = await run.open();
+    const ownedMount = join(state.profile.stateDirectory, "binds", "owner", "sandbox", "rpc.sock");
+    run.occupy([{ Id: "a".repeat(64), Mounts: [{ Type: "bind", Source: ownedMount }] }]);
+    await expect(closeGuardState(state, { timeoutMs: 60, pollMs: 10 })).rejects.toThrow(
+      /Retaining guard state until the dedicated Engine is empty/,
+    );
+    expect(run.lists()).toBeGreaterThanOrEqual(2);
+    expect((await lstat(state.profile.stateDirectory)).isDirectory()).toBe(true);
+  });
+
+  it("refuses immediately without waiting when only a foreign or sibling-prefix container remains", async () => {
+    await using run = await fixture();
+    const state = await run.open();
+    const siblingMount = `${state.profile.stateDirectory}-sibling/binds/owner/sandbox/rpc.sock`;
+    run.occupy([
+      { Id: "b".repeat(64), Mounts: [{ Type: "bind", Source: siblingMount }] },
+      { Id: "c".repeat(64), Mounts: [{ Type: "bind", Source: "/other/state/binds/x/rpc.sock" }] },
+    ]);
+    await expect(closeGuardState(state, { timeoutMs: 10_000, pollMs: 10 })).rejects.toThrow(
+      /Retaining guard state until the dedicated Engine is empty/,
+    );
+    // One poll in the drain check (0 owned containers) plus the authoritative check in close().
+    expect(run.lists()).toBe(2);
     expect((await lstat(state.profile.stateDirectory)).isDirectory()).toBe(true);
   });
 });
