@@ -3,7 +3,7 @@ import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { runCapacity } from "../src/isolation-load/capacity.js";
+import { runCapacity, stepWindows } from "../src/isolation-load/capacity.js";
 import { parseCli } from "../src/isolation-load/cli.js";
 import type { Sample } from "../src/isolation-load/driver.js";
 import {
@@ -458,6 +458,51 @@ describe("cold p99 sample floor (2.7a review L3)", () => {
     status: "PASS",
   } as const;
 
+  it("judges a warm p99 under 1000 isolated warm samples as no data, a miss (#1519)", () => {
+    const warm = {
+      id: "warm-p99",
+      label: "Added warm p99",
+      target: "<= 10 ms",
+      value: 10.59,
+      unit: "ms" as const,
+      status: "MISS" as const,
+    };
+    const window = (count: number) => ({
+      cold: 100,
+      minimum: 100,
+      warm: count,
+      warmMinimum: 1000,
+      laneStarts: 0,
+      laneObservations: 0,
+    });
+    // The formal 4.3a burst window had 170: its p99 was its second largest sample.
+    expect(judgeWindow([warm], window(170))).toEqual([
+      {
+        ...warm,
+        value: null,
+        status: "MISS",
+        nullPolicy: "warm-sample-floor",
+        note: "no data: 170 warm samples, fewer than 1000",
+      },
+    ]);
+    expect(judgeWindow([warm], window(1000))).toEqual([warm]);
+  });
+
+  it("lengthens a step's windows to reach the warm p99 sample floor, never shortens them (#1519)", () => {
+    const ramp = { steadyMs: 300_000, burstMs: 60_000 };
+    const at500 = mixLoad(500, "reference");
+    // 2/s steady and 3/s burst at 500 members: 1100 planned samples each (10% margin).
+    expect(stepWindows(at500, ramp, 1000)).toEqual({ steadyMs: 550_000, burstMs: 367_000 });
+    // A floor the ramp's windows already reach keeps them.
+    expect(stepWindows(at500, ramp, 1)).toEqual(ramp);
+    // More members offer more calls: shorter added windows, never below the ramp's.
+    const at2000 = mixLoad(2000, "reference");
+    const larger = stepWindows(at2000, ramp, 1000);
+    expect(larger.steadyMs).toBeLessThan(550_000);
+    expect(larger.steadyMs).toBeGreaterThanOrEqual(ramp.steadyMs);
+    expect(larger.burstMs).toBeGreaterThanOrEqual(ramp.burstMs);
+  });
+
   it("judges a cold p99 with too few samples as no data, a miss", () => {
     const window = (count: number, laneStarts?: number) => ({
       cold: count,
@@ -643,6 +688,8 @@ describe("capacity orchestration", () => {
         mixes: ["reference", "connector-heavy"],
         ramp: { startMembers: 100, growth: 2, maxSteps: 5, bisect: false },
         skipFairness: true,
+        // ramp mechanics only: keep the ramp's window lengths (no warm p99 sample floor)
+        minWarmSamples: 1,
         runner: fakeRunner(1_000, calls),
         // The injected miss at step 2 of each mix: the ramp stops and step 1 is sustainable.
         adjustStep: (verdict) =>

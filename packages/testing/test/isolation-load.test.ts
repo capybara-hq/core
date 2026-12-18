@@ -3020,6 +3020,8 @@ describe("model pool", () => {
         outDir,
         mixes: [mix],
         ramp: { startMembers: members, growth: 2, maxSteps: 1, bisect: false, burstMs },
+        // window selection only: keep the ramp's window lengths (no warm p99 sample floor)
+        minWarmSamples: 1,
         adjustStep: (v) => ({ ...v, pass: true, misses: [] }),
         runner: async (options) => {
           calls.push(options);

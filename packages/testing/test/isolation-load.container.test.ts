@@ -1222,6 +1222,7 @@ describe.skipIf(isolationSkip !== null)(
         fairnessMs: 4_000,
         // A short burst holds few cold samples: the smoke checks the plumbing, not the p99.
         minColdSamples: 1,
+        minWarmSamples: 1,
         // The smoke checks the ramp's plumbing, not capacity: a CI runner in short windows misses
         // §1's budgets at any size. The step is made to pass, so it is the sustainable load (a
         // lower bound at the step cap); the measured budgets stay in the step.

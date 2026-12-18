@@ -65,11 +65,19 @@ function sourceRevision(): { checkout: string | null; mainBase: string | null } 
 
 /** Cold-grant samples a ramp window needs before its cold p99 counts (2.7a review L3). */
 export const COLD_P99_MIN_SAMPLES = 100;
+/**
+ * Isolated warm member samples a budget window needs before its warm p99 counts (#1519,
+ * 2026-12-18): a 1 min burst window gave about 170, whose p99 was in effect its second largest
+ * sample. Below it the warm-p99 budget is no data, judged a miss; capacity steps size their
+ * windows to reach it.
+ */
+export const WARM_P99_MIN_SAMPLES = 1000;
 
 /**
  * A ramp window's budgets, adjusted for what a window can lack:
  * - a p99 of a few dozen samples says little: below `minimum` cold samples the cold-p99 budget is
- *   no data, judged a miss (2.7a review L3);
+ *   no data, judged a miss (2.7a review L3), and below `warmMinimum` isolated warm samples the
+ *   warm-p99 budget is too (#1519, 2026-12-18);
  * - lanes start when the load first needs them, mostly before the window: a window in which no
  *   lane started passes only when both deltas are zero. A count mismatch invalidates the window.
  */
@@ -78,6 +86,9 @@ export function judgeWindow(
   window: {
     cold: number;
     minimum: number;
+    /** Isolated warm member samples in the window, and the floor for its warm p99. */
+    warm?: number;
+    warmMinimum?: number;
     laneStarts: number | undefined;
     laneObservations: number | undefined;
   },
@@ -90,6 +101,20 @@ export function judgeWindow(
         value: null,
         status: "invalid: lane start count mismatch" as const,
         note: `${window.laneStarts} starts, ${window.laneObservations} latency observations`,
+      };
+    }
+    if (
+      budget.id === "warm-p99" &&
+      window.warm !== undefined &&
+      window.warmMinimum !== undefined &&
+      window.warm < window.warmMinimum
+    ) {
+      return {
+        ...budget,
+        value: null,
+        status: "MISS" as const,
+        nullPolicy: "warm-sample-floor" as const,
+        note: `no data: ${window.warm} warm samples, fewer than ${window.warmMinimum}`,
       };
     }
     if (budget.id === "cold-p99" && window.cold < window.minimum) {
@@ -161,6 +186,8 @@ export interface RunOptions {
     observeModelPool?: boolean;
     /** Cold-grant samples a window needs before its cold p99 is judged (else no data). */
     minColdSamples?: number;
+    /** Isolated warm member samples a window needs for its warm p99 (default 1000). */
+    minWarmSamples?: number;
   };
   env?: NodeJS.ProcessEnv;
   platform?: NodeJS.Platform;
@@ -744,6 +771,8 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
       return judgeWindow(budgets, {
         cold: isolatedWindow?.workloads.connector.cold.count ?? 0,
         minimum: options.step?.minColdSamples ?? COLD_P99_MIN_SAMPLES,
+        warm: isolatedWindow?.workloads.connector.warm.count ?? 0,
+        warmMinimum: options.step?.minWarmSamples ?? WARM_P99_MIN_SAMPLES,
         laneStarts: isolatedWindow?.host?.laneStarts.total,
         laneObservations: isolatedWindow?.host?.laneStarts.seconds.count,
       });
