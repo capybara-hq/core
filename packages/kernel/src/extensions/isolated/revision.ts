@@ -1756,7 +1756,13 @@ async function bind(
                 invoke: (callback, payload, invocation) =>
                   lanes.invoke(
                     callback,
-                    () => [...(typeof payload === "function" ? payload() : payload), call],
+                    () => [
+                      ...(typeof payload === "function" ? payload() : payload),
+                      // The child relays a prepared step: it gets the method alone, never the
+                      // file bytes, command or environment. A reduction keeps its arguments
+                      // because the provider computes its own acknowledgement.
+                      call.method === "lowerCeiling" ? call : { method: call.method },
+                    ],
                     { ...scope, ...invocation },
                   ),
               },
@@ -1767,6 +1773,7 @@ async function bind(
                   budget: codecSinkBudget,
                   descriptor: device.descriptor,
                   args: call.args,
+                  maxWriteBytes: Math.floor((io.gateway.maxFrameBytes * 3) / 4),
                   gateway: io.gateway,
                   ...(io.ceiling && { ceiling: io.ceiling }),
                   timeoutMs: io.timeoutMs,
@@ -1875,7 +1882,14 @@ async function bind(
           bound.revision !== revision
         )
           throw new IsolatedRpcError("refused");
-        const parsed = parseDeviceCall({ method, args }, { descriptor: snapshot });
+        const parsed = parseDeviceCall(
+          { method, args },
+          {
+            descriptor: snapshot,
+            // Written bytes cross the machine socket as base64 inside one frame.
+            maxWriteBytes: io ? Math.floor((io.gateway.maxFrameBytes * 3) / 4) : 0,
+          },
+        );
         if (parsed.method !== "report" && !isDeviceWorkMethod(parsed.method))
           throw new IsolatedRpcError("refused");
         const call = parsed as Extract<DeviceCall, { method: DeviceHostMethod }>;

@@ -1,7 +1,7 @@
 import type { DeviceProvider, DeviceRef } from "@capybara-hq/plugin-sdk";
 import { declaredProvider } from "../../ctx/device-provider-check.js";
 import type { InvokeBroker } from "./child-streams.js";
-import { isDeviceWorkMethod } from "./codecs/device-arguments.js";
+import { deviceBrokerMethod, isDeviceWorkMethod } from "./codecs/device-arguments.js";
 import type { DeviceCall, DeviceOutcome } from "./codecs/device-provider.js";
 import { IsolatedRpcError } from "./rpc-frame.js";
 
@@ -57,7 +57,7 @@ export function childDeviceProvider(value: DeviceProvider, broker: InvokeBroker)
     if (call.method !== method) return refuse();
     const reply = await broker<{ ok: true; value: DeviceOutcome } | { ok: false }>(
       "device",
-      "step",
+      deviceBrokerMethod(method),
       [args[0], args[1]],
       signal,
     );

@@ -1,4 +1,5 @@
 import type { DeviceProvider } from "@capybara-hq/plugin-sdk";
+import { deviceControlFor } from "../child-protocol.js";
 import { IsolatedRpcError } from "../rpc-frame.js";
 import type { DeviceCall } from "./device-provider.js";
 
@@ -31,6 +32,11 @@ export type DeviceHostMethod = "report" | DeviceWorkMethod;
 
 export function isDeviceWorkMethod(method: string): method is DeviceWorkMethod {
   return (DEVICE_WORK_METHODS as readonly string[]).includes(method);
+}
+
+/** Stops travel on the reserved control path; the host refuses any other pairing. */
+export function deviceBrokerMethod(method: DeviceWorkMethod): "step" | "control" {
+  return deviceControlFor(`device-provider.${method}`) ? "control" : "step";
 }
 
 function refused(): never {
@@ -132,7 +138,7 @@ export function deviceCallArgs(
 type Invoke = (...args: unknown[]) => Promise<unknown>;
 
 /** Call the provider method with the SDK's positional arguments for a parsed call. */
-export function invokeDeviceMethod(
+export async function invokeDeviceMethod(
   point: DeviceProvider,
   call: Extract<DeviceCall, { method: DeviceHostMethod }>,
   signal: AbortSignal,

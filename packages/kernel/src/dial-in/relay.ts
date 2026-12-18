@@ -40,6 +40,7 @@ import {
   type IsolatedPin,
   isolatedFrame,
   isolatedKeys,
+  isolatedWorkBody,
   type QueuedCancel,
   type QueuedRequest,
   type QueuedStop,
@@ -219,8 +220,11 @@ export class DialInRelay {
       signal: controller.signal,
     };
     return {
-      capture: (deviceId: string, method: Operation, timeoutMs: number) =>
-        captureIsolated(host, deviceId, method, timeoutMs),
+      capture: (
+        deviceId: string,
+        method: Exclude<Operation, { work: unknown }> | "work",
+        timeoutMs: number,
+      ) => captureIsolated(host, deviceId, method, timeoutMs),
       dispose: () => {
         controller.abort();
         if (this.installation === controller) this.installation = undefined;
@@ -749,7 +753,19 @@ const publication = z.strictObject({
   draining: z.literal(true).optional(),
 });
 
-type Operation = "lowerCeiling" | { networkService: string };
+/** `work` carries a host-built ordinary request (5.1b T13); `null` reads the pin facts only. */
+type Operation = "lowerCeiling" | { networkService: string } | { work: unknown };
+
+/** The instance states each isolated work request may target. */
+function workStatuses(op: Operation): ("creating" | "running" | "suspended")[] {
+  if (typeof op === "string" || !("work" in op)) return ["running"];
+  // Capture reads the pin before the host hands over a body; send narrows it.
+  if (!op.work) return ["creating", "running", "suspended"];
+  const name = (op.work as { op?: unknown }).op;
+  if (name === "create") return ["creating"];
+  if (name === "resume" || name === "destroy") return ["running", "suspended"];
+  return ["running"];
+}
 type Transport = Omit<z.infer<typeof publication>, "isolatedV1" | "draining">;
 
 /** One scoped snapshot. The consumer still needs credential, target and drain checks. */
@@ -781,7 +797,11 @@ export async function isolatedFacts(
         .onRef("n.device_id", "=", "m.device_id")
         .onRef("n.account_id", "=", "m.account_id")
         .on("n.machine_id", "=", sql<string>`m.id::text`)
-        .on("n.service", "=", op === "lowerCeiling" ? "" : op.networkService)
+        .on(
+          "n.service",
+          "=",
+          typeof op === "object" && "networkService" in op ? op.networkService : "",
+        )
         .on("n.expires_at", ">", sql<Date>`clock_timestamp()`),
     )
     .where("m.org_id", "=", orgId)
@@ -796,7 +816,7 @@ export async function isolatedFacts(
     .whereRef("d.owner_account_id", "=", "m.account_id")
     .where("d.provider", "=", "device-local")
     .where("i.provider", "=", "device-local")
-    .where("i.status", "=", "running")
+    .where("i.status", "in", workStatuses(op))
     .where("i.abandoned_at", "is", null)
     .select([
       "m.account_id",
@@ -824,7 +844,8 @@ export async function isolatedFacts(
     rows.length !== 1 ||
     row.id !== transport.machineId ||
     row.program_run_id !== transport.programRunId ||
-    row.handle?.id !== deviceId
+    // A device-local instance is the device itself. Only create precedes its handle.
+    (row.handle ? row.handle.id !== deviceId : workStatuses(op)[0] !== "creating")
   )
     refused();
   const consent = parseMachineConsent(row.consent);
@@ -835,13 +856,26 @@ export async function isolatedFacts(
     orgId,
     accountId: row.account_id,
     deviceId,
-    instanceId: row.handle.id,
+    instanceId: deviceId,
     epoch: consent.epoch,
     createdAt: row.created,
     dispatchGeneration: dispatchPair(row.authority, row.consent_revision),
     leaseGeneration: leaseDigest(holder),
   };
   const generation = String(row.created_at.getTime());
+  if (typeof op === "object" && "work" in op) {
+    // The relay never derives this body from kernel rows: the host built it from the
+    // admitted call. Bind its exact bytes so the gateway sends nothing else.
+    const body = op.work === null ? null : isolatedWorkBody(op.work);
+    const pin: IsolatedPin = {
+      ...base,
+      targetDigest: createHash("sha256")
+        .update("isolated-work-v1\0")
+        .update(JSON.stringify(body))
+        .digest("hex"),
+    };
+    return { pin, generation, body, expected: undefined };
+  }
   if (op === "lowerCeiling") {
     const head = row.pending_ceiling_reductions[0];
     if (!head) refused();
@@ -1000,7 +1034,7 @@ type FixtureHost = {
 async function captureIsolated(
   host: FixtureHost,
   deviceId: string,
-  operation: Operation,
+  operation: Exclude<Operation, { work: unknown }> | "work",
   timeoutMs: number,
 ) {
   const { redis, db, bus } = host;
@@ -1014,8 +1048,10 @@ async function captureIsolated(
     timeoutMs > 60000
   )
     refused();
-  const op =
-    typeof operation === "string"
+  const work = operation === "work";
+  const op: Operation = work
+    ? { work: null }
+    : typeof operation === "string"
       ? z.literal("lowerCeiling").parse(operation)
       : z.strictObject({ networkService: z.string().min(1).max(128) }).parse(operation);
   const deadline = performance.now() + timeoutMs;
@@ -1027,18 +1063,24 @@ async function captureIsolated(
     let effectiveDeadline = deadline;
     const original = await sample(redis, deviceId, host.cap());
     const { holder, transport } = original;
-    const read = () => isolatedFacts(db, deviceId, op, transport, holder);
-    const facts = await read();
-    const { pin, generation, body } = facts;
+    // A work capture binds its body at send, when the host transport hands over the frame.
+    let workBody: unknown = null;
+    const read = () =>
+      isolatedFacts(db, deviceId, work ? { work: workBody } : op, transport, holder);
+    let facts = await read();
+    const { generation } = facts;
+    let { pin, body } = facts;
     const id = randomUUID();
-    const encoded = encodeIsolated({
-      type: "isolated.req.v1",
-      id,
-      pin,
-      queuedAt,
-      expiresAt: queuedAt + timeoutMs,
-      request: { deadlineMs: timeoutMs, body },
-    });
+    const encode = () =>
+      encodeIsolated({
+        type: "isolated.req.v1",
+        id,
+        pin,
+        queuedAt,
+        expiresAt: queuedAt + timeoutMs,
+        request: { deadlineMs: timeoutMs, body },
+      });
+    let encoded = work ? undefined : encode();
 
     const route = {
       orgId: pin.orgId,
@@ -1079,13 +1121,31 @@ async function captureIsolated(
       }
     }
     let used = false;
-    const frame = isolatedFrame(encoded.item);
-    const expected = {
+    let frame = encoded && isolatedFrame(encoded.item);
+    let expected = frame && {
       deviceId,
       expectedConnectionId: pin.connectionId,
       maxFrameBytes: pin.maxFrameBytes,
       frame,
     };
+    async function bindWork(wire: string) {
+      const wrapper = JSON.parse(wire);
+      workBody = isolatedWorkBody(wrapper?.frame?.body);
+      const bound = await read();
+      // Only the body digest may differ from the facts read at capture.
+      if (!isDeepStrictEqual({ ...bound.pin, targetDigest: "" }, { ...pin, targetDigest: "" }))
+        refused();
+      facts = bound;
+      ({ pin, body } = bound);
+      encoded = encode();
+      frame = isolatedFrame(encoded.item);
+      expected = {
+        deviceId,
+        expectedConnectionId: pin.connectionId,
+        maxFrameBytes: pin.maxFrameBytes,
+        frame,
+      };
+    }
     async function send(wire: string, signal: AbortSignal) {
       if (used) refused();
       used = true;
@@ -1100,6 +1160,8 @@ async function captureIsolated(
         // T08 shortens the admitted budget by time spent in the broker. Preserve the exact
         // shorter duration and charge it from the original transit start, never from enqueue.
         if (Buffer.byteLength(wire) > pin.maxFrameBytes + 4096) refused();
+        if (work) await bindWork(wire);
+        if (!encoded || !frame || !expected) refused();
         const wrapper = JSON.parse(wire);
         const budget = z.int().positive().max(timeoutMs).parse(wrapper?.frame?.deadlineMs);
         if (!isDeepStrictEqual(wrapper, { ...expected, frame: { ...frame, deadlineMs: budget } }))
@@ -1176,11 +1238,11 @@ async function captureIsolated(
       signal: lifetime.signal,
       check,
       dispose: () => lifetime.abort(),
-      lower: body.op === "lowerCeiling" ? structuredClone(body.args) : undefined,
+      lower: body?.op === "lowerCeiling" ? structuredClone(body.args) : undefined,
       ceiling: structuredClone(facts.expected),
       dispatchGeneration: pin.dispatchGeneration,
       network: (signal: AbortSignal) => {
-        if (body.op !== "service.network") refused();
+        if (body?.op !== "service.network") refused();
         return send(JSON.stringify(expected), signal);
       },
     };

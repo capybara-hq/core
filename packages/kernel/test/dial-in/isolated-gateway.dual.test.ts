@@ -46,9 +46,14 @@ import {
 } from "../../src/dial-in/keys.js";
 import { DialInMachines } from "../../src/dial-in/machines.js";
 import { DialInRelay, isDeviceRequestNotSent } from "../../src/dial-in/relay.js";
+import type { DeviceWorkCall } from "../../src/extensions/isolated/codecs/device-arguments.js";
 import { CodecInvocation, CodecSinkBudget } from "../../src/extensions/isolated/codecs/index.js";
 import { IsolatedExtensionQuota } from "../../src/extensions/isolated/lanes.js";
-import { invokeDeviceFixture, isolatedRevision } from "../../src/extensions/isolated/revision.js";
+import {
+  invokeDeviceFixture,
+  invokeIsolatedDevice,
+  isolatedRevision,
+} from "../../src/extensions/isolated/revision.js";
 import * as sandboxLauncher from "../../src/extensions/isolated/sandbox.js";
 import { sha256Hex } from "../../src/identity/hash.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
@@ -1483,7 +1488,58 @@ async function childRevision() {
           expect(c.signal.aborted).toBe(true);
         }
       });
-    return { close, invoke, children };
+    // Any broker work method through the same bound host entry, for a "work" capture.
+    const work = async (
+      c: Captured,
+      call: DeviceWorkCall,
+      principal: BoundDeviceCall["principal"] = { kind: "worker" },
+    ) =>
+      scoped(async () => {
+        const leases = b.app.get(SandboxLeases);
+        const g = c.gateway;
+        const held = await leases.acquireShared(g.deviceId, 1, c.signal, 2000);
+        const lifetime = linkSignals([c.signal, controller.signal, held.signal]);
+        const binding: BoundDeviceCall = {
+          method: call.method,
+          revision,
+          orgId: g.orgId,
+          deviceId: g.deviceId,
+          instanceId: g.instanceId,
+          provider: fixture.name,
+          point: "device-provider@2",
+          generation: g.generation,
+          connection: {
+            machineId: g.machineId,
+            leaseGeneration: g.leaseGeneration,
+            connectionId: g.connectionId,
+          },
+          holder: held.token,
+          parentDeadline: c.deadline,
+          signal: lifetime.signal,
+          principal,
+          check: async () => {
+            lifetime.signal.throwIfAborted();
+            await c.check();
+            if (!(await leases.holderLive(g.deviceId, held.token))) throw Error("Holder lost");
+            lifetime.signal.throwIfAborted();
+          },
+          dispose: () => {
+            lifetime.abort();
+            c.dispose();
+          },
+        };
+        try {
+          invocation = binding;
+          return await invokeIsolatedDevice(point, binding, call, {
+            gateway: g,
+            timeoutMs: 10000,
+          });
+        } finally {
+          invocation = undefined;
+          await held.release();
+        }
+      });
+    return { close, invoke, work, point, children };
   } catch (e) {
     await close();
     throw e;
@@ -1872,5 +1928,200 @@ it("rejects capture inside a transaction before waiting on Redis", async () => {
     expect(time).not.toHaveBeenCalled();
   } finally {
     time.mockRestore();
+  }
+});
+
+// 5.1b T13: ordinary device work, built on the host, through the real child and the
+// authenticated socket. The child only relays the prepared step's projection.
+async function workSetup() {
+  retention = true;
+  install(a);
+  const caller = install(b).caller;
+  const m = await enroll();
+  const socket = await connect(a, m);
+  const deviceId = m.who.deviceId;
+  const capture = (ms = 10000) => scoped(() => caller.capture(deviceId, "work", ms));
+  return { m, socket, deviceId, capture, cache: a.app.get(DialInGateway).redis };
+}
+const workRules = { writeRoots: ["/w"], privateHosts: [], publicNetwork: "open" } as const;
+async function instanceStatus(deviceId: string, status: "creating" | "running" | "suspended") {
+  await db
+    .updateTable("device_instances")
+    .set({ status, ...(status === "creating" && { handle: null }) })
+    .where("org_id", "=", orgId)
+    .where("device_id", "=", deviceId)
+    .execute();
+}
+
+it("runs lifecycle, file and command work through the real child", async () => {
+  const x = await workSetup();
+  const child = await childRevision();
+  try {
+    const h = { id: x.deviceId };
+    const tag = "01d1a949-e568-7000-8000-000000000007";
+    const actor = { accountId: x.m.who.accountId, conversationId: randomUUID(), runId: "run7" };
+    const req = {
+      command: "printf ok",
+      cwd: "/w",
+      env: { LANG: "C.UTF-8" },
+      timeoutMs: 5000,
+      maxOutputBytes: 4096,
+      tag,
+      actor,
+      rules: workRules,
+      authoritySource: "auto",
+    };
+    const cases: {
+      call: DeviceWorkCall;
+      body: unknown;
+      result: unknown;
+      value: unknown;
+      principal?: BoundDeviceCall["principal"];
+    }[] = [
+      {
+        call: { method: "stat", args: { h, path: "/w/a.txt", rules: workRules } } as never,
+        body: { op: "stat", args: { path: "/w/a.txt", rules: workRules } },
+        result: { size: 3, isDir: false },
+        value: { size: 3, isDir: false },
+      },
+      {
+        call: {
+          method: "readFile",
+          args: { h, path: "/w/a.txt", maxBytes: 16, rules: workRules },
+        } as never,
+        body: { op: "readFile", args: { path: "/w/a.txt", maxBytes: 16, rules: workRules } },
+        result: { dataB64: Buffer.from("ok\n").toString("base64"), truncated: false },
+        value: { data: Uint8Array.from(Buffer.from("ok\n")), truncated: false },
+      },
+      {
+        call: {
+          method: "writeFile",
+          args: {
+            h,
+            path: "/w/b.txt",
+            bytes: Uint8Array.from(Buffer.from("hi")),
+            rules: workRules,
+          },
+        } as never,
+        body: {
+          op: "writeFile",
+          args: {
+            path: "/w/b.txt",
+            dataB64: Buffer.from("hi").toString("base64"),
+            rules: workRules,
+          },
+        },
+        result: null,
+        value: null,
+      },
+      {
+        call: { method: "exec", args: { h, req } } as never,
+        body: { op: "exec", args: req },
+        result: { exitCode: 0, timedOut: false, stdout: "ok", stderr: "", truncated: false },
+        value: { exitCode: 0, timedOut: false, stdout: "ok", stderr: "", truncated: false },
+        principal: {
+          kind: "account",
+          accountId: actor.accountId,
+          conversationId: actor.conversationId,
+        },
+      },
+      {
+        call: { method: "kill", args: { h, tags: [tag] } } as never,
+        body: { op: "kill", args: { tags: [tag] } },
+        result: { killed: [tag], stopped: [tag] },
+        value: { killed: [tag], stopped: [tag] },
+      },
+      {
+        call: { method: "suspend", args: { h } } as never,
+        body: { op: "suspend", args: {} },
+        result: null,
+        value: null,
+      },
+    ];
+    for (const item of cases) {
+      const c = await x.capture();
+      const before = requests(x.socket).length;
+      const sent = child.work(c, item.call, item.principal).then(
+        (value) => ({ ok: true as const, value }),
+        (error) => ({ ok: false as const, error }),
+      );
+      const frame = await Promise.race([
+        waitFor(async () => requests(x.socket)[before]),
+        sent.then((r) => {
+          throw Error(`No frame for ${item.call.method}: ${r.ok ? "resolved" : String(r.error)}`);
+        }),
+      ]);
+      if (frame.type !== "req") throw Error("Expected a request");
+      expect(frame.id).toBe(c.gateway.requestId());
+      expect(frame.body).toStrictEqual(item.body);
+      await completedReply(x.socket, frame.id, { ok: true, result: item.result });
+      expect(await sent).toStrictEqual({ ok: true, value: item.value });
+      expect(requests(x.socket)).toHaveLength(before + 1);
+    }
+  } finally {
+    await child.close();
+  }
+});
+
+it("creates through the real child before the instance has a handle", async () => {
+  const x = await workSetup();
+  const child = await childRevision();
+  try {
+    await instanceStatus(x.deviceId, "creating");
+    const name = `cap-device-${x.deviceId}`;
+    const limits = { cpu: 1, memoryMb: 512, diskMb: 1024, maxCommandSeconds: 30 };
+    const baseline = { ...workRules, writeRoots: [] };
+    // A device-local file system is a record only: no machine request.
+    const fs = await child.work(await x.capture(), {
+      method: "createFileSystem",
+      args: { name, limits },
+    } as never);
+    expect(fs).toStrictEqual({ id: x.deviceId });
+    expect(requests(x.socket)).toHaveLength(0);
+    const c = await x.capture();
+    const sent = child.work(c, {
+      method: "create",
+      args: { name, limits, fileSystem: { id: x.deviceId }, rules: baseline, fence: { token: 1 } },
+    } as never);
+    const frame = await waitFor(async () => requests(x.socket)[0]);
+    if (frame.type !== "req") throw Error("Expected a request");
+    expect(frame.body).toStrictEqual({ op: "create", args: { limits, rules: baseline } });
+    const roots = { workspace: "/w", skills: "/s", tmp: "/t" };
+    await completedReply(x.socket, frame.id, { ok: true, result: { roots } });
+    expect(await sent).toStrictEqual({ id: x.deviceId, roots });
+  } finally {
+    await child.close();
+  }
+});
+
+it("refuses mismatched or absent work before any frame", async () => {
+  const x = await workSetup();
+  const child = await childRevision();
+  try {
+    const h = { id: x.deviceId };
+    // The fixture advertises no list: the isolated point keeps it absent.
+    expect(child.point.list).toBeUndefined();
+    // The instance is suspended: only resume and destroy may target it.
+    await instanceStatus(x.deviceId, "suspended");
+    await expect(
+      child.work(await x.capture(), {
+        method: "stat",
+        args: { h, path: "/w/a.txt", rules: workRules },
+      } as never),
+    ).rejects.toThrow();
+    // A handle for another instance never reaches the broker.
+    await instanceStatus(x.deviceId, "running");
+    await expect(
+      child.work(await x.capture(), {
+        method: "suspend",
+        args: { h: { id: randomUUID() } },
+      } as never),
+    ).rejects.toThrow();
+    expect(requests(x.socket)).toHaveLength(0);
+    expect(await x.cache.exists(isolatedKeys(x.deviceId, x.socket.ready.connectionId).list)).toBe(
+      0,
+    );
+  } finally {
+    await child.close();
   }
 });

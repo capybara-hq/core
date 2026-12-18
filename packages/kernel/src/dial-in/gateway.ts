@@ -1443,7 +1443,11 @@ class DeviceConnection {
     const facts = await isolatedFacts(
       this.fixture.db,
       this.deviceId,
-      target.network ? { networkService: target.network.service } : "lowerCeiling",
+      target.network
+        ? { networkService: target.network.service }
+        : (body as { op?: unknown } | null)?.op === "lowerCeiling"
+          ? "lowerCeiling"
+          : { work: body },
       {
         machineId: this.identity.machineId,
         connectionId: this.connectionId,

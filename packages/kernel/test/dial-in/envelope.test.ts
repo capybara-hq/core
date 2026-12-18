@@ -284,9 +284,16 @@ describe("isolated queue v1", () => {
       { type: "isolated.req.v2" },
       { queuedAt: -1 },
       { expiresAt: 3001 },
-      { request: { deadlineMs: 2000, body: { op: "kill", args: { tags: ["t"] } } } },
+      // Services, streams and host controls are not isolated work.
+      { request: { deadlineMs: 2000, body: { op: "service.status", name: "demo.echo" } } },
+      { request: { deadlineMs: 2000, body: { op: "kill", args: { tags: ["t"], extra: 1 } } } },
     ])
       expect(() => encodeIsolated({ ...item, ...override })).toThrow();
+    // Host-built ordinary work crosses the queue in its strict wire form.
+    const work = { op: "kill", args: { tags: ["t"] } };
+    expect(
+      encodeIsolated({ ...item, request: { deadlineMs: 2000, body: work } }).item.request.body,
+    ).toStrictEqual(work);
     for (const override of [
       { epoch: randomUUID() },
       { role: "worker" },
