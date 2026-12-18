@@ -224,5 +224,17 @@ export function childDeviceAccess(
     >;
   }) satisfies DeviceAccessCtx["siteGrants"];
 
+  methods.loopbackPorts = (async (scope) => {
+    const live = current()?.toolCall;
+    // A route `loopbackPorts` arrives with plan PR 3b; here only a tool invocation's own
+    // conversation, as `siteGrants`.
+    if (!live || live.watch === true || scope === null || typeof scope !== "object")
+      throw refusal();
+    const call = { callId: live.callId, conversationId: scope.conversationId };
+    return (await ask("loopbackPorts", { call, service: scope.service })) as Awaited<
+      ReturnType<DeviceAccessCtx["loopbackPorts"]>
+    >;
+  }) satisfies DeviceAccessCtx["loopbackPorts"];
+
   return Object.freeze(methods) as unknown as DeviceAccessCtx;
 }

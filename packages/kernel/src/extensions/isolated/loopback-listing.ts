@@ -1,7 +1,9 @@
 // Phase 5.1e (#1519): a private host component that decides when a fresh `loopbackPorts` result
-// may reach the invocation that asked for it. Only tests drive it: no real entry point, resolver,
-// broker or child is connected, and device access stays unavailable in isolation.
-// Spec: docs/superpowers/specs/2026-12-18-isolated-browser-device-listing-design.md.
+// may reach the invocation that asked for it. The broker drives it for tool invocations
+// (device-access-broker.ts, PR 3a) over the production host in listing-host.ts; route invocations
+// follow in PR 3b. Device access in isolation stays behind the test seam until 5.3a.
+// Specs: docs/superpowers/specs/2026-12-18-isolated-browser-device-listing-design.md and
+// docs/superpowers/specs/2026-12-19-isolated-device-access-routes-design.md.
 import { randomBytes } from "node:crypto";
 import {
   DEVICE_LOOPBACK_PORTS_KEY,

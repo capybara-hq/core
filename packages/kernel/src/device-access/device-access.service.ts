@@ -41,7 +41,7 @@ import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { KERNEL_LOGGER, REDIS } from "../infra/tokens.js";
 import { currentExecutionClaim } from "../runtime/run-execution.js";
-import { rootConversationOf } from "../runtime/subagents/child.js";
+import { ancestryOf, rootConversationOf } from "../runtime/subagents/child.js";
 import { type DeviceProjectReach, narrowerProjectReach } from "../sandbox/device-sandbox.js";
 import { assertServiceSpec, DeviceServices } from "../sandbox/device-services.js";
 import {
@@ -960,6 +960,25 @@ export class DeviceAccessService {
           await this.loopback.liveForRoot(d.orgId, d.deviceId, key.serviceId, d.rootConversationId)
         ).map(viewOf);
     return { key: actual, unattended, views };
+  }
+
+  /**
+   * The keys a listing's change history reads (5.1e PR 3a): the conversation chain from the scope
+   * up to the root, and the bound device's provider (null when the device is gone or has none).
+   */
+  async listingHistoryScope(binding: {
+    orgId: string;
+    conversationId: string;
+    deviceId: string;
+  }): Promise<{ chain: string[]; provider: string | null }> {
+    const chain = await ancestryOf(this.db, binding.conversationId);
+    const device = await this.db
+      .selectFrom("devices")
+      .select("provider")
+      .where("id", "=", binding.deviceId)
+      .where("org_id", "=", binding.orgId)
+      .executeTakeFirst();
+    return { chain, provider: device?.provider ?? null };
   }
 
   /**

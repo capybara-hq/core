@@ -247,6 +247,12 @@ export interface KernelDeps {
    */
   deviceAccess?: () => DeviceAccessBackend | undefined;
   /**
+   * What a loopback listing reads its change history through (`ListingHistoryReader`, 5.1e PR 3a),
+   * found at the time of use like `deviceAccess`. Absent, or resolving to undefined: every listing
+   * history read refuses, so no listing delivers.
+   */
+  listingHistory?: () => ListingHistorySource | undefined;
+  /**
    * What `ctx.devices.serviceEvent` calls through (`ServiceEvents`), found at the time of use like
    * `deviceAccess`. Absent, or resolving to undefined (a ctx built alone in a test, the CLI):
    * `ctx.devices.serviceEvent` rejects.
@@ -293,7 +299,19 @@ export interface KernelDeps {
   log: Logger & { debug?(msg: string, fields?: Record<string, unknown>): void };
 }
 
-/** What `ctx.deviceAccess` calls through (`DeviceAccessService`). */
+/** The PG change history a loopback listing compares (routes design "Change history in PG"). */
+export interface ListingHistorySource {
+  read(scope: {
+    orgId: string;
+    /** The conversation chain from the scope up to the root, nearest first. */
+    chain: readonly string[];
+    deviceId: string;
+    provider: string | null;
+    rootConversationId: string;
+    serviceId: string;
+  }): Promise<{ binding: string; rows: string; permission: string }>;
+}
+
 /** See {@link KernelExtensionContext.loopbackListing}. */
 export interface LoopbackListingSupport {
   readonly extension: string;
@@ -309,10 +327,17 @@ export interface LoopbackListingSupport {
     orgId: string;
     conversationId: string;
   }): ReturnType<DeviceAccessService["listingLive"]>;
+  /** Whether this revision is still the live one: not superseded or disposing. */
+  active(): boolean;
   /** `DEVICE_LOOPBACK_PORTS_KEY` while the revision's grant still holds it, else nothing. */
   permissions(): Promise<string[]>;
+  /** The binding, rows and permission digests from PG; refuses without a history source. */
+  history(
+    expected: LoopbackListingKey,
+  ): Promise<{ binding: string; rows: string; permission: string }>;
 }
 
+/** What `ctx.deviceAccess` calls through (`DeviceAccessService`). */
 export type DeviceAccessBackend = Pick<
   DeviceAccessService,
   | "ensureService"
@@ -329,6 +354,7 @@ export type DeviceAccessBackend = Pick<
   | "loopbackPorts"
   | "loopbackListing"
   | "listingLive"
+  | "listingHistoryScope"
   | "ensureHostService"
   | "hostRequest"
   | "stopHostService"
@@ -1648,10 +1674,28 @@ export function createExtensionContext(
               return backend().loopbackListing(caller, expected, service);
             },
             live: (binding) => backend().listingLive(binding),
+            active: () => !caller.superseded(),
             permissions: async () =>
               !lease || (await lease.check(DEVICE_LOOPBACK_PORTS_KEY))
                 ? [DEVICE_LOOPBACK_PORTS_KEY]
                 : [],
+            history: async (expected) => {
+              const source = deps.listingHistory?.();
+              if (!source)
+                throw new DeviceAccessError(
+                  "capability_missing",
+                  "Device services are not available in this process.",
+                );
+              const { chain, provider } = await backend().listingHistoryScope(expected);
+              return source.read({
+                orgId: expected.orgId,
+                chain,
+                deviceId: expected.deviceId,
+                provider,
+                rootConversationId: expected.rootConversationId,
+                serviceId: expected.serviceId,
+              });
+            },
           };
         })(identity.sha256)
       : undefined;

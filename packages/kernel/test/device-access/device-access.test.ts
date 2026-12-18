@@ -1715,6 +1715,35 @@ describe("ctx.deviceAccess loopback port grants", () => {
     ).resolves.toEqual({ conversation: undefined, root: undefined, unattended: false });
   });
 
+  it("reads a listing history scope: the chain to the root and the device's provider (5.1e PR 3a)", async () => {
+    const child = randomUUID();
+    await sql`INSERT INTO capybara.conversations
+        (id, org_id, agent_id, account_id, kind, parent_conversation_id)
+      VALUES (${child}, ${orgId}, ${s.agentId}, ${s.accountId}, 'subagent', ${s.conversationId})`.execute(
+      db,
+    );
+    const scope = (conversationId: string, deviceId = s.deviceId, org = orgId) =>
+      withOrgScope(orgId, () =>
+        access.listingHistoryScope({ orgId: org, conversationId, deviceId }),
+      );
+    await expect(scope(child)).resolves.toEqual({
+      chain: [child, s.conversationId],
+      provider: LOOPBACK_PROVIDER,
+    });
+    await expect(scope(s.conversationId)).resolves.toEqual({
+      chain: [s.conversationId],
+      provider: LOOPBACK_PROVIDER,
+    });
+    // a device that is gone, or of another org, has no provider
+    await expect(scope(s.conversationId, randomUUID())).resolves.toEqual({
+      chain: [s.conversationId],
+      provider: null,
+    });
+    await expect(scope(s.conversationId, s.deviceId, "other-org")).resolves.toMatchObject({
+      provider: null,
+    });
+  });
+
   it("refuses a non-owner", async () => {
     await grantLoopbackPortInOrg(LOOPBACK, { ...scopeOf(), port: 3999 });
     const theirs = scopeOf({ accountId: other.accountId });

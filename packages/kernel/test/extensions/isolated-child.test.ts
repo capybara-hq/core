@@ -1195,6 +1195,7 @@ it("brokers the tool-scoped device access methods and settles reports before the
             const reported = ctx.deviceAccess.reportBlockedHosts(
               call, [{ host: "intranet.example", layer: "org" }], { url: "https://a.test/" });
             const grants = await ctx.deviceAccess.siteGrants({ ...scope, service: "browser" });
+            const ports = await ctx.deviceAccess.loopbackPorts({ ...scope, service: "browser" });
             let refusal;
             try {
               await ctx.deviceAccess.requestSiteAccess(call,
@@ -1202,7 +1203,7 @@ it("brokers the tool-scoped device access methods and settles reports before the
             } catch (e) {
               refusal = { name: e.name, code: e.code, message: e.message };
             }
-            return { reported: reported === undefined, grants, refusal };
+            return { reported: reported === undefined, grants, ports, refusal };
           });
       }
     };
@@ -1211,6 +1212,8 @@ it("brokers the tool-scoped device access methods and settles reports before the
       if (method === "broker.deviceAccess.reportBlockedHosts") return report.promise;
       if (method === "broker.deviceAccess.siteGrants")
         return { ok: true, value: [{ origin: "https://a.test", action: "evaluate" }] };
+      if (method === "broker.deviceAccess.loopbackPorts")
+        return { ok: true, value: [{ port: 3000, source: "human" }] };
       return {
         ok: false,
         error: { kind: "access", code: "not_owner", message: "Device access was refused" },
@@ -1237,6 +1240,7 @@ it("brokers the tool-scoped device access methods and settles reports before the
     expect(broker.mock.calls.map(([method]) => method)).toEqual([
       "broker.deviceAccess.reportBlockedHosts",
       "broker.deviceAccess.siteGrants",
+      "broker.deviceAccess.loopbackPorts",
       "broker.deviceAccess.requestSiteAccess",
     ]),
   );
@@ -1247,6 +1251,7 @@ it("brokers the tool-scoped device access methods and settles reports before the
   expect(await result).toEqual({
     reported: true,
     grants: [{ origin: "https://a.test", action: "evaluate" }],
+    ports: [{ port: 3000, source: "human" }],
     refusal: { name: "DeviceAccessError", code: "not_owner", message: "Device access was refused" },
   });
   const identity = { callId: "call-1", conversationId: "conv-1" };
@@ -1259,6 +1264,7 @@ it("brokers the tool-scoped device access methods and settles reports before the
         opts: { url: "https://a.test/" },
       },
     ],
+    [{ call: identity, service: "browser" }],
     [{ call: identity, service: "browser" }],
     [
       {
@@ -1409,6 +1415,8 @@ it("lets only ifRunning requests cross in a watcher run and drops its reports (5
             return {
               grants: await code(() => ctx.deviceAccess.siteGrants(
                 { orgId: "org-a", accountId: "owner", conversationId: call.conversationId, service: "browser" })),
+              ports: await code(() => ctx.deviceAccess.loopbackPorts(
+                { orgId: "org-a", accountId: "owner", conversationId: call.conversationId, service: "browser" })),
               ensure: await code(() => ctx.deviceAccess.ensureService(call,
                 { name: "browser", runtime: "node", entry: "a.js", args: [], files: { "a.js": new Uint8Array([1]) } })),
               site: await code(() => ctx.deviceAccess.requestSiteAccess(call,
@@ -1436,6 +1444,7 @@ it("lets only ifRunning requests cross in a watcher run and drops its reports (5
   );
   expect(result).toEqual({
     grants: "capability_missing",
+    ports: "capability_missing",
     ensure: "capability_missing",
     site: "capability_missing",
     request: "served",

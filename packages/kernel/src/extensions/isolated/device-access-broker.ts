@@ -14,6 +14,7 @@ import {
   type DeviceCallIdentity,
   parseBlockedHostsReport,
   parseEnsureService,
+  parseLoopbackPortsToolRequest,
   parseServiceRequest,
   parseServiceStatus,
   parseSiteAccessRequest,
@@ -26,6 +27,14 @@ import {
 import { encodeDeviceBrokerError } from "./codecs/device-provider-errors.js";
 import type { CodecSinkBudget } from "./codecs/index.js";
 import type { Invocation } from "./lanes.js";
+import { createListingHost } from "./listing-host.js";
+import {
+  LISTING_CALL_FIELDS,
+  type ListingCall,
+  type ListingFacts,
+  type ListingOutcome,
+  LoopbackListing,
+} from "./loopback-listing.js";
 import { IsolatedRpcError, RpcByteChunk } from "./rpc.js";
 
 // The tool-scoped device access methods of an isolated child (5.1e PR 2, wiring design
@@ -197,6 +206,16 @@ function takeUpload(scope: Invocation, id: string, size?: number): Transfer {
   upload.taken = true;
   return upload;
 }
+
+/**
+ * Per invocation: its one loopback listing (5.1e PR 3a), bound to the first service it reads. The
+ * map is keyed by the host's own invocation object, so no other invocation or lane can reach it;
+ * its id stands for both the invocation and the lane in the listing's facts.
+ */
+const listings = new WeakMap<
+  Invocation,
+  { listing: LoopbackListing; facts: ListingFacts; reference: Promise<string> }
+>();
 
 /** `deviceAccess.*` broker methods for the revision's kernel ctx (merged into the dispatch table). */
 export function deviceAccessDispatch(
@@ -385,6 +404,93 @@ export function deviceAccessDispatch(
       );
       if (!reply.ok) return reply;
       return { ok: true, value: parseSiteGrantsResult(reply.value ?? null) };
+    },
+    // Through the invocation's LoopbackListing: bound once to the live call (its own object), the
+    // owner's conversation, root and bound device, then every read compared, rechecked and
+    // published only while all of it still holds (isolated browser device listing design).
+    "deviceAccess.loopbackPorts": async (args, org, scope, signal) => {
+      if (args.length !== 1) return refuse();
+      const request = parseLoopbackPortsToolRequest(args[0]);
+      const { call, identity } = liveCall(scope, org, request.call);
+      const support = ctx.loopbackListing;
+      if (identity.watch || !support || (scope.role !== "api" && scope.role !== "worker"))
+        return refuse();
+      const role = scope.role;
+      return answer(scope, signal, async () => {
+        let entry = listings.get(scope);
+        if (entry === undefined) {
+          // the bound device is the root's live one, read by the host; the listing rechecks it
+          const live = await support.live({
+            orgId: identity.orgId,
+            conversationId: identity.conversationId,
+          });
+          const deviceId = live.root?.deviceId;
+          if (typeof deviceId !== "string") return refuse();
+          entry = listings.get(scope);
+          if (entry === undefined) {
+            const id = randomUUID();
+            const facts: ListingFacts = {
+              entry: "tool",
+              origin: call,
+              invocation: id,
+              lane: id,
+              role,
+              mode: "org",
+              extension: support.extension,
+              revision: support.revision,
+              orgId: identity.orgId,
+              accountId: identity.accountId,
+              ownerAccountId: identity.accountId,
+              conversationId: identity.conversationId,
+              rootConversationId: identity.rootConversationId,
+              deviceId,
+              service: request.service,
+              action: "loopbackPorts",
+              deadline: Date.now() + remainingMs(scope),
+            };
+            const listing = new LoopbackListing(
+              createListingHost(support, request.service),
+              facts,
+              scope.signal,
+            );
+            scope.cleanup?.add(() => {
+              listing.seal();
+              return undefined;
+            });
+            const reference = listing.bind({
+              kind: "tool",
+              origin: call,
+              toolCall: {
+                orgId: identity.orgId,
+                accountId: identity.accountId,
+                conversationId: identity.conversationId,
+                rootConversationId: identity.rootConversationId,
+              },
+            });
+            reference.catch(() => {});
+            entry = { listing, facts, reference };
+            listings.set(scope, entry);
+          }
+        }
+        const { listing, facts } = entry;
+        const reference = await entry.reference;
+        const callFacts = Object.fromEntries(
+          LISTING_CALL_FIELDS.map((field) => [field, facts[field]]),
+        ) as unknown as ListingCall;
+        let outcome: ListingOutcome | undefined;
+        const ms = remainingMs(scope);
+        await listing.read(
+          { method: "loopbackPorts", reference, service: request.service },
+          callFacts,
+          AbortSignal.any([signal, AbortSignal.timeout(ms)]),
+          (published) => {
+            outcome = published;
+          },
+        );
+        if (outcome === undefined) return refuse();
+        if (!outcome.ok) throw outcome.error;
+        return outcome.views;
+      });
     },
   };
 }
