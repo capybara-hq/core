@@ -1,0 +1,374 @@
+// Phase 5.1e (#1519): a private host component that decides when a fresh `loopbackPorts` result
+// may reach the invocation that asked for it. Only tests drive it: no real entry point, resolver,
+// broker or child is connected, and device access stays unavailable in isolation.
+// Spec: docs/superpowers/specs/2026-12-18-isolated-browser-device-listing-design.md.
+import { randomBytes } from "node:crypto";
+import {
+  DEVICE_LOOPBACK_PORTS_KEY,
+  DEVICE_SERVICE_NAME_RE,
+  deviceServiceId,
+  type UiRole,
+} from "@capybara-hq/plugin-sdk";
+import { parseLoopbackPortsRequest, parseLoopbackPortsResult } from "./codecs/device-access.js";
+import { IsolatedRpcError } from "./rpc-frame.js";
+
+/** How the host entered the extension. Only an ordinary tool call or a unary route may bind. */
+export type ListingEntry =
+  | "tool"
+  | "http-unary"
+  | "http-stream"
+  | "socket"
+  | "watch"
+  | "ui-action"
+  | "ui-query";
+
+/** The tool call identity fields the host passed as `toolCall` (never `dispatchCall`). */
+export interface ListingToolCall {
+  readonly orgId: string;
+  readonly accountId: string;
+  readonly conversationId: string;
+  readonly rootConversationId: string;
+}
+
+/** The org embed caller of a unary route, before the public caller is encoded. */
+export interface ListingEmbedCaller {
+  readonly access: "embed";
+  readonly scope: "org";
+  readonly orgId: string;
+  readonly accountId: string;
+  readonly role: UiRole;
+  readonly contribution: string;
+  readonly conversationId: string;
+  /** The token's expiry, Unix seconds. */
+  readonly exp: number;
+}
+
+/**
+ * A source as the host saw it. `origin` must be the host's own object: the original `toolCall`
+ * of an ordinary tool invocation, or the verified exchange of a unary embed route. A copy with
+ * equal fields is not the same source.
+ */
+export type ListingSource =
+  | { readonly kind: "tool"; readonly origin: object; readonly toolCall: ListingToolCall }
+  | {
+      readonly kind: "embed";
+      readonly origin: object;
+      readonly caller: ListingEmbedCaller;
+    };
+
+/**
+ * The facts the host verified independently for this invocation. A real host would have to
+ * establish each of them itself; none comes from a public payload.
+ */
+export interface ListingFacts {
+  readonly entry: ListingEntry;
+  /** The host object the source must carry (`toolCall` or the verified exchange). */
+  readonly origin: object;
+  readonly invocation: string;
+  readonly lane: string;
+  readonly role: "api" | "worker";
+  readonly mode: "org" | "deployment";
+  readonly extension: string;
+  readonly revision: string;
+  readonly orgId: string;
+  readonly accountId: string;
+  /** The verified owner of the exact conversation and of its root. */
+  readonly ownerAccountId: string;
+  readonly conversationId: string;
+  readonly rootConversationId: string;
+  /** The selected personal device, never inferred from a first lookup. */
+  readonly deviceId: string;
+  readonly service: string;
+  readonly action: string;
+  /** The parent deadline, wall-clock epoch ms from the host clock. */
+  readonly deadline: number;
+  /** A unary embed's allowed contribution and viewer role. */
+  readonly contribution?: string;
+  readonly viewerRole?: UiRole;
+  /** A unary embed's viewer expiry, wall-clock epoch ms. */
+  readonly viewerExpiresAt?: number;
+}
+
+/** What the host reads now about the bound scope, at every use. */
+export interface ListingLive {
+  /** The live revision of the extension in the org, if any. */
+  readonly revision: string | undefined;
+  readonly services: readonly string[];
+  readonly loopbackDeclared: boolean;
+  /** The live permission keys of the revision grant. */
+  readonly permissions: readonly string[];
+  readonly conversation:
+    | { readonly orgId: string; readonly accountId: string; readonly rootConversationId: string }
+    | undefined;
+  readonly root: { readonly accountId: string; readonly deviceId: string | null } | undefined;
+}
+
+/** The immutable expectation handed privately to the resolver. */
+export interface ListingExpectation {
+  readonly orgId: string;
+  readonly ownerAccountId: string;
+  readonly conversationId: string;
+  readonly rootConversationId: string;
+  readonly deviceId: string;
+  readonly serviceId: string;
+}
+
+export interface ListingHost {
+  /** The single injected wall clock, epoch ms. */
+  now(): number;
+  live(binding: ListingExpectation & { extension: string }): Promise<ListingLive>;
+  resolve(expected: ListingExpectation, signal: AbortSignal): Promise<unknown>;
+}
+
+/** The host facts of the call that carries a read; each must equal the binding's. */
+export const LISTING_CALL_FIELDS = [
+  "entry",
+  "origin",
+  "invocation",
+  "lane",
+  "role",
+  "mode",
+  "extension",
+  "revision",
+  "orgId",
+  "accountId",
+] as const satisfies readonly (keyof ListingFacts)[];
+export type ListingCall = Pick<ListingFacts, (typeof LISTING_CALL_FIELDS)[number]>;
+
+/** Synthetic refusal evidence, without sensitive values. */
+export interface ListingCounts {
+  allocations: number;
+  entryRefusals: number;
+  resolverCalls: number;
+  lookupMismatches: number;
+  discards: number;
+  deliveries: number;
+  outstanding: number;
+}
+
+interface Binding {
+  readonly facts: ListingFacts;
+  readonly reference: string;
+  readonly expected: ListingExpectation;
+}
+
+const id = (value: unknown): value is string => typeof value === "string" && value.length > 0;
+
+function refused(): never {
+  throw new IsolatedRpcError("refused");
+}
+
+/** Copies the host facts before anything else reads them. */
+function snapshotFacts(facts: ListingFacts): ListingFacts {
+  const copy: ListingFacts = {
+    entry: facts.entry,
+    origin: facts.origin,
+    invocation: facts.invocation,
+    lane: facts.lane,
+    role: facts.role,
+    mode: facts.mode,
+    extension: facts.extension,
+    revision: facts.revision,
+    orgId: facts.orgId,
+    accountId: facts.accountId,
+    ownerAccountId: facts.ownerAccountId,
+    conversationId: facts.conversationId,
+    rootConversationId: facts.rootConversationId,
+    deviceId: facts.deviceId,
+    service: facts.service,
+    action: facts.action,
+    deadline: facts.deadline,
+    ...(facts.contribution !== undefined && { contribution: facts.contribution }),
+    ...(facts.viewerRole !== undefined && { viewerRole: facts.viewerRole }),
+    ...(facts.viewerExpiresAt !== undefined && { viewerExpiresAt: facts.viewerExpiresAt }),
+  };
+  return Object.freeze(copy);
+}
+
+/** The source checks: exact shape, the host's own object and agreement with the facts. */
+function checkSource(source: ListingSource, facts: ListingFacts, now: number): void {
+  if (
+    ![
+      facts.invocation,
+      facts.lane,
+      facts.extension,
+      facts.revision,
+      facts.orgId,
+      facts.accountId,
+      facts.ownerAccountId,
+      facts.conversationId,
+      facts.rootConversationId,
+      facts.deviceId,
+    ].every(id) ||
+    facts.mode !== "org" ||
+    (facts.role !== "api" && facts.role !== "worker") ||
+    facts.action !== "loopbackPorts" ||
+    typeof facts.service !== "string" ||
+    !DEVICE_SERVICE_NAME_RE.test(facts.service) ||
+    // the acting account must own the exact conversation and its root
+    facts.accountId !== facts.ownerAccountId ||
+    !Number.isFinite(facts.deadline) ||
+    facts.deadline <= now ||
+    typeof source !== "object" ||
+    source === null ||
+    source.origin !== facts.origin
+  )
+    refused();
+  if (source.kind === "tool") {
+    const call = source.toolCall;
+    if (
+      facts.entry !== "tool" ||
+      Object.keys(source).length !== 3 ||
+      typeof call !== "object" ||
+      call === null ||
+      Object.keys(call).length !== 4 ||
+      call.orgId !== facts.orgId ||
+      call.accountId !== facts.accountId ||
+      call.conversationId !== facts.conversationId ||
+      call.rootConversationId !== facts.rootConversationId ||
+      facts.contribution !== undefined ||
+      facts.viewerRole !== undefined ||
+      facts.viewerExpiresAt !== undefined
+    )
+      refused();
+    return;
+  }
+  if (source.kind !== "embed") refused();
+  const caller = source.caller;
+  if (
+    facts.entry !== "http-unary" ||
+    Object.keys(source).length !== 3 ||
+    typeof caller !== "object" ||
+    caller === null ||
+    Object.keys(caller).length !== 8 ||
+    caller.access !== "embed" ||
+    caller.scope !== "org" ||
+    caller.orgId !== facts.orgId ||
+    caller.accountId !== facts.accountId ||
+    !id(caller.conversationId) ||
+    caller.conversationId !== facts.conversationId ||
+    !id(facts.contribution) ||
+    caller.contribution !== facts.contribution ||
+    facts.viewerRole === undefined ||
+    caller.role !== facts.viewerRole ||
+    facts.viewerExpiresAt === undefined ||
+    !Number.isFinite(facts.viewerExpiresAt) ||
+    caller.exp * 1000 !== facts.viewerExpiresAt ||
+    facts.viewerExpiresAt <= now
+  )
+    refused();
+}
+
+/** The live checks: revision, declarations, permission and the current scope. */
+function checkLive(live: ListingLive, facts: ListingFacts): void {
+  if (
+    live.revision !== facts.revision ||
+    !live.services.includes(facts.service) ||
+    !live.loopbackDeclared ||
+    !live.permissions.includes(DEVICE_LOOPBACK_PORTS_KEY) ||
+    live.conversation === undefined ||
+    live.conversation.orgId !== facts.orgId ||
+    live.conversation.accountId !== facts.ownerAccountId ||
+    live.conversation.rootConversationId !== facts.rootConversationId ||
+    live.root === undefined ||
+    live.root.accountId !== facts.ownerAccountId ||
+    live.root.deviceId === null ||
+    live.root.deviceId !== facts.deviceId
+  )
+    refused();
+}
+
+/**
+ * One invocation's listing state, owned by the host for that invocation only (no registry).
+ * It binds at most one verified source and refuses every request that does not match it.
+ */
+export class LoopbackListing {
+  readonly #host: ListingHost;
+  readonly #facts: ListingFacts;
+  #binding: Binding | undefined;
+  #attempted = false;
+  readonly #counts: ListingCounts = {
+    allocations: 0,
+    entryRefusals: 0,
+    resolverCalls: 0,
+    lookupMismatches: 0,
+    discards: 0,
+    deliveries: 0,
+    outstanding: 0,
+  };
+
+  constructor(host: ListingHost, facts: ListingFacts) {
+    this.#host = host;
+    this.#facts = snapshotFacts(facts);
+  }
+
+  get counts(): Readonly<ListingCounts> {
+    return { ...this.#counts };
+  }
+
+  /**
+   * Binds the source once, after every source, deadline, declaration, owner, scope and live
+   * permission check, and returns the opaque reference for this invocation's requests.
+   */
+  async bind(source: ListingSource): Promise<string> {
+    try {
+      if (this.#attempted) refused();
+      this.#attempted = true;
+      const facts = this.#facts;
+      checkSource(source, facts, this.#host.now());
+      let serviceId: string;
+      try {
+        serviceId = deviceServiceId(facts.extension, facts.service);
+      } catch {
+        refused();
+      }
+      const expected: ListingExpectation = Object.freeze({
+        orgId: facts.orgId,
+        ownerAccountId: facts.ownerAccountId,
+        conversationId: facts.conversationId,
+        rootConversationId: facts.rootConversationId,
+        deviceId: facts.deviceId,
+        serviceId,
+      });
+      checkLive(await this.#host.live({ ...expected, extension: facts.extension }), facts);
+      if (facts.deadline <= this.#host.now()) refused();
+      const reference = randomBytes(16).toString("hex");
+      this.#binding = Object.freeze({ facts, reference, expected });
+      this.#counts.allocations++;
+      return reference;
+    } catch (error) {
+      this.#counts.entryRefusals++;
+      throw error instanceof IsolatedRpcError ? error : new IsolatedRpcError("refused");
+    }
+  }
+
+  /** One read for the bound invocation: the request must match the binding exactly. */
+  async read(request: unknown, call: ListingCall, signal: AbortSignal): Promise<unknown> {
+    let binding: Binding;
+    try {
+      const parsed = parseLoopbackPortsRequest(request);
+      if (this.#binding === undefined) refused();
+      binding = this.#binding;
+      if (
+        parsed.method !== binding.facts.action ||
+        parsed.reference !== binding.reference ||
+        parsed.service !== binding.facts.service ||
+        LISTING_CALL_FIELDS.some((field) => call[field] !== binding.facts[field]) ||
+        signal.aborted ||
+        binding.facts.deadline <= this.#host.now()
+      )
+        refused();
+      checkLive(
+        await this.#host.live({ ...binding.expected, extension: binding.facts.extension }),
+        binding.facts,
+      );
+    } catch (error) {
+      this.#counts.entryRefusals++;
+      throw error instanceof IsolatedRpcError ? error : new IsolatedRpcError("refused");
+    }
+    this.#counts.resolverCalls++;
+    const result = parseLoopbackPortsResult(await this.#host.resolve(binding.expected, signal));
+    this.#counts.deliveries++;
+    return result;
+  }
+}
