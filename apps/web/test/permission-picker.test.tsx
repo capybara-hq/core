@@ -101,6 +101,7 @@ function Harness({ deviceId, project, deviceLabel = "Laptop", initial }: Where) 
       />
       <output data-testid="selection">{JSON.stringify(choice.selection ?? null)}</output>
       {choice.dialog}
+      {choice.scopeLine}
     </>
   );
 }
@@ -469,51 +470,50 @@ describe("Auto consent", () => {
     expect(permissionButton().getAttribute("aria-label")).toBe("Permissions: Approve for me");
   });
 
-  // the confirmation names exactly what the recorded consent covers: a stored support that allows
-  // running outside while the runtime is not reported yet (a recreated instance, a provider
-  // version change, a machine's new hello) still covers it, so the dialog says so
-  it("full access text on an owner device names per-call outside-sandbox approval", async () => {
-    const user = userEvent.setup();
-    const base = permissionPreview({ availability: permissionAvailability("supported") });
-    mount(
-      { deviceId: "d1", deviceLabel: "MacBook-Pro.local" },
-      {
-        availability: permissionAvailability("supported"),
-        // the owner's rules, not the ceilings: no ceiling allows it, the machine's consent does
-        outsideSandboxCeiling: false,
-        owner: true,
-        consentReach: { ...base.consentReach, outsideSandbox: true },
-      },
-    );
-    const dialog = await chooseFull(user);
-    expect(dialog.textContent).toContain(en.owner.full);
-    expect(dialog.textContent).toContain(en.owner.excluded);
-  });
-
-  it("an owner device whose machine never runs commands outside the sandbox leaves it out (zh)", async () => {
-    const user = userEvent.setup();
-    const base = permissionPreview({ availability: permissionAvailability("supported") });
-    mount(
-      { deviceId: "d1", deviceLabel: "MacBook-Pro.local" },
-      {
-        availability: permissionAvailability("supported"),
-        outsideSandboxCeiling: true,
-        owner: true,
-        consentReach: { ...base.consentReach, outsideSandbox: false },
-      },
-      { locale: "zh" },
-    );
-    await user.click(screen.getByRole("button", { name: /^权限: / }));
-    const fullOption = within(screen.getByRole("menu")).getByRole("menuitemradio", {
-      name: /^自动模式/,
-    });
-    await waitFor(() => expect(fullOption.getAttribute("aria-disabled")).toBeNull());
-    await user.click(fullOption);
-    const dialog = screen.getByRole("dialog");
-    expect(dialog.textContent).toContain("默认仅授权沙箱内访问");
-    expect(dialog.textContent).not.toContain("每条需要在沙箱外运行的命令");
-    expect(dialog.textContent).not.toMatch(/agent|企业/i);
-  });
+  // the owner's own device: Auto takes effect at once, with the sandbox-only scope
+  it.each(["en", "zh"] as const)(
+    "on the owner's device Auto applies without a dialog, sandbox only (%s)",
+    async (locale) => {
+      const user = userEvent.setup();
+      const base = permissionPreview({ availability: permissionAvailability("supported") });
+      mount(
+        { deviceId: "d1", deviceLabel: "MacBook-Pro.local" },
+        {
+          availability: permissionAvailability("supported"),
+          outsideSandboxCeiling: false,
+          owner: true,
+          consentReach: { ...base.consentReach, outsideSandbox: true },
+        },
+        { locale },
+      );
+      await user.click(
+        screen.getByRole("button", { name: locale === "en" ? /^Permissions: / : /^权限: / }),
+      );
+      const fullOption = within(screen.getByRole("menu")).getByRole("menuitemradio", {
+        name: locale === "en" ? /^Auto/ : /^自动模式/,
+      });
+      await waitFor(() => expect(fullOption.getAttribute("aria-disabled")).toBeNull());
+      await user.click(fullOption);
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(selection()).toEqual({
+        profile: "full-access",
+        consentScopeRevision: base.scopeRevision,
+        deviceGrant: {
+          machineId: "m1",
+          epoch: "enrolled",
+          ceilingRevision: 1,
+          expectedRevision: 0,
+          scope: { kinds: [], directories: [], hosts: [], services: [], serviceScopes: {} },
+        },
+      });
+      const t = (locale === "en" ? en : zh).owner;
+      expect(screen.getByText(t.scopeSandbox)).toBeTruthy();
+      expect(screen.getByRole("link", { name: t.manage }).getAttribute("href")).toContain(
+        "/devices/d1",
+      );
+      if (locale === "zh") expect(document.body.textContent).not.toMatch(/agent|企业/i);
+    },
+  );
 
   it("names running outside the sandbox from the consent reach while the runtime is unprobed", async () => {
     const user = userEvent.setup();
@@ -1057,7 +1057,8 @@ it.each(["revoked", "missing", "dated"])(
     const menu = screen.getByRole("menu");
     expect(within(menu).getByRole("menuitemradio", { name: /^Request approval/ })).toBeTruthy();
     await user.click(full(menu));
-    await user.click(await screen.findByRole("button", { name: en.owner.grant }));
+    // no confirmation dialog: the one transition goes out at once
+    expect(screen.queryByRole("dialog")).toBeNull();
     await waitFor(() =>
       expect(bodyOf(calls.find((c) => c.method === "PATCH"))).toMatchObject({
         profile: "full-access",
@@ -1076,15 +1077,7 @@ it.each(["revoked", "missing", "dated"])(
   },
 );
 
-const liveGrantScenarios = [
-  "edit",
-  "off",
-  "revoked elsewhere",
-  "conflict",
-  "outside conflict",
-  "outside edit",
-  "read failed",
-];
+const liveGrantScenarios = ["switch", "off", "conflict", "read failed"];
 it.each(liveGrantScenarios)(
   "uses the displayed grant and profile revisions on %s",
   async (action) => {
@@ -1148,7 +1141,7 @@ it.each(liveGrantScenarios)(
       },
     };
     const calls = stubApi(routes);
-    const { client } = await renderRouteWithCache("/chat/c1", routes, { locale: "en" });
+    await renderRouteWithCache("/chat/c1", routes, { locale: "en" });
     const user = userEvent.setup();
     const writes = () =>
       calls.filter(
@@ -1183,64 +1176,41 @@ it.each(liveGrantScenarios)(
       expect(en.chat.permission.changed).not.toMatch(/keeps its starting permissions/);
       expect(await screen.findByText(en.owner.stopping)).toBeTruthy();
     } else {
-      await user.click(await screen.findByRole("button", { name: en.owner.edit }));
-      const dialog = within(await screen.findByRole("dialog"));
-      await user.click(dialog.getByText("Include printer:443"));
-      const submit = dialog.getByRole("button", { name: en.owner.grant });
-      await waitFor(() => expect(submit.hasAttribute("disabled")).toBe(false));
-      if (action === "revoked elsewhere") {
-        changed = true;
-        await act(async () => {
-          await client.invalidateQueries({
-            queryKey: keys.org("o1").deviceOwner("e1", "delegations"),
-          });
-        });
-        await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-        expect(await screen.findByText(en.owner.stopping)).toBeTruthy();
-        expect(writes()).toEqual([]);
-        return;
-      }
-      if (action === "outside conflict" || action === "outside edit") {
-        await user.click(dialog.getByRole("button", { name: en.owner.details }));
-        await user.click(dialog.getByText(en.owner.outsideSandbox));
-        expect(dialog.getByText(en.owner.enableOutsideDevice)).toBeTruthy();
-        await user.click(submit);
-        if (action === "outside conflict")
-          expect(await screen.findByText(en.errors.outside_grant_conflict)).toBeTruthy();
-        else {
-          expect(await screen.findByText(en.chat.permission.changed)).toBeTruthy();
-          expect(
-            client.getQueryState(keys.org("o1").deviceOwner("e1", "machine-consents"))
-              ?.isInvalidated,
-          ).toBe(true);
-        }
-        expect(bodyOf(writes()[0])).toMatchObject({
-          deviceGrant: {
-            outsideConsent: { enabled: false, revision: 0, enable: true },
-            scope: { kinds: ["outside-sandbox"] },
-          },
-        });
-        expect(calls.filter((c) => c.method !== "GET")).toHaveLength(1);
-        return;
-      }
-      await user.click(submit);
+      // the inline line names the scope and links to the device page; no edit dialog
+      expect(await screen.findByText(en.owner.scopeExtra)).toBeTruthy();
+      expect(screen.getByRole("link", { name: en.owner.manage }).getAttribute("href")).toContain(
+        "/devices/e1",
+      );
+      expect(screen.queryByRole("button", { name: en.owner.edit })).toBeNull();
+      await user.click(modeButton());
+      await user.click(
+        within(screen.getByRole("menu")).getByRole("menuitemradio", { name: /^Approve for me/ }),
+      );
+      expect(screen.queryByRole("dialog")).toBeNull();
       await waitFor(() =>
         expect(bodyOf(writes()[0])).toEqual({
-          profile: "full-access",
-          consentScopeRevision: "r1",
+          profile: "approve-for-me",
           expectedRevision: 7,
+          // the current scope as it is: a switch never widens it
           deviceGrant: {
             expectedRevision: 4,
             machineId: "m1",
             epoch: "enrolled",
             ceilingRevision: 1,
-            scope: { kinds: [], services: [], serviceScopes: {}, hosts: [], directories: [] },
+            scope: {
+              kinds: ["private-host"],
+              services: [],
+              serviceScopes: {},
+              hosts: ["printer:443"],
+              directories: [],
+            },
           },
         }),
       );
       if (action === "conflict") {
-        await waitFor(() => expect(modeButton().textContent).toContain("Request approval"));
+        // the stale answer shows the conflict message; nothing is sent again
         expect(await screen.findByText(en.chat.permission.conflict)).toBeTruthy();
+        await waitFor(() => expect(modeButton().textContent).toContain("Request approval"));
       }
     }
     expect(writes()).toHaveLength(1);

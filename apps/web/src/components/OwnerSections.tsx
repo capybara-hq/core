@@ -38,7 +38,7 @@ import {
   revokeGrant,
 } from "../lib/query/owner";
 import { useErrorMessage } from "../lib/use-error-message";
-import { GrantSummary, useServiceName } from "./Grant";
+import { ConversationGrantEditor, GrantSummary, useServiceName } from "./Grant";
 
 function HostDecisionExpiry({ expiresAt }: { expiresAt: number }) {
   const t = useTranslations("owner");
@@ -339,17 +339,23 @@ export function OwnerSections({ orgId, device }: { orgId: string; device: Device
                   }
                 >
                   <GrantSummary deviceId={id} orgId={orgId} grant={g} />
-                  {activeGrant(g) && (
-                    <TextLink
-                      href={
-                        g.taskId
-                          ? `/automations/${encodeURIComponent(g.taskId)}`
-                          : `/chat/${encodeURIComponent(g.conversationId ?? "")}`
-                      }
-                    >
-                      {t("edit")}
-                    </TextLink>
-                  )}
+                  {activeGrant(g) &&
+                    (g.taskId ? (
+                      <TextLink href={`/automations/${encodeURIComponent(g.taskId)}`}>
+                        {t("edit")}
+                      </TextLink>
+                    ) : g.conversationId && g.profile && g.profileRevision != null ? (
+                      <ConversationGrantEditor
+                        orgId={orgId}
+                        device={device}
+                        grant={{
+                          ...g,
+                          conversationId: g.conversationId,
+                          profile: g.profile,
+                          profileRevision: g.profileRevision,
+                        }}
+                      />
+                    ) : null)}
                 </ItemListItem>
               ))}
             </ItemList>

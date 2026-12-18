@@ -662,106 +662,81 @@ describe("the device picker (environments design §4.1)", () => {
     });
   });
 
-  const outcomes = ["unchecked", "retry", "conflict"];
-  it.each(outcomes)("reviews outside consent on first send (%s)", async (scenario) => {
-    let attempts = 0;
-    resetNavigation("/");
-    const permission = `${ORG}/conversations/c9/permissions`;
-
-    const api = {
-      ...withDevices({
-        ...DEVICES,
-        items: [envView("e1", "Laptop", { dialIn: true, online: true })],
-      }),
-      [`POST ${ORG}/conversations/first-message`]: () => {
-        if (scenario === "conflict")
-          return json(409, { error: { code: "outside_grant_conflict", message: "Conflict" } });
-        if (scenario === "retry" && attempts++ === 0) throw new TypeError("Failed to fetch");
-        return createdAt();
-      },
-      [`GET ${ORG}/conversations/c9`]: () => json(200, CONV("c9", { deviceId: "e1" })),
-      [`GET ${permission}`]: () =>
-        json(
-          200,
-          permissionsView({
-            deviceId: "e1",
-            owner: true,
-            profile: "request-approval",
-            revision: 2,
-          }),
-        ),
-      [`PATCH ${permission}`]: () => json(200, { revision: 3 }),
-      [`GET ${ORG}/conversation-permission-preview?deviceId=e1`]: () =>
-        json(200, permissionPreview({ deviceId: "e1", owner: true })),
-      ...grantRoutes(`${ORG}/devices/e1`),
-      [`POST ${ORG}/devices/e1/delegations`]: () => json(201, {}),
-    };
-    const calls = stubApi(api);
-    const { client } = await renderRouteWithCache("/", api);
-    const pickerUser = userEvent.setup();
-    await pickerUser.click(
-      await screen.findByRole("button", { name: /^Permissions: Request approval/ }),
-    );
-    await pickerUser.click(await screen.findByRole("menuitemradio", { name: /^Approve for me/ }));
-    const grant = await screen.findByRole("button", { name: en.owner.grant });
-    await vi.waitFor(() => expect(grant.hasAttribute("disabled")).toBe(false));
-    if (scenario !== "unchecked") {
-      await pickerUser.click(screen.getByRole("button", { name: en.owner.details }));
-      await pickerUser.click(screen.getByText(en.owner.outsideSandbox));
-      await pickerUser.click(screen.getByRole("button", { name: en.owner.details }));
-      expect(screen.getByText(en.owner.enableOutsideDevice)).toBeTruthy();
-    }
-    await pickerUser.click(grant);
-    expect(calls.filter((c) => c.method !== "GET")).toEqual([]);
-    await send("go");
-    const posts = () => calls.filter((c) => c.url.endsWith("first-message"));
-    if (scenario === "conflict") {
-      expect(await screen.findByText(en.errors.outside_grant_conflict)).toBeTruthy();
-      expect(
-        await screen.findByRole("button", { name: /^Permissions: Request approval/ }),
-      ).toBeTruthy();
-      expect(posts()).toHaveLength(1);
-      expect(calls.filter((c) => c.method !== "GET")).toEqual(posts());
-      expect(screen.queryByRole("button", { name: en.chat.firstSend.retryOriginal })).toBeNull();
-      return;
-    }
-    if (scenario === "retry") {
-      await vi.waitFor(() =>
-        expect(document.body.textContent).toContain(en.chat.firstSend.unconfirmed),
-      );
-      await pickerUser.click(input());
-      await pickerUser.keyboard("{Enter}");
-    }
-    await vi.waitFor(() => expect(router.replace).toHaveBeenCalledWith("/chat/c9"));
-    expect(bodyOf(posts()[0])).toMatchObject({
-      permission: {
-        profile: "approve-for-me",
-        deviceGrant: {
-          machineId: "m1",
-          epoch: "enrolled",
-          ceilingRevision: 1,
-          expectedRevision: 0,
-          scope: { hosts: [], kinds: scenario === "unchecked" ? [] : ["outside-sandbox"] },
+  const outcomes = ["sent", "retry", "conflict"];
+  it.each(outcomes)(
+    "switches to an auto mode without a dialog, then sends it (%s)",
+    async (scenario) => {
+      let attempts = 0;
+      resetNavigation("/");
+      const api = {
+        ...withDevices({
+          ...DEVICES,
+          items: [envView("e1", "Laptop", { dialIn: true, online: true })],
+        }),
+        [`POST ${ORG}/conversations/first-message`]: () => {
+          if (scenario === "conflict")
+            return json(409, { error: { code: "conflict", message: "Changed" } });
+          if (scenario === "retry" && attempts++ === 0) throw new TypeError("Failed to fetch");
+          return createdAt();
         },
-      },
-    });
-    const sent = bodyOf(posts()[0]);
-    if (scenario === "unchecked")
-      expect(sent).not.toHaveProperty("permission.deviceGrant.outsideConsent");
-    else {
-      expect(sent).toHaveProperty("permission.deviceGrant.outsideConsent", {
-        enabled: false,
-        revision: 0,
-        enable: true,
+        [`GET ${ORG}/conversation-permission-preview?deviceId=e1`]: () =>
+          json(200, permissionPreview({ deviceId: "e1", owner: true })),
+        ...grantRoutes(`${ORG}/devices/e1`),
+        [`POST ${ORG}/devices/e1/delegations`]: () => json(201, {}),
+      };
+      const calls = stubApi(api);
+      await renderRouteWithCache("/", api);
+      const pickerUser = userEvent.setup();
+      await pickerUser.click(
+        await screen.findByRole("button", { name: /^Permissions: Request approval/ }),
+      );
+      const item = await screen.findByRole("menuitemradio", { name: /^Approve for me/ });
+      await vi.waitFor(() => expect(item.hasAttribute("disabled")).toBe(false));
+      await pickerUser.click(item);
+      // no dialog, nothing written, the scope named inline with its way to the device page
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(calls.filter((c) => c.method !== "GET")).toEqual([]);
+      expect(await screen.findByText(en.owner.scopeSandbox)).toBeTruthy();
+      expect(screen.getByRole("link", { name: en.owner.manage }).getAttribute("href")).toContain(
+        "/devices/e1",
+      );
+      await send("go");
+      const posts = () => calls.filter((c) => c.url.endsWith("first-message"));
+      if (scenario === "conflict") {
+        expect(await screen.findByText(en.errors.conflict)).toBeTruthy();
+        expect(
+          await screen.findByRole("button", { name: /^Permissions: Request approval/ }),
+        ).toBeTruthy();
+        expect(posts()).toHaveLength(1);
+        expect(calls.filter((c) => c.method !== "GET")).toEqual(posts());
+        return;
+      }
+      if (scenario === "retry") {
+        await vi.waitFor(() =>
+          expect(document.body.textContent).toContain(en.chat.firstSend.unconfirmed),
+        );
+        await pickerUser.click(input());
+        await pickerUser.keyboard("{Enter}");
+      }
+      await vi.waitFor(() => expect(router.replace).toHaveBeenCalledWith("/chat/c9"));
+      expect(bodyOf(posts()[0])).toMatchObject({
+        permission: {
+          profile: "approve-for-me",
+          deviceGrant: {
+            machineId: "m1",
+            epoch: "enrolled",
+            ceilingRevision: 1,
+            expectedRevision: 0,
+            scope: { kinds: [], directories: [], hosts: [], services: [], serviceScopes: {} },
+          },
+        },
       });
-      expect(posts()[1]?.body).toBe(posts()[0]?.body);
-      expect(
-        client.getQueryState(keys.org("o1").deviceOwner("e1", "machine-consents"))?.isInvalidated,
-      ).toBe(true);
-    }
-    expect(posts()).toHaveLength(scenario === "retry" ? 2 : 1);
-    expect(calls.filter((c) => c.method !== "GET")).toEqual(posts());
-  });
+      expect(bodyOf(posts()[0])).not.toHaveProperty("permission.deviceGrant.outsideConsent");
+      if (scenario === "retry") expect(posts()[1]?.body).toBe(posts()[0]?.body);
+      expect(posts()).toHaveLength(scenario === "retry" ? 2 : 1);
+      expect(calls.filter((c) => c.method !== "GET")).toEqual(posts());
+    },
+  );
 
   it("new conversation sends the chosen device", async () => {
     resetNavigation("/");
@@ -1361,7 +1336,7 @@ describe("the first send carries the permission choice (atomic first message, Ta
         true,
       ),
     );
-    expect(document.body.textContent).toContain(en.chat.firstSend.conflict);
+    expect(document.body.textContent).toContain(en.errors.conflict);
     expect(router.replace).not.toHaveBeenCalled();
     // Retry original sends the original bytes and id again; another conflict sends nothing more
     await user.click(retryOriginal()[0] as HTMLElement);

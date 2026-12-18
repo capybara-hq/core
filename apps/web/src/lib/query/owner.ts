@@ -115,6 +115,54 @@ export const issueTaskGrant = (
     method: "POST",
     body: JSON.stringify({ ...input, ...scope, ...target }),
   });
+export type ConversationTarget = {
+  conversationId: string;
+  profile: PermissionProfile;
+  expectedProfileRevision: number;
+  consentScopeRevision?: string;
+};
+/** Edits the scope of a conversation's grant from the device page (the same server transition). */
+export const issueConversationGrant = (
+  org: string,
+  id: string,
+  { scope, ...input }: GrantInput,
+  target: ConversationTarget,
+) =>
+  apiFetch(`${base(org, id)}/delegations`, {
+    method: "POST",
+    body: JSON.stringify({ ...input, ...scope, ...target }),
+  });
+/**
+ * The grant a mode switch sends: sandbox access only, or the conversation's current scope when it
+ * already has an active grant (a switch never widens it). Undefined while the machine is not in a
+ * state to bind a grant (unread, pending, retiring, or a stop under way): the switch waits.
+ */
+export const sandboxGrant = (
+  m: Machine | undefined,
+  latest: Grant | undefined,
+): GrantInput | undefined => {
+  const binding = m && !m.pending && !m.retirement ? enrollment(m) : undefined;
+  if (!binding || latest?.stopPending) return undefined;
+  const consent = m?.consents.find((c) => c.kind === "outsideSandbox");
+  // kept only while its server switch is on: a switch never turns one on again
+  const outside = consent?.revokedAt === null;
+  const scope: Scope = activeGrant(latest)
+    ? {
+        kinds: latest.scope.kinds.filter((k) => k !== "outside-sandbox" || outside),
+        directories: [...latest.scope.directories],
+        hosts: [...latest.scope.hosts],
+        services: [...latest.scope.services],
+        serviceScopes: { ...latest.scope.serviceScopes },
+      }
+    : { kinds: [], directories: [], hosts: [], services: [], serviceScopes: {} };
+  return {
+    ...binding,
+    scope,
+    expectedRevision: latest?.revision ?? 0,
+    ...(scope.kinds.includes("outside-sandbox") &&
+      consent && { outsideConsent: { enabled: true, revision: consent.revision } }),
+  };
+};
 export const revokeGrant = (org: string, id: string, grant: Grant) =>
   apiFetch(`${base(org, id)}/delegations/${encodeURIComponent(grant.id)}`, {
     method: "DELETE",
