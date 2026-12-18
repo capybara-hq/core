@@ -12,11 +12,11 @@ export const pendingDeviceQuery = (userCode: string) =>
 
 /**
  * The dial-in providers on in an org that speak the code's protocol, each with the person's own
- * devices of that provider. Read again each time the page opens (a device may have been added).
+ * devices of that provider. An obsolete read must never replace a newer review.
  */
 export const deviceProvidersQuery = (orgId: string, userCode: string) =>
   defineQuery({
     key: keys.deployment().deviceProviders(orgId, userCode),
-    fn: () => listDeviceProviders(orgId, userCode),
+    fn: ({ signal }) => listDeviceProviders(orgId, userCode, signal),
     freshness: "live",
   });

@@ -16,6 +16,7 @@ import {
 import { useQuery } from "@tanstack/react-query";
 import { useLocale, useTranslations } from "next-intl";
 import { useEffect, useState } from "react";
+import { DeviceIdentity } from "../../../../components/DeviceIdentity";
 import { FormError } from "../../../../components/form-error";
 import { useRouter } from "../../../../i18n/navigation";
 import { ApiClientError } from "../../../../lib/api";
@@ -25,6 +26,7 @@ import { displayNameOf } from "../../../../lib/catalog";
 import {
   codeParam,
   confirmDevice,
+  type DeviceChoice,
   type DeviceConfirmInput,
   defaultDeviceOrg,
   denyDevice,
@@ -47,8 +49,8 @@ import { useErrorMessage } from "../../../../lib/use-error-message";
 const needsLogin = (e: unknown) => e instanceof ApiClientError && e.status === 401;
 
 /**
- * The code cannot be used any more: unknown, expired, or a confirmation whose credential could
- * not be handed over (the kernel revoked the machine again). The person runs login again.
+ * The code is unknown, expired or no longer available for delivery. An earlier confirmation
+ * might have succeeded in another tab, so a missing receipt needs reconciliation.
  */
 const startOver = (e: unknown) =>
   e instanceof ApiClientError &&
@@ -144,7 +146,11 @@ function EnterCode({ org }: { org?: string | undefined }) {
   );
 }
 
-type Outcome = { kind: "confirmed"; orgId: string; deviceId: string } | { kind: "denied" };
+type Outcome =
+  | { kind: "confirmed"; orgId: string; deviceId: string; machineId: string; created: boolean }
+  | { kind: "replacement"; orgId: string; deviceId: string; machineId: string }
+  | { kind: "unverified"; reviewed?: { orgId: string; deviceId: string; machineId: string } }
+  | { kind: "denied" };
 
 function ConfirmDevice({ code, org }: { code: string; org?: string | undefined }) {
   const t = useTranslations("deviceLink");
@@ -211,27 +217,51 @@ function ConfirmDevice({ code, org }: { code: string; org?: string | undefined }
     );
   }
   if (outcome !== undefined) {
-    const inCurrentOrg = outcome.kind === "confirmed" && me.data?.currentOrgId === outcome.orgId;
+    const panel = (
+      {
+        confirmed: { title: t("doneTitle"), subtitle: t("doneHint"), result: { tone: "success" } },
+        replacement: { title: t("approvedTitle"), subtitle: t("approvedHint") },
+        denied: { title: t("deniedTitle"), subtitle: t("deniedHint"), result: { tone: "neutral" } },
+        unverified: {
+          title: t("reconcileTitle"),
+          subtitle:
+            "reviewed" in outcome && outcome.reviewed
+              ? t("reconcileReplacementHint")
+              : t("reconcileHint"),
+          result: { tone: "danger" },
+        },
+      } as const
+    )[outcome.kind];
     return (
-      <AuthPage
-        title={outcome.kind === "confirmed" ? t("doneTitle") : t("deniedTitle")}
-        subtitle={outcome.kind === "confirmed" ? t("doneHint") : t("deniedHint")}
-        result={{ tone: outcome.kind === "confirmed" ? "success" : "neutral" }}
-        preferences={preferences}
-      >
-        {outcome.kind === "confirmed" && inCurrentOrg ? (
-          <Button
-            variant="primary"
-            density="prominent"
-            onClick={() => navigateBrowser(`/devices/${encodeURIComponent(outcome.deviceId)}`)}
-          >
-            {t("openDevice")}
-          </Button>
-        ) : (
-          <Button variant="primary" density="prominent" onClick={home}>
-            {t("goHome")}
-          </Button>
-        )}
+      <AuthPage {...panel} preferences={preferences}>
+        <Stack gap={12}>
+          {"machineId" in outcome ? (
+            <DeviceIdentity
+              orgId={outcome.orgId}
+              deviceId={outcome.deviceId}
+              machineId={outcome.machineId}
+            />
+          ) : (
+            outcome.kind === "unverified" &&
+            outcome.reviewed && <DeviceIdentity {...outcome.reviewed} />
+          )}
+          {outcome.kind === "confirmed" && outcome.created && (
+            <Text variant="prose">{t("lostDelivery")}</Text>
+          )}
+          {outcome.kind === "confirmed" && me.data?.currentOrgId === outcome.orgId ? (
+            <Button
+              variant="primary"
+              density="prominent"
+              onClick={() => navigateBrowser(`/devices/${encodeURIComponent(outcome.deviceId)}`)}
+            >
+              {t("openDevice")}
+            </Button>
+          ) : (
+            <Button variant="primary" density="prominent" onClick={home}>
+              {t("goHome")}
+            </Button>
+          )}
+        </Stack>
       </AuthPage>
     );
   }
@@ -285,7 +315,9 @@ function ConfirmForm({
     org !== undefined && memberships.some((m) => m.orgId === org) ? org : defaultDeviceOrg(me),
   );
   const [chosenProvider, setChosenProvider] = useState<string>();
-  const [chosenTarget, setTarget] = useState(NEW);
+  const [choice, setTarget] = useState<typeof NEW | (DeviceChoice & { provider: string }) | null>(
+    NEW,
+  );
   const [name, setName] = useState(machine.name);
   const [error, setError] = useState<string>();
   const providersQ = deviceProvidersQuery(orgId ?? "", code);
@@ -299,11 +331,23 @@ function ConfirmForm({
   const provider = providers.find((p) => p.plugin === chosenProvider) ?? providers[0];
   const devices = provider?.devices ?? [];
   const canCreate = provider !== undefined && provider.canCreate !== false;
-  const target = devices.some((device) => device.id === chosenTarget)
-    ? chosenTarget
-    : canCreate
-      ? NEW
-      : devices[0]?.id;
+  // Pin the displayed snapshot. A refresh cannot silently pick a successor or a new device.
+  const selected =
+    choice === NEW || !choice
+      ? undefined
+      : devices.find(
+          (d) =>
+            choice.provider === provider?.plugin &&
+            d.id === choice.id &&
+            d.machineId === choice.machineId &&
+            d.selection === choice.selection &&
+            d.name === choice.name,
+        );
+  const stale = choice !== NEW && !selected;
+  useEffect(() => {
+    if (stale) setTarget(null);
+  }, [stale]);
+  const target = choice === NEW && canCreate ? NEW : selected?.id;
   const confirm = useAppMutation({
     fn: (input: DeviceConfirmInput) => confirmDevice(input),
     invalidates: (input) => [
@@ -317,6 +361,11 @@ function ConfirmForm({
     orgId !== undefined &&
     provider !== undefined &&
     target !== undefined &&
+    (!selected ||
+      (selected.machineId === undefined && selected.selection === undefined) ||
+      Boolean(selected.machineId && selected.selection)) &&
+    !providersRead.isError &&
+    !providersRead.isFetching &&
     (target !== NEW || isDeviceName(name));
 
   const onConfirm = async () => {
@@ -326,12 +375,52 @@ function ConfirmForm({
     const input: DeviceConfirmInput =
       target === NEW
         ? { userCode: code, orgId, provider: provider.plugin, name: name.trim() }
-        : { userCode: code, orgId, provider: provider.plugin, deviceId: target };
+        : {
+            userCode: code,
+            orgId,
+            provider: provider.plugin,
+            deviceId: target,
+            ...(selected?.selection && { selection: selected.selection }),
+          };
+    // What the person reviewed: an uncertain replacement still names it, and never a later machine.
+    const unverified: Outcome = {
+      kind: "unverified",
+      ...(selected?.selection &&
+        selected.machineId && {
+          reviewed: { orgId, deviceId: selected.id, machineId: selected.machineId },
+        }),
+    };
     try {
       const r = await confirm.mutateAsync(input);
-      onDone({ kind: "confirmed", orgId, deviceId: r.deviceId });
+      if (selected?.selection) {
+        if (
+          r &&
+          "pending" in r &&
+          r.pending === true &&
+          r.deviceId === selected.id &&
+          r.predecessorId === selected.machineId
+        ) {
+          onDone({ kind: "replacement", orgId, deviceId: r.deviceId, machineId: r.predecessorId });
+        } else onDone(unverified);
+      } else if (
+        r &&
+        "machineId" in r &&
+        r.machineId &&
+        r.deviceId &&
+        (target === NEW || r.deviceId === target)
+      ) {
+        onDone({
+          kind: "confirmed",
+          orgId,
+          deviceId: r.deviceId,
+          machineId: r.machineId,
+          created: target === NEW,
+        });
+      } else onDone(unverified);
     } catch (e) {
-      setError(onFailure(e));
+      if (!(e instanceof ApiClientError) || e.status === 0 || (e.status >= 500 && !startOver(e)))
+        onDone(unverified);
+      else setError(onFailure(e));
     }
   };
   const onDeny = async () => {
@@ -410,9 +499,19 @@ function ConfirmForm({
                 )}
                 <Field label={t("device")}>
                   <Select
-                    value={target}
+                    value={target ?? ""}
+                    placeholder={t("device")}
                     disabled={busy}
-                    onChange={(e) => setTarget(e.target.value)}
+                    onChange={(e) => {
+                      const d = devices.find((d) => d.id === e.target.value);
+                      setTarget(
+                        e.target.value === NEW
+                          ? NEW
+                          : d
+                            ? { ...d, provider: provider.plugin }
+                            : null,
+                      );
+                    }}
                     options={[
                       ...(canCreate ? [{ value: NEW, label: t("newDevice") }] : []),
                       ...devices.map((d) => ({ value: d.id, label: d.name })),
@@ -421,6 +520,17 @@ function ConfirmForm({
                 </Field>
               </>
             )
+          )}
+          {stale && (
+            <Text variant="prose" tone="warn">
+              {t("reviewAgain")}
+            </Text>
+          )}
+          {selected?.machineId && (
+            <>
+              <DeviceIdentity orgId={orgId} deviceId={selected.id} machineId={selected.machineId} />
+              <Text variant="prose">{t("reviewHint")}</Text>
+            </>
           )}
           {provider !== undefined && target === NEW && (
             <Field label={t("name")} required help={te("create.nameHelp")}>

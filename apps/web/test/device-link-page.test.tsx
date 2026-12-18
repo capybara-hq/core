@@ -8,9 +8,16 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
 import zh from "../messages/zh.json";
+import { keys } from "../src/lib/query/keys";
 import { bodyOf, json, lastStubRoutes, noContent, stubApi } from "./support/api";
+import { envView } from "./support/conversation";
 import { resetNavigation, router } from "./support/navigation";
-import { renderAuthRouteWithCache, renderRouteEmptyCache } from "./support/query";
+import { ownerRoutes } from "./support/owner";
+import {
+  renderAuthRouteWithCache,
+  renderRouteEmptyCache,
+  renderRouteWithCache,
+} from "./support/query";
 import { ME } from "./support/render";
 import { expectNoFirstPaintFetch, type Routes } from "./support/server";
 
@@ -77,7 +84,7 @@ describe("/devices/link", () => {
       const m = msgs[locale].deviceLink;
       const calls = stubApi({
         ...ROUTES,
-        "POST /api/v1/device/confirm": () => json(200, { deviceId: "d9" }),
+        "POST /api/v1/device/confirm": () => json(200, { deviceId: "d9", machineId: "issued-A" }),
       });
       const { container } = await renderAuthRouteWithCache(PAGE, lastStubRoutes(), { locale });
       expect(container.querySelector('[data-template="AuthPage"]')).not.toBeNull();
@@ -116,7 +123,7 @@ describe("/devices/link", () => {
   it("confirming grants no outside-sandbox access: the body carries no ceiling, the page says so", async () => {
     const calls = stubApi({
       ...ROUTES,
-      "POST /api/v1/device/confirm": () => json(200, { deviceId: "d9" }),
+      "POST /api/v1/device/confirm": () => json(200, { deviceId: "d9", machineId: "issued-A" }),
     });
     await renderAuthRouteWithCache(PAGE, lastStubRoutes());
     const note = await screen.findByRole("note");
@@ -145,7 +152,7 @@ describe("/devices/link", () => {
       ...ROUTES,
       "GET /api/v1/me": () => json(200, me),
       [`GET ${PROVIDERS_URL("o2")}`]: providers(SSH),
-      "POST /api/v1/device/confirm": () => json(200, { deviceId: "d9" }),
+      "POST /api/v1/device/confirm": () => json(200, { deviceId: "d9", machineId: "issued-A" }),
     });
     await renderAuthRouteWithCache(`${PAGE}&org=o2`, lastStubRoutes());
     await screen.findByRole("combobox", { name: D.org });
@@ -166,7 +173,7 @@ describe("/devices/link", () => {
   it("an org= the person is not in is ignored", async () => {
     const calls = stubApi({
       ...ROUTES,
-      "POST /api/v1/device/confirm": () => json(200, { deviceId: "d9" }),
+      "POST /api/v1/device/confirm": () => json(200, { deviceId: "d9", machineId: "issued-A" }),
     });
     await renderAuthRouteWithCache(`${PAGE}&org=zz`, lastStubRoutes());
     await userEvent.setup().click(await screen.findByRole("button", { name: D.confirm }));
@@ -177,7 +184,7 @@ describe("/devices/link", () => {
   it("confirms into an existing device of the provider", async () => {
     const calls = stubApi({
       ...ROUTES,
-      "POST /api/v1/device/confirm": () => json(200, { deviceId: "d1" }),
+      "POST /api/v1/device/confirm": () => json(200, { deviceId: "d1", machineId: "issued-ssh" }),
     });
     await renderAuthRouteWithCache(PAGE, lastStubRoutes());
     const user = userEvent.setup();
@@ -204,7 +211,7 @@ describe("/devices/link", () => {
   it("confirming invalidates the org's devices and providers", async () => {
     const calls = stubApi({
       ...ROUTES,
-      "POST /api/v1/device/confirm": () => json(200, { deviceId: "d9" }),
+      "POST /api/v1/device/confirm": () => json(200, { deviceId: "d9", machineId: "issued-A" }),
     });
     await renderAuthRouteWithCache(PAGE, lastStubRoutes());
     await userEvent.setup().click(await screen.findByRole("button", { name: D.confirm }));
@@ -222,7 +229,7 @@ describe("/devices/link", () => {
     const calls = stubApi({
       ...ROUTES,
       [`GET ${PROVIDERS_URL("o1")}`]: providers(SSH, LOCAL),
-      "POST /api/v1/device/confirm": () => json(200, { deviceId: "d7" }),
+      "POST /api/v1/device/confirm": () => json(200, { deviceId: "d7", machineId: "issued-other" }),
     });
     await renderAuthRouteWithCache(PAGE, lastStubRoutes());
     const user = userEvent.setup();
@@ -255,13 +262,220 @@ describe("/devices/link", () => {
     const calls = stubApi({
       ...ROUTES,
       [`GET ${PROVIDERS_URL("o1")}`]: providers(LOCAL),
-      "POST /api/v1/device/confirm": () => json(200, { deviceId: "d9" }),
+      "POST /api/v1/device/confirm": () => json(200, { deviceId: "d9", machineId: "issued-A" }),
     });
     await renderAuthRouteWithCache(PAGE, lastStubRoutes());
     await userEvent.setup().click(await screen.findByRole("button", { name: D.confirm }));
     expect(await screen.findByText(D.doneTitle)).toBeTruthy();
     expect(screen.queryByRole("combobox", { name: D.provider })).toBeNull();
     expect(bodyOf(calls.find((c) => c.method === "POST"))).toMatchObject({ provider: "@local" });
+  });
+
+  it("keeps tab selections separate and requires a new review when the displayed machine changes", async () => {
+    const local = (id: string) => ({
+      ...LOCAL,
+      devices: [{ id: "d7", name: "Desk", machineId: id, selection: `ref-${id}` }],
+    });
+    const calls = stubApi({
+      ...ROUTES,
+      [`GET ${PROVIDERS_URL("o1")}`]: providers(local("original-A")),
+      "POST /api/v1/device/confirm": () =>
+        json(200, { pending: true, deviceId: "d7", predecessorId: "successor-B" }),
+    });
+    const tabA = await renderAuthRouteWithCache(PAGE, lastStubRoutes());
+    const tabB = await renderAuthRouteWithCache(PAGE, lastStubRoutes());
+    const user = userEvent.setup();
+    async function choose(container: HTMLElement) {
+      await user.click(within(container).getByRole("combobox", { name: D.device }));
+      await user.click(await screen.findByRole("option", { name: "Desk" }));
+    }
+    await choose(tabA.container);
+    await choose(tabB.container);
+    const first = within(tabA.container);
+    const second = within(tabB.container);
+    expect(first.getByText("original-A")).toBeTruthy();
+    expect(first.getByText("d7")).toBeTruthy();
+    const update = (devices: ReturnType<typeof local>["devices"]) =>
+      act(async () => {
+        tabB.client.setQueryData(keys.deployment().deviceProviders("o1", CODE), {
+          providers: [{ ...LOCAL, devices }],
+        });
+      });
+    await update(local("successor-B").devices);
+    expect(await second.findByText(D.reviewAgain)).toBeTruthy();
+    expect(second.getByRole("button", { name: D.confirm })).toHaveProperty("disabled", true);
+    expect(second.queryByRole("textbox", { name: D.name })).toBeNull();
+    expect(first.getByText("original-A")).toBeTruthy();
+    expect(first.getByRole("button", { name: D.confirm })).toHaveProperty("disabled", false);
+    await choose(tabB.container);
+    expect(second.getByText("successor-B")).toBeTruthy();
+    await update([]);
+    expect(await second.findByText(D.reviewAgain)).toBeTruthy();
+    expect(second.getByRole("button", { name: D.confirm })).toHaveProperty("disabled", true);
+    await update(local("successor-B").devices);
+    await vi.waitFor(() =>
+      expect(second.getByRole("button", { name: D.confirm })).toHaveProperty("disabled", true),
+    );
+    await choose(tabB.container);
+    await user.click(second.getByRole("button", { name: D.confirm }));
+    expect(await second.findByText(D.approvedTitle)).toBeTruthy();
+    expect(second.getByText(D.approvedHint)).toBeTruthy();
+    expect(second.queryByText(D.doneTitle)).toBeNull();
+    expect(second.getByText("successor-B")).toBeTruthy();
+    expect(second.queryByText("ref-successor-B")).toBeNull();
+    expect(calls.filter((c) => c.method === "POST").map(bodyOf)).toEqual([
+      {
+        orgId: "o1",
+        userCode: CODE,
+        provider: LOCAL.plugin,
+        deviceId: "d7",
+        selection: "ref-successor-B",
+      },
+    ]);
+  });
+
+  it("submits the displayed predecessor reference and refuses a mismatched receipt", async () => {
+    const calls = stubApi({
+      ...ROUTES,
+      [`GET ${PROVIDERS_URL("o1")}`]: providers({
+        ...LOCAL,
+        canCreate: false,
+        devices: [{ id: "d7", name: "Desk", machineId: "original-A", selection: "ref-original-A" }],
+      }),
+      "POST /api/v1/device/confirm": () =>
+        json(200, { pending: true, deviceId: "d7", predecessorId: "successor-B" }),
+    });
+    await renderAuthRouteWithCache(PAGE, lastStubRoutes());
+    const user = userEvent.setup();
+    expect(screen.getByRole("button", { name: D.confirm })).toHaveProperty("disabled", true);
+    await user.click(screen.getByRole("combobox", { name: D.device }));
+    await user.click(await screen.findByRole("option", { name: "Desk" }));
+    expect(screen.getByText("original-A")).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: D.confirm }));
+    expect(await screen.findByText(D.reconcileReplacementHint)).toBeTruthy();
+    expect(screen.queryByText(D.approvedTitle)).toBeNull();
+    expect(calls.filter((c) => c.method === "POST").map(bodyOf)).toEqual([
+      {
+        userCode: CODE,
+        orgId: "o1",
+        provider: LOCAL.plugin,
+        deviceId: "d7",
+        selection: "ref-original-A",
+      },
+    ]);
+  });
+
+  it("keeps the original issued identity when Devices shows a same-name successor", async () => {
+    const issued = { deviceId: "d9", machineId: "issued-A" };
+    const calls = stubApi({
+      ...ROUTES,
+      [`GET ${PROVIDERS_URL("o1")}`]: providers(LOCAL),
+      "POST /api/v1/device/confirm": () => json(200, issued),
+    });
+    const { client } = await renderAuthRouteWithCache(PAGE, lastStubRoutes());
+    await userEvent.setup().click(screen.getByRole("button", { name: D.confirm }));
+    await screen.findByText(D.doneTitle);
+    await act(async () => {
+      client.setQueryData(keys.org("o1").device("d9"), {
+        device: { id: "d9", machine: { name: MACHINE.name, id: "successor-B" } },
+      });
+    });
+    expect(screen.getByText("o1")).toBeTruthy();
+    expect(screen.getByText("d9")).toBeTruthy();
+    const shownMachineId = screen.getByText(issued.machineId).textContent;
+    expect(shownMachineId).toBe(issued.machineId);
+    expect(screen.queryByText("successor-B")).toBeNull();
+    expect(screen.getByText(D.lostDelivery)).toBeTruthy();
+    expect(calls.filter((c) => c.method !== "GET")).toHaveLength(1);
+  });
+
+  it("shows the exact same-name successor in Devices before any sign-out", async () => {
+    const base = "/api/v1/orgs/o1/devices/d9";
+    const device = envView("d9", MACHINE.name, {
+      dialIn: true,
+      provider: "device-local",
+      machine: { ...MACHINE, id: "successor-B", lastSeenAt: null },
+      keepAwake: "off",
+    });
+    const calls = stubApi({
+      [`GET ${base}`]: () => json(200, { device }),
+      ...ownerRoutes(base),
+      [`GET ${base}/private-hosts`]: () => json(200, { items: [] }),
+      [`GET ${base}/projects`]: () =>
+        json(200, { projects: [], hidden: 0, supported: true, mode: "auto", base: null }),
+    });
+    await renderRouteWithCache("/devices/d9", lastStubRoutes());
+    await userEvent
+      .setup()
+      .click(await screen.findByRole("button", { name: en.devices.detail.signOutMachine }));
+    const dialog = within(await screen.findByRole("dialog"));
+    for (const id of ["o1", "d9", "successor-B"]) expect(dialog.getByText(id)).toBeTruthy();
+    expect(dialog.queryByText("issued-A")).toBeNull();
+    expect(calls.filter((c) => c.method !== "GET")).toEqual([]);
+  });
+
+  it.each(["zh", "en"] as const)(
+    "keeps an unverifiable replacement separate from lost creation (%s)",
+    async (locale) => {
+      const m = msgs[locale].deviceLink;
+      const lostReplacement = async () => {
+        const calls = stubApi({
+          ...ROUTES,
+          [`GET ${PROVIDERS_URL("o1")}`]: providers({
+            ...LOCAL,
+            canCreate: false,
+            devices: [
+              { id: "d7", name: "Desk", machineId: "original-A", selection: "ref-original-A" },
+            ],
+          }),
+          "POST /api/v1/device/confirm": () => {
+            throw Error("response lost");
+          },
+        });
+        await renderAuthRouteWithCache(PAGE, lastStubRoutes(), { locale });
+        const user = userEvent.setup();
+        await user.click(screen.getByRole("combobox", { name: m.device }));
+        await user.click(await screen.findByRole("option", { name: "Desk" }));
+        await user.click(screen.getByRole("button", { name: m.confirm }));
+        return calls;
+      };
+      const calls = await lostReplacement();
+      expect(await screen.findByText(m.reconcileReplacementHint)).toBeTruthy();
+      // the reviewed identity stays; nothing claims issuance, retry or a fresh device
+      for (const id of ["o1", "d7", "original-A"]) expect(screen.getByText(id)).toBeTruthy();
+      expect(screen.queryByText(m.reconcileHint)).toBeNull();
+      expect(screen.queryByText(m.doneTitle)).toBeNull();
+      expect(screen.queryByText(m.lostDelivery)).toBeNull();
+      expect(screen.queryByRole("button", { name: m.confirm })).toBeNull();
+      expect(calls.filter((c) => c.method !== "GET")).toHaveLength(1);
+      cleanup();
+      // a lost creation names no machine: it never borrows the reviewed one
+      stubApi({
+        ...ROUTES,
+        "POST /api/v1/device/confirm": () => {
+          throw Error("response lost");
+        },
+      });
+      await renderAuthRouteWithCache(PAGE, lastStubRoutes(), { locale });
+      await userEvent.setup().click(screen.getByRole("button", { name: m.confirm }));
+      expect(await screen.findByText(m.reconcileHint)).toBeTruthy();
+      expect(screen.queryByText(m.reconcileReplacementHint)).toBeNull();
+      expect(screen.queryByText("original-A")).toBeNull();
+    },
+  );
+
+  it("stops for reconciliation when the creation response is lost", async () => {
+    const calls = stubApi({
+      ...ROUTES,
+      "POST /api/v1/device/confirm": () => {
+        throw Error("response lost");
+      },
+    });
+    await renderAuthRouteWithCache(PAGE, lastStubRoutes());
+    await userEvent.setup().click(screen.getByRole("button", { name: D.confirm }));
+    expect(await screen.findByText(D.reconcileHint)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: D.confirm })).toBeNull();
+    expect(calls.filter((c) => c.method !== "GET")).toHaveLength(1);
   });
 
   it("shows the required protocol for an outdated device", async () => {
