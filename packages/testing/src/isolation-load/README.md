@@ -170,8 +170,8 @@ slice layout of [docker/isolation-host](../../../../docker/isolation-host/README
 (#1519): the harness, and with it the kernel replicas, the guard and the drivers it starts, runs
 below `capybara.slice/capybara-kernel.slice`; the harness Engine's `cgroup-parent` is
 `capybara-lanes.slice`; the test dockerd's is `capybara-data.slice` (PostgreSQL, Valkey and HAProxy).
-`docker/isolation-host/setup.sh load-engine` installs the slices and sets the harness Engine's part
-(step 5 below); a formal run prepares the host with it, not by hand. Start the harness with
+`docker/isolation-host/setup.sh load-engine` installs the slices and sets the harness Engine's and
+the test dockerd's parts (step 5 below); a formal run prepares the host with it, not by hand. Start the harness with
 `systemd-run --slice=capybara-kernel.slice` (the same as `-p Slice=capybara-kernel.slice`; step 5), or on a self-hosted
 runner set `Slice=capybara-kernel.slice` in the runner's service unit
 (`systemctl edit actions.runner.<name>.service`, `[Service]` section, then restart it). Before it
@@ -637,7 +637,8 @@ echo "capybara-load-remap:$next:65536" >>/etc/subgid
 
 **3. The two dockerds**, as instances of one service unit: `capybara-load-@docker.service` for the
 test containers and `capybara-load-@engine.service` for the sandboxes. Step 5 moves the harness
-Engine's unit into `capybara-kernel.slice`; it needs a unit for that, not a background process.
+Engine's unit into `capybara-kernel.slice` and sets both daemons' `cgroup-parent`; it needs units
+for that, not background processes.
 The test dockerd pulls its images itself, through the same proxy the deployment's dockerd uses
 (`systemctl show docker --property=Environment`), if any:
 
@@ -662,8 +663,8 @@ printf '%s\n' HTTP_PROXY=http://127.0.0.1:7890 HTTPS_PROXY=http://127.0.0.1:7890
   NO_PROXY=localhost,127.0.0.1 >/etc/capybara-load/docker.env   # only with a proxy
 
 # Test containers (PostgreSQL, Valkey, the testcontainers reaper; HAProxy on the host's network):
-# ports publish on loopback only, through docker-proxy. Its cgroup-parent puts them in
-# capybara-data.slice; the unit itself stays in system.slice, as the deployment's dockerd does.
+# ports publish on loopback only, through docker-proxy. Step 5 sets its cgroup-parent
+# (capybara-data.slice); the unit itself stays in system.slice, as the deployment's dockerd does.
 cat >/etc/capybara-load/docker.json <<'JSON'
 {
   "hosts": ["unix:///run/capybara-load-docker/docker.sock"],
@@ -674,7 +675,6 @@ cat >/etc/capybara-load/docker.json <<'JSON'
   "containerd-namespace": "capyload",
   "containerd-plugins-namespace": "capyload-plugins",
   "exec-opts": ["native.cgroupdriver=systemd"],
-  "cgroup-parent": "capybara-data.slice",
   "bridge": "capyload0",
   "ip": "127.0.0.1",
   "iptables": false,
@@ -767,8 +767,11 @@ installs `capybara.slice` (1000) with `capybara-kernel.slice` (400), `capybara-d
 `capybara-lanes.slice` (100, capped at `--slice-memory` 4G, `--slice-cpu` 200% and `--slice-tasks`
 4096 unless the dedicated Engine's layout on this host says otherwise), sets `"cgroup-parent":
 "capybara-lanes.slice"` in the harness Engine's JSON, and adds a `Slice=capybara-kernel.slice`
-drop-in to its unit, as `engine` does for the dedicated Engine. It restarts that unit only when
-something changed, and refuses while it runs containers. It creates no dockerd, account, bridge,
+drop-in to its unit, as `engine` does for the dedicated Engine. With `--data-engine-*` it also sets
+`"cgroup-parent": "capybara-data.slice"` in the test dockerd's JSON, so PostgreSQL, Valkey and
+HAProxy land in the data slice; that unit stays in `system.slice`. It restarts each dockerd only
+when something of it changed, and refuses while it runs containers. It keeps the original JSONs in
+`/var/lib/capybara-load-engine/` (root-only, `0700`) for the rollback. It creates no dockerd, account, bridge,
 sysctl or mount, and needs neither the RHEL 8 family nor the dedicated Engine. Run it before every
 formal run; when the host is ready it prints `Nothing changed`. Root runs its own copy, at the
 commit of the harness's checkout, never a file the harness user can change:
@@ -778,11 +781,15 @@ commit=$(git -C /opt/capybara-load/core rev-parse HEAD)
 curl -fsSL -o /root/capybara-load-setup.sh \
   "https://raw.githubusercontent.com/capybara-hq/core/$commit/docker/isolation-host/setup.sh"
 LOAD_ENGINE=(--engine-unit capybara-load-@engine.service --engine-config /etc/capybara-load/engine.json
-  --engine-socket /run/capybara-load-engine/engine.sock)
+  --engine-socket /run/capybara-load-engine/engine.sock
+  --data-engine-unit capybara-load-@docker.service --data-engine-config /etc/capybara-load/docker.json
+  --data-engine-socket /run/capybara-load-docker/docker.sock)
 bash /root/capybara-load-setup.sh load-engine "${LOAD_ENGINE[@]}" --dry-run   # the plan
 bash /root/capybara-load-setup.sh load-engine "${LOAD_ENGINE[@]}"
 systemctl show -p Id -p CPUWeight capybara.slice capybara-kernel.slice capybara-data.slice \
   capybara-lanes.slice   # 1000, 400, 400, 100
+jq -r '."cgroup-parent"' /etc/capybara-load/docker.json /etc/capybara-load/engine.json
+# capybara-data.slice, capybara-lanes.slice
 ```
 
 The harness runs as the harness user in `capybara-kernel.slice`. The guard state directory is new,
@@ -828,13 +835,16 @@ find /mnt/data/capybara-load/state/binds -mindepth 1 -maxdepth 1 -type d -empty 
 TEST=unix:///run/capybara-load-docker/docker.sock
 ENGINE=unix:///run/capybara-load-engine/engine.sock
 LOAD_ENGINE=(--engine-unit capybara-load-@engine.service --engine-config /etc/capybara-load/engine.json
-  --engine-socket /run/capybara-load-engine/engine.sock)
+  --engine-socket /run/capybara-load-engine/engine.sock
+  --data-engine-unit capybara-load-@docker.service --data-engine-config /etc/capybara-load/docker.json
+  --data-engine-socket /run/capybara-load-docker/docker.sock)
 docker --host "$TEST" ps -aq | xargs -r docker --host "$TEST" rm -f
 docker --host "$ENGINE" ps -aq | xargs -r docker --host "$ENGINE" rm -f
 systemctl stop capybara-load-@docker.service capybara-load-@engine.service
-# Puts back the Engine's JSON as it was and any slice file that was there before step 5, removes
+# Puts back both daemons' JSON as it was and any slice file that was there before step 5, removes
 # the drop-in and the other slices (unless the dedicated Engine uses them); a slice that still
-# holds something keeps running until it empties.
+# holds something keeps running until it empties. The live CPU weights are back to their defaults
+# at once, with no daemon-reload of yours.
 bash /root/capybara-load-setup.sh rollback-load-engine "${LOAD_ENGINE[@]}"
 rm -f /etc/systemd/system/capybara-load-@.service /root/capybara-load-setup.sh
 systemctl daemon-reload

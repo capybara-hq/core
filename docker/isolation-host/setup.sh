@@ -70,8 +70,10 @@ image_prefix_set=false
 image_source=dedicated
 release_dir=
 inventory_dir=
-# load-engine: the load harness's own Engine (its unit, daemon JSON and socket).
+# load-engine: the load harness's own Engine (its unit, daemon JSON and socket), and optionally its
+# test dockerd (PostgreSQL, Valkey, HAProxy).
 load_unit='' load_config='' load_socket=''
+data_unit='' data_config='' data_socket=''
 # scale-agent: the account, checkout, Node directory and environment of the 4.3b scale agent.
 agent_user='' agent_checkout='' agent_node='' agent_env='' forward_user=''
 # Host layout options: an explicit flag wins, then /etc/capybara-isolation/host.env (written by
@@ -115,11 +117,14 @@ Load harness Engine (a test Engine of packages/testing/src/isolation-load, not p
                       restarts the unit only when that changed and it runs no containers. Nothing
                       else: no dockerd, accounts, bridge, sysctl or mount. Needs the three
                       --engine-* options, naming one Engine that is neither the default nor
-                      the production one (its unit's ExecStart must pass that config).
+                      the production one (its unit's ExecStart must pass that config). With
+                      the three --data-engine-* options, also sets the harness's test dockerd's
+                      cgroup-parent to capybara-data.slice (same rules; its unit stays put).
   rollback-load-engine
                       Put back the Engine's daemon JSON and slice files as they were before,
                       remove the drop-in and the slices load-engine added (unless the
-                      production Engine is installed); refuses while the scale agent is installed.
+                      production Engine is installed); with --data-engine-*, also the test
+                      dockerd's daemon JSON; refuses while the scale agent is installed.
   scale-agent         Install the isolation-load scale agent (4.3b) as a socket-activated unit:
                       a connection to its 0600 socket, owned by --agent-user, starts one instance
                       in capybara-kernel.slice as that account; closing it stops the agent. The
@@ -166,6 +171,9 @@ Options:
                             CAPYBARA_SCALE_SERVICE_ALIAS on secondaries); copied, never sourced.
   --forward-user USER       scale-agent on host 1: also check sshd for the forwarding-only account
                             the secondaries use (capybara-scale-fwd): local TCP forwarding only.
+  --data-engine-unit UNIT   load-engine: the harness's test dockerd (capybara-load-@docker.service).
+  --data-engine-config FILE load-engine: its daemon JSON (/etc/capybara-load/docker.json).
+  --data-engine-socket PATH load-engine: its socket (/run/capybara-load-docker/docker.sock).
 USAGE
 }
 
@@ -204,6 +212,9 @@ while (($#)); do
     --agent-node) need_arg "$@"; agent_node=$2; shift ;;
     --agent-env) need_arg "$@"; agent_env=$2; shift ;;
     --forward-user) need_arg "$@"; forward_user=$2; shift ;;
+    --data-engine-unit) need_arg "$@"; data_unit=$2; shift ;;
+    --data-engine-config) need_arg "$@"; data_config=$2; shift ;;
+    --data-engine-socket) need_arg "$@"; data_socket=$2; shift ;;
     -h|--help) usage; exit 0 ;;
     -*) die "Unknown option: $1" ;;
     *)
@@ -295,30 +306,51 @@ for octet in "${BASH_REMATCH[@]:1:4}"; do ((octet <= 255)) || die '--bridge-addr
 if [[ $command == rollback-engine && -n $cli_data_root && -n $recorded_data_root && $cli_data_root != "$recorded_data_root" ]]; then
   die "--data-root differs from $recorded_data_root recorded in $host_env."
 fi
+# A load harness dockerd's three options (OPTION names them in messages): plain canonical paths
+# that are neither the default nor the dedicated Engine's.
+check_harness_names() { # option unit config socket
+  local option=$1 unit=$2 config=$3 socket=$4 path
+  [[ $unit =~ ^[A-Za-z0-9:_.@-]+\.service$ ]] ||
+    die "$option-unit must be a service unit name such as capybara-load-@engine.service."
+  # The dedicated Engine has engine and rollback-engine; the default Engine is never ours. The unit,
+  # config and socket are also tied to each other and to the Engine that answers (check_harness_engine).
+  case "$unit" in
+    "$engine_service"|docker.service|containerd.service)
+      die "$option-unit $unit is not a load harness Engine (use engine for the dedicated Engine; the default Engine is never changed)." ;;
+  esac
+  for path in "$daemon_config" /etc/docker/daemon.json; do
+    [[ $config != "$(realpath -m -- "$path")" ]] ||
+      die "$option-config $config is not a load harness Engine's (use engine for the dedicated Engine; the default Engine is never changed)."
+  done
+  for path in "$engine_socket" /run/docker.sock /var/run/docker.sock; do
+    [[ $socket != "$(realpath -m -- "$path")" ]] ||
+      die "$option-socket $socket is not a load harness Engine's (use engine for the dedicated Engine; the default Engine is never changed)."
+  done
+}
 if [[ $command == load-engine || $command == rollback-load-engine ]]; then
   [[ -n $load_unit && -n $load_config && -n $load_socket ]] ||
     die "$command needs --engine-unit, --engine-config and --engine-socket of the load harness's Engine."
-  [[ $load_unit =~ ^[A-Za-z0-9:_.@-]+\.service$ ]] ||
-    die '--engine-unit must be a service unit name such as capybara-load-@engine.service.'
-  [[ $load_config =~ ^/[A-Za-z0-9._/-]+$ ]] || die '--engine-config must be a plain absolute path.'
-  [[ $load_socket =~ ^/[A-Za-z0-9._/-]+$ ]] || die '--engine-socket must be a plain absolute path.'
-  [[ ! -L $load_config ]] || die "Refusing a symlink at $load_config: name the file itself."
+  if [[ -n $data_unit$data_config$data_socket ]]; then
+    [[ -n $data_unit && -n $data_config && -n $data_socket ]] ||
+      die '--data-engine-unit, --data-engine-config and --data-engine-socket go together: they name the harness'"'"'s test dockerd.'
+  fi
+  for path in "$load_config" "$load_socket" ${data_unit:+"$data_config" "$data_socket"}; do
+    [[ $path =~ ^/[A-Za-z0-9._/-]+$ ]] || die "--engine-config, --engine-socket and their --data-engine-* twins must be plain absolute paths: $path"
+  done
+  for path in "$load_config" ${data_unit:+"$data_config"}; do
+    [[ ! -L $path ]] || die "Refusing a symlink at $path: name the file itself."
+  done
   # Compare canonical paths: /etc/docker//daemon.json or /run/./docker.sock name the same files.
   load_config=$(realpath -m -- "$load_config") load_socket=$(realpath -m -- "$load_socket")
-  # The dedicated Engine has engine and rollback-engine; the default Engine is never ours. The unit,
-  # config and socket are also tied to each other and to the Engine that answers (check_load_engine).
-  case "$load_unit" in
-    "$engine_service"|docker.service|containerd.service)
-      die "--engine-unit $load_unit is not a load harness Engine (use engine for the dedicated Engine; the default Engine is never changed)." ;;
-  esac
-  for path in "$daemon_config" /etc/docker/daemon.json; do
-    [[ $load_config != "$(realpath -m -- "$path")" ]] ||
-      die "--engine-config $load_config is not a load harness Engine's (use engine for the dedicated Engine; the default Engine is never changed)."
-  done
-  for path in "$engine_socket" /run/docker.sock /var/run/docker.sock; do
-    [[ $load_socket != "$(realpath -m -- "$path")" ]] ||
-      die "--engine-socket $load_socket is not a load harness Engine's (use engine for the dedicated Engine; the default Engine is never changed)."
-  done
+  check_harness_names --engine "$load_unit" "$load_config" "$load_socket"
+  if [[ -n $data_unit ]]; then
+    data_config=$(realpath -m -- "$data_config") data_socket=$(realpath -m -- "$data_socket")
+    check_harness_names --data-engine "$data_unit" "$data_config" "$data_socket"
+    # The test dockerd is the other instance: its containers go to the data slice, not the lanes'.
+    [[ $data_unit != "$load_unit" ]] || die "--data-engine-unit and --engine-unit both name $load_unit: the test dockerd is its own unit."
+    [[ $data_config != "$load_config" ]] || die "--data-engine-config and --engine-config both name $load_config: the test dockerd has its own config."
+    [[ $data_socket != "$load_socket" ]] || die "--data-engine-socket and --engine-socket both name $load_socket: the test dockerd has its own socket."
+  fi
 fi
 if [[ $command == scale-agent ]]; then
   [[ -n $agent_user && -n $agent_checkout && -n $agent_node ]] ||
@@ -2586,14 +2618,27 @@ cmd_rollback_cgroup() {
 
 load_dropin_dir() { printf '/etc/systemd/system/%s.d' "$load_unit"; }
 load_dropin() { printf '%s/capybara-slice.conf' "$(load_dropin_dir)"; }
-# The original config and slice files, kept for an exact rollback.
+# The original config and slice files, kept for an exact rollback; root-only like what it copies.
 load_state_root=/var/lib/capybara-load-engine
 load_state() { printf '%s/%s' "$load_state_root" "$load_unit"; }
-docker_load() { env -i HOME="${HOME:-/root}" PATH="$PATH" docker --host "unix://$load_socket" "$@"; }
-load_unit_active() { systemctl is-active --quiet "$load_unit" 2>/dev/null; }
+data_state() { printf '%s/%s' "$load_state_root" "$data_unit"; }
+docker_at() { # socket args...
+  local socket=$1; shift
+  env -i HOME="${HOME:-/root}" PATH="$PATH" docker --host "unix://$socket" "$@"
+}
+docker_load() { docker_at "$load_socket" "$@"; }
+unit_active() { systemctl is-active --quiet "$1" 2>/dev/null; }
+load_unit_active() { unit_active "$load_unit"; }
 load_unit_cgroup() { systemctl show -p ControlGroup --value "$load_unit" 2>/dev/null || true; }
 load_unit_in_kernel_slice() { [[ $(load_unit_cgroup) == "/$(slice_cgroup "$kernel_slice")/"* ]]; }
 same_path() { [[ $(realpath -m -- "$1") == "$2" ]]; }
+# Whether a running unit started before its config last changed (a run stopped before the restart).
+config_newer_than_unit() { # config unit
+  local started
+  started=$(systemctl show -p ActiveEnterTimestamp --value "$2" 2>/dev/null || true)
+  [[ -n $started ]] && started=$(date -d "$started" +%s 2>/dev/null) || return 1
+  (($(stat -c %Y "$1") > started))
+}
 
 # The drop-in records the Engine's cgroup-parent before load-engine (or none) for the rollback.
 render_load_dropin() { # previous cgroup-parent
@@ -2619,31 +2664,45 @@ load_previous_parent() {
   printf '%s' "$previous"
 }
 
-# The config's cgroup-parent (empty when unset), after checking that the file is a JSON object.
-load_config_parent() {
+# A config's cgroup-parent (empty when unset), after checking that the file is a JSON object.
+config_parent() { # config
   local parent
-  [[ ! -L $load_config ]] || die "Refusing a symlink at $load_config."
-  jq -e 'type == "object"' "$load_config" >/dev/null 2>&1 || die "$load_config is not a JSON object."
-  parent=$(jq -r '."cgroup-parent" // ""' "$load_config")
-  [[ $parent =~ ^[A-Za-z0-9@._:/-]*$ ]] || die "$load_config has an unexpected cgroup-parent; fix it by hand."
+  [[ ! -L $1 ]] || die "Refusing a symlink at $1."
+  jq -e 'type == "object"' "$1" >/dev/null 2>&1 || die "$1 is not a JSON object."
+  parent=$(jq -r '."cgroup-parent" // ""' "$1")
+  [[ $parent =~ ^[A-Za-z0-9@._:/-]*$ ]] || die "$1 has an unexpected cgroup-parent; fix it by hand."
   printf '%s' "$parent"
 }
+load_config_parent() { config_parent "$load_config"; }
 
-# Replace the config with CONTENT, keeping its mode and owner.
-put_load_config() {
-  local mode owner
-  mode=0$(stat -c '%a' "$load_config") owner=$(stat -c '%u:%g' "$load_config")
-  put_file "$load_config" "$mode" "$1"
-  if "$file_changed" && [[ $owner != 0:0 ]]; then run chown "$owner" "$load_config"; fi
+# A slice name as cgroup-parent is a slice only with the systemd cgroup driver.
+require_systemd_driver() { # config parent
+  local driver
+  driver=$(jq -r '(."exec-opts" // [])[]? | strings | select(startswith("native.cgroupdriver=")) | sub("native.cgroupdriver="; "")' "$1")
+  [[ -z $driver || $driver == systemd ]] ||
+    die "$1 sets the $driver cgroup driver; cgroup-parent $2 needs native.cgroupdriver=systemd."
 }
 
-# Tie the three flags to each other and to the Engine that answers, so that no other name for the
-# default or the dedicated Engine's unit, config or socket gets through: the unit's ExecStart must
-# pass --config-file CONFIG, the socket must be one the config or ExecStart serves, and the Engine
-# on the socket must be neither the default nor the dedicated Engine (compared by Engine ID).
-check_load_engine() {
+# Replace a config with CONTENT, keeping its mode and owner.
+put_config() { # config content
+  local mode owner
+  mode=0$(stat -c '%a' "$1") owner=$(stat -c '%u:%g' "$1")
+  put_file "$1" "$mode" "$2"
+  if "$file_changed" && [[ $owner != 0:0 ]]; then run chown "$owner" "$1"; fi
+}
+put_load_config() { put_config "$load_config" "$1"; }
+
+# Tie a dockerd's three options to each other and to the Engine that answers, so that no other name
+# for the default or the dedicated Engine's unit, config or socket gets through: the unit's ExecStart
+# must pass --config-file CONFIG, the socket must be one the config or ExecStart serves, and the
+# Engine on the socket must be neither the default nor the dedicated Engine (compared by Engine ID).
+# Sets harness_id to the answering Engine's ID (empty when it does not answer).
+harness_id=''
+check_harness_engine() { # unit config socket
+  local unit=$1 config=$2 socket=$3
   local exec_start argv words token next arg config_named=false socket_named=false
-  exec_start=$(systemctl show -p ExecStart --value "$load_unit" 2>/dev/null || true)
+  harness_id=''
+  exec_start=$(systemctl show -p ExecStart --value "$unit" 2>/dev/null || true)
   # One "{ path=... ; argv[]=ARGS ; ... }" per command line, specifiers already expanded.
   while IFS= read -r argv; do
     read -ra words <<<"$argv"
@@ -2651,54 +2710,72 @@ check_load_engine() {
     for token in "${words[@]}"; do
       arg=''
       case "$next" in
-        config) if same_path "$token" "$load_config"; then config_named=true; fi ;;
+        config) if same_path "$token" "$config"; then config_named=true; fi ;;
         host) arg=$token ;;
       esac
       next=''
       case "$token" in
         --config-file) next=config ;;
-        --config-file=*) if same_path "${token#*=}" "$load_config"; then config_named=true; fi ;;
+        --config-file=*) if same_path "${token#*=}" "$config"; then config_named=true; fi ;;
         -H|--host) next=host ;;
         -H=*|--host=*) arg=${token#*=} ;;
       esac
-      if [[ $arg == unix://* ]] && same_path "${arg#unix://}" "$load_socket"; then socket_named=true; fi
+      if [[ $arg == unix://* ]] && same_path "${arg#unix://}" "$socket"; then socket_named=true; fi
     done
   done < <(grep -o 'argv\[\]=[^;]*' <<<"$exec_start" | sed 's/^argv\[\]=//')
   if [[ -z $exec_start ]]; then
-    precondition "$load_unit has no ExecStart to check against $load_config and $load_socket"
+    precondition "$unit has no ExecStart to check against $config and $socket"
   elif ! "$config_named"; then
-    die "$load_unit does not start dockerd with --config-file $load_config (its ExecStart: $(grep -o 'argv\[\]=[^;]*' <<<"$exec_start" | head -n 1)); name that unit's own config."
+    die "$unit does not start dockerd with --config-file $config (its ExecStart: $(grep -o 'argv\[\]=[^;]*' <<<"$exec_start" | head -n 1)); name that unit's own config."
   fi
   local id other answered=false
-  if has docker && id=$(docker_load info --format '{{.ID}}' 2>/dev/null) && [[ -n $id ]]; then
-    answered=true
+  if has docker && id=$(docker_at "$socket" info --format '{{.ID}}' 2>/dev/null) && [[ -n $id ]]; then
+    answered=true harness_id=$id
     other=$(docker_default info --format '{{.ID}}' 2>/dev/null || true)
-    [[ $id != "$other" ]] || die "$load_socket answers as the default Engine (ID $id); it is never changed."
+    [[ $id != "$other" ]] || die "$socket answers as the default Engine (ID $id); it is never changed."
     other=$(docker_isolated info --format '{{.ID}}' 2>/dev/null || true)
-    [[ $id != "$other" ]] || die "$load_socket answers as the dedicated Engine (ID $id); use engine and rollback-engine for it."
+    [[ $id != "$other" ]] || die "$socket answers as the dedicated Engine (ID $id); use engine and rollback-engine for it."
   fi
-  if [[ -f $load_config ]] && has jq; then
+  if [[ -f $config ]] && has jq; then
     local host
     while IFS= read -r host; do
-      if [[ $host == unix://* ]] && same_path "${host#unix://}" "$load_socket"; then socket_named=true; fi
-    done < <(jq -r '(.hosts // [])[]? | strings' "$load_config" 2>/dev/null || true)
+      if [[ $host == unix://* ]] && same_path "${host#unix://}" "$socket"; then socket_named=true; fi
+    done < <(jq -r '(.hosts // [])[]? | strings' "$config" 2>/dev/null || true)
   fi
   [[ -z $exec_start ]] || "$socket_named" ||
-    die "Neither the hosts of $load_config nor the ExecStart of $load_unit serve $load_socket."
+    die "Neither the hosts of $config nor the ExecStart of $unit serve $socket."
   has docker || precondition 'the docker CLI not found'
-  if ! "$answered" && load_unit_active; then
-    precondition "$load_unit runs but $load_socket does not answer, so the Engine and its containers are unknown"
+  if ! "$answered" && unit_active "$unit"; then
+    precondition "$unit runs but $socket does not answer, so the Engine and its containers are unknown"
   fi
 }
+check_load_engine() { check_harness_engine "$load_unit" "$load_config" "$load_socket"; }
 
-# A restart stops every container of the Engine: refuse while it runs any (a precondition).
-require_load_engine_idle() { # why it must restart
+# Check the test dockerd like the Engine, and that it is not the Engine under another name.
+check_data_engine() {
+  local engine_id=''
+  if unit_active "$load_unit"; then engine_id=$(docker_load info --format '{{.ID}}' 2>/dev/null || true); fi
+  check_harness_engine "$data_unit" "$data_config" "$data_socket"
+  [[ -z $harness_id || $harness_id != "$engine_id" ]] ||
+    die "$data_socket answers as the harness Engine on $load_socket (ID $harness_id): --data-engine-* name the test dockerd."
+}
+
+# A restart stops every container of a dockerd: refuse while it runs any (a precondition).
+require_idle() { # unit socket why
   local running
-  if ! running=$(docker_load ps -q 2>/dev/null); then
-    precondition "$load_unit must restart ($1), but $load_socket does not answer, so its containers are unknown"
+  if ! running=$(docker_at "$2" ps -q 2>/dev/null); then
+    precondition "$1 must restart ($3), but $2 does not answer, so its containers are unknown"
   elif [[ -n $running ]]; then
-    precondition "$load_unit must restart ($1), but it runs $(grep -c . <<<"$running") container(s); a restart stops them. Wait for the run to end or remove them (docker --host unix://$load_socket rm -f ...), then rerun"
+    precondition "$1 must restart ($3), but it runs $(grep -c . <<<"$running") container(s); a restart stops them. Wait for the run to end or remove them (docker --host unix://$2 rm -f ...), then rerun"
   fi
+}
+require_load_engine_idle() { require_idle "$load_unit" "$load_socket" "$1"; }
+
+# Wait for a restarted dockerd to answer.
+wait_for_dockerd() { # unit socket
+  local i
+  for ((i = 0; i < 60; i++)); do docker_at "$2" info >/dev/null 2>&1 && break; sleep 1; done
+  docker_at "$2" info >/dev/null 2>&1 || die "$1 did not answer on $2 after the restart. Check journalctl -u $1."
 }
 
 cmd_load_engine() {
@@ -2715,15 +2792,26 @@ cmd_load_engine() {
   load_state=$(systemctl show -p LoadState --value "$load_unit" 2>/dev/null || true)
   if [[ $load_state == loaded ]]; then check_load_engine
   else precondition "$load_unit is not loaded (LoadState=${load_state:-unknown}): install the harness Engine's unit first"; fi
-  local current='' have_config=false driver
+  local current='' have_config=false
   if [[ ! -f $load_config ]]; then precondition "$load_config does not exist"
   elif has jq; then
     current=$(load_config_parent)
     have_config=true
-    # A slice name as cgroup-parent is a slice only with the systemd cgroup driver.
-    driver=$(jq -r '(."exec-opts" // [])[]? | strings | select(startswith("native.cgroupdriver=")) | sub("native.cgroupdriver="; "")' "$load_config")
-    [[ -z $driver || $driver == systemd ]] ||
-      die "$load_config sets the $driver cgroup driver; cgroup-parent $slice needs native.cgroupdriver=systemd."
+    require_systemd_driver "$load_config" "$slice"
+  fi
+  # The test dockerd (optional): only its config's cgroup-parent; its unit stays where it is, as the
+  # deployment's dockerd stays in system.slice and only its containers move.
+  local data_current='' data_have=false data_changes=false data_new='' data_restart=false
+  if [[ -n $data_unit ]]; then
+    load_state=$(systemctl show -p LoadState --value "$data_unit" 2>/dev/null || true)
+    if [[ $load_state == loaded ]]; then check_data_engine
+    else precondition "$data_unit is not loaded (LoadState=${load_state:-unknown}): install the test dockerd's unit first"; fi
+    if [[ ! -f $data_config ]]; then precondition "$data_config does not exist"
+    elif has jq; then
+      data_current=$(config_parent "$data_config")
+      data_have=true
+      require_systemd_driver "$data_config" "$data_slice"
+    fi
   fi
 
   # Decide everything before the first write, so a refusal leaves the host as it was.
@@ -2743,11 +2831,23 @@ cmd_load_engine() {
     restart=true
     require_load_engine_idle "to run in $kernel_slice with cgroup-parent $slice"
   fi
+  if "$data_have" && [[ $data_current != "$data_slice" ]]; then
+    data_changes=true
+    data_new=$(jq --arg parent "$data_slice" '."cgroup-parent" = $parent' "$data_config")
+  fi
+  # dockerd reads cgroup-parent only at start: also after a run interrupted before the restart.
+  if [[ -n $data_unit ]] && unit_active "$data_unit" &&
+    { "$data_changes" || { "$data_have" && config_newer_than_unit "$data_config" "$data_unit"; }; }; then
+    data_restart=true
+    require_idle "$data_unit" "$data_socket" "to start its containers with cgroup-parent $data_slice"
+  fi
 
-  # Keep what this replaces, once: the slice files there before the first run (hand-written ones,
-  # or the dedicated Engine's; $state/slices records that the first run looked) and the config's
-  # exact bytes, mode and owner.
-  local unit
+  # Keep what this replaces, once, in root-only directories: the slice files there before the
+  # first run (hand-written ones, or the dedicated Engine's; $state/slices records that the first
+  # run looked) and each config's exact bytes, mode and owner.
+  local unit data_state
+  ensure_dir "$load_state_root" 0700 0 0
+  ensure_dir "$state" 0700 0 0
   if [[ ! -d $state/slices ]]; then
     run install -d -m 0700 "$state/slices"
     for unit in "$top_slice" "$kernel_slice" "$data_slice" "$slice"; do
@@ -2755,9 +2855,18 @@ cmd_load_engine() {
     done
   fi
   if "$config_changes" && [[ ! -e $state/config.json ]]; then
-    [[ -d $state ]] || run install -d -m 0700 "$state"
     run cp -p -- "$load_config" "$state/config.json"
     put_file "$state/config.path" 0600 "$load_config"
+  fi
+  if [[ -n $data_unit ]]; then
+    data_state=$(data_state)
+    if "$data_changes" || [[ -d $data_state ]]; then ensure_dir "$data_state" 0700 0 0; fi
+    if "$data_changes" && [[ ! -e $data_state/config.json ]]; then
+      run cp -p -- "$data_config" "$data_state/config.json"
+      put_file "$data_state/config.path" 0600 "$data_config"
+      # A rollback of this Engine without the --data-engine-* options then refuses.
+      put_file "$data_state/harness-engine" 0600 "$load_unit"
+    fi
   fi
 
   say 'CPU-weighted slices'
@@ -2767,6 +2876,11 @@ cmd_load_engine() {
   put_file "$dropin" 0644 "$dropin_content"
   if "$config_changes"; then put_load_config "$new_config"
   elif ! "$have_config"; then printf '  would set "cgroup-parent": "%s" in %s\n' "$slice" "$load_config"; fi
+  if [[ -n $data_unit ]]; then
+    say "The test dockerd $data_unit"
+    if "$data_changes"; then put_config "$data_config" "$data_new"
+    elif ! "$data_have"; then printf '  would set "cgroup-parent": "%s" in %s\n' "$data_slice" "$data_config"; fi
+  fi
   if "$slices_changed" || "$dropin_changes"; then run systemctl daemon-reload; fi
   apply_slices
   if "$restart"; then
@@ -2775,14 +2889,17 @@ cmd_load_engine() {
   elif ! load_unit_active; then
     printf '  %s is not running; it starts in %s with cgroup-parent %s\n' "$load_unit" "$kernel_slice" "$slice"
   fi
+  if "$data_restart"; then
+    printf '  restarting %s: its new containers go into %s\n' "$data_unit" "$data_slice"
+    run systemctl restart "$data_unit"
+  elif [[ -n $data_unit ]] && ! unit_active "$data_unit"; then
+    printf '  %s is not running; it starts with cgroup-parent %s\n' "$data_unit" "$data_slice"
+  fi
   if "$dry_run"; then finish_changes; return; fi
 
   say 'Verify'
-  local i
-  if "$restart"; then
-    for ((i = 0; i < 60; i++)); do docker_load info >/dev/null 2>&1 && break; sleep 1; done
-    docker_load info >/dev/null 2>&1 || die "$load_unit did not answer on $load_socket after the restart. Check journalctl -u $load_unit."
-  fi
+  if "$restart"; then wait_for_dockerd "$load_unit" "$load_socket"; fi
+  if "$data_restart"; then wait_for_dockerd "$data_unit" "$data_socket"; fi
   blocks=0
   check_slice_weights
   ((blocks == 0)) || die 'The slice CPU weights did not apply. Check systemctl status on the slices above.'
@@ -2792,10 +2909,57 @@ cmd_load_engine() {
     load_unit_in_kernel_slice || die "$load_unit runs in $(load_unit_cgroup), not in $kernel_slice."
     ok "$load_unit runs in $(load_unit_cgroup)"
   fi
+  if [[ -n $data_unit ]]; then
+    [[ $(config_parent "$data_config") == "$data_slice" ]] || die "$data_config lost its cgroup-parent."
+    ok "$data_config: cgroup-parent $data_slice"
+  fi
   if ((changes == 0)); then
-    printf '\nNothing changed: the slices, %s and %s already match.\n' "$load_config" "$dropin"
+    printf '\nNothing changed: the slices, %s%s and %s already match.\n' "$load_config" "${data_unit:+, $data_config}" "$dropin"
   else
     printf '\nDone: %d change(s). Start the harness in %s (systemd-run --slice=%s).\n' "$changes" "$kernel_slice" "$kernel_slice"
+  fi
+}
+
+# The test dockerd's part of rollback-load-engine, decided before any write. Sets data_restore
+# (exact, parent or empty), data_new, data_exact (the kept copy is done with) and data_restart.
+data_restore='' data_new='' data_exact=false data_restart=false
+decide_data_rollback() {
+  local data_state current previous dir
+  data_restore='' data_new='' data_exact=false data_restart=false
+  if [[ -z $data_unit ]]; then
+    # Without the options, refuse while this Engine's test dockerd still has a change to undo.
+    for dir in "$load_state_root"/*/; do
+      [[ -f ${dir}harness-engine && $(<"${dir}harness-engine") == "$load_unit" ]] || continue
+      die "load-engine changed the test dockerd $(basename "$dir") of $load_unit: pass its --data-engine-unit, --data-engine-config and --data-engine-socket too."
+    done
+    return 0
+  fi
+  data_state=$(data_state)
+  [[ -d $data_state ]] || return 0
+  has jq || precondition 'jq not found: install it (apt-get install jq or dnf install jq)'
+  if [[ -r $data_state/config.path ]]; then
+    [[ $(<"$data_state/config.path") == "$data_config" ]] ||
+      die "load-engine changed $(<"$data_state/config.path") for $data_unit, not $data_config."
+  fi
+  if systemctl cat "$data_unit" >/dev/null 2>&1; then check_data_engine; fi
+  [[ -f $data_state/config.json && -f $data_config ]] && has jq || return 0
+  current=$(config_parent "$data_config")
+  # The kept original comes back byte for byte unless the file changed since load-engine.
+  if [[ $(jq -S . "$data_config") == "$(jq -S --arg parent "$data_slice" '."cgroup-parent" = $parent' "$data_state/config.json")" ]]; then
+    data_exact=true
+    cmp -s -- "$data_config" "$data_state/config.json" || data_restore=exact
+  else
+    previous=$(jq -r '."cgroup-parent" // "none"' "$data_state/config.json")
+    printf '  %s changed since load-engine: only its cgroup-parent is restored (original in %s)\n' "$data_config" "$data_state/config.json"
+    if [[ $previous == none && -n $current ]]; then
+      data_restore=parent data_new=$(jq 'del(."cgroup-parent")' "$data_config")
+    elif [[ $previous != none && $current != "$previous" ]]; then
+      data_restore=parent data_new=$(jq --arg parent "$previous" '."cgroup-parent" = $parent' "$data_config")
+    fi
+  fi
+  if [[ -n $data_restore ]] && unit_active "$data_unit"; then
+    data_restart=true
+    require_idle "$data_unit" "$data_socket" "to start its containers outside $data_slice"
   fi
 }
 
@@ -2844,6 +3008,7 @@ cmd_rollback_load_engine() {
     restart=true
     require_load_engine_idle 'to leave the Capybara slices'
   fi
+  decide_data_rollback
 
   say "Restore the harness Engine $load_unit"
   if [[ -z $previous && ! -d $state ]]; then printf '  no %s: nothing of %s to restore\n' "$dropin" "$load_unit"; fi
@@ -2855,6 +3020,23 @@ cmd_rollback_load_engine() {
   if "$exact"; then remove_file "$state/config.json"; remove_file "$state/config.path"; fi
   remove_file "$dropin"
   if [[ -d $(load_dropin_dir) && -z $(ls -A "$(load_dropin_dir)") ]]; then run rmdir "$(load_dropin_dir)"; fi
+
+  local data_state=''
+  if [[ -n $data_unit ]]; then
+    data_state=$(data_state)
+    say "Restore the test dockerd $data_unit"
+    if [[ ! -d $data_state ]]; then
+      printf '  load-engine changed nothing of %s: %s is left as it is\n' "$data_unit" "$data_config"
+    fi
+    case "$data_restore" in
+      exact) run cp -p -- "$data_state/config.json" "$data_config" ;;
+      parent) put_config "$data_config" "$data_new" ;;
+    esac
+    # The copy stays only when the file changed since load-engine (as for the Engine's).
+    if "$data_exact"; then
+      remove_file "$data_state/config.json"; remove_file "$data_state/config.path"; remove_file "$data_state/harness-engine"
+    fi
+  fi
 
   say 'Restore the slices'
   local unit file removed_slices=() kept_slices=()
@@ -2881,11 +3063,12 @@ cmd_rollback_load_engine() {
     fi
     printf '  kept %s (it was there before load-engine)\n' "$unit"
   done
-  for file in "$state/slices" "$state" "$load_state_root"; do
+  for file in "$state/slices" "$state" ${data_state:+"$data_state"} "$load_state_root"; do
     if [[ -d $file && -z $(ls -A "$file") ]]; then run rmdir "$file"; fi
   done
   if "$removed"; then run systemctl daemon-reload; fi
   if "$restart"; then run systemctl restart "$load_unit"; fi
+  if "$data_restart"; then run systemctl restart "$data_unit"; fi
   # After the restart the Engine has left capybara-kernel.slice. A kept slice still nests in
   # capybara.slice: stopping that would stop the kept one, so it only loses its runtime weight.
   if ((${#kept_slices[@]})) && [[ ${removed_slices[*]} == *"$top_slice"* ]]; then

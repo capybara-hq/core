@@ -95,7 +95,7 @@ bash $S preflight
 | `runtime` | Pulls `capybara-extension-runtime:<version>@sha256:<digest>` on the dedicated Engine, or with `--image-source default` pulls it on the default Engine and loads it into the dedicated one (the image ID is the config digest, so it matches). Probes a sandbox and writes `/etc/capybara-isolation/runtime.env`. |
 | `compose` | Checks the PostgreSQL socket, copies `compose.extension-isolation.yaml`, `extension-engine-proxy/haproxy.cfg` and `compose.isolation-host.yaml` (which also sets each service's [slice](#cpu-weights)) into the Compose directory, writes the settings to `.env.isolation`, validates the isolated model and starts the guard and HAProxy. Compose does not read `.env.isolation` on its own, so routine `docker compose` commands keep the serving roles unchanged. |
 | `compose --activate` | Also writes a marked block into `.env` (backup first) with `COMPOSE_FILE`, `COMPOSE_PROFILES` and the settings. From then on, every `docker compose up -d` in that directory runs the serving roles on the isolated tier. Run it only in the window. |
-| `load-engine` | Only for a load harness's own Engine, not part of a deployment: the four slices, the given Engine's `cgroup-parent` and a `Slice=` drop-in for its unit ([CPU weights](#cpu-weights)). |
+| `load-engine` | Only for a load harness's own Engine, not part of a deployment: the four slices, the given Engine's `cgroup-parent` and a `Slice=` drop-in for its unit, optionally the harness's test dockerd's `cgroup-parent` ([CPU weights](#cpu-weights)). |
 | `scale-agent` | Only for a 4.3b scale host, not part of a deployment: the [scale agent unit](#the-scale-agent-unit) in `capybara-kernel.slice`, socket-activated by the load account. |
 | `preflight` | The [host preflight](../../docs/deploy/README.md#host-preflight), the slices' CPU weights, plus a probe sandbox that must land in `capybara-lanes.slice`; for the recorded deployment, the guard, HAProxy, the PostgreSQL password check, the serving roles' isolation settings and the slice of every running Capybara container. |
 
@@ -182,7 +182,9 @@ container shims also stay in `system.slice`, on the lanes' data path; a formal l
 
   ```sh
   LOAD=(--engine-unit capybara-load-@engine.service --engine-config /etc/capybara-load/engine.json
-    --engine-socket /run/capybara-load-engine/engine.sock)
+    --engine-socket /run/capybara-load-engine/engine.sock
+    --data-engine-unit capybara-load-@docker.service --data-engine-config /etc/capybara-load/docker.json
+    --data-engine-socket /run/capybara-load-docker/docker.sock)   # the --data-engine-* are optional
   bash $S load-engine "${LOAD[@]}"            # again: "Nothing changed"
   bash $S rollback-load-engine "${LOAD[@]}"
   ```
@@ -193,7 +195,8 @@ container shims also stay in `system.slice`, on the lanes' data path; a formal l
   `/etc/systemd/system/UNIT.d/capybara-slice.conf` with `Slice=capybara-kernel.slice`, which also
   records the previous `cgroup-parent`. Before its first change it keeps the daemon JSON and any
   slice file already there (hand-written ones, or the dedicated Engine's) as they were, with mode
-  and owner, in `/var/lib/capybara-load-engine/UNIT/`. It restarts the unit only when one of those
+  and owner, in `/var/lib/capybara-load-engine/UNIT/` (the directory and each `UNIT/` are root-only,
+  `0700`, as the dry run prints). It restarts the unit only when one of those
   changed (or the unit still runs outside the kernel slice), and refuses before writing anything
   while the Engine runs containers. It creates no dockerd, account, bridge, sysctl or mount, and
   needs neither the RHEL 8 family nor the state filesystem.
@@ -204,14 +207,32 @@ container shims also stay in `system.slice`, on the lanes' data path; a formal l
   the socket must be in the config's `hosts` or an `-H` of `ExecStart`, and the Engine answering on
   the socket must not have the default or the dedicated Engine's ID.
 
+  The three optional `--data-engine-unit`, `--data-engine-config` and `--data-engine-socket` name the
+  harness's test dockerd, the one that runs its PostgreSQL, Valkey and HAProxy containers. They go
+  together, follow the same rules (canonical paths, `ExecStart` passes the config, the socket is
+  served by it, not the default or the dedicated Engine by path or ID) and must name a dockerd other
+  than the `--engine-*` one. `load-engine` then also sets `"cgroup-parent": "capybara-data.slice"` in
+  that daemon JSON (only that key, mode and owner kept, the original bytes kept in
+  `/var/lib/capybara-load-engine/UNIT/`), and restarts that dockerd, which reads the key only at
+  start, when the key changed or the file is newer than the running daemon; it refuses before any
+  write while that dockerd runs containers. A config that already names `capybara-data.slice` is
+  left alone and nothing is recorded. The test dockerd gets no `Slice=` drop-in: like a deployment's
+  `docker.service`, which stays in `system.slice` while Compose moves its PostgreSQL and Valkey, its
+  unit stays where it is and only its containers move.
+
   `rollback-load-engine` puts the kept daemon JSON back byte for byte (if the file changed since,
   it restores only the `cgroup-parent` and leaves the copy for you), removes the drop-in, restarts
   the unit under the same rule, puts kept slice files back and leaves those slices running, and
   removes the others unless the dedicated Engine is installed (a slice that still holds something
   stops when it empties; `capybara.slice` stays as the parent of a kept slice, without its weight).
-  The harness's test containers (PostgreSQL, Valkey, HAProxy) go to `capybara-data.slice` through
-  their own dockerd's `cgroup-parent`; the harness itself starts with `systemd-run
-  --slice=capybara-kernel.slice`: the [reference host steps](../../packages/testing/src/isolation-load/README.md#on-a-deployment-host---reference-host).
+  With the `--data-engine-*` options it also puts the test dockerd's kept daemon JSON back byte for
+  byte (under the same rule) and restarts it when that changed, refusing while it runs containers;
+  without them it refuses while a change to that dockerd is recorded. The live cgroup weights are
+  back to their defaults as soon as it finishes, with no manual `daemon-reload`: on an Ubuntu 24.04
+  host with systemd 255 (2026-12-19) no `capybara*` cgroup was left, `systemctl show -p CPUWeight`
+  printed `[not set]`, and the harness Engine was back in `system.slice` at weight 100. The harness's test containers (PostgreSQL, Valkey, HAProxy) go to
+  `capybara-data.slice` through their own dockerd's `cgroup-parent`; the harness itself starts with
+  `systemd-run --slice=capybara-kernel.slice`: the [reference host steps](../../packages/testing/src/isolation-load/README.md#on-a-deployment-host---reference-host).
 - **The scale agent** of a multi-host load run also starts in `capybara-kernel.slice`, as a unit:
   [The scale agent unit](#the-scale-agent-unit).
 - **Kubernetes.** The kubelet sets each pod's CPU weight from its CPU request (requests share the
@@ -520,14 +541,19 @@ Linux 8 container booting systemd 239 with Docker CE 26.1.3. Neither runs the 4.
 `precheck` and the sandbox probe check the kernel on the host itself.
 
 For `load-engine`, the dry runs also refuse other spellings of the default and dedicated Engines'
-config and socket paths, and a separate Ubuntu job runs a stand-in load harness Engine (an
-instance of a template unit): refusals for a doubled slash, `/./`, a config the unit does not
+config and socket paths (for `--engine-*` and `--data-engine-*`), a test dockerd that names the
+harness Engine's unit, config or socket, and incomplete `--data-engine-*`; they plan the state
+directories `0700`. A separate Ubuntu job runs a stand-in load harness Engine and test dockerd (two
+instances of a template unit): refusals for a doubled slash, `/./`, a config the unit does not
 start with, a socket the config does not serve and a bind-mounted alias of the default Engine's
-socket; the refusal while it runs a container; the slices, cgroup-parent and drop-in, and a
-container landing in the lanes slice; a second run that changes and restarts nothing; that nothing
-of the production setup appeared; and `rollback-load-engine` restoring the daemon JSON's bytes and
-mode and a hand-written slice with its drop-in, also for a config that already named the lanes
-slice. The job's sequence was also run in that Rocky Linux 8 systemd 239 container.
+socket, for both; the refusal while either runs a container; the slices, cgroup-parent and
+drop-in, a container landing in the lanes slice and a PostgreSQL-like one in the data slice, the
+test dockerd's unit left in `system.slice`, and the state directories `0700` (also when an earlier
+run left them `755`); a second run that changes and restarts nothing; that nothing of the
+production setup appeared; and `rollback-load-engine` refusing without the `--data-engine-*` while
+their change is recorded, then restoring both daemon JSONs' bytes and mode and a hand-written
+slice with its drop-in, also for configs that already named their slices. The job's sequence was
+also run in that Rocky Linux 8 systemd 239 container.
 
 The same job installs `scale-agent` for a stand-in load account and checkout: the refusals (an
 account in the docker group, a state directory below `/tmp`, an environment that sets `PATH`), a
