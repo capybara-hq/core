@@ -266,6 +266,15 @@ async function pages(replicas: IsolatedReplica[], scope: ObjectScope, prefix: st
 }
 
 /**
+ * How a call on the revoked required store is refused. Which layer sees the revocation first is a
+ * race: the kernel once the store is unloaded (`storage.unavailable`), the isolated RPC gate while
+ * the lane is being fenced, or the grant check while the revision is still registered. Each is the
+ * revocation itself, never a lane crash, a gateway error or a timeout.
+ */
+const REVOKED_STORE_REFUSAL =
+  /^(storage\.unavailable\b|Isolated RPC call refused$|extension isolation-object-store: provides:object-store@1 is not served by this revision's grant$)/;
+
+/**
  * Polls `replica` with a storage call until one is refused, and resolves with the time since
  * `since` and the refusal; rejects when calls still succeed past `withinMs`.
  */
@@ -624,7 +633,7 @@ describe.skipIf(skip !== null)(
       );
       for (const refusal of refusals) {
         expect(refusal.elapsed).toBeLessThanOrEqual(REVOCATION_BOUND_MS);
-        expect(refusal.error).toMatch(/^storage\.unavailable\b/);
+        expect(refusal.error).toMatch(REVOKED_STORE_REFUSAL);
       }
 
       // both in-flight calls were aborted by the revocation, within its bound, not completed
