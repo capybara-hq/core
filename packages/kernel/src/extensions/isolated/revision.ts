@@ -1904,11 +1904,11 @@ async function bind(
               () => {},
             );
           const result = (await pending) as T;
-          if ((scope.target || scope.channel) && (!(await grant.confirm?.()) || signal.aborted))
+          if ((scope.target || scope.channel) && (!(await admitted.confirm?.()) || signal.aborted))
             throw new IsolatedRpcError("refused");
           if (descriptor.kind === "hook.policy") {
             if (codec.referenceCount !== 0 || signal.aborted) throw new IsolatedRpcError("refused");
-            if (!(await grant.confirm?.()) || signal.aborted || grant.signal.aborted)
+            if (!(await admitted.confirm?.()) || signal.aborted || admitted.signal.aborted)
               throw new IsolatedRpcError("refused");
             codec.remainingMs();
           }
@@ -1922,7 +1922,7 @@ async function bind(
       } finally {
         const end = () => {
           caller?.dispose();
-          grant.release();
+          admitted.release();
         };
         // A held device stream keeps the grant and its signals until it closes.
         if (codecCall?.device?.hold) codecCall.device.hold.release(end);
