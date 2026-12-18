@@ -36,6 +36,41 @@ it("requires trusted execution when an otherwise admissible section declares dev
   );
 });
 
+it("admits declared device access only under the test seam's deviceAccessFixture (5.1e)", () => {
+  const section: PluginExtensionSection = {
+    entry: "./dist/index.mjs",
+    manifest: {
+      name: "device-test",
+      version: "1.0.0",
+      sdk: "^0.1.0-rc.0",
+      provides: [],
+      requires: [],
+      optional: [],
+      permissions: {
+        deviceAccess: {
+          services: ["browser"],
+          loopbackPorts: true,
+          siteAccess: true,
+          hostServices: ["agents"],
+        },
+      },
+      config: { deployment: [] },
+    },
+  };
+  // host services stay refused until plan PR 4 lifts the placement rule with them
+  expect(() => assertIsolatedSection(section, { deviceAccessFixture: true })).toThrow(
+    /^This extension declares a capability that requires trusted execution$/,
+  );
+  section.manifest.permissions = {
+    deviceAccess: { services: ["browser"], loopbackPorts: true, siteAccess: true },
+  };
+  expect(() => assertIsolatedSection(section, { deviceAccessFixture: true })).not.toThrow();
+  for (const grant of [{}, { deviceProviderFixture: true as const }, { browserFullAccess: true }])
+    expect(() => assertIsolatedSection(section, grant)).toThrow(
+      /^This extension declares a capability that requires trusted execution$/,
+    );
+});
+
 it("accounts for every SDK method, wrapper check, backend scope and SDK completion", () => {
   expect(deviceAccessInventory).toStrictEqual({
     ensureService: ["named-service", "owner-tool", "promise", "reviewed-files"],

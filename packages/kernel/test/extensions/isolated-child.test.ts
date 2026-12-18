@@ -5,6 +5,7 @@ import { Kysely } from "kysely";
 import { afterEach, expect, it, vi } from "vitest";
 import type { ChildBrokerCall } from "../../src/extensions/isolated/child-protocol.js";
 import { createChildSession } from "../../src/extensions/isolated/child-session.js";
+import { deviceAccessInventory } from "../../src/extensions/isolated/codecs/device-access.js";
 import { IsolatedLaneConfig } from "../../src/extensions/isolated/lane-config.js";
 import { RpcByteChunk } from "../../src/extensions/isolated/rpc.js";
 
@@ -1106,4 +1107,76 @@ it("answers a traced invocation with its pauses and an untraced one with the val
   });
   // Closing the lane stops the sampling a traced invocation started.
   await close();
+});
+
+it("refuses every device access method in the child without a broker frame (5.1e)", async () => {
+  const { handle, broker } = await fixture(`
+    export default {
+      name: "test-plugin", version: "1.0.0", sdk: "*", provides: [],
+      permissions: { tools: ["probe"] },
+      setup(ctx) {
+        // a setup that keeps the group, as Local Agents does, still starts
+        const deviceAccess = ctx.deviceAccess;
+        const describe = (e) => ({ name: e.name, code: e.code, message: e.message });
+        let setupRefusal;
+        try {
+          deviceAccess.onServiceEvent("agents", () => {});
+        } catch (e) {
+          setupRefusal = describe(e);
+        }
+        ctx.tools.register({name: "probe", description: "Probe", inputSchema: {}},
+          async (_input, call) => {
+            const outcomes = { setupRefusal, frozen: Object.isFrozen(deviceAccess) };
+            for (const method of Object.keys(deviceAccess).sort()) {
+              let value;
+              try {
+                value = deviceAccess[method](call, {});
+              } catch (e) {
+                outcomes[method] = { completion: "void", ...describe(e) };
+                continue;
+              }
+              try {
+                await value;
+                outcomes[method] = { completion: "served" };
+              } catch (e) {
+                outcomes[method] = {
+                  completion: value instanceof Promise ? "promise" : "other",
+                  ...describe(e),
+                };
+              }
+            }
+            return outcomes;
+          });
+      }
+    };
+  `);
+  await handle("initialize", initialize, signal);
+  await prepareFixtureConfig(handle);
+  const outcomes = (await handle(
+    "invoke",
+    {
+      callback: "tool:probe",
+      invocation: "probe",
+      configVersion: fixtureConfigVersion,
+      args: [null, {}],
+    },
+    signal,
+  )) as Record<string, unknown>;
+  const refusal = {
+    name: "DeviceAccessError",
+    code: "capability_missing",
+    message: "Device access is unavailable to isolated extensions",
+  };
+  // each method completes as the SDK declares it (the inventory's third column)
+  expect(outcomes).toEqual({
+    setupRefusal: refusal,
+    frozen: true,
+    ...Object.fromEntries(
+      Object.entries(deviceAccessInventory).map(([method, [, , completion]]) => [
+        method,
+        { completion, ...refusal },
+      ]),
+    ),
+  });
+  expect(broker).not.toHaveBeenCalled();
 });

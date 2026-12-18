@@ -3,6 +3,7 @@ import { OFFICIAL_MARKETPLACE_ID } from "../../catalog/publisher-policy.js";
 import type { ExtensionBlobs } from "../blobs.js";
 import type { LoadedBootstrapManifest } from "../bootstrap-extra.js";
 import {
+  DEVICE_ACCESS_SEAM_ENTRY,
   type ExecutionDecision,
   executionDecision,
   HOST_NO_ISOLATION_KEY,
@@ -535,6 +536,7 @@ export function assertPlacementFits(
       ...isolatedSectionGrant(extension, grant),
       ...(testIsolatedPoints?.includes("device-provider@2") && { deviceProviderFixture: true }),
       ...(testIsolatedPoints?.includes("object-store@1") && { objectStoreFixture: true }),
+      ...(testIsolatedPoints?.includes(DEVICE_ACCESS_SEAM_ENTRY) && { deviceAccessFixture: true }),
     });
   }
 }

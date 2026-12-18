@@ -3,6 +3,8 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
   configJsonSchema,
+  type DeviceAccessCtx,
+  DeviceAccessError,
   type DurableEffectOptions,
   defineExtension,
   type ExtensionContext,
@@ -55,6 +57,7 @@ import {
 import { ChildRegistrationLedger, IsolatedContractRefusal } from "./child-registration.js";
 import { createChildRequestBus } from "./child-request-bus.js";
 import { childNet, childStorage, type InvokeBroker } from "./child-streams.js";
+import { deviceAccessInventory } from "./codecs/device-access.js";
 import { readPreview } from "./codecs/file-preview.js";
 import { MODEL_TRANSFERS } from "./codecs/model-transfer.js";
 import { storageNamingConfig } from "./codecs/object-store.js";
@@ -86,6 +89,28 @@ type Invocation = {
 const unsupported = () => {
   throw new Error("The capability is unavailable to isolated extensions");
 };
+
+const DEVICE_ACCESS_UNAVAILABLE = "Device access is unavailable to isolated extensions";
+
+/**
+ * The child's `ctx.deviceAccess` (5.1e): the isolated child serves none of the methods yet. Each
+ * refuses with `DeviceAccessError` `capability_missing` and no broker frame, completing as the SDK
+ * method does (the third column of {@link deviceAccessInventory}): a promise method rejects, a void
+ * method throws. A revision admitted under the test seam's `deviceAccessFixture` still starts.
+ */
+function refusingDeviceAccess(): DeviceAccessCtx {
+  const methods: Record<string, () => unknown> = {};
+  const refusal = () => new DeviceAccessError("capability_missing", DEVICE_ACCESS_UNAVAILABLE);
+  for (const [method, [, , completion]] of Object.entries(deviceAccessInventory)) {
+    methods[method] =
+      completion === "promise"
+        ? () => Promise.reject(refusal())
+        : () => {
+            throw refusal();
+          };
+  }
+  return Object.freeze(methods) as unknown as DeviceAccessCtx;
+}
 
 const allowedDuringCheck = new Set([
   "log.info",
@@ -417,9 +442,7 @@ export function createChildSession(
       get devices() {
         return noGroup();
       },
-      get deviceAccess() {
-        return noGroup();
-      },
+      deviceAccess: refusingDeviceAccess(),
       secrets: {
         configReference: (id) => broker("secrets", "configReference", [id]),
         reference: (name, use) => broker("secrets", "reference", [name, use]),

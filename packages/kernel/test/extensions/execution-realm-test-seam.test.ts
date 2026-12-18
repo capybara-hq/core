@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   CONFIG_SCHEMA_UNSUPPORTED_KEY,
+  DEVICE_ACCESS_SEAM_ENTRY,
   executionDecision,
   HOST_NO_ISOLATION_KEY,
 } from "../../src/extensions/execution-realm.js";
@@ -282,5 +283,74 @@ describe("the isolation test seams and fixture trust", () => {
         [KERNEL_ISOLATION_TEST_SEAMS]: { admission: { fixture: { pushProviderFixture: true } } },
       }),
     ).rejects.toThrow("Fixture trust and the isolation test seams cannot be combined");
+  });
+});
+
+describe("the device access seam entry (5.1e)", () => {
+  const SERVICE = "permissions.deviceaccess:browser";
+  const LOOPBACK = "permissions.deviceaccess.loopbackports";
+  const SITE = "permissions.deviceaccess.siteaccess";
+  const HOST = "permissions.deviceaccess.host:agents";
+  const NETWORK = "permissions.network:api.example.com";
+  const decide = (keys: string[], testIsolatedPoints?: string[]) =>
+    executionDecision({
+      keys,
+      server: true,
+      host: "available",
+      ...(testIsolatedPoints && { testIsolatedPoints }),
+    });
+
+  it("leaves the decision unchanged without the seam", () => {
+    expect(decide([NETWORK, SERVICE, LOOPBACK, SITE]).server).toEqual({
+      mode: "full-access",
+      forcingKeys: [LOOPBACK, SITE, SERVICE],
+    });
+    expect(decide([NETWORK, SERVICE], ["model-provider@2"]).server).toEqual({
+      mode: "full-access",
+      forcingKeys: [SERVICE],
+    });
+  });
+
+  it("drops exactly the three server families' forcing keys and places the server isolated", () => {
+    const decision = decide([NETWORK, SERVICE, LOOPBACK, SITE], [DEVICE_ACCESS_SEAM_ENTRY]);
+    expect(decision.server).toEqual({ mode: "isolated" });
+    expect(decision.browser).toEqual({ mode: "none" });
+    expect(decision.device).toEqual({ mode: "none" });
+    expect(decision.fullAccess).toEqual({});
+  });
+
+  it("keeps the host family in the device realm and every other forcing key", () => {
+    const decision = decide([NETWORK, SERVICE, HOST, RAW_EGRESS], [DEVICE_ACCESS_SEAM_ENTRY]);
+    expect(decision.server).toEqual({ mode: "full-access", forcingKeys: [RAW_EGRESS] });
+    expect(decision.device).toEqual({ mode: "full-access", forcingKeys: [HOST] });
+    // A host service alone still forces the server in process (the hostServices rule of
+    // executionDecision): this seam does not lift it; plan PR 4 does, under the seam only.
+    const hostOnly = decide([SERVICE, HOST], [DEVICE_ACCESS_SEAM_ENTRY]);
+    expect(hostOnly.server).toEqual({ mode: "full-access", forcingKeys: [HOST] });
+    expect(hostOnly.device).toEqual({ mode: "full-access", forcingKeys: [HOST] });
+  });
+
+  it("never lets the seam entry stand for an extension point", () => {
+    // a hand-made archive may list the entry's text as a point: it keeps forcing under the seam
+    const decision = decide(["provides:device-access"], [DEVICE_ACCESS_SEAM_ENTRY]);
+    expect(decision.server).toEqual({
+      mode: "full-access",
+      forcingKeys: ["provides:device-access"],
+    });
+  });
+
+  it("is derived only from the named plugin's deviceAccessFixture flag", () => {
+    const seams = (admission: Record<string, object>) =>
+      ({ [KERNEL_ISOLATION_TEST_SEAMS]: { admission } }) as never;
+    expect(
+      testIsolatedPointsFor(seams({ browser: { deviceAccessFixture: true } }), "browser"),
+    ).toEqual([DEVICE_ACCESS_SEAM_ENTRY]);
+    expect(testIsolatedPointsFor(seams({ browser: { deviceAccessFixture: true } }), "other")).toBe(
+      undefined,
+    );
+    expect(testIsolatedPointsFor(seams({ browser: {} }), "browser")).toBeUndefined();
+    expect(testIsolatedPointsFor(undefined, "browser")).toBeUndefined();
+    // not an extension point reference: it cannot stand for a real point
+    expect(DEVICE_ACCESS_SEAM_ENTRY).not.toContain("@");
   });
 });
