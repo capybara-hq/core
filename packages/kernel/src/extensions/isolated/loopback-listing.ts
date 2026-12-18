@@ -3,9 +3,18 @@
 // broker or child is connected, and device access stays unavailable in isolation.
 // Spec: docs/superpowers/specs/2026-12-18-isolated-browser-device-listing-design.md.
 import { randomBytes } from "node:crypto";
-import { DEVICE_LOOPBACK_PORTS_KEY, deviceServiceId, type UiRole } from "@capybara-hq/plugin-sdk";
+import {
+  DEVICE_LOOPBACK_PORTS_KEY,
+  DeviceAccessError,
+  deviceServiceId,
+  type UiRole,
+} from "@capybara-hq/plugin-sdk";
 import { linkSignals } from "../../linked-signal.js";
-import { parseLoopbackPortsRequest, parseLoopbackPortsResult } from "./codecs/device-access.js";
+import {
+  decodeDeviceAccessError,
+  parseLoopbackPortsRequest,
+  parseLoopbackPortsResult,
+} from "./codecs/device-access.js";
 import { IsolatedRpcError } from "./rpc-frame.js";
 
 /** How the host entered the extension. Only an ordinary tool call or a unary route may bind. */
@@ -114,11 +123,40 @@ export interface ListingExpectation {
   readonly serviceId: string;
 }
 
+/**
+ * The change history the host keeps, read synchronously. Each counter only moves forward, so a
+ * replacement followed by a restoration still shows. A fake counter proves nothing across
+ * replicas: real dispatch needs authoritative history or transactional exclusion through delivery.
+ */
+export interface ListingHistory {
+  /** Advances on every replacement of the bound device, owner, conversation, root or service. */
+  readonly binding: number;
+  /** Advances on every narrowing or loss of the revision's permissions, even within one grant. */
+  readonly permission: number;
+  /** Advances on every change to the selected grant rows. */
+  readonly rows: number;
+}
+
+/**
+ * What the backend resolved on its own for a lookup: the actual grant key (org, owner, exact
+ * conversation, root, device and qualified service) and whether the tree is unattended. The
+ * listing compares it with the expectation before any row is read or an unattended empty list is
+ * returned.
+ */
+export interface ListingActual {
+  readonly key: ListingExpectation;
+  readonly unattended: boolean;
+}
+
 export interface ListingHost {
   /** The single injected wall clock, epoch ms. */
   now(): number;
   live(binding: ListingExpectation & { extension: string }): Promise<ListingLive>;
-  resolve(expected: ListingExpectation, signal: AbortSignal): Promise<unknown>;
+  history(expected: ListingExpectation): ListingHistory;
+  /** Resolves the actual key independently; the expectation is never trusted as the answer. */
+  resolveKey(expected: ListingExpectation, signal: AbortSignal): Promise<ListingActual>;
+  /** Reads the live per-port grants of a key already compared with the expectation. */
+  readRows(key: ListingExpectation, signal: AbortSignal): Promise<unknown>;
 }
 
 /** The host facts of the call that carries a read; each must equal the binding's. */
@@ -142,7 +180,7 @@ export type ListingCall = Pick<ListingFacts, (typeof LISTING_CALL_FIELDS)[number
  */
 export type ListingOutcome =
   | { readonly ok: true; readonly views: ReturnType<typeof parseLoopbackPortsResult> }
-  | { readonly ok: false; readonly error: IsolatedRpcError };
+  | { readonly ok: false; readonly error: IsolatedRpcError | DeviceAccessError };
 
 /** Synthetic refusal evidence, without sensitive values. */
 export interface ListingCounts {
@@ -162,7 +200,18 @@ interface Binding {
   readonly facts: ListingFacts;
   readonly reference: string;
   readonly expected: ListingExpectation;
+  /** The binding and permission history captured before the binding's live check. */
+  readonly history: Pick<ListingHistory, "binding" | "permission">;
 }
+
+const KEY_FIELDS = [
+  "orgId",
+  "ownerAccountId",
+  "conversationId",
+  "rootConversationId",
+  "deviceId",
+  "serviceId",
+] as const satisfies readonly (keyof ListingExpectation)[];
 
 const id = (value: unknown): value is string => typeof value === "string" && value.length > 0;
 
@@ -178,6 +227,25 @@ function bare(error: unknown): IsolatedRpcError {
   return new IsolatedRpcError(
     error instanceof IsolatedRpcError && error.code === "invalid" ? "invalid" : "refused",
   );
+}
+
+/**
+ * An authorized backend failure, rebuilt through the strict access error validator; anything
+ * else, or an access error that fails validation, becomes the fixed refusal.
+ */
+function published(error: unknown): IsolatedRpcError | DeviceAccessError {
+  if (error instanceof DeviceAccessError)
+    try {
+      return decodeDeviceAccessError({
+        kind: "access",
+        code: error.code,
+        message: error.message,
+        ...(error.details !== undefined && { details: error.details }),
+      });
+    } catch {
+      // fall through to the fixed refusal
+    }
+  return bare(error);
 }
 
 /** The parent deadline and, for an embed, the viewer expiry, on the injected wall clock. */
@@ -360,6 +428,12 @@ export class LoopbackListing {
 
   readonly #onAbort = () => this.seal();
 
+  /** True while no binding replacement or permission narrowing happened since `history`. */
+  #unchanged(history: Binding["history"], expected: ListingExpectation): boolean {
+    const now = this.#host.history(expected);
+    return now.binding === history.binding && now.permission === history.permission;
+  }
+
   /** Seals on a reached deadline or viewer expiry; true while the invocation is still open. */
   #open(): boolean {
     if (!this.#sealed && expired(this.#facts, this.#host.now())) this.seal();
@@ -385,10 +459,12 @@ export class LoopbackListing {
         deviceId: facts.deviceId,
         serviceId,
       });
+      const { binding: bindingChanges, permission } = this.#host.history(expected);
+      const history = Object.freeze({ binding: bindingChanges, permission });
       checkLive(await this.#host.live({ ...expected, extension: facts.extension }), facts);
-      if (!this.#open()) refused();
+      if (!this.#open() || !this.#unchanged(history, expected)) refused();
       const reference = randomBytes(16).toString("hex");
-      this.#binding = Object.freeze({ facts, reference, expected });
+      this.#binding = Object.freeze({ facts, reference, expected, history });
       this.#counts.allocations++;
       return reference;
     } catch (error) {
@@ -442,42 +518,84 @@ export class LoopbackListing {
         parsed.service !== binding.facts.service ||
         LISTING_CALL_FIELDS.some((field) => call[field] !== binding.facts[field]) ||
         // the deadline and viewer expiry were checked synchronously by read()
-        signal.aborted
+        signal.aborted ||
+        // a change known before the lookup refuses at entry, even after a restoration
+        !this.#unchanged(binding.history, binding.expected)
       )
         refused();
       checkLive(
         await this.#host.live({ ...binding.expected, extension: binding.facts.extension }),
         binding.facts,
       );
-      if (signal.aborted || !this.#open()) refused();
+      if (signal.aborted || !this.#open() || !this.#unchanged(binding.history, binding.expected))
+        refused();
     } catch (error) {
       this.#counts.entryRefusals++;
       throw bare(error);
     }
     this.#counts.resolverCalls++;
-    // Until task 4 decodes authorized backend failures, every resolver failure is a refusal.
-    let result: ReturnType<typeof parseLoopbackPortsResult> = [];
+    const { expected, facts } = binding;
+    // changes to the selected grant rows are tracked from here through delivery
+    const rows = this.#host.history(expected).rows;
+    let raw: unknown = [];
     let failure: unknown;
     let failed = false;
+    let mismatch = false;
     // the caller's signal may outlive this read: link it and release the link when it settles
     const linked = linkSignals([signal, this.#controller.signal]);
     try {
-      result = parseLoopbackPortsResult(await this.#host.resolve(binding.expected, linked.signal));
+      const actual = await this.#host.resolveKey(expected, linked.signal);
+      // Compare inside the lookup, before reading rows or returning an unattended empty list.
+      if (
+        KEY_FIELDS.some((field) => actual.key[field] !== expected[field]) ||
+        typeof actual.unattended !== "boolean"
+      )
+        mismatch = true;
+      else if (!actual.unattended) raw = await this.#host.readRows(expected, linked.signal);
     } catch (error) {
       failed = true;
       failure = error;
     } finally {
       linked.dispose();
     }
-    // Late success and late error alike: once sealed, aborted or expired, nothing is delivered.
-    // The check and publish run in one synchronous job, with no await between them.
-    if (signal.aborted || !this.#open()) {
+    if (mismatch) {
+      this.#counts.lookupMismatches++;
+      throw new IsolatedRpcError("refused");
+    }
+    // Malformed views are refused, never published or turned into an empty list.
+    let result: ReturnType<typeof parseLoopbackPortsResult> = [];
+    if (!failed)
+      try {
+        result = parseLoopbackPortsResult(raw);
+      } catch {
+        throw new IsolatedRpcError("invalid");
+      }
+    // Recheck scope, declarations and the live permission after the lookup.
+    let live = false;
+    try {
+      checkLive(await this.#host.live({ ...expected, extension: facts.extension }), facts);
+      live = true;
+    } catch {
+      // a refused recheck discards the result below
+    }
+    // Late success and late error alike: once sealed, aborted, expired, changed or no longer
+    // authorized, nothing is delivered. The final check and publish run in one synchronous job,
+    // with no await between them.
+    const now = this.#host.now();
+    if (
+      !live ||
+      signal.aborted ||
+      !this.#open() ||
+      !this.#unchanged(binding.history, expected) ||
+      this.#host.history(expected).rows !== rows ||
+      result.some((view) => !(Date.parse(view.expiresAt) > now))
+    ) {
       this.#counts.discards++;
       throw new IsolatedRpcError("refused");
     }
     // A publish that throws counts nothing and the read rejects with the fixed refusal.
     try {
-      publish(failed ? { ok: false, error: bare(failure) } : { ok: true, views: result });
+      publish(failed ? { ok: false, error: published(failure) } : { ok: true, views: result });
     } catch {
       throw new IsolatedRpcError("refused");
     }

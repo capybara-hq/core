@@ -4,6 +4,7 @@
 import {
   DEVICE_LOOPBACK_PORTS_KEY,
   DEVICE_SITE_ACCESS_KEY,
+  DeviceAccessError,
   type PluginExtensionSection,
   type RouteCaller,
 } from "@capybara-hq/plugin-sdk";
@@ -84,6 +85,13 @@ function store() {
     credential: "cred-canary-7f3a",
     bindingChanges: 0,
     permissionChanges: 0,
+    rowChanges: 0,
+    // the qualified service the backend resolves, and wrong actual key fields to inject behind an
+    // unchanged host snapshot
+    serviceId: `${EXTENSION}.${SERVICE}`,
+    inject: {} as Partial<Record<string, string>>,
+    // a non-boolean unattended flag the backend could return
+    unattendedValue: undefined as unknown,
   };
 }
 
@@ -218,11 +226,13 @@ type Store = ReturnType<typeof store>;
 
 // The synthetic host: live facts and the fake resolver read only the independent store.
 function host(data: Store, clock = manualClock()) {
-  const calls = { live: 0, resolve: 0, expected: [] as ListingExpectation[] };
+  const calls = { live: 0, resolve: 0, rows: 0, expected: [] as ListingExpectation[] };
   // test hooks run inside the host calls: advance the clock, abort or fail
   const hooks: {
     live?: () => void | Promise<void>;
     resolve?: (signal: AbortSignal) => void | Promise<void>;
+    rows?: (signal: AbortSignal) => void | Promise<void>;
+    afterRows?: () => void | Promise<void>;
   } = {};
   const listingHost: ListingHost = {
     now: clock.now,
@@ -248,20 +258,51 @@ function host(data: Store, clock = manualClock()) {
             : undefined,
       };
     },
-    resolve: async (expected, signal) => {
+    history: () => ({
+      binding: data.bindingChanges,
+      permission: data.permissionChanges,
+      rows: data.rowChanges,
+    }),
+    // resolves the actual key from the store alone; the expectation only names the conversation
+    resolveKey: async (expected, signal) => {
       calls.resolve++;
       calls.expected.push(expected);
       await hooks.resolve?.(signal);
+      const conversation = data.conversations.get(expected.conversationId);
+      if (conversation === undefined)
+        throw new DeviceAccessError("no_device", "The conversation does not exist.");
+      const root = data.roots.get(conversation.root);
+      const rootOwner = data.conversations.get(conversation.root)?.accountId;
+      return {
+        key: {
+          orgId: conversation.orgId,
+          ownerAccountId:
+            rootOwner === conversation.accountId ? conversation.accountId : "owner-mismatch",
+          conversationId: expected.conversationId,
+          rootConversationId: conversation.root,
+          deviceId: root?.deviceId ?? "no-device",
+          serviceId: data.serviceId,
+          ...data.inject,
+        },
+        unattended: (data.unattendedValue ?? root?.unattended ?? false) as boolean,
+      };
+    },
+    readRows: async (key, signal) => {
+      calls.rows++;
+      await hooks.rows?.(signal);
       const rows =
         data.ports.get(
-          `${expected.orgId}/${expected.rootConversationId}/${expected.deviceId}/${expected.serviceId.replace(".", ":")}`,
+          `${key.orgId}/${key.rootConversationId}/${key.deviceId}/${key.serviceId.replace(".", ":")}`,
         ) ?? [];
-      return rows.map((row) => ({
+      const views = rows.map((row) => ({
         port: row.port,
         source: row.source,
         expiresAt: new Date(row.expiresAt).toISOString(),
         database: false,
       }));
+      // after the lookup, before publication
+      await hooks.afterRows?.();
+      return views;
     },
   };
   return { listingHost, calls, clock, hooks };
@@ -1375,5 +1416,341 @@ for (const name of ["tool", "embed"] as const) {
       IsolatedRpcError,
     );
     expect(t.listing.counts).toMatchObject({ deliveries: 0, failures: 1, discards: 0 });
+  });
+}
+
+const PORTS_KEY = `${ORG}/${ROOT}/${DEVICE}/${EXTENSION}:${SERVICE}`;
+
+// Binds one listing in a given store, for a conversation and root of the owner.
+async function boundIn(
+  name: "tool" | "embed",
+  data: Store,
+  at: { conversationId: string; rootConversationId: string } = {
+    conversationId: CONVERSATION,
+    rootConversationId: ROOT,
+  },
+  patch: Partial<ListingFacts> = {},
+) {
+  const built = host(data);
+  let source: ListingSource;
+  let facts: ListingFacts;
+  if (name === "tool") {
+    const made = tool();
+    Object.assign(made.origin, at);
+    source = made.source;
+    facts = toolFacts({ toolCall: made.origin }, { ...at, ...patch });
+  } else {
+    const made = embed();
+    Object.assign(made.source.caller, { conversationId: at.conversationId });
+    source = made.source;
+    facts = embedFacts(made.origin, { ...at, ...patch });
+  }
+  const listing = new LoopbackListing(built.listingHost, facts);
+  const reference = await listing.bind(source);
+  return { ...built, data, listing, reference, call: facts };
+}
+
+type Bound = Awaited<ReturnType<typeof boundIn>>;
+
+// One read; what was published and how the read settled.
+async function attempt(t: Bound, reference = t.reference) {
+  const outcomes: ListingOutcome[] = [];
+  let error: unknown;
+  await t.listing
+    .read(request(reference), t.call, signal(), (outcome) => outcomes.push(outcome))
+    .catch((e: unknown) => {
+      error = e;
+    });
+  return { outcome: outcomes[0], published: outcomes.length, error };
+}
+
+function replaceDevice(data: Store, deviceId: string) {
+  data.roots.set(ROOT, { deviceId, unattended: false });
+  data.bindingChanges++;
+}
+
+// A narrowing within one live grant generation that the live check cannot see.
+function narrow(data: Store) {
+  data.permissionChanges++;
+}
+
+function delivered(result: Awaited<ReturnType<typeof attempt>>) {
+  return result.outcome?.ok === true ? result.outcome.views : undefined;
+}
+
+for (const name of ["tool", "embed"] as const) {
+  it(`refuses a ${name} device replacement known before the lookup, even after restoration`, async () => {
+    // before the first read
+    let t = await boundIn(name, store());
+    replaceDevice(t.data, DEVICE);
+    expect((await attempt(t)).error).toBeInstanceOf(IsolatedRpcError);
+    // refused before the entry's live check, as well as after it
+    expect(t.calls).toMatchObject({ live: 1, resolve: 0 });
+    // a replacement during the entry's live check refuses before the lookup
+    t = await boundIn(name, store());
+    t.hooks.live = () => replaceDevice(t.data, DEVICE);
+    expect((await attempt(t)).error).toBeInstanceOf(IsolatedRpcError);
+    expect(t.calls.resolve).toBe(0);
+    // and during the bind's own live check, nothing is allocated
+    const bindingData = store();
+    const binding = host(bindingData);
+    const made = sources[name]();
+    binding.hooks.live = () => {
+      delete binding.hooks.live;
+      narrow(bindingData);
+    };
+    await refusedAtBind(
+      new LoopbackListing(binding.listingHost, made.facts()),
+      made.source,
+      binding.calls,
+    );
+    // between reads: away and back
+    t = await boundIn(name, store());
+    expect(delivered(await attempt(t))).toHaveLength(1);
+    replaceDevice(t.data, "device-2");
+    replaceDevice(t.data, DEVICE);
+    const counted = t.listing.counts;
+    expect((await attempt(t)).error).toBeInstanceOf(IsolatedRpcError);
+    expect(t.calls.resolve).toBe(1);
+    expect(t.listing.counts).toMatchObject({
+      entryRefusals: counted.entryRefusals + 1,
+      resolverCalls: 1,
+      deliveries: 1,
+    });
+  });
+
+  it(`refuses a ${name} mismatch first visible inside the lookup`, async () => {
+    const t = await boundIn(name, store());
+    t.hooks.resolve = () => replaceDevice(t.data, "device-2");
+    const result = await attempt(t);
+    expect(result).toMatchObject({ published: 0 });
+    expect(result.error).toBeInstanceOf(IsolatedRpcError);
+    expect(t.calls).toMatchObject({ resolve: 1, rows: 0 });
+    expect(t.listing.counts).toMatchObject({
+      resolverCalls: 1,
+      lookupMismatches: 1,
+      deliveries: 0,
+    });
+  });
+
+  it(`refuses each wrong actual ${name} key field behind an unchanged host snapshot`, async () => {
+    const wrong: Record<string, string> = {
+      orgId: "org-2",
+      ownerAccountId: "account-other",
+      conversationId: ROOT,
+      rootConversationId: "conv-root-2",
+      deviceId: "device-2",
+      serviceId: `${EXTENSION}.other`,
+    };
+    for (const [field, value] of Object.entries(wrong)) {
+      const data = store();
+      const t = await boundIn(name, data);
+      data.inject = { [field]: value };
+      const result = await attempt(t);
+      expect(result.published).toBe(0);
+      expect(t.calls.rows).toBe(0);
+      expect(t.listing.counts).toMatchObject({ lookupMismatches: 1, deliveries: 0, failures: 0 });
+    }
+    // a non-boolean unattended flag is a mismatch
+    for (const value of ["yes", 1, 0]) {
+      const odd = store();
+      const t = await boundIn(name, odd);
+      odd.unattendedValue = value;
+      expect((await attempt(t)).published).toBe(0);
+      expect(t.listing.counts.lookupMismatches).toBe(1);
+    }
+    // even an unattended tree compares first
+    const data = store();
+    const t = await boundIn(name, data);
+    data.roots.set(ROOT, { deviceId: DEVICE, unattended: true });
+    data.inject = { deviceId: "device-2" };
+    expect((await attempt(t)).published).toBe(0);
+    expect(t.listing.counts.lookupMismatches).toBe(1);
+  });
+
+  it(`discards a ${name} result invalidated in flight, even after restoration`, async () => {
+    const pauses: [string, (t: Bound) => void, Partial<ListingFacts>?][] = [
+      [
+        "device away and back",
+        (t) => {
+          replaceDevice(t.data, "device-2");
+          replaceDevice(t.data, DEVICE);
+        },
+      ],
+      ["permission narrowed in one generation", (t) => narrow(t.data)],
+      [
+        "permission lost and restored",
+        (t) => {
+          t.data.permissions.delete(DEVICE_LOOPBACK_PORTS_KEY);
+          narrow(t.data);
+          t.data.permissions.add(DEVICE_LOOPBACK_PORTS_KEY);
+        },
+      ],
+      [
+        "permission revoked",
+        (t) => {
+          t.data.permissions.delete(DEVICE_LOOPBACK_PORTS_KEY);
+          narrow(t.data);
+        },
+      ],
+      [
+        "port withdrawn",
+        (t) => {
+          t.data.ports.set(PORTS_KEY, []);
+          t.data.rowChanges++;
+        },
+      ],
+      ["parent expired", (t) => t.clock.advance(30_000)],
+      // seen only by the live recheck: no history counter moves
+      ["service declaration withdrawn", (t) => t.data.declared.clear()],
+    ];
+    if (name === "embed")
+      pauses.push([
+        "viewer expired",
+        (t) => t.clock.advance(300_000),
+        { deadline: START + 600_000 },
+      ]);
+    for (const [, change, patch] of pauses) {
+      for (const control of [false, true]) {
+        const t = await boundIn(name, store(), undefined, patch);
+        // the unrelated permission stays approved throughout
+        expect(t.data.permissions.has(DEVICE_SITE_ACCESS_KEY)).toBe(true);
+        t.hooks.afterRows = () => {
+          if (!control) change(t);
+        };
+        const result = await attempt(t);
+        if (control) {
+          expect(delivered(result)).toHaveLength(1);
+          expect(t.listing.counts).toMatchObject({ deliveries: 1, discards: 0 });
+        } else {
+          expect(result.published).toBe(0);
+          expect(t.listing.counts).toMatchObject({ deliveries: 0, discards: 1, resolverCalls: 1 });
+        }
+      }
+    }
+  });
+
+  it(`discards the whole ${name} list when one of two ports expires while pending`, async () => {
+    for (const control of [false, true]) {
+      const data = store();
+      data.ports.set(PORTS_KEY, [
+        { port: 3000, source: "owner-panel", expiresAt: START + 5_000 },
+        { port: 8080, source: "human", expiresAt: START + 60_000 },
+      ]);
+      const t = await boundIn(name, data);
+      t.hooks.afterRows = () => t.clock.advance(control ? 1_000 : 6_000);
+      const result = await attempt(t);
+      if (control) expect(delivered(result)).toHaveLength(2);
+      else expect(t.listing.counts).toMatchObject({ deliveries: 0, discards: 1 });
+    }
+  });
+
+  it(`shows ${name} list changes between valid reads, including a panel refresh`, async () => {
+    const t = await boundIn(name, store());
+    expect(delivered(await attempt(t))).toStrictEqual([
+      {
+        port: 3000,
+        source: "owner-panel",
+        expiresAt: new Date(START + 60_000).toISOString(),
+        database: false,
+      },
+    ]);
+    // a simulated grant through the panel (routes.ts 240-254); the listing runs no mutation
+    t.data.ports.set(PORTS_KEY, [
+      { port: 3000, source: "owner-panel", expiresAt: START + 60_000 },
+      { port: 5173, source: "owner-panel", expiresAt: START + 90_000 },
+    ]);
+    t.data.rowChanges++;
+    expect(delivered(await attempt(t))?.map((view) => view.port)).toStrictEqual([3000, 5173]);
+    expect(t.calls).toMatchObject({ resolve: 2, rows: 2 });
+  });
+
+  it(`keeps ${name} unattended empty success, refusal and backend errors distinct`, async () => {
+    // an unattended tree whose acting account owns the conversation and root: []
+    const data = store();
+    data.roots.set(ROOT, { deviceId: DEVICE, unattended: true });
+    const unattended = await boundIn(name, data);
+    expect(delivered(await attempt(unattended))).toStrictEqual([]);
+    expect(unattended.calls.rows).toBe(0);
+    expect(unattended.listing.counts).toMatchObject({ deliveries: 1, failures: 0 });
+    // only ownerAccountId matches (revision.ts 1442), the acting account owns neither
+    const scheduled = host(store());
+    const { source, origin } = tool();
+    Object.assign(origin, { accountId: "account-other" });
+    await refusedAtBind(
+      new LoopbackListing(
+        scheduled.listingHost,
+        toolFacts({ toolCall: origin }, { accountId: "account-other" }),
+      ),
+      source,
+      scheduled.calls,
+    );
+    // a refusal is never an empty success
+    const refusal = await boundIn(name, store());
+    refusal.data.permissions.delete(DEVICE_LOOPBACK_PORTS_KEY);
+    const refused = await attempt(refusal);
+    expect(refused.published).toBe(0);
+    expect(refused.error).toBeInstanceOf(IsolatedRpcError);
+    // an authorized backend error keeps its code and message, rebuilt
+    const failing = await boundIn(name, store());
+    const backend = new DeviceAccessError("not_running", "The service is not running.");
+    failing.hooks.resolve = () => {
+      throw backend;
+    };
+    const failed = await attempt(failing);
+    expect(failed.outcome?.ok).toBe(false);
+    const error = failed.outcome?.ok === false ? failed.outcome.error : undefined;
+    expect(error).toBeInstanceOf(DeviceAccessError);
+    expect(error).not.toBe(backend);
+    expect(error).toMatchObject({ code: "not_running", message: "The service is not running." });
+    expect(failing.listing.counts).toMatchObject({ failures: 1, deliveries: 0 });
+  });
+
+  it(`refuses malformed ${name} views and unsafe diagnostics`, async () => {
+    const data = store();
+    data.ports.set(PORTS_KEY, [{ port: 5432, source: "human", expiresAt: START + 60_000 }]);
+    const malformed = await boundIn(name, data);
+    // 5432 is a database port, but the fake marks every view database: false
+    const result = await attempt(malformed);
+    expect(result.published).toBe(0);
+    expect((result.error as IsolatedRpcError).code).toBe("invalid");
+    expect(malformed.listing.counts).toMatchObject({ deliveries: 0, failures: 0 });
+    for (const message of [`Bearer ${data.credential}`, "Failed\ntrace"]) {
+      const unsafe = await boundIn(name, store());
+      unsafe.hooks.resolve = () => {
+        throw new DeviceAccessError("not_owner", message);
+      };
+      const published = await attempt(unsafe);
+      const error = published.outcome?.ok === false ? published.outcome.error : undefined;
+      expect(error?.constructor).toBe(IsolatedRpcError);
+      expect(String(error)).not.toContain(data.credential);
+    }
+  });
+
+  it(`lets ${name} siblings share root grants and keeps other roots apart`, async () => {
+    const data = store();
+    data.conversations.set("conv-sibling", { orgId: ORG, accountId: OWNER, root: ROOT });
+    data.conversations.set("conv-root-2", { orgId: ORG, accountId: OWNER, root: "conv-root-2" });
+    data.roots.set("conv-root-2", { deviceId: DEVICE, unattended: false });
+    data.ports.set(`${ORG}/conv-root-2/${DEVICE}/${EXTENSION}:${SERVICE}`, [
+      { port: 9000, source: "human", expiresAt: START + 60_000 },
+    ]);
+    const first = await boundIn(name, data);
+    const sibling = await boundIn(name, data, {
+      conversationId: "conv-sibling",
+      rootConversationId: ROOT,
+    });
+    const other = await boundIn(name, data, {
+      conversationId: "conv-root-2",
+      rootConversationId: "conv-root-2",
+    });
+    expect(delivered(await attempt(first))?.map((v) => v.port)).toStrictEqual([3000]);
+    expect(delivered(await attempt(sibling))?.map((v) => v.port)).toStrictEqual([3000]);
+    expect(delivered(await attempt(other))?.map((v) => v.port)).toStrictEqual([9000]);
+    // swapped references fail before the lookup
+    const resolved = first.calls.resolve + sibling.calls.resolve;
+    expect((await attempt(first, sibling.reference)).error).toBeInstanceOf(IsolatedRpcError);
+    expect((await attempt(sibling, first.reference)).error).toBeInstanceOf(IsolatedRpcError);
+    expect(first.calls.resolve + sibling.calls.resolve).toBe(resolved);
   });
 }

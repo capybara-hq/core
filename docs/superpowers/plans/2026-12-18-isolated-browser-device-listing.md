@@ -97,6 +97,8 @@ checks. Leave `device-access.service.ts` unchanged.
   lookup and invalidated pending results increment discards with zero deliveries. Fresh
   reads return current ordered views, authorized errors preserve their semantics and only
   independent valid siblings share root data. Cross-root rows never appear.
+  An authorized failure published to the caller counts as `failures`, apart from `deliveries`;
+  a malformed view list is refused and publishes nothing.
 
 ## 5. Verify scope and record remaining gates
 
