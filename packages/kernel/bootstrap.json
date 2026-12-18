@@ -3,7 +3,7 @@
   "schemaVersion": 1,
   "marketplace": {
     "url": "https://github.com/capybara-hq/plugins.git",
-    "commit": "0b0eb7c94d73924f400e6e09df9131827b4c2e2f"
+    "commit": "3b7ba6c145c625ed198c3b369048bdd0a529372a"
   },
   "plugins": [
     {
@@ -18,8 +18,8 @@
       "name": "object-store-s3",
       "source": "npm",
       "npm": "@capybara-hq/plugin-object-store-s3",
-      "version": "0.1.0-rc.17",
-      "integrity": "sha512-UunnSL0QVRswO6LDPnYzUqWu8Sa2nYoFxz1C5T/9WiqTW5F9vlbnRAUtRP5ty6uZGjIhO+OySqy0tLI3MI5W5Q==",
+      "version": "0.1.0-rc.18",
+      "integrity": "sha512-V9n2/Ah8RwJj1mIP9zgafrKTS84KOGEmcZgCjdJSNzDeRM/gkCUeYwi8ecpe0XUx8NGKbNLffke0vbrmFfcOwA==",
       "required": true
     },
     {
