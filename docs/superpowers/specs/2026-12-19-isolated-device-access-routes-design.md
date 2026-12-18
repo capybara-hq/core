@@ -180,6 +180,10 @@ The host builds the scope when a route invocation starts. The child supplies not
     so no synthetic `ToolCallContext` reaches the daemon.
   - An `ifRunning` request (a panel's, a handler's, a watcher's) binds no device to a conversation
     without one: `not_running`.
+  - The request also follows the route's abort signal (the client left, the invocation ended):
+    the dispatcher's request signal in process, the brokered call's signal for a child, linked
+    with the cut timeout. A child passing a scope outside its route refuses `not_owner` with the
+    kernel's text, as in process.
 - **No loopback grant from a tool (finding g).** The broker refuses `grantLoopbackPort` in any
   invocation that carries a `toolCall` or `watchCall`. It does not rely on the backend's
   `currentExecutionClaim()` guard, whose AsyncLocalStorage is absent in broker dispatch.

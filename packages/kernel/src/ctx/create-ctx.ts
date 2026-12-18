@@ -160,7 +160,12 @@ import {
   type UiQueryHandler,
   type UiRender,
 } from "../ui/registry.js";
-import { currentRouteDeadline, currentViewer, type ViewerSnapshot } from "../ui/viewer-binding.js";
+import {
+  currentRouteDeadline,
+  currentRouteSignal,
+  currentViewer,
+  type ViewerSnapshot,
+} from "../ui/viewer-binding.js";
 import { type BusSubscriber, createBus } from "./bus.js";
 import { checkDeviceProvider, LEGACY_DEVICE_PROVIDER_ERROR } from "./device-provider-check.js";
 import {
@@ -309,6 +314,8 @@ export interface KernelDeps {
 export interface DeviceAccessRoute {
   readonly viewer: ViewerSnapshot | null;
   readonly deadline: number;
+  /** The brokered call's abort signal: the invocation ended or the client left (#2275 D1). */
+  readonly signal?: AbortSignal;
 }
 
 /**
@@ -1600,10 +1607,12 @@ export function createExtensionContext(
           return (route?: DeviceAccessRoute): DeviceAccessCtx => {
             const who = (): DeviceAccessCaller => {
               const routeDeadline = route ? route.deadline : currentRouteDeadline();
+              const routeSignal = route ? route.signal : currentRouteSignal();
               return {
                 ...caller,
                 viewer: route ? route.viewer : (currentViewer() ?? null),
                 ...(routeDeadline !== undefined && { routeDeadline }),
+                ...(routeSignal !== undefined && { routeSignal }),
               };
             };
             return {

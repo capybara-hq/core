@@ -641,10 +641,11 @@ function routeMethods(
   ctx: KernelExtensionContext,
   budget: CodecSinkBudget | undefined,
 ): Record<string, Dispatch> {
-  const apiFor = (use: RouteUse) => {
+  const apiFor = (use: RouteUse, signal?: AbortSignal) => {
     const access = routeDeviceAccessOf(ctx)?.({
       viewer: use.route.viewer,
       deadline: use.route.deadline,
+      ...(signal && { signal }),
     });
     if (!access) return refuse();
     return access;
@@ -808,7 +809,7 @@ function routeMethods(
           scope,
           signal,
           () =>
-            apiFor(use).request(at, {
+            apiFor(use, signal).request(at, {
               service: frame.service,
               body,
               timeoutMs: Math.min(frame.timeoutMs, remainingMs(scope)),

@@ -455,6 +455,30 @@ describe("device stream viewer", () => {
     v.ws.close();
   });
 
+  it("answers a viewer scope request in a unary embed route and refuses it in a stream route (#2275 D3)", async () => {
+    const r = await s.req({
+      method: "POST",
+      url: `/api/v1/orgs/${orgId}/ui/embeds/fake-device-access/viewer/token`,
+      payload: { conversationId: s.conversationId },
+    });
+    expect(r.statusCode, r.body).toBe(200);
+    const { token } = r.json() as { token: string };
+    const hit = (path: string) =>
+      k.http.inject({
+        method: "POST",
+        url: `/plugins/fake-device-access/ui/${path}`,
+        headers: { authorization: `Bearer ${token}` },
+        payload: {},
+      });
+    const unary = await hit("ping");
+    expect(unary.statusCode, unary.body).toBe(200);
+    expect(unary.body).toBe("ping");
+    // a stream route has no device access deadline: the scope form is not admitted there
+    const stream = await hit("ping-stream");
+    expect(stream.statusCode, stream.body).toBe(200);
+    expect(stream.body).toBe("not_owner");
+  });
+
   it("never echoes malformed viewer offers or spends the legitimate ticket", async () => {
     const id = await mint();
     const proof = pairFor(id).viewerProof;

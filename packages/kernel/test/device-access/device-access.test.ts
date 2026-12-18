@@ -51,7 +51,12 @@ import { SandboxProviderUnreachableError } from "../../src/sandbox/unreachable.j
 import type { SandboxUseContext } from "../../src/sandbox/use-context.js";
 import { SANDBOX_UNREACHABLE_TEXT } from "../../src/tools/builtins/sandbox/common.js";
 import { attachCallScope, callScopeOf } from "../../src/tools/call-scope.js";
-import { currentRouteDeadline, currentViewer, viewerBinding } from "../../src/ui/viewer-binding.js";
+import {
+  currentRouteDeadline,
+  currentRouteSignal,
+  currentViewer,
+  viewerBinding,
+} from "../../src/ui/viewer-binding.js";
 import {
   echoServiceSpec,
   fakeListingSupport,
@@ -1314,10 +1319,12 @@ describe("ctx.deviceAccess.request with a viewer scope in a route (5.1e PR 3b')"
   /** The caller the in-process ctx builds for a call made in the current request. */
   const inRoute = (): DeviceAccessCaller => {
     const routeDeadline = currentRouteDeadline();
+    const routeSignal = currentRouteSignal();
     return {
       ...CALLER,
       viewer: currentViewer() ?? null,
       ...(routeDeadline !== undefined && { routeDeadline }),
+      ...(routeSignal !== undefined && { routeSignal }),
     };
   };
   const ask = (caller: DeviceAccessCaller, at: DeviceAccessScope) =>
@@ -1435,6 +1442,116 @@ describe("ctx.deviceAccess.request with a viewer scope in a route (5.1e PR 3b')"
       (await refusal(pair.run(() => ask(inRoute(), scope), { deadline: performance.now() - 1 })))
         .code,
     ).toBe("not_running");
+  });
+
+  it("stops as soon as the route's client leaves (#2275 D1)", async () => {
+    await running();
+    const services = k.app.get(DeviceServices);
+    let seen: AbortSignal | undefined;
+    const held = vi.spyOn(services, "request").mockImplementation(
+      (_use, _name, _body, _ms, signal) =>
+        new Promise((_resolve, reject) => {
+          seen = signal;
+          signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+        }),
+    );
+    try {
+      const pair = await viewerSession(k.app, redis, scopeOf());
+      const client = new AbortController();
+      const asked = pair.run(() => ask(inRoute(), scopeOf()), {
+        ...unary(),
+        signal: client.signal,
+      });
+      await vi.waitFor(() => expect(seen).toBeDefined());
+      expect(seen?.aborted).toBe(false);
+      client.abort();
+      await expect(asked).rejects.toBeDefined();
+      // the request's own signal followed the route's, well before its 10 s timeout
+      expect(seen?.aborted).toBe(true);
+      expect((seen?.reason as Error | undefined)?.name).toBe("AbortError");
+    } finally {
+      held.mockRestore();
+    }
+  });
+
+  it("runs Browser's panel request ifRunning, attended by nobody, trusted only while the proof lives", async () => {
+    const BROWSER: DeviceAccessCaller = {
+      extension: "browser",
+      services: ["browser"],
+      loopbackPorts: true,
+    };
+    const services = k.app.get(DeviceServices);
+    const seen: { opts?: Parameters<DeviceServices["request"]>[5]; name?: string } = {};
+    const answered = vi
+      .spyOn(services, "request")
+      .mockImplementation(async (_use, name, _body, _ms, _signal, opts) => {
+        seen.opts = opts;
+        seen.name = name;
+        return new TextEncoder().encode("ok");
+      });
+    try {
+      const exp = Math.floor(Date.now() / 1000) + 300;
+      const pair = await viewerSession(k.app, redis, scopeOf(), exp, "browser");
+      const answer = await pair.run(
+        () =>
+          withOrgScope(orgId, () =>
+            access.request(
+              {
+                ...BROWSER,
+                viewer: currentViewer() ?? null,
+                routeDeadline: performance.now() + 30_000,
+              },
+              scopeOf(),
+              { service: "browser", body: new TextEncoder().encode("{}"), timeoutMs: 5_000 },
+            ),
+          ),
+        unary(),
+      );
+      expect(new TextDecoder().decode(answer)).toBe("ok");
+      expect(seen.name).toBe("browser.browser");
+      const browser = seen.opts?.browser;
+      expect(seen.opts?.ifRunning).toBe(true);
+      expect(browser).toMatchObject({
+        orgId,
+        accountId: s.accountId,
+        conversationId: s.conversationId,
+        attended: false,
+        activity: false,
+      });
+      expect(browser?.trusted()).toBe(true);
+      // past the viewer proof's expiry the daemon no longer trusts the request
+      vi.useFakeTimers({ now: (exp + 1) * 1000, toFake: ["Date"] });
+      try {
+        expect(browser?.trusted()).toBe(false);
+      } finally {
+        vi.useRealTimers();
+      }
+      // another extension's viewer cannot make a Browser request
+      const elsewhere = await viewerSession(k.app, redis, scopeOf());
+      expect(
+        (
+          await refusal(
+            elsewhere.run(
+              () =>
+                withOrgScope(orgId, () =>
+                  access.request(
+                    {
+                      ...BROWSER,
+                      viewer: currentViewer() ?? null,
+                      routeDeadline: performance.now() + 30_000,
+                    },
+                    scopeOf(),
+                    { service: "browser", body: new Uint8Array(0), timeoutMs: 5_000 },
+                  ),
+                ),
+              unary(),
+            ),
+          )
+        ).code,
+      ).toBe("not_owner");
+    } finally {
+      answered.mockRestore();
+    }
   });
 
   it("binds no device to an unbound conversation (#2275 F2)", async () => {

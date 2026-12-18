@@ -17,7 +17,8 @@ type Invocation = ViewerScope & { binding: string };
  * its expiry and its session.
  */
 export type ViewerSnapshot = Readonly<Invocation>;
-const invocation = new AsyncLocalStorage<{ value?: Invocation; deadline?: number }>();
+type Slot = { value?: Invocation; deadline?: number; signal?: AbortSignal };
+const invocation = new AsyncLocalStorage<Slot>();
 const verified = new WeakMap<object, Invocation>();
 
 /** Only the route authenticator associates a verified caller with an invocation. */
@@ -26,25 +27,33 @@ export function bindViewerCaller(caller: object, value: Invocation): void {
 }
 
 /**
- * Runs a route handler with its verified viewer, if any, and a unary route's device access
- * `deadline` ({@link currentRouteDeadline}; a stream or socket route has none).
+ * Runs a route handler with its verified viewer, if any, a unary route's device access
+ * `deadline` ({@link currentRouteDeadline}; a stream or socket route has none) and the request's
+ * abort `signal` ({@link currentRouteSignal}).
  */
 export async function withViewerCaller<T>(
   caller: object,
   run: () => Promise<T>,
-  opts: { deadline?: number } = {},
+  opts: { deadline?: number; signal?: AbortSignal } = {},
 ): Promise<T> {
   const value = verified.get(caller);
   verified.delete(caller);
-  const slot: { value?: Invocation; deadline?: number } = value ? { value } : {};
+  const slot: Slot = value ? { value } : {};
   if (opts.deadline !== undefined) slot.deadline = opts.deadline;
+  if (opts.signal !== undefined) slot.signal = opts.signal;
   try {
     return await invocation.run(slot, run);
   } finally {
     // Detached callbacks must not retain the authority of a completed request.
     delete slot.value;
     delete slot.deadline;
+    delete slot.signal;
   }
+}
+
+/** The abort signal of the route request running now (the client went away). */
+export function currentRouteSignal(): AbortSignal | undefined {
+  return invocation.getStore()?.signal;
 }
 
 /** The device access deadline (`performance.now()` clock) of the unary route running now. */

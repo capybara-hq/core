@@ -9,6 +9,7 @@ import {
   type ExtensionContext,
   type InputRequired,
   isLoopbackGrantHost,
+  type RouteCaller,
   type ServiceBlockedHost,
   type ToolCallContext,
 } from "@capybara-hq/plugin-sdk";
@@ -188,6 +189,14 @@ export default defineExtension(
           covers: [
             { method: "GET", path: "/ui/viewer", access: "public" },
             { method: "POST", path: "/ui/ticket", access: "embed", surfaces: ["viewer"] },
+            { method: "POST", path: "/ui/ping", access: "embed", surfaces: ["viewer"] },
+            {
+              method: "POST",
+              path: "/ui/ping-stream",
+              access: "embed",
+              surfaces: ["viewer"],
+              response: "stream",
+            },
           ],
           purpose: { en: "Serve the test viewer and issue a ticket.", zh: "测试查看器和票据。" },
         },
@@ -239,6 +248,30 @@ export default defineExtension(
             throw e;
           }
         },
+      });
+      // a panel request with the viewer's scope (5.1e PR 3b'): answers in a unary route of the
+      // verified viewer; anywhere else (this stream route) the kernel refuses not_owner
+      const ping = async (caller: RouteCaller): Promise<string> => {
+        if (caller.access !== "embed" || caller.scope !== "org" || !caller.conversationId)
+          return "no-scope";
+        try {
+          const answer = await ctx.deviceAccess.request(
+            {
+              orgId: caller.orgId,
+              accountId: caller.accountId,
+              conversationId: caller.conversationId,
+            },
+            { service: "echo", body: new TextEncoder().encode("ping"), timeoutMs: 10_000 },
+          );
+          return new TextDecoder().decode(answer);
+        } catch (e) {
+          if (e instanceof DeviceAccessError) return e.code;
+          throw e;
+        }
+      };
+      ctx.http.registerRouter({
+        "POST /ui/ping": async (_req, caller) => new Response(await ping(caller)),
+        "POST /ui/ping-stream": async (_req, caller) => new Response(await ping(caller)),
       });
       // records each delivered event; a test may make some of them fail
       ctx.deviceAccess.onServiceEvent("echo-host", async (e) => {
