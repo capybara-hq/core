@@ -6,17 +6,31 @@ import * as orphans from "../../src/exec/mac-orphans.js";
 // Keep the runner, real launch leader, group and known children visible. Include any
 // session-changing helper explicitly. Unrelated PIDs exiting between ps and getsid
 // must not decide a journal or filesystem assertion. A missing fixture SID still fails.
+// Only fixture rows get a getsid lookup. One that vanished after ps may have
+// forked since, so the whole snapshot is retaken, as the product snapshot does.
 export const fixtureSnapshot = `
 import os, subprocess, sys
 runner = int(sys.argv[1])
 visible = set(map(int, sys.argv[2:]))
-table = subprocess.check_output(['/bin/ps','-axo','pid=,ppid=,pgid=,stat=,lstart='], text=True)
-for line in table.splitlines():
-    pid, parent, group, state = line.split()[:4]
-    if state.startswith('Z') or 'E' in state:
-        continue
-    if int(pid) == runner or int(pid) in visible or int(parent) in visible or int(group) in visible:
-        print(os.getsid(int(pid)), line)
+for attempt in range(32):
+    table = subprocess.check_output(['/bin/ps','-axo','pid=,ppid=,pgid=,stat=,lstart='], text=True)
+    rows = []
+    complete = True
+    for line in table.splitlines():
+        pid, parent, group, state = line.split()[:4]
+        if state.startswith('Z') or 'E' in state:
+            continue
+        if int(pid) == runner or int(pid) in visible or int(parent) in visible or int(group) in visible:
+            try:
+                rows.append(str(os.getsid(int(pid))) + ' ' + line)
+            except ProcessLookupError:
+                complete = False
+                break
+    if complete:
+        print(*rows, sep='\\n')
+        break
+else:
+    raise RuntimeError('Unstable fixture process table')
 `;
 
 const snapshotArgs = (pids: number[]) => [

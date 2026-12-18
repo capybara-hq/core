@@ -988,7 +988,13 @@ export function hostServiceLauncher(o: HostServiceLauncherOptions): ServiceLaunc
                 throw Error("Host stop deadline elapsed");
               (o.saveObservation ?? recordHostProcess)(o.recordDir, req.name, observed);
               registered = observed;
-              if (!registered.tracked?.length && stoppedLeader(registered, deadline, starts))
+              // A Z/E row the retries could not clear may hide a member: never treat the
+              // leader as alone; the group gets the normal SIGTERM and then SIGKILL.
+              if (
+                !registered.tracked?.length &&
+                !exitHidden(registered, listing) &&
+                stoppedLeader(registered, deadline, starts)
+              )
                 quiesced = child.kill("SIGKILL");
             } catch {
               // Dispatch cleanup even on a failed observation or durable write.

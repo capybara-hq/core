@@ -427,7 +427,10 @@ it.runIf(process.platform === "linux")(
         expect(() => readSweepProcesses()).toThrow();
         // An unrelated process may vanish during the session scan. Only a
         // complete scan can confirm that the protected process is unrelated.
-        await vi.waitFor(async () => expect(await sweep()).toEqual([]));
+        await vi.waitFor(async () => expect(await sweep()).toEqual([]), {
+          timeout: 20_000,
+          interval: 100,
+        });
         expect(confirmExit).toHaveBeenCalledWith(KEY, rec.token);
         confirmExit.mockClear();
 

@@ -1317,14 +1317,20 @@ export class ServiceSupervisor {
       if (results.some((r) => r.status === "rejected")) throw Error("Host cleanup pending");
       return;
     }
-    const busy = () => new Set([...this.running.keys(), ...this.starting.keys()]);
-    const before = busy();
+    const names = this.placements.names();
+    const occupants = () =>
+      names.map((name) => [this.running.get(name), this.starting.get(name)] as const);
+    const before = occupants();
     if (this.o.verifyHostExit && !(await this.o.verifyHostExit()))
       throw Error("Host sweep pending");
-    // The scan yielded. A placement whose service started meanwhile is not covered by it.
+    // The scan yielded. A placement whose instance or queue changed meanwhile, or one
+    // added meanwhile, is not covered by it.
     signal.throwIfAborted();
-    const names = this.placements.names();
-    if ([...busy()].some((name) => !before.has(name) && names.includes(name)))
+    const after = occupants();
+    if (
+      this.placements.names().some((name) => !names.includes(name)) ||
+      after.some(([r, s], i) => r !== before[i]?.[0] || s !== before[i]?.[1])
+    )
       throw Error("Host sweep pending");
     for (const name of names) this.recoverStops(name);
     if (results.some((r) => r.status === "rejected")) throw Error("Host cleanup pending");
