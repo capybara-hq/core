@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { relative, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { SANDBOX_TAG_RE, SandboxScopeDeniedError } from "@capybara-hq/plugin-sdk";
+import { currentBootId } from "../boot-id.js";
 import type { HelperLauncher } from "./helper-launcher.js";
 import { OUTPUT_SPOOL_HELPER } from "./output-spool-helper.js";
 
@@ -12,6 +13,17 @@ export interface OutputLocator {
   identity: { dev: number; ino: number; uid: number };
   directory: { dev: number; ino: number; uid: number };
   committed: number;
+  /**
+   * The host boot the spool was created in (lowercase). macOS numbers its volumes anew at each
+   * boot, so `dev` is compared only within that boot; a locator without one counts as from an
+   * earlier boot (inode and owner only).
+   */
+  bootId?: string;
+}
+/** Whether `locator` was created in the current boot: only then does its `dev` still hold. */
+function sameBoot(locator: OutputLocator): boolean {
+  const boot = currentBootId()?.toLowerCase();
+  return boot !== undefined && boot !== "" && locator.bootId === boot;
 }
 export interface OutputSpoolOptions {
   privateRoot: string;
@@ -85,6 +97,7 @@ export function finalizeRecoveredOutput(
       directory: locator.directory,
       committed: locator.committed,
       existing: true,
+      sameBoot: sameBoot(locator),
     },
     { op: "sync", file: "spool" },
     { op: "syncParent" },
@@ -221,6 +234,8 @@ export class ManagedOutputSpool {
         directory: info.directory,
         committed: 0,
       };
+      const boot = currentBootId()?.toLowerCase();
+      if (boot) spool.record.bootId = boot;
       for (const file of ["spool", "artifact"]) {
         await spool.barrier(`${file}-file-sync`);
         await spool.rpc({ op: "sync", file });
@@ -266,7 +281,9 @@ export class ManagedOutputSpool {
         io: options.io,
         committed: record.committed,
         existing: true,
+        sameBoot: sameBoot(record),
       });
+      // a pre-reboot locator keeps its old bootId for life on purpose: its recorded dev is stale
       spool.record = structuredClone(record);
       return spool;
     } catch (error) {

@@ -283,7 +283,6 @@ describe("checked durable writes", () => {
       deviceId: "d1",
       deployment: "https://x.test",
       orgId: "o",
-      dev: 1,
       ino: 2,
       sha256: "0".repeat(64),
     };

@@ -308,7 +308,6 @@ describe("re-login replaces a device only through a finished decision", () => {
                 deviceId: "dev-a",
                 deployment: base,
                 orgId: "org-1",
-                dev: 0,
                 ino: 0,
                 sha256: "",
               },

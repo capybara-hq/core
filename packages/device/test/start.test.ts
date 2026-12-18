@@ -758,7 +758,7 @@ describe("runs: reconciliation before dispatch", () => {
 
   it("start settles only while logout or re-login is open", async () => {
     writeCredential(dir, cred);
-    const pin = { deviceId: "e1", deployment: cred.url, orgId: "o", dev: 1, ino: 1, sha256: "x" };
+    const pin = { deviceId: "e1", deployment: cred.url, orgId: "o", ino: 1, sha256: "x" };
     for (const open of [
       { logout: { id: "l", pin, phase: "pending" as const } },
       { relogin: reloginRecord("r", pin) },
@@ -878,7 +878,6 @@ describe("runs: reconciliation before dispatch", () => {
               deviceId: "e1",
               deployment: cred.url,
               orgId: "o",
-              dev: 1,
               ino: 1,
               sha256: "x",
             }),

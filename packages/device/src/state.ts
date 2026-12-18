@@ -416,12 +416,15 @@ export function selectCredential(
     : { cred: loaded.cred, file: loaded.file };
 }
 
-/** The selected credential's identity: which file, which bytes, which deployment. No secret. */
+/**
+ * The selected credential's identity: which file, which bytes, which deployment. No secret. The
+ * file is its inode in the connection's directory, without the volume's `st_dev`: macOS numbers
+ * its volumes anew at each boot, so a pin taken before a reboot would never match again.
+ */
 export interface CredentialPin {
   deviceId: string;
   deployment: string;
   orgId: string;
-  dev: number;
   ino: number;
   sha256: string;
 }
@@ -447,14 +450,13 @@ function pinOf(loaded: { cred: Credential; read: NoFollowRead }): CredentialPin 
     deviceId: loaded.cred.deviceId,
     deployment: loaded.cred.url,
     orgId: loaded.cred.orgId,
-    dev: loaded.read.dev,
     ino: loaded.read.ino,
     sha256: createHash("sha256").update(loaded.read.bytes).digest("hex"),
   };
 }
 
 /**
- * Removes the credential file only while it is still the pinned one (same `dev`/`ino`, same
+ * Removes the credential file only while it is still the pinned one (same `ino`, same
  * bytes), then syncs its directory: `changed` when another file took its place, `absent` when gone.
  */
 export function unlinkPinned(dir: string, pin: CredentialPin): "removed" | "changed" | "absent" {
@@ -471,7 +473,7 @@ export function unlinkPinned(dir: string, pin: CredentialPin): "removed" | "chan
     return "changed";
   }
   const sha256 = createHash("sha256").update(read.bytes).digest("hex");
-  if (read.dev !== pin.dev || read.ino !== pin.ino || sha256 !== pin.sha256) return "changed";
+  if (read.ino !== pin.ino || sha256 !== pin.sha256) return "changed";
   rmSync(file);
   syncDir(dirname(file));
   return "removed";
@@ -483,7 +485,6 @@ export function samePin(a: CredentialPin, b: CredentialPin): boolean {
     a.deviceId === b.deviceId &&
     a.deployment === b.deployment &&
     a.orgId === b.orgId &&
-    a.dev === b.dev &&
     a.ino === b.ino &&
     a.sha256 === b.sha256
   );

@@ -982,7 +982,7 @@ describe("status and logout", () => {
 });
 
 describe("logout and re-login refuse each other", () => {
-  const pin = { deviceId: "env-1", deployment: base, orgId: "o", dev: 1, ino: 1, sha256: "x" };
+  const pin = { deviceId: "env-1", deployment: base, orgId: "o", ino: 1, sha256: "x" };
   it("login refuses while logout is open", async () => {
     updateOperations(machineDir(), "env-1", () => ({
       revision: 0,
