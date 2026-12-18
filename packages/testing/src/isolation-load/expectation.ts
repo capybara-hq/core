@@ -48,17 +48,14 @@ export interface InventoryRow {
   ipc: number;
   /** Round trips between two processes on the kernel host. */
   unix: number;
-  /** PostgreSQL round trips of the `SELECT 1` shape. */
+  /**
+   * PostgreSQL round trips of the `SELECT 1` shape: round trips, not statements (pipelined
+   * statements answered together count once; coordinator ruling 2026-12-19).
+   */
   pgSelect: number;
   /** PostgreSQL indexed row reads (a primary-key read of the calibration table). */
   pgIndexedRow: number;
   path: Partial<Record<PathComponent, number>>;
-  /**
-   * Set while a count of the row awaits a Linux trace and a ruling. A provisional row's E is no
-   * data, so its rows are judged a miss: the spec computes E only from ruled constants and makes
-   * a missing input no data, and it defines no partial E (coordinator ruling, #2245).
-   */
-  provisional?: string;
 }
 
 const WARM: InventoryRow = {
@@ -67,7 +64,10 @@ const WARM: InventoryRow = {
   // lane's PostgreSQL socket: connect 2, one leg per query 2
   ipc: 10,
   unix: 0,
-  // the scope prelude of each borrow
+  // kernel-side: the scope prelude 1 and the capacity policy read 1
+  // (extension_capacity_overrides); the extension's borrows make as many round trips as the
+  // control's statements, so they add none (PostgreSQL statement log, log_statement=all with
+  // marker statements, 10 samples, load2 2026-12-19; coordinator ruling)
   pgSelect: 2,
   pgIndexedRow: 0,
   path: {
@@ -95,25 +95,26 @@ const WARM: InventoryRow = {
  */
 export const INVENTORY: Readonly<Record<ExpectationKind, InventoryRow>> = {
   warm: WARM,
-  // the cold call's frames are the warm call's (its preflight differs, not its callbacks), so it
-  // inherits frame coding ×12; not recorded separately (listed for a ruling, #2245)
+  // the cold call's frames are the warm call's: 12, the same types in the same order, sizes
+  // within ±1 B; only the invoke starts later (the grant wait), so it inherits frame coding ×12
+  // (load2 2026-12-19; coordinator ruling)
   cold: {
     ...WARM,
-    // the cold preflight's reads, each an indexed row read: 2, provisional (by code reading the
-    // grant check makes 1); config resolution ×1 removed, both arms resolve the config
-    // (coordinator ruling, load2 2026-12-19)
-    pgIndexedRow: 2,
+    // the grant read 1 (extension_revision_grants), the scope prelude 2 (in 9 of 10 samples) and
+    // the capacity policy read 1; no indexed row reads and no config resolution (PostgreSQL
+    // statement log, 10 samples, load2 2026-12-19; coordinator ruling)
+    pgSelect: 4,
     path: { ...WARM.path, "grant-check": 1 },
-    provisional:
-      "the cold preflight's 2 indexed reads await a Linux trace and a ruling (coordinator ruling, 2026-12-19)",
   },
   "first-delta": {
-    // request frame 1, first delta frame 1
-    ipc: 2,
+    // 4 model-stream recordings: 6 frames up to the first delta (invoke, net.fetch request and
+    // reply, net.read request and reply, text_delta), no credit frames, so 3 round trips
+    // (load2 2026-12-19; coordinator ruling)
+    ipc: 3,
     unix: 0,
     pgSelect: 0,
     pgIndexedRow: 0,
-    path: { preflight: 1, admission: 1, "frame-coding": 2 },
+    path: { preflight: 1, admission: 1, "frame-coding": 6, "net-handler": 2 },
   },
   "lane-start": {
     // the start protocol to `initialize` returning: the RPC socket's credential handshake 1 and
@@ -137,17 +138,20 @@ export interface Pin {
 
 /**
  * Each pin is the ratio measured on the reference host × {@link PIN_FACTOR}, set by the code PR's
- * coordinator ruling. Frame coding is pinned from the load2 calibration of 2026-12-19 (measured
- * ratio × 1.2; coordinator ruling); every other pin stays unset until a recalibration on the new
- * head, so a formal run is no data until a ruling fills them.
+ * coordinator ruling: the load2 calibration of 2026-12-19 (2,000 samples per component, CPU probe
+ * p50 37.61 ms; measured ratio × 1.2; coordinator ruling). Every pin is set, so a formal run
+ * passes the pin gate only within them.
  */
-const UNSET: Pin = { p50: null, p99: null };
 export const PINS: Readonly<Record<PathComponent, Pin>> = {
-  ...(Object.fromEntries(PATH_COMPONENTS.map((component) => [component, UNSET])) as Record<
-    PathComponent,
-    Pin
-  >),
+  preflight: { p50: 5.1466e-4, p99: 1.7033e-3 },
+  admission: { p50: 5.297e-4, p99: 2.0748e-3 },
   "frame-coding": { p50: 1.7552e-4, p99: 5.5854e-4 },
+  "kv-handler": { p50: 6.5218e-5, p99: 3.1345e-4 },
+  "net-handler": { p50: 1.3002e-4, p99: 1.2731e-3 },
+  "multiplexer-borrow": { p50: 1.7447e-4, p99: 8.2867e-4 },
+  "grant-check": { p50: 3.1875e-4, p99: 6.7244e-4 },
+  "config-fingerprint": { p50: 8.6946e-5, p99: 1.4407e-4 },
+  "supervisor-lane-start": { p50: 1.5358e-3, p99: 4.6832e-3 },
 };
 
 /** A pin is the reference-measured ratio times this. */
@@ -301,8 +305,9 @@ const p50Of = (samples: readonly number[] | undefined) =>
 export function checkCalibration(
   calibration: Calibration,
   mode: CalibrationMode,
-  options: { laneStart?: boolean } = {},
+  options: { laneStart?: boolean; pins?: Readonly<Record<PathComponent, Pin>> } = {},
 ): CalibrationCheck {
+  const pins = options.pins ?? PINS;
   const reasons: string[] = [];
   const cpu = summarize(calibration.cpu);
   if (cpu.count < RULES.cpuSamples)
@@ -324,10 +329,10 @@ export function checkCalibration(
         `lane start probe: ${laneStart.count} samples, fewer than ${RULES.laneStartSamples}`,
       );
   }
-  const pinsSet = inventoryComponents().every((c) => PINS[c].p50 !== null && PINS[c].p99 !== null);
+  const pinsSet = inventoryComponents().every((c) => pins[c].p50 !== null && pins[c].p99 !== null);
   const gate = mode === "formal" || pinsSet;
   const components = inventoryComponents().map((component): ComponentCalibration => {
-    const pin = PINS[component];
+    const pin = pins[component];
     const samples = calibration.path[component];
     if (!samples) {
       const note = calibration.missing?.[component] ?? "no benchmark";
@@ -466,10 +471,8 @@ export function computeExpectation(
   const total = missing.length > 0 ? null : terms.reduce((sum, t) => sum + (t.product ?? 0), 0);
   const q95 = percentile(sorted, 95);
   const q99 = percentile(sorted, 99);
-  const provisional = INVENTORY[kind].provisional;
-  const noData = provisional
-    ? `provisional inventory: ${provisional}`
-    : sorted.length < floor
+  const noData =
+    sorted.length < floor
       ? `${sorted.length} ${kind === "lane-start" ? "lane start probe" : "loaded chain"} samples, fewer than ${floor}`
       : missing.length > 0
         ? `no path p50 for ${missing.join(", ")}`

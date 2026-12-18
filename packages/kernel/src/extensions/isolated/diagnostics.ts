@@ -283,7 +283,9 @@ export const ISOLATED_PG_BORROW_DIAGNOSTICS = "capybara.isolation.pgBorrow";
  * the connection asked for a backend, when the pool handed one over (the backend wait), when the
  * prelude (`DISCARD ALL` and the org scope, one round trip) finished, and when the borrow ended
  * (`released` back to the pool, the backend `lost`, the client `closed`, or the borrow `refused`).
- * Execution is `endedAt - preparedAt`.
+ * Execution is `endedAt - preparedAt`. `roundTrips` counts the borrow's round trips with
+ * PostgreSQL: each prelude 1 (its two pipelined simple queries answer together) and each
+ * ReadyForQuery the borrower's own messages drew 1.
  */
 export interface IsolatedPgBorrowDiagnostic {
   lane: string;
@@ -291,6 +293,7 @@ export interface IsolatedPgBorrowDiagnostic {
   queuedAt: number;
   assignedAt: number | null;
   preparedAt: number | null;
+  roundTrips: number;
   endedAt: number;
   outcome: "released" | "lost" | "closed" | "refused";
 }

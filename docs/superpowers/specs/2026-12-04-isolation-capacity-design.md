@@ -208,13 +208,16 @@ harness never reads a count from a judged run's trace. A second test runs one tr
 kind on the fixtures and fails if its crossings or components differ from the inventory. For the
 `isolation-load` connector fixture after #2234 (pre-issued lease), from the warm-tail trace of
 2026-12-19 and the warm frames recorded on load2 that day (coordinator rulings on #2245; config
-resolution runs in both arms, so it left the inventory; confirmed by that test when it lands):
+resolution runs in both arms, so it left the inventory). The PostgreSQL counts and the first
+delta's frames are from the container-test-2 diagnostic on load2 the same day (PostgreSQL
+statement log with marker statements, 10 samples per variant; 4 model-stream recordings;
+coordinator rulings on #2245):
 
 | Kind | `ipc` round trips (host to lane container) | `unix` round trips | `pg` round trips | `path` components `c` × `m_c` |
 | --- | --- | --- | --- | --- |
-| Warm call | invoke frame and answer 1; callbacks 5 as recorded on load2 2026-12-19 (`kv.get`, `net.fetch`, `net.read` ×2, `kv.set`); lane PG socket: connect 2, one leg per query 2 = **10** | 0 | scope prelude per borrow, `SELECT 1` shape: **2** | preflight ×1, admission ×1, frame coding ×12 (6 each way: invocation, 5 callback requests, 5 callback replies, answer), `kv` handler ×2, `net` handler ×3, multiplexer borrow ×2, config fingerprint ×1 |
-| Cold-grant call | warm | warm | warm + the cold preflight's reads counted by the kernel I/O trace, each an **indexed row read** (2, provisional: no E until a Linux trace confirms it and a ruling) | warm + grant check ×1 |
-| Model stream, first delta | request frame 1, first delta frame 1 = **2** | 0 | 0 | preflight ×1, admission ×1, frame coding ×2 |
+| Warm call | invoke frame and answer 1; callbacks 5 as recorded on load2 2026-12-19 (`kv.get`, `net.fetch`, `net.read` ×2, `kv.set`); lane PG socket: connect 2, one leg per query 2 = **10** | 0 | `SELECT 1` shape, counted in round trips (pipelined statements once): the kernel's scope prelude 1 and capacity policy read 1; the extension's borrows make as many as the control's statements, so they add none = **2** | preflight ×1, admission ×1, frame coding ×12 (6 each way: invocation, 5 callback requests, 5 callback replies, answer), `kv` handler ×2, `net` handler ×3, multiplexer borrow ×2, config fingerprint ×1 |
+| Cold-grant call | warm (its 12 frames are the warm call's types in the same order; only the invoke starts later) | warm | the grant read 1, the scope prelude 2 (9 of 10 samples) and the capacity policy read 1 = **4**; no indexed row reads | warm + grant check ×1 |
+| Model stream, first delta | 6 frames to the first delta (invoke, `net.fetch` and `net.read` with their replies, the text delta; no credit frames) = **3** | 0 | 0 | preflight ×1, admission ×1, frame coding ×6, `net` handler ×2 |
 | Lane start | the start protocol's frames to `initialize` returning | supervisor and guard round trips | 0 | supervisor lane start ×1 |
 
 **2. Calibration.** On each kernel host, before the first step of every `ci`, `capacity` and

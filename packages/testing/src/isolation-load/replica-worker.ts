@@ -45,6 +45,7 @@ import {
   type LaneStartSample,
   ProviderRegistry,
   startKernelApp,
+  traceKernelQueries,
   withOrgScope,
 } from "@capybara-hq/kernel";
 import type { Channel, ToolCallContext, ToolResult } from "@capybara-hq/plugin-sdk";
@@ -177,6 +178,18 @@ export async function startReplica(config: Extract<WorkerStart, { role: "replica
         at: throttle.read(sample.laneId, true),
       });
   };
+  /**
+   * Adds what is read after a traced call ended, success or failure alike: the replica's pauses
+   * over the call and its lane's throttled time (#2245: once set on failures only).
+   */
+  const finishTrace = async (
+    trace: KernelTrace,
+    callId: string,
+    measured: { acceptedAt: number; completedAt: number },
+  ) => {
+    if (pauses) trace.kernelPauses = pauses.between(measured.acceptedAt, measured.completedAt);
+    if (throttle) trace.laneThrottledMs = await laneThrottledMs(callId);
+  };
   /** The call's lane's throttled time over the call: null when either read is missing. */
   const laneThrottledMs = async (callId: string): Promise<number | null> => {
     const sent = throttleAtSend.get(callId);
@@ -208,6 +221,14 @@ export async function startReplica(config: Extract<WorkerStart, { role: "replica
     }
   };
   const tracing = config.kind === "isolated" && config.diagnostics === true;
+  // #1519: the control arm counts only its connector calls' PostgreSQL round trips (the
+  // in-process extension's, on the replica's pools), so the traced-call test can compare the
+  // arms' borrows; the count is no sample input
+  const controlTracing = config.kind === "control" && config.diagnostics === true;
+  const controlRoundTrips = new Map<string, number>();
+  // #1519: a traced fence's grant refresh, whose round trips the next traced connector call takes:
+  // the cold call joins the grant read the fence started (the cold preflight's reads)
+  let fenceTrace: { id: string; queries: NonNullable<KernelTrace["kernelQueries"]> } | undefined;
   // #1519: each traced call's PostgreSQL borrows and Redis commands, and every lane's RPC frame
   // stages by phase (borrows and frames carry what lanes.ts hands the multiplexer and the pipe).
   const borrowChannel = channel(ISOLATED_PG_BORROW_DIAGNOSTICS);
@@ -267,8 +288,13 @@ export async function startReplica(config: Extract<WorkerStart, { role: "replica
   };
   const observeQuery = (event: unknown) => {
     const { callId, ...query } = event as KernelQueryDiagnostic;
+    const counted = controlRoundTrips.get(callId);
+    if (counted !== undefined) controlRoundTrips.set(callId, counted + 1);
     const trace = traces.get(callId);
-    if (!trace) return;
+    if (!trace) {
+      if (fenceTrace?.id === callId) fenceTrace.queries.push(query);
+      return;
+    }
     trace.kernelQueries ??= [];
     trace.kernelQueries.push(query);
   };
@@ -326,6 +352,7 @@ export async function startReplica(config: Extract<WorkerStart, { role: "replica
     queryChannel.subscribe(observeQuery);
     startChannel.subscribe(observeStart);
   }
+  if (controlTracing) queryChannel.subscribe(observeQuery);
   // #1519: the replica's own GC pauses and event-loop stalls, read per traced call. The 10 ms
   // timer runs whenever calls are traced, in both arms, so both bear its cost (formal runs too).
   const pauses = config.diagnostics === true ? recordKernelPauses() : undefined;
@@ -354,6 +381,7 @@ export async function startReplica(config: Extract<WorkerStart, { role: "replica
         queryChannel.unsubscribe(observeQuery);
         startChannel.unsubscribe(observeStart);
       }
+      if (controlTracing) queryChannel.unsubscribe(observeQuery);
       pauses?.stop();
       await closeKernelApp(app);
     },
@@ -465,7 +493,20 @@ export async function startReplica(config: Extract<WorkerStart, { role: "replica
         role: "member",
       };
       if (config.kind === "isolated" && workload === "connector") serving.set(callId, undefined);
-      if (tracing && workload === "connector") traces.set(callId, { callbacks: [] });
+      let adoptedFence: string | undefined;
+      if (controlTracing && workload === "connector") controlRoundTrips.set(callId, 0);
+      if (tracing && workload === "connector") {
+        const trace: KernelTrace = { callbacks: [] };
+        traces.set(callId, trace);
+        if (fenceTrace) {
+          // the fence's refresh read is this call's cold grant read: its round trips so far, and
+          // the ones it makes from now on, are the call's
+          trace.kernelQueries = fenceTrace.queries;
+          adoptedFence = fenceTrace.id;
+          traces.set(adoptedFence, trace);
+          fenceTrace = undefined;
+        }
+      }
       try {
         // #1519 ruling: the production path. The tool pipeline resolves the extension's effective
         // config for the org before every plugin tool call and passes it in; both arms run it
@@ -475,7 +516,11 @@ export async function startReplica(config: Extract<WorkerStart, { role: "replica
         );
         if (!effective.ok) throw new Error("The fixture's effective config is not valid");
         meta.config = effective.config;
-        const result = await withOrgScope(orgId, () => run(input, meta));
+        // the control arm's counted round trips are the in-process extension's (query-trace.ts:
+        // attributed when issued); the isolated arm's kernel traces its own preflight
+        const result = await (controlRoundTrips.has(callId)
+          ? traceKernelQueries(callId, () => withOrgScope(orgId, () => run(input, meta)))
+          : withOrgScope(orgId, () => run(input, meta)));
         const measured = timing();
         const content = (result as ToolResult | undefined)?.content?.[0];
         if (content?.type !== "text") throw new Error("The fixture returned no text content");
@@ -487,17 +532,16 @@ export async function startReplica(config: Extract<WorkerStart, { role: "replica
         }
         const trace = traces.get(callId);
         if (trace) {
-          if (pauses)
-            trace.kernelPauses = pauses.between(measured.acceptedAt, measured.completedAt);
+          await finishTrace(trace, callId, measured);
           answer.kernelTrace = trace;
         }
+        const roundTrips = controlRoundTrips.get(callId);
+        if (roundTrips !== undefined) answer.pgRoundTrips = roundTrips;
         return { ok: true, answer, ...measured };
       } catch (error) {
         const trace = traces.get(callId);
         const measured = timing();
-        if (trace && pauses)
-          trace.kernelPauses = pauses.between(measured.acceptedAt, measured.completedAt);
-        if (trace && throttle) trace.laneThrottledMs = await laneThrottledMs(callId);
+        if (trace) await finishTrace(trace, callId, measured);
         return {
           ok: false,
           error: remoteError(error),
@@ -507,11 +551,20 @@ export async function startReplica(config: Extract<WorkerStart, { role: "replica
       } finally {
         serving.delete(callId);
         traces.delete(callId);
+        controlRoundTrips.delete(callId);
+        if (adoptedFence) traces.delete(adoptedFence);
         throttleAtSend.delete(callId);
       }
     },
     fence({ orgId }: Argument<"fence">) {
-      void host.refreshIsolatedOrgIntent(orgId).catch(() => {});
+      if (!tracing) {
+        void host.refreshIsolatedOrgIntent(orgId).catch(() => {});
+        return null;
+      }
+      // traced: the refresh's round trips wait for the next traced connector call to take them
+      const id = `fence-${randomUUID()}`;
+      fenceTrace = { id, queries: [] };
+      void traceKernelQueries(id, () => host.refreshIsolatedOrgIntent(orgId)).catch(() => {});
       return null;
     },
     dropHints() {

@@ -721,7 +721,10 @@ class BackendPool {
   ): Promise<Backend> {
     for (let attempt = 0; ; attempt++) {
       const backend = await this.borrowRaw(orgId, principal, signal);
-      if (trace) trace.assignedAt = diagnosticClock();
+      if (trace) {
+        trace.assignedAt = diagnosticClock();
+        trace.roundTrips += 1;
+      }
       try {
         await this.prelude(backend, orgId, signal);
         if (trace) trace.preparedAt = diagnosticClock();
@@ -1618,6 +1621,7 @@ class ClientConnection {
           queuedAt: diagnosticClock(),
           assignedAt: null,
           preparedAt: null,
+          roundTrips: 0,
         }
       : undefined;
     try {
@@ -1689,6 +1693,7 @@ class ClientConnection {
 
   /** A ReadyForQuery: the borrow ends when the backend is idle with nothing outstanding. */
   backendReady(backend: Backend): void {
+    if (this.borrowTrace) this.borrowTrace.roundTrips += 1;
     if (backend.outstanding > 0) return;
     if (backend.status === "I") {
       this.endBorrow("released");

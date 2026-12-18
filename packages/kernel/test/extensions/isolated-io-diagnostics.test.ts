@@ -199,4 +199,30 @@ describe("isolated I/O diagnostics", () => {
     ]);
     expect(issued).toHaveLength(6);
   });
+
+  it("reads the call when a query is issued, never at checkout", async () => {
+    const pool = new EventEmitter();
+    pool.on("acquire", traceCheckout);
+    const client = {
+      query: async () => ({ rows: [] }),
+    } as unknown as pg.PoolClient;
+    const events = listen<KernelQueryDiagnostic>(kernelQueryDiagnostics);
+    // the pool hands the client over outside the call (a new session's connect, a release to a
+    // waiter): the call's own prelude and read on it are still its round trips
+    pool.emit("acquire", client);
+    await traceKernelQueries("call-2", async () => {
+      await client.query("select pg_catalog.set_config('capybara.org_id', '', false); prepare p");
+      await client.query("select org_id from capybara.extension_capacity_overrides");
+    });
+    // checked out again under another call: wrapped once, attributed per query
+    await traceKernelQueries("call-3", async () => {
+      pool.emit("acquire", client);
+      await client.query("select 1");
+    });
+    expect(events.map((event) => [event.callId, event.statement])).toEqual([
+      ["call-2", "select"],
+      ["call-2", "select"],
+      ["call-3", "select"],
+    ]);
+  });
 });

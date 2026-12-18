@@ -701,6 +701,8 @@ it("traces a borrow's backend wait, prelude and execution for diagnostics (#1519
     expect(queuedAt).toBeLessThanOrEqual(assignedAt as number);
     expect(assignedAt).toBeLessThanOrEqual(preparedAt as number);
     expect(preparedAt).toBeLessThanOrEqual(endedAt);
+    // the prelude's pipelined pair answers in 1 round trip, the borrower's query in 1
+    expect((borrow as IsolatedPgBorrowDiagnostic).roundTrips).toBe(2);
   } finally {
     isolationPgBorrowDiagnostics.unsubscribe(sink);
   }

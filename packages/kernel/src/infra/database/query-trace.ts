@@ -17,9 +17,9 @@ export type KernelQueryStatement =
 
 /**
  * One round trip the kernel made on its own PostgreSQL pool while a traced isolated call's
- * preflight ran (#1519 hardware-derived expectations: the cold preflight's reads), on the host
- * wall clock. `endedAt` is null for a submitted query object whose end the trace cannot see (a
- * cursor). Diagnostics only.
+ * preflight ran (#1519 hardware-derived expectations: a new session's scope prelude, the cold
+ * grant read, the capacity policy read), on the host wall clock. `endedAt` is null for a
+ * submitted query object whose end the trace cannot see (a cursor). Diagnostics only.
  */
 export interface KernelQueryDiagnostic {
   callId: string;
@@ -73,13 +73,17 @@ function statementOf(query: unknown): KernelQueryStatement {
 const TRACED = Symbol("capybara.kernelQueryTrace");
 
 /**
- * Called on each pool checkout. While a traced preflight checks a client out, its `query` is
- * wrapped once: the wrapper publishes only for a round trip issued under a traced call (the
- * context above) while a subscriber listens, and otherwise calls the original unchanged. A pool
- * that never served a traced checkout is never wrapped.
+ * Called on each pool checkout. While a subscriber listens, the client's `query` is wrapped
+ * once: the wrapper publishes only for a round trip issued under a traced call (the context
+ * above), and otherwise calls the original unchanged. The call is read when the query is issued,
+ * never at checkout: the pool emits a checkout in whatever context hands the client over (a new
+ * session's connect, another caller's release to a waiter), so a checkout's context does not name
+ * the call that queries. Each `query` is one round trip (a pipelined scope prelude and its
+ * statement, or a multi-statement simple query, count once). A pool that never served a checkout
+ * while a subscriber listened is never wrapped.
  */
 export function traceCheckout(client: pg.PoolClient): void {
-  if (!kernelQueryDiagnostics.hasSubscribers || queryContext.getStore() === undefined) return;
+  if (!kernelQueryDiagnostics.hasSubscribers) return;
   const holder = client as unknown as Record<symbol, true | undefined> & {
     query: (...args: unknown[]) => unknown;
   };

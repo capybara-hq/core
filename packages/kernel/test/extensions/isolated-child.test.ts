@@ -4,10 +4,20 @@ import { join } from "node:path";
 import { Kysely } from "kysely";
 import { afterEach, expect, it, vi } from "vitest";
 import type { ChildBrokerCall } from "../../src/extensions/isolated/child-protocol.js";
-import { createChildSession } from "../../src/extensions/isolated/child-session.js";
+import {
+  childFailureDetail,
+  createChildSession,
+} from "../../src/extensions/isolated/child-session.js";
 import { deviceAccessInventory } from "../../src/extensions/isolated/codecs/device-access.js";
 import { IsolatedLaneConfig } from "../../src/extensions/isolated/lane-config.js";
 import { RpcByteChunk } from "../../src/extensions/isolated/rpc.js";
+import {
+  childErrorDetail,
+  decodeFrame,
+  encodeFrame,
+  frameError,
+  readFrameHeader,
+} from "../../src/extensions/isolated/rpc-frame.js";
 
 let root: string | undefined;
 afterEach(async () => {
@@ -158,6 +168,32 @@ it("registers isolated policy hooks and refuses a database endpoint outside an o
       signal,
     ),
   ).rejects.toMatchObject({ code: "initialization_failed" });
+});
+
+it("gives a failed initialize's reason as the error's detail, never in the error", async () => {
+  // the lane start probe's manifest before #2245's fix: no `provides`
+  const child = await fixture(
+    'export default { name: "isolation-load-start-probe", version: "0.1.0", sdk: ">=0.0.0-0", setup() {} };',
+  );
+  const error = await child
+    .handle("initialize", { entry: "index.mjs", nonce: "n", mode: "registration" }, signal)
+    .catch((e: unknown) => e);
+  expect(error).toMatchObject({ code: "initialization_failed" });
+  expect((error as Error).message).not.toContain("provides");
+  const detail = childFailureDetail(error);
+  expect(detail).toContain('field "provides"');
+  // the error frame carries it, and the kernel's side keeps it beside the closed error
+  const bytes = encodeFrame(
+    { v: 1, t: "error", id: 1, code: "initialization_failed", detail: detail as string },
+    1 << 20,
+    1 << 20,
+  );
+  const header = readFrameHeader(bytes.subarray(0, 4));
+  const frame = decodeFrame(bytes.subarray(4, 4 + header.length), header.binary, 60_000);
+  if (frame.t !== "error") throw new Error("not an error frame");
+  const received = frameError(frame);
+  expect(received.code).toBe("initialization_failed");
+  expect(childErrorDetail(received)).toContain('field "provides"');
 });
 
 it("expires broker authority when the callback returns", async () => {

@@ -300,6 +300,7 @@ export {
   KERNEL_QUERY_DIAGNOSTICS,
   type KernelQueryDiagnostic,
   type LaneStartSample,
+  traceKernelQueries,
 } from "./extensions/isolated/diagnostics.js";
 // Isolation load harness only (#1519 hardware-derived expectations): the calibration's probe
 // container takes a lane's resources, and the `path` benchmarks run the real path code.
@@ -319,6 +320,8 @@ export {
 export { CAP_DECREASE, CAP_FLOOR, CAP_INCREASE } from "./extensions/isolated/principal-cap.js";
 export { IsolatedRpcPeer } from "./extensions/isolated/rpc.js";
 export {
+  // Isolation load harness only (#2245): a failed lane start probe reports the child's reason.
+  childErrorDetail,
   decodeFrame,
   encodeFrame,
   RpcByteChunk,

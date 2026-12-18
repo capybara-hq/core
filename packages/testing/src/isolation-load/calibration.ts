@@ -81,7 +81,7 @@ export async function laneProbeContainer(
  * initialize. Plain files, staged by the kernel's own sandbox start like any package tree.
  */
 const START_PROBE_ENTRY = "probe.mjs";
-const START_PROBE_SOURCE = `export default { name: "isolation-load-start-probe", version: "0.1.0", sdk: ">=0.0.0-0", setup() {} };\n`;
+export const START_PROBE_SOURCE = `export default { name: "isolation-load-start-probe", version: "0.1.0", sdk: ">=0.0.0-0", provides: [], setup() {} };\n`;
 
 /** The 100,000-row calibration table for the indexed row reads, in the run's PostgreSQL. */
 async function prepareCalibrationTable(pgUrl: string): Promise<void> {

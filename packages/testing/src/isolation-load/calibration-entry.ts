@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { connect, createServer, type Server, type Socket } from "node:net";
 import {
+  childErrorDetail,
   decodeFrame,
   encodeFrame,
   IsolatedRpcPeer,
@@ -221,13 +222,24 @@ async function laneStartSample(probe: Extract<ProbeRequest, { op: "lane-start" }
     laneClass: "standard",
     priority: "demand",
   });
-  const rpc = new IsolatedRpcPeer(sandbox.output, sandbox.input, { lease: "grant" });
+  // as a lane does: the child's reason for a failed initialize is kept (#2245)
+  const rpc = new IsolatedRpcPeer(sandbox.output, sandbox.input, {
+    lease: "grant",
+    acceptErrorDetail: true,
+  });
   try {
-    await rpc.call(
-      "initialize",
-      { entry: probe.entry, nonce: randomUUID(), mode: "registration" },
-      { timeoutMs: 30_000 },
-    );
+    await rpc
+      .call(
+        "initialize",
+        { entry: probe.entry, nonce: randomUUID(), mode: "registration" },
+        { timeoutMs: 30_000 },
+      )
+      .catch((error: unknown) => {
+        const detail = childErrorDetail(error);
+        throw new Error(
+          `The lane start probe's initialize failed (${(error as { code?: string }).code ?? String(error)})${detail ? `: ${detail}` : ""}`,
+        );
+      });
     return performance.now() - started;
   } finally {
     rpc.close();

@@ -8,6 +8,7 @@ import { dockerUnavailable, probeIsolationProfile } from "../src/isolation-load/
 import { INVENTORY } from "../src/isolation-load/expectation.js";
 import { type Infra, startInfra, upstreamUrls, WORKLOADS } from "../src/isolation-load/infra.js";
 import type { RpcFrameRow } from "../src/isolation-load/kernel-io-trace.js";
+import type { KernelTrace } from "../src/isolation-load/process-protocol.js";
 
 // The hardware-derived expectation's inventory (isolation capacity spec §1, item 1) is a set of
 // constants: a judged run never reads a count from its own trace. This test runs one traced call
@@ -30,7 +31,7 @@ describe.skipIf(skip !== null)("the expectation inventory against a traced call"
     for (const dir of dirs) await rm(dir, { recursive: true, force: true });
   });
 
-  async function withArm(run: (arm: Arm, infra: Infra) => Promise<void>) {
+  async function withArm(run: (arm: Arm, infra: Infra, workDir: string) => Promise<void>) {
     if (!probe.ok) throw new Error(probe.reason);
     const workDir = await mkdtemp(join(tmpdir(), "cap-expectation-"));
     dirs.push(workDir);
@@ -39,7 +40,7 @@ describe.skipIf(skip !== null)("the expectation inventory against a traced call"
       const arm = await startArm({ kind: "isolated", replicas: 1, infra, workDir });
       try {
         await arm.phase("steady-a");
-        await run(arm, infra);
+        await run(arm, infra, workDir);
       } finally {
         await arm.close();
       }
@@ -48,8 +49,41 @@ describe.skipIf(skip !== null)("the expectation inventory against a traced call"
     }
   }
 
+  /**
+   * The PostgreSQL round trips of one warm control connector call: the in-process extension's
+   * statements, each with its scope prelude pipelined (scoped-dialect.ts), on a fresh database.
+   */
+  async function controlRoundTrips(infra: Infra, workDir: string): Promise<number> {
+    const control = await startArm({ kind: "control", replicas: 1, infra, workDir });
+    try {
+      await control.phase("steady-a");
+      const url = upstreamUrls(infra, "control").mcp;
+      const first = await control.call(0, "connector", { url, key: "warm-up" }, randomUUID());
+      if (!first.ok) throw new Error(first.error.message);
+      const traced = await control.call(0, "connector", { url, key: "traced" }, randomUUID());
+      if (!traced.ok) throw new Error(traced.error.message);
+      const roundTrips = traced.answer.pgRoundTrips;
+      if (roundTrips === undefined) throw new Error("The control call carried no round trips");
+      return roundTrips;
+    } finally {
+      await control.close();
+    }
+  }
+
+  /**
+   * The isolated arm's PostgreSQL round trips over the control's (the counting unit, coordinator
+   * ruling 2026-12-19): the kernel's own, plus the extension's borrows minus the control's
+   * statements (0 when they are equal, else the difference). Each part is returned so a miss
+   * shows which one moved.
+   */
+  function pgRoundTrips(trace: KernelTrace, control: number) {
+    const kernel = trace.kernelQueries?.length ?? 0;
+    const borrows = (trace.pgBorrows ?? []).reduce((sum, borrow) => sum + borrow.roundTrips, 0);
+    return { kernel, borrows, control, total: kernel + borrows - control };
+  }
+
   it("a warm connector call makes the inventory's crossings and runs its components", async () => {
-    await withArm(async (arm, infra) => {
+    await withArm(async (arm, infra, workDir) => {
       const url = upstreamUrls(infra, "isolated").mcp;
       // the first call starts the lane and takes the cold grant
       const first = await arm.call(0, "connector", { url, key: "warm-up" }, randomUUID());
@@ -69,7 +103,6 @@ describe.skipIf(skip !== null)("the expectation inventory against a traced call"
       // invoke frame and answer 1, the callbacks, the PostgreSQL socket's connect 2 and one leg
       // per query
       expect(1 + families.length + 2 * connects + borrows).toBe(row.ipc);
-      expect(borrows).toBe(row.pgSelect);
       expect(borrows).toBe(row.path["multiplexer-borrow"]);
       expect(families.filter((f) => f.startsWith("kv.")).length).toBe(row.path["kv-handler"]);
       expect(families.filter((f) => f.startsWith("net.")).length).toBe(row.path["net-handler"]);
@@ -82,8 +115,11 @@ describe.skipIf(skip !== null)("the expectation inventory against a traced call"
       // and every frame it sends: the invocation and its reply to each callback
       expect(1 + families.length + received).toBe(row.path["frame-coding"]);
       expect(trace.preflight?.outcome).toBe("admitted");
-      // a warm preflight reads nothing from PostgreSQL: its grant and config are cached
-      expect(trace.kernelQueries ?? []).toHaveLength(row.pgIndexedRow);
+      // the kernel's scope prelude and capacity policy read; the borrows as many as the control's
+      // statements (coordinator ruling, load2 2026-12-19)
+      expect(pgRoundTrips(trace, await controlRoundTrips(infra, workDir))).toMatchObject({
+        total: row.pgSelect,
+      });
       // every traced path component of the kind has its stage
       const stages = new Set(trace.stages?.map((stage) => stage.stage));
       for (const stage of ["preflight", "admission", "kv-handler", "net-handler"] as const)
@@ -94,7 +130,7 @@ describe.skipIf(skip !== null)("the expectation inventory against a traced call"
   });
 
   it("a cold-grant call adds the grant check and the cold preflight's reads", async () => {
-    await withArm(async (arm, infra) => {
+    await withArm(async (arm, infra, workDir) => {
       const url = upstreamUrls(infra, "isolated").mcp;
       await arm.call(0, "connector", { url, key: "warm-up" }, randomUUID());
       await arm.fenceGrant(0);
@@ -109,9 +145,12 @@ describe.skipIf(skip !== null)("the expectation inventory against a traced call"
         2 * (trace.pgConnects?.length ?? 0) +
         (trace.pgBorrows?.length ?? 0);
       expect(crossings).toBe(INVENTORY.cold.ipc);
-      expect(trace.pgBorrows?.length ?? 0).toBe(INVENTORY.cold.pgSelect);
-      // each kernel round trip of the cold preflight is modelled as one indexed row read
-      expect(trace.kernelQueries?.length ?? 0).toBe(INVENTORY.cold.pgIndexedRow);
+      // the grant read the fence started and the call joined, the scope preludes of its session
+      // and the call's, and the capacity policy read; the borrows as warm (coordinator ruling,
+      // load2 2026-12-19)
+      expect(pgRoundTrips(trace, await controlRoundTrips(infra, workDir))).toMatchObject({
+        total: INVENTORY.cold.pgSelect,
+      });
       const stages = new Set(trace.stages?.map((stage) => stage.stage));
       expect(stages.has("grant-check")).toBe(true);
       // both arms resolve the config before the call (the tool pipeline's read): the isolated
@@ -122,20 +161,25 @@ describe.skipIf(skip !== null)("the expectation inventory against a traced call"
 
   it("a model stream's first delta takes the inventory's frames", async () => {
     await withArm(async (arm, infra) => {
-      const url = upstreamUrls(infra, "isolated").model;
+      // the fake model server serves only `/stream` (upstream-worker.ts; the driver's path)
+      const url = `${upstreamUrls(infra, "isolated").model}/stream`;
       const input = { url, deltas: 3, intervalMs: 0 };
       // the first stream starts the model lane
       const first = await arm.call(0, "model", input, randomUUID());
       if (!first.ok) throw new Error(first.error.message);
       const traced = await arm.call(0, "model", input, randomUUID());
       if (!traced.ok) throw new Error(traced.error.message);
+      // a stream that failed upstream has no first delta to count frames to
+      expect(traced.answer.firstDeltaAt).toBeDefined();
       const counted = traced.answer.kernelFrames;
       if (!counted) throw new Error("The stream carried no frame count");
       const row = INVENTORY["first-delta"];
-      // the request frame the kernel wrote and the frames it received up to the first delta
-      expect(counted.sent + counted.received).toBe(row.ipc);
+      // up to the first delta: the invoke, net.fetch and net.read with their replies, and the
+      // text delta; no credit frames (coordinator ruling, load2 2026-12-19)
+      expect(counted.sent + counted.received).toBe(2 * row.ipc);
       // the kernel codes each of them once
       expect(counted.sent + counted.received).toBe(row.path["frame-coding"]);
+      expect(counted.callbacks).toEqual({ net: row.path["net-handler"] });
     });
   });
 

@@ -41,10 +41,15 @@ export interface FixtureObservation {
   };
   kernelTrace?: KernelTrace;
   /**
+   * The control arm's connector call with diagnostics: its PostgreSQL round trips, one per query
+   * on the replica's pools (the in-process extension's), for the traced-call test (#1519).
+   */
+  pgRoundTrips?: number;
+  /**
    * A lone traced model call's frames, written and received by the kernel, from its acceptance to
    * its first delta (#1519 hardware-derived expectations).
    */
-  kernelFrames?: { sent: number; received: number };
+  kernelFrames?: { sent: number; received: number; callbacks: Partial<Record<string, number>> };
 }
 
 /** A lane start with the RPC frames its lane carried until `initialize` returned (#1519). */
@@ -75,7 +80,10 @@ export interface KernelTrace {
   netFetches?: Omit<IsolatedNetFetchDiagnostic, "callId">[];
   /** The call's path stages with their schedstat wait (#1519 hardware-derived expectations). */
   stages?: Omit<IsolatedStageDiagnostic, "callId">[];
-  /** The kernel's own PostgreSQL round trips in the call's preflight (#1519). */
+  /**
+   * The kernel's own PostgreSQL round trips in the call's preflight, one per query, with a traced
+   * fence's grant refresh that a cold call joins (#1519).
+   */
   kernelQueries?: Omit<KernelQueryDiagnostic, "callId">[];
   /** The replica's GC pauses and event-loop stalls that overlapped the call (#1519). */
   kernelPauses?: KernelPauses;

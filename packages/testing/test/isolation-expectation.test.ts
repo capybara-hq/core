@@ -5,7 +5,9 @@ import {
   type RpcFrame,
   readFrameHeader,
 } from "@capybara-hq/kernel";
+import { defineExtension } from "@capybara-hq/plugin-sdk";
 import { describe, expect, it } from "vitest";
+import { START_PROBE_SOURCE } from "../src/isolation-load/calibration.js";
 import type { Sample } from "../src/isolation-load/driver.js";
 import {
   attributeTail,
@@ -19,6 +21,7 @@ import {
   judgeLatency,
   leakCheck,
   PINS,
+  type Pin,
   pathStageCheck,
   probeRate,
   RULES,
@@ -47,13 +50,14 @@ import { inSlice, KERNEL_SLICE, LANES_SLICE } from "../src/isolation-load/slices
  * The SHA-256 of the inventory, the pins and the rule constants (capacity spec §1
  * "Hardware-derived expectations"). Changing any of them can raise E, so it needs a coordinator
  * ruling recorded in the ledger; update this constant only with that ruling's reference.
- * Last change: #2245 coordinator rulings of 2026-12-19 (load2 diagnostic): lane start `unix` 4
- * approved; warm row as recorded (5 callbacks, ipc 10, frame coding ×12 with the 5 callback
- * replies, net handler ×3); config
- * resolution replaced by config fingerprint ×1; the cold row provisional (no E); frame coding
- * pinned at p50 1.7552e-4, p99 5.5854e-4, the other pins unset until a recalibration.
+ * Last change: #2245 coordinator rulings of 2026-12-19 (load2 diagnostic and container-test-2):
+ * lane start `unix` 4; warm row as recorded (5 callbacks, ipc 10, frame coding ×12, net handler
+ * ×3, config fingerprint ×1, PostgreSQL 2 round trips: the kernel's prelude and policy read);
+ * cold PostgreSQL 4 round trips (grant read, prelude 2, policy read), no indexed reads, no longer
+ * provisional; first delta ipc 3, frame coding ×6, net handler ×2; every pin set from the load2
+ * calibration (measured ratio × 1.2, 2,000 samples, CPU probe p50 37.61 ms).
  */
-const RULES_SHA256 = "57fe4aaa3d13bfb5a4c40a06430cfbe208815b815ef308855ffc5531c1ce2fd5";
+const RULES_SHA256 = "7b9d8941d57b6a8aa7c114f0490e4a9d1e6bca92de855ab1718499ad6e836cf3";
 
 const constant = (count: number, ms: number) => Array.from({ length: count }, () => ms);
 const ramp = (count: number, from: number, to: number) =>
@@ -84,6 +88,7 @@ describe("hardware-derived expectation rules", () => {
 
   it("states the spec's inventory", () => {
     // the warm row as recorded on load2 on 2026-12-19 (coordinator ruling)
+    // PostgreSQL in round trips: the kernel's scope prelude and capacity policy read (load2)
     expect(INVENTORY.warm).toMatchObject({ ipc: 10, unix: 0, pgSelect: 2, pgIndexedRow: 0 });
     expect(INVENTORY.warm.path).toEqual({
       preflight: 1,
@@ -94,16 +99,32 @@ describe("hardware-derived expectation rules", () => {
       "multiplexer-borrow": 2,
       "config-fingerprint": 1,
     });
+    // the grant read, the scope prelude 2 and the policy read; the warm call's 12 frames
+    expect(INVENTORY.cold).toMatchObject({ ipc: 10, unix: 0, pgSelect: 4, pgIndexedRow: 0 });
     expect(INVENTORY.cold.path).toEqual({ ...INVENTORY.warm.path, "grant-check": 1 });
-    expect(INVENTORY.cold.provisional).toBeDefined();
-    expect(INVENTORY["first-delta"]).toMatchObject({ ipc: 2, unix: 0, pgSelect: 0 });
+    // 6 frames to the first delta, 3 round trips, net.fetch and net.read
+    expect(INVENTORY["first-delta"]).toMatchObject({ ipc: 3, unix: 0, pgSelect: 0 });
+    expect(INVENTORY["first-delta"].path).toEqual({
+      preflight: 1,
+      admission: 1,
+      "frame-coding": 6,
+      "net-handler": 2,
+    });
     expect(INVENTORY["lane-start"].path).toEqual({ "supervisor-lane-start": 1 });
   });
 
-  it("pins frame coding from load2 and leaves the others unset until a recalibration", () => {
-    const { "frame-coding": frameCoding, ...others } = PINS;
-    expect(frameCoding).toEqual({ p50: 1.7552e-4, p99: 5.5854e-4 });
-    for (const pin of Object.values(others)) expect(pin).toEqual({ p50: null, p99: null });
+  it("pins every component from the load2 calibration", () => {
+    expect(PINS).toEqual({
+      preflight: { p50: 5.1466e-4, p99: 1.7033e-3 },
+      admission: { p50: 5.297e-4, p99: 2.0748e-3 },
+      "frame-coding": { p50: 1.7552e-4, p99: 5.5854e-4 },
+      "kv-handler": { p50: 6.5218e-5, p99: 3.1345e-4 },
+      "net-handler": { p50: 1.3002e-4, p99: 1.2731e-3 },
+      "multiplexer-borrow": { p50: 1.7447e-4, p99: 8.2867e-4 },
+      "grant-check": { p50: 3.1875e-4, p99: 6.7244e-4 },
+      "config-fingerprint": { p50: 8.6946e-5, p99: 1.4407e-4 },
+      "supervisor-lane-start": { p50: 1.5358e-3, p99: 4.6832e-3 },
+    });
   });
 
   it("plans 1,100 loaded samples per window at no less than 5 probe calls per second", () => {
@@ -113,48 +134,59 @@ describe("hardware-derived expectation rules", () => {
   });
 });
 
+// ratios far below every pin (1e-7 ms against the CPU probe's 2 ms)
+const fastPath = () =>
+  Object.fromEntries(inventoryComponents().map((c) => [c, constant(RULES.pathSamples, 1e-7)]));
+const UNSET: Pin = { p50: null, p99: null };
+
 describe("calibration", () => {
-  it("makes a formal run no data while a pin is unset", () => {
+  it("passes a formal run's pin gate when every ratio is within its pin", () => {
+    const check = checkCalibration(calibration({ path: fastPath() }), "formal");
+    expect(check.reasons).toEqual([]);
+    expect(check.usable).toBe(true);
+    expect(check.pinGate).toBe("applied");
+    expect(check.components.every((c) => c.status === "within pin")).toBe(true);
+  });
+
+  it("makes a formal run no data when a ratio is above its pin", () => {
     const check = checkCalibration(calibration(), "formal");
     expect(check.usable).toBe(false);
-    expect(check.pinGate).toBe("applied");
-    expect(check.reasons).toContain("pin unset: preflight");
     expect(check.components.find((c) => c.component === "preflight")).toMatchObject({
-      status: "pin unset",
+      status: "above pin",
       ratioP50: 0.005,
     });
-    // frame coding's load2 pin applies: 0.005 is above 1.7552e-4
-    expect(check.reasons).toContain("path frame-coding: ratio above its pin");
+    // 0.005 is above every load2 pin
+    for (const c of check.components)
+      expect(check.reasons).toContain(`path ${c.component}: ratio above its pin`);
     // formal 4.3a needs every pin: no component is ever reported without the gate
     expect(check.components.some((c) => c.status.includes("gate not applied"))).toBe(false);
   });
 
   it("refuses a formal run with any single pin unset, even when every ratio is within its pin", () => {
-    // ratios far below frame coding's pin: only the unset pins can refuse the run
-    const path = Object.fromEntries(
-      inventoryComponents().map((c) => [c, constant(RULES.pathSamples, 1e-7)]),
-    );
-    const check = checkCalibration(calibration({ path }), "formal");
-    expect(check.usable).toBe(false);
-    expect(check.pinGate).toBe("applied");
-    expect(check.components.find((c) => c.component === "frame-coding")?.status).toBe("within pin");
-    const unset = check.components.filter((c) => c.component !== "frame-coding");
-    expect(unset.length).toBeGreaterThan(0);
-    for (const c of unset) {
-      expect(c.status).toBe("pin unset");
-      expect(check.reasons).toContain(`pin unset: ${c.component}`);
+    for (const component of inventoryComponents()) {
+      const pins = { ...PINS, [component]: UNSET };
+      const check = checkCalibration(calibration({ path: fastPath() }), "formal", { pins });
+      expect(check.usable).toBe(false);
+      expect(check.pinGate).toBe("applied");
+      expect(check.reasons).toEqual([`pin unset: ${component}`]);
+      expect(check.components.find((c) => c.component === component)?.status).toBe("pin unset");
     }
   });
 
-  it("reports ratios without the pin gate in ci, and marks it", () => {
-    const check = checkCalibration(calibration(), "ci");
+  it("gates ci with every pin set, and reports ratios without the gate while one is unset", () => {
+    expect(checkCalibration(calibration(), "ci")).toMatchObject({
+      usable: false,
+      pinGate: "applied",
+    });
+    const pins = { ...PINS, preflight: UNSET };
+    const check = checkCalibration(calibration(), "ci", { pins });
     expect(check.usable).toBe(true);
     expect(check.pinGate).toBe("not applied: pins unset");
     expect(
       check.components.every((c) =>
-        c.component === "frame-coding"
-          ? c.status === "above pin (gate not applied)"
-          : c.status === "pin unset (gate not applied)",
+        c.component === "preflight"
+          ? c.status === "pin unset (gate not applied)"
+          : c.status === "above pin (gate not applied)",
       ),
     ).toBe(true);
   });
@@ -207,10 +239,10 @@ describe("the formula", () => {
     expect(computeExpectation("first-delta", constant(1_000, 1), path).noData).toBe(
       "no path p50 for preflight",
     );
-    // a provisional inventory row has no E: its rows are no data (coordinator ruling, #2245)
+    // the cold row is ruled (load2 2026-12-19): 22 warm runs and the grant check
     const cold = computeExpectation("cold", constant(1_000, 1), calibration().path);
-    expect(cold).toMatchObject({ e95: null, e99: null });
-    expect(cold.noData).toMatch(/^provisional inventory: /);
+    expect(cold.noData).toBeUndefined();
+    expect(cold.e95).toBeCloseTo(1.23, 9);
     expect(computeExpectation("lane-start", constant(100, 900), path).e99).toBeCloseTo(900.01, 9);
   });
 
@@ -302,8 +334,8 @@ describe("the verdict", () => {
     const path = calibration().path;
     const within = Object.fromEntries(inventoryComponents().map((c) => [c, [0.01, 0.01, 0.5]]));
     expect(pathStageCheck("first-delta", within, path).status).toBe("pass");
-    // frame coding runs twice in a first delta: L = 2 × 0.01
-    const over = { ...within, "frame-coding": [0.03, 0.03] };
+    // frame coding runs 6 times in a first delta: L = 6 × 0.01
+    const over = { ...within, "frame-coding": [0.07, 0.07] };
     expect(pathStageCheck("first-delta", over, path)).toMatchObject({ status: "miss" });
     expect(pathStageCheck("first-delta", {}, path).status).toBe("no data");
   });
@@ -510,6 +542,16 @@ describe("the recorded path frames", () => {
   });
 });
 
+describe("the lane start probe's extension", () => {
+  it("is a manifest the child's defineExtension accepts (#2245: it lacked `provides`)", async () => {
+    const source = Buffer.from(START_PROBE_SOURCE).toString("base64");
+    const loaded = (await import(`data:text/javascript;base64,${source}`)) as {
+      default: Parameters<typeof defineExtension>[0];
+    };
+    expect(defineExtension(loaded.default).name).toBe("isolation-load-start-probe");
+  });
+});
+
 describe("lane throttling", () => {
   it("reads throttled_usec as ms and gives it as a positionless source", () => {
     const stat = "usage_usec 900\nnr_periods 10\nnr_throttled 2\nthrottled_usec 2500\n";
@@ -609,11 +651,16 @@ describe("calibration placement and traced crossings", () => {
   });
 
   it("counts a model call's frames from its acceptance to its first delta", () => {
-    const frame = (kind: "sent" | "data" | "reply", at: number, lane: string | null = "l") => ({
+    const frame = (
+      kind: "sent" | "data" | "reply" | "request",
+      at: number,
+      lane: string | null = "l",
+      method: "net" | null = null,
+    ) => ({
       lane,
       kind,
       id: 1,
-      method: null,
+      method,
       bytes: 10,
       receivedAt: at,
       decodedAt: at,
@@ -627,6 +674,8 @@ describe("calibration placement and traced crossings", () => {
         [
           frame("sent", 5),
           frame("sent", 10),
+          frame("request", 11, "l", "net"),
+          frame("sent", 11),
           frame("data", 12),
           frame("sent", 13, null),
           frame("data", 20),
@@ -635,6 +684,6 @@ describe("calibration placement and traced crossings", () => {
         10,
         20,
       ),
-    ).toEqual({ sent: 1, received: 2 });
+    ).toEqual({ sent: 2, received: 3, callbacks: { net: 1 } });
   });
 });

@@ -847,8 +847,10 @@ export class IsolatedRpcPeer {
       terminal = { v: VERSION, t: "reply", id: frame.id, payload: result ?? null };
     } catch (error) {
       const code = safeError(error, "failed").code;
+      // a failed initialize is an IsolatedRpcError already: its cause is the child's to describe
       const detail =
-        code === "failed" && !(error instanceof IsolatedRpcError)
+        (code === "failed" && !(error instanceof IsolatedRpcError)) ||
+        code === "initialization_failed"
           ? sanitizeChildErrorDetail(this.options.errorDetail?.(error))
           : undefined;
       terminal = {
