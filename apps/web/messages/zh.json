@@ -5637,6 +5637,7 @@
         "deviceDirectoryRevoked": "撤销设备目录访问权限",
         "deviceLegacyWorkStopped": "已确认设备旧任务停止",
         "deviceEnrollmentDebtDiscarded": "擦除设备时清除待停止记录",
+        "deviceReloginResidualErased": "已清理无法归属的重新登录记录",
         "devicePrivateHostAccessed": "设备访问了内网地址",
         "deviceSiteAccessDecided": "决定了浏览器网站操作",
         "deviceSiteGranted": "记住了浏览器网站权限",
