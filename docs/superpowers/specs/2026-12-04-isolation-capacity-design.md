@@ -237,7 +237,9 @@ resolution.
 | Lane start | the start protocol's frames to `initialize` returning | supervisor and guard round trips | 0 | one per round trip on each side |
 
 The implementing PR fills in the counts marked "counted" from the trace and pins them in the
-test; the inventory never takes a count from a judged run.
+test. Every count in the inventory, `n_h`, `m_c`, `w_k` and `w_l`, is a constant in
+`expectation.ts`. The harness never reads a count from the judged run's trace: the trace is only
+compared with the inventory by the test, and in a run only used for the tail attribution below.
 
 **3. Formula.** For call kind `x` in window `W`, at quantile `q` (p95 or p99):
 
@@ -258,8 +260,8 @@ with a seed fixed in `expectation.ts`, so the same calibration always gives the 
 For lane start, `p50_start` is the `start` probe's median and `J_q` also adds the `start` probe's
 `p_q − p50`. No other term, factor or margin exists. The `path` term is the necessary work at its
 measured median in isolation (coordinator ruling 2026-12-19); it never comes from the judged run.
-When the platform's work in the run is much slower than its microbenchmark, the run shows it as an
-own-cause tail (below), not as a larger expectation.
+When the platform's work in the run is much slower than its microbenchmark, by the computable
+rule below, the row misses; it never becomes a larger expectation.
 
 **4. Verdict.** A latency row of a window passes when all of these hold:
 - The measured added p95 and p99 (isolated minus control, as before) are each at most `E_q`.
@@ -279,6 +281,11 @@ own-cause tail (below), not as a larger expectation.
   `E_q`. External causes are the host's own: scheduling wait outside our processes (runqueue,
   co-resident agents such as the cloud security agents of §8), the upstream and PostgreSQL
   server time, which the control also sees.
+- **The path work is not much slower than its microbenchmark.** For component `c` of kind `x`,
+  `T_c` is its stage time in one isolated call, and the limit is `L_c = m_c(x) · p99_c`, the
+  calibrated p99 times the count. The row misses when the window's median of `T_c` over its
+  isolated samples is above `L_c`, or when a tail sample's largest excess is in `c` with
+  `T_c > L_c`; that tail is an own cause.
 - A calibration that failed, has too few samples or was skipped makes every latency row no data,
   judged a miss.
 
