@@ -36,8 +36,8 @@ resolves first.
 
 ### Change history in PG
 
-A new table `device_listing_changes (org_id, kind, key, seq bigint)` has primary key
-`(org_id, kind, key)`. The migration also creates, enables and forces its RLS org policy
+A new table `device_listing_changes (org_id, kind, key, seq bigint, changed_at timestamptz)` has
+primary key `(org_id, kind, key)`. The migration also creates, enables and forces its RLS org policy
 (`check:org-filter`). Triggers in the same migration advance `seq` and never rewind it, so a
 replacement followed by a restoration still moves the counter. The kinds:
 
@@ -48,20 +48,49 @@ replacement followed by a restoration still moves the counter. The kinds:
 | `provider` | provider name | the org's device provider selection changing: the rows `DeviceProviderSelection.isOnInOrg` reads, listed in PR 3a |
 | `grant-rows` | `root/device/service` | `device_loopback_grants` insert, update and delete |
 
+**Writes under RLS.** The table uses the standard `org_scope` policy,
+`USING (rls_admits(org_id)) WITH CHECK (rls_admits(org_id))`, so no `SECURITY DEFINER` is needed.
+
+- **Org-scoped writes:** a trigger runs inside the write that fired it and upserts only the
+  firing row's `NEW.org_id` or `OLD.org_id`. An org-scoped write therefore always passes the check.
+- **Platform-scoped writes:** a write under `asPlatform` (sweeps, cascading deletes) runs with
+  `capybara.scope = 'platform'`, which `rls_admits` admits.
+- **No cross-org writes:** a trigger never writes a key of another org.
+- **Test:** PR 3a has a test where a platform-scope delete still advances `seq`, and an org-scoped
+  write in one org leaves another org's rows unchanged.
+
+**Retention.** Soft deletes (`deleted_at`) advance the key like any other change. A `@LockedCron`
+sweep removes rows whose entity is gone:
+- a conversation or device that no longer exists;
+- a `grant-rows` key whose root conversation or device no longer exists.
+
+It removes them only when `changed_at` is older than one hour, longer than any invocation that can
+still hold a binding, since the route budget is 30 s and a tool deadline is shorter than an hour.
+`provider` rows are a small fixed set and stay.
+
+A delete trigger is not used, because a cascade deletes grant rows after their conversation, and
+the grant triggers would write the key again. Removing a row is safe only because keys are UUIDs
+(or built from them) and never reused:
+- no later entity can bind to a removed key;
+- a reader still bound to it sees `seq` 0 instead of its captured value and refuses.
+
 The trigger column lists are the columns `DevicesAccess.usable`, `isOnInOrg` and `scopedDevice` read. A unit
 test in PR 3a lists each read column and checks that it is covered, so adding a read without a
 trigger fails a test.
 
 The host's three counters are built from these rows:
 
-- **binding:** the sum of `seq` over every conversation on the chain from the scope to the root,
-  plus the device and its provider. A sum of counters that only rise rises whenever any of them
-  changes.
+- **binding:** the ordered vector `[(kind, key, seq)…]` for every conversation on the chain from
+  the scope to the root, then the device, then its provider. A key with no row yet counts as
+  `seq` 0. It is compared whole, as the vector or a hash of it, never as a sum. A sum could stay
+  equal when a reparent drops one key and adds another, while a vector changes whenever a key joins,
+  leaves or advances.
 - **rows:** the `grant-rows` key of the binding.
 - **permission:** `extension_grant_epoch` (migration 0234). It is deployment-wide and
   trigger-advanced on every grant change, including a narrowing within one generation. It is
   coarse: an unrelated grant change refuses an in-flight listing read, and Browser reads again.
-  That is the safe direction and needs no new table.
+  That is the safe direction and needs no new table. Sustained grant churn therefore degrades to
+  `applied: false` and Browser's bounded retry, never to a false empty result.
 
 ### `ListingHost.history()` becomes async
 
