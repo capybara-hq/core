@@ -753,11 +753,13 @@ Only nonzero maintenance also requires recovery after a committed withdrawal pag
    separately from rejection of the old credential. Use only approved official artifacts.
    After cutover verification, install the matching binary. A /9 credential must elicit
    the login prompt. Run `capybara-device login --url <deployment-url>` with the same
-   OS account and state directory. In the web confirmation select the existing device
-   in the same org, never a new device with the same name. Record both IDs again.
-   Require the original logical device ID, a fresh authenticated enrollment, rejection of
-   the former credential, intact command journal and no inherited grants, directories or
-   host consent. Record any machine ID change. Do not copy credentials or edit the
+   OS account and state directory. The /10 program replaces only a /10 login in place
+   (it stages the new login and finishes on the original computer); it refuses to replace
+   a /9 login (pre-0.1.0 ruling: no continuity reader). In the web confirmation choose a
+   new device, never one with the same name. Record both IDs again.
+   Require a fresh authenticated enrollment, rejection of the former credential (delete
+   the /9 device in Devices; its `capybara-device logout` then forgets the revoked login),
+   intact command journal and no inherited grants, directories or host consent. Record any machine ID change. Do not copy credentials or edit the
    protocol number. Restart the program with the new login. Verify reconnect applies revocations, reductions
    and pending stops before accepting new starts. Keep cleanup reachable. A replacement
    enrollment with old debt stays blocked until exact proof arrives.
