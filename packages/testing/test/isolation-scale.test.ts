@@ -1457,7 +1457,9 @@ async function workerFrames(
       });
       // The warm-sample floor is the worker's: the full one for every formal step.
       expect(schedule.mock.calls[i]?.[0].minWarmSamples).toBe(
-        command.task === "smoke" ? SCALE_SMOKE_WARM_SAMPLES : load.WARM_P99_MIN_SAMPLES,
+        (command as { task?: string }).task === "smoke"
+          ? SCALE_SMOKE_WARM_SAMPLES
+          : load.WARM_P99_MIN_SAMPLES,
       );
       await expect(stat(present(opts.scale).dir)).rejects.toMatchObject({ code: "ENOENT" });
       if (fault) continue;
