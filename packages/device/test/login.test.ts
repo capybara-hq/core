@@ -22,6 +22,7 @@ import { logout } from "../src/commands/logout.js";
 import { connectionDir, listConnections } from "../src/connections.js";
 import { ConsentStore } from "../src/consent/consent-store.js";
 import { CONSENT_TEXT } from "../src/consent/texts.js";
+import { updateOperations } from "../src/operations.js";
 import { pidPath, writePid } from "../src/pid.js";
 import {
   type Credential,
@@ -922,7 +923,7 @@ describe("status and logout", () => {
     expect(await run(["logout"])).toBe(0);
     expect(existsSync(join(connDir, "credential.json"))).toBe(false);
     const said = out.join("\n");
-    expect(said).toContain("The deployment could not be told about this logout");
+    expect(said).toContain("The deployment could not be reached");
     expect(said).toContain(`it stays valid at ${base} until the device is removed there`);
     expect(said).toContain("choose this device and delete it");
   });
@@ -975,6 +976,31 @@ describe("status and logout", () => {
     expect(code).toBe(1);
     expect(errs[0]).toContain("still running");
     expect(existsSync(credFile())).toBe(true);
+  });
+});
+
+describe("logout and re-login refuse each other", () => {
+  const pin = { deviceId: "env-1", deployment: base, orgId: "o", dev: 1, ino: 1, sha256: "x" };
+  it("login refuses while logout is open", async () => {
+    updateOperations(machineDir(), "env-1", () => ({
+      revision: 0,
+      logout: { id: "l", pin, phase: "pending" },
+    }));
+    tokenAnswers = [granted];
+    expect(await run(["login", "--url", base])).toBe(1);
+    expect(err.join("\n")).toContain("capybara-device logout -c env-1");
+    expect(existsSync(join(connectionDir(machineDir(), "env-1"), "credential.json"))).toBe(false);
+  });
+
+  it("logout refuses while a re-login operation is open", async () => {
+    const connDir = connectionDir(machineDir(), "env-1");
+    mkdirSync(connDir, { recursive: true, mode: 0o700 });
+    writeCredential(connDir, { ...flatCredential(), deviceId: "env-1" });
+    updateOperations(machineDir(), "env-1", () => ({ revision: 0, relogin: { id: "r" } }));
+    expect(await run(["logout"])).toBe(1);
+    expect(err.join("\n")).toContain("re-login");
+    expect(existsSync(join(connDir, "credential.json"))).toBe(true);
+    expect(seen.filter((s) => s.path === "/api/v1/device/logout")).toEqual([]);
   });
 });
 

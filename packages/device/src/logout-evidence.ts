@@ -1,0 +1,208 @@
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+} from "node:fs";
+import { join } from "node:path";
+import { connectionDir } from "./connections.js";
+import { digest } from "./exec/operation-types.js";
+import type { OperationRecord } from "./operations.js";
+import { type CredentialPin, deviceDir } from "./state.js";
+
+/** One item a stop or settlement still owes; `settleable` when a settle-only session clears it. */
+export interface Outstanding {
+  item: string;
+  settleable: boolean;
+}
+
+/** What the cold reader found: either list non-empty blocks logout. */
+export interface Inspection {
+  outstanding: Outstanding[];
+  indeterminate: string[];
+}
+
+/** Where a run records the host services it launched (`<connection>/host-services-run`). */
+export const HOST_RECORD_DIR_NAME = "host-services-run";
+
+type Read = { text: string } | "absent" | { error: string };
+
+/** Reads a regular file without following a link; never writes. */
+function readFile(path: string): Read {
+  let fd: number;
+  try {
+    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code;
+    return code === "ENOENT" ? "absent" : { error: `${path}: ${(e as Error).message}` };
+  }
+  try {
+    if (!fstatSync(fd).isFile()) return { error: `${path} is not a file` };
+    return { text: readFileSync(fd, "utf8") };
+  } catch (e) {
+    return { error: `${path}: ${(e as Error).message}` };
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** The names in a real directory (never a symlinked one); absent: []. */
+function list(dir: string, found: Inspection): string[] {
+  try {
+    if (!lstatSync(dir).isDirectory()) {
+      found.indeterminate.push(`${dir} is not a directory`);
+      return [];
+    }
+    return readdirSync(dir).sort();
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "ENOENT")
+      found.indeterminate.push(`${dir}: ${(e as Error).message}`);
+    return [];
+  }
+}
+
+function parse(path: string, found: Inspection): unknown {
+  const r = readFile(path);
+  if (r === "absent") return undefined;
+  if ("error" in r) {
+    found.indeterminate.push(r.error);
+    return undefined;
+  }
+  try {
+    return JSON.parse(r.text);
+  } catch {
+    found.indeterminate.push(`${path} cannot be parsed`);
+    return undefined;
+  }
+}
+
+/** Whether the connection holds any store a run leaves (journal, placements, host records, debt). */
+export function hasStores(machineDir: string, deviceId: string): boolean {
+  const found: Inspection = { outstanding: [], indeterminate: [] };
+  const conn = connectionDir(machineDir, deviceId);
+  return (
+    list(conn, found).some(
+      (n) =>
+        n.startsWith("operation-journal-") || n.startsWith("debt-") || n === HOST_RECORD_DIR_NAME,
+    ) ||
+    list(join(deviceDir(machineDir, deviceId), "placements"), found).length > 0 ||
+    found.indeterminate.length > 0
+  );
+}
+
+/**
+ * The cold reader: reads the connection's stores read-only without following links (command
+ * journal and stop controls, pending stop tags and launches of host placements, host launch
+ * records, debt keys, the legacy /8 settlement) and lists what is still owed. No repair, recovery
+ * or write.
+ */
+export function inspectStores(
+  machineDir: string,
+  deviceId: string,
+  record: OperationRecord | "absent" | "unreadable",
+): Inspection {
+  const found: Inspection = { outstanding: [], indeterminate: [] };
+  const owe = (item: string, settleable: boolean) => found.outstanding.push({ item, settleable });
+  const conn = connectionDir(machineDir, deviceId);
+  if (record === "unreadable") found.indeterminate.push("the operation record cannot be read");
+  else {
+    const run = record === "absent" ? undefined : record.run;
+    if (run === undefined) {
+      if (hasStores(machineDir, deviceId))
+        owe("an earlier run of this connection was never reconciled", true);
+    } else if (run.state === "running" || run.state === "crashed")
+      owe(`run ${run.id} has not stopped or been reconciled`, true);
+  }
+  const names = list(conn, found);
+  for (const name of names) {
+    const path = join(conn, name);
+    if (/^operation-journal-v9-[0-9a-f]+\.json$/.test(name)) {
+      const journal = parse(path, found) as
+        | { entries?: { tag?: string; state?: string; stop?: { outcome?: string } }[] }
+        | undefined;
+      if (journal === undefined) continue;
+      if (!Array.isArray(journal.entries)) {
+        found.indeterminate.push(`${path} has no entries`);
+        continue;
+      }
+      for (const e of journal.entries) {
+        if (e.state === "running") owe(`command ${e.tag} may still run`, true);
+        if (e.stop?.outcome === "cancel-pending")
+          owe(`the stop of command ${e.tag} is unconfirmed`, false);
+      }
+    } else if (/^operation-control-[0-9a-f]+\.json$/.test(name)) {
+      const control = parse(path, found) as { tag?: string; stop?: string } | undefined;
+      if (control?.stop === "cancel-pending")
+        owe(`the stop of command ${control.tag} is unconfirmed`, false);
+    } else if (/^debt-[0-9a-f]{64}$/.test(name)) {
+      for (const file of list(path, found)) {
+        if (!/^[0-9a-f]{64}\.json$/.test(file)) continue;
+        const key = parse(join(path, file), found) as { pending?: unknown } | undefined;
+        if (key?.pending) owe(`debt ${file.slice(0, 12)} is not reported`, true);
+      }
+    } else if (name === HOST_RECORD_DIR_NAME) {
+      for (const file of list(path, found))
+        if (file.endsWith(".json")) owe(`host launch ${file} may still run`, true);
+    }
+  }
+  const legacy = legacyDependency(machineDir, deviceId);
+  if (legacy !== "none")
+    owe(
+      legacy === "known"
+        ? "the original /8 credential still owes its settlement"
+        : "the original /8 credential may still owe its settlement",
+      true,
+    );
+  const placements = join(deviceDir(machineDir, deviceId), "placements");
+  for (const file of list(placements, found)) {
+    if (!file.endsWith(".json")) continue;
+    const b = parse(join(placements, file), found) as
+      | { pending?: string[]; stopping?: string[]; launch?: unknown }
+      | undefined;
+    if (b === undefined) continue;
+    for (const id of new Set([...(b.pending ?? []), ...(b.stopping ?? [])]))
+      owe(`the stop of host tree ${id} (${file}) is owed`, true);
+    if (typeof b.launch === "object" && b.launch !== null)
+      owe(`the host launch of ${file} has no confirmed exit`, true);
+  }
+  return found;
+}
+
+/** {@link inspectStores} for the connection a logout pinned. */
+export function inspectLogout(
+  machineDir: string,
+  pin: CredentialPin,
+  record: OperationRecord | "absent" | "unreadable",
+): Inspection {
+  return inspectStores(machineDir, pin.deviceId, record);
+}
+
+/**
+ * Whether the original /8 credential may still be needed: its operation journal exists without a
+ * settlement record ("known"), or cannot be examined ("possible").
+ */
+export function legacyDependency(
+  machineDir: string,
+  deviceId: string,
+): "none" | "known" | "possible" {
+  const journal = join(
+    connectionDir(machineDir, deviceId),
+    `operation-journal-${digest(deviceId)}.json`,
+  );
+  const at = (path: string): "absent" | "present" | "unknown" => {
+    try {
+      lstatSync(path);
+      return "present";
+    } catch (e) {
+      return (e as NodeJS.ErrnoException).code === "ENOENT" ? "absent" : "unknown";
+    }
+  };
+  const owed = at(journal);
+  if (owed === "absent") return "none";
+  const settled = at(`${journal}.settled`);
+  if (owed === "unknown" || settled === "unknown") return "possible";
+  return settled === "present" ? "none" : "known";
+}

@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { LOCAL_AGENT_PLACEMENT_TREE_LIMIT } from "@capybara-hq/plugin-sdk";
 import { expect, it } from "vitest";
 import { Placements } from "../src/services/placements.js";
-import { writePrivate } from "../src/state.js";
+import { setFsForTest, writePrivate } from "../src/state.js";
 
 it("seals the last slot including unseen stops, preserves debt across restart and compacts only at retirement", ({
   onTestFinished,
@@ -42,4 +42,23 @@ it("seals the last slot including unseen stops, preserves debt across restart an
   expect(() =>
     store.install(service, { ...next, placementId: "other" }, "digest", "entry"),
   ).toThrow();
+});
+
+it("a placement pending stop is not acknowledged when its write fails", ({ onTestFinished }) => {
+  const dir = mkdtempSync(join(tmpdir(), "cap-placement-"));
+  onTestFinished(() => {
+    setFsForTest(undefined);
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const service = "local-agents.agents";
+  const tree = { service, placementId: "p", treeId: "t1" };
+  const store = new Placements(dir);
+  store.install(service, { placementId: "p", generation: 1 }, "digest", "entry");
+  setFsForTest({
+    fsyncSync: () => {
+      throw Object.assign(new Error("EIO"), { code: "EIO" });
+    },
+  });
+  // the fence (the durable record of the owed stop) failed: no caller may treat it as written
+  expect(() => store.fence(tree)).toThrow(/EIO/);
 });

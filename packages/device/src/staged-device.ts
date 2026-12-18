@@ -25,6 +25,7 @@ import { overlayUpperProblem } from "./exec/overlay-fs.js";
 import type { EnvironmentInputs, VerifiedRuntime } from "./exec/runtime-manifest.js";
 import { deviceSandboxHome, macUserTempDir, osRoots, RootGuard } from "./exec/shared.js";
 import { reapLegacyHosts, settleLegacyOperations } from "./legacy-settlement.js";
+import { HOST_RECORD_DIR_NAME } from "./logout-evidence.js";
 import {
   type FixedRules,
   fixedRules,
@@ -60,7 +61,7 @@ import { type Credential, deviceWorkspace, readCredential, removeOldFormatFiles 
 import { PROGRAM_VERSION } from "./version.js";
 
 /** The directory in a connection's state directory recording its running host processes. */
-export const HOST_RECORD_DIR = "host-services-run";
+export const HOST_RECORD_DIR = HOST_RECORD_DIR_NAME;
 
 /** The host interpreter the output spool helper runs with. */
 export const HOST_PYTHON = "/usr/bin/python3";

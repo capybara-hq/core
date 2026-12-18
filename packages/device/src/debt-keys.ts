@@ -5,7 +5,7 @@ import {
   generateKeyPairSync,
   sign,
 } from "node:crypto";
-import { lstatSync, mkdirSync, readdirSync, readFileSync, unlinkSync } from "node:fs";
+import { lstatSync, readdirSync, readFileSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import {
   type DebtChallenge,
@@ -16,7 +16,13 @@ import {
 } from "@capybara-hq/plugin-sdk";
 import { DEVICE_PROTOCOL_VERSION } from "@capybara-hq/plugin-sdk/device-protocol";
 import { currentBootId } from "./boot-id.js";
-import { type Credential, readCredential, withStateLock, writePrivate } from "./state.js";
+import {
+  type Credential,
+  mkdirDurable,
+  readCredential,
+  withStateLock,
+  writePrivate,
+} from "./state.js";
 
 const hash = (input: unknown) => createHash("sha256").update(JSON.stringify(input)).digest("hex");
 const uuid = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i;
@@ -195,7 +201,7 @@ export class DebtKeys {
       if (!this.active()) return;
       const scope = deployment(this.cred);
       const dir = join(this.stateDir, "debt-" + scope);
-      mkdirSync(dir, { recursive: true, mode: 0o700 });
+      mkdirDurable(dir);
       const safe = () => safeDirectory(dir);
       safe();
       const id = hash([scope, this.cred.credential]);

@@ -8,7 +8,7 @@ export type Command =
       /** `--json`: one JSON event per line on stdout (implies `--no-browser`). */
       json?: true;
     }
-  | { command: "logout"; connection?: string }
+  | { command: "logout"; connection?: string; cancel?: true }
   | { command: "status"; json: boolean; connection?: string }
   | { command: "start"; connection?: string }
   | { command: "stop"; connection?: string }
@@ -46,8 +46,10 @@ export const USAGE = `Usage:
   capybara-device login --url <url> [--no-browser] [--json]
                                   Connect this machine: approve the code in the browser;
                                   --json prints one JSON event per line (no browser)
-  capybara-device logout [-c <connection>]
-                                  Forget one connection's credential on this machine
+  capybara-device logout [--cancel] [-c <connection>]
+                                  Stop one connection's work, give its credential up and forget
+                                  it on this machine; a logout that stopped part way resumes;
+                                  --cancel closes one that has not given the credential up yet
   capybara-device status [--json] [-c <connection>]
                                   Show this machine's connections (all, or the one named) and,
                                   for one, its local limits (read only)
@@ -96,7 +98,7 @@ export function parseCommandLine(argv: string[]): Command {
   if (name === undefined || name === "help" || name === "--help" || name === "-h") {
     return { command: "help" };
   }
-  const noArgs = (command: "logout" | "start" | "stop"): Command => {
+  const noArgs = (command: "start" | "stop"): Command => {
     const { values, positionals } = parse(rest, { ...CONNECTION_OPTION });
     if (positionals.length > 0) throw new UsageError(`${command} takes no arguments`);
     return { command, ...connectionOf(values.connection) };
@@ -125,7 +127,18 @@ export function parseCommandLine(argv: string[]): Command {
       if (positionals.length > 0) throw new UsageError("status takes no arguments");
       return { command: "status", json: values.json === true, ...connectionOf(values.connection) };
     }
-    case "logout":
+    case "logout": {
+      const { values, positionals } = parse(rest, {
+        cancel: { type: "boolean" },
+        ...CONNECTION_OPTION,
+      });
+      if (positionals.length > 0) throw new UsageError("logout takes no arguments");
+      return {
+        command: "logout",
+        ...connectionOf(values.connection),
+        ...(values.cancel === true && { cancel: true as const }),
+      };
+    }
     case "start":
     case "stop":
       return noArgs(name);

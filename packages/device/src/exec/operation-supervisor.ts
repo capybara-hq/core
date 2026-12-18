@@ -25,6 +25,7 @@ import {
   SandboxWorkUnsettledError,
 } from "@capybara-hq/plugin-sdk";
 import { currentBootId } from "../boot-id.js";
+import { durableFs } from "../state.js";
 import { appendCommandTail, readCommandTail } from "./command-tail.js";
 import { type HelperLauncher, hostHelperLauncher } from "./helper-launcher.js";
 import { discardLinuxReceipt, linuxReceiptPrefix, sweepLinuxReceipts } from "./linux-orphans.js";
@@ -216,20 +217,22 @@ export class DrainPendingError extends Error {
   }
 }
 function syncPath(path: string): void {
-  const fd = openSync(path, "r");
+  const fs = durableFs();
+  const fd = fs.openSync(path, "r");
   try {
-    fsyncSync(fd);
+    fs.fsyncSync(fd);
   } finally {
-    closeSync(fd);
+    fs.closeSync(fd);
   }
 }
 function writeSynced(path: string, text: string): void {
-  const fd = openSync(path, "wx", 0o600);
+  const fs = durableFs();
+  const fd = fs.openSync(path, "wx", 0o600);
   try {
-    writeFileSync(fd, text);
-    fsyncSync(fd);
+    fs.writeFileSync(fd, text);
+    fs.fsyncSync(fd);
   } finally {
-    closeSync(fd);
+    fs.closeSync(fd);
   }
 }
 function parseJournal(text: string): Journal {

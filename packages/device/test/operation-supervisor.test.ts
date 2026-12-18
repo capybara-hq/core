@@ -2497,3 +2497,26 @@ it("preserves exit 124 when its observer cannot notify the worker until after ti
     await worker.completion.catch(() => {});
   }
 });
+it("journal append fails when the directory sync fails", async () => {
+  const f = await fixture();
+  const { setFsForTest } = await import("../src/state.js");
+  const { fsyncSync, openSync } = await import("node:fs");
+  const paths = new Map<number, string>();
+  setFsForTest({
+    openSync: ((path: string, ...rest: unknown[]) => {
+      const fd = (openSync as (...a: unknown[]) => number)(path, ...rest);
+      paths.set(fd, String(path));
+      return fd;
+    }) as typeof openSync,
+    fsyncSync: (fd: number) => {
+      if (paths.get(fd) === f.stateDir) throw Object.assign(new Error("EIO"), { code: "EIO" });
+      fsyncSync(fd);
+    },
+  });
+  try {
+    await expect(f.supervisor.start(request(f.stateDir), "hash", 2000, signal)).rejects.toThrow();
+    expect(f.starts()).toBe(0);
+  } finally {
+    setFsForTest(undefined);
+  }
+});

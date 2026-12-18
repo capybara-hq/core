@@ -34,9 +34,21 @@ export class ApiError extends Error {
     readonly code: string,
     message: string,
     readonly status: number,
+    /** For a network failure (`status` 0): the system error code behind it, when known. */
+    readonly networkCode?: string,
   ) {
     super(message);
   }
+}
+
+/** The system error code of a failed fetch (`ECONNREFUSED`, …): node puts it in `cause`. */
+function systemCode(e: unknown): string | undefined {
+  for (let x: unknown = e, depth = 0; x !== undefined && x !== null && depth < 4; depth++) {
+    const code = (x as { code?: unknown }).code;
+    if (typeof code === "string") return code;
+    x = (x as { cause?: unknown }).cause;
+  }
+  return undefined;
 }
 
 export type FetchFn = typeof fetch;
@@ -56,7 +68,7 @@ async function post<T>(fetchFn: FetchFn, url: string, body: unknown): Promise<T>
       body: JSON.stringify(body),
     });
   } catch (e) {
-    throw new ApiError("network", `cannot reach ${url}: ${(e as Error).message}`, 0);
+    throw new ApiError("network", `cannot reach ${url}: ${(e as Error).message}`, 0, systemCode(e));
   }
   const text = await res.text();
   let json: unknown;
@@ -109,4 +121,26 @@ export async function logoutAtDeployment(
   credential: string,
 ): Promise<void> {
   await post<undefined>(fetchFn, `${baseUrl}/api/v1/device/logout`, { credential });
+}
+
+/**
+ * Gives the credential up: `acknowledged` on a 2xx (also for one already revoked: the server's
+ * no-op, never read as anything else), `offline` only when nothing was sent (the connection was
+ * refused or the host not found), `failed` otherwise (an answer, or a delivery that is unknown).
+ */
+export async function giveUpAtDeployment(
+  fetchFn: FetchFn,
+  baseUrl: string,
+  credential: string,
+): Promise<{ result: "acknowledged" | "offline" | "failed"; message?: string }> {
+  try {
+    await logoutAtDeployment(fetchFn, baseUrl, credential);
+    return { result: "acknowledged" };
+  } catch (e) {
+    const offline =
+      e instanceof ApiError &&
+      e.status === 0 &&
+      (e.networkCode === "ECONNREFUSED" || e.networkCode === "ENOTFOUND");
+    return { result: offline ? "offline" : "failed", message: (e as Error).message };
+  }
 }

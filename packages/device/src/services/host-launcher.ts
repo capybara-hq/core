@@ -1,6 +1,6 @@
 import { type ChildProcess, execFile, execFileSync, spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { lstatSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { basename, join } from "node:path";
 import type { Writable } from "node:stream";
 import { DEVICE_SERVICE_ID_RE } from "@capybara-hq/plugin-sdk";
@@ -11,7 +11,7 @@ import {
   type ProcessRow,
   parseProcessTable,
 } from "../exec/mac-orphans.js";
-import { writePrivate } from "../state.js";
+import { mkdirDurable, writePrivate } from "../state.js";
 import { HostContainment, type HostGroup } from "./host-containment.js";
 import type { ServiceLaunch, ServiceLauncher, ServiceProcess } from "./supervisor.js";
 
@@ -144,7 +144,7 @@ export interface HostProcessRecord {
 
 /** Records a running host process (sync: before anything else can end this program). */
 export function recordHostProcess(dir: string, name: string, rec: HostProcessRecord): void {
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  mkdirDurable(dir);
   writePrivate(join(dir, `${name}.json`), `${JSON.stringify(rec)}\n`);
 }
 

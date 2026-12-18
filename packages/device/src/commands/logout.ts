@@ -1,11 +1,29 @@
-import { lstatSync, rmSync } from "node:fs";
-import { type FetchFn, logoutAtDeployment } from "../api.js";
-import { DEVICE_ID_PATTERN } from "../connections.js";
+import { randomUUID } from "node:crypto";
+import { type FetchFn, giveUpAtDeployment } from "../api.js";
+import { connectionDir, DEVICE_ID_PATTERN, machineDirOfConnection } from "../connections.js";
+import { needsReconcile, readConfirmation } from "../logout-confirmation.js";
+import { hasStores, inspectLogout } from "../logout-evidence.js";
+import {
+  ConnectionBusy,
+  type LogoutOwner,
+  type RuntimeOwner,
+  withLogoutOwner,
+} from "../logout-ownership.js";
+import { type LogoutRecord, type OperationRecord, readOperations } from "../operations.js";
 import { isAlive, type ProcessLookup, readRunningPid } from "../pid.js";
 import { needsUninstall } from "../service/installed.js";
 import type { RunSystem } from "../service/manager.js";
-import { credentialPath, readCredential } from "../state.js";
+import type { StagedDevice } from "../staged-device.js";
+import {
+  type Credential,
+  type CredentialPin,
+  credentialPath,
+  samePin,
+  selectPinned,
+  unlinkPinned,
+} from "../state.js";
 import { serviceCommand } from "./service.js";
+import { type StartDeps, settleConnection } from "./start.js";
 
 export interface LogoutDeps {
   out: (line: string) => void;
@@ -22,21 +40,262 @@ export interface LogoutDeps {
   run?: RunSystem;
   /** Tells the deployment the credential is given up (default: the global fetch). */
   fetch?: FetchFn;
+  /** Builds the connection's parts for the settle-only session (default: none, settle skipped). */
+  createStaged?: (cred: Credential) => Promise<StagedDevice> | StagedDevice;
+  connectStaged?: StartDeps["connectStaged"];
+  /** How long the settle-only session waits for its reports to be acknowledged. */
+  settleMs?: number;
+  tickMs?: number;
+  /** `--cancel`: close an attempt that has not given the credential up yet. */
+  cancel?: boolean;
+  /** A test seam: called after each phase write and effect; a throw is a crash there. */
+  crashAt?: (label: string) => void;
 }
 
 const POLL_MS = 100;
 
+/** Why a gate refused: the credential is kept and no deployment request was made. */
+export class LogoutBlocked extends Error {
+  override name = "LogoutBlocked";
+  constructor(
+    readonly local: readonly string[],
+    readonly report: readonly string[],
+  ) {
+    super(
+      [
+        "Retry logout after the original work has stopped and its evidence is verified.",
+        ...local.map((l) => `  unconfirmed here: ${l}`),
+        ...report.map((r) => `  still to report to the deployment: ${r}`),
+      ].join("\n"),
+    );
+  }
+}
+
 /**
- * `logout` of one connection: removes its login service (which stops it) or stops a running
- * program, gives the credential up at the deployment (which revokes it and shows the device as
- * logged out; unreachable: said, and the device stays listed until it is removed there), then
- * forgets the credential on this machine. Its consent, logs, device directory and workspace stay,
- * and so do the other connections.
+ * A gate: the pin unchanged (except at `unlink`, where only the pinned file may be removed), the
+ * connection's work confirmed stopped, and the cold reader finding nothing owed and nothing it
+ * cannot judge, the original /8 credential's settlement included.
+ */
+export function checkLogout(owner: LogoutOwner, pin: CredentialPin, phase: "giveUp" | "unlink") {
+  const local: string[] = [];
+  const report: string[] = [];
+  const dir = connectionDir(owner.target.machineDir, owner.target.deviceId);
+  const now = selectPinned(dir);
+  if ("refused" in now || !samePin(now.pin, pin))
+    local.push(`the credential is not the one this logout pinned (${phase})`);
+  if (readConfirmation(owner) === undefined) local.push("the last run is not confirmed stopped");
+  const found = inspectLogout(
+    owner.target.machineDir,
+    pin,
+    readOperations(owner.target.machineDir, owner.target.deviceId),
+  );
+  for (const o of found.outstanding) (o.settleable ? report : local).push(o.item);
+  local.push(...found.indeterminate);
+  if (local.length > 0 || report.length > 0) throw new LogoutBlocked(local, report);
+}
+
+/**
+ * `logout` of one connection, under its mutation lock, through durable phases: open the attempt
+ * (start then settles only), stop the login service or the program and reconcile what it left,
+ * gate 1, give the pinned credential up, gate 2, then remove exactly the pinned file. A rerun
+ * resumes an open attempt from its phase; nothing is skipped and a give-up is resent only with
+ * the pinned credential. Consent, journals, logs, workspace and other connections stay.
  */
 export async function logout(
   conn: { stateDir: string; deviceId: string },
   deps: LogoutDeps,
 ): Promise<number> {
+  const err = deps.err ?? deps.out;
+  try {
+    const machineDir = machineDirOfConnection(conn.stateDir);
+    return await withLogoutOwner({ machineDir, deviceId: conn.deviceId }, (owner) =>
+      logoutOwned(conn, deps, owner),
+    );
+  } catch (e) {
+    if (e instanceof ConnectionBusy) {
+      err(e.message);
+      return 1;
+    }
+    if (e instanceof LogoutBlocked) {
+      err(`The credential of ${conn.deviceId} was kept. ${e.message}`);
+      return 1;
+    }
+    throw e;
+  }
+}
+
+const open = (r: OperationRecord | undefined): LogoutRecord | undefined =>
+  r?.logout !== undefined && r.logout.phase !== "done" ? r.logout : undefined;
+
+async function logoutOwned(
+  conn: { stateDir: string; deviceId: string },
+  deps: LogoutDeps,
+  owner: LogoutOwner,
+): Promise<number> {
+  const { stateDir, deviceId } = conn;
+  const { out } = deps;
+  const err = deps.err ?? out;
+  const crash = deps.crashAt ?? (() => {});
+  const record = owner.record();
+  if (record?.relogin !== undefined) {
+    err(
+      `A re-login of ${deviceId} is open; finish it first. The credential of ${deviceId} was kept.`,
+    );
+    return 1;
+  }
+  let attempt = open(record);
+  if (deps.cancel) {
+    if (attempt === undefined) {
+      out(`No logout of ${deviceId} is open.`);
+      return 0;
+    }
+    if (attempt.phase !== "pending" && attempt.phase !== "stopped") {
+      err(
+        `The credential of ${deviceId} was already given up; the logout cannot be cancelled. Run logout again to finish it.`,
+      );
+      return 1;
+    }
+    owner.update((r) => {
+      const { logout: _closed, ...rest } = r ?? { revision: 0 };
+      return rest as OperationRecord;
+    });
+    out(`Cancelled the logout of ${deviceId}; the connection can start again.`);
+    return 0;
+  }
+  if (attempt === undefined) {
+    // 1. pin the one credential: an unreadable or symlinked one is kept, never removed
+    const selected = selectPinned(stateDir);
+    if ("refused" in selected) {
+      if (selected.refused === "absent") {
+        out("Not logged in.");
+        return 0;
+      }
+      err(`${selected.reason}. The credential of ${deviceId} was kept.`);
+      return 1;
+    }
+    // 2. open the attempt before any stop: from now on start dispatches nothing
+    const opened: LogoutRecord = { id: randomUUID(), pin: selected.pin, phase: "pending" };
+    owner.update((r) => ({ ...(r ?? { revision: 0 }), logout: opened }));
+    attempt = opened;
+    crash("after pending");
+  }
+  const { pin } = attempt;
+  const setPhase = (
+    phase: LogoutRecord["phase"],
+    extra: Partial<LogoutRecord> = {},
+  ): LogoutRecord => {
+    const next = owner.update((r) => {
+      const base = r ?? { revision: 0 };
+      if (base.logout?.id !== attempt?.id) throw new Error("The logout attempt changed meanwhile");
+      return { ...base, logout: { ...(base.logout as LogoutRecord), ...extra, phase } };
+    });
+    return next.logout as LogoutRecord;
+  };
+  /** The credential, still the pinned file: what a give-up may send. */
+  const pinned = (): Credential | undefined => {
+    const now = selectPinned(stateDir);
+    return "cred" in now && samePin(now.pin, pin) ? now.cred : undefined;
+  };
+
+  if (attempt.phase === "pending") {
+    // 3. stop the login service or the program, wait for its runtime lock, reconcile and settle
+    const stopped = await stopWork(conn, deps, owner);
+    if (stopped === undefined) return 1;
+    try {
+      crash("after stop");
+      // a session that could not settle everything leaves it to the gate below to name
+      await settle(conn, deps, owner, stopped, pin, pinned);
+    } finally {
+      stopped.release();
+    }
+    // 4. gate 1: nothing is given up while anything here is unconfirmed or owed
+    checkLogout(owner, pin, "giveUp");
+    attempt = setPhase("stopped");
+    crash("after stopped");
+  } else if (attempt.phase === "stopped") {
+    // resumed before the give-up: gate 1 again, nothing may have opened meanwhile
+    checkLogout(owner, pin, "giveUp");
+  }
+  if (attempt.phase === "stopped" || attempt.phase === "giveUpSent") {
+    // 5. give up, with the pinned credential only; a resumed attempt resends it (idempotent)
+    if (attempt.phase === "stopped") {
+      attempt = setPhase("giveUpSent");
+      crash("after giveUpSent");
+    }
+    const cred = pinned();
+    if (cred === undefined) {
+      err(
+        `${credentialPath(stateDir)} is not the credential this logout pinned; it was kept. Restore it, then run logout again.`,
+      );
+      return 1;
+    }
+    const sent = await giveUpAtDeployment(
+      deps.fetch ?? fetch,
+      cred.url.replace(/\/+$/, ""),
+      cred.credential,
+    );
+    crash("after fetch");
+    if (sent.result === "failed") {
+      err(
+        `The deployment could not confirm this logout (${sent.message}). The credential of ${deviceId} was kept. Run logout again.`,
+      );
+      return 1;
+    }
+    if (sent.result === "offline")
+      out(
+        `The deployment could not be reached (${sent.message}). The credential is removed from this computer, but it stays valid at ${cred.url} until the device is removed there: open Devices on ${cred.url}, choose this device and delete it.`,
+      );
+    attempt = setPhase("givenUp", { outcome: sent.result });
+    crash("after givenUp");
+  }
+  if (attempt.phase === "givenUp") {
+    // 6. gate 2, then remove exactly the pinned file
+    checkLogout(owner, pin, "unlink");
+    attempt = setPhase("unlinking");
+    crash("after unlinking");
+  }
+  return finalizeRemoval(owner, stateDir, pin, deps, () => crash("after unlink"));
+}
+
+/**
+ * The last phase: removes the credential only while it is the pinned file, syncs the directory
+ * and closes the attempt (`done`). A replaced file is kept: the attempt closes without it and says so.
+ */
+export async function finalizeRemoval(
+  owner: LogoutOwner,
+  stateDir: string,
+  pin: CredentialPin,
+  deps: Pick<LogoutDeps, "out" | "err">,
+  afterUnlink: () => void = () => {},
+): Promise<number> {
+  const err = deps.err ?? deps.out;
+  const removed = unlinkPinned(stateDir, pin);
+  afterUnlink();
+  owner.update((r) => {
+    const base = r ?? { revision: 0 };
+    return base.logout === undefined
+      ? base
+      : { ...base, logout: { ...base.logout, phase: "done" } };
+  });
+  if (removed === "changed") {
+    err(
+      `${credentialPath(stateDir)} was replaced after its credential was given up; the new file was kept. Run logout again to log it out.`,
+    );
+    return 1;
+  }
+  deps.out("Logged out. The working directory was left in place.");
+  return 0;
+}
+
+/** The runtime lock of a stopped connection, held while logout settles it. */
+type Stopped = RuntimeOwner;
+
+/** Removes the login service or stops the running program, then waits for its runtime lock. */
+async function stopWork(
+  conn: { stateDir: string; deviceId: string },
+  deps: LogoutDeps,
+  owner: LogoutOwner,
+): Promise<Stopped | undefined> {
   const { stateDir, deviceId } = conn;
   const { out } = deps;
   const err = deps.err ?? out;
@@ -48,7 +307,7 @@ export async function logout(
       DEVICE_ID_PATTERN.test(deviceId) && needsUninstall(deps.home, deps.platform, deviceId);
   } catch (error) {
     err(`Cannot check the login service for ${deviceId}: ${(error as Error).message}`);
-    return 1;
+    return undefined;
   }
   if (uninstall) {
     // The service manager would restart a signalled program; uninstalling stops it for good.
@@ -71,7 +330,7 @@ export async function logout(
     );
     if (code !== 0) {
       err(`The login service could not be removed; the credential of ${deviceId} was kept.`);
-      return code;
+      return undefined;
     }
   }
   const pid = readRunningPid(stateDir, { kill, ...(deps.ps && { ps: deps.ps }) });
@@ -92,52 +351,50 @@ export async function logout(
       err(
         `capybara-device (pid ${pid}) is still running. The credential was kept. Retry logout after it stops.`,
       );
-      return 1;
+      return undefined;
     }
   }
-  const file = credentialPath(stateDir);
-  let kind: ReturnType<typeof lstatSync>;
+  // the running program holds the runtime lock through its last write: wait for its release
   try {
-    // lstat: a symlink (dangling or not) is removed itself, never followed
-    kind = lstatSync(file);
+    return await owner.acquireRuntime(deps.waitMs);
   } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === "ENOENT") {
-      out("Not logged in.");
-      return 0;
-    }
-    err(`${file} cannot be examined (${(e as Error).message}); fix its permissions or remove it`);
-    return 1;
+    if (!(e instanceof ConnectionBusy)) throw e;
+    err(`${e.message} The credential was kept. Retry logout after it stops.`);
+    return undefined;
   }
-  if (!kind.isFile() && !kind.isSymbolicLink()) {
-    err(`${file} is not a file; remove it by hand, then run logout again`);
-    return 1;
-  }
-  await giveUp(stateDir, deps.fetch ?? fetch, out);
-  try {
-    rmSync(file);
-  } catch (e) {
-    err(`Could not remove ${file}: ${(e as Error).message}`);
-    return 1;
-  }
-  out("Logged out. The working directory was left in place.");
-  return 0;
 }
 
-/** Gives the stored credential up at its deployment; a failure is said, never fatal. */
-async function giveUp(stateDir: string, fetchFn: FetchFn, out: (line: string) => void) {
-  let cred: ReturnType<typeof readCredential>;
-  try {
-    cred = readCredential(stateDir);
-  } catch {
-    // unreadable: nothing to give up there; the file is removed below
-    return;
-  }
-  if (cred === undefined) return;
-  try {
-    await logoutAtDeployment(fetchFn, cred.url.replace(/\/+$/, ""), cred.credential);
-  } catch (e) {
-    out(
-      `The deployment could not be told about this logout (${(e as Error).message}). The credential is removed from this computer, but it stays valid at ${cred.url} until the device is removed there: open Devices on ${cred.url}, choose this device and delete it.`,
-    );
-  }
+/**
+ * Reconciles a crashed run and reports what only a session clears, through one settle-only
+ * session, when anything needs it; nothing otherwise (a connection never used, or one whose last
+ * run stopped with nothing owed).
+ */
+async function settle(
+  conn: { stateDir: string; deviceId: string },
+  deps: LogoutDeps,
+  owner: LogoutOwner,
+  runtime: RuntimeOwner,
+  pin: CredentialPin,
+  pinned: () => Credential | undefined,
+): Promise<number> {
+  const { machineDir, deviceId } = owner.target;
+  const raw = readOperations(machineDir, deviceId);
+  const owed = inspectLogout(machineDir, pin, raw).outstanding.some((o) => o.settleable);
+  if (!needsReconcile(raw, hasStores(machineDir, deviceId)) && !owed) return 0;
+  const cred = pinned();
+  if (cred === undefined || deps.createStaged === undefined) return 1;
+  return settleConnection(
+    {
+      stateDir: conn.stateDir,
+      out: deps.out,
+      err: deps.err ?? deps.out,
+      createStaged: deps.createStaged,
+      ...(deps.connectStaged && { connectStaged: deps.connectStaged }),
+      ...(deps.tickMs !== undefined && { tickMs: deps.tickMs }),
+      ...(deps.settleMs !== undefined && { settleMs: deps.settleMs }),
+    },
+    cred,
+    owner.target,
+    runtime,
+  );
 }

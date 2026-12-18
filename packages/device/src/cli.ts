@@ -9,7 +9,7 @@ import { outsideSandboxCommand } from "./commands/outside-sandbox.js";
 
 import { serviceCommand } from "./commands/service.js";
 import { servicesCommand } from "./commands/services.js";
-import { start } from "./commands/start.js";
+import { type StartDeps, start } from "./commands/start.js";
 import { status } from "./commands/status.js";
 import { stop } from "./commands/stop.js";
 import {
@@ -18,10 +18,14 @@ import {
   connectionDir,
   DEVICE_ID_PATTERN,
   resolveConnection,
+  scanConnections,
   unreadableConnections,
 } from "./connections.js";
 import { consentLanguage } from "./consent/texts.js";
 import { stamped } from "./log-timestamp.js";
+import { operationOpen } from "./logout-confirmation.js";
+import { ConnectionBusy, withLogoutOwner } from "./logout-ownership.js";
+import { readOperations } from "./operations.js";
 import type { ProcessLookup } from "./pid.js";
 import { hasLoginService, needsUninstall } from "./service/installed.js";
 import { type RunSystem, startedByOldLoginService } from "./service/manager.js";
@@ -39,6 +43,8 @@ export interface CliEnv {
   err?: (line: string) => void;
   /** Builds the program's parts (the binder and the operation backends). */
   createStaged?: (cred: Credential) => Promise<StagedDevice> | StagedDevice;
+  /** Connects a staged program (a test seam for logout's settle-only session). */
+  connectStaged?: StartDeps["connectStaged"];
   kill?: typeof process.kill;
   /** Runs a system command for `service` and `stop` and returns its output (default: execFileSync). */
   runSystem?: RunSystem;
@@ -86,12 +92,18 @@ function logoutTarget(
     const c = resolveConnection(selector, machineDir);
     return { stateDir: c.stateDir, deviceId: c.deviceId };
   } catch (e) {
-    if (
-      selector !== undefined &&
-      DEVICE_ID_PATTERN.test(selector) &&
-      unreadableConnections(machineDir).some((u) => u.deviceId === selector)
-    ) {
-      return { stateDir: connectionDir(machineDir, selector), deviceId: selector };
+    if (selector !== undefined && DEVICE_ID_PATTERN.test(selector)) {
+      const scan = scanConnections(machineDir);
+      // an unreadable credential (refused there, never removed), or an attempt that removed the
+      // credential and was interrupted before it closed: resumed by its exact device id
+      const record = readOperations(machineDir, selector);
+      const open =
+        typeof record !== "string" &&
+        record.logout !== undefined &&
+        record.logout.phase !== "done" &&
+        scan.credentialless.includes(selector);
+      if (open || scan.unreadable.some((u) => u.deviceId === selector))
+        return { stateDir: connectionDir(machineDir, selector), deviceId: selector };
     }
     throw e;
   }
@@ -227,6 +239,9 @@ export async function runCli(argv: string[], io: CliEnv = {}): Promise<number> {
         err,
         home,
         platform,
+        ...(cmd.cancel && { cancel: true }),
+        createStaged: io.createStaged ?? defaultCreateStaged(conn.stateDir, home, out),
+        ...(io.connectStaged && { connectStaged: io.connectStaged }),
         ...(io.fetch && { fetch: io.fetch }),
         ...(io.env && { env: io.env }),
         ...(io.runSystem && { run: io.runSystem }),
@@ -282,6 +297,7 @@ export async function runCli(argv: string[], io: CliEnv = {}): Promise<number> {
         out: stamped(out),
         err: stamped(err),
         createStaged: io.createStaged ?? defaultCreateStaged(dir, home, stamped(out)),
+        ...(io.connectStaged && { connectStaged: io.connectStaged }),
         ...(io.env && { env: io.env }),
         ...(io.kill && { kill: io.kill }),
         ...(io.ps && { ps: io.ps }),
@@ -340,24 +356,50 @@ export async function runCli(argv: string[], io: CliEnv = {}): Promise<number> {
         err((e as Error).message);
         return 1;
       }
-      return serviceCommand(
-        cmd.action,
-        {
-          stateDir: conn.stateDir,
-          deviceId: conn.deviceId,
-          ...(conn.canRemoveOrphan && { canRemoveOrphan: conn.canRemoveOrphan }),
-          home,
-          platform,
-          env: io.env ?? process.env,
-          out,
-          err,
-          ...(io.runSystem && { run: io.runSystem }),
-          ...(io.sleep && { sleep: io.sleep }),
-          ...(io.kill && { kill: io.kill }),
-          ...(io.ps && { ps: io.ps }),
-        },
-        { json: cmd.json === true },
-      );
+      const action = cmd.action;
+      const serve = () =>
+        serviceCommand(
+          action,
+          {
+            stateDir: conn.stateDir,
+            deviceId: conn.deviceId,
+            ...(conn.canRemoveOrphan && { canRemoveOrphan: conn.canRemoveOrphan }),
+            home,
+            platform,
+            env: io.env ?? process.env,
+            out,
+            err,
+            ...(io.runSystem && { run: io.runSystem }),
+            ...(io.sleep && { sleep: io.sleep }),
+            ...(io.kill && { kill: io.kill }),
+            ...(io.ps && { ps: io.ps }),
+          },
+          { json: cmd.json === true },
+        );
+      // a service change is a change of the connection: it waits for no logout and races none
+      if (action === "status") return serve();
+      try {
+        // removing or stopping the service is a change of the connection: held throughout.
+        // Starting it is checked under the lock but run without it: the program the manager
+        // starts takes that lock itself to register
+        if (action === "uninstall" || action === "stop")
+          return await withLogoutOwner({ machineDir, deviceId: conn.deviceId }, serve);
+        const refused = await withLogoutOwner(
+          { machineDir, deviceId: conn.deviceId },
+          async (owner) => operationOpen(owner.record()),
+        );
+        if (refused) {
+          err(
+            `A logout or re-login of ${conn.deviceId} is open; the service was not changed. Finish it: capybara-device logout -c ${conn.deviceId}`,
+          );
+          return 1;
+        }
+        return await serve();
+      } catch (e) {
+        if (!(e instanceof ConnectionBusy)) throw e;
+        err(e.message);
+        return 1;
+      }
     }
   }
 }

@@ -1,11 +1,13 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import {
   chmodSync,
   closeSync,
+  constants,
   existsSync,
   fstatSync,
   fsyncSync,
   linkSync,
+  lstatSync,
   mkdirSync,
   openSync,
   readFileSync,
@@ -137,57 +139,171 @@ export function removeOldFormatFiles(dir: string): string[] {
   return removed;
 }
 
+/** The fs calls durable writes go through: a test seam ({@link setFsForTest}). */
+export interface DurableFs {
+  openSync: typeof openSync;
+  writeFileSync: typeof writeFileSync;
+  fsyncSync: typeof fsyncSync;
+  closeSync: typeof closeSync;
+  renameSync: typeof renameSync;
+  readFileSync: typeof readFileSync;
+}
+
+const realFs: DurableFs = {
+  openSync,
+  writeFileSync,
+  fsyncSync,
+  closeSync,
+  renameSync,
+  readFileSync,
+};
+let fsx: DurableFs = realFs;
+
+/** Replaces some of the fs calls durable writes make (tests only); undefined restores them. */
+export function setFsForTest(over: Partial<DurableFs> | undefined): void {
+  fsx = over === undefined ? realFs : { ...realFs, ...over };
+}
+
+/** The fs calls durable writes make now. */
+export function durableFs(): DurableFs {
+  return fsx;
+}
+
+/**
+ * Fsyncs a directory, so a rename or create inside it is durable. On macOS and Linux a failure
+ * throws: the write it guards did not happen as far as the caller is concerned.
+ */
+export function syncDir(dir: string, platform: NodeJS.Platform = process.platform): void {
+  try {
+    const d = fsx.openSync(dir, "r");
+    try {
+      fsx.fsyncSync(d);
+    } finally {
+      fsx.closeSync(d);
+    }
+  } catch (e) {
+    if (platform === "darwin" || platform === "linux") throw e;
+  }
+}
+
+/** Creates `dir` (0700) with its missing parents, syncing each new entry into its parent. */
+export function mkdirDurable(dir: string): void {
+  const missing: string[] = [];
+  for (let d = dir; !existsSync(d); d = dirname(d)) {
+    missing.unshift(d);
+    if (dirname(d) === d) break;
+  }
+  if (missing.length === 0) return;
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  for (const d of missing) syncDir(dirname(d));
+}
+
 /**
  * Writes `text` to `file` (0600) atomically and durably: a temporary file in the same directory,
- * fsynced, then renamed over `file`, and the directory fsynced, so a crash leaves the old or the
- * new content, never a torn one.
+ * fsynced, then renamed over `file`, and the directory fsynced (new parents too), checked. A write
+ * that throws did not happen for the caller, which performs no effect that depends on it; it may
+ * still be visible after its rename, so the caller re-reads before deciding anything else.
  */
 export function writePrivate(file: string, text: string): void {
-  const dir = join(file, "..");
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const dir = dirname(file);
+  mkdirDurable(dir);
   const tmp = `${file}.${process.pid}.tmp`;
   rmSync(tmp, { force: true });
   try {
-    const fd = openSync(tmp, "wx", 0o600);
+    const fd = fsx.openSync(tmp, "wx", 0o600);
     try {
-      writeFileSync(fd, text);
-      fsyncSync(fd);
+      fsx.writeFileSync(fd, text);
+      fsx.fsyncSync(fd);
     } finally {
-      closeSync(fd);
+      fsx.closeSync(fd);
     }
     chmodSync(tmp, 0o600);
-    renameSync(tmp, file);
+    fsx.renameSync(tmp, file);
   } finally {
     rmSync(tmp, { force: true });
   }
-  try {
-    const d = openSync(dir, "r");
-    try {
-      fsyncSync(d);
-    } finally {
-      closeSync(d);
-    }
-  } catch {
-    // a directory fsync is not supported everywhere; the rename itself is atomic
-  }
+  syncDir(dir);
 }
 
 export function writeCredential(dir: string, cred: Credential): void {
   writePrivate(credentialPath(dir), `${JSON.stringify(cred, null, 2)}\n`);
 }
 
-/** The stored credential; undefined when absent. Throws on a file other users can read, or on bad content. */
-export function readCredential(dir: string): Credential | undefined {
+/** The bytes of a regular file read without following a symlink, with the identity they came from. */
+interface NoFollowRead {
+  bytes: Buffer;
+  dev: number;
+  ino: number;
+  mode: number;
+}
+
+/** Reads `file` with `O_NOFOLLOW`; the stat comes from the same descriptor as the bytes. */
+function readNoFollow(file: string): NoFollowRead {
+  const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW);
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile()) throw Object.assign(new Error(`${file} is not a file`), { code: "ENOTFILE" });
+    return { bytes: readFileSync(fd), dev: st.dev, ino: st.ino, mode: st.mode };
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** Why the credential file cannot be selected: none there, a symlink, or anything else. */
+export type CredentialRefusal = "unreadable" | "symlink" | "absent";
+
+type LoadedCredential =
+  | { cred: Credential; file: string; read: NoFollowRead }
+  | { refused: CredentialRefusal; reason: string };
+
+/** The one credential reader: never follows a symlink, never mistakes a broken file for absence. */
+function loadCredential(dir: string): LoadedCredential {
   const file = credentialPath(dir);
-  if (!existsSync(file)) return undefined;
-  if ((statSync(file).mode & 0o077) !== 0) {
+  let kind: ReturnType<typeof lstatSync>;
+  try {
+    kind = lstatSync(file);
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT")
+      return { refused: "absent", reason: `${file} is missing` };
+    return {
+      refused: "unreadable",
+      reason: `${file} cannot be examined (${(e as Error).message}); fix its permissions or remove it`,
+    };
+  }
+  if (kind.isSymbolicLink()) {
+    return {
+      refused: "symlink",
+      reason: `${file} is a symbolic link; refusing to use it. Remove it by hand, then log in again`,
+    };
+  }
+  if (!kind.isFile())
+    return { refused: "unreadable", reason: `${file} is not a file; remove it by hand` };
+  let read: NoFollowRead;
+  try {
+    read = readNoFollow(file);
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code;
+    if (code === "ELOOP")
+      return { refused: "symlink", reason: `${file} is a symbolic link; refusing to use it` };
+    if (code === "ENOENT") return { refused: "absent", reason: `${file} is missing` };
+    return { refused: "unreadable", reason: `${file} cannot be read (${(e as Error).message})` };
+  }
+  try {
+    return { cred: parseCredential(file, read), file, read };
+  } catch (e) {
+    return { refused: "unreadable", reason: (e as Error).message };
+  }
+}
+
+function parseCredential(file: string, read: NoFollowRead): Credential {
+  if ((read.mode & 0o077) !== 0) {
     throw new Error(
       `${file} is readable by other users; refusing to use it. Run chmod 600 ${file}, or log in again`,
     );
   }
   let raw: Partial<Credential>;
   try {
-    raw = JSON.parse(readFileSync(file, "utf8")) as Partial<Credential>;
+    raw = JSON.parse(read.bytes.toString("utf8")) as Partial<Credential>;
   } catch (e) {
     throw new Error(`${file} is not valid JSON (${(e as Error).message})`);
   }
@@ -214,6 +330,104 @@ export function readCredential(dir: string): Credential | undefined {
   return { ...(raw as Credential), reconnectGraceSeconds: grace, maxFrameBytes };
 }
 
+/**
+ * The connection's one credential, selected the same way by every reader: a regular file read
+ * without following links. A symlink (dangling or not) or a file that cannot be read or parsed is
+ * refused, never treated as absent.
+ */
+export function selectCredential(
+  dir: string,
+): { cred: Credential; file: string } | { refused: CredentialRefusal } {
+  const loaded = loadCredential(dir);
+  return "refused" in loaded
+    ? { refused: loaded.refused }
+    : { cred: loaded.cred, file: loaded.file };
+}
+
+/** The selected credential's identity: which file, which bytes, which deployment. No secret. */
+export interface CredentialPin {
+  deviceId: string;
+  deployment: string;
+  orgId: string;
+  dev: number;
+  ino: number;
+  sha256: string;
+}
+
+/** Pins the selected credential; refused with the reason when none can be selected. */
+export function pinCredential(dir: string): CredentialPin | { refused: string } {
+  const loaded = loadCredential(dir);
+  if ("refused" in loaded) return { refused: loaded.reason };
+  return pinOf(loaded);
+}
+
+/** The selected credential and its pin, from one read. */
+export function selectPinned(
+  dir: string,
+): { cred: Credential; pin: CredentialPin } | { refused: CredentialRefusal; reason: string } {
+  const loaded = loadCredential(dir);
+  if ("refused" in loaded) return loaded;
+  return { cred: loaded.cred, pin: pinOf(loaded) };
+}
+
+function pinOf(loaded: { cred: Credential; read: NoFollowRead }): CredentialPin {
+  return {
+    deviceId: loaded.cred.deviceId,
+    deployment: loaded.cred.url,
+    orgId: loaded.cred.orgId,
+    dev: loaded.read.dev,
+    ino: loaded.read.ino,
+    sha256: createHash("sha256").update(loaded.read.bytes).digest("hex"),
+  };
+}
+
+/**
+ * Removes the credential file only while it is still the pinned one (same `dev`/`ino`, same
+ * bytes), then syncs its directory: `changed` when another file took its place, `absent` when gone.
+ */
+export function unlinkPinned(dir: string, pin: CredentialPin): "removed" | "changed" | "absent" {
+  const file = credentialPath(dir);
+  let read: NoFollowRead;
+  try {
+    read = readNoFollow(file);
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") {
+      // gone already (a crash right after the unlink): make the removal durable before `done`
+      syncDir(dir);
+      return "absent";
+    }
+    return "changed";
+  }
+  const sha256 = createHash("sha256").update(read.bytes).digest("hex");
+  if (read.dev !== pin.dev || read.ino !== pin.ino || sha256 !== pin.sha256) return "changed";
+  rmSync(file);
+  syncDir(dir);
+  return "removed";
+}
+
+/** Whether two pins name the same file holding the same bytes for the same connection. */
+export function samePin(a: CredentialPin, b: CredentialPin): boolean {
+  return (
+    a.deviceId === b.deviceId &&
+    a.deployment === b.deployment &&
+    a.orgId === b.orgId &&
+    a.dev === b.dev &&
+    a.ino === b.ino &&
+    a.sha256 === b.sha256
+  );
+}
+
+/**
+ * The stored credential ({@link selectCredential}); undefined when absent. Throws why it cannot be
+ * used otherwise (a symlink, a file other users can read, bad content).
+ */
+export function readCredential(dir: string): Credential | undefined {
+  const loaded = loadCredential(dir);
+  if ("cred" in loaded) return loaded.cred;
+  if (loaded.refused === "absent") return undefined;
+  throw new Error(loaded.reason);
+}
+
 /** A lock file older than this is left over by a crashed process and is taken over. */
 const STATE_LOCK_STALE_MS = 10_000;
 const STATE_LOCK_WAIT_MS = 2_000;
@@ -225,7 +439,7 @@ const STATE_LOCK_RETRY_MS = 25;
 const STATE_LOCK_BOOT_MARGIN_MS = 5_000;
 
 /** When this machine last booted, in epoch milliseconds. */
-function bootTimeMs(): number {
+export function bootTimeMs(): number {
   return Date.now() - uptime() * 1000;
 }
 
@@ -255,7 +469,7 @@ function holderAlive(lock: string): boolean {
  * checks the renamed file is the one judged stale. If a fresh lock was renamed instead, it is
  * linked back (unless a new one exists already). The caller then retries the exclusive create.
  */
-function takeOver(lock: string, judged: { ino: number; mtimeMs: number }): void {
+export function takeOver(lock: string, judged: { ino: number; mtimeMs: number }): void {
   const aside = `${lock}.${process.pid}.${randomBytes(6).toString("hex")}.stale`;
   try {
     renameSync(lock, aside);
@@ -293,7 +507,16 @@ export function withStateLock<T>(
   fn: () => T,
   opts: { waitMs?: number; now?: () => number; bootTime?: () => number } = {},
 ): T {
-  const lock = stateLockPath(dir);
+  return withLockFile(stateLockPath(dir), fn, opts);
+}
+
+/** {@link withStateLock} on an explicit lock file (its directory is created). */
+export function withLockFile<T>(
+  lock: string,
+  fn: () => T,
+  opts: { waitMs?: number; now?: () => number; bootTime?: () => number } = {},
+): T {
+  const dir = dirname(lock);
   // re-entrant within one synchronous call: `fn` runs to its end before anything else in this
   // process does, so a nested lock of the same directory is already held (several stores
   // written under one lock: a consent switch and its revocation time, a check and its apply)
@@ -301,7 +524,7 @@ export function withStateLock<T>(
   const now = opts.now ?? Date.now;
   const bootTime = opts.bootTime ?? bootTimeMs;
   const deadline = Date.now() + (opts.waitMs ?? STATE_LOCK_WAIT_MS);
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  mkdirDurable(dir);
   for (;;) {
     let fd: number;
     try {
