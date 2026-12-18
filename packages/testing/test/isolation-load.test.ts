@@ -71,7 +71,12 @@ import type { MonitorResult } from "../src/isolation-load/monitor.js";
 import { LoadProcessGroup, replyError } from "../src/isolation-load/process-group.js";
 import { remoteError } from "../src/isolation-load/process-protocol.js";
 import { D3_BUDGETS, defineProfile, parseDuration } from "../src/isolation-load/profile.js";
-import { capacityProfile, ciProfile, profileNamed } from "../src/isolation-load/profiles/index.js";
+import {
+  capacityProfile,
+  ciProfile,
+  profileNamed,
+  smokeProfile,
+} from "../src/isolation-load/profiles/index.js";
 import { measureModelStream } from "../src/isolation-load/provider-stream.js";
 import {
   armReport,
@@ -1709,6 +1714,109 @@ describe("model provider delivery", () => {
     ]) {
       await expect(measureModelStream(source, 2)).rejects.toThrow();
     }
+  });
+});
+
+describe("smoke profile (correctness only)", () => {
+  const refused = {
+    status: "measured",
+    latencyMs: 300,
+    reason: "refused",
+    waitedMs: 300,
+    epoch: { before: "1", after: "2" },
+  } as const;
+  function smoke(
+    overrides: Partial<IsolationLoadReport> = {},
+    failures: { control?: number; isolated?: number } = {},
+  ): IsolationLoadReport {
+    return {
+      harness: "isolation-load",
+      version: 1,
+      profile: "smoke",
+      correctnessOnly: true,
+      status: "completed",
+      startedAt: "2026-12-18T00:00:00.000Z",
+      finishedAt: "2026-12-18T00:05:00.000Z",
+      host: { platform: "linux", arch: "x64", node: "v24", cpus: 4, memoryBytes: 2 ** 34 },
+      isolation: { available: true, image: "sha256:test" },
+      arms: {
+        control: arm("control", 0, failures.control),
+        isolated: arm("isolated", 1, failures.isolated),
+      },
+      revocation: refused,
+      budgets: [],
+      notes: [],
+      ...overrides,
+    };
+  }
+
+  it("is a short two-replica profile that judges correctness only", async () => {
+    const { assertRunnable } = await import("../src/isolation-load/run.js");
+    expect(profileNamed("smoke")).toBe(smokeProfile);
+    expect(defineProfile(smokeProfile)).toEqual(smokeProfile);
+    expect(smokeProfile).toMatchObject({
+      correctnessOnly: true,
+      replicas: [2],
+      deployments: [{ orgs: [{ members: 1_000, heavyPrincipals: 1 }] }],
+      durationMs: 60_000,
+    });
+    expect(smokeProfile.durationMs).toBeLessThan(ciProfile.durationMs);
+    expect(ciProfile.correctnessOnly).toBeUndefined();
+    expect(() => assertRunnable(smokeProfile)).not.toThrow();
+  });
+
+  it("passes a clean run with both arms and a refused sibling", () => {
+    expect(brokenReason(smoke())).toBeUndefined();
+  });
+
+  it.each(["control", "isolated"] as const)("fails on any failed call in the %s arm", (kind) => {
+    expect(brokenReason(smoke({}, { [kind]: 2 }))).toMatch(
+      new RegExp(`^smoke: 2 failed calls in the ${kind} arm \\(overloaded: 2\\)`),
+    );
+  });
+
+  it("fails when the revocation did not take effect on the sibling replica", () => {
+    expect(brokenReason(smoke({ revocation: { status: "skipped", reason: "x" } }))).toMatch(
+      /^smoke: the sibling-replica revocation was not measured: x/,
+    );
+    expect(
+      brokenReason(
+        smoke({ revocation: { ...refused, latencyMs: null, reason: "connection_failed" } }),
+      ),
+    ).toMatch(/^smoke: the sibling replica never refused the revoked grant \(connection_failed\)/);
+  });
+
+  it("keeps the advisory budgets of the other profiles", () => {
+    const report = smoke({ revocation: { status: "skipped", reason: "x" } }, { isolated: 2 });
+    delete report.correctnessOnly;
+    expect(brokenReason(report)).toBeUndefined();
+  });
+
+  it("records every budget without judging it", () => {
+    const control = arm("control", 0);
+    const isolated = arm("isolated", 50);
+    const budgets = evaluateBudgets({
+      profile: "smoke",
+      correctnessOnly: true,
+      tokensPerSecond: 20,
+      budgets: D3_BUDGETS,
+      isolated,
+      control,
+      overhead: overheadOf(isolated, control),
+      revocation: refused,
+    });
+    expect(budgets.length).toBeGreaterThan(0);
+    for (const budget of budgets) {
+      expect(budget).toMatchObject({ status: "SKIPPED", note: "smoke: correctness only" });
+    }
+    expect(budgets.find((b) => b.id === "warm-p95")?.value).toEqual(expect.any(Number));
+  });
+
+  it("says so at the top of the report", () => {
+    const markdown = renderMarkdown(smoke());
+    expect(markdown.split("\n").slice(0, 3).join("\n")).toContain("**smoke: correctness only.**");
+    const { correctnessOnly: _, ...ci } = smoke({ profile: "ci" });
+    expect(renderMarkdown(ci)).not.toContain("correctness only");
   });
 });
 

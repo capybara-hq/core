@@ -473,3 +473,145 @@ export function toOutputs(plan: Plan): Record<string, string> {
     "device-os": String(plan.deviceOs),
   };
 }
+
+/**
+ * Whether and with which profile `.github/workflows/isolation-load.yml` runs (tools/ci/README.md,
+ * "The isolation-load job"). Pushes to main, the nightly schedule and manual dispatches run the
+ * full `ci` profile. A PR runs when it touches {@link ISOLATION_LOAD_INPUTS} or carries the
+ * {@link FULL_LOAD_LABEL} label; it runs the short `smoke` profile, which checks correctness only,
+ * unless it touches a performance path ({@link FULL_LOAD_INPUTS}) or carries the label. Budgets
+ * measured on a shared CI runner are advisory, so a PR that cannot move them does not pay for the
+ * full load. The workflow has no paths filter (GitHub would apply it to the label too): its `plan`
+ * job asks this function.
+ */
+export type IsolationLoadTier = "smoke" | "full";
+
+/** The PR label that asks for the full ci profile, on any PR. */
+export const FULL_LOAD_LABEL = "full-load";
+
+const ISOLATED = "packages/kernel/src/extensions/isolated";
+
+/**
+ * Files whose change can move the isolated host's latency, fairness or capacity (globs: `*` within
+ * a path segment, `**` across segments): lane scheduling, limits and preparation, admission
+ * (preflight slots, the Engine guard's node budget, demand hints, capacity overrides), cold
+ * starts, the callback and PostgreSQL multiplexing, the fair queue, the principal cap, unary
+ * pacing, loop saturation, the model lane, the RPC wire (frames, streams, request buses,
+ * framing), the capacity presets, the kernel network stack, the load harness and its fixtures,
+ * and the Engine guard's HAProxy front.
+ */
+export const FULL_LOAD_INPUTS: readonly string[] = [
+  ...[
+    "lanes",
+    "lane-groups",
+    "lane-limits",
+    "lane-config",
+    "callback-scheduler",
+    "pg-multiplexer",
+    "pg-upstream",
+    "fair-queue",
+    "principal-cap",
+    "unary-pacing",
+    "loop-saturation",
+    "preflight-slots",
+    "cold-start",
+    "engine-admission",
+    "node-budget",
+    "demand",
+    "model-lane",
+    "rpc",
+    "rpc-frame",
+    "rpc-stream",
+    "request-bus",
+    "child-request-bus",
+    "child-streams",
+  ].map((name) => `${ISOLATED}/${name}.ts`),
+  `${ISOLATED}/capacity-overrides*.ts`,
+  `${ISOLATED}/codecs/framing.ts`,
+  "packages/kernel/src/config/capacity-presets.ts",
+  "packages/kernel/src/net/**",
+  "packages/kernel/src/ctx/net.ts",
+  "packages/testing/src/isolation-load/**",
+  "packages/testing/fixtures/extensions/isolation-load-*/**",
+  "docker/extension-engine-proxy/**",
+];
+
+/**
+ * Everything else a PR can touch that the workflow exercises: the isolated host, the kernel files
+ * the isolation test seam's push delivery and sign-in go through, the isolation test kit and its
+ * fixtures, the self-tests, the permission catalog (it marks points isolatable), the runtime image
+ * and the workflow itself. With {@link FULL_LOAD_INPUTS} these start the workflow on a PR.
+ */
+export const ISOLATION_LOAD_INPUTS: readonly string[] = [
+  ".github/workflows/isolation-load.yml",
+  `${ISOLATED}/**`,
+  "packages/kernel/src/lifecycle/tokens.ts",
+  "packages/kernel/src/push/**",
+  "packages/kernel/src/identity/sso.ts",
+  "packages/plugin-sdk/src/permission-catalog.ts",
+  "packages/testing/src/kernel-helpers.ts",
+  "packages/testing/src/replica-runner.ts",
+  "packages/testing/src/dual-replica.ts",
+  "packages/testing/src/isolation/**",
+  "packages/testing/isolation/**",
+  ...[
+    "isolation-trigger-source",
+    "isolation-push",
+    "isolation-context",
+    "isolation-directory",
+    "isolation-web-search",
+    "isolation-file-preview",
+    "isolation-object-store",
+    "isolation-counter",
+    "isolation-identity",
+    "isolation-http",
+    "isolation-web-fetch",
+    "isolation-embed",
+    "isolation-undeclared",
+    "fake-object-store",
+  ].map((name) => `packages/testing/fixtures/extensions/${name}/**`),
+  "packages/testing/test/isolation.container.test.ts",
+  "packages/testing/test/isolation-replicas.container.test.ts",
+  "packages/testing/test/isolation-points.container.test.ts",
+  "packages/testing/test/isolation-storage.container.test.ts",
+  "packages/testing/test/isolation-load*.ts",
+  "packages/testing/test/isolation-sandbox-entry.container.test.ts",
+  "packages/testing/test/extension-engine-proxy.container.test.ts",
+  "docker/compose.extension-isolation.yaml",
+  "docker/extension-sandbox-entry.mjs",
+  "docker/kernel.Dockerfile",
+];
+
+function globRegExp(glob: string): RegExp {
+  const escaped = glob.replace(/[.+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(
+    `^${escaped.replaceAll("**", "\u0000").replaceAll("*", "[^/]*").replaceAll("\u0000", ".*")}$`,
+  );
+}
+const FULL_LOAD = FULL_LOAD_INPUTS.map(globRegExp);
+const WORKFLOW_INPUTS = [...ISOLATION_LOAD_INPUTS, ...FULL_LOAD_INPUTS].map(globRegExp);
+
+export function isolationLoadPlan(input: {
+  event: string;
+  files: string[];
+  labels: string[];
+  /** A manual dispatch's `tier` input: `smoke` rehearses the PR tier on any branch. */
+  requested?: string;
+}): { run: boolean; tier: IsolationLoadTier; reason: string } {
+  if (input.event === "workflow_dispatch" && input.requested === "smoke")
+    return { run: true, tier: "smoke", reason: "requested by the dispatch" };
+  if (input.event !== "pull_request")
+    return { run: true, tier: "full", reason: `${input.event} event` };
+  if (input.labels.includes(FULL_LOAD_LABEL))
+    return { run: true, tier: "full", reason: `the PR is labelled ${FULL_LOAD_LABEL}` };
+  const files = input.files.map((f) => f.trim()).filter((f) => f !== "");
+  // When in doubt, run the full load: a missed run is worse than a slow one.
+  if (files.length === 0) return { run: true, tier: "full", reason: "the PR diff is unknown" };
+  const hit = files.find((f) => FULL_LOAD.some((re) => re.test(f)));
+  if (hit !== undefined)
+    return { run: true, tier: "full", reason: `performance path changed: ${hit}` };
+  const touched = files.find((f) => WORKFLOW_INPUTS.some((re) => re.test(f)));
+  if (touched === undefined)
+    return { run: false, tier: "smoke", reason: "no isolation-load input changed" };
+  return { run: true, tier: "smoke", reason: `no performance path changed (${touched})` };
+}

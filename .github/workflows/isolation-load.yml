@@ -1,8 +1,9 @@
 name: Isolation load
 
 # The isolated extension host for real: a dedicated user-namespaced Docker Engine, the runtime image
-# from this checkout, the Engine guard behind HAProxy, the isolation-load `ci` profile (both arms)
-# and the harness self-test. Advisory: not part of ci-ok and not required; only the manual stream comparison
+# from this checkout, the Engine guard behind HAProxy, an isolation-load profile (both arms; the
+# tier, smoke or the full ci profile, comes from tools/ci/src/affected.ts) and the harness
+# self-test. Advisory: not part of ci-ok and not required; only the manual stream comparison
 # gates paced measurements. Described in tools/ci/README.md.
 
 on:
@@ -10,6 +11,11 @@ on:
     branches: [main]
   workflow_dispatch:
     inputs:
+      tier:
+        description: The regular run's profile, full (ci) or smoke (the correctness-only PR tier)
+        type: choice
+        default: full
+        options: [full, smoke]
       profile:
         description: Short diagnostic mixes require stall_mode=diagnose. The ci profile keeps the regular workload.
         type: choice
@@ -61,72 +67,70 @@ on:
         options: [base-first, head-first]
   schedule:
     - cron: '25 19 * * *'
+  # No paths filter: GitHub would apply it to the full-load label too. The plan job decides from
+  # the diff (ISOLATION_LOAD_INPUTS and FULL_LOAD_INPUTS in tools/ci/src/affected.ts).
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
-    # Includes the kernel net files the isolation test seam's resolution goes through, the seam
-    # itself, push delivery (the brokered push end-to-end test) and the sign-in flow (the isolated
-    # identity source's cold start test).
-    paths:
-      - '.github/workflows/isolation-load.yml'
-      - 'packages/kernel/src/extensions/isolated/**'
-      - 'packages/kernel/src/net/safe-fetch.ts'
-      - 'packages/kernel/src/net/pinned-client-pool.ts'
-      - 'packages/kernel/src/net/public-address.ts'
-      - 'packages/kernel/src/lifecycle/tokens.ts'
-      - 'packages/kernel/src/push/**'
-      - 'packages/kernel/src/identity/sso.ts'
-      - 'packages/testing/src/kernel-helpers.ts'
-      - 'packages/testing/src/isolation-load/**'
-      - 'packages/testing/src/isolation/**'
-      - 'packages/testing/isolation/**'
-      - 'packages/testing/fixtures/extensions/isolation-trigger-source/**'
-      - 'packages/testing/test/isolation.container.test.ts'
-      - 'packages/testing/test/isolation-replicas.container.test.ts'
-      - 'packages/testing/fixtures/extensions/isolation-push/**'
-      - 'packages/testing/fixtures/extensions/isolation-context/**'
-      - 'packages/testing/fixtures/extensions/isolation-directory/**'
-      - 'packages/testing/fixtures/extensions/isolation-web-search/**'
-      - 'packages/testing/fixtures/extensions/isolation-file-preview/**'
-      - 'packages/testing/fixtures/extensions/isolation-object-store/**'
-      - 'packages/testing/fixtures/extensions/isolation-counter/**'
-      - 'packages/testing/fixtures/extensions/isolation-identity/**'
-      - 'packages/testing/fixtures/extensions/isolation-http/**'
-      - 'packages/testing/fixtures/extensions/isolation-web-fetch/**'
-      - 'packages/testing/fixtures/extensions/isolation-embed/**'
-      - 'packages/testing/fixtures/extensions/isolation-undeclared/**'
-      - 'packages/testing/test/isolation-points.container.test.ts'
-      - 'packages/testing/test/isolation-storage.container.test.ts'
-      - 'packages/testing/fixtures/extensions/fake-object-store/**'
-      - 'packages/plugin-sdk/src/permission-catalog.ts'
-      - 'packages/testing/src/replica-runner.ts'
-      - 'packages/testing/src/dual-replica.ts'
-      - 'packages/testing/fixtures/extensions/isolation-load-*/**'
-      - 'packages/testing/test/isolation-load*.ts'
-      - 'packages/testing/test/isolation-sandbox-entry.container.test.ts'
-      - 'packages/testing/test/extension-engine-proxy.container.test.ts'
-      - 'docker/extension-engine-proxy/**'
-      - 'docker/compose.extension-isolation.yaml'
-      - 'docker/extension-sandbox-entry.mjs'
-      - 'docker/kernel.Dockerfile'
+    types: [opened, synchronize, reopened, ready_for_review, labeled]
 
+# A label other than full-load gets a group of its own, so its skipped run cancels nothing.
 concurrency:
-  group: isolation-load-${{ github.event_name == 'schedule' && 'nightly' || github.ref }}-${{ inputs.stream_base && 'streams' || inputs.stall_mode || 'none' }}
+  group: isolation-load-${{ github.event_name == 'schedule' && 'nightly' || github.ref }}-${{ inputs.stream_base && 'streams' || inputs.stall_mode || 'none' }}${{ github.event.action == 'labeled' && github.event.label.name != 'full-load' && format('-label-{0}', github.run_id) || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
 
 jobs:
+  # Whether to run and which profile: tools/ci/src/affected.ts isolationLoadPlan.
+  plan:
+    # Drafts run nothing, as in ci.yml; a label starts a run only when it asks for the full load.
+    if: >-
+      github.event_name != 'pull_request' || (!github.event.pull_request.draft
+      && (github.event.action != 'labeled' || github.event.label.name == 'full-load'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.plan.outputs.run }}
+      tier: ${{ steps.plan.outputs.tier }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      # The plan script is plain erasable TypeScript run by node 24; no pnpm install needed.
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: .node-version
+      - id: plan
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
+          REQUESTED: ${{ inputs.tier }}
+        shell: bash
+        run: |
+          # An empty diff (or a failed one) makes the script choose the full profile.
+          files=""
+          [ "$EVENT" != pull_request ] || files=$(git diff --name-only "$BASE...$HEAD_SHA" || true)
+          printf '%s\n' "$files" | node tools/ci/src/cli.ts --isolation-load-tier "$EVENT" "$LABELS" "$REQUESTED"
+
   isolation-load:
-    # Drafts run nothing, as in ci.yml.
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    needs: plan
+    if: needs.plan.outputs.run == 'true'
+    name: isolation-load (${{ matrix.part }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # Three runners: the load harness's own self-test, the other self-tests, and the load.
+        part: ${{ fromJSON(inputs.channel_evidence && '["load"]' || '["harness-self-test","self-tests","load"]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ inputs.stream_base && 120 || 60 }}
     env:
       ENGINE_SOCKET: /run/cil-docker/docker.sock
       STATE_DIRECTORY: /srv/cil-state
       OUT: /tmp/isolation-load
-      CACHE_TO: ${{ github.event_name == 'push' && 'type=gha,mode=max' || '' }}
+      CACHE_TO: ${{ github.event_name == 'push' && matrix.part == 'load' && 'type=gha,mode=max' || '' }}
     steps:
       - name: Validate paired diagnostic inputs
         id: validate
@@ -223,7 +227,7 @@ jobs:
           } >> "$GITHUB_ENV"
 
       - name: Measure channel behavior on Linux
-        if: github.event_name == 'workflow_dispatch' && inputs.channel_evidence
+        if: matrix.part == 'load' && github.event_name == 'workflow_dispatch' && inputs.channel_evidence
         shell: bash
         env:
           CAPYBARA_TEST_CHANNEL_EVIDENCE: sandbox
@@ -243,14 +247,21 @@ jobs:
 
       # CAPYBARA_TEST_REQUIRE_ISOLATION_LOAD turns the self-test's skip into a failure with the
       # probe's reason, so a broken setup here cannot pass as skipped.
+      - name: Isolated host self-tests (harness)
+        if: matrix.part == 'harness-self-test'
+        env:
+          CAPYBARA_TEST_REQUIRE_ISOLATION_LOAD: '1'
+        run: >-
+          pnpm exec vitest run --project testing-container
+          packages/testing/test/isolation-load.container.test.ts
+
       - name: Isolated host self-tests
-        if: github.event_name != 'workflow_dispatch' || !inputs.channel_evidence
+        if: matrix.part == 'self-tests'
         env:
           CAPYBARA_TEST_REQUIRE_ISOLATION_LOAD: '1'
           CAPYBARA_TEST_SYSTEMD_RELOAD: '1'
         run: >-
           pnpm exec vitest run --project testing-container
-          packages/testing/test/isolation-load.container.test.ts
           packages/testing/test/isolation-sandbox-entry.container.test.ts
           packages/testing/test/extension-engine-proxy.container.test.ts
           packages/testing/test/isolation.container.test.ts
@@ -259,7 +270,7 @@ jobs:
           packages/testing/test/isolation-storage.container.test.ts
 
       - name: Compare event streams on this runner
-        if: github.event_name == 'workflow_dispatch' && !inputs.channel_evidence && inputs.stream_base != ''
+        if: matrix.part == 'load' && github.event_name == 'workflow_dispatch' && !inputs.channel_evidence && inputs.stream_base != ''
         run: |
           mkdir -p "$OUT"
           pnpm exec tsx --tsconfig tsconfig.base.json --conditions=@capybara-hq/source \
@@ -267,13 +278,13 @@ jobs:
         shell: bash
 
       - name: Sample both revisions on this runner
-        if: github.event_name == 'workflow_dispatch' && !inputs.channel_evidence && inputs.stream_base != ''
+        if: matrix.part == 'load' && github.event_name == 'workflow_dispatch' && !inputs.channel_evidence && inputs.stream_base != ''
         env:
           STREAM_BASE: ${{ inputs.stream_base }}
         run: bash packages/testing/src/isolation-load/stream-regression.sh
 
       - name: Require all paced stream budgets after collecting both revisions
-        if: github.event_name == 'workflow_dispatch' && !inputs.channel_evidence && inputs.stream_base != ''
+        if: matrix.part == 'load' && github.event_name == 'workflow_dispatch' && !inputs.channel_evidence && inputs.stream_base != ''
         run: |
           node - "$OUT/streams.json" <<'NODE'
           const { reports } = require(process.argv[2]);
@@ -287,10 +298,11 @@ jobs:
           NODE
 
       # Exit 0 on a completed run whatever the budgets say, 1 when the harness produced no data.
-      - name: Run the isolation-load ci profile
+      - name: Run the isolation-load profile
         id: harness
-        if: steps.validate.outcome != 'failure' && (success() || failure()) && (github.event_name != 'workflow_dispatch' || (!inputs.channel_evidence && inputs.stream_base == ''))
+        if: matrix.part == 'load' && steps.validate.outcome != 'failure' && (success() || failure()) && (github.event_name != 'workflow_dispatch' || (!inputs.channel_evidence && inputs.stream_base == ''))
         env:
+          LOAD_PROFILE: ${{ needs.plan.outputs.tier == 'smoke' && 'smoke' || 'ci' }}
           COMPARISON_ORDER: ${{ inputs.comparison_order || 'single' }}
           LANE_CLASS: ${{ inputs.lane_class }}
           PROFILE: ${{ inputs.profile || 'ci' }}
@@ -356,12 +368,13 @@ jobs:
             [ "$DIAGNOSTICS" != true ] || options+=(--diagnostics)
             output="$OUT"
             [ "${#modes[@]}" -eq 1 ] || output="$OUT/$mode"
-            pnpm --filter @capybara-hq/testing isolation-load --profile ci --out "$output" "${options[@]}"
+            pnpm --filter @capybara-hq/testing isolation-load --profile "$LOAD_PROFILE" --out "$output" "${options[@]}"
           done
 
       - name: Require both arms
         if: steps.harness.outcome != 'skipped' && (success() || failure())
         env:
+          LOAD_PROFILE: ${{ needs.plan.outputs.tier == 'smoke' && 'smoke' || 'ci' }}
           COMPARISON_ORDER: ${{ inputs.comparison_order || 'single' }}
           STALL_MODE: ${{ inputs.stall_mode || 'none' }}
           PROFILE: ${{ inputs.profile || 'ci' }}
@@ -417,7 +430,20 @@ jobs:
             }
             if (process.env.PROFILE !== "ci") {
               if (r.profile !== "capacity" || !r.windows || r.load.cold.burstSize !== 8 || r.load.cold.bursts !== 28) fail("Missing short diagnostic windows or changed fence");
-            } else if (r.revocation?.status === "skipped") fail(`Revocation skipped: ${r.revocation.reason}`);
+            } else {
+              if (r.revocation?.status === "skipped") fail(`Revocation skipped: ${r.revocation.reason}`);
+              // Regular runs, full or smoke, hold the same correctness checks as smoke (stall runs
+              // offer an open-loop heavy stream and are diagnostics).
+              if (process.env.STALL_MODE === "none") {
+                if (r.profile !== process.env.LOAD_PROFILE)
+                  fail(`Expected the ${process.env.LOAD_PROFILE} profile, got ${r.profile}`);
+                for (const arm of Object.values(r.arms))
+                  if (arm.samples.failed > 0)
+                    fail(`${arm.samples.failed} failed calls in the ${arm.kind} arm`);
+                if (r.revocation?.reason !== "refused" || r.revocation.latencyMs === null)
+                  fail(`The sibling replica never refused the revoked grant (${r.revocation?.reason ?? "no error"})`);
+              }
+            }
             ' "$report"
           done
 
@@ -431,7 +457,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: isolation-load
+          name: ${{ matrix.part == 'load' && 'isolation-load' || format('isolation-load-{0}', matrix.part) }}
           path: |
             /tmp/isolation-load
           if-no-files-found: warn

@@ -47,6 +47,12 @@ export const BudgetsSchema = z.strictObject({
 export const ProfileSchema = z.strictObject({
   name: z.string().regex(/^[a-z][a-z0-9-]*$/),
   description: z.string().min(1),
+  /**
+   * Judge correctness only (the `smoke` profile): every budget is recorded as SKIPPED, and the
+   * run fails on any failed call, a missing arm or a sibling replica that never refused the
+   * revoked grant. Without it the budgets are advisory and only missing data fails the run.
+   */
+  correctnessOnly: z.literal(true).optional(),
   /** Replica counts to run, each a separate pass. */
   replicas: z.array(z.number().int().min(1)).min(1),
   deployments: z.array(DeploymentSchema).min(1),
