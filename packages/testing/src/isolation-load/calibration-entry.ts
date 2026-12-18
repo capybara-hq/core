@@ -36,6 +36,7 @@ export type ProbeRequest =
       unixSocket: string;
       pgUrl: string;
     }
+  | { op: "connected" }
   | { op: "idle"; kind: ChainKind; count: number }
   | { op: "loaded-start"; rate: number }
   | { op: "loaded-stop" }
@@ -165,7 +166,7 @@ const FRAMES = WARM_CALL_FRAMES;
 
 /**
  * One frame's coding with the kernel's real code: encode, read the header and decode, cycling
- * through the warm call's six recorded frames.
+ * through the warm call's seven recorded frames.
  */
 function frameCodingSample(index: number): number {
   const frame = FRAMES[index % FRAMES.length];
@@ -255,6 +256,9 @@ async function handle(message: ProbeRequest): Promise<unknown> {
       });
       return null;
     }
+    case "connected":
+      await ipcPeer;
+      return null;
     case "idle": {
       await ipcPeer;
       const samples: number[] = [];

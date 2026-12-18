@@ -13,7 +13,6 @@ import {
   type LeakCheck,
   mergeIntervals,
   type PathComponent,
-  PROVISIONAL_ROWS,
   pathStageCheck,
   RULES,
   type SealedExpectations,
@@ -69,7 +68,7 @@ function queriesIn(sample: Sample, stage: Stage): number {
   return sum;
 }
 
-/** The components with a separate `m_c` in the cold inventory: not the preflight's own time. */
+/** The preflight's nested stages that are a wait, external or another component's time. */
 const PREFLIGHT_NESTED = ["preflight-slot", "config-resolution", "policy-read"] as const;
 
 /**
@@ -79,8 +78,8 @@ const PREFLIGHT_NESTED = ["preflight-slot", "config-resolution", "policy-read"] 
  * commands, the upstream's time). Off Linux the wait is unavailable and not subtracted (an upper
  * bound). Undefined when the call carries no such stage, and for the components a call does not
  * trace per stage: frame coding, the multiplexer borrow (its hand-off and prelude are not
- * separable from the prelude's PostgreSQL round trip) and the supervisor's lane start (a lane
- * start sample, not a call).
+ * separable from the prelude's PostgreSQL round trip), the config fingerprint and the
+ * supervisor's lane start (a lane start sample, not a call).
  */
 export function stageTime(sample: Sample, component: PathComponent): number | undefined {
   const kernel = sample.kernel;
@@ -103,8 +102,6 @@ export function stageTime(sample: Sample, component: PathComponent): number | un
     }
     case "grant-check":
       return sum(of("grant-check"), withoutQueries);
-    case "config-resolution":
-      return sum(of("config-resolution"), withoutQueries);
     case "admission":
       return sum(of("admission"));
     case "kv-handler": {
@@ -466,7 +463,7 @@ export function renderExpectations(report: ExpectationReport): string[] {
     );
     for (const e of w.sealed.expectations) {
       const terms = e.path.terms.map((t) => `${t.component} ${t.m}×${ms(t.p50)}`).join(", ");
-      const note = [e.noData, PROVISIONAL_ROWS[e.kind]].filter(Boolean).join("; ");
+      const note = e.noData ?? "";
       lines.push(
         `| ${e.kind} | ${e.chain.count} | ${ms(e.chain.q95)} | ${ms(e.chain.q99)} | ${ms(e.path.total)} (${terms}) | ${ms(e.e95)} | ${ms(e.e99)} | ${note} |`,
       );

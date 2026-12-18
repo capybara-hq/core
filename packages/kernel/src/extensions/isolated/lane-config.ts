@@ -27,7 +27,8 @@ export function leaseRemainingMs(deadlineAt: number): number {
 
 type ConfigUpdate = { fingerprint?: string | undefined; done: Promise<void> };
 
-function configJson(config: unknown): string {
+/** The config's key-sorted JSON within its size limit; exported for the `path` benchmarks only. */
+export function configJson(config: unknown): string {
   let json: string | undefined;
   try {
     // Match JSON transport semantics while treating record key order as immaterial.

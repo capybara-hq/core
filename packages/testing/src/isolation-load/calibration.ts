@@ -1,7 +1,7 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { closeSync, openSync } from "node:fs";
-import { chmod, mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { extname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -14,6 +14,13 @@ import {
 import pg from "pg";
 import { runnerArgv, runnerEnv } from "../dual-replica.js";
 import { engineGet, engineRequest } from "../isolation/engine.js";
+import {
+  containerState,
+  logText,
+  READINESS_LOG_LINES,
+  waitUntilReady,
+  writeReadableFile,
+} from "../isolation/readiness.js";
 import type { LoadedSample, ProbeRequest } from "./calibration-entry.js";
 import { type Calibration, CHAIN_KINDS, type ChainKind, probeRate, RULES } from "./expectation.js";
 import { KERNEL_SLICE, LANES_SLICE, requireSlice } from "./slices.js";
@@ -132,9 +139,11 @@ export async function startCalibrationProbe(opts: {
   const unixSocket = join(dir, "unix.sock");
   const ipcSocket = join(dir, "ipc.sock");
   const startProbe = join(dir, "start-probe");
-  await mkdir(startProbe, { mode: 0o755 });
-  await writeFile(join(startProbe, "package.json"), '{"type":"module"}\n', { mode: 0o644 });
-  await writeFile(join(startProbe, START_PROBE_ENTRY), START_PROBE_SOURCE, { mode: 0o644 });
+  // modes set explicitly, not left to the caller's umask (#2245): a lane runs as another user
+  await mkdir(startProbe);
+  await chmod(startProbe, 0o755);
+  await writeReadableFile(join(startProbe, "package.json"), '{"type":"module"}\n');
+  await writeReadableFile(join(startProbe, START_PROBE_ENTRY), START_PROBE_SOURCE);
   const echo = spawn(process.execPath, ["-e", ECHO_SOURCE, unixSocket], {
     stdio: ["pipe", "ignore", "ignore"],
   });
@@ -205,6 +214,30 @@ export async function startCalibrationProbe(opts: {
     });
     if (started.status !== 204)
       throw new Error(`The probe container did not start (HTTP ${started.status})`);
+    // ready once it connected to the probe's socket; fails at once when it exited (#2245)
+    let connected = false;
+    const connecting = call({ op: "connected" }).then(() => {
+      connected = true;
+    });
+    connecting.catch(() => {});
+    const id = container;
+    await waitUntilReady({
+      what: "The chain probe container",
+      ready: async () => connected,
+      state: async () =>
+        containerState(
+          JSON.parse((await engineGet(opts.engineSocket, `/containers/${id}/json`)).body),
+        ),
+      logs: async () =>
+        logText(
+          (
+            await engineGet(
+              opts.engineSocket,
+              `/containers/${id}/logs?stdout=1&stderr=1&tail=${READINESS_LOG_LINES}`,
+            )
+          ).body,
+        ),
+    });
     if (opts.referenceHost) {
       // the chain probe's lane side runs where lanes run
       const inspected = await engineGet(opts.engineSocket, `/containers/${container}/json`);

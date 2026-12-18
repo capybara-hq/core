@@ -3792,8 +3792,6 @@ describe("model pool", () => {
       KERNEL_QUERY_DIAGNOSTICS: "fixture.kernelQuery",
       ISOLATED_START_DIAGNOSTICS: "fixture.start",
       EffectiveConfigs: class {},
-      timeStage: (_id: unknown, _stage: unknown, run: () => unknown) => run(),
-      traceKernelQueries: (_id: unknown, run: () => unknown) => run(),
     }));
     vi.doMock("../src/kernel-helpers.js", () => ({ waitFor: vi.fn() }));
     vi.doMock("../src/isolation-load/infra.js", () => ({

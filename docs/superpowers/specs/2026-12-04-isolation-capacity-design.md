@@ -207,12 +207,13 @@ in-process control does not, and the platform components it runs. All counts are
 harness never reads a count from a judged run's trace. A second test runs one traced call of each
 kind on the fixtures and fails if its crossings or components differ from the inventory. For the
 `isolation-load` connector fixture after #2234 (pre-issued lease), from the warm-tail trace of
-2026-12-19 (confirmed by that test when it lands):
+2026-12-19 and the warm frames recorded on load2 that day (coordinator rulings on #2245; config
+resolution runs in both arms, so it left the inventory; confirmed by that test when it lands):
 
 | Kind | `ipc` round trips (host to lane container) | `unix` round trips | `pg` round trips | `path` components `c` × `m_c` |
 | --- | --- | --- | --- | --- |
-| Warm call | invoke frame and answer 1; callbacks 4 (`kv.get`, `net.fetch`, `net.read`, `kv.set`); lane PG socket: connect 2, one leg per query 2 = **9** | 0 | scope prelude per borrow, `SELECT 1` shape: **2** | preflight ×1, admission ×1, frame coding ×6 (invocation, answer, 4 callbacks), `kv` handler ×2, `net` handler ×2, multiplexer borrow ×2 |
-| Cold-grant call | warm | warm | warm + the cold preflight's reads counted by the kernel I/O trace, each an **indexed row read** | warm + grant check ×1, config resolution ×1 |
+| Warm call | invoke frame and answer 1; callbacks 5 as recorded on load2 2026-12-19 (`kv.get`, `net.fetch`, `net.read` ×2, `kv.set`); lane PG socket: connect 2, one leg per query 2 = **10** | 0 | scope prelude per borrow, `SELECT 1` shape: **2** | preflight ×1, admission ×1, frame coding ×7 (invocation, answer, 5 callbacks), `kv` handler ×2, `net` handler ×3, multiplexer borrow ×2, config fingerprint ×1 |
+| Cold-grant call | warm | warm | warm + the cold preflight's reads counted by the kernel I/O trace, each an **indexed row read** (2, provisional: no E until a Linux trace confirms it and a ruling) | warm + grant check ×1 |
 | Model stream, first delta | request frame 1, first delta frame 1 = **2** | 0 | 0 | preflight ×1, admission ×1, frame coding ×2 |
 | Lane start | the start protocol's frames to `initialize` returning | supervisor and guard round trips | 0 | supervisor lane start ×1 |
 

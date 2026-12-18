@@ -45,8 +45,6 @@ import {
   type LaneStartSample,
   ProviderRegistry,
   startKernelApp,
-  timeStage,
-  traceKernelQueries,
   withOrgScope,
 } from "@capybara-hq/kernel";
 import type { Channel, ToolCallContext, ToolResult } from "@capybara-hq/plugin-sdk";
@@ -470,13 +468,10 @@ export async function startReplica(config: Extract<WorkerStart, { role: "replica
       if (tracing && workload === "connector") traces.set(callId, { callbacks: [] });
       try {
         // #1519 ruling: the production path. The tool pipeline resolves the extension's effective
-        // config for the org before every plugin tool call and passes it in (both arms); a traced
-        // call times it as its config resolution stage, with its kernel PostgreSQL round trips.
-        const traceId = tracing ? callId : undefined;
-        const effective = await traceKernelQueries(traceId, () =>
-          timeStage(traceId, "config-resolution", () =>
-            withOrgScope(orgId, () => configs.get(orgId, WORKLOADS[workload].plugin)),
-          ),
+        // config for the org before every plugin tool call and passes it in; both arms run it
+        // alike, so it is no inventory component and is not traced (coordinator ruling).
+        const effective = await withOrgScope(orgId, () =>
+          configs.get(orgId, WORKLOADS[workload].plugin),
         );
         if (!effective.ok) throw new Error("The fixture's effective config is not valid");
         meta.config = effective.config;

@@ -60,8 +60,12 @@ describe.skipIf(skip !== null)("the expectation inventory against a traced call"
       if (!traced.ok) throw new Error(traced.error.message);
       const trace = traced.answer.kernelTrace;
       if (!trace) throw new Error("The call carried no kernel trace");
-      const families = trace.callbacks.map((c) => c.method.replace(/^broker\./, ""));
-      expect(families).toEqual(["kv.get", "net.fetch", "net.read", "kv.set"]);
+      // the diagnostics-only `metrics.*` callbacks are the harness's, not the call's
+      const families = trace.callbacks
+        .map((c) => c.method.replace(/^broker\./, ""))
+        .filter((family) => !family.startsWith("metrics."));
+      // as recorded on load2 (2026-12-19): the body and its end are two reads
+      expect(families).toEqual(["kv.get", "net.fetch", "net.read", "net.read", "kv.set"]);
       const connects = trace.pgConnects?.length ?? 0;
       const borrows = trace.pgBorrows?.length ?? 0;
       const row = INVENTORY.warm;
@@ -79,7 +83,9 @@ describe.skipIf(skip !== null)("the expectation inventory against a traced call"
         frames(before, "request") +
         frames(after, "reply") -
         frames(before, "reply");
-      expect(1 + received).toBe(row.path["frame-coding"]);
+      // less the diagnostics-only callbacks' request frames
+      const diagnosticOnly = trace.callbacks.length - families.length;
+      expect(1 + received - diagnosticOnly).toBe(row.path["frame-coding"]);
       expect(trace.preflight?.outcome).toBe("admitted");
       // a warm preflight reads nothing from PostgreSQL: its grant and config are cached
       expect(trace.kernelQueries ?? []).toHaveLength(row.pgIndexedRow);
@@ -104,7 +110,8 @@ describe.skipIf(skip !== null)("the expectation inventory against a traced call"
       expect(trace.preflight?.grantMs).toBeGreaterThan(0);
       const crossings =
         1 +
-        trace.callbacks.length +
+        trace.callbacks.filter((c) => !c.method.replace(/^broker\./, "").startsWith("metrics."))
+          .length +
         2 * (trace.pgConnects?.length ?? 0) +
         (trace.pgBorrows?.length ?? 0);
       expect(crossings).toBe(INVENTORY.cold.ipc);
@@ -113,9 +120,9 @@ describe.skipIf(skip !== null)("the expectation inventory against a traced call"
       expect(trace.kernelQueries?.length ?? 0).toBe(INVENTORY.cold.pgIndexedRow);
       const stages = new Set(trace.stages?.map((stage) => stage.stage));
       expect(stages.has("grant-check")).toBe(true);
-      expect(stages.has("config-resolution")).toBe(
-        (INVENTORY.cold.path["config-resolution"] ?? 0) > 0,
-      );
+      // both arms resolve the config before the call (the tool pipeline's read): the isolated
+      // preflight does not (coordinator ruling, #2245)
+      expect(stages.has("config-resolution")).toBe(false);
     });
   });
 

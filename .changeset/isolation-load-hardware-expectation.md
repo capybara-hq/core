@@ -10,7 +10,8 @@ expectation and its SHA-256 before the isolated arm, marks a saturated window in
 a capacity ramp), and reports a "Hardware-derived expectations" section. The fixed figures stay
 as 4 vCPU reference values. For the harness only, the kernel exports the RPC frame coding, the
 sandbox start and RPC peer (the lane start probe goes through the guard), the path benchmarks
-of each platform component (`openPathBenches`), `EffectiveConfigs` with `timeStage` and
-`traceKernelQueries` (the harness resolves a call's config as the tool pipeline does), and
-diagnostics channels for a traced call's path stages (with the thread's schedstat wait) and its
-own kernel PostgreSQL round trips; they publish nothing without a subscriber and a call id.
+of each platform component (`openPathBenches`), `EffectiveConfigs` (the harness resolves a
+call's config as the tool pipeline does), and diagnostics channels for a traced call's path
+stages (with the thread's schedstat wait) and its own kernel PostgreSQL round trips; they
+publish nothing without a subscriber and a call id. The isolation stack's readiness waits fail at once when a container exits, with its exit code
+and last log lines, and the files it hands to containers are made readable whatever the umask.

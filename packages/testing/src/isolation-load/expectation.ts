@@ -30,7 +30,10 @@ export const PATH_COMPONENTS = [
   "net-handler",
   "multiplexer-borrow",
   "grant-check",
-  "config-resolution",
+  // the per-call config versioning only the isolated arm runs (lane-config.ts: the key-sorted
+  // JSON, its size check and the HMAC fingerprint); config resolution itself left the inventory:
+  // both arms run the same EffectiveConfigs.get (load2 2026-12-19; coordinator ruling)
+  "config-fingerprint",
   "supervisor-lane-start",
 ] as const;
 export type PathComponent = (typeof PATH_COMPONENTS)[number];
@@ -50,12 +53,19 @@ export interface InventoryRow {
   /** PostgreSQL indexed row reads (a primary-key read of the calibration table). */
   pgIndexedRow: number;
   path: Partial<Record<PathComponent, number>>;
+  /**
+   * Set while a count of the row awaits a Linux trace and a ruling. A provisional row's E is no
+   * data, so its rows are judged a miss: the spec computes E only from ruled constants and makes
+   * a missing input no data, and it defines no partial E (coordinator ruling, #2245).
+   */
+  provisional?: string;
 }
 
 const WARM: InventoryRow = {
-  // invoke frame and answer 1; callbacks 4 (kv.get, net.fetch, net.read, kv.set); the lane's
-  // PostgreSQL socket: connect 2, one leg per query 2
-  ipc: 9,
+  // invoke frame and answer 1; callbacks 5, recorded on the real frame: kv.get, net.fetch,
+  // net.read ×2, kv.set (load2 2026-12-19, recorded-warm-call; coordinator ruling: 4 → 5); the
+  // lane's PostgreSQL socket: connect 2, one leg per query 2
+  ipc: 10,
   unix: 0,
   // the scope prelude of each borrow
   pgSelect: 2,
@@ -63,28 +73,37 @@ const WARM: InventoryRow = {
   path: {
     preflight: 1,
     admission: 1,
-    // invocation, answer and the 4 callbacks
-    "frame-coding": 6,
+    // the invocation the kernel encodes, and the 5 callbacks and the answer it decodes, as
+    // recorded (load2 2026-12-19; coordinator ruling: 6 → 7)
+    "frame-coding": 7,
     "kv-handler": 2,
-    "net-handler": 2,
+    // net.fetch and the two net.read of the recorded frame (load2 2026-12-19; coordinator
+    // ruling: 2 → 3)
+    "net-handler": 3,
     "multiplexer-borrow": 2,
+    // the call's config version: only the isolated arm keys its config per call (coordinator
+    // ruling, load2 2026-12-19); config.prepare runs once per lane and fingerprint, not here
+    "config-fingerprint": 1,
   },
 };
 
 /**
  * The inventory of the `isolation-load` connector fixture after #2234 (pre-issued lease), from
- * the warm-tail trace of 2026-12-19. The traced-call container test
- * (`isolation-expectation.container.test.ts`) fails when a traced call differs from it.
+ * the warm-tail trace and the recorded warm frames of 2026-12-19 (load2). The traced-call
+ * container test (`isolation-expectation.container.test.ts`) fails when a traced call differs
+ * from it.
  */
 export const INVENTORY: Readonly<Record<ExpectationKind, InventoryRow>> = {
   warm: WARM,
-  // provisional (PROVISIONAL_ROWS) until a Linux trace confirms it
   cold: {
     ...WARM,
-    // the cold preflight's reads, each an indexed row read: the grant read and the config
-    // resolution's read of the org's effective config
+    // the cold preflight's reads, each an indexed row read: 2, provisional (by code reading the
+    // grant check makes 1); config resolution ×1 removed, both arms resolve the config
+    // (coordinator ruling, load2 2026-12-19)
     pgIndexedRow: 2,
-    path: { ...WARM.path, "grant-check": 1, "config-resolution": 1 },
+    path: { ...WARM.path, "grant-check": 1 },
+    provisional:
+      "the cold preflight's 2 indexed reads await a Linux trace and a ruling (coordinator ruling, 2026-12-19)",
   },
   "first-delta": {
     // request frame 1, first delta frame 1
@@ -108,15 +127,6 @@ export const INVENTORY: Readonly<Record<ExpectationKind, InventoryRow>> = {
   },
 };
 
-/**
- * Inventory rows not yet confirmed by a Linux trace (#1519 ruling): the cold row's 2 indexed reads
- * and config resolution ×1 stay provisional until the traced-call container test has run on Linux
- * and the coordinator rules. Outside the rules hash: the counts themselves are hashed.
- */
-export const PROVISIONAL_ROWS: Readonly<Partial<Record<ExpectationKind, string>>> = {
-  cold: "provisional: 2 indexed reads and config resolution ×1 await a Linux trace and a ruling",
-};
-
 /** A component's pin: the largest allowed ratio of its p50 and p99 to the CPU probe's. */
 export interface Pin {
   p50: number | null;
@@ -125,12 +135,18 @@ export interface Pin {
 
 /**
  * Each pin is the ratio measured on the reference host × {@link PIN_FACTOR}, set by the code PR's
- * coordinator ruling. No reference measurement exists yet (the load2 reference calibration is
- * pending), so every pin is unset: a formal run is no data until a ruling fills them.
+ * coordinator ruling. Frame coding is pinned from the load2 calibration of 2026-12-19 (measured
+ * ratio × 1.2; coordinator ruling); every other pin stays unset until a recalibration on the new
+ * head, so a formal run is no data until a ruling fills them.
  */
-export const PINS: Readonly<Record<PathComponent, Pin>> = Object.fromEntries(
-  PATH_COMPONENTS.map((component) => [component, { p50: null, p99: null }]),
-) as Record<PathComponent, Pin>;
+const UNSET: Pin = { p50: null, p99: null };
+export const PINS: Readonly<Record<PathComponent, Pin>> = {
+  ...(Object.fromEntries(PATH_COMPONENTS.map((component) => [component, UNSET])) as Record<
+    PathComponent,
+    Pin
+  >),
+  "frame-coding": { p50: 1.7552e-4, p99: 5.5854e-4 },
+};
 
 /** A pin is the reference-measured ratio times this. */
 export const PIN_FACTOR = 1.2;
@@ -252,7 +268,13 @@ export interface ComponentCalibration {
   ratioP50: number | null;
   ratioP99: number | null;
   pin: Pin;
-  status: "within pin" | "above pin" | "pin unset" | "pin unset (gate not applied)" | "missing";
+  status:
+    | "within pin"
+    | "above pin"
+    | "above pin (gate not applied)"
+    | "pin unset"
+    | "pin unset (gate not applied)"
+    | "missing";
   note?: string;
 }
 
@@ -332,8 +354,9 @@ export function checkCalibration(
       status = gate ? "pin unset" : "pin unset (gate not applied)";
       if (gate) reasons.push(`pin unset: ${component}`);
     } else if (ratioP50 === null || ratioP99 === null || ratioP50 > pin.p50 || ratioP99 > pin.p99) {
-      status = "above pin";
-      reasons.push(`path ${component}: ratio above its pin`);
+      // a ci or self-test run with a pin still unset reports the ratios without the gate
+      status = gate ? "above pin" : "above pin (gate not applied)";
+      if (gate) reasons.push(`path ${component}: ratio above its pin`);
     } else status = "within pin";
     return {
       component,
@@ -441,8 +464,10 @@ export function computeExpectation(
   const total = missing.length > 0 ? null : terms.reduce((sum, t) => sum + (t.product ?? 0), 0);
   const q95 = percentile(sorted, 95);
   const q99 = percentile(sorted, 99);
-  const noData =
-    sorted.length < floor
+  const provisional = INVENTORY[kind].provisional;
+  const noData = provisional
+    ? `provisional inventory: ${provisional}`
+    : sorted.length < floor
       ? `${sorted.length} ${kind === "lane-start" ? "lane start probe" : "loaded chain"} samples, fewer than ${floor}`
       : missing.length > 0
         ? `no path p50 for ${missing.join(", ")}`

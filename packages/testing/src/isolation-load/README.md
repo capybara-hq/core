@@ -318,9 +318,11 @@ With the isolation profile every run:
 A window is `invalid: host saturated` when its control member p95 rose more than 20% over the
 first step's or its control-arm CPU pressure is above 10%; that ends a capacity ramp (`Ramp
 stopped at: saturated`). The 8 / 10 / 40 ms, 10 ms and 1.5 / 3 s figures are listed as the
-4 vCPU reference values and decide nothing. The pins are unset until the load2 reference
-calibration's ruling, so a `--reference-host` run is no data; `ci` and self-test runs report the
-ratios without the pin gate and say so. The `path` benchmarks run each component's real code with
+4 vCPU reference values and decide nothing. Frame coding is pinned from the load2 calibration
+of 2026-12-19 (ratio × 1.2); the other pins are unset until a recalibration on the new head, so a
+`--reference-host` run is no data; `ci` and self-test runs report the ratios without the pin gate
+and say so. The warm inventory and the `frame-coding` benchmark's input frames are those of a real
+warm call recorded on load2 (`path-fixtures.ts`, the lease token a placeholder). The `path` benchmarks run each component's real code with
 its I/O answered in process (frame coding in the probe, the others through the kernel's
 `openPathBenches`: 500 warm-up and 2,000 timed samples each). `T_c` is read from the traced
 stages, each without the thread's schedstat run-queue wait (Linux; off Linux nothing is
@@ -336,9 +338,10 @@ measurement starts (a burst window reuses that reading). Kernel lock waits and t
 after GC are report-only, not verdict inputs; that does not relax the verdict: a tail whose time
 sits in an unmeasured lock wait is not attributed to a known stage, its stage coverage falls below
 90% and it still misses. Each connector call resolves the fixture's effective config before it
-runs, as the tool pipeline does before every plugin tool call (both arms; a traced call times it
-as its config resolution stage). The cold inventory row (2 indexed reads, config resolution ×1)
-is provisional until a Linux trace confirms it and the coordinator rules. Raw samples:
+runs, as the tool pipeline does before every plugin tool call; both arms do, so it is no
+inventory component. Only the isolated arm keys the config per call (`config-fingerprint`). The
+cold inventory row is provisional (its 2 indexed reads await a Linux trace and a ruling), and a
+provisional row has no E: its rows are no data, judged a miss. Raw samples:
 `calibration-before.json`, `calibration-after.json`, `chain-samples.json`.
 
 ### Channel cold start

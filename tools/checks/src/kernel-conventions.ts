@@ -499,16 +499,6 @@ export const KC_EXCEPTIONS: readonly KcException[] = [
       "never a class, so no second instance of one",
   },
   {
-    rule: "kc-wiring",
-    path: "packages/kernel/src/extensions/isolated/path-bench.ts",
-    within: "configResolutionBench",
-    what: "hand wiring: domain classes are @Injectable providers listed in their module, injected with @Inject(Class) (new EffectiveConfigs)",
-    reason:
-      "the isolation load harness's config resolution benchmark (#1519): it times the real " +
-      "EffectiveConfigs.get alone, outside any application, with every dependency but the " +
-      "extension registry unused; the host never calls it, so no second provider instance runs",
-  },
-  {
     rule: "kc-worker-only",
     path: "packages/kernel/src/kernel.module.ts",
     within: "KernelAppOptionsModule",

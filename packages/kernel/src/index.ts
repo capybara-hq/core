@@ -300,10 +300,6 @@ export {
   KERNEL_QUERY_DIAGNOSTICS,
   type KernelQueryDiagnostic,
   type LaneStartSample,
-  // Isolation load harness only (#1519): the harness resolves a call's config as the tool
-  // pipeline does, traced as the call's config resolution stage.
-  timeStage,
-  traceKernelQueries,
 } from "./extensions/isolated/diagnostics.js";
 // Isolation load harness only (#1519 hardware-derived expectations): the calibration's probe
 // container takes a lane's resources, and the `path` benchmarks run the real path code.

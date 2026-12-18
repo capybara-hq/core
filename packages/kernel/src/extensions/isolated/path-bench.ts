@@ -1,8 +1,7 @@
 import { channel } from "node:diagnostics_channel";
 import { PassThrough } from "node:stream";
 import type { StaticExtensionManifest } from "@capybara-hq/plugin-sdk";
-import { withOrgScope } from "../../infra/database/org-scope.js";
-import { EffectiveConfigs } from "../effective-config.js";
+import { isolatedConfigFingerprint } from "../effective-config.js";
 import { type GrantEpochView, IsolatedInvocationGrants } from "./authorization.js";
 import { createIsolatedBroker } from "./broker.js";
 import {
@@ -11,6 +10,7 @@ import {
   type IsolatedStageDiagnostic,
   type LaneStartSample,
 } from "./diagnostics.js";
+import { configJson } from "./lane-config.js";
 import { type Invocation, IsolatedExtensionQuota, IsolatedLanes } from "./lanes.js";
 import { pgBorrowBenchmark } from "./pg-multiplexer.js";
 import { IsolatedRpcPeer, MAX_ISOLATED_RPC_IN_FLIGHT } from "./rpc.js";
@@ -26,13 +26,15 @@ import type { ExtensionSandbox } from "./sandbox.js";
  * - `preflight`: the quota's preflight slot and a cached grant's admission
  *   (`IsolatedExtensionQuota.admitPreflight`, `IsolatedInvocationGrants.issue` on a cached entry);
  * - `grant-check`: a cold grant admission, its PostgreSQL read answered at once;
- * - `config-resolution`: `EffectiveConfigs.get` under the org scope for an extension without
- *   overridable config (the `isolation-load` fixtures' shape: no PostgreSQL or Redis read);
+ * - `config-fingerprint`: a call's config version key on its lane (`IsolatedLaneConfig`): the
+ *   key-sorted JSON, its size check and the HMAC fingerprint, for the `isolation-load`
+ *   connector's config (it declares none);
  * - `admission`: the supervisor's fair queue and lane admission of a call on a warm lane (the
  *   `admission` stage of a traced invocation on an in-process lane);
  * - `kv-handler`: the broker's `kv.get` and `kv.set` handlers in turn, `ctx.kv` answering at once;
- * - `net-handler`: the broker's `net.fetch` and `net.read` handlers in turn, `ctx.net` answering
- *   at once with a small body (its client and egress check are not run);
+ * - `net-handler`: the broker's `net.fetch` and two `net.read` handlers in turn, as the recorded
+ *   warm call makes them (the body, then its end), `ctx.net` answering at once with a small body
+ *   (its client and egress check are not run);
  * - `multiplexer-borrow`: one backend borrow, prelude and release in the real backend pool, the
  *   backend's socket answering the prelude in process;
  * - `supervisor-lane-start`: the supervisor's work to start a serving lane, to `initialize`
@@ -46,7 +48,7 @@ export type PathBenchComponent =
   | "net-handler"
   | "multiplexer-borrow"
   | "grant-check"
-  | "config-resolution"
+  | "config-fingerprint"
   | "supervisor-lane-start";
 
 export interface PathBench {
@@ -112,21 +114,9 @@ function grantCheckBench(): PathBench {
   };
 }
 
-function configResolutionBench(): PathBench {
-  const instance = { manifest: {}, extensionConfig: {}, config: {} };
-  const unused = undefined as never;
-  const configs = new EffectiveConfigs(
-    unused,
-    unused,
-    unused,
-    unused,
-    { current: () => instance as never },
-    unused,
-    unused,
-    unused,
-  );
+function configFingerprintBench(): PathBench {
   return {
-    sample: () => time(() => withOrgScope(ORG, () => configs.get(ORG, PLUGIN))),
+    sample: () => time(async () => isolatedConfigFingerprint(ORG, configJson(undefined))),
     async close() {},
   };
 }
@@ -169,14 +159,16 @@ function brokerBench(kind: "kv" | "net"): PathBench {
   };
   return {
     async sample(index) {
-      if (index % 2 === 0) {
+      // kv: get, set; net: fetch, read (the body), read (its end)
+      const step = index % (kind === "kv" ? 2 : 3);
+      if (step === 0) {
         await endScope();
         scope = fresh();
       }
       const call = scope as Invocation;
       if (kind === "kv")
         return time(() =>
-          index % 2 === 0
+          step === 0
             ? broker("broker.kv.get", ["isolation-load:member-17"], call, live.signal)
             : broker(
                 "broker.kv.set",
@@ -185,7 +177,7 @@ function brokerBench(kind: "kv" | "net"): PathBench {
                 live.signal,
               ),
         );
-      if (index % 2 === 0)
+      if (step === 0)
         return time(async () => {
           const response = (await broker(
             "broker.net.fetch",
@@ -340,7 +332,7 @@ export async function openPathBenches(): Promise<Record<PathBenchComponent, Path
   return {
     preflight: preflightBench(),
     "grant-check": grantCheckBench(),
-    "config-resolution": configResolutionBench(),
+    "config-fingerprint": configFingerprintBench(),
     admission: await admissionBench(),
     "kv-handler": brokerBench("kv"),
     "net-handler": brokerBench("net"),

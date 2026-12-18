@@ -20,7 +20,7 @@ describe("isolation path benchmarks", () => {
     }
     expect(Object.keys(benches).sort()).toEqual([
       "admission",
-      "config-resolution",
+      "config-fingerprint",
       "grant-check",
       "kv-handler",
       "multiplexer-borrow",
