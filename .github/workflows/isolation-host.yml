@@ -182,6 +182,41 @@ jobs:
           expect 1 engine --dry-run --bridge-address 10.213.1.1/16
           has '--bridge-address must be an IPv4 address with a /24 to /30 prefix.'
 
+          # load-engine: only the slices and the harness Engine's cgroup-parent and drop-in.
+          load=(--engine-unit capybara-load-@engine.service --engine-config /etc/capybara-load/engine.json
+            --engine-socket /run/capybara-load-engine/engine.sock)
+          expect 2 load-engine --dry-run "${load[@]}"
+          has 'STOP  a real run stops here: /etc/capybara-load/engine.json does not exist'
+          has 'CPUWeight=1000'
+          has 'CPUWeight=400'
+          has 'CPUWeight=100'
+          has 'MemoryMax=4G'
+          has 'Slice=capybara-kernel.slice'
+          has '# cgroup-parent before load-engine: none'
+          has 'would set "cgroup-parent": "capybara-lanes.slice" in /etc/capybara-load/engine.json'
+          for word in useradd groupadd usermod sysctl dockerd capyiso0 /srv/capyiso /etc/capybara-isolation \
+            'unsupported OS' 'systemctl restart' 'systemctl enable'; do
+            if grep -F -- "$word" <<< "$output"; then echo "::error::load-engine plans $word"; exit 1; fi
+          done
+          expect 0 rollback-load-engine --dry-run "${load[@]}"
+          has 'Dry run: 0 change(s)'
+          expect 1 load-engine --dry-run --engine-unit capybara-load-@engine.service
+          has 'load-engine needs --engine-unit, --engine-config and --engine-socket'
+          expect 1 load-engine --dry-run "${load[@]}" --engine-unit capybara-isolation-engine.service
+          has 'is not a load harness Engine'
+          expect 1 load-engine --dry-run "${load[@]}" --engine-config /etc/docker/daemon.json
+          has 'is not a load harness Engine'
+          expect 1 load-engine --dry-run "${load[@]}" --engine-socket /var/run/docker.sock
+          has 'is not a load harness Engine'
+          # Other spellings of the same paths.
+          for bypass in --engine-config=/etc/docker//daemon.json --engine-config=/etc/./docker/daemon.json \
+            --engine-config=/etc/capybara-isolation//daemon.json --engine-socket=/run//docker.sock \
+            --engine-socket=/run/capybara-isolation-engine/./engine.sock \
+            --engine-socket=/run/capybara-load-engine/../docker.sock; do
+            expect 1 load-engine --dry-run "${load[@]}" "${bypass%%=*}" "${bypass#*=}"
+            has 'is not a load harness Engine'
+          done
+
   engine:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-24.04
@@ -337,3 +372,178 @@ jobs:
           fi
           test "$(cat /sys/class/net/docker0/ifindex)" = "$bridge_before"
           test "$(docker inspect --format '{{.State.Running}}' keep)" = true
+
+  load-engine:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Apply, re-apply and roll back the CPU weight slices on a load harness Engine
+        # The isolation-load reference host runs its harness Engine as an instance unit beside the
+        # default Engine and without the dedicated Engine (#1519); this job builds a stand-in.
+        run: |
+          docker pull -q alpine:3.23
+          sudo env IMAGE=alpine:3.23 bash <<'SH'
+          set -euo pipefail
+          setup=(bash docker/isolation-host/setup.sh)
+          load=(--engine-unit capybara-load-@engine.service --engine-config /etc/capybara-load/engine.json
+            --engine-socket /run/capybara-load-engine/engine.sock)
+          harness=(docker --host unix:///run/capybara-load-engine/engine.sock)
+          zero_changes() { grep -F 'Dry run: 0 change(s)' >/dev/null || { echo "::error::$1 is not idempotent"; exit 1; }; }
+          absent() { if "$@" >/dev/null 2>&1; then echo "::error::still present: $*"; exit 1; fi; }
+          fails() { if "$@" >/tmp/fails.log 2>&1; then cat /tmp/fails.log; echo "::error::expected a refusal: $*"; exit 1; fi; cat /tmp/fails.log; }
+          main_pid() { systemctl show -p MainPID --value capybara-load-@engine.service; }
+          slice_of() { systemctl show -p ControlGroup --value capybara-load-@engine.service; }
+
+          # A stand-in for the reference host's harness Engine: an instance of a template unit with its own
+          # daemon JSON, socket, data root and containerd namespaces, no bridge and no firewall changes.
+          install -d -m 0755 /etc/capybara-load
+          cat >/etc/systemd/system/capybara-load-@.service <<'UNIT'
+          [Unit]
+          Description=Load harness dockerd %i (CI stand-in)
+          After=containerd.service
+          [Service]
+          ExecStart=/usr/bin/dockerd --config-file=/etc/capybara-load/%i.json
+          RuntimeDirectory=capybara-load-%i
+          Delegate=yes
+          KillMode=process
+          UNIT
+          cat >/etc/capybara-load/engine.json <<'JSON'
+          {
+            "hosts": ["unix:///run/capybara-load-engine/engine.sock"],
+            "data-root": "/var/lib/capybara-load-ci/engine",
+            "exec-root": "/run/capybara-load-engine/exec",
+            "pidfile": "/run/capybara-load-engine/docker.pid",
+            "containerd-namespace": "capyloadci",
+            "containerd-plugins-namespace": "capyloadci-plugins",
+            "exec-opts": ["native.cgroupdriver=systemd"],
+            "bridge": "none",
+            "iptables": false,
+            "ip6tables": false,
+            "ip-masq": false,
+            "ip-forward": false,
+            "features": { "containerd-snapshotter": false }
+          }
+          JSON
+          # Compact, so a reformatting rollback would show: the original bytes must come back.
+          jq -c . /etc/capybara-load/engine.json >/tmp/engine.json
+          cat /tmp/engine.json >/etc/capybara-load/engine.json
+          chmod 0640 /etc/capybara-load/engine.json
+          config_before=$(jq -S . /etc/capybara-load/engine.json)
+          config_sum=$(sha256sum </etc/capybara-load/engine.json)
+          # Another config of the host, not the one the unit starts with.
+          echo '{}' >/etc/capybara-load/other.json
+          # A slice written by hand before load-engine (as the previous README did), with a drop-in.
+          printf '[Slice]\nCPUAccounting=yes\nCPUWeight=400\n' >/etc/systemd/system/capybara-data.slice
+          install -d /etc/systemd/system/capybara-data.slice.d
+          printf '[Unit]\nDescription=hand-written\n' >/etc/systemd/system/capybara-data.slice.d/keep.conf
+          data_slice_sum=$(sha256sum </etc/systemd/system/capybara-data.slice)
+          systemctl daemon-reload
+          systemctl start capybara-load-@engine.service
+          for attempt in $(seq 1 60); do "${harness[@]}" info >/dev/null 2>&1 && break; sleep 1; done
+          docker save "$IMAGE" | "${harness[@]}" load
+          bridge_before=$(cat /sys/class/net/docker0/ifindex 2>/dev/null || echo none)
+
+          # Other names for, or other pairings with, the default Engine are refused.
+          fails "${setup[@]}" load-engine "${load[@]}" --engine-config /etc/docker//daemon.json
+          grep -F 'is not a load harness Engine' /tmp/fails.log
+          fails "${setup[@]}" load-engine "${load[@]}" --engine-socket /run/./docker.sock
+          grep -F 'is not a load harness Engine' /tmp/fails.log
+          fails "${setup[@]}" load-engine "${load[@]}" --engine-config /etc/capybara-load/other.json
+          grep -F 'does not start dockerd with --config-file /etc/capybara-load/other.json' /tmp/fails.log
+          touch /run/capyload-alias.sock
+          mount --bind /run/docker.sock /run/capyload-alias.sock
+          fails "${setup[@]}" load-engine "${load[@]}" --engine-socket /run/capyload-alias.sock
+          grep -F 'answers as the default Engine' /tmp/fails.log
+          umount /run/capyload-alias.sock
+          rm -f /run/capyload-alias.sock
+          fails "${setup[@]}" load-engine "${load[@]}" --engine-socket /run/capybara-load-engine/other.sock
+          grep -F 'serve /run/capybara-load-engine/other.sock' /tmp/fails.log
+          test "$(jq -S . /etc/capybara-load/engine.json)" = "$config_before"
+          test "$(sha256sum </etc/capybara-load/other.json)" = "$(echo '{}' | sha256sum)"
+
+          # A run on the harness Engine blocks the restart: nothing is written.
+          "${harness[@]}" run -d --name busy --network none "$IMAGE" sleep infinity
+          fails "${setup[@]}" load-engine "${load[@]}"
+          grep -F 'runs 1 container(s)' /tmp/fails.log
+          absent test -e /etc/systemd/system/capybara.slice
+          absent test -e /etc/systemd/system/capybara-load-@engine.service.d
+          absent test -e /var/lib/capybara-load-engine
+          test "$(sha256sum </etc/capybara-load/engine.json)" = "$config_sum"
+          "${harness[@]}" rm -f busy
+
+          "${setup[@]}" load-engine "${load[@]}" | tee /tmp/load-engine.log
+          grep -F 'restarting capybara-load-@engine.service' /tmp/load-engine.log
+          test "$(jq -r '."cgroup-parent"' /etc/capybara-load/engine.json)" = capybara-lanes.slice
+          # Only the cgroup-parent changed; mode kept.
+          test "$(jq -S 'del(."cgroup-parent")' /etc/capybara-load/engine.json)" = "$config_before"
+          test "$(stat -c %a /etc/capybara-load/engine.json)" = 640
+          grep -Fx 'Slice=capybara-kernel.slice' /etc/systemd/system/capybara-load-@engine.service.d/capybara-slice.conf
+          grep -Fx '# cgroup-parent before load-engine: none' /etc/systemd/system/capybara-load-@engine.service.d/capybara-slice.conf
+          slice_of | grep -F '/capybara.slice/capybara-kernel.slice/capybara-load-@engine.service'
+          test "$(cat /sys/fs/cgroup/capybara.slice/cpu.weight)" = 1000
+          test "$(cat /sys/fs/cgroup/capybara.slice/capybara-kernel.slice/cpu.weight)" = 400
+          test "$(cat /sys/fs/cgroup/capybara.slice/capybara-data.slice/cpu.weight)" = 400
+          test "$(cat /sys/fs/cgroup/capybara.slice/capybara-lanes.slice/cpu.weight)" = 100
+          # The harness's containers land in the lanes slice.
+          "${harness[@]}" run -d --name busy --network none "$IMAGE" sleep infinity
+          pid=$("${harness[@]}" inspect --format '{{.State.Pid}}' busy)
+          grep -F '/capybara.slice/capybara-lanes.slice/docker-' "/proc/$pid/cgroup"
+
+          # Idempotent, also while the harness Engine runs containers: no change, no restart.
+          pid_before=$(main_pid)
+          "${setup[@]}" load-engine "${load[@]}" --dry-run | tee /dev/stderr | zero_changes load-engine
+          "${setup[@]}" load-engine "${load[@]}" | tee /tmp/load-engine.log
+          grep -F 'Nothing changed' /tmp/load-engine.log
+          test "$(main_pid)" = "$pid_before"
+          test "$("${harness[@]}" inspect --format '{{.State.Running}}' busy)" = true
+
+          # None of the production setup: no dedicated Engine, account, bridge, sysctl, mount or config.
+          absent systemctl cat capybara-isolation-engine.service
+          absent id capybara-isolate-remap
+          absent getent group capybara-isolate-engine
+          absent test -e /sys/class/net/capyiso0
+          absent test -e /etc/capybara-isolation
+          absent test -e /etc/sysctl.d/90-capybara-isolation.conf
+          absent mountpoint -q /srv/capyiso
+          test "$(cat /sys/class/net/docker0/ifindex 2>/dev/null || echo none)" = "$bridge_before"
+
+          # Rollback refuses while a container runs, then restores the config and removes the rest.
+          fails "${setup[@]}" rollback-load-engine "${load[@]}"
+          grep -F 'runs 1 container(s)' /tmp/fails.log
+          "${harness[@]}" rm -f busy
+          "${setup[@]}" rollback-load-engine "${load[@]}"
+          # The original bytes, mode and owner.
+          test "$(sha256sum </etc/capybara-load/engine.json)" = "$config_sum"
+          test "$(stat -c %a /etc/capybara-load/engine.json)" = 640
+          absent test -e /etc/systemd/system/capybara-load-@engine.service.d
+          absent test -e /var/lib/capybara-load-engine
+          absent test -e /etc/systemd/system/capybara.slice
+          absent test -e /etc/systemd/system/capybara-kernel.slice
+          absent test -e /etc/systemd/system/capybara-lanes.slice
+          # The hand-written slice is back as it was, with its drop-in, and keeps running.
+          test "$(sha256sum </etc/systemd/system/capybara-data.slice)" = "$data_slice_sum"
+          test -f /etc/systemd/system/capybara-data.slice.d/keep.conf
+          systemctl is-active --quiet capybara-data.slice
+          absent systemctl is-active --quiet capybara-lanes.slice
+          absent systemctl is-active --quiet capybara-kernel.slice
+          # capybara.slice stays as the kept slice's parent, without its weight.
+          test "$(systemctl show -p CPUWeight --value capybara.slice)" != 1000
+          systemctl is-active --quiet capybara-load-@engine.service
+          absent sh -c 'systemctl show -p ControlGroup --value capybara-load-@engine.service | grep -F capybara.slice'
+          "${setup[@]}" rollback-load-engine "${load[@]}" --dry-run | tee /dev/stderr | zero_changes rollback-load-engine
+          "${setup[@]}" rollback-load-engine "${load[@]}" | grep -F 'Nothing changed'
+          # A config that already names the lanes slice (as the load README's does) keeps it on rollback.
+          jq '."cgroup-parent" = "capybara-lanes.slice"' /etc/capybara-load/engine.json >/tmp/engine.json
+          cat /tmp/engine.json >/etc/capybara-load/engine.json
+          "${setup[@]}" load-engine "${load[@]}" >/dev/null
+          grep -Fx '# cgroup-parent before load-engine: capybara-lanes.slice' \
+            /etc/systemd/system/capybara-load-@engine.service.d/capybara-slice.conf
+          "${setup[@]}" rollback-load-engine "${load[@]}" >/dev/null
+          test "$(sha256sum </etc/capybara-load/engine.json)" = "$(sha256sum </tmp/engine.json)"
+          absent test -e /etc/systemd/system/capybara-load-@engine.service.d
+          echo 'load-engine: all checks passed'
+          SH

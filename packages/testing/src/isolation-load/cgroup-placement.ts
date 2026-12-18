@@ -127,7 +127,7 @@ export async function readCgroupCounters(
  */
 export function cgroupPlacementProblem(placement: CgroupPlacement | undefined): string | undefined {
   if (!placement) {
-    return "no cgroup v2 path in /proc/self/cgroup: a formal run needs Linux with cgroup v2 and the slices of docker/isolation-host/setup.sh engine";
+    return "no cgroup v2 path in /proc/self/cgroup: a formal run needs Linux with cgroup v2 and the slices of docker/isolation-host/setup.sh load-engine";
   }
   if (!placement.path.startsWith(KERNEL_SLICE)) {
     return `the harness runs in the cgroup ${placement.path}, not below ${KERNEL_SLICE}: start it as root with systemd-run --slice=capybara-kernel.slice --uid=<harness user> --pty (packages/testing/src/isolation-load/README.md, "On a deployment host")`;
@@ -137,12 +137,12 @@ export function cgroupPlacementProblem(placement: CgroupPlacement | undefined): 
     // A slice nothing has joined yet has no cgroup: systemd creates it with the unit's weight.
     if (weight === null || weight === undefined) {
       if (group.endsWith("capybara-kernel.slice") || group === "capybara.slice") {
-        return `${group} has no readable cpu.weight: install the slices with docker/isolation-host/setup.sh engine`;
+        return `${group} has no readable cpu.weight: install the slices with docker/isolation-host/setup.sh load-engine (engine on a deployment host)`;
       }
       continue;
     }
     if (weight !== want) {
-      return `${group} has cpu.weight ${weight}, expected ${want}: install the slices with docker/isolation-host/setup.sh engine`;
+      return `${group} has cpu.weight ${weight}, expected ${want}: install the slices with docker/isolation-host/setup.sh load-engine (engine on a deployment host)`;
     }
   }
   return undefined;
