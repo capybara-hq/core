@@ -805,8 +805,7 @@ with `--heavy-rate`. It is no longer a closed loop of 12 concurrent back-to-back
   diagnostic, never a fairness verdict. The warm p99 budget is unaffected by this ruling, and the
   formal 4.3a run waits until warm p99 is resolved.
 
-**Warm p99 needs 1000 samples per budget window (proposed 2026-12-18, #1519; pending the
-maintainer's approval).** A budget window judges its warm p99 only on at least 1000 isolated warm
+**Warm p99 needs 1000 samples per budget window (maintainer ruling 2026-12-18, #1519).** A budget window judges its warm p99 only on at least 1000 isolated warm
 member samples. Below that the budget is no data, judged a miss, as the cold p99 already is below
 100 cold samples. The 10 ms limit is unchanged.
 - **Why.** The formal 4.3a run on load2 (frozen at 2c4773d23) missed only the burst window's warm
