@@ -112,8 +112,11 @@ and memory. Keep that placement fixed when comparing results.
    ```
 
    Before the formal run, prove the wiring with the same agents, keys and aliases. The smoke
-   runs one synchronized 100-member ramp step on every host and writes `scale-smoke.json`. It
-   needs no baseline. It is not part of 4.3b, supplies no sizing data and awards no rating.
+   runs one synchronized 100-member step on every host and writes `scale-smoke.json`, marked
+   `evidence: false`. It needs no baseline. It is not part of 4.3b, supplies no sizing data and
+   awards no rating. Its step is a `smoke` task, which the agents measure at a warm-sample floor
+   of 100 instead of 1000, so it takes minutes, not hours. The floor is fixed in the agent: no
+   controller command can lower it, and ramp, soak and fairness steps always keep 1000.
 
    ```sh
    node_modules/.bin/tsx --tsconfig tsconfig.base.json --conditions=@capybara-hq/source \

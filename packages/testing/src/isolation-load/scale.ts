@@ -61,6 +61,8 @@ export interface Ready {
 }
 export type Command =
   | { task: Task; members: number; evidence?: never }
+  // The wiring smoke (scale-smoke.ts): one ramp step at the lower warm-sample floor, never evidence.
+  | { task: "smoke"; members: number; evidence?: never }
   | { task: "ramp"; members: 400; evidence: "scale400-v1" };
 export async function measureTogether(peers: Peer[], command: Command) {
   await Promise.all(peers.map((peer) => peer.write(command)));

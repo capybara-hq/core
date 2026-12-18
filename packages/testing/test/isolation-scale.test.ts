@@ -58,8 +58,10 @@ import {
 import { runScaleSmoke } from "../src/isolation-load/scale-smoke.js";
 import {
   type Measurement,
+  SCALE_SMOKE_WARM_SAMPLES,
   scaleWorker,
   transitionEvidence,
+  warmSampleFloor,
 } from "../src/isolation-load/scale-worker.js";
 import {
   measureScale400,
@@ -480,13 +482,21 @@ it("runs the wiring smoke as one small step on every host, then stops each agent
     // Replica B reports a failed call: the wiring is complete, the smoke still fails.
     expect(await runScaleSmoke(out, 50)).toBe(false);
     const report = JSON.parse(await readFile(join(out, "scale-smoke.json"), "utf8"));
-    expect(report).toMatchObject({ kind: "scale-smoke", count: 2, members: 50, pass: false });
+    expect(report).toMatchObject({
+      kind: "scale-smoke",
+      evidence: false,
+      warmSampleFloor: SCALE_SMOKE_WARM_SAMPLES,
+      count: 2,
+      members: 50,
+      pass: false,
+    });
+    expect(report.note).toMatch(/^Smoke, not 4\.3b evidence/);
     expect(report.replicas.map((r: { misses: string[] }) => r.misses)).toEqual([
       [],
       ["failed calls"],
     ]);
     for (const commands of Object.values(seen))
-      expect(commands.slice(1)).toEqual([{ task: "ramp", members: 50 }, { task: "stop" }]);
+      expect(commands.slice(1)).toEqual([{ task: "smoke", members: 50 }, { task: "stop" }]);
     expect(seen.B?.[0]).toMatchObject({ index: 1, count: 2, ticket: {} });
     await expect(runScaleSmoke(out, 501)).rejects.toThrow(/1 to 500 members/);
   } finally {
@@ -1445,6 +1455,10 @@ async function workerFrames(
         skipFairness: true,
         ramp: { startMembers: opts.step?.members, maxSteps: 1 },
       });
+      // The warm-sample floor is the worker's: the full one for every formal step.
+      expect(schedule.mock.calls[i]?.[0].minWarmSamples).toBe(
+        command.task === "smoke" ? SCALE_SMOKE_WARM_SAMPLES : load.WARM_P99_MIN_SAMPLES,
+      );
       await expect(stat(present(opts.scale).dir)).rejects.toMatchObject({ code: "ENOENT" });
       if (fault) continue;
       const frame = await controller.read<{ stage: string; value: Measurement }>();
@@ -1525,6 +1539,32 @@ describe("scale400 worker protocol", () => {
     { ...marked, members: "400" },
     { ...marked, extra: true },
   ])("rejects malformed first command %j before scheduling", async (command) => {
+    await workerFrames([command], { accepted: 0 });
+  });
+
+  it("keeps the full warm-sample floor for every formal task and lowers it only for a smoke", () => {
+    for (const task of ["ramp", "soak", "fairness"] as const)
+      expect(warmSampleFloor(task)).toBe(load.WARM_P99_MIN_SAMPLES);
+    expect(load.WARM_P99_MIN_SAMPLES).toBe(1000);
+    expect(warmSampleFloor("smoke")).toBe(SCALE_SMOKE_WARM_SAMPLES);
+    expect(SCALE_SMOKE_WARM_SAMPLES).toBeLessThan(load.WARM_P99_MIN_SAMPLES);
+  });
+
+  it("measures a smoke at the smoke floor as the session's only step", async () => {
+    const smoke = { task: "smoke", members: 100 } as const;
+    await workerFrames([smoke]);
+    await workerFrames([smoke, smoke], { accepted: 1 });
+    await workerFrames([smoke, ordinary], { accepted: 1 });
+    await workerFrames([ordinary, smoke], { accepted: 1 });
+  });
+
+  it.each([
+    { ...ordinary, minWarmSamples: 1 },
+    { task: "fairness", members: 400, minWarmSamples: 1 },
+    { task: "smoke", members: 100, minWarmSamples: 1 },
+    { task: "smoke", members: 501 },
+    { ...ordinary, extra: true },
+  ])("refuses a step %j that would change how it is measured", async (command) => {
     await workerFrames([command], { accepted: 0 });
   });
 
