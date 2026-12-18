@@ -28,6 +28,7 @@ import {
 import { DEMAND_WINDOW_MS, ServingDemand } from "../../src/extensions/isolated/demand.js";
 import {
   ISOLATED_CALLBACK_DIAGNOSTICS,
+  ISOLATED_CHILD_PAUSE_DIAGNOSTICS,
   type IsolatedCallbackDiagnostic,
 } from "../../src/extensions/isolated/diagnostics.js";
 import { LaunchScheduler } from "../../src/extensions/isolated/engine-admission.js";
@@ -648,6 +649,35 @@ it("evicts the least recently used idle lane when a fifth organization arrives",
     "d",
     "e",
   ]);
+});
+
+it("asks the child for a traced call's pauses only while someone listens (#1519)", async () => {
+  const lanes = supervisor();
+  await lanes.register();
+  const frames: Record<string, unknown>[] = [];
+  handleInvocation = async (_method, payload) => {
+    const frame = payload as Record<string, unknown>;
+    frames.push(frame);
+    return frame.diagnostics === true
+      ? { value: "answer", childPause: { loopMaxMs: 31, gcMs: 4, gcCount: 2 } }
+      : "answer";
+  };
+  const traced = { ...org("a"), diagnosticCallId: "call-1" };
+  // Without a subscriber nothing is asked and the reply is the value.
+  await expect(lanes.invoke("run", ["plain"], traced)).resolves.toBe("answer");
+  const events: unknown[] = [];
+  const sink = (event: unknown) => events.push(event);
+  const pauses = channel(ISOLATED_CHILD_PAUSE_DIAGNOSTICS);
+  pauses.subscribe(sink);
+  try {
+    await expect(lanes.invoke("run", ["traced"], traced)).resolves.toBe("answer");
+    // An untraced call is not asked even while someone listens.
+    await expect(lanes.invoke("run", ["untraced"], org("a"))).resolves.toBe("answer");
+  } finally {
+    pauses.unsubscribe(sink);
+  }
+  expect(frames.map((frame) => frame.diagnostics)).toEqual([undefined, true, undefined]);
+  expect(events).toEqual([{ callId: "call-1", loopMaxMs: 31, gcMs: 4, gcCount: 2 }]);
 });
 
 it("binds a database lease to the call's kernel-derived principal (#1519)", async () => {

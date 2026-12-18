@@ -97,6 +97,7 @@
   "extensions/isolated-callback-scheduler.test.ts",
   "extensions/isolated-child-imports.test.ts",
   "extensions/isolated-child.test.ts",
+  "extensions/isolated-child-pauses.test.ts",
   "extensions/isolated-codecs.test.ts",
   "extensions/isolated-device-access.test.ts",
   "extensions/isolated-device-admission.test.ts",

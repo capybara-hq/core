@@ -20,6 +20,7 @@ import {
   laneIngressFactor,
 } from "./child-ingress.js";
 import {
+  childPausedReplySchema,
   type DeviceControl,
   deviceControlFor,
   ISOLATED_DB_LEASE,
@@ -40,9 +41,11 @@ import {
 import {
   callbackDispatched,
   callbackPressure,
+  type IsolatedChildPauseDiagnostic,
   type IsolatedPgAcquireDiagnostic,
   type IsolatedServingDiagnostic,
   type IsolatedServingReservation,
+  isolationChildPauseDiagnostics,
   isolationPgAcquireDiagnostics,
   isolationServingDiagnostics,
   type LaneStartSample,
@@ -981,6 +984,20 @@ function codecScope(
     throw new IsolatedRpcError("refused");
   }
   return { invocation: id, lane, mode, orgId, revision, role };
+}
+
+/**
+ * A traced invocation's reply: publishes the child's pauses (bounded, diagnostics only) and returns
+ * the value. A reply outside the shape the kernel asked for fails the call as malformed.
+ */
+export function pausedValue(reply: unknown, callId: string): unknown {
+  const parsed = childPausedReplySchema.safeParse(reply);
+  if (!parsed.success) throw new IsolatedRpcError("invalid");
+  isolationChildPauseDiagnostics.publish({
+    callId,
+    ...parsed.data.childPause,
+  } satisfies IsolatedChildPauseDiagnostic);
+  return parsed.data.value;
 }
 
 interface Lane {
@@ -2093,13 +2110,22 @@ export class IsolatedLanes {
       const lease = leased ? { hardMs: leaseRemainingMs(deadlineAt) } : undefined;
       onDispatch();
       const control = reservedSlot(scope?.deviceWork);
-      const pending = lane.rpc.call(
+      // A traced plain invocation asks the child for its pauses (diagnostics only, #1519).
+      const tracedCall =
+        !model &&
+        !scope?.deviceWork &&
+        scope?.diagnosticCallId !== undefined &&
+        isolationChildPauseDiagnostics.hasSubscribers
+          ? scope.diagnosticCallId
+          : undefined;
+      const sent = lane.rpc.call(
         model?.stream ? model.method : "invoke",
         {
           callback,
           invocation,
           args: payload,
           ...(configVersion !== undefined && { configVersion }),
+          ...(tracedCall !== undefined && { diagnostics: true }),
         },
         {
           signal,
@@ -2110,6 +2136,8 @@ export class IsolatedLanes {
           ...(model?.stream && { stream: model.stream }),
         },
       );
+      const pending =
+        tracedCall === undefined ? sent : sent.then((reply) => pausedValue(reply, tracedCall));
       if (scope?.deviceWork === "exec" && scope.settleExec) {
         call.follow(lane.ended);
         const reply = await pending;

@@ -1,5 +1,6 @@
 import type {
   IsolatedCallbackDiagnostic,
+  IsolatedChildPauseDiagnostic,
   IsolatedPgAcquireDiagnostic,
   IsolatedPgBorrowDiagnostic,
   IsolatedPreflightDiagnostic,
@@ -44,6 +45,8 @@ export interface KernelTrace {
   pgBorrows?: Omit<IsolatedPgBorrowDiagnostic, "callId">[];
   /** The Redis commands of the call's callbacks (#1519 instrumentation). */
   redis?: Omit<IsolatedRedisDiagnostic, "callId">[];
+  /** The child's longest event-loop stall and GC pause while the call ran (#1519). */
+  childPause?: Omit<IsolatedChildPauseDiagnostic, "callId">;
 }
 
 /** Timing values are captured inside the replica even when the handler refuses the call. */
