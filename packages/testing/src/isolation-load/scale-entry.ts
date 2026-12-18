@@ -12,7 +12,11 @@ async function main() {
 }
 const code = await main().then(
   () => 0,
-  () => 1,
+  (error: unknown) => {
+    // stderr reaches only this host's journal, never the controller's session.
+    console.error("Scale agent failed:", error);
+    return 1;
+  },
 );
 // Flush the last frame ("closed") before exiting; a session already gone flushes nothing.
 await new Promise<void>((resolve) => {

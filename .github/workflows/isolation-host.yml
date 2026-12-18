@@ -533,9 +533,10 @@ jobs:
           read -r boot
           home=$(touch "$HOME/probe" 2>/dev/null && echo writable || echo readonly)
           own=$(touch "$CAPYBARA_ISOLATION_LOAD_STATE_DIRECTORY/probe" 2>/dev/null && echo writable || echo readonly)
-          printf '{"boot":%s,"user":"%s","cgroup":"%s","home":"%s","state":"%s","tmp":%s,"pwd":"%s","marker":"%s","nnp":"%s"}\n' \
+          scratch=$(touch "$TMPDIR/probe" 2>/dev/null && echo writable || echo readonly)
+          printf '{"boot":%s,"user":"%s","cgroup":"%s","home":"%s","state":"%s","tmp":%s,"pwd":"%s","marker":"%s","nnp":"%s","tmpdir":"%s","scratch":"%s"}\n' \
             "$boot" "$(id -un)" "$(grep '^0::' /proc/self/cgroup | cut -d: -f3)" "$home" "$own" "$(ls -A /tmp | wc -l)" \
-            "$PWD" "$CI_MARKER" "$(awk '/^NoNewPrivs/ { print $2 }' /proc/self/status)"
+            "$PWD" "$CI_MARKER" "$(awk '/^NoNewPrivs/ { print $2 }' /proc/self/status)" "$TMPDIR" "$scratch"
           read -r rest || true
           echo stopped >"$CAPYBARA_ISOLATION_LOAD_STATE_DIRECTORY/stopped"
           STUB
@@ -547,7 +548,19 @@ jobs:
           instances() { systemctl list-units --plain --no-legend 'capybara-scale-agent@*.service' | grep -c . || true; }
           wait_instances() { for attempt in $(seq 1 30); do [ "$(instances)" = "$1" ] && return 0; sleep 1; done; echo "::error::instances: $(instances), expected $1"; exit 1; }
 
-          # Refusals, before anything is written.
+          # Refusals, before anything is written. First sshd: the account's defaults allow forwarding.
+          command -v sshd >/dev/null || { apt-get update -q && apt-get install -y -q openssh-server; }
+          ssh-keygen -A
+          install -d -m 0755 /run/sshd
+          fails "${setup[@]}" scale-agent "${agent[@]}"
+          grep -F "sshd gives capyscale-ci 'allowtcpforwarding yes', expected 'allowtcpforwarding no'" /tmp/fails.log
+          install -d -m 0755 /etc/ssh/capyscale
+          printf '%s\n' 'Match User capyscale-ci' '  AuthorizedKeysFile /etc/ssh/capyscale/%u.keys' \
+            '  AuthenticationMethods publickey' '  AllowTcpForwarding no' '  AllowStreamLocalForwarding no' \
+            '  PermitTunnel no' '  PermitTTY no' '  AllowAgentForwarding no' '  X11Forwarding no' '  PermitUserRC no' \
+            >/etc/ssh/sshd_config.d/60-capyscale-ci.conf
+          sshd -t
+          libexec_before=$(test -d /usr/local/libexec && echo present || echo absent)
           usermod -aG docker capyscale-ci
           fails "${setup[@]}" scale-agent "${agent[@]}"
           grep -F 'capyscale-ci is in the docker group' /tmp/fails.log
@@ -558,6 +571,14 @@ jobs:
           printf 'PATH=/tmp\nCAPYBARA_ISOLATION_LOAD_STATE_DIRECTORY=%s\n' "$state" >/root/bad.env
           fails "${setup[@]}" scale-agent "${agent[@]:0:6}" --agent-env /root/bad.env
           grep -F 'sets PATH' /tmp/fails.log
+          printf 'NODE_OPTIONS=--require=/x\nCAPYBARA_ISOLATION_LOAD_STATE_DIRECTORY=%s\n' "$state" >/root/bad.env
+          fails "${setup[@]}" scale-agent "${agent[@]:0:6}" --agent-env /root/bad.env
+          grep -F 'sets NODE_OPTIONS' /tmp/fails.log
+          # A path that resolves below /tmp through a symlink.
+          install -d /tmp/state-target && ln -sfn /tmp/state-target /var/lib/capyscale-state-link
+          printf 'CAPYBARA_ISOLATION_LOAD_STATE_DIRECTORY=/var/lib/capyscale-state-link\n' >/root/bad.env
+          fails "${setup[@]}" scale-agent "${agent[@]:0:6}" --agent-env /root/bad.env
+          grep -F 'it resolves to /tmp/state-target' /tmp/fails.log
           absent test -e /etc/systemd/system/capybara-scale-agent.socket
 
           "${setup[@]}" scale-agent "${agent[@]}" | tee /tmp/scale-agent.log
@@ -579,7 +600,11 @@ jobs:
           test "$(jq -r .pwd <<<"$out")" = "$co"
           test "$(jq -r .marker <<<"$out")" = ok
           test "$(jq -r .nnp <<<"$out")" = 1
+          tmpdir=$(jq -r .tmpdir <<<"$out")
+          grep -E '^/var/lib/capybara-scale-agent/[^/]+$' <<<"$tmpdir"
+          test "$(jq -r .scratch <<<"$out")" = writable
           wait_instances 0
+          absent test -e "$tmpdir"
           test "$(cat "$state/stopped")" = stopped
           absent test -e /var/lib/capyscale-ci/probe
 
@@ -601,6 +626,9 @@ jobs:
           grep -F 'a scale agent runs' /tmp/fails.log
           fails "${setup[@]}" rollback-scale-agent
           grep -F 'a scale agent runs' /tmp/fails.log
+          # The refused rollback stopped the socket first, then restarted it and removed nothing.
+          systemctl is-active --quiet capybara-scale-agent.socket
+          test -e /usr/local/libexec/capybara-scale-agent
           "${setup[@]}" rollback-load-engine "${load[@]}" --dry-run >/tmp/rollback.log 2>&1 || true
           grep -F 'run rollback-scale-agent first' /tmp/rollback.log
           exec 7>&-
@@ -619,6 +647,8 @@ jobs:
           absent test -e /etc/systemd/system/capybara-scale-agent@.service
           absent test -e /usr/local/libexec/capybara-scale-agent
           absent test -e /etc/capybara-scale-agent
+          absent test -e /var/lib/capybara-scale-agent
+          if [ "$libexec_before" = absent ]; then absent test -e /usr/local/libexec; fi
           "${setup[@]}" rollback-scale-agent | grep -F 'Nothing changed'
 
           # Rollback refuses while a container runs, then restores the config and removes the rest.

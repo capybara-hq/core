@@ -14,6 +14,7 @@ import * as capacity from "../src/isolation-load/capacity.js";
 import { parseCli } from "../src/isolation-load/cli.js";
 import type { Sample } from "../src/isolation-load/driver.js";
 import * as host from "../src/isolation-load/host.js";
+import { localAddress } from "../src/isolation-load/infra.js";
 import { mixLoad } from "../src/isolation-load/load-model.js";
 import { remoteError } from "../src/isolation-load/process-protocol.js";
 import { capacityProfile } from "../src/isolation-load/profiles/capacity.js";
@@ -329,6 +330,11 @@ describe("scale", () => {
         }),
       );
     }
+  });
+  it("finds a local address by binding to it, whatever its link state", async () => {
+    expect(await localAddress("127.0.0.1")).toBe(true);
+    // TEST-NET-1 (RFC 5737) is never assigned to a host.
+    expect(await localAddress("192.0.2.1")).toBe(false);
   });
   it("refuses a malformed bootstrap without answering", async () => {
     for (const boot of [{}, { serviceHost: "yes" }, { serviceHost: false, token: "x" }, "ready"]) {

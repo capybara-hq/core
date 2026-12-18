@@ -72,11 +72,14 @@ and memory. Keep that placement fixed when comparing results.
 3. Use dedicated load accounts **outside the docker group**, with access only to the
    dedicated test Engines. Deny access to deployment sockets, data and credentials.
    Use a separate forwarding-only account on host 1 with no Engine access. Restrict both
-   accounts in sshd (a `Match User` block) to public key authentication, keys in root-owned
-   files (`AuthorizedKeysFile`), local TCP forwarding only (`AllowTcpForwarding local`),
-   `AllowStreamLocalForwarding no`, `PermitTunnel no`, `PermitTTY no`,
-   `AllowAgentForwarding no`, `X11Forwarding no` and `PermitUserRC no`. Leave
-   `PermitUserEnvironment` off. Do not grant interactive sessions.
+   accounts in sshd (`Match User` blocks) to public key authentication, keys in root-owned
+   files (`AuthorizedKeysFile`), `AllowStreamLocalForwarding no`, `PermitTunnel no`,
+   `PermitTTY no`, `AllowAgentForwarding no`, `X11Forwarding no` and `PermitUserRC no`. Allow
+   TCP forwarding only for the forwarding account, and only local (`AllowTcpForwarding
+   local`). The load account gets `AllowTcpForwarding no`, and `scale-agent` refuses to install
+   without these settings. Leave `PermitUserEnvironment` off. Do not grant interactive sessions.
+   The load account is effectively root on its host through the rootful test dockerd. Use these
+   steps on lab load hosts only, never on a production host.
 4. Create distinct run-only SSH keys. Install these mandatory authorized_keys entries with the
    actual public keys and source addresses. The first entry goes on host 1 for each secondary's
    forwarding key, from that secondary. The second goes on each replica for the controller's
@@ -128,7 +131,8 @@ dedicated test daemon before reusing it. Never prune a deployment daemon.
 
 After a forced kill or an interrupted run, check `systemctl list-units 'capybara-scale-agent@*'`
 on every host. An instance ends when its session closes. systemd then stops every process left in
-its cgroup and removes its private `/tmp` with the step directories. Never match processes by name.
+its cgroup and removes its private `/tmp` and its `TMPDIR` (`/var/lib/capybara-scale-agent/INSTANCE`)
+with the step directories. Never match processes by name.
 Normal cleanup requests worker shutdown over IPC and escalates only for a live group leader the
 agent started. Containers on host 1's test daemon outlive the agent: confirm their removal as above.
 

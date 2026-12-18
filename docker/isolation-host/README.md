@@ -240,6 +240,11 @@ the host preflight, but this script supports only the loop image.
 
 ### The scale agent unit
 
+**Lab load hosts only; never install this on a production host.** The load account is
+effectively root on the host where it runs: the harness's test dockerd is rootful and the account
+reaches its socket through its group. Nothing below changes that. The unit's hardening guards
+against accidents, not against that account.
+
 A 4.3b scale run ([Two and three nodes](../../docs/deploy/isolation-capacity.md#two-and-three-nodes-43b))
 starts an agent on every host over SSH. sshd would start it in the load account's session, outside
 `capybara-kernel.slice`, and the load account cannot move itself there, so the harness refuses
@@ -257,15 +262,19 @@ bash $S rollback-scale-agent
   connection starts one `capybara-scale-agent@.service` instance, whose stdin and stdout are that
   connection.
 - The instance runs as the load account in `capybara-kernel.slice`, in the checkout, with
-  `NoNewPrivileges=yes`, `ProtectSystem=strict`, `PrivateTmp=yes` and one writable path, the
-  guard's state directory (`CAPYBARA_ISOLATION_LOAD_STATE_DIRECTORY` from the environment file).
-  The sandboxes' bind sources live there, and the Engine must see them in the host's mount
-  namespace, so the script refuses a state directory below `/tmp`. The agent reaches the test
+  `NoNewPrivileges=yes`, `ProtectSystem=strict` and `PrivateTmp=yes`. Two paths are writable:
+  - the guard's state directory (`CAPYBARA_ISOLATION_LOAD_STATE_DIRECTORY` from the
+    environment file), which holds the sandboxes' bind sources;
+  - its `TMPDIR`, `/var/lib/capybara-scale-agent/INSTANCE` (a `StateDirectory`, mode 0700,
+    removed when the instance stops), which holds the harness HAProxy's config.
+  The test Engines must see both in the host's mount namespace. The script therefore compares the
+  state directory after `realpath -e` and refuses `/tmp`, `/var/tmp` and anything below them. The agent reaches the test
   dockerd and the harness Engine through their sockets (`DOCKER_HOST`,
   `CAPYBARA_ISOLATION_LOAD_ENGINE_SOCKET`) as a member of their group; a socket on a read-only
   mount still accepts connections.
 - `/usr/local/libexec/capybara-scale-agent`, owned by root, is the forced command of the
-  controller's SSH key. It relays the SSH session to the socket with Node. The bootstrap and the
+  controller's SSH key. It relays the SSH session to the socket with Node, started with
+  `env -i`, so no variable of the session reaches it. The bootstrap and the
   whole run use that one session; the agent has no listener and the key allows no forwarding.
 - The load account starts the agent by connecting and stops it by closing the connection. The
   agent then closes its session, its run unwinds its services and processes, and when it exits
@@ -275,13 +284,36 @@ bash $S rollback-scale-agent
 - `--agent-env` names a file of `KEY=VALUE` lines with plain values: the test Engine settings and,
   on a secondary, `CAPYBARA_SCALE_SERVICE_ALIAS`. The script copies it to
   `/etc/capybara-scale-agent/agent.env` (root, mode 0640, the load account's group) and never
-  sources it; it refuses `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `TMPDIR` and `LD_*`.
+  sources it; it refuses `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `TMPDIR`, `LD_*`,
+  `NODE_OPTIONS`, `NODE_PATH`, `BASH_ENV` and `ENV`.
+- The script refuses to install unless sshd's effective settings for the load account
+  (`sshd -T -C user=ACCOUNT,…`) are `AllowTcpForwarding no`, `AllowStreamLocalForwarding no`,
+  `PermitTunnel no`, `PermitTTY no`, `AllowAgentForwarding no`, `X11Forwarding no`,
+  `PermitUserRC no`, `PermitUserEnvironment no` and `AuthenticationMethods publickey`. The
+  account's `AuthorizedKeysFile` must be absolute and outside its home, and an existing key file
+  must be owned by root and not group or other writable. A `Match User` block sets these for the
+  load account:
+
+  ```text
+  Match User capybara-load
+    AuthorizedKeysFile /etc/ssh/capybara-scale/%u.keys
+    AuthenticationMethods publickey
+    AllowTcpForwarding no
+    AllowStreamLocalForwarding no
+    PermitTunnel no
+    PermitTTY no
+    AllowAgentForwarding no
+    X11Forwarding no
+    PermitUserRC no
+  ```
 - The script refuses a load account that is root or in the `docker`, `sudo`, `wheel` or `admin`
   group, a missing slice, checkout, `tsx` or Node, and any change while an agent instance runs.
   It restarts the socket only when the socket unit changed. A new checkout for the next run is
   another `scale-agent` with a new `--agent-checkout`.
-- `rollback-scale-agent` refuses while an instance runs, then stops the socket and removes both
-  units, the wrapper and the environment. `rollback-load-engine` refuses while the agent is
+- `rollback-scale-agent` stops the socket first, so no connection can start an instance. It then
+  refuses if an instance runs, or if `systemctl` cannot tell, restarting the socket and removing
+  nothing. Otherwise it removes both units, the wrapper, the environment and
+  `/usr/local/libexec` if the install created it and it is empty. `rollback-load-engine` refuses while the agent is
   installed.
 
 ### Runtime digest
