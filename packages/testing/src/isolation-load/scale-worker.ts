@@ -6,7 +6,7 @@ import { runCapacity } from "./capacity.js";
 import type { Sample } from "./driver.js";
 import { describeHost } from "./host.js";
 import { capacityProfile, scaleProfile } from "./profiles/index.js";
-import { type RunResult, runIsolationLoad } from "./run.js";
+import { type RunResult, runIsolationLoad, WARM_P99_MIN_SAMPLES } from "./run.js";
 import { type Command, checkout, type Init, type Ready } from "./scale.js";
 import type { Peer } from "./scale-agent.js";
 import { armUsage, sampleStep } from "./scale-resources.js";
@@ -57,6 +57,16 @@ export function transitionEvidence(
   };
 }
 
+/**
+ * Isolated warm samples a window needs for its warm p99. Only the wiring smoke lowers it, so its
+ * windows stay minutes long at small member counts; the floor is fixed here, never sent by the
+ * controller, so a formal ramp, soak or fairness step always keeps the full floor.
+ */
+export const SCALE_SMOKE_WARM_SAMPLES = 100;
+export function warmSampleFloor(task: Command["task"]) {
+  return task === "smoke" ? SCALE_SMOKE_WARM_SAMPLES : WARM_P99_MIN_SAMPLES;
+}
+
 async function measure(round: ScaleRound, command: Command, index: number) {
   const { members, evidence } = command;
   const { heavy, soak, dir } = round;
@@ -68,6 +78,7 @@ async function measure(round: ScaleRound, command: Command, index: number) {
     mixes: ["reference"],
     referenceHost: true,
     skipFairness: true,
+    minWarmSamples: warmSampleFloor(command.task),
     seed: round.index + 1,
     ramp: {
       startMembers: members,
@@ -213,11 +224,12 @@ async function run(peer: Peer, stack: Cleanup, serviceHost: boolean) {
     ...(init.index === 0 && { ticket }),
   } satisfies Ready);
   let diagnostic = false;
+  let smoke = false;
   for (let i = 0; ; i++) {
     const command = await peer.read<Command | { task: "stop" }>();
     if (!command || typeof command !== "object") throw new Error("Invalid scale command");
-    if (diagnostic && (command.task !== "stop" || Object.keys(command).length !== 1))
-      throw new Error("Invalid scale command after diagnostic");
+    if ((diagnostic || smoke) && (command.task !== "stop" || Object.keys(command).length !== 1))
+      throw new Error("Invalid scale command after a diagnostic or smoke");
     if ("evidence" in command) {
       if (
         i !== 0 ||
@@ -232,11 +244,16 @@ async function run(peer: Peer, stack: Cleanup, serviceHost: boolean) {
     if (command.task === "stop") return;
     if (
       i >= 14 ||
-      !["ramp", "soak", "fairness"].includes(command.task) ||
+      !["ramp", "soak", "fairness", "smoke"].includes(command.task) ||
       !Number.isSafeInteger(command.members) ||
-      command.members < 1
+      command.members < 1 ||
+      // A step carries only its task and members (and a first diagnostic its marker): no
+      // field can change how it is measured. A smoke is a session's only step.
+      Object.keys(command).some((key) => !["task", "members", "evidence"].includes(key)) ||
+      (command.task === "smoke" && (i !== 0 || command.members > 500))
     )
       throw new Error("Invalid scale step");
+    smoke ||= command.task === "smoke";
     const dir = await mkdtemp(join(tmpdir(), "isolation-scale-"));
     const local: ScaleServices = { ...services, redisUrl: `${services.redisUrl}/${2 * i}` };
     const round = new ScaleRound(
