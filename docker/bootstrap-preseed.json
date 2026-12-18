@@ -2,7 +2,7 @@
   "manifestSha256": "431cfdb5796e7c1e5b59d23e6246afe2a37040f85093d9272aa58b0eff83ccc9",
   "batchContract": 1,
   "reviewContract": 1,
-  "catalog": 14,
+  "catalog": 15,
   "isolatedSince": {
     "connector@1": 12,
     "context@1": 10,
@@ -10,6 +10,7 @@
     "directory@1": 10,
     "file-preview@1": 10,
     "identity-source@1": 11,
+    "object-store@1": 15,
     "push-provider@1": 10,
     "trigger-source@1": 2,
     "web-fetch@1": 12,
@@ -24,7 +25,7 @@
     "permissions.hooks.policy": 14
   },
   "reviews": {
-    "not_configured": "bootstrap:v1:bb2ec4e319933c5690111f739533f93f427a67c87011d80dddbc8ea02e72f93a",
-    "available": "bootstrap:v1:442e2f695d4ae2281699b3bf45b3fc23c3fd36feac8bd456f0828ddd862d5cc4"
+    "not_configured": "bootstrap:v1:44e6b3f66f39669b040c85c3b68af5e8e84933218bc37ea06c2846d117a496ff",
+    "available": "bootstrap:v1:80f94b436968656b4c6f2289f763a33af32a5e1f548a6a580cc61ea65112bb2a"
   }
 }
