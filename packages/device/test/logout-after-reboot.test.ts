@@ -50,10 +50,19 @@ const connect = () => {
   return d;
 };
 /** The command journal holding `entry`, and its stop control as the supervisor wrote it. */
-const journal = (entry: Record<string, unknown>, control?: "cancel-pending" | "stopped") => {
+const journal = (
+  entry: Record<string, unknown> | undefined,
+  control?: "cancel-pending" | "stopped",
+  retired: { history?: unknown[]; watermark?: number } = {},
+) => {
   writeFileSync(
     join(dir(), `operation-journal-v9-${digest("dev-a")}.json`),
-    JSON.stringify({ version: 1, entries: [{ tag: TAG, ...entry }], history: [] }),
+    JSON.stringify({
+      version: 1,
+      entries: entry === undefined ? [] : [{ tag: TAG, ...entry }],
+      history: [],
+      ...retired,
+    }),
     { mode: 0o600 },
   );
   if (control)
@@ -146,6 +155,49 @@ describe("logout after a reboot", () => {
     expect(inspect(NOW)).toEqual([]);
     journal({ state: "running", stop: { outcome: "cancel-pending" } }, "cancel-pending");
     expect(inspect(NOW)).toEqual([...owed, owed[1]]);
+    journal(
+      { bootId: "", state: "running", stop: { outcome: "cancel-pending" } },
+      "cancel-pending",
+    );
+    expect(inspect(NOW)).toEqual([...owed, owed[1]]);
+  });
+
+  it("a stop the journal confirmed in this boot settles a pending control", () => {
+    connect();
+    reconciledRun();
+    journal(
+      { bootId: NOW.toLowerCase(), state: "unknown", stop: { outcome: "stopped" } },
+      "cancel-pending",
+    );
+    expect(inspect(NOW)).toEqual([]);
+  });
+
+  it("a pending control under another tag's name stays owed", () => {
+    connect();
+    reconciledRun();
+    journal({ bootId: NOW, state: "unknown", stop: { outcome: "stopped" } });
+    writeFileSync(
+      join(dir(), `operation-control-${digest("another")}.json`),
+      JSON.stringify({ version: 1, tag: TAG, revoked: true, fault: false, stop: "cancel-pending" }),
+      { mode: 0o600 },
+    );
+    expect(inspect(NOW)).toEqual([`the stop of command ${TAG} is unconfirmed`]);
+  });
+
+  it("a pending control of a tag the journal retired is settled", () => {
+    // pruning crashed after its journal commit and before the control was removed
+    connect();
+    reconciledRun();
+    journal(undefined, "cancel-pending", {
+      history: [[TAG, { hash: "h", startedAt: null }]],
+    });
+    expect(inspect(NOW)).toEqual([]);
+    // retired below the watermark (the tag's UUIDv7 time is earlier)
+    journal(undefined, "cancel-pending", { watermark: Number.MAX_SAFE_INTEGER });
+    expect(inspect(NOW)).toEqual([]);
+    // neither spent nor covered: owed
+    journal(undefined, "cancel-pending", { history: [["other", {}]], watermark: 0 });
+    expect(inspect(NOW)).toEqual([`the stop of command ${TAG} is unconfirmed`]);
   });
 
   it("a pending control whose journal entry is missing or not stopped stays owed", () => {

@@ -26,7 +26,7 @@ import {
   lockPath,
   setOwnershipForTest,
 } from "../src/logout-ownership.js";
-import { type OperationRecord, readOperations } from "../src/operations.js";
+import { type OperationRecord, readOperations, updateOperations } from "../src/operations.js";
 import { writePid } from "../src/pid.js";
 import { needsUninstall, pendingUninstallPath } from "../src/service/installed.js";
 import { plistPath } from "../src/service/launchd.js";
@@ -1060,6 +1060,36 @@ describe("logout phases", () => {
       expect(err.join("\n")).toContain("the stop of command cmd-1 is unconfirmed");
       expect(g.sent).toEqual([]);
       expect(readCredential(a)).toEqual(cred("dev-a"));
+    });
+
+    it("a logout opened before a reboot forgets a credential deleted at the deployment", async () => {
+      // seen live on macOS: the attempt pinned the file before the reboot, and the volume's
+      // st_dev was numbered anew after it (same inode, same bytes)
+      const a = connect("dev-a");
+      legacyJournal(a);
+      await expect(logout(conn(), deps({ crashAt: crashAt("after pending") }))).rejects.toThrow(
+        "crash after pending",
+      );
+      updateOperations(machine(), "dev-a", (r) => {
+        const base = r as OperationRecord;
+        const logoutRecord = base.logout as NonNullable<OperationRecord["logout"]>;
+        const before = { ...logoutRecord.pin, dev: lstatSync(credentialPath(a)).dev + 1 };
+        return { ...base, logout: { ...logoutRecord, pin: before } };
+      });
+      const g = giveUps();
+      const code = await logout(
+        conn(),
+        deps({
+          fetch: g.fetch,
+          connectStaged: refusedWith("credential_invalid"),
+          legacyProcesses: table(),
+        }),
+      );
+      expect(err.join("\n")).toBe("");
+      expect(code).toBe(0);
+      expect(g.sent).toEqual([]);
+      expect(readCredential(a)).toBeUndefined();
+      expect(phase()).toMatchObject({ phase: "done", forget: "credential_invalid" });
     });
 
     it("an unreadable /8 journal is not verified: the credential is kept", async () => {
