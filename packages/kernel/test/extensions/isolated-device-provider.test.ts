@@ -318,7 +318,8 @@ it("registers a real device child only through the test grant", async () => {
         point: "device-provider@2",
         holder: "holder",
         signal: link.signal,
-        principal: { kind: "worker" },
+        // The device owner: services, requests and streams act for the owner.
+        principal: { kind: "account", accountId: "a7", conversationId: null },
         parentDeadline: performance.now() + 30000,
         check: async () => {},
         dispose: vi.fn(() => link.abort()),

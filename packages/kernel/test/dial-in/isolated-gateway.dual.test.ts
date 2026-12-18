@@ -1497,7 +1497,12 @@ async function childRevision() {
     const work = async (
       c: Captured,
       call: DeviceWorkCall,
-      principal: BoundDeviceCall["principal"] = { kind: "worker" },
+      // The device owner unless a case runs as a worker (stops only).
+      principal: BoundDeviceCall["principal"] = {
+        kind: "account",
+        accountId: c.gateway.accountId,
+        conversationId: null,
+      },
       timeoutMs = 10000,
     ) =>
       scoped(async () => {
@@ -1566,7 +1571,8 @@ async function childRevision() {
           holder: held.token,
           parentDeadline: c.deadline,
           signal: lifetime.signal,
-          principal: { kind: "worker" },
+          // A stream acts for the device owner.
+          principal: { kind: "account", accountId: g.accountId, conversationId: null },
           check: async () => {
             lifetime.signal.throwIfAborted();
             await c.check();
@@ -2105,12 +2111,14 @@ it("runs lifecycle, file and command work through the real child", async () => {
         body: { op: "kill", args: { tags: [tag] } },
         result: { killed: [tag], stopped: [tag] },
         value: { killed: [tag], stopped: [tag] },
+        principal: { kind: "worker" },
       },
       {
         call: { method: "suspend", args: { h } } as never,
         body: { op: "suspend", args: {} },
         result: null,
         value: null,
+        principal: { kind: "worker" },
       },
     ];
     for (const item of cases) {

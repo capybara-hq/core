@@ -271,6 +271,12 @@ const WORKER_METHODS = [
   "destroyFileSystemByName",
   "kill",
   "lowerCeiling",
+  // Services: a read-only status and the stops. Requests, ensures, network syncs and
+  // streams act for the owner and need the owner's principal.
+  "serviceStatus",
+  "stopService",
+  "stopHostService",
+  "stopTree",
 ] as const;
 
 function build(
@@ -283,8 +289,9 @@ function build(
   const { principal } = call;
   const a = c.args;
   if ("h" in a && a.h.id !== call.instanceId) refuse();
-  // The acting owner on their own device. A worker principal only narrows or stops: the
-  // sweeps suspend and destroy, the reconcile job kills owed commands, a reduction lowers.
+  // The acting owner on their own device. A worker principal only narrows, stops or reads a
+  // service status: the sweeps suspend and destroy, the reconcile job kills owed commands, a
+  // reduction lowers, owed host and tree stops stop, maintenance checks a service's state.
   if (
     principal.kind === "account"
       ? principal.accountId !== g.accountId
