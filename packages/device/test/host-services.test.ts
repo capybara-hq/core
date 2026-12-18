@@ -2335,7 +2335,7 @@ function treeDaemon() {
 }
 
 /** A running agents host admitted through `connection`, with the fallback's terminal line. */
-async function admittedHost() {
+async function admittedHost(o: { verifyHostExit?: (service?: string) => boolean } = {}) {
   vi.spyOn(bootIdentity, "currentBootId").mockReturnValue(hostStop.machineId);
   const daemon = treeDaemon();
   const terminal = deferred<string>();
@@ -2343,6 +2343,7 @@ async function admittedHost() {
   const f = await fixture({
     watch: false,
     hostLauncher: daemon.launcher,
+    ...o,
     warn(line) {
       warnings.push(line);
       if (/^Host (services stopped|service cleanup pending) after dispatch/i.test(line))
@@ -2488,4 +2489,25 @@ it("device stop progress complete attribution", async () => {
   expect(h.daemon.state.stops).toBe(1);
   expect(h.store.read(AGENTS)?.pending).toEqual([]);
   expect(h.store.read(AGENTS)?.stopped).toEqual(["owned"]);
+});
+
+it("device stop progress fallback scope", async () => {
+  const verifyHostExit = vi.fn(() => true);
+  const h = await admittedHost({ verifyHostExit });
+  // A host the outgoing connection never dispatched to, and one left with nothing owed.
+  for (const name of ["other.agents", "idle.agents"]) {
+    const ensure = hostEnsure();
+    ensure.spec.name = name;
+    expect(await serveServiceOp(h.f.supervisor, ensure, signal())).toMatchObject({ ok: true });
+  }
+  expect(await h.admit("owned", h.connection.signal)).toBe("accepted");
+  abortWithFailedInvalidation(h.connection);
+  expect(await h.terminal).toMatch(/host services stopped/i);
+  expect(h.withdraw).toHaveBeenCalledOnce();
+  expect(h.daemon.state.stops).toBe(1);
+  expect(h.store.read(AGENTS)?.stopped).toEqual(["owned"]);
+  expect(h.f.supervisor.status(AGENTS).state).not.toBe("running");
+  for (const name of ["other.agents", "idle.agents"])
+    expect(h.f.supervisor.status(name).state).toBe("running");
+  expect(verifyHostExit).not.toHaveBeenCalled();
 });

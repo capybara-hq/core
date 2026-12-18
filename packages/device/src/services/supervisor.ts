@@ -579,7 +579,7 @@ function sweepGenerations(root: string) {
  * stop it.
  */
 /** The outgoing connection's authority, captured before its dispatch generation is discarded. */
-type DispatchCut = { readonly generation: string };
+type DispatchCut = { readonly generation: string; readonly dirs: ReadonlySet<string> };
 
 export class ServiceSupervisor {
   private networkGeneration = 0;
@@ -639,7 +639,10 @@ export class ServiceSupervisor {
 
   private readonly invalidateDispatch = () => {
     // Capture the outgoing authority before the discard drops it.
-    const cut = this.dispatch && { generation: this.dispatch.generation };
+    const cut = this.dispatch && {
+      generation: this.dispatch.generation,
+      dirs: new Set(this.dispatch.dirs),
+    };
     if (!this.discardDispatch()) {
       // The regular host stop records tree exits. A socket close alone is no proof.
       this.warnDispatch(
@@ -1233,14 +1236,18 @@ export class ServiceSupervisor {
     }
   }
   /**
-   * Whether every pending tree of `name` was attempted only under the cut's generation. A tree
-   * without an attempted write (a bare reservation, another program's record) or with an attempt
-   * under another connection's generation leaves the process owned by work the cut cannot stop.
+   * What the cut owns of a running host. `outside`: the cut never published to it, or nothing is
+   * owed there. `owned`: every pending tree was attempted, and only under the cut's generation.
+   * `refused`: a tree without an attempted write (a bare reservation, another program's record)
+   * or with an attempt under another connection's generation leaves the process owned by work
+   * the cut cannot stop.
    */
-  private attributed(name: string, cut: DispatchCut) {
+  private cutScope(name: string, r: Running, cut: DispatchCut) {
+    if (!cut.dirs.has(r.stateDir)) return "outside";
     const b = this.placements.read(name);
-    if (!b) return false;
-    return b.pending.every((treeId) => {
+    if (!b) return "refused";
+    if (!b.pending.length) return "outside";
+    const owned = b.pending.every((treeId) => {
       const attempts = this.placements.attempts({
         service: name,
         placementId: b.placementId,
@@ -1248,6 +1255,7 @@ export class ServiceSupervisor {
       });
       return attempts.length > 0 && attempts.every((generation) => generation === cut.generation);
     });
+    return owned ? "owned" : "refused";
   }
   private async sendTreeStop(r: Running, tree: TreeStop, signal: AbortSignal) {
     const conn = await this.dial(r, signal);
@@ -1267,9 +1275,9 @@ export class ServiceSupervisor {
   }
   /**
    * Stops every host service. With `cut` (the fallback of a failed dispatch invalidation) it acts
-   * only for the outgoing connection: starts are not aborted, a host whose pending trees are not
-   * all attributed to the cut's generation is left running with its debt pending, and any such
-   * refusal reports pending before global verification or recovery can touch its records.
+   * only for the outgoing connection ({@link cutScope}): starts are not aborted, hosts the cut does
+   * not own keep running, a host with unattributed or mixed trees keeps its debt pending and is
+   * reported, and no global verification or recovery runs.
    */
   async stopHosts(signal: AbortSignal, cut?: DispatchCut) {
     // The fallback's own dispatch is already discarded. A dispatch published since (from a
@@ -1287,13 +1295,20 @@ export class ServiceSupervisor {
             if (this.running.get(name) !== r) return;
             // Checked synchronously before withdraw marks the instance stopping: nothing is
             // fenced, exchanged or stopped for work the cut cannot prove it owns.
-            if (cut && !this.attributed(name, cut)) throw Error("Host tree attribution incomplete");
+            const scope = cut ? this.cutScope(name, r, cut) : "owned";
+            if (scope === "outside") return;
+            if (scope === "refused") throw Error("Host tree attribution incomplete");
             await this.withdraw(name, r, signal);
           }),
         ),
     );
     signal.throwIfAborted();
-    if (cut && results.some((r) => r.status === "rejected")) throw Error("Host cleanup pending");
+    if (cut) {
+      // Each owned host already settled its trees by exact receipt and waited for its exit. A
+      // global sweep or recovery would reach hosts and records the cut does not own.
+      if (results.some((r) => r.status === "rejected")) throw Error("Host cleanup pending");
+      return;
+    }
     if (this.o.verifyHostExit && !this.o.verifyHostExit()) throw Error("Host sweep pending");
     for (const name of this.placements.names()) this.recoverStops(name);
     if (results.some((r) => r.status === "rejected")) throw Error("Host cleanup pending");
