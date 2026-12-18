@@ -2519,6 +2519,34 @@ it("holds an isolated stream on the socket's replica until the connection is rep
   }
 });
 
+it("releases an isolated stream as soon as the machine closes it, keeping its last message", async () => {
+  const x = await workSetup();
+  const child = await childRevision();
+  try {
+    const held = await openOn(x, child);
+    expect(heldDeviceStreams(child.quota)).toEqual({ lanes: 1, orgs: 1 });
+    x.socket.ws.send(
+      JSON.stringify({ type: "stream-data", streamId: held.streamId, data: "aGk=" }),
+    );
+    // The service exited: nobody reads, yet the stream closes and gives everything back.
+    x.socket.ws.send(
+      JSON.stringify({ type: "stream-close", streamId: held.streamId, reason: "exited" }),
+    );
+    expect(await held.stream.closed).toEqual({ reason: "closed" });
+    await held.released;
+    expect(held.lifetime.aborted).toBe(true);
+    expect(heldDeviceStreams(child.quota)).toEqual({ lanes: 0, orgs: 0 });
+    const reader = held.stream.messages[Symbol.asyncIterator]();
+    expect(await reader.next()).toEqual({
+      done: false,
+      value: Uint8Array.from(Buffer.from("hi")),
+    });
+    expect(await reader.next()).toEqual({ done: true, value: undefined });
+  } finally {
+    await child.close();
+  }
+});
+
 it("closes isolated streams on grant revocation and on lease loss", async () => {
   const x = await workSetup();
   const child = await childRevision();

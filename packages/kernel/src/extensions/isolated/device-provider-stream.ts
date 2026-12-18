@@ -14,6 +14,12 @@ import { IsolatedRpcError, RpcByteChunk } from "./rpc-frame.js";
  */
 export const DEVICE_STREAM_RECHECK_MS = 2_500;
 
+/**
+ * The longest life of a host-held stream, the unary call budget. openStream is refused when the
+ * caller's deadline lies further out, until streams get their own binding (5.3a).
+ */
+export const DEVICE_STREAM_MAX_LIFETIME_MS = 60_000;
+
 const handle = z.string().regex(/^[a-f0-9]{32}$/);
 const ticket = <K extends string>(kind: K) => z.strictObject({ kind: z.literal(kind), handle });
 export const deviceStreamTickets = z.strictObject({
@@ -136,6 +142,8 @@ export class HostDeviceStream implements DeviceStream {
   private read: DeviceStreamTickets["read"] | undefined;
   private write: DeviceStreamTickets["send"] | undefined;
   private reading: Promise<unknown> = Promise.resolve();
+  /** Messages taken after the machine closed, handed out before the end. */
+  private readonly tail: Uint8Array[] = [];
   private sending: Promise<unknown> = Promise.resolve();
   private readonly timer: ReturnType<typeof setInterval>;
   private readonly onAbort = () => this.close("cancelled");
@@ -171,12 +179,32 @@ export class HostDeviceStream implements DeviceStream {
     // A replica-local timer for a replica-local stream; cleared on close.
     const { orgId } = controls.invocation.laneScope();
     if (!orgId) refused();
+    const revoked = () => this.close("revoked");
     this.timer = setInterval(() => {
-      withOrgScope(orgId, () => this.controls.authorized()).catch(() => this.close("revoked"));
+      withOrgScope(orgId, () => this.controls.authorized(revoked)).catch(revoked);
     }, recheckMs);
     this.timer.unref();
     if (lifetime.aborted) this.close("cancelled");
     else lifetime.addEventListener("abort", this.onAbort, { once: true });
+    controls.whenStreamEnded(() => this.machineEnded());
+  }
+
+  /**
+   * The machine closed the stream. Its last messages are already on this replica (at most the
+   * credit the gateway granted): take them, then close, so the slots, the grant and the codec
+   * are released at once rather than on a later read or at the deadline.
+   */
+  private machineEnded(): void {
+    if (this.done) return;
+    const drain = this.reading.then(async () => {
+      for (;;) {
+        const message = await this.readOne();
+        if (!message) break;
+        this.tail.push(message);
+      }
+      this.close("closed");
+    });
+    this.reading = drain.catch(() => {});
   }
 
   get ended(): boolean {
@@ -192,7 +220,7 @@ export class HostDeviceStream implements DeviceStream {
 
   /** One message at a time, in order. Undefined once the stream is closed. */
   private next(): Promise<Uint8Array | undefined> {
-    const pending = this.reading.then(() => this.readOne());
+    const pending = this.reading.then(() => this.tail.shift() ?? this.readOne());
     this.reading = pending.catch(() => {});
     return pending;
   }

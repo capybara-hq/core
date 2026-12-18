@@ -203,7 +203,12 @@ import { isIsolatedPoint, LANE_COLD_START_BUDGET_MS, markIsolatedPoint } from ".
 import { type ConnectorPin, type ConnectorSend, isolatedConnector } from "./connector-adapter.js";
 import { ConfigCredentialBroker, type CredentialConfig } from "./credential-broker.js";
 import { dispatchDeviceStep, runDeviceBroker } from "./device-provider-broker.js";
-import { DeviceStreamHold, reserveLaneStream, reserveOrgStream } from "./device-provider-stream.js";
+import {
+  DEVICE_STREAM_MAX_LIFETIME_MS,
+  DeviceStreamHold,
+  reserveLaneStream,
+  reserveOrgStream,
+} from "./device-provider-stream.js";
 import { publishPreflight, timeGrantCheck, tracePreflight } from "./diagnostics.js";
 import { type AdmissionIdentity, fairnessKey, type OrgAdmissionPolicy } from "./fair-queue.js";
 import { HttpExchange } from "./http-exchange.js";
@@ -1774,51 +1779,57 @@ async function bind(
           }
           if (!io) throw new IsolatedRpcError("refused");
           const hold = device.hold;
-          const outcome = await runDeviceBroker(
-            { ...bound, signal, check, dispose: () => {} },
-            {
-              codec,
-              lanes: {
-                invoke: (callback, payload, invocation) =>
-                  lanes.invoke(
-                    callback,
-                    () => [
-                      ...(typeof payload === "function" ? payload() : payload),
-                      // The child relays a prepared step: it gets the method alone, never the
-                      // file bytes, command or environment. A reduction keeps its arguments
-                      // because the provider computes its own acknowledgement.
-                      call.method === "lowerCeiling" ? call : { method: call.method },
-                    ],
-                    { ...scope, ...invocation },
-                  ),
-              },
-              effective: async () => ({
-                engine: {
-                  kind: "device-local",
-                  protocol: DEVICE_DIAL_IN_PROTOCOL,
-                  budget: codecSinkBudget,
-                  descriptor: device.descriptor,
-                  args: call.args,
-                  maxWriteBytes: Math.floor((io.gateway.maxFrameBytes * 3) / 4),
-                  gateway: io.gateway,
-                  ...(io.ceiling && { ceiling: io.ceiling }),
-                  timeoutMs: io.timeoutMs,
+          // A held stream counts against the lane that opens it. The slot is reserved once the
+          // lane is bound, before the child gets the open step, so an over-cap open never
+          // reaches the machine; it stays with the stream or is released when the open fails.
+          let releaseLane: (() => void) | undefined;
+          try {
+            const outcome = await runDeviceBroker(
+              { ...bound, signal, check, dispose: () => {} },
+              {
+                codec,
+                lanes: {
+                  invoke: (callback, payload, invocation) =>
+                    lanes.invoke(
+                      callback,
+                      () => {
+                        if (hold && callback === "device-provider.openStream" && !releaseLane)
+                          releaseLane = reserveLaneStream(
+                            quota,
+                            quota.limits(),
+                            codec.laneScope().lane,
+                          );
+                        return [
+                          ...(typeof payload === "function" ? payload() : payload),
+                          // The child relays a prepared step: it gets the method alone, never
+                          // the file bytes, command or environment. A reduction keeps its
+                          // arguments because the provider computes its own acknowledgement.
+                          call.method === "lowerCeiling" ? call : { method: call.method },
+                        ];
+                      },
+                      { ...scope, ...invocation },
+                    ),
                 },
-              }),
-              ...(hold && { hold }),
-            },
-          );
-          if (hold?.stream) {
-            // The open released its child slot. Count the held stream against the lane
-            // that opened it; the org was counted before the open.
-            try {
-              hold.release(reserveLaneStream(quota, quota.limits(), codec.laneScope().lane));
-            } catch (error) {
-              hold.close("overloaded");
-              throw error;
-            }
+                effective: async () => ({
+                  engine: {
+                    kind: "device-local",
+                    protocol: DEVICE_DIAL_IN_PROTOCOL,
+                    budget: codecSinkBudget,
+                    descriptor: device.descriptor,
+                    args: call.args,
+                    maxWriteBytes: Math.floor((io.gateway.maxFrameBytes * 3) / 4),
+                    gateway: io.gateway,
+                    ...(io.ceiling && { ceiling: io.ceiling }),
+                    timeoutMs: io.timeoutMs,
+                  },
+                }),
+                ...(hold && { hold }),
+              },
+            );
+            return outcome as T;
+          } finally {
+            if (hold && releaseLane) hold.release(releaseLane);
           }
-          return outcome as T;
         }
         const storage = codecCall?.storage;
         if (storage) {
@@ -1939,6 +1950,10 @@ async function bind(
         const call = parsed as Extract<DeviceCall, { method: DeviceHostMethod }>;
         const principal = bound.principal;
         if ((method === "openStream") !== !!hold) throw new IsolatedRpcError("refused");
+        // A held stream pins the grant, the caller's link and the codec for its whole life.
+        // Until streams get their own binding, a longer life is refused before any open.
+        if (hold && bound.parentDeadline - performance.now() > DEVICE_STREAM_MAX_LIFETIME_MS)
+          throw new IsolatedRpcError("refused");
         // Streams that hold no child slot stay within the org's lane capacity (refused first).
         const releaseOrg = hold && reserveOrgStream(quota, quota.limits(), bound.orgId);
         try {

@@ -6,12 +6,17 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  DeviceOfflineError,
   type DeviceProvider,
   DeviceRequestNotSentError,
   type DeviceStream,
+  DialInAnswerTimeoutError,
+  DialInStreamElsewhereError,
+  SandboxOperationOutcomeUnknownError,
   staticManifestOf,
 } from "@capybara-hq/plugin-sdk";
 import { expect, it, vi } from "vitest";
+import { type IsolatedCapacity, STANDARD_CAPACITY } from "../../src/config/capacity-presets.js";
 import type { KernelExtensionContext } from "../../src/ctx/create-ctx.js";
 import * as codec from "../../src/extensions/isolated/codecs/device-provider.js";
 import * as failures from "../../src/extensions/isolated/codecs/device-provider-errors.js";
@@ -137,6 +142,8 @@ it("registers a real device child only through the test grant", async () => {
   const projection = vi.spyOn(failures, "encodeDeviceBrokerError");
   const stepsSeen = vi.spyOn(steps, "dispatchDeviceStep");
   const effective = vi.fn(async () => ({ ok: true as const, config: { token: "host-only" } }));
+  // Read at every admission: a case may lower a limit for one call.
+  let capacity: IsolatedCapacity = STANDARD_CAPACITY;
   const options: Parameters<typeof isolatedRevision>[0] = {
     onLanes(instance) {
       lanes = instance;
@@ -159,7 +166,7 @@ it("registers a real device child only through the test grant", async () => {
     socketDir: root,
     signal: controller.signal,
     codecSinkBudget: new CodecSinkBudget(),
-    quota: new IsolatedExtensionQuota(),
+    quota: new IsolatedExtensionQuota(() => capacity),
     cleanupFault() {},
     rls: "enforce",
     databaseTimeouts: { statementMs: 60000, idleInTransactionMs: 30000 },
@@ -570,6 +577,62 @@ it("registers a real device child only through the test grant", async () => {
     expect(streamRoute.openStream).toHaveBeenCalledTimes(opensBefore);
     for (const free of full) free();
     expect(held()).toEqual({ lanes: 0, orgs: 0 });
+    // The lane cap is reserved before the open step too: an open over it never reaches the
+    // machine, and the stream already held keeps its slot.
+    const keep = linkSignals([new AbortController().signal]);
+    const first = { ...detached(), signal: keep.signal, dispose: vi.fn(() => keep.abort()) };
+    const holding = await openStream(first);
+    capacity = { ...STANDARD_CAPACITY, standardStreamsPerLane: 1 };
+    const overLane = bound("openStream");
+    const opensAtCap = streamRoute.openStream.mock.calls.length;
+    await expect(openStream(overLane)).rejects.toThrow();
+    capacity = STANDARD_CAPACITY;
+    released(overLane);
+    expect(streamRoute.openStream).toHaveBeenCalledTimes(opensAtCap);
+    expect(held()).toEqual({ lanes: 1, orgs: 1 });
+    // A machine that ends the stream on its own releases both slots without any read.
+    opened.at(-1)?.end("exited");
+    expect(await holding.closed).toEqual({ reason: "closed" });
+    released(first);
+    expect(held()).toEqual({ lanes: 0, orgs: 0 });
+    // A stream may not outlive the unary call budget: refused before any lane call or open.
+    const long = { ...bound("openStream"), parentDeadline: performance.now() + 120_000 };
+    const lanesBeforeLong = invoke.mock.calls.length;
+    const opensBeforeLong = streamRoute.openStream.mock.calls.length;
+    await expect(openStream(long)).rejects.toThrow();
+    released(long);
+    expect(invoke).toHaveBeenCalledTimes(lanesBeforeLong);
+    expect(streamRoute.openStream).toHaveBeenCalledTimes(opensBeforeLong);
+    // A withheld or tampered open receipt leaves the outcome unknown: the machine stream is
+    // closed and nothing is held.
+    const relay = lanes.invoke.bind(lanes);
+    for (const reply of [undefined, { method: "openStream", receipt: "tampered" }]) {
+      invoke.mockImplementationOnce(async (id, args, scope) => {
+        await relay(id, args, scope);
+        return reply;
+      });
+      const attempt = bound("openStream");
+      const opensBefore = opened.length;
+      await expect(openStream(attempt)).rejects.toBeInstanceOf(SandboxOperationOutcomeUnknownError);
+      released(attempt);
+      expect(opened).toHaveLength(opensBefore + 1);
+      expect(opened.at(-1)?.stream.close).toHaveBeenCalledOnce();
+      expect(held()).toEqual({ lanes: 0, orgs: 0 });
+    }
+    // A failed open keeps its kind: offline and elsewhere are definite, a lost answer stays
+    // unknown. None of them holds anything.
+    for (const [failure, kind] of [
+      [new DeviceOfflineError("d7"), DeviceOfflineError],
+      [new DialInStreamElsewhereError("d7"), DialInStreamElsewhereError],
+      [new DialInAnswerTimeoutError(10000), DialInAnswerTimeoutError],
+    ] as const) {
+      streamRoute.openStream.mockRejectedValueOnce(failure);
+      const attempt = bound("openStream");
+      await expect(openStream(attempt)).rejects.toBeInstanceOf(kind);
+      released(attempt);
+      expect(held()).toEqual({ lanes: 0, orgs: 0 });
+      expect(options.quota.admission.reserved("stream")).toBe(0);
+    }
     invoke.mockClear();
     for (const method of Object.keys(point).filter(
       (key) => !["declarations", "dialIn", "report", "lowerCeiling"].includes(key),
@@ -717,16 +780,23 @@ function machineStream() {
   const queue: Uint8Array[] = [];
   let wake: (() => void) | undefined;
   let ended = false;
+  let settle!: (value: { reason: string }) => void;
+  const closed = new Promise<{ reason: string }>((resolve) => {
+    settle = resolve;
+  });
+  const end = (reason: string) => {
+    if (ended) return;
+    ended = true;
+    settle({ reason });
+    wake?.();
+  };
   const sent: Uint8Array[] = [];
   const stream: DeviceStream = {
     send: vi.fn(async (message: Uint8Array) => {
       sent.push(Uint8Array.from(message));
     }),
-    close: vi.fn(() => {
-      ended = true;
-      wake?.();
-    }),
-    closed: new Promise<{ reason: string }>(() => {}),
+    close: vi.fn((reason?: string) => end(reason ?? "closed")),
+    closed,
     messages: (async function* () {
       for (;;) {
         while (queue.length) yield queue.shift() as Uint8Array;
@@ -744,6 +814,8 @@ function machineStream() {
       queue.push(message);
       wake?.();
     },
+    /** The machine side closes the stream (the service exited). */
+    end,
   };
 }
 
