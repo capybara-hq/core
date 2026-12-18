@@ -14,7 +14,7 @@ of `ci.yml` (every edit to it reruns the whole suite). The rules for each custom
   | Job | On PRs | Runs when |
   |---|---|---|
   | `ci`: `pnpm lint`, `pnpm typecheck`, `pnpm check` (all custom checks), packing model-fake and the fake extensions, commitlint; on PRs only, against the merge commit's first parent (`--base "$(git rev-parse HEAD^1)"`): `check:api-changeset`, `check:english-comments` (added comment lines) and `check:applied-migrations`; `pnpm check:bootstrap --network` when the plan's `bootstrap-network` output is true: one of its inputs changed (`BOOTSTRAP_NETWORK_INPUTS`: `packages/kernel/bootstrap.json`, the check's code, the npm fetcher, the bundled publisher verifier and trust material, the SDK's manifest parser, the permission lint each npm pin passes (plugin-tools' `check/permission-review.ts` and `bootstrap/check.ts`, the SDK permission catalog and parser, the kernel's execution decision, permission set, permission view and isolated config rule, the bootstrap review preseed's inputs (the kernel's bootstrap review, review hash and revision approvals), and the kernel readers it unpacks and reads a pin with); `docker/**` runs everything; details in [tools/checks/README.md](../checks/README.md)) | full | always |
-  | `test` (vitest) | by diff | the changed workspace packages, everything that depends on them (any dependency kind, transitively), every package whose tests load an affected plugin per `tools/ci/test-plugins.json`, and `apps/capybara` when `packages/kernel/bootstrap.json` or `packages/plugin-tools` changes (its tests pack fakes with the plugin packer and run `capybara bootstrap` on them); `apps/web` when a file under `packages/kernel/src/` changes (`CROSS_TEST_INPUTS`: its audit-action test scans the kernel's sources and requires a label for every audit action they write; tests only, no web build); `tools/checks` tests join every run (they read across the repo and take seconds). The `tools/*` tests form the vitest project `tools` (no globalSetup: they need no database; `pnpm verify --fast` runs it); the directory filters select files in every project, so the project a test sits in never changes what CI runs. A `model-fake` change runs its tests and the core tests that load it; a `packages/testing` change runs everything. Passed to vitest as directory filters; 10 shards when `packages/kernel` is in the set, else 1 |
+  | `test` (vitest) | by diff | the changed workspace packages, everything that depends on them (any dependency kind, transitively), every package whose tests load an affected plugin per `tools/ci/test-plugins.json`, and `apps/capybara` when `packages/kernel/bootstrap.json` or `packages/plugin-tools` changes (its tests pack fakes with the plugin packer and run `capybara bootstrap` on them); `apps/web` when a file under `packages/kernel/src/` changes (`CROSS_TEST_INPUTS`: its audit-action test scans the kernel's sources and requires a label for every audit action they write; tests only, no web build); `tools/checks` tests join every run (they read across the repo and take seconds). The `tools/*` tests form the vitest project `tools` (no globalSetup: they need no database; `pnpm verify --fast` runs it); the directory filters select files in every project, so the project a test sits in never changes what CI runs. A `model-fake` change runs its tests and the core tests that load it; a `packages/testing` change runs everything. Passed to vitest as directory filters; 10 shards when `packages/kernel` is in the set, else 1, split by measured duration, not by file count (the root sequencer `tools/ci/src/duration-sequencer.ts` packs the files of all projects from `tools/ci/test-durations.json`; see [Test shards by duration](#test-shards-by-duration)) |
   | `web` (Next build) | by diff | `apps/web/**`, `packages/design/**` |
   | `visual`: screenshot regression, measuring and state-coverage tests (`apps/web/visual/fidelity.spec.ts`: `/dev/ui/reference/<component>` against the size tables and state lists in `docs/design/spec.md`, plus a completeness case: `apps/web/visual/accepted.ts` lists every component with a state list; `apps/web/visual/skeleton-alignment.spec.ts`: for every template in `LOADING_TEMPLATES` (`accepted.ts`) each `data-part` shared by the loading and the loaded reference block has the same box within ±1 px, height too except the parts in `VARIABLE_HEIGHT`; interaction specs such as `apps/web/visual/sidebar.interaction.spec.ts` (keyboard paths, collapse motion and reduced motion, rail and drawer) and `apps/web/visual/conversation.interaction.spec.ts` (expand motion and reduced motion, panel exclusivity, the resize handle, the narrow sheet)) | by diff (builds Next and runs Playwright: minutes) | `apps/web/**`, `packages/design/**`, and `docs/design/{spec.md,tokens.json}` through `EXTRA_INPUTS`. The side-by-side page (`pnpm --filter @capybara-hq/web compare`) is a local review tool, not CI |
   | `e2e` | by diff | anything in the dependency closure of `apps/web`, `apps/capybara` (kernel, plugin-sdk, testing), the plugins `apps/web/e2e` loads (`"apps/web/e2e"` in `test-plugins.json`: model-fake), `packages/kernel/bootstrap.json` (the e2e setup's `capybara bootstrap` downloads and installs its npm pins); two jobs, each with its own stack and the production build of the web app (`next build` in the global setup, while the stack starts; so `csp.spec.ts` proves the production CSP in a real browser: no `'unsafe-eval'`, eval blocked) and its share of the spec files, split by measured duration (`apps/web/e2e/shard.mjs`, `apps/web/e2e/durations.json`, refreshed from the jobs' `e2e-durations-*` artifacts), not by test count; the specs run one at a time |
@@ -44,6 +44,34 @@ of `ci.yml` (every edit to it reruns the whole suite). The rules for each custom
 - **Flaky tests get fixed, not hidden behind retries.** Reproduce locally first by injecting a delay or adding load (`pnpm exec vitest run --maxWorkers=2`), then decide whether it's a test timing issue (wait for the full convergence condition instead of betting on one moment's state) or a product bug (fix the code and add a test). One "flaky" test once turned out to be a real lost-message bug.
 - Visual baselines are generated only in the Playwright Docker image, via the `visual-update` workflow (see [.agents/skills/writing-web-ui](../../.agents/skills/writing-web-ui/SKILL.md)). The bot's baseline commit does not trigger PR checks; push an empty commit afterwards to rerun CI.
 - The design reference set (`docs/design/reference/*.png` and its review page `index.html`, rendered from `docs/design/reference/src` by `apps/web/reference`) is likewise rendered only by a manual workflow, `reference-update` (`workflow_dispatch` with the branch; never on PRs, not part of `ci-ok`), in the same Playwright image; see `docs/design/reference/README.md`.
+
+## Test shards by duration
+
+The `test` jobs keep `vitest run --shard=i/n`, but `vitest.config.ts` sets the root sequencer to
+`tools/ci/src/duration-sequencer.ts`. Vitest hands the root sequencer's `shard()` the files of every
+project at once; it packs them longest first onto the shard with the least time so far
+(`duration-shards.ts`; ties by path, project, then shard index, so every job computes the same
+split) using `tools/ci/test-durations.json` (repo-relative path -> seconds). A file missing from it
+weighs the median, so a new test runs at once; stale entries are ignored. `sort()` is vitest's
+default. On a PR the directory filters shrink the set and the same packing runs over what is left.
+
+The seconds are each file's run time as vitest's default reporter prints it in the shard logs
+(hooks and tests, not module import), averaged over the runs given. Before this (2026-12-18, three
+green full `main` runs) the shards' summed file time ranged 817-1,617 s, 970-1,975 s and
+905-2,007 s; the duration split of the same files gives about 1,347 s each, and replayed against a
+fourth run it was not fitted to, 1,190-1,298 s (that run's own shards: 910-1,821 s).
+
+**Refresh** when shards drift apart by minutes or many test files were added, moved or became much
+slower (a stale file only makes the shards less even, never drops a test):
+
+```bash
+gh run list --workflow ci.yml --branch main --status success --limit 3   # green full runs
+pnpm ci:durations <run-id> [<run-id>…]   # rewrites tools/ci/test-durations.json, prints the balance
+```
+
+It reads the `test (i/n)` job logs through `gh` (refusing a run whose test jobs did not all
+succeed); `--log <file>…` takes one run's shard logs saved earlier. Commit the file alone: a
+`tools/ci/**` change runs everything, which measures the new split.
 
 ## Merging without being up to date, and the merge queue (prepared, off)
 
