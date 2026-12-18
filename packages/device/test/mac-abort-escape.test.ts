@@ -270,12 +270,14 @@ it.runIf(process.platform === "darwin")(
 it.runIf(process.platform === "darwin")(
   "forced stdout closure after normal exit proves neither a timeout nor a clean session",
   async () => {
-    // The command exits at once. Only the reparented process keeps the pipe open.
+    // The command exits as soon as the orphan exists. Only the reparented process keeps the pipe
+    // open, so the worker's own settle bound forces the closure. The command's timeout stays at its
+    // default: a short one races the orphan's startup under load and kills the group before the
+    // orphan has left it, so its file never appears.
     const { worker, project, runtimePid } = await launch(
       "timeout-escape",
       `/usr/bin/python3 -c '${escaper("orphan", false)}' & until [ -e orphan ]; do sleep 0.01; done`,
       new AbortController().signal,
-      1500,
     );
     const pids: number[] = [runtimePid()];
     try {
