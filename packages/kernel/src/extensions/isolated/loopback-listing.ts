@@ -126,25 +126,30 @@ export interface ListingExpectation {
 }
 
 /**
- * The change history the host keeps, read synchronously. Each counter only moves forward, so a
- * replacement followed by a restoration still shows. A fake counter proves nothing across
- * replicas: real dispatch needs authoritative history or transactional exclusion through delivery.
+ * The change history the host reads from its authoritative source (PG for real dispatch,
+ * routes design "Change history in PG"). Each value is an opaque digest of counters that only move
+ * forward, compared for equality, so a replacement followed by a restoration still shows. A fake
+ * counter proves nothing across replicas.
  */
 export interface ListingHistory {
   /**
    * Advances on every replacement of the bound device, owner, conversation, root or service, and
    * on every change between attended and unattended.
    */
-  readonly binding: number;
+  readonly binding: string;
   /** Advances on every narrowing or loss of the revision's permissions, even within one grant. */
-  readonly permission: number;
+  readonly permission: string;
   /** Advances on every change to the selected grant rows. */
-  readonly rows: number;
+  readonly rows: string;
 }
 
-/** A history counter must be a non-negative safe integer; anything else refuses. */
-const counter = (value: unknown): value is number =>
-  Number.isSafeInteger(value) && (value as number) >= 0;
+/** Whether no binding replacement or permission narrowing happened between two readings. */
+const same = (now: Pick<ListingHistory, "binding" | "permission">, then: typeof now) =>
+  now.binding === then.binding && now.permission === then.permission;
+
+/** A history value must be a short lowercase digest (decimal or hex); anything else refuses. */
+const counter = (value: unknown): value is string =>
+  typeof value === "string" && /^[0-9a-z]{1,128}$/.test(value);
 
 /**
  * What the backend resolved on its own for a lookup: the actual grant key (org, owner, exact
@@ -161,7 +166,11 @@ export interface ListingHost {
   /** The single injected wall clock, epoch ms. */
   now(): number;
   live(binding: ListingExpectation & { extension: string }): Promise<ListingLive>;
-  history(expected: ListingExpectation): ListingHistory;
+  /**
+   * Reads the change history. At delivery it is the last await: every other check runs after it
+   * synchronously, in the same job as the publish.
+   */
+  history(expected: ListingExpectation): Promise<ListingHistory>;
   /** Resolves the actual key independently; the expectation is never trusted as the answer. */
   resolveKey(expected: ListingExpectation, signal: AbortSignal): Promise<ListingActual>;
   /** Reads the live per-port grants of a key already compared with the expectation. */
@@ -445,10 +454,10 @@ export class LoopbackListing {
   readonly #onAbort = () => this.seal();
 
   /** The host's history, each counter validated; a throw or an invalid counter refuses. */
-  #history(expected: ListingExpectation): ListingHistory {
+  async #history(expected: ListingExpectation): Promise<ListingHistory> {
     let history: ListingHistory;
     try {
-      const read = this.#host.history(expected);
+      const read = await this.#host.history(expected);
       history = { binding: read.binding, permission: read.permission, rows: read.rows };
     } catch {
       refused();
@@ -458,9 +467,8 @@ export class LoopbackListing {
   }
 
   /** True while no binding replacement or permission narrowing happened since `history`. */
-  #unchanged(history: Binding["history"], expected: ListingExpectation): boolean {
-    const now = this.#history(expected);
-    return now.binding === history.binding && now.permission === history.permission;
+  async #unchanged(history: Binding["history"], expected: ListingExpectation): Promise<boolean> {
+    return same(await this.#history(expected), history);
   }
 
   /** Seals on a reached deadline or viewer expiry; true while the invocation is still open. */
@@ -488,10 +496,10 @@ export class LoopbackListing {
         deviceId: facts.deviceId,
         serviceId,
       });
-      const { binding: bindingChanges, permission } = this.#history(expected);
+      const { binding: bindingChanges, permission } = await this.#history(expected);
       const history = Object.freeze({ binding: bindingChanges, permission });
       checkLive(await this.#host.live({ ...expected, extension: facts.extension }), facts);
-      if (!this.#open() || !this.#unchanged(history, expected)) refused();
+      if (!this.#open() || !(await this.#unchanged(history, expected))) refused();
       const reference = randomBytes(16).toString("hex");
       this.#binding = Object.freeze({ facts, reference, expected, history });
       this.#counts.allocations++;
@@ -547,7 +555,7 @@ export class LoopbackListing {
     publish: (outcome: ListingOutcome) => void,
   ): Promise<void> {
     let binding: Binding;
-    let rows: number;
+    let rows: string;
     try {
       const parsed = parseLoopbackPortsRequest(request);
       if (this.#binding === undefined) refused();
@@ -559,17 +567,21 @@ export class LoopbackListing {
         // the deadline and viewer expiry were checked synchronously by read()
         signal.aborted ||
         // a change known before the lookup refuses at entry, even after a restoration
-        !this.#unchanged(binding.history, binding.expected)
+        !(await this.#unchanged(binding.history, binding.expected))
       )
         refused();
       checkLive(
         await this.#host.live({ ...binding.expected, extension: binding.facts.extension }),
         binding.facts,
       );
-      if (signal.aborted || !this.#open() || !this.#unchanged(binding.history, binding.expected))
+      if (
+        signal.aborted ||
+        !this.#open() ||
+        !(await this.#unchanged(binding.history, binding.expected))
+      )
         refused();
       // changes to the selected grant rows are tracked from here through delivery
-      rows = this.#history(binding.expected).rows;
+      rows = (await this.#history(binding.expected)).rows;
     } catch (error) {
       this.#counts.entryRefusals++;
       throw bare(error);
@@ -642,6 +654,14 @@ export class LoopbackListing {
     } catch {
       // a refused recheck discards the result below
     }
+    // The history read is the last await before delivery. A change committed after it and before
+    // the frame leaves is not seen: a one-job window over views only, never authority.
+    let last: ListingHistory | undefined;
+    try {
+      last = await this.#history(expected);
+    } catch {
+      // a refused history discards below
+    }
     // Late success and late error alike: once sealed, aborted, expired, changed or no longer
     // authorized, nothing is delivered. The final check and publish run in one synchronous job,
     // with no await between them; a host call that throws here discards.
@@ -653,8 +673,9 @@ export class LoopbackListing {
         live?.unattended !== unattended ||
         signal.aborted ||
         !this.#open() ||
-        !this.#unchanged(binding.history, expected) ||
-        this.#history(expected).rows !== rows ||
+        last === undefined ||
+        !same(last, binding.history) ||
+        last.rows !== rows ||
         result.some((view) => !(Date.parse(view.expiresAt) > now));
     } catch {
       stale = true;
