@@ -1,5 +1,13 @@
 # @capybara-hq/design
 
+## 0.2.0-rc.73
+
+### Patch Changes
+
+- 02f81d2: Keep the latest prompt visible while scrolling through a reply. Show when a model request
+  includes an inserted message, keep the latest four steps in view, and let readers expand
+  earlier steps, commands and output independently.
+
 ## 0.2.0-rc.72
 
 ### Patch Changes

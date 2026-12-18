@@ -1,5 +1,32 @@
 # @capybara-hq/testing
 
+## 0.1.0-rc.100
+
+### Patch Changes
+
+- 1697947: Keep the full steady workload in capacity fairness runs and reject mismatched reference evidence.
+- b385142: Stop counting stale lane states in isolation load reports after a lane changes state or exits. Keep counters and histograms cumulative.
+- 21bdc1f: The isolation load harness records per-call PostgreSQL borrow wait, prelude and execution, Redis
+  enqueue-to-reply times and per-replica RPC frame receipt, decode and write times (#1519).
+- de4f0c2: Report per-arm model connection pool waits and isolated callback coverage for the 500-member model-heavy capacity burst.
+- 48cf171: Allow isolated dual-replica tests to supply a pinned offline required object store through
+  `requiredStoreArchive`. Each replica checks the elected isolated install before IPC readiness
+  and around the fixed storage operations.
+- c4bec6c: Add a fixed 400-member reference diagnostic for two or three hosts. It records per-window evidence and cleanup acknowledgements separately from formal scale results.
+- Updated dependencies [b3aecad]
+- Updated dependencies [5a11b9e]
+- Updated dependencies [b739637]
+- Updated dependencies [6c16e0e]
+- Updated dependencies [21bdc1f]
+- Updated dependencies [e36dce8]
+- Updated dependencies [db1ac64]
+- Updated dependencies [9e9acaa]
+- Updated dependencies [afb7dcd]
+- Updated dependencies [6ef6ab7]
+- Updated dependencies [121a714]
+  - @capybara-hq/kernel@0.1.0-rc.193
+  - @capybara-hq/plugin-tools@0.1.0-rc.47
+
 ## 0.1.0-rc.99
 
 ### Patch Changes
