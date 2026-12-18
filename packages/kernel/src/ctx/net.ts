@@ -615,25 +615,30 @@ export function createExtensionNet(
       )
     : undefined;
   const partitionKey = pool ? randomBytes(32) : undefined;
-  // A client is keyed by an HMAC of its credential values, never the values. Requests repeat the
-  // same few credentials: remember the last fingerprints (bounded, dropped with the instance).
-  const fingerprints = new Map<string, string>();
+  // A client is keyed by an HMAC of its credential values, never the values. The plugin's own
+  // request headers repeat on every request: remember their last fingerprints (bounded, dropped
+  // with the instance). Credentials the kernel resolves or injects are never remembered: their
+  // fingerprint is computed for each request, so they do not outlive it.
+  const headerFingerprints = new Map<string, string>();
   if (pool) {
     const close = () => {
       pool.close();
-      fingerprints.clear();
+      headerFingerprints.clear();
     };
     if (deps.signal.aborted) close();
     else deps.signal.addEventListener("abort", close, { once: true });
   }
-  const fingerprint = (values: readonly (string | null)[]) => {
+  const fingerprint = (values: readonly (string | null)[]) =>
+    partitionKey && createHmac("sha256", partitionKey).update(JSON.stringify(values)).digest("hex");
+  /** {@link fingerprint} of the plugin's own request headers, remembered. */
+  const headerFingerprint = (values: readonly (string | null)[]) => {
     if (!partitionKey) return undefined;
     const text = JSON.stringify(values);
-    let found = fingerprints.get(text);
+    let found = headerFingerprints.get(text);
     if (found === undefined) {
       found = createHmac("sha256", partitionKey).update(text).digest("hex");
-      if (fingerprints.size >= FINGERPRINT_MEMO) fingerprints.clear();
-      fingerprints.set(text, found);
+      if (headerFingerprints.size >= FINGERPRINT_MEMO) headerFingerprints.clear();
+      headerFingerprints.set(text, found);
     }
     return found;
   };
@@ -1085,16 +1090,12 @@ export function createExtensionNet(
     }
     try {
       const { request, header } = withoutProxyHeaders(init);
-      let headerFingerprint: string | undefined;
+      let headerKey: string | undefined;
       if (pool && header !== undefined) {
         const auth = [...AUTH_HEADERS].map(header);
-        if (auth.some((value) => value !== null)) headerFingerprint = fingerprint(auth);
+        if (auth.some((value) => value !== null)) headerKey = headerFingerprint(auth);
       }
-      return await dispatch(
-        request,
-        init?.redirect === "manual" ? "return" : "refuse",
-        headerFingerprint,
-      );
+      return await dispatch(request, init?.redirect === "manual" ? "return" : "refuse", headerKey);
     } catch (e) {
       throw refusal(e, orgId, match?.alias);
     }

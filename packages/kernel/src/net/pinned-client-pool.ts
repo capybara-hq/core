@@ -426,18 +426,18 @@ function trackBody(
           return;
         }
         return reader.read().then(({ done, value }) => {
+          // any throw here (a failed checkout, a closed controller) still ends the checkout
           try {
             checkout.assertReadable();
+            if (done) {
+              controller.close();
+              checkout.finish();
+            } else {
+              checkout.recordProgress(value.byteLength);
+              controller.enqueue(value);
+            }
           } catch (error) {
             failed(error);
-            return;
-          }
-          if (done) {
-            controller.close();
-            checkout.finish();
-          } else {
-            checkout.recordProgress(value.byteLength);
-            controller.enqueue(value);
           }
         }, failed);
       },

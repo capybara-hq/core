@@ -10,7 +10,12 @@ import type { KernelConfigService } from "../../src/infra/config/kernel-config.s
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { linkSignals } from "../../src/linked-signal.js";
 import { PinnedClientPool } from "../../src/net/pinned-client-pool.js";
-import { type LookupFn, NetDeniedError, type NetPolicy } from "../../src/net/public-address.js";
+import {
+  type LookupFn,
+  NetDeniedError,
+  type NetPolicy,
+  resolvePublic,
+} from "../../src/net/public-address.js";
 import {
   describeFetchError,
   NetBodyTooLargeError,
@@ -628,6 +633,77 @@ it.each(["authority", "org fence", "instance retirement"])(
 
 // #1519: every pooled request pays this path, and its fixed costs showed up as lost
 // throughput. A warm, uncontended request keeps the same checks with none of the repeated work.
+it("refuses a warm host that now resolves to a private address, and a warmed metadata literal", async () => {
+  // the remembered address answers: a public answer, checked and remembered, then a private one
+  const strict = { ...STRICT, extension: { privateHint: "x" } };
+  for (let i = 0; i < 2; i++) {
+    await expect(
+      resolvePublic("api.example", strict, async () => [{ address: "93.184.216.34", family: 4 }]),
+    ).resolves.toEqual(["93.184.216.34"]);
+  }
+  await expect(
+    resolvePublic("api.example", strict, async () => [{ address: "10.0.0.5", family: 4 }]),
+  ).rejects.toMatchObject({ code: "net.private_address" });
+  // through a warm pool: a loopback host may answer loopback only, never a private address
+  const f = poolFixture();
+  const url = `http://localhost:${port}/p`;
+  const options = (address: string) => ({
+    lookup: async () => [{ address, family: 4 }],
+    dispatcherFor: f.dispatcherFor,
+  });
+  try {
+    for (let i = 0; i < 2; i++) {
+      const response = await f.pool.fetchResponse(url, init(), LOOPBACK, options("127.0.0.1"));
+      expect(await response.text()).toBe("ok");
+    }
+    await expect(
+      f.pool.fetchResponse(url, init(), LOOPBACK, options("10.0.0.5")),
+    ).rejects.toMatchObject({ code: "net.private_address" });
+    const metadata = `http://169.254.169.254:${port}/latest`;
+    for (let i = 0; i < 2; i++) {
+      await expect(
+        f.pool.fetchResponse(metadata, init(), LOOPBACK, options("127.0.0.1")),
+      ).rejects.toMatchObject({ code: "net.insecure_url" });
+      await expect(
+        f.pool.fetchResponse(
+          metadata,
+          init(),
+          { ...LOOPBACK, trustedOrigins: [new URL(metadata).origin] },
+          options("127.0.0.1"),
+        ),
+      ).rejects.toMatchObject({ code: "net.private_address" });
+    }
+  } finally {
+    f.pool.close();
+  }
+});
+
+it("never reuses a client after the plugin rotates its credential header", async () => {
+  const dispatch = vi.spyOn(Agent.prototype, "dispatch");
+  const { life, net } = servingPool(8);
+  const call = (key: string) =>
+    withOrgScope("a", async () => {
+      const response = await net.fetch(`http://127.0.0.1:${port}/k`, {
+        headers: { authorization: `Bearer ${key}` },
+      });
+      return response.text();
+    });
+  try {
+    for (const key of ["first", "first", "second", "second", "first"]) {
+      expect(await call(key)).toBe("ok");
+    }
+    // one client per credential: the rotated header never reaches the first one's client
+    const [a1, a2, b1, b2, a3] = dispatch.mock.contexts;
+    expect(a2).toBe(a1);
+    expect(b2).toBe(b1);
+    expect(b1).not.toBe(a1);
+    expect(a3).toBe(a1);
+  } finally {
+    dispatch.mockRestore();
+    life.abort();
+  }
+});
+
 it("keeps the warm pooled request path free of repeated per-request work", async () => {
   const { life, request } = servingPool(8);
   const RealResponse = globalThis.Response;
@@ -1129,6 +1205,24 @@ describe("pool requests follow their long-lived signals only while they run", ()
         0, 0, 1,
       ]);
     } finally {
+      f.pool.close();
+    }
+  });
+
+  it("ends the checkout when handing a chunk to the reader throws", async () => {
+    const { f, finish, caller, epoch, released, reader } = await open("none");
+    const enqueue = vi
+      .spyOn(ReadableStreamDefaultController.prototype, "enqueue")
+      .mockImplementationOnce(() => {
+        throw new Error("reader gone");
+      });
+    try {
+      finish();
+      await expect(reader?.read()).rejects.toThrow("reader gone");
+      expect(released).toHaveBeenCalledTimes(1);
+      expect([listeners(caller.signal), listeners(epoch)]).toEqual([0, 0]);
+    } finally {
+      enqueue.mockRestore();
       f.pool.close();
     }
   });
