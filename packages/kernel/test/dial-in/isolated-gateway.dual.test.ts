@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { stripTypeScriptTypes } from "node:module";
@@ -35,7 +35,7 @@ import {
 } from "../../src/devices/grant-lifecycle.js";
 import { GrantWorker } from "../../src/devices/grant-worker.js";
 import { OwnerDecisions } from "../../src/devices/owner-decisions.service.js";
-import { isolatedKeys } from "../../src/dial-in/envelope.js";
+import { encodeIsolated, isolatedKeys, isolatedWorkBody } from "../../src/dial-in/envelope.js";
 import { DialInGateway } from "../../src/dial-in/gateway.js";
 import {
   deviceLeaseKey,
@@ -2193,37 +2193,109 @@ it.each(["epoch", "revision", "revocation"] as const)(
   },
 );
 
-it("refuses a command frame acting for another account before it is queued", async () => {
-  const x = await workSetup();
-  const c = await x.capture();
-  const g = c.gateway;
-  const body = {
-    op: "exec",
-    args: {
-      command: "printf ok",
-      cwd: "/w",
-      env: {},
-      timeoutMs: 5000,
-      maxOutputBytes: 4096,
-      tag: "01d1a949-e568-7000-8000-000000000007",
-      actor: { accountId: randomUUID(), conversationId: randomUUID() },
-      rules: workRules,
-      authoritySource: "auto",
-    },
-  };
-  const outcome = await scoped(() =>
-    g.send(
-      JSON.stringify({
-        deviceId: g.deviceId,
-        expectedConnectionId: g.connectionId,
-        maxFrameBytes: g.maxFrameBytes,
-        frame: { type: "req", id: g.requestId(), deadlineMs: 10000, body },
-      }),
-      c.signal,
-    ),
-  ).catch((error: unknown) => error);
-  expect(isDeviceRequestNotSent(outcome)).toBe(true);
-  expect(requests(x.socket)).toEqual([]);
-  expect(await x.cache.exists(isolatedKeys(x.deviceId, x.socket.ready.connectionId).list)).toBe(0);
-  c.dispose();
-});
+it.each(["exec", "backgroundStart"] as const)(
+  "refuses the %s frame of another account before it is queued",
+  async (op) => {
+    const x = await workSetup();
+    const c = await x.capture();
+    const g = c.gateway;
+    const body = {
+      op,
+      args: {
+        command: "printf ok",
+        cwd: "/w",
+        env: {},
+        timeoutMs: 5000,
+        maxOutputBytes: 4096,
+        tag: "01d1a949-e568-7000-8000-000000000007",
+        actor: { accountId: randomUUID(), conversationId: randomUUID() },
+        rules: workRules,
+        authoritySource: "auto",
+      },
+    };
+    const outcome = await scoped(() =>
+      g.send(
+        JSON.stringify({
+          deviceId: g.deviceId,
+          expectedConnectionId: g.connectionId,
+          maxFrameBytes: g.maxFrameBytes,
+          frame: { type: "req", id: g.requestId(), deadlineMs: 10000, body },
+        }),
+        c.signal,
+      ),
+    ).catch((error: unknown) => error);
+    expect(isDeviceRequestNotSent(outcome)).toBe(true);
+    expect(requests(x.socket)).toEqual([]);
+    expect(await x.cache.exists(isolatedKeys(x.deviceId, x.socket.ready.connectionId).list)).toBe(
+      0,
+    );
+    c.dispose();
+  },
+);
+
+it.each(["owner", "foreign"] as const)(
+  "checks the command actor again at the gateway take (%s)",
+  async (who) => {
+    const x = await workSetup();
+    const child = await childRevision();
+    try {
+      const actor = { accountId: x.m.who.accountId, conversationId: randomUUID(), runId: "run7" };
+      const owner = {
+        kind: "account",
+        accountId: actor.accountId,
+        conversationId: actor.conversationId,
+      } as const;
+      const req = {
+        command: "printf ok",
+        cwd: "/w",
+        env: {},
+        timeoutMs: 5000,
+        maxOutputBytes: 4096,
+        tag: "01d1a949-e568-7000-8000-000000000007",
+        actor,
+        rules: workRules,
+        authoritySource: "auto",
+      };
+      const keys = isolatedKeys(x.deviceId, x.socket.ready.connectionId);
+      const block = barrier(a, "take");
+      // The answer margin is 30 s in this configuration.
+      const c = await x.capture(40000);
+      const sent = child
+        .work(c, { method: "exec", args: { h: { id: x.deviceId }, req } } as never, owner, 40000)
+        .then(
+          (value) => ({ ok: true as const, value }),
+          (error: unknown) => ({ ok: false as const, error }),
+        );
+      await block.hit;
+      // Rewrite the queued item behind send: a well-formed item whose body and item digests
+      // match, so only the owner check at take can refuse a foreign actor.
+      const item = JSON.parse(await waitFor(() => x.cache.lindex(keys.list, 0)));
+      if (who === "foreign") item.request.body.args.actor.accountId = randomUUID();
+      item.pin.targetDigest = createHash("sha256")
+        .update("isolated-work-v1\0")
+        .update(JSON.stringify(isolatedWorkBody(item.request.body)))
+        .digest("hex");
+      const encoded = encodeIsolated(item);
+      await x.cache.lset(keys.list, 0, encoded.raw);
+      await x.cache.hset(keys.state(item.id), "raw", encoded.raw, "digest", encoded.digest);
+      block.release();
+      if (who === "owner") {
+        const frame = await waitFor(async () => requests(x.socket)[0]);
+        const result = { exitCode: 0, timedOut: false, stdout: "ok", stderr: "", truncated: false };
+        await completedReply(x.socket, frame.id, { ok: true, result });
+        expect(await sent).toStrictEqual({ ok: true, value: result });
+      } else {
+        // The caller cannot correlate the item it no longer owns, so it reports an unknown
+        // outcome; the gateway refused at take and nothing reached the socket.
+        expect(await sent).toMatchObject({ ok: false });
+        expect(await x.cache.hmget(keys.state(item.id), "phase", "refusal")).toEqual([
+          "refused",
+          "take",
+        ]);
+        expect(requests(x.socket)).toEqual([]);
+      }
+    } finally {
+      await child.close();
+    }
+  },
+);

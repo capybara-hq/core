@@ -14,7 +14,7 @@ import {
   parseDeviceDescriptor,
 } from "../../src/extensions/isolated/codecs/device-provider.js";
 import { CodecInvocation, CodecSinkBudget } from "../../src/extensions/isolated/codecs/index.js";
-import { RpcByteChunk } from "../../src/extensions/isolated/rpc-frame.js";
+import { IsolatedRpcError, RpcByteChunk } from "../../src/extensions/isolated/rpc-frame.js";
 import type { BoundDeviceCall } from "../../src/sandbox/provider-dispatch.js";
 import type { DeviceMethod, StopTarget } from "../../src/sandbox/provider-transports/contracts.js";
 import {
@@ -301,16 +301,46 @@ it.each(
 });
 
 const worker = { kind: "worker" } as const;
+/** The transport's own refusal, not some earlier parse or setup failure. */
+function refused(run: () => unknown) {
+  let error: unknown;
+  try {
+    run();
+  } catch (e) {
+    error = e;
+  }
+  expect(error).toBeInstanceOf(IsolatedRpcError);
+  expect(error).toMatchObject({ code: "refused" });
+}
+const create = {
+  name: "cap-device-d7",
+  limits,
+  fileSystem: { id: "d7" },
+  rules: baseline,
+  fence: { token: 1 },
+};
+const other = { kind: "account", accountId: "b7", conversationId: "conv7" } as const;
 it.each([
-  ["another account", "stat", { h, path, rules }, { ...actor, kind: "account", accountId: "b7" }],
+  // Self-consistent: actor and principal agree, and only the owner check refuses it.
+  [
+    "another account running",
+    "exec",
+    { h, req: { ...req, actor: { ...actor, accountId: "b7" } } },
+    other,
+  ],
+  ["another account reading", "stat", { h, path, rules }, other],
   ["a worker reading", "stat", { h, path, rules }, worker],
+  ["a worker reading a file", "readFile", { h, path, maxBytes: 16, rules }, worker],
   ["a worker writing", "writeFile", { h, path, bytes, rules }, worker],
-  ["a worker running", "exec", { h, req }, worker],
-  ["a worker resuming", "resume", { h, rules }, worker],
+  ["a worker creating", "create", create, worker],
+  ["a worker resuming", "resume", { h, rules: baseline }, worker],
 ] as const)("refuses %s on the owner's device before any frame", (_, method, args, principal) => {
   const { call, options, send } = setup(method, args);
   try {
-    expect(() => prepareLocal({ ...call, principal }, options)).toThrow();
+    // The owner may make the same call (an exec carries its own actor, the owner's case is
+    // "sends only the admitted exec exchange").
+    if (method !== "exec") expect(prepareLocal(call, options).step.step).toBe(method);
+    refused(() => prepareLocal({ ...call, principal }, options));
     expect(send).not.toHaveBeenCalled();
   } finally {
     call.dispose();
@@ -321,7 +351,11 @@ it.each([
   ["kill", { h, tags: [tag] }],
   ["suspend", { h }],
   ["destroy", { h, fence: { token: 1 } }],
-] as const)("lets a worker stop work with %s", (method, args) => {
+  ["destroyByName", { name: "cap-device-d7", fence: { token: 1 } }],
+  ["destroyFileSystem", { fileSystem: { id: "d7" } }],
+  ["destroyFileSystemByName", { name: "cap-device-d7" }],
+  ["lowerCeiling", { device, lower }],
+] as const)("lets a worker stop or narrow with %s", (method, args) => {
   const { call, options, send } = setup(method, args);
   try {
     expect(prepareLocal({ ...call, principal: worker }, options).step.step).toBe(method);
@@ -340,10 +374,23 @@ it.each([
   try {
     const prepare = () => prepareLocal(call, options);
     if (fits) expect(prepare().step.step).toBe("exec");
-    else expect(prepare).toThrow();
+    else refused(prepare);
     expect(send).not.toHaveBeenCalled();
   } finally {
     call.dispose();
+  }
+});
+
+it("refuses an exec at send when the parent deadline leaves too little budget", async () => {
+  // Statically 9000 + 1000 fits the 10000 ms budget, but only about 9500 ms are left.
+  const { call: base, options, send } = setup("exec", { h, req: { ...req, timeoutMs: 9000 } });
+  const call = { ...base, parentDeadline: performance.now() + 9500 };
+  try {
+    const t = prepareLocal(call, options);
+    await expect(t.dispatch(call, t.step)).rejects.toMatchObject({ code: "refused" });
+    expect(send).not.toHaveBeenCalled();
+  } finally {
+    base.dispose();
   }
 });
 

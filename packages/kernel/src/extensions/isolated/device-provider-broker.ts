@@ -74,7 +74,7 @@ type Step = { step: string; localIds: readonly string[] };
 type Prepared = { step: Step; dispatch: (bound: BoundDeviceCall) => Promise<unknown> };
 
 /** Mark the attempt before anything leaves: any send may have an effect. A definite
- * "not sent" from the transport clears it again (one send per prepared call). */
+ * "not sent" is reported back; only the first send of a call can undo the attempt. */
 function attempting<A extends unknown[], R>(
   send: (...args: A) => Promise<R>,
   attempt: (sent: boolean) => void,
@@ -98,8 +98,8 @@ function prepare(
   credentials: ExecCredentials,
   store: DeviceCredentialStore | undefined,
   observe: (e: DeviceEvidence) => void,
-  /** Called before anything that may reach the device or the engine, and again with false
-   * when the transport answers that the request was definitely not sent. */
+  /** Called before each send that may reach the device or the engine, and again with false
+   * when the transport answers that this send was definitely not sent. */
   attempt: (sent: boolean) => void,
 ): Prepared {
   requireBound(
@@ -333,6 +333,7 @@ async function invokeBound(
   let observed: DeviceEvidence | undefined;
   let attempted = false;
   let notSent = false;
+  let sends = 0;
   try {
     const { role, revision, orgId, mode } = codec.scope;
     const org = currentScope();
@@ -381,8 +382,15 @@ async function invokeBound(
         observed = e;
       },
       (sent) => {
-        attempted = sent;
-        notSent ||= !sent;
+        // Docker and E2B send several times per call (inspect, create, poll). Once any send
+        // may have reached the engine, a later "not sent" cannot make the call unsent.
+        if (sent) {
+          sends++;
+          attempted = true;
+        } else if (sends === 1) {
+          attempted = false;
+          notSent = true;
+        }
       },
     );
     await check();

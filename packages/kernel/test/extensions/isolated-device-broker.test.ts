@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { getEventListeners } from "node:events";
+import * as sdk from "@capybara-hq/plugin-sdk";
 import { DEVICE_PROVIDER_EXTENSION_POINT } from "@capybara-hq/plugin-sdk";
 import { DEVICE_DIAL_IN_PROTOCOL } from "@capybara-hq/plugin-sdk/device-protocol";
 import { afterEach, expect, it, vi } from "vitest";
@@ -776,6 +777,34 @@ it("honors multiple host names instead of a demo-key mapping", async () => {
   expect(env).toStrictEqual(["LANG=C.UTF-8", `APP_TOKEN=${secrets.secretEnv}`, "KEY_2=second"]);
   closed(f);
 });
+
+it.each([
+  [1, "not sent"],
+  [2, "unknown"],
+] as const)(
+  "classifies a Docker call whose send %i answers not sent as %s",
+  async (failing, kind) => {
+    const f = fixture();
+    const receive = f.route.send.getMockImplementation();
+    if (!receive) throw new Error("Missing receiver");
+    let sends = 0;
+    f.route.send.mockImplementation(async (...args) => {
+      sends++;
+      if (sends === failing) throw new sdk.DeviceRequestNotSentError("not sent");
+      return receive(...args);
+    });
+    const t = cloud(f, async (scope, args) =>
+      f.broker("broker.device.step", args, scope, f.call.signal, lane),
+    );
+    const error = await t.run().catch((e: unknown) => e);
+    // Docker sends several times per call: once one send may have reached the engine, a later
+    // "not sent" must not invite a retry of work that already ran.
+    if (kind === "unknown") expect(error).toSatisfy(sdk.isSandboxOperationOutcomeUnknownError);
+    else expect(error).toSatisfy(sdk.isDeviceRequestNotSent);
+    expect(sends).toBe(failing);
+    closed(f);
+  },
+);
 
 it("cancels the in-flight Docker send at codec expiry and refuses a late inspect", async () => {
   let now = 0;

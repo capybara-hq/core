@@ -583,6 +583,9 @@ export function prepareLocal(call: BoundDeviceCall, options: Options): Prepared 
             Math.floor(call.parentDeadline - performance.now()),
           );
           if (budget < 1) refuse();
+          // The send budget can be shorter than the admitted one near the parent deadline:
+          // the command and its answer must still fit, before any frame leaves.
+          if (c.method === "exec" && c.args.req.timeoutMs + g.answerMarginMs > budget) refuse();
           const reply = await request(final, budget, signal);
           await verify(signal);
           if (!reply.ok) error = machineFailure(c, reply.error);

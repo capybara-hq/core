@@ -1508,7 +1508,9 @@ class DeviceConnection {
         await run(isolatedRefuse, phase).catch(() => {});
       };
       try {
-        if (!(await this.authenticated(item))) {
+        // A refused fact check (revoked machine, foreign actor, changed body) is a refusal at
+        // take like a stale generation: nothing has been reserved or written yet.
+        if (!(await this.authenticated(item).catch(() => false))) {
           await refuse("take");
           return true;
         }
