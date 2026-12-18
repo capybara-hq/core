@@ -4,6 +4,7 @@ import type { KernelSchemaDb, TriggerEventsTable } from "../../db/kernel-schema.
 import type { OutboxService } from "../../infra/outbox/outbox.service.js";
 import type { KernelLogger } from "../../log.js";
 import { MAINTENANCE_QUEUE_NAME } from "../../runtime/maintenance-queue.js";
+import { effectiveCoalesceSeconds } from "../effective-settings.js";
 import { AUTOMATION_COALESCE_JOB, type AutomationCoalesceJobData } from "../job-ids.js";
 import type { AutomationTrigger } from "../types.js";
 import { COALESCE_STALE_MS, coalesceJobId, isSelfTriggered, subjectKey } from "./guards.js";
@@ -46,7 +47,7 @@ function triggerSelects(
  * one switched off, expired or deleted since, whose trigger no longer selects the event, made by
  * the event's cause run (self-trigger), or of the wrong kind gets nothing. A directed event
  * (`audience` set) reaches only the acceptance automation of its audience (account and agent); an
- * undirected one only automations a person made. The delivery that opens a window for its
+ * undirected one only automations a person made (by hand or from a plugin template). The delivery that opens a window for its
  * (automation, subject) pair owes the pair's `automation-coalesce` job, due `coalesceSeconds` on;
  * later events of the window find its deliveries waiting and owe nothing. Returns how many
  * deliveries it added.
@@ -59,10 +60,16 @@ export async function deliverEvent(
   },
   ev: EventRow,
   automationIds: readonly string[],
-  match: { decl: TriggerEventDeclaration; cause: EventCause; coalesceSeconds: number },
+  match: {
+    decl: TriggerEventDeclaration;
+    cause: EventCause;
+    /** The org's effective window and the deployment cap (an automation may override within it). */
+    coalesceSeconds: number;
+    coalesceSecondsCap: number;
+  },
 ): Promise<number> {
   const { db, outbox, log } = deps;
-  const { decl, cause, coalesceSeconds } = match;
+  const { decl, cause } = match;
   const orgId = ev.org_id;
   const key = subjectKey(ev.subject);
   const now = Date.now();
@@ -70,7 +77,7 @@ export async function deliverEvent(
   for (const automationId of [...automationIds].sort()) {
     const live = await db
       .selectFrom("automations")
-      .select(["account_id", "agent_id", "trigger", "origin"])
+      .select(["account_id", "agent_id", "trigger", "origin", "coalesce_seconds"])
       .where("org_id", "=", orgId)
       .where("id", "=", automationId)
       .where("status", "=", "active")
@@ -81,7 +88,7 @@ export async function deliverEvent(
     if (live === undefined) continue;
     const audience = ev.audience;
     if (audience === null) {
-      if (live.origin !== "person") continue;
+      if (live.origin === "acceptance") continue;
     } else if (
       live.origin !== "acceptance" ||
       live.account_id !== audience.accountId ||
@@ -90,6 +97,11 @@ export async function deliverEvent(
       continue;
     }
     if (!triggerSelects(live.trigger as AutomationTrigger, ev, decl)) continue;
+    const coalesceSeconds = effectiveCoalesceSeconds(
+      { coalesceSeconds: live.coalesce_seconds },
+      match.coalesceSeconds,
+      match.coalesceSecondsCap,
+    );
     if (isSelfTriggered({ accountId: live.account_id, agentId: live.agent_id }, cause)) continue;
     const waiting = await db
       .selectFrom("automation_event_deliveries")

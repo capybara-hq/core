@@ -1,4 +1,5 @@
 import type {
+  AutomationTemplate,
   CacheWriteByTtl,
   ConversationSource,
   ExternalConversationState,
@@ -24,6 +25,7 @@ import type {
   AutomationPauseReason,
   AutomationPrincipal,
   AutomationStatus,
+  AutomationTemplateRef,
   AutomationTrigger,
   AutomationUnattendedAsk,
   ScheduleMarker,
@@ -2369,6 +2371,16 @@ export interface AutomationsTable {
     AutomationUnattendedAsk | null | undefined,
     AutomationUnattendedAsk | null
   >;
+  /** 0288: the plugin automation template it was activated from (`plugin` origin only). */
+  template_ref: ColumnType<AutomationTemplateRef | null, string | null | undefined, string | null>;
+  /** 0288: `available` when the template has a newer version. */
+  template_update: ColumnType<
+    "available" | null,
+    "available" | null | undefined,
+    "available" | null
+  >;
+  /** 0288: overrides the org's coalescing window; null = the org's. */
+  coalesce_seconds: ColumnType<number | null, number | null | undefined, number | null>;
 }
 
 /** Why a file share was revoked (0161). */
@@ -3446,6 +3458,12 @@ export interface CatalogItemVersionsTable {
   object_prefix: string | null;
   extension_sha256: string | null;
   files: Json<{ path: string; size: number; sha256: string }[]>;
+  /** 0288: the version's parsed automation templates with their hashes. */
+  automation_templates: ColumnType<
+    { template: AutomationTemplate; hash: string }[],
+    string | undefined,
+    string
+  >;
   size: Int8;
   imported_by: string | null;
   imported_at: Generated<Date>;

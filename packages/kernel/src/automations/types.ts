@@ -26,8 +26,19 @@ export type AutomationTimeTrigger = Exclude<AutomationTrigger, { kind: "event" }
  */
 export type AutomationMode = "new" | "conversation" | "chat" | "subject";
 
-/** Who made an automation: its owner, or the kernel from an acceptance rule (collaboration §4.4). */
-export type AutomationOrigin = "person" | "acceptance";
+/**
+ * Who made an automation: its owner, the kernel from an acceptance rule (collaboration §4.4), or
+ * its owner from a plugin's automation template (plugin automation templates spec §4.3).
+ */
+export type AutomationOrigin = "person" | "acceptance" | "plugin";
+
+/** The plugin automation template an automation was activated from (and its version and hash). */
+export interface AutomationTemplateRef {
+  plugin: string;
+  name: string;
+  version: string;
+  hash: string;
+}
 
 /** Whom an automation acts as (`automations.principal`); today always the member `account_id`. */
 export type AutomationPrincipal = { kind: "member"; accountId: string };
@@ -55,7 +66,11 @@ export type AutomationPauseReason =
   | "org_disabled"
   | "expired"
   /** The stored trigger cannot be evaluated (the scanner stops selecting the task). */
-  | "invalid_schedule";
+  | "invalid_schedule"
+  /** A plugin upgrade removed the automation's template. */
+  | "template_removed"
+  /** The automation's plugin is not usable in the org (off, out of scope or uninstalled). */
+  | "plugin_off";
 
 export type TaskRunStatus = "pending" | "running" | "completed" | "failed" | "skipped";
 
@@ -111,6 +126,12 @@ export interface Automation {
    * (an acceptance automation receives that source's directed events for its agent, §4.4).
    */
   origin: AutomationOrigin;
+  /** The template it was activated from (`plugin` origin only). */
+  templateRef: AutomationTemplateRef | null;
+  /** `available` when the plugin offers a newer version of the template. */
+  templateUpdate: "available" | null;
+  /** Overrides the org's coalescing window; null = the org's. */
+  coalesceSeconds: number | null;
   status: AutomationStatus;
   pauseReason: AutomationPauseReason | null;
   /** The account that paused the task (creator or admin); null when not paused by a person. */

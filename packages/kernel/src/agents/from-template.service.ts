@@ -6,7 +6,7 @@ import { KernelDb } from "../infra/database/kernel-db.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
 import { ModelPurposesService } from "../models/purposes.js";
-import { can } from "../orgs/roles.js";
+import { can, type OrgRole } from "../orgs/roles.js";
 import { ProviderRegistry } from "../runtime/providers.js";
 import { AgentsService, type AgentView, type AgentVisibility } from "./agents.service.js";
 import type { ModelRef } from "./definition.js";
@@ -161,8 +161,25 @@ export class AgentsFromTemplate {
     actorTokenId?: string,
     auditDetail?: Record<string, unknown>,
   ): Promise<{ agent: AgentView }> {
+    const { agent, role } = await this.write(orgId, actorAccountId, req, actorTokenId, auditDetail);
+    await this.afterCommit(orgId, agent, role);
+    return { agent };
+  }
+
+  /**
+   * The checks and the agent write of {@link create}, joining the caller's transaction (a plugin
+   * automation template's activation writes the agent and its automation together); the caller
+   * runs {@link afterCommit} once its transaction committed.
+   */
+  async write(
+    orgId: string,
+    actorAccountId: string,
+    req: CreateFromTemplateRequest,
+    actorTokenId?: string,
+    auditDetail?: Record<string, unknown>,
+  ): Promise<{ agent: AgentView; role: OrgRole }> {
     const { row, plan, model } = await this.checked(orgId, req);
-    const { agent, role } = await this.agents.createFromTemplate(
+    return this.agents.createFromTemplate(
       orgId,
       actorAccountId,
       {
@@ -184,6 +201,13 @@ export class AgentsFromTemplate {
       actorTokenId,
       auditDetail,
     );
+  }
+
+  /**
+   * After the agent's commit: opens the pending connector request when the creator cannot configure
+   * connectors (ruling P4-7; a failure leaves the agent standing, its notice offers it again).
+   */
+  async afterCommit(orgId: string, agent: AgentView, role: OrgRole): Promise<void> {
     const keys = (agent.definition.pendingConnectors ?? []).map((c) => c.key);
     if (keys.length > 0 && !can(role, "connectors.manage")) {
       try {
@@ -194,7 +218,6 @@ export class AgentsFromTemplate {
           keys,
         });
       } catch (err) {
-        // the agent stands; its 待配置 notice offers the request again (ruling P4-7)
         this.log.warn("cannot open the pending connector request of a new agent", {
           orgId,
           agentId: agent.id,
@@ -202,6 +225,5 @@ export class AgentsFromTemplate {
         });
       }
     }
-    return { agent };
   }
 }

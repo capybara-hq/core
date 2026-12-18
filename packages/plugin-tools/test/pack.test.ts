@@ -411,6 +411,70 @@ describe("packPlugin: other behavior", () => {
       );
     });
 
+    const AUTOMATION = (o: Record<string, unknown> = {}) =>
+      JSON.stringify({
+        name: "hourly-review",
+        title: "Hourly review",
+        description: "Reviews every hour.",
+        agent: "reviewer",
+        prompt: "Review.",
+        trigger: { kind: "cron", expr: "7 * * * *" },
+        mode: "new",
+        grants: [],
+        ...o,
+      });
+    const withAgentAndAutomation = async (automation: string) => {
+      await mkdir(join(dir, "agents"));
+      await writeFile(join(dir, "agents/reviewer.md"), REVIEWER);
+      await mkdir(join(dir, "automations"));
+      await writeFile(join(dir, "automations/hourly-review.json"), automation);
+      await writeManifest(base);
+    };
+
+    it("ships scanned automations/*.json", async () => {
+      await withAgentAndAutomation(AUTOMATION());
+      const entries = await readTgz((await packPlugin(dir, out)).file);
+      expect(text(entries, "automations/hourly-review.json")).toBe(AUTOMATION());
+    });
+
+    it("an automation naming an unknown agent fails", async () => {
+      await withAgentAndAutomation(AUTOMATION({ agent: "nobody" }));
+      await expect(packPlugin(dir, out)).rejects.toThrow(
+        /automation template hourly-review: agent nobody is not an agent template of this plugin/,
+      );
+    });
+
+    it("an automation on an undeclared event type fails", async () => {
+      await withAgentAndAutomation(
+        AUTOMATION({ trigger: { kind: "event", types: ["x.happened"] }, mode: "subject" }),
+      );
+      await expect(packPlugin(dir, out)).rejects.toThrow(
+        /event type x\.happened is not declared in permissions\.triggers\.emit/,
+      );
+    });
+
+    it("an automation granting a connector the plugin does not bundle fails", async () => {
+      await withAgentAndAutomation(AUTOMATION({ grants: [{ toolKey: "t", connector: "other" }] }));
+      await expect(packPlugin(dir, out)).rejects.toThrow(
+        /connector other is not a connector template of this plugin/,
+      );
+    });
+
+    it("an invalid automation template fails with its path", async () => {
+      await withAgentAndAutomation(
+        AUTOMATION({ trigger: { kind: "once", at: "2026-12-01T09:00" } }),
+      );
+      await expect(packPlugin(dir, out)).rejects.toThrow(/automations\/hourly-review\.json: /);
+    });
+
+    it("more than 32 automation templates fail before import", async () => {
+      await withAgentAndAutomation(AUTOMATION());
+      for (let i = 0; i < 32; i++) {
+        await writeFile(join(dir, `automations/a${i}.json`), AUTOMATION({ name: `a${i}` }));
+      }
+      await expect(packPlugin(dir, out)).rejects.toThrow(/at most 32 automation templates/);
+    });
+
     it("more than 64 scanned agent templates fail before import", async () => {
       await mkdir(join(dir, "agents"));
       for (let i = 0; i < 65; i++) {

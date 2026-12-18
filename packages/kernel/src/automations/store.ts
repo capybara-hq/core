@@ -23,7 +23,14 @@ export type AutomationInsert = Omit<
   | "updatedAt"
   | "unattendedAsk"
   | "origin"
+  | "templateRef"
+  | "templateUpdate"
+  | "coalesceSeconds"
 > & {
+  /** The plugin template it is activated from (`plugin` origin only). */
+  templateRef?: Automation["templateRef"];
+  /** Default null (the org's window). */
+  coalesceSeconds?: Automation["coalesceSeconds"];
   unattendedAsk?: Automation["unattendedAsk"];
   /** Default `person`. */
   origin?: Automation["origin"];
@@ -101,6 +108,9 @@ const toTask = (r: Selectable<AutomationsTable>): Automation => ({
   deviceGrantRevision: r.device_grant_revision,
   unattendedAsk: r.unattended_ask,
   origin: r.origin,
+  templateRef: r.template_ref,
+  templateUpdate: r.template_update,
+  coalesceSeconds: r.coalesce_seconds,
   status: r.status,
   pauseReason: r.pause_reason,
   pausedBy: r.paused_by,
@@ -152,6 +162,9 @@ function taskColumns(p: AutomationPatch): Updateable<AutomationsTable> {
   if (p.effort !== undefined) c.effort = p.effort;
   if (p.deviceId !== undefined) c.device_id = p.deviceId;
   if (p.unattendedAsk !== undefined) c.unattended_ask = p.unattendedAsk;
+  if (p.templateRef !== undefined) c.template_ref = json(p.templateRef);
+  if (p.templateUpdate !== undefined) c.template_update = p.templateUpdate;
+  if (p.coalesceSeconds !== undefined) c.coalesce_seconds = p.coalesceSeconds;
   if (p.status !== undefined) c.status = p.status;
   if (p.pauseReason !== undefined) c.pause_reason = p.pauseReason;
   if (p.pausedBy !== undefined) c.paused_by = p.pausedBy;
@@ -188,6 +201,8 @@ export class AutomationStore {
         device_id: task.deviceId,
         unattended_ask: task.unattendedAsk ?? null,
         origin: task.origin ?? "person",
+        template_ref: task.templateRef == null ? null : JSON.stringify(task.templateRef),
+        coalesce_seconds: task.coalesceSeconds ?? null,
         principal: task.principal == null ? null : JSON.stringify(task.principal),
         status: task.status,
         next_run_at: task.nextRunAt,
@@ -339,8 +354,8 @@ export class AutomationStore {
       .where("org_id", "=", orgId)
       .where("deleted_at", "is", null)
       // acceptance automations are the kernel's (collaboration spec §4.4): they use up none of the
-      // person's or the org's own limits
-      .where("origin", "=", "person")
+      // person's or the org's own limits; ones a member activated from a plugin template do
+      .where("origin", "in", ["person", "plugin"])
       .where("status", "in", ["active", "paused"]);
     if (accountId !== undefined) q = q.where("account_id", "=", accountId);
     const row = await q.executeTakeFirstOrThrow();

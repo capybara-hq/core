@@ -188,6 +188,68 @@ export type AuthHint = {
 });
 
 // @public
+export const AUTOMATION_TEMPLATE_LIMITS: {
+    readonly perPlugin: 32;
+    readonly promptChars: 20000;
+    readonly titleChars: 200;
+    readonly descriptionChars: 2000;
+    readonly grants: 50;
+    readonly types: 64;
+    readonly filterClauses: 20;
+};
+
+// @public
+export const AUTOMATION_TEMPLATE_NAME_RE: RegExp;
+
+// @public
+export interface AutomationTemplate {
+    agent: string;
+    coalesceSeconds?: number;
+    description: LocalizedText;
+    grants: AutomationTemplateGrant[];
+    mode: "new" | "subject";
+    name: string;
+    prompt: string;
+    title: LocalizedText;
+    trigger: AutomationTemplateTrigger;
+    unattendedAsk?: "fail" | "wait";
+}
+
+// @public
+export interface AutomationTemplateContext {
+    agentNames: ReadonlySet<string>;
+    connectorTemplateIds: ReadonlySet<string>;
+    emitTypes: ReadonlySet<string>;
+    ownToolKeys?: ReadonlySet<string>;
+}
+
+// @public
+export interface AutomationTemplateFilterClause {
+    fact: string;
+    op: "eq" | "in" | "contains";
+    value: string | number | boolean | string[];
+}
+
+// @public
+export interface AutomationTemplateGrant {
+    connector?: string;
+    toolKey: string;
+}
+
+// @public
+export function automationTemplateHash(t: AutomationTemplate): string;
+
+// @public
+export type AutomationTemplateTrigger = {
+    kind: "event";
+    types: string[];
+    filter: AutomationTemplateFilterClause[];
+} | {
+    kind: "cron";
+    expr: string;
+};
+
+// @public
 export type AvailableHook = (typeof HOOKS_AVAILABLE)[number];
 
 // @public
@@ -1331,6 +1393,9 @@ export type CredentialPlacementDeclaration = {
 
 // @public
 export function credentialPlacementKey(input: CredentialPlacementDeclaration): string;
+
+// @public
+export function crossCheckAutomationTemplates(templates: readonly AutomationTemplate[], ctx: AutomationTemplateContext): string[];
 
 // @public
 export class CtxReadError extends Error {
@@ -4725,6 +4790,13 @@ export function parseAgentTemplate(text: string): {
 };
 
 // @public
+export function parseAutomationTemplate(text: string): {
+    template: AutomationTemplate;
+} | {
+    errors: string[];
+};
+
+// @public
 export function parseBootstrapExtraManifest(json: unknown): {
     manifest: BootstrapExtraManifest;
 } | {
@@ -5425,6 +5497,7 @@ export const PLUGIN_MANIFEST_LIMITS: {
     readonly connectorTemplates: 20;
     readonly agents: 64;
     readonly themes: 10;
+    readonly automations: 32;
     readonly descriptionChars: 1024;
     readonly publisherChars: 100;
     readonly displayNameChars: 100;
@@ -5437,6 +5510,11 @@ export const PLUGIN_MANIFEST_SCHEMA_VERSION = 1;
 
 // @public
 export interface PluginAgentRef {
+    path: string;
+}
+
+// @public
+export interface PluginAutomationRef {
     path: string;
 }
 
@@ -5490,6 +5568,7 @@ export interface PluginExtensionSection {
 export interface PluginManifest {
     $schema?: string;
     agents?: PluginAgentRef[];
+    automations?: PluginAutomationRef[];
     client?: PluginClientSection;
     connectorTemplates?: PluginConnectorTemplateRef[];
     dependencies?: PluginDependency[];

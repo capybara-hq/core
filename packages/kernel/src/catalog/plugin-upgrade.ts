@@ -1,4 +1,5 @@
 // The platform plugin update (plugin and component management spec §7, plugin scope phase 2,
+
 // Task 7): a platform plugin has one version for the deployment, so an update is previewed and
 // confirmed once by the super admin, per component. The per-org upgrade routes are retired (ruling
 // F2).
@@ -6,6 +7,7 @@ import { createHash } from "node:crypto";
 import type { ConnectorTemplateFile, ParsedTheme, PluginManifest } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
+import { onTemplatesUpgraded } from "../automations/plugin-lifecycle.js";
 import type { KernelSchemaDb, SkillManifest } from "../db/kernel-schema.js";
 import { ApiError } from "../errors.js";
 import {
@@ -1340,6 +1342,19 @@ export class PlatformPluginUpdater {
         await markVersionApplied(t, itemId, diff.to.version);
       }
       await refreshCatalogDependencyEdges(t);
+      // its members' automations follow the templates of the version now serving (spec §4.5)
+      const served = await t
+        .selectFrom("catalog_item_versions")
+        .select("automation_templates")
+        .where("item_id", "=", itemId)
+        .where("version", "=", diff.to.version)
+        .executeTakeFirst();
+      await onTemplatesUpgraded(
+        t,
+        this.outbox,
+        diff.name,
+        (served?.automation_templates ?? []).map((x) => ({ name: x.template.name, hash: x.hash })),
+      );
       if (removedConnectorTemplate) {
         afterCommit(() => this.events.emit("catalog.org-intent-changed", {}));
       }

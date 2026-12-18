@@ -1013,7 +1013,11 @@
       "acceptance_fixed": "This automation accepts work assigned to you, so its trigger, agent and target are fixed. Change your acceptance rule for the source instead.",
       "offer_not_found": "This work offer doesn't exist or isn't yours.",
       "offer_closed": "This work offer was already accepted, declined or has expired.",
-      "offer_unavailable": "This work can't be accepted now: the source, the item or the agent is no longer available to you, or your automation that accepts it is paused."
+      "offer_unavailable": "This work can't be accepted now: the source, the item or the agent is no longer available to you, or your automation that accepts it is paused.",
+      "template_not_found": "That automation template is not offered in this organization.",
+      "template_preview_stale": "The template or its agent changed since you looked; look at it again.",
+      "template_active": "You already have an automation from this template.",
+      "template_update_stale": "The template changed again since this update was shown; look at it again."
     },
     "deployment": {
       "security_widen_not_allowed": "A super admin can widen platform security ceilings in the web admin console.",
@@ -8568,7 +8572,9 @@
         "conversation_gone": "Paused: the conversation is gone",
         "org_disabled": "Paused: turned off by the organization",
         "expired": "Ended: past its end date",
-        "invalid_schedule": "Paused: the schedule can't be read"
+        "invalid_schedule": "Paused: the schedule can't be read",
+        "template_removed": "Paused: its plugin no longer offers this template",
+        "plugin_off": "Paused: its plugin is off"
       }
     },
     "noResult": "No runs yet",
@@ -8702,7 +8708,12 @@
       "networkWildcard": "Pre-approve an exact host, not a wildcard.",
       "networkMissing": "Refused in the latest runs",
       "networkRefused": "This domain can't be pre-approved for the automation.",
-      "domain": "Domain"
+      "domain": "Domain",
+      "coalesce": {
+        "label": "Event coalescing (seconds)",
+        "hint": "Events of one subject within this window start one run. Empty: the organization's setting.",
+        "invalid": "Enter a whole number from 1 to {max}"
+      }
     },
     "runs": {
       "title": "Run history",
@@ -8858,7 +8869,45 @@
       }
     },
     "acceptsWork": "Accepts events from {source}",
-    "acceptanceTag": "Acceptance rule"
+    "acceptanceTag": "Acceptance rule",
+    "templates": {
+      "title": "From plugins",
+      "hint": "Ready-made automations from the plugins in this organization.",
+      "activate": "Activate",
+      "activeTag": "Active",
+      "sheetTitle": "Activate “{title}”",
+      "agent": "Agent",
+      "agentNew": "A new agent from the plugin",
+      "agentExisting": "One of my agents",
+      "pickAgent": "Choose an agent",
+      "prompt": "Prompt",
+      "trigger": "Runs",
+      "onEvents": "On {plugin} events: {types}",
+      "coalesce": "Events within {n, plural, one {# second} other {# seconds}} run once",
+      "grants": "Tools it may use",
+      "noGrants": "None",
+      "confirm": "Activate",
+      "activated": "Automation activated"
+    },
+    "templateUpdate": {
+      "banner": "Its plugin has an updated version of this automation.",
+      "review": "Review",
+      "title": "Template update",
+      "now": "Now",
+      "prompt": "Prompt",
+      "trigger": "Trigger",
+      "mode": "Mode",
+      "coalesce": "Event coalescing (seconds)",
+      "unattendedAsk": "When unattended",
+      "grantsAdded": "Tools added",
+      "grantsRemoved": "Tools removed",
+      "orgDefault": "Organization default",
+      "apply": "Apply",
+      "dismiss": "Keep mine",
+      "applied": "Update applied",
+      "dismissed": "Update dismissed",
+      "nothing": "Only internal details changed."
+    }
   },
   "navSettings": {
     "title": "Navigation",

@@ -1,16 +1,20 @@
 import {
+  type ActivationAgent,
   type CalendarParams,
   getAcceptanceRules,
   getAutomation,
   getAutomationCalendar,
+  getTemplateUpdate,
   listAutomationGrants,
   listAutomationNextRuns,
   listAutomationRuns,
   listAutomations,
+  listAutomationTemplates,
   listChatTargets,
   listConversationAutomations,
   listEventSources,
   listGrantableTools,
+  previewAutomationTemplate,
 } from "../automations";
 import { listConversations } from "../conversations";
 import type { NoFilters, PagedArgs } from "../paged-url";
@@ -53,6 +57,34 @@ export const automationCalendarQuery = (orgId: string, p: CalendarParams) =>
       .org(orgId)
       .automationCalendar(p.all ? "all" : "mine", p.from, p.to, p.timeZone, p.taskId),
     fn: () => getAutomationCalendar(orgId, p),
+    freshness: "live",
+  });
+
+/** The automation templates of the plugins usable in the org (the From plugins sheet). */
+export const automationTemplatesQuery = (orgId: string) =>
+  defineQuery({
+    key: keys.org(orgId).automationTemplates(),
+    fn: async () => (await listAutomationTemplates(orgId)).items,
+    freshness: "live",
+  });
+
+/** A template's activation preview with the chosen agent (its hash feeds the activation). */
+export const automationTemplatePreviewQuery = (
+  orgId: string,
+  ref: { plugin: string; name: string },
+  agent: ActivationAgent,
+) =>
+  defineQuery({
+    key: keys.org(orgId).automationTemplatePreview(ref, agent),
+    fn: () => previewAutomationTemplate(orgId, { ...ref, agent }),
+    freshness: "live",
+  });
+
+/** What applying a plugin automation's template update changes. */
+export const automationTemplateUpdateQuery = (orgId: string, id: string) =>
+  defineQuery({
+    key: keys.org(orgId).automationTemplateUpdate(id),
+    fn: () => getTemplateUpdate(orgId, id),
     freshness: "live",
   });
 

@@ -2,15 +2,19 @@ import { createHash } from "node:crypto";
 import {
   AGENT_TEMPLATE_LIMITS,
   type AgentTemplate,
+  type AutomationTemplate,
+  automationTemplateHash,
   CATALOG_ITEM_NAME_RE,
   CONNECTOR_TEMPLATE_LIMITS,
   type ConnectorTemplateFile,
+  crossCheckAutomationTemplates,
   hostSdkProblem,
   type ParsedTheme,
   PLUGIN_MANIFEST_FILE,
   PLUGIN_MANIFEST_LIMITS,
   type PluginManifest,
   parseAgentTemplate,
+  parseAutomationTemplate,
   parseConnectorTemplateFile,
   parsePluginManifest,
   parseSkillMd,
@@ -109,6 +113,16 @@ export interface PluginPackageAgentTemplate {
   template: AgentTemplate;
 }
 
+/** An automation template of the plugin (plugin automation templates spec §4.1). */
+export interface PluginPackageAutomationTemplate {
+  name: string;
+  /** Relative to the package root (no leading `./`). */
+  path: string;
+  template: AutomationTemplate;
+  /** {@link automationTemplateHash} of the template. */
+  hash: string;
+}
+
 /** A theme of the plugin (themes spec §4); `id` is the file's base name. */
 export interface PluginPackageTheme {
   id: string;
@@ -135,6 +149,8 @@ export interface PluginContents {
   agentTemplates: PluginPackageAgentTemplate[];
   /** Themes (listed in plugin.json `themes`, else scanned from `themes/*.json`). */
   themes: PluginPackageTheme[];
+  /** Automation templates (listed in plugin.json `automations`, else `automations/*.json`). */
+  automationTemplates: PluginPackageAutomationTemplate[];
   /** {@link contentDigest} of `files` (the same for a tgz and a git tree of the same files). */
   contentDigest: string;
 }
@@ -574,6 +590,56 @@ export function readPluginFiles(
   }
 
   const ext = manifest.extension;
+
+  // Automation templates: listed, or scanned from automations/*.json; cross-checked against the
+  // plugin's agent templates, declared trigger types and connector templates. Extension tools are
+  // registered at runtime, so own-tool grants are checked at activation.
+  const automationPaths: string[] = [];
+  if (manifest.automations !== undefined) {
+    manifest.automations.forEach((a, i) => {
+      const path = packagePath(a.path);
+      if (!files.has(path)) issues.push(`automations.${i}: ${a.path} not found in the package`);
+      else automationPaths.push(path);
+    });
+  } else {
+    for (const p of [...files.keys()].sort()) {
+      if (/^automations\/[^/]+\.json$/.test(p)) automationPaths.push(p);
+    }
+  }
+  const automationTemplates: PluginPackageAutomationTemplate[] = [];
+  for (const path of automationPaths) {
+    const text = decode(files.get(path) as Uint8Array);
+    if (text === undefined) {
+      issues.push(`${path}: not valid UTF-8 text`);
+      continue;
+    }
+    const r = parseAutomationTemplate(text);
+    if ("errors" in r) {
+      issues.push(...r.errors.map((e) => `${path}: ${e}`));
+      continue;
+    }
+    automationTemplates.push({
+      name: r.template.name,
+      path,
+      template: r.template,
+      hash: automationTemplateHash(r.template),
+    });
+  }
+  issues.push(
+    ...crossCheckAutomationTemplates(
+      automationTemplates.map((a) => a.template),
+      {
+        agentNames: new Set(agentTemplates.map((a) => a.name)),
+        emitTypes: new Set(
+          (ext?.manifest.permissions?.triggers?.emit ?? []).flatMap((e) =>
+            typeof e === "string" ? [e] : "value" in e ? [e.value] : e.covers,
+          ),
+        ),
+        connectorTemplateIds: new Set(connectorTemplates.map((t) => t.id)),
+      },
+    ),
+  );
+
   // Setup guides v2 (spec 2026-11-09-setup-guides-v2-design.md §4.5): the documents are text
   // within the limits and pass the SDK validator (an unknown variable is accepted: it renders as
   // written); a channel guide needs a channel extension, which the manifest parser checks when the
@@ -655,6 +721,7 @@ export function readPluginFiles(
     connectorTemplates,
     agentTemplates,
     themes,
+    automationTemplates,
     contentDigest: contentDigest(files),
   };
 }

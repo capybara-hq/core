@@ -34,6 +34,7 @@ import {
   DeleteAutomationDialog,
   useAutomationActions,
 } from "../../../../components/AutomationParts";
+import { TemplateUpdateSheet } from "../../../../components/AutomationTemplateActivateSheet";
 import { ErrorFrame } from "../../../../components/ErrorFrame";
 import { FormError } from "../../../../components/form-error";
 import { NoAccess } from "../../../../components/NoAccess";
@@ -197,6 +198,7 @@ function AutomationForm({
   const [deleting, setDeleting] = useState(false);
   // a refused network grant, shown in its section with the kernel's reason
   const [networkError, setNetworkError] = useState<unknown>(null);
+  const [reviewing, setReviewing] = useState(false);
   const readOnly = !own;
   const touched = [
     keys.org(orgId).automationsAll(),
@@ -323,6 +325,14 @@ function AutomationForm({
               }
         }
       >
+        {!readOnly && task.templateUpdate === "available" ? (
+          <Callout
+            tone="info"
+            action={{ label: t("templateUpdate.review"), onSelect: () => setReviewing(true) }}
+          >
+            {t("templateUpdate.banner")}
+          </Callout>
+        ) : null}
         {readOnly && creator !== undefined ? (
           <Callout tone="info">
             {withNode(
@@ -380,6 +390,12 @@ function AutomationForm({
           </DangerZone>
         )}
       </FormPage>
+      <TemplateUpdateSheet
+        orgId={orgId}
+        taskId={task.id}
+        open={reviewing}
+        onOpenChange={setReviewing}
+      />
       {deleting && (
         <DeleteAutomationDialog
           name={task.name}

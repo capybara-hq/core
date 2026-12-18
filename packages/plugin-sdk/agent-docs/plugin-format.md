@@ -38,6 +38,7 @@ file is strict: an unknown key is an error. Fields (agent templates are listed u
 | `skills` | array of object | no |
 | `connectorTemplates` | array of object | no |
 | `agents` | array of object | no |
+| `automations` | array of object | no |
 | `themes` | array of object | no |
 | `setupGuides` | array of object | no |
 | `suggestedAppearance` | object | no |
@@ -78,6 +79,15 @@ Rules that the schema cannot show:
   `extension.manifest.sdk` to a range that starts at the SDK release adding it, so such a kernel
   reports an unmet SDK range instead.
 - `agents`: at most 64 templates (see `agent-templates`).
+- `automations`: at most 32 automation templates, `automations/<name>.json`, checked by
+  `parseAutomationTemplate`: `name`, `title`, `description`, `agent` (an agent template of this
+  plugin), `prompt`, `trigger` (`{ kind: "event", types, filter? }` with types declared in
+  `permissions.triggers.emit`, or `{ kind: "cron", expr }`; never `once`), `mode` (`new`, or
+  `subject` with an event trigger), `grants` (`{ toolKey, connector? }`: tools of this plugin's
+  extension or of a connector template it bundles; no `network:` grants), optional `unattendedAsk`
+  (`fail` / `wait`) and `coalesceSeconds` (at least 1; the deployment cap applies). Installing the
+  plugin creates no automation: a member activates a template for themselves, and an upgrade that
+  changes a template only offers the member the update.
 - `themes`: at most 10 `<id>.json` files; the id is the file's base name. A theme file is checked
   by `parseThemeFile` (schema `https://capybarahq.com/schemas/theme.v1.schema.json`).
   Besides schemes and `fonts`, it may set `logo` (`mark`, `wordmark`, `favicon`, `illustration`,

@@ -149,6 +149,22 @@ describe("automations API", () => {
     expect(codeOf(res)).toBe("automation.not_found");
   });
 
+  it("coalesceSeconds: set on create, cleared on update, at least 1", async () => {
+    const t = await create(alice, { coalesceSeconds: 1 });
+    expect(t).toMatchObject({ coalesceSeconds: 1 });
+    let res = await alice({
+      method: "PATCH",
+      url: `${base()}/${t.id}`,
+      payload: { coalesceSeconds: null },
+    });
+    expect(res.statusCode, res.body).toBe(200);
+    expect((res.json() as { task: { coalesceSeconds: number | null } }).task.coalesceSeconds).toBe(
+      null,
+    );
+    res = await alice({ method: "POST", url: base(), payload: body({ coalesceSeconds: 0 }) });
+    expect(res.statusCode).toBe(400);
+  });
+
   it("run now, runs and grants", async () => {
     const t = await create(alice);
     let res = await alice({

@@ -1118,6 +1118,7 @@ describe("confirm and the full-access acknowledgement (1.3d)", () => {
         source_detail: JSON.stringify(current.source_detail),
         files: JSON.stringify(current.files),
         translation: JSON.stringify(current.translation),
+        automation_templates: JSON.stringify(current.automation_templates),
         extension_sha256: pkg.sha256,
       })
       .execute();

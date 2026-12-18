@@ -284,6 +284,27 @@ const ofType = <T extends ConversationEvent["type"]>(evs: ConversationEvent[], t
   evs.filter((e): e is Extract<ConversationEvent, { type: T }> => e.type === type);
 
 describe("trigger event dispatch", () => {
+  it("a plugin-origin automation receives undirected events and counts toward the caps", async () => {
+    const ref = { plugin: PLUGIN, name: "follow", version: "1.0.0", hash: "sha256-x" };
+    const fromTemplate = await automation({ origin: "plugin", templateRef: ref });
+    await dispatch(await emit());
+    const [job] = await owed("automation-coalesce");
+    expect(job?.data).toMatchObject({ automationId: fromTemplate.id });
+    expect(await store.countActive(db, orgId, ownerId)).toBe(1);
+  });
+
+  it("an automation's coalesceSeconds overrides the org window", async () => {
+    const fast = await automation({ coalesceSeconds: 1 });
+    const before = Date.now();
+    await dispatch(await emit());
+    const after = Date.now();
+    const [job] = await owed("automation-coalesce");
+    expect(job?.data).toMatchObject({ automationId: fast.id });
+    const runAt = new Date(job?.run_at as Date).getTime();
+    expect(runAt).toBeGreaterThanOrEqual(before + 1000);
+    expect(runAt).toBeLessThanOrEqual(after + 1000);
+  });
+
   it("fires matching automations once per subject within the window", async () => {
     const a = await automation();
     // another type, and a filter the facts miss: neither gets a delivery

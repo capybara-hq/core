@@ -102,6 +102,7 @@ import {
 } from "./grant-rules.js";
 import { oweAutomationFire, oweAutomationSettleUnfired } from "./job-ids.js";
 import { pauseTaskIn } from "./pause.js";
+import { pluginUsableIn } from "./plugin-lifecycle.js";
 import { jitterForGap, minGapMinutes, nextTick, validateTrigger } from "./schedule-math.js";
 import { type AutomationPatch, AutomationStore, runOrderMoment } from "./store.js";
 import type {
@@ -110,6 +111,7 @@ import type {
   AutomationGrant,
   AutomationMode,
   AutomationPauseReason,
+  AutomationTemplateRef,
   AutomationTimeTrigger,
   AutomationTrigger,
   AutomationUnattendedAsk,
@@ -227,6 +229,10 @@ export interface CreateTaskInput {
   grants?: GrantInput[];
   /** What a question in an unattended run does; absent or null: the org's default. */
   unattendedAsk?: AutomationUnattendedAsk | null;
+  /** Overrides the org's coalescing window; absent or null: the org's. */
+  coalesceSeconds?: number | null;
+  /** Internal (never from a request body): activated from a plugin automation template. */
+  fromTemplate?: AutomationTemplateRef;
 }
 
 /**
@@ -247,6 +253,8 @@ export interface UpdateTaskInput {
   deviceId?: string | null;
   expiresAt?: Date | null;
   unattendedAsk?: AutomationUnattendedAsk | null;
+  /** Overrides the org's coalescing window; absent or null: the org's. */
+  coalesceSeconds?: number | null;
 }
 
 /**
@@ -464,6 +472,11 @@ export class AutomationsService {
       ...target,
       ...pick,
       unattendedAsk: input.unattendedAsk ?? null,
+      coalesceSeconds: input.coalesceSeconds ?? null,
+      ...(input.fromTemplate !== undefined && {
+        origin: "plugin" as const,
+        templateRef: input.fromTemplate,
+      }),
       status: pending ? "paused" : "active",
       nextRunAt: pending ? null : fireAt(trigger, now, jitter),
       jitterSeconds: jitter,
@@ -593,6 +606,7 @@ export class AutomationsService {
       checkModeFits(target.mode, changes.trigger ?? task.trigger);
     }
     if (patch.unattendedAsk !== undefined) changes.unattendedAsk = patch.unattendedAsk;
+    if (patch.coalesceSeconds !== undefined) changes.coalesceSeconds = patch.coalesceSeconds;
     // model, effort and device: `new` mode takes all three and `subject` mode a model and effort
     // (leaving them clears them), checked when they or the agent change
     const pick =
@@ -699,6 +713,15 @@ export class AutomationsService {
     if (task.status === "active") return task;
     await this.requireDelegation(orgId, task);
     if (task.status === "ended") throw new ApiError("conflict", "This automation has ended");
+    if (
+      task.templateRef !== null &&
+      !(await pluginUsableIn(this.db.db, orgId, task.templateRef.plugin))
+    ) {
+      throw new ApiError(
+        "conflict",
+        "This automation's plugin is off in this organization; it resumes when the plugin is back",
+      );
+    }
     const settings = await readAutomationSettings(this.db.db, this.config, orgId);
     if (!settings.enabled) throw automationDisabled();
     const now = new Date();

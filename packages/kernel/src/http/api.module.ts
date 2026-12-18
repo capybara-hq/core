@@ -23,6 +23,11 @@ import {
 import { AcceptanceController } from "../automations/acceptance.controller.js";
 import { AutomationsController } from "../automations/automations.controller.js";
 import { AutomationsModule } from "../automations/automations.module.js";
+import {
+  AutomationTemplatesController,
+  AutomationTemplateUpdateController,
+} from "../automations/templates.controller.js";
+import { AutomationTemplatesModule } from "../automations/templates.module.js";
 import { BackgroundController } from "../background/background.controller.js";
 import { BackgroundModule } from "../background/background.module.js";
 import { AdminCatalogController } from "../catalog/admin-catalog.controller.js";
@@ -211,6 +216,9 @@ const CONTROLLERS: Type[] = [
   BackgroundController,
   DevicesController,
   HostDecisionsController,
+  // before AutomationsController: its `:id` routes would take `templates`
+  AutomationTemplatesController,
+  AutomationTemplateUpdateController,
   AutomationsController,
   AcceptanceController,
   AttachmentsController,
@@ -323,6 +331,7 @@ const CONTROLLERS: Type[] = [
     SetupModule,
     // automations (the controller comes with the HTTP routes)
     AutomationsModule,
+    AutomationTemplatesModule,
     // the git gateway (run tickets; the gateway route comes with it)
     GitModule,
     // file sharing (shares of conversation files)

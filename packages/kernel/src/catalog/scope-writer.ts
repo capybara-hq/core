@@ -1,5 +1,6 @@
 import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
+import { syncPluginAutomations } from "../automations/plugin-lifecycle.js";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import {
   oweWhereProviderWentOff,
@@ -219,6 +220,15 @@ export class ScopeWriter {
    * each provider of `before` that was on and is off now, and their machines' close
    * (`oweWhereProviderWentOff`).
    */
+  /**
+   * After a write that changes where plugins are usable outside this writer (a sharing change), in
+   * its transaction: the plugin automations follow ({@link syncPluginAutomations}).
+   */
+  @Transactional({ propagation: "mandatory" })
+  async syncPluginAutomations(): Promise<void> {
+    await syncPluginAutomations(this.kdb.db, this.outbox);
+  }
+
   @Transactional({ propagation: "mandatory" })
   async oweProvidersWentOff(before: readonly ProviderOrg[], reason: string): Promise<void> {
     await oweWhereProviderWentOff(this.kdb.db, this.outbox, before, reason);
@@ -245,6 +255,7 @@ export class ScopeWriter {
     if (change.kind === "connector_template") {
       await this.oweConnectorTemplate(change.id, { previousOrgs });
     }
+    if (change.kind === "plugin") await syncPluginAutomations(db, this.outbox);
     if (change.kind === "plugin" || change.kind === "connector_template") {
       this.refreshIsolatedOrgIntent();
     }
@@ -268,6 +279,7 @@ export class ScopeWriter {
       .where("id", "=", subject.id)
       .execute();
     await this.oweProvidersWentOff(providers, "a plugin disabled on the deployment");
+    if (subject.kind === "plugin") await syncPluginAutomations(this.kdb.db, this.outbox);
     if (subject.kind === "connector_template") await this.oweConnectorTemplate(subject.id, {});
     await reconcileEnableRequestsOf(this.kdb.db, this.hints, subject, null);
     if ((subject.kind === "plugin" && disabled) || subject.kind === "connector_template") {
@@ -331,6 +343,7 @@ export class ScopeWriter {
       }
       await oweEffectWork(this.outbox, db, { itemIds: [subject.id], orgId, previousOrgs: [orgId] });
       await this.oweProvidersWentOff(providers, "a plugin switched off in an org");
+      await syncPluginAutomations(db, this.outbox, { orgId });
       if (enabled) {
         await settleEnableRequests(
           db,
