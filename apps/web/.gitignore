@@ -4,4 +4,5 @@ test-results
 playwright-report
 e2e-logs
 e2e-report.json
+visual-report.json
 compare-out*
