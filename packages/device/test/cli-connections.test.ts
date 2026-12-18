@@ -1,4 +1,5 @@
 import {
+  copyFileSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -14,8 +15,10 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { runCli } from "../src/cli.js";
+import { type LogoutDeps, logout } from "../src/commands/logout.js";
 import { connectionDir, connectionLine, listConnections } from "../src/connections.js";
 import { ConsentStore } from "../src/consent/consent-store.js";
+import { digest } from "../src/exec/operation-types.js";
 import {
   acquireMutation,
   ConnectionBusy,
@@ -23,11 +26,12 @@ import {
   lockPath,
   setOwnershipForTest,
 } from "../src/logout-ownership.js";
-import { readOperations } from "../src/operations.js";
+import { type OperationRecord, readOperations } from "../src/operations.js";
 import { writePid } from "../src/pid.js";
 import { needsUninstall, pendingUninstallPath } from "../src/service/installed.js";
 import { plistPath } from "../src/service/launchd.js";
 import { unitPath, unitWantsLink } from "../src/service/systemd.js";
+import type { StagedDevice } from "../src/staged-device.js";
 import { type Credential, credentialPath, readCredential, writeCredential } from "../src/state.js";
 
 let home: string;
@@ -833,5 +837,197 @@ describe("logout ownership", () => {
     } finally {
       second.release();
     }
+  });
+});
+
+describe("logout phases", () => {
+  const secret = "cap_dev_dev-a";
+  /** A fetch that records each give-up's credential; `answer` decides what it does. */
+  const giveUps = (
+    answer: () => Promise<Response> = async () => new Response(null, { status: 204 }),
+  ) => {
+    const sent: string[] = [];
+    const fetch = (async (_url: unknown, init?: RequestInit) => {
+      sent.push(JSON.parse(String(init?.body)).credential);
+      return answer();
+    }) as typeof globalThis.fetch;
+    return { sent, fetch };
+  };
+  const deps = (over: Partial<LogoutDeps> = {}): LogoutDeps => ({
+    out: (l) => out.push(l),
+    err: (l) => err.push(l),
+    home,
+    platform: "linux",
+    ps,
+    sleep: async () => {},
+    tickMs: 1,
+    createStaged: () =>
+      ({ initialize: async () => {}, dispose: async () => {} }) as unknown as StagedDevice,
+    ...over,
+  });
+  const conn = () => ({ stateDir: connectionDir(machine(), "dev-a"), deviceId: "dev-a" });
+  const phase = () => (readOperations(machine(), "dev-a") as OperationRecord).logout;
+  const crashAt = (at: string) => (label: string) => {
+    if (label === at) throw new Error(`crash ${label}`);
+  };
+
+  it.each([
+    ["after pending", 1],
+    ["after stop", 1],
+    ["after stopped", 1],
+    ["after giveUpSent", 1],
+    ["after fetch", 2],
+    ["after unlinking", 1],
+    ["after unlink", 1],
+  ])("logout phases: a crash %s resumes to done", async (at, fetches) => {
+    const a = connect("dev-a");
+    const g = giveUps();
+    await expect(logout(conn(), deps({ fetch: g.fetch, crashAt: crashAt(at) }))).rejects.toThrow(
+      `crash ${at}`,
+    );
+    const before = phase()?.phase;
+    if (before === "pending" || before === "stopped" || before === "giveUpSent")
+      expect(readCredential(a)).toEqual(cred("dev-a"));
+    expect(await logout(conn(), deps({ fetch: g.fetch }))).toBe(0);
+    expect(phase()?.phase).toBe("done");
+    expect(readCredential(a)).toBeUndefined();
+    expect(g.sent).toEqual(Array(fetches).fill(secret));
+    // a finished attempt sends nothing more
+    expect(await logout(conn(), deps({ fetch: g.fetch }))).toBe(0);
+    expect(g.sent).toHaveLength(fetches);
+  });
+
+  it("logout phases: known or possible /8 dependency keeps the credential", async () => {
+    const a = connect("dev-a");
+    const legacy = join(a, `operation-journal-${digest("dev-a")}.json`);
+    writeFileSync(legacy, "{}", { mode: 0o600 });
+    const bytes = readFileSync(credentialPath(a));
+    const g = giveUps();
+    const unreachable: LogoutDeps["connectStaged"] = () => ({
+      done: Promise.resolve(1),
+      drain: () => {},
+      stop: () => {},
+    });
+    for (let i = 0; i < 2; i++) {
+      err.length = 0;
+      expect(await logout(conn(), deps({ fetch: g.fetch, connectStaged: unreachable }))).toBe(1);
+      expect(err.join("\n")).toContain("Retry logout after the original work has stopped");
+      expect(err.join("\n")).toContain("/8");
+    }
+    expect(g.sent).toEqual([]);
+    expect(readFileSync(credentialPath(a))).toEqual(bytes);
+    // reachable: the settle-only session answers the settlement challenge
+    const settles: LogoutDeps["connectStaged"] = (_device, opts) => {
+      expect(opts?.settleOnly).toBe(true);
+      let finish!: (code: number) => void;
+      const done = new Promise<number>((r) => {
+        finish = r;
+      });
+      writeFileSync(`${legacy}.settled`, "{}", { mode: 0o600 });
+      opts?.onState?.({ connection: "online" });
+      return { done, drain: () => finish(0), stop: () => finish(0) };
+    };
+    expect(await logout(conn(), deps({ fetch: g.fetch, connectStaged: settles }))).toBe(0);
+    expect(g.sent).toEqual([secret]);
+    expect(readCredential(a)).toBeUndefined();
+  });
+
+  it("logout phases: logout --cancel before giveUpSent reopens start; after it, refused", async () => {
+    connect("dev-a");
+    const g = giveUps();
+    await expect(
+      logout(conn(), deps({ fetch: g.fetch, crashAt: crashAt("after stopped") })),
+    ).rejects.toThrow();
+    expect(await logout(conn(), deps({ cancel: true }))).toBe(0);
+    expect(phase()).toBeUndefined();
+    let settleOnly: boolean | undefined;
+    expect(
+      await run(["start", "-c", "dev-a"], {
+        createStaged: () =>
+          ({ initialize: async () => {}, dispose: async () => {} }) as unknown as StagedDevice,
+        connectStaged: (_d, opts) => {
+          settleOnly = opts?.settleOnly === true;
+          return { done: Promise.resolve(0), drain: () => {}, stop: () => {} };
+        },
+      }),
+    ).toBe(0);
+    expect(settleOnly).toBe(false);
+    await expect(
+      logout(conn(), deps({ fetch: g.fetch, crashAt: crashAt("after giveUpSent") })),
+    ).rejects.toThrow();
+    err.length = 0;
+    expect(await logout(conn(), deps({ cancel: true }))).toBe(1);
+    expect(phase()?.phase).toBe("giveUpSent");
+    expect(g.sent).toEqual([]);
+  });
+
+  it("logout phases: a dependency between the gates blocks the unlink", async () => {
+    const a = connect("dev-a");
+    const g = giveUps();
+    const code = await logout(
+      conn(),
+      deps({
+        fetch: g.fetch,
+        crashAt: (label) => {
+          if (label !== "after givenUp") return;
+          writeFileSync(join(a, `operation-journal-${digest("dev-a")}.json`), "{}", {
+            mode: 0o600,
+          });
+        },
+      }),
+    );
+    expect(code).toBe(1);
+    expect(readCredential(a)).toEqual(cred("dev-a"));
+    expect(g.sent).toEqual([secret]);
+    expect(phase()?.phase).toBe("givenUp");
+  });
+
+  it("logout phases: a replaced credential is not removed", async () => {
+    const a = connect("dev-a");
+    const g = giveUps();
+    const file = credentialPath(a);
+    const code = await logout(
+      conn(),
+      deps({
+        fetch: g.fetch,
+        crashAt: (label) => {
+          if (label !== "after unlinking") return;
+          // the same bytes in a new file: not the pinned one
+          copyFileSync(file, `${file}.copy`);
+          renameSync(`${file}.copy`, file);
+        },
+      }),
+    );
+    expect(code).toBe(1);
+    expect(readCredential(a)).toEqual(cred("dev-a"));
+    expect(err.join("\n")).toContain("was replaced");
+  });
+
+  it("logout phases: an unreachable deployment logs out with the Devices warning; a reset after send keeps the credential", async () => {
+    const a = connect("dev-a");
+    const refused = giveUps(async () => {
+      throw new TypeError("fetch failed", {
+        cause: Object.assign(new Error("connect"), { code: "ECONNREFUSED" }),
+      });
+    });
+    expect(await logout(conn(), deps({ fetch: refused.fetch }))).toBe(0);
+    expect(out.join("\n")).toContain("open Devices on https://x.test");
+    expect(readCredential(a)).toBeUndefined();
+    expect(phase()?.outcome).toBe("offline");
+    const b = connect("dev-b", "y.test");
+    const reset = giveUps(async () => {
+      throw new TypeError("fetch failed", {
+        cause: Object.assign(new Error("socket"), { code: "ECONNRESET" }),
+      });
+    });
+    expect(await logout({ stateDir: b, deviceId: "dev-b" }, deps({ fetch: reset.fetch }))).toBe(1);
+    expect(readCredential(b)).toEqual(cred("dev-b", "y.test"));
+  });
+
+  it("logout phases: a stale-token 2xx is recorded as acknowledged", async () => {
+    connect("dev-a");
+    const g = giveUps(async () => new Response(null, { status: 204 }));
+    expect(await logout(conn(), deps({ fetch: g.fetch }))).toBe(0);
+    expect(phase()).toMatchObject({ phase: "done", outcome: "acknowledged" });
   });
 });
