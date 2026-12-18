@@ -21,35 +21,68 @@ import {
   writeModelResult,
 } from "../../src/extensions/isolated/codecs/model-results.js";
 import { MODEL_TRANSFERS } from "../../src/extensions/isolated/codecs/model-transfer.js";
-import { IsolatedRpcPeer } from "../../src/extensions/isolated/rpc.js";
+import {
+  createRpcBudget,
+  IsolatedRpcPeer,
+  type RpcBudget,
+} from "../../src/extensions/isolated/rpc.js";
 import type { StreamHandler } from "../../src/extensions/isolated/rpc-stream.js";
 
 const store = new Map<string, string>();
 let provider!: ModelProvider;
-await fake.setup({
-  config: {
-    models: [
-      { id: "fake-1", vision: process.argv.includes("vision") },
-      ...(process.argv.includes("chatOnly")
-        ? []
-        : [
-            { id: "emb-1", kind: "embedding", maxBatch: 160 },
-            { id: "img-1", kind: "image_generation" },
-          ]),
-    ],
-  },
-  kv: {
-    get: async (key: string) => store.get(key) ?? null,
-    set: async (key: string, value: string) => {
-      store.set(key, value);
+let digestEnabled = false;
+
+function createResettableBudget(): RpcBudget & { reset(): void } {
+  let current = createRpcBudget();
+  return {
+    take: (bytes) => current.take(bytes),
+    retryAfter: (bytes) => current.retryAfter?.(bytes) ?? Infinity,
+    reset() {
+      current = createRpcBudget();
     },
-  },
-  provide(point: string, impl: ModelProvider) {
-    if (point !== MODEL_PROVIDER_EXTENSION_POINT_V2 || provider)
-      throw new Error("Unexpected registration");
-    provider = impl;
-  },
-} as unknown as ExtensionContext);
+  };
+}
+
+async function configure(flags: string[]) {
+  store.clear();
+  digestEnabled = flags.includes("digest");
+  let registered: ModelProvider | undefined;
+  await fake.setup({
+    config: {
+      models: [
+        { id: "fake-1", vision: flags.includes("vision") },
+        ...(flags.includes("chatOnly")
+          ? []
+          : [
+              { id: "emb-1", kind: "embedding", maxBatch: 160 },
+              { id: "img-1", kind: "image_generation" },
+            ]),
+      ],
+    },
+    kv: {
+      get: async (key: string) => store.get(key) ?? null,
+      set: async (key: string, value: string) => {
+        store.set(key, value);
+      },
+    },
+    provide(point: string, impl: ModelProvider) {
+      if (point !== MODEL_PROVIDER_EXTENSION_POINT_V2 || registered)
+        throw new Error("Unexpected registration");
+      registered = impl;
+    },
+  } as unknown as ExtensionContext);
+  if (!registered) throw new Error("Missing provider registration");
+  if (flags.includes("noEmbed")) delete registered.embed;
+  if (flags.includes("noImage")) delete registered.generateImage;
+  provider = registered;
+  return {
+    pid: process.pid,
+    embed: typeof provider.embed === "function",
+    generateImage: typeof provider.generateImage === "function",
+  };
+}
+
+await configure(process.argv.slice(2));
 // Separate optional capability fixture. Match complete sample bytes and exercise opaque replay
 // without attributing recognition or reasoning support to the scripted provider.
 type Sample = { mediaType: string; data: string; name: string; answer: string };
@@ -110,13 +143,11 @@ function withCapabilities(base: ModelProvider, samples: Sample[]): ModelProvider
     },
   };
 }
-if (process.argv.includes("noEmbed")) delete provider.embed;
-if (process.argv.includes("noImage")) delete provider.generateImage;
 async function receive(input: unknown, signal: AbortSignal) {
   const value = await readModelInput(input, (payload) =>
     peer.call("fixture.pull", payload, { signal }),
   );
-  if (process.argv.includes("digest"))
+  if (digestEnabled)
     await peer.call(
       "fixture.digest",
       createHash("sha256").update(JSON.stringify(value)).digest("hex"),
@@ -125,9 +156,11 @@ async function receive(input: unknown, signal: AbortSignal) {
   return value;
 }
 const socket = new Socket({ fd: 3, readable: true, writable: true });
+const budget = createResettableBudget();
 const handlers = new Map<string, StreamHandler>();
 const peer: IsolatedRpcPeer = new IsolatedRpcPeer(socket, socket, {
   lease: "accept",
+  budget,
   transfers: MODEL_TRANSFERS,
   streams: new Map(
     [...MODEL_TRANSFERS.keys()].map((method) => [
@@ -143,6 +176,10 @@ const peer: IsolatedRpcPeer = new IsolatedRpcPeer(socket, socket, {
     if (method === "fixture.capabilities") {
       provider = withCapabilities(provider, payload as Sample[]);
       return null;
+    }
+    if (method === "fixture.reset") {
+      budget.reset();
+      return configure(Array.isArray(payload) ? (payload as string[]) : []);
     }
     if (method === "fixture.ready")
       return {
