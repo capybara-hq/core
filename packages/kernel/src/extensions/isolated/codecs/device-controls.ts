@@ -160,11 +160,13 @@ export class DeviceControls {
     });
   }
 
-  async authorized() {
+  /** `refusing` runs before a failed check closes the invocation, so it can name the cause. */
+  async authorized(refusing?: () => void) {
     const scope = this.invocation.laneScope();
     try {
       if ((await this.binding.check(scope, this.binding)) !== true) refused();
     } catch {
+      refusing?.();
       this.invocation.close();
       refused();
     }
@@ -288,6 +290,15 @@ export class DeviceControls {
     });
   }
 
+  private streamEnded = false;
+  private streamListener: (() => void) | undefined;
+
+  /** Calls `listener` once the opened machine stream has closed, at once if it already has. */
+  whenStreamEnded(listener: () => void): void {
+    if (this.streamEnded) listener();
+    else this.streamListener = listener;
+  }
+
   /** Only the holder's gateway can bind a stream. The existing gateway bounds the open to 15 s. */
   openStream(target: unknown, open: DialInChannel["openStream"]) {
     const { deviceId, connection, maxFrameBytes, budget } = this.binding;
@@ -314,7 +325,16 @@ export class DeviceControls {
         refused();
       }
       signal.addEventListener("abort", abort, { once: true });
-      void stream.closed.then(end, end);
+      // The machine may end the stream on its own (the service exited): the holder hears it
+      // at once instead of on its next read or at the deadline.
+      const closed = () => {
+        end();
+        this.streamEnded = true;
+        const listener = this.streamListener;
+        this.streamListener = undefined;
+        listener?.();
+      };
+      void stream.closed.then(closed, closed);
       const messages = stream.messages[Symbol.asyncIterator]();
       const read: Action = async () => {
         const next = await messages.next();

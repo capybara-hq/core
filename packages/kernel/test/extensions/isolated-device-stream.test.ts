@@ -173,6 +173,20 @@ it("ends when the machine stream ends, as on connection replacement", async () =
   await released(x);
 });
 
+it("releases everything at once when the machine ends the stream, keeping its last messages", async () => {
+  const x = await setup();
+  x.m.push(Uint8Array.of(1));
+  x.m.push(Uint8Array.of(2));
+  // The service exited: nobody reads, yet the stream closes and gives back its slots.
+  x.m.stream.close("exited");
+  expect(await x.stream.closed).toEqual({ reason: "closed" });
+  await released(x);
+  const reader = x.stream.messages[Symbol.asyncIterator]();
+  expect(await reader.next()).toEqual({ done: false, value: Uint8Array.of(1) });
+  expect(await reader.next()).toEqual({ done: false, value: Uint8Array.of(2) });
+  expect(await reader.next()).toEqual({ done: true, value: undefined });
+});
+
 it("closes on grant revocation and on caller abort", async () => {
   const revoked = await setup();
   revoked.grant.abort();
@@ -191,7 +205,7 @@ it("closes an idle stream once its authority no longer checks, as on an epoch ch
   expect(x.hold.stream?.ended).toBe(false);
   x.revoke();
   await vi.advanceTimersByTimeAsync(1000);
-  await x.stream.closed;
+  expect(await x.stream.closed).toEqual({ reason: "revoked" });
   await released(x);
   expect(vi.getTimerCount()).toBe(0);
 });
