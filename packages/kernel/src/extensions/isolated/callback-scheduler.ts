@@ -9,7 +9,8 @@ export class CallbackRefusal extends IsolatedRpcError {
       | "principal_queue"
       | "total_queue"
       | "queue_timeout"
-      | "principal_limit",
+      | "principal_limit"
+      | "read_quota",
   ) {
     super("overloaded");
   }
@@ -35,6 +36,10 @@ export class CallbackRefusal extends IsolatedRpcError {
  * - Borrowed callbacks and stream reads together stay within `principalLimit` (at most half the
  *   extension), so one principal holds at most twice its permits and the rest of the extension
  *   stays open to the others.
+ * - Stream reads may wait without end (an idle event stream), so across all principals they
+ *   hold at most half the extension ({@link CallbackScheduler.readQuota}), and one principal at
+ *   most half of that: reads of many principals never fill the callbacks every other call needs.
+ *   A read over either waits.
  * - Below the event-loop utilization target, a callback within its principal's limit is
  *   dispatched at once.
  * - Above it, the dispatch rate per window follows AIMD on the measured utilization, and the
@@ -94,6 +99,8 @@ export interface CallbackAdmission {
 
 interface Waiter {
   principal: string;
+  /** Its queue: the principal's, or the principal's stream reads' (`principal\u0001read`). */
+  queue: string;
   permit: boolean;
   queuedAt: number;
   expiresAt: number;
@@ -108,6 +115,8 @@ export class CallbackScheduler {
   private readonly held = new Map<string, number>();
   /** In-flight stream reads per principal; a principal without one has no entry. */
   private readonly reads = new Map<string, number>();
+  /** In-flight stream reads of every principal. */
+  private readsTotal = 0;
   /** Dispatches and arrivals per principal in the current window. */
   private dispatched = new Map<string, number>();
   private demand = new Map<string, number>();
@@ -177,10 +186,12 @@ export class CallbackScheduler {
       permit && this.options.principalLimit !== undefined && this.withinPermits(principal);
     if (this.inFlight >= this.options.hardLimit && !owed) throw new CallbackRefusal("hard_limit");
     this.count(this.demand, principal);
-    // Another principal's queue never holds up one that is within its own share.
-    if (!this.queues.has(principal) && this.allowed(principal, permit))
+    // Another principal's queue never holds up one that is within its own share, and a
+    // principal's waiting stream reads never hold up its other callbacks.
+    const queue = permit ? principal : `${principal}\u0001read`;
+    if (!this.queues.has(queue) && this.allowed(principal, permit))
       return this.dispatch(principal, 0, permit);
-    const own = this.queues.get(principal);
+    const own = this.queues.get(queue);
     if ((own?.length ?? 0) >= CALLBACK_QUEUE_PER_PRINCIPAL || this.queued >= CALLBACK_QUEUE_TOTAL)
       throw new CallbackRefusal(
         (own?.length ?? 0) >= CALLBACK_QUEUE_PER_PRINCIPAL ? "principal_queue" : "total_queue",
@@ -191,6 +202,7 @@ export class CallbackScheduler {
       };
       const waiter: Waiter = {
         principal,
+        queue,
         permit,
         queuedAt: now,
         expiresAt: Math.min(deadlineAt ?? Number.POSITIVE_INFINITY, now + CALLBACK_MAX_WAIT_MS),
@@ -202,7 +214,7 @@ export class CallbackScheduler {
       };
       for (const signal of signals) signal?.addEventListener("abort", onAbort, { once: true });
       if (own) own.push(waiter);
-      else this.queues.set(principal, [waiter]);
+      else this.queues.set(queue, [waiter]);
       this.queued++;
       this.arm();
     });
@@ -233,20 +245,33 @@ export class CallbackScheduler {
     return borrowed + (this.reads.get(principal) ?? 0);
   }
 
+  /** Stream reads the extension may hold at once: half its callbacks. */
+  get readQuota(): number {
+    return Math.max(1, Math.floor(this.options.hardLimit / 2));
+  }
+
+  /** Stream reads one principal may hold at once: half the extension's read quota. */
+  private principalReads(): number {
+    return Math.max(1, Math.floor(this.readQuota / 2));
+  }
+
   /** Whether `principal`'s own limits hold it back (not the rate or the hard limit). */
   private overPermits(principal: string, permit = true): boolean {
     if (permit && this.withinPermits(principal)) return false;
     if (this.beyondPermits(principal) >= this.principalBound()) return true;
     // Stream reads within the bound are the principal's own; they never wait for others.
-    if (!permit) return false;
+    if (!permit) return (this.reads.get(principal) ?? 0) >= this.principalReads();
     // Work conserving: a principal alone may borrow while a newcomer still finds `limit` free
     // callbacks; anyone waiting stops borrowing, so freed callbacks go to the waiters.
-    const othersWaiting = this.queues.size > (this.queues.has(principal) ? 1 : 0);
+    const othersWaiting = [...this.queues.values()].some(
+      (waiters) => waiters[0] !== undefined && waiters[0].principal !== principal,
+    );
     return othersWaiting || this.inFlight >= this.options.hardLimit - this.principalLimit();
   }
 
   private allowed(principal: string, permit = true): boolean {
     if (this.inFlight >= this.options.hardLimit) return false;
+    if (!permit && this.readsTotal >= this.readQuota) return false;
     if (this.overPermits(principal, permit)) return false;
     if (this.rate === undefined) return true;
     // A principal within its fair share is never held back: the window's rate only limits the
@@ -262,6 +287,7 @@ export class CallbackScheduler {
     this.dispatchedTotal++;
     this.count(this.dispatched, principal);
     this.count(permit ? this.held : this.reads, principal);
+    if (!permit) this.readsTotal++;
     let held = true;
     return {
       waitedMs,
@@ -269,6 +295,7 @@ export class CallbackScheduler {
         if (!held) return;
         held = false;
         this.inFlight--;
+        if (!permit) this.readsTotal--;
         const counts = permit ? this.held : this.reads;
         const remaining = (counts.get(principal) ?? 1) - 1;
         if (remaining > 0) counts.set(principal, remaining);
@@ -301,7 +328,11 @@ export class CallbackScheduler {
     this.demand = new Map();
     this.dispatchedTotal = 0;
     // Callbacks still queued remain demand in the new window.
-    for (const [principal, waiters] of this.queues) this.demand.set(principal, waiters.length);
+    for (const waiters of this.queues.values()) {
+      const principal = waiters[0]?.principal;
+      if (principal !== undefined)
+        this.demand.set(principal, (this.demand.get(principal) ?? 0) + waiters.length);
+    }
   }
 
   /** Dispatches queued callbacks round robin by principal while the window allows. */
@@ -310,15 +341,20 @@ export class CallbackScheduler {
     let progress = true;
     while (this.queued > 0 && progress) {
       progress = false;
-      for (const principal of [...this.queues.keys()]) {
-        const waiter = this.queues.get(principal)?.[0];
+      for (const queue of [...this.queues.keys()]) {
+        const waiter = this.queues.get(queue)?.[0];
         if (!waiter) continue;
+        const { principal } = waiter;
         if (now >= waiter.expiresAt) {
           this.remove(waiter);
           // Attributed to the permits when they, not the rate, still hold the principal back.
           waiter.reject(
             new CallbackRefusal(
-              this.overPermits(principal, waiter.permit) ? "principal_limit" : "queue_timeout",
+              this.overPermits(principal, waiter.permit)
+                ? "principal_limit"
+                : !waiter.permit && this.readsTotal >= this.readQuota
+                  ? "read_quota"
+                  : "queue_timeout",
             ),
           );
           progress = true;
@@ -327,10 +363,10 @@ export class CallbackScheduler {
         if (!this.allowed(principal, waiter.permit)) continue;
         this.remove(waiter);
         // The served principal moves to the back, so the next turn starts with the one after it.
-        const rest = this.queues.get(principal);
+        const rest = this.queues.get(queue);
         if (rest) {
-          this.queues.delete(principal);
-          this.queues.set(principal, rest);
+          this.queues.delete(queue);
+          this.queues.set(queue, rest);
         }
         waiter.resolve(this.dispatch(principal, now - waiter.queuedAt, waiter.permit));
         progress = true;
@@ -340,11 +376,11 @@ export class CallbackScheduler {
   }
 
   private remove(waiter: Waiter): boolean {
-    const waiters = this.queues.get(waiter.principal);
+    const waiters = this.queues.get(waiter.queue);
     const index = waiters?.indexOf(waiter) ?? -1;
     if (!waiters || index === -1) return false;
     waiters.splice(index, 1);
-    if (waiters.length === 0) this.queues.delete(waiter.principal);
+    if (waiters.length === 0) this.queues.delete(waiter.queue);
     this.queued--;
     waiter.detach();
     if (this.queued === 0) this.disarm();

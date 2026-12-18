@@ -383,6 +383,49 @@ describe("per-principal callback permits (#1519)", () => {
     expect(scheduler.inFlightOf("org\u0000heavy")).toBe(0);
   });
 
+  it("keeps reads of many principals to half the extension, so other calls keep their room", async () => {
+    const { scheduler, load, advance, fire } = harness(32, 0.6, () => 8);
+    load(0.1);
+    const read = (principal: string, deadline?: number) =>
+      scheduler.admit(principal, [], deadline, { permit: false });
+    expect(scheduler.readQuota).toBe(16);
+    // Four principals hold 4 open reads each: the extension's read quota.
+    const open = ["a", "b", "c", "d"].flatMap((name) =>
+      Array.from({ length: 4 }, () => immediate(read(`org\u0000${name}`))),
+    );
+    // A fifth principal's read waits; its other calls and everyone else's go at once.
+    const waiting = track(read("org\u0000e"));
+    expect(immediate(scheduler.admit("org\u0000e")).waitedMs).toBe(0);
+    for (let index = 0; index < 8; index++)
+      expect(immediate(scheduler.admit("org\u0000member")).waitedMs).toBe(0);
+    // A read that ends hands its place to the waiting one.
+    open[0]?.release();
+    await Promise.resolve();
+    expect(waiting.settled).toBe(true);
+    expect(waiting.error).toBeUndefined();
+    // Past its wait, a read still held back by the quota is refused as read_quota.
+    const late = read("org\u0000f", 50);
+    advance(50);
+    fire();
+    await expect(late).rejects.toMatchObject({ code: "overloaded", source: "read_quota" });
+    expect(scheduler.waiting).toBe(0);
+  });
+
+  it("keeps one principal's reads to half the read quota, beside its other calls", async () => {
+    // 12 permits: the borrow bound alone (12) would let one principal hold 12 reads.
+    const { scheduler, load } = harness(32, 0.6, () => 12);
+    load(0.1);
+    for (let index = 0; index < 8; index++)
+      immediate(scheduler.admit("org\u0000heavy", [], undefined, { permit: false }));
+    const ninth = scheduler.admit("org\u0000heavy", [], undefined, { permit: false });
+    expect(ninth).toBeInstanceOf(Promise);
+    void Promise.resolve(ninth).catch(() => {});
+    expect(immediate(scheduler.admit("org\u0000heavy")).waitedMs).toBe(0);
+    expect(
+      immediate(scheduler.admit("org\u0000other", [], undefined, { permit: false })).waitedMs,
+    ).toBe(0);
+  });
+
   it("keeps principals of different orgs apart", () => {
     const { scheduler, load } = harness(4, 0.6, () => 1);
     load(0.1);
