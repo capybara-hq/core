@@ -3,12 +3,7 @@
 // broker or child is connected, and device access stays unavailable in isolation.
 // Spec: docs/superpowers/specs/2026-12-18-isolated-browser-device-listing-design.md.
 import { randomBytes } from "node:crypto";
-import {
-  DEVICE_LOOPBACK_PORTS_KEY,
-  DEVICE_SERVICE_NAME_RE,
-  deviceServiceId,
-  type UiRole,
-} from "@capybara-hq/plugin-sdk";
+import { DEVICE_LOOPBACK_PORTS_KEY, deviceServiceId, type UiRole } from "@capybara-hq/plugin-sdk";
 import { parseLoopbackPortsRequest, parseLoopbackPortsResult } from "./codecs/device-access.js";
 import { IsolatedRpcError } from "./rpc-frame.js";
 
@@ -22,7 +17,11 @@ export type ListingEntry =
   | "ui-action"
   | "ui-query";
 
-/** The tool call identity fields the host passed as `toolCall` (never `dispatchCall`). */
+/**
+ * The tool call identity fields the host passed as `toolCall` (never `dispatchCall`). This is the
+ * host's projection: real tool metadata has more fields, so refusing child fields relies on the
+ * host projecting exactly these four.
+ */
 export interface ListingToolCall {
   readonly orgId: string;
   readonly accountId: string;
@@ -46,7 +45,8 @@ export interface ListingEmbedCaller {
 /**
  * A source as the host saw it. `origin` must be the host's own object: the original `toolCall`
  * of an ordinary tool invocation, or the verified exchange of a unary embed route. A copy with
- * equal fields is not the same source.
+ * equal fields is not the same source. Gate before a real source is connected: it must prove the
+ * origin object is created once per invocation and never reaches a watcher, retry or panel call.
  */
 export type ListingSource =
   | { readonly kind: "tool"; readonly origin: object; readonly toolCall: ListingToolCall }
@@ -158,6 +158,26 @@ function refused(): never {
   throw new IsolatedRpcError("refused");
 }
 
+/**
+ * The only errors a listing throws: a fresh parser `invalid` or a fixed refusal, never the
+ * original error, its fields or its cause.
+ */
+function bare(error: unknown): IsolatedRpcError {
+  return new IsolatedRpcError(
+    error instanceof IsolatedRpcError && error.code === "invalid" ? "invalid" : "refused",
+  );
+}
+
+/** The parent deadline and, for an embed, the viewer expiry, on the injected wall clock. */
+function expired(facts: ListingFacts, now: number): boolean {
+  return (
+    !Number.isFinite(facts.deadline) ||
+    !(facts.deadline > now) ||
+    (facts.viewerExpiresAt !== undefined &&
+      (!Number.isFinite(facts.viewerExpiresAt) || !(facts.viewerExpiresAt > now)))
+  );
+}
+
 /** Copies the host facts before anything else reads them. */
 function snapshotFacts(facts: ListingFacts): ListingFacts {
   const copy: ListingFacts = {
@@ -203,14 +223,13 @@ function checkSource(source: ListingSource, facts: ListingFacts, now: number): v
     facts.mode !== "org" ||
     (facts.role !== "api" && facts.role !== "worker") ||
     facts.action !== "loopbackPorts" ||
-    typeof facts.service !== "string" ||
-    !DEVICE_SERVICE_NAME_RE.test(facts.service) ||
     // the acting account must own the exact conversation and its root
     facts.accountId !== facts.ownerAccountId ||
-    !Number.isFinite(facts.deadline) ||
-    facts.deadline <= now ||
-    typeof source !== "object" ||
-    source === null ||
+    expired(facts, now) ||
+    // identity, never value equality: the host's own object
+    typeof facts.origin !== "object" ||
+    facts.origin === null ||
+    // a source, tool call or caller that is not an object throws here and is refused
     source.origin !== facts.origin
   )
     refused();
@@ -219,8 +238,6 @@ function checkSource(source: ListingSource, facts: ListingFacts, now: number): v
     if (
       facts.entry !== "tool" ||
       Object.keys(source).length !== 3 ||
-      typeof call !== "object" ||
-      call === null ||
       Object.keys(call).length !== 4 ||
       call.orgId !== facts.orgId ||
       call.accountId !== facts.accountId ||
@@ -238,23 +255,17 @@ function checkSource(source: ListingSource, facts: ListingFacts, now: number): v
   if (
     facts.entry !== "http-unary" ||
     Object.keys(source).length !== 3 ||
-    typeof caller !== "object" ||
-    caller === null ||
     Object.keys(caller).length !== 8 ||
     caller.access !== "embed" ||
     caller.scope !== "org" ||
     caller.orgId !== facts.orgId ||
     caller.accountId !== facts.accountId ||
-    !id(caller.conversationId) ||
     caller.conversationId !== facts.conversationId ||
     !id(facts.contribution) ||
     caller.contribution !== facts.contribution ||
     facts.viewerRole === undefined ||
     caller.role !== facts.viewerRole ||
-    facts.viewerExpiresAt === undefined ||
-    !Number.isFinite(facts.viewerExpiresAt) ||
-    caller.exp * 1000 !== facts.viewerExpiresAt ||
-    facts.viewerExpiresAt <= now
+    caller.exp * 1000 !== facts.viewerExpiresAt
   )
     refused();
 }
@@ -266,13 +277,11 @@ function checkLive(live: ListingLive, facts: ListingFacts): void {
     !live.services.includes(facts.service) ||
     !live.loopbackDeclared ||
     !live.permissions.includes(DEVICE_LOOPBACK_PORTS_KEY) ||
-    live.conversation === undefined ||
-    live.conversation.orgId !== facts.orgId ||
+    live.conversation?.orgId !== facts.orgId ||
     live.conversation.accountId !== facts.ownerAccountId ||
     live.conversation.rootConversationId !== facts.rootConversationId ||
-    live.root === undefined ||
-    live.root.accountId !== facts.ownerAccountId ||
-    live.root.deviceId === null ||
+    live.root?.accountId !== facts.ownerAccountId ||
+    // the bound device is never inferred: a root without one (null) never matches
     live.root.deviceId !== facts.deviceId
   )
     refused();
@@ -316,12 +325,7 @@ export class LoopbackListing {
       this.#attempted = true;
       const facts = this.#facts;
       checkSource(source, facts, this.#host.now());
-      let serviceId: string;
-      try {
-        serviceId = deviceServiceId(facts.extension, facts.service);
-      } catch {
-        refused();
-      }
+      const serviceId = deviceServiceId(facts.extension, facts.service);
       const expected: ListingExpectation = Object.freeze({
         orgId: facts.orgId,
         ownerAccountId: facts.ownerAccountId,
@@ -331,14 +335,14 @@ export class LoopbackListing {
         serviceId,
       });
       checkLive(await this.#host.live({ ...expected, extension: facts.extension }), facts);
-      if (facts.deadline <= this.#host.now()) refused();
+      if (expired(facts, this.#host.now())) refused();
       const reference = randomBytes(16).toString("hex");
       this.#binding = Object.freeze({ facts, reference, expected });
       this.#counts.allocations++;
       return reference;
     } catch (error) {
       this.#counts.entryRefusals++;
-      throw error instanceof IsolatedRpcError ? error : new IsolatedRpcError("refused");
+      throw bare(error);
     }
   }
 
@@ -350,24 +354,30 @@ export class LoopbackListing {
       if (this.#binding === undefined) refused();
       binding = this.#binding;
       if (
-        parsed.method !== binding.facts.action ||
         parsed.reference !== binding.reference ||
         parsed.service !== binding.facts.service ||
         LISTING_CALL_FIELDS.some((field) => call[field] !== binding.facts[field]) ||
         signal.aborted ||
-        binding.facts.deadline <= this.#host.now()
+        expired(binding.facts, this.#host.now())
       )
         refused();
       checkLive(
         await this.#host.live({ ...binding.expected, extension: binding.facts.extension }),
         binding.facts,
       );
+      if (signal.aborted || expired(binding.facts, this.#host.now())) refused();
     } catch (error) {
       this.#counts.entryRefusals++;
-      throw error instanceof IsolatedRpcError ? error : new IsolatedRpcError("refused");
+      throw bare(error);
     }
     this.#counts.resolverCalls++;
-    const result = parseLoopbackPortsResult(await this.#host.resolve(binding.expected, signal));
+    // Until task 4 decodes authorized backend failures, every resolver failure is a refusal.
+    let result: unknown;
+    try {
+      result = parseLoopbackPortsResult(await this.#host.resolve(binding.expected, signal));
+    } catch (error) {
+      throw bare(error);
+    }
     this.#counts.deliveries++;
     return result;
   }
