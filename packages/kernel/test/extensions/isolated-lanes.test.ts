@@ -650,6 +650,29 @@ it("evicts the least recently used idle lane when a fifth organization arrives",
   ]);
 });
 
+it("binds a database lease to the call's kernel-derived principal (#1519)", async () => {
+  const lanes = supervisor();
+  await lanes.register();
+  handleInvocation = async (_method, payload) => {
+    const { invocation } = payload as Request;
+    const lane = created.at(-1);
+    if (!lane) throw new Error("Expected a serving lane");
+    return lane.peer.call("db.lease", { invocation, args: [] });
+  };
+  await lanes.invoke("run", [], { ...org("a"), admission: { accountId: "member" } });
+  await lanes.invoke("run", [], org("a"));
+  await lanes.invoke("run", [], {
+    ...org("a"),
+    admission: { accountId: "member", connectionId: "inbound" },
+  });
+  // borrows rotate between these principals of org a; a child's frame cannot name one
+  expect(dbLanes[0]?.leases.map(({ orgId, principal }) => [orgId, principal])).toEqual([
+    ["a", "account:member"],
+    ["a", "service"],
+    ["a", "connection:inbound"],
+  ]);
+});
+
 it("gives an org lane lease tokens bound to a live call and never the database password", async () => {
   const lanes = supervisor();
   await lanes.register();
