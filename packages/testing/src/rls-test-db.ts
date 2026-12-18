@@ -16,7 +16,6 @@ import {
   sealExtensionDbPassword,
   unsealExtensionDbPassword,
 } from "@capybara-hq/kernel";
-import { EXTENSION_NAME_RE } from "@capybara-hq/plugin-sdk";
 import pg from "pg";
 import {
   isDisposableTestDatabase,
@@ -24,6 +23,13 @@ import {
   sharedRedisUrl,
   startTestRedis,
 } from "./containers.js";
+import {
+  attachFixtureDatabase,
+  registeredTestExtensionNames,
+  registerTestExtensionNames,
+} from "./fixture-names.js";
+
+export { registerTestExtensionNames };
 
 const PASSWORD = "disposable-db-role-test";
 /**
@@ -64,21 +70,6 @@ export function testDbRolesConfig(
 export function testDbRolesEnv(url: string): Record<string, string> {
   const db = testDbRolesConfig(url);
   return db.provisionerUrl !== undefined ? { CAPYBARA_DB__PROVISIONER_URL: db.provisionerUrl } : {};
-}
-
-const fixtureNames = new Set<string>();
-const fixtureDatabases = new Map<string, (names: Iterable<string>) => Promise<void>>();
-
-/** Register a fixture login and handoff for disposable databases prepared with RLS. */
-export async function registerTestExtensionNames(names: Iterable<string>): Promise<void> {
-  const registered = [...names].filter((name) => EXTENSION_NAME_RE.test(name));
-  for (const name of registered) fixtureNames.add(name);
-  const active: Promise<void>[] = [];
-  for (const [url, provision] of fixtureDatabases) {
-    if (isDisposableTestDatabase(url)) active.push(provision(registered));
-    else fixtureDatabases.delete(url);
-  }
-  await Promise.all(active);
 }
 
 /**
@@ -320,8 +311,11 @@ async function prepare(
           await connection.end();
         }
       });
-    await provision(fixtureNames);
-    fixtureDatabases.set(adminUrl, provision);
+    await provision(registeredTestExtensionNames());
+    attachFixtureDatabase(adminUrl, {
+      isDisposable: () => isDisposableTestDatabase(adminUrl),
+      provision,
+    });
     return { runtime, passwords, provision, useMasterKey };
   } finally {
     await admin.end();

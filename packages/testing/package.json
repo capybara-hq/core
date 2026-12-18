@@ -39,6 +39,12 @@
       "types": "./dist/fixture-purposes.d.ts",
       "import": "./dist/fixture-purposes.js",
       "default": "./dist/fixture-purposes.js"
+    },
+    "./fixture-names": {
+      "@capybara-hq/source": "./src/fixture-names.ts",
+      "types": "./dist/fixture-names.d.ts",
+      "import": "./dist/fixture-names.js",
+      "default": "./dist/fixture-names.js"
     }
   },
   "publishConfig": {
@@ -62,6 +68,11 @@
         "types": "./dist/fixture-purposes.d.ts",
         "import": "./dist/fixture-purposes.js",
         "default": "./dist/fixture-purposes.js"
+      },
+      "./fixture-names": {
+        "types": "./dist/fixture-names.d.ts",
+        "import": "./dist/fixture-names.js",
+        "default": "./dist/fixture-names.js"
       }
     }
   },
