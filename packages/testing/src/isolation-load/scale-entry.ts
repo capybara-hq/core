@@ -1,32 +1,23 @@
-import { createInterface } from "node:readline";
-import { listenAgent, ScalePortUnavailable, scalePorts } from "./scale-agent.js";
+import { Peer, serveAgent } from "./scale-agent.js";
 import { scaleWorker } from "./scale-worker.js";
 
+// The agent of one scale session. stdin and stdout are the controller's SSH session (through the
+// socket-activated unit's connection on a reference host): the bootstrap and the whole run use
+// them, and there is no listener. The session's end, or SIGTERM from systemd, closes the peer: the
+// worker then unwinds its services and processes before the agent exits.
 async function main() {
-  const input = createInterface({ input: process.stdin });
-  const first = await input[Symbol.asyncIterator]().next();
-  if (first.done) throw new Error("No bootstrap");
-  const { token, serviceHost } = JSON.parse(first.value);
-  if (typeof serviceHost !== "boolean") throw new Error("Missing scale role");
-  const server = await listenAgent(
-    token,
-    (peer) => scaleWorker(peer, serviceHost),
-    scalePorts.agent,
-    serviceHost,
-  ).catch(async (error) => {
-    if (error instanceof ScalePortUnavailable) {
-      await new Promise<void>((resolve) =>
-        process.stdout.write(`${JSON.stringify({ unavailable: error.port })}\n`, () => resolve()),
-      );
-    }
-    throw error;
-  });
-  process.stdout.write(`${JSON.stringify(server.port)}\n`);
-  await server.done;
+  const peer = new Peer(process.stdin, process.stdout, () => process.stdin.destroy());
+  process.once("SIGTERM", () => peer.close());
+  await serveAgent(peer, scaleWorker);
 }
-process.exit(
-  await main().then(
-    () => 0,
-    () => 1,
-  ),
+const code = await main().then(
+  () => 0,
+  () => 1,
 );
+// Flush the last frame ("closed") before exiting; a session already gone flushes nothing.
+await new Promise<void>((resolve) => {
+  setTimeout(resolve, 5000).unref();
+  process.stdout.once("error", () => resolve());
+  process.stdout.end(() => resolve());
+});
+process.exit(code);

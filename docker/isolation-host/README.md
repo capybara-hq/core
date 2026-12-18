@@ -96,6 +96,7 @@ bash $S preflight
 | `compose` | Checks the PostgreSQL socket, copies `compose.extension-isolation.yaml`, `extension-engine-proxy/haproxy.cfg` and `compose.isolation-host.yaml` (which also sets each service's [slice](#cpu-weights)) into the Compose directory, writes the settings to `.env.isolation`, validates the isolated model and starts the guard and HAProxy. Compose does not read `.env.isolation` on its own, so routine `docker compose` commands keep the serving roles unchanged. |
 | `compose --activate` | Also writes a marked block into `.env` (backup first) with `COMPOSE_FILE`, `COMPOSE_PROFILES` and the settings. From then on, every `docker compose up -d` in that directory runs the serving roles on the isolated tier. Run it only in the window. |
 | `load-engine` | Only for a load harness's own Engine, not part of a deployment: the four slices, the given Engine's `cgroup-parent` and a `Slice=` drop-in for its unit ([CPU weights](#cpu-weights)). |
+| `scale-agent` | Only for a 4.3b scale host, not part of a deployment: the [scale agent unit](#the-scale-agent-unit) in `capybara-kernel.slice`, socket-activated by the load account. |
 | `preflight` | The [host preflight](../../docs/deploy/README.md#host-preflight), the slices' CPU weights, plus a probe sandbox that must land in `capybara-lanes.slice`; for the recorded deployment, the guard, HAProxy, the PostgreSQL password check, the serving roles' isolation settings and the slice of every running Capybara container. |
 
 A dry run lists every change, including what `compose` would start on the default Engine. Where
@@ -211,6 +212,8 @@ container shims also stay in `system.slice`, on the lanes' data path; a formal l
   The harness's test containers (PostgreSQL, Valkey, HAProxy) go to `capybara-data.slice` through
   their own dockerd's `cgroup-parent`; the harness itself starts with `systemd-run
   --slice=capybara-kernel.slice`: the [reference host steps](../../packages/testing/src/isolation-load/README.md#on-a-deployment-host---reference-host).
+- **The scale agent** of a multi-host load run also starts in `capybara-kernel.slice`, as a unit:
+  [The scale agent unit](#the-scale-agent-unit).
 - **Kubernetes.** The kubelet sets each pod's CPU weight from its CPU request (requests share the
   node in proportion; `BestEffort` pods get the minimum). Give the kernel pods a sized CPU request
   rather than none, and size the sandbox node's requests so lanes do not outweigh the kernel: the
@@ -234,6 +237,52 @@ bash $S preflight
 The state filesystem is a loop image because the root filesystem has no quota. An XFS
 filesystem mounted with `prjquota` and a project quota on the state directory also satisfies
 the host preflight, but this script supports only the loop image.
+
+### The scale agent unit
+
+A 4.3b scale run ([Two and three nodes](../../docs/deploy/isolation-capacity.md#two-and-three-nodes-43b))
+starts an agent on every host over SSH. sshd would start it in the load account's session, outside
+`capybara-kernel.slice`, and the load account cannot move itself there, so the harness refuses
+that run. `scale-agent` installs the agent as a socket-activated unit instead. Run it as root from a
+root-owned copy of this script at the harness checkout's commit, after `load-engine`:
+
+```sh
+bash $S scale-agent --agent-user capybara-load --agent-checkout /opt/capybara-load/RUN/scale \
+  --agent-node /opt/capybara-load/node/bin --agent-env /root/scale-prep/agent.env   # again: "Nothing changed"
+bash $S rollback-scale-agent
+```
+
+- `capybara-scale-agent.socket` listens on `/run/capybara-scale-agent.sock`, mode 0600, owned by
+  the load account: no other account can connect. `Accept=yes` with `MaxConnections=1`: each
+  connection starts one `capybara-scale-agent@.service` instance, whose stdin and stdout are that
+  connection.
+- The instance runs as the load account in `capybara-kernel.slice`, in the checkout, with
+  `NoNewPrivileges=yes`, `ProtectSystem=strict`, `PrivateTmp=yes` and one writable path, the
+  guard's state directory (`CAPYBARA_ISOLATION_LOAD_STATE_DIRECTORY` from the environment file).
+  The sandboxes' bind sources live there, and the Engine must see them in the host's mount
+  namespace, so the script refuses a state directory below `/tmp`. The agent reaches the test
+  dockerd and the harness Engine through their sockets (`DOCKER_HOST`,
+  `CAPYBARA_ISOLATION_LOAD_ENGINE_SOCKET`) as a member of their group; a socket on a read-only
+  mount still accepts connections.
+- `/usr/local/libexec/capybara-scale-agent`, owned by root, is the forced command of the
+  controller's SSH key. It relays the SSH session to the socket with Node. The bootstrap and the
+  whole run use that one session; the agent has no listener and the key allows no forwarding.
+- The load account starts the agent by connecting and stops it by closing the connection. The
+  agent then closes its session, its run unwinds its services and processes, and when it exits
+  systemd stops what is left in the unit's cgroup and removes its private `/tmp`. A root
+  `systemctl stop 'capybara-scale-agent@*'` sends SIGTERM, which takes the same path. The load
+  account gets no sudo or polkit grant: it cannot start, stop or change this or any other unit.
+- `--agent-env` names a file of `KEY=VALUE` lines with plain values: the test Engine settings and,
+  on a secondary, `CAPYBARA_SCALE_SERVICE_ALIAS`. The script copies it to
+  `/etc/capybara-scale-agent/agent.env` (root, mode 0640, the load account's group) and never
+  sources it; it refuses `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `TMPDIR` and `LD_*`.
+- The script refuses a load account that is root or in the `docker`, `sudo`, `wheel` or `admin`
+  group, a missing slice, checkout, `tsx` or Node, and any change while an agent instance runs.
+  It restarts the socket only when the socket unit changed. A new checkout for the next run is
+  another `scale-agent` with a new `--agent-checkout`.
+- `rollback-scale-agent` refuses while an instance runs, then stops the socket and removes both
+  units, the wrapper and the environment. `rollback-load-engine` refuses while the agent is
+  installed.
 
 ### Runtime digest
 
@@ -412,7 +461,8 @@ what it removes.
 
 Isolation can stay off on a cgroup v2 host; step 4 is only for workloads that need v1.
 
-`rollback-load-engine` undoes `load-engine` on its own; it is not part of a deployment's order.
+`rollback-load-engine` undoes `load-engine` on its own, and `rollback-scale-agent` undoes
+`scale-agent` (before `rollback-load-engine`); neither is part of a deployment's order.
 
 ## Tests
 
@@ -436,3 +486,10 @@ container landing in the lanes slice; a second run that changes and restarts not
 of the production setup appeared; and `rollback-load-engine` restoring the daemon JSON's bytes and
 mode and a hand-written slice with its drop-in, also for a config that already named the lanes
 slice. The job's sequence was also run in that Rocky Linux 8 systemd 239 container.
+
+The same job installs `scale-agent` for a stand-in load account and checkout: the refusals (an
+account in the docker group, a state directory below `/tmp`, an environment that sets `PATH`), a
+connection through the forced-command wrapper starting the agent as that account in
+`capybara-kernel.slice` with the hardening above, the socket refusing another account, the load
+account unable to start or stop units, the session's end stopping the instance, the refusals
+while it runs (also of `rollback-load-engine`), a second run with no change, and the rollback.

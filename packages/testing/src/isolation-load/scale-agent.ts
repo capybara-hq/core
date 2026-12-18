@@ -1,11 +1,12 @@
 import { spawn } from "node:child_process";
-import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { createConnection, createServer, type Server } from "node:net";
+import { createServer, type Server } from "node:net";
 import type { Readable, Writable } from "node:stream";
 
-// Keep these destinations in sync with the mandatory SSH permitopen rules.
-export const scalePorts = { postgres: 29451, valkey: 29452, agent: 29453 } as const;
+// Host 1's disposable services. Keep these destinations in sync with the forwarding key's
+// mandatory SSH permitopen rules. The agents themselves have no port: they speak over SSH stdio.
+export const scalePorts = { postgres: 29451, valkey: 29452 } as const;
 export class ScalePortUnavailable extends Error {
   constructor(readonly port: number) {
     super(`Scale requires free 127.0.0.1:${port}`);
@@ -21,11 +22,8 @@ async function bindReserved(server: Server, port: number) {
   }
 }
 
-export function agentTarget(port: number) {
-  if (port !== scalePorts.agent) throw new Error("Invalid agent port");
-  return `127.0.0.1:${scalePorts.agent}`;
-}
-export const agentToken = () => randomBytes(32).toString("hex");
+/** A fresh 256-bit secret for the run's services (passwords, the Valkey run nonce). */
+export const scaleSecret = () => randomBytes(32).toString("hex");
 export function alias(value: string) {
   if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,62}$/.test(value))
     throw new Error("Use an SSH configuration alias");
@@ -77,7 +75,8 @@ export class Peer {
             throw closed();
           }
         }
-        const chunk = await this.iterator.next();
+        // A destroyed stream (the session's end) rejects instead of finishing: the same close.
+        const chunk = await this.iterator.next().catch(() => ({ done: true as const }));
         if (chunk.done) throw closed();
         this.buffer = Buffer.concat([this.buffer, chunk.value]);
       }
@@ -86,109 +85,62 @@ export class Peer {
     }
   }
 }
-function proof(token: string, label: string, nonce: string) {
-  return createHmac("sha256", token)
-    .update(label + nonce)
-    .digest("hex");
+async function reserveServicePorts() {
+  // Probe without connecting to any existing service. Docker must still bind the exact pair.
+  for (const target of [scalePorts.postgres, scalePorts.valkey]) {
+    const probe = createServer((socket) => socket.destroy());
+    await bindReserved(probe, target);
+    await new Promise<void>((resolve) => probe.close(() => resolve()));
+  }
 }
-function matches(expected: string, actual: unknown) {
-  return (
-    typeof actual === "string" &&
-    /^[a-f0-9]{64}$/.test(actual) &&
-    timingSafeEqual(Buffer.from(expected), Buffer.from(actual))
-  );
-}
-async function authenticate(peer: Peer, token: string) {
-  try {
-    const nonce = await peer.read<string>(15000);
-    if (typeof nonce !== "string" || !/^[a-f0-9]{64}$/.test(nonce)) throw closed();
-    const challenge = agentToken();
-    await peer.write({ challenge, signature: proof(token, "client", nonce + challenge) });
-    if (!matches(proof(token, "server", challenge + nonce), await peer.read(15000))) throw closed();
-    return peer;
-  } catch {
+/**
+ * Agent side of one scale session, on the SSH session's stdin and stdout: there is no listener.
+ * The first frame names the role; the agent answers "ready" (or the reserved port it found taken)
+ * and then serves the run on the same stream. The session's end closes the peer, so the run
+ * unwinds its resources and returns.
+ */
+export async function serveAgent(
+  peer: Peer,
+  run: (peer: Peer, serviceHost: boolean) => Promise<void>,
+) {
+  const boot = await peer.read<{ serviceHost?: unknown }>(15000).catch(() => undefined);
+  if (
+    !boot ||
+    typeof boot !== "object" ||
+    typeof boot.serviceHost !== "boolean" ||
+    Object.keys(boot).length !== 1
+  ) {
     peer.close();
     throw closed();
   }
-}
-export async function connectAgent(port: number, token: string) {
-  const socket = createConnection({ host: "127.0.0.1", port });
-  await once(socket, "connect");
-  return authenticate(new Peer(socket, socket, () => socket.destroy()), token);
-}
-export async function listenAgent(
-  token: string,
-  run: (peer: Peer) => Promise<void>,
-  port: 0 | typeof scalePorts.agent = 0,
-  serviceHost = false,
-) {
-  if (!/^[a-f0-9]{64}$/.test(token)) throw new Error("Invalid scale bootstrap");
-  const host = "127.0.0.1";
-  let finish!: () => void;
-  let fail!: (error: Error) => void;
-  const done = new Promise<void>((resolve, reject) => {
-    finish = resolve;
-    fail = reject;
-  });
-  const pending = new Set<Peer>();
-  let used = false;
-  const server = createServer((socket) => {
-    if (used || pending.size >= 8) {
-      socket.destroy();
-      return;
-    }
-    const peer = new Peer(socket, socket, () => socket.destroy());
-    pending.add(peer);
-    void (async () => {
-      let accepted = false;
-      try {
-        const nonce = agentToken();
-        await peer.write(nonce);
-        const { challenge, signature } = await peer.read<{ challenge: string; signature: string }>(
-          10000,
-        );
-        if (
-          used ||
-          typeof challenge !== "string" ||
-          !/^[a-f0-9]{64}$/.test(challenge) ||
-          !matches(proof(token, "client", nonce + challenge), signature)
-        )
-          return;
-        accepted = true;
-        used = true;
-        clearTimeout(expiry);
-        server.close();
-        pending.delete(peer);
-        for (const other of pending) other.close();
-        await peer.write(proof(token, "server", challenge + nonce));
-        await run(peer);
-        finish();
-      } catch {
-        if (accepted) fail(closed());
-      } finally {
-        pending.delete(peer);
-        socket.end();
-      }
-    })();
-  });
-  // Probe without connecting to any existing service. Docker must still bind the exact pair.
+  const serviceHost = boot.serviceHost;
   if (serviceHost) {
-    for (const target of [scalePorts.postgres, scalePorts.valkey]) {
-      const probe = createServer((socket) => socket.destroy());
-      await bindReserved(probe, target);
-      await new Promise<void>((resolve) => probe.close(() => resolve()));
+    try {
+      await reserveServicePorts();
+    } catch (error) {
+      if (error instanceof ScalePortUnavailable) await peer.write({ unavailable: error.port });
+      throw error;
     }
   }
-  await bindReserved(server, port);
-  const address = server.address();
-  if (!address || typeof address === "string") throw closed();
-  const expiry = setTimeout(() => {
-    used = true;
-    server.close();
-    for (const peer of pending) peer.close();
-    fail(closed());
-  }, 60000);
-  return { host, port: address.port, done };
+  await peer.write("ready");
+  await run(peer, serviceHost);
+}
+/** Controller side: send the role and wait for the agent's answer. */
+export async function openAgent(peer: Peer, serviceHost: boolean) {
+  try {
+    await peer.write({ serviceHost });
+    const answer = await peer.read<"ready" | { unavailable?: unknown }>(120000);
+    if (answer === "ready") return peer;
+    // Never relay remote error text, credentials or aliases to the workflow.
+    for (const reserved of Object.values(scalePorts)) {
+      if (typeof answer === "object" && answer?.unavailable === reserved)
+        console.error(new ScalePortUnavailable(reserved).message);
+    }
+  } catch {
+    // Reported as a closed connection below.
+  }
+  peer.close();
+  throw closed();
 }
 
 export const sshOptions = [
@@ -206,39 +158,19 @@ export const sshOptions = [
   "-o",
   "ConnectTimeout=15",
 ];
-/** Bootstrap over SSH stdin. The data connection carries proofs, never the bootstrap secret. */
+/**
+ * One SSH session per agent: its stdin and stdout carry the whole run. The key's forced command
+ * starts the agent (the socket-activated unit on a reference host), so the remote command here is
+ * only a label, and the session forwards nothing.
+ */
 export async function remoteAgent(name: string, serviceHost: boolean) {
   const target = alias(name);
-  const child = spawn("ssh", [...sshOptions, target, 'exec "$HOME/capybara-scale-agent"'], {
-    stdio: ["pipe", "pipe", "ignore"],
-  });
-  const token = agentToken();
-  const boot = new Peer(child.stdout, child.stdin, () => child.kill());
+  const child = spawn(
+    "ssh",
+    // No forwards from any SSH configuration: the agent session carries stdio only.
+    [...sshOptions, "-o", "ClearAllForwardings=yes", target, "capybara-scale-agent"],
+    { stdio: ["pipe", "pipe", "ignore"] },
+  );
   child.on("error", () => child.stdout.destroy());
-  try {
-    await boot.write({ token, serviceHost });
-    const port = await boot.read<number | { unavailable: number }>(120000);
-    if (typeof port !== "number") {
-      // Never relay remote error text, credentials or aliases to the workflow.
-      for (const reserved of Object.values(scalePorts)) {
-        if (port?.unavailable === reserved)
-          console.error(new ScalePortUnavailable(reserved).message);
-      }
-      throw closed();
-    }
-    const tunnel = spawn("ssh", [...sshOptions, "-W", agentTarget(port), target], {
-      stdio: ["pipe", "pipe", "ignore"],
-    });
-    tunnel.on("error", () => tunnel.stdout.destroy());
-    return await authenticate(
-      new Peer(tunnel.stdout, tunnel.stdin, () => {
-        tunnel.kill();
-        boot.close();
-      }),
-      token,
-    );
-  } catch {
-    boot.close();
-    throw closed();
-  }
+  return openAgent(new Peer(child.stdout, child.stdin, () => child.kill()), serviceHost);
 }

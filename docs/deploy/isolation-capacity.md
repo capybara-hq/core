@@ -51,67 +51,69 @@ The report records host descriptions and mean PostgreSQL round-trip time. Local 
 and fake upstreams on every host and the first host's data services consume measured CPU
 and memory. Keep that placement fixed when comparing results.
 
-1. **Blocked until the 4.3b agent unit ships (#1519).** A `--reference-host` scale run started
-   through the sshd wrapper described here refuses to start; do not run scale until the systemd
-   unit below replaces it.
-   Install the same clean checkout, dependencies, Node 24, OpenSSL and pnpm on each host.
-   In the load account create an executable `$HOME/capybara-scale-agent` outside the repository.
-   Set the dedicated engine variables there, change to the checkout root and end with
-   the command below. Keep stdout clear for the handshake and disable shell tracing.
-   sshd starts the wrapper in the load account's session, outside `capybara-kernel.slice`, and the
-   load account cannot move itself there, so a `--reference-host` scale run refuses to start that
-   way. The agent instead runs as a systemd service with `Slice=capybara-kernel.slice`, installed by
-   root (`setup.sh` or the scale preparation script); the load account may only start and stop
-   that one unit (a polkit rule or the unit's own settings), never general sudo. That service is
-   delivered with the 4.3b preparation (coordinator ruling 2026-12-19, #1519).
-
-   ```sh
-   exec node_modules/.bin/tsx --tsconfig tsconfig.base.json --conditions=@capybara-hq/source \
-     packages/testing/src/isolation-load/scale-entry.ts
-   ```
-
+1. Install the same clean checkout, dependencies, Node 24, OpenSSL and pnpm on each host. As
+   root, from a root-owned copy of `docker/isolation-host/setup.sh` at the checkout's commit, run
+   `load-engine` and then `scale-agent` ([the scale agent unit](../../docker/isolation-host/README.md#the-scale-agent-unit)).
+   The agent runs as a socket-activated systemd unit in `capybara-kernel.slice`, as the load
+   account, with a read-only file system except the guard's state directory and a private `/tmp`.
+   The load account can only start it, by connecting to its socket, and stop it, by closing the
+   connection. It gets no sudo or polkit grant. Put the dedicated engine variables in the
+   `--agent-env` file, plus `CAPYBARA_SCALE_SERVICE_ALIAS` on each secondary. Rerun `scale-agent`
+   with the new checkout before every run. A `--reference-host` run refuses an agent started
+   anywhere else, such as a wrapper in the load account's SSH session.
 2. Reserve IPv4 loopback ports 29451 (PostgreSQL) and 29452 (Valkey) exclusively on host 1
-   and 29453 (agent) on each host for the run. Abort on any conflict. Do not reuse listeners
-   or substitute ports. The harness checks the exact destination for each forward. Only
-   the secondary's local tunnel endpoints use dynamically allocated ports. All agents
-   check their reserved listeners before host 1 starts the containers. The service host
-   creates a fresh Valkey run nonce with SET NX. On every attachment the first command
-   must be an unauthenticated PING returning NOAUTH. The same connection then authenticates
-   and reads back the expected nonce. A missing or different nonce aborts the run.
+   for the run. Abort on any conflict. Do not reuse listeners or substitute ports. The harness
+   checks the exact destination for each forward. Only the secondary's local tunnel endpoints
+   use dynamically allocated ports. Host 1's agent checks the reserved ports before it starts the
+   containers. The agents have no port: each speaks over its controller's SSH session.
+   The service host creates a fresh Valkey run nonce with SET NX. On every attachment the
+   first command must be an unauthenticated PING returning NOAUTH. The same connection then
+   authenticates and reads back the expected nonce. A missing or different nonce aborts the run.
 3. Use dedicated load accounts **outside the docker group**, with access only to the
    dedicated test Engines. Deny access to deployment sockets, data and credentials.
    Use a separate forwarding-only account on host 1 with no Engine access. Restrict both
-   accounts in sshd to public key authentication, local TCP forwarding only
-   (`AllowTcpForwarding local`), `AllowStreamLocalForwarding no`, `PermitTunnel no`,
-   `PermitTTY no`, `AllowAgentForwarding no` and `X11Forwarding no`. Disable user rc
-   files and user environment overrides. Do not grant interactive sessions.
-4. Create distinct run-only SSH keys. Install these mandatory authorized_keys entries
-   with the actual public keys and the absolute path of the administrator-controlled
-   wrapper. The first entry goes on host 1 for each secondary's forwarding key. The second
-   goes on each replica for its controller key. Protect the wrapper, checkout and key
-   restrictions from modification by the load accounts.
+   accounts in sshd (a `Match User` block) to public key authentication, keys in root-owned
+   files (`AuthorizedKeysFile`), local TCP forwarding only (`AllowTcpForwarding local`),
+   `AllowStreamLocalForwarding no`, `PermitTunnel no`, `PermitTTY no`,
+   `AllowAgentForwarding no`, `X11Forwarding no` and `PermitUserRC no`. Leave
+   `PermitUserEnvironment` off. Do not grant interactive sessions.
+4. Create distinct run-only SSH keys. Install these mandatory authorized_keys entries with the
+   actual public keys and source addresses. The first entry goes on host 1 for each secondary's
+   forwarding key, from that secondary. The second goes on each replica for the controller's
+   key, from the controller. `/usr/local/libexec/capybara-scale-agent` is the root-owned wrapper
+   that `scale-agent` installs. Protect the checkout, the wrapper and the key files from
+   modification by the load accounts.
 
    ```text
-   restrict,port-forwarding,permitopen="127.0.0.1:29451",permitopen="127.0.0.1:29452",command="/bin/false" <secondary-public-key>
-   restrict,port-forwarding,permitopen="127.0.0.1:29453",command="/absolute/path/to/capybara-scale-agent" <controller-public-key>
+   restrict,port-forwarding,permitopen="127.0.0.1:29451",permitopen="127.0.0.1:29452",command="/bin/false",from="<secondary-address>" <secondary-public-key>
+   restrict,command="/usr/local/libexec/capybara-scale-agent",from="<controller-address>" <controller-public-key>
    ```
 
-   The secondary uses `ssh -N` with a local readiness signal. The controller can start
-   only the forced wrapper and forward only to the agent. Neither key grants a shell.
-   Configure dedicated aliases in the operator's existing SSH configuration with the
-   matching IdentityFile, verified host keys and no additional forwards. On each secondary
-   set `CAPYBARA_SCALE_SERVICE_ALIAS` in its wrapper to the forwarding account alias.
-   The controller delivers a fresh secret over SSH stdin for a single authenticated
-   session through the tunnel. Keep all private keys and hostnames outside the repository
-   and artifacts. Place private keys on secondaries and the controller only for the run.
-   On every exit, including interruption, terminate open tunnels, revoke all these keys
-   by removing their authorized_keys entries and delete all temporary private keys.
+   The secondary uses `ssh -N` with a local readiness signal. The controller key can only start
+   the agent: its one session carries the bootstrap and the whole run over stdin and stdout, with
+   no forwarding, TTY or shell. Configure dedicated aliases in the operator's existing SSH
+   configuration with the matching IdentityFile, verified host keys and no additional forwards
+   (the controller also passes `ClearAllForwardings=yes`). On each secondary the forwarding
+   alias is `CAPYBARA_SCALE_SERVICE_ALIAS` in the agent environment. The SSH session is the
+   agent's only entry, so no bootstrap secret is needed. Keep all private keys and hostnames
+   outside the repository and artifacts. Place private keys on secondaries and the controller
+   only for the run. On every exit, including interruption, terminate open tunnels, revoke all
+   these keys by removing their authorized_keys entries and delete all temporary private keys.
 5. Set the protected environment secrets `SCALE_TWO` and `SCALE_THREE` to ordered comma-separated
    SSH aliases, first host first. For a local controller set `CAPYBARA_SCALE_AGENTS` instead.
 
    ```sh
    pnpm --filter @capybara-hq/testing isolation-load --profile scale \
      --baseline "$CAPACITY_REPORT" --out "$OUT"
+   ```
+
+   Before the formal run, prove the wiring with the same agents, keys and aliases. The smoke
+   runs one synchronized 100-member ramp step on every host and writes `scale-smoke.json`. It
+   needs no baseline. It is not part of 4.3b, supplies no sizing data and awards no rating.
+
+   ```sh
+   node_modules/.bin/tsx --tsconfig tsconfig.base.json --conditions=@capybara-hq/source \
+     packages/testing/src/isolation-load/scale-smoke-entry.ts --out "$OUT"
    ```
 
 The harness creates a private network and fresh PostgreSQL and Valkey containers with unique
@@ -124,13 +126,11 @@ containers and their anonymous volumes, removes the network and removes certific
 Only the aggregate reports are uploaded. After an interrupted run confirm cleanup on the
 dedicated test daemon before reusing it. Never prune a deployment daemon.
 
-After a forced kill, inspect the affected account's private `$TMPDIR/isolation-scale-*`
-directories (normally under `/tmp`). Each step records its own worker group leaders in
-`logs/*.pgid` below the step directory. For each recorded PGID inspect
-`ps -eo user,pid,ppid,pgid,lstart,args` locally and select rows by exact PGID. Verify the
-account, launch time, checkout and run before signalling any surviving group. IDs can be
-reused. Never match by process name or signal an unverified group. Normal cleanup requests
-worker shutdown over IPC and escalates only for a live group leader the agent started.
+After a forced kill or an interrupted run, check `systemctl list-units 'capybara-scale-agent@*'`
+on every host. An instance ends when its session closes. systemd then stops every process left in
+its cgroup and removes its private `/tmp` with the step directories. Never match processes by name.
+Normal cleanup requests worker shutdown over IPC and escalates only for a live group leader the
+agent started. Containers on host 1's test daemon outlive the agent: confirm their removal as above.
 
 For each replica in ramp step details, soak and fairness, inspect `hostResources.samples`
 at the step boundaries and every ten seconds. Host busy percent covers the preceding

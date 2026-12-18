@@ -14,7 +14,7 @@ import {
   referenceDaemonsProblem,
   referenceHostProblem,
 } from "./environment.js";
-import { agentToken, alias, scalePorts, sshOptions } from "./scale-agent.js";
+import { alias, scalePorts, scaleSecret, sshOptions } from "./scale-agent.js";
 
 export function rejectExternalServices(env: NodeJS.ProcessEnv) {
   if (
@@ -142,8 +142,8 @@ export async function startServices(stack: Cleanup) {
   const ca = await certificates(dir);
   const network = await new Network().start();
   stack.push(() => network.stop());
-  const password = agentToken(),
-    redisPassword = agentToken();
+  const password = scaleSecret(),
+    redisPassword = scaleSecret();
   const postgres = await new LocalPostgres()
     .withNetwork(network)
     .withUsername("scale")
@@ -169,7 +169,7 @@ export async function startServices(stack: Cleanup) {
     redisPort: redis.getMappedPort(6379),
     password,
     redisPassword,
-    nonce: agentToken(),
+    nonce: scaleSecret(),
     ca,
   };
   checkPorts(ticket);

@@ -200,6 +200,15 @@ jobs:
           done
           expect 0 rollback-load-engine --dry-run "${load[@]}"
           has 'Dry run: 0 change(s)'
+          # scale-agent: the arguments it needs; its rollback with nothing installed.
+          expect 1 scale-agent --dry-run
+          has 'scale-agent needs --agent-user, --agent-checkout and --agent-node.'
+          expect 1 scale-agent --dry-run --agent-user root --agent-checkout /opt/x --agent-node /opt/node/bin
+          has '--agent-user must be a plain account name, not root.'
+          expect 1 scale-agent --dry-run --agent-user capybara-load --agent-checkout /opt/x/ --agent-node /opt/node/bin
+          has '/opt/x/ must be a plain absolute path without a trailing slash.'
+          expect 0 rollback-scale-agent --dry-run
+          has 'Dry run: 0 change(s)'
           expect 1 load-engine --dry-run --engine-unit capybara-load-@engine.service
           has 'load-engine needs --engine-unit, --engine-config and --engine-socket'
           expect 1 load-engine --dry-run "${load[@]}" --engine-unit capybara-isolation-engine.service
@@ -510,6 +519,107 @@ jobs:
           absent test -e /etc/sysctl.d/90-capybara-isolation.conf
           absent mountpoint -q /srv/capyiso
           test "$(cat /sys/class/net/docker0/ifindex 2>/dev/null || echo none)" = "$bridge_before"
+
+          # scale-agent (4.3b): the agent as a socket-activated unit in capybara-kernel.slice for a load
+          # account with no grant. A stand-in agent reports what the unit gave it, then waits for the end.
+          useradd --system --user-group --create-home --home-dir /var/lib/capyscale-ci --shell /bin/bash capyscale-ci
+          useradd --system --user-group --no-create-home --shell /usr/sbin/nologin capyscale-other
+          co=/var/lib/capyscale-ci/checkout
+          state=/var/lib/capyscale-ci/state
+          install -d -o capyscale-ci -g capyscale-ci "$co/packages/testing/src/isolation-load" "$co/node_modules/.bin" "$state"
+          touch "$co/packages/testing/src/isolation-load/scale-entry.ts"
+          cat >"$co/node_modules/.bin/tsx" <<'STUB'
+          #!/bin/sh
+          read -r boot
+          home=$(touch "$HOME/probe" 2>/dev/null && echo writable || echo readonly)
+          own=$(touch "$CAPYBARA_ISOLATION_LOAD_STATE_DIRECTORY/probe" 2>/dev/null && echo writable || echo readonly)
+          printf '{"boot":%s,"user":"%s","cgroup":"%s","home":"%s","state":"%s","tmp":%s,"pwd":"%s","marker":"%s","nnp":"%s"}\n' \
+            "$boot" "$(id -un)" "$(grep '^0::' /proc/self/cgroup | cut -d: -f3)" "$home" "$own" "$(ls -A /tmp | wc -l)" \
+            "$PWD" "$CI_MARKER" "$(awk '/^NoNewPrivs/ { print $2 }' /proc/self/status)"
+          read -r rest || true
+          echo stopped >"$CAPYBARA_ISOLATION_LOAD_STATE_DIRECTORY/stopped"
+          STUB
+          chmod 0755 "$co/node_modules/.bin/tsx"
+          node_dir=$(dirname "$(command -v node)")
+          printf 'CAPYBARA_ISOLATION_LOAD_STATE_DIRECTORY=%s\nCI_MARKER=ok\n' "$state" >/root/agent.env
+          agent=(--agent-user capyscale-ci --agent-checkout "$co" --agent-node "$node_dir" --agent-env /root/agent.env)
+          as_agent() { sudo -u capyscale-ci /usr/local/libexec/capybara-scale-agent; }
+          instances() { systemctl list-units --plain --no-legend 'capybara-scale-agent@*.service' | grep -c . || true; }
+          wait_instances() { for attempt in $(seq 1 30); do [ "$(instances)" = "$1" ] && return 0; sleep 1; done; echo "::error::instances: $(instances), expected $1"; exit 1; }
+
+          # Refusals, before anything is written.
+          usermod -aG docker capyscale-ci
+          fails "${setup[@]}" scale-agent "${agent[@]}"
+          grep -F 'capyscale-ci is in the docker group' /tmp/fails.log
+          gpasswd -d capyscale-ci docker
+          printf 'CAPYBARA_ISOLATION_LOAD_STATE_DIRECTORY=/tmp/state\n' >/root/bad.env
+          fails "${setup[@]}" scale-agent "${agent[@]:0:6}" --agent-env /root/bad.env
+          grep -F 'outside /tmp' /tmp/fails.log
+          printf 'PATH=/tmp\nCAPYBARA_ISOLATION_LOAD_STATE_DIRECTORY=%s\n' "$state" >/root/bad.env
+          fails "${setup[@]}" scale-agent "${agent[@]:0:6}" --agent-env /root/bad.env
+          grep -F 'sets PATH' /tmp/fails.log
+          absent test -e /etc/systemd/system/capybara-scale-agent.socket
+
+          "${setup[@]}" scale-agent "${agent[@]}" | tee /tmp/scale-agent.log
+          grep -F 'Done:' /tmp/scale-agent.log
+          test "$(stat -c '%U:%G %a' /run/capybara-scale-agent.sock)" = 'capyscale-ci:capyscale-ci 600'
+          test "$(stat -c '%U:%G %a' /etc/capybara-scale-agent/agent.env)" = 'root:capyscale-ci 640'
+          test "$(stat -c '%U %a' /usr/local/libexec/capybara-scale-agent)" = 'root 755'
+
+          # One session: the bootstrap line in, the agent's answer out, the session's end stops it.
+          out=$(echo '{"serviceHost":true}' | as_agent)
+          echo "$out"
+          test "$(jq -r .boot.serviceHost <<<"$out")" = true
+          test "$(jq -r .user <<<"$out")" = capyscale-ci
+          jq -r .cgroup <<<"$out" | grep -E '^/capybara.slice/capybara-kernel.slice/capybara-scale-agent@[^/]+\.service$'
+          # The account's own home is read-only in the unit; only the state directory is writable.
+          test "$(jq -r .home <<<"$out")" = readonly
+          test "$(jq -r .state <<<"$out")" = writable
+          test "$(jq -r .tmp <<<"$out")" = 0
+          test "$(jq -r .pwd <<<"$out")" = "$co"
+          test "$(jq -r .marker <<<"$out")" = ok
+          test "$(jq -r .nnp <<<"$out")" = 1
+          wait_instances 0
+          test "$(cat "$state/stopped")" = stopped
+          absent test -e /var/lib/capyscale-ci/probe
+
+          # No other account can connect, and the load account cannot start or stop any unit.
+          fails sudo -u capyscale-other /usr/local/libexec/capybara-scale-agent </dev/null
+          fails sudo -u capyscale-ci systemctl start capybara-scale-agent@manual.service
+          fails sudo -u capyscale-ci systemctl stop capybara-scale-agent.socket
+          fails sudo -u capyscale-ci systemctl restart capybara-load-@engine.service
+          systemctl is-active --quiet capybara-scale-agent.socket
+
+          # While a session runs: one instance, a second connection refused, no change or rollback.
+          rm -f "$state/stopped"
+          mkfifo /tmp/agent-in
+          as_agent </tmp/agent-in >/tmp/agent-out &
+          exec 7>/tmp/agent-in
+          echo '{"serviceHost":false}' >&7
+          wait_instances 1
+          fails "${setup[@]}" scale-agent "${agent[@]}"
+          grep -F 'a scale agent runs' /tmp/fails.log
+          fails "${setup[@]}" rollback-scale-agent
+          grep -F 'a scale agent runs' /tmp/fails.log
+          "${setup[@]}" rollback-load-engine "${load[@]}" --dry-run >/tmp/rollback.log 2>&1 || true
+          grep -F 'run rollback-scale-agent first' /tmp/rollback.log
+          exec 7>&-
+          wait
+          wait_instances 0
+          test "$(cat "$state/stopped")" = stopped
+          jq -e '.boot.serviceHost == false' /tmp/agent-out
+
+          # Idempotent, then the rollback removes everything it installed.
+          "${setup[@]}" scale-agent "${agent[@]}" --dry-run | tee /dev/stderr | zero_changes scale-agent
+          "${setup[@]}" scale-agent "${agent[@]}" | grep -F 'Nothing changed'
+          "${setup[@]}" rollback-scale-agent
+          absent systemctl is-active --quiet capybara-scale-agent.socket
+          absent test -e /run/capybara-scale-agent.sock
+          absent test -e /etc/systemd/system/capybara-scale-agent.socket
+          absent test -e /etc/systemd/system/capybara-scale-agent@.service
+          absent test -e /usr/local/libexec/capybara-scale-agent
+          absent test -e /etc/capybara-scale-agent
+          "${setup[@]}" rollback-scale-agent | grep -F 'Nothing changed'
 
           # Rollback refuses while a container runs, then restores the config and removes the rest.
           fails "${setup[@]}" rollback-load-engine "${load[@]}"

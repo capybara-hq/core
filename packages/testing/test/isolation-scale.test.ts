@@ -37,11 +37,12 @@ import {
 } from "../src/isolation-load/scale.js";
 import * as agent from "../src/isolation-load/scale-agent.js";
 import {
-  agentTarget,
-  agentToken,
   aliases,
-  connectAgent,
-  listenAgent,
+  openAgent,
+  Peer,
+  scaleSecret,
+  serveAgent,
+  sshOptions,
 } from "../src/isolation-load/scale-agent.js";
 import * as resources from "../src/isolation-load/scale-resources.js";
 import { sampleStep } from "../src/isolation-load/scale-resources.js";
@@ -53,6 +54,7 @@ import {
   cleanup,
   rejectExternalServices,
 } from "../src/isolation-load/scale-services.js";
+import { runScaleSmoke } from "../src/isolation-load/scale-smoke.js";
 import {
   type Measurement,
   scaleWorker,
@@ -77,29 +79,39 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   };
 });
 
+/** An agent session over in-memory streams, as the SSH session's stdin and stdout carry it. */
+function session() {
+  const up = new PassThrough();
+  const down = new PassThrough();
+  const end = () => {
+    up.destroy();
+    down.destroy();
+  };
+  return { controller: new Peer(down, up, end), agent: new Peer(up, down, end) };
+}
+/** Start an agent on an in-memory session and return the controller's opened peer. */
+async function loopbackAgent(run: (peer: Peer) => Promise<void>, serviceHost = false) {
+  const { controller, agent } = session();
+  const done = serveAgent(agent, (peer) => run(peer));
+  return { peer: await openAgent(controller, serviceHost), done };
+}
+
 describe("scale", () => {
-  it.each([
-    [29451, true],
-    [29452, true],
-    [29453, true],
-    [29453, false],
-  ] as const)(
-    "refuses occupied 127.0.0.1:%i at bootstrap (service host %s)",
-    async (port, owner) => {
+  it.each([29451, 29452])(
+    "refuses occupied 127.0.0.1:%i at the service host's bootstrap",
+    async (port) => {
       const occupied = createServer();
       occupied.listen(port, "127.0.0.1");
       await once(occupied, "listening");
+      const errors = vi.spyOn(console, "error").mockImplementation(() => {});
       try {
-        const token = agentToken();
-        await expect(
-          (async () => {
-            const unexpected = await listenAgent(token, async () => {}, 29453, owner);
-            const peer = await connectAgent(unexpected.port, token);
-            await unexpected.done;
-            peer.close();
-          })(),
-        ).rejects.toThrow(`Scale requires free 127.0.0.1:${port}`);
+        const { controller, agent } = session();
+        const done = serveAgent(agent, async () => {});
+        await expect(openAgent(controller, true)).rejects.toThrow(/^Scale connection closed$/);
+        await expect(done).rejects.toThrow(`Scale requires free 127.0.0.1:${port}`);
+        expect(errors).toHaveBeenCalledWith(`Scale requires free 127.0.0.1:${port}`);
       } finally {
+        errors.mockRestore();
         await new Promise<void>((resolve) => occupied.close(() => resolve()));
       }
     },
@@ -112,10 +124,10 @@ describe("scale", () => {
       const ticket = {
         pgPort: 29451,
         redisPort: 29452,
-        password: agentToken(),
-        redisPassword: agentToken(),
+        password: scaleSecret(),
+        redisPassword: scaleSecret(),
         ca: "test",
-        nonce: agentToken(),
+        nonce: scaleSecret(),
       };
       vi.spyOn(pg, "Client").mockImplementation(
         class {
@@ -139,7 +151,7 @@ describe("scale", () => {
             reply:
               mode === "missing"
                 ? "$-1"
-                : `$64\r\n${mode === "valid" ? ticket.nonce : agentToken()}`,
+                : `$64\r\n${mode === "valid" ? ticket.nonce : scaleSecret()}`,
           },
         );
       let connections = 0;
@@ -223,10 +235,29 @@ describe("scale", () => {
       vi.useRealTimers();
     }
   });
-  it("limits controller forwarding to the reserved agent listener", () => {
-    expect(agentTarget(29453)).toBe("127.0.0.1:29453");
-    for (const port of [29451, 29452, 22, 65535])
-      expect(() => agentTarget(port)).toThrow("Invalid agent port");
+  it("opens the agent as one SSH session on stdio, without forwards or a listener", async () => {
+    const bin = await mkdtemp(join(tmpdir(), "scale-ssh-"));
+    const args = join(bin, "args");
+    // A stand-in ssh: records its arguments, answers the bootstrap, then waits for the end.
+    await writeFile(
+      join(bin, "ssh"),
+      `#!/bin/sh\nprintf '%s\\n' "$@" >"${args}"\nread boot\necho '"ready"'\nread rest\n`,
+      { mode: 0o755 },
+    );
+    vi.stubEnv("PATH", `${bin}:${process.env.PATH}`);
+    try {
+      const peer = await agent.remoteAgent("host1", false);
+      const argv = (await readFile(args, "utf8")).trim().split("\n");
+      expect(argv.slice(-2)).toEqual(["host1", "capybara-scale-agent"]);
+      expect(argv).toContain("ClearAllForwardings=yes");
+      expect(argv.filter((arg) => /^-[LRDWNf]$/.test(arg))).toEqual([]);
+      peer.close();
+      await expect(agent.remoteAgent("-W", false)).rejects.toThrow(/alias/);
+    } finally {
+      vi.unstubAllEnvs();
+      await rm(bin, { recursive: true, force: true });
+    }
+    for (const option of sshOptions) expect(option).not.toMatch(/Forward(ing)?=yes|Tunnel=yes/);
   });
   it.each([
     [5432, 29452],
@@ -252,9 +283,8 @@ describe("scale", () => {
   it("runs one synchronized ladder across two loopback agents and bisects a single replica miss", async () => {
     const servers = await Promise.all(
       [0, 1].map(async (index) => {
-        const token = agentToken();
         const seen: number[] = [];
-        const server = await listenAgent(token, async (peer) => {
+        const { peer, done } = await loopbackAgent(async (peer) => {
           for (;;) {
             const request = await peer.read<{ members: number }>();
             if (!request.members) return;
@@ -265,9 +295,7 @@ describe("scale", () => {
             });
           }
         });
-        expect(server.host).toBe("127.0.0.1");
-        const peer = await connectAgent(server.port, token);
-        return { server, peer, seen };
+        return { server: { done }, peer, seen };
       }),
     );
     try {
@@ -302,18 +330,29 @@ describe("scale", () => {
       );
     }
   });
-  it("does not reuse a token, accept a bad one or echo input", async () => {
-    const token = agentToken();
-    const server = await listenAgent(token, async (peer) => {
-      await peer.read();
+  it("refuses a malformed bootstrap without answering", async () => {
+    for (const boot of [{}, { serviceHost: "yes" }, { serviceHost: false, token: "x" }, "ready"]) {
+      const { controller, agent } = session();
+      const run = vi.fn();
+      const done = serveAgent(agent, run);
+      await controller.write(boot);
+      await expect(done).rejects.toThrow(/^Scale connection closed$/);
+      await expect(controller.read(1000)).rejects.toThrow(/^Scale connection closed$/);
+      expect(run).not.toHaveBeenCalled();
+    }
+  });
+  it("unwinds the run when the controller's session ends", async () => {
+    const unwound: string[] = [];
+    const { peer, done } = await loopbackAgent(async (peer) => {
+      try {
+        await peer.read();
+      } finally {
+        unwound.push("cleanup");
+      }
     });
-    const bad = agentToken();
-    await expect(connectAgent(server.port, bad)).rejects.toThrow(/^Scale connection closed$/);
-    const client = await connectAgent(server.port, token);
-    await expect(connectAgent(server.port, token)).rejects.toThrow();
-    await client.write("done");
-    await server.done;
-    client.close();
+    peer.close();
+    await expect(done).rejects.toThrow(/^Scale connection closed$/);
+    expect(unwound).toEqual(["cleanup"]);
   });
   it("refuses an existing deployment before doing any work", () => {
     for (const name of [
@@ -345,8 +384,7 @@ it("synchronizes real round barriers over two independent agent sessions", async
   const seen: string[][] = [[], []];
   const agents = await Promise.all(
     seen.map(async (events, index) => {
-      const token = agentToken();
-      const server = await listenAgent(token, async (peer) => {
+      const { peer, done } = await loopbackAgent(async (peer) => {
         const { members } = await peer.read<{ members: number }>();
         const round = new ScaleRound(
           peer,
@@ -362,7 +400,7 @@ it("synchronizes real round barriers over two independent agent sessions", async
         await round.sync("ready");
         await peer.write({ stage: "measured", value: { members, misses: [] } });
       });
-      return { server, peer: await connectAgent(server.port, token) };
+      return { server: { done }, peer };
     }),
   );
   try {
@@ -407,6 +445,49 @@ it("requires the matching baseline path and keeps shortened ramps out of scale",
   expect(() => parseCli(["--profile", "scale", "--baseline", "one", "--steady", "1s"])).toThrow();
   expect(parseCli(["--profile", "scale", "--baseline", "one"])?.baseline).toBe("one");
   expect(remoteError(new ModelError("aborted", "lost")).code).toBe("aborted");
+});
+
+it("runs the wiring smoke as one small step on every host, then stops each agent", async () => {
+  const seen: Record<string, (Command | { task: "stop" } | object)[]> = { A: [], B: [] };
+  const bootstrap = vi.spyOn(agent, "remoteAgent").mockImplementation(async (identity) => {
+    let last: { task?: string; members?: number } | undefined;
+    return {
+      async write(command: { task?: string; members?: number }) {
+        seen[identity]?.push(command);
+        last = command;
+      },
+      async read() {
+        if (!last?.task)
+          return { identity, pgRttMs: 1, ticket: {}, host: { referenceClass: true } };
+        if (last.task === "stop") return "closed";
+        const misses = identity === "B" ? ["failed calls"] : [];
+        return { stage: "measured", value: { members: last.members, misses } };
+      },
+      close() {},
+    } as unknown as agent.Peer;
+  });
+  const out = await mkdtemp(join(tmpdir(), "scale-smoke-"));
+  try {
+    vi.stubEnv("CAPYBARA_TEST_PG_ADMIN_URL", undefined);
+    vi.stubEnv("CAPYBARA_TEST_REDIS_URL", undefined);
+    vi.stubEnv("CAPYBARA_SCALE_AGENTS", "A,B");
+    // Replica B reports a failed call: the wiring is complete, the smoke still fails.
+    expect(await runScaleSmoke(out, 50)).toBe(false);
+    const report = JSON.parse(await readFile(join(out, "scale-smoke.json"), "utf8"));
+    expect(report).toMatchObject({ kind: "scale-smoke", count: 2, members: 50, pass: false });
+    expect(report.replicas.map((r: { misses: string[] }) => r.misses)).toEqual([
+      [],
+      ["failed calls"],
+    ]);
+    for (const commands of Object.values(seen))
+      expect(commands.slice(1)).toEqual([{ task: "ramp", members: 50 }, { task: "stop" }]);
+    expect(seen.B?.[0]).toMatchObject({ index: 1, count: 2, ticket: {} });
+    await expect(runScaleSmoke(out, 501)).rejects.toThrow(/1 to 500 members/);
+  } finally {
+    vi.unstubAllEnvs();
+    bootstrap.mockRestore();
+    await rm(out, { recursive: true, force: true });
+  }
 });
 
 it("refuses deployment database settings at scale entry before any SSH or file access", async () => {
