@@ -306,6 +306,12 @@ export {
   SANDBOX_RPC_SOCKET,
   sandboxBind,
 } from "./extensions/isolated/engine-policy.js";
+// Isolation load harness only (#1519): the `path` benchmarks run each component's real code.
+export {
+  openPathBenches,
+  type PathBench,
+  type PathBenchComponent,
+} from "./extensions/isolated/path-bench.js";
 // Isolation load harness only: the adaptive cap's provisional constants, reported by 2.7a.
 export { CAP_DECREASE, CAP_FLOOR, CAP_INCREASE } from "./extensions/isolated/principal-cap.js";
 export { IsolatedRpcPeer } from "./extensions/isolated/rpc.js";

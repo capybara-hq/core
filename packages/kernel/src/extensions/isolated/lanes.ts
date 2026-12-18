@@ -366,6 +366,11 @@ export interface IsolatedLaneOptions {
     "signal" | "stagingDir" | "sandboxId" | "laneClass" | "priority" | "postgresSocket"
   >;
   /**
+   * Test seam, the `path` benchmarks only (#1519 hardware-derived expectations): starts a lane's
+   * sandbox in place of {@link startExtensionSandbox}. Never set by the host.
+   */
+  startSandbox?: typeof startExtensionSandbox;
+  /**
    * Where the revision's PostgreSQL multiplexer reaches the server (a Unix socket, or TCP with
    * verified TLS). Absent: org lanes are refused, as they have no database.
    */
@@ -3263,7 +3268,7 @@ export class IsolatedLanes {
           once: true,
         });
       }
-      const sandbox = await startExtensionSandbox({
+      const sandbox = await (this.options.startSandbox ?? startExtensionSandbox)({
         ...sandboxOptions,
         stagingDir: this.options.socketDir,
         sandboxId: nonce,

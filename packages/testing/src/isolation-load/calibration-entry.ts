@@ -4,6 +4,7 @@ import {
   decodeFrame,
   encodeFrame,
   IsolatedRpcPeer,
+  openPathBenches,
   readFrameHeader,
   startExtensionSandbox,
 } from "@capybara-hq/kernel";
@@ -177,27 +178,27 @@ function frameCodingSample(index: number): number {
 }
 
 /**
- * The benchmarks that exist: a component's real code alone. The others need a kernel seam that
- * runs them without the rest of the platform and are reported missing, so the calibration is no
- * data until they land.
+ * Every component's benchmark: frame coding here, the others through the kernel's own seams
+ * (`openPathBenches`), each its real code with its I/O answered in process. 500 warm-up samples,
+ * then 2,000 timed ones, one component after another; setup and teardown are not timed.
  */
-const BENCHMARKS: Partial<Record<PathComponent, (index: number) => number>> = {
-  "frame-coding": frameCodingSample,
-};
-const MISSING_REASON =
-  "no standalone benchmark of its real code yet: needs a kernel seam (#1519 follow-up)";
-
-function pathBenchmarks() {
+async function pathBenchmarks() {
   const path: Partial<Record<PathComponent, number[]>> = {};
   const missing: Partial<Record<PathComponent, string>> = {};
-  for (const component of inventoryComponents()) {
-    const bench = BENCHMARKS[component];
-    if (!bench) {
-      missing[component] = MISSING_REASON;
-      continue;
+  const kernel = await openPathBenches();
+  try {
+    for (const component of inventoryComponents()) {
+      const bench =
+        component === "frame-coding"
+          ? async (index: number) => frameCodingSample(index)
+          : (index: number) => kernel[component].sample(index);
+      for (let i = 0; i < RULES.pathWarmup; i++) await bench(i);
+      const samples: number[] = [];
+      for (let i = 0; i < RULES.pathSamples; i++) samples.push(await bench(i));
+      path[component] = samples;
     }
-    for (let i = 0; i < RULES.pathWarmup; i++) bench(i);
-    path[component] = Array.from({ length: RULES.pathSamples }, (_, i) => bench(i));
+  } finally {
+    for (const bench of Object.values(kernel)) await bench.close();
   }
   return { path, missing };
 }
