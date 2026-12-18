@@ -2174,6 +2174,7 @@ async function channelAdapter(
     confirm: async () => true,
     release() {},
   }),
+  readOrgAdmissionPolicy?: (orgId: string) => Promise<OrgAdmissionPolicy | undefined>,
 ) {
   const connectionSchema = z.object({});
   const schema = configJsonSchema(connectionSchema);
@@ -2187,7 +2188,7 @@ async function channelAdapter(
       sendFile: false,
     },
   ]);
-  const adapter = await fixture([role], undefined, authorize, undefined, {
+  const adapter = await fixture([role], undefined, authorize, readOrgAdmissionPolicy, {
     section: {
       entry: "./index.mjs",
       manifest: staticManifestOf({
@@ -2460,8 +2461,11 @@ const granted = (): IsolatedInvocationGrant => ({
 });
 
 /** Opens a gateway connection on fake timers, the reopen delay at its bound; `ended` reports how connect ended. */
-async function gateway(authorize: () => Promise<IsolatedInvocationGrant | undefined>) {
-  const adapter = await channelAdapter("gateway", authorize);
+async function gateway(
+  authorize: () => Promise<IsolatedInvocationGrant | undefined>,
+  readOrgAdmissionPolicy?: (orgId: string) => Promise<OrgAdmissionPolicy | undefined>,
+) {
+  const adapter = await channelAdapter("gateway", authorize, readOrgAdmissionPolicy);
   await adapter.setup();
   const provider = adapter.providers.get("channel@1") as import("@capybara-hq/plugin-sdk").Channel;
   const holder = new AbortController();
@@ -2583,6 +2587,38 @@ it.each(["before dispatch", "racing the term's renewal"])(
     }
   },
 );
+
+it("backs off a gateway term whose grant fence lands during the admission policy read (#2195)", async () => {
+  const authority = new AbortController();
+  const authorize = vi.fn(async (): Promise<IsolatedInvocationGrant | undefined> => granted());
+  // The first admission's grant follows the authority, as a cached grant entry does.
+  authorize.mockResolvedValueOnce({
+    signal: authority.signal,
+    authoritySignal: authority.signal,
+    confirm: async () => true,
+    release() {},
+  });
+  const readPolicy = vi.fn(async (): Promise<OrgAdmissionPolicy | undefined> => undefined);
+  readPolicy.mockImplementationOnce(() => {
+    authority.abort(new IsolatedGrantUncertain("recheck_failed", "in_flight"));
+    return new Promise(() => {});
+  });
+  transport.invoke.mockImplementation(serving);
+  const run = await gateway(authorize, readPolicy);
+  try {
+    await vi.advanceTimersByTimeAsync(gatewayReopenDelay(1) - 1);
+    // Not `cancelled`: the connection waits out its backoff instead of ending.
+    expect(run.ended()).toBeUndefined();
+    expect(authorize).toHaveBeenCalledTimes(1);
+    expect(transport.invoke).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(authorize).toHaveBeenCalledTimes(2);
+    expect(transport.invoke).toHaveBeenCalledTimes(1);
+    expect(run.ended()).toBeUndefined();
+  } finally {
+    await run.close();
+  }
+});
 
 it("returns at once when the connection is released during a reopen backoff (#2195)", async () => {
   transport.invoke.mockImplementationOnce(async () => {
