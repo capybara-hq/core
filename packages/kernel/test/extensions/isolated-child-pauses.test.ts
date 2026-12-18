@@ -12,6 +12,11 @@ import {
   type IsolatedChildPauseDiagnostic,
 } from "../../src/extensions/isolated/diagnostics.js";
 import { pausedValue } from "../../src/extensions/isolated/lanes.js";
+import {
+  PG_ACQUIRE_DROPPED_MAX,
+  PG_ACQUIRE_SAMPLE_LIMIT,
+  PgAcquireReservoir,
+} from "../../src/extensions/isolated/pg-acquire-metrics.js";
 
 /** A monitor on a manual clock, timer and GC source; `timers` counts live timers. */
 function harness() {
@@ -177,5 +182,30 @@ describe("traced invocation reply (#1519)", () => {
         expect.objectContaining({ code: "invalid" }),
       );
     }
+  });
+});
+
+describe("pg acquire reservoir (#1519)", () => {
+  it("keeps a bounded, rounded sample of one invocation's waits, taken once", () => {
+    const reservoir = new PgAcquireReservoir();
+    expect(reservoir.take()).toBeUndefined();
+    reservoir.add(0.001_234_567_8, true);
+    reservoir.add(120, true);
+    reservoir.add(0.5, false);
+    expect(reservoir.take()).toEqual({ samples: [0.001_235, 60], failed: [0.5], dropped: 0 });
+    expect(reservoir.take()).toBeUndefined();
+    // one reservoir over both outcomes
+    for (let i = 0; i < PG_ACQUIRE_SAMPLE_LIMIT * 4; i++) reservoir.add(i / 1_000, i % 2 === 0);
+    const report = reservoir.take();
+    expect((report?.samples.length ?? 0) + (report?.failed.length ?? 0)).toBe(
+      PG_ACQUIRE_SAMPLE_LIMIT,
+    );
+    // the waits beyond the reservoir are counted as dropped
+    expect(report?.dropped).toBe(PG_ACQUIRE_SAMPLE_LIMIT * 3);
+    // the encoded waits stay well under a kilobyte of the terminal frame
+    expect(JSON.stringify(report?.samples).length).toBeLessThan(1_024);
+    // the count saturates: one call never reports more than the cap
+    for (let i = 0; i < PG_ACQUIRE_DROPPED_MAX * 2; i++) reservoir.add(0, true);
+    expect(reservoir.take()?.dropped).toBe(PG_ACQUIRE_DROPPED_MAX);
   });
 });

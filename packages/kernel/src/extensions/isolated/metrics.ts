@@ -107,6 +107,7 @@ interface Instruments {
   queue: Histogram;
   callbackQueue: Histogram;
   pgAcquire: Histogram;
+  pgAcquireDropped: Counter;
   pgCancelUnconfirmed: Counter;
   principalDeferrals: Counter;
   capacityOverrideReadFailures: Counter;
@@ -147,7 +148,12 @@ function create(meter: Meter): Instruments {
     pgAcquire: meter.createHistogram("capybara.isolation.pg_acquire_seconds", {
       ...seconds,
       description:
-        "Child-reported PostgreSQL pool acquisition time for the isolated lane (untrusted)",
+        "Child-reported PostgreSQL connection checkout wait of an isolated call, by outcome (ok: got a connection; failed: a refused lease, a connect error or a cancelled wait) (untrusted)",
+    }),
+    pgAcquireDropped: meter.createCounter("capybara.isolation.pg_acquire_samples_dropped", {
+      unit: "{sample}",
+      description:
+        "Child-reported PostgreSQL pool acquisition samples of isolated calls that never reached pg_acquire_seconds: beyond the per-call reservoir, or left off an answer near the RPC frame limit (untrusted, at most 1024 per call)",
     }),
     pgCancelUnconfirmed: meter.createCounter("capybara.isolation.pg_cancel_unconfirmed", {
       unit: "{backend}",
@@ -514,10 +520,15 @@ export class IsolationObserver {
     });
   }
 
-  pgAcquire(call: CallLabels, samples: readonly number[]): void {
-    const labels = this.labels(call);
+  pgAcquire(call: CallLabels, samples: readonly number[], outcome: "ok" | "failed" = "ok"): void {
+    const labels = { ...this.labels(call), outcome };
     const histogram = instruments().pgAcquire;
     for (const seconds of samples) histogram.record(seconds, labels);
+  }
+
+  /** Acquisition samples of one call the child could not send (#1519), labelled like the histogram. */
+  pgAcquireDropped(call: CallLabels, count: number): void {
+    if (count > 0) instruments().pgAcquireDropped.add(count, this.labels(call));
   }
 
   /**

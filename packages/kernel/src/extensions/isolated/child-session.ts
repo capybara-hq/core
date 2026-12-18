@@ -65,12 +65,9 @@ import { MODEL_TRANSFERS } from "./codecs/model-transfer.js";
 import { storageNamingConfig } from "./codecs/object-store.js";
 import { ChildTarget } from "./codecs/target-wire.js";
 import { MODEL_FIXTURE_PLUGINS } from "./model-fixture-names.js";
-import {
-  PG_ACQUIRE_MAX_SECONDS,
-  PG_ACQUIRE_METRIC,
-  PG_ACQUIRE_SAMPLE_LIMIT,
-} from "./pg-acquire-metrics.js";
+import { PgAcquireReservoir } from "./pg-acquire-metrics.js";
 import { IsolatedRpcError, RpcByteChunk, sanitizeChildErrorDetail } from "./rpc.js";
+import type { RpcTerminal } from "./rpc-frame.js";
 import type { StreamHandler, StreamWriter } from "./rpc-stream.js";
 
 type Invocation = DeviceAccessInvocation & {
@@ -85,6 +82,8 @@ type Invocation = DeviceAccessInvocation & {
    * it or {@link ISOLATED_DB_LEASE_PREISSUED_MS} after the frame arrived; never reused.
    */
   dbLease?: { token: string; until: number } | undefined;
+  /** Its connection checkout waits, when the kernel takes them on its terminal frame (#1519). */
+  pgAcquire?: PgAcquireReservoir | undefined;
 };
 
 /** Disabled capability groups fail at access instead of exposing a partial service. */
@@ -120,7 +119,7 @@ function dbFor(
   current: () => DbInvocation,
   lease: (invocation: DbInvocation) => Promise<string>,
   preissued: (invocation: DbInvocation) => string | undefined,
-  acquired: (seconds: number) => void,
+  acquired: (invocation: DbInvocation, seconds: number, ok: boolean) => void,
 ) {
   if (init.mode !== "org") return undefined;
   if (!init.orgId || !init.db)
@@ -206,32 +205,14 @@ export function createChildSession(
   let context: ExtensionContext | undefined;
   let pool: ReturnType<typeof dbFor>;
   let database: ReturnType<typeof guardDb> | undefined;
-  let pgAcquireSamples: number[] = [];
-  let pgAcquires = 0;
-  let nextPgReport = 0;
 
-  function acquired(seconds: number): void {
-    // A per-lane reservoir keeps reports bounded at any query rate.
-    const count = ++pgAcquires;
-    const index = count <= PG_ACQUIRE_SAMPLE_LIMIT ? count - 1 : Math.floor(Math.random() * count);
-    if (index < PG_ACQUIRE_SAMPLE_LIMIT) {
-      pgAcquireSamples[index] = Math.min(PG_ACQUIRE_MAX_SECONDS, seconds);
-    }
-  }
-
-  function reportPgAcquires(state: Invocation): void {
-    const now = performance.now();
-    if (pgAcquireSamples.length === 0 || now < nextPgReport || state.signal.aborted) return;
-    const batch = pgAcquireSamples;
-    pgAcquireSamples = [];
-    pgAcquires = 0;
-    nextPgReport = now + 1_000;
-    // The telemetry frame precedes the terminal reply and needs no callback result.
-    void send(
-      PG_ACQUIRE_METRIC,
-      { invocation: state.id, args: batch },
-      { signal: state.signal },
-    ).catch(() => {});
+  /**
+   * A checkout wait of a live invocation, failed checkouts included (an exhausted lease limit or a
+   * cancelled wait is what makes calls time out).
+   */
+  function acquired(invocation: DbInvocation, seconds: number, ok: boolean): void {
+    const state = invocation as Invocation;
+    if (state.active) state.pgAcquire?.add(seconds, ok);
   }
 
   function invocation() {
@@ -624,7 +605,7 @@ export function createChildSession(
             [...MODEL_TRANSFERS.keys()].map((method) => [
               method,
               async (payload, signal, writer) => {
-                await invoke(payload, signal, { method, writer });
+                await invoke(payload, signal, undefined, { method, writer });
               },
             ]),
           ),
@@ -701,6 +682,7 @@ export function createChildSession(
   async function invoke(
     value: unknown,
     remoteSignal: AbortSignal,
+    terminal?: RpcTerminal,
     transfer?: { method: string; writer: StreamWriter },
   ): Promise<unknown> {
     if (!ready || mode === "registration")
@@ -759,6 +741,7 @@ export function createChildSession(
             until: performance.now() + ISOLATED_DB_LEASE_PREISSUED_MS,
           },
         }),
+      ...(call.pgAcquire === true && terminal && { pgAcquire: new PgAcquireReservoir() }),
     };
     const traced = call.diagnostics === true ? pauses.begin() : undefined;
     try {
@@ -773,9 +756,18 @@ export function createChildSession(
       if (traced !== undefined) pauses.end(traced);
       throw error;
     } finally {
-      reportPgAcquires(state);
+      // The checkout waits ride on the terminal frame, an answer or an error alike (the peer's
+      // cancellation and deadline errors included), never on a broker callback of their own,
+      // which would add a hop (#1519).
+      const report = state.pgAcquire?.take();
+      if (report && terminal) {
+        if (report.samples.length > 0) terminal.pgAcquire = report.samples;
+        if (report.failed.length > 0) terminal.pgAcquireFailed = report.failed;
+        if (report.dropped > 0) terminal.pgAcquireDropped = report.dropped;
+      }
       state.active = false;
       state.dbLease = undefined;
+      state.pgAcquire = undefined;
       // its request bus subscriptions end with it (the kernel ends its side as the call ends)
       requestBus.end(state);
       if (call.callback.startsWith("channel.")) link.abort();
@@ -797,7 +789,12 @@ export function createChildSession(
     }
   }
 
-  async function handle(method: string, payload: unknown, signal: AbortSignal): Promise<unknown> {
+  async function handle(
+    method: string,
+    payload: unknown,
+    signal: AbortSignal,
+    terminal?: RpcTerminal,
+  ): Promise<unknown> {
     switch (method) {
       case "initialize":
         return initialize(payload, signal);
@@ -810,7 +807,7 @@ export function createChildSession(
         options.raiseReceiveBudget?.(childIngressSchema.parse(payload));
         return null;
       case "invoke":
-        return invoke(payload, signal);
+        return invoke(payload, signal, terminal);
       case "dispose":
         await close();
         return null;

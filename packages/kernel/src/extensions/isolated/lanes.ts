@@ -95,11 +95,7 @@ import type {
   RejectionReason,
 } from "./metrics.js";
 import type { ModelCredentialConfig } from "./model-credentials.js";
-import {
-  PG_ACQUIRE_MAX_SECONDS,
-  PG_ACQUIRE_METRIC,
-  PG_ACQUIRE_SAMPLE_LIMIT,
-} from "./pg-acquire-metrics.js";
+import type { PgAcquireReport } from "./pg-acquire-metrics.js";
 import {
   type PgLaneSocket,
   type PgLease,
@@ -1035,6 +1031,13 @@ interface Lane {
    * pre-issued tokens.
    */
   preissueDbLease(scope: BoundInvocation): string | undefined;
+  /**
+   * Where the connection checkout waits of `scope`, a call bound to this lane, go when they
+   * arrive on its terminal frame, an answer or an error (#1519): only for an org lane of a
+   * revision whose permission set has tables and a call that may use the database; undefined
+   * otherwise (no field on the request frame).
+   */
+  pgAcquireSink(scope: BoundInvocation): ((report: PgAcquireReport) => void) | undefined;
 }
 
 interface LaneProcess {
@@ -2143,6 +2146,9 @@ export class IsolatedLanes {
       // The first database connection's lease travels with the request (#1519): issued here,
       // after admission and the grant, bound to this call's signal, so it dies with the call.
       const dbLease = !model && scope ? lane.preissueDbLease(scope) : undefined;
+      // Its connection checkout waits travel on its terminal frame, never in a callback of their
+      // own: an answer, an error, or the error that acknowledges a cancellation within the grace.
+      const pgAcquired = !model && scope ? lane.pgAcquireSink(scope) : undefined;
       const sent = lane.rpc.call(
         model?.stream ? model.method : "invoke",
         {
@@ -2152,6 +2158,7 @@ export class IsolatedLanes {
           ...(configVersion !== undefined && { configVersion }),
           ...(tracedCall !== undefined && { diagnostics: true }),
           ...(dbLease !== undefined && { dbLease }),
+          ...(pgAcquired !== undefined && { pgAcquire: true }),
         },
         {
           signal,
@@ -2160,6 +2167,7 @@ export class IsolatedLanes {
           ...(lease && { lease }),
           ...(control && { reservedSlot: control }),
           ...(model?.stream && { stream: model.stream }),
+          ...(pgAcquired && { pgAcquire: pgAcquired }),
         },
       );
       const pending =
@@ -3382,32 +3390,6 @@ export class IsolatedLanes {
           }
           try {
             // Counted only once admitted, like the RPC layer's refusals.
-            if (method === PG_ACQUIRE_METRIC) {
-              const samples = frame.args;
-              if (
-                mode !== "org" ||
-                binary ||
-                samples.length === 0 ||
-                samples.length > PG_ACQUIRE_SAMPLE_LIMIT ||
-                !samples.every(
-                  (seconds): seconds is number =>
-                    typeof seconds === "number" &&
-                    Number.isFinite(seconds) &&
-                    seconds >= 0 &&
-                    seconds <= PG_ACQUIRE_MAX_SECONDS,
-                )
-              )
-                throw new IsolatedRpcError("refused");
-              this.options.observer?.pgAcquire({ ...labels, role: scope.role ?? "none" }, samples);
-              if (isolationPgAcquireDiagnostics.hasSubscribers) {
-                isolationPgAcquireDiagnostics.publish({
-                  laneId: nonce,
-                  at: performance.timeOrigin + performance.now(),
-                  samples,
-                } satisfies IsolatedPgAcquireDiagnostic);
-              }
-              return null;
-            }
             this.options.observer?.callback(scope.orgId, method);
             // The lane and the grant outlive the callback. Handles it returns (net and storage
             // readers) close with the invocation and follow the grant on their own.
@@ -3572,6 +3554,34 @@ export class IsolatedLanes {
             return undefined;
           const lease = dbLeaseOf(scope);
           return lease && pgLane?.preissue(lease);
+        },
+        pgAcquireSink: (scope) => {
+          // a device control and a model transfer use no database, nor does a revision without
+          // tables
+          if (
+            this.options.declaresTables !== true ||
+            mode !== "org" ||
+            scope.mode !== "org" ||
+            scope.model ||
+            reservedSlot(scope.deviceWork)
+          )
+            return undefined;
+          const call = { ...labels, role: scope.role ?? "none" };
+          return ({ samples, failed, dropped }) => {
+            this.options.observer?.pgAcquireDropped(call, dropped);
+            if (samples.length === 0 && failed.length === 0) return;
+            if (samples.length > 0) this.options.observer?.pgAcquire(call, samples, "ok");
+            if (failed.length > 0) this.options.observer?.pgAcquire(call, failed, "failed");
+            if (isolationPgAcquireDiagnostics.hasSubscribers) {
+              isolationPgAcquireDiagnostics.publish({
+                laneId: nonce,
+                ...(scope.diagnosticCallId !== undefined && { callId: scope.diagnosticCallId }),
+                at: performance.timeOrigin + performance.now(),
+                samples,
+                ...(failed.length > 0 && { failed }),
+              } satisfies IsolatedPgAcquireDiagnostic);
+            }
+          };
         },
       };
     } catch (error) {

@@ -148,6 +148,14 @@ export const childInvokeSchema = z
      */
     diagnostics: z.literal(true).optional(),
     /**
+     * The kernel takes the invocation's `ctx.db` connection checkout waits (#1519), failed ones
+     * included, on the request's terminal frame (`pgAcquire`, see `RpcTerminal`): its answer, its
+     * error, or the error that acknowledges a cancellation or deadline, never a callback of their
+     * own. Only a lane that closes before the child answers sends no frame, and so no waits.
+     * Sent only to an org lane of a revision that declares tables.
+     */
+    pgAcquire: z.literal(true).optional(),
+    /**
      * A lease token for the invocation's first database connection (#1519), as
      * {@link ISOLATED_DB_LEASE} would answer: an org lane of a revision that declares tables.
      */

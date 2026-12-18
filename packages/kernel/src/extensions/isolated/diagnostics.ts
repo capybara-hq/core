@@ -32,10 +32,16 @@ export const isolationServingDiagnostics = channel(ISOLATED_SERVING_DIAGNOSTICS)
 
 export const ISOLATED_PG_ACQUIRE_DIAGNOSTICS = "capybara.isolation.pgAcquire";
 
+/**
+ * One call's connection checkout waits as its terminal frame reported them (#1519): `samples`
+ * got a connection, `failed` did not; `callId` when the call was traced.
+ */
 export interface IsolatedPgAcquireDiagnostic {
   laneId: string;
+  callId?: string;
   at: number;
   samples: readonly number[];
+  failed?: readonly number[];
 }
 
 export const isolationPgAcquireDiagnostics = channel(ISOLATED_PG_ACQUIRE_DIAGNOSTICS);

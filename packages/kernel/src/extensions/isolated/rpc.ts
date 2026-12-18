@@ -5,6 +5,7 @@ import {
   isolationRpcFrameDiagnostics,
   rpcMethodClass,
 } from "./diagnostics.js";
+import type { PgAcquireReport } from "./pg-acquire-metrics.js";
 import {
   type CancelReason,
   decodeFrame,
@@ -15,13 +16,14 @@ import {
   type IsolatedRpcErrorCode,
   isId,
   isMethod,
+  pgAcquireDropped,
   type RpcFrame,
   type RpcRequest,
+  type RpcTerminal,
   readFrameHeader,
   sanitizeChildErrorDetail,
   VERSION,
 } from "./rpc-frame.js";
-
 import {
   type StreamConsumer,
   type StreamHandler,
@@ -45,6 +47,7 @@ export {
   IsolatedRpcError,
   type IsolatedRpcErrorCode,
   RpcByteChunk,
+  type RpcTerminal,
   sanitizeChildErrorDetail,
 } from "./rpc-frame.js";
 
@@ -177,6 +180,8 @@ export type RpcHandler = (
   method: string,
   payload: unknown,
   signal: AbortSignal,
+  /** Filled by the handler before it exits; sent on the request's terminal frame, whatever it is. */
+  terminal: RpcTerminal,
 ) => unknown | Promise<unknown>;
 
 type RpcCloseCause = "transport" | "supervisor" | "grace" | "protocol" | "pressure";
@@ -254,6 +259,14 @@ export interface RpcCallOptions {
   lease?: { hardMs: number };
   /** Keep the call pending through cancellation until its handler exits or this grace expires. */
   cancelGraceMs?: number;
+  /**
+   * Takes the connection checkout waits on the call's terminal frame (#1519): an answer, an error
+   * or, within `cancelGraceMs`, the error that acknowledges a cancellation or deadline, with how
+   * many the child left out (beyond its reservoir, or because the frame with them would not fit
+   * the frame limit or the peer's write buffer). Without it, a terminal frame that carries any of
+   * them is invalid.
+   */
+  pgAcquire?: (report: PgAcquireReport) => void;
 }
 
 interface Pending {
@@ -265,6 +278,7 @@ interface Pending {
   cleanup(): void;
   cancellation?: IsolatedRpcError;
   graceTimer?: ReturnType<typeof setTimeout>;
+  pgAcquire?: (report: PgAcquireReport) => void;
 }
 
 /** A frame's receipt, for diagnostics only (#1519). */
@@ -380,6 +394,7 @@ export class IsolatedRpcPeer {
       timeoutMs = this.limits.timeoutMs,
       cancelGraceMs,
       lease,
+      pgAcquire,
     }: RpcCallOptions = {},
   ): Promise<unknown> {
     if (this.failure) throw this.failure;
@@ -445,6 +460,7 @@ export class IsolatedRpcPeer {
       };
       const pending: Pending = {
         ...(transfer !== undefined && { transferExpired: () => performance.now() >= expiresAt }),
+        ...(pgAcquire && { pgAcquire }),
         resolve,
         reject,
         cleanup: () => {
@@ -708,6 +724,21 @@ export class IsolatedRpcPeer {
         if (frame.id > this.lastSent) throw new IsolatedRpcError("invalid");
         const live = this.outgoing.get(frame.id);
         if (live?.replied) throw new IsolatedRpcError("invalid");
+        if (
+          (frame.pgAcquire || frame.pgAcquireFailed || frame.pgAcquireDropped !== undefined) &&
+          live
+        ) {
+          if (!live.pgAcquire) throw new IsolatedRpcError("invalid");
+          try {
+            live.pgAcquire({
+              samples: frame.pgAcquire ?? [],
+              failed: frame.pgAcquireFailed ?? [],
+              dropped: frame.pgAcquireDropped ?? 0,
+            });
+          } catch {
+            // metrics must leave the call's outcome intact
+          }
+        }
         if (frame.t === "reply" && live?.reader && !live.cancellation) {
           live.replied = true;
           live.reader.finish(frame.payload);
@@ -784,6 +815,8 @@ export class IsolatedRpcPeer {
     if (reserved) this.incomingControls.add(reserved);
     else if (this.options.waits?.methods.has(frame.method)) this.waiting.add(frame.id);
     let terminal: RpcFrame;
+    // what the handler attaches to the terminal frame, whichever it turns out to be
+    const attached: RpcTerminal = {};
     try {
       const handler = (this.accepted ?? this.options.streams)?.get(frame.method);
       let result: unknown;
@@ -803,7 +836,7 @@ export class IsolatedRpcPeer {
       } else {
         if (!this.options.handle) throw new IsolatedRpcError("refused");
         if (trace) trace.dispatchedAt = diagnosticClock();
-        result = await this.options.handle(frame.method, frame.payload, ctrl.signal);
+        result = await this.options.handle(frame.method, frame.payload, ctrl.signal, attached);
       }
       terminal = { v: VERSION, t: "reply", id: frame.id, payload: result ?? null };
     } catch (error) {
@@ -841,6 +874,37 @@ export class IsolatedRpcPeer {
         id: frame.id,
         code: safeError(ctrl.signal.reason, "cancelled").code,
       };
+    }
+    const { pgAcquire, pgAcquireFailed: failed, pgAcquireDropped: dropped } = attached;
+    if (
+      (pgAcquire?.length || failed?.length || dropped !== undefined) &&
+      (terminal.t === "reply" || terminal.t === "error")
+    ) {
+      // A lost metric must never fail the call. A frame that would not fit with its waits, at
+      // the frame limit or under write-buffer pressure (the room left before the peer's write
+      // limit), goes without them and counts them as dropped (a few bytes); only if even that
+      // does not fit, plain.
+      const attempts = [
+        {
+          ...(pgAcquire?.length && { pgAcquire }),
+          ...(failed?.length && { pgAcquireFailed: failed }),
+          ...(dropped && { pgAcquireDropped: dropped }),
+        },
+        {
+          pgAcquireDropped: pgAcquireDropped(
+            (dropped ?? 0) + (pgAcquire?.length ?? 0) + (failed?.length ?? 0),
+          ),
+        },
+      ];
+      for (const fields of attempts) {
+        try {
+          this.write({ ...terminal, ...fields }, trace);
+          if (trace) isolationRpcFrameDiagnostics.publish(trace);
+          return;
+        } catch {
+          // try the smaller frame
+        }
+      }
     }
     this.writeOrClose(terminal, trace);
     if (trace) isolationRpcFrameDiagnostics.publish(trace);

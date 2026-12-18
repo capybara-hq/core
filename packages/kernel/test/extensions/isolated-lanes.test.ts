@@ -29,7 +29,9 @@ import { DEMAND_WINDOW_MS, ServingDemand } from "../../src/extensions/isolated/d
 import {
   ISOLATED_CALLBACK_DIAGNOSTICS,
   ISOLATED_CHILD_PAUSE_DIAGNOSTICS,
+  ISOLATED_PG_ACQUIRE_DIAGNOSTICS,
   type IsolatedCallbackDiagnostic,
+  type IsolatedPgAcquireDiagnostic,
 } from "../../src/extensions/isolated/diagnostics.js";
 import { LaunchScheduler } from "../../src/extensions/isolated/engine-admission.js";
 import {
@@ -54,6 +56,7 @@ import {
 } from "../../src/extensions/isolated/lanes.js";
 import { IsolationObserver } from "../../src/extensions/isolated/metrics.js";
 import { MODEL_FIXTURE_PLUGINS } from "../../src/extensions/isolated/model-fixture-names.js";
+import { PG_ACQUIRE_DROPPED_MAX } from "../../src/extensions/isolated/pg-acquire-metrics.js";
 import type {
   PgLease,
   PgMultiplexerOptions,
@@ -228,7 +231,7 @@ beforeEach(() => {
         live.delete(peer);
         finish();
       },
-      handle: async (method, payload, signal) => {
+      handle: async (method, payload, signal, terminal) => {
         if (method === "initialize") {
           const init = payload as { nonce: string; mode: string; orgId?: string };
           created.push({
@@ -243,9 +246,9 @@ beforeEach(() => {
           return { nonce: init.nonce, manifest, callbacks: [] };
         }
         if (method === "config.prepare" || method === "config.retire")
-          return handleConfig(method, payload, signal);
+          return handleConfig(method, payload, signal, terminal);
         if (method === "invoke") invoked.push((payload as Request).args[0]);
-        return handleInvocation(method, payload, signal);
+        return handleInvocation(method, payload, signal, terminal);
       },
     });
     live.add(peer);
@@ -919,6 +922,8 @@ describe("an invocation's first database lease, sent with its request (#1519)", 
       undefined,
       undefined,
     ]);
+    // checkout waits are asked for on an org lane of a revision with tables only
+    expect(frames.map((frame) => frame.pgAcquire)).toEqual([undefined, undefined, true, true]);
     expect(dbLanes.flatMap((lane) => lane.preissued)).toEqual([]);
   });
 
@@ -938,9 +943,9 @@ describe("an invocation's first database lease, sent with its request (#1519)", 
       deviceWork: "exec",
     });
     await lanes.invoke("device-provider.settlement", [], { ...org("a"), deviceWork: "settlement" });
-    expect(frames.map((frame) => [frame.callback, frame.dbLease])).toEqual([
-      ["device-provider.exec", "preissued-token-1"],
-      ["device-provider.settlement", undefined],
+    expect(frames.map((frame) => [frame.callback, frame.dbLease, frame.pgAcquire])).toEqual([
+      ["device-provider.exec", "preissued-token-1", true],
+      ["device-provider.settlement", undefined, undefined],
     ]);
   });
 
@@ -977,9 +982,9 @@ describe("an invocation's first database lease, sent with its request (#1519)", 
     };
     await lanes.invoke("model-provider.embed", [], { ...org("a"), model });
     await lanes.invoke("run", [], org("a"));
-    expect(frames.map((frame) => [frame.callback, frame.dbLease])).toEqual([
-      ["model-provider.embed", undefined],
-      ["run", "preissued-token-1"],
+    expect(frames.map((frame) => [frame.callback, frame.dbLease, frame.pgAcquire])).toEqual([
+      ["model-provider.embed", undefined, undefined],
+      ["run", "preissued-token-1", true],
     ]);
   });
 
@@ -2259,6 +2264,149 @@ describe("capacity limits and metrics (task 1.2c)", () => {
     );
     return { usage, observer };
   }
+
+  /**
+   * A test-written child that does the same work traced or not (one broker callback), attaches
+   * two checkout waits to its terminal frame (one failed when the call fails) and then answers,
+   * fails as an exhausted pool, or waits for its deadline. It never makes a metric callback, so
+   * these tests check the kernel side only (it adds no callback and takes the waits from every
+   * terminal frame); the real child's callbacks are checked in isolated-child-db-lease.test.ts.
+   */
+  function waitingChild(frames: ChildInvoke[], outcome: "answer" | "exhausted" | "deadline") {
+    handleInvocation = async (_method, payload, signal, terminal) => {
+      const frame = childInvokeSchema.parse(payload);
+      frames.push(frame);
+      const lane = created.at(-1);
+      if (!lane) throw new Error("Expected a serving lane");
+      await lane.peer.call("broker.scope", { invocation: frame.invocation, args: [] });
+      if (frame.pgAcquire) {
+        terminal.pgAcquire = outcome === "answer" ? [0.004, 0.035] : [0.004];
+        if (outcome !== "answer") terminal.pgAcquireFailed = [0.035];
+      }
+      if (outcome === "exhausted") throw new IsolatedRpcError("overloaded");
+      if (outcome === "deadline") {
+        await new Promise((resolve) => signal.addEventListener("abort", resolve, { once: true }));
+        throw new Error("aborted");
+      }
+      return frame.diagnostics
+        ? { value: "ok", childPause: { loopMaxMs: 1, gcMs: 0, gcCount: 0 } }
+        : "ok";
+    };
+  }
+
+  it.each([
+    ["answers", "answer", { resolves: "ok" }],
+    ["fails on an exhausted pool", "exhausted", { code: "overloaded" }],
+    ["runs out of time", "deadline", { code: "deadline" }],
+  ] as const)(
+    "records the checkout waits of a call that %s, and the kernel adds no callback (#1519)",
+    async (_title, outcome, expected) => {
+      declaresTables = true;
+      const plugin = `metrics-pg-${outcome}`;
+      const { observer } = observed(plugin);
+      const lanes = supervisor(undefined, `revision-pg-${outcome}`, vi.fn(), undefined, observer);
+      await lanes.register();
+      const frames: ChildInvoke[] = [];
+      waitingChild(frames, outcome);
+      const callbacks: IsolatedCallbackDiagnostic[] = [];
+      const waits: IsolatedPgAcquireDiagnostic[] = [];
+      const sinks = [
+        [ISOLATED_CALLBACK_DIAGNOSTICS, (e: unknown) => callbacks.push(e as never)],
+        [ISOLATED_PG_ACQUIRE_DIAGNOSTICS, (e: unknown) => waits.push(e as never)],
+        [ISOLATED_CHILD_PAUSE_DIAGNOSTICS, () => {}],
+      ] as const;
+      const run = (traced: boolean) => {
+        const scope = {
+          ...org("big"),
+          ...(traced && { diagnosticCallId: "call-pg" }),
+          ...(outcome === "deadline" && { deadline: performance.now() + 50 }),
+        };
+        const call = lanes.invoke("run", [], scope);
+        return "resolves" in expected
+          ? expect(call).resolves.toBe(expected.resolves)
+          : expect(call).rejects.toMatchObject(expected);
+      };
+      await run(false);
+      for (const [name, sink] of sinks) channel(name).subscribe(sink);
+      try {
+        await run(true);
+      } finally {
+        for (const [name, sink] of sinks) channel(name).unsubscribe(sink);
+      }
+      expect(frames.map((frame) => [frame.pgAcquire, frame.diagnostics])).toEqual([
+        [true, undefined],
+        [true, true],
+      ]);
+      // kernel side only: the traced call's only callback is its child's own work
+      expect(callbacks.map((event) => [event.callId, event.method])).toEqual([
+        ["call-pg", "broker.scope"],
+      ]);
+      expect(waits).toEqual([
+        outcome === "answer"
+          ? expect.objectContaining({ callId: "call-pg", samples: [0.004, 0.035] })
+          : expect.objectContaining({ callId: "call-pg", samples: [0.004], failed: [0.035] }),
+      ]);
+      // the production histogram records both calls' waits, by outcome
+      const name = "capybara.isolation.pg_acquire_seconds";
+      expect(await total(name, { plugin })).toBe(4);
+      expect(await total(name, { plugin, outcome: "ok" })).toBe(outcome === "answer" ? 4 : 2);
+      expect(await total(name, { plugin, outcome: "failed" })).toBe(outcome === "answer" ? 0 : 2);
+    },
+  );
+
+  it("counts the waits of an answer near the frame limit as dropped, and the call succeeds (#1519)", async () => {
+    declaresTables = true;
+    const plugin = "metrics-pg-near-cap";
+    const { observer } = observed(plugin);
+    const lanes = supervisor(undefined, "revision-pg-near-cap", vi.fn(), undefined, observer);
+    await lanes.register();
+    const waits = Array.from({ length: 64 }, (_, i) => 0.001 * (i + 1));
+    // the plain answer fits the 256 KiB frame with a few bytes to spare; with its waits it would not
+    const value = "x".repeat(256 * 1024 - 120);
+    handleInvocation = async (_method, payload, _signal, terminal) => {
+      if (childInvokeSchema.parse(payload).pgAcquire) terminal.pgAcquire = waits;
+      return value;
+    };
+    await expect(lanes.invoke("run", [], org("big"))).resolves.toBe(value);
+    expect(await total("capybara.isolation.pg_acquire_samples_dropped", { plugin })).toBe(64);
+    expect(await total("capybara.isolation.pg_acquire_seconds", { plugin })).toBe(0);
+    // a dropped count beyond the reservoir rides beside the waits of an answer that fits
+    handleInvocation = async (_method, _payload, _signal, terminal) => {
+      terminal.pgAcquire = [0.002];
+      terminal.pgAcquireDropped = 5;
+      return "ok";
+    };
+    await expect(lanes.invoke("run", [], org("big"))).resolves.toBe("ok");
+    expect(await total("capybara.isolation.pg_acquire_samples_dropped", { plugin })).toBe(69);
+    expect(await total("capybara.isolation.pg_acquire_seconds", { plugin })).toBe(1);
+  });
+
+  it.each([
+    ["a fraction", 1.5, true],
+    ["a negative count", -1, true],
+    ["a count above the cap", PG_ACQUIRE_DROPPED_MAX + 1, true],
+    ["a count the call did not ask for", 1, false],
+  ] as const)(
+    "closes the lane on %s of dropped waits, leaving the counter unchanged (#1519)",
+    async (_title, dropped, tables) => {
+      declaresTables = tables;
+      const plugin = `metrics-pg-dropped-${String(dropped)}-${tables}`;
+      const { observer } = observed(plugin);
+      const lanes = supervisor(undefined, `revision-${plugin}`, vi.fn(), undefined, observer);
+      await lanes.register();
+      const frames: ChildInvoke[] = [];
+      handleInvocation = async (_method, payload, _signal, terminal) => {
+        frames.push(childInvokeSchema.parse(payload));
+        terminal.pgAcquireDropped = dropped;
+        return "ok";
+      };
+      await expect(lanes.invoke("run", [], org("big"))).rejects.toBeInstanceOf(IsolatedRpcError);
+      expect(frames.map((frame) => frame.pgAcquire)).toEqual([tables ? true : undefined]);
+      const lane = created.at(-1);
+      await expect.poll(() => lane?.peer.closed).toBe(true);
+      expect(await total("capybara.isolation.pg_acquire_samples_dropped", { plugin })).toBe(0);
+    },
+  );
 
   it("sends only a config version on warm invokes and keeps config out of telemetry", async () => {
     const { usage, observer } = observed("metrics-config");
