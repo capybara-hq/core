@@ -2,11 +2,7 @@ import { type ChildProcess, spawn } from "node:child_process";
 import { createRequire } from "node:module";
 import { extname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import {
-  declaredExtensionNames,
-  KERNEL_FIXTURE_TRUST,
-  KernelConfigSchema,
-} from "@capybara-hq/kernel";
+import { KernelConfigSchema } from "@capybara-hq/kernel";
 import type { BootstrapManifest } from "@capybara-hq/plugin-sdk";
 import { Redis } from "ioredis";
 import type { ChannelFixture } from "./channel-fixture.js";
@@ -25,7 +21,7 @@ import {
 } from "./rls-test-db.js";
 import type { SourceFixtureGrant } from "./source-fixture-grant.js";
 
-/** 双副本测试工具的选项。 */
+/** Options of the dual-replica test harness. */
 export interface DualReplicaOptions {
   /**
    * Extensions to load (absolute paths, file URLs, or package names resolved from `resolveFrom`).
@@ -257,6 +253,11 @@ const runnerPath = fileURLToPath(
   new URL(`./replica-runner${extname(fileURLToPath(import.meta.url))}`, import.meta.url),
 );
 
+/** The script that reads the extensions' names (see {@link extensionNamesOf}), beside the runner. */
+const namesPath = fileURLToPath(
+  new URL(`./extension-names${extname(fileURLToPath(import.meta.url))}`, import.meta.url),
+);
+
 /**
  * tsx's ESM loader, resolved from this package (tsx is one of its dependencies), as a URL for
  * `--import`. Absolute, so it never depends on what the replica's cwd or the caller's repository
@@ -304,6 +305,36 @@ export function runnerEnv(
   env: NodeJS.ProcessEnv = process.env,
 ): NodeJS.ProcessEnv {
   return runnerPath.endsWith(".ts") ? { ...env, TSX_TSCONFIG_PATH: REPO_TSCONFIG } : env;
+}
+
+/**
+ * The names of `extensions`, read in a child process with the replicas' node arguments, so a
+ * TypeScript entry installed under `node_modules` is read as the replica will import it. An entry
+ * that cannot be imported yields no names: the replica's start then fails with that error in its
+ * output tail.
+ */
+export async function extensionNamesOf(
+  extensions: string[],
+  resolveFrom: string,
+): Promise<string[]> {
+  const child = spawn(
+    process.execPath,
+    [
+      ...runnerArgv(namesPath, needsTypeScript(extensions)),
+      JSON.stringify({ extensions, resolveFrom }),
+    ],
+    {
+      stdio: ["ignore", "pipe", "ignore"],
+      env: runnerEnv(namesPath),
+      cwd: fileURLToPath(new URL("..", import.meta.url)),
+    },
+  );
+  let out = "";
+  child.stdout?.on("data", (b: Buffer) => {
+    out += b.toString();
+  });
+  const code = await new Promise<number | null>((done) => child.once("exit", done));
+  return code === 0 ? (JSON.parse(out) as string[]) : [];
 }
 
 /**
@@ -490,9 +521,7 @@ export async function createDualReplicaHarness(opts: DualReplicaOptions): Promis
     const fixtureDb = typeof overrides.db === "object" ? overrides.db : undefined;
     if (opts.extensions.length > 0) {
       await registerTestExtensionNames(
-        await declaredExtensionNames(opts.extensions, opts.resolveFrom, {
-          [KERNEL_FIXTURE_TRUST]: true,
-        }),
+        await extensionNamesOf(opts.extensions, resolve(opts.resolveFrom ?? process.cwd())),
       );
     }
     // The replicas unseal the prepared database's extension logins with its sealing key.

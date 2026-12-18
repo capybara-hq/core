@@ -50,6 +50,8 @@ import {
   fakeExtensionEntry,
   type KernelApp,
   packFixture,
+  prepareRlsTestDb,
+  registerTestExtensionNames,
   startFakeMcpServer,
   startTestKernel,
   startTestPostgres,
@@ -1030,8 +1032,10 @@ describe("packed, as bootstrap packages", () => {
       // Only the object store is configured: the model provider stays pending configuration
       extensionConfig: { "fake-bootstrap-b": { bucket: "b1", secretKey: "s" } },
     });
+    // The split database logins, with a ready login for each bootstrap extension
+    await registerTestExtensionNames(["fake-bootstrap-a", "fake-bootstrap-b"]);
     app = await startKernelApp(
-      config,
+      { ...config, db: await prepareRlsTestDb(config.db) },
       {
         env: {},
         logger: silent(),

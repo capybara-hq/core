@@ -420,7 +420,7 @@ const config = () =>
     {
       masterKey: randomBytes(32).toString("base64"),
       redis: { url: "redis://127.0.0.1:1" },
-      db: { url: runtimeUrl, rls: "enforce", mode: "split" },
+      db: { url: runtimeUrl, rls: "enforce" },
     },
     {},
   );
