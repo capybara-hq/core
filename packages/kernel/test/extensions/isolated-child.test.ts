@@ -1268,3 +1268,177 @@ it("brokers the tool-scoped device access methods and settles reports before the
     ],
   ]);
 });
+
+it("uploads large device access bodies and files and reads a large answer back (5.1e PR 2b)", async () => {
+  const CHUNK = 64 * 1024;
+  const answer = Uint8Array.from({ length: 2 * CHUNK + 7 }, (_, i) => i % 253);
+  const received: { method: string; args: unknown[]; bytes?: number }[] = [];
+  const { handle } = await fixture(
+    `
+    export default {
+      name: "test-plugin", version: "1.0.0", sdk: "*", provides: [],
+      permissions: { tools: ["probe"] },
+      setup(ctx) {
+        ctx.tools.register({name: "probe", description: "Probe", inputSchema: {}},
+          async (_input, call) => {
+            const big = new Uint8Array(${CHUNK} + 10).fill(1);
+            const small = await ctx.deviceAccess.request(call,
+              { service: "browser", body: new Uint8Array([1, 2]), timeoutMs: 1000 });
+            const large = await ctx.deviceAccess.request(call,
+              { service: "browser", body: big, timeoutMs: 1000 });
+            const status = await ctx.deviceAccess.ensureService(call, {
+              name: "browser", runtime: "node", entry: "main.js", args: [],
+              files: { "main.js": new Uint8Array([9]), "lib/a.js": new Uint8Array([7, 7]) },
+            });
+            let oversize;
+            try {
+              await ctx.deviceAccess.request(call,
+                { service: "browser", body: new Uint8Array(8 * 1024 * 1024 + 1), timeoutMs: 1000 });
+            } catch (e) {
+              oversize = e.code;
+            }
+            return { small: [...small], large: large.length, sum: large.reduce((a, b) => a + b, 0),
+              status, oversize };
+          });
+      }
+    };
+  `,
+    async (method, payload) => {
+      const binary = payload instanceof RpcByteChunk ? payload : undefined;
+      const { args } = (binary?.metadata ?? payload) as { args: unknown[] };
+      received.push({
+        method,
+        args,
+        ...(binary && { bytes: binary.bytes.byteLength }),
+      });
+      if (method === "broker.deviceAccess.openUpload")
+        return "00000000-0000-4000-8000-000000000001";
+      if (method === "broker.deviceAccess.write") return null;
+      if (method === "broker.deviceAccess.ensureService")
+        return { ok: true, value: { name: "browser", state: "running" } };
+      if (method === "broker.deviceAccess.read") {
+        const offset = args[1] as number;
+        const end = Math.min(answer.length, offset + CHUNK);
+        return new RpcByteChunk({ done: end === answer.length }, answer.slice(offset, end));
+      }
+      const frame = args[0] as { upload?: string };
+      if (frame.upload === undefined) return new RpcByteChunk({ ok: true }, new Uint8Array([5]));
+      return {
+        ok: true,
+        value: { response: "00000000-0000-4000-8000-000000000002", size: answer.length },
+      };
+    },
+  );
+  await handle("initialize", initialize, signal);
+  await prepareFixtureConfig(handle);
+  const result = await handle(
+    "invoke",
+    {
+      callback: "tool:probe",
+      invocation: "probe",
+      configVersion: fixtureConfigVersion,
+      args: [null, { callId: "call-1", conversationId: "conv-1" }],
+    },
+    signal,
+  );
+  expect(result).toEqual({
+    small: [5],
+    large: answer.length,
+    sum: answer.reduce((a, b) => a + b, 0),
+    status: { name: "browser", state: "running" },
+    oversize: "invalid_request",
+  });
+  const call = { callId: "call-1", conversationId: "conv-1" };
+  const upload = "00000000-0000-4000-8000-000000000001";
+  const response = "00000000-0000-4000-8000-000000000002";
+  expect(received).toEqual([
+    // one chunk travels beside the frame
+    {
+      method: "broker.deviceAccess.request",
+      args: [{ call, service: "browser", timeoutMs: 1000 }],
+      bytes: 2,
+    },
+    // more goes through an upload in full chunks, then the answer is read back in order
+    { method: "broker.deviceAccess.openUpload", args: [{ call, size: CHUNK + 10 }] },
+    { method: "broker.deviceAccess.write", args: [upload, 0], bytes: CHUNK },
+    { method: "broker.deviceAccess.write", args: [upload, CHUNK], bytes: 10 },
+    {
+      method: "broker.deviceAccess.request",
+      args: [{ call, service: "browser", timeoutMs: 1000, upload }],
+    },
+    { method: "broker.deviceAccess.read", args: [response, 0] },
+    { method: "broker.deviceAccess.read", args: [response, CHUNK] },
+    { method: "broker.deviceAccess.read", args: [response, 2 * CHUNK] },
+    // service files: an ordered manifest, the bytes concatenated in that order
+    { method: "broker.deviceAccess.openUpload", args: [{ call, size: 3 }] },
+    { method: "broker.deviceAccess.write", args: [upload, 0], bytes: 3 },
+    {
+      method: "broker.deviceAccess.ensureService",
+      args: [
+        {
+          call,
+          spec: {
+            name: "browser",
+            runtime: "node",
+            entry: "main.js",
+            args: [],
+            files: [
+              ["lib/a.js", 2],
+              ["main.js", 1],
+            ],
+          },
+          upload,
+        },
+      ],
+    },
+  ]);
+});
+
+it("lets only ifRunning requests cross in a watcher run and drops its reports (5.1e PR 2b)", async () => {
+  const { handle, broker } = await fixture(
+    `
+    export default {
+      name: "test-plugin", version: "1.0.0", sdk: "*", provides: [],
+      permissions: { tools: ["probe"] },
+      setup(ctx) {
+        ctx.tools.register({name: "probe", description: "Probe", inputSchema: {}},
+          async () => ({}),
+          { watch: async (call) => {
+            ctx.deviceAccess.reportBlockedHosts(call, [{ host: "a.test", layer: "org" }]);
+            const code = async (run) => { try { await run(); return "served"; } catch (e) { return e.code; } };
+            return {
+              grants: await code(() => ctx.deviceAccess.siteGrants(
+                { orgId: "org-a", accountId: "owner", conversationId: call.conversationId, service: "browser" })),
+              ensure: await code(() => ctx.deviceAccess.ensureService(call,
+                { name: "browser", runtime: "node", entry: "a.js", args: [], files: { "a.js": new Uint8Array([1]) } })),
+              site: await code(() => ctx.deviceAccess.requestSiteAccess(call,
+                { service: "browser", action: "evaluate", origin: "https://a.test", detail: "" })),
+              request: await code(() => ctx.deviceAccess.request(call,
+                { service: "browser", body: new Uint8Array(0), timeoutMs: 10, ifRunning: true })),
+            };
+          } });
+      }
+    };
+  `,
+    async () => ({ ok: true }),
+  );
+  await handle("initialize", initialize, signal);
+  await prepareFixtureConfig(handle);
+  const result = await handle(
+    "invoke",
+    {
+      callback: "watch:probe",
+      invocation: "watch",
+      configVersion: fixtureConfigVersion,
+      args: [{ callId: "call-1", conversationId: "conv-1" }],
+    },
+    signal,
+  );
+  expect(result).toEqual({
+    grants: "capability_missing",
+    ensure: "capability_missing",
+    site: "capability_missing",
+    request: "served",
+  });
+  expect(broker.mock.calls.map(([method]) => method)).toEqual(["broker.deviceAccess.request"]);
+});

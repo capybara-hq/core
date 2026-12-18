@@ -1426,6 +1426,7 @@ async function bind(
       setupCheck = false,
       toolCall,
       dispatchCall = toolCall,
+      watchCall,
       orgIngress = false,
       codecCall,
       finish,
@@ -1437,6 +1438,8 @@ async function bind(
       setupCheck?: boolean;
       toolCall?: ToolCallContext;
       dispatchCall?: ToolCallContext;
+      /** A watched wait's watcher call, set only by the watcher registration (5.1e PR 2b). */
+      watchCall?: ToolCallContext;
       orgIngress?: boolean;
       codecCall?: CodecCall;
       /** Maps the reply to the result, with the codec invocation (its sink and counts) at hand. */
@@ -1685,6 +1688,7 @@ async function bind(
           signal,
           authoritySignal: grant.authoritySignal,
           toolCall,
+          ...(watchCall !== undefined && toolCall === undefined && { watchCall }),
           receivedAt,
           grantChecked: grant.checked === true,
           ...(codec && { codec }),
@@ -2052,7 +2056,8 @@ async function bind(
         send(id, [input, serializable(meta)], meta, { toolCall: meta });
       const watchId = descriptor.watchId;
       const watch: ToolWatcher | undefined = watchId
-        ? (meta) => send(watchId, [serializable(meta)], meta, { dispatchCall: meta })
+        ? (meta) =>
+            send(watchId, [serializable(meta)], meta, { dispatchCall: meta, watchCall: meta })
         : undefined;
       ctx.tools.register(descriptor.spec, handler, watch && { watch });
       break;

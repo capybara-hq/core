@@ -1,6 +1,7 @@
 import { types } from "node:util";
 import {
   type AddressClass,
+  DEVICE_SERVICE_MAX_MESSAGE,
   DEVICE_SERVICE_NAME_RE,
   type DeviceAccessCtx,
   DeviceAccessError,
@@ -13,8 +14,9 @@ import { z } from "zod";
 import { IsolatedRpcError } from "../rpc-frame.js";
 import { deviceJson } from "./device-controls.js";
 import { type DeviceFailure, parseDeviceError } from "./device-provider-errors.js";
+import { envName, plain, relative } from "./device-service-spec.js";
 import { CODEC_CONTROL_BYTES } from "./framing.js";
-import { codecValue } from "./index.js";
+import { CODEC_SINK_CHUNK_BYTES, codecValue } from "./index.js";
 
 type Inventory = {
   [Method in keyof DeviceAccessCtx]: readonly [
@@ -291,4 +293,148 @@ export function deviceAccessReplyValue(reply: unknown): unknown {
   }
   if (ok !== false || Object.keys(reply).length !== 2) throw new IsolatedRpcError("invalid");
   throw decodeDeviceAccessError((reply as { error?: unknown }).error);
+}
+
+// Byte methods (5.1e PR 2b): `request` and `ensureService` carry up to
+// `DEVICE_SERVICE_MAX_MESSAGE` bytes. Up to one chunk travels beside the frame; more goes through
+// an upload bound to the invocation, and a larger answer is read back in chunks.
+
+/** One upload or answer chunk, the codec sink chunk size. */
+export const DEVICE_TRANSFER_CHUNK = CODEC_SINK_CHUNK_BYTES;
+/** Open uploads and answers of one invocation at a time. */
+export const DEVICE_TRANSFERS_PER_CALL = 2;
+/** Service files of one `ensureService`: at most this many paths (their bytes share the cap). */
+export const DEVICE_SERVICE_FILES_MAX = 1024;
+
+const transferHandle = z.uuid();
+const messageSize = z.int().min(0).max(DEVICE_SERVICE_MAX_MESSAGE);
+
+const uploadOpen = z.strictObject({
+  call: callIdentity,
+  size: z.int().min(1).max(DEVICE_SERVICE_MAX_MESSAGE),
+});
+export function parseUploadOpen(value: unknown): z.infer<typeof uploadOpen> {
+  checkFields(value, 0, CALL_BOUNDS);
+  deviceJson(value, CODEC_CONTROL_BYTES);
+  return codecValue(uploadOpen, value);
+}
+
+export function parseTransferHandle(value: unknown): string {
+  return codecValue(transferHandle, value);
+}
+
+export function parseTransferOffset(value: unknown): number {
+  return codecValue(messageSize, value);
+}
+
+const serviceRequest = z.strictObject({
+  call: callIdentity,
+  service,
+  timeoutMs: z.int().min(1).max(2_147_483_647),
+  ifRunning: z.boolean().optional(),
+  upload: transferHandle.optional(),
+});
+export function parseServiceRequest(value: unknown): {
+  call: DeviceCallIdentity;
+  service: string;
+  timeoutMs: number;
+  ifRunning?: boolean;
+  upload?: string;
+} {
+  checkFields(value, 0, { depth: 2, keys: 5, items: 0 });
+  deviceJson(value, CODEC_CONTROL_BYTES);
+  const { ifRunning, upload, ...rest } = codecValue(serviceRequest, value);
+  return {
+    ...rest,
+    ...(ifRunning !== undefined && { ifRunning }),
+    ...(upload !== undefined && { upload }),
+  };
+}
+
+const ensureFrame = z.strictObject({
+  call: callIdentity,
+  spec: z.strictObject({
+    name: service,
+    runtime: z.literal("node"),
+    entry: plain,
+    args: z.array(plain).max(DEVICE_SERVICE_FILES_MAX),
+    env: z.record(envName, plain).optional(),
+    // [path, size] in strictly ascending path order; the bytes follow in that order
+    files: z
+      .array(z.tuple([relative, messageSize]))
+      .min(1)
+      .max(DEVICE_SERVICE_FILES_MAX),
+  }),
+  upload: transferHandle.optional(),
+});
+export interface EnsureServiceFrame {
+  call: DeviceCallIdentity;
+  spec: {
+    name: string;
+    runtime: "node";
+    entry: string;
+    args: string[];
+    env?: Record<string, string>;
+    files: [string, number][];
+  };
+  upload?: string;
+}
+export function parseEnsureService(value: unknown): EnsureServiceFrame {
+  checkFields(value, 0, { depth: 4, keys: 256, items: DEVICE_SERVICE_FILES_MAX });
+  deviceJson(value, CODEC_CONTROL_BYTES);
+  const { upload, spec, call } = codecValue(ensureFrame, value);
+  let previous: string | undefined;
+  let total = 0;
+  for (const [path, size] of spec.files) {
+    if (previous !== undefined && path <= previous) throw new IsolatedRpcError("invalid");
+    previous = path;
+    total += size;
+  }
+  if (total > DEVICE_SERVICE_MAX_MESSAGE || !spec.files.some(([path]) => path === spec.entry))
+    throw new IsolatedRpcError("invalid");
+  const { env, ...fields } = spec;
+  return {
+    call,
+    spec: { ...fields, ...(env !== undefined && { env }) },
+    ...(upload !== undefined && { upload }),
+  };
+}
+
+const absolute = z
+  .string()
+  .min(1)
+  .max(4096)
+  .refine((v) => v.startsWith("/") && !v.includes("\0"));
+const serviceStatus = z.object({
+  name: service,
+  state: z.enum(["running", "stopped"]),
+  startedAt: z
+    .string()
+    .refine((text) => Number.isFinite(new Date(text).getTime()))
+    .nullable(),
+  stateDir: absolute,
+  codeDir: absolute.optional(),
+  filesDigest: z
+    .string()
+    .regex(/^sha256:[0-9a-f]{64}$/)
+    .optional(),
+});
+
+/** The host's `ensureService` status as it crosses: known fields only, nothing undefined. */
+export function parseServiceStatus(
+  value: unknown,
+): Awaited<ReturnType<DeviceAccessCtx["ensureService"]>> {
+  const { codeDir, filesDigest, ...status } = codecValue(serviceStatus, value);
+  return {
+    ...status,
+    ...(codeDir !== undefined && { codeDir }),
+    ...(filesDigest !== undefined && { filesDigest }),
+  };
+}
+
+const answerRef = z.strictObject({ response: transferHandle, size: messageSize.min(1) });
+/** A `request` answer too large for one chunk: read back from `response`. */
+export function parseAnswerRef(value: unknown): z.infer<typeof answerRef> {
+  checkFields(value);
+  return codecValue(answerRef, value);
 }
