@@ -2530,9 +2530,10 @@ it("closes isolated streams on grant revocation and on lease loss", async () => 
     await expect(revoked.stream.send(Uint8Array.of(1))).rejects.toThrow();
     await revoked.stream.closed;
     await revoked.released;
-    expect(
-      streamFrames(x.socket, "stream-close").some((f) => f.streamId === revoked.streamId),
-    ).toBe(true);
+    // The close frame crosses the socket after the host side closed: wait for its arrival.
+    await waitFor(async () =>
+      streamFrames(x.socket, "stream-close").find((f) => f.streamId === revoked.streamId),
+    );
     const lost = await openOn(x, child);
     await lost.loseLease();
     await lost.stream.closed;
