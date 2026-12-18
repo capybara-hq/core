@@ -758,6 +758,13 @@ their sizes, and the kernel, image and supervisor versions. A smaller host (for 
 7 GiB) serves the `ci` profile and self-tests only; a larger one records its own row in the
 sizing table and never replaces the reference row.
 
+The host description also names the resident host agents that share the node's CPUs. The 4.3
+reference hosts run the cloud provider's security and monitoring agents (Alibaba Cloud
+`AliYunDun` / `AliYunDunMonito` and `argusagent`), as the production hosts do. In the #1519
+scheduler trace (2026-12-18) they preempted kernel threads for about 0.9 s over a 31-minute run.
+They are part of the real environment: a formal run keeps them running and records them, and
+never stops them to improve a result (coordinator ruling 2026-12-18, #1519).
+
 | Profile | Where | Scale | Pass |
 | --- | --- | --- | --- |
 | `ci` | Linux runners with the isolation profile, on PRs touching `extensions/isolated` and nightly on `main` | 2 replicas, 1k-member org plus one heavy principal, 5 min | Warm p95 ≤ 8 ms, cold p95 ≤ 40 ms, zero rejections, the heavy principal's queue time does not raise other members' p95 by more than 20%, revocation within 5 s on the sibling replica. Misses are advisory benchmark alerts, as ruled 2026-12-04 |
