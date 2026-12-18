@@ -6,9 +6,11 @@ import {
   type ServiceNetworkRoute,
 } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
+import { KernelDb } from "../infra/database/kernel-db.js";
 import { runOutsideTransaction, TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { LockService } from "../infra/lock/lock.service.js";
+import { networkDeliveryAuthority, WORKER_AUTHORITY } from "./device-call-authority.js";
 import { type DeviceServiceMethods, SandboxService } from "./sandbox.service.js";
 import { type BrowserCall, ServiceNetworkAuthority } from "./service-network-authority.js";
 import { NetworkLedger, type Owner } from "./service-network-ledger.js";
@@ -67,6 +69,7 @@ export class ServiceNetworkDelivery {
     @Inject(ServiceNetworkAuthority) private readonly authority: ServiceNetworkAuthority,
     @Inject(SandboxService) private readonly sandbox: SandboxService,
     @Inject(LockService) private readonly locks: LockService,
+    @Inject(KernelDb) private readonly db: KernelDb,
   ) {}
 
   /** The caller holds the same service-rules lock used by every sandbox service launch. */
@@ -103,9 +106,22 @@ export class ServiceNetworkDelivery {
     try {
       const current = await this.sandbox.currentInstance(job.deviceId);
       if (!current) return;
+      // A retirement (no scopes) is the worker's maintenance, unchanged. A renewal is the narrow
+      // owner entry of this job: the owner comes only from the device's own row, and it applies
+      // only the grants and scopes recorded in PG (the job carries no call, so no new host).
+      // An owner removed or disabled, or a device gone, drops it (no worker fallback).
+      const authority =
+        row.scopes.length === 0
+          ? WORKER_AUTHORITY
+          : await networkDeliveryAuthority(this.db, { orgId: row.org_id, deviceId: job.deviceId });
+      if (!authority) return;
       await this.sandbox.ifRunning(
         job.deviceId,
-        { createdAt: current.createdAt, ...(row.scopes.length === 0 && { maintenance: true }) },
+        {
+          createdAt: current.createdAt,
+          ...(row.scopes.length === 0 && { maintenance: true }),
+          authority,
+        },
         async (p, h, sig) => {
           await this.locks.run(
             `service-rules-${job.deviceId}-${BROWSER_SERVICE}`,

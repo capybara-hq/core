@@ -425,7 +425,7 @@
       "frame": {
         "type": "req",
         "id": "r18",
-        "deadlineMs": 10000,
+        "deadlineMs": 40000,
         "body": {
           "op": "service.ensure",
           "rules": { "writeRoots": [], "privateHosts": [], "publicNetwork": "open" },
@@ -464,7 +464,7 @@
       "frame": {
         "type": "req",
         "id": "r19",
-        "deadlineMs": 10000,
+        "deadlineMs": 40000,
         "body": {
           "op": "service.ensure",
           "rules": { "writeRoots": [], "privateHosts": [], "publicNetwork": "open" },

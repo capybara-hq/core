@@ -39,6 +39,7 @@ import {
 } from "../../src/device-access/host-decisions.js";
 import { HostServiceGate } from "../../src/device-access/host-gate.js";
 import { hostPlan } from "../../src/device-access/host-intents.js";
+import { HostPlacements } from "../../src/device-access/host-placements.js";
 import {
   hostServicesStopJobId,
   owedMarkMicros,
@@ -65,11 +66,13 @@ import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { OutboxService } from "../../src/infra/outbox/outbox.service.js";
 import { createLogger } from "../../src/log.js";
 import { MAINTENANCE_QUEUE_NAME } from "../../src/runtime/maintenance-queue.js";
+import { accountAuthority, WORKER_AUTHORITY } from "../../src/sandbox/device-call-authority.js";
 import { DeviceServices } from "../../src/sandbox/device-services.js";
 import { ProviderEmergencyStop } from "../../src/sandbox/provider-emergency-stop.js";
 import { DeviceProviders } from "../../src/sandbox/providers.js";
 import { CommandReviewService } from "../../src/sandbox/review/review.service.js";
 import { SandboxService } from "../../src/sandbox/sandbox.service.js";
+import type { SandboxUseContext } from "../../src/sandbox/use-context.js";
 import { attachCallScope, markCallLive } from "../../src/tools/call-scope.js";
 import { bindHostCall } from "../../src/tools/host-call.js";
 import {
@@ -341,7 +344,13 @@ function callIn(
 
 /** A person scope as a page action gets it: a kernel-issued handle (never revoked here). */
 const person = (member: Member, deviceId: string): DevicePersonScope => ({
-  person: issuePersonHandle(orgId, member.accountId),
+  person: issuePersonHandle(
+    orgId,
+    member.accountId,
+    undefined,
+    undefined,
+    accountAuthority({ accountId: member.accountId, conversationId: null }),
+  ),
   deviceId,
 });
 
@@ -1408,7 +1417,16 @@ describe("host device services", () => {
         await refusal(
           access.ensureHostService(
             CALLER,
-            { person: issuePersonHandle(orgId, outsider), deviceId: theirs },
+            {
+              person: issuePersonHandle(
+                orgId,
+                outsider,
+                undefined,
+                undefined,
+                accountAuthority({ accountId: outsider, conversationId: null }),
+              ),
+              deviceId: theirs,
+            },
             echoHostServiceSpec(),
           ),
         )
@@ -2166,6 +2184,70 @@ describe("owed host service stops", () => {
       k.app.get(HostServiceAccess).deliverOwedStops({ orgId, deviceId: m.deviceId }),
     );
     expect(await placements(m.deviceId)).toEqual(before);
+  });
+  /** The private exact stop every owed or retiring stop goes through. */
+  type StopSpy = { stopExact(k: unknown, use: SandboxUseContext): Promise<void> };
+  it("delivers owed stops as the worker, never the owner", async () => {
+    const { me, m } = await running();
+    // the stops this delivery makes (a background start retry may use the device meanwhile)
+    const uses = vi.spyOn(k.app.get(HostServiceAccess) as never as StopSpy, "stopExact");
+    try {
+      await inOrg(() =>
+        k.app
+          .get(TransactionHost)
+          .run(() =>
+            oweHostServicesStop(
+              k.app.get(KernelDb).db,
+              k.app.get(OutboxService),
+              { orgId },
+              "a test",
+            ),
+          ),
+      );
+      await inOrg(() =>
+        k.app.get(HostServiceAccess).deliverOwedStops({ orgId, deviceId: m.deviceId }),
+      );
+      // this device's stops (the org's other devices from earlier tests may be owed stops too)
+      const mine = uses.mock.calls.filter(([, use]) => use.deviceId === m.deviceId);
+      expect(mine.length).toBeGreaterThan(0);
+      // the owner stays the actor (attribution); the authority is the kernel's own
+      for (const [, use] of mine) {
+        expect(use.actor.accountId).toBe(me.accountId);
+        expect(use.authority).toBe(WORKER_AUTHORITY);
+      }
+    } finally {
+      uses.mockRestore();
+    }
+  });
+  it("retires a sealed placement as the worker", async () => {
+    const { m } = await running();
+    const p = await db
+      .selectFrom("device_service_placements")
+      .select(["extension", "service", "placement_id"])
+      .where("org_id", "=", orgId)
+      .where("device_id", "=", m.deviceId)
+      .executeTakeFirstOrThrow();
+    await db
+      .updateTable("device_service_placements")
+      .set({ status: "sealed" })
+      .where("org_id", "=", orgId)
+      .where("placement_id", "=", p.placement_id)
+      .execute();
+    const uses = vi.spyOn(k.app.get(HostServiceAccess) as never as StopSpy, "stopExact");
+    try {
+      const key = {
+        orgId,
+        deviceId: m.deviceId,
+        extension: p.extension,
+        service: p.service,
+        placementId: p.placement_id,
+      };
+      expect(await inOrg(() => k.app.get(HostPlacements).retire(key))).toBe(true);
+      expect(uses).toHaveBeenCalled();
+      for (const [, use] of uses.mock.calls) expect(use.authority).toBe(WORKER_AUTHORITY);
+    } finally {
+      uses.mockRestore();
+    }
   });
   it("a machine that stays connected gets a stop whose delivery job ran out of retries", async () => {
     let failing = true;

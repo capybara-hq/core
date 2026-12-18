@@ -8,6 +8,7 @@ import {
   parseHostServiceStop,
   parseLowerCeiling,
   parseMachineConsent,
+  parseServiceAdmission,
   parseServiceNetworkSnapshot,
   SandboxOperationOutcomeUnknownError,
 } from "@capybara-hq/plugin-sdk";
@@ -878,6 +879,18 @@ export async function isolatedFacts(
       command.args.actor?.accountId !== row.account_id
     )
       refused();
+    // A service admission acts for the same owner, on this org's device (the host's build()
+    // checks it too; the relay is the second check).
+    const request = body as { op: string; admission?: unknown } | null;
+    if (request?.op === "service.request" && request.admission !== undefined) {
+      const admission = parseServiceAdmission(request.admission);
+      if (
+        admission.accountId !== row.account_id ||
+        admission.orgId !== orgId ||
+        admission.deviceId !== deviceId
+      )
+        refused();
+    }
     const pin: IsolatedPin = {
       ...base,
       targetDigest: createHash("sha256")

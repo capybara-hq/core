@@ -1,4 +1,5 @@
 import type { DevicePersonHandle } from "@capybara-hq/plugin-sdk";
+import type { DeviceCallAuthority } from "../sandbox/device-call-authority.js";
 
 /**
  * Kernel-issued person handles (`DevicePersonHandle`, local agents spec, call 6): the kernel puts
@@ -39,6 +40,11 @@ export interface PersonHandleScope {
   orgId: string;
   accountId: string;
   deviceId?: string | null;
+  /**
+   * Whom the handle's device calls act for, minted where it is issued: the request's own account
+   * for a UI handler call, a narrow owner entry for a kernel job's. None: it reaches no device.
+   */
+  authority?: DeviceCallAuthority;
 }
 
 /**
@@ -50,6 +56,7 @@ export function issuePersonHandle(
   accountId: string,
   deviceId?: string | null,
   invocation?: HostInvocation,
+  authority?: DeviceCallAuthority,
 ): DevicePersonHandle {
   const handle: DevicePersonHandle = Object.freeze({ kind: "device-person" as const });
   persons.set(handle, {
@@ -57,6 +64,7 @@ export function issuePersonHandle(
     orgId,
     accountId,
     ...(deviceId !== undefined && { deviceId }),
+    ...(authority !== undefined && { authority }),
   });
   return handle;
 }

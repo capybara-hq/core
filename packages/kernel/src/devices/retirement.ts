@@ -345,9 +345,17 @@ export async function retireBindings(
       throw new Error("The retired work bindings changed");
   }
   for (const p of snapshot.placements) {
+    // Only a rotation already under way (`sealed`, `retiring`, `retired`) goes on to its
+    // replacement. Any other placement ends as an ordinary stop: the owner archived its owed stop,
+    // and a stop never authorizes a new start.
+    const rotating = ["sealed", "retiring", "retired"].includes(p.status);
     await db
       .updateTable("device_service_placements")
-      .set({ status: "retired", updated_at: sql`clock_timestamp()` })
+      .set(
+        rotating
+          ? { status: "retired", updated_at: sql`clock_timestamp()` }
+          : { status: "stopped", rotation_from: null, updated_at: sql`clock_timestamp()` },
+      )
       .where("org_id", "=", orgId)
       .where("device_id", "=", deviceId)
       .where("machine_id", "=", p.machine_id)
@@ -356,6 +364,7 @@ export async function retireBindings(
       .where("generation", "=", p.generation)
       .returning("placement_id")
       .executeTakeFirstOrThrow();
+    if (!rotating) continue;
     await owe(outbox, {
       kind: "rotate",
       orgId,

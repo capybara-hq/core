@@ -47,8 +47,9 @@ import { KERNEL_LOGGER, REDIS } from "../infra/tokens.js";
 import { linkSignals } from "../linked-signal.js";
 import { currentExecutionClaim } from "../runtime/run-execution.js";
 import { ancestryOf, rootConversationOf } from "../runtime/subagents/child.js";
+import { accountAuthority } from "../sandbox/device-call-authority.js";
 import { type DeviceProjectReach, narrowerProjectReach } from "../sandbox/device-sandbox.js";
-import { assertServiceSpec, DeviceServices } from "../sandbox/device-services.js";
+import { DeviceServices } from "../sandbox/device-services.js";
 import {
   isDatabasePort,
   type LoopbackGrantKey,
@@ -59,6 +60,7 @@ import { browserDestination } from "../sandbox/private-destination.js";
 import { DeviceProviders } from "../sandbox/providers.js";
 import { CommandReviewService, LOOPBACK_UNATTENDED_WHY } from "../sandbox/review/review.service.js";
 import { BROWSER_SERVICE } from "../sandbox/service-networks.js";
+import { assertServiceSpec } from "../sandbox/service-spec.js";
 import type { SandboxUseContext } from "../sandbox/use-context.js";
 import { ApprovalsService } from "../tools/approvals.service.js";
 import { mapSandboxError } from "../tools/builtins/sandbox/common.js";
@@ -955,7 +957,7 @@ export class DeviceAccessService {
         throw new DeviceAccessError("no_device", "The conversation does not exist.", { cause: e });
       throw e;
     }
-    await this.refreshLoopback(d, key.serviceId, caller.routeDeadline);
+    await this.refreshLoopback(d, key.serviceId, caller, scope);
     // the agent's pending ask for the same port is the owner's decision now: its call runs again
     try {
       const { failed } = await this.approvals.settleLoopbackAsks(d.orgId, scope.accountId, key);
@@ -987,7 +989,7 @@ export class DeviceAccessService {
   ): Promise<void> {
     const { d, key } = await this.loopbackKey(caller, scope, scope.port);
     if (await this.loopback.revoke(key, scope.accountId))
-      await this.refreshLoopback(d, key.serviceId, caller.routeDeadline);
+      await this.refreshLoopback(d, key.serviceId, caller, scope);
   }
 
   /**
@@ -1203,11 +1205,20 @@ export class DeviceAccessService {
   }
 
   /** Sends the service's live set now when it runs (best effort, logged on failure). */
+  /**
+   * The refresh acts for the person only as the route's verified viewer (`caller.viewer`, from the
+   * route, passed explicitly) when it is exactly the panel scope (org, account, conversation, field
+   * by field). It reaches nothing but this `ifRunning` reapply (`DeviceServices.refreshLoopback`
+   * forces it). Without that viewer it carries no authority: an isolated point refuses it, and the
+   * owed refresh job (the `loopbackRefresh` entry) is the backstop.
+   */
   private async refreshLoopback(
     d: ScopedDevice,
     serviceId: string,
-    routeDeadline?: number,
+    caller: Pick<DeviceAccessCaller, "viewer" | "routeDeadline">,
+    scope: DeviceAccessScope,
   ): Promise<void> {
+    const routeDeadline = caller.routeDeadline;
     // under a route deadline the refresh never outlasts its share of the route budget, and ends
     // early enough for the committed change to answer
     const ms =
@@ -1220,8 +1231,25 @@ export class DeviceAccessService {
               Math.floor(routeDeadline - performance.now()) - ROUTE_ANSWER_MARGIN_MS,
             ),
           );
+    const viewer = caller.viewer;
+    const panel =
+      viewer != null &&
+      viewer.orgId === scope.orgId &&
+      viewer.accountId === scope.accountId &&
+      viewer.conversationId === scope.conversationId
+        ? panelRefreshAuthority({
+            accountId: viewer.accountId,
+            conversationId: viewer.conversationId,
+          })
+        : undefined;
     try {
-      await this.services.refreshLoopback(d.orgId, d.deviceId, serviceId, AbortSignal.timeout(ms));
+      await this.services.refreshLoopback(
+        d.orgId,
+        d.deviceId,
+        serviceId,
+        AbortSignal.timeout(ms),
+        panel,
+      );
     } catch (err) {
       this.log.warn("device service not refreshed after a loopback grant change", {
         deviceId: d.deviceId,
@@ -1525,6 +1553,8 @@ export class DeviceAccessService {
       deviceId,
       holderConversationId: call.conversationId,
       actor: { accountId: call.accountId, conversationId: call.conversationId },
+      // the kernel-verified tool call of the conversation's own account (checked above)
+      authority: toolCallAuthority(call),
     };
   }
 
@@ -1657,4 +1687,20 @@ const ROUTE_BUDGET_SPENT_TEXT =
 function assertCallOwner(call: ToolCallContext): void {
   if (call.ownerAccountId === undefined || call.accountId !== call.ownerAccountId)
     throw new DeviceAccessError("not_owner", DEVICE_ACCESS_NOT_OWNER_TEXT);
+}
+
+/**
+ * This module's request-borne owner authority: the owner's panel refresh, as the route's verified viewer (forced `ifRunning`). Its calls are pinned by
+ * `device-call-authority-callers.test.ts`; a job never calls it (jobs pass `WORKER_AUTHORITY`).
+ */
+function panelRefreshAuthority(who: Parameters<typeof accountAuthority>[0]) {
+  return accountAuthority(who);
+}
+
+/**
+ * This module's request-borne owner authority: an extension's live, kernel-verified tool call. Its calls are pinned by
+ * `device-call-authority-callers.test.ts`; a job never calls it (jobs pass `WORKER_AUTHORITY`).
+ */
+function toolCallAuthority(who: Parameters<typeof accountAuthority>[0]) {
+  return accountAuthority(who);
 }

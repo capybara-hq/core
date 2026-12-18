@@ -1,0 +1,206 @@
+import {
+  DEVICE_PROVIDER_EXTENSION_POINT,
+  type DeviceProvider,
+  deviceServiceFilesDigest,
+} from "@capybara-hq/plugin-sdk";
+import type { DialInRelay } from "../dial-in/relay.js";
+import { requireDeviceFixture } from "../dial-in/relay.js";
+import {
+  type DeviceHostMethod,
+  deviceCallArgs,
+  isDeviceWorkMethod,
+} from "../extensions/isolated/codecs/device-arguments.js";
+import { inheritIsolatedPoint, isolatedRevisionOf } from "../extensions/isolated/cold-start.js";
+import { invokeIsolatedDevice } from "../extensions/isolated/revision.js";
+import { IsolatedRpcError } from "../extensions/isolated/rpc-frame.js";
+import type { KernelDb } from "../infra/database/kernel-db.js";
+import type { KernelIsolationTestSeams } from "../lifecycle/tokens.js";
+import { linkSignals } from "../linked-signal.js";
+import { authorityGrant, type NarrowOwner } from "./device-call-authority.js";
+import {
+  type DeviceCallScope,
+  type IsolatedDeviceWrap,
+  recordIsolatedDeviceWrap,
+} from "./isolated-device-seam.js";
+import type { SandboxLeases } from "./leases.js";
+import type { BoundDeviceCall } from "./provider-dispatch.js";
+import { WORKER_METHODS } from "./provider-transports/local.js";
+
+function refused(): never {
+  throw new IsolatedRpcError("refused");
+}
+
+type Relay = ReturnType<DialInRelay["installIsolatedForTest"]>;
+type Captured = Awaited<ReturnType<Relay["capture"]>>;
+interface Installation {
+  readonly relay: Relay;
+  readonly leases: Pick<SandboxLeases, "holderLive">;
+}
+const installations = new WeakSet<Installation>();
+
+/** The longest isolated capture: the relay's own cap on one request's lifetime. */
+const MAX_CAPTURE_MS = 60_000;
+/** Everything else: room for the lane, the admission queue and the machine's answer. */
+const DEFAULT_CAPTURE_MS = 30_000;
+
+/**
+ * The bound host entry for the isolated device-local provider (TESTS ONLY). The only source is
+ * {@link KERNEL_ISOLATION_TEST_SEAMS} on the options a test passes, checked by the relay's own
+ * gate. Production never installs it, so an isolated device point keeps refusing every call.
+ */
+export function installIsolatedDeviceCalls(
+  db: KernelDb,
+  options: KernelIsolationTestSeams,
+  relay: Relay,
+  leases: Pick<SandboxLeases, "holderLive">,
+): IsolatedDeviceWrap {
+  requireDeviceFixture(db, options);
+  const installation = Object.freeze({ relay, leases });
+  installations.add(installation);
+  return recordIsolatedDeviceWrap((plugin, point, scope) =>
+    isolatedDeviceFacade(plugin, point, installation, scope),
+  );
+}
+
+/** Whether `value` came from {@link installIsolatedDeviceCalls}. */
+export function isInstallation(value: unknown): value is Installation {
+  return typeof value === "object" && value !== null && installations.has(value as Installation);
+}
+
+/** What a narrow owner entry binds: its device, provider and, per entry, the service and spec. */
+function narrowAllows(
+  narrow: NarrowOwner,
+  plugin: string,
+  deviceId: string,
+  method: DeviceHostMethod,
+  named: Record<string, unknown>,
+): boolean {
+  if (narrow.deviceId !== deviceId || narrow.provider !== plugin) return false;
+  const spec = method === "ensureService" ? (named.spec as Record<string, unknown>) : undefined;
+  // the loopback refresh only reapplies a running service's baseline, never starts one
+  if (narrow.entry === "loopbackRefresh" && named.ifRunning !== true) return false;
+  // a rotation or an approved start starts exactly the recorded spec (and never one without it)
+  if (narrow.spec) {
+    if (!spec || spec.name !== narrow.spec.service) return false;
+    try {
+      if (deviceServiceFilesDigest(spec.files as never) !== narrow.spec.digest) return false;
+    } catch {
+      return false;
+    }
+  }
+  // a conversation target reaches only its own plugin's services
+  if (narrow.plugin !== undefined) {
+    const service = spec ? spec.name : named.name;
+    if (typeof service !== "string" || !service.startsWith(`${narrow.plugin}.`)) return false;
+  }
+  return true;
+}
+
+function captureFor(method: DeviceHostMethod, args: Record<string, unknown>) {
+  if (method === "lowerCeiling") return "lowerCeiling" as const;
+  if (method === "syncServiceNetwork") {
+    const service = (args.snapshot as { service?: unknown } | undefined)?.service;
+    if (typeof service !== "string") refused();
+    return { networkService: service };
+  }
+  return "work" as const;
+}
+
+/**
+ * The provider one lease point gets for an isolated device point while the test entry is
+ * installed: every call binds that point's lease and authority (passed explicitly, never read
+ * from async context) and the relay route captured for it, then enters the point through
+ * `invokeIsolatedDevice`. An authority this kernel did not mint, a lease for another device, or
+ * a method the point lacks is refused. A narrow owner entry acts as the owner for its methods
+ * only, while its rows still stand, on its org, device and provider (and, per entry, spec or
+ * plugin); a worker method under it runs as the worker and any other method is refused.
+ * Streams stay closed here: the captured relay route has no stream open.
+ */
+export function isolatedDeviceFacade(
+  plugin: string,
+  point: DeviceProvider,
+  installation: Installation,
+  scope: DeviceCallScope,
+): DeviceProvider {
+  const revision = isolatedRevisionOf(point);
+  const grant = authorityGrant(scope.authority);
+  if (!isInstallation(installation) || !revision || !grant) refused();
+  if (scope.lease.deviceId !== scope.deviceId) refused();
+  const { deviceId, lease } = scope;
+  const raw = point as unknown as Record<string, unknown>;
+  const facade: Record<string, unknown> = { declarations: point.declarations };
+  if (point.dialIn !== undefined) facade.dialIn = point.dialIn;
+  const call = async (method: DeviceHostMethod, positional: unknown[]) => {
+    const { args, signal } = deviceCallArgs(method, positional);
+    if (method === "openStream") refused();
+    const named = args as Record<string, unknown>;
+    const narrow = grant.narrow?.methods.includes(method) ? grant.narrow : undefined;
+    // under a narrow entry an owner method outside its set is refused, never tried as the worker
+    if (grant.narrow && !narrow && !WORKER_METHODS.some((m) => m === method)) refused();
+    if (narrow && !narrowAllows(narrow, plugin, deviceId, method, named)) refused();
+    const principal = narrow ? narrow.owner : grant.base;
+    // the methods whose machine work is long get the relay's whole request lifetime
+    const long = method === "exec" || method === "serviceRequest" || method === "ensureService";
+    const c: Captured = await installation.relay.capture(
+      deviceId,
+      captureFor(method, named),
+      long ? MAX_CAPTURE_MS : DEFAULT_CAPTURE_MS,
+    );
+    const g = c.gateway;
+    if (narrow && narrow.orgId !== g.orgId) {
+      c.dispose();
+      refused();
+    }
+    const lifetime = linkSignals([signal, c.signal, lease.signal]);
+    const bound: BoundDeviceCall = {
+      method,
+      revision,
+      orgId: g.orgId,
+      deviceId,
+      instanceId: g.instanceId,
+      provider: plugin,
+      point: DEVICE_PROVIDER_EXTENSION_POINT,
+      generation: g.generation,
+      connection: {
+        machineId: g.machineId,
+        leaseGeneration: g.leaseGeneration,
+        connectionId: g.connectionId,
+      },
+      holder: lease.token,
+      parentDeadline: c.deadline,
+      signal: lifetime.signal,
+      principal,
+      check: async () => {
+        lifetime.signal.throwIfAborted();
+        await c.check();
+        if (!(await installation.leases.holderLive(deviceId, lease.token))) refused();
+        // an owner removed or disabled, or a device whose owner or provider changed, ends it
+        if (narrow && !(await narrow.live())) refused();
+        lifetime.signal.throwIfAborted();
+      },
+      dispose: () => {
+        lifetime.abort();
+        c.dispose();
+      },
+    };
+    return invokeIsolatedDevice(
+      point,
+      bound,
+      { method, args } as Parameters<typeof invokeIsolatedDevice>[2],
+      method === "report"
+        ? undefined
+        : {
+            gateway: g,
+            timeoutMs: long ? MAX_CAPTURE_MS : DEFAULT_CAPTURE_MS,
+            ...(method === "lowerCeiling" && c.ceiling && { ceiling: c.ceiling }),
+          },
+    );
+  };
+  if (typeof raw.report === "function")
+    facade.report = (...args: unknown[]) => call("report", args);
+  for (const key of Object.keys(raw))
+    if (isDeviceWorkMethod(key) && typeof raw[key] === "function")
+      facade[key] = (...args: unknown[]) => call(key, args);
+  inheritIsolatedPoint(point, facade);
+  return facade as unknown as DeviceProvider;
+}

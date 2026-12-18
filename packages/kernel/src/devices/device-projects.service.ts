@@ -22,6 +22,7 @@ import { TransactionHost, withOrderedLocks } from "../infra/database/transaction
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
+import { accountAuthority } from "../sandbox/device-call-authority.js";
 import type { SandboxBrowse } from "../sandbox/held-operations.js";
 import { ownerRootRefusal } from "../sandbox/operation-rules.js";
 import { PermissionCeilingWrites } from "../sandbox/permission-ceiling-writes.js";
@@ -565,9 +566,16 @@ export class DeviceProjectsService {
   ): Promise<T> {
     try {
       // a stopped device is started for its owner first
-      await this.sandbox.ensureRunningForOwner({ orgId, deviceId, accountId }, signal);
+      // the owner's own projects route
+      const owner = {
+        orgId,
+        deviceId,
+        accountId,
+        authority: projectsRouteAuthority({ accountId, conversationId: null }),
+      };
+      await this.sandbox.ensureRunningForOwner(owner, signal);
       return await this.sandbox.withBrowse(
-        { orgId, deviceId, accountId },
+        owner,
         (b, sig) => fn(browseReader(b, scope.workspace), sig),
         signal,
       );
@@ -736,3 +744,11 @@ export async function listFailure(
 
 const relativeTo = (base: string, path: string): string =>
   path === base ? "" : posix.relative(base, path);
+
+/**
+ * This module's request-borne owner authority: the owner's projects routes, for the route guard's account. Its calls are pinned by
+ * `device-call-authority-callers.test.ts`; a job never calls it (jobs pass `WORKER_AUTHORITY`).
+ */
+function projectsRouteAuthority(who: Parameters<typeof accountAuthority>[0]) {
+  return accountAuthority(who);
+}

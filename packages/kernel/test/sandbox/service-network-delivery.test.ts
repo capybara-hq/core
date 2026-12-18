@@ -15,8 +15,9 @@ import { XactLock } from "../../src/infra/database/xact-lock.js";
 import type { LockService } from "../../src/infra/lock/lock.service.js";
 import { OutboxService } from "../../src/infra/outbox/outbox.service.js";
 import { createLogger } from "../../src/log.js";
+import { narrowEntryOf } from "../../src/sandbox/device-call-authority.js";
 import { PermissionAuthorityLock } from "../../src/sandbox/permission-authority-lock.js";
-import type { SandboxService } from "../../src/sandbox/sandbox.service.js";
+import type { RunningInstance, SandboxService } from "../../src/sandbox/sandbox.service.js";
 import { ServiceNetworkAuthority } from "../../src/sandbox/service-network-authority.js";
 import { ServiceNetworkDelivery } from "../../src/sandbox/service-network-delivery.js";
 import { NetworkLedger } from "../../src/sandbox/service-network-ledger.js";
@@ -120,11 +121,16 @@ it("binds the authenticated owner to live approvals, retries a lost receipt and 
       currentInstance: async () => ({ createdAt: new Date() }),
       ifRunning: async (
         _d: string,
-        _c: unknown,
+        instance: RunningInstance,
         run: (p: typeof provider, h: { id: string }, s: AbortSignal) => Promise<void>,
         workerSignal: AbortSignal,
-      ) => run(provider, { id: "h" }, workerSignal),
+      ) => {
+        entries.push(narrowEntryOf(instance.authority)?.entry ?? "worker");
+        return run(provider, { id: "h" }, workerSignal);
+      },
     } as unknown as SandboxService;
+    /** The narrow entry (or the worker) each delivery handed its lease call. */
+    const entries: string[] = [];
     let barrier: Promise<void> | undefined;
     let queued: (key: string) => void = () => {};
     const locks = {
@@ -134,7 +140,7 @@ it("binds the authenticated owner to live approvals, retries a lost receipt and 
         return run({ lost: signal });
       },
     } as unknown as LockService;
-    const delivery = new ServiceNetworkDelivery(tx, store, authority, sandbox, locks);
+    const delivery = new ServiceNetworkDelivery(tx, store, authority, sandbox, locks, db);
     const target = { orgId: "o", deviceId: "d" };
     const call = {
       ...target,
@@ -219,6 +225,18 @@ it("binds the authenticated owner to live approvals, retries a lost receipt and 
     await delivery.deliver(retry);
     expect(sent.map((s) => s.revision)).toEqual([1, 2]);
     expect(sent[1]?.scopes).toEqual(sent[0]?.scopes);
+    // A renewal is the narrow network delivery entry, never the worker.
+    expect(entries.at(-1)).toBe("networkDelivery");
+    // An owner disabled meanwhile drops the renewal: nothing is sent as the worker instead.
+    await sql`UPDATE capybara.accounts SET status = 'disabled' WHERE id = 'a'`.execute(raw);
+    try {
+      const before = entries.length;
+      await delivery.deliver(await job());
+      expect(entries).toHaveLength(before);
+      expect(sent).toHaveLength(2);
+    } finally {
+      await sql`UPDATE capybara.accounts SET status = 'active' WHERE id = 'a'`.execute(raw);
+    }
     const machine = await db
       .selectFrom("device_machines")
       .select("id")

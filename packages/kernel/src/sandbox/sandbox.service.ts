@@ -10,7 +10,7 @@ import {
   SandboxScopeDeniedError,
   ToolError,
 } from "@capybara-hq/plugin-sdk";
-import { asPlatform } from "../infra/database/org-scope.js";
+import { asPlatform, withOrgScope } from "../infra/database/org-scope.js";
 import {
   runOutsideTransaction,
   withTransactionFencePrelude,
@@ -102,8 +102,10 @@ import { isStorageError } from "../runtime/permission-context-errors.js";
 import type { ExecutionClaim } from "../runtime/run-execution.js";
 import { canonicalJson } from "../tools/canonical-json.js";
 import { attachmentsDir } from "./attachments-path.js";
+import { type DeviceCallAuthority, WORKER_AUTHORITY } from "./device-call-authority.js";
 import { DeviceReports } from "./device-reports.js";
 import type { DeviceSandbox, HostGrantCeiling } from "./device-sandbox.js";
+import type { DeviceCallScope } from "./isolated-device-seam.js";
 import {
   gitRootCandidates,
   isKernelReadMethod,
@@ -395,6 +397,19 @@ const streamUnavailable = (
 ): DeviceAccessError => new DeviceAccessError("provider_unavailable", message);
 
 /** What {@link SandboxService.ifRunning} did. */
+/** The instance an {@link SandboxService.ifRunning} call expects, and who its calls act for. */
+export interface RunningInstance {
+  createdAt: Date;
+  /** Cleanup: never wakes a paused device, and uses the bare handle. */
+  maintenance?: true;
+  /**
+   * Who the provider calls act for, passed explicitly by the entry point: `WORKER_AUTHORITY`
+   * (status reads, stops, cleanup), the acting account of a use or panel, or a narrow owner
+   * entry built from the kernel's rows (`device-call-authority.ts`).
+   */
+  authority: DeviceCallAuthority | undefined;
+}
+
 export type IfRunningResult<T> =
   | { kind: "ran"; value: T }
   /**
@@ -740,7 +755,8 @@ export class SandboxService {
     @Inject(SandboxLeases) private readonly leases: SandboxLeases,
     /** The providers (read at every call: providers are ready after the extension load). */
     @Inject(DeviceProviders)
-    private readonly providers: Pick<DeviceProviders, "forDevice" | "all">,
+    private readonly providers: Pick<DeviceProviders, "forDevice" | "all"> &
+      Partial<Pick<DeviceProviders, "bound" | "isolatedLocal">>,
     /** Whether a device's provider serves its org now (read at every use, never cached). */
     @Inject(DeviceProviderSelection)
     private readonly selection: Pick<DeviceProviderSelection, "isOnInOrg">,
@@ -845,6 +861,14 @@ export class SandboxService {
    * go on while its org has the provider off), else `device.unavailable`; a missing device is
    * `device.not_found`.
    */
+  /**
+   * The entry a lease point calls the provider through: bound to its lease and authority, passed
+   * explicitly (an isolated device point refuses any call made without one).
+   */
+  private bindProvider(p: DeviceProviderEntry, scope: DeviceCallScope): DeviceProviderEntry {
+    return this.providers.bound ? this.providers.bound(p, scope) : p;
+  }
+
   private async loadedFor(deviceId: string): Promise<DeviceProviderEntry> {
     const provider = await this.deviceProvider(deviceId);
     if (provider === undefined) throw deviceNotFound();
@@ -1078,7 +1102,7 @@ export class SandboxService {
    */
   async ifRunning<T>(
     deviceId: string,
-    instance: { createdAt: Date; maintenance?: true },
+    instance: RunningInstance,
     fn: (p: TaggedProvider, h: SandboxHandle, signal: AbortSignal) => Promise<T>,
     signal: AbortSignal = new AbortController().signal,
   ): Promise<IfRunningResult<T>> {
@@ -1087,7 +1111,7 @@ export class SandboxService {
 
   private async ifRunningAs<T>(
     deviceId: string,
-    instance: { createdAt: Date; maintenance?: true },
+    instance: RunningInstance,
     fn: (
       p: TaggedProvider,
       h: SandboxHandle,
@@ -1140,7 +1164,8 @@ export class SandboxService {
         );
         if (e) {
           try {
-            const impl = p.impl;
+            const bound = { deviceId: env, lease: e.lease, authority: instance.authority };
+            const impl = this.bindProvider(p, bound).impl;
             // abort-any(short): roots are the caller's signal and a per-hold lease signal
             const sig = AbortSignal.any([signal, lease.signal]);
             try {
@@ -1396,7 +1421,12 @@ export class SandboxService {
    * there is its own rule.
    */
   async withBrowse<T>(
-    ctx: { orgId: string; deviceId: string; accountId: string },
+    ctx: {
+      orgId: string;
+      deviceId: string;
+      accountId: string;
+      authority?: DeviceCallAuthority | undefined;
+    },
     fn: (p: SandboxBrowse, signal: AbortSignal) => Promise<T>,
     signal: AbortSignal,
     narrow?: { readRoots: readonly string[] },
@@ -1407,7 +1437,10 @@ export class SandboxService {
     await this.require(ctx.deviceId, ctx.orgId);
     const result = await this.ifRunningAs(
       ctx.deviceId,
-      { createdAt: row.created_at },
+      {
+        createdAt: row.created_at,
+        authority: ctx.authority,
+      },
       async (provider, h, sig) => {
         const { list, scan } = provider;
         if (!list || !scan)
@@ -1472,7 +1505,12 @@ export class SandboxService {
    * starts the device.
    */
   async ensureRunningForOwner(
-    ctx: { orgId: string; deviceId: string; accountId: string },
+    ctx: {
+      orgId: string;
+      deviceId: string;
+      accountId: string;
+      authority?: DeviceCallAuthority | undefined;
+    },
     signal: AbortSignal,
     narrow?: { readRoots: readonly string[] },
   ): Promise<void> {
@@ -1483,6 +1521,7 @@ export class SandboxService {
       deviceId: ctx.deviceId,
       holderConversationId: OWNER_START_HOLDER,
       actor: { accountId: ctx.accountId, conversationId: OWNER_START_HOLDER },
+      authority: ctx.authority,
     };
     const e = await this.enter(use, p, signal, null, () => this.wantedLimits(use));
     await this.leave(ctx.deviceId, e);
@@ -1774,8 +1813,10 @@ export class SandboxService {
         if (!(await lease.renew())) throw new SandboxLockLostError(env);
         return "not_running";
       }
-      const p = probe ?? this.providers.forDevice(live.provider);
-      if (!p) throw deviceUnavailable(live.provider);
+      const found = probe ?? this.providers.forDevice(live.provider);
+      if (!found) throw deviceUnavailable(live.provider);
+      // the kernel's own limits work, under this exclusive lease
+      const p = this.bindProvider(found, { deviceId: env, lease, authority: WORKER_AUTHORITY });
       if (job && p.impl.declarations.owner) return "not_running";
       const snapshot = job ? await this.networkSnapshot(job, p) : undefined;
       if (job && !(await lease.renew())) throw new SandboxLockLostError(env);
@@ -1928,7 +1969,7 @@ export class SandboxService {
     if (!this.usable(row, p, null)) throw new KernelReadInstanceNotRunning();
     const result = await this.ifRunningAs(
       ctx.deviceId,
-      { createdAt: row.created_at },
+      { createdAt: row.created_at, authority: ctx.authority },
       (_tagged, h, sig, held) =>
         fn(
           h,
@@ -2187,6 +2228,12 @@ export class SandboxService {
     route: UseRoute<T>,
     signal: AbortSignal,
   ): Promise<T> {
+    // every provider call of the route acts for the use's actor under this holder's lease
+    p = this.bindProvider(p, {
+      deviceId: ctx.deviceId,
+      lease: e.lease,
+      authority: ctx.authority,
+    });
     // abort-any(short): roots are the caller's signal and a per-hold lease signal
     const sig = AbortSignal.any([signal, e.lease.signal]);
     if (route.kind === "preparation")
@@ -2629,6 +2676,8 @@ export class SandboxService {
     signal: AbortSignal,
   ): Promise<Entered> {
     const env = ctx.deviceId;
+    // making the instance run acts for the use's actor under the exclusive lease
+    p = this.bindProvider(p, { deviceId: env, lease, authority: ctx.authority });
     // abort-any(rare): once per sandbox revoke
     const sig = AbortSignal.any([signal, lease.signal]);
     try {
@@ -2921,7 +2970,7 @@ export class SandboxService {
       if (!overdue && (await this.streamHeld(c.device_id))) return;
       const done = await this.tryLocked(
         c.device_id,
-        async (lease) => {
+        async (lease, worker) => {
           return asPlatform("deployment-wide suspension sweep", async () => {
             const id = c.device_id;
             // org-filter: deployment-wide suspension sweep (worker) over every org's idle instances,
@@ -2934,7 +2983,7 @@ export class SandboxService {
               .executeTakeFirst();
             if (!row?.handle) return false;
             const fence = { gen: row.generation };
-            await p.impl.suspend(row.handle, opSignal(lease));
+            await worker(p, row.org_id).impl.suspend(row.handle, opSignal(lease));
             if (!(await lease.renew())) throw new SandboxLockLostError(id);
             await this.fenced(lease, id, fence, {
               status: "suspended",
@@ -2992,7 +3041,7 @@ export class SandboxService {
     await inPool(await this.candidates(mine), SWEEP_CONCURRENCY, async ({ device_id: id }) => {
       // an open viewer is device use: the inactivity destruction waits (a deleted device does not)
       if (mode === "instance" && (await this.streamHeld(id))) return;
-      const done = await this.tryLocked(id, async (lease) => {
+      const done = await this.tryLocked(id, async (lease, worker) => {
         return asPlatform("deployment-wide destruction sweep", async () => {
           // org-filter: deployment-wide destruction sweep (worker) over every org's due instances,
           // re-read under each device's lease
@@ -3003,7 +3052,7 @@ export class SandboxService {
             .where(mine)
             .executeTakeFirst();
           if (!row) return false;
-          await this.destroyRow(row, p, lease, mode);
+          await this.destroyRow(row, worker(p, row.org_id), lease, mode, this.direct(p));
           return true;
         });
       });
@@ -3066,7 +3115,14 @@ export class SandboxService {
       if (current && current.provider !== null && current.provider !== p.plugin) {
         throw new Error(`cannot destroy device ${deviceId}: its instance row changed provider`);
       }
-      if (current) await this.destroyRow(current, p, lease, "device");
+      if (current)
+        await this.destroyRow(
+          current,
+          this.bindProvider(p, { deviceId, lease, authority: WORKER_AUTHORITY }),
+          lease,
+          "device",
+          this.direct(p),
+        );
     } finally {
       await lease.release();
     }
@@ -3156,13 +3212,15 @@ export class SandboxService {
    * provider is not loaded, or when its instance row names another provider.
    */
   async resetFileSystem(deviceId: string): Promise<void> {
-    const p = await this.loadedFor(deviceId);
+    const loaded = await this.loadedFor(deviceId);
     const lease = await this.leases.acquireExclusive(
       deviceId,
       AbortSignal.timeout(EXCLUSIVE_WAIT_MS),
       undefined,
       { intent: true },
     );
+    // the reset is the kernel's own job, under this exclusive lease
+    const p = this.bindProvider(loaded, { deviceId, lease, authority: WORKER_AUTHORITY });
     try {
       // org-filter: deviceId is the payload of the kernel's sandbox-reset-files job (enqueued after
       // the org-checked device request), not caller input
@@ -3277,7 +3335,15 @@ export class SandboxService {
    */
   private async tryLocked(
     deviceId: string,
-    fn: (lease: SandboxLease) => Promise<boolean>,
+    /**
+     * `worker` binds a provider to this lease as the kernel's worker (`WORKER_AUTHORITY`), its
+     * calls in the device's own org (`orgId`, read from the device's row under this lease): a
+     * deployment-wide sweep reaches each device as its org, never as the platform.
+     */
+    fn: (
+      lease: SandboxLease,
+      worker: (p: DeviceProviderEntry, orgId: string) => DeviceProviderEntry,
+    ) => Promise<boolean>,
     overdue = false,
     /** Refused (false) while the device has a live stream hold ({@link holdForStream}). */
     unlessStreams = false,
@@ -3304,17 +3370,24 @@ export class SandboxService {
     }
     if (!lease) return false;
     try {
-      return await fn(lease);
+      const held = lease;
+      return await fn(lease, (p, orgId) =>
+        inOrgScope(
+          this.bindProvider(p, { deviceId, lease: held, authority: WORKER_AUTHORITY }),
+          orgId,
+        ),
+      );
     } catch (err) {
       this.log.warn("sandbox maintenance failed; will retry", { deviceId, err });
-      // org-filter: sweep bookkeeping on the device the calling sweep (platform scope) holds
-      // under its lease
-      await this.db
-        .updateTable("device_instances")
-        .set({ sweep_failed_at: sql<Date>`now()` })
-        .where("device_id", "=", deviceId)
-        .execute()
-        .catch(() => {});
+      // the sweep's own platform scope ended with its body: the bookkeeping takes it again
+      // org-filter: deployment-wide sweep bookkeeping on the device the sweep holds under its lease
+      await asPlatform("deployment-wide sweep bookkeeping", () =>
+        this.db
+          .updateTable("device_instances")
+          .set({ sweep_failed_at: sql<Date>`now()` })
+          .where("device_id", "=", deviceId)
+          .execute(),
+      ).catch(() => {});
       return false;
     } finally {
       await lease.release();
@@ -3865,6 +3938,10 @@ export class SandboxService {
         const current = await this.readRow({ deviceId: id, orgId: row.org_id });
         if (!current || current.generation !== fence.gen)
           throw new SandboxLockLostError(id, "generation");
+        // the stop runs under the lease taken again, so the provider is bound to that one
+        const loaded = this.providers.forDevice(plugin);
+        if (!loaded) throw deviceUnavailable(plugin);
+        p = this.bindProvider(loaded, { deviceId: id, lease, authority: WORKER_AUTHORITY });
       }
       await this.fenced(lease, id, fence, {});
       try {
@@ -4084,11 +4161,40 @@ export class SandboxService {
         throw await this.staleHolder(held, id, p.plugin, fence, "destroy", err);
       throw err;
     }
+    return this.retirePrevious(row, signal, fence);
+  }
+
+  /** Under the lease: retires an instance an earlier kernel recorded in `prev_*`. */
+  private async retirePrevious(row: Row, signal: AbortSignal, fence: Fence): Promise<Patch> {
     if (row.prev_handle && row.prev_provider) {
-      await this.retire(id, row.prev_provider, row.prev_handle, signal, fence);
+      await this.retire(row.device_id, row.prev_provider, row.prev_handle, signal, fence);
       return { prev_provider: null, prev_handle: null };
     }
     return {};
+  }
+
+  /**
+   * Whether a gone device's row on provider `p` is removed by the kernel itself: the isolated
+   * device-local point has no lease-free binding, and its relay never reaches a deleted device or
+   * its revoked enrollment. The machine's own cleanup is that revocation (it forgets the device).
+   */
+  private direct(p: DeviceProviderEntry): boolean {
+    return this.providers.isolatedLocal?.(p) === true;
+  }
+
+  /** Under the lease: the row's device, or its org, is deleted (read again, never assumed). */
+  private async deviceGoneNow(row: Row): Promise<boolean> {
+    const gone = await this.db
+      .selectFrom("devices as d")
+      .innerJoin("orgs as o", "o.id", "d.org_id")
+      .select("d.id")
+      .where("d.id", "=", row.device_id)
+      .where("d.org_id", "=", row.org_id)
+      .where((eb) =>
+        eb.or([eb("d.deleted_at", "is not", null), eb("o.deleted_at", "is not", null)]),
+      )
+      .executeTakeFirst();
+    return gone !== undefined;
   }
 
   /** A dial-in destroy can return while the machine is offline or already on another generation. */
@@ -4122,8 +4228,13 @@ export class SandboxService {
     p: DeviceProviderEntry,
     held: SandboxLease,
     mode: "instance" | "device",
+    direct = false,
   ): Promise<void> {
     const id = row.device_id;
+    // A gone device on the isolated device-local point: the kernel deletes the row itself, with
+    // no provider call and its erasure unconfirmed (as a dial-in provider leaves an offline
+    // machine's files), so the sweep neither fails nor retries it every tick.
+    const kernelOnly = direct && mode === "device" && (await this.deviceGoneNow(row));
     // Only an interrupted create can be destroyed by name. A missing handle on
     // a running or suspended row cannot count as a successful provider response.
     if (mode === "instance" && !row.handle && row.status !== "creating")
@@ -4133,8 +4244,10 @@ export class SandboxService {
     // (strictly higher than any earlier holder's, device update fencing design §3.2)
     await this.fenced(held, id, fence, {});
     const signal = opSignal(held);
-    const prev = await this.destroyInstance(row, p, signal, held, fence);
-    if (mode === "device") await this.destroyFiles(row, p, signal);
+    const prev = kernelOnly
+      ? await this.retirePrevious(row, signal, fence)
+      : await this.destroyInstance(row, p, signal, held, fence);
+    if (mode === "device" && !kernelOnly) await this.destroyFiles(row, p, signal);
     if (!(await held.renew())) throw new SandboxLockLostError(id);
     if (mode === "instance") {
       await this.fenced(held, id, fence, {
@@ -4216,4 +4329,21 @@ export class SandboxService {
         eb("last_used_at", "<", before),
       ]);
   }
+}
+
+/**
+ * `p` with every provider call run in `orgId`'s scope. A sweep reads its candidates across every
+ * org (the platform scope), then calls each device's provider in that device's org: an isolated
+ * device point refuses a call whose ambient scope is not the bound device's org.
+ */
+function inOrgScope(p: DeviceProviderEntry, orgId: string): DeviceProviderEntry {
+  const impl = new Proxy(p.impl, {
+    get(target, key, receiver) {
+      const value: unknown = Reflect.get(target, key, receiver);
+      return typeof value === "function"
+        ? (...args: unknown[]) => withOrgScope(orgId, () => value.apply(target, args))
+        : value;
+    },
+  });
+  return { ...p, impl };
 }

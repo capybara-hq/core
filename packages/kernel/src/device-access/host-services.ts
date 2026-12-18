@@ -43,13 +43,22 @@ import { OutboxService } from "../infra/outbox/outbox.service.js";
 import { KERNEL_BUS, KERNEL_LOGGER } from "../infra/tokens.js";
 import { KERNEL_APP_OPTIONS, type KernelIsolationTestSeams } from "../lifecycle/tokens.js";
 import type { KernelLogger } from "../log.js";
+import {
+  accountAuthority,
+  type DeviceCallAuthority,
+  grantRotationAuthority,
+  hostIntentAuthority,
+  narrowEntryOf,
+  WORKER_AUTHORITY,
+} from "../sandbox/device-call-authority.js";
 import { deviceHasOwner } from "../sandbox/device-owner.js";
-import { assertServiceSpec, nameOnlySpec } from "../sandbox/device-services.js";
+import { nameOnlySpec } from "../sandbox/device-services.js";
 import { baselineRules } from "../sandbox/operation-rules.js";
 import { PermissionAuthorityLock } from "../sandbox/permission-authority-lock.js";
 import type { ProviderEmergencyStop } from "../sandbox/provider-emergency-stop.js";
 import { DeviceProviders, LOCAL_DEVICE_PROVIDER } from "../sandbox/providers.js";
 import { type DeviceServiceMethods, SandboxService } from "../sandbox/sandbox.service.js";
+import { assertServiceSpec } from "../sandbox/service-spec.js";
 import { SandboxProviderUnreachableError } from "../sandbox/unreachable.js";
 import type { SandboxUseContext } from "../sandbox/use-context.js";
 import { mapSandboxError } from "../tools/builtins/sandbox/common.js";
@@ -173,6 +182,8 @@ interface Resolved {
   deviceId: string;
   call: ToolCallContext | null;
   live: () => boolean;
+  /** Whom the device calls act for; none refuses the call before the device is touched. */
+  authority?: DeviceCallAuthority;
 }
 
 /**
@@ -196,6 +207,11 @@ function resolveAt(at: HostAt, extension: string): Resolved {
       deviceId,
       call,
       live: () => hostCall(call, extension) === original,
+      // the kernel's live tool call of the run's account: a request-borne actor
+      authority: hostCallAuthority({
+        accountId: original.accountId,
+        conversationId: original.conversationId,
+      }),
     };
   }
   const handle = (at as Partial<DevicePersonScope>).person;
@@ -210,6 +226,7 @@ function resolveAt(at: HostAt, extension: string): Resolved {
     call: null,
     live: () => personOf(handle) === person,
     ...(person.invocation && { invocation: person.invocation }),
+    ...(person.authority && { authority: person.authority }),
   };
 }
 
@@ -491,7 +508,23 @@ export class HostServiceAccess {
   async retryHostIntent({ orgId, intentId }: { orgId: string; intentId: string }) {
     const plan = await this.intents.claim(orgId, intentId);
     if (!plan) return;
-    const person = issuePersonHandle(orgId, plan.accountId, plan.deviceId);
+    // the owner's approval, carried out by this job: the owner acts only through its narrow
+    // entry, from the decision row this dispatch claimed
+    const authority = await hostIntentAuthority(this.kdb, {
+      orgId,
+      deviceId: plan.deviceId,
+      intentId,
+      dispatchedAt: plan.dispatchedAt,
+      spec: { service: plan.service, digest: plan.digest },
+    });
+    if (!authority) {
+      this.log.warn("approved host service start dropped: its owner, device or decision changed", {
+        deviceId: plan.deviceId,
+        intentId,
+      });
+      return;
+    }
+    const person = issuePersonHandle(orgId, plan.accountId, plan.deviceId, undefined, authority);
     try {
       await this.ensure(plan.caller, { person, deviceId: plan.deviceId }, plan.spec);
     } finally {
@@ -548,28 +581,43 @@ export class HostServiceAccess {
     const resuming = p.rotation_from === k.placementId && p.status === "installing";
     if (p.placement_id !== k.placementId && !resuming) return p.status === "ready";
     if (!replace && resuming) return true;
-    const { caller, spec } = unpack((replace ? (p.next_spec ?? p.spec) : p.spec) as HostPlan);
-    const person = issuePersonHandle(k.orgId, p.account_id, k.deviceId);
-    const at = { person, deviceId: k.deviceId };
-    try {
-      if (replace) {
-        if (p.status !== "retired" && !resuming) return false;
-        if (await this.startRefusal(caller, k.orgId, k.service)) return false;
-        return (await this.ensure(caller, at, spec, k.placementId)).state === "running";
+    const plan = (replace ? (p.next_spec ?? p.spec) : p.spec) as HostPlan;
+    const { caller, spec } = unpack(plan);
+    if (replace) {
+      if (p.status !== "retired" && !resuming) return false;
+      if (await this.startRefusal(caller, k.orgId, k.service)) return false;
+      // the replacement acts for the owner only through its narrow entry, from these rows
+      const authority = await grantRotationAuthority(this.kdb, {
+        ...k,
+        spec: { service: plan.service, digest: plan.digest },
+      });
+      if (!authority) {
+        this.log.warn("host service replacement dropped: its owner, device or placement changed", {
+          deviceId: k.deviceId,
+          extension: k.extension,
+          service: k.service,
+        });
+        return true;
       }
-      if (p.status === "retired") return true;
-      return await this.locks.run(
-        placementLockKey(k.deviceId, k.extension, k.service),
-        { ttlMs: PLACEMENT_LOCK_TTL_MS, waitMs: PLACEMENT_LOCK_WAIT_MS },
-        async () => {
-          if (!(await this.changeStatus(k, "retiring"))) return false;
-          await this.stopExact(k, useOf(k.orgId, p.account_id, k.deviceId, null));
-          return this.changeStatus(k, "retired");
-        },
-      );
-    } finally {
-      revokePersonHandle(person);
+      const person = issuePersonHandle(k.orgId, p.account_id, k.deviceId, undefined, authority);
+      try {
+        const at = { person, deviceId: k.deviceId };
+        return (await this.ensure(caller, at, spec, k.placementId)).state === "running";
+      } finally {
+        revokePersonHandle(person);
+      }
     }
+    if (p.status === "retired") return true;
+    return await this.locks.run(
+      placementLockKey(k.deviceId, k.extension, k.service),
+      { ttlMs: PLACEMENT_LOCK_TTL_MS, waitMs: PLACEMENT_LOCK_WAIT_MS },
+      async () => {
+        if (!(await this.changeStatus(k, "retiring"))) return false;
+        // the retirement is the kernel's own stop: the worker's, on the allowlist
+        await this.stopExact(k, useOf(k.orgId, p.account_id, k.deviceId, null, WORKER_AUTHORITY));
+        return this.changeStatus(k, "retired");
+      },
+    );
   }
   /**
    * One request to the host service. `ifRunning` (forced in a watcher's call scope): a service
@@ -976,7 +1024,8 @@ export class HostServiceAccess {
     for (const r of rows) {
       if (r.deleted_at !== null) continue;
       if (r.owner_account_id === null) continue;
-      const use = useOf(r.org_id, r.owner_account_id, r.device_id, null);
+      // an owed stop is the kernel's own work: the worker's, never the owner's
+      const use = useOf(r.org_id, r.owner_account_id, r.device_id, null, WORKER_AUTHORITY);
       let err: unknown;
       try {
         // each stop in its device's org (a deployment-wide job reads every org's owed stops)
@@ -1361,13 +1410,19 @@ export class HostServiceAccess {
     // the tool's chosen device must be a machine of the conversation's owner (the trigger account)
     await this.assertPersonalMachine(r.orgId, r.accountId, r.deviceId);
     const verified = call && hostCall(call, caller.extension);
-    if (!r.live() || (call && !verified))
+    if (!r.live() || (call && !verified) || !authorityFits(r, caller.extension))
       throw new DeviceAccessError("invalid_request", HOST_SCOPE_TEXT);
     return {
       orgId: r.orgId,
       accountId: r.accountId,
       deviceId: r.deviceId,
-      use: useOf(r.orgId, r.accountId, r.deviceId, verified?.conversationId ?? null),
+      use: useOf(
+        r.orgId,
+        r.accountId,
+        r.deviceId,
+        verified?.conversationId ?? null,
+        r.authority as DeviceCallAuthority,
+      ),
       signal: verified?.signal ?? AbortSignal.timeout(opts.timeoutMs ?? PERSON_SCOPE_TIMEOUT_MS),
       call,
       gate: opts.gate,
@@ -1591,6 +1646,7 @@ function useOf(
   accountId: string,
   deviceId: string,
   conversationId: string | null,
+  authority: DeviceCallAuthority,
 ): SandboxUseContext {
   const holder = conversationId ?? PERSON_SCOPE_HOLDER;
   return {
@@ -1598,8 +1654,31 @@ function useOf(
     deviceId,
     holderConversationId: holder,
     actor: { accountId, conversationId: holder },
+    authority,
     silent: true,
   };
+}
+
+/**
+ * The host entries a narrow owner authority may come through: a rotation's replacement and an
+ * approved start (the kernel issues their handles itself), and a conversation target's call for
+ * its own conversation's plugin. Each on its own org and device; anything else is refused.
+ */
+const HOST_NARROW_ENTRIES: ReadonlySet<string> = new Set([
+  "grantRotation",
+  "hostIntent",
+  "conversationTarget",
+]);
+function authorityFits(r: Resolved, extension: string): boolean {
+  if (r.authority === undefined) return false;
+  const narrow = narrowEntryOf(r.authority);
+  if (!narrow) return true;
+  return (
+    HOST_NARROW_ENTRIES.has(narrow.entry) &&
+    narrow.orgId === r.orgId &&
+    narrow.deviceId === r.deviceId &&
+    (narrow.entry !== "conversationTarget" || narrow.plugin === extension)
+  );
 }
 
 function ensureOf(p: DeviceServiceMethods): NonNullable<DeviceServiceMethods["ensureService"]> {
@@ -1670,4 +1749,12 @@ function deviceRefusal(e: unknown, log: Pick<Logger, "warn">): unknown {
       return new DeviceAccessError("provider_unavailable", e.message, { cause: e });
   }
   return mapSandboxError(e, log);
+}
+
+/**
+ * This module's request-borne owner authority: a host service call's live tool call scope, while its handler runs. Its calls are pinned by
+ * `device-call-authority-callers.test.ts`; a job never calls it (jobs pass `WORKER_AUTHORITY`).
+ */
+function hostCallAuthority(who: Parameters<typeof accountAuthority>[0]) {
+  return accountAuthority(who);
 }

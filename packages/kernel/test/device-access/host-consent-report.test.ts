@@ -43,6 +43,7 @@ import { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { KERNEL_ISOLATION_TEST_SEAMS } from "../../src/lifecycle/tokens.js";
+import { accountAuthority } from "../../src/sandbox/device-call-authority.js";
 import { PermissionCeilingWrites } from "../../src/sandbox/permission-ceiling-writes.js";
 import { DeviceProviders } from "../../src/sandbox/providers.js";
 import { echoHostServiceSpec } from "../fixtures/extensions/fake-device-access/index.js";
@@ -238,7 +239,13 @@ async function machineWith(
   const credential = await signIn(me.accountId, deviceId);
   const { machine, requests } = await connectMachine(deviceId, credential, consent, before);
   const at: DevicePersonScope = {
-    person: issuePersonHandle(orgId, me.accountId),
+    person: issuePersonHandle(
+      orgId,
+      me.accountId,
+      undefined,
+      undefined,
+      accountAuthority({ accountId: me.accountId, conversationId: null }),
+    ),
     deviceId,
   };
   return { me, deviceId, credential, machine, requests, at };

@@ -50,6 +50,7 @@ import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js"
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { LockService } from "../../src/infra/lock/lock.service.js";
 import { OUTBOX_DISPATCH_FAILS } from "../../src/infra/outbox/outbox.dispatcher.js";
+import { narrowEntryOf } from "../../src/sandbox/device-call-authority.js";
 import { asUser, cookieJar } from "../helpers/http.js";
 import { accountsFor, apiTokensFor } from "../helpers/identity.js";
 import { testMembers } from "../helpers/members.js";
@@ -573,7 +574,10 @@ describe("targets and the first message", () => {
       accountId: ownerId,
       deviceId: device,
       invocation: { conversationId: id, call: "start", messageId: expect.any(String) },
+      authority: expect.anything(),
     });
+    // the job acts on the device as the owner only through the conversation target entry
+    expect(narrowEntryOf(start?.live?.authority)?.entry).toBe("conversationTarget");
     expect(personOf(start?.person)).toBeNull();
     // Deliver a device-bound call after resetting the probe, before the targets call is recorded.
     hold = true;
@@ -588,6 +592,7 @@ describe("targets and the first message", () => {
       accountId: ownerId,
       deviceId: device,
       invocation: { conversationId: id, call: "send", messageId: expect.any(String) },
+      authority: expect.anything(),
     });
 
     expect(personOf(sent?.person)).toBeNull();
@@ -597,7 +602,9 @@ describe("targets and the first message", () => {
     });
     expect(listed.statusCode, listed.body).toBe(200);
     const targets = seen.find((s) => s.method === "targets");
-    expect(targets?.live).toEqual({ orgId, accountId: ownerId });
+    // the targets route's own person, minted for this request
+    expect(targets?.live).toEqual({ orgId, accountId: ownerId, authority: expect.anything() });
+    expect(narrowEntryOf(targets?.live?.authority)).toBeUndefined();
     expect(personOf(targets?.person)).toBeNull();
   });
 });

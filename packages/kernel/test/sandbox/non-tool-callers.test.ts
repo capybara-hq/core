@@ -7,6 +7,7 @@ import { DeviceProjectsService } from "../../src/devices/device-projects.service
 import { ApiError } from "../../src/errors.js";
 import { ProjectKnowledgeService } from "../../src/runtime/project/knowledge.service.js";
 import type { ExecutionClaim } from "../../src/runtime/run-execution.js";
+import { authorityGrant, WORKER_AUTHORITY } from "../../src/sandbox/device-call-authority.js";
 import { SandboxFileReader } from "../../src/sandbox/sandbox-file-reader.js";
 import { SkillInvoker } from "../../src/skills/invoke.js";
 
@@ -136,16 +137,24 @@ describe("device projects (owner browse)", () => {
   it("candidates start the device for its owner, then scan through withBrowse", async () => {
     const got = await projects().candidates(ORG, ACC, DEV);
     expect(sb.ensureRunningForOwner).toHaveBeenCalledTimes(1);
-    expect(sb.ensureRunningForOwner.mock.calls[0]?.[0]).toEqual({
+    // the owner's own route: its request's account, explicitly
+    const owner = sb.ensureRunningForOwner.mock.calls[0]?.[0];
+    expect(owner).toEqual({
       orgId: ORG,
       deviceId: DEV,
       accountId: ACC,
+      authority: expect.anything(),
+    });
+    expect(authorityGrant((owner as { authority?: unknown })?.authority)?.base).toEqual({
+      kind: "account",
+      accountId: ACC,
+      conversationId: null,
     });
     expect(sb.ensureRunningForOwner.mock.invocationCallOrder[0]).toBeLessThan(
       sb.withBrowse.mock.invocationCallOrder[0] as number,
     );
     expect(sb.withBrowse).toHaveBeenCalledTimes(1);
-    expect(sb.withBrowse.mock.calls[0]?.[0]).toEqual({ orgId: ORG, deviceId: DEV, accountId: ACC });
+    expect(sb.withBrowse.mock.calls[0]?.[0]).toBe(owner);
     expect(sb.browse.scan).toHaveBeenCalledWith(WS, expect.objectContaining({}));
     expect(got.candidates).toEqual([
       { path: `${WS}/app`, relativePath: "app", suggestedName: "app" },
@@ -482,6 +491,8 @@ describe("background tasks (HTTP output and stop)", () => {
     expect(sb.ifRunning.mock.calls[0]?.[1]).toEqual({
       createdAt: new Date(1000),
       maintenance: true,
+      // the supervision of a background task is the kernel's own work
+      authority: WORKER_AUTHORITY,
     });
     await tasks(managed)
       .stop(ORG, CONV, ACC, managed.id)

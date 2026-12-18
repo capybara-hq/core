@@ -6,6 +6,7 @@ import { ApiError } from "../errors.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
+import { accountAuthority } from "../sandbox/device-call-authority.js";
 import {
   KernelReadInstanceNotRunning,
   KernelReadNotAdmitted,
@@ -86,6 +87,8 @@ export async function readWriteBase(
         // a display-only read tells the model nothing
         silent: true,
         actor: { accountId: facts.accountId, conversationId, runId: claim.runId },
+        // the run's own display read, under its execution claim
+        authority: runReadAuthority({ accountId: facts.accountId, conversationId }),
       },
       { claim, purpose: "write_base", path },
       async (h, p, info, sig) => {
@@ -239,4 +242,12 @@ export class WriteBaseService implements WriteBaseReader {
   normalize(rawPath: string): string | null {
     return normalizeWritePath(rawPath);
   }
+}
+
+/**
+ * This module's request-borne owner authority: the run's own display read, under its claim. Its calls are pinned by
+ * `device-call-authority-callers.test.ts`; a job never calls it (jobs pass `WORKER_AUTHORITY`).
+ */
+function runReadAuthority(who: Parameters<typeof accountAuthority>[0]) {
+  return accountAuthority(who);
 }

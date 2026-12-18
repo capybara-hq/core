@@ -11,6 +11,7 @@ import {
 import { Inject, Injectable } from "@nestjs/common";
 import { runOutsideTransaction, TransactionHost } from "../infra/database/transaction-host.js";
 import { LockService } from "../infra/lock/lock.service.js";
+import type { DeviceCallAuthority } from "./device-call-authority.js";
 import type { DeviceProjectReach } from "./device-sandbox.js";
 import { baselineRules } from "./operation-rules.js";
 import { PermissionAuthorityEpochStore } from "./permission-authority-epochs.js";
@@ -22,6 +23,7 @@ import type { BrowserCall } from "./service-network-authority.js";
 import { ServiceNetworkDelivery } from "./service-network-delivery.js";
 import { unavailable } from "./service-network-snapshot.js";
 import { BROWSER_SERVICE } from "./service-networks.js";
+import { assertServiceSpec } from "./service-spec.js";
 import type { SandboxUseContext } from "./use-context.js";
 
 /** The budget of the `ifRunning` ensure after a refresh applied new limits (a service restart). */
@@ -229,20 +231,27 @@ export class DeviceServices {
       use.deviceId,
       name,
       applied ? AbortSignal.timeout(POST_APPLY_ENSURE_TIMEOUT_MS) : signal,
+      use.authority,
     );
   }
 
-  /** Port changes owe a separate scoped replacement. This refresh only reapplies the service baseline. */
+  /**
+   * Port changes owe a separate scoped replacement. This refresh only reapplies the service
+   * baseline of a service that already runs (`ifRunning`), never starts one. `authority` is
+   * explicit: the panel passes the route's verified viewer (`accountAuthority`), the owed refresh
+   * job its narrow entry (`loopbackRefreshAuthority`, from the device row).
+   */
   async refreshLoopback(
     orgId: string,
     deviceId: string,
     name: string,
     signal: AbortSignal,
+    authority: DeviceCallAuthority | undefined,
   ): Promise<DeviceServiceStatus | null> {
     assertServiceName(name);
     if ((await this.sandbox.applyLimitsIfRunning({ orgId, deviceId }, signal)) === "not_running")
       return null;
-    return this.ifRunningEnsure(orgId, deviceId, name, signal);
+    return this.ifRunningEnsure(orgId, deviceId, name, signal, authority);
   }
 
   /**
@@ -254,12 +263,13 @@ export class DeviceServices {
     deviceId: string,
     name: string,
     signal: AbortSignal,
+    authority: DeviceCallAuthority | undefined,
   ): Promise<DeviceServiceStatus | null> {
     const current = await this.sandbox.currentInstance(deviceId);
     if (!current) return null;
     const r = await this.sandbox.ifRunning(
       deviceId,
-      { createdAt: current.createdAt },
+      { createdAt: current.createdAt, authority },
       async (p, h, sig) => {
         requireServices(p);
         const ensure = p.ensureService as NonNullable<typeof p.ensureService>;
@@ -389,7 +399,7 @@ export class DeviceServices {
     if (!current) throw notRunning();
     const r = await this.sandbox.ifRunning(
       use.deviceId,
-      { createdAt: current.createdAt },
+      { createdAt: current.createdAt, authority: use.authority },
       async (p, h, sig) => {
         requireServices(p);
         if (p.serviceStatus) {
@@ -433,7 +443,7 @@ export class DeviceServices {
     if (!current) return null;
     const r = await this.sandbox.ifRunning(
       use.deviceId,
-      { createdAt: current.createdAt, maintenance: true },
+      { createdAt: current.createdAt, maintenance: true, authority: use.authority },
       async (p, h, sig) => {
         requireServices(p);
         return p.serviceStatus ? p.serviceStatus(h, name, sig) : null;
@@ -453,7 +463,7 @@ export class DeviceServices {
     if (!current) return;
     await this.sandbox.ifRunning(
       use.deviceId,
-      { createdAt: current.createdAt, maintenance: true },
+      { createdAt: current.createdAt, maintenance: true, authority: use.authority },
       async (p, h, sig) => {
         requireServices(p);
         await (p.stopService as NonNullable<typeof p.stopService>)(h, name, sig);
@@ -473,62 +483,6 @@ export function nameOnlySpec(name: string): DeviceServiceSpec {
 }
 
 /** Environment variables a service spec may not set: they change what runs, or are the provider's. */
-const RESERVED_ENV =
-  /^(NODE_.*|PATH|SSL_CERT_FILE|SSL_CERT_DIR|OPENSSL_CONF|OPENSSL_ENGINES|LD_.*|DYLD_.*|CAPYBARA_.*|(HTTPS?|NO|ALL|FTP)_PROXY)$/i;
-const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
-
-/** Why a service file path is refused, or null: relative, plain segments only. */
-function servicePathIssue(path: string): string | null {
-  if (path === "") return "is empty";
-  if (path.includes("\0")) return "contains NUL";
-  if (path.includes("\\")) return "contains a backslash";
-  if (path.startsWith("/")) return "is absolute";
-  for (const seg of path.split("/")) {
-    if (seg === "") return "has an empty segment";
-    if (seg === "." || seg === "..") return `has a "${seg}" segment`;
-  }
-  return null;
-}
-
-/**
- * Why a service spec is refused, or null (browser use spec §5): a valid service id; `entry` and every
- * `files` key relative inside the state directory (no absolute path, no `.` / `..` / empty
- * segment, no backslash, no NUL); `entry` one of the files; no env variable that changes what
- * runs or that the provider sets (`NODE_*`, `PATH`, `SSL_CERT_FILE`, `SSL_CERT_DIR`,
- * `OPENSSL_CONF`, `OPENSSL_ENGINES`, `LD_*`, `DYLD_*`, `CAPYBARA_*`, proxy variables), no NUL in
- * a value. So the reviewed command is the one that runs.
- */
-export function serviceSpecIssue(spec: DeviceServiceSpec): string | null {
-  if (typeof spec?.name !== "string" || !DEVICE_SERVICE_ID_RE.test(spec.name))
-    return `the service id ${JSON.stringify(spec?.name)} must be <extension>.<name> (${DEVICE_SERVICE_ID_RE})`;
-  if (typeof spec.entry !== "string") return "entry must be a string";
-  const files = spec.files ?? {};
-  for (const key of Object.keys(files)) {
-    const why = servicePathIssue(key);
-    if (why !== null) return `the file path ${JSON.stringify(key)} ${why}`;
-  }
-  const entryWhy = servicePathIssue(spec.entry);
-  if (entryWhy !== null) return `the entry ${JSON.stringify(spec.entry)} ${entryWhy}`;
-  if (!Object.hasOwn(files, spec.entry))
-    return `the entry ${JSON.stringify(spec.entry)} is not one of the files`;
-  if (!Array.isArray(spec.args) || spec.args.some((a) => typeof a !== "string" || a.includes("\0")))
-    return "args must be strings without NUL";
-  for (const [k, v] of Object.entries(spec.env ?? {})) {
-    if (!ENV_NAME.test(k)) return `the env variable name ${JSON.stringify(k)} is not valid`;
-    if (RESERVED_ENV.test(k))
-      return `the env variable ${k} may not be set: it changes what runs, or the provider sets it`;
-    if (typeof v !== "string" || v.includes("\0"))
-      return `the env variable ${k} must be a string without NUL`;
-  }
-  return null;
-}
-
-/** Throws a TypeError naming what breaks {@link serviceSpecIssue}. */
-export function assertServiceSpec(spec: DeviceServiceSpec): void {
-  const why = serviceSpecIssue(spec);
-  if (why !== null) throw new TypeError(`Invalid device service spec: ${why}.`);
-}
-
 function assertServiceName(name: string): void {
   if (!DEVICE_SERVICE_ID_RE.test(name))
     throw new Error(

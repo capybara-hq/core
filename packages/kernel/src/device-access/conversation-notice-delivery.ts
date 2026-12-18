@@ -14,6 +14,10 @@ import { LockService } from "../infra/lock/lock.service.js";
 import { LockedInterval } from "../infra/schedule/locked-interval.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
+import {
+  type DeviceCallAuthority,
+  deletionNoticeAuthority,
+} from "../sandbox/device-call-authority.js";
 import { SandboxModule } from "../sandbox/sandbox.module.js";
 import { SandboxService } from "../sandbox/sandbox.service.js";
 
@@ -249,8 +253,29 @@ export class ConversationNoticeDelivery {
     }
     const declared = await queryDeclaredDeviceServices(this.db);
     const pending = declared.filter((id) => !row.acked_services.includes(id));
-    const reach: Reach =
-      pending.length === 0 ? { acked: [] } : await this.reach(row, pending, timeoutMs);
+    let reach: Reach = { acked: [] };
+    if (pending.length > 0) {
+      // The narrow owner entry of the notice: the owner is the deleted conversation's own
+      // account, which must own the device and be an active member. Without one the notice is
+      // dropped, never sent as the worker.
+      const authority = await deletionNoticeAuthority(this.kdb, {
+        orgId: row.org_id,
+        deviceId: row.device_id,
+        conversationId: row.conversation_id,
+      });
+      if (!authority) {
+        this.log.warn(
+          "conversation notice dropped: the conversation's owner no longer owns the device",
+          {
+            noticeId: row.id,
+            deviceId: row.device_id,
+          },
+        );
+        await this.remove(row);
+        return "delivered";
+      }
+      reach = await this.reach(row, pending, timeoutMs, authority);
+    }
     const acked = [...new Set([...row.acked_services, ...reach.acked])].sort();
     if (declared.every((id) => acked.includes(id))) {
       await this.remove(row);
@@ -267,7 +292,12 @@ export class ConversationNoticeDelivery {
   }
 
   /** Sends the notice to each pending service that runs on the device's running instance. */
-  private async reach(row: NoticeRow, pending: string[], timeoutMs: number): Promise<Reach> {
+  private async reach(
+    row: NoticeRow,
+    pending: string[],
+    timeoutMs: number,
+    authority: DeviceCallAuthority,
+  ): Promise<Reach> {
     const current = await this.sandbox.currentInstance(row.device_id);
     // no instance: nothing runs (a resume within the window restores, so the caller keeps it owed)
     if (!current) return { acked: [] };
@@ -278,7 +308,8 @@ export class ConversationNoticeDelivery {
     const r = await this.sandbox
       .ifRunning(
         row.device_id,
-        { createdAt: current.createdAt, maintenance: true },
+        // the status reads run as the worker; only the request acts for the owner
+        { createdAt: current.createdAt, maintenance: true, authority },
         async (p, h, signal) => {
           if (!p.serviceStatus || !p.serviceRequest) return;
           for (const id of pending) {

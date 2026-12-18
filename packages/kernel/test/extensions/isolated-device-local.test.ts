@@ -89,6 +89,25 @@ const spec = { name, runtime: "node", entry: "main.js", args: [], files: { "main
 const limits = { cpu: 1, memoryMb: 512, diskMb: 1024, maxCommandSeconds: 30 };
 const route = { conversationId: "conv7", scopeId: machineId };
 const service = { h, name, body: bytes, timeoutMs: 5000 };
+const networkArgs = {
+  h,
+  snapshot: { service: name, epoch: "e7", revision: 2, expiresAt: 2000000000000, scopes: [] },
+} as const;
+/** A renewal: it carries a scope, so only the owner may send it (a retirement has none). */
+const renewalArgs = {
+  h,
+  snapshot: {
+    ...networkArgs.snapshot,
+    scopes: [
+      {
+        conversationId: "00000000-0000-4000-8000-0000000000c7",
+        scopeId: "00000000-0000-4000-8000-0000000000a7",
+        idleExpiresAt: 2000000000000,
+        hosts: ["private.test:443"],
+      },
+    ],
+  },
+} as const;
 const admission = {
   ...tree,
   orgId: "o7",
@@ -174,21 +193,7 @@ const cases = [
   ["stopService", "stopService", 21, { h, name }],
   ["status", "serviceStatus", 22, { h, name }],
   ["stopHost", "stopHostService", 23, { h, stop }],
-  [
-    "network",
-    "syncServiceNetwork",
-    24,
-    {
-      h,
-      snapshot: {
-        service: name,
-        epoch: "e7",
-        revision: 2,
-        expiresAt: 2000000000000,
-        scopes: [],
-      },
-    },
-  ],
+  ["network", "syncServiceNetwork", 24, networkArgs],
   ["route", "serviceRequest", 25, { ...service, route }],
   ["admission", "serviceRequest", 26, { ...service, name: tree.service, admission }],
 ] as const;
@@ -253,7 +258,9 @@ function setup(
     args,
     gateway,
     maxWriteBytes: 3,
-    timeoutMs: 10000,
+    // A service start must fit the machine's start bound and the answer margin.
+    timeoutMs:
+      method === "ensureService" && !(args as { ifRunning?: boolean }).ifRunning ? 40000 : 10000,
     ceiling: lower,
   };
   return { call, options, send, current, controls, invocation };
@@ -341,6 +348,17 @@ it.each([
     worker,
   ],
   ["a worker requesting a service", "serviceRequest", { ...service, route }, worker],
+  [
+    "another account ensuring a service",
+    "ensureService",
+    { h, spec: { ...spec, env: req.env }, rules: baseline },
+    other,
+  ],
+  ["another account requesting a service", "serviceRequest", { ...service, route }, other],
+  ["another account syncing a service network", "syncServiceNetwork", networkArgs, other],
+  ["a worker renewing a service network", "syncServiceNetwork", renewalArgs, worker],
+  ["another account opening a stream", "openStream", { h, target: { service: name } }, other],
+  ["a worker opening a stream", "openStream", { h, target: { service: name } }, worker],
 ] as const)("refuses %s on the owner's device before any frame", (_, method, args, principal) => {
   const { call, options, send } = setup(method, args);
   try {
@@ -351,6 +369,20 @@ it.each([
     expect(send).not.toHaveBeenCalled();
   } finally {
     call.dispose();
+  }
+});
+it("lets the worker send a pure network retirement (no scopes), and nothing broader", () => {
+  const retire = setup("syncServiceNetwork", networkArgs);
+  const renew = setup("syncServiceNetwork", renewalArgs);
+  try {
+    expect(prepareLocal({ ...retire.call, principal: worker }, retire.options).step.step).toBe(
+      "syncServiceNetwork",
+    );
+    refused(() => prepareLocal({ ...renew.call, principal: worker }, renew.options));
+    expect(renew.send).not.toHaveBeenCalled();
+  } finally {
+    retire.call.dispose();
+    renew.call.dispose();
   }
 });
 
@@ -389,6 +421,88 @@ it.each([
     expect(send).not.toHaveBeenCalled();
   } finally {
     call.dispose();
+  }
+});
+
+it.each([
+  [9000, true],
+  [9001, false],
+])("admits a service request of %i ms only when its answer fits the budget", (timeoutMs, fits) => {
+  // The budget is 10000 ms and the answer margin 1000 ms: a longer request is never sent under
+  // a call that ends first (it would keep running after the host reports outcome unknown).
+  const { call, options, send } = setup("serviceRequest", { ...service, route, timeoutMs });
+  try {
+    const prepare = () => prepareLocal(call, options);
+    if (fits) expect(prepare().step.step).toBe("serviceRequest");
+    else refused(prepare);
+    expect(send).not.toHaveBeenCalled();
+  } finally {
+    call.dispose();
+  }
+});
+
+it.each([
+  ["a service start", { h, spec, rules: baseline }, 15999, false],
+  ["a service start", { h, spec, rules: baseline }, 16000, true],
+  [
+    "a host service start",
+    {
+      h,
+      spec: { ...spec, name: tree.service, host: true },
+      placement: { placementId: "p7", generation: 7 },
+      rules: baseline,
+    },
+    31000,
+    true,
+  ],
+  [
+    "a host service start",
+    {
+      h,
+      spec: { ...spec, name: tree.service, host: true },
+      placement: { placementId: "p7", generation: 7 },
+      rules: baseline,
+    },
+    30999,
+    false,
+  ],
+  [
+    "a running service refresh",
+    { h, spec: { ...spec, entry: "", files: {} }, rules: baseline, ifRunning: true },
+    1000,
+    true,
+  ],
+] as const)("budgets %s by the machine's start bound (call %#)", (_, args, timeoutMs, fits) => {
+  // The machine bounds a sandbox start by 15 s and a host start by 30 s; the margin is 1000 ms.
+  const { call, options, send } = setup("ensureService", args);
+  try {
+    const prepare = () => prepareLocal(call, { ...options, timeoutMs });
+    if (fits) expect(prepare().step.step).toBe("ensureService");
+    else refused(prepare);
+    expect(send).not.toHaveBeenCalled();
+  } finally {
+    call.dispose();
+  }
+});
+
+it("refuses a service request at send when the parent deadline leaves too little budget", async () => {
+  // Statically 9000 + 1000 fits the 10000 ms budget, but only about 9500 ms are left.
+  const {
+    call: base,
+    options,
+    send,
+  } = setup("serviceRequest", {
+    ...service,
+    route,
+    timeoutMs: 9000,
+  });
+  const call = { ...base, parentDeadline: performance.now() + 9500 };
+  try {
+    const t = prepareLocal(call, options);
+    await expect(t.dispatch(call, t.step)).rejects.toMatchObject({ code: "refused" });
+    expect(send).not.toHaveBeenCalled();
+  } finally {
+    base.dispose();
   }
 });
 

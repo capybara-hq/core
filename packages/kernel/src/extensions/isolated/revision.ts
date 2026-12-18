@@ -2026,7 +2026,10 @@ async function bind(
           impl[method] = (...args: unknown[]) => dispatch(method, args);
       ctx.provide(
         deviceProviderCodec.point,
-        isolatedPoint(checkDeviceProvider(manifest.name, impl, manifest.permissions?.dialIn)),
+        markIsolatedPoint(
+          checkDeviceProvider(manifest.name, impl, manifest.permissions?.dialIn),
+          revision,
+        ),
       );
       break;
     }

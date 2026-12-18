@@ -26,6 +26,7 @@ import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { XactLock } from "../../src/infra/database/xact-lock.js";
 import { LockService } from "../../src/infra/lock/lock.service.js";
 import { createLogger } from "../../src/log.js";
+import { accountAuthority, WORKER_AUTHORITY } from "../../src/sandbox/device-call-authority.js";
 import type { DeviceProjectReach } from "../../src/sandbox/device-sandbox.js";
 import { DeviceServices } from "../../src/sandbox/device-services.js";
 import { PermissionAuthorityEpochStore } from "../../src/sandbox/permission-authority-epochs.js";
@@ -112,6 +113,8 @@ const spec = (): DeviceServiceSpec => ({
   files: { "echo.mjs": echo, "data/note.txt": text("note") },
 });
 
+/** The owner's panel authority (a loopback refresh is the panel's or its narrow job's). */
+const owner = () => accountAuthority({ accountId: seed.accountId, conversationId: null });
 const use = (device = deviceId): SandboxUseContext => ({
   orgId: seed.orgId,
   deviceId: device,
@@ -510,7 +513,7 @@ describe("device services", () => {
           3999, 'owner-panel', now() + interval '1 hour')`.execute(raw);
     const ensure = vi.spyOn(provider, "ensureService");
     await services.ensure(use(), spec(), signal());
-    await services.refreshLoopback(seed.orgId, deviceId, "fake-ext.echo", signal());
+    await services.refreshLoopback(seed.orgId, deviceId, "fake-ext.echo", signal(), owner());
     expect(ensure.mock.calls).toHaveLength(2);
     for (const [, , opts] of ensure.mock.calls) {
       expect(opts).not.toHaveProperty("loopbackPorts");
@@ -675,7 +678,7 @@ describe("refresh after an allowlist change", () => {
     await setHosts([]);
     await services.ensure(use(), spec(), signal());
     await setHosts(["example.com"]);
-    await services.refreshLoopback(seed.orgId, deviceId, spec().name, signal());
+    await services.refreshLoopback(seed.orgId, deviceId, spec().name, signal(), owner());
     expect((await appliedNetwork()).allowlist).toContain("example.com");
     await setHosts([]);
     await svc.ensureRunning(use(), signal());
@@ -792,8 +795,9 @@ describe("refresh after an allowlist change", () => {
   it("stops preflight on a deleted unstamped row without a caller deadline", async () => {
     await setHosts([]);
     await svc.ensureRunning(use(), signal());
-    const current = await svc.currentInstance(deviceId);
-    if (!current) throw new Error("missing instance");
+    const found = await svc.currentInstance(deviceId);
+    if (!found) throw new Error("missing instance");
+    const current = { ...found, authority: WORKER_AUTHORITY };
     await sql`UPDATE capybara.device_instances SET instance_limits = instance_limits - 'networkGeneration' WHERE device_id = ${deviceId}`.execute(
       raw,
     );
@@ -830,7 +834,12 @@ describe("refresh after an allowlist change", () => {
         networkGeneration: h.networkFence.token,
       });
     });
-    await svc.ifRunning(deviceId, { createdAt: before.created_at }, read, signal());
+    await svc.ifRunning(
+      deviceId,
+      { createdAt: before.created_at, authority: WORKER_AUTHORITY },
+      read,
+      signal(),
+    );
     expect(read).toHaveBeenCalledOnce();
   });
 
@@ -861,8 +870,9 @@ describe("refresh after an allowlist change", () => {
         publicNetwork: { allowlist: (await appliedNetwork()).allowlist },
       },
     };
-    const current = await svc.currentInstance(deviceId);
-    if (!current) throw new Error("missing instance");
+    const found = await svc.currentInstance(deviceId);
+    if (!found) throw new Error("missing instance");
+    const current = { ...found, authority: WORKER_AUTHORITY };
     const entered = await svc.ifRunning(deviceId, current, async (_, first) => {
       await service().ifRunning(deviceId, current, async (_, second) => {
         await provider.stat(second, args, signal());
@@ -1012,10 +1022,14 @@ describe("refresh after an allowlist change", () => {
     const inside = new Promise<void>((resolve) => {
       entered = resolve;
     });
-    const held = other.ifRunning(deviceId, { createdAt: current.createdAt }, async () => {
-      entered();
-      await gate;
-    });
+    const held = other.ifRunning(
+      deviceId,
+      { createdAt: current.createdAt, authority: WORKER_AUTHORITY },
+      async () => {
+        entered();
+        await gate;
+      },
+    );
     await inside;
     const refreshed = services.refresh(use(), "fake-ext.echo", signal());
     // the waiter's intent: new shared leases wait behind it
@@ -1044,10 +1058,14 @@ describe("refresh after an allowlist change", () => {
     const inside = new Promise<void>((resolve) => {
       entered = resolve;
     });
-    const done = other.ifRunning(deviceId, { createdAt: current.createdAt }, async () => {
-      entered();
-      await gate;
-    });
+    const done = other.ifRunning(
+      deviceId,
+      { createdAt: current.createdAt, authority: WORKER_AUTHORITY },
+      async () => {
+        entered();
+        await gate;
+      },
+    );
     await inside;
     return { letGo, done };
   };

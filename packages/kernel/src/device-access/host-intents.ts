@@ -538,6 +538,13 @@ export class HostIntents {
     await requireEnrollment(this.db.db, who, scope);
     if (!(await serverAllows(this.db.db, who, "service", scope.service, scope.digest)))
       throw staleDecision();
-    return { ...who, ...unpack(scope) };
+    if (row.dispatched_at === null) throw staleDecision();
+    return {
+      ...who,
+      ...unpack(scope),
+      service: scope.service,
+      digest: scope.digest,
+      dispatchedAt: row.dispatched_at,
+    };
   }
 }

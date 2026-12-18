@@ -16,6 +16,7 @@ import { XactLock } from "../infra/database/xact-lock.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
+import { loopbackRefreshAuthority } from "./device-call-authority.js";
 import { DeviceServices } from "./device-services.js";
 import {
   endedGrants,
@@ -341,8 +342,24 @@ export class LoopbackGrants {
     );
     if (refused !== null) await this.revokeRefused(data);
     signal.throwIfAborted();
+    // The narrow owner entry of this job: the owner comes only from the device's own row. An
+    // owner removed or disabled, or a device gone, drops the refresh (no worker fallback).
+    const authority = await loopbackRefreshAuthority(this.db, data);
+    if (!authority) {
+      this.log.warn("loopback refresh dropped: the device has no live owner", {
+        deviceId: data.deviceId,
+        serviceId: data.serviceId,
+      });
+      return;
+    }
     try {
-      await this.services.refreshLoopback(data.orgId, data.deviceId, data.serviceId, signal);
+      await this.services.refreshLoopback(
+        data.orgId,
+        data.deviceId,
+        data.serviceId,
+        signal,
+        authority,
+      );
     } catch (err) {
       // a provider without services runs none, so nothing holds a port there
       if (err instanceof DeviceAccessError && err.code === "capability_missing") return;

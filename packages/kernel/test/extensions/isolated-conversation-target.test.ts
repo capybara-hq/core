@@ -19,6 +19,7 @@ import {
 } from "../../src/extensions/isolated/codecs/index.js";
 import { RpcByteChunk } from "../../src/extensions/isolated/rpc-frame.js";
 import { TargetExchange } from "../../src/extensions/isolated/target-exchange.js";
+import { accountAuthority } from "../../src/sandbox/device-call-authority.js";
 
 function setup(role: CodecScope["role"] = "worker", deviceId: string | null = "d") {
   const lane: CodecScope = {
@@ -43,7 +44,13 @@ function setup(role: CodecScope["role"] = "worker", deviceId: string | null = "d
     deviceId,
     config: {},
     signal: codec.signal,
-    person: issuePersonHandle("org", "owner", deviceId),
+    person: issuePersonHandle(
+      "org",
+      "owner",
+      deviceId,
+      undefined,
+      accountAuthority({ accountId: "owner", conversationId: null }),
+    ),
   };
   return { lane, codec, authority, args, revoked };
 }
@@ -103,7 +110,13 @@ it("preserves a selected device on targets and invalidates both the facade and o
 
 it("distinguishes account scope from a null device and never mirrors deleted calls", () => {
   const api = setup("api");
-  const owner = issuePersonHandle("org", "owner");
+  const owner = issuePersonHandle(
+    "org",
+    "owner",
+    undefined,
+    undefined,
+    accountAuthority({ accountId: "owner", conversationId: null }),
+  );
   const account = issueTargetHandles(api.codec, api.authority, {
     method: "targets",
     args: { ...api.args, person: owner },

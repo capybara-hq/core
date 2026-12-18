@@ -112,6 +112,7 @@ import type { DispatchArgs, DispatchOutcome } from "../runtime/subagents/dispatc
 import { type MessageOutcome, SubagentMessages } from "../runtime/subagents/messages.js";
 import { pairStoppedForks } from "../runtime/subagents/skill-fork.js";
 import { SubagentsService } from "../runtime/subagents/subagents.service.js";
+import { accountAuthority } from "../sandbox/device-call-authority.js";
 import {
   type LoopbackGrantKey,
   type LoopbackGrantRow,
@@ -3618,6 +3619,7 @@ export class ToolPipeline {
       deviceId: device.deviceId,
       holderConversationId: ctx.conversationId,
       actor: { accountId: ctx.accountId, conversationId: ctx.conversationId, runId: ctx.runId },
+      authority: toolCallAuthority(ctx),
     };
     // The first owner call has no committed roots. Establish them under the lifecycle
     // lease before preview, then read the same binding again for command review.
@@ -4162,6 +4164,7 @@ export class ToolPipeline {
           holderConversationId: ctx.conversationId,
           silent: true,
           actor: { accountId: ctx.accountId, conversationId: ctx.conversationId, runId: ctx.runId },
+          authority: toolCallAuthority(ctx),
         },
         claim,
         dirs,
@@ -4725,6 +4728,7 @@ export class ToolPipeline {
       deviceId: device.deviceId,
       holderConversationId: ctx.conversationId,
       actor: { accountId: ctx.accountId, conversationId: ctx.conversationId, runId: ctx.runId },
+      authority: toolCallAuthority(ctx),
     };
     let facts: Awaited<ReturnType<SandboxOperationAuthority["previewCall"]>>;
     try {
@@ -5052,6 +5056,7 @@ export class ToolPipeline {
           deviceId,
           holderConversationId: ctx.conversationId,
           actor: { accountId: ctx.accountId, conversationId: ctx.conversationId, runId: ctx.runId },
+          authority: toolCallAuthority(ctx),
         },
         { runId: ctx.runId, callId },
         ctx.signal,
@@ -6465,4 +6470,12 @@ export class ToolPipeline {
     for (const a of callAudit.audits ?? []) await audit(t, a);
     return out;
   }
+}
+
+/**
+ * This module's request-borne owner authority: a run's tool call or review, under the run's live execution claim. Its calls are pinned by
+ * `device-call-authority-callers.test.ts`; a job never calls it (jobs pass `WORKER_AUTHORITY`).
+ */
+function toolCallAuthority(who: Parameters<typeof accountAuthority>[0]) {
+  return accountAuthority(who);
 }
