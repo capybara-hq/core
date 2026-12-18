@@ -57,10 +57,17 @@ counted twice). A file missing from it, or moved to another project, weighs the 
 default. On a PR the directory filters shrink the set and the same packing runs over what is left.
 
 The seconds are each file's run time as vitest's default reporter prints it in the shard logs
-(hooks and tests, not module import), averaged over the runs given. Before this (2026-12-18, three
-green full `main` runs) the shards' summed file time ranged 817-1,617 s, 970-1,975 s and
-905-2,007 s; the duration split of the same files gives about 1,347 s each, and replayed against a
-fourth run it was not fitted to, 1,190-1,298 s (that run's own shards: 910-1,821 s).
+(hooks and tests, not module import), averaged over the runs given. Import and setup add a share of
+about the same size to every file: over 60 shards a shard's vitest wall time was 0.45-0.51 of its
+summed file time (r = 0.985), whatever its mix of projects.
+
+Measured on 2026-12-18: the slowest test job of a full `main` run took 785-941 s (mean 870 s) over
+the five runs before the switch and 811-895 s (mean 847 s) over the first three after it. The
+split's prediction holds per shard once the runner's speed is factored in: a shard's measured file
+time is its predicted time times the median of measured/recorded over its files (0.74-1.25 per
+shard). That factor changes between runs for the same shard and does not follow the shard's
+content (its share of container tests: r = 0.00), so it is the runner, and it now sets the slowest
+shard; better weights cannot remove it.
 
 **Refresh** when shards drift apart by minutes or many test files were added, moved or became much
 slower (a stale file only makes the shards less even, never drops a test):
