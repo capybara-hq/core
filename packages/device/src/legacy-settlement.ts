@@ -186,6 +186,12 @@ export function legacyProcessTable(platform: NodeJS.Platform): OrphanProcesses {
  * would reap must have a launch identity whose process (leader and group) is provably gone. A
  * journal that cannot be read as trusted evidence, or a process table that cannot be read, is
  * reported too. Never signals and never writes; an absent journal leaves nothing.
+ *
+ * Known gap, accepted (2026-12-19): on Linux a /8 descendant that left the leader's session
+ * (setsid, daemonizing) is not seen here, so "gone" can be wrong on the same boot. Unlike
+ * {@link settleLegacyOperations}, this gate runs only after the deployment revoked the credential:
+ * a surviving process cannot use it, and only local cleanup is affected. The /8 journal records
+ * no boot id, so failing closed would block the logout forever; no boot witness is added.
  */
 export async function legacyWorkLeft(
   dir: string,
