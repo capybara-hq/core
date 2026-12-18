@@ -67,7 +67,7 @@ release, so a new Node patch cannot change CI under unrelated PRs (24.24.0 arriv
 runners failed six runs across PRs and `main` in one day). `.node-version` belongs to no package,
 so changing it runs everything. `pnpm doctor:env` warns when the local Node differs. Every Monday
 `.github/workflows/node-bump.yml` (also `workflow_dispatch`) opens `chore: bump Node to <version>`
-when a newer 24.x exists, with `RELEASE_PR_TOKEN` so CI runs on it. To upgrade: wait for `ci-ok` on
+when a newer 24.x exists, with `RELEASE_PR_TOKEN` so CI runs on it (it fails without the secret). To upgrade: wait for `ci-ok` on
 that PR, fix what the new version breaks on its branch (never merge it red), merge, then install the
 version locally (`fnm install <version>`, or nvm, mise). The images' Node base image is pinned
 separately by digest (`NODE_IMAGE` in `docker/*.Dockerfile`).

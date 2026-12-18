@@ -20,9 +20,9 @@ jobs:
     if: github.repository == 'capybara-hq/core'
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    # The push and the PR use RELEASE_PR_TOKEN, not this job's token.
     permissions:
-      contents: write # pushes the chore/node-<version> branch
-      pull-requests: write # opens the PR
+      contents: read
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -35,31 +35,39 @@ jobs:
             | jq -r '[.[] | select(.version | startswith("v24."))][0].version | ltrimstr("v")')
           [[ "$latest" =~ ^24\.[0-9]+\.[0-9]+$ ]] || { echo "::error::Unexpected version '$latest'"; exit 1; }
           echo "version=$latest" >> "$GITHUB_OUTPUT"
-      # RELEASE_PR_TOKEN, as for the Version Packages PR: a PR opened with GITHUB_TOKEN would not
-      # start ci.yml, and the bump is only useful once CI ran on it.
+      # RELEASE_PR_TOKEN only, as for the Version Packages PR: a PR opened with GITHUB_TOKEN would
+      # not start ci.yml, and the bump is only useful once CI ran on it. Its owner has write access,
+      # which also exempts the PR from the issue-linked gate.
       - name: Open the bump PR
         env:
-          GH_TOKEN: ${{ secrets.RELEASE_PR_TOKEN || secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.RELEASE_PR_TOKEN }}
           LATEST: ${{ steps.latest.outputs.version }}
         shell: bash
         run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::error::RELEASE_PR_TOKEN is not set: a bump PR opened without it would run no CI"
+            exit 1
+          fi
           current=$(tr -d '[:space:]' < .node-version)
           if [ "$LATEST" = "$current" ]; then
             echo "Node $current is the latest 24.x"
             exit 0
           fi
           branch="chore/node-$LATEST"
+          # Any PR for this version, open or closed, settles it: a closed one was declined.
           if [ -n "$(gh pr list --head "$branch" --state all --json number -q '.[0].number')" ]; then
             echo "A PR for Node $LATEST already exists"
             exit 0
           fi
+          gh auth setup-git
           printf '%s\n' "$LATEST" > .node-version
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git switch -c "$branch"
           git commit -am "chore: bump Node to $LATEST" \
             -m "Weekly bump of .node-version from $current (node-bump.yml)."
-          git push "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "$branch"
+          # The branch may be left from a run whose PR creation failed; it is this workflow's own.
+          git push --force origin "$branch"
           cat > "$RUNNER_TEMP/body.md" <<EOF
           Bumps \`.node-version\` from $current to $LATEST ([release notes](https://github.com/nodejs/node/releases/tag/v$LATEST)).
           Every workflow's \`setup-node\` reads that file, so this PR is the first run on the new version.
