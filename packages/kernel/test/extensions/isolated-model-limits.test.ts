@@ -16,5 +16,7 @@ it("limits a listing from its ready lane by its own limit, not the cold start bu
   );
   // Streams keep their transfer limit, other unary methods the unary ceiling.
   expect(methodLimitMs("stream", listing, 30_000, true)).toBe(30_000);
+  // An embedding streamed as a transfer keeps the transfer limit, never a listing's (#2205 review).
+  expect(methodLimitMs("embed", listing, 600_000, true)).toBe(600_000);
   expect(methodLimitMs("embed", listing, 30_000, false)).toBe(60_000);
 });

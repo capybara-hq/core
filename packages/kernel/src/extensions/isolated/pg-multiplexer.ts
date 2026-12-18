@@ -1389,6 +1389,8 @@ class ClientConnection {
       if (trace) trace.startupAt = diagnosticClock();
       const startup = packet.subarray(0, expected);
       if (expected === 16 && startup.readUInt32BE(4) === CANCEL_REQUEST) {
+        // a cancel request is not a connection: never traced as one
+        traced = true;
         this.lane.cancel(startup.subarray(8, 16));
         return this.close();
       }

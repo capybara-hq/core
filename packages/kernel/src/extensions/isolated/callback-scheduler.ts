@@ -42,8 +42,9 @@ export class CallbackRefusal extends IsolatedRpcError {
  *   A read over either waits.
  * - Below the event-loop utilization target, a callback within its principal's limit is
  *   dispatched at once.
- * - Above it, the dispatch rate per window follows AIMD on the measured utilization, and the
- *   window's rate is split max-min between principals: a principal asking less than the fair
+ * - Above it, while a window dispatched at least {@link CALLBACK_MIN_RATE} callbacks, the
+ *   dispatch rate per window follows AIMD on the measured utilization, never below that floor, and
+ *   the window's rate is split max-min between principals: a principal asking less than the fair
  *   share is served at once, and the rest wait in per-principal queues drained round robin.
  *
  * All state is in process memory and bounded; utilization is sampled when a callback arrives
@@ -63,6 +64,13 @@ const INCREASE = 0.1;
 const RELEASE_FRACTION = 0.6;
 /** AIMD never cuts below this fraction of the dispatch rate at which control started. */
 const MIN_RATE_FRACTION = 0.5;
+/**
+ * Callbacks per window under which the scheduler never controls the rate, and the lowest rate it
+ * sets (#1519). Fewer callbacks than this cannot be what saturates the loop: a short spike from
+ * other work (GC, a lane start) once cut members' sequential callbacks to a few per window, each
+ * waiting a whole window (222 ms measured with no heavy principal on load2).
+ */
+export const CALLBACK_MIN_RATE = 16;
 
 export interface CallbackSchedulerOptions {
   /** In-flight callbacks per extension and replica; above it a callback is refused at once. */
@@ -369,10 +377,15 @@ export class CallbackScheduler {
   private closeWindow(utilization: number, target: number): void {
     const active = Math.max(1, this.demand.size);
     if (this.rate === undefined) {
-      if (utilization > target) {
+      // Control starts only when callbacks are numerous enough to contend (CALLBACK_MIN_RATE).
+      if (utilization > target && this.dispatchedTotal >= CALLBACK_MIN_RATE) {
         // Other work on the loop (streams, channels, GC) can keep utilization above the target
         // whatever the callback rate is: never cut below half the rate control started from.
-        this.floor = Math.max(active, Math.floor(this.dispatchedTotal * MIN_RATE_FRACTION));
+        this.floor = Math.max(
+          active,
+          CALLBACK_MIN_RATE,
+          Math.floor(this.dispatchedTotal * MIN_RATE_FRACTION),
+        );
         this.rate = Math.max(this.floor, Math.floor(this.dispatchedTotal * DECREASE));
       }
     } else if (utilization > target) {

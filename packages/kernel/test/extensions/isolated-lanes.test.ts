@@ -860,11 +860,12 @@ it("serves a light principal's callbacks ahead of a saturating one and drops wai
     ...org("a", "api", signal),
     admission: { accountId },
   });
-  // One window of ten heavy callbacks, then the window closes above the target.
-  await expect(lanes.invoke("run", ["warm", 10], as("heavy"))).resolves.toBe("warm");
+  // One window of twenty heavy callbacks (over CALLBACK_MIN_RATE, so the rate is controlled),
+  // then the window closes above the target.
+  await expect(lanes.invoke("run", ["warm", 20], as("heavy"))).resolves.toBe("warm");
   now += 250;
-  // 80% of 10 is 8 per window, all of it the heavy principal's share: four of twelve wait.
-  const heavy = lanes.invoke("run", ["heavy", 12], as("heavy"));
+  // 80% of 20 is 16 per window, all of it the heavy principal's share: four of twenty wait.
+  const heavy = lanes.invoke("run", ["heavy", 20], as("heavy"));
   await vi.waitFor(() => expect(quota.waitingCallbacks).toBe(4));
   // A member's callback is within its share and runs while the heavy ones wait.
   await expect(lanes.invoke("run", ["member", 1], as("member"))).resolves.toBe("member");
@@ -875,7 +876,7 @@ it("serves a light principal's callbacks ahead of a saturating one and drops wai
   expect(quota.waitingCallbacks).toBe(0);
   // A call that ends while its callbacks wait takes them out of the queue.
   const controller = new AbortController();
-  const cancelled = lanes.invoke("run", ["cancelled", 12], as("heavy", controller.signal));
+  const cancelled = lanes.invoke("run", ["cancelled", 20], as("heavy", controller.signal));
   await vi.waitFor(() => expect(quota.waitingCallbacks).toBeGreaterThan(0));
   controller.abort();
   await expect(cancelled).rejects.toBeDefined();

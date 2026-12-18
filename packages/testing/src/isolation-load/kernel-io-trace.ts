@@ -52,8 +52,9 @@ export function kernelIoTiming(
   for (const connect of pgConnects) {
     const startup = connect.startupAt ?? connect.acceptedAt;
     pgStartupMs += Math.max(0, startup - connect.acceptedAt);
-    const issued = connect.issuedAt ?? startup;
-    pgLeaseMs += Math.max(0, issued - startup);
+    // A child that leased before connecting has no lease wait; its auth counts from the startup.
+    const issued = Math.max(connect.issuedAt ?? startup, startup);
+    pgLeaseMs += issued - startup;
     const auth = connect.authAt ?? issued;
     pgAuthMs += Math.max(0, auth - issued);
     if (connect.readyAt !== null) pgReadyMs += Math.max(0, connect.readyAt - auth);

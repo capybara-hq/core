@@ -122,6 +122,10 @@ function noteRefusal(host: FixtureHost, method: string, error: unknown): void {
  * given a wider ceiling), else a streamed transfer's limit, else the unary ceiling. A listing's
  * result is itself a streamed transfer (`MODEL_TRANSFERS`), so its own limit is checked first.
  */
+function validListingLimit(limit: number | undefined): limit is number {
+  return limit !== undefined && Number.isFinite(limit) && limit > 0;
+}
+
 export function methodLimitMs(
   method: Method,
   resolution: ModelResolution,
@@ -130,7 +134,8 @@ export function methodLimitMs(
 ): number {
   if (method === "listModels") {
     const limit = resolution.limitMs;
-    if (limit === undefined || !Number.isFinite(limit) || limit <= 0) refused("call_shape");
+    // dispatch refuses such a listing at its entry first; this guards a direct call
+    if (!validListingLimit(limit)) refused("call_shape");
     return limit;
   }
   return stream ? max : 60000;
@@ -224,7 +229,10 @@ function dispatchCall(
   const sha512 = lanes.modelFixtureDigest ?? refused("fixture_digest");
   if (
     !opts.signal ||
-    (method === "listModels" ? !Number.isFinite(resolution.deadline) : !resolution.info) ||
+    // a listing carries its deadline and its own limit (refused here, logged by dispatch)
+    (method === "listModels"
+      ? !Number.isFinite(resolution.deadline) || !validListingLimit(resolution.limitMs)
+      : !resolution.info) ||
     (resolution.scope === "platform"
       ? orgId !== undefined || method !== "listModels"
       : !orgId || orgId !== resolution.orgId) ||

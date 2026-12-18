@@ -2,6 +2,7 @@ import { channel } from "node:diagnostics_channel";
 import { describe, expect, it } from "vitest";
 import {
   CALLBACK_MAX_WAIT_MS,
+  CALLBACK_MIN_RATE,
   CALLBACK_QUEUE_PER_PRINCIPAL,
   CALLBACK_WINDOW_MS,
   type CallbackAdmission,
@@ -103,31 +104,61 @@ describe("brokered callback scheduler", () => {
     expect(scheduler.waiting).toBe(0);
   });
 
+  it("never holds members' sequential callbacks when few callbacks run (#1519, load2 steady-a)", () => {
+    const { scheduler, load, nextWindow } = harness();
+    // No heavy principal: two members each make a call of 5 sequential callbacks per window.
+    const call = (member: string) => {
+      for (let step = 0; step < 5; step++) {
+        const admission = immediate(scheduler.admit(`org\u0000${member}`));
+        expect(admission.waitedMs).toBe(0);
+        admission.release();
+      }
+    };
+    load(0.2);
+    call("m1");
+    call("m2");
+    // Other work (a GC, a lane start) spikes the loop over the target for one window.
+    load(0.9);
+    nextWindow();
+    call("m1");
+    // The window closed saturated with only 10 callbacks: they cannot be the cause, so the rate
+    // stays uncontrolled and every sequential callback is dispatched at once, never a window later.
+    expect(scheduler.controlled).toBe(false);
+    call("m2");
+    nextWindow();
+    call("m1");
+    call("m2");
+    expect(scheduler.controlled).toBe(false);
+    expect(CALLBACK_MIN_RATE).toBeGreaterThan(10);
+  });
+
   it("drains waiting principals round robin", async () => {
     const { scheduler, load, nextWindow } = harness();
     load(0.9);
-    burst(scheduler, "a", 4);
-    burst(scheduler, "b", 4);
-    // Next window: rate 6 (80% of 8), a fair share of 3 each. Both use it up, then queue.
+    burst(scheduler, "a", 20);
+    burst(scheduler, "b", 20);
+    // Next window: rate 32 (80% of 40), a fair share of 16 each. Both use it up, then queue.
     nextWindow();
-    burst(scheduler, "a", 3);
-    burst(scheduler, "b", 3);
+    burst(scheduler, "a", 16);
+    burst(scheduler, "b", 16);
     const order: string[] = [];
-    for (const principal of ["a", "a", "a", "b", "b"]) {
-      const pending = scheduler.admit(principal);
-      expect(pending).toBeInstanceOf(Promise);
-      void Promise.resolve(pending).then((admission) => {
-        order.push(principal);
-        admission.release();
-      });
+    for (const principal of ["a", "b"]) {
+      for (let index = 0; index < 30; index++) {
+        const pending = scheduler.admit(principal);
+        expect(pending).toBeInstanceOf(Promise);
+        void Promise.resolve(pending).then((admission) => {
+          order.push(principal);
+          admission.release();
+        });
+      }
     }
-    // Still saturated: rate 4 (80% of 6), share 2, taken in turn from each queue.
+    // Still saturated: rate 25 (80% of 32), taken in turn from each queue.
     nextWindow();
     await Promise.resolve();
-    expect(order).toEqual(["a", "b", "a", "b"]);
-    nextWindow();
-    await Promise.resolve();
-    expect(order.slice(4)).toEqual(["a"]);
+    expect(order).toHaveLength(25);
+    expect(order.every((principal, index) => principal === (index % 2 === 0 ? "a" : "b"))).toBe(
+      true,
+    );
   });
 
   it("lowers the rate while the loop stays saturated and stops controlling once it cools", async () => {
@@ -186,9 +217,9 @@ describe("brokered callback scheduler", () => {
   it("refuses a callback past its deadline and drops a cancelled one", async () => {
     const { scheduler, load, nextWindow, advance, fire } = harness();
     load(0.9);
-    burst(scheduler, "heavy", 10);
+    burst(scheduler, "heavy", 20);
     nextWindow();
-    burst(scheduler, "heavy", 8);
+    burst(scheduler, "heavy", 16);
     const expiring = scheduler.admit("heavy", [], 100);
     const controller = new AbortController();
     const cancelled = scheduler.admit("heavy", [undefined, controller.signal]);
@@ -207,9 +238,9 @@ describe("brokered callback scheduler", () => {
   it("bounds the wait and the queue of one principal", async () => {
     const { scheduler, load, nextWindow, advance, fire } = harness();
     load(0.9);
-    burst(scheduler, "heavy", 10);
+    burst(scheduler, "heavy", 20);
     nextWindow();
-    burst(scheduler, "heavy", 8);
+    burst(scheduler, "heavy", 16);
     const queued = Array.from({ length: CALLBACK_QUEUE_PER_PRINCIPAL }, () =>
       scheduler.admit("heavy"),
     );
