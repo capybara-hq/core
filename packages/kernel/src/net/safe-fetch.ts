@@ -91,7 +91,8 @@ export function pinnedAgent(
   const signal = tls.signal;
   // A traced brokered fetch (#1519 diagnostics) takes the equivalent connector below, which counts
   // the sockets it opens; otherwise a new socket would read as a reused one.
-  if (!signal && tls.port === undefined && netFetchTrace() === undefined) {
+  const traced = netFetchTrace() !== undefined;
+  if (!signal && tls.port === undefined && !traced) {
     return new Agent({
       ...(tls.allowH2 && { allowH2: true, connections: tls.connections ?? 1 }),
       connect: options as never,
@@ -99,7 +100,9 @@ export function pinnedAgent(
   }
   const connect = buildConnector({
     ...options,
-    allowH2: tls.allowH2 ?? signal !== undefined,
+    // Unset, undici offers h2 and http/1.1 over TLS: the traced connector keeps that default, so a
+    // traced https call negotiates what the untraced one would.
+    allowH2: tls.allowH2 ?? (signal !== undefined || traced),
   } as never);
   const port = tls.port === undefined ? undefined : String(tls.port);
   return new Agent({

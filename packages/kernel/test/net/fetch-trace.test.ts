@@ -1,5 +1,7 @@
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
+import { createServer as createTlsServer } from "node:tls";
+import { fetch } from "undici";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import {
   type IsolatedNetFetchDiagnostic,
@@ -8,7 +10,8 @@ import {
 } from "../../src/net/fetch-trace.js";
 import { PinnedClientPool } from "../../src/net/pinned-client-pool.js";
 import type { LookupFn, NetPolicy } from "../../src/net/public-address.js";
-import { safeFetch } from "../../src/net/safe-fetch.js";
+import { pinnedAgent, safeFetch } from "../../src/net/safe-fetch.js";
+import { selfSigned } from "./self-signed.js";
 
 // #1519: the stages of a traced brokered fetch through the pinned client pool, on a real socket.
 
@@ -195,5 +198,38 @@ describe("traced brokered fetch", () => {
     expect(event).toMatchObject({ callId: "call-5", lookups: 2, ok: true });
     const marks = [event.startedAt, event.checkStartedAt, event.checkedAt, event.requestStartedAt];
     expect([...(marks as number[])].sort((a, b) => a - b)).toEqual(marks);
+  });
+
+  it("offers the same ALPN protocols over TLS traced and untraced", async () => {
+    const { cert, key } = selfSigned(["localhost"], ["127.0.0.1"]);
+    const offered: string[][] = [];
+    // The server only records the client's offer, then hangs up: the request itself fails.
+    const tlsServer = createTlsServer({
+      cert,
+      key,
+      ALPNCallback: ({ protocols }) => {
+        offered.push(protocols);
+        return undefined;
+      },
+    });
+    tlsServer.on("secureConnection", (socket) => socket.destroy());
+    tlsServer.on("tlsClientError", () => {});
+    await new Promise<void>((resolve) => tlsServer.listen(0, "127.0.0.1", resolve));
+    cleanups.push(() => tlsServer.close());
+    const url = `https://localhost:${(tlsServer.address() as AddressInfo).port}/`;
+    const attempt = () => {
+      const agent = pinnedAgent(["127.0.0.1"], { ca: cert });
+      return fetch(url, { dispatcher: agent, signal: AbortSignal.timeout(5_000) })
+        .catch(() => undefined)
+        .finally(() => agent.close());
+    };
+    const sink = () => {};
+    isolationNetFetchDiagnostics.subscribe(sink);
+    cleanups.push(() => isolationNetFetchDiagnostics.unsubscribe(sink));
+    await attempt();
+    await tracedNetFetch("call-6", attempt);
+    expect(offered).toHaveLength(2);
+    expect(offered[1]).toEqual(offered[0]);
+    expect(offered[0]).toContain("h2");
   });
 });
