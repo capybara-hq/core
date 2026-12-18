@@ -132,35 +132,74 @@ export const issueConversationGrant = (
     method: "POST",
     body: JSON.stringify({ ...input, ...scope, ...target }),
   });
+export type DroppedScope = {
+  hosts: string[];
+  services: string[];
+  outsideSandbox: boolean;
+};
+
+export type SandboxGrantPlan = {
+  grant: GrantInput;
+  dropped: DroppedScope;
+};
+
 /**
  * The grant a mode switch sends: sandbox access only, or the conversation's current scope when it
- * already has an active grant (a switch never widens it). Undefined while the machine is not in a
- * state to bind a grant (unread, pending, retiring, or a stop under way): the switch waits.
+ * already has an active grant (a switch never widens it), along with any kept extras dropped
+ * because they no longer fit the machine's ceiling, server switch or provider declarations.
+ * Undefined while the machine is not in a state to bind a grant (unread, pending, retiring, or a
+ * stop under way): the switch waits.
  */
 export const sandboxGrant = (
   m: Machine | undefined,
   latest: Grant | undefined,
-): GrantInput | undefined => {
+  declarations?: {
+    outsideSandbox?: boolean;
+    privateHosts?: boolean;
+    hostServices?: boolean;
+  } | null,
+): SandboxGrantPlan | undefined => {
   const binding = m && !m.pending && !m.retirement ? enrollment(m) : undefined;
   if (!binding || latest?.stopPending) return undefined;
   const consent = m?.consents.find((c) => c.kind === "outsideSandbox");
-  // kept only while its server switch is on: a switch never turns one on again
-  const outside = consent?.revokedAt === null;
-  const scope: Scope = activeGrant(latest)
+  // kept only while its server switch and ceiling are on: a switch never turns one on again
+  const outside =
+    m?.ceiling?.outsideSandbox === true &&
+    declarations?.outsideSandbox !== false &&
+    consent?.revokedAt === null;
+  const keepHosts = declarations?.privateHosts !== false;
+  const keepServices = Boolean(m?.ceiling?.hostServices) && declarations?.hostServices !== false;
+  const active = activeGrant(latest) ? latest : undefined;
+  const dropped: DroppedScope = active
     ? {
-        kinds: latest.scope.kinds.filter((k) => k !== "outside-sandbox" || outside),
-        directories: [...latest.scope.directories],
-        hosts: [...latest.scope.hosts],
-        services: [...latest.scope.services],
-        serviceScopes: { ...latest.scope.serviceScopes },
+        hosts: keepHosts ? [] : [...active.scope.hosts],
+        services: keepServices ? [] : [...active.scope.services],
+        outsideSandbox: active.scope.kinds.includes("outside-sandbox") && !outside,
+      }
+    : { hosts: [], services: [], outsideSandbox: false };
+  const scope: Scope = active
+    ? {
+        kinds: active.scope.kinds.filter(
+          (k) =>
+            (k !== "outside-sandbox" || outside) &&
+            (k !== "private-host" || keepHosts) &&
+            (k !== "host-service" || keepServices),
+        ),
+        directories: [...active.scope.directories],
+        hosts: keepHosts ? [...active.scope.hosts] : [],
+        services: keepServices ? [...active.scope.services] : [],
+        serviceScopes: keepServices ? { ...active.scope.serviceScopes } : {},
       }
     : { kinds: [], directories: [], hosts: [], services: [], serviceScopes: {} };
   return {
-    ...binding,
-    scope,
-    expectedRevision: latest?.revision ?? 0,
-    ...(scope.kinds.includes("outside-sandbox") &&
-      consent && { outsideConsent: { enabled: true, revision: consent.revision } }),
+    grant: {
+      ...binding,
+      scope,
+      expectedRevision: latest?.revision ?? 0,
+      ...(scope.kinds.includes("outside-sandbox") &&
+        consent && { outsideConsent: { enabled: true, revision: consent.revision } }),
+    },
+    dropped,
   };
 };
 export const revokeGrant = (org: string, id: string, grant: Grant) =>

@@ -1133,8 +1133,6 @@ it.each(liveGrantScenarios)(
             }),
       [`PATCH ${permissions}`]: () => {
         changed = true;
-        if (action === "outside conflict")
-          return json(409, { error: { code: "outside_grant_conflict", message: "Conflict" } });
         return action === "conflict"
           ? json(409, { error: { code: "conflict", message: "Changed" } })
           : json(200, { revision: 8 });
@@ -1214,6 +1212,333 @@ it.each(liveGrantScenarios)(
       }
     }
     expect(writes()).toHaveLength(1);
+  },
+);
+
+it.each(["machine", "delegations"] as const)(
+  "gates auto modes in the picker while owner %s query loads",
+  async (pendingQuery) => {
+    resetNavigation("/chat/c1");
+    const device = "/api/v1/orgs/o1/devices/e1";
+    const view = permissionsView({
+      profile: "request-approval",
+      revision: 3,
+      owner: true,
+      deviceId: "e1",
+      scopeRevision: "r1",
+      availability: permissionAvailability("supported"),
+    });
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const routes = {
+      ...chatRoutes("c1", { deviceId: "e1" }, view),
+      "GET /api/v1/orgs/o1/conversations/c1/device": () => json(200, { device: DEVICES.items[0] }),
+      ...grantRoutes(device),
+      [`GET ${device}/machine-consents`]: async () => {
+        if (pendingQuery === "machine") await gate;
+        return json(200, machine);
+      },
+      [`GET ${device}/delegations`]: async () => {
+        if (pendingQuery === "delegations") await gate;
+        return json(200, { delegations: [] });
+      },
+      "PATCH /api/v1/orgs/o1/conversations/c1/permissions": () => json(200, { revision: 4 }),
+    };
+    const calls = stubApi(routes);
+    await renderRouteWithCache("/chat/c1", routes, { locale: "en" });
+    const user = userEvent.setup();
+    await user.click(modeButton());
+    const menu = screen.getByRole("menu");
+    const approve = within(menu).getByRole("menuitemradio", { name: /^Approve for me/ });
+    const auto = full(menu);
+    const ask = within(menu).getByRole("menuitemradio", { name: /^Request approval/ });
+    expect(approve.getAttribute("aria-disabled")).toBe("true");
+    expect(approve.textContent).toContain(en.chat.permission.reason.checking);
+    expect(auto.getAttribute("aria-disabled")).toBe("true");
+    expect(auto.textContent).toContain(en.chat.permission.reason.checking);
+    expect(ask.getAttribute("aria-disabled")).not.toBe("true");
+    await user.click(approve);
+    expect(calls.filter((c) => c.method === "PATCH")).toEqual([]);
+    await act(async () => {
+      release();
+    });
+    await waitFor(() => expect(approve.getAttribute("aria-disabled")).not.toBe("true"));
+    expect(auto.getAttribute("aria-disabled")).not.toBe("true");
+    await user.click(approve);
+    await waitFor(() =>
+      expect(bodyOf(calls.find((c) => c.method === "PATCH"))).toMatchObject({
+        profile: "approve-for-me",
+        expectedRevision: 3,
+      }),
+    );
+  },
+);
+
+it.each(["stopPending", "retirement"] as const)(
+  "shows the pending-stop reason rather than check failed in the picker on %s",
+  async (cause) => {
+    resetNavigation("/chat/c1");
+    const device = "/api/v1/orgs/o1/devices/e1";
+    const view = permissionsView({
+      profile: "request-approval",
+      revision: 3,
+      owner: true,
+      deviceId: "e1",
+      scopeRevision: "r1",
+      availability: permissionAvailability("supported"),
+    });
+    const routes = {
+      ...chatRoutes("c1", { deviceId: "e1" }, view),
+      "GET /api/v1/orgs/o1/conversations/c1/device": () => json(200, { device: DEVICES.items[0] }),
+      ...grantRoutes(device),
+      [`GET ${device}/machine-consents`]: () =>
+        json(
+          200,
+          cause === "retirement"
+            ? {
+                machineId: null,
+                ceiling: null,
+                pending: false,
+                consents: [],
+                retirement: { machineId: "old", fence: "f1" },
+              }
+            : machine,
+        ),
+      [`GET ${device}/delegations`]: () =>
+        json(200, {
+          delegations:
+            cause === "stopPending"
+              ? [
+                  {
+                    id: "g",
+                    conversationId: "c1",
+                    profile: "full-access",
+                    profileRevision: 3,
+                    revision: 4,
+                    revokedAt: "2026-12-15T00:00:00Z",
+                    stopPending: true,
+                    scope: {
+                      kinds: [],
+                      hosts: [],
+                      directories: [],
+                      services: [],
+                      serviceScopes: {},
+                    },
+                  },
+                ]
+              : [],
+        }),
+    };
+    stubApi(routes);
+    await renderRouteWithCache("/chat/c1", routes, { locale: "en" });
+    const user = userEvent.setup();
+    await user.click(modeButton());
+    const menu = screen.getByRole("menu");
+    const approve = within(menu).getByRole("menuitemradio", { name: /^Approve for me/ });
+    const auto = full(menu);
+    await waitFor(() =>
+      expect(approve.textContent).toContain(en.chat.permission.reason.pendingStop),
+    );
+    expect(approve.getAttribute("aria-disabled")).toBe("true");
+    expect(approve.textContent).not.toContain(en.chat.permission.reason.checkFailed);
+    expect(auto.getAttribute("aria-disabled")).toBe("true");
+    expect(auto.textContent).toContain(en.chat.permission.reason.pendingStop);
+    expect(auto.textContent).not.toContain(en.chat.permission.reason.checkFailed);
+  },
+);
+
+it.each([true, false])(
+  "preserves or drops outside-sandbox on mode switch according to the server switch (on=%s)",
+  async (switchOn) => {
+    resetNavigation("/chat/c1");
+    const device = "/api/v1/orgs/o1/devices/e1";
+    const view = permissionsView({
+      profile: "full-access",
+      revision: 7,
+      owner: true,
+      deviceId: "e1",
+      scopeRevision: "r1",
+      availability: permissionAvailability("supported"),
+    });
+    const routes = {
+      ...chatRoutes("c1", { deviceId: "e1" }, view),
+      "GET /api/v1/orgs/o1/conversations/c1/device": () => json(200, { device: DEVICES.items[0] }),
+      ...grantRoutes(device),
+      [`GET ${device}/machine-consents`]: () =>
+        json(200, {
+          ...machine,
+          consents: [outsideRow(2, switchOn ? null : "2026-12-15T00:00:00Z")],
+        }),
+      [`GET ${device}/delegations`]: () =>
+        json(200, {
+          delegations: [
+            {
+              id: "g",
+              conversationId: "c1",
+              profile: "full-access",
+              profileRevision: 7,
+              revision: 4,
+              revokedAt: null,
+              stopPending: false,
+              scope: {
+                kinds: ["outside-sandbox"],
+                hosts: [],
+                directories: [],
+                services: [],
+                serviceScopes: {},
+              },
+            },
+          ],
+        }),
+      "PATCH /api/v1/orgs/o1/conversations/c1/permissions": () => json(200, { revision: 8 }),
+    };
+    const calls = stubApi(routes);
+    await renderRouteWithCache("/chat/c1", routes, { locale: "en" });
+    const user = userEvent.setup();
+    await user.click(modeButton());
+    const menu = screen.getByRole("menu");
+    const droppedText = en.owner.droppedCeiling.replace("{items}", en.owner.outsideSandbox);
+    if (switchOn) expect(within(menu).queryByText(droppedText)).toBeNull();
+    else expect(within(menu).getByText(droppedText)).toBeTruthy();
+    const approve = within(menu).getByRole("menuitemradio", {
+      name: /^Approve for me/,
+    });
+    await waitFor(() => expect(approve.getAttribute("aria-disabled")).not.toBe("true"));
+    await user.click(approve);
+    await waitFor(() => expect(calls.filter((c) => c.method === "PATCH")).toHaveLength(1));
+    const body = bodyOf(calls.find((c) => c.method === "PATCH"));
+    if (switchOn) {
+      expect(body).toMatchObject({
+        profile: "approve-for-me",
+        deviceGrant: {
+          outsideConsent: { enabled: true, revision: 2 },
+          scope: { kinds: ["outside-sandbox"] },
+        },
+      });
+    } else {
+      expect(body).toMatchObject({
+        profile: "approve-for-me",
+        deviceGrant: { scope: { kinds: [] } },
+      });
+      expect(body).not.toHaveProperty("deviceGrant.outsideConsent");
+      expect(await screen.findByText(droppedText)).toBeTruthy();
+    }
+  },
+);
+
+it.each(["private-host", "host-service", "outside-sandbox"] as const)(
+  "drops out-of-ceiling %s on picker mode switch and shows the droppedCeiling note",
+  async (kind) => {
+    resetNavigation("/chat/c1");
+    const device = "/api/v1/orgs/o1/devices/e1";
+    const view = permissionsView({
+      profile: "full-access",
+      revision: 7,
+      owner: true,
+      deviceId: "e1",
+      scopeRevision: "r1",
+      availability: {
+        state: "supported",
+        declarations: {
+          owner: true,
+          outsideSandbox: true,
+          privateHosts: kind !== "private-host",
+          hostServices: true,
+          egressAllowlist: false,
+        },
+      },
+    });
+    const scope =
+      kind === "private-host"
+        ? {
+            kinds: ["private-host"],
+            hosts: ["printer.lan:9100"],
+            directories: [],
+            services: [],
+            serviceScopes: {},
+          }
+        : kind === "host-service"
+          ? {
+              kinds: ["host-service"],
+              hosts: [],
+              directories: [],
+              services: ["local-agents.agents"],
+              serviceScopes: {
+                "local-agents.agents": {
+                  initiators: ["agent"],
+                  agents: ["claude"],
+                  modes: ["manual"],
+                  roots: ["~/.capybara/workspace/e1"],
+                },
+              },
+            }
+          : {
+              kinds: ["outside-sandbox"],
+              hosts: [],
+              directories: [],
+              services: [],
+              serviceScopes: {},
+            };
+    const routes = {
+      ...chatRoutes("c1", { deviceId: "e1" }, view),
+      "GET /api/v1/orgs/o1/conversations/c1/device": () => json(200, { device: DEVICES.items[0] }),
+      "GET /api/v1/orgs/o1/extensions": () => json(200, { extensions: [] }),
+      ...grantRoutes(device),
+      [`GET ${device}/machine-consents`]: () =>
+        json(200, {
+          ...machine,
+          ceiling: {
+            ...machine.ceiling,
+            hostServices: kind !== "host-service",
+            outsideSandbox: kind !== "outside-sandbox",
+          },
+          consents: [outsideRow(2, null)],
+        }),
+      [`GET ${device}/delegations`]: () =>
+        json(200, {
+          delegations: [
+            {
+              id: "g",
+              conversationId: "c1",
+              profile: "full-access",
+              profileRevision: 7,
+              revision: 4,
+              revokedAt: null,
+              stopPending: false,
+              scope,
+            },
+          ],
+        }),
+      "PATCH /api/v1/orgs/o1/conversations/c1/permissions": () => json(200, { revision: 8 }),
+    };
+    const calls = stubApi(routes);
+    await renderRouteWithCache("/chat/c1", routes, { locale: "en" });
+    const user = userEvent.setup();
+    await user.click(modeButton());
+    const menu = screen.getByRole("menu");
+    const expectedItem =
+      kind === "private-host"
+        ? "printer.lan:9100"
+        : kind === "host-service"
+          ? "local-agents.agents"
+          : en.owner.outsideSandbox;
+    const droppedText = en.owner.droppedCeiling.replace("{items}", expectedItem);
+    expect(await within(menu).findByText(droppedText)).toBeTruthy();
+    const approve = within(menu).getByRole("menuitemradio", { name: /^Approve for me/ });
+    await waitFor(() => expect(approve.getAttribute("aria-disabled")).not.toBe("true"));
+    await user.click(approve);
+    await waitFor(() => expect(calls.filter((c) => c.method === "PATCH")).toHaveLength(1));
+    const body = bodyOf(calls.find((c) => c.method === "PATCH"));
+    expect(body).toMatchObject({
+      profile: "approve-for-me",
+      deviceGrant: {
+        scope: { kinds: [], hosts: [], services: [], serviceScopes: {} },
+      },
+    });
+    expect(body).not.toHaveProperty("deviceGrant.outsideConsent");
+    expect(await screen.findByText(droppedText)).toBeTruthy();
   },
 );
 

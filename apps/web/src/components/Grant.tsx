@@ -161,11 +161,22 @@ function useGrantForm({
     : undefined;
   const m = machine.data;
   const binding = m && enrollment(m);
-  const declared =
-    device.isSuccess &&
-    device.data.device.available &&
-    device.data.device.provider?.declarations?.outsideSandbox === true;
+  const declarations =
+    device.isSuccess && device.data.device.available
+      ? device.data.device.provider?.declarations
+      : null;
+  const declared = declarations?.outsideSandbox === true;
   const allowed = declared && m?.ceiling?.outsideSandbox;
+  // When declarations are unknown (device unread, unavailable or null declarations), keep existing
+  // hosts/services and let the server decide; only drop when declarations or ceiling explicitly
+  // forbid them. Adding host services still requires a truthy ceiling.hostServices.
+  const privateHostsAllowed = declarations?.privateHosts !== false;
+  const hostServicesAllowed =
+    Boolean(m?.ceiling?.hostServices) && declarations?.hostServices !== false;
+  const keepHostServices =
+    (m?.ceiling ? m.ceiling.hostServices : true) && declarations?.hostServices !== false;
+  const outsideDisallowed =
+    m?.ceiling?.outsideSandbox === false || declarations?.outsideSandbox === false;
   const consent = m?.consents.find((c) => c.kind === "outsideSandbox");
   const outsideConsent: NonNullable<GrantInput["outsideConsent"]> =
     consent?.revokedAt === null
@@ -179,6 +190,8 @@ function useGrantForm({
           target,
           binding,
           declared,
+          privateHostsAllowed,
+          hostServicesAllowed,
           m?.ceiling?.outsideSandbox,
           outsideConsent,
           latest?.id,
@@ -197,7 +210,28 @@ function useGrantForm({
   const outside = outsideChoice ?? current?.scope.kinds.includes("outside-sandbox") ?? false;
   const keep = (group: "directories" | "hosts" | "services") =>
     (current?.scope[group] ?? []).filter((value) => !removed.includes(`${group}:${value}`));
-  const keepLocal = keep("services").includes("local-agents.agents");
+  const keptHosts = privateHostsAllowed ? keep("hosts") : [];
+  const keptServices = keepHostServices ? keep("services") : [];
+  const keepLocal = keptServices.includes("local-agents.agents");
+  const removable = current
+    ? (["directories", "hosts", "services"] as const).flatMap((group) => {
+        if (group === "hosts" && !privateHostsAllowed) return [];
+        if (group === "services" && !keepHostServices) return [];
+        return current.scope[group].map((value) => ({
+          key: `${group}:${value}`,
+          label: group === "services" ? serviceName(value) : value,
+        }));
+      })
+    : [];
+  const dropped = current
+    ? [
+        ...(!privateHostsAllowed ? current.scope.hosts : []),
+        ...(!keepHostServices ? current.scope.services.map(serviceName) : []),
+        ...(current.scope.kinds.includes("outside-sandbox") && outsideDisallowed
+          ? [t("outsideSandbox")]
+          : []),
+      ]
+    : [];
   const [directory, setDirectory] = useState("");
   const [host, setHost] = useState("");
   const [agent, setAgent] = useState<keyof typeof modes>("claude");
@@ -205,19 +239,20 @@ function useGrantForm({
   const [local, setLocal] = useState(false);
   const [customRoot, setCustomRoot] = useState("");
   const root = customRoot.trim() || defaultWorkspace(id);
+  const stopPending = Boolean(latest?.stopPending || m?.retirement);
   const valid =
     snapshot &&
     !stale &&
-    !latest?.stopPending &&
+    !stopPending &&
     (!task || target.expectedTaskRevision > 0) &&
     !machine.isError &&
     !m?.pending &&
-    !m?.retirement &&
     (!outside || allowed) &&
-    (!local || (!keepLocal && m?.ceiling?.hostServices));
+    (!host.trim() || privateHostsAllowed) &&
+    (!local || (!keepLocal && hostServicesAllowed));
   const submit = () => {
     if (!valid || !binding) return;
-    const services = keep("services");
+    const services = [...keptServices];
     const scope: Scope = {
       kinds: [],
       services,
@@ -225,16 +260,17 @@ function useGrantForm({
         services.map((key) => [key, current?.scope.serviceScopes[key]]),
       ),
       directories: keep("directories"),
-      hosts: keep("hosts"),
+      hosts: [...keptHosts],
     };
     if (outside) scope.kinds.push("outside-sandbox");
     if (directory.trim() && !scope.directories.includes(directory.trim()))
       scope.directories.push(directory.trim());
-    if (host.trim() && !scope.hosts.includes(host.trim())) scope.hosts.push(host.trim());
+    if (privateHostsAllowed && host.trim() && !scope.hosts.includes(host.trim()))
+      scope.hosts.push(host.trim());
     if (scope.directories.length) scope.kinds.push("directory");
     if (scope.hosts.length) scope.kinds.push("private-host");
-    if (local || services.length) scope.kinds.push("host-service");
-    if (local) {
+    if ((hostServicesAllowed && local) || services.length) scope.kinds.push("host-service");
+    if (hostServicesAllowed && local) {
       scope.services.push("local-agents.agents");
       scope.serviceScopes["local-agents.agents"] = {
         initiators: ["agent"],
@@ -268,30 +304,28 @@ function useGrantForm({
       {m?.retirement && <Text tone="warn">{t("pendingStop")}</Text>}
       {stale && <Text tone="warn">{t("stale")}</Text>}
       {!inline && <Text variant="prose">{t("excluded")}</Text>}
-      <Text variant="prose">{t("withdrawHint")}</Text>
+      {!inline && <Text variant="prose">{t("withdrawHint")}</Text>}
       {latest?.stopPending && <Text tone="warn">{t("stopping")}</Text>}
-      {current && (
+      {current && (!inline || removable.length > 0) && (
         <Stack gap={4}>
           <Text tone="warn">{t("replace")}</Text>
-          <GrantSummary deviceId={id} orgId={orgId} grant={current} />
-          {(["directories", "hosts", "services"] as const).flatMap((group) =>
-            current.scope[group].map((value) => {
-              const key = `${group}:${value}`;
-              return (
-                <Checkbox
-                  key={key}
-                  label={t("include", {
-                    value: group === "services" ? serviceName(value) : value,
-                  })}
-                  checked={!removed.includes(key)}
-                  onChange={(checked) =>
-                    setRemoved((old) => (checked ? old.filter((k) => k !== key) : [...old, key]))
-                  }
-                />
-              );
-            }),
-          )}
+          {!inline && <GrantSummary deviceId={id} orgId={orgId} grant={current} />}
+          {removable.map(({ key, label }) => (
+            <Checkbox
+              key={key}
+              label={t("include", { value: label })}
+              checked={!removed.includes(key)}
+              onChange={(checked) =>
+                setRemoved((old) => (checked ? old.filter((k) => k !== key) : [...old, key]))
+              }
+            />
+          ))}
         </Stack>
+      )}
+      {dropped.length > 0 && (
+        <Text variant="prose" tone="warn">
+          {t("droppedCeiling", { items: dropped.join(", ") })}
+        </Text>
       )}
       {(outside || directory.trim() || host.trim() || local) && (
         <Text variant="prose" tone="warn">
@@ -321,7 +355,11 @@ function useGrantForm({
             <Input value={directory} onChange={(e) => setDirectory(e.target.value)} />
           </Field>
           <Field label={t("host")}>
-            <Input value={host} onChange={(e) => setHost(e.target.value)} />
+            <Input
+              value={host}
+              disabled={!privateHostsAllowed}
+              onChange={(e) => setHost(e.target.value)}
+            />
           </Field>
           <Checkbox
             label={t("outsideSandbox")}
@@ -335,7 +373,7 @@ function useGrantForm({
           <Checkbox
             label={t("local")}
             checked={local}
-            disabled={!m?.ceiling?.hostServices || keepLocal}
+            disabled={!hostServicesAllowed || keepLocal}
             onChange={setLocal}
           />
           {local && (
@@ -372,13 +410,14 @@ function useGrantForm({
           )}
         </Stack>
       </Disclosure>
-      {(machine.isError || grants.isError || (m && !binding) || m?.pending) && (
+      {m?.pending && !m.retirement && <Text tone="warn">{t("pending")}</Text>}
+      {(machine.isError || grants.isError || (m && !binding && !m.retirement && !m.pending)) && (
         <Text tone="warn">{t("unknown")}</Text>
       )}
       {!inline && <TextLink href={`/devices/${encodeURIComponent(id)}`}>{t("manage")}</TextLink>}
     </Stack>
   );
-  return { valid: !!valid, submit, body };
+  return { valid: !!valid, stopPending, submit, body };
 }
 
 /** A task's grant review (conversations switch modes without a dialog). */
@@ -526,10 +565,23 @@ export function ConversationGrantEditor({
     confirm: (v) => action.mutate(v),
   });
   const ready = effective !== undefined;
+  const viewReason =
+    form.stopPending || view.isPending || ready
+      ? undefined
+      : view.isError
+        ? t("unavailable")
+        : pv?.profile === "full-access" && !pv.scopeRevision
+          ? t("scopeUnavailable")
+          : t("stale");
   return (
     <Disclosure summary={t("extra")}>
       <Stack gap={8}>
         {form.body}
+        {viewReason && (
+          <Text variant="prose" tone="warn">
+            {viewReason}
+          </Text>
+        )}
         <Stack direction="row">
           <Button
             variant="primary"

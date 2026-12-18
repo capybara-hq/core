@@ -40,6 +40,8 @@
     "scopeSandbox": "仅沙箱内访问 · 额外权限在设备页设置",
     "scopeExtra": "包含额外权限 · 在设备页调整",
     "extra": "添加额外权限",
+    "droppedCeiling": "以下权限已超出此设备上限，保存时将移除：{items}。",
+    "scopeUnavailable": "无法确认当前会话的设备权限范围，请刷新后重试。",
     "review": "核对设备权限",
     "unattended": "允许此任务在所选范围内无人值守运行。范围外的请求将被阻止。",
     "excluded": "默认仅授权沙箱内访问。内网地址、额外目录和主机服务须单独选择。",
@@ -2195,7 +2197,9 @@
       },
       "reason": {
         "checking": "正在检查此设备…",
-        "checkFailed": "无法检查此设备"
+        "checkFailed": "无法检查此设备",
+        "pendingStop": "等待停止确认",
+        "pending": "正在更新设备上限"
       },
       "notice": {
         "providerOutdated": "此设备的沙箱插件（{plugin} {version}）需要更新后才能运行设备工具，请超级管理员在「插件」中更新。",

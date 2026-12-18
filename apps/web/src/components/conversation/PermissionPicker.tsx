@@ -54,7 +54,7 @@ import {
 import { permissionPreviewQuery, permissionsQuery } from "../../lib/query/permissions";
 import { orgSettingsQuery } from "../../lib/query/settings";
 import { ApiErrorDetail } from "../ApiErrorDetail";
-import { ConversationGrant, GrantScopeLine } from "../Grant";
+import { ConversationGrant, GrantScopeLine, useServiceName } from "../Grant";
 import { useSession } from "../shell/session";
 
 /**
@@ -100,7 +100,7 @@ export function recordedProfile(
 /** The model-purposes settings where an org admin sets the review model. */
 export const REVIEW_MODEL_SETTINGS = "/capabilities/models?tab=purposes";
 
-type Reason = "checking" | "checkFailed";
+type Reason = "checking" | "checkFailed" | "pendingStop" | "pending";
 
 /**
  * Why a profile cannot be chosen yet (undefined: it can). Every profile is offered whatever the
@@ -245,7 +245,7 @@ export type PermissionChoiceInput = {
   ownerDevice?: boolean;
   conversationId?: string;
   grantMissing?: boolean;
-  onChange?(selection: PermissionSelection, grant?: GrantInput): void;
+  onChange?(selection: PermissionSelection, grant?: GrantInput, droppedNote?: string): void;
   /**
    * The Auto consent the kernel holds for this conversation (its device and scope
    * revision): choosing Auto again for that same scope needs no confirmation.
@@ -278,6 +278,7 @@ export function usePermissionChoice(input: PermissionChoiceInput): {
   clearFullAccess(): void;
 } {
   const t = useTranslations("chat.permission");
+  const ownerT = useTranslations("owner");
   const router = useRouter();
   const session = useSession();
   const { orgId, deviceId, project } = input;
@@ -327,19 +328,39 @@ export function usePermissionChoice(input: PermissionChoiceInput): {
     enabled: grantRead && input.conversationId !== undefined,
     retry: false,
   });
-  const ownerGrant =
+  const latestGrant = delegationRead.data?.delegations.find(
+    (g) => g.conversationId === input.conversationId,
+  );
+  const declarations =
+    shown?.availability.state === "supported" ? shown.availability.declarations : undefined;
+  const ownerGrantPlan =
     grantRead && (input.conversationId === undefined || delegationRead.isSuccess)
-      ? sandboxGrant(
-          machine.data,
-          delegationRead.data?.delegations.find((g) => g.conversationId === input.conversationId),
-        )
+      ? sandboxGrant(machine.data, latestGrant, declarations)
+      : undefined;
+  const ownerGrant = ownerGrantPlan?.grant;
+  const droppedServices = ownerGrantPlan?.dropped.services ?? [];
+  const serviceName = useServiceName(orgId, droppedServices.length > 0);
+  const droppedItems = ownerGrantPlan
+    ? [
+        ...ownerGrantPlan.dropped.hosts,
+        ...droppedServices.map(serviceName),
+        ...(ownerGrantPlan.dropped.outsideSandbox ? [ownerT("outsideSandbox")] : []),
+      ]
+    : [];
+  const droppedNote =
+    droppedItems.length > 0
+      ? ownerT("droppedCeiling", { items: droppedItems.join(", ") })
       : undefined;
   const grantReason: Reason | undefined =
     ownerGrant !== undefined
       ? undefined
-      : machine.isPending || (input.conversationId !== undefined && delegationRead.isPending)
-        ? "checking"
-        : "checkFailed";
+      : latestGrant?.stopPending || machine.data?.retirement
+        ? "pendingStop"
+        : machine.data?.pending
+          ? "pending"
+          : machine.isPending || (input.conversationId !== undefined && delegationRead.isPending)
+            ? "checking"
+            : "checkFailed";
   const fallback =
     !ownerDevice && allowed.includes(DEFAULT_PERMISSION_PROFILE)
       ? DEFAULT_PERMISSION_PROFILE
@@ -405,13 +426,14 @@ export function usePermissionChoice(input: PermissionChoiceInput): {
     deviceId !== undefined && input.deviceLabel === undefined && found["full-access"] === undefined
       ? { ...found, "full-access": "checking" }
       : found;
-  const choose = (next: Choice) => {
+  const choose = (next: Choice, note?: string) => {
     if (input.onChange === undefined) return setChoice(next);
     input.onChange(
       next.consent !== undefined && next.profile === "full-access"
         ? { profile: next.profile, consentScopeRevision: next.consent.scopeRevision }
         : { profile: next.profile },
       next.grant,
+      note,
     );
   };
   const pick = (id: string) => {
@@ -424,11 +446,14 @@ export function usePermissionChoice(input: PermissionChoiceInput): {
       return;
     if (ownerDevice && profile !== "request-approval") {
       if (shown && deviceId !== undefined && ownerGrant)
-        choose({
-          grant: ownerGrant,
-          profile,
-          consent: { deviceId, project: project ?? null, scopeRevision: shown.scopeRevision },
-        });
+        choose(
+          {
+            grant: ownerGrant,
+            profile,
+            consent: { deviceId, project: project ?? null, scopeRevision: shown.scopeRevision },
+          },
+          droppedNote,
+        );
       return;
     }
     if (profile !== "full-access") choose({ profile });
@@ -485,7 +510,9 @@ export function usePermissionChoice(input: PermissionChoiceInput): {
         items: allowed.map((p) => {
           const reason =
             ownerDevice && p !== "request-approval"
-              ? (reasons["full-access"] ?? grantReason)
+              ? grantReason === "pendingStop" || grantReason === "pending"
+                ? grantReason
+                : (reasons["full-access"] ?? grantReason)
               : reasons[p];
           return {
             id: p,
@@ -507,6 +534,7 @@ export function usePermissionChoice(input: PermissionChoiceInput): {
           },
         }
       : {}),
+    ...(droppedNote !== undefined ? { note: droppedNote } : {}),
     ...(notice !== undefined ? { notice } : {}),
     onPick: pick,
   };
@@ -669,7 +697,7 @@ export function useConversationPermission(o: {
   /** Filled below with the choice's `clearFullAccess` (the mutation is declared first). */
   const clearConsent = useRef<() => void>(() => {});
   const patch = useAppMutation({
-    fn: async (v: PermissionPatch) => {
+    fn: async ({ droppedNote: _droppedNote, ...v }: PermissionPatch & { droppedNote?: string }) => {
       const r = await setConversationPermissions(orgId, conversationId, v);
       // the barrier first: the reads below may fail, and a cached older view must not unlock
       raisePermissionWatermark(qc, { accountId, orgId, rootId: conversationId }, r.revision);
@@ -687,7 +715,10 @@ export function useConversationPermission(o: {
       ...openWaitReads(o.events ?? []).approvals.map((id) => keys.org(orgId).approval(id)),
       ...inboxChangeKeys(orgId),
     ],
-    onSuccess: () => toast.success(t("changed")),
+    onSuccess: (_data, vars) => {
+      toast.success(t("changed"));
+      if (vars.droppedNote) toast.success(vars.droppedNote);
+    },
     onError: (e) => {
       if (view?.deviceId)
         void qc.invalidateQueries({ queryKey: keys.org(orgId).device(view.deviceId) });
@@ -727,7 +758,11 @@ export function useConversationPermission(o: {
   }, [accountId, orgId, conversationId, qc, grantRevision, view?.revision]);
   const grantMissing =
     watchGrant && view?.profile !== "request-approval" && grants.isSuccess && !activeGrant(grant);
-  const changeMode = (selection: PermissionSelection, deviceGrant?: GrantInput) => {
+  const changeMode = (
+    selection: PermissionSelection,
+    deviceGrant?: GrantInput,
+    droppedNote?: string,
+  ) => {
     if (!view || !confirmed || patch.isPending) return;
     const off = watchGrant && selection.profile === "request-approval";
     setFailure(null);
@@ -737,6 +772,7 @@ export function useConversationPermission(o: {
       ...(deviceGrant && { deviceGrant }),
       ...(off && grants.isSuccess && { expectedGrantRevision: grant?.revision ?? 0 }),
       expectedRevision: view.revision,
+      ...(droppedNote && { droppedNote }),
     });
   };
   const project = row?.project?.name;
