@@ -59,10 +59,12 @@ export function scopedSessions(dir: string): () => Rows {
             })
         : hostSessions();
     const family = new Set<number>(roots);
-    for (const row of all) if (roots.has(row.sid) || roots.has(row.pgid)) family.add(row.pid);
+    for (const row of all)
+      if ((row.sid && roots.has(row.sid)) || (row.pgid && roots.has(row.pgid))) family.add(row.pid);
     for (;;) {
       const n = family.size;
-      for (const row of all) if (family.has(row.ppid)) family.add(row.pid);
+      for (const row of all)
+        if (row.ppid !== undefined && family.has(row.ppid)) family.add(row.pid);
       if (n === family.size) break;
     }
     return all.filter((row) => family.has(row.pid));
