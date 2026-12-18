@@ -82,13 +82,24 @@ vi.mock("../../src/extensions/isolated/pg-multiplexer.js", () => ({
     return {
       openLane: async () => {
         let issued = 0;
-        const lane = { closed: false, leases: [] as PgLease[] };
+        const lane = {
+          closed: false,
+          leases: [] as PgLease[],
+          preissued: [] as { lease: PgLease; token: string }[],
+          headroom: true,
+        };
         dbLanes.push(lane);
         return {
           socket: "/gate/.s.PGSQL.5432",
           lease: (lease: PgLease) => {
             lane.leases.push(lease);
             return `lease-token-${++issued}`;
+          },
+          preissue: (lease: PgLease) => {
+            if (!lane.headroom || lease.signal.aborted) return undefined;
+            const token = `preissued-token-${++issued}`;
+            lane.preissued.push({ lease, token });
+            return token;
           },
           close: async () => {
             lane.closed = true;
@@ -105,7 +116,12 @@ vi.mock("../../src/extensions/isolated/sandbox.js", { spy: true });
 let manifest: StaticExtensionManifest;
 const live = new Set<IsolatedRpcPeer>();
 /** Each org lane's database socket (the mocked multiplexer's lanes), in start order. */
-const dbLanes: { closed: boolean; leases: PgLease[] }[] = [];
+const dbLanes: {
+  closed: boolean;
+  leases: PgLease[];
+  preissued: { lease: PgLease; token: string }[];
+  headroom: boolean;
+}[] = [];
 const muxOptions: PgMultiplexerOptions[] = [];
 /** Held by the host for the gate's upstream login: never sent to the child. */
 const GATE_PASSWORD = "gate-only-dedicated-password";
@@ -805,6 +821,168 @@ it("gives an org lane lease tokens bound to a live call and never the database p
   // one multiplexer for the revision, one database socket per org lane
   expect(muxOptions).toHaveLength(1);
   expect(dbLanes).toHaveLength(1);
+});
+
+describe("an invocation's first database lease, sent with its request (#1519)", () => {
+  /** A child that uses the token its request carried, or asks once with `db.lease`. */
+  function databaseChild(frames: ChildInvoke[], second = false) {
+    handleInvocation = async (_method, payload) => {
+      const frame = payload as ChildInvoke;
+      frames.push(frame);
+      expect(childInvokeSchema.safeParse(payload).success).toBe(true);
+      const lane = created.at(-1);
+      if (!lane) throw new Error("Expected a serving lane");
+      const ask = () => lane.peer.call("db.lease", { invocation: frame.invocation, args: [] });
+      const first = frame.dbLease ?? (await ask());
+      return second ? [first, await ask()] : [first];
+    };
+  }
+
+  it("issues a traced warm call's first lease with the request and the second by callback", async () => {
+    manifest.tables = ["notes"];
+    const lanes = supervisor();
+    await lanes.register();
+    const frames: ChildInvoke[] = [];
+    databaseChild(frames, true);
+    const callbacks: IsolatedCallbackDiagnostic[] = [];
+    const sink = (event: unknown) => callbacks.push(event as IsolatedCallbackDiagnostic);
+    channel(ISOLATED_CALLBACK_DIAGNOSTICS).subscribe(sink);
+    try {
+      // cold, then warm and traced
+      await lanes.invoke("run", [], org("a"));
+      const traced = {
+        ...org("a"),
+        admission: { accountId: "member" },
+        diagnosticCallId: "call-db",
+      };
+      await expect(lanes.invoke("run", [], traced)).resolves.toEqual([
+        "preissued-token-3",
+        "lease-token-4",
+      ]);
+    } finally {
+      channel(ISOLATED_CALLBACK_DIAGNOSTICS).unsubscribe(sink);
+    }
+    const [dbLane] = dbLanes;
+    if (!dbLane) throw new Error("Expected the org lane's database socket");
+    expect(frames.map((frame) => frame.dbLease)).toEqual([
+      "preissued-token-1",
+      "preissued-token-3",
+    ]);
+    // the pre-issued lease is the one the callback would issue: org, principal, call id, signal
+    const preissued = dbLane.preissued[1]?.lease;
+    expect(preissued).toMatchObject({
+      orgId: "a",
+      principal: "account:member",
+      diagnosticCallId: "call-db",
+    });
+    expect(dbLane.leases[1]).toMatchObject({ orgId: "a", principal: "account:member" });
+    expect(preissued?.signal).toBe(dbLane.leases[1]?.signal);
+    // both died with their call: the multiplexer refuses their tokens and closes their connections
+    expect(dbLane.preissued.every(({ lease }) => lease.signal.aborted)).toBe(true);
+    expect(callbacks.filter((event) => event.method === "db.lease")).toEqual([]);
+  });
+
+  it("issues none for a revision without tables, a deployment lane or a lane without headroom", async () => {
+    const lanes = supervisor();
+    await lanes.register();
+    const frames: ChildInvoke[] = [];
+    databaseChild(frames);
+    await expect(lanes.invoke("run", [], org("a"))).resolves.toEqual(["lease-token-1"]);
+    manifest.tables = ["notes"];
+    const tables = supervisor(undefined, "revision-tables");
+    await tables.register();
+    handleInvocation = async (_method, payload) => {
+      frames.push(payload as ChildInvoke);
+      return null;
+    };
+    await tables.invoke("run", [], { mode: "deployment", role: "api" });
+    // a provider probe may hold no lease at all
+    await tables.invoke("run", [], { ...org("b"), providerProbe: true });
+    const busy = dbLanes.at(-1);
+    if (!busy) throw new Error("Expected the org lane's database socket");
+    busy.headroom = false;
+    await tables.invoke("run", [], org("b"));
+    expect(frames.map((frame) => frame.dbLease)).toEqual([
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+    ]);
+    expect(dbLanes.flatMap((lane) => lane.preissued)).toEqual([]);
+  });
+
+  it("issues none when the call is refused or cancelled before dispatch", async () => {
+    manifest.tables = ["notes"];
+    const lanes = supervisor();
+    await lanes.register();
+    const frames: ChildInvoke[] = [];
+    databaseChild(frames);
+    const cancelled = new AbortController();
+    cancelled.abort();
+    await expect(lanes.invoke("run", [], org("a", "api", cancelled.signal))).rejects.toMatchObject({
+      code: "cancelled",
+    });
+    // an invalid role never reaches admission
+    await expect(
+      lanes.invoke("run", [], { ...org("a"), role: "nobody" as ServingRole }),
+    ).rejects.toMatchObject({ code: "refused" });
+    expect(frames).toEqual([]);
+    expect(dbLanes.flatMap((lane) => lane.preissued)).toEqual([]);
+  });
+
+  it("ends an unused pre-issued lease when the call's grant is revoked", async () => {
+    manifest.tables = ["notes"];
+    const lanes = supervisor();
+    await lanes.register();
+    const grant = new AbortController();
+    const received = gate();
+    handleInvocation = async (_method, payload, signal) => {
+      expect((payload as ChildInvoke).dbLease).toBe("preissued-token-1");
+      received.resolve();
+      await new Promise((resolve) => signal.addEventListener("abort", resolve, { once: true }));
+      return null;
+    };
+    const running = lanes.invoke("run", [], org("a", "api", grant.signal)).catch((e) => e);
+    await received.promise;
+    const lease = dbLanes[0]?.preissued[0]?.lease;
+    expect(lease?.signal.aborted).toBe(false);
+    // a grant revocation (org or plugin) and a caller abort both end the bound call's signal
+    grant.abort(new Error("revoked"));
+    expect(lease?.signal.aborted).toBe(true);
+    await running;
+    expect(dbLanes[0]?.leases).toEqual([]);
+  });
+
+  it("keeps the pre-issued token out of the caller's error, the warn log and diagnostics", async () => {
+    manifest.tables = ["notes"];
+    const reported: unknown[] = [];
+    const lanes = supervisor(undefined, undefined, undefined, undefined, undefined, {
+      onHandlerFailed: (report) => reported.push(report),
+    });
+    await lanes.register();
+    handleInvocation = () => {
+      throw new Error("the query failed");
+    };
+    const events: unknown[] = [];
+    const sink = (event: unknown) => events.push(event);
+    const names = [ISOLATED_CALLBACK_DIAGNOSTICS, ISOLATED_CHILD_PAUSE_DIAGNOSTICS];
+    for (const name of names) channel(name).subscribe(sink);
+    let error: unknown;
+    try {
+      error = await lanes
+        .invoke("tool:lookup", [], { ...org("a"), diagnosticCallId: "call-x" })
+        .catch((e: unknown) => e);
+    } finally {
+      for (const name of names) channel(name).unsubscribe(sink);
+    }
+    const token = dbLanes[0]?.preissued[0]?.token;
+    expect(token).toBe("preissued-token-1");
+    expect(error).toMatchObject({ code: "failed" });
+    expect(reported).toHaveLength(1);
+    const seen = JSON.stringify([String(error), error, reported, events]);
+    expect(seen).not.toContain(token);
+    expect(seen).not.toContain("preissued-token");
+  });
 });
 
 it("waits for a serving lane while running setup in the reserved slot", async () => {

@@ -102,6 +102,7 @@ import {
 } from "./pg-acquire-metrics.js";
 import {
   type PgLaneSocket,
+  type PgLease,
   PgLeaseLimitError,
   type PgMultiplexer,
   startPgMultiplexer,
@@ -1013,6 +1014,12 @@ interface Lane {
   ended: AbortSignal;
   /** Its calls' request bus subscriptions, all ended when the lane closes. */
   requestBus: LaneRequestBus;
+  /**
+   * A lease token for the first database connection of `scope`, a call bound to this lane, sent
+   * with its request frame (#1519): only for an org lane of a revision that declares tables, a
+   * call that may lease (the `db.lease` callback's rules) and a lane with token headroom.
+   */
+  preissueDbLease(scope: BoundInvocation): string | undefined;
 }
 
 interface LaneProcess {
@@ -2118,6 +2125,9 @@ export class IsolatedLanes {
         isolationChildPauseDiagnostics.hasSubscribers
           ? scope.diagnosticCallId
           : undefined;
+      // The first database connection's lease travels with the request (#1519): issued here,
+      // after admission and the grant, bound to this call's signal, so it dies with the call.
+      const dbLease = !model && scope ? lane.preissueDbLease(scope) : undefined;
       const sent = lane.rpc.call(
         model?.stream ? model.method : "invoke",
         {
@@ -2126,6 +2136,7 @@ export class IsolatedLanes {
           args: payload,
           ...(configVersion !== undefined && { configVersion }),
           ...(tracedCall !== undefined && { diagnostics: true }),
+          ...(dbLease !== undefined && { dbLease }),
         },
         {
           signal,
@@ -3142,6 +3153,30 @@ export class IsolatedLanes {
     let close: ((reason?: LaneExitReason) => Promise<void>) | undefined;
     let sandboxCheck: ReturnType<typeof readSandboxCheck> | undefined;
     let pgLane: PgLaneSocket | undefined;
+    /**
+     * The database lease of `scope`, a live call of this org lane, whether the child asks for it
+     * (`db.lease`) or the kernel sends it with the request frame; undefined when it may hold none.
+     * The lease carries the kernel-derived principal: borrows waiting for a backend rotate between
+     * an org's principals (#1519). Its signal is the bound call's, which follows the grant.
+     */
+    const dbLeaseOf = (scope: BoundInvocation): PgLease | undefined => {
+      if (
+        !pgLane ||
+        scope.providerProbe ||
+        orgId === undefined ||
+        (scope.orgId !== undefined && scope.orgId !== orgId) ||
+        !scope.signal
+      )
+        return undefined;
+      return {
+        orgId,
+        principal: fairnessKey(orgId, scope.admission).principal,
+        signal: scope.signal,
+        ...(scope.diagnosticCallId !== undefined && {
+          diagnosticCallId: scope.diagnosticCallId,
+        }),
+      };
+    };
     let closing: Promise<void> | undefined;
     let exitReason: LaneExitReason | undefined;
     let crashed = false;
@@ -3254,28 +3289,12 @@ export class IsolatedLanes {
           if (method === ISOLATED_DB_LEASE) {
             // Only an org lane has a database socket. The token is good for one connection that
             // serves this invocation, in the lane's org, until the invocation ends.
-            if (
-              !pgLane ||
-              scope.providerProbe ||
-              frame.args.length !== 0 ||
-              orgId === undefined ||
-              (scope.orgId !== undefined && scope.orgId !== orgId) ||
-              !scope.signal
-            )
-              throw new IsolatedRpcError("refused");
+            const lease = frame.args.length === 0 ? dbLeaseOf(scope) : undefined;
+            if (!lease || !pgLane) throw new IsolatedRpcError("refused");
             try {
-              // The lease carries the kernel-derived principal: borrows waiting for a backend
-              // rotate between an org's principals (#1519). The lease is answered before
-              // callback admission, and the child's transactions then wait on the multiplexer
-              // socket: no broker permit is held while a borrow waits.
-              return pgLane.lease({
-                orgId,
-                principal: fairnessKey(orgId, scope.admission).principal,
-                signal: scope.signal,
-                ...(scope.diagnosticCallId !== undefined && {
-                  diagnosticCallId: scope.diagnosticCallId,
-                }),
-              });
+              // The lease is answered before callback admission, and the child's transactions
+              // then wait on the multiplexer socket: no broker permit is held while a borrow waits.
+              return pgLane.lease(lease);
             } catch (error) {
               throw new IsolatedRpcError(
                 error instanceof PgLeaseLimitError ? "overloaded" : "closed",
@@ -3523,6 +3542,22 @@ export class IsolatedLanes {
         prepareIngress,
         ended: ended.signal,
         requestBus,
+        preissueDbLease: (scope) => {
+          // a device control asks for no lease (the callback refuses it); a model transfer and a
+          // revision without tables use no database
+          if (
+            !this.options.manifest.tables?.length ||
+            scope.mode !== "org" ||
+            scope.orgId !== orgId ||
+            scope.model ||
+            reservedSlot(scope.deviceWork) ||
+            end.aborted ||
+            invocations.get(scope.id) !== scope
+          )
+            return undefined;
+          const lease = dbLeaseOf(scope);
+          return lease && pgLane?.preissue(lease);
+        },
       };
     } catch (error) {
       const failure = startFailure(error, admission);

@@ -52,6 +52,12 @@ const boundedId = z.string().min(1).max(256);
  */
 export const ISOLATED_DB_LEASE = "db.lease";
 export const ISOLATED_DB_LEASE_MAX = 128;
+/**
+ * How long after its request frame arrived the child uses a lease token the kernel sent with it
+ * (`dbLease`, #1519): well inside the kernel's token lifetime (10 s from issue), so a late first
+ * connection asks with {@link ISOLATED_DB_LEASE} instead of presenting an expired token.
+ */
+export const ISOLATED_DB_LEASE_PREISSUED_MS = 5_000;
 
 export const childInitSchema = z.strictObject({
   modelFixture: z.literal(true).optional(),
@@ -141,6 +147,11 @@ export const childInvokeSchema = z
      * `{ value, childPause }` ({@link childPausedReplySchema}) instead of the bare value.
      */
     diagnostics: z.literal(true).optional(),
+    /**
+     * A lease token for the invocation's first database connection (#1519), as
+     * {@link ISOLATED_DB_LEASE} would answer: an org lane of a revision that declares tables.
+     */
+    dbLease: z.string().min(1).max(ISOLATED_DB_LEASE_MAX).optional(),
   })
   .refine((call) => invocationUsesConfig(call.callback) === (call.configVersion !== undefined));
 
