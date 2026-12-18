@@ -123,7 +123,10 @@ git diff --check
   per invocation and never reaches a watcher, retry or panel call; the host calls `seal()` at
   the parent's deadline and on every parent ending, including success, since a listing never
   sealed keeps its listener on the parent signal; a stuck read holds its caller until the
-  resolver settles), watcher authority,
-  bounded refresh, stuck work and broker concurrency, backend comparison at lines 892–938
-  and cross-replica history or exclusion through delivery. Keep Linux, Browser per-tab
-  behavior, mutation and revocation evidence, P5.1 and 5.3a outside this component.
+  resolver settles; it decides whether backend access error messages reach an isolated child
+  as written or as fixed text, as the device broker encoder does; and the gap between the key
+  comparison and the row read relies on the authoritative history or exclusion below),
+  watcher authority, bounded refresh, stuck work and broker concurrency, backend comparison
+  at lines 892–938 and cross-replica history or exclusion through delivery. Keep Linux,
+  Browser per-tab behavior, mutation and revocation evidence, P5.1 and 5.3a outside this
+  component.

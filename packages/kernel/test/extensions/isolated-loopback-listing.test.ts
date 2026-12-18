@@ -15,10 +15,12 @@ import {
   parseLoopbackPortsResult,
 } from "../../src/extensions/isolated/codecs/device-access.js";
 import {
+  type ListingActual,
   type ListingCall,
   type ListingEmbedCaller,
   type ListingExpectation,
   type ListingFacts,
+  type ListingHistory,
   type ListingHost,
   type ListingOutcome,
   type ListingSource,
@@ -92,6 +94,9 @@ function store() {
     inject: {} as Partial<Record<string, string>>,
     // a non-boolean unattended flag the backend could return
     unattendedValue: undefined as unknown,
+    // a whole resolveKey answer to return instead, and history counters to override
+    answer: undefined as unknown,
+    historyOverride: {} as Record<string, unknown>,
   };
 }
 
@@ -230,12 +235,17 @@ function host(data: Store, clock = manualClock()) {
   // test hooks run inside the host calls: advance the clock, abort or fail
   const hooks: {
     live?: () => void | Promise<void>;
+    history?: () => void;
+    now?: () => void;
     resolve?: (signal: AbortSignal) => void | Promise<void>;
     rows?: (signal: AbortSignal) => void | Promise<void>;
     afterRows?: () => void | Promise<void>;
   } = {};
   const listingHost: ListingHost = {
-    now: clock.now,
+    now: () => {
+      hooks.now?.();
+      return clock.now();
+    },
     live: async ({ extension, conversationId, rootConversationId }) => {
       calls.live++;
       await hooks.live?.();
@@ -256,18 +266,24 @@ function host(data: Store, clock = manualClock()) {
           root && rootOwner !== undefined
             ? { accountId: rootOwner, deviceId: root.deviceId }
             : undefined,
+        unattended: root?.unattended ?? false,
       };
     },
-    history: () => ({
-      binding: data.bindingChanges,
-      permission: data.permissionChanges,
-      rows: data.rowChanges,
-    }),
+    history: () => {
+      hooks.history?.();
+      return {
+        binding: data.bindingChanges,
+        permission: data.permissionChanges,
+        rows: data.rowChanges,
+        ...data.historyOverride,
+      } as ListingHistory;
+    },
     // resolves the actual key from the store alone; the expectation only names the conversation
     resolveKey: async (expected, signal) => {
       calls.resolve++;
       calls.expected.push(expected);
       await hooks.resolve?.(signal);
+      if (data.answer !== undefined) return data.answer as ListingActual;
       const conversation = data.conversations.get(expected.conversationId);
       if (conversation === undefined)
         throw new DeviceAccessError("no_device", "The conversation does not exist.");
@@ -1409,7 +1425,7 @@ for (const name of ["tool", "embed"] as const) {
 
   it(`counts a published ${name} resolver failure apart from deliveries`, async () => {
     const t = await bound(name);
-    t.hooks.resolve = () => {
+    t.hooks.rows = () => {
       throw new Error("backend");
     };
     await expect(views(t.listing, request(t.reference), t.call, signal())).rejects.toThrow(
@@ -1694,7 +1710,7 @@ for (const name of ["tool", "embed"] as const) {
     // an authorized backend error keeps its code and message, rebuilt
     const failing = await boundIn(name, store());
     const backend = new DeviceAccessError("not_running", "The service is not running.");
-    failing.hooks.resolve = () => {
+    failing.hooks.rows = () => {
       throw backend;
     };
     const failed = await attempt(failing);
@@ -1714,10 +1730,18 @@ for (const name of ["tool", "embed"] as const) {
     const result = await attempt(malformed);
     expect(result.published).toBe(0);
     expect((result.error as IsolatedRpcError).code).toBe("invalid");
-    expect(malformed.listing.counts).toMatchObject({ deliveries: 0, failures: 0 });
+    expect(malformed.listing.counts).toMatchObject({ deliveries: 0, failures: 0, malformed: 1 });
+    // a malformed list whose read was sealed meanwhile is a discard, not invalid
+    const sealedData = store();
+    sealedData.ports.set(PORTS_KEY, [{ port: 5432, source: "human", expiresAt: START + 60_000 }]);
+    const sealed = await boundIn(name, sealedData);
+    sealed.hooks.afterRows = () => sealed.listing.seal();
+    const sealedResult = await attempt(sealed);
+    expect((sealedResult.error as IsolatedRpcError).code).toBe("refused");
+    expect(sealed.listing.counts).toMatchObject({ discards: 1, malformed: 0 });
     for (const message of [`Bearer ${data.credential}`, "Failed\ntrace"]) {
       const unsafe = await boundIn(name, store());
-      unsafe.hooks.resolve = () => {
+      unsafe.hooks.rows = () => {
         throw new DeviceAccessError("not_owner", message);
       };
       const published = await attempt(unsafe);
@@ -1752,5 +1776,185 @@ for (const name of ["tool", "embed"] as const) {
     expect((await attempt(first, sibling.reference)).error).toBeInstanceOf(IsolatedRpcError);
     expect((await attempt(sibling, first.reference)).error).toBeInstanceOf(IsolatedRpcError);
     expect(first.calls.resolve + sibling.calls.resolve).toBe(resolved);
+  });
+}
+
+// Pauses after the lookup and before publication: the change runs in the delivery recheck.
+function afterLookup(t: Bound, change: () => void) {
+  t.hooks.resolve = () => {
+    t.hooks.live = change;
+  };
+}
+
+function setUnattended(data: Store, unattended: boolean, count = true) {
+  data.roots.set(ROOT, { deviceId: DEVICE, unattended });
+  if (count) data.bindingChanges++;
+}
+
+async function refusedRead(t: Bound) {
+  const result = await attempt(t);
+  expect(result.published).toBe(0);
+  expect(result.error).toBeInstanceOf(IsolatedRpcError);
+  return result;
+}
+
+for (const name of ["tool", "embed"] as const) {
+  it(`discards a ${name} result when the tree's attended state changes in flight`, async () => {
+    const cases: [boolean, (data: Store) => void][] = [
+      [false, (data) => setUnattended(data, true)],
+      // seen only by the live recheck
+      [false, (data) => setUnattended(data, true, false)],
+      // away and back: seen only by the history
+      [
+        false,
+        (data) => {
+          setUnattended(data, true);
+          setUnattended(data, false);
+        },
+      ],
+      [true, (data) => setUnattended(data, false, false)],
+    ];
+    for (const [startUnattended, change] of cases) {
+      for (const control of [false, true]) {
+        const data = store();
+        setUnattended(data, startUnattended, false);
+        const t = await boundIn(name, data);
+        afterLookup(t, () => {
+          if (!control) change(data);
+        });
+        const result = await attempt(t);
+        if (control) {
+          expect(delivered(result)).toHaveLength(startUnattended ? 0 : 1);
+        } else {
+          expect(result.published).toBe(0);
+          expect(t.listing.counts).toMatchObject({ discards: 1, deliveries: 0 });
+        }
+      }
+    }
+  });
+
+  it(`refuses missing, null, string, negative and fractional ${name} history counters`, async () => {
+    for (const field of ["binding", "permission", "rows"]) {
+      for (const value of [undefined, null, "1", -1, 1.5]) {
+        // at bind: nothing allocated
+        const atBind = store();
+        atBind.historyOverride = { [field]: value };
+        const built = host(atBind);
+        const made = sources[name]();
+        await refusedAtBind(
+          new LoopbackListing(built.listingHost, made.facts()),
+          made.source,
+          built.calls,
+        );
+        // at read: no resolver call
+        const atRead = store();
+        const t = await boundIn(name, atRead);
+        atRead.historyOverride = { [field]: value };
+        await refusedRead(t);
+        expect(t.calls.resolve).toBe(0);
+        // at delivery: discarded
+        const atDelivery = store();
+        const late = await boundIn(name, atDelivery);
+        late.hooks.afterRows = () => {
+          atDelivery.historyOverride = { [field]: value };
+        };
+        await refusedRead(late);
+        expect(late.listing.counts).toMatchObject({ discards: 1, deliveries: 0 });
+      }
+    }
+    // a counter that went backwards
+    const data = store();
+    data.bindingChanges = 5;
+    const t = await boundIn(name, data);
+    data.bindingChanges = 4;
+    await refusedRead(t);
+    expect(t.calls.resolve).toBe(0);
+  });
+
+  it(`publishes no ${name} failure raised before the comparison`, async () => {
+    const thrown = await boundIn(name, store());
+    thrown.hooks.resolve = () => {
+      throw new DeviceAccessError("not_owner", "The account does not own the conversation.");
+    };
+    await refusedRead(thrown);
+    expect(thrown.listing.counts).toMatchObject({ lookupMismatches: 1, failures: 0 });
+    const answers: unknown[] = [
+      null,
+      "key",
+      { unattended: false },
+      { key: null, unattended: false },
+      {
+        get key(): never {
+          throw new Error(DEVICE);
+        },
+        unattended: false,
+      },
+    ];
+    for (const answer of answers) {
+      const data = store();
+      const t = await boundIn(name, data);
+      data.answer = answer;
+      const result = await refusedRead(t);
+      expect(String(result.error)).not.toContain(DEVICE);
+      expect(t.calls.rows).toBe(0);
+      expect(t.listing.counts).toMatchObject({ lookupMismatches: 1, failures: 0, deliveries: 0 });
+    }
+  });
+
+  it(`turns a throwing ${name} history or clock into the fixed refusal`, async () => {
+    const canary = "cred-canary-7f3a";
+    const fail = () => {
+      throw Object.assign(new Error(`${DEVICE} ${canary}`), { secret: canary });
+    };
+    const check = (error: unknown) => {
+      expect((error as Error).constructor).toBe(IsolatedRpcError);
+      expect((error as Error).message).toBe("Isolated RPC call refused");
+      expect(JSON.stringify([String(error), { ...(error as object) }])).not.toContain(canary);
+    };
+    // history at bind
+    const built = host(store());
+    built.hooks.history = fail;
+    const made = sources[name]();
+    const listing = new LoopbackListing(built.listingHost, made.facts());
+    await listing.bind(made.source).catch(check);
+    expect(listing.counts.allocations).toBe(0);
+    for (const stage of ["entry", "delivery"] as const) {
+      for (const hook of ["history", "now"] as const) {
+        const t = await boundIn(name, store());
+        if (stage === "entry") t.hooks[hook] = fail;
+        else
+          t.hooks.afterRows = () => {
+            t.hooks[hook] = fail;
+          };
+        const result = await attempt(t);
+        expect(result.published).toBe(0);
+        check(result.error);
+        expect(t.listing.counts.outstanding).toBe(0);
+        if (stage === "delivery") expect(t.listing.counts.discards).toBe(1);
+        else expect(t.calls.resolve).toBe(0);
+      }
+    }
+  });
+
+  it(`refuses ${name} permission narrowing before, between and during reads`, async () => {
+    // before the first read
+    let t = await boundIn(name, store());
+    narrow(t.data);
+    await refusedRead(t);
+    expect(t.calls.resolve).toBe(0);
+    // between reads
+    t = await boundIn(name, store());
+    expect(delivered(await attempt(t))).toHaveLength(1);
+    narrow(t.data);
+    await refusedRead(t);
+    expect(t.listing.counts).toMatchObject({ deliveries: 1, resolverCalls: 1 });
+    // during the lookup: the key still matches and rows are read, then the result is discarded
+    t = await boundIn(name, store());
+    t.hooks.resolve = () => narrow(t.data);
+    await refusedRead(t);
+    expect(t.calls.rows).toBe(1);
+    expect(t.listing.counts).toMatchObject({ discards: 1, deliveries: 0, lookupMismatches: 0 });
+    // the unrelated permission stayed approved throughout
+    expect(t.data.permissions.has(DEVICE_SITE_ACCESS_KEY)).toBe(true);
   });
 }
