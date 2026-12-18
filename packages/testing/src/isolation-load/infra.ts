@@ -13,7 +13,7 @@ import { TSX_LOADER } from "../dual-replica.js";
 import { packFixture } from "../fixtures.js";
 import { freeLoopbackPort, GUARD_PORT, startEngineProxy } from "../isolation/stack.js";
 import type { IsolationProfile } from "./environment.js";
-import { guardState } from "./guard-state.js";
+import { closeGuardState, guardState } from "./guard-state.js";
 import { LoadProcessGroup, type LoadWorker } from "./process-group.js";
 
 /** The fixture plugins of the three workloads (`fixtures/extensions/isolation-load-*`). */
@@ -212,7 +212,7 @@ export async function startInfra(opts: {
     // Only after the replicas, proxy and guard are gone. Surface any cleanup refusal.
     const owned = state;
     state = undefined;
-    await owned?.close();
+    if (owned) await closeGuardState(owned);
   };
   try {
     let socketDir: string | undefined;
