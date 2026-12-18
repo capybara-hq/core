@@ -8,6 +8,7 @@ import {
   readFileSync,
 } from "node:fs";
 import { join } from "node:path";
+import { currentBootId } from "./boot-id.js";
 import { connectionDir } from "./connections.js";
 import { digest } from "./exec/operation-types.js";
 import type { OperationRecord } from "./operations.js";
@@ -100,6 +101,21 @@ export function hasStores(machineDir: string, deviceId: string): boolean {
 }
 
 /**
+ * Whether a journal entry was admitted in an earlier boot of this host than `boot` (the current
+ * one): its processes cannot have survived the restart. An entry without a boot id, or an unknown
+ * current boot, proves nothing.
+ */
+function earlierBoot(entry: { bootId?: unknown }, boot: string | undefined): boolean {
+  return (
+    typeof entry.bootId === "string" &&
+    entry.bootId !== "" &&
+    boot !== undefined &&
+    boot !== "" &&
+    entry.bootId.toLowerCase() !== boot.toLowerCase()
+  );
+}
+
+/**
  * The cold reader: reads the connection's stores read-only without following links (command
  * journal and stop controls, pending stop tags and launches of host placements, host launch
  * records, debt keys, the legacy /8 settlement) and lists what is still owed. No repair, recovery
@@ -109,6 +125,7 @@ export function inspectStores(
   machineDir: string,
   deviceId: string,
   record: OperationRecord | "absent" | "unreadable",
+  boot: string | undefined = currentBootId(),
 ): Inspection {
   const found: Inspection = { outstanding: [], indeterminate: [] };
   const owe = (item: string, settleable: boolean, reportOnly = false) =>
@@ -124,26 +141,43 @@ export function inspectStores(
       owe(`run ${run.id} has not stopped or been reconciled`, true);
   }
   const names = list(conn, found);
+  type JournalEntry = {
+    tag?: string;
+    bootId?: string;
+    state?: string;
+    stop?: { outcome?: string };
+  };
+  // the journal entries first: a stop control is judged together with its entry
+  const entries = new Map<string, JournalEntry>();
+  for (const name of names) {
+    if (!/^operation-journal-v9-[0-9a-f]+\.json$/.test(name)) continue;
+    const path = join(conn, name);
+    const journal = parse(path, found) as { entries?: JournalEntry[] } | undefined;
+    if (journal === undefined) continue;
+    if (!Array.isArray(journal.entries)) {
+      found.indeterminate.push(`${path} has no entries`);
+      continue;
+    }
+    for (const e of journal.entries) {
+      if (typeof e.tag === "string") entries.set(e.tag, e);
+      // work launched in an earlier boot of this host is gone: no process survives a reboot
+      if (earlierBoot(e, boot)) continue;
+      if (e.state === "running") owe(`command ${e.tag} may still run`, true);
+      if (e.stop?.outcome === "cancel-pending")
+        owe(`the stop of command ${e.tag} is unconfirmed`, false);
+    }
+  }
   for (const name of names) {
     const path = join(conn, name);
-    if (/^operation-journal-v9-[0-9a-f]+\.json$/.test(name)) {
-      const journal = parse(path, found) as
-        | { entries?: { tag?: string; state?: string; stop?: { outcome?: string } }[] }
-        | undefined;
-      if (journal === undefined) continue;
-      if (!Array.isArray(journal.entries)) {
-        found.indeterminate.push(`${path} has no entries`);
-        continue;
-      }
-      for (const e of journal.entries) {
-        if (e.state === "running") owe(`command ${e.tag} may still run`, true);
-        if (e.stop?.outcome === "cancel-pending")
-          owe(`the stop of command ${e.tag} is unconfirmed`, false);
-      }
-    } else if (/^operation-control-[0-9a-f]+\.json$/.test(name)) {
+    if (/^operation-control-[0-9a-f]+\.json$/.test(name)) {
       const control = parse(path, found) as { tag?: string; stop?: string } | undefined;
-      if (control?.stop === "cancel-pending")
-        owe(`the stop of command ${control.tag} is unconfirmed`, false);
+      if (control?.stop !== "cancel-pending") continue;
+      // as the journal's recovery folds them: a stop the journal confirmed later wins over the
+      // control's pending one (a reaped orphan settles in the journal only)
+      const entry = typeof control.tag === "string" ? entries.get(control.tag) : undefined;
+      if (entry !== undefined && (entry.stop?.outcome === "stopped" || earlierBoot(entry, boot)))
+        continue;
+      owe(`the stop of command ${control.tag} is unconfirmed`, false);
     } else if (/^debt-[0-9a-f]{64}$/.test(name)) {
       for (const file of list(path, found)) {
         if (!/^[0-9a-f]{64}\.json$/.test(file)) continue;
