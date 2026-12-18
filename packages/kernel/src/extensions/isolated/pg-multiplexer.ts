@@ -133,9 +133,10 @@ export interface PgLease {
   /**
    * The kernel-derived fairness principal of the invocation within its org (`fairnessKey`),
    * never a child's claim. Borrows waiting for a backend rotate between an org's principals at
-   * transaction boundaries (#1519). Absent: the org's service principal.
+   * transaction boundaries (#1519); an org call without an account or connection is the org's
+   * `service` principal.
    */
-  principal?: string | undefined;
+  principal: string;
   /** Aborts when the invocation ends: its connections close then. */
   signal: AbortSignal;
   /** The invocation's diagnostic call id: borrow traces carry it (#1519), nothing else reads it. */
@@ -170,7 +171,7 @@ export interface PgMultiplexer {
   close(): Promise<void>;
 }
 
-/** Refused at a borrow: as many borrows wait for this pool, or for this org, as may. */
+/** Refused at a borrow: as many borrows wait for this pool, this org or this principal as may. */
 export class PgPoolBusyError extends Error {
   constructor() {
     super("The isolated PostgreSQL pool has too many transactions waiting for a backend");
@@ -225,6 +226,11 @@ const ASSEMBLY_MS = 30_000;
 /** Borrows waiting for a backend of one pool, in all and for one org. */
 const MAX_WAITERS = 128;
 const MAX_ORG_WAITERS = 32;
+/**
+ * Borrows of one principal waiting for a backend of one pool: half the org's, so a heavy
+ * principal leaves room in its org's queue for a member to wait its turn (#1519).
+ */
+const MAX_PRINCIPAL_WAITERS = MAX_ORG_WAITERS / 2;
 
 const Z = 90; // ReadyForQuery
 const E = 69; // ErrorResponse
@@ -397,8 +403,11 @@ export class PgBorrowQueue<W extends Pick<PgWaiter, "orgId" | "principal"> = PgW
   private readonly byOrg = new Map<string, { principals: Map<string, W[]>; size: number }>();
   size = 0;
 
-  count(orgId: string): number {
-    return this.byOrg.get(orgId)?.size ?? 0;
+  /** Waiting borrows of `orgId`, or of its `principal` when given. */
+  count(orgId: string, principal?: string): number {
+    const org = this.byOrg.get(orgId);
+    if (principal === undefined) return org?.size ?? 0;
+    return org?.principals.get(principal)?.length ?? 0;
   }
 
   push(waiter: W): void {
@@ -692,7 +701,7 @@ class BackendPool {
   async borrow(
     orgId: string,
     signal: AbortSignal,
-    principal = "service",
+    principal: string,
     trace?: BorrowTrace,
   ): Promise<Backend> {
     for (let attempt = 0; ; attempt++) {
@@ -725,7 +734,11 @@ class BackendPool {
         this.slotFreed();
       });
     }
-    if (this.waiters.size >= MAX_WAITERS || this.waiters.count(orgId) >= MAX_ORG_WAITERS) {
+    if (
+      this.waiters.size >= MAX_WAITERS ||
+      this.waiters.count(orgId) >= MAX_ORG_WAITERS ||
+      this.waiters.count(orgId, principal) >= MAX_PRINCIPAL_WAITERS
+    ) {
       return Promise.reject(new PgPoolBusyError());
     }
     return new Promise<Backend>((resolve, reject) => {

@@ -105,7 +105,7 @@ afterEach(async () => {
   await rm(root, { recursive: true, force: true });
 });
 
-function child(orgId = "org-a"): pg.Client {
+function child(orgId = "org-a", principal = "service"): pg.Client {
   const controller = new AbortController();
   leases.push(controller);
   const client = new pg.Client({
@@ -113,7 +113,7 @@ function child(orgId = "org-a"): pg.Client {
     port: 5432,
     user: LOGIN,
     database: DB,
-    password: async () => lane.lease({ orgId, signal: controller.signal }),
+    password: async () => lane.lease({ orgId, principal, signal: controller.signal }),
   });
   client.on("error", () => {});
   clients.push(client);
@@ -129,7 +129,11 @@ interface RawChild {
   send(bytes: Buffer): boolean;
 }
 
-async function rawChild(orgId = "org-a", on: PgLaneSocket = lane): Promise<RawChild> {
+async function rawChild(
+  orgId = "org-a",
+  on: PgLaneSocket = lane,
+  principal = "service",
+): Promise<RawChild> {
   const controller = new AbortController();
   leases.push(controller);
   const socket = createConnection(on.socket);
@@ -157,7 +161,7 @@ async function rawChild(orgId = "org-a", on: PgLaneSocket = lane): Promise<RawCh
   params.copy(startup, 8);
   socket.write(startup);
   await until(() => received.some((m) => m.type === "R"));
-  socket.write(frame("p", `${on.lease({ orgId, signal: controller.signal })}\0`));
+  socket.write(frame("p", `${on.lease({ orgId, principal, signal: controller.signal })}\0`));
   await until(() => received.some((m) => m.type === "Z"));
   return { socket, received, closed, send: (bytes) => socket.write(bytes) };
 }
@@ -417,20 +421,26 @@ it("serves waiting orgs in turn and refuses past an org's queue cap with an acti
   await holder.connect();
   await holder.query("begin");
   const waiting: Promise<unknown>[] = [];
-  for (const orgId of ["org-b", "org-b", "org-b", "org-c"]) {
-    const client = child(orgId);
+  for (const [orgId, principal] of [
+    ["org-b", "account:1"],
+    ["org-b", "account:1"],
+    ["org-b", "account:2"],
+    ["org-c", "service"],
+  ] as const) {
+    const client = child(orgId, principal);
     await client.connect();
     waiting.push(client.query("select 1"));
     await until(() => mux.stats().waiting === waiting.length);
   }
-  // fill org-b's queue to its cap; the next one is refused, the connection kept
+  // fill org-b's queue to its cap, 16 borrows from each of two principals (one principal may
+  // hold at most half); the next one is refused, the connection kept
   for (let i = 3; i < 32; i++) {
-    const client = child("org-b");
+    const client = child("org-b", i < 17 ? "account:1" : "account:2");
     await client.connect();
     waiting.push(client.query("select 1"));
   }
   await until(() => mux.stats().waiting === 33);
-  const refused = child("org-b");
+  const refused = child("org-b", "account:3");
   await refused.connect();
   const error = await refused.query("select 1").catch((e: unknown) => e);
   expect(error).toMatchObject({
@@ -442,6 +452,60 @@ it("serves waiting orgs in turn and refuses past an org's queue cap with an acti
   await Promise.all(waiting);
   // org-c is not starved behind org-b's queue: it comes second
   expect(preparedOrgs().slice(0, 4)).toEqual(["org-a", "org-b", "org-c", "org-b"]);
+});
+
+it("rotates an org's waiting borrows between its principals, as their leases name them (#1519)", async () => {
+  limits.backendsPerLogin = 1;
+  fake.answer = (sql) => (sql === "begin" ? begun() : ok());
+  const holder = child("org-a", "account:heavy");
+  await holder.connect();
+  await holder.query("begin");
+  const order: string[] = [];
+  const waiting: Promise<unknown>[] = [];
+  for (const [name, principal] of [
+    ["heavy-1", "account:heavy"],
+    ["heavy-2", "account:heavy"],
+    ["member", "account:member"],
+  ] as const) {
+    const client = child("org-a", principal);
+    await client.connect();
+    waiting.push(client.query(`select '${name}'`).then(() => order.push(name)));
+    await until(() => mux.stats().waiting === waiting.length);
+  }
+  await holder.query("commit");
+  await Promise.all(waiting);
+  // without the lease's principal all three would be one principal, served in arrival order
+  expect(order).toEqual(["heavy-1", "member", "heavy-2"]);
+});
+
+it("keeps half an org's waiting room from one principal, so a member still queues (#1519)", async () => {
+  limits.backendsPerLogin = 1;
+  fake.answer = (sql) => (sql === "begin" ? begun() : ok());
+  const holder = child("org-a", "account:heavy");
+  await holder.connect();
+  await holder.query("begin");
+  const waiting: Promise<unknown>[] = [];
+  for (let i = 0; i < 16; i++) {
+    const client = child("org-a", "account:heavy");
+    await client.connect();
+    waiting.push(client.query("select 1"));
+  }
+  await until(() => mux.stats().waiting === 16);
+  const over = child("org-a", "account:heavy");
+  await over.connect();
+  expect(await codeOf(over.query("select 1"))).toBe("53300");
+  const member = child("org-a", "account:member");
+  await member.connect();
+  const served = member.query("select 'member'");
+  await until(() => mux.stats().waiting === 17);
+  await holder.query("commit");
+  await Promise.all([...waiting, served]);
+  // the member waited one turn, not behind all 16
+  expect(
+    fake.queries
+      .filter((sql) => sql === "select 1" || sql === "select 'member'")
+      .indexOf("select 'member'"),
+  ).toBe(1);
 });
 
 it("keeps the client input of many connections within the lane and multiplexer budgets, starving none", async () => {
@@ -613,7 +677,12 @@ it("traces a borrow's backend wait, prelude and execution for diagnostics (#1519
       user: LOGIN,
       database: DB,
       password: async () =>
-        lane.lease({ orgId: "org-a", signal: controller.signal, diagnosticCallId: "call-1" }),
+        lane.lease({
+          orgId: "org-a",
+          principal: "service",
+          signal: controller.signal,
+          diagnosticCallId: "call-1",
+        }),
     });
     client.on("error", () => {});
     clients.push(client);

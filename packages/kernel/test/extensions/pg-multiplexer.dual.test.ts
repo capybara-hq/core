@@ -100,7 +100,7 @@ async function child(dir: string, orgId: string): Promise<{ client: pg.Client; e
     port,
     user: login,
     database,
-    password: async () => lane.lease({ orgId, signal: controller.signal }),
+    password: async () => lane.lease({ orgId, principal: "service", signal: controller.signal }),
   });
   client.on("error", () => {});
   await client.connect();

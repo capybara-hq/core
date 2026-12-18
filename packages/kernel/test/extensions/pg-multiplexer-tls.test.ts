@@ -134,7 +134,7 @@ function child(dir: string, port: number, orgId = "org-a"): pg.Client {
     port,
     user: LOGIN,
     database: DB,
-    password: async () => lane.lease({ orgId, signal: controller.signal }),
+    password: async () => lane.lease({ orgId, principal: "service", signal: controller.signal }),
   });
   client.on("error", () => {});
   clients.push(client);

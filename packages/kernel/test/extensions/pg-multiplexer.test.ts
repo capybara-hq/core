@@ -110,7 +110,7 @@ async function sessionsRunning(query: string): Promise<boolean> {
 function lease(orgId: string): PgLease & { end: () => void } {
   const controller = new AbortController();
   leases.push(controller);
-  return { orgId, signal: controller.signal, end: () => controller.abort() };
+  return { orgId, principal: "service", signal: controller.signal, end: () => controller.abort() };
 }
 
 /** Resolves when the client's connection ended (its error events are expected and ignored). */
