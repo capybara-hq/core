@@ -125,6 +125,23 @@ describe("parseCli", () => {
     expect(() => parseCli(["config", "check", "--role", "api"])).toThrow(/only valid for start/);
   });
 
+  it("relogin residual is a dry run unless --apply comes with a reason", () => {
+    expect(parseCli(["relogin", "residual"])).toEqual({
+      command: "relogin-residual",
+      apply: false,
+    });
+    expect(parseCli(["relogin", "residual", "--apply", "--reason", " gate 1C "])).toEqual({
+      command: "relogin-residual",
+      apply: true,
+      reason: "gate 1C",
+    });
+    expect(() => parseCli(["relogin", "residual", "--apply"])).toThrow(/needs --reason/);
+    expect(() => parseCli(["relogin", "residual", "--reason", "x"])).toThrow(/needs --apply/);
+    expect(() => parseCli(["relogin"])).toThrow(/missing relogin command/);
+    expect(() => parseCli(["relogin", "purge"])).toThrow(/unknown relogin command "purge"/);
+    expect(() => parseCli(["secrets", "rewrap", "--apply"])).toThrow(/only valid for relogin/);
+  });
+
   it("secrets rewrap takes no argument or option", () => {
     expect(parseCli(["secrets", "rewrap"])).toEqual({ command: "secrets-rewrap" });
     expect(() => parseCli(["secrets"])).toThrow(/missing secrets command/);

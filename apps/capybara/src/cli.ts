@@ -26,6 +26,7 @@ import {
 } from "./commands/extensions.js";
 import { runMigrate } from "./commands/migrate.js";
 import { runPluginsImport, runPluginsList } from "./commands/plugins.js";
+import { runReloginResidual } from "./commands/relogin-residual.js";
 import { runSecretsRewrap } from "./commands/secrets.js";
 import { runStart } from "./commands/start.js";
 import { runWithdrawal } from "./commands/withdraw-dated-directories.js";
@@ -190,6 +191,13 @@ export async function main(
         return runPluginsImport({ target: cmd.target, yes: cmd.yes }, log, env, io);
       case "secrets-rewrap":
         return runSecretsRewrap(log, env, io);
+      case "relogin-residual":
+        return runReloginResidual(
+          { apply: cmd.apply, ...(cmd.reason !== undefined && { reason: cmd.reason }) },
+          log,
+          env,
+          io,
+        );
       case "config-check":
         return runConfigCheck(env, io);
       case "doctor-isolation":

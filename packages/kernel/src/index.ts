@@ -403,6 +403,7 @@ export {
   openKernelCliOverPool,
 } from "./infra/cli/kernel-cli.module.js";
 export { rewrapMasterKeys } from "./infra/cli/master-key-rewrap.js";
+export { reconcileReloginResidual } from "./infra/cli/relogin-residual.js";
 export {
   asPlatform,
   currentScope,
