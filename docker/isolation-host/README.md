@@ -253,7 +253,8 @@ root-owned copy of this script at the harness checkout's commit, after `load-eng
 
 ```sh
 bash $S scale-agent --agent-user capybara-load --agent-checkout /opt/capybara-load/RUN/scale \
-  --agent-node /opt/capybara-load/node/bin --agent-env /root/scale-prep/agent.env   # again: "Nothing changed"
+  --agent-node /opt/capybara-load/node/bin --agent-env /root/scale-prep/agent.env \
+  [--forward-user capybara-scale-fwd]   # host 1 only; again: "Nothing changed"
 bash $S rollback-scale-agent
 ```
 
@@ -266,7 +267,9 @@ bash $S rollback-scale-agent
   - the guard's state directory (`CAPYBARA_ISOLATION_LOAD_STATE_DIRECTORY` from the
     environment file), which holds the sandboxes' bind sources;
   - its `TMPDIR`, `/var/lib/capybara-scale-agent/INSTANCE` (a `StateDirectory`, mode 0700,
-    removed when the instance stops), which holds the harness HAProxy's config.
+    removed when the instance stops), which holds the harness HAProxy's config. A crash or
+    reboot skips that removal; `scale-agent` and `rollback-scale-agent` clear such stale
+    directories once no instance runs.
   The test Engines must see both in the host's mount namespace. The script therefore compares the
   state directory after `realpath -e` and refuses `/tmp`, `/var/tmp` and anything below them. The agent reaches the test
   dockerd and the harness Engine through their sockets (`DOCKER_HOST`,
@@ -278,7 +281,10 @@ bash $S rollback-scale-agent
   whole run use that one session; the agent has no listener and the key allows no forwarding.
 - The load account starts the agent by connecting and stops it by closing the connection. The
   agent then closes its session, its run unwinds its services and processes, and when it exits
-  systemd stops what is left in the unit's cgroup and removes its private `/tmp`. A root
+  systemd stops what is left in the unit's cgroup and removes its private `/tmp`. The agent's
+  stderr goes to the host's journal (`journalctl -u 'capybara-scale-agent@*'`), never to the
+  controller. A failure logged there may include the run's disposable service credentials;
+  they die with the run, but treat the journal of a reference host as run data. A root
   `systemctl stop 'capybara-scale-agent@*'` sends SIGTERM, which takes the same path. The load
   account gets no sudo or polkit grant: it cannot start, stop or change this or any other unit.
 - `--agent-env` names a file of `KEY=VALUE` lines with plain values: the test Engine settings and,
@@ -291,8 +297,10 @@ bash $S rollback-scale-agent
   `PermitTunnel no`, `PermitTTY no`, `AllowAgentForwarding no`, `X11Forwarding no`,
   `PermitUserRC no`, `PermitUserEnvironment no` and `AuthenticationMethods publickey`. The
   account's `AuthorizedKeysFile` must be absolute and outside its home, and an existing key file
-  must be owned by root and not group or other writable. A `Match User` block sets these for the
-  load account:
+  must be owned by root and not group or other writable. On host 1, `--forward-user` names the
+  forwarding-only account the secondaries use; the script checks it the same way, except
+  `AllowTcpForwarding local` (never remote forwarding). `Match User` blocks set these; the
+  forwarding account's block is the same with `AllowTcpForwarding local`:
 
   ```text
   Match User capybara-load
@@ -311,8 +319,9 @@ bash $S rollback-scale-agent
   It restarts the socket only when the socket unit changed. A new checkout for the next run is
   another `scale-agent` with a new `--agent-checkout`.
 - `rollback-scale-agent` stops the socket first, so no connection can start an instance. It then
-  refuses if an instance runs, or if `systemctl` cannot tell, restarting the socket and removing
-  nothing. Otherwise it removes both units, the wrapper, the environment and
+  refuses if an instance runs, or if `systemctl` cannot tell: it starts the socket again and
+  removes nothing. Otherwise it removes both units, the wrapper, the environment, the instances'
+  `TMPDIR` parent with any stale directories and
   `/usr/local/libexec` if the install created it and it is empty. `rollback-load-engine` refuses while the agent is
   installed.
 

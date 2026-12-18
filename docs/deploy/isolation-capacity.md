@@ -77,7 +77,8 @@ and memory. Keep that placement fixed when comparing results.
    `PermitTTY no`, `AllowAgentForwarding no`, `X11Forwarding no` and `PermitUserRC no`. Allow
    TCP forwarding only for the forwarding account, and only local (`AllowTcpForwarding
    local`). The load account gets `AllowTcpForwarding no`, and `scale-agent` refuses to install
-   without these settings. Leave `PermitUserEnvironment` off. Do not grant interactive sessions.
+   without these settings; on host 1, pass `--forward-user ACCOUNT` so it checks the forwarding
+   account's block too. Leave `PermitUserEnvironment` off. Do not grant interactive sessions.
    The load account is effectively root on its host through the rootful test dockerd. Use these
    steps on lab load hosts only, never on a production host.
 4. Create distinct run-only SSH keys. Install these mandatory authorized_keys entries with the

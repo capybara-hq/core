@@ -73,7 +73,7 @@ inventory_dir=
 # load-engine: the load harness's own Engine (its unit, daemon JSON and socket).
 load_unit='' load_config='' load_socket=''
 # scale-agent: the account, checkout, Node directory and environment of the 4.3b scale agent.
-agent_user='' agent_checkout='' agent_node='' agent_env=''
+agent_user='' agent_checkout='' agent_node='' agent_env='' forward_user=''
 # Host layout options: an explicit flag wins, then /etc/capybara-isolation/host.env (written by
 # state and engine, so later phases and rollbacks use the same layout), then the default.
 data_root='' state_image='' state_size='' state_mount='' bridge_address='' slice_memory='' slice_cpu='' slice_tasks=''
@@ -164,6 +164,8 @@ Options:
   --agent-node DIR          scale-agent: the directory holding the node binary (/opt/capybara-load/node/bin).
   --agent-env FILE          scale-agent: KEY=VALUE lines for the agent (the test Engine settings,
                             CAPYBARA_SCALE_SERVICE_ALIAS on secondaries); copied, never sourced.
+  --forward-user USER       scale-agent on host 1: also check sshd for the forwarding-only account
+                            the secondaries use (capybara-scale-fwd): local TCP forwarding only.
 USAGE
 }
 
@@ -201,6 +203,7 @@ while (($#)); do
     --agent-checkout) need_arg "$@"; agent_checkout=$2; shift ;;
     --agent-node) need_arg "$@"; agent_node=$2; shift ;;
     --agent-env) need_arg "$@"; agent_env=$2; shift ;;
+    --forward-user) need_arg "$@"; forward_user=$2; shift ;;
     -h|--help) usage; exit 0 ;;
     -*) die "Unknown option: $1" ;;
     *)
@@ -321,6 +324,8 @@ if [[ $command == scale-agent ]]; then
   [[ -n $agent_user && -n $agent_checkout && -n $agent_node ]] ||
     die 'scale-agent needs --agent-user, --agent-checkout and --agent-node.'
   [[ $agent_user =~ ^[a-z_][a-z0-9_-]{0,31}$ && $agent_user != root ]] || die '--agent-user must be a plain account name, not root.'
+  [[ -z $forward_user || ($forward_user =~ ^[a-z_][a-z0-9_-]{0,31}$ && $forward_user != root && $forward_user != "$agent_user") ]] ||
+    die '--forward-user must be a plain account name, not root and not the load account.'
   for path in "$agent_checkout" "$agent_node" ${agent_env:+"$agent_env"}; do
     [[ $path =~ ^/[A-Za-z0-9._/-]+$ && $path != *..* && $path != */ ]] ||
       die "$path must be a plain absolute path without a trailing slash."
@@ -2910,6 +2915,7 @@ agent_config_dir=/etc/capybara-scale-agent
 agent_env_file=$agent_config_dir/agent.env
 agent_wrapper=/usr/local/libexec/capybara-scale-agent
 agent_libexec_marker=$agent_config_dir/libexec-created
+agent_tmp_root=/var/lib/capybara-scale-agent
 agent_entry=packages/testing/src/isolation-load/scale-entry.ts
 
 render_agent_socket() { # group
@@ -3006,18 +3012,31 @@ agent_instances() {
     'capybara-scale-agent@*.service') || return 1
   awk '{ print $1 }' <<<"$out"
 }
-# Sets agent_busy when an instance runs or systemd cannot tell.
-agent_busy=false
-require_agent_idle() {
+# Succeeds when no instance runs. Otherwise sets agent_busy_reason and fails: an instance runs or
+# systemd cannot tell. The caller decides what to undo before refusing.
+agent_busy_reason=''
+agent_idle() {
   local running
-  agent_busy=true
   if ! running=$(agent_instances); then
-    precondition 'systemctl cannot list the scale agent instances, so whether one runs is unknown'
+    agent_busy_reason='systemctl cannot list the scale agent instances, so whether one runs is unknown'
+    return 1
   elif [[ -n $running ]]; then
-    precondition "a scale agent runs ($(tr '\n' ' ' <<<"$running")); wait for the run to end or stop it with systemctl stop 'capybara-scale-agent@*'"
-  else
-    agent_busy=false
+    agent_busy_reason="a scale agent runs ($(tr '\n' ' ' <<<"$running")); wait for the run to end or stop it with systemctl stop 'capybara-scale-agent@*'"
+    return 1
   fi
+  return 0
+}
+
+# Each instance's TMPDIR is removed by its ExecStopPost; a crash or reboot skips that. Called once
+# no instance ran; a directory whose instance (same %i) is still loaded and active is kept, and a
+# later connection gets a new instance name, never one of these.
+clean_agent_tmp() {
+  local dir
+  for dir in "$agent_tmp_root"/*; do
+    [[ -d $dir && ! -L $dir ]] || continue
+    systemctl is-active --quiet "capybara-scale-agent@${dir##*/}.service" 2>/dev/null && continue
+    run rm -rf --one-file-system -- "$dir"
+  done
 }
 
 # M1: the load account's effective sshd settings (docs/deploy/isolation-capacity.md, step 3). The
@@ -3031,26 +3050,30 @@ x11forwarding no
 permituserrc no
 permituserenvironment no
 authenticationmethods publickey'
-check_agent_sshd() {
-  local effective line key file files
+# check_sshd ACCOUNT TCP_FORWARDING: the load account forwards nothing (no); host 1's
+# forwarding-only account forwards local TCP only (local), as its key's permitopen allows.
+check_sshd() {
+  local account=$1 tcp=$2 effective line key file files expected
   if ! has sshd; then precondition 'sshd not found: the controller reaches the agent over SSH'; return 0; fi
-  if ! effective=$(sshd -T -C "user=$agent_user,host=scale-controller,addr=127.0.0.1" 2>&1); then
-    precondition "sshd -T failed for $agent_user: $(head -n 1 <<<"$effective")"
+  if ! id "$account" >/dev/null 2>&1; then precondition "the account $account does not exist"; return 0; fi
+  if ! effective=$(sshd -T -C "user=$account,host=scale-controller,addr=127.0.0.1" 2>&1); then
+    precondition "sshd -T failed for $account: $(head -n 1 <<<"$effective")"
     return 0
   fi
+  expected=${agent_sshd_expected/allowtcpforwarding no/allowtcpforwarding $tcp}
   while IFS= read -r line; do
     key=${line%% *}
     grep -qxF "$line" <<<"$effective" ||
-      precondition "sshd gives $agent_user '$(grep -m 1 "^$key " <<<"$effective" || printf 'no %s' "$key")', expected '$line': add a Match User $agent_user block (README.md, The scale agent unit)"
-  done <<<"$agent_sshd_expected"
+      precondition "sshd gives $account '$(grep -m 1 "^$key " <<<"$effective" || printf 'no %s' "$key")', expected '$line': add a Match User $account block (README.md, The scale agent unit)"
+  done <<<"$expected"
   # Keys in root-owned files only: never in the account's home, which it could rewrite.
   read -ra files <<<"$(sed -n 's/^authorizedkeysfile //p' <<<"$effective")"
   for file in "${files[@]}"; do
     if [[ $file != /* || $file == *%h* || $file == *%U* || $file == *%i* ]]; then
-      precondition "sshd reads $agent_user's keys from $file: use a root-owned AuthorizedKeysFile such as /etc/ssh/capybara-scale/%u.keys"
+      precondition "sshd reads $account's keys from $file: use a root-owned AuthorizedKeysFile such as /etc/ssh/capybara-scale/%u.keys"
       continue
     fi
-    file=${file//%u/$agent_user}
+    file=${file//%u/$account}
     file=${file//%%/%}
     if [[ -e $file || -L $file ]] &&
       ! [[ ! -L $file && $(stat -c '%u' "$file") == 0 && $(stat -c '%u' "$(dirname "$file")") == 0 &&
@@ -3103,10 +3126,13 @@ cmd_scale_agent() {
     [[ $state != "$tmp" && $state != "$tmp"/* ]] ||
       die "$agent_env must set CAPYBARA_ISOLATION_LOAD_STATE_DIRECTORY outside /tmp and /var/tmp (it resolves to $state)."
   done
-  check_agent_sshd
-  require_agent_idle
+  check_sshd "$agent_user" no
+  if [[ -n $forward_user ]]; then check_sshd "$forward_user" local; fi
+  local idle=true
+  agent_idle || { idle=false; precondition "$agent_busy_reason"; }
 
   say "The scale agent ($agent_socket_unit, $agent_service_unit)"
+  if "$idle"; then clean_agent_tmp; fi
   ensure_dir "$agent_config_dir" 0755 0 0
   put_file "$agent_env_file" 0640 "$env_content"
   if [[ -n $group ]] && [[ $(stat -c '%U:%G' "$agent_env_file" 2>/dev/null || true) != "root:$group" ]]; then
@@ -3155,10 +3181,14 @@ cmd_rollback_scale_agent() {
     socket_active=true
     run systemctl stop "$agent_socket_unit"
   fi
-  require_agent_idle
-  if "$agent_busy" && ! "$dry_run"; then
+  if agent_idle; then
+    clean_agent_tmp
+  elif "$dry_run"; then
+    precondition "$agent_busy_reason"
+  else
+    # Put the socket back as it was before refusing.
     if "$socket_active"; then systemctl start "$agent_socket_unit" || true; fi
-    die 'Nothing removed.'
+    die "$agent_busy_reason. Nothing removed; $agent_socket_unit is $(systemctl is-active "$agent_socket_unit" 2>/dev/null || true)."
   fi
   remove_file "/etc/systemd/system/$agent_socket_unit"
   remove_file "/etc/systemd/system/$agent_service_unit"
@@ -3170,9 +3200,9 @@ cmd_rollback_scale_agent() {
     remove_file "$agent_libexec_marker"
   fi
   remove_file "$agent_env_file"
-  # The instances' TMPDIR parent (StateDirectory): each instance removes its own directory.
-  if [[ -d /var/lib/capybara-scale-agent && -z $(ls -A /var/lib/capybara-scale-agent) ]]; then
-    run rmdir /var/lib/capybara-scale-agent
+  # The instances' TMPDIR parent (StateDirectory), emptied by clean_agent_tmp above.
+  if [[ -d $agent_tmp_root ]] && { "$dry_run" || [[ -z $(ls -A "$agent_tmp_root") ]]; }; then
+    run rmdir "$agent_tmp_root"
   fi
   if [[ -d $agent_config_dir && -z $(ls -A "$agent_config_dir") ]]; then run rmdir "$agent_config_dir"; fi
   if "$removed"; then

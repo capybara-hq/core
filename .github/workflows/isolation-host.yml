@@ -524,6 +524,7 @@ jobs:
           # account with no grant. A stand-in agent reports what the unit gave it, then waits for the end.
           useradd --system --user-group --create-home --home-dir /var/lib/capyscale-ci --shell /bin/bash capyscale-ci
           useradd --system --user-group --no-create-home --shell /usr/sbin/nologin capyscale-other
+          useradd --system --user-group --no-create-home --shell /usr/sbin/nologin capyscale-fwd
           co=/var/lib/capyscale-ci/checkout
           state=/var/lib/capyscale-ci/state
           install -d -o capyscale-ci -g capyscale-ci "$co/packages/testing/src/isolation-load" "$co/node_modules/.bin" "$state"
@@ -560,11 +561,21 @@ jobs:
             '  PermitTunnel no' '  PermitTTY no' '  AllowAgentForwarding no' '  X11Forwarding no' '  PermitUserRC no' \
             >/etc/ssh/sshd_config.d/60-capyscale-ci.conf
           sshd -t
+          # Host 1's forwarding-only account: local TCP forwarding only, never -R.
+          fails "${setup[@]}" scale-agent "${agent[@]}" --forward-user capyscale-fwd
+          grep -F "sshd gives capyscale-fwd 'allowtcpforwarding yes', expected 'allowtcpforwarding local'" /tmp/fails.log
+          printf '%s\n' 'Match User capyscale-fwd' '  AuthorizedKeysFile /etc/ssh/capyscale/%u.keys' \
+            '  AuthenticationMethods publickey' '  AllowTcpForwarding local' '  AllowStreamLocalForwarding no' \
+            '  PermitTunnel no' '  PermitTTY no' '  AllowAgentForwarding no' '  X11Forwarding no' '  PermitUserRC no' \
+            >>/etc/ssh/sshd_config.d/60-capyscale-ci.conf
+          sshd -t
+          agent+=(--forward-user capyscale-fwd)
           libexec_before=$(test -d /usr/local/libexec && echo present || echo absent)
           usermod -aG docker capyscale-ci
           fails "${setup[@]}" scale-agent "${agent[@]}"
           grep -F 'capyscale-ci is in the docker group' /tmp/fails.log
           gpasswd -d capyscale-ci docker
+          install -d /tmp/state
           printf 'CAPYBARA_ISOLATION_LOAD_STATE_DIRECTORY=/tmp/state\n' >/root/bad.env
           fails "${setup[@]}" scale-agent "${agent[@]:0:6}" --agent-env /root/bad.env
           grep -F 'outside /tmp' /tmp/fails.log
@@ -627,6 +638,7 @@ jobs:
           fails "${setup[@]}" rollback-scale-agent
           grep -F 'a scale agent runs' /tmp/fails.log
           # The refused rollback stopped the socket first, then restarted it and removed nothing.
+          grep -F 'Nothing removed; capybara-scale-agent.socket is active' /tmp/fails.log
           systemctl is-active --quiet capybara-scale-agent.socket
           test -e /usr/local/libexec/capybara-scale-agent
           "${setup[@]}" rollback-load-engine "${load[@]}" --dry-run >/tmp/rollback.log 2>&1 || true
@@ -637,10 +649,17 @@ jobs:
           test "$(cat "$state/stopped")" = stopped
           jq -e '.boot.serviceHost == false' /tmp/agent-out
 
-          # Idempotent, then the rollback removes everything it installed.
+          # A crash or reboot skips ExecStopPost: the next install clears the stale TMPDIR.
+          install -d -m 0700 -o capyscale-ci /var/lib/capybara-scale-agent/stale-1 && touch /var/lib/capybara-scale-agent/stale-1/f
+          "${setup[@]}" scale-agent "${agent[@]}"
+          absent test -e /var/lib/capybara-scale-agent/stale-1
+
+          # Idempotent, then the rollback removes everything it installed, stale leftovers included.
           "${setup[@]}" scale-agent "${agent[@]}" --dry-run | tee /dev/stderr | zero_changes scale-agent
           "${setup[@]}" scale-agent "${agent[@]}" | grep -F 'Nothing changed'
+          install -d -m 0700 -o capyscale-ci /var/lib/capybara-scale-agent/stale-2
           "${setup[@]}" rollback-scale-agent
+          absent test -e /var/lib/capybara-scale-agent
           absent systemctl is-active --quiet capybara-scale-agent.socket
           absent test -e /run/capybara-scale-agent.sock
           absent test -e /etc/systemd/system/capybara-scale-agent.socket
