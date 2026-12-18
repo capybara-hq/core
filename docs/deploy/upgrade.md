@@ -4,6 +4,22 @@ Read the release notes of every version between yours and the target first. Whil
 0.x, the plugin SDK and the HTTP API may change in breaking ways, and the release notes say how to
 migrate.
 
+## Breaking: object storage runs only isolated
+
+The release that pins the isolated `object-store-s3` 0.1.0-rc.18 (permission catalog 15) runs the
+required object store only in the isolated tier. A replica without `extensionHost.isolation`, or one that
+cannot admit and ready the store, does not start. There is no migration path: data stored before
+this release is not carried over. To upgrade:
+
+1. Stop every replica.
+2. Reset the deployment: drop the database and empty the bucket (or use a new database and a new
+   bucket).
+3. Configure the isolation host on every replica (`extensionHost.isolation`; Compose:
+   `docker/isolation-host/setup.sh compose`).
+4. Configure storage again: `extensionConfig.object-store-s3` and, for a private endpoint, the
+   `object-store` alias ([Private endpoints](#private-endpoints-for-plugin-egress)).
+5. Start the replicas on the new release.
+
 ## Check database role access before rolling the kernel
 
 In enforce mode, startup refuses extra non-superuser members of the kernel schema owner or the
