@@ -114,6 +114,16 @@ export interface ExecutionDecision {
 
 const sorted = (keys: Iterable<string>) => [...new Set(keys)].sort();
 
+/**
+ * The declaration prefix a key is looked up by in `ISOLATED_SURFACE_SINCE`: the part before the
+ * first `:`, or the whole key when it has none (for example a family key such as
+ * `permissions.deviceaccess.loopbackports`, which would otherwise lose its last character).
+ */
+export function surfacePrefix(key: string): string {
+  const colon = key.indexOf(":");
+  return colon === -1 ? key : key.slice(0, colon);
+}
+
 /** The realm a key forces, or `undefined` when it fits isolation (or is the kernel's own). */
 function forcedRealm(
   key: string,
@@ -128,7 +138,7 @@ function forcedRealm(
     case "kernel":
       return undefined;
     case "surface":
-      return Object.hasOwn(ISOLATED_SURFACE_SINCE, key.slice(0, key.indexOf(":")))
+      return Object.hasOwn(ISOLATED_SURFACE_SINCE, surfacePrefix(key))
         ? undefined
         : { realm: "server", forcingKey: key };
     case "server":
