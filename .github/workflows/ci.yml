@@ -370,13 +370,14 @@ jobs:
 
   # The release images, built for linux/amd64 only (the runner's platform), loaded into the runner's
   # Docker and never pushed; then the compose smoke test runs against them (docker/compose.yaml from
-  # scratch, see the script header). arm64 is built only by the release (release.yml, native runners).
-  # Layers come from the GitHub Actions cache; only pushes to main write it (the scopes release.yml
-  # reads too), so PR runs don't evict it.
+  # scratch, see the script header) with every kernel role on the isolated extension tier, against a
+  # dedicated user-namespaced Engine on this disposable runner (ubuntu-24.04: cgroup v2). arm64 is
+  # built only by the release (release.yml, native runners). Layers come from the GitHub Actions
+  # cache; only pushes to main write it (the scopes release.yml reads too), so PR runs don't evict it.
   docker:
     needs: changes
     if: needs.changes.outputs.docker == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
     timeout-minutes: 45
@@ -441,10 +442,38 @@ jobs:
           provenance: false
           tags: capybara-gateway:test
           cache-from: type=gha,scope=kernel-amd64
+      # The guard runs as the Compose service (UID 10002), so the state directory takes the
+      # production layout; the runtime image's tag is the smoke test's image tag.
+      - name: Set up the dedicated Engine
+        id: engine
+        uses: ./.github/actions/isolated-engine
+        with:
+          tag: capybara-extension-runtime:test
+          state-directory: /srv/cil-state
+          state-owner: guard
       - name: Compose smoke test
         env:
           SKIP_BUILD: "1"
-        run: docker/test/compose-smoke.sh
+          ENGINE_SOCKET: ${{ steps.engine.outputs.engine-socket }}
+          SOCKET_GID: ${{ steps.engine.outputs.socket-gid }}
+          IMAGE_ID: ${{ steps.engine.outputs.image-id }}
+        run: |
+          # The bundled postgres publishes its socket here, below a root-only directory (as
+          # docker/isolation-host/setup.sh --bundled-postgres does)
+          sudo install -d -m 0700 /srv/cil-pg
+          sudo install -d -m 0755 /srv/cil-pg/socket
+          cat >"$RUNNER_TEMP/isolation.env" <<EOF
+          CAPYBARA_EXTENSION_ENGINE_SOCKET=$ENGINE_SOCKET
+          CAPYBARA_EXTENSION_ENGINE_SOCKET_GID=$SOCKET_GID
+          CAPYBARA_EXTENSION_ENGINE_STATE_DIRECTORY=/srv/cil-state
+          CAPYBARA_EXTENSION_RUNTIME_IMAGE_ID=$IMAGE_ID
+          CAPYBARA_EXTENSION_POSTGRES_SOCKET_DIR=/srv/cil-pg/socket
+          CAPYBARA_EXTENSION_POSTGRES_SOCKET=/srv/cil-pg/socket/.s.PGSQL.5432
+          EOF
+          SMOKE_ISOLATION_ENV="$RUNNER_TEMP/isolation.env" docker/test/compose-smoke.sh
+      - name: The dedicated Engine's log
+        if: failure()
+        run: sudo tail -n 200 /tmp/cil-dockerd.log || true
 
   # Aggregate: the only required check. changes and ci must succeed; every other job must succeed
   # when the plan says it runs, and may be skipped only when the plan says it doesn't. always():

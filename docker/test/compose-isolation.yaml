@@ -1,0 +1,16 @@
+# The compose smoke test's isolated tier (docker/test/compose-smoke.sh with SMOKE_ISOLATION_ENV),
+# loaded after compose.extension-isolation.yaml and the isolation-host overlays. Only what a
+# disposable test host does differently from docker/isolation-host/setup.sh:
+services:
+  extension-engine-guard:
+    # The runtime image built from the checkout and loaded on the runner: it has no registry
+    # digest to pin, so the guard runs it by its local tag.
+    image: capybara-extension-runtime:${CAPYBARA_VERSION:?Set the local image tag}
+    pull_policy: never
+  postgres:
+    environment:
+      # The isolated gate refuses an upstream that trusts local socket logins (setup.sh asks the
+      # operator to set every local pg_hba.conf line to scram-sha-256); the test's psql through
+      # `compose exec` then reads the password from the environment.
+      POSTGRES_INITDB_ARGS: --auth-local=scram-sha-256
+      PGPASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}

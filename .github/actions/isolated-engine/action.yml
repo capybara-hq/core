@@ -1,0 +1,131 @@
+name: Dedicated isolation Engine
+description: >-
+  The isolated extension tier on a disposable ubuntu-24.04 runner: builds the extension runtime
+  image from the checkout, starts a second, user-namespaced Docker Engine next to the runner's,
+  loads the image on it and prepares the guard state directory. Needs the checkout and buildx.
+  Used by isolation-load.yml and ci.yml's docker job; described in tools/ci/README.md.
+
+inputs:
+  tag:
+    description: Tag of the runtime image on the runner's Engine
+    default: capybara-extension-runtime:ci
+  cache-to:
+    description: A gha cache export for the runtime image's layers (empty reads the cache only)
+    default: ''
+  state-directory:
+    description: The guard state directory (with stage and binds), created on the runner
+    default: /srv/cil-state
+  state-owner:
+    description: >-
+      runner: the runner user owns the state directory (the test harness runs the guard as that
+      user); guard: the layout docker/isolation-host/setup.sh state creates for the Compose guard
+      container (UID 10002) and the kernel containers (GID 10001)
+    default: runner
+
+outputs:
+  engine-socket:
+    description: The dedicated Engine's socket (group docker)
+    value: /run/cil-docker/docker.sock
+  socket-gid:
+    description: The numeric group of the dedicated Engine's socket
+    value: ${{ steps.engine.outputs.socket-gid }}
+  image-id:
+    description: The runtime image's ID on the dedicated Engine
+    value: ${{ steps.load.outputs.image-id }}
+
+runs:
+  using: composite
+  steps:
+    - name: Build the extension runtime image
+      shell: bash
+      env:
+        TAG: ${{ inputs.tag }}
+        CACHE_TO: ${{ inputs.cache-to }}
+      run: |
+        cache=()
+        [ -n "${CACHE_TO:-}" ] && cache=(--cache-to "$CACHE_TO,scope=extension-runtime-amd64")
+        docker buildx build --platform linux/amd64 --load --provenance=false \
+          --target extension-runtime -f docker/kernel.Dockerfile \
+          -t "$TAG" \
+          --cache-from type=gha,scope=extension-runtime-amd64 \
+          --cache-from type=gha,scope=kernel-amd64 "${cache[@]}" .
+
+    # A second dockerd next to the runner's: user namespace remapping (the kernel and the probe
+    # accept `name=userns`), cgroup v2 and the built-in seccomp profile come with ubuntu-24.04.
+    # Its own socket, data root, exec root, containerd namespaces and bridge `cil0` (sandboxes
+    # run with NetworkMode none, but `"bridge": "none"` would make dockerd delete the host's
+    # docker0, which the runner's Engine and testcontainers use). The socket's group is
+    # `docker`, which the runner user is in.
+    - name: Start the dedicated user-namespaced Engine
+      id: engine
+      shell: bash
+      env:
+        ENGINE_SOCKET: /run/cil-docker/docker.sock
+      run: |
+        sudo mkdir -p /etc/cil-docker /var/lib/cil-docker /run/cil-docker
+        sudo chmod 755 /run/cil-docker
+        sudo ip link add cil0 type bridge
+        sudo ip addr add 10.213.0.1/24 dev cil0
+        sudo ip link set cil0 up
+        sudo tee /etc/cil-docker/daemon.json >/dev/null <<'JSON'
+        {
+          "userns-remap": "default",
+          "hosts": ["unix:///run/cil-docker/docker.sock"],
+          "group": "docker",
+          "data-root": "/var/lib/cil-docker",
+          "exec-root": "/run/cil-docker/exec",
+          "pidfile": "/run/cil-docker/docker.pid",
+          "containerd-namespace": "cil",
+          "containerd-plugins-namespace": "cil-plugins",
+          "exec-opts": ["native.cgroupdriver=systemd"],
+          "bridge": "cil0",
+          "iptables": false,
+          "ip6tables": false,
+          "ip-masq": false,
+          "features": { "containerd-snapshotter": false }
+        }
+        JSON
+        sudo sh -c 'dockerd --config-file /etc/cil-docker/daemon.json \
+          >"$1" 2>&1 &' sh /tmp/cil-dockerd.log
+        for _ in $(seq 1 60); do
+          docker -H "unix://$ENGINE_SOCKET" info >/dev/null 2>&1 && break
+          sleep 1
+        done
+        docker -H "unix://$ENGINE_SOCKET" info \
+          --format 'cgroup {{.CgroupVersion}} ({{.CgroupDriver}}), security {{json .SecurityOptions}}'
+        ls -l "$ENGINE_SOCKET"
+        echo "socket-gid=$(stat -c %g "$ENGINE_SOCKET")" >> "$GITHUB_OUTPUT"
+
+    - name: Load the runtime image on the dedicated Engine
+      id: load
+      shell: bash
+      env:
+        TAG: ${{ inputs.tag }}
+        ENGINE_SOCKET: /run/cil-docker/docker.sock
+      run: |
+        docker save "$TAG" | docker -H "unix://$ENGINE_SOCKET" load
+        image=$(docker -H "unix://$ENGINE_SOCKET" image inspect -f '{{.Id}}' "$TAG")
+        echo "Runtime image on the dedicated Engine: $image"
+        echo "image-id=$image" >> "$GITHUB_OUTPUT"
+
+    # The guard state directory as the deploy guide prepares it: owned by the guard's user, no
+    # group or other write (stage: the kernel's group, setgid, for the Compose layout), `stage`
+    # and `binds` on one filesystem, traversable by the Engine's remapped sandbox user.
+    - name: Prepare the guard state directory
+      shell: bash
+      env:
+        STATE_DIRECTORY: ${{ inputs.state-directory }}
+        STATE_OWNER: ${{ inputs.state-owner }}
+      run: |
+        case "$STATE_OWNER" in
+          runner)
+            sudo mkdir -p "$STATE_DIRECTORY/stage" "$STATE_DIRECTORY/binds"
+            sudo chown -R "$(id -u):$(id -g)" "$STATE_DIRECTORY"
+            chmod 755 "$STATE_DIRECTORY" "$STATE_DIRECTORY/stage" "$STATE_DIRECTORY/binds"
+            ;;
+          guard)
+            sudo install -d -m 0755 -o 10002 -g 10002 "$STATE_DIRECTORY" "$STATE_DIRECTORY/binds"
+            sudo install -d -m 2770 -o 10002 -g 10001 "$STATE_DIRECTORY/stage"
+            ;;
+          *) echo "::error::state-owner must be runner or guard"; exit 1 ;;
+        esac
