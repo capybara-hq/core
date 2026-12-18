@@ -18,7 +18,7 @@ import {
   redPngBase64,
 } from "@capybara-hq/testing";
 import type { Redis } from "ioredis";
-import { expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "../../src/errors.js";
 import { IsolatedInvocationGrants } from "../../src/extensions/isolated/authorization.js";
 import { CodecSinkBudget } from "../../src/extensions/isolated/codecs/index.js";
@@ -28,8 +28,10 @@ import { chatRequest, resultRequest } from "../../src/extensions/isolated/codecs
 import type { ModelResultCall } from "../../src/extensions/isolated/codecs/model-results.js";
 import { MODEL_TRANSFERS } from "../../src/extensions/isolated/codecs/model-transfer.js";
 import {
+  createRpcBudget,
   IsolatedRpcError,
   IsolatedRpcPeer,
+  type RpcBudget,
   type RpcHandler,
 } from "../../src/extensions/isolated/rpc.js";
 import type { StreamConsumer } from "../../src/extensions/isolated/rpc-stream.js";
@@ -50,7 +52,18 @@ function gate() {
   });
   return { open, promise };
 }
-async function launch(handle?: RpcHandler, flags: string[] = []) {
+function createResettableBudget(): RpcBudget & { reset(): void } {
+  let current = createRpcBudget();
+  return {
+    take: (bytes) => current.take(bytes),
+    retryAfter: (bytes) => current.retryAfter?.(bytes) ?? Infinity,
+    reset() {
+      current = createRpcBudget();
+    },
+  };
+}
+
+async function spawnPeer() {
   const child = spawn(
     process.execPath,
     [
@@ -58,7 +71,6 @@ async function launch(handle?: RpcHandler, flags: string[] = []) {
       "tsx",
       "--conditions=@capybara-hq/source",
       fileURLToPath(new URL("./isolated-model-peer.ts", import.meta.url)),
-      ...flags,
     ],
     { stdio: ["ignore", "ignore", "inherit", "pipe"] },
   );
@@ -68,21 +80,45 @@ async function launch(handle?: RpcHandler, flags: string[] = []) {
     child.kill();
     throw new Error("Expected a socket pair");
   }
-  const budget = new CodecSinkBudget();
-  const inputs = new ModelInputs(budget);
-  const instance = new AbortController();
-  let epoch = "initial";
-  let authorized = true;
-  const scope = { plugin: "model-fake", orgId: "org" };
-  const grants = new IsolatedInvocationGrants(
-    { start() {}, fresh: () => epoch, ensureFresh: async () => epoch },
-    8,
-  );
-  let pulls = 0;
+  const rpcBudget = createResettableBudget();
+  let activeHandle: RpcHandler | undefined;
   const peer = new IsolatedRpcPeer(socket, socket, {
     lease: "grant",
+    budget: rpcBudget,
     transfers: MODEL_TRANSFERS,
     async handle(method, payload, signal) {
+      if (!activeHandle) throw new IsolatedRpcError("refused");
+      return activeHandle(method, payload, signal);
+    },
+  });
+  const terminate = async () => {
+    activeHandle = undefined;
+    peer.close();
+    if (child.exitCode === null && child.signalCode === null) child.kill();
+    await exit;
+  };
+  try {
+    const ready = (await peer.call("fixture.ready", null)) as { pid: number };
+    expect(ready.pid).toBe(child.pid);
+  } catch (error) {
+    await terminate();
+    throw error;
+  }
+  const attach = async (handle?: RpcHandler, flags: string[] = [], closePeerOnRelease = false) => {
+    if (peer.closed) throw new Error("Peer is closed");
+    rpcBudget.reset();
+    const budget = new CodecSinkBudget();
+    const inputs = new ModelInputs(budget);
+    const instance = new AbortController();
+    let epoch = "initial";
+    let authorized = true;
+    const scope = { plugin: "model-fake", orgId: "org" };
+    const grants = new IsolatedInvocationGrants(
+      { start() {}, fresh: () => epoch, ensureFresh: async () => epoch },
+      8,
+    );
+    let pulls = 0;
+    activeHandle = async (method, payload, signal) => {
       if (method === "fixture.pull") {
         pulls++;
         // This fixture peer serves exactly one org and revision. Recheck its authority
@@ -105,142 +141,163 @@ async function launch(handle?: RpcHandler, flags: string[] = []) {
       }
       if (!handle) throw new IsolatedRpcError("refused");
       return handle(method, payload, signal);
-    },
-  });
-  const close = async () => {
-    instance.abort();
-    peer.close();
-    if (child.exitCode === null && child.signalCode === null) child.kill();
-    await exit;
-  };
-  const dispatch = (method: string, signal: AbortSignal, ms: number, pause?: string) => {
-    const deadline = performance.now() + ms;
-    return {
-      inputs,
-      signal,
-      deadline,
-      async send(input: unknown, caller: AbortSignal, stream?: StreamConsumer) {
-        const grant = await grants.issue(scope, async () => authorized, undefined, instance.signal);
-        if (!grant) throw new ApiError("agent.model_unavailable", "Grant refused");
-        const link = linkSignals([caller, grant.signal, grant.authoritySignal]);
-        try {
-          const remaining = Math.floor(deadline - performance.now());
-          if (remaining <= 0) throw new IsolatedRpcError("deadline");
-          const reply = await peer.call(
-            stream ? `model.${method}` : "fixture.inline",
-            method === "stream" ? { input, pause } : input,
-            {
-              signal: link.signal,
-              cancelGraceMs: 2000,
-              ...(stream
-                ? { stream, lease: { hardMs: remaining }, timeoutMs: remaining }
-                : { timeoutMs: remaining }),
-            },
+    };
+    const close = async () => {
+      instance.abort();
+      activeHandle = undefined;
+      if (closePeerOnRelease) await terminate();
+    };
+    const dispatch = (method: string, signal: AbortSignal, ms: number, pause?: string) => {
+      const deadline = performance.now() + ms;
+      return {
+        inputs,
+        signal,
+        deadline,
+        async send(input: unknown, caller: AbortSignal, stream?: StreamConsumer) {
+          const grant = await grants.issue(
+            scope,
+            async () => authorized,
+            undefined,
+            instance.signal,
           );
-          if (!(await grant.confirm?.())) throw new IsolatedRpcError("cancelled");
-          checkModelCancellation(link.signal);
-          return reply;
-        } catch (error) {
-          checkModelCancellation(link.signal);
-          throw error;
-        } finally {
-          link.dispose();
-          grant.release();
-        }
-      },
+          if (!grant) throw new ApiError("agent.model_unavailable", "Grant refused");
+          const link = linkSignals([caller, grant.signal, grant.authoritySignal]);
+          try {
+            const remaining = Math.floor(deadline - performance.now());
+            if (remaining <= 0) throw new IsolatedRpcError("deadline");
+            const reply = await peer.call(
+              stream ? `model.${method}` : "fixture.inline",
+              method === "stream" ? { input, pause } : input,
+              {
+                signal: link.signal,
+                cancelGraceMs: 2000,
+                ...(stream
+                  ? { stream, lease: { hardMs: remaining }, timeoutMs: remaining }
+                  : { timeoutMs: remaining }),
+              },
+            );
+            if (!(await grant.confirm?.())) throw new IsolatedRpcError("cancelled");
+            checkModelCancellation(link.signal);
+            return reply;
+          } catch (error) {
+            checkModelCancellation(link.signal);
+            throw error;
+          } finally {
+            link.dispose();
+            grant.release();
+          }
+        },
+      };
     };
-  };
-  const result = (call: ModelResultCall, parent: AbortSignal, ms = 90_000) =>
-    resultRequest(
-      call,
-      (_model, text) => Math.ceil(text.length / 4),
-      dispatch(call.method, parent, ms),
-    );
-  try {
-    const methods = (await peer.call("fixture.ready", null)) as {
-      pid: number;
-      embed: boolean;
-      generateImage: boolean;
-    };
-    expect(methods.pid).toBe(child.pid);
-    const models = (await result(
-      { method: "listModels" },
-      new AbortController().signal,
-    )) as ModelInfo[];
-    const embedding = models.find((m) => m.kind === "embedding")?.embedding;
-    const image = models.find((m) => m.kind === "image_generation")?.imageGeneration;
-
-    const model = models.find((m) => m.id === "fake-1");
-    if (!model) throw new Error("Missing chat model");
-    const chat = (request: ModelRequest, parent: AbortSignal, pause?: string) =>
-      chatRequest(
-        request,
-        model,
-        24 * 1024 * 1024,
-        10_000,
-        dispatch("stream", parent, 90_000, pause),
+    const result = (call: ModelResultCall, parent: AbortSignal, ms = 90_000) =>
+      resultRequest(
+        call,
+        (_model, text) => Math.ceil(text.length / 4),
+        dispatch(call.method, parent, ms),
       );
-    const provider: ModelProvider = {
-      listModels: async (opts) =>
-        (await result(
-          { method: "listModels" },
-          opts?.signal ?? new AbortController().signal,
-        )) as ModelInfo[],
-      stream: (request, opts) => chat(request, opts.signal),
-    };
-    if (methods.embed && embedding) {
-      provider.embed = async (request, opts) =>
-        (await result(
-          { method: "embed", request, info: embedding },
-          opts.signal,
-          60_000,
-        )) as EmbedResult;
+    try {
+      const methods = (await peer.call("fixture.reset", flags)) as {
+        pid: number;
+        embed: boolean;
+        generateImage: boolean;
+      };
+      expect(methods.pid).toBe(child.pid);
+      const models = (await result(
+        { method: "listModels" },
+        new AbortController().signal,
+      )) as ModelInfo[];
+      const embedding = models.find((m) => m.kind === "embedding")?.embedding;
+      const image = models.find((m) => m.kind === "image_generation")?.imageGeneration;
+
+      const model = models.find((m) => m.id === "fake-1");
+      if (!model) throw new Error("Missing chat model");
+      const chat = (request: ModelRequest, parent: AbortSignal, pause?: string) =>
+        chatRequest(
+          request,
+          model,
+          24 * 1024 * 1024,
+          10_000,
+          dispatch("stream", parent, 90_000, pause),
+        );
+      const provider: ModelProvider = {
+        listModels: async (opts) =>
+          (await result(
+            { method: "listModels" },
+            opts?.signal ?? new AbortController().signal,
+          )) as ModelInfo[],
+        stream: (request, opts) => chat(request, opts.signal),
+      };
+      if (methods.embed && embedding) {
+        provider.embed = async (request, opts) =>
+          (await result(
+            { method: "embed", request, info: embedding },
+            opts.signal,
+            60_000,
+          )) as EmbedResult;
+      }
+      if (methods.generateImage && image) {
+        provider.generateImage = async (request, opts) =>
+          (await result(
+            { method: "generateImage", request, info: image },
+            opts.signal,
+          )) as ImageGenerateResult;
+      }
+      return {
+        pid: methods.pid,
+        model,
+        budget,
+        pulls: () => pulls,
+        revoke: () => {
+          authorized = false;
+          grants.revoke(scope);
+        },
+        withdraw: () => {
+          authorized = false;
+          epoch = "changed";
+        },
+        peer,
+        provider,
+        chat,
+        result,
+        get embedding() {
+          if (!embedding) throw new Error("Missing embedding fixture");
+          return embedding;
+        },
+        get image() {
+          if (!image) throw new Error("Missing image fixture");
+          return image;
+        },
+        close,
+        kill: () => child.kill("SIGKILL"),
+      };
+    } catch (error) {
+      await close();
+      throw error;
     }
-    if (methods.generateImage && image) {
-      provider.generateImage = async (request, opts) =>
-        (await result(
-          { method: "generateImage", request, info: image },
-          opts.signal,
-        )) as ImageGenerateResult;
-    }
-    return {
-      model,
-      budget,
-      pulls: () => pulls,
-      revoke: () => {
-        authorized = false;
-        grants.revoke(scope);
-      },
-      withdraw: () => {
-        authorized = false;
-        epoch = "changed";
-      },
-      peer,
-      provider,
-      chat,
-      result,
-      get embedding() {
-        if (!embedding) throw new Error("Missing embedding fixture");
-        return embedding;
-      },
-      get image() {
-        if (!image) throw new Error("Missing image fixture");
-        return image;
-      },
-      close,
-      kill: () => child.kill("SIGKILL"),
-    };
-  } catch (error) {
-    await close();
-    throw error;
-  }
+  };
+  return { attach, terminate };
+}
+
+type PeerProcess = Awaited<ReturnType<typeof spawnPeer>>;
+let shared: PeerProcess | undefined;
+beforeAll(async () => {
+  shared = await spawnPeer();
+});
+afterAll(async () => {
+  await shared?.terminate();
+  shared = undefined;
+});
+
+function acquire(handle?: RpcHandler, flags: string[] = []) {
+  if (!shared) throw new Error("Shared model peer not initialized");
+  return shared.attach(handle, flags, false);
 }
 
 for (const capabilities of [false, true])
   describeModelProviderConformance(
     capabilities ? "local RPC capability fixture" : "model-fake over local RPC",
     async () => {
-      const { provider, close, peer, model } = await launch();
+      const { provider, close, peer, model } = await acquire();
       if (capabilities) {
         const { image, pdf, text } = MEDIA_SAMPLES;
         try {
@@ -281,38 +338,94 @@ const request: ModelRequest = {
   params: {},
   maxOutputTokens: 256,
 };
-it.each(["delta", "terminal"])(
-  "withholds completion and usage after SIGKILL at %s",
-  async (stage) => {
+describe("process retirement", () => {
+  let disposable: PeerProcess | undefined;
+
+  beforeEach(async () => {
+    disposable = await spawnPeer();
+  });
+
+  afterEach(async () => {
+    vi.useRealTimers();
+    await disposable?.terminate();
+    disposable = undefined;
+  });
+
+  it.each(["delta", "terminal"])(
+    "withholds completion and usage after SIGKILL at %s",
+    async (stage) => {
+      const reached = gate();
+      if (!disposable) throw new Error("Disposable model peer not initialized");
+      const lane = await disposable.attach(
+        (name, payload) => {
+          if (name === "fixture.reached" && payload === stage) reached.open();
+          return null;
+        },
+        [],
+        true,
+      );
+      const seen: ModelStreamEvent[] = [];
+      try {
+        const run = async () => {
+          for await (const item of lane.chat(request, new AbortController().signal, stage))
+            seen.push(item);
+        };
+        const failed = expect(run()).rejects.toMatchObject({ kind: "network" });
+        await reached.promise;
+        lane.kill();
+        await failed;
+        expect(seen.some((e) => e.type === "text_delta")).toBe(true);
+        expect(seen.some((e) => e.type === "message_complete")).toBe(false);
+      } finally {
+        await lane.close();
+      }
+    },
+  );
+
+  it("retires an uncooperative child at cancellation grace and serves a fresh call", async () => {
     const reached = gate();
-    const lane = await launch((name, payload) => {
-      if (name === "fixture.reached" && payload === stage) reached.open();
-      return null;
-    });
-    const seen: ModelStreamEvent[] = [];
+    if (!disposable) throw new Error("Disposable model peer not initialized");
+    const lane = await disposable.attach(
+      (_, stage) => {
+        if (stage === "ignore") reached.open();
+        return null;
+      },
+      [],
+      true,
+    );
+    const controller = new AbortController();
     try {
-      const run = async () => {
-        for await (const item of lane.chat(request, new AbortController().signal, stage))
-          seen.push(item);
-      };
-      const failed = expect(run()).rejects.toMatchObject({ kind: "network" });
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+      const stream = lane.chat(request, controller.signal, "ignore");
+      await stream.next();
       await reached.promise;
-      lane.kill();
-      await failed;
-      expect(seen.some((e) => e.type === "text_delta")).toBe(true);
-      expect(seen.some((e) => e.type === "message_complete")).toBe(false);
+      const failure = expect(stream.next()).rejects.toMatchObject({ kind: "aborted" });
+      controller.abort();
+      await vi.advanceTimersByTimeAsync(1999);
+      expect(lane.peer.closed).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await failure;
+      expect(lane.peer.closed).toBe(true);
     } finally {
+      vi.useRealTimers();
       await lane.close();
     }
-  },
-);
+    const fresh = await acquire();
+    try {
+      expect(fresh.pid).not.toBe(lane.pid);
+      await expect(fresh.provider.listModels()).resolves.toHaveLength(3);
+    } finally {
+      await fresh.close();
+    }
+  });
+});
 
 it.each(["revoked", "cancelled", "deadline"] as const)(
   "settles an in-flight image on trusted %s and leaves the sibling healthy",
   async (reason) => {
     const active = gate();
     let settled = false;
-    const lane = await launch((_name, stage) => {
+    const lane = await acquire((_name, stage) => {
       if (stage === "image") active.open();
       if (stage === "settled") settled = true;
       return null;
@@ -363,7 +476,7 @@ it.each(["revoked", "cancelled", "deadline"] as const)(
 
 it("keeps a refused credential request distinct from revocation after a candidate terminal", async () => {
   const reached = gate();
-  const lane = await launch((name, stage) => {
+  const lane = await acquire((name, stage) => {
     if (name === "broker.secrets.configReference") throw new IsolatedRpcError("refused");
     if (stage === "terminal") reached.open();
     return null;
@@ -388,37 +501,6 @@ it("keeps a refused credential request distinct from revocation after a candidat
   }
 });
 
-it("retires an uncooperative child at cancellation grace and serves a fresh call", async () => {
-  const reached = gate();
-  const lane = await launch((_, stage) => {
-    if (stage === "ignore") reached.open();
-    return null;
-  });
-  const controller = new AbortController();
-  try {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
-    const stream = lane.chat(request, controller.signal, "ignore");
-    await stream.next();
-    await reached.promise;
-    const failure = expect(stream.next()).rejects.toMatchObject({ kind: "aborted" });
-    controller.abort();
-    await vi.advanceTimersByTimeAsync(1999);
-    expect(lane.peer.closed).toBe(false);
-    await vi.advanceTimersByTimeAsync(1);
-    await failure;
-    expect(lane.peer.closed).toBe(true);
-  } finally {
-    vi.useRealTimers();
-    await lane.close();
-  }
-  const fresh = await launch();
-  try {
-    await expect(fresh.provider.listModels()).resolves.toHaveLength(3);
-  } finally {
-    await fresh.close();
-  }
-});
-
 function registryFor(impl: ModelProvider) {
   const cache = new Map<string, string>();
   return providerRegistryFor(
@@ -439,7 +521,7 @@ it.each([
   { flags: ["noImage", "noEmbed"] },
   { flags: ["noImage", "noEmbed", "chatOnly"] },
 ])("preserves absent methods through the registry $flags", async ({ flags }) => {
-  const lane = await launch(undefined, flags);
+  const lane = await acquire(undefined, flags);
   try {
     const registry = registryFor(lane.provider);
     const { provider } = await registry.resolve("org", ref("fake-1"));
@@ -468,7 +550,7 @@ it.each([
 
 it("preserves resolved media, history and tools through request policy and credited child reads", async () => {
   const seen: unknown[] = [];
-  const lane = await launch(
+  const lane = await acquire(
     (name, value) => {
       if (name === "fixture.digest") seen.push(value);
       return null;
@@ -550,7 +632,7 @@ it("preserves resolved media, history and tools through request policy and credi
 
 it("routes both embedding sizes and reference images once, with no dispatch for a denied or oversized input", async () => {
   const seen: unknown[] = [];
-  const lane = await launch(
+  const lane = await acquire(
     (name, value) => {
       if (name === "fixture.digest") seen.push(value);
       return null;
@@ -644,7 +726,7 @@ it.each(["revoke", "withdraw"] as const)(
     const active = gate();
     let settled = false;
     let armed = false;
-    const lane = await launch(
+    const lane = await acquire(
       (method, stage) => {
         if (stage === "image") active.open();
         if (stage === "settled") settled = true;
@@ -700,7 +782,7 @@ it("revokes while the child is reading a large input, before provider entry", as
   const paused = gate();
   const resume = gate();
   const seen: unknown[] = [];
-  const lane = await launch(
+  const lane = await acquire(
     async (method, value) => {
       if (method === "pull") {
         paused.open();
