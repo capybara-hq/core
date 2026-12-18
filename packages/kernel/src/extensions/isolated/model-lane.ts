@@ -116,16 +116,17 @@ function noteRefusal(host: FixtureHost, method: string, error: unknown): void {
     });
 }
 
+/** A listing's own limit: finite and positive (`models.listTimeoutMs`). */
+function validListingLimit(limit: number | undefined): limit is number {
+  return limit !== undefined && Number.isFinite(limit) && limit > 0;
+}
+
 /**
  * The child's limit from its ready lane: a listing's own configured limit (`models.listTimeoutMs`;
  * the cold start budget covers only the lane start, #1519; a listing without one is refused, never
  * given a wider ceiling), else a streamed transfer's limit, else the unary ceiling. A listing's
  * result is itself a streamed transfer (`MODEL_TRANSFERS`), so its own limit is checked first.
  */
-function validListingLimit(limit: number | undefined): limit is number {
-  return limit !== undefined && Number.isFinite(limit) && limit > 0;
-}
-
 export function methodLimitMs(
   method: Method,
   resolution: ModelResolution,

@@ -916,6 +916,8 @@ it("ends a listing stuck on a warm lane at its own limit, not the cold start bud
     if (phase === "listing-held") held.open();
   };
   try {
+    // Taken before the call: its limit starts later, at the ready lane, so it cannot end sooner.
+    const calledAt = performance.now();
     const listing = Promise.resolve(list()).then(
       () => "answered",
       (error: unknown) => error,
@@ -924,14 +926,14 @@ it("ends a listing stuck on a warm lane at its own limit, not the cold start bud
     await held.promise;
     const heldAt = performance.now();
     const outcome = await listing;
-    const after = performance.now() - heldAt;
+    const endedAt = performance.now();
     // It ends with the model timeout of its own limit (#2205 review L1)...
     expect(outcome).toMatchObject({ kind: "timeout" });
-    // ...not before that limit (less the time from its lane being ready to the child's hold),
-    // and far before another cold start budget would have run out (the two differ by
-    // LANE_COLD_START_BUDGET_MS, so both bounds leave seconds of margin).
-    expect(after).toBeGreaterThanOrEqual(LIMIT - 50);
-    expect(after).toBeLessThan(LIMIT + LANE_COLD_START_BUDGET_MS / 2);
+    // ...not before that limit counted from the call (#2207 review L1), and far before another
+    // cold start budget would have run out after the child's hold (the two differ by
+    // LANE_COLD_START_BUDGET_MS, so the bound leaves seconds of margin).
+    expect(endedAt - calledAt).toBeGreaterThanOrEqual(LIMIT - 50);
+    expect(endedAt - heldAt).toBeLessThan(LIMIT + LANE_COLD_START_BUDGET_MS / 2);
   } finally {
     notice = undefined;
   }
