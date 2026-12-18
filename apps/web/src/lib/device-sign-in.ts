@@ -20,11 +20,20 @@ export interface PendingDevice {
   expiresAt: string;
 }
 
+export type DeviceChoice = { id: string; name: string } & (
+  | { machineId: string; selection: string }
+  | { machineId?: never; selection?: never }
+);
+
+export type DeviceConfirmation =
+  | { deviceId: string; machineId: string }
+  | { deviceId: string; pending: true; predecessorId: string };
+
 /** A dial-in provider a code may choose, with the person's own devices of it in the org. */
 export interface DeviceProviderChoice {
   plugin: string;
   displayName: LocalizedName;
-  devices: { id: string; name: string }[];
+  devices: DeviceChoice[];
   canCreate?: false;
 }
 
@@ -33,7 +42,7 @@ export type DeviceConfirmInput = {
   userCode: string;
   orgId: string;
   provider: string;
-} & ({ deviceId: string } | { name: string });
+} & ({ deviceId: string; selection?: string } | { name: string });
 
 /** The 20 consonants a user code is made of (the kernel's `USER_CODE_ALPHABET`). */
 const USER_CODE_RE = /^[BCDFGHJKLMNPQRSTVWXZ]{8}$/;
@@ -76,13 +85,14 @@ const base = "/api/v1/device";
 export const peekDevice = (userCode: string) =>
   apiFetch<PendingDevice>(`${base}/pending/${encodeURIComponent(userCode)}`);
 
-export const listDeviceProviders = (orgId: string, userCode: string) =>
+export const listDeviceProviders = (orgId: string, userCode: string, signal: AbortSignal) =>
   apiFetch<{ providers: DeviceProviderChoice[]; requiredProtocol?: string }>(
     `${base}/providers?orgId=${encodeURIComponent(orgId)}&userCode=${encodeURIComponent(userCode)}`,
+    { signal },
   );
 
 export const confirmDevice = (input: DeviceConfirmInput) =>
-  apiFetch<{ deviceId: string }>(`${base}/confirm`, {
+  apiFetch<DeviceConfirmation>(`${base}/confirm`, {
     method: "POST",
     body: JSON.stringify(input),
   });

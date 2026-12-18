@@ -18,6 +18,7 @@ import {
 } from "@capybara-hq/design";
 import { useLocale, useTranslations } from "next-intl";
 import { useState } from "react";
+import { DeviceIdentity } from "../../../../components/DeviceIdentity";
 import { DeviceOverviewSection } from "../../../../components/DeviceOverviewSection";
 import { DeviceProjectsSection } from "../../../../components/DeviceProjectsSection";
 import { ErrorFrame } from "../../../../components/ErrorFrame";
@@ -296,7 +297,10 @@ function Detail({
           }}
           title={t("detail.signOutMachine")}
           description={
-            <Text variant="prose">{t("detail.signOutHint", { name: enrollment.name })}</Text>
+            <Stack gap={12}>
+              <Text variant="prose">{t("detail.signOutHint", { name: enrollment.name })}</Text>
+              <DeviceIdentity orgId={orgId} deviceId={e.id} machineId={enrollment.id} />
+            </Stack>
           }
           confirmName={enrollment.name}
           confirmLabel={t("detail.signOutMachine")}
