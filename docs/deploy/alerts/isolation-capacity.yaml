@@ -20,7 +20,7 @@ groups:
       - alert: IsolationCapacityRejections
         expr: |
           sum by (job, instance, plugin, reason) (
-            rate(capybara_isolation_rejections_total[5m])
+            rate(capybara_isolation_rejections_total{reason!~"grant_.*"}[5m])
           ) > 0
         for: 5m
         annotations:

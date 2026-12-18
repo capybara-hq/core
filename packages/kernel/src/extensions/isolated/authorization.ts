@@ -29,12 +29,56 @@ export interface IsolatedInvocationGrant {
   checked?: boolean;
 }
 
+/**
+ * Why a grant was fenced without a revocation: its recheck query failed (a transient database
+ * error), it was still unconfirmed at the settle deadline after an epoch change, the epoch could
+ * not be confirmed for an admission, or the epoch expired. Bounded: it labels logs and metrics.
+ */
+export type GrantUncertainReason =
+  | "recheck_failed"
+  | "recheck_deadline"
+  | "epoch_unconfirmed"
+  | "epoch_expired";
+
+/**
+ * A call refused or cancelled because its grant could not be confirmed, not because it was
+ * revoked. The code stays `refused` (fail closed: no work runs on an unverified grant), but a
+ * long-lived caller (a gateway connection) may reopen once a fresh admission confirms the grant.
+ * `admission`: a new admission's own check was inconclusive; `in_flight`: a running call's grant
+ * was fenced.
+ */
+export class IsolatedGrantUncertain extends IsolatedRpcError {
+  constructor(
+    readonly reason: GrantUncertainReason,
+    readonly phase: "admission" | "in_flight",
+  ) {
+    super("refused");
+  }
+}
+
+/** A grant with calls in flight fenced without a revocation (the host logs and counts it). */
+export interface GrantFence {
+  plugin: string | undefined;
+  orgId: string | undefined;
+  reason: "recheck_failed" | "recheck_deadline";
+  calls: number;
+}
+
+/** An aborted grant's admission: a fence without a decision throws, a revocation refuses. */
+function refusal(signal: AbortSignal): undefined {
+  if (signal.reason instanceof IsolatedGrantUncertain)
+    throw new IsolatedGrantUncertain(signal.reason.reason, "admission");
+  return undefined;
+}
+
 export interface IsolatedRevocation {
   plugin?: string;
   orgId?: string;
 }
 
 interface CachedGrant {
+  plugin: string | undefined;
+  orgId: string | undefined;
   abort: AbortController;
   check: () => Promise<boolean>;
   onRevoked: () => void;
@@ -97,8 +141,14 @@ export class IsolatedInvocationGrants {
     private readonly capacity: number,
     private readonly now: () => number = () => performance.now(),
     private readonly fullRevalidationMs: number = GRANT_FULL_REVALIDATION_MS,
+    /** Reports a fence of in-flight calls that is not a revocation (silent otherwise). */
+    private readonly onFence: (fence: GrantFence) => void = () => {},
   ) {}
 
+  /**
+   * Admits one call: undefined when refused (revoked, denied, no capacity, instance gone); throws
+   * {@link IsolatedGrantUncertain} when the grant could not be confirmed (no decision was made).
+   */
   async issue(
     { plugin, orgId }: IsolatedRevocation,
     check: CachedGrant["check"],
@@ -109,7 +159,9 @@ export class IsolatedInvocationGrants {
     this.epochs.start();
     // No await when the epoch is fresh: the grant entry must exist before a revocation can race it.
     if (this.epochs.fresh() === undefined) {
-      if ((await this.epochs.ensureFresh()) === undefined || instance.aborted) return undefined;
+      const epoch = await this.epochs.ensureFresh();
+      if (instance.aborted) return undefined;
+      if (epoch === undefined) throw new IsolatedGrantUncertain("epoch_unconfirmed", "admission");
     }
     let bucket = this.instances.get(instance);
     if (!bucket) {
@@ -138,6 +190,8 @@ export class IsolatedInvocationGrants {
     } else {
       if (this.lru.size >= this.capacity && !this.evictIdle()) return undefined;
       entry = {
+        plugin,
+        orgId,
         abort: new AbortController(),
         check,
         onRevoked: onRevoked ?? (() => {}),
@@ -154,10 +208,16 @@ export class IsolatedInvocationGrants {
     try {
       for (;;) {
         const epoch = this.epochs.fresh() ?? (await this.epochs.ensureFresh());
-        if (epoch === undefined || entry.abort.signal.aborted) return undefined;
+        if (entry.abort.signal.aborted) return refusal(entry.abort.signal);
+        if (epoch === undefined) throw new IsolatedGrantUncertain("epoch_unconfirmed", "admission");
         if (this.valid(entry, epoch)) break;
         checked = true;
-        if (!(await this.validate(orgs, orgId, entry))) return undefined;
+        if (await this.validate(orgs, orgId, entry)) continue;
+        if (entry.abort.signal.aborted) return refusal(entry.abort.signal);
+        // Neither fenced nor confirmed: the epoch could not be read for this check.
+        if (this.epochs.fresh() === undefined)
+          throw new IsolatedGrantUncertain("epoch_unconfirmed", "admission");
+        return undefined;
       }
     } finally {
       entry.admitting -= 1;
@@ -257,7 +317,9 @@ export class IsolatedInvocationGrants {
     for (const { orgs, orgId, entry } of [...this.retained()]) {
       if (entry.calls === 0 || (epoch !== undefined && this.valid(entry, epoch))) continue;
       this.drop(orgs, orgId, entry);
-      entry.abort.abort(new IsolatedRpcError("refused"));
+      // Unconfirmed is not revoked: the next admission checks PostgreSQL again.
+      this.fenced(entry, "recheck_deadline");
+      entry.abort.abort(new IsolatedGrantUncertain("recheck_deadline", "in_flight"));
     }
   }
 
@@ -267,7 +329,10 @@ export class IsolatedInvocationGrants {
    * because nothing is known to be revoked.
    */
   fenceAll(): void {
-    this.revoke({});
+    for (const { orgs, orgId, entry } of [...this.retained()]) {
+      this.drop(orgs, orgId, entry);
+      entry.abort.abort(new IsolatedGrantUncertain("epoch_expired", "in_flight"));
+    }
   }
 
   private valid(entry: CachedGrant, epoch: string): boolean {
@@ -286,6 +351,15 @@ export class IsolatedInvocationGrants {
       return true;
     }
     return false;
+  }
+
+  private fenced(entry: CachedGrant, reason: GrantFence["reason"]): void {
+    if (entry.calls === 0) return;
+    try {
+      this.onFence({ plugin: entry.plugin, orgId: entry.orgId, reason, calls: entry.calls });
+    } catch {
+      // Diagnostics never change the fence.
+    }
   }
 
   private drop(orgs: InstanceGrants["orgs"], orgId: string | undefined, entry: CachedGrant): void {
@@ -367,8 +441,13 @@ export class IsolatedInvocationGrants {
       // Only a decision that denies retires the lanes; a failed query (a transient database error
       // during any catalog write's recheck) is not a revocation.
       this.drop(orgs, orgId, entry);
+      if (failed) {
+        this.fenced(entry, "recheck_failed");
+        entry.abort.abort(new IsolatedGrantUncertain("recheck_failed", "in_flight"));
+        return false;
+      }
       entry.abort.abort(new IsolatedRpcError("refused"));
-      if (!failed) entry.onRevoked();
+      entry.onRevoked();
       return false;
     };
     // Start the query in this tick when the epoch is fresh, so concurrent callers coalesce on it.

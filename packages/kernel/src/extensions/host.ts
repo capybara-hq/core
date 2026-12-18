@@ -198,6 +198,7 @@ import {
   OrgLabels,
   observeGrantEpochLag,
   observeNodeSandboxBytes,
+  recordGrantFence,
 } from "./isolated/metrics.js";
 import { isolatedDestinationAllowed } from "./isolated/network-allowance.js";
 import { NetworkPolicyCache } from "./isolated/network-policy-cache.js";
@@ -1441,6 +1442,16 @@ export class ExtensionHost {
       capacity.grantCacheEntries,
       () => performance.now(),
       capacity.grantFullRevalidationMs,
+      ({ plugin, orgId, reason, calls }) => {
+        // A fence that is not a revocation cancels live work: name it (#2195).
+        this.log.warn("isolated extension grant fenced without a revocation", {
+          plugin,
+          orgId,
+          reason,
+          calls,
+        });
+        recordGrantFence(plugin, reason, calls);
+      },
     );
     const grantReads = kernelDb(kdb.pool);
     this.revisionLeases = new RevisionLeases({

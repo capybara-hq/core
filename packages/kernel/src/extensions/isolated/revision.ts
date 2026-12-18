@@ -90,7 +90,7 @@ import {
   isolatedDeploymentSchema,
   isolatedEndpointSchema,
 } from "./admission.js";
-import type { IsolatedInvocationGrant } from "./authorization.js";
+import { IsolatedGrantUncertain, type IsolatedInvocationGrant } from "./authorization.js";
 import { type BrokerOptions, createIsolatedBroker } from "./broker.js";
 import { type ChildCallback, ISOLATED_MAX_CALLBACKS } from "./child-protocol.js";
 import {
@@ -466,7 +466,39 @@ const SOCKET_SETTLE_MS = 5_000;
 // Allow three immediate redeliveries for transient queue failures. Sustained faults
 // must use the supervisor's exponential backoff to bound socket discovery traffic.
 const MAX_FAILED_GATEWAY_RENEWALS = 3;
+// A gateway term fenced because its grant could not be confirmed (not revoked) reopens after a
+// fresh admission check, backing off 0.5 s doubling to 8 s (jittered down to half); after this
+// many consecutive inconclusive fences the connection ends and the supervisor's backoff takes over.
+export const MAX_GATEWAY_GRANT_REOPENS = 5;
+const GATEWAY_REOPEN_BASE_MS = 500;
+const GATEWAY_REOPEN_MAX_MS = 8_000;
 class GatewaySettleTimeout extends IsolatedRpcError {}
+
+/** The delay before the `attempt`th reopen: at most the doubling bound, at least half of it. */
+export function gatewayReopenDelay(attempt: number, random: () => number = Math.random): number {
+  const bound = Math.min(GATEWAY_REOPEN_BASE_MS * 2 ** (attempt - 1), GATEWAY_REOPEN_MAX_MS);
+  return bound * (0.5 + random() / 2);
+}
+
+/** Waits `ms` unless `signal` aborts first; true when the wait completed. */
+function gatewayBackoff(ms: number, signal: AbortSignal): Promise<boolean> {
+  return new Promise((resolve) => {
+    if (signal.aborted) {
+      resolve(false);
+      return;
+    }
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve(false);
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve(true);
+    }, ms);
+    timer.unref();
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
 
 async function settleGateway(pending: Promise<void>) {
   let timer: NodeJS.Timeout | undefined;
@@ -2214,8 +2246,13 @@ async function bind(
         verify: (args) => invoke("verify", args),
         async connect(args) {
           let failedRenewals = 0;
+          // Consecutive grant fences that were not revocations, since the last served event.
+          let uncertain = 0;
+          let reopenAfterMs = 0;
           // Stay under the same supervisor lease. Await lane cleanup before opening another term.
           while (!args.signal.aborted) {
+            if (reopenAfterMs > 0 && !(await gatewayBackoff(reopenAfterMs, args.signal))) return;
+            reopenAfterMs = 0;
             const term = linkSignals([args.signal]);
             term.deadline(MAX_RPC_LEASE_MS - 60000);
             const renew = new Error("Renew channel term");
@@ -2226,12 +2263,40 @@ async function bind(
               throw new IsolatedRpcError("closed");
             } catch (error) {
               if (args.signal.aborted) return;
+              if (error instanceof IsolatedGrantUncertain) {
+                // The grant could not be confirmed, which is not a revocation (#2195). The term
+                // has stopped (no traffic on an unverified grant); the next term's admission
+                // checks PostgreSQL again before it serves, and refuses a real revocation for
+                // good. Repeated inconclusive checks back off, then end the connection.
+                if (channel.eventProgress === "accepted") uncertain = 0;
+                const fields = {
+                  plugin: manifest.name,
+                  reason: error.reason,
+                  phase: error.phase,
+                  attempt: uncertain + 1,
+                };
+                if (++uncertain > MAX_GATEWAY_GRANT_REOPENS) {
+                  ctx.log.warn(
+                    "Isolated gateway connection closed: grant still unconfirmed",
+                    fields,
+                  );
+                  throw error;
+                }
+                reopenAfterMs = gatewayReopenDelay(uncertain);
+                ctx.log.warn("Isolated gateway connection fenced: reopening after a grant check", {
+                  ...fields,
+                  delayMs: Math.round(reopenAfterMs),
+                });
+                continue;
+              }
               if (
                 error instanceof GatewaySettleTimeout ||
                 !term.signal.aborted ||
                 (term.signal.reason !== renew && term.signal.reason?.name !== "TimeoutError")
               )
                 throw error;
+              // A renewed term was admitted and served: its grant was confirmed.
+              uncertain = 0;
               // Empty scheduled rotations neither consume nor reset the failure budget.
               if (channel.eventProgress === "accepted") failedRenewals = 0;
               if (

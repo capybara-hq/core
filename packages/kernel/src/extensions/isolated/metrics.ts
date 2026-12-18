@@ -219,7 +219,7 @@ function create(meter: Meter): Instruments {
     rejections: meter.createCounter("capybara.isolation.rejections", {
       unit: "{call}",
       description:
-        "Isolated calls refused as overloaded before they reached a lane, and broker callbacks refused by a lane's budget or in-flight limit, by reason",
+        "Isolated calls refused as overloaded before they reached a lane, broker callbacks refused by a lane's budget or in-flight limit, and running calls whose grant could not be confirmed, by reason",
     }),
     searchLogsSuppressed: meter.createCounter("capybara.isolation.search_logs_suppressed", {
       unit: "{log}",
@@ -331,6 +331,21 @@ function instruments(): Instruments {
     detach: () => meter.removeBatchObservableCallback(observe, gauges),
   };
   return created;
+}
+
+/**
+ * A grant with calls in flight fenced without a revocation (#2195): its recheck query failed, or it
+ * was unconfirmed at the settle deadline. Counted as a rejection with a fixed `reason`.
+ */
+export function recordGrantFence(
+  plugin: string | undefined,
+  reason: "recheck_failed" | "recheck_deadline",
+  calls: number,
+): void {
+  instruments().rejections.add(calls, {
+    plugin: plugin ?? "none",
+    reason: reason === "recheck_failed" ? "grant_recheck_failed" : "grant_recheck_deadline",
+  });
 }
 
 export function recordInvalidOrgOverride(plugin: string): void {
