@@ -1,5 +1,18 @@
 # Extension permission model implementation plan
 
+## Scope update (maintainer ruling 2026-12-18)
+
+- **5.1a (remote client rendering bridge)** moves out of #1519 into a separate project. "All plugins
+  isolated" in #1519 covers server extensions only; the plugin client realm stays as-is: running
+  client code alongside an isolated server still requires Browser full access.
+- **No compatibility:** nothing has ever been released externally, and prod accepts data loss. Do
+  not write compatibility layers, upgrade continuity, drain/rollback, mixed-version handling, or
+  historical recovery. P5.2 has already switched to a direct cutover (#2165).
+- **4.3c** publishes only measured results and the conversion method, with no extrapolation model.
+- **5.1b remaining tasks trimmed:** T15 requires only clean stop and accurate settlement on replica
+  failure, with no cross-version takeover; T12–T14 open up only methods with real callers; T16 only
+  needs a single confirmation run with the existing load-testing tool.
+
 **Status:** Phase 1 is complete; `rc.181` (1.5a enforcing cutover), `rc.182`, and `rc.183` (kernel
 `rc.155`) are released, and prod has been running `rc.183` since 2026-12-07. Phase 2 prerequisites
 are complete — #1622 (silent tool invocation moved to a reviewed permission, T1–T11, approved on
@@ -485,7 +498,7 @@ The gate is derived from hardware. Reference class: 4 vCPU / 16 GiB per kernel a
 
 | Wave | Task | Deliverable | Files | Risk | Executor |
 | --- | --- | --- | --- | --- | --- |
-| 5.1 | 5.1a | **Remote client rendering bridge: a separate plan.** It is written after phase 4, against #1373's bridge tables. This plan only reserves the slot. | — | — | — |
+| 5.1 | 5.1a (moved out of #1519, 2026-12-18) | **Remote client rendering bridge: a separate plan.** It is written after phase 4, against #1373's bridge tables. This plan only reserves the slot. | — | — | — |
 | 5.1 | 5.1b | Full `device-provider@2` streams (exec, file, metadata, background, service, stream handles). Train per point. **Starts after #1556 phase 3**, which replaces `device-provider@1` with `@2` and removes `@1` (no codec for `@1`). A `DeviceAccessError` crossing the codec keeps its structured `details`. `host_consent_missing` carries `DeviceConsentRefusalDetails`, whose `reason` is validated against the SDK runtime constant `DEVICE_CONSENT_REFUSAL_REASONS` (currently `disabled` / `unreadable`; an unknown value is refused); it has no prompt. (Updated 2026-12-15: follows the current SDK after #1556 removed on-device dialogs.) | `codecs/device-provider.ts`, `sandbox/**` adapter | high | Claude |
 | 5.1 | 5.1c | `object-store@1` codec and startup ordering (start before consumers, presign instruction handles, async `uri`). | `codecs/object-store.ts`, `storage/**`, start-gate ordering | high | Claude |
 | 5.1 | 5.1d | `conversation-target@1` codec (scoped device handles, ordered delivery, async `streamExternalText`). | `codecs/conversation-target.ts`, `conversations/external/**` | high | Claude |
