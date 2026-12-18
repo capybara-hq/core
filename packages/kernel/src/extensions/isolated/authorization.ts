@@ -56,11 +56,15 @@ export class IsolatedGrantUncertain extends IsolatedRpcError {
   }
 }
 
-/** A grant with calls in flight fenced without a revocation (the host logs and counts it). */
+/**
+ * Work refused or cancelled without a revocation (the host logs and counts it): `calls` in flight
+ * fenced by a failed recheck, the settle deadline or an expired epoch, or one admission refused
+ * because the epoch could not be confirmed.
+ */
 export interface GrantFence {
   plugin: string | undefined;
   orgId: string | undefined;
-  reason: "recheck_failed" | "recheck_deadline";
+  reason: GrantUncertainReason;
   calls: number;
 }
 
@@ -76,13 +80,15 @@ export interface IsolatedRevocation {
   orgId?: string;
 }
 
+type Decision = "allowed" | "refused" | "unconfirmed";
+
 interface CachedGrant {
   plugin: string | undefined;
   orgId: string | undefined;
   abort: AbortController;
   check: () => Promise<boolean>;
   onRevoked: () => void;
-  pending?: Promise<boolean>;
+  pending?: Promise<Decision>;
   /** The grant epoch known when the last successful check started; undefined until checked. */
   epoch: string | undefined;
   /** When the last successful check started, for the periodic full revalidation backstop. */
@@ -161,7 +167,7 @@ export class IsolatedInvocationGrants {
     if (this.epochs.fresh() === undefined) {
       const epoch = await this.epochs.ensureFresh();
       if (instance.aborted) return undefined;
-      if (epoch === undefined) throw new IsolatedGrantUncertain("epoch_unconfirmed", "admission");
+      if (epoch === undefined) throw this.unconfirmed(plugin, orgId);
     }
     let bucket = this.instances.get(instance);
     if (!bucket) {
@@ -209,14 +215,14 @@ export class IsolatedInvocationGrants {
       for (;;) {
         const epoch = this.epochs.fresh() ?? (await this.epochs.ensureFresh());
         if (entry.abort.signal.aborted) return refusal(entry.abort.signal);
-        if (epoch === undefined) throw new IsolatedGrantUncertain("epoch_unconfirmed", "admission");
+        if (epoch === undefined) throw this.unconfirmed(plugin, orgId);
         if (this.valid(entry, epoch)) break;
         checked = true;
-        if (await this.validate(orgs, orgId, entry)) continue;
+        const decision = await this.decide(orgs, orgId, entry);
+        if (decision === "allowed") continue;
+        // A revocation or fence that landed meanwhile decides; otherwise the check's own outcome.
         if (entry.abort.signal.aborted) return refusal(entry.abort.signal);
-        // Neither fenced nor confirmed: the epoch could not be read for this check.
-        if (this.epochs.fresh() === undefined)
-          throw new IsolatedGrantUncertain("epoch_unconfirmed", "admission");
+        if (decision === "unconfirmed") throw this.unconfirmed(plugin, orgId);
         return undefined;
       }
     } finally {
@@ -331,6 +337,7 @@ export class IsolatedInvocationGrants {
   fenceAll(): void {
     for (const { orgs, orgId, entry } of [...this.retained()]) {
       this.drop(orgs, orgId, entry);
+      this.fenced(entry, "epoch_expired");
       entry.abort.abort(new IsolatedGrantUncertain("epoch_expired", "in_flight"));
     }
   }
@@ -353,10 +360,20 @@ export class IsolatedInvocationGrants {
     return false;
   }
 
-  private fenced(entry: CachedGrant, reason: GrantFence["reason"]): void {
-    if (entry.calls === 0) return;
+  /** One admission refused because the epoch could not be confirmed, reported and returned. */
+  private unconfirmed(plugin: string | undefined, orgId: string | undefined) {
     try {
-      this.onFence({ plugin: entry.plugin, orgId: entry.orgId, reason, calls: entry.calls });
+      this.onFence({ plugin, orgId, reason: "epoch_unconfirmed", calls: 1 });
+    } catch {
+      // Diagnostics never change the refusal.
+    }
+    return new IsolatedGrantUncertain("epoch_unconfirmed", "admission");
+  }
+
+  private fenced(entry: CachedGrant, reason: GrantUncertainReason, calls = entry.calls): void {
+    if (calls === 0) return;
+    try {
+      this.onFence({ plugin: entry.plugin, orgId: entry.orgId, reason, calls });
     } catch {
       // Diagnostics never change the fence.
     }
@@ -395,15 +412,28 @@ export class IsolatedInvocationGrants {
     }
   }
 
-  private validate(
+  private async validate(
     orgs: InstanceGrants["orgs"],
     orgId: string | undefined,
     entry: CachedGrant,
   ): Promise<boolean> {
-    if (entry.abort.signal.aborted || orgs.get(orgId) !== entry) return Promise.resolve(false);
+    return (await this.decide(orgs, orgId, entry)) === "allowed";
+  }
+
+  /**
+   * Checks the grant: `allowed`, `refused` (denied, revoked or fenced; a fence without a decision
+   * leaves an {@link IsolatedGrantUncertain} reason on the entry), or `unconfirmed` (the epoch
+   * could not be read, so no check ran and the entry is kept).
+   */
+  private decide(
+    orgs: InstanceGrants["orgs"],
+    orgId: string | undefined,
+    entry: CachedGrant,
+  ): Promise<Decision> {
+    if (entry.abort.signal.aborted || orgs.get(orgId) !== entry) return Promise.resolve("refused");
     if (entry.pending) return entry.pending;
     this.rechecks.delete(entry);
-    const run = async (epoch: string | undefined): Promise<boolean> => {
+    const run = async (epoch: string | undefined): Promise<Decision> => {
       // The epoch is captured before the query starts. A revocation committed after the query's
       // snapshot advances the epoch past this value, so the result is never trusted beyond it.
       const checkedAt = this.now();
@@ -418,24 +448,24 @@ export class IsolatedInvocationGrants {
           }));
       if (entry.pending !== pending) {
         // A catalog hint superseded this query. Share the next decision or reuse it if complete.
-        if (entry.abort.signal.aborted || orgs.get(orgId) !== entry) return false;
+        if (entry.abort.signal.aborted || orgs.get(orgId) !== entry) return "refused";
         const current = this.epochs.fresh();
-        return (
-          (current !== undefined && this.valid(entry, current)) || this.validate(orgs, orgId, entry)
-        );
+        return current !== undefined && this.valid(entry, current)
+          ? "allowed"
+          : this.decide(orgs, orgId, entry);
       }
       delete entry.pending;
-      if (entry.abort.signal.aborted) return false;
+      if (entry.abort.signal.aborted) return "refused";
       if (epoch === undefined) {
         // The epoch could not be confirmed: refuse this admission but keep the lane, since
         // nothing is known to be revoked.
         entry.epoch = undefined;
-        return false;
+        return "unconfirmed";
       }
       if (allowed) {
         entry.epoch = epoch;
         entry.checkedAt = checkedAt;
-        return true;
+        return "allowed";
       }
       // Denied or not checkable: fence the grant (calls abort, the next admission checks again).
       // Only a decision that denies retires the lanes; a failed query (a transient database error
@@ -444,11 +474,11 @@ export class IsolatedInvocationGrants {
       if (failed) {
         this.fenced(entry, "recheck_failed");
         entry.abort.abort(new IsolatedGrantUncertain("recheck_failed", "in_flight"));
-        return false;
+        return "refused";
       }
       entry.abort.abort(new IsolatedRpcError("refused"));
       entry.onRevoked();
-      return false;
+      return "refused";
     };
     // Start the query in this tick when the epoch is fresh, so concurrent callers coalesce on it.
     const known = this.epochs.fresh();

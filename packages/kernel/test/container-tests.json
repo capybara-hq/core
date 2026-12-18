@@ -53,6 +53,7 @@
   "extensions/isolated-catalog-revocation.dual.test.ts",
   "extensions/install-cutover.dual.test.ts",
   "extensions/isolated-grant-epoch.dual.test.ts",
+  "extensions/isolated-gateway-reopen.test.ts",
   "extensions/isolated-model-lane.test.ts",
   "extensions/isolated-network-policy-cache.dual.test.ts",
   "extensions/isolated-point-retirement.dual.test.ts",

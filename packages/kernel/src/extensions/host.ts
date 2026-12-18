@@ -1443,13 +1443,15 @@ export class ExtensionHost {
       () => performance.now(),
       capacity.grantFullRevalidationMs,
       ({ plugin, orgId, reason, calls }) => {
-        // A fence that is not a revocation cancels live work: name it (#2195).
-        this.log.warn("isolated extension grant fenced without a revocation", {
-          plugin,
-          orgId,
-          reason,
-          calls,
-        });
+        // A fence that is not a revocation cancels live work: name it (#2195). Epoch outages
+        // are already logged by the epoch reader (and fenceAll), so only counted here.
+        if (reason === "recheck_failed" || reason === "recheck_deadline")
+          this.log.warn("isolated extension grant fenced without a revocation", {
+            plugin,
+            orgId,
+            reason,
+            calls,
+          });
         recordGrantFence(plugin, reason, calls);
       },
     );

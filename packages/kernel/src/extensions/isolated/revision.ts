@@ -1476,6 +1476,15 @@ async function bind(
         }
       : codecCall?.admission;
     let gatewaySettled: Promise<void> | undefined;
+    // A gateway term's grant authority: a fence that is not a revocation names itself (#2195)
+    // even when it lands before dispatch or races the term's own renewal.
+    let gatewayAuthority: AbortSignal | undefined;
+    const gatewayFence = (error: unknown) => {
+      const reason = gatewayAuthority?.aborted ? gatewayAuthority.reason : undefined;
+      return reason instanceof IsolatedGrantUncertain && !(error instanceof GatewaySettleTimeout)
+        ? reason
+        : error;
+    };
     const invoke = async (): Promise<T> => {
       // Reserve against the same callback quota before decrypted config or grant queries can queue.
       let releaseAdmission: () => void;
@@ -1579,6 +1588,7 @@ async function bind(
         if (preflightTrace) publishPreflight(preflightTrace, "admitted");
       }
       if (!grant) throw new IsolatedRpcError("refused");
+      if (exchange?.channel?.method === "connect") gatewayAuthority = grant.authoritySignal;
       // The caller's signal may follow long-lived sources: a linked signal for this invocation,
       // detached when it ends. Handles it opened close with the invocation (lanes cleanup).
       // A leased codec call also ends when its revision starts to drain (replaced, upgraded or
@@ -1757,22 +1767,26 @@ async function bind(
     };
     if (!codec) return invoke();
     try {
-      // The device broker owns its codec until the last callback, including cancellation.
-      if (codecCall?.device?.call.method === "lowerCeiling") return await invoke();
-      const value = await codec.run(async () => {
-        let reply: T;
-        try {
-          reply = await invoke();
-        } catch (error) {
-          throw failed ? failed(error, codec) : error;
-        }
-        return finish ? finish(reply, codec) : reply;
-      });
-      codec.complete();
-      return value;
-    } finally {
-      codec.close();
-      if (gatewaySettled) await settleGateway(gatewaySettled);
+      try {
+        // The device broker owns its codec until the last callback, including cancellation.
+        if (codecCall?.device?.call.method === "lowerCeiling") return await invoke();
+        const value = await codec.run(async () => {
+          let reply: T;
+          try {
+            reply = await invoke();
+          } catch (error) {
+            throw failed ? failed(error, codec) : error;
+          }
+          return finish ? finish(reply, codec) : reply;
+        });
+        codec.complete();
+        return value;
+      } finally {
+        codec.close();
+        if (gatewaySettled) await settleGateway(gatewaySettled);
+      }
+    } catch (error) {
+      throw gatewayFence(error);
     }
   };
   const id = descriptor.id;
@@ -2246,7 +2260,9 @@ async function bind(
         verify: (args) => invoke("verify", args),
         async connect(args) {
           let failedRenewals = 0;
-          // Consecutive grant fences that were not revocations, since the last served event.
+          // Consecutive grant fences that were not revocations, since the last served event or
+          // scheduled rotation. An idle connection can carry a count across hours: harmless, as
+          // the give-up hands the connection to the supervisor, which connects it again.
           let uncertain = 0;
           let reopenAfterMs = 0;
           // Stay under the same supervisor lease. Await lane cleanup before opening another term.
@@ -2271,6 +2287,7 @@ async function bind(
                 if (channel.eventProgress === "accepted") uncertain = 0;
                 const fields = {
                   plugin: manifest.name,
+                  connectionId: args.connectionId,
                   reason: error.reason,
                   phase: error.phase,
                   attempt: uncertain + 1,
@@ -2280,6 +2297,7 @@ async function bind(
                     "Isolated gateway connection closed: grant still unconfirmed",
                     fields,
                   );
+                  observer?.gatewayGrantClosed();
                   throw error;
                 }
                 reopenAfterMs = gatewayReopenDelay(uncertain);
@@ -2295,8 +2313,8 @@ async function bind(
                 (term.signal.reason !== renew && term.signal.reason?.name !== "TimeoutError")
               )
                 throw error;
-              // A renewed term was admitted and served: its grant was confirmed.
-              uncertain = 0;
+              // A scheduled rotation ran its whole term on a confirmed grant.
+              if (term.signal.reason?.name === "TimeoutError") uncertain = 0;
               // Empty scheduled rotations neither consume nor reset the failure budget.
               if (channel.eventProgress === "accepted") failedRenewals = 0;
               if (

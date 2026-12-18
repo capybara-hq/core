@@ -2545,6 +2545,62 @@ it.each(["recheck_failed", "recheck_deadline", "epoch_expired"] as const)(
   },
 );
 
+it.each(["before dispatch", "racing the term's renewal"])(
+  "backs off a gateway term whose grant fence lands %s (#2195)",
+  async (when) => {
+    const authority = new AbortController();
+    const authorize = vi.fn(
+      async (): Promise<IsolatedInvocationGrant | undefined> => ({
+        ...granted(),
+        authoritySignal: authority.signal,
+      }),
+    );
+    transport.invoke
+      .mockImplementationOnce(async (_id, _args, scope) => {
+        authority.abort(new IsolatedGrantUncertain("recheck_failed", "in_flight"));
+        if (when === "before dispatch") throw new IsolatedRpcError("cancelled");
+        // An event's own confirmation failed: the exchange renews the term at the same time.
+        scope.channel?.renew?.();
+        throw new IsolatedRpcError("refused");
+      })
+      .mockImplementationOnce(serving);
+    authorize.mockResolvedValueOnce({ ...granted(), authoritySignal: authority.signal });
+    authorize.mockResolvedValueOnce(granted());
+    const run = await gateway(authorize);
+    try {
+      await vi.advanceTimersByTimeAsync(gatewayReopenDelay(1) - 1);
+      // Not a renewal and not the end: the connection waits out its backoff.
+      expect(authorize).toHaveBeenCalledTimes(1);
+      expect(run.ended()).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(authorize).toHaveBeenCalledTimes(2);
+      expect(transport.invoke).toHaveBeenCalledTimes(2);
+      expect(run.adapter.logs.find((line) => line.includes("reopening"))).toContain(
+        '"connectionId":"one"',
+      );
+    } finally {
+      await run.close();
+    }
+  },
+);
+
+it("returns at once when the connection is released during a reopen backoff (#2195)", async () => {
+  transport.invoke.mockImplementationOnce(async () => {
+    throw new IsolatedGrantUncertain("recheck_deadline", "in_flight");
+  });
+  const authorize = vi.fn(async () => granted());
+  const run = await gateway(authorize);
+  try {
+    await vi.advanceTimersByTimeAsync(1);
+    run.holder.abort();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(run.ended()).toEqual({ ok: true });
+    expect(authorize).toHaveBeenCalledTimes(1);
+  } finally {
+    await run.close();
+  }
+});
+
 it.each(["in flight", "at the reopen"])(
   "never reopens a gateway whose grant was revoked %s (#2195)",
   async (when) => {

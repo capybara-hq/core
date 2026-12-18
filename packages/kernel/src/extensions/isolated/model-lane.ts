@@ -13,7 +13,11 @@ import { modelSchedulingForRun } from "../../runtime/run-execution.js";
 import { untilAborted } from "../../until-aborted.js";
 import type { ExtensionPackageSection } from "../package.js";
 import { isolatedDeploymentSchema } from "./admission.js";
-import type { IsolatedInvocationGrant } from "./authorization.js";
+import {
+  type GrantUncertainReason,
+  IsolatedGrantUncertain,
+  type IsolatedInvocationGrant,
+} from "./authorization.js";
 import { ISOLATED_MODEL_UPLOAD_BYTES } from "./child-protocol.js";
 import { CodecInvocation, type CodecSinkBudget } from "./codecs/index.js";
 import { checkModelCancellation } from "./codecs/model-cancellation.js";
@@ -52,6 +56,15 @@ export interface FixtureHost {
 
 function refused(): never {
   throw new ApiError("agent.model_unavailable", "Model fixture unavailable");
+}
+
+/** A grant that could not be confirmed is no decision, never a credential problem (#2195). */
+function unconfirmed(reason: GrantUncertainReason): never {
+  throw new ApiError(
+    "agent.model_unavailable",
+    `Model fixture unavailable: grant unconfirmed (${reason})`,
+    [{ reason }],
+  );
 }
 
 /** The selection is local to one registry call. No RPC input can choose the role or deployment scope. */
@@ -208,6 +221,7 @@ function dispatch(
               (late) => late?.release(),
               () => {},
             );
+            if (error instanceof IsolatedGrantUncertain) unconfirmed(error.reason);
             throw error;
           }
           if (!grant) refused();

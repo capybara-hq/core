@@ -9,6 +9,7 @@ import type {
   UpDownCounter,
 } from "@opentelemetry/api";
 import { kernelMeter } from "../../infra/metrics/kernel-metrics.js";
+import type { GrantUncertainReason } from "./authorization.js";
 import type { ExtensionUsageCounters, UsageCounter } from "./usage.js";
 
 /**
@@ -339,13 +340,10 @@ function instruments(): Instruments {
  */
 export function recordGrantFence(
   plugin: string | undefined,
-  reason: "recheck_failed" | "recheck_deadline",
+  reason: GrantUncertainReason,
   calls: number,
 ): void {
-  instruments().rejections.add(calls, {
-    plugin: plugin ?? "none",
-    reason: reason === "recheck_failed" ? "grant_recheck_failed" : "grant_recheck_deadline",
-  });
+  instruments().rejections.add(calls, { plugin: plugin ?? "none", reason: `grant_${reason}` });
 }
 
 export function recordInvalidOrgOverride(plugin: string): void {
@@ -593,6 +591,15 @@ export class IsolationObserver {
   }
 
   /** `limit` names the full share for a preflight refusal: the org's slots or the principal's. */
+  /** A gateway connection gave up after repeated unconfirmed grants (#2195). */
+  gatewayGrantClosed(): void {
+    instruments().rejections.add(1, {
+      plugin: this.plugin,
+      revision: this.revisionLabel,
+      reason: "grant_gateway_closed",
+    });
+  }
+
   rejected(call: CallLabels, reason: RejectionReason, limit?: "org" | "principal"): void {
     instruments().rejections.add(1, { ...this.labels(call), reason, ...(limit && { limit }) });
   }

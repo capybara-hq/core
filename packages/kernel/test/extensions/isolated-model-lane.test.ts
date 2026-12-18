@@ -775,6 +775,32 @@ it("preserves a vendor authentication error and an outer grant denial", async ()
   });
 });
 
+it("refuses a model call whose grant check fails as unavailable, never as auth (#2195)", async () => {
+  const open = await ready("a");
+  const original = fixture.authorize;
+  // Drop the cached grant so the next admission reads PostgreSQL, and fail that read.
+  grants.revoke({ plugin, orgId: "a" });
+  fixture.authorize = (orgId) =>
+    grants.issue(
+      { plugin, ...(orgId && { orgId }) },
+      async () => {
+        throw new Error("Connection reset");
+      },
+      undefined,
+      lifecycle.signal,
+    );
+  try {
+    const failure = (await open(request("echo:test"))).next();
+    await expect(failure).rejects.toMatchObject({
+      code: "agent.model_unavailable",
+      details: [{ reason: "recheck_failed" }],
+    });
+    await expect(failure).rejects.not.toMatchObject({ kind: "auth" });
+  } finally {
+    fixture.authorize = original;
+  }
+});
+
 it("cancels an idle stream with no caller activity", async () => {
   limits.runtime.streamIdleMs = 200;
   const iterator = await (await ready("a"))(request("stall"));
