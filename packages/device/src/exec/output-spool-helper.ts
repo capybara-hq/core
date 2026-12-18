@@ -9,6 +9,11 @@ def identity(fd):
     if not stat.S_ISREG(s.st_mode) or s.st_uid!=os.getuid(): raise ValueError('Invalid owned output identity')
     return {'dev':s.st_dev,'ino':s.st_ino,'uid':s.st_uid}
 
+def same(a,b,same_boot):
+    # macOS numbers its volumes anew at each boot: across a reboot only the inode and owner hold
+    if same_boot: return a==b
+    return isinstance(b,dict) and a['ino']==b.get('ino') and a['uid']==b.get('uid')
+
 def components(path):
     if not isinstance(path,str) or not path.startswith('/') or '\\' in path or '\x00' in path: raise ValueError('Invalid private path')
     if path=='/': return []
@@ -65,7 +70,7 @@ def run(m):
         if root_stat.st_uid!=os.getuid() or root_stat.st_mode&0o077: raise ValueError('Private spool root must be owner controlled')
         if '/' in spool_name or spool_name in ('','.','..'): raise ValueError('Invalid private locator')
         root_identity={'dev':root_stat.st_dev,'ino':root_stat.st_ino,'uid':root_stat.st_uid}
-        if m.get('existing') and root_identity!=m['directory']: raise ValueError('Private root identity changed')
+        if m.get('existing') and not same(root_identity,m['directory'],m.get('sameBoot') is True): raise ValueError('Private root identity changed')
         anchors.append((m['root'],os.dup(root)))
         spool_parent=root
         flags=os.O_RDWR|os.O_NOFOLLOW
@@ -77,7 +82,7 @@ def run(m):
         expected=identity(fds['spool'])
         if os.fstat(fds['spool']).st_mode&0o077: raise ValueError('Private spool permissions changed')
         if m.get('existing'):
-            if expected!=m['identity'] or os.fstat(fds['spool']).st_size<m['committed']: raise ValueError('Retained output identity or length lost')
+            if not same(expected,m['identity'],m.get('sameBoot') is True) or os.fstat(fds['spool']).st_size<m['committed']: raise ValueError('Retained output identity or length lost')
             return {'identity':expected,'directory':root_identity,'directories':0}
         dirs.append(os.dup(root))
         finals.append((root,spool_name,expected))
