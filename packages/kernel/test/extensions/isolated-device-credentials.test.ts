@@ -290,8 +290,15 @@ async function run(
           },
         },
       );
-      // Cloud work acceptance is deliberately insufficient for terminal settlement.
-      await expect(invoked).rejects.toThrow("Device provider failed");
+      // Cloud work acceptance is deliberately insufficient for terminal settlement. Once a
+      // request may have reached the engine, the effect is unknown rather than failed.
+      const failure = await invoked.catch((error: unknown) => error);
+      expect(failure).toMatchObject({
+        message:
+          send.mock.calls.length > 0
+            ? "Device operation outcome is unknown"
+            : "Device provider failed",
+      });
       expect(dispose).toHaveBeenCalledOnce();
       expect(codec.referenceCount).toBe(0);
       release();

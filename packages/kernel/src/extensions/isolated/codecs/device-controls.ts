@@ -5,6 +5,7 @@ import {
   isDeviceOfflineError,
   isDeviceRequestNotSent,
   isDialInAnswerTimeoutError,
+  isSandboxOperationOutcomeUnknownError,
   SITE_ACCESS_ACTIONS,
   type SiteAccessAsk,
 } from "@capybara-hq/plugin-sdk";
@@ -212,6 +213,8 @@ export class DeviceControls {
         if (isDeviceOfflineError(error)) result = { error: "offline" };
         else if (isDeviceRequestNotSent(error)) result = { error: "notSent" };
         else if (isDialInAnswerTimeoutError(error)) result = { error: "unknownOutcome" };
+        // A sent request with a lost answer may have run: never an ordinary failure.
+        else if (isSandboxOperationOutcomeUnknownError(error)) result = { error: "outcomeUnknown" };
         else if (error instanceof DialInStreamElsewhereError) result = { error: "elsewhere" };
         else throw new IsolatedRpcError(error instanceof IsolatedRpcError ? error.code : "failed");
       }

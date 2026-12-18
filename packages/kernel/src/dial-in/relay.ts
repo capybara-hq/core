@@ -9,6 +9,7 @@ import {
   parseLowerCeiling,
   parseMachineConsent,
   parseServiceNetworkSnapshot,
+  SandboxOperationOutcomeUnknownError,
 } from "@capybara-hq/plugin-sdk";
 import { parseDeviceFrame } from "@capybara-hq/plugin-sdk/device-protocol";
 import { Inject, Injectable } from "@nestjs/common";
@@ -867,6 +868,13 @@ export async function isolatedFacts(
     // The relay never derives this body from kernel rows: the host built it from the
     // admitted call. Bind its exact bytes so the gateway sends nothing else.
     const body = op.work === null ? null : isolatedWorkBody(op.work);
+    // A command runs as the acting owner on their own device, never as another account.
+    const command = body as { op: string; args: { actor?: { accountId?: unknown } } } | null;
+    if (
+      (command?.op === "exec" || command?.op === "backgroundStart") &&
+      command.args.actor?.accountId !== row.account_id
+    )
+      refused();
     const pin: IsolatedPin = {
       ...base,
       targetDigest: createHash("sha256")
@@ -1084,6 +1092,7 @@ async function captureIsolated(
 
     const route = {
       orgId: pin.orgId,
+      accountId: pin.accountId,
       deviceId,
       instanceId: pin.instanceId,
       generation,
@@ -1215,7 +1224,8 @@ async function captureIsolated(
       } catch {
         if (!attempted || !run || (await run(isolatedRefuse).catch(() => 0)) === 1)
           throw new DeviceRequestNotSentError("Isolated request refused");
-        throw new Error("Isolated request outcome unknown");
+        // The frame may have reached the machine: never report this as an ordinary failure.
+        throw new SandboxOperationOutcomeUnknownError("The isolated device request has no answer");
       } finally {
         lifetime.signal.removeEventListener("abort", notify);
         if (unsubscribe) await unsubscribe().catch(() => {});
@@ -1223,6 +1233,7 @@ async function captureIsolated(
     }
     const gateway: LocalGateway = Object.freeze({
       ...route,
+      answerMarginMs: host.margin(),
       queuedAt,
       now: () => now("end"),
       requestId: () => id,
