@@ -97,6 +97,8 @@ function store() {
     // a whole resolveKey answer to return instead, and history counters to override
     answer: undefined as unknown,
     historyOverride: {} as Record<string, unknown>,
+    // the host's synchronous in-process check (revision live, provider loaded); a function throws
+    current: true as boolean | (() => boolean),
   };
 }
 
@@ -269,12 +271,13 @@ function host(data: Store, clock = manualClock()) {
         unattended: root?.unattended ?? false,
       };
     },
-    history: () => {
+    current: () => (typeof data.current === "function" ? data.current() : data.current),
+    history: async () => {
       hooks.history?.();
       return {
-        binding: data.bindingChanges,
-        permission: data.permissionChanges,
-        rows: data.rowChanges,
+        binding: String(data.bindingChanges),
+        permission: String(data.permissionChanges),
+        rows: String(data.rowChanges),
         ...data.historyOverride,
       } as ListingHistory;
     },
@@ -1833,9 +1836,9 @@ for (const name of ["tool", "embed"] as const) {
     }
   });
 
-  it(`refuses missing, null, string, negative and fractional ${name} history counters`, async () => {
+  it(`refuses missing, null, numeric, empty, oversize and malformed ${name} history values`, async () => {
     for (const field of ["binding", "permission", "rows"]) {
-      for (const value of [undefined, null, "1", -1, 1.5]) {
+      for (const value of [undefined, null, 1, "", "a".repeat(129), "A1", "1 "]) {
         // at bind: nothing allocated
         const atBind = store();
         atBind.historyOverride = { [field]: value };
@@ -1869,6 +1872,55 @@ for (const name of ["tool", "embed"] as const) {
     data.bindingChanges = 4;
     await refusedRead(t);
     expect(t.calls.resolve).toBe(0);
+  });
+
+  it(`reads the ${name} history last before delivery (routes design, async history)`, async () => {
+    const t = await boundIn(name, store());
+    const order: string[] = [];
+    t.hooks.afterRows = () => {
+      t.hooks.live = () => {
+        order.push("live");
+      };
+      t.hooks.history = () => {
+        order.push("history");
+      };
+    };
+    const result = await attempt(t);
+    expect(result.published).toBe(1);
+    // the live recheck, then the history read, then only synchronous checks and the publish
+    expect(order).toEqual(["live", "history"]);
+    // a change committed during the final live recheck is caught by the history read after it
+    const data = store();
+    const late = await boundIn(name, data);
+    late.hooks.afterRows = () => {
+      late.hooks.live = () => {
+        data.bindingChanges += 1;
+      };
+    };
+    await refusedRead(late);
+    expect(late.listing.counts).toMatchObject({ discards: 1, deliveries: 0 });
+  });
+
+  it(`refuses a ${name} read when the revision is replaced after the last history read (#2271 F1)`, async () => {
+    // replaced in the window between the final history read and the publish: only the
+    // synchronous in-process check sees it
+    const data = store();
+    const t = await boundIn(name, data);
+    t.hooks.afterRows = () => {
+      t.hooks.history = () => {
+        data.current = false;
+      };
+    };
+    await refusedRead(t);
+    expect(t.listing.counts).toMatchObject({ discards: 1, deliveries: 0 });
+    // a check that throws discards too
+    const thrown = store();
+    const u = await boundIn(name, thrown);
+    thrown.current = () => {
+      throw new Error("registry gone");
+    };
+    await refusedRead(u);
+    expect(u.listing.counts).toMatchObject({ discards: 1, deliveries: 0 });
   });
 
   it(`publishes no ${name} failure raised before the comparison`, async () => {

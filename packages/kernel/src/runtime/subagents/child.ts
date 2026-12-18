@@ -123,7 +123,7 @@ export async function dispatchOfCall(
  */
 // org-filter: walks parent links of a kernel-resolved conversation (a run's); a sub-agent
 // conversation is always created in its parent's org
-async function ancestryOf(db: KernelSchemaDb, conversationId: string): Promise<string[]> {
+export async function ancestryOf(db: KernelSchemaDb, conversationId: string): Promise<string[]> {
   const chain = [conversationId];
   for (let i = 0; i < 16; i++) {
     const row = await db

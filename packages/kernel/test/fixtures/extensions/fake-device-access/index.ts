@@ -128,6 +128,14 @@ type ServiceEventHooks = {
 };
 
 /**
+ * The kernel's loopback listing support of the fixture's live ctx (5.1e PR 3a), captured at setup:
+ * a kernel field the SDK type does not show, read only by kernel tests.
+ */
+export function fakeListingSupport(): unknown {
+  return (globalThis as { __fakeListingSupport?: unknown }).__fakeListingSupport;
+}
+
+/**
  * Every call of the `echo-host` service-event handler (`ctx.deviceAccess.onServiceEvent`), in
  * order, failed ones included; a test clears it with `splice(0)`.
  */
@@ -210,6 +218,9 @@ export default defineExtension(
       },
     ],
     setup(ctx: ExtensionContext) {
+      (globalThis as { __fakeListingSupport?: unknown }).__fakeListingSupport = (
+        ctx as { loopbackListing?: unknown }
+      ).loopbackListing;
       ctx.http.registerRouter({ "GET /ui/viewer": async () => new Response("viewer") });
       ctx.http.registerRouter({
         "POST /ui/ticket": async (_req, caller) => {

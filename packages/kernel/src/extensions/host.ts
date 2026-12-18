@@ -50,6 +50,7 @@ import {
   type InboxBackend,
   type KernelDeps,
   type KernelExtensionContext,
+  type ListingHistorySource,
   type PluginReadsBackend,
   pluginSchemaName,
   queryEnabledPlugins,
@@ -78,7 +79,11 @@ import { kernelDb } from "../db/kernel-schema.js";
 import { migrate } from "../db/migrator.js";
 import { createDb } from "../db/pool.js";
 import type { ServiceEventsBackend } from "../device-access/service-events.js";
-import { DEVICE_ACCESS_BACKEND, SERVICE_EVENTS_BACKEND } from "../device-access/token.js";
+import {
+  DEVICE_ACCESS_BACKEND,
+  LISTING_HISTORY_BACKEND,
+  SERVICE_EVENTS_BACKEND,
+} from "../device-access/token.js";
 import { DialInAccess } from "../dial-in/access.js";
 import { ApiError } from "../errors.js";
 import type { PluginRouteTable } from "../http/plugin-dispatch.js";
@@ -1342,13 +1347,16 @@ export class ExtensionHost {
      * (`ctx.agents`, `ctx.conversations`, `ctx.people`, {@link PLUGIN_READS_BACKEND}) and
      * `ExternalConversationsService` (`ctx.conversations`' external methods,
      * {@link EXTERNAL_CONVERSATIONS_BACKEND}) and
-     * `ServiceEvents` (`ctx.devices.serviceEvent`, {@link SERVICE_EVENTS_BACKEND}) likewise.
+     * `ServiceEvents` (`ctx.devices.serviceEvent`, {@link SERVICE_EVENTS_BACKEND}) and
+     * `ListingHistoryReader` (a loopback listing's history, {@link LISTING_HISTORY_BACKEND})
+     * likewise.
      */
     @Optional()
     @Inject(ModuleRef)
     private readonly modules?: {
       get(token: typeof DEVICE_ACCESS_BACKEND, opts: { strict: false }): DeviceAccessBackend;
       get(token: typeof SERVICE_EVENTS_BACKEND, opts: { strict: false }): ServiceEventsBackend;
+      get(token: typeof LISTING_HISTORY_BACKEND, opts: { strict: false }): ListingHistorySource;
       get(token: typeof ExtensionEffects, opts: { strict: false }): ExtensionEffects;
       get(token: typeof ExtensionEffectKeys, opts: { strict: false }): ExtensionEffectKeys;
       get(token: typeof TRIGGER_EVENTS_BACKEND, opts: { strict: false }): TriggersBackend;
@@ -1574,6 +1582,13 @@ export class ExtensionHost {
       deviceAccess: () => {
         try {
           return modules?.get(DEVICE_ACCESS_BACKEND, { strict: false });
+        } catch {
+          return undefined;
+        }
+      },
+      listingHistory: () => {
+        try {
+          return modules?.get(LISTING_HISTORY_BACKEND, { strict: false });
         } catch {
           return undefined;
         }

@@ -25,6 +25,7 @@ import {
   ConversationNoticesModule,
 } from "../device-access/conversation-notice-delivery.js";
 import { HostServiceStopSweepJob } from "../device-access/host-service-stop-sweep.js";
+import { ListingHistorySweepJob } from "../device-access/listing-history-sweep.js";
 import { DeviceServiceEventWorkersModule } from "../device-access/service-events.js";
 import { DeviceSiteGrantsModule } from "../device-access/site-grants.module.js";
 import { ErasureModule } from "../erasure/erasure.module.js";
@@ -170,6 +171,8 @@ export class WorkerModule {
         // owed host service stops of connected machines and deleted devices (local agents spec,
         // call 5)
         HostServiceStopSweepJob,
+        // listing change rows of gone entities (isolated device access routes design, Retention)
+        ListingHistorySweepJob,
         // loopback port grants past their 24 hours (browser loopback port grants design §4)
         LoopbackExpiryJob,
         ToolJobs,

@@ -1722,6 +1722,20 @@ export interface DeviceConversationNoticesTable {
  * one conversation tree (browser loopback port grants design §6). At most one live row (null
  * `revoked_at`) per (device, service, conversation, port).
  */
+/**
+ * 0290: the change counter of one listing binding key (isolated device access routes design,
+ * "Change history in PG"), advanced only by triggers, never rewound (`ListingHistoryReader`).
+ */
+export interface DeviceListingChangesTable {
+  org_id: string;
+  kind: "conversation" | "device" | "provider" | "grant-rows";
+  /** A conversation or device id, a provider name, or `<root conversation>/<device>/<service>`. */
+  key: string;
+  /** bigint; pg returns it as a string. */
+  seq: string;
+  changed_at: Generated<Date>;
+}
+
 export interface DeviceLoopbackGrantsTable {
   id: string;
   org_id: string;
@@ -2940,6 +2954,7 @@ export interface KernelDatabase {
   device_projects: DeviceProjectsTable;
   device_conversation_notices: DeviceConversationNoticesTable;
   device_loopback_grants: DeviceLoopbackGrantsTable;
+  device_listing_changes: DeviceListingChangesTable;
   device_site_grants: DeviceSiteGrantsTable;
   device_service_network_history: ServiceNetworkHistoryTable;
   device_service_access_minutes: ServiceAccessMinutesTable;

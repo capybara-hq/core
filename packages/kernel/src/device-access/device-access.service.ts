@@ -41,7 +41,7 @@ import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { KERNEL_LOGGER, REDIS } from "../infra/tokens.js";
 import { currentExecutionClaim } from "../runtime/run-execution.js";
-import { rootConversationOf } from "../runtime/subagents/child.js";
+import { ancestryOf, rootConversationOf } from "../runtime/subagents/child.js";
 import { type DeviceProjectReach, narrowerProjectReach } from "../sandbox/device-sandbox.js";
 import { assertServiceSpec, DeviceServices } from "../sandbox/device-services.js";
 import {
@@ -202,6 +202,16 @@ const shellWord = (s: string): string =>
  * path. Refused hosts land in the call scope for the pipeline. Viewer tickets are
  * single-use Redis records. Handoff answers follow the questions service's checks and audits.
  */
+/** The key a listing binds: owner, org, exact conversation, root, device and qualified service. */
+export interface LoopbackListingKey {
+  orgId: string;
+  ownerAccountId: string;
+  conversationId: string;
+  rootConversationId: string;
+  deviceId: string;
+  serviceId: string;
+}
+
 @Injectable()
 export class DeviceAccessService {
   constructor(
@@ -902,6 +912,125 @@ export class DeviceAccessService {
       d.rootConversationId,
     );
     return rows.map(viewOf);
+  }
+
+  /**
+   * A listing lookup compared inside the backend (5.1e PR 3a, routes design "The backend compares
+   * inside the lookup"). It resolves the actual key for the expectation's conversation as
+   * {@link loopbackPorts} does: the owner is verified by `scopedDevice`, which refuses another
+   * account. It compares org, exact conversation, root, device and qualified service with
+   * `expected` before it reads rows or answers an unattended tree's empty list. A mismatch refuses:
+   * the lookup never follows a replacement.
+   */
+  async loopbackListing(
+    caller: DeviceAccessCaller,
+    expected: LoopbackListingKey,
+    service: string,
+  ): Promise<{ key: LoopbackListingKey; unattended: boolean; views: LoopbackGrantView[] }> {
+    const { d, key } = await this.loopbackKey(
+      caller,
+      {
+        orgId: expected.orgId,
+        accountId: expected.ownerAccountId,
+        conversationId: expected.conversationId,
+        service,
+      },
+      null,
+    );
+    const actual: LoopbackListingKey = {
+      orgId: d.orgId,
+      // copied from the expectation only because scopedDevice (via loopbackKey, with
+      // `accountId: expected.ownerAccountId`) has already refused `not_owner` for any other owner
+      ownerAccountId: expected.ownerAccountId,
+      conversationId: d.conversationId,
+      rootConversationId: d.rootConversationId,
+      deviceId: d.deviceId,
+      serviceId: key.serviceId,
+    };
+    if (
+      actual.orgId !== expected.orgId ||
+      actual.conversationId !== expected.conversationId ||
+      actual.rootConversationId !== expected.rootConversationId ||
+      actual.deviceId !== expected.deviceId ||
+      actual.serviceId !== expected.serviceId
+    )
+      throw new DeviceAccessError("invalid_request", "The listing's binding no longer holds.");
+    const unattended = await this.unattendedTree(d);
+    const views = unattended
+      ? []
+      : (
+          await this.loopback.liveForRoot(d.orgId, d.deviceId, key.serviceId, d.rootConversationId)
+        ).map(viewOf);
+    return { key: actual, unattended, views };
+  }
+
+  /**
+   * The provider `name` as this replica has it loaded now, `plugin@version`, or undefined when it
+   * is neither registered in process nor a loaded extension (5.1e PR 3a, #2271 F1). Synchronous:
+   * a listing checks it in the same job as its publish.
+   */
+  loadedProvider(name: string): string | undefined {
+    const entry = this.providers.forDevice(name);
+    return entry && `${entry.plugin}@${entry.version}`;
+  }
+
+  /**
+   * The keys a listing's change history reads (5.1e PR 3a): the conversation chain from the scope
+   * up to the root, and the bound device's provider (null when the device is gone or has none).
+   */
+  async listingHistoryScope(binding: {
+    orgId: string;
+    conversationId: string;
+    deviceId: string;
+  }): Promise<{ chain: string[]; provider: string | null }> {
+    const chain = await ancestryOf(this.db, binding.conversationId);
+    const device = await this.db
+      .selectFrom("devices")
+      .select("provider")
+      .where("id", "=", binding.deviceId)
+      .where("org_id", "=", binding.orgId)
+      .executeTakeFirst();
+    return { chain, provider: device?.provider ?? null };
+  }
+
+  /**
+   * What a listing host reads at every use (5.1e PR 3a): the conversation's org, owner and root, the
+   * root's owner and bound device, and whether the tree runs unattended. Missing rows read as
+   * undefined; another org's conversation reads as missing.
+   */
+  async listingLive(binding: { orgId: string; conversationId: string }): Promise<{
+    conversation: { orgId: string; accountId: string; rootConversationId: string } | undefined;
+    root: { accountId: string; deviceId: string | null } | undefined;
+    unattended: boolean;
+  }> {
+    const conv = await this.db
+      .selectFrom("conversations")
+      .select(["org_id", "account_id"])
+      .where("id", "=", binding.conversationId)
+      .where("org_id", "=", binding.orgId)
+      .where("deleted_at", "is", null)
+      .executeTakeFirst();
+    if (conv === undefined) return { conversation: undefined, root: undefined, unattended: false };
+    const rootConversationId = await this.rootOf(binding.conversationId);
+    const root = await this.db
+      .selectFrom("conversations")
+      .select(["account_id", "device_id"])
+      .where("id", "=", rootConversationId)
+      .where("org_id", "=", binding.orgId)
+      .where("deleted_at", "is", null)
+      .executeTakeFirst();
+    const unattended = await this.unattendedTree({
+      orgId: binding.orgId,
+      conversationId: binding.conversationId,
+      rootConversationId,
+      deviceId: root?.device_id ?? "",
+      provider: "",
+    });
+    return {
+      conversation: { orgId: conv.org_id, accountId: conv.account_id, rootConversationId },
+      root: root && { accountId: root.account_id, deviceId: root.device_id },
+      unattended,
+    };
   }
 
   /**

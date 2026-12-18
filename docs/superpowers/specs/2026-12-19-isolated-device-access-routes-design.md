@@ -30,7 +30,9 @@ the host captured when it bound the listing source: owner, org, exact conversati
 qualified service. On every read the method resolves the actual key the same way `loopbackKey` and
 `scopedDevice` do. It compares all six fields before it returns anything, including the empty list
 of an authorized unattended tree. A mismatch refuses: it never follows a replacement. The live rows
-are read by org, root, device and qualified service in the same transaction as the resolution.
+are read by org, root, device and qualified service right after the resolution. They need no shared
+transaction: the listing captures the `grant-rows` seq before the lookup and compares it after, so
+any change committed in between refuses the read.
 In-process `loopbackPorts` keeps its signature and calls the same method with the expectation it
 resolves first.
 
@@ -43,7 +45,7 @@ replacement followed by a restoration still moves the counter. The kinds:
 
 | kind | key | advanced by |
 | --- | --- | --- |
-| `conversation` | conversation id | `conversations` update of `account_id`, `device_id`, `parent_conversation_id` or `deleted_at`, and delete |
+| `conversation` | conversation id | `conversations` update of `account_id`, `device_id`, `parent_conversation_id`, `deleted_at` or `automation_id`, and delete |
 | `device` | device id | `devices` update of `owner_kind`, `owner_account_id`, `provider` or `deleted_at`, and delete; `device_instances` insert, update of `provider`, and delete |
 | `provider` | provider name | the org's device provider selection changing: the rows `DeviceProviderSelection.isOnInOrg` reads, listed in PR 3a |
 | `grant-rows` | `root/device/service` | `device_loopback_grants` insert, update and delete |
@@ -73,6 +75,16 @@ the grant triggers would write the key again. Removing a row is safe only becaus
 (or built from them) and never reused:
 - no later entity can bind to a removed key;
 - a reader still bound to it sees `seq` 0 instead of its captured value and refuses.
+
+**Provider selection (#2271 ruling).** `extension_deployment_configs` advances the grant epoch
+(0290). `extension_replica_status` never does: every replica writes its heartbeat on every
+reconcile, so an epoch over it would refuse every listing in flight, and its freshness depends on
+time, which no trigger sees. The replica status, the loaded registry and the extension's own state
+are rechecked in process instead: by every lookup, and synchronously before publishing, where
+`ListingHost.current()` checks that the revision is still live and the bound provider still loaded
+at the version it had at bind. PR 3b adopts this split, not "deployment tables into the grant
+epoch". The root's `automation_id` is watched; an automation run starting in the tree is rechecked
+live only.
 
 The trigger column lists are the columns `DevicesAccess.usable`, `isOnInOrg` and `scopedDevice` read. A unit
 test in PR 3a lists each read column and checks that it is covered, so adding a read without a

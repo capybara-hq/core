@@ -15,6 +15,7 @@ import { sql } from "kysely";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { type AutomationInsert, AutomationStore } from "../../src/automations/store.js";
 import type { ConversationEvent } from "../../src/conversations/events.js";
+import type { LoopbackListingSupport } from "../../src/ctx/create-ctx.js";
 import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import {
@@ -23,6 +24,14 @@ import {
   type DeviceAccessCaller,
   DeviceAccessService,
 } from "../../src/device-access/device-access.service.js";
+import { createListingHost } from "../../src/extensions/isolated/listing-host.js";
+import {
+  LISTING_CALL_FIELDS,
+  type ListingCall,
+  type ListingFacts,
+  type ListingOutcome,
+  LoopbackListing,
+} from "../../src/extensions/isolated/loopback-listing.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { DeviceServices } from "../../src/sandbox/device-services.js";
 import { PermissionFacts } from "../../src/sandbox/permission-facts.js";
@@ -34,7 +43,10 @@ import type { SandboxUseContext } from "../../src/sandbox/use-context.js";
 import { SANDBOX_UNREACHABLE_TEXT } from "../../src/tools/builtins/sandbox/common.js";
 import { attachCallScope, callScopeOf } from "../../src/tools/call-scope.js";
 import { viewerBinding } from "../../src/ui/viewer-binding.js";
-import { echoServiceSpec } from "../fixtures/extensions/fake-device-access/index.js";
+import {
+  echoServiceSpec,
+  fakeListingSupport,
+} from "../fixtures/extensions/fake-device-access/index.js";
 import {
   fakeServiceStarts,
   readFakeSandboxOps,
@@ -1650,6 +1662,167 @@ describe("ctx.deviceAccess loopback port grants", () => {
         code: "invalid_request",
         message: `${port} is not a port: a loopback port is an integer from 1 to 65535.`,
       });
+  });
+
+  it("compares the listing's expected key inside the lookup (5.1e PR 3a)", async () => {
+    const view = await grantLoopbackPortInOrg(LOOPBACK, { ...scopeOf(), port: 3999 });
+    const { service } = scopeOf();
+    const expected = {
+      orgId,
+      ownerAccountId: s.accountId,
+      conversationId: s.conversationId,
+      rootConversationId: s.conversationId,
+      deviceId: s.deviceId,
+      serviceId: ID,
+    };
+    const lookup = (key: typeof expected, svc = service) =>
+      withOrgScope(orgId, () => access.loopbackListing(LOOPBACK, key, svc));
+    await expect(lookup(expected)).resolves.toEqual({
+      key: expected,
+      unattended: false,
+      views: [view],
+    });
+    // any field that differs from what the backend resolves refuses, before any row is read
+    for (const changed of [
+      { rootConversationId: randomUUID() },
+      { deviceId: randomUUID() },
+      { serviceId: "fake-device-access.other" },
+    ])
+      expect((await refusal(lookup({ ...expected, ...changed }))).code).toBe("invalid_request");
+    expect((await refusal(lookup({ ...expected, ownerAccountId: other.accountId }))).code).toBe(
+      "not_owner",
+    );
+    // a replaced device is never followed
+    const replacement = randomUUID();
+    await db
+      .insertInto("devices")
+      .values({
+        id: replacement,
+        org_id: orgId,
+        owner_kind: "personal",
+        owner_account_id: s.accountId,
+        name: "Replacement",
+        provider: "device-fake",
+      })
+      .execute();
+    await db
+      .updateTable("conversations")
+      .set({ device_id: replacement })
+      .where("id", "=", s.conversationId)
+      .execute();
+    expect((await refusal(lookup(expected))).code).toBe("invalid_request");
+    const live = await withOrgScope(orgId, () =>
+      access.listingLive({ orgId, conversationId: s.conversationId }),
+    );
+    expect(live).toEqual({
+      conversation: { orgId, accountId: s.accountId, rootConversationId: s.conversationId },
+      root: { accountId: s.accountId, deviceId: replacement },
+      unattended: false,
+    });
+    // another org's conversation reads as missing
+    await expect(
+      withOrgScope(orgId, () =>
+        access.listingLive({ orgId: "other-org", conversationId: s.conversationId }),
+      ),
+    ).resolves.toEqual({ conversation: undefined, root: undefined, unattended: false });
+  });
+
+  it("reads a listing history scope: the chain to the root and the device's provider (5.1e PR 3a)", async () => {
+    const child = randomUUID();
+    await sql`INSERT INTO capybara.conversations
+        (id, org_id, agent_id, account_id, kind, parent_conversation_id)
+      VALUES (${child}, ${orgId}, ${s.agentId}, ${s.accountId}, 'subagent', ${s.conversationId})`.execute(
+      db,
+    );
+    const scope = (conversationId: string, deviceId = s.deviceId, org = orgId) =>
+      withOrgScope(orgId, () =>
+        access.listingHistoryScope({ orgId: org, conversationId, deviceId }),
+      );
+    await expect(scope(child)).resolves.toEqual({
+      chain: [child, s.conversationId],
+      provider: LOOPBACK_PROVIDER,
+    });
+    await expect(scope(s.conversationId)).resolves.toEqual({
+      chain: [s.conversationId],
+      provider: LOOPBACK_PROVIDER,
+    });
+    // a device that is gone, or of another org, has no provider
+    await expect(scope(s.conversationId, randomUUID())).resolves.toEqual({
+      chain: [s.conversationId],
+      provider: null,
+    });
+    await expect(scope(s.conversationId, s.deviceId, "other-org")).resolves.toMatchObject({
+      provider: null,
+    });
+  });
+
+  it("delivers through the production listing host and refuses after a PG change (5.1e PR 3a)", async () => {
+    const support = fakeListingSupport() as LoopbackListingSupport;
+    expect(support).toBeDefined();
+    const view = await grantLoopbackPortInOrg(LOOPBACK, { ...scopeOf(), port: 3999 });
+    const origin = {};
+    const facts: ListingFacts = {
+      entry: "tool",
+      origin,
+      invocation: "inv-1",
+      lane: "inv-1",
+      role: "api",
+      mode: "org",
+      extension: support.extension,
+      revision: support.revision,
+      orgId,
+      accountId: s.accountId,
+      ownerAccountId: s.accountId,
+      conversationId: s.conversationId,
+      rootConversationId: s.conversationId,
+      deviceId: s.deviceId,
+      service: "echo",
+      action: "loopbackPorts",
+      deadline: Date.now() + 60_000,
+    };
+    const listing = new LoopbackListing(createListingHost(support, "echo"), facts);
+    const reference = await withOrgScope(orgId, () =>
+      listing.bind({
+        kind: "tool",
+        origin,
+        toolCall: {
+          orgId,
+          accountId: s.accountId,
+          conversationId: s.conversationId,
+          rootConversationId: s.conversationId,
+        },
+      }),
+    );
+    const call = Object.fromEntries(
+      LISTING_CALL_FIELDS.map((field) => [field, facts[field]]),
+    ) as unknown as ListingCall;
+    const read = async () => {
+      let outcome: ListingOutcome | undefined;
+      await withOrgScope(orgId, () =>
+        listing.read(
+          { method: "loopbackPorts", reference, service: "echo" },
+          call,
+          new AbortController().signal,
+          (o) => {
+            outcome = o;
+          },
+        ),
+      );
+      return outcome;
+    };
+    await expect(read()).resolves.toEqual({ ok: true, views: [view] });
+    // a device update the trigger records refuses every later read, even once restored
+    await db
+      .updateTable("devices")
+      .set({ name: "Renamed", deleted_at: new Date() })
+      .where("id", "=", s.deviceId)
+      .execute();
+    await db
+      .updateTable("devices")
+      .set({ deleted_at: null })
+      .where("id", "=", s.deviceId)
+      .execute();
+    await expect(read()).rejects.toMatchObject({ code: "refused" });
   });
 
   it("refuses a non-owner", async () => {

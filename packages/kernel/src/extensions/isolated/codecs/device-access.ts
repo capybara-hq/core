@@ -253,6 +253,17 @@ export function parseSiteGrantsRequest(value: unknown): z.infer<typeof siteGrant
   return codecValue(siteGrantsRequest, value);
 }
 
+const loopbackPortsToolRequest = z.strictObject({ call: callIdentity, service });
+
+/** A tool invocation's `loopbackPorts`: the call it passed and the service, nothing else. */
+export function parseLoopbackPortsToolRequest(
+  value: unknown,
+): z.infer<typeof loopbackPortsToolRequest> {
+  checkFields(value, 0, CALL_BOUNDS);
+  deviceJson(value, CODEC_CONTROL_BYTES);
+  return codecValue(loopbackPortsToolRequest, value);
+}
+
 /** Live site grants of one root and service: one per origin and action, at most this many. */
 export const SITE_GRANTS_MAX = 256;
 const siteGrant = z.strictObject({

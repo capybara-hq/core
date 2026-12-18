@@ -1,4 +1,8 @@
-import { DeviceAccessError, type ToolCallContext } from "@capybara-hq/plugin-sdk";
+import {
+  DEVICE_LOOPBACK_PORTS_KEY,
+  DeviceAccessError,
+  type ToolCallContext,
+} from "@capybara-hq/plugin-sdk";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { KernelExtensionContext } from "../../src/ctx/create-ctx.js";
 import type { ExtensionEffects } from "../../src/ctx/durable-effects.service.js";
@@ -850,5 +854,202 @@ describe("the byte methods of an isolated child's device access (5.1e PR 2b)", (
     }
     expect(ensureService).not.toHaveBeenCalled();
     expect(budget.usedBytes).toBe(0);
+  });
+});
+
+describe("tool loopbackPorts through the invocation's listing (5.1e PR 3a)", () => {
+  const view = {
+    port: 3000,
+    source: "human",
+    expiresAt: "2999-01-01T00:00:00.000Z",
+    database: false,
+  };
+  const key = {
+    orgId: "org-a",
+    ownerAccountId: "owner",
+    conversationId: "conv-1",
+    rootConversationId: "conv-1",
+    deviceId: "dev-1",
+    serviceId: "fixture.browser",
+  };
+  let history: { binding: string; rows: string; permission: string };
+  let active: boolean;
+  let loaded: string | undefined;
+  let device: string | null;
+  const lookup = vi.fn(async (expected: typeof key, _service: string) => ({
+    key: { ...expected },
+    unattended: false,
+    views: [view],
+  }));
+  const live = vi.fn(async () => ({
+    conversation: { orgId: "org-a", accountId: "owner", rootConversationId: "conv-1" },
+    root: { accountId: "owner", deviceId: device },
+    unattended: false,
+  }));
+  const support = {
+    extension: "fixture",
+    revision: "sha-1",
+    services: ["browser"],
+    lookup,
+    live,
+    active: () => active,
+    loadedProvider: (name: string) => (name === "device-local" ? loaded : undefined),
+    permissions: async () => [DEVICE_LOOPBACK_PORTS_KEY],
+    history: vi.fn(async () => ({ ...history, provider: "device-local" })),
+  };
+  const frame = (extra: Record<string, unknown> = {}) => [
+    { call: identity, service: "browser", ...extra },
+  ];
+  const scopeOf = (call: unknown, extra: Partial<Invocation> = {}) =>
+    invocation(call, {
+      role: "api",
+      cleanup: new Set(),
+      signal: new AbortController().signal,
+      ...extra,
+    });
+
+  beforeEach(() => {
+    history = { binding: "b1", rows: "1", permission: "7" };
+    active = true;
+    loaded = "device-local@1.0.0";
+    device = "dev-1";
+    Object.assign(ctx, { loopbackListing: support });
+  });
+
+  it("reads the live grants of the bound key and reuses the binding within the invocation", async () => {
+    const scope = scopeOf(liveCall());
+    await expect(
+      broker("broker.deviceAccess.loopbackPorts", frame(), scope, signal),
+    ).resolves.toEqual({ ok: true, value: [view] });
+    await expect(
+      broker("broker.deviceAccess.loopbackPorts", frame(), scope, signal),
+    ).resolves.toEqual({ ok: true, value: [view] });
+    // the expected key comes from the live call and the root's bound device, never the child
+    expect(lookup).toHaveBeenCalledTimes(2);
+    expect(lookup.mock.calls[0]).toEqual([key, "browser"]);
+    // another service in the same invocation does not match its binding
+    await expect(
+      broker("broker.deviceAccess.loopbackPorts", frame({ service: "other" }), scope, signal),
+    ).rejects.toMatchObject({ code: "refused" });
+  });
+
+  it("refuses a watcher, a mismatched call, a root without device and a superseded revision", async () => {
+    const refusals: [unknown[], Invocation][] = [
+      [frame(), scopeOf(liveCall({}, true))],
+      [frame(), scopeOf(undefined, { watchCall: liveCall({}, true) })],
+      [
+        [{ call: { ...identity, conversationId: "conv-2" }, service: "browser" }],
+        scopeOf(liveCall()),
+      ],
+      // a child scope field is not part of the frame
+      [frame({ accountId: "someone-else" }), scopeOf(liveCall())],
+      // a gateway role never binds
+      [frame(), scopeOf(liveCall(), { role: "gateway" })],
+    ];
+    for (const [args, scope] of refusals)
+      await expect(
+        broker("broker.deviceAccess.loopbackPorts", args, scope, signal),
+      ).rejects.toBeDefined();
+    device = null;
+    await expect(
+      broker("broker.deviceAccess.loopbackPorts", frame(), scopeOf(liveCall()), signal),
+    ).rejects.toMatchObject({ code: "refused" });
+    device = "dev-1";
+    active = false;
+    await expect(
+      broker("broker.deviceAccess.loopbackPorts", frame(), scopeOf(liveCall()), signal),
+    ).rejects.toMatchObject({ code: "refused" });
+    expect(lookup).not.toHaveBeenCalled();
+  });
+
+  it("refuses a read after the history moved, and after the invocation ended", async () => {
+    const scope = scopeOf(liveCall());
+    await broker("broker.deviceAccess.loopbackPorts", frame(), scope, signal);
+    // a replacement followed by a restoration still shows in the binding digest
+    history = { ...history, binding: "b2" };
+    await expect(
+      broker("broker.deviceAccess.loopbackPorts", frame(), scope, signal),
+    ).rejects.toMatchObject({ code: "refused" });
+    history = { ...history, binding: "b1" };
+    // grant rows moving during the lookup discard its result
+    lookup.mockImplementationOnce(async (expected) => {
+      history = { ...history, rows: "2" };
+      return { key: { ...expected }, unattended: false, views: [view] };
+    });
+    await expect(
+      broker("broker.deviceAccess.loopbackPorts", frame(), scope, signal),
+    ).rejects.toMatchObject({ code: "refused" });
+    await expect(
+      broker("broker.deviceAccess.loopbackPorts", frame(), scope, signal),
+    ).resolves.toEqual({ ok: true, value: [view] });
+    for (const close of [...(scope.cleanup ?? [])]) await close();
+    await expect(
+      broker("broker.deviceAccess.loopbackPorts", frame(), scope, signal),
+    ).rejects.toMatchObject({ code: "refused" });
+  });
+
+  it("refuses a read whose revision or provider changed after the last history read (#2271 F1)", async () => {
+    const scope = scopeOf(liveCall());
+    await broker("broker.deviceAccess.loopbackPorts", frame(), scope, signal);
+    // the revision is superseded after live() and the final history read, before the publish
+    lookup.mockImplementationOnce(async (expected) => {
+      support.history.mockImplementationOnce(async () => {
+        active = false;
+        return { ...history, provider: "device-local" };
+      });
+      return { key: { ...expected }, unattended: false, views: [view] };
+    });
+    await expect(
+      broker("broker.deviceAccess.loopbackPorts", frame(), scope, signal),
+    ).rejects.toMatchObject({ code: "refused" });
+    active = true;
+    // the provider is reloaded at another version in that window
+    lookup.mockImplementationOnce(async (expected) => {
+      support.history.mockImplementationOnce(async () => {
+        loaded = "device-local@2.0.0";
+        return { ...history, provider: "device-local" };
+      });
+      return { key: { ...expected }, unattended: false, views: [view] };
+    });
+    await expect(
+      broker("broker.deviceAccess.loopbackPorts", frame(), scope, signal),
+    ).rejects.toMatchObject({ code: "refused" });
+    // a provider not loaded at bind never binds
+    loaded = undefined;
+    await expect(
+      broker("broker.deviceAccess.loopbackPorts", frame(), scopeOf(liveCall()), signal),
+    ).rejects.toMatchObject({ code: "refused" });
+  });
+
+  it("refuses to bind without the invocation's cleanup or signal (#2271 F4)", async () => {
+    for (const missing of [{ cleanup: undefined }, { signal: undefined }])
+      await expect(
+        broker(
+          "broker.deviceAccess.loopbackPorts",
+          frame(),
+          scopeOf(liveCall(), missing as Partial<Invocation>),
+          signal,
+        ),
+      ).rejects.toMatchObject({ code: "refused" });
+    expect(lookup).not.toHaveBeenCalled();
+  });
+
+  it("never publishes a lookup that refused before its comparison", async () => {
+    const scope = scopeOf(liveCall());
+    lookup.mockRejectedValueOnce(
+      new DeviceAccessError("invalid_request", "The listing's binding no longer holds."),
+    );
+    await expect(
+      broker("broker.deviceAccess.loopbackPorts", frame(), scope, signal),
+    ).rejects.toMatchObject({ code: "refused" });
+    // a key the backend resolved differently is a mismatch, never followed
+    lookup.mockImplementationOnce(async (expected) => ({
+      key: { ...expected, deviceId: "dev-2" },
+      unattended: false,
+      views: [view],
+    }));
+    await expect(
+      broker("broker.deviceAccess.loopbackPorts", frame(), scope, signal),
+    ).rejects.toMatchObject({ code: "refused" });
   });
 });

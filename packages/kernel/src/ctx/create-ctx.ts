@@ -100,7 +100,10 @@ import { mirrorScope } from "../conversations/external/mirror-scope.js";
 import { OrderedDrafts } from "../conversations/external/ordered-drafts.js";
 import { pluginSchemaName } from "../db/extension-db.js";
 import { kernelDb } from "../db/kernel-schema.js";
-import type { DeviceAccessService } from "../device-access/device-access.service.js";
+import type {
+  DeviceAccessService,
+  LoopbackListingKey,
+} from "../device-access/device-access.service.js";
 import type { ServiceEventHandler, ServiceEventsBackend } from "../device-access/service-events.js";
 import { type DialInAccess, expectedConnection } from "../dial-in/access.js";
 import { ApiError } from "../errors.js";
@@ -244,6 +247,12 @@ export interface KernelDeps {
    */
   deviceAccess?: () => DeviceAccessBackend | undefined;
   /**
+   * What a loopback listing reads its change history through (`ListingHistoryReader`, 5.1e PR 3a),
+   * found at the time of use like `deviceAccess`. Absent, or resolving to undefined: every listing
+   * history read refuses, so no listing delivers.
+   */
+  listingHistory?: () => ListingHistorySource | undefined;
+  /**
    * What `ctx.devices.serviceEvent` calls through (`ServiceEvents`), found at the time of use like
    * `deviceAccess`. Absent, or resolving to undefined (a ctx built alone in a test, the CLI):
    * `ctx.devices.serviceEvent` rejects.
@@ -290,6 +299,49 @@ export interface KernelDeps {
   log: Logger & { debug?(msg: string, fields?: Record<string, unknown>): void };
 }
 
+/** The PG change history a loopback listing compares (routes design "Change history in PG"). */
+export interface ListingHistorySource {
+  read(scope: {
+    orgId: string;
+    /** The conversation chain from the scope up to the root, nearest first. */
+    chain: readonly string[];
+    deviceId: string;
+    provider: string;
+    rootConversationId: string;
+    serviceId: string;
+  }): Promise<{ binding: string; rows: string; permission: string }>;
+}
+
+/** See {@link KernelExtensionContext.loopbackListing}. */
+export interface LoopbackListingSupport {
+  readonly extension: string;
+  /** The revision's content hash: the listing binds to exactly this revision. */
+  readonly revision: string;
+  /** The approved manifest's declared services. */
+  readonly services: readonly string[];
+  lookup(
+    expected: LoopbackListingKey,
+    service: string,
+  ): ReturnType<DeviceAccessService["loopbackListing"]>;
+  live(binding: {
+    orgId: string;
+    conversationId: string;
+  }): ReturnType<DeviceAccessService["listingLive"]>;
+  /** Whether this revision is still the live one: not superseded or disposing. */
+  active(): boolean;
+  /** `DEVICE_LOOPBACK_PORTS_KEY` while the revision's grant still holds it, else nothing. */
+  permissions(): Promise<string[]>;
+  /**
+   * The binding, rows and permission digests from PG, with the bound device's provider name;
+   * refuses without a history source or a provider.
+   */
+  history(
+    expected: LoopbackListingKey,
+  ): Promise<{ binding: string; rows: string; permission: string; provider: string }>;
+  /** `plugin@version` of the provider as this replica has it loaded now; synchronous. */
+  loadedProvider(name: string): string | undefined;
+}
+
 /** What `ctx.deviceAccess` calls through (`DeviceAccessService`). */
 export type DeviceAccessBackend = Pick<
   DeviceAccessService,
@@ -305,6 +357,10 @@ export type DeviceAccessBackend = Pick<
   | "grantLoopbackPort"
   | "revokeLoopbackPort"
   | "loopbackPorts"
+  | "loopbackListing"
+  | "listingLive"
+  | "listingHistoryScope"
+  | "loadedProvider"
   | "ensureHostService"
   | "hostRequest"
   | "stopHostService"
@@ -648,9 +704,18 @@ async function recordDenial(deps: KernelDeps, plugin: string, item: string): Pro
 /** What {@link resolveUiSlots} returns for a manifest. */
 export type UiResolution = ReturnType<typeof resolveUiSlots>;
 
-/** 内核视角的插件 ctx：插件契约之外还带宿主要用的登记信息与关闭方法。 */
+/**
+ * The kernel view of a plugin ctx: beyond the plugin contract, the registrations the host uses
+ * and the close method.
+ */
 export type KernelExtensionContext = Omit<ExtensionContext, "net"> & {
   net: KernelExtensionNet;
+  /**
+   * The kernel side of an isolated listing host (5.1e PR 3a), never part of the SDK ctx: the
+   * backend lookup compared inside the backend, the live reads, and the revision's held listing
+   * permission. Present with `permissions.deviceAccess.loopbackPorts`.
+   */
+  loopbackListing?: LoopbackListingSupport;
   scopedSecrets?: ScopedSecrets;
   modelGateway?: ModelGateway;
   pushEgress?: ReturnType<typeof createPushEgress>;
@@ -1586,6 +1651,75 @@ export function createExtensionContext(
         } satisfies DeviceAccessCtx;
       })()
     : undefined;
+  const loopbackListingSupport: LoopbackListingSupport | undefined =
+    // The revision label is the content hash, else name@version as the host labels a path-loaded
+    // revision elsewhere. A replaced ctx is never the live one: `active()` refuses it.
+    perms.deviceAccess?.loopbackPorts === true
+      ? ((revision: string) => {
+          const caller = {
+            extension: name,
+            services: [...(perms.deviceAccess?.services ?? [])],
+            sha256: identity.sha256,
+            ...(identity.revision !== undefined && { revision: identity.revision }),
+            superseded: () => disposing || lifecycle.signal.aborted,
+            loopbackPorts: true,
+            siteAccess: perms.deviceAccess?.siteAccess === true,
+            hostServices: [...(perms.deviceAccess?.hostServices ?? [])],
+          };
+          const backend = (): DeviceAccessBackend => {
+            const b = deps.deviceAccess?.();
+            if (!b)
+              throw new DeviceAccessError(
+                "capability_missing",
+                "Device services are not available in this process.",
+              );
+            return b;
+          };
+          return {
+            extension: name,
+            revision,
+            services: Object.freeze([...caller.services]),
+            lookup: async (expected, service) => {
+              await revoked(DEVICE_LOOPBACK_PORTS_KEY);
+              return backend().loopbackListing(caller, expected, service);
+            },
+            live: (binding) => backend().listingLive(binding),
+            active: () => !caller.superseded(),
+            permissions: async () =>
+              !lease || (await lease.check(DEVICE_LOOPBACK_PORTS_KEY))
+                ? [DEVICE_LOOPBACK_PORTS_KEY]
+                : [],
+            history: async (expected) => {
+              const source = deps.listingHistory?.();
+              if (!source)
+                throw new DeviceAccessError(
+                  "capability_missing",
+                  "Device services are not available in this process.",
+                );
+              const { chain, provider } = await backend().listingHistoryScope(expected);
+              // a device that is gone (or has no provider) has no history to compare: refused
+              if (provider === null)
+                throw new DeviceAccessError(
+                  "invalid_request",
+                  "The listing's binding no longer holds.",
+                );
+              const read = await source.read({
+                orgId: expected.orgId,
+                chain,
+                deviceId: expected.deviceId,
+                provider,
+                rootConversationId: expected.rootConversationId,
+                serviceId: expected.serviceId,
+              });
+              return { ...read, provider };
+            },
+            loadedProvider: (provider) => {
+              const b = deps.deviceAccess?.();
+              return b ? b.loadedProvider(provider) : undefined;
+            },
+          };
+        })(identity.sha256 ?? `${name}@${manifest.version}`)
+      : undefined;
   const effectTransactions = new WeakMap<object, Kysely<unknown>>();
   const warnedLegacyEffects = new Set<"trigger" | "inbox.post">();
   const durable = async (
@@ -2861,6 +2995,7 @@ export function createExtensionContext(
   gated("dialIn", dialInApi);
   gated("devices", devicesApi, `provides ${DEVICE_PROVIDER_EXTENSION_POINT}`);
   gated("deviceAccess", deviceAccessApi);
+  if (loopbackListingSupport) Object.assign(ctx, { loopbackListing: loopbackListingSupport });
   gated("triggers", triggersApi);
   gated("inbox", inboxApi);
   gated("agents", agentsApi);
