@@ -68,7 +68,7 @@ it("starts three required stores when a sibling publishes during both other prob
   vi.mocked(isolatedRevision).mockImplementation(async (options) => ({
     ...options.manifest,
     setup(ctx) {
-      ctx.provide("object-store@1", {} as never);
+      ctx.provide("object-store@1", unusedStore() as never);
       options.onLanes?.({
         warmTargets: () => [{ mode: "deployment", count: 1 }],
         warmStatus: () => 1,
@@ -160,3 +160,25 @@ it("starts three required stores when a sibling publishes during both other prob
     for (const cleanup of cleanups) await cleanup();
   }
 });
+
+/** An ObjectStore whose methods these startup tests never call (ctx.provide checks its shape). */
+function unusedStore() {
+  const methods = [
+    "put",
+    "get",
+    "head",
+    "delete",
+    "deletePrefix",
+    "list",
+    "presignGet",
+    "presignPut",
+  ];
+  return Object.fromEntries(
+    methods.map((method) => [
+      method,
+      async () => {
+        throw new Error(`unused object store method ${method}`);
+      },
+    ]),
+  );
+}

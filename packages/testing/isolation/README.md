@@ -71,31 +71,35 @@ await stack.stop();
     no plain-http loopback exemption. Reach a fake through `net` below (https with the test CA).
   - The per-plugin `admission` flag `conversationTargetFixture` admits `conversation-target@1`
     only for the named test plugin. It grants no device operations or host services.
-  - Other admission flags include `identitySourceFixture` and `pushProviderFixture` are still accepted
-    and change nothing: the catalog marks `identity-source@1` (catalog 11) and `push-provider@1`
-    (catalog 10) isolatable;
+  - Other admission flags include `identitySourceFixture`, `pushProviderFixture` and
+    `objectStoreFixture`, still accepted and changing nothing: the catalog marks
+    `identity-source@1` (catalog 11), `push-provider@1` (catalog 10) and `object-store@1`
+    (catalog 15) isolatable;
     `browserFullAccess` lets a client entry run in the page beside an isolated server. Nothing widens
     the server realm.
   - `net`: `{ hosts: { "api.vendor.example": ["127.0.0.1"] }, ca }` maps reviewed hostnames to
     local fakes (and their TLS CA) for `ctx.net`, the identity broker and push egress; every other
     destination follows the ordinary checks.
-  - `storage`: a real object store for the kernel (file library, attachments, `ctx.storage`),
-    which the isolated tier cannot provide: `object-store@1` is not isolatable, and every
-    config-declared archive must run isolated. `true` starts a SeaweedFS container
-    (`startTestS3`, stopped by `close()`); `{ s3 }` uses one you started. The harness installs the
-    `fake-object-store` fixture (`ISOLATION_STORAGE_PLUGIN`; packing needs the optional peer
+  - `storage`: a real object store for the kernel (file library, attachments, `ctx.storage`).
+    Object storage runs only isolated, so only `{ isolated: true, s3, publicEndpoint? }` is
+    accepted: the S3 `endpoint` is https and reached through `net` (with its CA), and
+    `publicEndpoint` is where presigned browser requests go. The harness installs the brokered
+    `isolation-object-store` fixture (`ISOLATION_STORAGE_PLUGIN`; packing needs the optional peer
     `@capybara-hq/plugin-tools`) the way production installs its object store: a required
     bootstrap pin installed by the kernel's bootstrap step from an offline directory, approved
-    before the start as `capybara bootstrap approve` does (with the full access its review asks
-    for), with that S3 as its deployment config. It runs in the kernel process beside the isolated
-    plugins, is not in `kernel.plugins` and is not asserted isolated (the harness asserts it runs
-    `in_process`). `startIsolatedTestKernel` only (`startIsolatedDualReplica` refuses it).
+    before the start as `capybara bootstrap approve` does, with that S3 as its deployment config.
+    It runs isolated, joins `kernel.plugins` and is asserted isolated like them.
     `uploadLibraryFile(req, orgId, { name, contentType, bytes })` then uploads a file to the
     signed-in user's library through the kernel's upload routes (create, the presigned form,
     finalize) and returns its `fileId`:
 
     ```ts
-    const kernel = await startIsolatedTestKernel({ stack, extensions: [file], storage: true });
+    const kernel = await startIsolatedTestKernel({
+      stack,
+      extensions: [file],
+      net, // maps the store's https endpoint to a TLS front of the S3 container
+      storage: { isolated: true, s3: { ...s3, endpoint: "https://storage.test" }, publicEndpoint: s3.endpoint },
+    });
     const req = await login(kernel, "owner"); // after createLocalAccount
     const orgId = await createOrg(req);
     await enableOrgExtension(req, orgId, "my-plugin");
@@ -151,6 +155,12 @@ await harness.stop();
   `holdPut` / `holdGet`, which return once a write or download is in flight and leave it there;
   `{ op: "hold" }` reports whether it is still pending, completed or failed. The required store
   on two replicas, revoked mid-operation, is `isolation-storage-replicas.container.test.ts`.
+- `createOrg(owner, plugins)` signs in on that replica as `owner` (a local account with the test
+  password the test created), creates an org through the kernel's route and switches `plugins` on
+  in it; it resolves with the org id. `callTool({ plugin, tool, input, orgId, accountId,
+  conversationId })` calls a tool of an isolated plugin on that replica as the runtime would
+  (under the org's scope, through the plugin's isolated lane) and rejects unless the plugin runs
+  isolated there.
 - `expectStopsServing(replica, plugin, { withinMs })` polls the replica until it serves no instance
   of `plugin` and resolves with the time it took, or rejects naming the tier it still has.
 

@@ -90,8 +90,8 @@ export class ClientBuilds {
   }
 
   /**
-   * CLI only (like `PluginImport.useCliStorage`): client files go to the object store the CLI set
-   * up itself (`loadCliObjectStore`); without one, a package with client code is refused with its
+   * CLI only (like `PluginImport.useCliStorage`): the CLI has no object store
+   * (`loadCliObjectStore`), so a package with client code is refused with its
    * `storage.unavailable`. Called once, right after the command's context is created.
    */
   useCliStorage(storage: PrefixedStorage): void {

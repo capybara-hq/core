@@ -343,7 +343,9 @@ export class ChildRegistrationLedger {
             typeof provider.execute !== "function" ||
             (provider.uri !== undefined && typeof provider.uri !== "function")
           )
-            throw new Error("Invalid brokered object store");
+            throw new Error(
+              'Invalid brokered object store: on the isolated tier object-store@1 must provide { transport: "s3", execute }, not a plain ObjectStore (object-store-s3 0.1.0-rc.18 or later)',
+            );
           this.add(
             { kind: "object-store", id: "object-store", transport: "s3", uri: !!provider.uri },
             [

@@ -227,7 +227,6 @@ describe("the isolated grants", () => {
       "conversation-target@1",
       "push-provider@1",
       "device-provider@2",
-      "object-store@1",
     ]);
     expect(
       isolationTestSeams({ admission: { "device-e2b": { deviceProviderFixture: true } } }, [
@@ -239,7 +238,7 @@ describe("the isolated grants", () => {
     ).toEqual({ admission: { slack: { channelFixture: true } } });
   });
 
-  it("accepts catalog 12 flags without adding fixture points", () => {
+  it("accepts catalog 12 and 15 flags without adding fixture points", () => {
     expect(
       admissionPoints({
         embedsFixture: true,
@@ -248,6 +247,8 @@ describe("the isolated grants", () => {
         webFetchFixture: true,
       }),
     ).toBeUndefined();
+    // catalog 15 marks object-store@1: its flag adds no point either
+    expect(admissionPoints({ objectStoreFixture: true })).toBeUndefined();
     expect(
       isolationTestSeams(
         { admission: { board: { embedsFixture: true, httpRoutesFixture: true } } },

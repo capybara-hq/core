@@ -8,9 +8,27 @@ export type DoctorEnv = {
   readFile(p: string): string | null;
   isSymlinkTo(p: string, target: string): boolean;
   tcpOpen(port: number): Promise<boolean>;
+  /** The shell's environment variable `name`. */
+  envVar(name: string): string | undefined;
   home: string;
   nodeVersion: string;
 };
+
+const ISOLATION_ENGINE_KEY = "CAPYBARA_EXTENSION_HOST__ISOLATION__ENGINE_URL";
+
+/**
+ * Where the dev kernel's `extensionHost.isolation` is configured, if anywhere: the shell, the
+ * repository's `.env` (which `capybara` loads), or the file `CAPYBARA_CONFIG_FILE` names.
+ */
+function isolationSource(env: DoctorEnv): string | null {
+  if (env.envVar(ISOLATION_ENGINE_KEY)) return "the shell environment";
+  const dotenv = env.readFile(`${env.root}/.env`) ?? "";
+  if (new RegExp(`^\\s*${ISOLATION_ENGINE_KEY}=\\S`, "m").test(dotenv)) return ".env";
+  const file = env.envVar("CAPYBARA_CONFIG_FILE");
+  const config = file ? env.readFile(file.startsWith("/") ? file : `${env.root}/${file}`) : null;
+  if (config !== null && /^\s*engineUrl\s*:/m.test(config)) return file ?? null;
+  return null;
+}
 
 function major(version: string): number {
   return Number.parseInt(version.trim().replace(/^v/, ""), 10);
@@ -160,6 +178,23 @@ export async function runDoctor(env: DoctorEnv): Promise<Check[]> {
       ? {}
       : {
           fix: "Only needed for the dev stack, not for tests: docker compose -f docker/compose.dev.yaml up -d",
+        }),
+  });
+
+  // Object storage runs only in the isolated tier: a kernel without isolation does not start
+  const isolation = isolationSource(env);
+  checks.push({
+    id: "dev-isolation",
+    title: "Isolated extension host for the dev kernel",
+    status: isolation !== null ? "pass" : "warn",
+    detail:
+      isolation !== null
+        ? `extensionHost.isolation is set in ${isolation}`
+        : "extensionHost.isolation is not configured: `pnpm dev:kernel` refuses to start (object storage runs only isolated)",
+    ...(isolation !== null
+      ? {}
+      : {
+          fix: `Only needed for the dev stack, not for tests: run the kernel on a Linux host with the isolated tier and set ${ISOLATION_ENGINE_KEY} and the other extensionHost.isolation keys (docs/development.md#isolated-extension-host)`,
         }),
   });
 

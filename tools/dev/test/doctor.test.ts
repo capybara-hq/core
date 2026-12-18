@@ -23,6 +23,10 @@ function makeEnv(over: Partial<DoctorEnv> & { missing?: string[] } = {}): Doctor
     readFile: (p) => (p.endsWith("lock.yaml") ? "lock-v1" : null),
     isSymlinkTo: () => true,
     tcpOpen: async () => true,
+    envVar: (name) =>
+      name === "CAPYBARA_EXTENSION_HOST__ISOLATION__ENGINE_URL"
+        ? "http://10.0.0.2:2375"
+        : undefined,
     ...rest,
   };
 }
@@ -48,6 +52,7 @@ describe("runDoctor", () => {
       "git-identity",
       "gh",
       "dev-services",
+      "dev-isolation",
       "live-api-env",
     ]);
     expect(checks.every((c) => c.status === "pass")).toBe(true);
@@ -110,6 +115,49 @@ describe("runDoctor", () => {
     const checks = await runDoctor(makeEnv({ missing: ["gh"] }));
     expect(byId(checks, "gh").status).toBe("warn");
     expect(printReport(checks, true)).toBe(0);
+  });
+
+  it("warns when the dev kernel has no isolated extension host, with the fix", async () => {
+    const none = byId(await runDoctor(makeEnv({ envVar: () => undefined })), "dev-isolation");
+    expect(none).toMatchObject({
+      status: "warn",
+      detail: expect.stringContaining("refuses to start"),
+      fix: expect.stringContaining("docs/development.md#isolated-extension-host"),
+    });
+    // the repository's .env and a CAPYBARA_CONFIG_FILE also configure it
+    const lock = (p: string) => (p.endsWith("lock.yaml") ? "lock-v1" : null);
+    const dotenv = await runDoctor(
+      makeEnv({
+        envVar: () => undefined,
+        readFile: (p) =>
+          p === "/repo/.env"
+            ? "CAPYBARA_EXTENSION_HOST__ISOLATION__ENGINE_URL=http://10.0.0.2:2375\n"
+            : lock(p),
+      }),
+    );
+    expect(byId(dotenv, "dev-isolation")).toMatchObject({
+      status: "pass",
+      detail: expect.stringContaining(".env"),
+    });
+    const file = await runDoctor(
+      makeEnv({
+        envVar: (name) => (name === "CAPYBARA_CONFIG_FILE" ? "dev.yaml" : undefined),
+        readFile: (p) =>
+          p === "/repo/dev.yaml"
+            ? "extensionHost:\n  isolation:\n    engineUrl: http://10.0.0.2:2375\n"
+            : lock(p),
+      }),
+    );
+    expect(byId(file, "dev-isolation").status).toBe("pass");
+    // an empty value configures nothing
+    const empty = await runDoctor(
+      makeEnv({
+        envVar: () => undefined,
+        readFile: (p) =>
+          p === "/repo/.env" ? "CAPYBARA_EXTENSION_HOST__ISOLATION__ENGINE_URL=\n" : lock(p),
+      }),
+    );
+    expect(byId(empty, "dev-isolation").status).toBe("warn");
   });
 
   it("live-api-env skipped when absent and never read", async () => {

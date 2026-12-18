@@ -11,6 +11,8 @@ export const webExtensionFixtures = [
   "packages/testing/fixtures/extensions/fake-web/src/index.ts",
   "packages/testing/fixtures/extensions/fake-web-2/src/index.ts",
   "packages/testing/fixtures/extensions/fake-config-form/src/index.ts",
+  // the object store: object-store-s3 runs only isolated, which this kernel has not
+  "packages/testing/fixtures/extensions/fake-object-store/src/index.ts",
   "packages/kernel/test/fixtures/plugins/device-fake/index.ts",
   "packages/kernel/test/fixtures/plugins/fake-dial-in/index.ts",
   "packages/kernel/test/fixtures/plugins/hooks-probe/index.ts",

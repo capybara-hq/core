@@ -77,6 +77,13 @@ in place. A host service needs both server and device full access.
 
 ## How an upgrade runs
 
+**Permission catalog 15** marks `object-store@1` isolatable: object storage runs only in the
+isolated extension tier, and the host's S3 transport holds the store's `accessKeyId` and
+`secretAccessKey`. A replica without `extensionHost.isolation` refuses its object store and does
+not start, an `object-store@1` provider beside the required bootstrap store is refused, and the CLI
+no longer sets up object storage (import plugins with files from `/admin/plugins`). The catalog
+change gives the bootstrap batch a new review hash (`docker/bootstrap-preseed.json`).
+
 **Permission catalog 14** isolates revisions whose only server full-access reasons were policy
 hooks on hosts with isolation. This narrows authority and needs no new approval. During the
 rollout, older replicas continue under their reviewed server grant. New replicas run the hooks

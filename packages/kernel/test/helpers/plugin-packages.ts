@@ -460,6 +460,10 @@ export default defineExtension({
     const deviceProvider = {
       declarations:{owner:false,outsideSandbox:false,egressAllowlist:true,privateHosts:true,hostServices:false},report:unused,createFileSystem:unused,destroyFileSystem:unused,destroyFileSystemByName:unused,create:unused,resume:unused,suspend:unused,destroy:unused,destroyByName:unused,exec:unused,startBackground:unused,backgroundStatus:unused,backgroundTail:unused,kill:unused,readFile:unused,writeFile:unused,stat:unused,
     };
+    // object-store@1: the ObjectStore members ctx.provide checks; no object is ever stored on it
+    const objectStore = {
+      from: NAME,version: VERSION,put:unused,get:unused,head:unused,delete:unused,deletePrefix:unused,list:unused,presignGet:unused,presignPut:unused,
+    };
     for (const cap of ${JSON.stringify(provides)}) {
       ctx.provide(
         cap,
@@ -467,7 +471,9 @@ export default defineExtension({
           ? connector
           : cap === "device-provider@2"
             ? deviceProvider
-            : { from: NAME, version: VERSION },
+            : cap === "object-store@1"
+              ? objectStore
+              : { from: NAME, version: VERSION },
       );
     }
     ctx.http.registerRouter({ "GET /version": async () => new Response(VERSION) });

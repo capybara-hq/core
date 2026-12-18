@@ -13,6 +13,7 @@ import {
   closeKernelApp,
   createLogger,
   ExtensionHost,
+  KERNEL_FIXTURE_TRUST,
   KernelConfigSchema,
   readExtensionPackage,
   readPluginPackage,
@@ -1039,6 +1040,8 @@ describe("packed, as bootstrap packages", () => {
       {
         env: {},
         logger: silent(),
+        // the fixture store runs in process: only under test fixture trust (P5.2)
+        [KERNEL_FIXTURE_TRUST]: true,
         bootstrap: { dir: bootDir },
         bootstrapManifest: { schemaVersion: 1, plugins },
       },

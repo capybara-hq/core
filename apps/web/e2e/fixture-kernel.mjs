@@ -13,6 +13,7 @@ const {
   extensionConfigSources,
   migrateAll,
   onProcessFault,
+  readBootstrapManifest,
   resolveConfig,
   selectConfigSource,
   startKernelApp,
@@ -70,6 +71,10 @@ if (action === "migrate") {
         dir: config.bootstrap.dir,
         ...(config.bootstrap.extraManifest && { extraManifest: config.bootstrap.extraManifest }),
       },
+      // the manifest the global setup wrote: bootstrap.json less the pins this kernel cannot run
+      ...(process.env.E2E_BOOTSTRAP_MANIFEST && {
+        bootstrapManifest: await readBootstrapManifest(process.env.E2E_BOOTSTRAP_MANIFEST),
+      }),
       extensionConfigSources: extensionConfigSources(
         raw,
         process.env,

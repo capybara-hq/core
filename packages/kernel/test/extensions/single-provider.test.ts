@@ -477,4 +477,25 @@ describe("single-provider extension points: one enabled provider", () => {
       ],
     });
   });
+
+  it("a provider enabled before the required one is refused, never elected in its place (P5.2)", async () => {
+    // sbx-b enabled before sbx-req, written straight to PG as an older kernel let it happen
+    await setRow("sbx-b", "now() - interval '3 days'");
+    await asPlatform("desire the login of the extension enabled in PG", () =>
+      k.app.get(TransactionHost).run(() => k.app.get(ExtensionDbLogins).desire("sbx-b", "active")),
+    );
+    await k.app.get(ExtensionLifecycle).reconcile("test");
+    const refused = async () =>
+      (
+        (await view("sbx-b")).replicas as unknown as { state: string; detail: string | null }[]
+      ).find((r) => r.state === "failed")?.detail;
+    await waitFor(async () => (await refused()) !== undefined, 10_000, "sbx-b refused");
+    expect(await refused()).toBe(
+      "sbx-b provides object-store@1 beside the required plugin sbx-req, which alone provides object storage; disable sbx-b",
+    );
+    // the required store keeps the point: not a loser of the election
+    expect((await view("sbx-req")).conflict).toBeUndefined();
+    expect(loaded(k, "sbx-b")).toBeUndefined();
+    await setRow("sbx-b", null);
+  });
 });

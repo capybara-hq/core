@@ -173,6 +173,7 @@ import {
   type KernelExtensionNet,
   unavailableUpgrades,
 } from "./net.js";
+import { checkObjectStoreProvider } from "./object-store-check.js";
 import { createPeopleContext } from "./people.js";
 import { createQueue } from "./queue.js";
 import { createScopedSecrets, createSecrets, type Keyring, type ScopedSecrets } from "./secrets.js";
@@ -2741,7 +2742,9 @@ export function createExtensionContext(
           ? checkFilePreviewProvider(manifest, impl, uiResolution, deps.log)
           : extensionPoint === DEVICE_PROVIDER_EXTENSION_POINT
             ? checkDeviceProvider(name, impl, manifest.permissions?.dialIn)
-            : impl;
+            : extensionPoint === OBJECT_STORE_EXTENSION_POINT
+              ? checkObjectStoreProvider(name, impl)
+              : impl;
       // every call into the provider passes the gate of its provides key
       const gated = gateProvider(
         extensionPoint === CHANNEL_EXTENSION_POINT && perms.channelCredentials?.length

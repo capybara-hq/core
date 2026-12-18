@@ -497,15 +497,16 @@ describe.skipIf(skip !== null)(
       for (const replica of [a, b]) {
         for (const scope of intruders) {
           for (const key of escapes) {
-            const calls: Promise<unknown>[] = [
-              objects(replica).get(scope, key),
-              objects(replica).head(scope, key),
-              objects(replica).put(scope, key, { text: "escaped" }),
-              objects(replica).list(scope, key),
-              objects(replica).presignGet(scope, key),
-              objects(replica).presignPut(scope, key, 16),
+            // one call at a time: each refusal is matched to its own call, not to reply order
+            const calls: (() => Promise<unknown>)[] = [
+              () => objects(replica).get(scope, key),
+              () => objects(replica).head(scope, key),
+              () => objects(replica).put(scope, key, { text: "escaped" }),
+              () => objects(replica).list(scope, key),
+              () => objects(replica).presignGet(scope, key),
+              () => objects(replica).presignPut(scope, key, 16),
             ];
-            for (const call of calls) await expect(call).rejects.toThrow("invalid storage key");
+            for (const call of calls) await expect(call()).rejects.toThrow("invalid storage key");
           }
         }
       }

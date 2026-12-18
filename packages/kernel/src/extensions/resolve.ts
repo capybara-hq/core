@@ -73,12 +73,15 @@ export function singlePointsOf(provides: readonly string[]): string[] {
  * The single-provider election over enabled install records in `ExtensionInstalls.desired` order
  * (the earliest enabled first): for each single-provider extension point the first record
  * providing it wins (`owners`: point -> winner); every later one is a loser (`losers`: name -> the
- * point it lost and the winner). A loser claims none of its points. The host loads by it; the
- * single-provider guard names its winners, so a refusal names the provider actually running.
+ * point it lost and the winner). A required (bootstrap) record is elected before every other one,
+ * so the pinned provider wins whenever it was enabled. A loser claims none of its points. The host
+ * loads by it; the single-provider guard names its winners, so a refusal names the provider
+ * actually running.
  */
 export function electSingleProviders(
   desired: readonly {
     name: string;
+    required?: boolean;
     section: { manifest: { provides: readonly PermissionDeclaration<string>[] } };
   }[],
 ): {
@@ -87,7 +90,7 @@ export function electSingleProviders(
 } {
   const owners = new Map<string, string>();
   const losers = new Map<string, { extensionPoint: string; winner: string }>();
-  for (const d of desired) {
+  for (const d of [...desired.filter((d) => d.required), ...desired.filter((d) => !d.required)]) {
     const points = singlePointsOf(extensionPointRefs(d.section.manifest.provides));
     const lost = points.find((p) => owners.has(p));
     if (lost !== undefined) {
