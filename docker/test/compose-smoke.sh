@@ -30,8 +30,9 @@
 #      converts on the next `up` with the defaults: db-roles, then init's conversion; the database
 #      records split mode, every extension login is ready, the org reads as capybara_runtime;
 #   9. a fresh isolation host (the isolation-host overlay's settings, no Engine): init reviews
-#      and preseeds the isolation profile, readies every login and imports skills-core (skipped
-#      with SMOKE_ISOLATION_ENV, where the stack of 1 to 6 and 8 is that host);
+#      and preseeds the isolation profile, readies every login and imports skills-core with no
+#      Engine or supervisor (with SMOKE_ISOLATION_ENV too: its own project, host values and env
+#      file, none of the runner's isolation settings);
 #   and db-roles reruns on every `up` (2, 4) leave the effect relay's grants on extension schemas,
 #   for an enabled and a disabled extension;
 #   and the bootstrap review preseed (plan task 1.3f): the first up applies the release's preseed
@@ -869,12 +870,6 @@ relay_kept plugin_object_store_s3 dc_old || fail "the relay cannot read object-s
 # The org from before reads through the kernel, now as capybara_runtime under enforce
 [ "$(old_api get "$OLD_ORG")" = "Before split" ] || fail "the org from before the conversion is not readable"
 echo "    converted on up: split mode recorded, every login ready, schemas owned by the extension logins"
-
-if [ -n "$ISOLATION_ENV" ]; then
-  echo "==> a fresh isolation host: covered by the first up above (SMOKE_ISOLATION_ENV)"
-  echo "PASS: compose smoke"
-  exit 0
-fi
 
 echo "==> a fresh isolation host: init reviews and preseeds the isolation profile, then bootstraps"
 # init carries the isolation config like the serving roles, so it computes the isolation

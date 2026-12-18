@@ -87,12 +87,22 @@ runs:
         JSON
         sudo sh -c 'dockerd --config-file /etc/cil-docker/daemon.json \
           >"$1" 2>&1 &' sh /tmp/cil-dockerd.log
+        up=""
         for _ in $(seq 1 60); do
-          docker -H "unix://$ENGINE_SOCKET" info >/dev/null 2>&1 && break
+          docker -H "unix://$ENGINE_SOCKET" info >/dev/null 2>&1 && up=1 && break
           sleep 1
         done
-        docker -H "unix://$ENGINE_SOCKET" info \
-          --format 'cgroup {{.CgroupVersion}} ({{.CgroupDriver}}), security {{json .SecurityOptions}}'
+        if [ -z "$up" ]; then
+          echo "::error::The dedicated Engine did not answer within 60 s"
+          sudo tail -n 50 /tmp/cil-dockerd.log || true
+          exit 1
+        fi
+        info=$(docker -H "unix://$ENGINE_SOCKET" info \
+          --format 'cgroup {{.CgroupVersion}} ({{.CgroupDriver}}), security {{json .SecurityOptions}}')
+        echo "$info"
+        # The isolated tier needs both; a runner image without them fails here, not in the tests.
+        [[ $info == "cgroup 2 "* ]] || { echo "::error::The dedicated Engine is not on cgroup v2"; exit 1; }
+        [[ $info == *name=userns* ]] || { echo "::error::The dedicated Engine runs without userns-remap"; exit 1; }
         ls -l "$ENGINE_SOCKET"
         echo "socket-gid=$(stat -c %g "$ENGINE_SOCKET")" >> "$GITHUB_OUTPUT"
 
