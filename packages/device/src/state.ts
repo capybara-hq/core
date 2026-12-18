@@ -139,39 +139,90 @@ export function removeOldFormatFiles(dir: string): string[] {
   return removed;
 }
 
+/** The fs calls durable writes go through: a test seam ({@link setFsForTest}). */
+export interface DurableFs {
+  openSync: typeof openSync;
+  writeFileSync: typeof writeFileSync;
+  fsyncSync: typeof fsyncSync;
+  closeSync: typeof closeSync;
+  renameSync: typeof renameSync;
+  readFileSync: typeof readFileSync;
+}
+
+const realFs: DurableFs = {
+  openSync,
+  writeFileSync,
+  fsyncSync,
+  closeSync,
+  renameSync,
+  readFileSync,
+};
+let fsx: DurableFs = realFs;
+
+/** Replaces some of the fs calls durable writes make (tests only); undefined restores them. */
+export function setFsForTest(over: Partial<DurableFs> | undefined): void {
+  fsx = over === undefined ? realFs : { ...realFs, ...over };
+}
+
+/** The fs calls durable writes make now. */
+export function durableFs(): DurableFs {
+  return fsx;
+}
+
+/**
+ * Fsyncs a directory, so a rename or create inside it is durable. On macOS and Linux a failure
+ * throws: the write it guards did not happen as far as the caller is concerned.
+ */
+export function syncDir(dir: string, platform: NodeJS.Platform = process.platform): void {
+  try {
+    const d = fsx.openSync(dir, "r");
+    try {
+      fsx.fsyncSync(d);
+    } finally {
+      fsx.closeSync(d);
+    }
+  } catch (e) {
+    if (platform === "darwin" || platform === "linux") throw e;
+  }
+}
+
+/** Creates `dir` (0700) with its missing parents, syncing each new entry into its parent. */
+export function mkdirDurable(dir: string): void {
+  const missing: string[] = [];
+  for (let d = dir; !existsSync(d); d = dirname(d)) {
+    missing.unshift(d);
+    if (dirname(d) === d) break;
+  }
+  if (missing.length === 0) return;
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  for (const d of missing) syncDir(dirname(d));
+}
+
 /**
  * Writes `text` to `file` (0600) atomically and durably: a temporary file in the same directory,
- * fsynced, then renamed over `file`, and the directory fsynced, so a crash leaves the old or the
- * new content, never a torn one.
+ * fsynced, then renamed over `file`, and the directory fsynced (new parents too), checked. A write
+ * that throws did not happen for the caller, which performs no effect that depends on it; it may
+ * still be visible after its rename, so the caller re-reads before deciding anything else.
  */
 export function writePrivate(file: string, text: string): void {
-  const dir = join(file, "..");
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const dir = dirname(file);
+  mkdirDurable(dir);
   const tmp = `${file}.${process.pid}.tmp`;
   rmSync(tmp, { force: true });
   try {
-    const fd = openSync(tmp, "wx", 0o600);
+    const fd = fsx.openSync(tmp, "wx", 0o600);
     try {
-      writeFileSync(fd, text);
-      fsyncSync(fd);
+      fsx.writeFileSync(fd, text);
+      fsx.fsyncSync(fd);
     } finally {
-      closeSync(fd);
+      fsx.closeSync(fd);
     }
     chmodSync(tmp, 0o600);
-    renameSync(tmp, file);
+    fsx.renameSync(tmp, file);
   } finally {
     rmSync(tmp, { force: true });
   }
-  try {
-    const d = openSync(dir, "r");
-    try {
-      fsyncSync(d);
-    } finally {
-      closeSync(d);
-    }
-  } catch {
-    // a directory fsync is not supported everywhere; the rename itself is atomic
-  }
+  syncDir(dir);
 }
 
 export function writeCredential(dir: string, cred: Credential): void {
@@ -419,7 +470,16 @@ export function withStateLock<T>(
   fn: () => T,
   opts: { waitMs?: number; now?: () => number; bootTime?: () => number } = {},
 ): T {
-  const lock = stateLockPath(dir);
+  return withLockFile(stateLockPath(dir), fn, opts);
+}
+
+/** {@link withStateLock} on an explicit lock file (its directory is created). */
+export function withLockFile<T>(
+  lock: string,
+  fn: () => T,
+  opts: { waitMs?: number; now?: () => number; bootTime?: () => number } = {},
+): T {
+  const dir = dirname(lock);
   // re-entrant within one synchronous call: `fn` runs to its end before anything else in this
   // process does, so a nested lock of the same directory is already held (several stores
   // written under one lock: a consent switch and its revocation time, a check and its apply)
