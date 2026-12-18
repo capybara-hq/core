@@ -4,6 +4,7 @@ import {
   AuthPage,
   Button,
   Card,
+  Disclosure as Expandable,
   Field,
   type FieldShape,
   Input,
@@ -235,19 +236,28 @@ function ConfirmDevice({ code, org }: { code: string; org?: string | undefined }
     return (
       <AuthPage {...panel} preferences={preferences}>
         <Stack gap={12}>
-          {"machineId" in outcome ? (
+          {outcome.kind === "confirmed" ? (
+            // A normal success reads as a confirmation; the recovery material stays one click away.
+            <Expandable summary={t("recoverySummary")}>
+              <Stack gap={12}>
+                {outcome.created && <Text variant="prose">{t("lostDelivery")}</Text>}
+                <DeviceIdentity
+                  orgId={outcome.orgId}
+                  deviceId={outcome.deviceId}
+                  machineId={outcome.machineId}
+                />
+              </Stack>
+            </Expandable>
+          ) : "machineId" in outcome ? (
             <DeviceIdentity
               orgId={outcome.orgId}
               deviceId={outcome.deviceId}
               machineId={outcome.machineId}
-              machineRole={outcome.kind === "replacement" ? "predecessor" : "current"}
+              machineRole="predecessor"
             />
           ) : (
             outcome.kind === "unverified" &&
             outcome.reviewed && <DeviceIdentity {...outcome.reviewed} machineRole="predecessor" />
-          )}
-          {outcome.kind === "confirmed" && outcome.created && (
-            <Text variant="prose">{t("lostDelivery")}</Text>
           )}
           {outcome.kind === "confirmed" && me.data?.currentOrgId === outcome.orgId ? (
             <Button

@@ -104,6 +104,14 @@ describe("/devices/link", () => {
       await userEvent.setup().click(confirm);
       expect(await screen.findByText(m.doneTitle)).toBeTruthy();
       expect(screen.getByText(m.doneHint)).toBeTruthy();
+      // a normal success shows no IDs or recovery text until the person opens the disclosure
+      expect(screen.queryByText("issued-A")).toBeNull();
+      expect(screen.queryByText(m.lostDelivery)).toBeNull();
+      const recovery = screen.getByRole("button", { name: m.recoverySummary });
+      expect(recovery.getAttribute("aria-expanded")).toBe("false");
+      await userEvent.setup().click(recovery);
+      expect(screen.getByText(m.lostDelivery)).toBeTruthy();
+      expect(screen.getByText("issued-A")).toBeTruthy();
       expect(container.querySelector('[data-part="auth-card"]')?.getAttribute("data-result")).toBe(
         "success",
       );
@@ -359,6 +367,7 @@ describe("/devices/link", () => {
       expect(screen.queryByText(m.reviewHint)).toBeNull();
       await user.click(screen.getByRole("button", { name: m.confirm }));
       expect(await screen.findByText(m.doneTitle)).toBeTruthy();
+      await user.click(screen.getByRole("button", { name: m.recoverySummary }));
       expect(screen.getByText("issued-B")).toBeTruthy();
       expect(screen.queryByText(m.lostDelivery)).toBeNull();
       expect(calls.filter((c) => c.method === "POST").map(bodyOf)).toEqual([
@@ -424,6 +433,7 @@ describe("/devices/link", () => {
         providers: [successor],
       });
     });
+    await userEvent.setup().click(screen.getByRole("button", { name: D.recoverySummary }));
     expect(screen.getByText(en.deviceIdentity.machineId)).toBeTruthy();
     expect(screen.queryByText(en.deviceIdentity.predecessorMachineId)).toBeNull();
     expect(screen.getByText("o1")).toBeTruthy();
