@@ -760,3 +760,26 @@ it("traces a connection's handshake from its lease to ReadyForQuery (#1519)", as
     isolationPgConnectDiagnostics.unsubscribe(sink);
   }
 });
+
+it("traces nothing for a connection made without a subscriber, nor for a cancel request (#2197 review)", async () => {
+  const events: IsolatedPgConnectDiagnostic[] = [];
+  const sink = (event: unknown) => events.push(event as IsolatedPgConnectDiagnostic);
+  // Made with no subscriber: no trace is created at its accept, so nothing is published later.
+  const untraced = child("org-a");
+  await untraced.connect();
+  isolationPgConnectDiagnostics.subscribe(sink);
+  try {
+    await untraced.end();
+    // A cancel request on the lane socket is not a connection.
+    const traced = child("org-a");
+    await traced.connect();
+    await cancelRequest(traced);
+    await traced.end();
+    await until(() => events.length >= 1);
+    // Only the traced connection's own handshake, ready; neither the untraced one's close nor
+    // the cancel request's.
+    expect(events.map((event) => event.outcome)).toEqual(["ready"]);
+  } finally {
+    isolationPgConnectDiagnostics.unsubscribe(sink);
+  }
+});

@@ -346,8 +346,11 @@ export const ISOLATED_PG_CONNECT_DIAGNOSTICS = "capybara.isolation.pgConnect";
  * One child connection's handshake on a lane's PostgreSQL socket, on the host wall clock (#1519),
  * in order: the multiplexer accepted the socket, read the startup packet (and asked for the
  * password), issued the lease token (the child's `db.lease` callback, which its driver calls
- * when asked), verified the token and sent ReadyForQuery. The outcome is `ready`, `refused`
- * (startup or token) or `closed` (before ready). Diagnostics only.
+ * when asked; a child that leased early has `issuedAt` before `startupAt`), verified the token and
+ * sent ReadyForQuery. The outcome is `ready`, `refused` (startup or token) or `closed`: any end
+ * before ready, including the 5 s authentication timeout and a failure to reach the upstream pool
+ * for the server parameters. A cancel request is not a connection and is not traced.
+ * Diagnostics only.
  */
 export interface IsolatedPgConnectDiagnostic {
   lane: string;

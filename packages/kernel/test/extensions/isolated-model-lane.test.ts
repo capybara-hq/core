@@ -139,6 +139,8 @@ const extensions = new ExtensionRegistry();
 let registry: ReturnType<typeof providerRegistryFor>;
 /** The isolated provider itself, for calls that must reach the child past the registry's cache. */
 let provider: ModelProvider;
+/** The isolated provider's logged refusals (`noteRefusal`). */
+const refusals: unknown[] = [];
 let fixture: FixtureHost;
 const ref = (model: string) => ({ provider: plugin, model });
 const request = (text: string, pad = 0): ModelRequest => ({
@@ -248,6 +250,7 @@ beforeAll(async () => {
   );
   lanes = instance;
   fixture = {
+    log: { warn: (_message: string, fields?: unknown) => refusals.push(fields) },
     quota,
     budget,
     revision,
@@ -875,6 +878,22 @@ it("cancels the real platform listing on the registry deadline", async () => {
   }
 });
 
+it("refuses a listing without its own limit at its entry and logs why (#2205 review)", async () => {
+  refusals.length = 0;
+  const listing = provider.listModels?.({
+    orgId: "a",
+    signal,
+    [MODEL_RESOLUTION]: { scope: "org", orgId: "a", deadline: performance.now() + 10000 },
+  } as unknown as ModelCallOptions);
+  await expect(listing).rejects.toMatchObject({
+    code: "agent.model_unavailable",
+    reason: "call_shape",
+  });
+  expect(refusals).toContainEqual(
+    expect.objectContaining({ method: "listModels", reason: "call_shape" }),
+  );
+});
+
 it("ends a listing stuck on a warm lane at its own limit, not the cold start budget (#1519)", async () => {
   // As the registry lists (providers.ts): the deadline covers a cold start, the limit does not.
   // Far below LANE_COLD_START_BUDGET_MS, so the two budgets cannot be mistaken for each other.
@@ -897,6 +916,8 @@ it("ends a listing stuck on a warm lane at its own limit, not the cold start bud
     if (phase === "listing-held") held.open();
   };
   try {
+    // Taken before the call: its limit starts later, at the ready lane, so it cannot end sooner.
+    const calledAt = performance.now();
     const listing = Promise.resolve(list()).then(
       () => "answered",
       (error: unknown) => error,
@@ -904,11 +925,15 @@ it("ends a listing stuck on a warm lane at its own limit, not the cold start bud
     // The child holds the listing on its ready lane: its own limit counts from about here.
     await held.promise;
     const heldAt = performance.now();
-    expect(await listing).not.toBe("answered");
-    const after = performance.now() - heldAt;
-    // It ends at its limit, far before another cold start budget would have run out (the two
-    // differ by LANE_COLD_START_BUDGET_MS, so the bound leaves seconds of margin both ways).
-    expect(after).toBeLessThan(LIMIT + LANE_COLD_START_BUDGET_MS / 2);
+    const outcome = await listing;
+    const endedAt = performance.now();
+    // It ends with the model timeout of its own limit (#2205 review L1)...
+    expect(outcome).toMatchObject({ kind: "timeout" });
+    // ...not before that limit counted from the call (#2207 review L1), and far before another
+    // cold start budget would have run out after the child's hold (the two differ by
+    // LANE_COLD_START_BUDGET_MS, so the bound leaves seconds of margin).
+    expect(endedAt - calledAt).toBeGreaterThanOrEqual(LIMIT - 50);
+    expect(endedAt - heldAt).toBeLessThan(LIMIT + LANE_COLD_START_BUDGET_MS / 2);
   } finally {
     notice = undefined;
   }

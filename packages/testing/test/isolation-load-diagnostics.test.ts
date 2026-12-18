@@ -412,6 +412,25 @@ describe("isolation load kernel trace (plan 2.2h step 0)", () => {
     });
   });
 
+  it("counts no lease wait for a child that leased before it connected (#2197 review)", () => {
+    const kernel = kernelTiming({
+      callbacks: [],
+      pgConnects: [
+        {
+          lane: "l",
+          issuedAt: 95,
+          acceptedAt: 100,
+          startupAt: 101,
+          authAt: 103,
+          readyAt: 103.5,
+          outcome: "ready",
+        },
+      ],
+    });
+    // auth counts from the startup, not from the earlier lease
+    expect(kernel.io).toMatchObject({ pgStartupMs: 1, pgLeaseMs: 0, pgAuthMs: 2, pgReadyMs: 0.5 });
+  });
+
   it("aggregates RPC frame stages by phase, kind and method class (#1519)", () => {
     const frames = new RpcFrameAggregator();
     const base = { lane: "l", id: 1, bytes: 10, receivedAt: 0, decodedAt: 1 };

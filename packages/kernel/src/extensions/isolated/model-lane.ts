@@ -116,6 +116,11 @@ function noteRefusal(host: FixtureHost, method: string, error: unknown): void {
     });
 }
 
+/** A listing's own limit: finite and positive (`models.listTimeoutMs`). */
+function validListingLimit(limit: number | undefined): limit is number {
+  return limit !== undefined && Number.isFinite(limit) && limit > 0;
+}
+
 /**
  * The child's limit from its ready lane: a listing's own configured limit (`models.listTimeoutMs`;
  * the cold start budget covers only the lane start, #1519; a listing without one is refused, never
@@ -130,7 +135,8 @@ export function methodLimitMs(
 ): number {
   if (method === "listModels") {
     const limit = resolution.limitMs;
-    if (limit === undefined || !Number.isFinite(limit) || limit <= 0) refused("call_shape");
+    // dispatch refuses such a listing at its entry first; this guards a direct call
+    if (!validListingLimit(limit)) refused("call_shape");
     return limit;
   }
   return stream ? max : 60000;
@@ -224,7 +230,10 @@ function dispatchCall(
   const sha512 = lanes.modelFixtureDigest ?? refused("fixture_digest");
   if (
     !opts.signal ||
-    (method === "listModels" ? !Number.isFinite(resolution.deadline) : !resolution.info) ||
+    // a listing carries its deadline and its own limit (refused here, logged by dispatch)
+    (method === "listModels"
+      ? !Number.isFinite(resolution.deadline) || !validListingLimit(resolution.limitMs)
+      : !resolution.info) ||
     (resolution.scope === "platform"
       ? orgId !== undefined || method !== "listModels"
       : !orgId || orgId !== resolution.orgId) ||
