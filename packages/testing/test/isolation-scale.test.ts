@@ -254,6 +254,8 @@ describe("scale", () => {
           expect(url.searchParams.get("sslmode")).toBe("verify-full");
           expect(url.searchParams.get("sslrootcert")).toBe(attached.caFile);
           expect(attached.redisUrl).toMatch(/^rediss:\/\/:[a-f0-9]{64}@127\.0\.0\.1:29452$/);
+          // host 1's run may publish exactly its two services on the private address
+          expect(attached.published).toEqual(["10.255.255.1:29451", "10.255.255.1:29452"]);
         } else
           await expect(result).rejects.toThrow(
             mode === "open" ? "requires NOAUTH" : "nonce mismatch",
@@ -489,7 +491,7 @@ it("synchronizes real round barriers over two independent agent sessions", async
           peer,
           index,
           2,
-          { pgAdminUrl: "", redisUrl: "", caFile: "", pgRttMs: 1 },
+          { pgAdminUrl: "", redisUrl: "", caFile: "", published: [], pgRttMs: 1 },
           "",
           false,
           false,
@@ -1511,9 +1513,13 @@ async function workerFrames(
     schedule,
     sample,
     vi.spyOn(services, "preflight").mockResolvedValue(undefined),
-    vi
-      .spyOn(services, "attachServices")
-      .mockResolvedValue({ pgRttMs: 1, redisUrl: "fake", pgAdminUrl: "fake", caFile: "fake" }),
+    vi.spyOn(services, "attachServices").mockResolvedValue({
+      pgRttMs: 1,
+      redisUrl: "fake",
+      pgAdminUrl: "fake",
+      caFile: "fake",
+      published: [],
+    }),
     vi
       .spyOn(host, "describeHost")
       .mockReturnValue({ ...machine, referenceClass: true, os: "fixture" }),
