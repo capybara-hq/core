@@ -82,6 +82,11 @@ the pair in opposite order and make a matched run from the same commit with diag
 off to estimate measurement overhead. The Markdown report records the mode and SHAs.
 Artifacts include raw member calls, MCP visits and resource observations when available.
 
+With diagnostics on, traced calls also ask their child for its event-loop stall and GC pause
+(`kernelTiming.childPause`, #1519). Build the runtime image from the same commit as the kernel:
+a child from an older image refuses the invoke frame's `diagnostics` field, so every traced call
+fails instead of only losing its pauses.
+
 The driver stamps send and receive, the replica stamps acceptance and completion, and the
 fixture stamps its own operation spans. Fake MCP service time begins at its HTTP callback
 and ends when the response finishes. Only the per-call ID and request metadata enter its

@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { fileURLToPath } from "node:url";
-import type { ModelRequest } from "@capybara-hq/plugin-sdk";
+import type { ModelCallOptions, ModelProvider, ModelRequest } from "@capybara-hq/plugin-sdk";
 import type { Redis } from "ioredis";
 import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 import { InflightTracker } from "../../src/extensions/inflight.js";
@@ -29,6 +29,7 @@ import {
   IsolatedLanes,
 } from "../../src/extensions/isolated/lanes.js";
 import { type FixtureHost, registryFixture } from "../../src/extensions/isolated/model-lane.js";
+import { MODEL_RESOLUTION } from "../../src/extensions/isolated/model-resolution.js";
 import { startExtensionSandbox } from "../../src/extensions/isolated/sandbox.js";
 import type { ExtensionPackageSection } from "../../src/extensions/package.js";
 import { ExtensionRegistry } from "../../src/extensions/registry.js";
@@ -136,6 +137,8 @@ const plugin = "model-fake";
 const inflight = new InflightTracker(plugin);
 const extensions = new ExtensionRegistry();
 let registry: ReturnType<typeof providerRegistryFor>;
+/** The isolated provider itself, for calls that must reach the child past the registry's cache. */
+let provider: ModelProvider;
 let fixture: FixtureHost;
 const ref = (model: string) => ({ provider: plugin, model });
 const request = (text: string, pad = 0): ModelRequest => ({
@@ -230,7 +233,7 @@ beforeAll(async () => {
   dir = await mkdtemp(join(tmpdir(), "model-lane-"));
   const { instance, revision, section, archive, seams, declarations } = await launch(
     await packModelFixture(),
-    5,
+    6,
     () => async (method, args, scope) => {
       if (
         method === "broker.kv.get" &&
@@ -279,9 +282,10 @@ beforeAll(async () => {
       };
     },
   };
-  const impl = markIsolatedPoint({
+  const impl: ModelProvider = markIsolatedPoint({
     ...registryFixture(seams, section, archive.sha512, declarations, lanes, fixture),
   });
+  provider = impl;
   extensions.activate({
     name: plugin,
     version: section.version,
@@ -856,8 +860,10 @@ it("cancels the real platform listing on the registry deadline", async () => {
       ended = true;
     });
     await at.promise;
-    // An isolated listing's limit leaves out the lane's cold start budget (#1519, as #1824).
-    await clock.advanceTimersByTimeAsync(10000 + LANE_COLD_START_BUDGET_MS - 1);
+    // The platform lane is ready and the listing waits on its grant confirmation: its own limit
+    // (models.listTimeoutMs, 10 s) ends it; the lane cold start budget covers only a lane start
+    // (#1519, as #1824).
+    await clock.advanceTimersByTimeAsync(10000 - 1);
     expect(ended).toBe(false);
     await clock.advanceTimersByTimeAsync(1);
     expect((await listing)[0]?.models).toEqual([]);
@@ -866,6 +872,45 @@ it("cancels the real platform listing on the registry deadline", async () => {
     fixture.authorize = original;
     held.open();
     clock.useRealTimers();
+  }
+});
+
+it("ends a listing stuck on a warm lane at its own limit, not the cold start budget (#1519)", async () => {
+  // As the registry lists (providers.ts): the deadline covers a cold start, the limit does not.
+  // Far below LANE_COLD_START_BUDGET_MS, so the two budgets cannot be mistaken for each other.
+  const LIMIT = 1500;
+  const list = () =>
+    provider.listModels?.({
+      orgId: "hang",
+      signal,
+      [MODEL_RESOLUTION]: {
+        scope: "org",
+        orgId: "hang",
+        deadline: performance.now() + LIMIT + LANE_COLD_START_BUDGET_MS,
+        limitMs: LIMIT,
+      },
+    } as ModelCallOptions);
+  // The first listing of org "hang" answers: its lane is warm from here on.
+  expect((await list())?.length).toBeGreaterThan(0);
+  const held = gate();
+  notice = (phase) => {
+    if (phase === "listing-held") held.open();
+  };
+  try {
+    const listing = Promise.resolve(list()).then(
+      () => "answered",
+      (error: unknown) => error,
+    );
+    // The child holds the listing on its ready lane: its own limit counts from about here.
+    await held.promise;
+    const heldAt = performance.now();
+    expect(await listing).not.toBe("answered");
+    const after = performance.now() - heldAt;
+    // It ends at its limit, far before another cold start budget would have run out (the two
+    // differ by LANE_COLD_START_BUDGET_MS, so the bound leaves seconds of margin both ways).
+    expect(after).toBeLessThan(LIMIT + LANE_COLD_START_BUDGET_MS / 2);
+  } finally {
+    notice = undefined;
   }
 });
 

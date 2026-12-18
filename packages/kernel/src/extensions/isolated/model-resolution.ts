@@ -11,7 +11,7 @@ export type ModelResolution =
        * The listing's own limit (`models.listTimeoutMs`), counted from its ready lane: the cold
        * start budget in `deadline` covers only the lane start (#1519).
        */
-      limitMs?: number;
+      limitMs: number;
       info?: never;
       mediaBytes?: never;
       idleMs?: never;

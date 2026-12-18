@@ -16,6 +16,8 @@ import {createHash} from "node:crypto";
 import original from "./original.js";
 import {createFakeProvider} from "./script.js";
 const {config,...manifest}=original;
+// org "hang": the first listing answers (its lane warms), every later one never does (#1519)
+let listings=0;
 export default defineExtension({...manifest,setup(ctx){
   const provider=createFakeProvider({
    kv:ctx.kv,models:[{id:"fake-1",vision:true,documents:true,cache:"none"},{id:"emb-1",kind:"embedding"},{id:"img-1",kind:"image_generation"}]
@@ -30,6 +32,11 @@ export default defineExtension({...manifest,setup(ctx){
     yield* provider.stream(request,call);
   },
   async listModels(call){
+    if(call?.orgId==="hang" && ++listings>1){
+      process.send?.({phase:"listing-held"});
+      // stuck until the kernel cancels it, as a provider honouring its signal is
+      await new Promise((_,reject)=>call.signal?.addEventListener("abort",()=>reject(new Error("cancelled")),{once:true}));
+    }
     const models=await provider.listModels(call);
     if(call?.orgId && !["a","b"].includes(call.orgId))return models;
     return models.map(m=>({...m,displayName:m.id+"-"+(call?.orgId??"platform")}));
