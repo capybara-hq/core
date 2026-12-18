@@ -56,11 +56,11 @@ and memory. Keep that placement fixed when comparing results.
    Set the dedicated engine variables there, change to the checkout root and end with
    the command below. Keep stdout clear for the handshake and disable shell tracing.
    sshd starts the wrapper in the load account's session, outside `capybara-kernel.slice`, and the
-   load account cannot move itself there. Have root start the agent in the slice instead: a
-   root-owned script, allowed to the load account by one `NOPASSWD` sudoers rule naming only that
-   script, runs `systemd-run --quiet --pipe --wait --collect --slice=capybara-kernel.slice
-   --uid=<load account> --working-directory=<checkout>` with the engine variables as `--setenv`
-   and the command below; `--pipe` keeps the handshake on stdin and stdout.
+   load account cannot move itself there, so a `--reference-host` scale run refuses to start that
+   way. The agent instead runs as a systemd service with `Slice=capybara-kernel.slice`, installed by
+   root (`setup.sh` or the scale preparation script); the load account may only start and stop
+   that one unit (a polkit rule or the unit's own settings), never general sudo. That service is
+   delivered with the 4.3b preparation (coordinator ruling 2026-12-19, #1519).
 
    ```sh
    exec node_modules/.bin/tsx --tsconfig tsconfig.base.json --conditions=@capybara-hq/source \

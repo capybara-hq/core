@@ -2204,7 +2204,9 @@ There is no chart for the isolation profile either. The compose overlay
   `kubepods.slice`, whose weight the kubelet derives from the node's allocatable CPU (about 157 for
   4 CPUs), not in `capybara-kernel.slice`. Under contention the lanes there outweigh the kernel
   pods; the lanes slice's `CPUQuota` (`--slice-cpu`) is what keeps CPU for the kernel pods on such
-  a node, so size it below the node's CPUs minus the kernel pods' requests.
+  a node, so size it below the node's CPUs minus the kernel pods' requests. This is documented, not
+  solved: the node layout that settles these weights belongs to the separate Kubernetes reference
+  deployment project (coordinator ruling 2026-12-19, #1519).
 - **One guard per node:** a DaemonSet on those nodes running the guard and its HAProxy, the only
   pod that mounts the Engine socket (`hostPath`). Expose the HAProxy through a Service with
   `internalTrafficPolicy: Local`, so each kernel pod reaches the guard of its own node, and set
