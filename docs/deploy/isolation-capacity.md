@@ -132,7 +132,7 @@ dedicated test daemon before reusing it. Never prune a deployment daemon.
 
 After a forced kill or an interrupted run, check `systemctl list-units 'capybara-scale-agent@*'`
 on every host. An instance ends when its session closes. systemd then stops every process left in
-its cgroup and removes its private `/tmp` and its `TMPDIR` (`/var/lib/capybara-scale-agent/INSTANCE`)
+its cgroup and removes its private `/tmp` and its `TMPDIR` (`/run/capybara-scale-agent/INSTANCE`)
 with the step directories. Never match processes by name.
 Normal cleanup requests worker shutdown over IPC and escalates only for a live group leader the
 agent started. Containers on host 1's test daemon outlive the agent: confirm their removal as above.

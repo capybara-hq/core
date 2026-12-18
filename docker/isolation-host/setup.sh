@@ -2915,7 +2915,7 @@ agent_config_dir=/etc/capybara-scale-agent
 agent_env_file=$agent_config_dir/agent.env
 agent_wrapper=/usr/local/libexec/capybara-scale-agent
 agent_libexec_marker=$agent_config_dir/libexec-created
-agent_tmp_root=/var/lib/capybara-scale-agent
+agent_tmp_root=/run/capybara-scale-agent
 agent_entry=packages/testing/src/isolation-load/scale-entry.ts
 
 render_agent_socket() { # group
@@ -2940,7 +2940,8 @@ render_agent_service() { # group, guard state directory
   cat <<UNIT
 # Managed by docker/isolation-host/setup.sh scale-agent (#1519). The agent reads its bootstrap from
 # the connection and the whole run uses it; stderr goes to the journal. When it exits, systemd stops
-# what it left in the unit's cgroup, removes its private /tmp and its TMPDIR. The file system is
+# what it left in the unit's cgroup, then removes its private /tmp and its TMPDIR (a runtime
+# directory: removed once the unit's mount namespace is gone, and with /run on reboot). The file system is
 # read-only except the guard's state directory and TMPDIR. Both hold bind sources (the sandboxes',
 # the harness HAProxy's config) that the test Engines must see in the host's mount namespace, so
 # neither is below the private /tmp. The agent reaches the test dockerd and the harness Engine through
@@ -2966,10 +2967,9 @@ NoNewPrivileges=yes
 ProtectSystem=strict
 PrivateTmp=yes
 ReadWritePaths=$2
-StateDirectory=capybara-scale-agent/%i
-StateDirectoryMode=0700
-Environment=TMPDIR=/var/lib/capybara-scale-agent/%i
-ExecStopPost=+/bin/rm -rf -- /var/lib/capybara-scale-agent/%i
+RuntimeDirectory=capybara-scale-agent/%i
+RuntimeDirectoryMode=0700
+Environment=TMPDIR=/run/capybara-scale-agent/%i
 KillMode=control-group
 TimeoutStopSec=120
 UNIT
@@ -3027,9 +3027,10 @@ agent_idle() {
   return 0
 }
 
-# Each instance's TMPDIR is removed by its ExecStopPost; a crash or reboot skips that. Called once
-# no instance ran; a directory whose instance (same %i) is still loaded and active is kept, and a
-# later connection gets a new instance name, never one of these.
+# systemd removes each instance's TMPDIR (RuntimeDirectory) when the instance stops, and /run is
+# empty after a reboot; a removal that failed leaves a stale directory. Called once no instance
+# ran; a directory whose instance (same %i) is still active is kept, and a later connection gets a
+# new instance name, never one of these.
 clean_agent_tmp() {
   local dir
   for dir in "$agent_tmp_root"/*; do
@@ -3200,7 +3201,7 @@ cmd_rollback_scale_agent() {
     remove_file "$agent_libexec_marker"
   fi
   remove_file "$agent_env_file"
-  # The instances' TMPDIR parent (StateDirectory), emptied by clean_agent_tmp above.
+  # The instances' TMPDIR parent, emptied by clean_agent_tmp above.
   if [[ -d $agent_tmp_root ]] && { "$dry_run" || [[ -z $(ls -A "$agent_tmp_root") ]]; }; then
     run rmdir "$agent_tmp_root"
   fi

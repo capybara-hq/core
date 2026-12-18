@@ -266,10 +266,11 @@ bash $S rollback-scale-agent
   `NoNewPrivileges=yes`, `ProtectSystem=strict` and `PrivateTmp=yes`. Two paths are writable:
   - the guard's state directory (`CAPYBARA_ISOLATION_LOAD_STATE_DIRECTORY` from the
     environment file), which holds the sandboxes' bind sources;
-  - its `TMPDIR`, `/var/lib/capybara-scale-agent/INSTANCE` (a `StateDirectory`, mode 0700,
-    removed when the instance stops), which holds the harness HAProxy's config. A crash or
-    reboot skips that removal; `scale-agent` and `rollback-scale-agent` clear such stale
-    directories once no instance runs.
+  - its `TMPDIR`, `/run/capybara-scale-agent/INSTANCE` (a `RuntimeDirectory`, mode 0700),
+    which holds the harness HAProxy's config. systemd removes it once the instance has stopped
+    and its mount namespace is gone (an `ExecStopPost` removal would fail with EBUSY while that
+    namespace still mounts it), and `/run` is empty after a reboot. `scale-agent` and
+    `rollback-scale-agent` clear any directory left there once no instance runs.
   The test Engines must see both in the host's mount namespace. The script therefore compares the
   state directory after `realpath -e` and refuses `/tmp`, `/var/tmp` and anything below them. The agent reaches the test
   dockerd and the harness Engine through their sockets (`DOCKER_HOST`,

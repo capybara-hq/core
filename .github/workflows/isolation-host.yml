@@ -547,7 +547,7 @@ jobs:
           agent=(--agent-user capyscale-ci --agent-checkout "$co" --agent-node "$node_dir" --agent-env /root/agent.env)
           as_agent() { sudo -u capyscale-ci /usr/local/libexec/capybara-scale-agent; }
           instances() { systemctl list-units --plain --no-legend 'capybara-scale-agent@*.service' | grep -c . || true; }
-          # ExecStopPost removes an instance's TMPDIR as the unit stops, after it leaves the list.
+          # systemd removes an instance's TMPDIR (RuntimeDirectory) as the unit stops.
           wait_gone() { for attempt in $(seq 1 30); do [ -e "$1" ] || return 0; sleep 1; done; echo "::error::still present: $1"
             systemctl list-units --all --no-pager 'capybara-scale-agent*'; journalctl --no-pager -n 40 -u 'capybara-scale-agent@*'; exit 1; }
           wait_instances() { for attempt in $(seq 1 30); do [ "$(instances)" = "$1" ] && return 0; sleep 1; done; echo "::error::instances: $(instances), expected $1"; exit 1; }
@@ -615,7 +615,7 @@ jobs:
           test "$(jq -r .marker <<<"$out")" = ok
           test "$(jq -r .nnp <<<"$out")" = 1
           tmpdir=$(jq -r .tmpdir <<<"$out")
-          grep -E '^/var/lib/capybara-scale-agent/[^/]+$' <<<"$tmpdir"
+          grep -E '^/run/capybara-scale-agent/[^/]+$' <<<"$tmpdir"
           test "$(jq -r .scratch <<<"$out")" = writable
           wait_instances 0
           wait_gone "$tmpdir"
@@ -652,24 +652,24 @@ jobs:
           test "$(cat "$state/stopped")" = stopped
           jq -e '.boot.serviceHost == false' /tmp/agent-out
 
-          # A crash or reboot skips ExecStopPost: the next install clears the stale TMPDIR.
-          install -d -m 0700 -o capyscale-ci /var/lib/capybara-scale-agent/stale-1 && touch /var/lib/capybara-scale-agent/stale-1/f
+          # A TMPDIR whose removal failed: the next install clears it.
+          install -d -m 0700 -o capyscale-ci /run/capybara-scale-agent/stale-1 && touch /run/capybara-scale-agent/stale-1/f
           "${setup[@]}" scale-agent "${agent[@]}"
-          absent test -e /var/lib/capybara-scale-agent/stale-1
+          absent test -e /run/capybara-scale-agent/stale-1
 
           # Idempotent, then the rollback removes everything it installed, stale leftovers included.
           "${setup[@]}" scale-agent "${agent[@]}" --dry-run | tee /dev/stderr | zero_changes scale-agent
           "${setup[@]}" scale-agent "${agent[@]}" | grep -F 'Nothing changed'
-          install -d -m 0700 -o capyscale-ci /var/lib/capybara-scale-agent/stale-2
+          install -d -m 0700 -o capyscale-ci /run/capybara-scale-agent/stale-2
           "${setup[@]}" rollback-scale-agent
-          absent test -e /var/lib/capybara-scale-agent
+          absent test -e /run/capybara-scale-agent
           absent systemctl is-active --quiet capybara-scale-agent.socket
           absent test -e /run/capybara-scale-agent.sock
           absent test -e /etc/systemd/system/capybara-scale-agent.socket
           absent test -e /etc/systemd/system/capybara-scale-agent@.service
           absent test -e /usr/local/libexec/capybara-scale-agent
           absent test -e /etc/capybara-scale-agent
-          absent test -e /var/lib/capybara-scale-agent
+          absent test -e /run/capybara-scale-agent
           if [ "$libexec_before" = absent ]; then absent test -e /usr/local/libexec; fi
           "${setup[@]}" rollback-scale-agent | grep -F 'Nothing changed'
 
