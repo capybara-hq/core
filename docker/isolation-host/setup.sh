@@ -2933,6 +2933,7 @@ SocketGroup=$1
 SocketMode=0600
 Accept=yes
 MaxConnections=1
+RemoveOnStop=yes
 UNIT
 }
 
@@ -3192,6 +3193,11 @@ cmd_rollback_scale_agent() {
     die "$agent_busy_reason. Nothing removed; $agent_socket_unit is $(systemctl is-active "$agent_socket_unit" 2>/dev/null || true)."
   fi
   remove_file "/etc/systemd/system/$agent_socket_unit"
+  # The stop above removed the socket file (RemoveOnStop); one left by an older unit stays. A dry
+  # run did not stop an active socket, whose file the stop would remove.
+  if [[ -S $agent_socket_path ]] && ! { "$dry_run" && "$socket_active"; }; then
+    run rm -f -- "$agent_socket_path"
+  fi
   remove_file "/etc/systemd/system/$agent_service_unit"
   remove_file "$agent_wrapper"
   if [[ -f $agent_libexec_marker ]]; then
