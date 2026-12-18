@@ -21,8 +21,13 @@ import {
   verifySeal,
   windowValidity,
 } from "../src/isolation-load/expectation.js";
-import { judgeExpectationWindow, stageTime } from "../src/isolation-load/expectation-run.js";
+import {
+  judgeExpectationWindow,
+  pauseSources,
+  stageTime,
+} from "../src/isolation-load/expectation-run.js";
 import { framesUntil } from "../src/isolation-load/kernel-io-trace.js";
+import { pausesBetween, prunePauses } from "../src/isolation-load/kernel-pauses.js";
 import { D3_BUDGETS } from "../src/isolation-load/profile.js";
 import { runRamp, type StepVerdict } from "../src/isolation-load/ramp.js";
 import type { BudgetResult } from "../src/isolation-load/report.js";
@@ -414,6 +419,54 @@ describe("the run's expectation verdict", () => {
     expect(stageTime(sample, "multiplexer-borrow")).toBeUndefined();
     // a warm call's grant check is the cached admission, inside the preflight
     expect(stageTime({ ...sample, kind: "warm" } as Sample, "preflight")).toBeCloseTo(1.1, 9);
+  });
+});
+
+describe("kernel pauses", () => {
+  const pauses = () => ({
+    gc: [
+      { startedAt: 100, endedAt: 103 },
+      { startedAt: 120, endedAt: 121 },
+    ],
+    stalls: [
+      { startedAt: 90, endedAt: 95, waitMs: null },
+      { startedAt: 101, endedAt: 110, waitMs: 2 },
+    ],
+  });
+
+  it("keeps the pauses that overlap a call and prunes the old ones", () => {
+    expect(pausesBetween(pauses(), 100, 115)).toEqual({
+      gc: [{ startedAt: 100, endedAt: 103 }],
+      stalls: [{ startedAt: 101, endedAt: 110, waitMs: 2 }],
+    });
+    const kept = pauses();
+    prunePauses(kept, 104);
+    expect(kept).toEqual({
+      gc: [{ startedAt: 120, endedAt: 121 }],
+      stalls: [{ startedAt: 101, endedAt: 110, waitMs: 2 }],
+    });
+  });
+
+  it("gives GC as intervals and stalls outside GC plus the child's stall", () => {
+    const sample = {
+      replicaAcceptedAt: 100,
+      latencyMs: 15,
+      kernel: {
+        callbacks: 0,
+        callbackAdmissionMs: 0,
+        callbackHandlingMs: 0,
+        pauses: pausesBetween(pauses(), 100, 115),
+        childPause: { loopMaxMs: 1.5, gcMs: 1, gcCount: 1 },
+      },
+    } as unknown as Sample;
+    const sources = pauseSources(sample);
+    expect(sources.gc).toEqual({ intervals: [{ start: 0, end: 3 }] });
+    // the stall 1..10 outside the GC 0..3 is 7, plus the child's 1.5
+    expect(sources.stalls).toEqual({ ms: 8.5 });
+    expect(pauseSources({ ...sample, kernel: undefined } as unknown as Sample)).toEqual({
+      gc: null,
+      stalls: null,
+    });
   });
 });
 

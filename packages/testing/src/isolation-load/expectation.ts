@@ -638,7 +638,7 @@ export interface TailRow {
   note?: string;
 }
 
-function mergeIntervals(intervals: readonly Interval[]): Interval[] {
+export function mergeIntervals(intervals: readonly Interval[]): Interval[] {
   const sorted = [...intervals].filter((i) => i.end > i.start).sort((a, b) => a.start - b.start);
   const merged: Interval[] = [];
   for (const i of sorted) {
@@ -649,10 +649,10 @@ function mergeIntervals(intervals: readonly Interval[]): Interval[] {
   return merged;
 }
 
-const length = (intervals: readonly Interval[]) =>
+export const intervalLength = (intervals: readonly Interval[]) =>
   intervals.reduce((sum, i) => sum + (i.end - i.start), 0);
 
-function clip(intervals: readonly Interval[], window: Interval): Interval[] {
+export function clip(intervals: readonly Interval[], window: Interval): Interval[] {
   return intervals.flatMap((i) => {
     const start = Math.max(i.start, window.start);
     const end = Math.min(i.end, window.end);
@@ -684,10 +684,10 @@ export function attributeTail(call: TailCall, medianMs: number): TailRow {
       missing.push(source);
       continue;
     }
-    const before = length(covered) + positionless;
+    const before = intervalLength(covered) + positionless;
     if ("intervals" in time) {
       covered = mergeIntervals([...covered, ...clip(time.intervals, window)]);
-      own[source] = Math.max(0, length(covered) + positionless - before);
+      own[source] = Math.max(0, intervalLength(covered) + positionless - before);
     } else {
       const free = Math.max(0, durationMs - before);
       const add = Math.min(Math.max(0, time.ms), free);
@@ -695,7 +695,7 @@ export function attributeTail(call: TailCall, medianMs: number): TailRow {
       own[source] = add;
     }
   }
-  const ownMs = missing.length > 0 ? null : length(covered) + positionless;
+  const ownMs = missing.length > 0 ? null : intervalLength(covered) + positionless;
   const base = { id: call.id, durationMs, excessMs, own, ownMs, externalMs: call.externalMs };
   if (missing.length > 0)
     return { ...base, verdict: "unattributed", note: `not measured: ${missing.join(", ")}` };

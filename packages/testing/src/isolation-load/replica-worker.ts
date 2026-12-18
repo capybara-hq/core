@@ -57,6 +57,7 @@ import { now } from "./clock.js";
 import { installHostMetrics } from "./host-metrics.js";
 import { FIXTURE_NAMES, loadFixtureSeam, modelLoadMembers, WORKLOADS } from "./infra.js";
 import { framesUntil, RpcFrameAggregator } from "./kernel-io-trace.js";
+import { recordKernelPauses } from "./kernel-pauses.js";
 import type { Phase } from "./process-metrics.js";
 import {
   type Argument,
@@ -282,6 +283,8 @@ export async function startReplica(config: Extract<WorkerStart, { role: "replica
     queryChannel.subscribe(observeQuery);
     startChannel.subscribe(observeStart);
   }
+  // #1519: the replica's own GC pauses and event-loop stalls, read per traced call
+  const pauses = tracing ? recordKernelPauses() : undefined;
 
   const probes = config.diagnostics ? serviceProbes(config.config) : undefined;
   const loginOwner = (owner: string) => login({ http: kernelAppHttp(app) }, owner);
@@ -307,6 +310,7 @@ export async function startReplica(config: Extract<WorkerStart, { role: "replica
         queryChannel.unsubscribe(observeQuery);
         startChannel.unsubscribe(observeStart);
       }
+      pauses?.stop();
       await closeKernelApp(app);
     },
     pgAcquires: () => pgAcquires,
@@ -429,15 +433,22 @@ export async function startReplica(config: Extract<WorkerStart, { role: "replica
           answer.serving = stages;
         }
         const trace = traces.get(callId);
-        if (trace) answer.kernelTrace = trace;
+        if (trace) {
+          if (pauses)
+            trace.kernelPauses = pauses.between(measured.acceptedAt, measured.completedAt);
+          answer.kernelTrace = trace;
+        }
         return { ok: true, answer, ...measured };
       } catch (error) {
         const trace = traces.get(callId);
+        const measured = timing();
+        if (trace && pauses)
+          trace.kernelPauses = pauses.between(measured.acceptedAt, measured.completedAt);
         return {
           ok: false,
           error: remoteError(error),
           ...(trace && { kernelTrace: trace }),
-          ...timing(),
+          ...measured,
         };
       } finally {
         serving.delete(callId);

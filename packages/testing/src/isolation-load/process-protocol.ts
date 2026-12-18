@@ -17,6 +17,7 @@ import type { ChannelInput } from "./channel-session.js";
 import type { MetricPoint } from "./host-metrics.js";
 import type { Workload } from "./infra.js";
 import type { RpcFrameRow } from "./kernel-io-trace.js";
+import type { KernelPauses } from "./kernel-pauses.js";
 import type { Phase, ProcessPhase } from "./process-metrics.js";
 import type { ServiceProbe } from "./resource-diagnostics.js";
 
@@ -70,6 +71,8 @@ export interface KernelTrace {
   stages?: Omit<IsolatedStageDiagnostic, "callId">[];
   /** The kernel's own PostgreSQL round trips in the call's preflight (#1519). */
   kernelQueries?: Omit<KernelQueryDiagnostic, "callId">[];
+  /** The replica's GC pauses and event-loop stalls that overlapped the call (#1519). */
+  kernelPauses?: KernelPauses;
 }
 
 /** Timing values are captured inside the replica even when the handler refuses the call. */

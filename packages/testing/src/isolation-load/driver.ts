@@ -102,6 +102,8 @@ export interface KernelTiming {
   stages?: KernelTrace["stages"];
   /** The kernel's own PostgreSQL round trips in the call's preflight (#1519). */
   kernelQueries?: KernelTrace["kernelQueries"];
+  /** The replica's GC pauses and event-loop stalls that overlapped the call (#1519). */
+  pauses?: KernelTrace["kernelPauses"];
 }
 
 export function kernelTiming(trace: KernelTrace): KernelTiming {
@@ -120,6 +122,7 @@ export function kernelTiming(trace: KernelTrace): KernelTiming {
     ...(trace.childPause && { childPause: trace.childPause }),
     ...(trace.stages && { stages: trace.stages }),
     ...(trace.kernelQueries && { kernelQueries: trace.kernelQueries }),
+    ...(trace.kernelPauses && { pauses: trace.kernelPauses }),
     ...(trace.policyMs !== undefined && {
       methods: trace.callbacks,
       policyMs: trace.policyMs,

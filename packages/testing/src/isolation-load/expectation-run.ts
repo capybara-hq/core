@@ -3,12 +3,15 @@ import {
   attributeTail,
   type Calibration,
   type CalibrationCheck,
+  clip,
   componentsOf,
   type DriftRow,
   type ExpectationKind,
+  intervalLength,
   judgeLatency,
   type LatencyVerdict,
   type LeakCheck,
+  mergeIntervals,
   type PathComponent,
   pathStageCheck,
   RULES,
@@ -139,6 +142,34 @@ export function stageTimes(
 const WAIT_STAGES = ["fairQueueMs", "laneAdmissionMs"] as const;
 
 /**
+ * A traced call's GC and stall sources (#1519): the replica's GC pauses as intervals on the
+ * call's clock, and as stalls the replica's event-loop stalls outside those pauses plus the
+ * child's longest stall (positionless: the child reports a duration, not a position; its GC
+ * pauses stop its loop, so they are in it). Null each when the call carries no such trace.
+ */
+export function pauseSources(sample: Sample): { gc: SourceTime; stalls: SourceTime } {
+  const pauses = sample.kernel?.pauses;
+  const origin = sample.replicaAcceptedAt;
+  if (!pauses || origin === undefined) return { gc: null, stalls: null };
+  const gc = mergeIntervals(
+    pauses.gc.map((p) => ({ start: p.startedAt - origin, end: p.endedAt - origin })),
+  );
+  const stalls = pauses.stalls.map((p) => ({
+    start: p.startedAt - origin,
+    end: p.endedAt - origin,
+  }));
+  const window = { start: 0, end: sample.latencyMs };
+  const outsideGc =
+    intervalLength(mergeIntervals(clip([...stalls, ...gc], window))) -
+    intervalLength(clip(gc, window));
+  const child = sample.kernel?.childPause;
+  return {
+    gc: { intervals: gc },
+    stalls: child === undefined ? null : { ms: Math.max(0, outsideGc) + child.loopMaxMs },
+  };
+}
+
+/**
  * The tail table of a kind in a window: the isolated samples at or above the arm's p99, each
  * attributed (`attributeTail`). Kernel GC pauses, kernel event-loop stalls and the lane's
  * throttled time per call are not collected per call yet: such a tail is unattributed.
@@ -204,8 +235,7 @@ export function tailTable(
           start: 0,
           end: ms,
           sources: {
-            gc: null,
-            stalls: null,
+            ...pauseSources(sample),
             throttled: null,
             waits,
             path: pathKnown ? { ms: pathOver } : null,
