@@ -358,6 +358,10 @@ bounds and deadlines:
   - Stream reads (`net.read`, `storage.read`, `models.read`) take no permit, so a principal's
     other callbacks never queue behind its open streams. They count against the same borrow
     bound, and against the extension's hard limit and rate.
+  - Stream reads can wait indefinitely, so the reads of all principals together hold at most
+    half the extension's callbacks, and one principal at most half of that (#2147). A read over
+    either limit waits in a queue separate from its principal's other callbacks, and past its
+    wait it is refused as `read_quota`.
   - A wait its own limits time out is refused as `principal_limit`.
 - **Dominant unary pacing.** While the adaptive cap marks a principal dominant, its unary starts
   across the extension's lanes are spread over each 250 ms window. They run on virtual time
