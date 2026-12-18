@@ -209,9 +209,10 @@ export function permissionKeys(set: PermissionKeyInput): string[] {
  * 8: reviewed push delivery; 9: reviewed identity exchange policies; 10: the extension points
  * plan task 2.5b marks isolatable; 11: counter@1 and identity-source@1 (2.5c, 2.5a), see
  * {@link ISOLATED_SINCE}). Version 12 marks connector@1, web-fetch@1, HTTP access levels and UI embeds.
- * Version 13 adds named device Engines. Version 14 isolates policy hooks.
+ * Version 13 adds named device Engines. Version 14 isolates policy hooks. Version 15 marks
+ * object-store@1.
  */
-export const PERMISSION_CATALOG_VERSION = 14;
+export const PERMISSION_CATALOG_VERSION = 15;
 
 /** Risk levels shown during permission review. */
 export type PermissionRisk =
@@ -676,6 +677,9 @@ export const ISOLATED_SINCE: Readonly<Record<string, number>> = Object.freeze({
   // probeIdentityPolicy; #1764 #1794 #1812 #1815); Google's 13 isolated SSO end-to-end checks pass
   // (P2.2, #1519)
   "identity-source@1": 11,
+  // P5.2 (#1519): the host's brokered S3 transport holds the credentials; the required isolated
+  // store serves two replicas (isolation-storage.container.test.ts, #2126)
+  "object-store@1": 15,
 });
 
 /**

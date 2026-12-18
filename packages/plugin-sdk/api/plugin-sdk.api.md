@@ -5354,7 +5354,7 @@ export const PERMISSION_CATALOG: {
 };
 
 // @public
-export const PERMISSION_CATALOG_VERSION = 14;
+export const PERMISSION_CATALOG_VERSION = 15;
 
 // @public
 export const PERMISSION_DECLARATION_KEYS: readonly ["fullAccess", "net", "kv", "lock", "bus", "queue", "outbox", "secrets", "secretReferences", "credentialPlacements", "channelCredentials", "pushDelivery", "identityPolicy", "secretsRawRead", "http", "tools", "silentTools", "hooks", "policyHooks", "models", "storage", "network", "ui", "client", "setupChecks", "dialIn", "deviceAccess", "triggers", "inbox", "agents", "conversations", "people", "personalCredentials"];

@@ -23,6 +23,10 @@ import {
   SECRET_UNBROKERED_KEY_PREFIX,
 } from "../../src/extensions/execution-realm.js";
 import {
+  KERNEL_ISOLATED_EXTENSION_POINTS,
+  KERNEL_ISOLATED_SINCE,
+} from "../../src/extensions/isolatable-points.js";
+import {
   assertIsolatedSection,
   deploymentConfigIsolatable,
   secretMarkMismatches,
@@ -57,8 +61,11 @@ describe("executionDecision: spec rows", () => {
     expect(fullAccessKeys(d)).toEqual([]);
   });
 
-  it("keeps object storage outside production isolation until the separate rollout", () => {
-    expect(ISOLATED_EXTENSION_POINTS).not.toContain("object-store@1");
+  it("holds object storage in process although catalog 15 marks it", () => {
+    expect(ISOLATED_SINCE["object-store@1"]).toBe(15);
+    expect(ISOLATED_EXTENSION_POINTS).toContain("object-store@1");
+    expect(KERNEL_ISOLATED_EXTENSION_POINTS).not.toContain("object-store@1");
+    expect(KERNEL_ISOLATED_SINCE).not.toHaveProperty("object-store@1");
     expect(
       executionDecision({ keys: ["provides:object-store@1"], server: true, host: "available" })
         .server.mode,

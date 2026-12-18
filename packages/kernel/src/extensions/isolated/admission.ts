@@ -2,7 +2,6 @@ import {
   CREDENTIAL_ORIGIN_KEYWORD,
   credentialPlacementConfigError,
   extensionPointRefs,
-  ISOLATED_EXTENSION_POINTS,
   ISOLATED_SURFACE_SINCE,
   type PluginExtensionSection,
   pushCredentialFields,
@@ -14,6 +13,7 @@ import { configFields, unreachableSecrets } from "../../config/fields.js";
 import type { OfficialNpmRevision } from "../../packages/official-publisher.js";
 import { UNTRUSTED_SCHEMA_MAX_BYTES } from "../../tools/validate.js";
 import { identitySourceShapeFits } from "../execution-realm.js";
+import { KERNEL_ISOLATED_EXTENSION_POINTS } from "../isolatable-points.js";
 import { admitsModelFixture, type ModelFixtureGrant } from "../isolation-test-seam.js";
 import { fieldLevels, pathLevel } from "../org-levels.js";
 import { permissionSetOfSection } from "../package.js";
@@ -487,7 +487,7 @@ export function assertIsolatedSection(
     !manifest.optional.length;
   const identitySource = provides.includes("identity-source@1");
   const isolatedPoint = (point: string) =>
-    ISOLATED_EXTENSION_POINTS.includes(point) ||
+    KERNEL_ISOLATED_EXTENSION_POINTS.includes(point) ||
     (grant.identitySourceFixture === true && point === "identity-source@1" && identitySource) ||
     (deviceFixture && point === "device-provider@2") ||
     (grant.objectStoreFixture === true && point === "object-store@1") ||

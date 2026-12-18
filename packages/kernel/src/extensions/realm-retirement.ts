@@ -1,6 +1,5 @@
 import {
   type ExtensionContext,
-  ISOLATED_SINCE,
   ISOLATED_SURFACE_SINCE,
   PERMISSION_REALM_FIT,
   PROVIDER_CONTRACTS,
@@ -19,6 +18,7 @@ import type { KernelLogger } from "../log.js";
 import { freshReplica, replicaStaleSeconds } from "./approved-permissions.js";
 import { HOST_NO_ISOLATION_KEY } from "./execution-realm.js";
 import { ExtensionHost } from "./host.js";
+import { KERNEL_ISOLATED_SINCE } from "./isolatable-points.js";
 import {
   ExtensionRevisionGrants,
   fullAccessKey,
@@ -43,7 +43,7 @@ import { GRANT_REVOKED_TOPIC } from "./revocation.js";
  * - **An unsupported extension point** (plan task 2.5b). A provider of a point outside the
  *   catalog's isolated points carries its `execution.provider.unsupported:<point>` key, and a
  *   consumer the point's own declaration key (`requires:<point>`, ...). Once the catalog marks
- *   the point ({@link ISOLATED_SINCE}), those keys no longer force anything. A replica still on
+ *   the point ({@link KERNEL_ISOLATED_SINCE}), those keys no longer force anything. A replica still on
  *   an older catalog does force them, and would send the revision back to review if they were
  *   gone, so they are retired only once every live replica (each one's isolation row or status
  *   row within the replica staleness window) reports a catalog version at least the one that
@@ -100,12 +100,12 @@ export function forcingKeyPoint(key: string): string | undefined {
 
 /**
  * Whether a forcing key's point is marked isolatable at a catalog version every live replica runs
- * (`floor`). `marked` is {@link ISOLATED_SINCE}, injectable for tests.
+ * (`floor`). `marked` is {@link KERNEL_ISOLATED_SINCE}, injectable for tests.
  */
 export function retirableForcingKey(
   key: string,
   floor: number,
-  marked: Readonly<Record<string, number>> = ISOLATED_SINCE,
+  marked: Readonly<Record<string, number>> = KERNEL_ISOLATED_SINCE,
 ): boolean {
   // Surface permissions retain their live grants. Only their server forcing reason expires.
   const prefix = key.slice(0, key.indexOf(":"));
@@ -147,10 +147,10 @@ export class ForcingKeyRetirement {
   /**
    * Retires the forcing keys of extension points the catalog marks isolatable, once every live
    * replica runs a catalog that marks them ({@link catalogFloor}); nothing while any live replica
-   * reports no version. `marked` is {@link ISOLATED_SINCE}, injectable for tests.
+   * reports no version. `marked` is {@link KERNEL_ISOLATED_SINCE}, injectable for tests.
    */
   async retireIsolatedPoints(
-    marked: Readonly<Record<string, number>> = ISOLATED_SINCE,
+    marked: Readonly<Record<string, number>> = KERNEL_ISOLATED_SINCE,
   ): Promise<RetiredForcing[]> {
     if (Object.keys(marked).length === 0) return [];
     const floor = await this.catalogFloor();
