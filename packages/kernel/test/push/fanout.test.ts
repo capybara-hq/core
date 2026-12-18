@@ -388,8 +388,13 @@ describe("recipients when the fanout runs", () => {
     const outbox = k.app.get(OutboxService);
     const addMany = outbox.addMany.bind(outbox);
     const scopes: ReturnType<typeof currentScope>[] = [];
+    // The outbox is the app's singleton: background intervals (e.g. plugin-effect-recovery under
+    // asPlatform) call addMany too, so record only the calls that owe this event's deliveries.
     const spy = vi.spyOn(outbox, "addMany").mockImplementation((jobs) => {
-      scopes.push(currentScope());
+      const ours = jobs.some(
+        (j) => j.queue === PUSH_QUEUE && (j.data as { eventId?: string }).eventId === data.eventId,
+      );
+      if (ours) scopes.push(currentScope());
       return addMany(jobs);
     });
     try {
