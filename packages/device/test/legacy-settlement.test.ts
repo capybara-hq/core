@@ -258,12 +258,16 @@ os.getsid = late
 // cgroup, no recorded pid namespace, no guardian receipt, no descendant record from while the
 // leader lived. Nothing on the same boot proves that a descendant which left the session (setsid,
 // daemonizing) has exited, on Linux or macOS, so only a later boot does.
-const table = (rows: () => ProcessRow[], calls: { lists: number; kills: number[] }) => ({
+type Calls = { lists: number; kills: number[]; signals: number[] };
+const calls = (): Calls => ({ lists: 0, kills: [], signals: [] });
+const table = (rows: () => ProcessRow[], calls: Calls) => ({
   list: async () => {
     calls.lists++;
     return rows();
   },
-  signal: () => {},
+  signal: (pid: number) => {
+    calls.signals.push(pid);
+  },
   killGroup: (pgid: number) => {
     calls.kills.push(pgid);
   },
@@ -278,7 +282,7 @@ it.each(["linux", "darwin"] as const)(
     // a descendant that left the session with setsid and was reparented: no link to the leader
     const escaped = { pid: pid + 1, ppid: 1, pgid: pid + 1, sid: pid + 1, startMs: 11000 };
     let rows: ProcessRow[] = [escaped];
-    const calls = { lists: 0, kills: [] as number[] };
+    const seenCalls = calls();
     const lines: string[] = [];
     const verify = (claim = proof()) =>
       settleLegacyOperations(
@@ -287,15 +291,18 @@ it.each(["linux", "darwin"] as const)(
         platform,
         claim,
         "credential",
-        table(() => rows, calls),
+        table(() => rows, seenCalls),
         (line) => lines.push(line),
       );
     expect(await verify()).toBe(false);
     rows = [];
     expect(await verify()).toBe(false);
     // the full path ran: the table was read, the absent leader judged, and nothing signalled
-    expect(calls.lists).toBeGreaterThanOrEqual(4);
-    expect(calls.kills).toEqual([]);
+    expect(seenCalls.lists).toBeGreaterThanOrEqual(4);
+    expect(seenCalls.kills).toEqual([]);
+    // the escaped descendant is never a signal target, nor is anything else
+    expect(seenCalls.signals).not.toContain(escaped.pid);
+    expect(seenCalls.signals).toEqual([]);
     expect(lines).toEqual([LEGACY_RESTART_PENDING, LEGACY_RESTART_PENDING]);
     expect(LEGACY_RESTART_PENDING).toMatch(/restart this computer/i);
     expect(existsSync(`${file}.settled`)).toBe(false);
@@ -303,16 +310,16 @@ it.each(["linux", "darwin"] as const)(
     const claim = proof();
     claim.evidence.bootId = "00000000-0000-4000-8000-000000000000";
     rows = [escaped];
-    const lists = calls.lists;
+    const lists = seenCalls.lists;
     expect(await verify(claim)).toEqual({ proof: "reboot", bootId: expect.any(String) });
-    expect(calls.lists).toBe(lists);
+    expect(seenCalls.lists).toBe(lists);
     expect(existsSync(`${file}.settled`)).toBe(true);
   },
 );
 it("still requires Darwin session evidence before it stops anything", async () => {
   const pid = 1000001;
   const dir = journal({ pid, token: "old", launchedAtMs: 10005 });
-  const calls = { lists: 0, kills: [] as number[] };
+  const seenCalls = calls();
   const row = { pid: pid + 1, pgid: pid + 1, ppid: 1, startMs: 11000 };
   await expect(
     settleLegacyOperations(
@@ -321,10 +328,10 @@ it("still requires Darwin session evidence before it stops anything", async () =
       "darwin",
       proof(),
       "credential",
-      table(() => [row], calls),
+      table(() => [row], seenCalls),
     ),
   ).rejects.toThrow(/session evidence/);
-  expect(calls.lists).toBe(1);
+  expect(seenCalls.lists).toBe(1);
 });
 it("stops a live Darwin leader and its child but leaves the work owed until a reboot", async () => {
   const pid = 1000001;
@@ -333,15 +340,15 @@ it("stops a live Darwin leader and its child but leaves the work owed until a re
   const child = { pid: pid + 1, pgid: pid + 1, sid: pid + 1, ppid: pid, startMs: 11000 };
   let rows: ProcessRow[] = [leader, child];
   const signals: [number, string][] = [];
-  const calls = { lists: 0, kills: [] as number[] };
+  const seenCalls = calls();
   const verify = () =>
     settleLegacyOperations(dir, "d", "darwin", proof(), "credential", {
-      ...table(() => rows, calls),
+      ...table(() => rows, seenCalls),
       signal: (target, signal) => {
         signals.push([target, signal]);
       },
       killGroup: (pgid) => {
-        calls.kills.push(pgid);
+        seenCalls.kills.push(pgid);
         rows = [];
       },
     });
@@ -349,14 +356,14 @@ it("stops a live Darwin leader and its child but leaves the work owed until a re
   // the leader was proven ours and its whole tree, the child in its own session too, stopped
   expect(signals).toContainEqual([pid, "SIGKILL"]);
   expect(signals).toContainEqual([pid + 1, "SIGKILL"]);
-  expect(calls.kills).toEqual([pid]);
+  expect(seenCalls.kills).toEqual([pid]);
   expect(await verify()).toBe(false);
 });
 it("never signals a surviving group without its original leader", async () => {
   const pid = 1000001;
   const dir = journal({ pid, token: "old", launchedAtMs: 10005 });
   const row = { pid: pid + 1, pgid: pid, sid: pid, ppid: 1, startMs: 10000 };
-  const calls = { lists: 0, kills: [] as number[] };
+  const seenCalls = calls();
   expect(
     await settleLegacyOperations(
       dir,
@@ -364,11 +371,11 @@ it("never signals a surviving group without its original leader", async () => {
       "darwin",
       proof(),
       "original",
-      table(() => [row], calls),
+      table(() => [row], seenCalls),
     ),
   ).toBe(false);
-  expect(calls.lists).toBeGreaterThanOrEqual(2);
-  expect(calls.kills).toEqual([]);
+  expect(seenCalls.lists).toBeGreaterThanOrEqual(2);
+  expect(seenCalls.kills).toEqual([]);
 });
 
 it.runIf(process.platform === "linux").each(["ESRCH", "ENOENT"])(
@@ -456,7 +463,7 @@ it("reports pending only for the exact committed inventory on the original boot"
   const dir = journal({ pid: 2147483000, token: "old", launchedAtMs: 10005 });
   const file = legacyJournal(dir);
   const claim = proof();
-  const calls = { lists: 0, kills: [] as number[] };
+  const seenCalls = calls();
   let pending = 0;
   const verify = () =>
     settleLegacyOperations(
@@ -465,27 +472,29 @@ it("reports pending only for the exact committed inventory on the original boot"
       "darwin",
       claim,
       "credential",
-      table(() => [], calls),
+      table(() => [], seenCalls),
       () => pending++,
     );
   // validated: owed until a reboot, the table read for the stop
   claim.evidence.operationIds.push("missing");
   expect(await verify()).toBe(false);
-  expect([pending, calls.lists > 0]).toEqual([1, true]);
+  expect([pending, seenCalls.lists > 0]).toEqual([1, true]);
+  // only host debt owed: no journal to read, the restart advice still
   claim.evidence.operationIds = [];
+  const lists = seenCalls.lists;
   expect(await verify()).toBe(false);
-  expect(pending).toBe(1);
+  expect([pending, seenCalls.lists]).toEqual([2, lists]);
   claim.evidence.operationIds = ["original"];
   claim.evidence.bootId = "other";
   expect(await verify()).toBe(false);
-  expect(pending).toBe(1);
+  expect(pending).toBe(2);
   claim.evidence = proof().evidence;
   writePrivate(file + ".rollback", JSON.stringify({ version: 1, entries: [] }));
   expect(await verify()).toBe(false);
   writePrivate(file, JSON.stringify({ version: 1, entries: [] }));
   expect(await verify()).toBe(false);
   // an inventory that does not validate reports nothing
-  expect(pending).toBe(1);
+  expect(pending).toBe(2);
   expect(existsSync(`${file}.settled`)).toBe(false);
 });
 it.runIf(process.platform === "linux").each([false, true])(
@@ -614,7 +623,7 @@ it("does not mistake UUID casing for a reboot or accept an empty same-boot set",
   const file = legacyJournal(dir);
   const claim = proof();
   claim.evidence.bootId = claim.evidence.bootId.toUpperCase();
-  const calls = { lists: 0, kills: [] as number[] };
+  const seenCalls = calls();
   let pending = 0;
   const verify = () =>
     settleLegacyOperations(
@@ -623,18 +632,19 @@ it("does not mistake UUID casing for a reboot or accept an empty same-boot set",
       "darwin",
       claim,
       "original",
-      table(() => [], calls),
+      table(() => [], seenCalls),
       () => pending++,
     );
   // the same boot in other casing: owed, never a reboot receipt
   expect(await verify()).toBe(false);
-  expect([pending, calls.lists > 0]).toEqual([1, true]);
+  expect([pending, seenCalls.lists > 0]).toEqual([1, true]);
   expect(existsSync(`${file}.settled`)).toBe(false);
   claim.evidence.operationIds = [];
   expect(await verify()).toBe(false);
+  expect(pending).toBe(2);
   claim.evidence.bootId = "";
   expect(await verify()).toBe(false);
-  expect(pending).toBe(1);
+  expect(pending).toBe(2);
 });
 
 it("uses exact launch evidence to clean a host without erasing its outstanding queue record", async () => {

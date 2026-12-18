@@ -574,10 +574,7 @@ export function serveStagedSession(
           .then((result) => {
             if (state.settling === task) delete state.settling;
             if (state.discarded || state.admitted || socket.readyState !== socket.OPEN) return;
-            verified =
-              !!result &&
-              (result.proof === "reboot" ||
-                result.operationIds.length === envelope.evidence.operationIds.length);
+            verified = !!result;
             send({
               type: "settled",
               fence,

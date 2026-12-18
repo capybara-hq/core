@@ -989,6 +989,19 @@ describe("staged connection (W3-M)", () => {
         });
         // logged once per process, not at every reconnect
         expect(lines.filter((l) => l === LEGACY_RESTART_PENDING)).toHaveLength(1);
+        // other closes keep their bare reason, the advice pending or not
+        for (const [i, code, why] of [
+          [1, 1011, "internal error"],
+          [2, 1001, "going away"],
+        ] as const) {
+          k.sockets[i]?.close(code, why);
+          const bare = `The connection closed (${code} ${why}).`;
+          await k.waitFor(`bare reason ${code}`, () => states.find((st) => st.reason === bare));
+          await k.waitFor("next hello", () => k.of("hello", i + 1)[0]);
+          k.send(i + 1, { ...frame, challenge: randomUUID(), fence: randomUUID() });
+          await k.waitFor("next receipt", () => k.of("settled", i + 1)[0]);
+        }
+        expect(states.filter((st) => st.reason === LEGACY_RESTART_PENDING)).toHaveLength(1);
       }
       if (kind === "partial" || kind === "reboot") {
         k.sockets[0]?.terminate();

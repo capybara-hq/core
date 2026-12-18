@@ -548,8 +548,9 @@ class DeviceConnection {
       !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(bootId)
     )
       return false;
+    // On the original boot nothing settles, but the challenge still asks the machine to stop
+    // what it can and to tell its user to restart (host debt alone included).
     const reboot = bootId.toLowerCase() !== snapshot.bootId.toLowerCase();
-    if (!reboot && snapshot.operations.length === 0) return false;
     const text = JSON.stringify({
       type: "settle",
       fence,

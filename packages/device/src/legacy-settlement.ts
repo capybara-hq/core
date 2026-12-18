@@ -17,10 +17,8 @@ export interface SettlementProof {
   fence: string;
   evidence: { bootId: string; operationIds: string[] };
 }
-export type SettlementResult =
-  | false
-  | { proof: "reboot"; bootId: string }
-  | { proof: "sameBoot"; operationIds: string[] };
+/** Only a later boot settles /8 work; on the same boot the answer is false. */
+export type SettlementResult = false | { proof: "reboot"; bootId: string };
 const bootUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 // Unlike the current guardian, the old worker only recorded the wall clock
@@ -251,9 +249,9 @@ export const LEGACY_RESTART_PENDING =
 
 /**
  * Read cleanup identity only. Never restore requests, results or authority. Only a later boot
- * proves /8 work gone (`reboot`; `sameBoot` is never produced). On the same boot, once the
- * journal validates, this stops what it can prove ours, reports {@link LEGACY_RESTART_PENDING}
- * through `onPending` and returns false.
+ * proves /8 work gone (`reboot`). On the same boot this returns false: with operations owed, once
+ * the journal validates, it stops what it can prove ours and reports {@link LEGACY_RESTART_PENDING}
+ * through `onPending`; with only host debt owed (no operations), it reports the same at once.
  */
 export async function settleLegacyOperations(
   dir: string,
@@ -294,7 +292,11 @@ export async function settleLegacyOperations(
     );
     return result;
   }
-  if (!owed.operationIds.length) return false;
+  if (!owed.operationIds.length) {
+    // only host debt: the legacy host records settle only after a reboot as well
+    onPending?.(LEGACY_RESTART_PENDING);
+    return false;
+  }
   const text = evidence(path),
     floor = evidence(path + ".rollback");
   const current = inventory(text, deviceId),

@@ -539,11 +539,7 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
         },
       );
       if (!result || !original() || signal.aborted) return false;
-      if (
-        result.proof === "reboot" ||
-        result.operationIds.length === proof.evidence.operationIds.length
-      )
-        life.endDrain("stop");
+      life.endDrain("stop");
       return result;
     },
     lower(lower, signal) {
