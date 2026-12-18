@@ -123,9 +123,36 @@ function inTable(ip: string, table: BlockList): boolean {
   return table.check(g.map((x) => x.toString(16)).join(":"), "ipv6");
 }
 
+const MEMO_LIMIT = 1024;
+const memos = new Map<string, Map<string, boolean>>();
+
+/**
+ * `check(ip)` for a fixed table of this module, remembered per address: the answer depends only
+ * on the address and the table, and every egress request checks its addresses again (a BlockList
+ * check builds a SocketAddress, the main cost of the check).
+ */
+function remembered(table: string, ip: string, check: (ip: string) => boolean): boolean {
+  let memo = memos.get(table);
+  if (memo === undefined) {
+    memo = new Map();
+    memos.set(table, memo);
+  }
+  let found = memo.get(ip);
+  if (found === undefined) {
+    found = check(ip);
+    if (memo.size >= MEMO_LIMIT) memo.clear();
+    memo.set(ip, found);
+  }
+  return found;
+}
+
+function inFixedTable(ip: string, table: BlockList, name: string): boolean {
+  return remembered(name, ip, (a) => inTable(a, table));
+}
+
 /** Whether connecting to this (resolved) IP is forbidden: private, loopback, reserved, or unparseable. */
 export function isForbiddenAddress(ip: string): boolean {
-  return inTable(ip, blocked);
+  return inFixedTable(ip, blocked, "blocked");
 }
 
 /**
@@ -133,12 +160,12 @@ export function isForbiddenAddress(ip: string): boolean {
  * (`100.100.100.200`, `168.63.129.16`, `fd00:ec2::254`) or unparseable: forbidden whatever the exemptions.
  */
 export function isLinkLocalAddress(ip: string): boolean {
-  return inTable(ip, neverAllowed);
+  return inFixedTable(ip, neverAllowed, "neverAllowed");
 }
 
 /** Loopback (`127.0.0.0/8`, `::1`) or unspecified (`0.0.0.0/8`, `::`), embedded forms included. */
 export function isLoopbackOrUnspecifiedAddress(ip: string): boolean {
-  return inTable(ip, loopbackOrUnspecified);
+  return inFixedTable(ip, loopbackOrUnspecified, "loopbackOrUnspecified");
 }
 
 const loopbackOnly = new BlockList();
@@ -147,7 +174,7 @@ loopbackOnly.addAddress("::1", "ipv6");
 
 /** Loopback only (`127.0.0.0/8`, `::1`, embedded forms included), never unspecified. */
 export function isLoopbackAddress(ip: string): boolean {
-  return inTable(ip, loopbackOnly);
+  return inFixedTable(ip, loopbackOnly, "loopbackOnly");
 }
 
 /** A hostname normalized for comparison: lower case, no IPv6 brackets, no trailing dots. */
@@ -274,19 +301,27 @@ export function isPrivateHostEntry(entry: string): boolean {
   return privateHostEntryProblem(entry) === null;
 }
 
-function exemptions(
-  host: string,
-  policy: NetPolicy,
-  origin: string | undefined,
-): { all: boolean; cidrs: BlockList } {
-  const cidrs = new BlockList();
+/** What a loopback host under `allowInsecureLoopback` may resolve to: loopback addresses only. */
+const loopbackExempt = new BlockList();
+loopbackExempt.addSubnet("127.0.0.0", 8, "ipv4");
+loopbackExempt.addAddress("::1", "ipv6");
+
+/** Exempt address ranges: an address in any of the lists is exempt. */
+type Exemptions = { all: boolean; cidrs: BlockList[] };
+
+function exemptions(host: string, policy: NetPolicy, origin: string | undefined): Exemptions {
+  const lists: BlockList[] = [];
+  let entries: BlockList | undefined;
+  const cidrs = () => {
+    if (entries === undefined) {
+      entries = new BlockList();
+      lists.push(entries);
+    }
+    return entries;
+  };
   let all = false;
   const literal = isIP(host) !== 0;
-  // a loopback host under allowInsecureLoopback may resolve to loopback addresses only
-  if (policy.allowInsecureLoopback && isLoopbackHost(host)) {
-    cidrs.addSubnet("127.0.0.0", 8, "ipv4");
-    cidrs.addAddress("::1", "ipv6");
-  }
+  if (policy.allowInsecureLoopback && isLoopbackHost(host)) lists.push(loopbackExempt);
   for (const entry of policy.allowPrivateHosts) {
     // a `*.domain` wildcard (extension requests): a name under the domain, never the apex
     if (entry.startsWith("*.")) {
@@ -301,9 +336,9 @@ function exemptions(
     const name = normalizeHost(entry);
     if (cidr) {
       // IP and CIDR entries match IP-literal hosts only
-      if (literal) cidrs.addSubnet(...cidr);
+      if (literal) cidrs().addSubnet(...cidr);
     } else if (isIP(name) !== 0) {
-      if (literal) cidrs.addAddress(name, isIP(name) === 4 ? "ipv4" : "ipv6");
+      if (literal) cidrs().addAddress(name, isIP(name) === 4 ? "ipv4" : "ipv6");
     } else if (name === host) {
       all = true;
     }
@@ -319,10 +354,18 @@ function exemptions(
       }
     }
   }
-  return { all, cidrs };
+  return { all, cidrs: lists };
 }
 
-function allowedBy(cidrs: BlockList, ip: string): boolean {
+function allowedBy(lists: readonly BlockList[], ip: string): boolean {
+  return lists.some((cidrs) =>
+    cidrs === loopbackExempt
+      ? remembered("loopbackExempt", ip, (a) => allowedByList(loopbackExempt, a))
+      : allowedByList(cidrs, ip),
+  );
+}
+
+function allowedByList(cidrs: BlockList, ip: string): boolean {
   const family = isIP(ip);
   if (family === 4) return cidrs.check(ip, "ipv4");
   if (family === 6) {
@@ -360,18 +403,34 @@ export async function resolvePublic(
   origin?: string,
 ): Promise<string[]> {
   const h = normalizeHost(host);
+  if (isIP(h) !== 0) return checkPublicAddresses(h, [h], policy, origin);
   let addrs: string[];
-  if (isIP(h) !== 0) {
-    addrs = [h];
-  } else {
-    try {
-      addrs = (await lookup(h)).map((a) => a.address);
-    } catch {
-      throw new NetDeniedError("net.dns_failed", h, `Cannot resolve ${h}.`);
-    }
-    if (addrs.length === 0) throw new NetDeniedError("net.dns_failed", h, `Cannot resolve ${h}.`);
+  try {
+    addrs = (await lookup(h)).map((a) => a.address);
+  } catch {
+    throw new NetDeniedError("net.dns_failed", h, `Cannot resolve ${h}.`);
   }
-  const ex = exemptions(h, policy, origin);
+  if (addrs.length === 0) throw new NetDeniedError("net.dns_failed", h, `Cannot resolve ${h}.`);
+  return checkPublicAddresses(h, addrs, policy, origin);
+}
+
+/**
+ * The address check of {@link resolvePublic} for `host` (normalized) and its resolved `addrs`:
+ * returns `addrs`, or throws {@link NetDeniedError} `net.private_address`. For an IP-literal host,
+ * pass the host itself as its only address.
+ */
+export function checkPublicAddresses(
+  h: string,
+  addrs: string[],
+  policy: NetPolicy,
+  origin?: string,
+): string[] {
+  // the exemptions only matter for a forbidden address: built at most once, when one is checked
+  let ex: Exemptions | undefined;
+  const exempt = () => {
+    ex ??= exemptions(h, policy, origin);
+    return ex;
+  };
   // a private endpoint alias exempts exactly its origin (see NetPolicy.privateEndpoint)
   const alias =
     policy.privateEndpoint !== undefined && origin === policy.privateEndpoint.origin
@@ -387,7 +446,7 @@ export async function resolvePublic(
     isForbiddenAddress(a) &&
     (isLinkLocalAddress(a) ||
       ownHost(a) ||
-      (alias === undefined && !ex.all && !allowedBy(ex.cidrs, a)));
+      (alias === undefined && !exempt().all && !allowedBy(exempt().cidrs, a)));
   if (addrs.some(refused)) {
     const hint =
       policy.extension?.privateHint ??

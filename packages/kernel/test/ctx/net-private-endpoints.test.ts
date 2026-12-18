@@ -1479,6 +1479,7 @@ async function checkTelegramOrigin(inProcess: boolean) {
   const db = createDb("postgres://unused@127.0.0.1:1/unused", 1);
   const audit = vi.spyOn(auditWriter, "writeAuditEvent").mockResolvedValue(undefined);
   const labels: unknown[] = [];
+  const observed: (() => void)[] = [];
   const meter = metrics.getMeter("test");
   const counter = meter.createCounter("test");
   const getMeter = vi.spyOn(metrics, "getMeter").mockReturnValue(
@@ -1489,6 +1490,17 @@ async function checkTelegramOrigin(inProcess: boolean) {
             ...counter,
             add(_value: number, attributes: unknown) {
               labels.push([name, attributes]);
+            },
+          });
+        // an observable counter reports at collection: collect it when the labels are read
+        if (key === "createObservableCounter")
+          return (name: string) => ({
+            addCallback(
+              callback: (result: { observe(value: number, attributes: unknown): void }) => void,
+            ) {
+              observed.push(() =>
+                callback({ observe: (_value, attributes) => labels.push([name, attributes]) }),
+              );
             },
           });
         return Reflect.get(target, key);
@@ -1578,6 +1590,7 @@ async function checkTelegramOrigin(inProcess: boolean) {
     expect.objectContaining({ action: "extension.permission_denied", target: "telegram" }),
   );
   expect(JSON.stringify(rows)).not.toContain(suffix);
+  for (const collect of observed) collect();
   expect(labels).toContainEqual([
     "capybara.extension.net.bytes",
     { plugin: "telegram", direction: "in" },

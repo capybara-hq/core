@@ -189,6 +189,8 @@ export function matchPrivateEndpoints(
   declared?: (alias: string) => boolean,
   upgrade?: PrivateEndpointUpgrade,
 ): PrivateEndpointMatch[] {
+  // most deployments configure no alias: nothing to parse
+  if (Object.keys(endpoints).length === 0) return [];
   let target: URL;
   try {
     target = httpForm(new URL(url));
