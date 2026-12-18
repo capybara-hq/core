@@ -321,6 +321,8 @@ describe("/devices/link", () => {
     expect(await second.findByText(D.approvedTitle)).toBeTruthy();
     expect(second.getByText(D.approvedHint)).toBeTruthy();
     expect(second.queryByText(D.doneTitle)).toBeNull();
+    expect(second.getByText(en.deviceIdentity.predecessorMachineId)).toBeTruthy();
+    expect(second.queryByText(en.deviceIdentity.machineId)).toBeNull();
     expect(second.getByText("successor-B")).toBeTruthy();
     expect(second.queryByText("ref-successor-B")).toBeNull();
     expect(calls.filter((c) => c.method === "POST").map(bodyOf)).toEqual([
@@ -365,21 +367,34 @@ describe("/devices/link", () => {
     ]);
   });
 
-  it("keeps the original issued identity when Devices shows a same-name successor", async () => {
+  it("keeps the original issued identity when provider data shows a same-name successor", async () => {
     const issued = { deviceId: "d9", machineId: "issued-A" };
+    let confirmed = false;
+    const successor = {
+      ...LOCAL,
+      devices: [
+        { id: "d9", name: MACHINE.name, machineId: "successor-B", selection: "ref-successor-B" },
+      ],
+    };
     const calls = stubApi({
       ...ROUTES,
-      [`GET ${PROVIDERS_URL("o1")}`]: providers(LOCAL),
-      "POST /api/v1/device/confirm": () => json(200, issued),
+      [`GET ${PROVIDERS_URL("o1")}`]: () =>
+        json(200, { providers: [confirmed ? successor : LOCAL] }),
+      "POST /api/v1/device/confirm": () => {
+        confirmed = true;
+        return json(200, issued);
+      },
     });
     const { client } = await renderAuthRouteWithCache(PAGE, lastStubRoutes());
     await userEvent.setup().click(screen.getByRole("button", { name: D.confirm }));
     await screen.findByText(D.doneTitle);
     await act(async () => {
-      client.setQueryData(keys.org("o1").device("d9"), {
-        device: { id: "d9", machine: { name: MACHINE.name, id: "successor-B" } },
+      client.setQueryData(keys.deployment().deviceProviders("o1", CODE), {
+        providers: [successor],
       });
     });
+    expect(screen.getByText(en.deviceIdentity.machineId)).toBeTruthy();
+    expect(screen.queryByText(en.deviceIdentity.predecessorMachineId)).toBeNull();
     expect(screen.getByText("o1")).toBeTruthy();
     expect(screen.getByText("d9")).toBeTruthy();
     const shownMachineId = screen.getByText(issued.machineId).textContent;
@@ -409,10 +424,41 @@ describe("/devices/link", () => {
       .setup()
       .click(await screen.findByRole("button", { name: en.devices.detail.signOutMachine }));
     const dialog = within(await screen.findByRole("dialog"));
+    expect(dialog.getByText(en.deviceIdentity.orgId)).toBeTruthy();
+    expect(dialog.getByText(en.deviceIdentity.deviceId)).toBeTruthy();
+    expect(dialog.getByText(en.deviceIdentity.machineId)).toBeTruthy();
     for (const id of ["o1", "d9", "successor-B"]) expect(dialog.getByText(id)).toBeTruthy();
     expect(dialog.queryByText("issued-A")).toBeNull();
     expect(calls.filter((c) => c.method !== "GET")).toEqual([]);
   });
+
+  it.each(["zh", "en"] as const)(
+    "labels the replacement result machine ID as the predecessor (%s)",
+    async (locale) => {
+      const m = msgs[locale].deviceLink;
+      const idLabels = msgs[locale].deviceIdentity;
+      stubApi({
+        ...ROUTES,
+        [`GET ${PROVIDERS_URL("o1")}`]: providers({
+          ...LOCAL,
+          devices: [
+            { id: "d7", name: "Desk", machineId: "original-A", selection: "ref-original-A" },
+          ],
+        }),
+        "POST /api/v1/device/confirm": () =>
+          json(200, { pending: true, deviceId: "d7", predecessorId: "original-A" }),
+      });
+      await renderAuthRouteWithCache(PAGE, lastStubRoutes(), { locale });
+      const user = userEvent.setup();
+      await user.click(screen.getByRole("combobox", { name: m.device }));
+      await user.click(await screen.findByRole("option", { name: "Desk" }));
+      await user.click(screen.getByRole("button", { name: m.confirm }));
+      expect(await screen.findByText(m.approvedTitle)).toBeTruthy();
+      expect(screen.getByText(idLabels.predecessorMachineId)).toBeTruthy();
+      expect(screen.queryByText(idLabels.machineId)).toBeNull();
+      expect(screen.getByText("original-A")).toBeTruthy();
+    },
+  );
 
   it.each(["zh", "en"] as const)(
     "keeps an unverifiable replacement separate from lost creation (%s)",
@@ -441,6 +487,7 @@ describe("/devices/link", () => {
       };
       const calls = await lostReplacement();
       expect(await screen.findByText(m.reconcileReplacementHint)).toBeTruthy();
+      expect(screen.getByText(msgs[locale].deviceIdentity.predecessorMachineId)).toBeTruthy();
       // the reviewed identity stays; nothing claims issuance, retry or a fresh device
       for (const id of ["o1", "d7", "original-A"]) expect(screen.getByText(id)).toBeTruthy();
       expect(screen.queryByText(m.reconcileHint)).toBeNull();
