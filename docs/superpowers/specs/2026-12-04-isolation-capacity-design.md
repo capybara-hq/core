@@ -195,8 +195,10 @@ Maintainer ruling 2026-12-19 (#1519), with the coordinator rulings of the same d
 The latency rows of the budgets table are judged against an **expectation** `E` that the harness
 computes for each run on the run host. The formula, the inventory and every pinned constant below
 live in `packages/testing/src/isolation-load` (`expectation.ts`); nothing in them can be set by
-hand for a run. Changing the formula, **growing the inventory** (a hop, a component or a count) or
-changing a pinned constant needs a coordinator ruling, because each of them raises `E`. A test
+hand for a run. Any change to the formula or the inventory (a hop, a component or a count) and
+any pin value needs a coordinator ruling recorded in the ledger, because each of them can raise
+`E`. Changing the principle itself (expectations derived from the hardware, no fixed
+milliseconds) needs a maintainer ruling. A test
 fails when the inventory or the pins change (a hash of both, updated only with the ruling's
 reference), as a reminder to ask for one.
 
@@ -224,8 +226,10 @@ kind on the fixtures and fails if its crossings or components differ from the in
   mount), the `unix` round trips with a second process in the kernel slice, and the `pg` round
   trips on an open connection to the run's PostgreSQL (`SELECT 1`, or a primary-key read of a
   100,000-row calibration table for an indexed row read). Its duration is one sample. The idle
-  part takes 2,000 samples per kind. The loaded part runs 5 probe calls per second per kind during
-  the **in-process control arm** of every window, at that window's offered load.
+  part takes 2,000 samples per kind. The loaded part runs during the **in-process control arm** of
+  every window, at that window's offered load, at a rate that plans 1,100 samples per kind over
+  the window (at least 5 probe calls per second; a 1 min burst window needs about 19). A window
+  with fewer than 1,000 loaded chain samples of a kind has no data for that kind, judged a miss.
 - **Lane start probe.** At least 100 lane-start-shaped samples: a container start on the isolation
   Engine with the runtime image and a probe `node` that then answers the start protocol's crossings.
 - **CPU probe.** A fixed, code-independent CPU workload (SHA-256 over a constant 64 KiB buffer,
@@ -233,8 +237,8 @@ kind on the fixtures and fails if its crossings or components differ from the in
 - **`path` microbenchmarks.** Each component alone with its real code, 2,000 samples after 500
   warm-up, p50 and p99. Each component's p50 and p99 are divided by the CPU probe's, and every
   ratio must be at or below its **pin** in `expectation.ts`; a ratio above its pin fails the
-  calibration. The pins are set from the reference measurement by the code PR's ruling, so a
-  regression in our code fails calibration instead of raising `E`.
+  calibration. Each pin is the ratio measured on the reference host × 1.2, set with the code PR's
+  coordinator ruling, so a regression in our code fails calibration instead of raising `E`.
 
 The isolated arm's chain probe samples are recorded for symmetry and never used in `E`.
 
@@ -253,9 +257,12 @@ inputs to the report with their SHA-256.
 
 **4. Validity.** A step or window is **`invalid: host saturated`** instead of judged when its
 control arm's member p95 rises more than 20% over the first step's control, or the host's CPU
-pressure (`/proc/pressure/cpu` some, averaged over the window) is above its pin (10%). An invalid
+pressure (`/proc/pressure/cpu` some, averaged over the window's **control arm only**, so our own
+CPU in the isolated arm can never turn a miss into invalid) is above its pin (10%). CPU pressure
+that cannot be read makes the window no data, judged a miss. An invalid
 step ends a `capacity` ramp: the sustainable load is the last valid passing step, and the report
-says the host saturated first. The run is **no data**, judged a miss, when the calibration failed
+says the host saturated first. In `ci` and `scale` an invalid window is never a pass: the `scale` hard gate needs every
+judged window valid. The run is **no data**, judged a miss, when the calibration failed
 or has too few samples, or when the calibration repeated after the run (idle chain probe, CPU probe
 and `path`) differs from the one before by more than its pin (20% on any p50). Every formal
 attempt is recorded in the run log with its outcome; none is dropped.
@@ -819,7 +826,9 @@ fixes target what surrounds the IPC:
 If after these changes the platform-following warm path misses its hardware-derived expectation
 (§1, ruled 2026-12-19; 8 ms is the 4 vCPU reference value) below the §1 planning load on the
 reference hardware (the §8 `capacity` run's sustainable load falls short of it), the profile from
-that run decides the next step. The formula is not changed without a maintainer ruling.
+that run decides the next step. Any change to the formula, the inventory or a pin needs a
+coordinator ruling recorded in the ledger; changing the principle (expectations derived from the
+hardware, no fixed milliseconds) needs a maintainer ruling.
 
 ## 7. Observability
 
