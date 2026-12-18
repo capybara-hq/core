@@ -82,6 +82,10 @@ import type { KernelSchemaDb } from "../db/kernel-schema.js";
 // reference, and from the account and session it names while pending. Org and account purge
 // erase whole rows before the device parents.
 // 0288 drops database_mode (deployment state with no org or account reference).
+// 0289 adds columns only: catalog_item_versions.automation_templates (plugin content, no org or
+// account references) and automations.template_ref / template_update / coalesce_seconds (erased
+// with their automation row; template_ref names a plugin and template, no FK). No new relation,
+// constraint or FK.
 // The fingerprint includes relation/column identities and ordered PK, UNIQUE and inbound/outbound FK
 // columns and actions, including FKs from outside the kernel schema.
 export async function orgCatalogDrift(db: KernelSchemaDb): Promise<string | undefined> {
@@ -113,5 +117,5 @@ WITH catalog AS (
 SELECT md5(string_agg(entry, chr(10) ORDER BY entry COLLATE "C")) AS fingerprint FROM catalog
 `.execute(db);
 
-  return rows[0]?.fingerprint === "9a06c8b2d7f6bd424f3ed349275c8024" ? undefined : "schema-drift";
+  return rows[0]?.fingerprint === "cadf4ffd7fdc96ee37f10c6b2f3fa34a" ? undefined : "schema-drift";
 }

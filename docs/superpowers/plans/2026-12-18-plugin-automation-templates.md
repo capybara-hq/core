@@ -19,7 +19,7 @@
 - Installing/enabling a plugin creates nothing; activation is a separate member action; a member has at most one active automation per template.
 - Template upgrades only set `template_update = 'available'`; nothing is applied automatically; grants added by an update are approved in the apply step.
 - Pause reasons `template_removed` / `plugin_off`; `plugin_off` automations that were active resume when the plugin is usable again.
-- Next migration number 0288 (`packages/kernel/src/migrations/`), rules in `.agents/skills/writing-migrations/SKILL.md`.
+- Next migration number 0289 (`packages/kernel/src/migrations/`), rules in `.agents/skills/writing-migrations/SKILL.md`.
 - English code and docs; UI strings in `apps/web/messages/en.json` and `zh.json`.
 - A format replaced before 0.1.0 gets no reader, job, CLI or upgrade note.
 
@@ -78,7 +78,7 @@
 ### Task 3: Migration, kernel import, review and storage
 
 **Files:**
-- Create: `packages/kernel/src/migrations/0288_plugin_automation_templates.sql`
+- Create: `packages/kernel/src/migrations/0289_plugin_automation_templates.sql`
 - Modify: `packages/kernel/src/db/kernel-schema.ts` (`AutomationsTable` :2340, `catalog_item_versions` :3439), `packages/kernel/src/catalog/plugin-package.ts` (:127, :543–562), `packages/kernel/src/catalog/plugin-import.ts` (`PluginReview` :351, `checkContent` :2159, `pluginReviewHash` :2569, `assertCustomContent` :2719), the writer of `catalog_item_versions`
 - Test: `packages/kernel/test/catalog/plugin-automation-templates.import.test.ts`
 
