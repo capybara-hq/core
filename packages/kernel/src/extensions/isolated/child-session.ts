@@ -35,6 +35,7 @@ import {
   childIngressSchema,
 } from "./child-ingress.js";
 import { invokeChildModel, modelFixtureRegistration, type RegisteredModel } from "./child-model.js";
+import { ChildPauseMonitor } from "./child-pauses.js";
 import {
   type ChildBrokerCall,
   type ChildInit,
@@ -159,6 +160,8 @@ export function createChildSession(
 ) {
   const scope = new AsyncLocalStorage<Invocation>();
   const lifecycle = new AbortController();
+  // a traced invocation's event-loop stalls and GC pauses (diagnostics only, #1519)
+  const pauses = new ChildPauseMonitor();
   // The connector sessions of this lane (plan task 3.2d): bound to the lane nonce and org the
   // kernel initialized it with; their callbacks are broker calls of the current invocation.
   const connectors = new ChildConnectorSessions(
@@ -716,9 +719,15 @@ export function createChildSession(
         call.callback === "counter.configured",
       signal,
     };
+    const traced = call.diagnostics === true ? pauses.begin() : undefined;
     try {
       const execute = () => scope.run(state, () => run(call.args, signal, state.config));
-      return await (orgId ? withOrgScope(orgId, execute) : execute());
+      const value = await (orgId ? withOrgScope(orgId, execute) : execute());
+      if (traced === undefined) return value;
+      return { value, childPause: pauses.end(traced) };
+    } catch (error) {
+      if (traced !== undefined) pauses.end(traced);
+      throw error;
     } finally {
       reportPgAcquires(state);
       state.active = false;
@@ -732,6 +741,7 @@ export function createChildSession(
   async function close(): Promise<void> {
     if (lifecycle.signal.aborted) return;
     lifecycle.abort();
+    pauses.stop();
     configs.clear();
     try {
       // every connector session ends with its lane

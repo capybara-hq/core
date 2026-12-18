@@ -1069,3 +1069,41 @@ it("brokers upgrades while keeping device Engines unavailable", async () => {
     "broker.net.upgrade",
   ]);
 });
+
+it("answers a traced invocation with its pauses and an untraced one with the value (#1519)", async () => {
+  const { handle, close } = await fixture(`
+    export default {
+      name: "test-plugin", version: "1.0.0", sdk: "*", provides: [],
+      permissions: { tools: ["echo"] },
+      setup(ctx) {
+        ctx.tools.register({name: "echo", description: "Echo", inputSchema: {}},
+          async (input) => ({ input }));
+      }
+    };
+  `);
+  await handle("initialize", initialize, signal);
+  await prepareFixtureConfig(handle);
+  const call = (diagnostics?: true) =>
+    handle(
+      "invoke",
+      {
+        callback: "tool:echo",
+        invocation: "invocation-ticket",
+        configVersion: fixtureConfigVersion,
+        args: ["question", {}],
+        ...(diagnostics && { diagnostics }),
+      },
+      signal,
+    );
+  expect(await call()).toEqual({ input: "question" });
+  expect(await call(true)).toEqual({
+    value: { input: "question" },
+    childPause: {
+      loopMaxMs: expect.any(Number),
+      gcMs: expect.any(Number),
+      gcCount: expect.any(Number),
+    },
+  });
+  // Closing the lane stops the sampling a traced invocation started.
+  await close();
+});

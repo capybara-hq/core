@@ -136,6 +136,11 @@ export const childInvokeSchema = z
     invocation: boundedId,
     args: z.array(z.unknown()).max(8),
     configVersion: configVersion.optional(),
+    /**
+     * A traced invocation (diagnostics only, #1519): the child answers
+     * `{ value, childPause }` ({@link childPausedReplySchema}) instead of the bare value.
+     */
+    diagnostics: z.literal(true).optional(),
   })
   .refine((call) => invocationUsesConfig(call.callback) === (call.configVersion !== undefined));
 
@@ -212,3 +217,13 @@ export type ChildBrokerCall = (
   payload: { invocation: string; args: unknown[] } | RpcByteChunk,
   options: { signal: AbortSignal },
 ) => Promise<unknown>;
+
+/** The reply to a traced invocation: its value and the child's pauses while it ran (#1519). */
+export const childPausedReplySchema = z.strictObject({
+  value: z.unknown(),
+  childPause: z.strictObject({
+    loopMaxMs: z.number().finite().min(0).max(600_000),
+    gcMs: z.number().finite().min(0).max(600_000),
+    gcCount: z.number().int().min(0).max(100_000),
+  }),
+});

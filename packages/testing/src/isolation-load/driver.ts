@@ -76,6 +76,8 @@ export interface Sample {
 }
 
 export interface KernelTiming {
+  /** The child's longest event-loop stall and GC pause while the call ran (#1519). */
+  childPause?: KernelTrace["childPause"];
   policyMs?: number;
   methods?: KernelTrace["callbacks"];
   callbacks: number;
@@ -102,6 +104,7 @@ export function kernelTiming(trace: KernelTrace): KernelTiming {
   const io = kernelIoTiming(trace.pgBorrows, trace.redis);
   return {
     ...(io && { io }),
+    ...(trace.childPause && { childPause: trace.childPause }),
     ...(trace.policyMs !== undefined && {
       methods: trace.callbacks,
       policyMs: trace.policyMs,

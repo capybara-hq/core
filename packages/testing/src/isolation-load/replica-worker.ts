@@ -11,6 +11,7 @@ import {
   ExtensionInstalls,
   ExtensionRegistry,
   ISOLATED_CALLBACK_DIAGNOSTICS,
+  ISOLATED_CHILD_PAUSE_DIAGNOSTICS,
   ISOLATED_PG_ACQUIRE_DIAGNOSTICS,
   ISOLATED_PG_BORROW_DIAGNOSTICS,
   ISOLATED_PREFLIGHT_DIAGNOSTICS,
@@ -19,6 +20,7 @@ import {
   ISOLATED_RPC_FRAME_DIAGNOSTICS,
   ISOLATED_SERVING_DIAGNOSTICS,
   type IsolatedCallbackDiagnostic,
+  type IsolatedChildPauseDiagnostic,
   type IsolatedPgAcquireDiagnostic,
   type IsolatedPgBorrowDiagnostic,
   type IsolatedPreflightDiagnostic,
@@ -158,6 +160,7 @@ export async function startReplica(config: Extract<WorkerStart, { role: "replica
   const borrowChannel = channel(ISOLATED_PG_BORROW_DIAGNOSTICS);
   const redisChannel = channel(ISOLATED_REDIS_DIAGNOSTICS);
   const frameChannel = channel(ISOLATED_RPC_FRAME_DIAGNOSTICS);
+  const pauseChannel = channel(ISOLATED_CHILD_PAUSE_DIAGNOSTICS);
   const frames = new RpcFrameAggregator();
   let currentPhase: Phase | null = null;
   const observeBorrow = (event: unknown) => {
@@ -173,6 +176,12 @@ export async function startReplica(config: Extract<WorkerStart, { role: "replica
     if (!trace) return;
     trace.redis ??= [];
     trace.redis.push(command);
+  };
+  // #1519: the child's event-loop stall and GC pause while the traced call ran
+  const observePause = (event: unknown) => {
+    const { callId, ...pause } = event as IsolatedChildPauseDiagnostic;
+    const trace = traces.get(callId);
+    if (trace) trace.childPause = pause;
   };
   const observeFrame = (event: unknown) =>
     frames.observe(event as IsolatedRpcFrameDiagnostic, currentPhase);
@@ -192,6 +201,7 @@ export async function startReplica(config: Extract<WorkerStart, { role: "replica
     preflightChannel.subscribe(observePreflight);
     borrowChannel.subscribe(observeBorrow);
     redisChannel.subscribe(observeRedis);
+    pauseChannel.subscribe(observePause);
     frameChannel.subscribe(observeFrame);
   }
 
@@ -211,6 +221,7 @@ export async function startReplica(config: Extract<WorkerStart, { role: "replica
         preflightChannel.unsubscribe(observePreflight);
         borrowChannel.unsubscribe(observeBorrow);
         redisChannel.unsubscribe(observeRedis);
+        pauseChannel.unsubscribe(observePause);
         frameChannel.unsubscribe(observeFrame);
       }
       await closeKernelApp(app);

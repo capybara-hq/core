@@ -275,6 +275,7 @@ export { isIsolatedPoint } from "./extensions/isolated/cold-start.js";
 export {
   type CallbackPressure,
   ISOLATED_CALLBACK_DIAGNOSTICS,
+  ISOLATED_CHILD_PAUSE_DIAGNOSTICS,
   ISOLATED_PG_ACQUIRE_DIAGNOSTICS,
   ISOLATED_PG_BORROW_DIAGNOSTICS,
   ISOLATED_PREFLIGHT_DIAGNOSTICS,
@@ -284,6 +285,7 @@ export {
   ISOLATED_SERVING_DIAGNOSTICS,
   ISOLATED_START_DIAGNOSTICS,
   type IsolatedCallbackDiagnostic,
+  type IsolatedChildPauseDiagnostic,
   type IsolatedPgAcquireDiagnostic,
   type IsolatedPgBorrowDiagnostic,
   type IsolatedPreflightDiagnostic,

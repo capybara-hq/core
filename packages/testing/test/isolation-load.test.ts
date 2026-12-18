@@ -3714,6 +3714,7 @@ describe("model pool", () => {
       ISOLATED_PG_BORROW_DIAGNOSTICS: "fixture.pgBorrow",
       ISOLATED_REDIS_DIAGNOSTICS: "fixture.redis",
       ISOLATED_RPC_FRAME_DIAGNOSTICS: "fixture.rpcFrame",
+      ISOLATED_CHILD_PAUSE_DIAGNOSTICS: "fixture.childPause",
     }));
     vi.doMock("../src/kernel-helpers.js", () => ({ waitFor: vi.fn() }));
     vi.doMock("../src/isolation-load/infra.js", () => ({
