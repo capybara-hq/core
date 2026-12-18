@@ -63,6 +63,7 @@ const cases: Record<DeviceWorkMethod, [args: Record<string, unknown>, positional
     [h, "a.b", bytes, { timeoutMs: 9, signal: S }],
   ],
   syncServiceNetwork: [{ h, snapshot: { epoch: "e" } }, [h, { epoch: "e" }, S]],
+  openStream: [{ h, target: { service: "a.b" } }, [h, { service: "a.b" }, S]],
 };
 
 function withSignal(positional: unknown[], signal: AbortSignal): unknown[] {

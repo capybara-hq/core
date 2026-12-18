@@ -1,12 +1,16 @@
 import { createHash } from "node:crypto";
 import {
+  DEVICE_SERVICE_ID_RE,
   type DialInKernelFrame,
   parseHostServiceStop,
+  parseServiceAdmission,
+  parseServiceNetworkRoute,
   parseServiceNetworkSnapshot,
+  parseServicePlacement,
   SERVICE_NETWORK_MAX_LEASE_MS,
   type ServiceNetworkSnapshot,
 } from "@capybara-hq/plugin-sdk";
-import { parseDeviceFrame } from "@capybara-hq/plugin-sdk/device-protocol";
+import { parseDeviceFrame, parseDeviceServiceRules } from "@capybara-hq/plugin-sdk/device-protocol";
 import { z } from "zod";
 
 /**
@@ -354,7 +358,8 @@ export function isolatedKeys(deviceId: string, connectionId: string) {
 }
 
 /** The ordinary machine requests a host-built isolated device call may carry (5.1b T13).
- * Services, streams and host controls stay on their own paths. */
+ * Streams and connection controls stay on their own paths; service.network keeps its own
+ * capture, which binds the kernel's snapshot and its transport timing. */
 export const ISOLATED_WORK_OPS = [
   "create",
   "resume",
@@ -370,14 +375,96 @@ export const ISOLATED_WORK_OPS = [
   "stat",
   "list",
   "scan",
+  "stopTree",
 ] as const;
 export type IsolatedWorkOp = (typeof ISOLATED_WORK_OPS)[number];
 
-/** Strict SDK frame parse, then the closed op list. Throws on anything else. */
+/** The flat service bodies (`{ op, name, … }`) a host-built isolated call may carry (5.1b T14). */
+export const ISOLATED_SERVICE_OPS = [
+  "service.ensure",
+  "service.status",
+  "service.stop",
+  "service.stopHost",
+  "service.request",
+] as const;
+export type IsolatedServiceOp = (typeof ISOLATED_SERVICE_OPS)[number];
+
+const serviceName = z.string().regex(DEVICE_SERVICE_ID_RE);
+const plain = z.string().refine((v) => !v.includes("\0"));
+const base64 = z.string().refine((v) => Buffer.from(v, "base64").toString("base64") === v);
+const serviceRules = z.unknown().refine((v) => {
+  parseDeviceServiceRules(v);
+  return true;
+});
+const serviceBodies = {
+  "service.status": z.strictObject({ op: z.literal("service.status"), name: serviceName }),
+  "service.stop": z.strictObject({ op: z.literal("service.stop"), name: serviceName }),
+  "service.stopHost": z
+    .strictObject({
+      op: z.literal("service.stopHost"),
+      service: z.string(),
+      placementId: z.string(),
+      machineId: z.string(),
+    })
+    .refine(({ op: _, ...stop }) => !!parseHostServiceStop(stop)),
+  "service.request": z
+    .strictObject({
+      op: z.literal("service.request"),
+      name: serviceName,
+      body: base64,
+      timeoutMs: z.int().positive().max(600000),
+      admission: z.unknown().optional(),
+      route: z.unknown().optional(),
+    })
+    .refine((v) => {
+      if (v.admission !== undefined) {
+        if (v.route !== undefined || parseServiceAdmission(v.admission).service !== v.name)
+          return false;
+      } else if (v.route !== undefined) parseServiceNetworkRoute(v.route);
+      return true;
+    }),
+  "service.ensure": z.union([
+    z.strictObject({
+      op: z.literal("service.ensure"),
+      rules: serviceRules,
+      spec: z.strictObject({ name: serviceName }),
+      ifRunning: z.literal(true),
+    }),
+    z
+      .strictObject({
+        op: z.literal("service.ensure"),
+        rules: serviceRules,
+        spec: z.strictObject({
+          name: serviceName,
+          entry: plain,
+          args: z.array(plain).max(256),
+          files: z.record(z.string(), base64).optional(),
+          env: z.record(z.string(), plain).optional(),
+        }),
+        filesDigest: z.string().regex(/^sha256:[0-9a-f]{64}$/),
+        host: z.literal(true).optional(),
+        placement: z.unknown().optional(),
+      })
+      .refine((v) => {
+        parseServicePlacement(v.placement, v.host ? { host: true } : {});
+        return !(v.host && v.spec.env);
+      }),
+  ]),
+} satisfies Record<IsolatedServiceOp, z.ZodType>;
+
+/** Strict parse of a host-built work body: an SDK frame op or a flat service body from the
+ * closed lists. The result is the wire form: absent optional fields drop out, as they do on
+ * the socket, and a service body is never normalized. Throws on anything else. */
 export function isolatedWorkBody(body: unknown) {
+  if (isRecord(body) && (ISOLATED_SERVICE_OPS as readonly string[]).includes(String(body.op))) {
+    const copy: unknown = JSON.parse(JSON.stringify(body));
+    const schema: z.ZodType = serviceBodies[body.op as IsolatedServiceOp];
+    const checked = schema.safeParse(copy);
+    if (!checked.success || JSON.stringify(checked.data) !== JSON.stringify(copy)) malformed();
+    return copy as { op: IsolatedServiceOp } & Record<string, unknown>;
+  }
   const parsed = parseDeviceFrame(body, "req");
   if (!(ISOLATED_WORK_OPS as readonly string[]).includes(parsed.op)) malformed();
-  // The wire form: absent optional fields drop out, as they do on the socket.
   return JSON.parse(JSON.stringify(parsed)) as Extract<typeof parsed, { op: IsolatedWorkOp }>;
 }
 

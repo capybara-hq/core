@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import {
   type DeviceProvider,
   DeviceRequestNotSentError,
+  type DeviceStream,
   staticManifestOf,
 } from "@capybara-hq/plugin-sdk";
 import { expect, it, vi } from "vitest";
@@ -16,6 +17,10 @@ import * as codec from "../../src/extensions/isolated/codecs/device-provider.js"
 import * as failures from "../../src/extensions/isolated/codecs/device-provider-errors.js";
 import { CodecSinkBudget } from "../../src/extensions/isolated/codecs/index.js";
 import * as steps from "../../src/extensions/isolated/device-provider-broker.js";
+import {
+  heldDeviceStreams,
+  reserveOrgStream,
+} from "../../src/extensions/isolated/device-provider-stream.js";
 import { IsolatedExtensionQuota, type IsolatedLanes } from "../../src/extensions/isolated/lanes.js";
 import {
   invokeDeviceFixture,
@@ -296,6 +301,12 @@ it("registers a real device child only through the test grant", async () => {
       for (const source of [caller, holder])
         expect(getEventListeners(source.signal, "abort")).toHaveLength(0);
     }
+    // A stream binding with its own caller signal, apart from the shared sources.
+    function detached() {
+      const base = bound("openStream");
+      base.dispose();
+      return base;
+    }
     function bound(method: BoundDeviceCall["method"]): BoundDeviceCall {
       const link = linkSignals([caller.signal, holder.signal]);
       return {
@@ -390,15 +401,7 @@ it("registers a real device child only through the test grant", async () => {
     receiver.done();
     // Services: an advertised method is one broker step, a stop takes the control path.
     // An optional method the child does not advertise stays absent on the host.
-    for (const absent of [
-      "ensureService",
-      "serviceRequest",
-      "stopHostService",
-      "syncServiceNetwork",
-      "stopTree",
-      "openStream",
-    ] as const)
-      expect(point[absent]).toBeUndefined();
+    for (const absent of ["stopHostService"] as const) expect(point[absent]).toBeUndefined();
     const service = { h: device.handle, name: "demo.echo" };
     async function serviceCall(
       method: "serviceStatus" | "stopService",
@@ -460,6 +463,112 @@ it("registers a real device child only through the test grant", async () => {
       released(attempt);
     }
     expect(invoke).toHaveBeenCalledTimes(serviceLanes);
+    // Streams: the child relays the open step only; the host holds the stream afterwards.
+    const target = { h: device.handle, target: { service: "demo.echo" } };
+    const opened: ReturnType<typeof machineStream>[] = [];
+    const streamRoute = {
+      ...gateway,
+      openStream: vi.fn(async (_id: string, _target: unknown, opts: { signal: AbortSignal }) => {
+        if (pendingOpen) {
+          // Never ready: the open waits until it is cancelled.
+          await new Promise((resolve) => opts.signal.addEventListener("abort", resolve));
+          throw opts.signal.reason;
+        }
+        const m = machineStream();
+        opened.push(m);
+        return m.stream;
+      }),
+    };
+    let pendingOpen = false;
+    const streamIo = { gateway: streamRoute, timeoutMs: 10000 };
+    const held = () => heldDeviceStreams(options.quota);
+    async function openStream(attempt = bound("openStream")) {
+      return withOrgScope("o7", () =>
+        invokeIsolatedDevice(
+          point,
+          attempt,
+          { method: "openStream", args: target } as never,
+          streamIo,
+        ),
+      ) as Promise<DeviceStream>;
+    }
+    const stepsBefore = stepsSeen.mock.calls.length;
+    const streamCall = bound("openStream");
+    const stream = await openStream(streamCall);
+    expect(stepsSeen.mock.calls.slice(stepsBefore).map(([m]) => m)).toEqual(["broker.device.step"]);
+    // The open released its child slot; the stream is counted for its lane and org instead.
+    expect(options.quota.admission.reserved("stream")).toBe(0);
+    expect(held()).toEqual({ lanes: 1, orgs: 1 });
+    expect(streamCall.dispose).not.toHaveBeenCalled();
+    const [machine] = opened;
+    if (!machine) throw Error("No machine stream");
+    await stream.send(Uint8Array.of(1, 2));
+    expect(machine.sent).toEqual([Uint8Array.of(1, 2)]);
+    machine.push(Uint8Array.of(3));
+    const reader = stream.messages[Symbol.asyncIterator]();
+    expect(await reader.next()).toEqual({ done: false, value: Uint8Array.of(3) });
+    stream.close("done");
+    expect(await stream.closed).toEqual({ reason: "done" });
+    expect(machine.stream.close).toHaveBeenCalledOnce();
+    released(streamCall);
+    expect(held()).toEqual({ lanes: 0, orgs: 0 });
+    // A changed grant epoch fails the next step's authority check and closes the stream.
+    const epochCall = bound("openStream");
+    const changed = await openStream(epochCall);
+    active = false;
+    await expect(changed.send(Uint8Array.of(1))).rejects.toThrow();
+    await changed.closed;
+    active = true;
+    released(epochCall);
+    // A caller abort closes the stream and its machine side.
+    const own = new AbortController();
+    const ownLink = linkSignals([own.signal]);
+    const aborting = {
+      ...detached(),
+      signal: ownLink.signal,
+      dispose: vi.fn(() => ownLink.abort()),
+    };
+    const cancelled = await openStream(aborting);
+    own.abort();
+    await cancelled.closed;
+    expect(opened.at(-1)?.stream.close).toHaveBeenCalledOnce();
+    expect(aborting.dispose).toHaveBeenCalledOnce();
+    expect(getEventListeners(own.signal, "abort")).toHaveLength(0);
+    expect(held()).toEqual({ lanes: 0, orgs: 0 });
+    // Closed before ready: the cancelled open leaves no stream, slot or reservation.
+    pendingOpen = true;
+    const early = new AbortController();
+    const earlyLink = linkSignals([early.signal]);
+    const unready = {
+      ...detached(),
+      signal: earlyLink.signal,
+      dispose: vi.fn(() => earlyLink.abort()),
+    };
+    const pendingStream = openStream(unready);
+    await vi.waitFor(() => expect(streamRoute.openStream).toHaveBeenCalledTimes(opened.length + 1));
+    early.abort();
+    await expect(pendingStream).rejects.toThrow();
+    pendingOpen = false;
+    expect(unready.dispose).toHaveBeenCalledOnce();
+    expect(getEventListeners(early.signal, "abort")).toHaveLength(0);
+    // The child's lane call unwinds after the caller stopped waiting.
+    await vi.waitFor(() => expect(options.quota.admission.reserved("stream")).toBe(0));
+    expect(held()).toEqual({ lanes: 0, orgs: 0 });
+    // The org cap refuses before any lane call or machine open.
+    const limits = options.quota.limits();
+    const full = Array.from(
+      { length: limits.maxLanesPerGroup * limits.standardStreamsPerLane },
+      () => reserveOrgStream(options.quota, limits, "o7"),
+    );
+    const capped = bound("openStream");
+    const lanesBefore = invoke.mock.calls.length;
+    const opensBefore = streamRoute.openStream.mock.calls.length;
+    await expect(openStream(capped)).rejects.toThrow();
+    released(capped);
+    expect(invoke).toHaveBeenCalledTimes(lanesBefore);
+    expect(streamRoute.openStream).toHaveBeenCalledTimes(opensBefore);
+    for (const free of full) free();
+    expect(held()).toEqual({ lanes: 0, orgs: 0 });
     invoke.mockClear();
     for (const method of Object.keys(point).filter(
       (key) => !["declarations", "dialIn", "report", "lowerCeiling"].includes(key),
@@ -600,6 +709,40 @@ function fixtureProviderFlags() {
     privateHosts: true,
     egressAllowlist: false,
     hostServices: false,
+  };
+}
+
+function machineStream() {
+  const queue: Uint8Array[] = [];
+  let wake: (() => void) | undefined;
+  let ended = false;
+  const sent: Uint8Array[] = [];
+  const stream: DeviceStream = {
+    send: vi.fn(async (message: Uint8Array) => {
+      sent.push(Uint8Array.from(message));
+    }),
+    close: vi.fn(() => {
+      ended = true;
+      wake?.();
+    }),
+    closed: new Promise<{ reason: string }>(() => {}),
+    messages: (async function* () {
+      for (;;) {
+        while (queue.length) yield queue.shift() as Uint8Array;
+        if (ended) return;
+        await new Promise<void>((resolve) => {
+          wake = resolve;
+        });
+      }
+    })(),
+  };
+  return {
+    stream,
+    sent,
+    push(message: Uint8Array) {
+      queue.push(message);
+      wake?.();
+    },
   };
 }
 

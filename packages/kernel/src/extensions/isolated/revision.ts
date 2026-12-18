@@ -203,6 +203,7 @@ import { isIsolatedPoint, LANE_COLD_START_BUDGET_MS, markIsolatedPoint } from ".
 import { type ConnectorPin, type ConnectorSend, isolatedConnector } from "./connector-adapter.js";
 import { ConfigCredentialBroker, type CredentialConfig } from "./credential-broker.js";
 import { dispatchDeviceStep, runDeviceBroker } from "./device-provider-broker.js";
+import { DeviceStreamHold, reserveLaneStream, reserveOrgStream } from "./device-provider-stream.js";
 import { publishPreflight, timeGrantCheck, tracePreflight } from "./diagnostics.js";
 import { type AdmissionIdentity, fairnessKey, type OrgAdmissionPolicy } from "./fair-queue.js";
 import { HttpExchange } from "./http-exchange.js";
@@ -1195,12 +1196,13 @@ type DeviceDispatch = {
   descriptor: ReturnType<typeof parseDeviceDescriptor>;
   call: Extract<DeviceCall, { method: DeviceHostMethod }>;
   io?: FixtureIO | undefined;
+  hold?: DeviceStreamHold | undefined;
 };
 // Identity is a fresh host signal, never a device field or a value from the child.
 // Enter through the ordinary provided method so the provides-key tracker owns the call.
 const fixtureCalls = new WeakMap<
   AbortSignal,
-  { bound: BoundDeviceCall; io?: FixtureIO | undefined }
+  { bound: BoundDeviceCall; io?: FixtureIO | undefined; hold?: DeviceStreamHold | undefined }
 >();
 
 /** The one host entry for an isolated device provider call. The caller supplies the bound
@@ -1212,6 +1214,7 @@ export async function invokeIsolatedDevice(
   io?: FixtureIO,
 ) {
   const link = linkSignals([bound.signal]);
+  const hold = call.method === "openStream" ? new DeviceStreamHold() : undefined;
   try {
     const ambient = currentScope();
     const args = call.args as Record<string, unknown>;
@@ -1236,12 +1239,22 @@ export async function invokeIsolatedDevice(
       bound.signal.aborted
     )
       throw new IsolatedRpcError("refused");
-    fixtureCalls.set(link.signal, { bound, io });
-    return await invokeDeviceMethod(point, call, link.signal);
+    fixtureCalls.set(link.signal, { bound, io, ...(hold && { hold }) });
+    const value = await invokeDeviceMethod(point, call, link.signal);
+    // A stream keeps the caller's link and binding: its close ends them.
+    if (hold && value !== hold.stream) throw new IsolatedRpcError("refused");
+    return value;
+  } catch (error) {
+    hold?.close("failed");
+    throw error;
   } finally {
     fixtureCalls.delete(link.signal);
-    link.abort();
-    bound.dispose();
+    const end = () => {
+      link.abort();
+      bound.dispose();
+    };
+    if (hold) hold.release(end);
+    else end();
   }
 }
 
@@ -1511,7 +1524,14 @@ async function bind(
             ),
             // A target delivery needs person and mirror references, plus one pull handle
             // when the escaped request exceeds the inline frame budget.
-            maxReferences: codecCall?.target ? 3 : codecCall?.credentialOperation ? 16 : 1,
+            // A device stream holds its read, send and close tickets and one pull handle.
+            maxReferences: codecCall?.target
+              ? 3
+              : codecCall?.credentialOperation
+                ? 16
+                : codecCall?.device?.hold
+                  ? 4
+                  : 1,
             laneStartBudgetMs: LANE_COLD_START_BUDGET_MS,
             ...(codecCall?.sinkBytes !== undefined && { sinkBytes: codecCall.sinkBytes }),
             ...(codecSinkBudget && { sinkBudget: codecSinkBudget }),
@@ -1749,7 +1769,8 @@ async function bind(
             return parseDeviceOutcome(call, result) as T;
           }
           if (!io) throw new IsolatedRpcError("refused");
-          return (await runDeviceBroker(
+          const hold = device.hold;
+          const outcome = await runDeviceBroker(
             { ...bound, signal, check, dispose: () => {} },
             {
               codec,
@@ -1780,8 +1801,20 @@ async function bind(
                   timeoutMs: io.timeoutMs,
                 },
               }),
+              ...(hold && { hold }),
             },
-          )) as T;
+          );
+          if (hold?.stream) {
+            // The open released its child slot. Count the held stream against the lane
+            // that opened it; the org was counted before the open.
+            try {
+              hold.release(reserveLaneStream(quota, quota.limits(), codec.laneScope().lane));
+            } catch (error) {
+              hold.close("overloaded");
+              throw error;
+            }
+          }
+          return outcome as T;
         }
         const storage = codecCall?.storage;
         if (storage) {
@@ -1825,8 +1858,13 @@ async function bind(
         }
         return (await lanes.invoke(id, args, scope)) as T;
       } finally {
-        caller?.dispose();
-        grant.release();
+        const end = () => {
+          caller?.dispose();
+          grant.release();
+        };
+        // A held device stream keeps the grant and its signals until it closes.
+        if (codecCall?.device?.hold) codecCall.device.hold.release(end);
+        else end();
       }
     };
     if (!codec) return invoke();
@@ -1846,7 +1884,8 @@ async function bind(
         codec.complete();
         return value;
       } finally {
-        codec.close();
+        if (codecCall?.device?.hold) codecCall.device.hold.release(() => codec.close());
+        else codec.close();
         if (gatewaySettled) await settleGateway(gatewaySettled);
       }
     } catch (error) {
@@ -1876,7 +1915,7 @@ async function bind(
         const ticket = fixtureCalls.get(signal);
         fixtureCalls.delete(signal);
         if (!ticket) throw new IsolatedRpcError("refused");
-        const { bound, io } = ticket;
+        const { bound, io, hold } = ticket;
         if (
           bound.provider !== manifest.name ||
           bound.method !== method ||
@@ -1895,6 +1934,9 @@ async function bind(
           throw new IsolatedRpcError("refused");
         const call = parsed as Extract<DeviceCall, { method: DeviceHostMethod }>;
         const principal = bound.principal;
+        if ((method === "openStream") !== !!hold) throw new IsolatedRpcError("refused");
+        // Streams that hold no child slot stay within the org's lane capacity (refused first).
+        const releaseOrg = hold && reserveOrgStream(quota, quota.limits(), bound.orgId);
         try {
           const result = await send<ReturnType<typeof parseDeviceOutcome>>(
             `device-provider.${method}`,
@@ -1908,7 +1950,7 @@ async function bind(
                 // A broker step goes out through the gateway route the caller captured.
                 roles: method === "report" ? ["worker", "api", "gateway"] : ["gateway"],
                 deadline: bound.parentDeadline,
-                device: { bound, descriptor: snapshot, call, io },
+                device: { bound, descriptor: snapshot, call, io, hold },
                 ...(principal.kind === "account" && {
                   admission: {
                     accountId: principal.accountId,
@@ -1918,21 +1960,28 @@ async function bind(
               },
             },
           );
-          if (result.ok) return result.value;
+          if (result.ok) {
+            if (!hold) return result.value;
+            if (!hold.stream) throw new IsolatedRpcError("refused");
+            return hold.stream;
+          }
           throw decodeDeviceError(result.error, {
             deviceId: bound.deviceId,
             timeoutMs: io?.timeoutMs ?? 0,
           });
         } catch (error) {
+          hold?.close("failed");
           throw decodeDeviceError(encodeDeviceBrokerError(error), {
             deviceId: bound.deviceId,
             timeoutMs: io?.timeoutMs ?? 0,
           });
+        } finally {
+          if (releaseOrg) hold.release(releaseOrg);
         }
       };
       impl.report = (...args: unknown[]) => dispatch("report", args);
-      // Advertised work methods only. An absent optional method stays absent, and streams
-      // and dial-in callbacks keep refusing until their own paths exist.
+      // Advertised work methods only. An absent optional method stays absent, and dial-in
+      // callbacks keep refusing until their own path exists.
       for (const method of snapshot.methods)
         if (isDeviceWorkMethod(method))
           impl[method] = (...args: unknown[]) => dispatch(method, args);

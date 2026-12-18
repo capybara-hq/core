@@ -171,8 +171,8 @@ describe("device service arguments", () => {
     ]);
     for (const m of ["ensureService", "serviceStatus", "serviceRequest", "syncServiceNetwork"])
       expect(isDeviceWorkMethod(m) && deviceBrokerMethod(m)).toBe("step");
-    for (const m of ["openStream", "report", "dialIn.onHello"])
-      expect(isDeviceWorkMethod(m)).toBe(false);
+    expect(deviceBrokerMethod("openStream")).toBe("step");
+    for (const m of ["report", "dialIn.onHello"]) expect(isDeviceWorkMethod(m)).toBe(false);
   });
 
   it("treats only sandbox and file system names as the device's sandbox name", () => {

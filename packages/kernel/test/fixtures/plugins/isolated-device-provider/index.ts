@@ -52,8 +52,13 @@ const provider: DeviceProvider = {
   writeFile: refused,
   stat: refused,
   // Optional service methods the host routes through the broker; the rest stay absent.
+  stopTree: refused,
+  ensureService: refused,
   serviceStatus: refused,
   stopService: refused,
+  serviceRequest: refused,
+  syncServiceNetwork: refused,
+  openStream: refused,
 };
 export default {
   name: "device-local",

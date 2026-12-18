@@ -284,16 +284,43 @@ describe("isolated queue v1", () => {
       { type: "isolated.req.v2" },
       { queuedAt: -1 },
       { expiresAt: 3001 },
-      // Services, streams and host controls are not isolated work.
-      { request: { deadlineMs: 2000, body: { op: "service.status", name: "demo.echo" } } },
+      // Event acks, settings and malformed service bodies are not isolated work.
+      { request: { deadlineMs: 2000, body: { op: "service.event.ack", name: "demo.echo" } } },
+      { request: { deadlineMs: 2000, body: { op: "settings", args: {} } } },
+      { request: { deadlineMs: 2000, body: { op: "service.status", name: "demo.echo", x: 1 } } },
+      { request: { deadlineMs: 2000, body: { op: "service.stop", name: "Demo" } } },
+      {
+        request: {
+          deadlineMs: 2000,
+          body: { op: "service.request", name: "demo.echo", body: "b2s", timeoutMs: 5 },
+        },
+      },
       { request: { deadlineMs: 2000, body: { op: "kill", args: { tags: ["t"], extra: 1 } } } },
     ])
       expect(() => encodeIsolated({ ...item, ...override })).toThrow();
-    // Host-built ordinary work crosses the queue in its strict wire form.
-    const work = { op: "kill", args: { tags: ["t"] } };
-    expect(
-      encodeIsolated({ ...item, request: { deadlineMs: 2000, body: work } }).item.request.body,
-    ).toStrictEqual(work);
+    // Host-built ordinary and service work crosses the queue in its strict wire form.
+    for (const work of [
+      { op: "kill", args: { tags: ["t"] } },
+      { op: "service.status", name: "demo.echo" },
+      { op: "service.stop", name: "demo.echo" },
+      {
+        op: "service.stopHost",
+        service: "local-agents.agents",
+        placementId: "p7",
+        machineId: "00000000-0000-4000-8000-000000000007",
+      },
+      { op: "stopTree", args: { service: "local-agents.agents", placementId: "p7", treeId: "t7" } },
+      { op: "service.request", name: "demo.echo", body: "b2sK", timeoutMs: 5000 },
+      {
+        op: "service.ensure",
+        rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
+        spec: { name: "demo.echo" },
+        ifRunning: true,
+      },
+    ])
+      expect(
+        encodeIsolated({ ...item, request: { deadlineMs: 2000, body: work } }).item.request.body,
+      ).toStrictEqual(work);
     for (const override of [
       { epoch: randomUUID() },
       { role: "worker" },

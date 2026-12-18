@@ -35,6 +35,7 @@ import {
   type DeviceCredentialStore,
   resolveCloudCredentials,
 } from "./device-provider-credentials.js";
+import type { DeviceStreamHold } from "./device-provider-stream.js";
 import type { Invocation, IsolatedLanes } from "./lanes.js";
 import { IsolatedRpcError } from "./rpc-frame.js";
 
@@ -55,6 +56,8 @@ type Options = {
   /** Ordinary exec cancellation is distinct from loss of the underlying authority.
    * The kernel cancellation owner independently owes the tagged kill. */
   cancel?: AbortSignal;
+  /** An openStream call: the host keeps the invocation, its tickets and the binding open. */
+  hold?: DeviceStreamHold;
 };
 function requireBound(ok: unknown): asserts ok {
   if (!ok) throw new IsolatedRpcError("refused");
@@ -101,6 +104,7 @@ function prepare(
   /** Called before each send that may reach the device or the engine, and again with false
    * when the transport answers that this send was definitely not sent. */
   attempt: (sent: boolean) => void,
+  opened: (tickets: unknown, controls: DeviceControls) => void,
 ): Prepared {
   requireBound(
     bound.provider === engine.kind &&
@@ -109,7 +113,7 @@ function prepare(
         bound.method === "startBackground"),
   );
   if (engine.kind === "device-local") {
-    requireBound(!credentials.secureInput && bound.connection && bound.method !== "openStream");
+    requireBound(!credentials.secureInput && bound.connection);
     const call = parseDeviceCall({ method: bound.method, args: engine.args }, engine);
     const gateway = { ...engine.gateway };
     const connection = bound.connection;
@@ -148,6 +152,8 @@ function prepare(
           ...(credentials.secretEnv && { secretEnv: () => resolveEnv(credentials.secretEnv) }),
         });
         const result = await transport.dispatch(active, transport.step);
+        // The stream's tickets stay host-side. They count only once the receipt settles.
+        if (result.ok && bound.method === "openStream") opened(transport.takeStream(), controls);
         const outcome = result.ok
           ? result
           : {
@@ -317,7 +323,8 @@ export async function runDeviceBroker(
     try {
       return await invokeBound(bound, options);
     } finally {
-      bound.dispose();
+      if (options.hold) options.hold.release(() => bound.dispose());
+      else bound.dispose();
     }
   } catch (error) {
     throw decodeDeviceError(publicFailure(error), { deviceId: bound.deviceId, timeoutMs: 0 });
@@ -326,7 +333,7 @@ export async function runDeviceBroker(
 
 async function invokeBound(
   bound: BoundDeviceCall,
-  { codec, lanes, effective, cancel, store, execInputs }: Options,
+  { codec, lanes, effective, cancel, store, execInputs, hold }: Options,
 ): Promise<DeviceOutcome> {
   const lifetime = linkSignals([bound.signal, codec.signal]);
   let cancelExec: (() => void) | undefined;
@@ -341,7 +348,9 @@ async function invokeBound(
       org?.kind === "org" &&
         org.orgId === orgId &&
         !cancel?.aborted &&
-        (!cancel || bound.method === "exec"),
+        (!cancel || bound.method === "exec") &&
+        (bound.method === "openStream") === !!hold &&
+        !hold?.attached,
     );
     requireBound(
       mode === "org" &&
@@ -372,6 +381,7 @@ async function invokeBound(
     let evidence: DeviceEvidence | undefined;
     let expected: unknown;
     let live: (() => boolean) | undefined;
+    let stream: { tickets: unknown; controls: DeviceControls } | undefined;
     const prepared = prepare(
       effectiveConfig.engine,
       bound,
@@ -391,6 +401,9 @@ async function invokeBound(
           attempted = false;
           notSent = true;
         }
+      },
+      (tickets, controls) => {
+        stream = { tickets, controls };
       },
     );
     await check();
@@ -514,7 +527,14 @@ async function invokeBound(
       ),
       lifetime.signal,
     );
-    return settled ?? (await verify(result));
+    const outcome = settled ?? (await verify(result));
+    // Only an open settled by the exact receipt hands its tickets to the host stream. A
+    // failed open returns its typed failure; it opened nothing to hold.
+    if (hold && outcome.ok) {
+      requireBound(stream);
+      hold.attach(stream.tickets, stream.controls, lifetime.signal);
+    }
+    return outcome;
   } catch (error) {
     // Once a frame may have reached the machine, a lost, withheld or tampered answer leaves
     // the effect unknown. Only an observed definite "not sent" stays a definite failure.
@@ -528,7 +548,11 @@ async function invokeBound(
     throw error;
   } finally {
     if (cancelExec) cancel?.removeEventListener("abort", cancelExec);
-    lifetime.abort();
-    codec.close();
+    const end = () => {
+      lifetime.abort();
+      codec.close();
+    };
+    if (hold) hold.release(end);
+    else end();
   }
 }

@@ -4,7 +4,8 @@ import { IsolatedRpcError } from "../rpc-frame.js";
 import type { DeviceCall } from "./device-provider.js";
 
 /** Provider methods the host routes through the device broker: one prepared step each.
- * report runs in the child without a step. Streams and dial-in callbacks have their own paths. */
+ * report runs in the child without a step and dial-in callbacks have their own path. An
+ * openStream step only opens: the host then holds the stream (device-provider-stream.ts). */
 export const DEVICE_WORK_METHODS = [
   "lowerCeiling",
   "stopTree",
@@ -32,6 +33,7 @@ export const DEVICE_WORK_METHODS = [
   "stopHostService",
   "serviceRequest",
   "syncServiceNetwork",
+  "openStream",
 ] as const satisfies readonly DeviceCall["method"][];
 export type DeviceWorkMethod = (typeof DEVICE_WORK_METHODS)[number];
 export type DeviceWorkCall = Extract<DeviceCall, { method: DeviceWorkMethod }>;
@@ -185,6 +187,11 @@ export function deviceCallArgs(
       return { args: { h: a[0], stop: a[1] }, signal: signalOf(a[2]) };
     case "syncServiceNetwork":
       return { args: { h: a[0], snapshot: a[1] }, signal: signalOf(a[2]) };
+    case "openStream":
+      return {
+        args: { h: a[0], target: { service: record(a[1]).service } },
+        signal: signalOf(a[2]),
+      };
     case "serviceRequest": {
       const o = record(a[3]);
       return {
@@ -268,6 +275,8 @@ export async function invokeDeviceMethod(
       return run(call.args.h, call.args.stop, signal);
     case "syncServiceNetwork":
       return run(call.args.h, call.args.snapshot, signal);
+    case "openStream":
+      return run(call.args.h, { service: call.args.target.service }, signal);
     case "serviceRequest": {
       const { h, name, body, ...opts } = call.args;
       return run(h, name, body, { ...opts, signal });

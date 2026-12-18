@@ -47,6 +47,7 @@ import {
   type QueuedStop,
   type ReadResult,
   readStoredResult,
+  TRANSPORT_BOUND_MS,
   timedBody,
   transitClock,
 } from "./envelope.js";
@@ -764,7 +765,9 @@ function workStatuses(op: Operation): ("creating" | "running" | "suspended")[] {
   if (!op.work) return ["creating", "running", "suspended"];
   const name = (op.work as { op?: unknown }).op;
   if (name === "create") return ["creating"];
-  if (name === "resume" || name === "destroy") return ["running", "suspended"];
+  // A stop never waits for the sandbox: trees and host services run outside it.
+  if (name === "resume" || name === "destroy" || name === "stopTree" || name === "service.stopHost")
+    return ["running", "suspended"];
   return ["running"];
 }
 type Transport = Omit<z.infer<typeof publication>, "isolatedV1" | "draining">;
@@ -1172,6 +1175,12 @@ async function captureIsolated(
         if (work) await bindWork(wire);
         if (!encoded || !frame || !expected) refused();
         const wrapper = JSON.parse(wire);
+        // A host transport times a service network lease itself. The gateway times it again
+        // at the final socket send, so only the fixed bound may arrive here, and it is dropped.
+        if (timedBody(wrapper?.frame?.body) && wrapper.frame.transportBoundMs !== undefined) {
+          if (wrapper.frame.transportBoundMs !== TRANSPORT_BOUND_MS) refused();
+          delete wrapper.frame.transportBoundMs;
+        }
         const budget = z.int().positive().max(timeoutMs).parse(wrapper?.frame?.deadlineMs);
         if (!isDeepStrictEqual(wrapper, { ...expected, frame: { ...frame, deadlineMs: budget } }))
           refused();
