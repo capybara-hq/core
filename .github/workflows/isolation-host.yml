@@ -198,6 +198,10 @@ jobs:
             'unsupported OS' 'systemctl restart' 'systemctl enable'; do
             if grep -F -- "$word" <<< "$output"; then echo "::error::load-engine plans $word"; exit 1; fi
           done
+          # The state directories are root-only, and the plan says so (#1519: a real run made them 755).
+          has 'would run: install -d -m 0700 -o 0 -g 0 /var/lib/capybara-load-engine'
+          has 'would run: install -d -m 0700 -o 0 -g 0 /var/lib/capybara-load-engine/capybara-load-@engine.service'
+          has 'would run: install -d -m 0700 /var/lib/capybara-load-engine/capybara-load-@engine.service/slices'
           expect 0 rollback-load-engine --dry-run "${load[@]}"
           has 'Dry run: 0 change(s)'
           # scale-agent: the arguments it needs; its rollback with nothing installed.
@@ -209,6 +213,34 @@ jobs:
           has '/opt/x/ must be a plain absolute path without a trailing slash.'
           expect 0 rollback-scale-agent --dry-run
           has 'Dry run: 0 change(s)'
+          # The test dockerd: only its cgroup-parent, no drop-in and no restart of a unit not loaded.
+          data=(--data-engine-unit capybara-load-@docker.service --data-engine-config /etc/capybara-load/docker.json
+            --data-engine-socket /run/capybara-load-docker/docker.sock)
+          expect 2 load-engine --dry-run "${load[@]}" "${data[@]}"
+          has 'STOP  a real run stops here: capybara-load-@docker.service is not loaded'
+          has 'STOP  a real run stops here: /etc/capybara-load/docker.json does not exist'
+          has 'would set "cgroup-parent": "capybara-data.slice" in /etc/capybara-load/docker.json'
+          if grep -F 'capybara-load-@docker.service.d' <<< "$output"; then echo '::error::a drop-in for the test dockerd'; exit 1; fi
+          expect 0 rollback-load-engine --dry-run "${load[@]}" "${data[@]}"
+          has 'Dry run: 0 change(s)'
+          expect 1 load-engine --dry-run "${load[@]}" --data-engine-unit capybara-load-@docker.service
+          has 'go together'
+          expect 1 load-engine --dry-run "${load[@]}" "${data[@]}" --data-engine-unit docker.service
+          has 'is not a load harness Engine'
+          for bypass in --data-engine-config=/etc/docker//daemon.json --data-engine-config=/etc/./docker/daemon.json \
+            --data-engine-config=/etc/capybara-isolation//daemon.json --data-engine-socket=/run//docker.sock \
+            --data-engine-socket=/var/run/docker.sock --data-engine-socket=/run/capybara-load-docker/../docker.sock \
+            --data-engine-socket=/run/capybara-isolation-engine/./engine.sock; do
+            expect 1 load-engine --dry-run "${load[@]}" "${data[@]}" "${bypass%%=*}" "${bypass#*=}"
+            has 'is not a load harness Engine'
+          done
+          # The test dockerd is not the harness Engine under another name.
+          expect 1 load-engine --dry-run "${load[@]}" "${data[@]}" --data-engine-unit capybara-load-@engine.service
+          has 'both name capybara-load-@engine.service'
+          expect 1 load-engine --dry-run "${load[@]}" "${data[@]}" --data-engine-config /etc/capybara-load//engine.json
+          has 'both name /etc/capybara-load/engine.json'
+          expect 1 load-engine --dry-run "${load[@]}" "${data[@]}" --data-engine-socket /run/capybara-load-engine/./engine.sock
+          has 'both name /run/capybara-load-engine/engine.sock'
           expect 1 load-engine --dry-run --engine-unit capybara-load-@engine.service
           has 'load-engine needs --engine-unit, --engine-config and --engine-socket'
           expect 1 load-engine --dry-run "${load[@]}" --engine-unit capybara-isolation-engine.service
@@ -401,6 +433,12 @@ jobs:
           load=(--engine-unit capybara-load-@engine.service --engine-config /etc/capybara-load/engine.json
             --engine-socket /run/capybara-load-engine/engine.sock)
           harness=(docker --host unix:///run/capybara-load-engine/engine.sock)
+          # The harness's test dockerd (PostgreSQL, Valkey, HAProxy): the template's other instance.
+          data=(--data-engine-unit capybara-load-@docker.service --data-engine-config /etc/capybara-load/docker.json
+            --data-engine-socket /run/capybara-load-docker/docker.sock)
+          testd=(docker --host unix:///run/capybara-load-docker/docker.sock)
+          data_pid() { systemctl show -p MainPID --value capybara-load-@docker.service; }
+          mode_of() { stat -c '%a %u:%g' "$1"; }
           zero_changes() { grep -F 'Dry run: 0 change(s)' >/dev/null || { echo "::error::$1 is not idempotent"; exit 1; }; }
           absent() { if "$@" >/dev/null 2>&1; then echo "::error::still present: $*"; exit 1; fi; }
           fails() { if "$@" >/tmp/fails.log 2>&1; then cat /tmp/fails.log; echo "::error::expected a refusal: $*"; exit 1; fi; cat /tmp/fails.log; }
@@ -437,12 +475,19 @@ jobs:
             "features": { "containerd-snapshotter": false }
           }
           JSON
+          jq '.hosts = ["unix:///run/capybara-load-docker/docker.sock"] | ."data-root" = "/var/lib/capybara-load-ci/docker"
+            | ."exec-root" = "/run/capybara-load-docker/exec" | .pidfile = "/run/capybara-load-docker/docker.pid"
+            | ."containerd-namespace" = "capyloaddataci" | ."containerd-plugins-namespace" = "capyloaddataci-plugins"' \
+            /etc/capybara-load/engine.json >/etc/capybara-load/docker.json
           # Compact, so a reformatting rollback would show: the original bytes must come back.
           jq -c . /etc/capybara-load/engine.json >/tmp/engine.json
           cat /tmp/engine.json >/etc/capybara-load/engine.json
           chmod 0640 /etc/capybara-load/engine.json
           config_before=$(jq -S . /etc/capybara-load/engine.json)
           config_sum=$(sha256sum </etc/capybara-load/engine.json)
+          chmod 0640 /etc/capybara-load/docker.json
+          data_before=$(jq -S . /etc/capybara-load/docker.json)
+          data_sum=$(sha256sum </etc/capybara-load/docker.json)
           # Another config of the host, not the one the unit starts with.
           echo '{}' >/etc/capybara-load/other.json
           # A slice written by hand before load-engine (as the previous README did), with a drop-in.
@@ -451,9 +496,10 @@ jobs:
           printf '[Unit]\nDescription=hand-written\n' >/etc/systemd/system/capybara-data.slice.d/keep.conf
           data_slice_sum=$(sha256sum </etc/systemd/system/capybara-data.slice)
           systemctl daemon-reload
-          systemctl start capybara-load-@engine.service
-          for attempt in $(seq 1 60); do "${harness[@]}" info >/dev/null 2>&1 && break; sleep 1; done
+          systemctl start capybara-load-@engine.service capybara-load-@docker.service
+          for attempt in $(seq 1 60); do "${harness[@]}" info >/dev/null 2>&1 && "${testd[@]}" info >/dev/null 2>&1 && break; sleep 1; done
           docker save "$IMAGE" | "${harness[@]}" load
+          docker save "$IMAGE" | "${testd[@]}" load
           bridge_before=$(cat /sys/class/net/docker0/ifindex 2>/dev/null || echo none)
 
           # Other names for, or other pairings with, the default Engine are refused.
@@ -471,7 +517,25 @@ jobs:
           rm -f /run/capyload-alias.sock
           fails "${setup[@]}" load-engine "${load[@]}" --engine-socket /run/capybara-load-engine/other.sock
           grep -F 'serve /run/capybara-load-engine/other.sock' /tmp/fails.log
+          # The same for the test dockerd's options, and the test dockerd is not the harness Engine.
+          fails "${setup[@]}" load-engine "${load[@]}" "${data[@]}" --data-engine-config /etc/docker//daemon.json
+          grep -F 'is not a load harness Engine' /tmp/fails.log
+          fails "${setup[@]}" load-engine "${load[@]}" "${data[@]}" --data-engine-socket /run/./docker.sock
+          grep -F 'is not a load harness Engine' /tmp/fails.log
+          fails "${setup[@]}" load-engine "${load[@]}" "${data[@]}" --data-engine-config /etc/capybara-load/other.json
+          grep -F 'does not start dockerd with --config-file /etc/capybara-load/other.json' /tmp/fails.log
+          fails "${setup[@]}" load-engine "${load[@]}" "${data[@]}" --data-engine-config /etc/capybara-load/./engine.json
+          grep -F 'both name /etc/capybara-load/engine.json' /tmp/fails.log
+          touch /run/capyload-alias.sock
+          mount --bind /run/docker.sock /run/capyload-alias.sock
+          fails "${setup[@]}" load-engine "${load[@]}" "${data[@]}" --data-engine-socket /run/capyload-alias.sock
+          grep -F 'answers as the default Engine' /tmp/fails.log
+          umount /run/capyload-alias.sock
+          rm -f /run/capyload-alias.sock
+          fails "${setup[@]}" load-engine "${load[@]}" "${data[@]}" --data-engine-socket /run/capybara-load-docker/other.sock
+          grep -F 'serve /run/capybara-load-docker/other.sock' /tmp/fails.log
           test "$(jq -S . /etc/capybara-load/engine.json)" = "$config_before"
+          test "$(sha256sum </etc/capybara-load/docker.json)" = "$data_sum"
           test "$(sha256sum </etc/capybara-load/other.json)" = "$(echo '{}' | sha256sum)"
 
           # A run on the harness Engine blocks the restart: nothing is written.
@@ -483,9 +547,41 @@ jobs:
           absent test -e /var/lib/capybara-load-engine
           test "$(sha256sum </etc/capybara-load/engine.json)" = "$config_sum"
           "${harness[@]}" rm -f busy
+          # So does a run on the test dockerd, which must restart to read its new cgroup-parent.
+          "${testd[@]}" run -d --name pg --network none "$IMAGE" sleep infinity
+          fails "${setup[@]}" load-engine "${load[@]}" "${data[@]}"
+          grep -F 'capybara-load-@docker.service must restart' /tmp/fails.log
+          grep -F 'runs 1 container(s)' /tmp/fails.log
+          absent test -e /etc/systemd/system/capybara.slice
+          absent test -e /var/lib/capybara-load-engine
+          test "$(sha256sum </etc/capybara-load/docker.json)" = "$data_sum"
+          "${testd[@]}" rm -f pg
 
-          "${setup[@]}" load-engine "${load[@]}" | tee /tmp/load-engine.log
+          # The plan's state directories are the ones the run creates, root-only (load2 got 755).
+          "${setup[@]}" load-engine "${load[@]}" "${data[@]}" --dry-run | tee /tmp/load-engine.plan
+          grep -F 'would run: install -d -m 0700 -o 0 -g 0 /var/lib/capybara-load-engine' /tmp/load-engine.plan
+          grep -F 'would run: install -d -m 0700 -o 0 -g 0 /var/lib/capybara-load-engine/capybara-load-@docker.service' /tmp/load-engine.plan
+          grep -F 'would run: systemctl restart capybara-load-@docker.service' /tmp/load-engine.plan
+          absent test -e /var/lib/capybara-load-engine
+          data_pid_before=$(data_pid)
+          "${setup[@]}" load-engine "${load[@]}" "${data[@]}" | tee /tmp/load-engine.log
           grep -F 'restarting capybara-load-@engine.service' /tmp/load-engine.log
+          grep -F 'restarting capybara-load-@docker.service' /tmp/load-engine.log
+          test "$(data_pid)" != "$data_pid_before"
+          for dir in /var/lib/capybara-load-engine /var/lib/capybara-load-engine/capybara-load-@engine.service \
+            /var/lib/capybara-load-engine/capybara-load-@engine.service/slices /var/lib/capybara-load-engine/capybara-load-@docker.service; do
+            test "$(mode_of "$dir")" = '700 0:0' || { echo "::error::$dir is $(mode_of "$dir"), not 700 0:0"; exit 1; }
+          done
+          # The test dockerd: only its cgroup-parent changed, mode kept; its unit stays in system.slice.
+          test "$(jq -r '."cgroup-parent"' /etc/capybara-load/docker.json)" = capybara-data.slice
+          test "$(jq -S 'del(."cgroup-parent")' /etc/capybara-load/docker.json)" = "$data_before"
+          test "$(stat -c %a /etc/capybara-load/docker.json)" = 640
+          absent test -e /etc/systemd/system/capybara-load-@docker.service.d
+          systemctl show -p ControlGroup --value capybara-load-@docker.service | grep -E '^/system\.slice/'
+          # A PostgreSQL-like test container lands in the data slice.
+          "${testd[@]}" run -d --name pg --network none "$IMAGE" sleep infinity
+          pid=$("${testd[@]}" inspect --format '{{.State.Pid}}' pg)
+          grep -F '/capybara.slice/capybara-data.slice/docker-' "/proc/$pid/cgroup"
           test "$(jq -r '."cgroup-parent"' /etc/capybara-load/engine.json)" = capybara-lanes.slice
           # Only the cgroup-parent changed; mode kept.
           test "$(jq -S 'del(."cgroup-parent")' /etc/capybara-load/engine.json)" = "$config_before"
@@ -503,12 +599,14 @@ jobs:
           grep -F '/capybara.slice/capybara-lanes.slice/docker-' "/proc/$pid/cgroup"
 
           # Idempotent, also while the harness Engine runs containers: no change, no restart.
-          pid_before=$(main_pid)
-          "${setup[@]}" load-engine "${load[@]}" --dry-run | tee /dev/stderr | zero_changes load-engine
-          "${setup[@]}" load-engine "${load[@]}" | tee /tmp/load-engine.log
+          pid_before=$(main_pid) data_pid_before=$(data_pid)
+          "${setup[@]}" load-engine "${load[@]}" "${data[@]}" --dry-run | tee /dev/stderr | zero_changes load-engine
+          "${setup[@]}" load-engine "${load[@]}" "${data[@]}" | tee /tmp/load-engine.log
           grep -F 'Nothing changed' /tmp/load-engine.log
           test "$(main_pid)" = "$pid_before"
+          test "$(data_pid)" = "$data_pid_before"
           test "$("${harness[@]}" inspect --format '{{.State.Running}}' busy)" = true
+          test "$("${testd[@]}" inspect --format '{{.State.Running}}' pg)" = true
 
           # None of the production setup: no dedicated Engine, account, bridge, sysctl, mount or config.
           absent systemctl cat capybara-isolation-engine.service
@@ -673,14 +771,32 @@ jobs:
           if [ "$libexec_before" = absent ]; then absent test -e /usr/local/libexec; fi
           "${setup[@]}" rollback-scale-agent | grep -F 'Nothing changed'
 
-          # Rollback refuses while a container runs, then restores the config and removes the rest.
-          fails "${setup[@]}" rollback-load-engine "${load[@]}"
-          grep -F 'runs 1 container(s)' /tmp/fails.log
+          # Rollback refuses without the test dockerd's options while its change is recorded, and
+          # while a container runs on either dockerd; then it restores both configs and removes the rest.
           "${harness[@]}" rm -f busy
-          "${setup[@]}" rollback-load-engine "${load[@]}"
+          fails "${setup[@]}" rollback-load-engine "${load[@]}"
+          grep -F 'pass its --data-engine-unit' /tmp/fails.log
+          "${harness[@]}" run -d --name busy --network none "$IMAGE" sleep infinity
+          fails "${setup[@]}" rollback-load-engine "${load[@]}" "${data[@]}"
+          grep -F 'capybara-load-@engine.service must restart' /tmp/fails.log
+          "${harness[@]}" rm -f busy
+          fails "${setup[@]}" rollback-load-engine "${load[@]}" "${data[@]}"
+          grep -F 'capybara-load-@docker.service must restart' /tmp/fails.log
+          test -f /etc/systemd/system/capybara-load-@engine.service.d/capybara-slice.conf
+          test "$(jq -r '."cgroup-parent"' /etc/capybara-load/docker.json)" = capybara-data.slice
+          "${testd[@]}" rm -f pg
+          "${setup[@]}" rollback-load-engine "${load[@]}" "${data[@]}"
           # The original bytes, mode and owner.
           test "$(sha256sum </etc/capybara-load/engine.json)" = "$config_sum"
           test "$(stat -c %a /etc/capybara-load/engine.json)" = 640
+          test "$(sha256sum </etc/capybara-load/docker.json)" = "$data_sum"
+          test "$(stat -c %a /etc/capybara-load/docker.json)" = 640
+          # The test dockerd restarted without the data slice: its containers are outside Capybara's.
+          for attempt in $(seq 1 60); do "${testd[@]}" info >/dev/null 2>&1 && break; sleep 1; done
+          "${testd[@]}" run -d --name pg --network none "$IMAGE" sleep infinity
+          pid=$("${testd[@]}" inspect --format '{{.State.Pid}}' pg)
+          absent grep -F capybara "/proc/$pid/cgroup"
+          "${testd[@]}" rm -f pg
           absent test -e /etc/systemd/system/capybara-load-@engine.service.d
           absent test -e /var/lib/capybara-load-engine
           absent test -e /etc/systemd/system/capybara.slice
@@ -696,16 +812,27 @@ jobs:
           test "$(systemctl show -p CPUWeight --value capybara.slice)" != 1000
           systemctl is-active --quiet capybara-load-@engine.service
           absent sh -c 'systemctl show -p ControlGroup --value capybara-load-@engine.service | grep -F capybara.slice'
-          "${setup[@]}" rollback-load-engine "${load[@]}" --dry-run | tee /dev/stderr | zero_changes rollback-load-engine
-          "${setup[@]}" rollback-load-engine "${load[@]}" | grep -F 'Nothing changed'
-          # A config that already names the lanes slice (as the load README's does) keeps it on rollback.
+          "${setup[@]}" rollback-load-engine "${load[@]}" "${data[@]}" --dry-run | tee /dev/stderr | zero_changes rollback-load-engine
+          "${setup[@]}" rollback-load-engine "${load[@]}" "${data[@]}" | grep -F 'Nothing changed'
+          # Configs that already name their slices (as an earlier load README had them) keep them on
+          # rollback; a state directory an earlier release left at 755 becomes root-only.
           jq '."cgroup-parent" = "capybara-lanes.slice"' /etc/capybara-load/engine.json >/tmp/engine.json
           cat /tmp/engine.json >/etc/capybara-load/engine.json
-          "${setup[@]}" load-engine "${load[@]}" >/dev/null
+          jq '."cgroup-parent" = "capybara-data.slice"' /etc/capybara-load/docker.json >/tmp/docker.json
+          cat /tmp/docker.json >/etc/capybara-load/docker.json
+          systemctl restart capybara-load-@docker.service
+          install -d -m 0755 /var/lib/capybara-load-engine /var/lib/capybara-load-engine/capybara-load-@engine.service
+          "${setup[@]}" load-engine "${load[@]}" "${data[@]}" >/dev/null
           grep -Fx '# cgroup-parent before load-engine: capybara-lanes.slice' \
             /etc/systemd/system/capybara-load-@engine.service.d/capybara-slice.conf
-          "${setup[@]}" rollback-load-engine "${load[@]}" >/dev/null
+          test "$(mode_of /var/lib/capybara-load-engine)" = '700 0:0'
+          test "$(mode_of /var/lib/capybara-load-engine/capybara-load-@engine.service)" = '700 0:0'
+          # Nothing to keep for the test dockerd, so nothing recorded.
+          absent test -e /var/lib/capybara-load-engine/capybara-load-@docker.service
+          "${setup[@]}" rollback-load-engine "${load[@]}" "${data[@]}" >/dev/null
           test "$(sha256sum </etc/capybara-load/engine.json)" = "$(sha256sum </tmp/engine.json)"
+          test "$(sha256sum </etc/capybara-load/docker.json)" = "$(sha256sum </tmp/docker.json)"
           absent test -e /etc/systemd/system/capybara-load-@engine.service.d
+          absent test -e /var/lib/capybara-load-engine
           echo 'load-engine: all checks passed'
           SH
