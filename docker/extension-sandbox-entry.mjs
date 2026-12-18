@@ -203,7 +203,9 @@ function sampleCpu() {
 
 function supervise() {
   verifySandbox();
-  const child = spawn(process.execPath, [WORKER], {
+  // One GC thread: parallel helpers can spend the lane's CPU quota at once and stall the worker's
+  // event loop for the rest of the CFS period (#1519). Worker heaps are small.
+  const child = spawn(process.execPath, ["--single-threaded-gc", WORKER], {
     env: { PATH: "/usr/local/bin:/usr/bin:/bin", HOME: "/tmp", TMPDIR: "/tmp" },
     // A worker can access startup config and connection data before it answers initialize.
     stdio: ["pipe", "pipe", "ignore"],

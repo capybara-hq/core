@@ -70,7 +70,10 @@ function runEntry(procFiles: Record<string, string>, args = standard) {
       readFileSync: (path) => files[path],
       statfsSync: () => ({ type: 0x01021994, bsize: 4096, blocks: 4096 }),
       networkInterfaces: () => ({}),
-      spawn: () => process.exit(0),
+      spawn: (_path, args) => {
+        process.stdout.write(JSON.stringify(args));
+        process.exit(0);
+      },
       process: {
         argv: process.argv.slice(0, 2).concat(process.argv.slice(3)),
         pid: 1,
@@ -89,6 +92,16 @@ function runEntry(procFiles: Record<string, string>, args = standard) {
     ...args,
   ]);
 }
+
+it("starts the worker with a single-threaded garbage collector", async () => {
+  // Parallel GC helper threads can spend a lane's whole CPU quota at once and stall its event
+  // loop for the rest of the period (#1519): the worker collects on its own thread.
+  const { stdout } = await runEntry({});
+  expect(JSON.parse(stdout)).toEqual([
+    "--single-threaded-gc",
+    "/app/dist/extensions/isolated/child.js",
+  ]);
+});
 
 it("starts the worker with the stream class limits", async () => {
   await runEntry(
