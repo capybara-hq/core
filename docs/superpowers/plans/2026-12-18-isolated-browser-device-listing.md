@@ -23,10 +23,10 @@ never mixed with `performance.now()`) for deadlines and all expiry checks, an ab
 controllable promises and an independent store of scoped devices, permissions and port rows.
 Keep fakes in tests. Record the counters in the design separately for each invocation.
 
-- [ ] Test the existing private parser with a well-shaped but unbound reference and an
+- [x] Test the existing private parser with a well-shaped but unbound reference and an
   expired, well-formed view. Test malformed references, extra identity fields and invalid
   results. Run the existing matched admission control in `isolated-device-access.test.ts`.
-- [ ] Accept when parsing alone creates no binding, lookup or delivery, the supported
+- [x] Accept when parsing alone creates no binding, lookup or delivery, the supported
   manifest control passes and the device-access declaration is still refused.
 
 ## 2. Bind a verified source
@@ -37,17 +37,17 @@ host inputs identified in `revision.ts`. Snapshot before public serialization. K
 entry points unchanged. Allocate after all source, deadline, declaration, owner, scope
 and live permission checks. Use #2137's closed request shape.
 
-- [ ] Exercise both valid sources. Mutate the public copy and verify that the original
+- [x] Exercise both valid sources. Mutate the public copy and verify that the original
   binding stays fixed. Reject scheduling-only identity, synthetic panel calls, child fields,
   watched waits with only `dispatchCall`, missing conversation, wrong surface, another
   exchange, copied caller, platform or org-only access, socket, stream, UI action or query,
   generic person, target and mirror.
-- [ ] Vary each binding field in the design separately, including lane, mode, role, exact
+- [x] Vary each binding field in the design separately, including lane, mode, role, exact
   conversation within a root, qualified service and action. Try an undeclared service,
   missing loopback declaration, withdrawn `deviceAccess.loopbackPorts` permission
   (`DEVICE_LOOPBACK_PORTS_KEY`, `create-ctx.ts` 1522/1528), forged reference and reuse in
   another invocation with identical public fields.
-- [ ] Accept when each valid source allocates once, invalid sources allocate nothing,
+- [x] Accept when each valid source allocates once, invalid sources allocate nothing,
   a second binding cannot replace the first and known refusals make zero resolver calls.
   Check request, result and error canaries for credentials, device ID and private facts.
 
@@ -57,14 +57,14 @@ and live permission checks. Use #2137's closed request shape.
 synthetic parent its own state and fixed absolute deadline. Reserve the read slot before
 the first await. Seal before disposal and retain pending work until settlement.
 
-- [ ] Reject absent, non-finite, past and exactly reached deadlines. Hold the first read
+- [x] Reject absent, non-finite, past and exactly reached deadlines. Hold the first read
   during preflight and again during lookup. A concurrent attempt must fail immediately.
   Release the first and run a fresh sequential read under the original deadline.
-- [ ] End the parent by success, error, abort and expiry while blocked. Pause disposal,
+- [x] End the parent by success, error, abort and expiry while blocked. Pause disposal,
   replay the reference, repeat teardown and resolve or reject the old work. Simulate
   the post-`streamTicket` refresh starting on either side of retirement without issuing
   a ticket. Hold one read unresolved through all checks, then release it for cleanup.
-- [ ] Accept when overlap leaves the first read intact, outstanding work stays at one
+- [x] Accept when overlap leaves the first read intact, outstanding work stays at one
   until it settles and returns to zero exactly once. Late results and errors never reach
   the caller. A sealed reference cannot reopen, transfer capacity or start a lookup.
 
@@ -76,16 +76,16 @@ immutable expectation privately to the fake resolver. Resolve the actual `Loopba
 returning unattended success. Implement the design's change counters and final delivery
 checks. Leave `device-access.service.ts` unchanged.
 
-- [ ] Run the following matrix for both sources. Change the device before read one,
+- [x] Run the following matrix for both sources. Change the device before read one,
   between reads, during lookup and away then back while pending. Repeat with narrowing
   of the loopback permission within one live generation, keeping an unrelated permission.
   Include restoration before delivery. Inject a wrong actual owner, org, conversation,
   root, device and qualified service behind an unchanged host snapshot.
-- [ ] Pause after lookup and before publication. Revoke permission, withdraw a port,
+- [x] Pause after lookup and before publication. Revoke permission, withdraw a port,
   expire one of two ports, expire the parent or invalidate the viewer where applicable.
   For each case run an unchanged control at the same pause. Confirm that removing the
   history check makes the restoration test fail.
-- [ ] Change list data between valid reads, including a simulated panel follow-up.
+- [x] Change list data between valid reads, including a simulated panel follow-up.
   Run an authorized unattended fixture whose acting account equals the conversation and root
   owner with the tree marked unattended (expecting `[]`), plus a negative control where only
   `ownerAccountId` matches (`revision.ts` 1442) while the acting account does not own the
@@ -93,7 +93,7 @@ checks. Leave `device-access.service.ts` unchanged.
   Compare authorized unattended empty success with refusal and valid wrapper and backend
   errors. Reject malformed views and unsafe diagnostics. Seed one shared set for siblings and
   a distinct set for another root on the same device and service. Swap sibling references.
-- [ ] Accept when known entry refusals have zero lookups, hidden mismatches fail inside
+- [x] Accept when known entry refusals have zero lookups, hidden mismatches fail inside
   lookup and invalidated pending results increment discards with zero deliveries. Fresh
   reads return current ordered views, authorized errors preserve their semantics and only
   independent valid siblings share root data. Cross-root rows never appear.
@@ -115,7 +115,7 @@ pnpm verify --fast
 git diff --check
 ```
 
-- [ ] Accept when the component has only test consumers, admission remains closed and
+- [x] Accept when the component has only test consumers, admission remains closed and
   every scenario has zero real dispatches, grant writes, service effects, viewer tickets
   and network openings. Attach results and independent review findings by task.
 - [ ] Leave T13 placement, completion and lease questions open. Require a separate proposal
@@ -130,3 +130,39 @@ git diff --check
   at lines 892–938 and cross-replica history or exclusion through delivery. Keep Linux,
   Browser per-tab behavior, mutation and revocation evidence, P5.1 and 5.3a outside this
   component.
+
+## Results
+
+Done on 2026-12-18. Each trust-boundary task was reviewed alone on the most capable model.
+Every finding was fixed before the next task started, and none was accepted as risk. The
+reviews are in `~/capybara-ops/reviews/`, one file per task, each naming the commit it covers.
+
+| Task | PR | Review |
+| --- | --- | --- |
+| 1. Harness | #2169 | Not a trust boundary |
+| 2. Source | #2172 | `1519-51e-task2-2172.md`: changes needed at `dd59e0c92`, ready at `ee59a1c7c` |
+| 3. Lifetime | #2184 | `1519-51e-task3-2184.md`: changes needed at `6dc65a890`, ready at `6fed29f6d` |
+| 4. Backend | #2188 | `1519-51e-task4-2188.md`: changes needed at `d0e0d99d2`, ready at `9f9f252e1` |
+
+Scope evidence at `41ad4015e`:
+
+- `packages/kernel/src/extensions/isolated/loopback-listing.ts` is the only source file the
+  four PRs touched. It is imported only by
+  `packages/kernel/test/extensions/isolated-loopback-listing.test.ts`. Its imports are
+  `node:crypto`, SDK constants and types, `linked-signal.ts`, the `device-access` codecs and
+  `rpc-frame.ts`.
+- The component receives every host effect through its `ListingHost` argument and has no other
+  path to one. Only the test's fake implements that interface, so every scenario makes zero
+  real dispatches, grant writes, service effects, viewer tickets and network openings.
+- `device-access.service.ts`, admission, entry points, the public API and the three loopback
+  methods are unchanged. A `deviceAccess` declaration is still refused in isolation, as the
+  harness's admission control shows.
+- Mutation passes removed each check in turn: task 2 conditions 75 of 75 turned tests red, task
+  3 lifetime 22 of 23, task 4 lookup and delivery 20 of 20. The survivor is the binding clear
+  in `seal()`. The review confirmed it redundant behind the synchronous sealed check in
+  `read()`, and it is kept as defense in depth.
+- Verification: the task's focused tests (98 tests), biome on the three files,
+  `pnpm check:agent-docs` and `pnpm verify --fast` all pass.
+
+The gates in the last item of task 5 stay open, and no real source may connect until a separate
+proposal covers them. T13 placement, completion and leases are still undecided.
