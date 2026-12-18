@@ -242,6 +242,12 @@ export interface RunOptions {
    * a run without one calibrates before its first arm.
    */
   calibration?: Calibration;
+  /**
+   * Harness self-tests only: the share of each calibration rule's sample count
+   * (`startCalibrationProbe`'s `sampleScale`) and of the leak check's wait. Below 1 the run's
+   * expectations are no data, its latency rows never judged; `referenceHost` refuses it.
+   */
+  selfTestScale?: number;
   /** The first step's control member warm p95 per window, the base of the control rise. */
   firstControlP95?: Partial<Record<ExpectationWindowName, number | null>>;
   /** Progress lines. */
@@ -502,6 +508,8 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
     if (problem) throw new Error(`Refusing to run: ${problem}`);
   }
   if (options.referenceHost) {
+    if (options.selfTestScale !== undefined && options.selfTestScale !== 1)
+      throw new Error("Refusing to run on a reference host: a scaled run is for self-tests");
     const problem = await referenceHostProblem(options.env ?? process.env, isolation?.engineSocket);
     if (problem) throw new Error(`Refusing to run on a reference host: ${problem}`);
     const daemons = await referenceDaemonsProblem(
@@ -606,6 +614,7 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
           image: isolation.image,
           pgUrl: infra.pgAdminUrl,
           ...(options.referenceHost && { referenceHost: true }),
+          ...(options.selfTestScale !== undefined && { sampleScale: options.selfTestScale }),
           log,
         });
         before ??= await probe.calibrate({ laneStart: true });
@@ -778,8 +787,9 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
         infra.processes.signal.throwIfAborted();
         if (probe && kind === "isolated" && isolation) {
           // The leak check reads the resources again 30 s after the burst ends (#1519).
-          log(`Leak check in ${RULES.leakDelayMs / 1000} s`);
-          await delay(RULES.leakDelayMs);
+          const leakDelayMs = RULES.leakDelayMs * (options.selfTestScale ?? 1);
+          log(`Leak check in ${leakDelayMs / 1000} s`);
+          await delay(leakDelayMs);
           leakAfter = await leakMetrics(arm, isolation.engineSocket, infra.pgAdminUrl);
         }
         // The persisted offer describes control. Validate the other arm independently too.
@@ -1027,6 +1037,9 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
       const afterCheck = checkCalibration(after, mode, { laneStart: false });
       const drift = recalibrationDrift(before, after);
       const reasons = [
+        ...(options.selfTestScale !== undefined && options.selfTestScale !== 1
+          ? [`a self-test run: calibration counts and the leak wait at ${options.selfTestScale}`]
+          : []),
         ...beforeCheck.reasons,
         ...(drift.ok ? [] : ["the recalibration after the run moved more than its pin"]),
       ];

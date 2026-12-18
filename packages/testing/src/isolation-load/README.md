@@ -315,6 +315,12 @@ With the isolation profile every run:
 - writes `expectations.json` (E, its inputs and their SHA-256) before the isolated arm starts;
 - reads the leak check's resources 30 s after the isolated arm, and recalibrates after it.
 
+The harness self-test's smokes (`isolation-load.container.test.ts`) run at 1% (`selfTestScale`):
+each calibration probe's sample count (at least one sample) and the leak check's 30 s wait. They
+exercise every probe in seconds; their expectations are no data ("a self-test run"), their latency
+rows never judged. A `--reference-host` run refuses a scaled run; every other run takes the rules
+in full.
+
 A window is `invalid: host saturated` when its control member p95 rose more than 20% over the
 first step's or its control-arm CPU pressure is above 10%; that ends a capacity ramp (`Ramp
 stopped at: saturated`). The 8 / 10 / 40 ms, 10 ms and 1.5 / 3 s figures are listed as the

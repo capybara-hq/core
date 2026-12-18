@@ -7,7 +7,7 @@ import {
 } from "@capybara-hq/kernel";
 import { defineExtension } from "@capybara-hq/plugin-sdk";
 import { describe, expect, it } from "vitest";
-import { START_PROBE_SOURCE } from "../src/isolation-load/calibration.js";
+import { START_PROBE_SOURCE, startCalibrationProbe } from "../src/isolation-load/calibration.js";
 import type { Sample } from "../src/isolation-load/driver.js";
 import {
   attributeTail,
@@ -141,6 +141,25 @@ const fastPath = () =>
 const UNSET: Pin = { p50: null, p99: null };
 
 describe("calibration", () => {
+  const probeOptions = {
+    outDir: "/nonexistent",
+    engineSocket: "/nonexistent.sock",
+    engineUrl: "http://127.0.0.1:1",
+    stagingDir: "/nonexistent",
+    image: "sha256:0",
+    pgUrl: "postgres://127.0.0.1:1/none",
+  };
+
+  it("takes a self-test's sample scale only in (0, 1] and never on a reference host", async () => {
+    // both refuse before the probe touches PostgreSQL or starts a process
+    await expect(startCalibrationProbe({ ...probeOptions, sampleScale: 0 })).rejects.toThrow(
+      /sample scale must be in \(0, 1\]/,
+    );
+    await expect(
+      startCalibrationProbe({ ...probeOptions, sampleScale: 0.01, referenceHost: true }),
+    ).rejects.toThrow(/reference-host calibration takes every rule's full sample count/);
+  });
+
   it("passes a formal run's pin gate when every ratio is within its pin", () => {
     const check = checkCalibration(calibration({ path: fastPath() }), "formal");
     expect(check.reasons).toEqual([]);

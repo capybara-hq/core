@@ -42,7 +42,7 @@ export type ProbeRequest =
   | { op: "loaded-start"; rate: number }
   | { op: "loaded-stop" }
   | { op: "cpu"; count: number }
-  | { op: "path" }
+  | { op: "path"; warmup: number; samples: number }
   | {
       op: "lane-start";
       count: number;
@@ -181,10 +181,11 @@ function frameCodingSample(index: number): number {
 
 /**
  * Every component's benchmark: frame coding here, the others through the kernel's own seams
- * (`openPathBenches`), each its real code with its I/O answered in process. 500 warm-up samples,
- * then 2,000 timed ones, one component after another; setup and teardown are not timed.
+ * (`openPathBenches`), each its real code with its I/O answered in process. The rules' warm-up
+ * and timed counts (500 and 2,000; a self-test's scaled share), one component after another;
+ * setup and teardown are not timed.
  */
-async function pathBenchmarks() {
+async function pathBenchmarks(warmup: number, count: number) {
   const path: Partial<Record<PathComponent, number[]>> = {};
   const missing: Partial<Record<PathComponent, string>> = {};
   const kernel = await openPathBenches();
@@ -194,9 +195,9 @@ async function pathBenchmarks() {
         component === "frame-coding"
           ? async (index: number) => frameCodingSample(index)
           : (index: number) => kernel[component].sample(index);
-      for (let i = 0; i < RULES.pathWarmup; i++) await bench(i);
+      for (let i = 0; i < warmup; i++) await bench(i);
       const samples: number[] = [];
-      for (let i = 0; i < RULES.pathSamples; i++) samples.push(await bench(i));
+      for (let i = 0; i < count; i++) samples.push(await bench(i));
       path[component] = samples;
     }
   } finally {
@@ -293,7 +294,7 @@ async function handle(message: ProbeRequest): Promise<unknown> {
     case "cpu":
       return Array.from({ length: message.count }, cpuSample);
     case "path":
-      return pathBenchmarks();
+      return pathBenchmarks(message.warmup, message.samples);
     case "lane-start": {
       const samples: number[] = [];
       for (let i = 0; i < message.count; i++) samples.push(await laneStartSample(message));

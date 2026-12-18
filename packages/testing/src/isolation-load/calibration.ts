@@ -129,9 +129,20 @@ export async function startCalibrationProbe(opts: {
   pgUrl: string;
   /** A `--reference-host` run: the probe must run in the kernel slice, its container in lanes. */
   referenceHost?: boolean;
+  /**
+   * Harness self-tests only: each probe takes this share of its rule's sample count (at least
+   * one), so a smoke exercises every probe in seconds. The counts then fall below the rules'
+   * floors, so the run's latency rows are no data, never judged; a reference-host run refuses it.
+   */
+  sampleScale?: number;
   log?: (line: string) => void;
 }): Promise<CalibrationProbe> {
   const log = opts.log ?? (() => {});
+  const scale = opts.sampleScale ?? 1;
+  if (!(scale > 0 && scale <= 1)) throw new Error("The calibration sample scale must be in (0, 1]");
+  if (scale < 1 && opts.referenceHost)
+    throw new Error("A reference-host calibration takes every rule's full sample count");
+  const scaled = (count: number) => Math.max(1, Math.ceil(count * scale));
   await prepareCalibrationTable(opts.pgUrl);
   // Unix socket paths are short: keep them under the system temporary directory.
   const dir = await mkdtemp(join(tmpdir(), "cap-cal-"));
@@ -259,18 +270,23 @@ export async function startCalibrationProbe(opts: {
         chainIdle[kind] = await call<number[]>({
           op: "idle",
           kind,
-          count: RULES.idleChainSamples,
+          count: scaled(RULES.idleChainSamples),
         });
       }
       log("Calibration: CPU probe and path benchmarks");
-      const cpu = await call<number[]>({ op: "cpu", count: RULES.cpuSamples });
-      const { path, missing } = await call<Pick<Calibration, "path" | "missing">>({ op: "path" });
+      const cpu = await call<number[]>({ op: "cpu", count: scaled(RULES.cpuSamples) });
+      const { path, missing } = await call<Pick<Calibration, "path" | "missing">>({
+        op: "path",
+        warmup: scaled(RULES.pathWarmup),
+        samples: scaled(RULES.pathSamples),
+      });
       let laneStartSamples: number[] | undefined;
       if (laneStart) {
-        log(`Calibration: lane start probe (${RULES.laneStartSamples} starts through the guard)`);
+        const starts = scaled(RULES.laneStartSamples);
+        log(`Calibration: lane start probe (${starts} starts through the guard)`);
         laneStartSamples = await call<number[]>({
           op: "lane-start",
-          count: RULES.laneStartSamples,
+          count: starts,
           engineUrl: opts.engineUrl,
           image: opts.image,
           stagingDir: opts.stagingDir,
