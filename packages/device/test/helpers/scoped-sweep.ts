@@ -6,7 +6,7 @@ import {
   sweepHostLeftovers,
 } from "../../src/services/host-launcher.js";
 
-type Rows = ReturnType<typeof hostSessions>;
+type Rows = Awaited<ReturnType<typeof hostSessions>>;
 
 /** The pids a directory of host launch records names (unreadable records are skipped). */
 function recordedPids(dir: string): Set<number> {
@@ -37,8 +37,8 @@ function recordedPids(dir: string): Set<number> {
  * proves nothing about the service, so this test-side scan skips it. A member of the family that
  * vanishes is simply no longer listed, which is what the next scan would show.
  */
-export function scopedSessions(dir: string): () => Rows {
-  return () => {
+export function scopedSessions(dir: string): () => Promise<Rows> {
+  return async () => {
     const roots = recordedPids(dir);
     const all: Rows =
       process.platform === "linux"
@@ -57,7 +57,7 @@ export function scopedSessions(dir: string): () => Rows {
                 throw error;
               }
             })
-        : hostSessions();
+        : await hostSessions();
     const family = new Set<number>(roots);
     for (const row of all)
       if ((row.sid && roots.has(row.sid)) || (row.pgid && roots.has(row.pgid))) family.add(row.pid);

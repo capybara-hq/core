@@ -3,6 +3,7 @@
   "file-ops.test.ts",
   "host-exit.test.ts",
   "mac-abort-escape.test.ts",
+  "mac-exit-evidence.test.ts",
   "mac-open-network.test.ts",
   "mac-orphans.test.ts",
   "mac-self-check.test.ts",

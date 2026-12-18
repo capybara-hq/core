@@ -441,10 +441,10 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
   // services stay off: the next launch tries the sweep again first
   const containment = o.containment ?? new HostContainment(platform);
   const hostPlacements = new Placements(deviceDir);
-  const sweep = (service?: string): boolean => {
+  const sweep = async (service?: string): Promise<boolean> => {
     if (!hostServices) return false;
     const log = o.log ?? ((line: string) => console.error(line));
-    const killed = (o.sweepHostLeftovers ?? sweepHostLeftovers)(hostRecordDir, {
+    const killed = await (o.sweepHostLeftovers ?? sweepHostLeftovers)(hostRecordDir, {
       warn: log,
       containment,
       confirmExit: (name, token) => hostPlacements.confirmExit(name, token),
@@ -454,14 +454,15 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
     if (killed.length) log("Waiting for previous host services to exit");
     return killed.length === 0;
   };
-  const sweptAtStart = cred.protocol !== 8 && sweep();
+  // Started now, before anything can launch; launches and exit checks wait for it.
+  const sweptAtStart = cred.protocol !== 8 ? sweep().catch(() => false) : Promise.resolve(false);
   const hostLauncher = sweptHostLauncher(
     hostServiceLauncher({
       loginEnv: o.hostLoginEnv ?? loginEnvironment(),
       recordDir: hostRecordDir,
       containment,
     }),
-    () => sweptAtStart || sweep(),
+    async () => (await sweptAtStart) || sweep(),
   );
   const services = new ServiceSupervisor({
     networkEpoch: () => consent.read().epoch,
@@ -475,7 +476,7 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
     hostLauncher: () => (hostServices ? hostLauncher : undefined),
     // host services depend only on the consent's hostServices switch
     hostConsent: new HostConsent(consent),
-    verifyHostExit: sweep,
+    verifyHostExit: (service) => sweep(service).catch(() => false),
     installCache,
     warn: o.log ?? ((line) => console.error(line)),
   });

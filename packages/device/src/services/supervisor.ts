@@ -329,7 +329,11 @@ export interface ServiceSupervisorOptions {
   runtimeHash?: () => string | undefined;
   dialLoopback?: (port: number) => Socket;
   machineId?: () => string | undefined;
-  verifyHostExit?: (service?: string) => boolean;
+  /**
+   * Exit evidence for recorded host launches; it may mutate their records. A scan runs off the
+   * event loop, so every caller rechecks its own state after awaiting it.
+   */
+  verifyHostExit?: (service?: string) => boolean | Promise<boolean>;
   enrollment?: { orgId: string; deviceId: string };
   /** The device directory (`<dir>/svc/<name>` holds each service's state). */
   deviceDir: string;
@@ -863,7 +867,6 @@ export class ServiceSupervisor {
       opts.launchSignal?.throwIfAborted();
       const filesDigest = hostDigest ?? opts.filesDigest;
       if (hostRequest) {
-        // Commit the launch in the same turn as the deadline check and starting it.
         signal.throwIfAborted();
         if (!placement) throw Error("Missing host placement");
         const previous = this.placements.read(name);
@@ -871,9 +874,11 @@ export class ServiceSupervisor {
           previous &&
           (previous.placementId !== placement.placementId || typeof previous.launch === "object") &&
           this.o.verifyHostExit &&
-          !this.o.verifyHostExit(name)
+          !(await this.o.verifyHostExit(name))
         )
           throw Error("Host placement exit pending");
+        // Commit the launch in the same turn as the deadline check and starting it.
+        opts.launchSignal?.throwIfAborted();
         signal.throwIfAborted();
         this.placements.install(
           name,
@@ -1089,8 +1094,9 @@ export class ServiceSupervisor {
       if (r?.spec.host) await this.withdraw(name, r, signal);
       else if (!this.o.verifyHostExit) throw Error("Host exit evidence unavailable");
       signal.throwIfAborted();
-      if (this.o.verifyHostExit && !this.o.verifyHostExit(name))
+      if (this.o.verifyHostExit && !(await this.o.verifyHostExit(name)))
         throw Error("Host placement exit pending");
+      signal.throwIfAborted();
       this.recoverStops(name);
       this.placements.retire(name, placementId);
       return stop;
@@ -1098,6 +1104,8 @@ export class ServiceSupervisor {
   }
 
   private readonly sandboxStops = new WeakMap<Running, Map<number, Promise<void>>>();
+  /** Failed host launches (by token) whose exit one stop round is recovering now. */
+  private readonly recoveringLaunches = new Set<string>();
 
   async stop(name: string, signal: AbortSignal, graceMs = SERVICE_STOP_GRACE_MS): Promise<void> {
     this.startCtl.get(name)?.ctl.abort(new Error(`The device service ${name} was stopped`));
@@ -1309,8 +1317,22 @@ export class ServiceSupervisor {
       if (results.some((r) => r.status === "rejected")) throw Error("Host cleanup pending");
       return;
     }
-    if (this.o.verifyHostExit && !this.o.verifyHostExit()) throw Error("Host sweep pending");
-    for (const name of this.placements.names()) this.recoverStops(name);
+    const names = this.placements.names();
+    const occupants = () =>
+      names.map((name) => [this.running.get(name), this.starting.get(name)] as const);
+    const before = occupants();
+    if (this.o.verifyHostExit && !(await this.o.verifyHostExit()))
+      throw Error("Host sweep pending");
+    // The scan yielded. A placement whose instance or queue changed meanwhile, or one
+    // added meanwhile, is not covered by it.
+    signal.throwIfAborted();
+    const after = occupants();
+    if (
+      this.placements.names().some((name) => !names.includes(name)) ||
+      after.some(([r, s], i) => r !== before[i]?.[0] || s !== before[i]?.[1])
+    )
+      throw Error("Host sweep pending");
+    for (const name of names) this.recoverStops(name);
     if (results.some((r) => r.status === "rejected")) throw Error("Host cleanup pending");
   }
   // Inspect only already recorded obligations. Never fence an ID from a challenge.
@@ -1432,10 +1454,22 @@ export class ServiceSupervisor {
         this.running.has(name) ||
         this.starting.has(name) ||
         !r.stopping ||
-        signal.aborted
+        signal.aborted ||
+        this.recoveringLaunches.has(prior.token)
       )
         throw result.reason;
-      if (!this.o.verifyHostExit(name)) throw result.reason;
+      // The scan yields. Another round that observed the same failed launch may
+      // not recover it while this one runs; once it confirmed the exit, the
+      // launch is no longer the object that round would need.
+      this.recoveringLaunches.add(prior.token);
+      let verified = false;
+      try {
+        verified = await this.o.verifyHostExit(name);
+      } finally {
+        this.recoveringLaunches.delete(prior.token);
+      }
+      if (!verified || this.running.has(name) || this.starting.has(name) || signal.aborted)
+        throw result.reason;
       this.placements.requireExit(name);
     }
     // A previous failed stop may already have removed its running entry.
@@ -1447,8 +1481,10 @@ export class ServiceSupervisor {
           continue;
         }
         signal.throwIfAborted();
-        if (this.running.has(name) || this.starting.has(name) || !this.o.verifyHostExit?.(name))
+        const idle = () => !this.running.has(name) && !this.starting.has(name);
+        if (!idle() || !this.o.verifyHostExit || !(await this.o.verifyHostExit(name)) || !idle())
           throw Error("Host exit unverified");
+        signal.throwIfAborted();
         this.recoverStops(name);
       }
   }
