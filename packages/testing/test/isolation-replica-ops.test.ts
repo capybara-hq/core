@@ -1,8 +1,17 @@
 import { createHook } from "node:async_hooks";
 import dns from "node:dns";
 import dnsPromises from "node:dns/promises";
-import { ExtensionHost, ExtensionRegistry, KernelConfigSchema } from "@capybara-hq/kernel";
+import {
+  currentScope,
+  ExtensionHost,
+  ExtensionRegistry,
+  KernelConfigSchema,
+  PrefixedStorage,
+  StorageService,
+} from "@capybara-hq/kernel";
+import type { ObjectStore } from "@capybara-hq/plugin-sdk";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { MemoryObjectStore } from "../../kernel/test/storage/memory-store.js";
 import {
   expectStopsServing,
   isolatedKernelConfig,
@@ -510,5 +519,236 @@ describe("supplied store receiver", () => {
     const { app, state } = storageHost();
     state.owner.name = "isolation-object-store";
     await expect(replicaOps(app).run("storage", ["uri"])).resolves.toBe("synthetic");
+  });
+});
+
+describe("object commands", () => {
+  /** A replica whose kernel storage is a PrefixedStorage over `store`, as StorageService is. */
+  function objectHost(store: ObjectStore) {
+    const storage = new PrefixedStorage({ provider: () => store, plugins: async () => [] });
+    const app = {
+      get(token: unknown) {
+        if (token === StorageService) return storage;
+        if (token === ExtensionHost) return { refreshIsolatedOrgIntent: async () => {} };
+        throw new Error("unexpected token");
+      },
+    } as never;
+    return replicaOps(app);
+  }
+  const org = "0b6f6a8e-3c1e-4c5e-9a43-5f1b2f0c9d11";
+
+  it("adds the kernel's prefix for each scope and returns relative keys and digests", async () => {
+    const memory = new MemoryObjectStore();
+    const ops = objectHost(memory);
+    const scopes = [
+      { kind: "kernel", orgId: org },
+      { kind: "plugin", plugin: "fake-storage-user", orgId: org },
+      { kind: "deployment" },
+    ] as const;
+    for (const scope of scopes) {
+      const written = (await ops.run("objects", [
+        { op: "put", scope, key: "docs/a.txt", contentType: "text/plain", text: "hello" },
+      ])) as { head: { key: string }; sha256: string };
+      expect(written.head.key).toBe("docs/a.txt");
+      expect(await ops.run("objects", [{ op: "get", scope, key: "docs/a.txt" }])).toEqual({
+        head: { key: "docs/a.txt", size: 5, contentType: "text/plain" },
+        length: 5,
+        sha256: written.sha256,
+        text: "hello",
+      });
+      expect(await ops.run("objects", [{ op: "list", scope, prefix: "docs/" }])).toEqual({
+        items: [{ key: "docs/a.txt", size: 5, contentType: "" }],
+      });
+    }
+    expect([...memory.objects.keys()].sort()).toEqual([
+      "deployment/docs/a.txt",
+      `kernel/${org}/docs/a.txt`,
+      `plugins/fake-storage-user/${org}/docs/a.txt`,
+    ]);
+    const pattern = (await ops.run("objects", [
+      { op: "put", scope: scopes[0], key: "p.bin", contentType: "x/y", pattern: 70_000 },
+    ])) as { sha256: string };
+    // a large read returns its digest without the bytes
+    expect(await ops.run("objects", [{ op: "get", scope: scopes[0], key: "p.bin" }])).toEqual({
+      head: { key: "p.bin", size: 70_000, contentType: "x/y" },
+      length: 70_000,
+      sha256: pattern.sha256,
+    });
+    await ops.run("objects", [{ op: "delete", scope: scopes[0], key: "p.bin" }]);
+    expect(await ops.run("objects", [{ op: "get", scope: scopes[0], key: "p.bin" }])).toBeNull();
+    await expect(
+      ops.run("objects", [
+        // biome-ignore lint/suspicious/noTemplateCurlyInString: the S3 POST policy variable
+        { op: "put", scope: scopes[0], key: "a/${x}", contentType: "text/plain", text: "x" },
+      ]),
+    ).rejects.toThrow("must not contain '${'");
+  });
+
+  it("keeps a held write in flight until its body is cancelled", async () => {
+    let fail!: (error: Error) => void;
+    let read!: Promise<unknown>;
+    const store = {
+      put: (_key: string, body: Uint8Array | ReadableStream<Uint8Array>) => {
+        const reader = (body as ReadableStream<Uint8Array>).getReader();
+        read = (async () => {
+          for (;;) if ((await reader.read()).done) return;
+        })();
+        return new Promise<never>((_, reject) => {
+          fail = (error) => {
+            void reader.cancel(error);
+            reject(error);
+          };
+        });
+      },
+    } as unknown as ObjectStore;
+    const ops = objectHost(store);
+    const scope = { kind: "kernel", orgId: org };
+    expect(
+      await ops.run("objects", [
+        { op: "holdPut", scope, key: "w.bin", contentType: "x/y", hold: "write" },
+      ]),
+    ).toEqual({ pulls: 2 });
+    expect(await ops.run("objects", [{ op: "hold", hold: "write" }])).toEqual({
+      state: "pending",
+    });
+    fail(new Error("revoked"));
+    await read;
+    await vi.waitFor(async () =>
+      expect(await ops.run("objects", [{ op: "hold", hold: "write" }])).toEqual({
+        state: "failed",
+        error: "revoked",
+      }),
+    );
+    await expect(
+      ops.run("objects", [
+        { op: "holdPut", scope, key: "w.bin", contentType: "x/y", hold: "write" },
+      ]),
+    ).rejects.toThrow("already exists");
+  });
+
+  it("keeps reading a held download until it ends or fails", async () => {
+    const bodies: ReadableStreamDefaultController<Uint8Array>[] = [];
+    const store = {
+      get: async (key: string) => ({
+        head: { key, size: 10, contentType: "x/y" },
+        body: new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new Uint8Array(4));
+            bodies.push(controller);
+          },
+        }),
+      }),
+    } as unknown as ObjectStore;
+    const ops = objectHost(store);
+    const scope = { kind: "kernel", orgId: org };
+    for (const hold of ["ends", "fails"]) {
+      expect(await ops.run("objects", [{ op: "holdGet", scope, key: "r.bin", hold }])).toEqual({
+        head: { key: "r.bin", size: 10, contentType: "x/y" },
+        first: 4,
+      });
+      expect(await ops.run("objects", [{ op: "hold", hold }])).toEqual({ state: "pending" });
+    }
+    const [ends, fails] = bodies;
+    ends?.enqueue(new Uint8Array(6));
+    ends?.close();
+    fails?.error(new Error("aborted"));
+    await vi.waitFor(async () => {
+      expect(await ops.run("objects", [{ op: "hold", hold: "ends" }])).toEqual({
+        state: "completed",
+        value: { length: 10 },
+      });
+      expect(await ops.run("objects", [{ op: "hold", hold: "fails" }])).toEqual({
+        state: "failed",
+        error: "aborted",
+      });
+    });
+  });
+
+  it("refuses malformed commands, unknown holds and supplied stores", async () => {
+    const ops = objectHost(new MemoryObjectStore());
+    for (const args of [[], [null], ["put"], [{ scope: {} }]]) {
+      await expect(ops.run("objects", args)).rejects.toThrow("Expected one object command");
+    }
+    await expect(ops.run("objects", [{ op: "hold", hold: "none" }])).rejects.toThrow("no hold");
+    await expect(
+      ops.run("objects", [{ op: "nope", scope: { kind: "deployment" } }]),
+    ).rejects.toThrow("Unknown object command");
+    await expect(
+      ops.run("objects", [{ op: "get", scope: { kind: "nope" }, key: "a" }]),
+    ).rejects.toThrow("Unknown object scope");
+    const { app } = storageHost();
+    await expect(
+      replicaOps(app, binding).run("objects", [{ op: "hold", hold: "x" }]),
+    ).rejects.toThrow("need the generated store");
+  });
+});
+
+describe("tool calls", () => {
+  const org = "0b6f6a8e-3c1e-4c5e-9a43-5f1b2f0c9d11";
+  const account = "7d3c1f0e-2b4a-4f6e-8c1d-9e0a1b2c3d4e";
+  /** A replica whose host lists `tools`; the handlers record what they were called with. */
+  function toolHost(isolated: boolean) {
+    const seen: { input: unknown; meta: Record<string, unknown>; scope: unknown }[] = [];
+    const handler = async (input: unknown, meta: Record<string, unknown>) => {
+      seen.push({ input, meta, scope: currentScope() });
+      return { content: [{ type: "text", text: "ok" }] };
+    };
+    const tools = [
+      {
+        plugin: "fake-storage-user",
+        spec: { name: "note" },
+        handler,
+        ...(isolated && { isolated: true }),
+      },
+    ];
+    const app = {
+      get(token: unknown) {
+        if (token === ExtensionHost) {
+          return { refreshIsolatedOrgIntent: async () => {}, tools: () => tools };
+        }
+        throw new Error("unexpected token");
+      },
+    } as never;
+    return { ops: replicaOps(app), seen };
+  }
+  const call = {
+    plugin: "fake-storage-user",
+    tool: "note",
+    input: { text: "hi" },
+    orgId: org,
+    accountId: account,
+    conversationId: "c1",
+  };
+
+  it("runs an isolated tool under the org's scope with a tool context for the org", async () => {
+    const { ops, seen } = toolHost(true);
+    expect(await ops.run("tool", [call])).toEqual({ content: [{ type: "text", text: "ok" }] });
+    expect(seen).toHaveLength(1);
+    const [entry] = seen;
+    expect(entry?.input).toEqual({ text: "hi" });
+    expect(entry?.scope).toEqual({ kind: "org", orgId: org });
+    expect(entry?.meta).toMatchObject({
+      orgId: org,
+      accountId: account,
+      conversationId: "c1",
+      rootConversationId: "c1",
+    });
+    expect(entry?.meta.idempotencyKey).toMatch(/^[a-f0-9]{64}$/);
+  });
+
+  it("refuses a tool that runs in process, a missing tool and malformed calls", async () => {
+    await expect(toolHost(false).ops.run("tool", [call])).rejects.toThrow("does not run isolated");
+    const { ops, seen } = toolHost(true);
+    await expect(ops.run("tool", [{ ...call, tool: "read_note" }])).rejects.toThrow(
+      "has no tool read_note",
+    );
+    await expect(ops.run("tool", [])).rejects.toThrow("Expected one tool invocation");
+    await expect(ops.run("tool", [{ ...call, orgId: "" }])).rejects.toThrow(
+      "orgId must be a string",
+    );
+    await expect(ops.run("createOrg", ["owner", [1]])).rejects.toThrow(
+      "Expected an owner login and the plugins to enable",
+    );
+    expect(seen).toEqual([]);
   });
 });

@@ -145,6 +145,12 @@ await harness.stop();
   `revokeGrant(plugin, { keys?, reason? })` (`POST /api/v1/admin/extension-permissions/:name/revoke`
   on that replica as the harness's super admin, `admin.login`) and `kill()`. The tier and fence
   operations run in the child over its IPC channel.
+- With `storage: { isolated: true, s3 }` and the generated store, `objects(command)` runs one call
+  on the replica's kernel `StorageService` (the kernel adds the prefix of a `kernel`, `plugin` or
+  `deployment` scope): `put`, `get`, `head`, `delete`, `list`, `presignGet`, `presignPut`, and
+  `holdPut` / `holdGet`, which return once a write or download is in flight and leave it there;
+  `{ op: "hold" }` reports whether it is still pending, completed or failed. The required store
+  on two replicas, revoked mid-operation, is `isolation-storage-replicas.container.test.ts`.
 - `expectStopsServing(replica, plugin, { withinMs })` polls the replica until it serves no instance
   of `plugin` and resolves with the time it took, or rejects naming the tier it still has.
 

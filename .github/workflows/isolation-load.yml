@@ -268,6 +268,7 @@ jobs:
           packages/testing/test/isolation-replicas.container.test.ts
           packages/testing/test/isolation-points.container.test.ts
           packages/testing/test/isolation-storage.container.test.ts
+          packages/testing/test/isolation-storage-replicas.container.test.ts
 
       - name: Compare event streams on this runner
         if: matrix.part == 'load' && github.event_name == 'workflow_dispatch' && !inputs.channel_evidence && inputs.stream_base != ''

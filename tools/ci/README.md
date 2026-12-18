@@ -180,7 +180,8 @@ container test and the checkout-free isolated plugin harness of `@capybara-hq/te
 (`isolation.container.test.ts`: the guard from the runtime image, an isolated test kernel), with
 the runtime evidence of each point the catalog marks isolatable (`isolation-points.container.test.ts`)
 and its `storage` option, a real object store beside an isolated plugin
-(`isolation-storage.container.test.ts`). On the disposable runner, the sandbox entry test verifies that the systemd
+(`isolation-storage.container.test.ts`), and the required isolated store on two replicas, revoked
+mid-operation (`isolation-storage-replicas.container.test.ts`). On the disposable runner, the sandbox entry test verifies that the systemd
 scope keeps its explicit swap limit and that the kernel still reports zero swap after
 `systemctl daemon-reload`. The `testing-container` files run serially because the isolation stack holds a
 fixed host guard port until teardown. The job then runs the isolation-load profile the tier chose (`smoke`: 1 minute, `ci`: 5 minutes

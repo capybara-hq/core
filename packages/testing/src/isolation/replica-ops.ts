@@ -1,11 +1,21 @@
+import { createHash, randomUUID } from "node:crypto";
 import { isAbsolute, join } from "node:path";
-import { asPlatform, ExtensionHost, type KernelAppOptions } from "@capybara-hq/kernel";
+import {
+  asPlatform,
+  ExtensionHost,
+  type KernelAppOptions,
+  kernelAppHttp,
+  StorageService,
+  withOrgScope,
+} from "@capybara-hq/kernel";
 import {
   type BootstrapManifest,
   type ObjectStore,
+  type PresignGetOptions,
   parseBootstrapManifest,
+  type ToolCallContext,
 } from "@capybara-hq/plugin-sdk";
-import type { KernelApp } from "../kernel-helpers.js";
+import { createOrg, enableOrgExtension, type KernelApp, login } from "../kernel-helpers.js";
 import { executionTierOf, expectIsolated, type IsolationSeamsInput } from "./kernel.js";
 
 /**
@@ -90,9 +100,217 @@ function validateRequiredStore(
   }
 }
 
+/**
+ * Which prefixed view of the kernel's `StorageService` an {@link ObjectCommand} uses: the kernel's
+ * `kernel/ORG_ID/`, a plugin's `ctx.storage` (`plugins/PLUGIN/ORG_ID/`) or `deployment/`. The kernel
+ * adds the prefix; keys in commands and results are relative to it.
+ */
+export type ObjectScope =
+  | { kind: "kernel"; orgId: string }
+  | { kind: "plugin"; plugin: string; orgId: string }
+  | { kind: "deployment" };
+
+/**
+ * One call on the replica's kernel object storage (`objects`). Bodies are JSON-safe: `text`
+ * (UTF-8) or `pattern` (that many deterministic bytes). `holdPut` starts a write whose body sends
+ * one chunk and then waits forever; `holdGet` reads the first chunk of a download and keeps reading
+ * in the background. Either resolves once its call is in flight; `hold` reports how it ended.
+ */
+export type ObjectCommand =
+  | {
+      op: "put";
+      scope: ObjectScope;
+      key: string;
+      contentType: string;
+      text?: string;
+      pattern?: number;
+    }
+  | { op: "get"; scope: ObjectScope; key: string; range?: { start: number; end?: number } }
+  | { op: "head" | "delete"; scope: ObjectScope; key: string }
+  | { op: "list"; scope: ObjectScope; prefix: string; limit?: number; cursor?: string }
+  | { op: "presignGet"; scope: ObjectScope; key: string; options: PresignGetOptions }
+  | {
+      op: "presignPut";
+      scope: ObjectScope;
+      key: string;
+      options: { contentType: string; maxSize: number; ttlSeconds: number };
+    }
+  | { op: "holdPut"; scope: ObjectScope; key: string; contentType: string; hold: string }
+  | { op: "holdGet"; scope: ObjectScope; key: string; hold: string }
+  | { op: "hold"; hold: string };
+
+/** How a held call ({@link ObjectCommand} `holdPut` / `holdGet`) stands. */
+export type HeldCall =
+  | { state: "pending" }
+  | { state: "completed"; value: unknown }
+  | { state: "failed"; error: string };
+
+/**
+ * One call of a plugin tool on a replica ({@link IsolatedReplica.callTool}): the handler the host
+ * registered for the plugin's isolated instance, run under `orgId`'s scope with a tool context
+ * for that org, `accountId` and `conversationId`, as the runtime would call it.
+ */
+export interface ToolInvocation {
+  plugin: string;
+  tool: string;
+  input: unknown;
+  orgId: string;
+  accountId: string;
+  conversationId: string;
+}
+
+/** The bytes of a `pattern` body: deterministic, so two replicas can compare digests. */
+function patternBytes(size: number): Uint8Array {
+  if (!Number.isSafeInteger(size) || size < 0 || size > 16 * 1024 * 1024) {
+    throw new Error("pattern must be a size of at most 16 MiB");
+  }
+  const bytes = new Uint8Array(size);
+  for (let i = 0; i < size; i++) bytes[i] = (i * 31 + 7) & 0xff;
+  return bytes;
+}
+
+const READ_TEXT_LIMIT = 64 * 1024;
+
+const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
+
+/** The scoped `ObjectStore` the kernel gives `scope` (a plugin's `ctx.storage` bound to its org). */
+function scopedObjects(storage: StorageService, scope: ObjectScope): ObjectStore {
+  if (scope.kind === "kernel") return storage.kernel(scope.orgId);
+  if (scope.kind === "deployment") return storage.deployment();
+  if (scope.kind !== "plugin") throw new Error("Unknown object scope");
+  const plugin = storage.forPlugin(scope.plugin);
+  const org = scope.orgId;
+  return {
+    put: (key, body, opts) => plugin.put(org, key, body, opts),
+    get: (key, opts) => plugin.get(org, key, opts),
+    head: (key) => plugin.head(org, key),
+    delete: (key) => plugin.delete(org, key),
+    deletePrefix: (prefix) => plugin.deletePrefix(org, prefix),
+    list: (prefix, opts) => plugin.list(org, prefix, opts),
+    presignGet: (key, opts) => plugin.presignGet(org, key, opts),
+    presignPut: (key, opts) => plugin.presignPut(org, key, opts),
+  };
+}
+
+/**
+ * Runs {@link ObjectCommand}s on the kernel's `StorageService`, keeping the held calls of this
+ * replica (test state in the replica child, never in the kernel).
+ */
+function objectCommands(storage: StorageService) {
+  const holds = new Map<string, HeldCall>();
+  const track = (hold: string, work: Promise<unknown>) => {
+    if (holds.has(hold)) throw new Error(`hold ${hold} already exists`);
+    holds.set(hold, { state: "pending" });
+    void work.then(
+      (value) => holds.set(hold, { state: "completed", value: value ?? null }),
+      (error: unknown) => holds.set(hold, { state: "failed", error: message(error) }),
+    );
+  };
+  return async (command: ObjectCommand): Promise<unknown> => {
+    if (command.op === "hold") {
+      const held = holds.get(command.hold);
+      if (!held) throw new Error(`no hold ${command.hold}`);
+      return { ...held };
+    }
+    const store = scopedObjects(storage, command.scope);
+    switch (command.op) {
+      case "put": {
+        const bytes =
+          command.text !== undefined
+            ? new TextEncoder().encode(command.text)
+            : patternBytes(command.pattern ?? -1);
+        const head = await store.put(command.key, bytes, { contentType: command.contentType });
+        return { head, sha256: createHash("sha256").update(bytes).digest("hex") };
+      }
+      case "get": {
+        const item = await store.get(command.key, command.range && { range: command.range });
+        if (!item) return null;
+        const bytes = new Uint8Array(await new Response(item.body).arrayBuffer());
+        return {
+          head: item.head,
+          length: bytes.length,
+          sha256: createHash("sha256").update(bytes).digest("hex"),
+          ...(bytes.length <= READ_TEXT_LIMIT && { text: new TextDecoder().decode(bytes) }),
+        };
+      }
+      case "head":
+        return store.head(command.key);
+      case "delete":
+        await store.delete(command.key);
+        return true;
+      case "list":
+        return store.list(command.prefix, {
+          ...(command.limit !== undefined && { limit: command.limit }),
+          ...(command.cursor !== undefined && { cursor: command.cursor }),
+        });
+      case "presignGet":
+        return store.presignGet(command.key, command.options);
+      case "presignPut":
+        return store.presignPut(command.key, command.options);
+      case "holdPut": {
+        let pulls = 0;
+        let inFlight!: () => void;
+        const reached = new Promise<void>((resolve) => {
+          inFlight = resolve;
+        });
+        let release!: () => void;
+        const released = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        // One chunk, then a pull that only a cancellation ends: the write stays in flight.
+        const body = new ReadableStream<Uint8Array>(
+          {
+            pull(controller) {
+              pulls++;
+              if (pulls === 1) {
+                controller.enqueue(patternBytes(16 * 1024));
+                return;
+              }
+              inFlight();
+              return released;
+            },
+            cancel() {
+              release();
+            },
+          },
+          { highWaterMark: 0 },
+        );
+        const work = store.put(command.key, body, { contentType: command.contentType });
+        track(command.hold, work);
+        await Promise.race([reached, work]);
+        return { pulls };
+      }
+      case "holdGet": {
+        const item = await store.get(command.key);
+        if (!item) throw new Error(`no object at ${command.key}`);
+        const reader = item.body.getReader();
+        const first = await reader.read();
+        if (first.done) throw new Error(`empty object at ${command.key}`);
+        let length = first.value.length;
+        track(
+          command.hold,
+          (async () => {
+            for (;;) {
+              const chunk = await reader.read();
+              if (chunk.done) return { length };
+              length += chunk.value.length;
+            }
+          })(),
+        );
+        return { head: item.head, first: first.value.length };
+      }
+      default:
+        throw new Error("Unknown object command");
+    }
+  };
+}
+
 /** The operations a test asks of an isolated replica child over IPC. */
 export type ReplicaOp =
   | "storage"
+  | "objects"
+  | "createOrg"
+  | "tool"
   | "tier"
   | "expectIsolated"
   | "fence"
@@ -170,6 +388,7 @@ function storeOwner(host: ExtensionHost, binding: RequiredStoreBinding) {
 export function replicaOps(app: KernelApp, binding?: RequiredStoreBinding) {
   const host = app.get(ExtensionHost);
   if (binding) storeOwner(host, binding);
+  let objects: ReturnType<typeof objectCommands> | undefined;
   // the fence is a test's explicit action, so it keeps working after dropHints replaces the
   // host's hint handlers (which include this method)
   const refreshOrgIntent = host.refreshIsolatedOrgIntent.bind(host);
@@ -288,6 +507,72 @@ export function replicaOps(app: KernelApp, binding?: RequiredStoreBinding) {
                 throw new Error("Unknown storage fixture action");
             }
           });
+        }
+        case "objects": {
+          // Supplied stores accept only their three fixed actions (see the storage op).
+          if (binding) throw new Error("Object commands need the generated store");
+          const [command] = Array.isArray(args) ? args : [];
+          if (!isPlainObject(command) || typeof command.op !== "string") {
+            throw new Error("Expected one object command");
+          }
+          objects ??= objectCommands(app.get(StorageService));
+          const run = objects;
+          return asPlatform("exercise the kernel object storage on an isolated replica", () =>
+            run(command as ObjectCommand),
+          );
+        }
+        case "createOrg": {
+          const [owner, plugins] = Array.isArray(args) ? args : [];
+          if (
+            typeof owner !== "string" ||
+            !Array.isArray(plugins) ||
+            !plugins.every((p): p is string => typeof p === "string")
+          ) {
+            throw new Error("Expected an owner login and the plugins to enable");
+          }
+          // through the kernel's own routes, as the owner (a local account with the test password)
+          const req = await login({ http: kernelAppHttp(app) }, owner);
+          // the slug comes from the name and is unique across the deployment
+          const orgId = await createOrg(req, `Isolated replica ${randomUUID().slice(0, 8)}`);
+          for (const plugin of plugins) await enableOrgExtension(req, orgId, plugin);
+          return orgId;
+        }
+        case "tool": {
+          const [call] = Array.isArray(args) ? args : [];
+          if (!isPlainObject(call)) throw new Error("Expected one tool invocation");
+          const { plugin, tool, input, orgId, accountId, conversationId } = call as Record<
+            keyof ToolInvocation,
+            unknown
+          >;
+          for (const [name, value] of Object.entries({
+            plugin,
+            tool,
+            orgId,
+            accountId,
+            conversationId,
+          })) {
+            if (typeof value !== "string" || value === "") {
+              throw new Error(`${name} must be a string`);
+            }
+          }
+          const found = host.tools().find((t) => t.plugin === plugin && t.spec.name === tool);
+          if (!found) throw new Error(`${String(plugin)} has no tool ${String(tool)}`);
+          // the point of this op is the isolation boundary: an in-process tool proves nothing
+          if (found.isolated !== true) throw new Error(`${String(plugin)} does not run isolated`);
+          const callId = randomUUID();
+          const meta: ToolCallContext = {
+            orgId: orgId as string,
+            accountId: accountId as string,
+            agentId: randomUUID(),
+            conversationId: conversationId as string,
+            rootConversationId: conversationId as string,
+            callId,
+            idempotencyKey: createHash("sha256").update(callId).digest("hex"),
+            signal: new AbortController().signal,
+            config: undefined,
+            role: "owner",
+          };
+          return withOrgScope(orgId as string, () => found.handler(input, meta));
         }
         case "tier":
           return ops.tier(stringArg(args, "plugin"));
