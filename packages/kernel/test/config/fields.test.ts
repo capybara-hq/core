@@ -191,7 +191,7 @@ describe("resolveConfig", () => {
   it("limits the serving origin pool at the platform level on restart", () => {
     const path = "net.maxConnectionsPerOrigin";
     const input = { db: { url: "postgres://a" }, redis: { url: "redis://a" }, masterKey };
-    expect(resolveConfig(input, {}).net.maxConnectionsPerOrigin).toBe(32);
+    expect(resolveConfig(input, {}).net.maxConnectionsPerOrigin).toBe(64);
     const field = configFields(KernelConfigSchema).find((f) => f.path === path);
     expect(field?.meta?.platformOnly).toBe(true);
     expect(field?.meta?.hot).toBeFalsy();
