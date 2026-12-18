@@ -3236,8 +3236,13 @@ export class IsolatedLanes {
             )
               throw new IsolatedRpcError("refused");
             try {
+              // The lease carries the kernel-derived principal: borrows waiting for a backend
+              // rotate between an org's principals (#1519). The lease is answered before
+              // callback admission, and the child's transactions then wait on the multiplexer
+              // socket: no broker permit is held while a borrow waits.
               return pgLane.lease({
                 orgId,
+                principal: fairnessKey(orgId, scope.admission).principal,
                 signal: scope.signal,
                 ...(scope.diagnosticCallId !== undefined && {
                   diagnosticCallId: scope.diagnosticCallId,

@@ -123,7 +123,7 @@ async function laneOf(source: IsolatedDbCredential = credential): Promise<PgLane
 function leaseOn(lane: PgLaneSocket): string {
   const controller = new AbortController();
   leases.push(controller);
-  return lane.lease({ orgId: "org-a", signal: controller.signal });
+  return lane.lease({ orgId: "org-a", principal: "service", signal: controller.signal });
 }
 
 interface Child {

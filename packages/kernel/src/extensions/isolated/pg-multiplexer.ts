@@ -130,6 +130,13 @@ function publishBorrow(trace: BorrowTrace, outcome: IsolatedPgBorrowDiagnostic["
 /** One invocation's database access: its org and its life. */
 export interface PgLease {
   orgId: string;
+  /**
+   * The kernel-derived fairness principal of the invocation within its org (`fairnessKey`),
+   * never a child's claim. Borrows waiting for a backend rotate between an org's principals at
+   * transaction boundaries (#1519); an org call without an account or connection is the org's
+   * `service` principal.
+   */
+  principal: string;
   /** Aborts when the invocation ends: its connections close then. */
   signal: AbortSignal;
   /** The invocation's diagnostic call id: borrow traces carry it (#1519), nothing else reads it. */
@@ -164,7 +171,7 @@ export interface PgMultiplexer {
   close(): Promise<void>;
 }
 
-/** Refused at a borrow: as many borrows wait for this pool, or for this org, as may. */
+/** Refused at a borrow: as many borrows wait for this pool, this org or this principal as may. */
 export class PgPoolBusyError extends Error {
   constructor() {
     super("The isolated PostgreSQL pool has too many transactions waiting for a backend");
@@ -219,6 +226,11 @@ const ASSEMBLY_MS = 30_000;
 /** Borrows waiting for a backend of one pool, in all and for one org. */
 const MAX_WAITERS = 128;
 const MAX_ORG_WAITERS = 32;
+/**
+ * Borrows of one principal waiting for a backend of one pool: half the org's, so a heavy
+ * principal leaves room in its org's queue for a member to wait its turn (#1519).
+ */
+const MAX_PRINCIPAL_WAITERS = MAX_ORG_WAITERS / 2;
 
 const Z = 90; // ReadyForQuery
 const E = 69; // ErrorResponse
@@ -370,52 +382,81 @@ class Backend {
   }
 }
 
-interface Waiter {
+export interface PgWaiter {
   orgId: string;
+  /** The borrow's principal within its org ({@link PgLease.principal}). */
+  principal: string;
   /** Hands it a backend; false when the borrow already ended (the backend stays the caller's). */
   resolve(backend: Backend): boolean;
   reject(error: Error): void;
 }
 
-/** Borrows waiting for a backend, served one org at a time in turn. */
-class WaiterQueue {
-  /** In serving order: an org that got a backend moves to the end. */
-  private readonly byOrg = new Map<string, Waiter[]>();
+/**
+ * Borrows waiting for a backend, served one org at a time in turn and, inside an org, one
+ * principal at a time in turn (#1519): a member's transaction waits at most one turn of each
+ * waiting principal of its org, not behind every queued borrow of a heavy one. A borrow is one
+ * transaction, so the rotation happens only at transaction boundaries: a held transaction is
+ * never interrupted.
+ */
+export class PgBorrowQueue<W extends Pick<PgWaiter, "orgId" | "principal"> = PgWaiter> {
+  /** In serving order: an org that got a backend moves to the end, a principal within its org. */
+  private readonly byOrg = new Map<string, { principals: Map<string, W[]>; size: number }>();
   size = 0;
 
-  count(orgId: string): number {
-    return this.byOrg.get(orgId)?.length ?? 0;
+  /** Waiting borrows of `orgId`, or of its `principal` when given. */
+  count(orgId: string, principal?: string): number {
+    const org = this.byOrg.get(orgId);
+    if (principal === undefined) return org?.size ?? 0;
+    return org?.principals.get(principal)?.length ?? 0;
   }
 
-  push(waiter: Waiter): void {
-    const list = this.byOrg.get(waiter.orgId);
+  push(waiter: W): void {
+    let org = this.byOrg.get(waiter.orgId);
+    if (!org) {
+      org = { principals: new Map(), size: 0 };
+      this.byOrg.set(waiter.orgId, org);
+    }
+    const list = org.principals.get(waiter.principal);
     if (list) list.push(waiter);
-    else this.byOrg.set(waiter.orgId, [waiter]);
+    else org.principals.set(waiter.principal, [waiter]);
+    org.size++;
     this.size++;
   }
 
-  remove(waiter: Waiter): void {
-    const list = this.byOrg.get(waiter.orgId);
+  remove(waiter: W): void {
+    const org = this.byOrg.get(waiter.orgId);
+    const list = org?.principals.get(waiter.principal);
     const at = list?.indexOf(waiter) ?? -1;
-    if (!list || at < 0) return;
+    if (!org || !list || at < 0) return;
     list.splice(at, 1);
-    if (list.length === 0) this.byOrg.delete(waiter.orgId);
+    if (list.length === 0) org.principals.delete(waiter.principal);
+    org.size--;
+    if (org.size === 0) this.byOrg.delete(waiter.orgId);
     this.size--;
   }
 
-  shift(): Waiter | undefined {
+  shift(): W | undefined {
     const first = this.byOrg.entries().next();
     if (first.done) return undefined;
-    const [orgId, list] = first.value;
+    const [orgId, org] = first.value;
+    const next = org.principals.entries().next();
+    if (next.done) {
+      this.byOrg.delete(orgId);
+      return undefined;
+    }
+    const [principal, list] = next.value;
     const waiter = list.shift();
+    org.principals.delete(principal);
+    if (list.length > 0) org.principals.set(principal, list);
+    org.size--;
     this.byOrg.delete(orgId);
-    if (list.length > 0) this.byOrg.set(orgId, list);
+    if (org.size > 0) this.byOrg.set(orgId, org);
     this.size--;
     return waiter;
   }
 
-  drain(): Waiter[] {
-    const all = [...this.byOrg.values()].flat();
+  drain(): W[] {
+    const all = [...this.byOrg.values()].flatMap((org) => [...org.principals.values()].flat());
     this.byOrg.clear();
     this.size = 0;
     return all;
@@ -600,7 +641,7 @@ function largest(
 class BackendPool {
   readonly backends = new Set<Backend>();
   private readonly idle: Backend[] = [];
-  private readonly waiters = new WaiterQueue();
+  private readonly waiters = new PgBorrowQueue();
   private creating = 0;
   /** Backends asked to close whose sessions have not ended yet: they still hold their slots. */
   private closing = 0;
@@ -648,7 +689,7 @@ class BackendPool {
   /** The server parameters a client gets at startup (from a backend login, made if needed). */
   async serverParameters(signal: AbortSignal): Promise<Buffer> {
     if (this.parameters) return this.parameters;
-    const backend = await this.borrowRaw("", signal);
+    const backend = await this.borrowRaw("", "service", signal);
     this.release(backend);
     return this.parameters ?? Buffer.alloc(0);
   }
@@ -657,9 +698,14 @@ class BackendPool {
    * A backend prepared for `orgId`: `DISCARD ALL` and the org scope run before anything else, and a
    * backend whose preparation fails is destroyed, never returned.
    */
-  async borrow(orgId: string, signal: AbortSignal, trace?: BorrowTrace): Promise<Backend> {
+  async borrow(
+    orgId: string,
+    signal: AbortSignal,
+    principal: string,
+    trace?: BorrowTrace,
+  ): Promise<Backend> {
     for (let attempt = 0; ; attempt++) {
-      const backend = await this.borrowRaw(orgId, signal);
+      const backend = await this.borrowRaw(orgId, principal, signal);
       if (trace) trace.assignedAt = diagnosticClock();
       try {
         await this.prelude(backend, orgId, signal);
@@ -672,7 +718,7 @@ class BackendPool {
     }
   }
 
-  private borrowRaw(orgId: string, signal: AbortSignal): Promise<Backend> {
+  private borrowRaw(orgId: string, principal: string, signal: AbortSignal): Promise<Backend> {
     if (this.closed) return Promise.reject(new Error("The isolated PostgreSQL pool is closed"));
     signal.throwIfAborted();
     const ready = this.idle.pop();
@@ -688,13 +734,18 @@ class BackendPool {
         this.slotFreed();
       });
     }
-    if (this.waiters.size >= MAX_WAITERS || this.waiters.count(orgId) >= MAX_ORG_WAITERS) {
+    if (
+      this.waiters.size >= MAX_WAITERS ||
+      this.waiters.count(orgId) >= MAX_ORG_WAITERS ||
+      this.waiters.count(orgId, principal) >= MAX_PRINCIPAL_WAITERS
+    ) {
       return Promise.reject(new PgPoolBusyError());
     }
     return new Promise<Backend>((resolve, reject) => {
       let done = false;
-      const waiter: Waiter = {
+      const waiter: PgWaiter = {
         orgId,
+        principal,
         resolve: (backend) => {
           if (done) return false;
           done = true;
@@ -1499,7 +1550,12 @@ class ClientConnection {
         }
       : undefined;
     try {
-      const backend = await this.pool.borrow(record.lease.orgId, this.abort.signal, trace);
+      const backend = await this.pool.borrow(
+        record.lease.orgId,
+        this.abort.signal,
+        record.lease.principal,
+        trace,
+      );
       if (this.closed) {
         this.pool.release(backend);
         if (trace) publishBorrow(trace, "closed");

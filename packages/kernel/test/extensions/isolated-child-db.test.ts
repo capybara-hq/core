@@ -118,7 +118,7 @@ function leaseBroker(lane: PgLaneSocket, orgId: string) {
         controller = new AbortController();
         live.set(invocation, controller);
       }
-      return lane.lease({ orgId, signal: controller.signal });
+      return lane.lease({ orgId, principal: "service", signal: controller.signal });
     },
   };
 }
@@ -290,7 +290,8 @@ it("keeps logging in across a rotation: a pushed revision, a missed one, a repla
       port: 5432,
       user: credential.login,
       database,
-      password: async () => lane.lease({ orgId: randomUUID(), signal: controller.signal }),
+      password: async () =>
+        lane.lease({ orgId: randomUUID(), principal: "service", signal: controller.signal }),
     });
     client.on("error", () => {});
     try {
