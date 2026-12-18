@@ -17,14 +17,18 @@ import {
   type SandboxHandle,
   type ToolCallContext,
 } from "@capybara-hq/plugin-sdk";
-import { Inject, Injectable } from "@nestjs/common";
+import { Inject, Injectable, Optional } from "@nestjs/common";
 import { sql } from "kysely";
 import { DeviceAccess } from "../devices/access.js";
 import { DevicesService } from "../devices/devices.service.js";
 import { readEnrollment, serverAllows } from "../devices/owner-consent.js";
 import { ApiError } from "../errors.js";
 import { isExtensionEnabled } from "../extensions/enabled.js";
-import { grantCoversHostServiceLocked, instanceRevision } from "../extensions/revision-grants.js";
+import {
+  grantCoversHostServiceLocked,
+  instanceRevision,
+  isolatedDeviceAccessFor,
+} from "../extensions/revision-grants.js";
 import { audit } from "../identity/audit.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { withOrgScope } from "../infra/database/org-scope.js";
@@ -37,6 +41,7 @@ import { Transactional } from "../infra/database/transactional.decorator.js";
 import { LockService } from "../infra/lock/lock.service.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
 import { KERNEL_BUS, KERNEL_LOGGER } from "../infra/tokens.js";
+import { KERNEL_APP_OPTIONS, type KernelIsolationTestSeams } from "../lifecycle/tokens.js";
 import type { KernelLogger } from "../log.js";
 import { deviceHasOwner } from "../sandbox/device-owner.js";
 import { assertServiceSpec, nameOnlySpec } from "../sandbox/device-services.js";
@@ -258,6 +263,8 @@ export class HostServiceAccess {
     @Inject(PermissionAuthorityLock) private readonly authority: PermissionAuthorityLock,
     @Inject(HostIntents) private readonly intents: HostIntents,
     @Inject(LocalAdmissions) private readonly admissions: LocalAdmissions,
+    /** TESTS ONLY: the isolation test seam (an isolated server's host services, 5.1e PR 4). */
+    @Optional() @Inject(KERNEL_APP_OPTIONS) private readonly appOptions?: KernelIsolationTestSeams,
   ) {}
 
   private get db() {
@@ -1239,7 +1246,12 @@ export class HostServiceAccess {
       ...(caller.revision !== undefined && { revision: caller.revision }),
     });
     if (own === undefined) return null;
-    if (own === null || !(await grantCoversHostServiceLocked(this.db, own, service)))
+    if (
+      own === null ||
+      !(await grantCoversHostServiceLocked(this.db, own, service, {
+        isolatedDeviceAccess: isolatedDeviceAccessFor(this.appOptions, own.plugin),
+      }))
+    )
       return hostKeyRevoked(caller.extension, service);
     const approved =
       install?.approved_version != null && install.approved_sha512 != null

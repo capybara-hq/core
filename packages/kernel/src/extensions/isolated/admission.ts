@@ -436,6 +436,12 @@ export interface IsolatedSectionGrant extends ModelFixtureGrant {
   deviceProviderFixture?: true;
   /** Test-only admission of `permissions.deviceAccess` before the 5.3a marking (5.1e). */
   deviceAccessFixture?: true;
+  /**
+   * The live grant covers the device realm the host services force (5.1e PR 4): with
+   * `deviceAccessFixture`, an isolated server may then declare `hostServices`. Only from the grant
+   * (`isolatedSectionGrant`), never a harness flag.
+   */
+  deviceFullAccess?: boolean;
   /** Test-only admission before conversation-target@1 has catalog evidence. */
   conversationTargetFixture?: true;
   channelFixture?: true;
@@ -516,10 +522,12 @@ export function assertIsolatedSection(
       (route) => !Object.hasOwn(ISOLATED_SURFACE_SINCE, `permissions.http.${route.access}`),
     ) ||
     (permissions?.dialIn && !deviceFixture) ||
-    // host services stay refused until plan PR 4 lifts the hostServices placement rule with them
+    // device access only under the seam (5.1e); host services only with the device realm the live
+    // grant acknowledged (plan PR 4 lifts the hostServices placement rule with them)
     (permissions?.deviceAccess &&
       (grant.deviceAccessFixture !== true ||
-        (permissions.deviceAccess.hostServices?.length ?? 0) > 0)) ||
+        ((permissions.deviceAccess.hostServices?.length ?? 0) > 0 &&
+          grant.deviceFullAccess !== true))) ||
     // raw egress opens its own connections: only the server full-access realm carries it
     permissions?.fullAccess?.rawEgress ||
     // a secret no reviewed broker uses would have to reach the child (3.3a prerequisite (b))

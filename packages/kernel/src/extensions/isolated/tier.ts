@@ -541,20 +541,48 @@ export function assertPlacementFits(
 }
 
 /**
- * What the isolated admission takes from a revision's newest grant: whether its live grant covers
- * every browser forcing key of the revision (its client entry beside an isolated server).
+ * What the isolated admission takes from a revision's newest live grant: whether it covers every
+ * browser forcing key (its client entry beside an isolated server), and whether it covers the
+ * device realm its host services force (5.1e PR 4: an isolated server with a reviewed device-realm
+ * acknowledgement). Only the grant decides: {@link withTestAdmission} keeps a harness flag from
+ * standing in for the device realm.
  */
 export function isolatedSectionGrant(
   extension: Pick<DesiredExtension, "name" | "version" | "section">,
   grant: GrantSurface | undefined,
 ): IsolatedSectionGrant {
-  if (extension.section.client === undefined || !grant || !isLive(grant.state)) return {};
+  const client = extension.section.client !== undefined;
+  const host =
+    (extension.section.manifest.permissions?.deviceAccess?.hostServices?.length ?? 0) > 0;
+  if ((!client && !host) || !grant || !isLive(grant.state)) return {};
   const placement = revisionPlacementOf(extension, "available", grant);
   return {
-    browserFullAccess:
-      placement.decision.browser.mode === "full-access" &&
-      placement.uncovered.browser === undefined,
+    ...(client && {
+      browserFullAccess:
+        placement.decision.browser.mode === "full-access" &&
+        placement.uncovered.browser === undefined,
+    }),
+    ...(host && {
+      deviceFullAccess:
+        placement.decision.device.mode === "full-access" &&
+        placement.uncovered.device === undefined,
+    }),
   };
+}
+
+/**
+ * The isolated admission of a revision: its grant's, then the test harness's admission flags (TESTS
+ * ONLY), except `deviceFullAccess`, which only a live grant gives (wiring design, "Realm placement").
+ */
+export function withTestAdmission(
+  granted: IsolatedSectionGrant,
+  test: IsolatedSectionGrant | undefined,
+): IsolatedSectionGrant {
+  const { deviceFullAccess: _ignored, ...flags } = test ?? {};
+  const merged: IsolatedSectionGrant = { ...granted, ...flags };
+  if (granted.deviceFullAccess === undefined) delete merged.deviceFullAccess;
+  else merged.deviceFullAccess = granted.deviceFullAccess;
+  return merged;
 }
 
 /**

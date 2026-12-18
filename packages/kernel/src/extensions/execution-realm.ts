@@ -305,11 +305,21 @@ export function executionDecision(input: ExecutionInput): ExecutionDecision {
       forcing[forced.realm].push(forced.forcingKey);
     }
   }
-  // A host service is served through ctx.deviceAccess, which the isolated runtime does not offer:
-  // a server nothing else forces would be placed isolated and could never register it, so its
-  // host-service keys force the server too (only then: a server already forced keeps its keys)
+  // A host service is served through ctx.deviceAccess, which the isolated runtime does not offer
+  // before 5.3a: a server nothing else forces would be placed isolated and could never register
+  // it, so its host-service keys force the server too (only then: a server already forced keeps
+  // its keys). Tests only: under the device access seam entry the isolated child brokers
+  // ctx.deviceAccess (5.1e PR 4), so the rule is lifted there and the host keys force only the
+  // device realm.
   const hostServices = forcing.device.filter((key) => key.startsWith(DEVICE_HOST_KEY_PREFIX));
-  if (input.host !== "not_configured" && forcing.server.length === 0 && hostServices.length > 0) {
+  const isolatedDeviceAccess =
+    input.testIsolatedPoints?.includes(DEVICE_ACCESS_SEAM_ENTRY) === true;
+  if (
+    input.host !== "not_configured" &&
+    !isolatedDeviceAccess &&
+    forcing.server.length === 0 &&
+    hostServices.length > 0
+  ) {
     forcing.server.push(...hostServices);
   }
   // An identity source outside the sign-in slice would be placed isolated and then refused by the

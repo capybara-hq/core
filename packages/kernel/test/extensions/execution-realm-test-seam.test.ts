@@ -323,11 +323,37 @@ describe("the device access seam entry (5.1e)", () => {
     const decision = decide([NETWORK, SERVICE, HOST, RAW_EGRESS], [DEVICE_ACCESS_SEAM_ENTRY]);
     expect(decision.server).toEqual({ mode: "full-access", forcingKeys: [RAW_EGRESS] });
     expect(decision.device).toEqual({ mode: "full-access", forcingKeys: [HOST] });
-    // A host service alone still forces the server in process (the hostServices rule of
-    // executionDecision): this seam does not lift it; plan PR 4 does, under the seam only.
+    // Under the seam the hostServices rule is lifted (5.1e PR 4): a host service alone leaves the
+    // server isolated, and its key forces only the device realm.
     const hostOnly = decide([SERVICE, HOST], [DEVICE_ACCESS_SEAM_ENTRY]);
-    expect(hostOnly.server).toEqual({ mode: "full-access", forcingKeys: [HOST] });
+    expect(hostOnly.server).toEqual({ mode: "isolated" });
     expect(hostOnly.device).toEqual({ mode: "full-access", forcingKeys: [HOST] });
+    expect(hostOnly.fullAccess).toEqual({ device: [HOST] });
+  });
+
+  it("keeps the hostServices rule without the seam, and for any other seam point", () => {
+    // production: the service key forces the server; a host key alone forces it by this rule
+    for (const points of [undefined, ["model-provider@2"], ["device-provider@2"]]) {
+      const hostOnly = decide([SERVICE, HOST], points);
+      expect(hostOnly.server).toEqual({ mode: "full-access", forcingKeys: [SERVICE] });
+      expect(hostOnly.device).toEqual({ mode: "full-access", forcingKeys: [HOST] });
+      expect(decide([HOST], points).server).toEqual({ mode: "full-access", forcingKeys: [HOST] });
+    }
+    expect(decide([HOST], [DEVICE_ACCESS_SEAM_ENTRY]).server).toEqual({ mode: "isolated" });
+    // a server another key forces keeps only its own keys, with or without the seam
+    expect(decide([HOST, RAW_EGRESS], [DEVICE_ACCESS_SEAM_ENTRY]).server).toEqual({
+      mode: "full-access",
+      forcingKeys: [RAW_EGRESS],
+    });
+    // not configured: no isolated tier, nothing is added either way
+    expect(
+      executionDecision({
+        keys: [HOST],
+        server: true,
+        host: "not_configured",
+        testIsolatedPoints: [DEVICE_ACCESS_SEAM_ENTRY],
+      }).device,
+    ).toEqual(executionDecision({ keys: [HOST], server: true, host: "not_configured" }).device);
   });
 
   it("never lets the seam entry stand for an extension point", () => {
