@@ -396,9 +396,9 @@ export function PlatformExtensionTab({
 /**
  * The head's ⋯ menu of an extension page (decision 3) and the confirmations it opens: 清空配置
  * (only with stored deployment config: every field, not one section's), 卸载扩展 (an install the
- * platform may remove; disabled with its reason while the extension runs) and, in split database
- * mode, "Uninstall and delete data" (typed by the name; the Platform handoff link `?deleteData=1`
- * opens it, opening it never deletes anything).
+ * platform may remove; disabled with its reason while the extension runs) and "Uninstall and
+ * delete data" (typed by the name; the Platform handoff link `?deleteData=1` opens it, opening it
+ * never deletes anything).
  * english-comments-ok: quotes the zh UI labels the spec names.
  */
 export function usePlatformExtensionActions({

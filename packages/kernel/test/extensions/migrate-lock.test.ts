@@ -5,16 +5,16 @@ import { startTestPostgres, type TestContainer } from "@capybara-hq/testing";
 import { sql } from "kysely";
 import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import type { ExtensionDbIdentity } from "../../src/db/extension-db.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
-import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
 import {
   ensureMigrated,
   MIGRATE_LOCK_PREFIX,
   unrunMigrations,
 } from "../../src/extensions/migrate-lock.js";
-import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
 import { truncateTables } from "../helpers/db.js";
+import { prepareHostTestDb, testExtensionIdentity } from "../helpers/extensions.js";
 
 /**
  * 插件迁移的持锁协调（C16，F-P）：独立连接上的 `pg_try_advisory_lock`，拿不到返回 busy；拿到后复核
@@ -24,6 +24,8 @@ import { truncateTables } from "../helpers/db.js";
 let pgc: TestContainer;
 let db: KernelSchemaDb;
 let destroyDb: () => Promise<void>;
+let identity: ExtensionDbIdentity;
+const NAMES = ["ml-a", "ml-b", "ml-c", "ml-d"];
 let dir: string;
 const published: { topic: string; payload: unknown }[] = [];
 const bus = {
@@ -74,13 +76,16 @@ const migratedSha = async (name: string) =>
       .executeTakeFirstOrThrow()
   ).migrated_sha;
 
-const deps = () => ({ db, dbUrl: pgc.url, bus });
+// Each extension migrates as its own login, as the host does.
+const resolve = (name: string) => () => identity.resolve(name);
+const deps = (name: string) => ({ db, dbUrl: pgc.url, extensionDb: resolve(name), bus });
 
 beforeAll(async () => {
   pgc = await startTestPostgres();
-  await migrate(pgc.url, { schema: "capybara", dir: KERNEL_MIGRATIONS_DIR });
+  await prepareHostTestDb(pgc.url, NAMES);
   const raw = createDb(pgc.url, 3);
   db = kernelDb(raw);
+  identity = testExtensionIdentity(raw, pgc.url);
   destroyDb = () => raw.destroy();
   dir = await mkdtemp(join(tmpdir(), "migrate-lock-"));
   await writeFile(
@@ -96,15 +101,22 @@ afterAll(async () => {
 beforeEach(async () => {
   published.length = 0;
   await truncateTables(db, "capybara.extension_installs, capybara.extension_packages");
-  for (const s of ["plugin_ml_a", "plugin_ml_b", "plugin_ml_c", "plugin_ml_d"]) {
-    await sql.raw(`DROP SCHEMA IF EXISTS ${s} CASCADE`).execute(db);
-  }
+  // Empty each extension's schema; the schema itself stays, owned by the extension's login.
+  await sql`DO $$
+    DECLARE t record;
+    BEGIN
+      FOR t IN SELECT schemaname, tablename FROM pg_tables
+        WHERE schemaname IN ('plugin_ml_a', 'plugin_ml_b', 'plugin_ml_c', 'plugin_ml_d')
+      LOOP
+        EXECUTE format('DROP TABLE %I.%I CASCADE', t.schemaname, t.tablename);
+      END LOOP;
+    END $$`.execute(db);
 });
 
 describe("ensureMigrated", () => {
   it("拿到锁：执行迁移、写 migrated_sha、发布 plugins.migrated；再调一次不重复执行", async () => {
     await seed("ml-a", SHA1, null);
-    expect(await ensureMigrated(deps(), "ml-a", SHA1, dir)).toBe("migrated");
+    expect(await ensureMigrated(deps("ml-a"), "ml-a", SHA1, dir)).toBe("migrated");
     expect(await migratedSha("ml-a")).toBe(SHA1);
     const hits = await sql<{ n: number }>`SELECT count(*)::int AS n FROM plugin_ml_a.hits`.execute(
       db,
@@ -113,7 +125,7 @@ describe("ensureMigrated", () => {
     expect(published).toEqual([
       { topic: "plugins.migrated", payload: { plugin: "ml-a", sha256: SHA1 } },
     ]);
-    expect(await ensureMigrated(deps(), "ml-a", SHA1, dir)).toBe("migrated");
+    expect(await ensureMigrated(deps("ml-a"), "ml-a", SHA1, dir)).toBe("migrated");
     expect(published).toHaveLength(1);
   });
 
@@ -123,13 +135,13 @@ describe("ensureMigrated", () => {
     await holder.connect();
     try {
       await holder.query("SELECT pg_advisory_lock(hashtext($1))", [`${MIGRATE_LOCK_PREFIX}ml-b`]);
-      expect(await ensureMigrated(deps(), "ml-b", SHA1, dir)).toBe("busy");
+      expect(await ensureMigrated(deps("ml-b"), "ml-b", SHA1, dir)).toBe("busy");
       expect(await migratedSha("ml-b")).toBeNull();
       expect(published).toEqual([]);
     } finally {
       await holder.end();
     }
-    expect(await ensureMigrated(deps(), "ml-b", SHA1, dir)).toBe("migrated");
+    expect(await ensureMigrated(deps("ml-b"), "ml-b", SHA1, dir)).toBe("migrated");
     // 多次 busy / migrated 之后，池里没有任何会话还拿着这把锁
     const held = await sql<{
       n: number;
@@ -142,9 +154,9 @@ describe("ensureMigrated", () => {
   it("两个调用并发：迁移只执行一次，另一个 busy 或看到已迁移", async () => {
     await seed("ml-c", SHA1, null);
     const r = await Promise.all([
-      ensureMigrated(deps(), "ml-c", SHA1, dir),
-      ensureMigrated(deps(), "ml-c", SHA1, dir),
-      ensureMigrated(deps(), "ml-c", SHA1, dir),
+      ensureMigrated(deps("ml-c"), "ml-c", SHA1, dir),
+      ensureMigrated(deps("ml-c"), "ml-c", SHA1, dir),
+      ensureMigrated(deps("ml-c"), "ml-c", SHA1, dir),
     ]);
     expect(r).toContain("migrated");
     const hits = await sql<{ n: number }>`SELECT count(*)::int AS n FROM plugin_ml_c.hits`.execute(
@@ -156,10 +168,10 @@ describe("ensureMigrated", () => {
 
   it("没有迁移目录：直接记下 migrated_sha；安装记录已换包时不迁移旧目标（busy）", async () => {
     await seed("ml-d", SHA2, SHA1);
-    expect(await ensureMigrated(deps(), "ml-d", SHA2, undefined)).toBe("migrated");
+    expect(await ensureMigrated(deps("ml-d"), "ml-d", SHA2, undefined)).toBe("migrated");
     expect(await migratedSha("ml-d")).toBe(SHA2);
     // 请求的是 SHA1，但记录已指向 SHA2
-    expect(await ensureMigrated(deps(), "ml-d", SHA1, dir)).toBe("busy");
+    expect(await ensureMigrated(deps("ml-d"), "ml-d", SHA1, dir)).toBe("busy");
     expect(await migratedSha("ml-d")).toBe(SHA2);
   });
 
@@ -168,9 +180,9 @@ describe("ensureMigrated", () => {
     const bad = await mkdtemp(join(tmpdir(), "migrate-lock-bad-"));
     try {
       await writeFile(join(bad, "0001_bad.sql"), "THIS IS NOT SQL;");
-      await expect(ensureMigrated(deps(), "ml-a", SHA1, bad)).rejects.toThrow(/0001_bad/);
+      await expect(ensureMigrated(deps("ml-a"), "ml-a", SHA1, bad)).rejects.toThrow(/0001_bad/);
       expect(await migratedSha("ml-a")).toBeNull();
-      expect(await ensureMigrated(deps(), "ml-a", SHA1, dir)).toBe("migrated");
+      expect(await ensureMigrated(deps("ml-a"), "ml-a", SHA1, dir)).toBe("migrated");
     } finally {
       await rm(bad, { recursive: true, force: true });
     }
@@ -180,20 +192,24 @@ describe("ensureMigrated", () => {
 describe("unrunMigrations（降级判断）", () => {
   it("目标版本的迁移文件都已执行（含 checksum 一致）→ 空；缺的或改过的列出来", async () => {
     await seed("ml-b", SHA1, null);
-    await ensureMigrated(deps(), "ml-b", SHA1, dir);
+    await ensureMigrated(deps("ml-b"), "ml-b", SHA1, dir);
     const init = {
       file: "0001_init.sql",
       sql: "CREATE TABLE IF NOT EXISTS hits (id serial PRIMARY KEY);\nINSERT INTO hits DEFAULT VALUES;\n",
     };
-    expect(await unrunMigrations(db, "ml-b", [init])).toEqual([]);
-    expect(await unrunMigrations(db, "ml-b", [])).toEqual([]);
+    expect(await unrunMigrations("ml-b", [init], resolve("ml-b"))).toEqual([]);
+    expect(await unrunMigrations("ml-b", [], resolve("ml-b"))).toEqual([]);
     expect(
-      await unrunMigrations(db, "ml-b", [init, { file: "0002_more.sql", sql: "SELECT 1;" }]),
+      await unrunMigrations(
+        "ml-b",
+        [init, { file: "0002_more.sql", sql: "SELECT 1;" }],
+        resolve("ml-b"),
+      ),
     ).toEqual(["0002_more.sql"]);
-    expect(await unrunMigrations(db, "ml-b", [{ ...init, sql: "SELECT 2;" }])).toEqual([
-      "0001_init.sql",
-    ]);
-    // 插件从没迁移过（schema 不存在）
-    expect(await unrunMigrations(db, "ml-c", [init])).toEqual(["0001_init.sql"]);
+    expect(await unrunMigrations("ml-b", [{ ...init, sql: "SELECT 2;" }], resolve("ml-b"))).toEqual(
+      ["0001_init.sql"],
+    );
+    // The extension never migrated (no _migrations table in its schema)
+    expect(await unrunMigrations("ml-c", [init], resolve("ml-c"))).toEqual(["0001_init.sql"]);
   });
 });

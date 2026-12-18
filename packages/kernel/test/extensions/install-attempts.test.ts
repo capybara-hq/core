@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { startTestPostgres, type TestContainer } from "@capybara-hq/testing";
 import { sql } from "kysely";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
+import type { ExtensionDbIdentity } from "../../src/db/extension-db.js";
 import { kernelDb } from "../../src/db/kernel-schema.js";
 import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
@@ -20,14 +21,15 @@ import { ensureMigrated } from "../../src/extensions/migrate-lock.js";
 import { buildPermissionSet } from "../../src/extensions/permission-set.js";
 import { ExtensionRevisionGrants } from "../../src/extensions/revision-grants.js";
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
-import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
 import { createLogger } from "../../src/log.js";
 import { databaseHandles, NO_OUTBOX } from "../helpers/database.js";
+import { prepareHostTestDb, testExtensionIdentity } from "../helpers/extensions.js";
 
 let postgres: TestContainer;
 let raw: ReturnType<typeof createDb>;
 let handles: ReturnType<typeof databaseHandles>;
 let store: InstallAttempts;
+let identity: ExtensionDbIdentity;
 const plugin = "cutover";
 const a = "a".repeat(64);
 const b = "b".repeat(64);
@@ -50,8 +52,9 @@ const peers = ["first", "second"].map((replicaId) => ({
 
 beforeAll(async () => {
   postgres = await startTestPostgres();
-  await migrate(postgres.url, { schema: "capybara", dir: KERNEL_MIGRATIONS_DIR });
+  await prepareHostTestDb(postgres.url, [plugin]);
   raw = createDb(postgres.url, 5);
+  identity = testExtensionIdentity(raw, postgres.url);
   handles = databaseHandles(raw, createLogger("error"));
   store = new InstallAttempts(
     handles.db,
@@ -69,6 +72,9 @@ beforeAll(async () => {
     new ExtensionRevisionGrants(handles.db, handles.txHost, NO_OUTBOX),
   );
 });
+/** The extension's own login, which runs its migrations. */
+const migrationLogin = () => identity.resolve(plugin);
+
 afterAll(async () => {
   await raw?.destroy();
   await postgres?.stop();
@@ -202,7 +208,12 @@ it("binds migration, warm-only authority and the freeze to one reviewed attempt 
       await expect
         .soft(
           ensureMigrated(
-            { db, dbUrl: postgres.url, bus: { publish: async () => {} } },
+            {
+              db,
+              dbUrl: postgres.url,
+              extensionDb: migrationLogin,
+              bus: { publish: async () => {} },
+            },
             plugin,
             b,
             dir,
@@ -230,6 +241,7 @@ it("binds migration, warm-only authority and the freeze to one reviewed attempt 
       {
         db,
         dbUrl: postgres.url,
+        extensionDb: migrationLogin,
         bus: {
           publish: async () => {
             throw new Error("No live migration hint");
@@ -390,7 +402,7 @@ it("binds migration, warm-only authority and the freeze to one reviewed attempt 
     .execute();
   expect(
     await ensureMigrated(
-      { db, dbUrl: postgres.url, bus: { publish: async () => {} } },
+      { db, dbUrl: postgres.url, extensionDb: migrationLogin, bus: { publish: async () => {} } },
       plugin,
       b,
       undefined,
@@ -430,7 +442,7 @@ it("binds migration, warm-only authority and the freeze to one reviewed attempt 
     .execute();
   expect(
     await ensureMigrated(
-      { db, dbUrl: postgres.url, bus: { publish: async () => {} } },
+      { db, dbUrl: postgres.url, extensionDb: migrationLogin, bus: { publish: async () => {} } },
       plugin,
       b,
       undefined,
@@ -525,7 +537,7 @@ it("binds migration, warm-only authority and the freeze to one reviewed attempt 
   expect(await participant()).toBeUndefined();
   expect(
     await ensureMigrated(
-      { db, dbUrl: postgres.url, bus: { publish: async () => {} } },
+      { db, dbUrl: postgres.url, extensionDb: migrationLogin, bus: { publish: async () => {} } },
       plugin,
       b,
       undefined,

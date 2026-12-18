@@ -15,9 +15,7 @@ import { type InstallWarmPermit, warmInstallQuery } from "./approved-permissions
 /** An extension connection, or a function resolving it when it is first needed. */
 export type ExtensionDbSource = ExtensionDbConnection | (() => Promise<ExtensionDbConnection>);
 
-function connectionOf(
-  source: ExtensionDbSource | undefined,
-): Promise<ExtensionDbConnection | undefined> {
+function connectionOf(source: ExtensionDbSource): Promise<ExtensionDbConnection> {
   return typeof source === "function" ? source() : Promise.resolve(source);
 }
 
@@ -30,14 +28,14 @@ export const MIGRATE_LOCK_PREFIX = "capybara.plugin-migrate:";
 /** {@link ensureMigrated} 的依赖。 */
 export interface MigrateLockDeps {
   db: KernelSchemaDb;
-  /** 迁移用独立连接（不走连接池）。 */
+  /** The kernel login of the migration lock's own session (not from the pool). */
   dbUrl: string;
   /**
-   * The schema migrations authenticate independently of the install record lock. A function is
-   * called only when a migration runs (the extension's password is unsealed then). Without one
-   * (lock tests only) the migration runs on `dbUrl`.
+   * The extension's own login, which runs its schema migrations, independently of the install
+   * record lock. A function is called only when a migration runs (the extension's password is
+   * unsealed then).
    */
-  extensionDb?: ExtensionDbSource;
+  extensionDb: ExtensionDbSource;
   /**
    * The extension's current and pending credentials, re-read when PostgreSQL refuses
    * the password (`28P01`), so the migration retries once with the one that authenticates.
@@ -116,14 +114,14 @@ export async function ensureMigrated(
       const signals = [d.signal, timeout].filter((x): x is AbortSignal => x !== undefined);
       const extensionDb = await connectionOf(d.extensionDb);
       // abort-any(rare): once per extension migration
-      const run = (connection: ExtensionDbConnection | undefined) =>
+      const run = (connection: ExtensionDbConnection) =>
         migrate(
-          connection?.url ?? d.dbUrl,
+          connection.url,
           { schema: pluginSchemaName(name), dir },
           {
             connectTimeoutMs: d.connectTimeoutMs,
             signal: signals.length > 0 ? AbortSignal.any(signals) : undefined,
-            extensionLogin: connection?.login,
+            extensionLogin: connection.login,
             expandOnly: staged !== undefined,
             ...(d.timeoutMs !== undefined && {
               statementTimeoutMs: d.timeoutMs,
@@ -132,14 +130,10 @@ export async function ensureMigrated(
           },
         );
       try {
-        if (extensionDb) {
-          await withExtensionCredential(extensionDb, d.extensionCandidates, run, {
-            connectTimeoutMs: d.connectTimeoutMs,
-            ...(d.extensionRecovery && { recovery: d.extensionRecovery }),
-          });
-        } else {
-          await run(undefined);
-        }
+        await withExtensionCredential(extensionDb, d.extensionCandidates, run, {
+          connectTimeoutMs: d.connectTimeoutMs,
+          ...(d.extensionRecovery && { recovery: d.extensionRecovery }),
+        });
       } catch (e) {
         if (timeout?.aborted && !d.signal?.aborted) {
           throw new Error(
@@ -195,15 +189,13 @@ export async function ensureMigrated(
  * 插件从没迁移过时返回全部文件。
  */
 export async function unrunMigrations(
-  db: KernelSchemaDb,
   name: string,
   files: { file: string; sql: string }[],
-  source?: ExtensionDbSource,
+  source: ExtensionDbSource,
   connectTimeoutMs?: number,
 ): Promise<string[]> {
   if (files.length === 0) return [];
   const identity = await connectionOf(source);
-  if (!identity) return readUnrunMigrations(db, name, files);
   const pool = extensionDbPool(identity, name, {
     rls: "off",
     connectTimeoutMs,

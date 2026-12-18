@@ -135,13 +135,13 @@ export const USAGE = `Usage:
                                                (server, browser, device, comma separated). A
                                                config-declared extension is approved with
                                                bootstrap approve
-  capybara extensions db-login rotate <name>   Split database mode: seal a new password for the
-                                               extension's login; the worker's reconcile applies
-                                               and promotes it (refused while one is pending)
-  capybara extensions db-login reconcile       Split database mode (init): reconcile every login
-                                               desired active through db.provisionerUrl, one at
-                                               a time; exits 1 only when a required bootstrap
-                                               extension's login is not ready (others: warning)
+  capybara extensions db-login rotate <name>   Seal a new password for the extension's
+                                               login; the worker's reconcile applies and promotes
+                                               it (refused while one is pending)
+  capybara extensions db-login reconcile       Init: reconcile every login desired active
+                                               through db.provisionerUrl, one at a time; exits 1
+                                               only when a required bootstrap extension's login is
+                                               not ready (others: warning)
                                                Extension changes write PostgreSQL, then
                                                notify running replicas over Redis (they apply
                                                the change without a restart)

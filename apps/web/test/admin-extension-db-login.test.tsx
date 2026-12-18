@@ -240,10 +240,10 @@ describe("the extension page: Database login not ready", () => {
     expect(screen.queryByText(d.notReady)).toBeNull();
   });
 
-  it("single database mode (no dbLogin): no fact, no notice, no delete-data action", async () => {
+  it("a degraded view (no dbLogin, its status unreadable): no fact, no notice, no delete-data action", async () => {
     const d = en.admin.extensions.dbLogin;
-    const { dbLogin: _, ...single } = plugin();
-    routes([single]);
+    const { dbLogin: _, ...degraded } = plugin();
+    routes([degraded]);
     await renderRouteWithCache(pageOf("demo"), lastStubRoutes(), { locale: "en" });
     await screen.findByRole("switch");
     expect(screen.queryByText(d.fact)).toBeNull();

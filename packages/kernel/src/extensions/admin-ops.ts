@@ -785,7 +785,6 @@ export class ExtensionAdminOps {
     }
     if (row && isDowngrade(pkg.version, row.version)) {
       const unrun = await unrunMigrations(
-        db,
         name,
         target.migrationSql,
         () => this.extensionDbIdentity.resolve(name),

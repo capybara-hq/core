@@ -815,7 +815,7 @@ describe.each([TEST_PG_IMAGE])("extension database on %s", (image) => {
       expect((await sql`select * from plugin_db_catalog.items`.execute(admin)).rows).toEqual([
         { owner: login.login, schema: "plugin_db_catalog" },
       ]);
-      expect(await unrunMigrations(db, name, [{ file, sql: migration }], login)).toEqual([]);
+      expect(await unrunMigrations(name, [{ file, sql: migration }], login)).toEqual([]);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

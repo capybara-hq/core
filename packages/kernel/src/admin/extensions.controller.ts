@@ -150,9 +150,9 @@ export class AdminExtensionsController {
   /**
    * Every extension on the deployment (built in, config-declared, install records) with its state,
    * permissions and snapshot; `drainSeconds` is how long in-flight tool calls may drain on a
-   * disable or upgrade (`extensionHost.drainSeconds`, for the UI's hint). `dataKept` (split
-   * database mode; empty otherwise): uninstalled extensions whose data the deployment still keeps,
-   * with their login state (a data purge in progress included).
+   * disable or upgrade (`extensionHost.drainSeconds`, for the UI's hint). `dataKept`:
+   * uninstalled extensions whose data the deployment still keeps, with their login state (a data
+   * purge in progress included).
    */
   @Get()
   async list(): Promise<{

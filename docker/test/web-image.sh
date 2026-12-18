@@ -91,8 +91,28 @@ for _ in $(seq 1 60); do
 done
 docker exec "$PG" pg_isready -h 127.0.0.1 -U capybara >/dev/null || fail "PostgreSQL did not start"
 
+# The split database logins, as compose's db-roles step makes them: docker/db-roles.sql in one
+# transaction as the bootstrap superuser `capybara`, after closing the `postgres` database to PUBLIC
+# (split roles refuse a cluster with a database open to PUBLIC).
+DB_PW="$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+db_roles() {
+  {
+    echo "REVOKE CONNECT ON DATABASE postgres FROM PUBLIC;"
+    echo "BEGIN;"
+    for role in owner runtime provisioner; do
+      echo "SELECT pg_catalog.set_config('capybara.bootstrap_${role}_password', '$DB_PW', true);"
+    done
+    cat "$ROOT/docker/db-roles.sql"
+    printf '\nCOMMIT;\n'
+  } | docker exec -i "$PG" psql -X -q -v ON_ERROR_STOP=1 -U capybara -d capybara >/dev/null
+}
+db_url() { echo "postgres://$1:$DB_PW@$PG:5432/capybara"; }
+db_roles || fail "docker/db-roles.sql failed"
+
 ENV_ARGS=(
-  -e "CAPYBARA_DB__URL=postgres://capybara:capybara@$PG:5432/capybara"
+  -e "CAPYBARA_DB__URL=$(db_url capybara_runtime)"
+  -e "CAPYBARA_DB__PROVISIONER_URL=$(db_url capybara_provisioner)"
+  -e "CAPYBARA_DB__RLS=enforce"
   -e "CAPYBARA_REDIS__URL=redis://$VALKEY:6379"
   -e "CAPYBARA_MASTER_KEY=$MASTER_KEY"
   # The official marketplace is on by default and on the internet: tests stay offline.
@@ -100,7 +120,8 @@ ENV_ARGS=(
 )
 
 echo "==> migrate and create the super admin"
-docker run --rm --network "$NET" "${ENV_ARGS[@]}" "$API_IMAGE" migrate >/dev/null
+docker run --rm --network "$NET" "${ENV_ARGS[@]}" \
+  -e "CAPYBARA_DB__MIGRATION_URL=$(db_url capybara_owner)" "$API_IMAGE" migrate >/dev/null
 docker run --rm --network "$NET" "${ENV_ARGS[@]}" --entrypoint sh "$API_IMAGE" -c \
   'printf "%s\n" "web-image-test-password-123" > /tmp/pw && exec node /app/bin/capybara.mjs admin create --login root --display-name Root --if-none --password-file /tmp/pw' \
   >/dev/null

@@ -782,7 +782,13 @@ describe("promotion", () => {
     });
     expect(
       await ensureMigrated(
-        { db, dbUrl: pgc.url, bus: { publish: async () => {} } },
+        {
+          db,
+          dbUrl: pgc.url,
+          // No migration directory: the extension's login is never resolved
+          extensionDb: () => Promise.reject(new Error("No extension migration expected")),
+          bus: { publish: async () => {} },
+        },
         name,
         b.sha256,
         undefined,

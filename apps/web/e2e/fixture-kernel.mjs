@@ -8,6 +8,8 @@ const {
   KERNEL_FIXTURE_TRUST,
   configSourceKind,
   createConfiguredLogger,
+  createDb,
+  declaredExtensionNames,
   extensionConfigSources,
   migrateAll,
   onProcessFault,
@@ -31,6 +33,22 @@ if (actual.length !== expected.length || expected.some((path, index) => actual[i
 
 if (action === "migrate") {
   await migrateAll(config, { [KERNEL_FIXTURE_TRUST]: true });
+  // Each fixture extension's login is desired active, as its approval would record; the reconcile
+  // global setup runs before the start makes them ready.
+  const names = await declaredExtensionNames(config.extensions, undefined, {
+    [KERNEL_FIXTURE_TRUST]: true,
+  });
+  const db = createDb(config.db.url, 1);
+  try {
+    await db
+      .withSchema("capybara")
+      .insertInto("extension_db_logins")
+      .values([...names].map((name) => ({ name, desired: "active" })))
+      .onConflict((oc) => oc.column("name").doNothing())
+      .execute();
+  } finally {
+    await db.destroy();
+  }
 } else {
   const installDigests = JSON.parse(await readFile(digestFile, "utf8"));
   if (

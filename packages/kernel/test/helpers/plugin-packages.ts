@@ -167,6 +167,15 @@ function entryWithFixturePurposes(code: string): string | undefined {
 }
 
 /**
+ * Provisions a packed extension's database login in the vitest process's prepared test databases.
+ * Browser tests (Playwright's global setup) prepare none and cannot load the kernel source.
+ */
+async function registerFixtureName(name: string): Promise<void> {
+  if (process.env.VITEST === undefined) return;
+  const { registerTestExtensionNames } = await import("@capybara-hq/testing");
+  await registerTestExtensionNames([name]);
+}
+/**
  * A valid minimal plugin tgz in the 0.1.0 layout: `.capybara-plugin/plugin.json` (from `manifest`,
  * with `schemaVersion`, `version` 1.0.0, `publisher` and `description` filled in when missing),
  * `package.json` (npm name `packageName`, default `@test/plugin-<name>`) and `files` (paths
@@ -193,8 +202,7 @@ export async function pluginTgz(opts: {
   const entries: { name: string; data: string | Buffer }[] = [];
   let extension: Record<string, unknown> | undefined;
   if (ext !== undefined) {
-    const { registerTestExtensionNames } = await import("@capybara-hq/testing");
-    await registerTestExtensionNames([name]);
+    await registerFixtureName(name);
     const real: ExtensionManifest = defineExtension({
       name,
       version,
@@ -630,8 +638,7 @@ export async function packPluginDir(
     const manifest = JSON.parse(await readFile(join(copy, PLUGIN_MANIFEST_FILE), "utf8")) as {
       name: string;
     };
-    const { registerTestExtensionNames } = await import("@capybara-hq/testing");
-    await registerTestExtensionNames([manifest.name]);
+    await registerFixtureName(manifest.name);
     return bytes;
   } finally {
     await rm(work, { recursive: true, force: true });
