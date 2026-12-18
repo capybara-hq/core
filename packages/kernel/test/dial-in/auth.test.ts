@@ -1723,6 +1723,173 @@ describe("deferred confirmation of an existing local device", () => {
     ).toEqual([]);
     expect(await activeMachineId(dev.deviceId)).toBe(dev.machineId);
   });
+
+  /**
+   * A local device without an active machine (logged out, or its machine signed out) has nothing
+   * to replace: any code of its owner may attach a login to it directly, keeping its id and name.
+   */
+  describe("attaching to a local device without an active machine", () => {
+    const logout = async (credential: string) => {
+      const res = await publicPost("/api/v1/device/logout", { credential });
+      expect(res.statusCode, res.body).toBe(204);
+    };
+    const choicesOf = async (req: Req, userCode: string) => {
+      const res = await providers(req, { orgId: localOrg, userCode });
+      expect(res.statusCode, res.body).toBe(200);
+      return (
+        res.json() as { providers: { devices: Record<string, unknown>[] }[] }
+      ).providers.flatMap((p) => p.devices);
+    };
+    /** A new member of the local org with a session. */
+    async function localMember(): Promise<{ id: string; req: Req }> {
+      const login = `l-${randomUUID().slice(0, 8)}`;
+      const id = (await accountsFor(db).createLocal({ login, password: PW, displayName: login }))
+        .id;
+      await testMembers(db).add(localOrg, id, "member", ownerId);
+      return { id, req: await session(k, login) };
+    }
+    const machineRow = (id: string) =>
+      db
+        .selectFrom("device_machines")
+        .select(["id", "revoked_at"])
+        .where("id", "=", id)
+        .executeTakeFirstOrThrow();
+
+    it("offers a logged-out device to bound and plain codes and attaches in place", async () => {
+      const dev = await enroll(owner, "attach-out");
+      await logout(dev.credential);
+      for (const a of [await authorizeLocal(), await authorize(LOCAL)]) {
+        const choice = (await choicesOf(owner, a.userCode)).find((d) => d.id === dev.deviceId);
+        expect(choice).toEqual({ id: dev.deviceId, name: "attach-out", attach: true });
+      }
+
+      // a bound code attaches directly: no proposal, the issued credential works at once
+      const a = await authorizeLocal();
+      const c = await confirmLocal(owner, { userCode: a.userCode, deviceId: dev.deviceId });
+      expect(c.statusCode, c.body).toBe(200);
+      const attached = c.json() as { deviceId: string; machineId: string };
+      expect(attached.deviceId).toBe(dev.deviceId);
+      expect(attached.machineId).not.toBe(dev.machineId);
+      const t = await token(a.deviceCode);
+      expect(t.statusCode, t.body).toBe(200);
+      const grant = t.json() as Granted & { kind: string };
+      expect(grant).toMatchObject({
+        kind: "issued",
+        deviceId: dev.deviceId,
+        deviceName: "attach-out",
+        orgId: localOrg,
+      });
+      expect(await activeMachineId(dev.deviceId)).toBe(attached.machineId);
+      expect(await authenticate(grant.credential)).not.toBeNull();
+      // the old machine stays revoked; the device keeps its id and name
+      expect((await machineRow(dev.machineId)).revoked_at).not.toBeNull();
+      expect(await authenticate(dev.credential)).toBeNull();
+      expect(
+        await db
+          .selectFrom("devices")
+          .select(["name", "deleted_at"])
+          .where("id", "=", dev.deviceId)
+          .executeTakeFirstOrThrow(),
+      ).toEqual({ name: "attach-out", deleted_at: null });
+      expect(
+        await db
+          .selectFrom("device_relogin")
+          .select("candidate_hash")
+          .where("device_id", "=", dev.deviceId)
+          .execute(),
+      ).toEqual([]);
+
+      // signed in again: a plain code no longer sees it; a bound code reviews a replacement
+      const plain = await authorize(LOCAL);
+      expect(JSON.stringify(await choicesOf(owner, plain.userCode))).not.toContain(dev.deviceId);
+      const bound = await authorizeLocal();
+      const replace = (await choicesOf(owner, bound.userCode)).find((d) => d.id === dev.deviceId);
+      expect(replace).toMatchObject({ machineId: attached.machineId });
+      expect(replace).not.toHaveProperty("attach");
+
+      // logged out again, a plain code (an older program) attaches as well
+      await logout(grant.credential);
+      const again = await authorize(LOCAL);
+      const c2 = await confirmLocal(owner, { userCode: again.userCode, deviceId: dev.deviceId });
+      expect(c2.statusCode, c2.body).toBe(200);
+      const t2 = await token(again.deviceCode);
+      expect(t2.json()).toMatchObject({ kind: "issued", deviceId: dev.deviceId });
+      expect(await activeMachineId(dev.deviceId)).toBe(
+        (c2.json() as { machineId: string }).machineId,
+      );
+      expect((await machineRow(attached.machineId)).revoked_at).not.toBeNull();
+    });
+
+    it("never offers or attaches to another account's or a removed device", async () => {
+      const other = await localMember();
+      const theirs = await enroll(other.req, "theirs");
+      await logout(theirs.credential);
+      const mine = await enroll(owner, "removed");
+      await logout(mine.credential);
+      const del = await owner({
+        method: "DELETE",
+        url: `/api/v1/orgs/${localOrg}/devices/${mine.deviceId}`,
+      });
+      expect(del.statusCode, del.body).toBe(202);
+
+      const a = await authorizeLocal();
+      const listed = JSON.stringify(await choicesOf(owner, a.userCode));
+      expect(listed).not.toContain(theirs.deviceId);
+      expect(listed).not.toContain(mine.deviceId);
+      for (const deviceId of [theirs.deviceId, mine.deviceId]) {
+        const c = await confirmLocal(owner, { userCode: a.userCode, deviceId });
+        expect(errCode(c), c.body).toBe("device.not_found");
+        expect(await activeMachineId(deviceId)).toBeUndefined();
+      }
+      // the owner still sees their own
+      const b = await authorizeLocal();
+      expect((await choicesOf(other.req, b.userCode)).map((d) => d.id)).toContain(theirs.deviceId);
+    });
+
+    it("waits for a pending replacement decision before offering the device", async () => {
+      const dev = await enroll(owner, "attach-pending");
+      const proposal = await propose(owner, dev.deviceId);
+      const candidate = proposal.polled.candidate as string;
+      await logout(dev.credential);
+      const a = await authorizeLocal();
+      expect(JSON.stringify(await choicesOf(owner, a.userCode))).not.toContain(dev.deviceId);
+      const refused = await confirmLocal(owner, { userCode: a.userCode, deviceId: dev.deviceId });
+      expect(refused.statusCode, refused.body).toBeGreaterThanOrEqual(400);
+      expect(await activeMachineId(dev.deviceId)).toBeUndefined();
+      expect(await decisionOf(candidate)).toMatchObject({ outcome: "pending" });
+
+      // once the decision's deadline passed, attaching cancels it under the device lock
+      await sql`update capybara.device_relogin set expires_at = clock_timestamp() - interval '1 minute'
+        where candidate_hash = ${sha256Hex(candidate)}`.execute(raw);
+      const b = await authorizeLocal();
+      expect((await choicesOf(owner, b.userCode)).find((d) => d.id === dev.deviceId)).toEqual({
+        id: dev.deviceId,
+        name: "attach-pending",
+        attach: true,
+      });
+      const c = await confirmLocal(owner, { userCode: b.userCode, deviceId: dev.deviceId });
+      expect(c.statusCode, c.body).toBe(200);
+      expect(await decisionOf(candidate)).toMatchObject({ outcome: "cancelled", account_id: null });
+    });
+
+    it("an account pending erasure can neither list nor attach its device", async () => {
+      const m = await localMember();
+      const dev = await enroll(m.req, "erasing");
+      await logout(dev.credential);
+      const a = await authorizeLocal();
+      expect((await choicesOf(m.req, a.userCode)).map((d) => d.id)).toContain(dev.deviceId);
+      await db
+        .updateTable("accounts")
+        .set({ status: "disabled", erasure_requested: true })
+        .where("id", "=", m.id)
+        .execute();
+      const listed = await providers(m.req, { orgId: localOrg, userCode: a.userCode });
+      expect(listed.statusCode).toBeGreaterThanOrEqual(400);
+      const c = await confirmLocal(m.req, { userCode: a.userCode, deviceId: dev.deviceId });
+      expect(c.statusCode, c.body).toBeGreaterThanOrEqual(400);
+      expect(await activeMachineId(dev.deviceId)).toBeUndefined();
+    });
+  });
 });
 
 describe("GET /api/v1/meta device protocol range", () => {

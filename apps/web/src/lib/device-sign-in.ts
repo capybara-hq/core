@@ -21,8 +21,13 @@ export interface PendingDevice {
 }
 
 export type DeviceChoice = { id: string; name: string } & (
-  | { machineId: string; selection: string }
-  | { machineId?: never; selection?: never }
+  | { machineId: string; selection: string; attach?: never }
+  | {
+      machineId?: never;
+      selection?: never;
+      /** A local device without an active machine: confirming attaches the login to it. */
+      attach?: true;
+    }
 );
 
 export type DeviceConfirmation =

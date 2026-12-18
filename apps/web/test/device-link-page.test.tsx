@@ -336,6 +336,37 @@ describe("/devices/link", () => {
     ]);
   });
 
+  it.each(["zh", "en"] as const)(
+    "offers a local device without an active sign-in and attaches to it directly (%s)",
+    async (locale) => {
+      const m = msgs[locale].deviceLink;
+      const calls = stubApi({
+        ...ROUTES,
+        [`GET ${PROVIDERS_URL("o1")}`]: providers({
+          ...LOCAL,
+          devices: [{ id: "d7", name: "Desk", attach: true }],
+        }),
+        "POST /api/v1/device/confirm": () => json(200, { deviceId: "d7", machineId: "issued-B" }),
+      });
+      await renderAuthRouteWithCache(PAGE, lastStubRoutes(), { locale });
+      const user = userEvent.setup();
+      await user.click(await screen.findByRole("combobox", { name: m.device }));
+      const label = m.attachOption.replace("{name}", "Desk");
+      await user.click(await screen.findByRole("option", { name: label }));
+      expect(screen.getByText(m.attachHint)).toBeTruthy();
+      // it keeps its own name: no name field, and nothing to review against an old machine
+      expect(screen.queryByRole("textbox", { name: m.name })).toBeNull();
+      expect(screen.queryByText(m.reviewHint)).toBeNull();
+      await user.click(screen.getByRole("button", { name: m.confirm }));
+      expect(await screen.findByText(m.doneTitle)).toBeTruthy();
+      expect(screen.getByText("issued-B")).toBeTruthy();
+      expect(screen.queryByText(m.lostDelivery)).toBeNull();
+      expect(calls.filter((c) => c.method === "POST").map(bodyOf)).toEqual([
+        { userCode: CODE, orgId: "o1", provider: LOCAL.plugin, deviceId: "d7" },
+      ]);
+    },
+  );
+
   it("submits the displayed predecessor reference and refuses a mismatched receipt", async () => {
     const calls = stubApi({
       ...ROUTES,

@@ -75,7 +75,25 @@ including managed restarts. A copied secret or modified program cannot attest to
 physical shutdown. The local guarantee assumes the supported program and protected
 original state. Refuse in-place replacement without the original credential
 and state, on another computer or after logout. Never downgrade a rejected
-replacement to creation. The owner may separately choose a fresh device.
+replacement to creation. The owner may separately choose a fresh device, or
+attach to a device that has no active machine (below).
+
+### Attach to a device without an active machine
+
+Maintainer ruling 2026-12-18: the person may attach a login to any of their own
+local devices in the org, whether online, offline or logged out. A device with an
+active machine still goes only through the deferred replacement and finish above.
+A device with no active machine (logged out, or its machine signed out in Devices)
+has nothing to replace or settle by the original computer. The browser offers it
+to both bound and plain codes, marked as attachable. Confirm then issues the new
+machine straight into it, as creation does, and keeps its ID, name, settings and
+conversation bindings. Under the same locks as a proposal (org, membership,
+account, session, then the device), confirm re-checks the live personal device of
+the same owner and provider, cancels elapsed decisions, and refuses while any
+decision is pending or a machine is active. A device with an active machine is
+never offered to a plain code: an older program cannot stage or finish a
+replacement. Soft-deleted devices, other accounts' devices and accounts or orgs
+under erasure are never offered or attached. Name collisions do not apply.
 
 **Lost first login.** Creation has no predecessor or pending replacement to
 resolve. Losing the one-time response or failing local installation can leave

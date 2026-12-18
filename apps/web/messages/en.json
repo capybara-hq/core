@@ -4337,6 +4337,8 @@
     "deny": "Deny",
     "reviewAgain": "The available devices changed. Select a device again and check its IDs.",
     "reviewHint": "Check these IDs against the original computer. Approval lets that computer finish the replacement.",
+    "attachOption": "{name} (not signed in)",
+    "attachHint": "This device has no active sign-in. Confirming signs this machine in to it directly. The device keeps its name, settings and conversation bindings, and agents use it on this machine from now on.",
     "approvedTitle": "Replacement approved",
     "approvedHint": "Return to the original computer to finish signing in. Approval alone leaves the original sign-in active.",
     "doneTitle": "Machine credential issued",
