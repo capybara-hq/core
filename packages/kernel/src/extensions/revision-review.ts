@@ -428,7 +428,7 @@ export class RevisionReviews {
     private readonly isolation: Pick<IsolationStatusReader, "reviewProfile">,
     /** Whether `extensionPermissions.autoApprove` is on ({@link autoGrant}). */
     @Inject(KernelConfigService) private readonly config: KernelConfigService,
-    /** A minted grant wants the extension's login active (split mode, enabled installs). */
+    /** A minted grant wants the extension's login active (enabled installs). */
     @Optional()
     @Inject(ExtensionDbLogins)
     private readonly dbLogins?: Pick<ExtensionDbLogins, "desireOnGrant">,

@@ -257,8 +257,6 @@ async function fixture(
     identity: {
       login: "extension_login",
       url: "postgresql://extension_login:dedicated-password@localhost/db",
-      separate: true,
-      dedicated: true,
     },
     sandbox: {
       postgresSocket: "/tmp/.s.PGSQL.5432",
@@ -1037,8 +1035,6 @@ it("tracks the revision's gate credential for rotation hints until it is dispose
     {
       login: "extension_login",
       url: "postgresql://extension_login:rotated-password@localhost/db",
-      separate: true,
-      dedicated: true as const,
       revision: 2,
     },
   ]);

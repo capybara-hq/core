@@ -175,7 +175,7 @@ finding): a check nobody can trace to a rule cannot be judged when it is merged 
 ## Database role bootstrap
 
 `packages/kernel/test/db/role-bootstrap.test.ts` exercises the Compose provisioning SQL on
-fresh and populated PostgreSQL 15 and 17 databases. The public-schema inventory rejects a
+fresh and populated PostgreSQL 17 databases and its refusal on PostgreSQL 15. The public-schema inventory rejects a
 non-extension object and an object from another extension with effective privileges inherited
 from PUBLIC. The core-schema inventory rejects unsupported objects and unexpected owners.
 The fixture authenticates as each login, starts the API with the runtime login, and checks

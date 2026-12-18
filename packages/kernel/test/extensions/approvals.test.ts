@@ -8,7 +8,6 @@ import { createBusSubscriber } from "../../src/ctx/bus.js";
 import type { KernelDeps } from "../../src/ctx/create-ctx.js";
 import { createKeyring } from "../../src/ctx/secrets.js";
 import { kernelDb } from "../../src/db/kernel-schema.js";
-import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
 import { ExtensionRegistry } from "../../src/extensions/registry.js";
@@ -17,7 +16,7 @@ import { LockService } from "../../src/infra/lock/lock.service.js";
 import { createLogger } from "../../src/log.js";
 import { EmbedTickets } from "../../src/ui/embed-tickets.js";
 import { grantDeclaredRevision } from "../helpers/approve-configured-fixture.js";
-import { testHost } from "../helpers/extensions.js";
+import { prepareHostTestDb, testExtensionIdentity, testHost } from "../helpers/extensions.js";
 
 let pg: Awaited<ReturnType<typeof startTestPostgres>>;
 let rd: Awaited<ReturnType<typeof startTestRedis>>;
@@ -46,12 +45,13 @@ const grants = async (plugin: string) =>
     .where("plugin", "=", plugin)
     .orderBy("version")
     .execute();
-const schemaExists = async (schema: string) =>
+/** Whether perm-a's migrations ran: its journal exists (the reconcile made the schema itself). */
+const migrated = async () =>
   (
     await sql<{
-      n: number;
-    }>`SELECT count(*)::int AS n FROM pg_namespace WHERE nspname = ${schema}`.execute(deps.db)
-  ).rows[0]?.n === 1;
+      journal: string | null;
+    }>`SELECT to_regclass('plugin_perm_a._migrations')::text AS journal`.execute(deps.db)
+  ).rows[0]?.journal != null;
 
 /** Grants each config-declared fixture's revision (as `capybara bootstrap approve` would). */
 async function approve(...specs: string[]): Promise<void> {
@@ -62,10 +62,7 @@ async function approve(...specs: string[]): Promise<void> {
 
 beforeAll(async () => {
   [pg, rd] = await Promise.all([startTestPostgres(), startTestRedis()]);
-  await migrate(pg.url, {
-    schema: "capybara",
-    dir: fileURLToPath(new URL("../../src/migrations", import.meta.url)),
-  });
+  await prepareHostTestDb(pg.url, ["perm-a", "perm-dep", "perm-opt", "thrower"]);
   redis = new Redis(rd.url);
   sub = createBusSubscriber(() => new Redis(rd.url));
   deps = {
@@ -94,7 +91,9 @@ beforeEach(async () => {
   await sql`TRUNCATE capybara.extension_revision_grants, capybara.audit_events CASCADE`.execute(
     deps.db,
   );
-  await sql`DROP SCHEMA IF EXISTS plugin_perm_a CASCADE`.execute(deps.db);
+  await sql`DROP TABLE IF EXISTS plugin_perm_a._migrations, plugin_perm_a.perm_items`.execute(
+    deps.db,
+  );
 });
 afterEach(async () => {
   await Promise.all(hosts.splice(0).map((h) => h.close()));
@@ -114,7 +113,7 @@ describe("ExtensionHost.load admits each revision by its own grant", () => {
         detail: expect.stringContaining("perm-a@0.1.0 has no live grant"),
       },
     ]);
-    expect(await schemaExists("plugin_perm_a")).toBe(false);
+    expect(await migrated()).toBe(false);
     expect(warned.some((w) => w.fields?.plugin === "perm-a" && /grant/i.test(w.msg))).toBe(true);
     expect(await grants("perm-a")).toEqual([]);
   });
@@ -125,7 +124,7 @@ describe("ExtensionHost.load admits each revision by its own grant", () => {
     await h.load([fx("perm-a")]);
     expect(h.manifests().map((m) => m.name)).toEqual(["perm-a"]);
     expect(h.pending()).toEqual([]);
-    expect(await schemaExists("plugin_perm_a")).toBe(true);
+    expect(await migrated()).toBe(true);
   });
 
   it("an upgrade without its own grant waits; requires-dependents wait with the reason, optional ones load", async () => {
@@ -282,15 +281,17 @@ describe("ExtensionHost.migrateOnly admits by the revision's own grant", () => {
     const r = await ExtensionHost.migrateOnly([fx("perm-a")], {
       [KERNEL_FIXTURE_TRUST]: true,
       dbUrl: deps.dbUrl,
+      extensionIdentity: testExtensionIdentity(deps.db, deps.dbUrl),
       onPending: (p) => seen.push(...p.map((x) => `${x.plugin}:${x.status}`)),
     });
     expect(r).toEqual([]);
     expect(seen).toEqual(["perm-a:missing_grant"]);
-    expect(await schemaExists("plugin_perm_a")).toBe(false);
+    expect(await migrated()).toBe(false);
     await approve(fx("perm-a"));
     const r2 = await ExtensionHost.migrateOnly([fx("perm-a")], {
       [KERNEL_FIXTURE_TRUST]: true,
       dbUrl: deps.dbUrl,
+      extensionIdentity: testExtensionIdentity(deps.db, deps.dbUrl),
     });
     expect(r2.map((x) => x.plugin)).toEqual(["perm-a"]);
   });

@@ -829,8 +829,7 @@ export interface AdminExtensionView {
    */
   error?: string;
   /**
-   * Split database mode only (absent in single mode): the extension's dedicated login
-   * (`extension_db_logins`); null while it has no row yet. Only `desired: active` with `state:
+   * The extension's dedicated login (`extension_db_logins`); null while it has no row yet. Only `desired: active` with `state:
    * ready` passes the start gate; otherwise the replicas report `reason: db_login` with the cause
    * in `detail` (`failed: isolated_auth` included). Never a login name or a password.
    */

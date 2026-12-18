@@ -7,7 +7,6 @@ import { createBusSubscriber } from "../../src/ctx/bus.js";
 import type { KernelDeps } from "../../src/ctx/create-ctx.js";
 import { createKeyring } from "../../src/ctx/secrets.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
-import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
 import type { ApiError } from "../../src/errors.js";
 import { enabledExtensionsByOrg, isExtensionEnabled } from "../../src/extensions/enabled.js";
@@ -21,7 +20,7 @@ import type { MembersService } from "../../src/orgs/members.service.js";
 import type { Org, OrgsService } from "../../src/orgs/orgs.service.js";
 import { EmbedTickets } from "../../src/ui/embed-tickets.js";
 import { truncateTables } from "../helpers/db.js";
-import { orgConfigsFor, testHost } from "../helpers/extensions.js";
+import { orgConfigsFor, prepareHostTestDb, testHost } from "../helpers/extensions.js";
 import { accountsFor, handlesFor, orgsFor } from "../helpers/identity.js";
 import { testMembers } from "../helpers/members.js";
 
@@ -49,10 +48,7 @@ const silent = { info() {}, warn() {}, error() {} };
 
 beforeAll(async () => {
   [pg, rd] = await Promise.all([startTestPostgres(), startTestRedis()]);
-  await migrate(pg.url, {
-    schema: "capybara",
-    dir: fileURLToPath(new URL("../../src/migrations", import.meta.url)),
-  });
+  await prepareHostTestDb(pg.url, ["dep-provider", "fixture", "orgcfg"]);
   raw = createDb(pg.url, 5);
   db = kernelDb(raw);
   redis = new Redis(rd.url);

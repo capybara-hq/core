@@ -96,28 +96,19 @@ function rowOf(
 }
 
 describe("extensionDbIdentity", () => {
-  it("keeps single mode on db.url without reading a row", async () => {
-    const identity = extensionDbIdentity({ url, mode: "single" });
-    const single = { login: "capybara_runtime", url, separate: false };
-    expect(identity.mode).toBe("single");
-    expect(identity.login("db-left")).toEqual({ login: "capybara_runtime", separate: false });
-    expect(await identity.resolve("db-left")).toEqual(single);
-    expect(await identity.candidates("db-left")).toEqual([single]);
-  });
-
   it("derives the login and endpoint from db.url and unseals the ready row's password", async () => {
     const rows = new Map<string, ExtensionDbLoginRow>([
       ["db-left", rowOf("db-left", { revision: 2, password: "left/password+2" })],
     ]);
     const secrets: string[][] = [];
     const identity = extensionDbIdentity(
-      { url, mode: "split" },
+      { url },
       { rows: async (name) => rows.get(name), keyring, onSecrets: (v) => secrets.push(v) },
     );
     const login = extensionLoginName("capybara", "db-left");
-    expect(identity.login("db-left")).toEqual({ login, separate: true });
+    expect(identity.login("db-left")).toEqual({ login });
     const resolved = await identity.resolve("db-left");
-    expect(resolved).toMatchObject({ login, separate: true, dedicated: true, revision: 2 });
+    expect(resolved).toMatchObject({ login, revision: 2 });
     const target = new URL(resolved.url);
     expect([target.hostname, target.port, target.pathname, target.search]).toEqual([
       "db.internal",
@@ -138,7 +129,7 @@ describe("extensionDbIdentity", () => {
       ["db-failed", rowOf("db-failed", { revision: 1, password: "p" }, undefined, "failed")],
     ]);
     const identity = extensionDbIdentity(
-      { url, mode: "split" },
+      { url },
       { rows: async (name) => rows.get(name), keyring },
     );
     for (const name of ["db-missing", "db-pending", "db-disabled", "db-failed"]) {
@@ -151,8 +142,8 @@ describe("extensionDbIdentity", () => {
       });
     }
     await expect(identity.resolve("../db-left")).rejects.toThrow(/Invalid extension name/);
-    // without the kernel's rows and keyring, split mode resolves nothing
-    await expect(extensionDbIdentity({ url, mode: "split" }).resolve("db-left")).rejects.toThrow(
+    // without the kernel's rows and keyring, the identity resolves nothing
+    await expect(extensionDbIdentity({ url }).resolve("db-left")).rejects.toThrow(
       /only inside the kernel/,
     );
   });
@@ -167,7 +158,7 @@ describe("extensionDbIdentity", () => {
     // the right extension's ciphertext copied onto the left row fails: the AAD names the login
     rows.set("db-right", { ...rowOf("db-left", { revision: 1, password: "current" }) });
     const identity = extensionDbIdentity(
-      { url, mode: "split" },
+      { url },
       { rows: async (name) => rows.get(name), keyring },
     );
     const [current, pending] = await identity.candidates("db-left");

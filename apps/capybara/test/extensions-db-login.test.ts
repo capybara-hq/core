@@ -12,7 +12,7 @@ import { afterAll, beforeAll, expect, it } from "vitest";
 import { runCliInProcess } from "./support/cli.js";
 
 /**
- * `capybara extensions db-login rotate <name>` (split database mode): rotation step 1 seals a new
+ * `capybara extensions db-login rotate <name>`: rotation step 1 seals a new
  * pending password and owes the worker's reconcile; it prints no password and refuses while a
  * pending password exists. `capybara extensions db-login reconcile`: init's pass over every active
  * login, whose exit code says whether all are ready.
@@ -41,7 +41,6 @@ beforeAll(async () => {
   env = {
     ...clean,
     CAPYBARA_DB__URL: db.url,
-    CAPYBARA_DB__MODE: "split",
     CAPYBARA_DB__RLS: "enforce",
     // the command writes PostgreSQL only; Redis is unreachable on purpose
     CAPYBARA_REDIS__URL: "redis://127.0.0.1:1",
@@ -174,30 +173,11 @@ it("reconciles every active login at init, fails only for a required bootstrap e
   expect(recovered.code, recovered.stderr).toBe(0);
   expect(recovered.stdout).toMatch(/Every active extension login is ready \(\d+\)/);
 
-  // init in split mode needs the provisioner URL
+  // init needs the provisioner URL
   const missing = await runCliInProcess(["extensions", "db-login", "reconcile"], {
     ...env,
     CAPYBARA_REDIS__URL: redis.url,
   });
   expect(missing.code).toBe(1);
-  expect(missing.stderr).toContain("db.provisionerUrl is required for init in split mode");
-});
-
-it("reconciles nothing in single mode", async () => {
-  const single = await startTestPostgres();
-  try {
-    const result = await runCliInProcess(["extensions", "db-login", "reconcile"], {
-      ...env,
-      CAPYBARA_DB__URL: single.url,
-      CAPYBARA_DB__MODE: "single",
-      CAPYBARA_DB__RLS: "off",
-      CAPYBARA_REDIS__URL: redis.url,
-    });
-    expect(result.code, result.stderr).toBe(0);
-    expect(result.stdout).toContain(
-      "Single database mode: there are no extension logins to reconcile.",
-    );
-  } finally {
-    await single.stop();
-  }
+  expect(missing.stderr).toContain("db.provisionerUrl is required for init");
 });

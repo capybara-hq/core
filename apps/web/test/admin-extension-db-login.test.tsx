@@ -20,8 +20,8 @@ vi.mock("next/navigation", () => ({
 }));
 
 /**
- * The super admin's view of an extension's dedicated database login (split database mode,
- * provisioning spec "The start gate", "Purge needs a separate durable confirmation"): "Database
+ * The super admin's view of an extension's dedicated database login (provisioning spec "The start
+ * gate", "Purge needs a separate durable confirmation"): "Database
  * login not ready" with the cause and Retry, the login fact, "Uninstall and delete data" typed by
  * the name, the kept-data page of an uninstalled extension, and the kept-data block of the list.
  */
@@ -240,10 +240,10 @@ describe("the extension page: Database login not ready", () => {
     expect(screen.queryByText(d.notReady)).toBeNull();
   });
 
-  it("single database mode (no dbLogin): no fact, no notice, no delete-data action", async () => {
+  it("a degraded view (no dbLogin, its status unreadable): no fact, no notice, no delete-data action", async () => {
     const d = en.admin.extensions.dbLogin;
-    const { dbLogin: _, ...single } = plugin();
-    routes([single]);
+    const { dbLogin: _, ...degraded } = plugin();
+    routes([degraded]);
     await renderRouteWithCache(pageOf("demo"), lastStubRoutes(), { locale: "en" });
     await screen.findByRole("switch");
     expect(screen.queryByText(d.fact)).toBeNull();

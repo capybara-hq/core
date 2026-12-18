@@ -213,7 +213,7 @@ it("records what revoking server full access leads to", async () => {
   await expect(revocations.revoke(rev, { accountId: null })).rejects.toMatchObject({
     code: "terminal",
   });
-  // the whole-grant revocation disables the extension's database login (split mode)
+  // the whole-grant revocation disables the extension's database login
   expect(desire).toHaveBeenCalledWith(rev.plugin, "disabled");
 });
 

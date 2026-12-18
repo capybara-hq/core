@@ -47,7 +47,7 @@ export const PURGE_SETTLE_DELAY_MS = 60_000;
 
 /** What one reconcile did (for the job's log, tests and init). Never a password. */
 export type ExtensionDbReconcileOutcome =
-  | { outcome: "skipped" | "absent" | "ready" | "disabled" | "settling" | "purged" }
+  | { outcome: "absent" | "ready" | "disabled" | "settling" | "purged" }
   | { outcome: "failed"; code: string };
 
 /**
@@ -122,7 +122,7 @@ export class ExtensionDbLoginReconciler {
    * throws instead and the job retries). Throws when the job should retry, except on its
    * `lastAttempt`: then a retryable outcome is recorded as `failed: <code>` (`reconcile_exhausted`
    * for an untyped error) and the generation counts as reconciled, so the cause shows and the relay
-   * and the 28P01 path may owe again. Single mode: `skipped`.
+   * and the 28P01 path may owe again.
    */
   reconcile(
     name: string,
@@ -193,7 +193,6 @@ export class ExtensionDbLoginReconciler {
     lost: AbortSignal,
     lastAttempt: boolean,
   ): Promise<ExtensionDbReconcileOutcome> {
-    if (this.config.get().db.mode !== "split") return { outcome: "skipped" };
     let row = await this.read(name);
     if (!row) return { outcome: "absent" };
     if (row.desired === "active" && !row.password_sealed && !row.pending_password_sealed) {
@@ -382,7 +381,7 @@ export class ExtensionDbLoginReconciler {
     const login = extensionLoginName(databaseOf(url), name);
     try {
       return await authenticatesExtensionCredential(
-        { login, url: extensionConnectionUrl(url, login, password), separate: true },
+        { login, url: extensionConnectionUrl(url, login, password) },
         { connectTimeoutMs: this.config.get().db.connectTimeoutMs },
       );
     } catch {
@@ -404,7 +403,7 @@ export class ExtensionDbLoginReconciler {
   private async withProvisioner<T>(work: (client: pg.Client) => Promise<T>): Promise<T> {
     const db = this.config.get().db;
     if (!db.provisionerUrl) {
-      throw new Error("db.provisionerUrl is required to reconcile extension logins in split mode");
+      throw new Error("db.provisionerUrl is required to reconcile extension logins");
     }
     const client = new pg.Client({
       connectionString: db.provisionerUrl,

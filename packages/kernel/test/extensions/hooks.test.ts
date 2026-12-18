@@ -18,7 +18,6 @@ import { ConversationEventSchema } from "../../src/conversations/events.js";
 import { createBusSubscriber } from "../../src/ctx/bus.js";
 import { createExtensionContext, type KernelDeps } from "../../src/ctx/create-ctx.js";
 import { createKeyring } from "../../src/ctx/secrets.js";
-import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
 import type { EffectiveConfig } from "../../src/extensions/effective-config.js";
 import {
@@ -45,7 +44,7 @@ import { LockService } from "../../src/infra/lock/lock.service.js";
 import { createLogger } from "../../src/log.js";
 import { EmbedTickets } from "../../src/ui/embed-tickets.js";
 import type { HooksDrainState } from "../fixtures/plugins/hooks-drain/index.js";
-import { testHost } from "../helpers/extensions.js";
+import { prepareHostTestDb, testHost } from "../helpers/extensions.js";
 import { gate } from "../helpers/runs.js";
 
 let pg: Awaited<ReturnType<typeof startTestPostgres>>;
@@ -60,10 +59,7 @@ const quiet = { info() {}, warn() {}, error() {} };
 
 beforeAll(async () => {
   [pg, rd] = await Promise.all([startTestPostgres(), startTestRedis()]);
-  await migrate(pg.url, {
-    schema: "capybara",
-    dir: fileURLToPath(new URL("../../src/migrations", import.meta.url)),
-  });
+  await prepareHostTestDb(pg.url, ["hooks-a", "hooks-drain", "hooky"]);
   redis = new Redis(rd.url);
   sub = createBusSubscriber(() => new Redis(rd.url));
   deps = {

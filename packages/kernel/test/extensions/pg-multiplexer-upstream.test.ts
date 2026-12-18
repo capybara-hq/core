@@ -56,8 +56,6 @@ const leases: AbortController[] = [];
 const connection = (password: string, revision: number): ExtensionDbConnection => ({
   login: LOGIN,
   url: `postgresql://${LOGIN}:${password}@localhost/${DB}`,
-  separate: true,
-  dedicated: true,
   revision,
 });
 

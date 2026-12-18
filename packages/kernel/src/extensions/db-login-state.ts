@@ -1,4 +1,4 @@
-// The login state as the start gate and the admin view read it (split mode). A leaf module:
+// The login state as the start gate and the admin view read it. A leaf module:
 // pure functions and one read, no Nest.
 
 import type { Selectable } from "kysely";
@@ -52,7 +52,7 @@ export interface DbLoginPgUpstreamRefusal {
 }
 
 /**
- * The start gate (split mode): only a login desired `active` and `ready` lets the extension
+ * The start gate: only a login desired `active` and `ready` lets the extension
  * start; anything else keeps it off with the cause. A failed login is `failed`, every other
  * not-ready state `pending` (no row yet, provisioning, disabled, purging).
  */
@@ -70,7 +70,7 @@ export function dbLoginGate(
 }
 
 /**
- * The isolated tier's split-mode refusal (an error carrying `code: "isolated_auth"`) surfaces
+ * The isolated tier's login refusal (an error carrying `code: "isolated_auth"`) surfaces
  * through the same state as the start gate: `failed: isolated_auth`. Matched by its code only,
  * so the refusal can go away without touching this mapping.
  */

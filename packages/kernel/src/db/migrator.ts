@@ -142,10 +142,11 @@ export async function migrate(
   opts: {
     connectTimeoutMs?: number | undefined;
     signal?: AbortSignal | undefined;
-    /** Verify the effective PostgreSQL role before running an isolated extension migration. */
+    /**
+     * An extension migration: the session must authenticate as this dedicated login, which owns
+     * its pre-provisioned schema and cannot create schemas.
+     */
     extensionLogin?: string | undefined;
-    /** Dedicated logins own a pre-provisioned schema and cannot create schemas. */
-    extensionDedicated?: boolean | undefined;
     /** An older revision still serves during staged migration. */
     expandOnly?: boolean;
     /** 迁移会话的 `statement_timeout`（毫秒）；不给不设。 */
@@ -209,11 +210,7 @@ export async function migrate(
   try {
     await client.connect();
     if (opts.extensionLogin !== undefined)
-      await assertExtensionSession(
-        client,
-        opts.extensionLogin,
-        opts.extensionDedicated ? schema : undefined,
-      );
+      await assertExtensionSession(client, opts.extensionLogin, schema);
     if (opts.statementTimeoutMs !== undefined) {
       await client.query(
         `set statement_timeout = ${Math.max(1, Math.floor(opts.statementTimeoutMs))}`,
@@ -224,12 +221,7 @@ export async function migrate(
     }
     await lockMigrationSchema(client, schema, "session");
     if (opts.extensionLogin !== undefined) {
-      await assertExtensionSchemaOwner(
-        client,
-        schema,
-        opts.extensionLogin,
-        opts.extensionDedicated,
-      );
+      await assertExtensionSchemaOwner(client, schema, opts.extensionLogin);
     }
     if (schema === "capybara") {
       const {
@@ -239,7 +231,7 @@ export async function migrate(
         throw new Error(`The migration login must own the capybara schema. ${migrateHint}`);
       }
     }
-    if (!opts.extensionDedicated)
+    if (opts.extensionLogin === undefined)
       await client.query(`create schema if not exists ${ident(schema)}`);
     await client.query(`create table if not exists ${table} (
       name text primary key,

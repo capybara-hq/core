@@ -36,34 +36,26 @@ import {
 } from "../helpers/runs.js";
 
 /**
- * Extension logins across replicas and modes (provisioning spec, "Replicas" and "Modes"): two
- * workers racing one reconcile are serialized by `extension-db-login:<name>`; an `api` + `gateway`
- * replica without the provisioner URL applies the start gate from the login rows and loads the
- * extension once a worker made its login ready; a worker without the URL is refused; and single
- * mode keeps no rows, owes no jobs and gates nothing.
+ * Extension logins across replicas (provisioning spec, "Replicas"): two workers racing one
+ * reconcile are serialized by `extension-db-login:<name>`; an `api` + `gateway` replica without the
+ * provisioner URL applies the start gate from the login rows and loads the extension once a worker
+ * made its login ready; and a worker without the URL is refused.
  */
 
 const GATED = "fake-lifecycle";
 
 let pgc: TestContainer;
-let single: TestContainer;
 let rd: TestContainer;
 let a: TestKernel;
 let b: TestKernel;
 let edge: TestKernel;
-let solo: TestKernel;
 let raw: ReturnType<typeof createDb>;
-let soloRaw: ReturnType<typeof createDb>;
 let db: KernelSchemaDb;
 let database: string;
 let split: KernelConfig;
 
 beforeAll(async () => {
-  [pgc, single, rd] = await Promise.all([
-    startTestPostgres(),
-    startTestPostgres(),
-    startTestRedis(),
-  ]);
+  [pgc, rd] = await Promise.all([startTestPostgres(), startTestRedis()]);
   await registerTestExtensionNames([GATED]);
   const workerConfig = await prepareRlsTestConfig(
     runConfig(
@@ -100,23 +92,12 @@ beforeAll(async () => {
   });
   await edgeBuilt.start();
   edge = edgeBuilt;
-  // single mode, on its own database (not through startKernel, which prepares split roles when
-  // the suite enforces RLS)
-  const built = await buildKernelWithConfig(
-    runConfig(
-      { pg: single.url, redis: rd.url },
-      { db: { url: single.url, poolMax: 5 }, extensions: [fakeExtensionEntry(GATED)] },
-    ),
-  );
-  await built.start();
-  solo = built;
-  soloRaw = createDb(single.url, 2);
 });
 
 afterAll(async () => {
-  await Promise.all([a?.close(), b?.close(), edge?.close(), solo?.close()]);
-  await Promise.all([raw?.destroy(), soloRaw?.destroy()]);
-  await Promise.all([pgc?.stop(), single?.stop(), rd?.stop()]);
+  await Promise.all([a?.close(), b?.close(), edge?.close()]);
+  await raw?.destroy();
+  await Promise.all([pgc?.stop(), rd?.stop()]);
 });
 
 const desire = (k: TestKernel, name: string) =>
@@ -230,39 +211,10 @@ it("loads it on that replica once a worker's reconcile made the login ready", as
   );
 });
 
-it("refuses a worker without the provisioner URL in split mode", async () => {
+it("refuses a worker without the provisioner URL", async () => {
   await expect(buildKernelWithConfig({ ...split, roles: ["worker"] })).rejects.toThrow(
-    /db\.provisionerUrl is required for the worker role in split mode/,
+    /db\.provisionerUrl is required for the worker role/,
   );
-});
-
-it("single mode: loads extensions without login rows and gates nothing", async () => {
-  expect(solo.app.get(ExtensionRegistry).current(GATED)).toBeDefined();
-  expect(
-    await kernelDb(soloRaw).selectFrom("extension_db_logins").select("name").execute(),
-  ).toEqual([]);
-});
-
-it("single mode: the writers owe nothing and the retry refuses", async () => {
-  const logins = solo.app.get(ExtensionDbLogins);
-  await asPlatform("test writer", () =>
-    solo.app.get(TransactionHost).run(async () => {
-      await logins.desire(GATED, "disabled");
-      await logins.desire("another-extension", "active");
-    }),
-  );
-  const soloDb = kernelDb(soloRaw);
-  expect(await soloDb.selectFrom("extension_db_logins").select("name").execute()).toEqual([]);
-  expect(
-    await soloDb
-      .selectFrom("outbox")
-      .select("id")
-      .where("queue", "=", EXTENSION_DB_RECONCILE_QUEUE)
-      .execute(),
-  ).toEqual([]);
-  await expect(logins.retry(GATED, null)).rejects.toMatchObject({
-    code: "extension.db_login_unavailable",
-  });
 });
 
 it.each(["handoff_missing", "handoff_foreign"] as const)(

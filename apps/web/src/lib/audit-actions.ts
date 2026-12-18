@@ -349,7 +349,7 @@ export const AUDIT_ACTION_SCOPES: Readonly<Record<string, AuditActionScope>> = {
   "extension.browser_kill_exposure": "both",
   "extension.permissions_restored": "platform",
   "extension.permission_keys_restored": "both",
-  // the deployment's extension database logins (split mode): deployment-wide
+  // the deployment's extension database logins: deployment-wide
   "extension.db_login.provisioned": "platform",
   "extension.db_login.disabled": "platform",
   "extension.db_login.purged": "platform",

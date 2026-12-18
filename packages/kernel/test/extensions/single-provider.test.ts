@@ -274,8 +274,8 @@ describe("single-provider extension points: one enabled provider", () => {
       })
       .where("name", "=", "sbx-b")
       .execute();
-    // split mode: such an extension's login is active (the conversion writes it so), not left
-    // disabled by the last disable
+    // such an extension's login is active (its grant desired it so), not left disabled by the
+    // last disable
     await asPlatform("desire the login of the extension enabled in PG", () =>
       k.app.get(TransactionHost).run(() => k.app.get(ExtensionDbLogins).desire("sbx-b", "active")),
     );

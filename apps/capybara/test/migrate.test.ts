@@ -1,5 +1,11 @@
-import { createDb, createLogger } from "@capybara-hq/kernel";
-import { startTestPostgres, type TestContainer } from "@capybara-hq/testing";
+import { createDb, createLogger, KernelConfigSchema } from "@capybara-hq/kernel";
+import {
+  prepareRlsTestDb,
+  startTestPostgres,
+  type TestContainer,
+  testDbRolesEnv,
+  testMigrationUrl,
+} from "@capybara-hq/testing";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { queryServerVersion, runMigrate } from "../src/commands/migrate.js";
 
@@ -42,85 +48,57 @@ async function kernelSchemaExists(url: string): Promise<boolean> {
 }
 
 describe("capybara migrate: PostgreSQL version check", () => {
-  it("refuses PostgreSQL older than 15 before running any migration", async () => {
-    const pg = await freshPg();
-    const { log, lines } = captureLog();
-    const serverVersion = vi.fn(async () => ({ num: 140_013, text: "14.13" }));
-    const code = await runMigrate(log, testEnv(pg.url), { serverVersion });
-    expect(code).toBe(1);
-    expect(serverVersion).toHaveBeenCalledOnce();
-    expect(lines.join("\n")).toContain("PostgreSQL 15 or newer is required (found 14.13)");
-    expect(await kernelSchemaExists(pg.url)).toBe(false);
-  }, 120_000);
-
-  it("refuses split database roles on PostgreSQL older than 16 before running any migration", async () => {
+  it("refuses PostgreSQL older than 16 before running any migration", async () => {
     const pg = await freshPg();
     const { log, lines } = captureLog();
     const serverVersion = vi.fn(async () => ({ num: 150_008, text: "15.8" }));
-    const code = await runMigrate(
-      log,
-      {
-        ...testEnv(pg.url),
-        CAPYBARA_DB__MODE: "split",
-      },
-      { serverVersion },
-    );
+    const code = await runMigrate(log, testEnv(pg.url), { serverVersion });
     expect(code).toBe(1);
+    expect(serverVersion).toHaveBeenCalledOnce();
     expect(lines.join("\n")).toContain(
-      "Split database roles need PostgreSQL 16 or newer (server is 15.8); upgrade PostgreSQL or set db.mode to single to run with one login",
+      "Split database roles need PostgreSQL 16 or newer (server is 15.8); upgrade PostgreSQL",
     );
     expect(await kernelSchemaExists(pg.url)).toBe(false);
   }, 120_000);
 
-  it("refuses split database roles without the provisioner URL before running any migration", async () => {
+  it("refuses to run without the provisioner URL before running any migration", async () => {
     const pg = await freshPg();
     const { log, lines } = captureLog();
     const serverVersion = vi.fn(async () => ({ num: 170_002, text: "17.2" }));
-    const code = await runMigrate(
-      log,
-      { ...testEnv(pg.url), CAPYBARA_DB__MODE: "split" },
-      { serverVersion },
-    );
+    const code = await runMigrate(log, testEnv(pg.url), { serverVersion });
     expect(code).toBe(1);
     expect(lines.join("\n")).toContain(
-      "db.provisionerUrl is required for init in split mode: init converts the database and reconciles the extension logins",
+      "db.provisionerUrl is required for init: init reconciles the extension logins",
     );
     expect(await kernelSchemaExists(pg.url)).toBe(false);
   });
 
-  it("migrates on PostgreSQL 15 or newer", async () => {
+  it("checks the version and migrates through the owner URL when a runtime URL is configured", async () => {
     const pg = await freshPg();
+    const db = await prepareRlsTestDb(
+      KernelConfigSchema.shape.db.parse({ url: pg.url, rls: "enforce" }),
+    );
+    const owner = await testMigrationUrl(pg.url);
     const { log } = captureLog();
-    const serverVersion = vi.fn(async () => ({ num: 150_000, text: "15.0" }));
-    expect(await kernelSchemaExists(pg.url)).toBe(false);
-    const code = await runMigrate(log, testEnv(pg.url), { serverVersion });
-    expect(code).toBe(0);
-    expect(await kernelSchemaExists(pg.url)).toBe(true);
-  }, 120_000);
-
-  it("uses the owner URL for the version check and migration when a runtime URL is configured", async () => {
-    const owner = await freshPg();
-    const runtime = await freshPg();
-    const { log } = captureLog();
-    const serverVersion = vi.fn(async () => ({ num: 150_000, text: "15.0" }));
+    const serverVersion = vi.fn(async () => ({ num: 160_000, text: "16.0" }));
     const result = await runMigrate(
       log,
       {
-        ...testEnv(runtime.url),
-        CAPYBARA_DB__MIGRATION_URL: owner.url,
+        ...testEnv(db.url),
+        ...testDbRolesEnv(db.url),
+        CAPYBARA_DB__MIGRATION_URL: owner,
       },
       { serverVersion },
     );
     expect(result).toBe(0);
-    expect(serverVersion).toHaveBeenCalledWith(owner.url, 5_000);
-    expect(await kernelSchemaExists(owner.url)).toBe(true);
-    expect(await kernelSchemaExists(runtime.url)).toBe(false);
-  });
+    expect(serverVersion).toHaveBeenCalledWith(owner, 5_000);
+    expect(await kernelSchemaExists(pg.url)).toBe(true);
+  }, 120_000);
 
   it("reads the real server version", async () => {
     const pg = await freshPg();
     const v = await queryServerVersion(pg.url, 5000);
-    expect(v.num).toBeGreaterThanOrEqual(150_000);
+    expect(v.num).toBeGreaterThanOrEqual(160_000);
     expect(v.text).toMatch(/^\d+/);
   }, 120_000);
 });

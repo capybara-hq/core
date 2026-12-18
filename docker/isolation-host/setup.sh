@@ -1075,17 +1075,17 @@ check_compose() {
   else
     warn 'docker compose config failed; run it in the directory to see why'
   fi
-  check_db_roles block
+  check_db_roles
   check_postgres_socket
 }
 
 # The deployment's database roles, read from what the serving roles actually get: the running api
 # container's environment (else the Compose model) and a mounted config file. Only key names and
-# non-secret values are read. Split roles are db.mode: split, with the kernel's sealed extension
-# logins (the 2026-12-05 provisioning design); no other model exists.
-db_keys='' db_mode='' db_rls='' db_sources='' db_blind=''
+# non-secret values are read. The kernel always runs split roles with its sealed extension logins
+# (the 2026-12-05 provisioning design); only db.rls is checked here.
+db_keys='' db_rls='' db_sources='' db_blind=''
 read_db_config() {
-  db_keys='' db_mode='' db_rls='' db_sources='' db_blind=''
+  db_keys='' db_rls='' db_sources='' db_blind=''
   has docker || { db_blind='docker is not available'; return; }
   local id env config_source config_file
   id=$(docker_default ps -q --filter label=com.docker.compose.service=api \
@@ -1099,7 +1099,6 @@ read_db_config() {
     db_sources='the Compose model (api is not running)'
   fi
   db_keys=$(awk -F= '/^CAPYBARA_DB__/ && $2 != "" { print $1 }' <<<"$env" | sort -u | tr '\n' ' ')
-  db_mode=$(sed -n 's/^CAPYBARA_DB__MODE=//p' <<<"$env" | tail -n 1 | tr -d "\"'")
   db_rls=$(sed -n 's/^CAPYBARA_DB__RLS=//p' <<<"$env" | tail -n 1 | tr -d "\"'")
   config_source=$(sed -n 's/^CAPYBARA_CONFIG_SOURCE=//p' <<<"$env" | tail -n 1)
   config_file=$(sed -n 's/^CAPYBARA_CONFIG_FILE=//p' <<<"$env" | tail -n 1)
@@ -1114,7 +1113,6 @@ read_db_config() {
       local section
       section=$(awk '/^db:/ { in_db = 1; next } /^[^[:space:]#]/ { in_db = 0 } in_db' "$host_file")
       grep -Eq '^[[:space:]]+provisionerUrl:[[:space:]]*[^[:space:]]' <<<"$section" && db_keys+='CAPYBARA_DB__PROVISIONER_URL '
-      [[ -n $db_mode ]] || db_mode=$(sed -n 's/^[[:space:]]\{1,\}mode:[[:space:]]*["'\'']\{0,1\}\([a-z]*\).*/\1/p' <<<"$section" | head -n 1)
       [[ -n $db_rls ]] || db_rls=$(sed -n 's/^[[:space:]]\{1,\}rls:[[:space:]]*["'\'']\{0,1\}\([a-z]*\).*/\1/p' <<<"$section" | head -n 1)
       db_sources+=" and $config_file"
     else
@@ -1124,17 +1122,9 @@ read_db_config() {
 }
 
 check_db_roles() {
-  local report=${1:-block}
   read_db_config
   info "database settings read from $db_sources${db_keys:+: ${db_keys% }}"
-  if [[ $db_mode == split ]]; then
-    ok 'split database roles with provisioned extension logins (db.mode: split)'
-    info 'isolated extensions log in through their lane gate, which authenticates upstream with the sealed password (the sandbox holds none)'
-  elif [[ -n $db_blind ]]; then
-    warn "cannot confirm split database roles: $db_blind; isolated extensions need dedicated logins (db.mode: split)"
-  else
-    "$report" 'prerequisite: split database roles with dedicated extension logins (db.mode: split; docs/deploy/README.md, Prepare separate PostgreSQL logins)'
-  fi
+  info 'isolated extensions log in through their lane gate, which authenticates upstream with the sealed password (the sandbox holds none)'
   if [[ $db_rls == enforce ]]; then ok 'db.rls: enforce'
   elif [[ -n $db_blind && -z $db_rls ]]; then info 'db.rls not visible here (the release runbook rehearses with enforce)'
   else warn "db.rls is ${db_rls:-unset} (the release runbook rehearses with enforce)"; fi
@@ -1879,7 +1869,7 @@ cmd_compose() {
     *) precondition "cannot confirm that local socket logins require a password: $(tr -s '\n' ' ' <<<"$pg_probe_output")" ;;
   esac
   say 'Database roles'
-  check_db_roles warn
+  check_db_roles
 
   say "Install the release's isolation overlays in $compose_dir"
   ensure_parent "$compose_dir/extension-engine-proxy"

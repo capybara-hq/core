@@ -85,8 +85,6 @@ const password = "disposable-extension-roles-test";
 const digest = "a".repeat(64);
 // runConfig's master key: kernels started below unseal the staged logins with it
 const keyring = createKeyring(Buffer.alloc(32, 7), []);
-// The login of a single-login deployment's extension data before the conversion.
-const legacyShared = "fixture_legacy_extensions";
 // Split roles need PostgreSQL 16 or newer (role-bootstrap.test.ts covers the refusal on 15).
 describe.each([TEST_PG_IMAGE])("extension database on %s", (image) => {
   let pg: TestContainer;
@@ -95,11 +93,10 @@ describe.each([TEST_PG_IMAGE])("extension database on %s", (image) => {
   let runtime: ReturnType<typeof createDb>;
   let url: string;
   let ownerUrl: string;
-  let sharedUrl: string;
   let pluginDir: string;
   let database: string;
   const dedicated = (): ExtensionDbIdentity =>
-    extensionDbIdentity({ url, mode: "split" }, { rows: extensionDbLoginReader(admin), keyring });
+    extensionDbIdentity({ url }, { rows: extensionDbLoginReader(admin), keyring });
 
   /** Stages a ready login row sealed with the test master key (the reconcile's job later). */
   async function stage(name: string, secret: string, revision = 1) {
@@ -150,7 +147,6 @@ describe.each([TEST_PG_IMAGE])("extension database on %s", (image) => {
     pluginDir = await mkdtemp(join(tmpdir(), "capybara-db-identity-packages-"));
     url = roleUrl("capybara_runtime");
     ownerUrl = roleUrl("capybara_owner");
-    sharedUrl = roleUrl(legacyShared);
     admin = createDb(pg.url, 2);
     runtime = createDb(url, 2);
     await admin.transaction().execute(async (tx) => {
@@ -164,46 +160,26 @@ describe.each([TEST_PG_IMAGE])("extension database on %s", (image) => {
     } = await sql<{ name: string }>`select current_database() as name`.execute(admin);
     if (!current) throw new Error("No fixture database");
     database = current.name;
-    // A restricted login holding extension data before the conversion to dedicated logins.
-    await sql`create role ${sql.id(legacyShared)} login password ${sql.lit(password)};
-      grant connect, create on database ${sql.id(database)} to ${sql.id(legacyShared)};
-      grant usage on schema public to ${sql.id(legacyShared)}`.execute(admin);
-    await migrate(
-      sharedUrl,
-      {
-        schema: "plugin_db_identity",
-        dir: fileURLToPath(new URL("../fixtures/plugins/db-identity/migrations", import.meta.url)),
-      },
-      { extensionLogin: legacyShared },
-    );
     await migrate(ownerUrl, { schema: "capybara", dir: KERNEL_MIGRATIONS_DIR });
-    // The one-shot conversion from that single login to split roles, as init runs it.
-    const converting = runConfig(
+    const config = runConfig(
       { pg: url, redis: redis.url },
       {
         db: {
           url,
-          migrationUrl: ownerUrl,
-          mode: "split",
-          extensionProvisioningUrl: legacyProvisioning(legacyShared),
           provisionerUrl: roleUrl("capybara_provisioner"),
           extensionConnectionLimit: 3,
         },
-        extensions: [fixture],
+        extensions: [],
       },
     );
-    await migrateAll(converting, { [KERNEL_FIXTURE_TRUST]: true });
-    // The other fixture extensions gained grants since (approvals desire their logins active).
+    // The fixture extensions' grants (approvals desire their logins active).
     await sql`insert into capybara.extension_db_logins (name, desired)
-      select unnest(${["model-fake", "db-peer", "db-catalog", "db-lifecycle", "db-legacy-owner"]}::text[]), 'active'
+      select unnest(${["db-identity", "model-fake", "db-peer", "db-catalog", "db-lifecycle", "db-legacy-owner"]}::text[]), 'active'
       on conflict (name) do nothing`.execute(admin);
     // Init's pass: every active login provisioned with a fresh sealed password.
-    const { extensionProvisioningUrl: _, migrationUrl: __, ...serving } = converting.db;
-    const cli = await openExtensionCli(
-      { ...converting, db: serving, extensions: [] },
-      createLogger("error"),
-      { modules: [ExtensionDbLoginReconcileModule] },
-    );
+    const cli = await openExtensionCli(config, createLogger("error"), {
+      modules: [ExtensionDbLoginReconcileModule],
+    });
     try {
       const results = await cli.app.get(ExtensionDbLoginReconciler).reconcileAllActive();
       expect(results.map((r) => r.outcome)).toEqual(Array(6).fill("ready"));
@@ -228,7 +204,6 @@ describe.each([TEST_PG_IMAGE])("extension database on %s", (image) => {
           db: {
             url,
             migrationUrl: ownerUrl,
-            mode: "split",
             provisionerUrl: roleUrl("capybara_provisioner"),
             extensionConnectionLimit: 3,
           },
@@ -246,15 +221,8 @@ describe.each([TEST_PG_IMAGE])("extension database on %s", (image) => {
     if (pluginDir) await rm(pluginDir, { recursive: true, force: true });
   });
 
-  /** The superuser URL, naming `login` as the single login whose schemas the conversion takes. */
-  function legacyProvisioning(login: string): string {
-    const provisioning = new URL(pg.url);
-    provisioning.searchParams.set("options", `-c capybara.bootstrap_legacy_role=${login}`);
-    return provisioning.href;
-  }
-
-  it("leaves plugin routines and migration scope alone with the single URL", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "capybara-single-url-"));
+  it("leaves plugin routines and migration scope alone without an extension login", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "capybara-plain-url-"));
     try {
       await writeFile(
         join(dir, "0001_scope.sql"),
@@ -281,14 +249,14 @@ describe.each([TEST_PG_IMAGE])("extension database on %s", (image) => {
     }
   });
 
-  it("reports the transfer step when a legacy schema still owns extension data", async () => {
+  it("refuses a schema another role owns", async () => {
     const name = "db-legacy-owner";
     const identity = await dedicated().resolve(name);
     const pool = extensionDbPool(identity, name, { rls: "off", extensionPoolMax: 1 });
     const dir = await mkdtemp(join(tmpdir(), "capybara-legacy-schema-"));
     try {
       await sql`alter schema plugin_db_legacy_owner owner to capybara_owner`.execute(admin);
-      const hint = "Run capybara migrate with the owner URL to transfer plugin schemas";
+      const hint = `Extension schema plugin_db_legacy_owner is owned by capybara_owner, expected ${identity.login}`;
       await expect(sql`select 1`.execute(pool)).rejects.toThrow(hint);
       await expect(
         migrate(
@@ -327,7 +295,6 @@ describe.each([TEST_PG_IMAGE])("extension database on %s", (image) => {
         {
           db: {
             url,
-            mode: "split",
             rls: "enforce",
             provisionerUrl: roleUrl("capybara_provisioner"),
           },
@@ -372,7 +339,7 @@ describe.each([TEST_PG_IMAGE])("extension database on %s", (image) => {
       expect(rows.rows).toEqual(
         ["migration", "runtime", "runtime"].map((kind) => ({
           kind,
-          login: kind === "migration" ? legacyShared : identityLogin,
+          login: identityLogin,
           path: "plugin_db_identity",
           scope: "platform",
         })),
@@ -848,7 +815,7 @@ describe.each([TEST_PG_IMAGE])("extension database on %s", (image) => {
       expect((await sql`select * from plugin_db_catalog.items`.execute(admin)).rows).toEqual([
         { owner: login.login, schema: "plugin_db_catalog" },
       ]);
-      expect(await unrunMigrations(db, name, [{ file, sql: migration }], login)).toEqual([]);
+      expect(await unrunMigrations(name, [{ file, sql: migration }], login)).toEqual([]);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
@@ -884,11 +851,6 @@ describe.each([TEST_PG_IMAGE])("extension database on %s", (image) => {
       await expect(identity.resolve("db-right")).rejects.toThrow(
         "Cannot unseal the database password of extension db-right",
       );
-      expect(await extensionDbIdentity({ url, mode: "single" }).resolve("db-left")).toEqual({
-        login: "capybara_runtime",
-        url,
-        separate: false,
-      });
     } finally {
       await sql`delete from capybara.extension_db_logins
         where name in ('db-left', 'db-right')`.execute(admin);
@@ -1068,7 +1030,7 @@ describe.each([TEST_PG_IMAGE])("extension database on %s", (image) => {
       current.login,
     );
     expect(used).toEqual([0, 1]);
-    // single mode passes no candidates: the refusal stands
+    // without candidates the refusal stands
     await expect(withExtensionCredential(refused, undefined, whoami)).rejects.toMatchObject({
       code: "28P01",
     });

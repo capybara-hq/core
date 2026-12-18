@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { type ExtensionPermissions, staticManifestOf } from "@capybara-hq/plugin-sdk";
-import { startTestPostgres, type TestContainer, testDbModeEnv } from "@capybara-hq/testing";
+import { startTestPostgres, type TestContainer, testDbRolesEnv } from "@capybara-hq/testing";
 import { afterAll, describe, expect, it, onTestFinished } from "vitest";
 import { permissionSetOfSection } from "../../src/extensions/package.js";
 import {
@@ -168,7 +168,7 @@ function runCli(
   Object.assign(env, {
     CAPYBARA_DB__URL: dbUrl,
     // the split-mode fields when the database was prepared for split roles (none here today)
-    ...testDbModeEnv(dbUrl),
+    ...testDbRolesEnv(dbUrl),
     CAPYBARA_REDIS__URL: "redis://127.0.0.1:1",
     CAPYBARA_MASTER_KEY: Buffer.alloc(32, 7).toString("base64"),
     CAPYBARA_EXTENSIONS: JSON.stringify(plugins),

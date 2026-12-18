@@ -1,13 +1,8 @@
 import { type ChildProcess, spawn } from "node:child_process";
-import { randomBytes } from "node:crypto";
 import { createRequire } from "node:module";
 import { extname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import {
-  declaredExtensionNames,
-  KERNEL_FIXTURE_TRUST,
-  KernelConfigSchema,
-} from "@capybara-hq/kernel";
+import { KernelConfigSchema } from "@capybara-hq/kernel";
 import type { BootstrapManifest } from "@capybara-hq/plugin-sdk";
 import { Redis } from "ioredis";
 import type { ChannelFixture } from "./channel-fixture.js";
@@ -19,15 +14,14 @@ import {
   type TestContainer,
 } from "./containers.js";
 import {
-  enforceTestRls,
   prepareRlsTestDb,
   registerTestExtensionNames,
   TEST_MASTER_KEY,
-  testDbModeEnv,
+  testDbRolesEnv,
 } from "./rls-test-db.js";
 import type { SourceFixtureGrant } from "./source-fixture-grant.js";
 
-/** 双副本测试工具的选项。 */
+/** Options of the dual-replica test harness. */
 export interface DualReplicaOptions {
   /**
    * Extensions to load (absolute paths, file URLs, or package names resolved from `resolveFrom`).
@@ -173,7 +167,7 @@ export interface Harness {
   dbUrl: string;
   /**
    * The `CAPYBARA_DB__*` variables a spawned `capybara` command needs besides `CAPYBARA_DB__URL`
-   * = `dbUrl`: the split-mode fields when the database was prepared for split roles, else none.
+   * = `dbUrl`: the prepared database's provisioner URL.
    */
   dbEnv: Record<string, string>;
   /** The Redis the replicas share (tests may read kernel keys from it). */
@@ -259,6 +253,11 @@ const runnerPath = fileURLToPath(
   new URL(`./replica-runner${extname(fileURLToPath(import.meta.url))}`, import.meta.url),
 );
 
+/** The script that reads the extensions' names (see {@link extensionNamesOf}), beside the runner. */
+const namesPath = fileURLToPath(
+  new URL(`./extension-names${extname(fileURLToPath(import.meta.url))}`, import.meta.url),
+);
+
 /**
  * tsx's ESM loader, resolved from this package (tsx is one of its dependencies), as a URL for
  * `--import`. Absolute, so it never depends on what the replica's cwd or the caller's repository
@@ -306,6 +305,36 @@ export function runnerEnv(
   env: NodeJS.ProcessEnv = process.env,
 ): NodeJS.ProcessEnv {
   return runnerPath.endsWith(".ts") ? { ...env, TSX_TSCONFIG_PATH: REPO_TSCONFIG } : env;
+}
+
+/**
+ * The names of `extensions`, read in a child process with the replicas' node arguments, so a
+ * TypeScript entry installed under `node_modules` is read as the replica will import it. An entry
+ * that cannot be imported yields no names: the replica's start then fails with that error in its
+ * output tail.
+ */
+export async function extensionNamesOf(
+  extensions: string[],
+  resolveFrom: string,
+): Promise<string[]> {
+  const child = spawn(
+    process.execPath,
+    [
+      ...runnerArgv(namesPath, needsTypeScript(extensions)),
+      JSON.stringify({ extensions, resolveFrom }),
+    ],
+    {
+      stdio: ["ignore", "pipe", "ignore"],
+      env: runnerEnv(namesPath),
+      cwd: fileURLToPath(new URL("..", import.meta.url)),
+    },
+  );
+  let out = "";
+  child.stdout?.on("data", (b: Buffer) => {
+    out += b.toString();
+  });
+  const code = await new Promise<number | null>((done) => child.once("exit", done));
+  return code === 0 ? (JSON.parse(out) as string[]) : [];
 }
 
 /**
@@ -490,33 +519,23 @@ export async function createDualReplicaHarness(opts: DualReplicaOptions): Promis
     await opts.beforeStart?.(db.url);
     const overrides = opts.config ?? {};
     const fixtureDb = typeof overrides.db === "object" ? overrides.db : undefined;
-    const explicitEnforce =
-      fixtureDb !== null &&
-      fixtureDb !== undefined &&
-      "rls" in fixtureDb &&
-      fixtureDb.rls === "enforce";
-    if (enforceTestRls() && opts.extensions.length > 0) {
+    if (opts.extensions.length > 0) {
       await registerTestExtensionNames(
-        await declaredExtensionNames(opts.extensions, opts.resolveFrom, {
-          [KERNEL_FIXTURE_TRUST]: true,
-        }),
+        await extensionNamesOf(opts.extensions, resolve(opts.resolveFrom ?? process.cwd())),
       );
     }
-    const prepareDb = enforceTestRls() || explicitEnforce;
     // The replicas unseal the prepared database's extension logins with its sealing key.
-    const masterKey = prepareDb ? TEST_MASTER_KEY : randomBytes(32).toString("base64");
-    const replicaDb = prepareDb
-      ? await prepareRlsTestDb(
-          KernelConfigSchema.shape.db.parse({
-            url: db.url,
-            poolMax: 3,
-            connectTimeoutMs: 30_000,
-            ...fixtureDb,
-          }),
-          undefined,
-          { masterKey },
-        )
-      : undefined;
+    const masterKey = TEST_MASTER_KEY;
+    const replicaDb = await prepareRlsTestDb(
+      KernelConfigSchema.shape.db.parse({
+        url: db.url,
+        poolMax: 3,
+        connectTimeoutMs: 30_000,
+        ...fixtureDb,
+      }),
+      undefined,
+      { masterKey },
+    );
     const bootstrapConfig = (b: DualReplicaOptions["bootstrap"]) =>
       b === undefined
         ? {}
@@ -528,7 +547,7 @@ export async function createDualReplicaHarness(opts: DualReplicaOptions): Promis
             bootstrapManifest: b.manifest,
           };
     const config = {
-      dbUrl: replicaDb?.url ?? db.url,
+      dbUrl: replicaDb.url,
       redisUrl,
       masterKey,
       extensions: opts.extensions,
@@ -539,7 +558,7 @@ export async function createDualReplicaHarness(opts: DualReplicaOptions): Promis
       extensionConfig: opts.extensionConfig ?? {},
       ...(opts.sourceFixtureGrant && { sourceFixtureGrant: opts.sourceFixtureGrant }),
       ...(opts.channelFixture && { channelFixture: opts.channelFixture }),
-      overrides: replicaDb ? { ...overrides, db: replicaDb } : overrides,
+      overrides: { ...overrides, db: replicaDb },
       stoppedCrons: opts.stoppedCrons ?? [],
     };
     const roles: [string[], string[]] = opts.roles ?? [ALL_ROLES, ALL_ROLES];
@@ -611,7 +630,7 @@ export async function createDualReplicaHarness(opts: DualReplicaOptions): Promis
     return {
       replicas,
       dbUrl: db.url,
-      dbEnv: testDbModeEnv(db.url),
+      dbEnv: testDbRolesEnv(db.url),
       redisUrl,
       stop,
       kill,

@@ -633,7 +633,6 @@
       "admission_refused": "这个扩展版本未通过信任准入，不能安装或启用。请从市场导入已验证的版本。",
       "not_disabled": "请先停用再卸载。",
       "db_login_not_ready": "该扩展的数据库登录尚未就绪。",
-      "db_login_unavailable": "只有分离数据库角色模式才管理扩展的数据库登录。",
       "db_login_not_found": "该扩展还没有数据库登录。",
       "purge_blocked": "暂时无法删除该扩展的数据：它在启动配置中声明、为部署所必需、仍处于安装状态，或仍有目录插件附带它。",
       "single_provider_enabled": "只能启用一个提供方：请先停用已启用的那一个，再启用这个。",

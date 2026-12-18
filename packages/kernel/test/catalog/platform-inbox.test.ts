@@ -438,7 +438,7 @@ describe("platform inbox", () => {
     // enabled again: gone
     await asPlatform("enable the fixture extension", () => ops.enable("switched-off", null));
     expect(await ofType("extension_disabled")).toEqual([]);
-    // split mode: the re-enabled extension loads once the reconcile the enable owed brought its
+    // the re-enabled extension loads once the reconcile the enable owed brought its
     // database login back; the scope sync defers meanwhile instead of failing, and its recovery
     // (owed again when the pair stays pending) applies it once the extension runs
     await waitFor(

@@ -138,10 +138,7 @@ beforeAll(async () => {
   });
   database = databaseOf(db.url);
   admin = createDb(postgres.url, 2);
-  identity = extensionDbIdentity(
-    { url: db.url, mode: "split" },
-    { rows: extensionDbLoginReader(admin), keyring },
-  );
+  identity = extensionDbIdentity({ url: db.url }, { rows: extensionDbLoginReader(admin), keyring });
   connection = await identity.resolve(NAME);
   login = connection.login;
   // the plugin's own table, with an org policy its owner is subject to

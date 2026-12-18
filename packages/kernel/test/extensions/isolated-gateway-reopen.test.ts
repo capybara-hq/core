@@ -155,8 +155,6 @@ it("reopens a real gateway connection after a failed grant recheck and ends it o
     identity: {
       login: "ext_test_reopen",
       url: "postgresql://ext_test_reopen:dedicated-password@localhost/db",
-      separate: true,
-      dedicated: true,
     },
     sandbox: {
       postgresSocket: "/tmp/.s.PGSQL.5432",

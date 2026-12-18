@@ -164,7 +164,7 @@ it("rejects duplicate fields, trailing data and ambiguous key order", () => {
 });
 
 const base = {
-  db: { url: "postgres://capybara_runtime:secret@host/capybara", mode: "split", rls: "enforce" },
+  db: { url: "postgres://capybara_runtime:secret@host/capybara", rls: "enforce" },
   redis: { url: "redis://127.0.0.1:1" },
   masterKey: Buffer.alloc(32, 7).toString("base64"),
 };

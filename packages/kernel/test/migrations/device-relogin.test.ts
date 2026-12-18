@@ -71,7 +71,8 @@ it("accepts exactly the reviewed combined PG17 catalog", async () => {
   try {
     expect((await migrate(fresh.url, current)).applied).toContain(file);
     await migrateThrough(upgraded.url, "0286");
-    expect((await migrate(upgraded.url, current)).applied).toEqual([file]);
+    // the upgrade applies this migration first, then any later one
+    expect((await migrate(upgraded.url, current)).applied[0]).toBe(file);
     expect((await migrate(upgraded.url, current)).applied).toEqual([]);
     expect((await migrate(fresh.url, current)).applied).toEqual([]);
     expect(await schemaOf(upgradedDb)).toEqual(await schemaOf(freshDb));

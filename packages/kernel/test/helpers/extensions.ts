@@ -8,11 +8,22 @@ import { KernelConfigSchema } from "../../src/config/schema.js";
  * options the hand-wired host took; they become the config values it reads.
  */
 
+import {
+  prepareRlsTestDb,
+  registerTestExtensionNames,
+  TEST_MASTER_KEY,
+} from "@capybara-hq/testing";
 import type { Kysely } from "kysely";
 import type { core } from "zod";
 import { ClientBuilds } from "../../src/client/client-builds.service.js";
 import { PACKAGES_MAX_BYTES_DEFAULT } from "../../src/config/schema.js";
 import type { KernelDeps } from "../../src/ctx/create-ctx.js";
+import { createKeyring } from "../../src/ctx/secrets.js";
+import {
+  type ExtensionDbIdentity,
+  extensionDbIdentity,
+  extensionDbLoginReader,
+} from "../../src/db/extension-db.js";
 import { ExtensionBlobs } from "../../src/extensions/blobs.js";
 import type { EffectiveConfig, EffectiveConfigs } from "../../src/extensions/effective-config.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
@@ -65,6 +76,22 @@ export interface TestHostOptions {
    * platform, so a running instance's config, else not running).
    */
   effectiveConfig?: (orgId: string, plugin: string) => Promise<EffectiveConfig>;
+}
+
+/**
+ * Prepares a disposable database for hand-built hosts ({@link testHost}): the split database
+ * roles, the kernel schema and a ready login for each extension in `names`. An extension without
+ * a ready login stays off (the start gate); register a later one with `registerTestExtensionNames`.
+ */
+export async function prepareHostTestDb(url: string, names: Iterable<string>): Promise<void> {
+  await registerTestExtensionNames(names);
+  await prepareRlsTestDb(KernelConfigSchema.shape.db.parse({ url, rls: "enforce" }));
+}
+
+/** Each extension's dedicated login on a database {@link prepareHostTestDb} prepared. */
+export function testExtensionIdentity(db: Kysely<any>, url: string): ExtensionDbIdentity {
+  const keyring = createKeyring(Buffer.from(TEST_MASTER_KEY, "base64"), []);
+  return extensionDbIdentity({ url }, { rows: extensionDbLoginReader(db), keyring });
 }
 
 /** `deps.log` as the kernel logger the host injects (`addSecrets` from `onSecrets`, else a no-op). */
@@ -173,7 +200,7 @@ export function testHost(
     undefined as never,
     undefined,
     undefined,
-    undefined,
+    testExtensionIdentity(deps.db, deps.dbUrl),
     // admission by revision grants, as in the kernel (fixtures are keyed by `declaredRevisionFacts`)
     new ExtensionRevisionApprovals(
       h.db,

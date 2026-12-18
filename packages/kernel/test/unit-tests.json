@@ -40,7 +40,7 @@
   "config/auto-approve.test.ts",
   "config/capacity-presets.test.ts",
   "config/channels-webhook.test.ts",
-  "config/database-mode.test.ts",
+  "config/database-roles.test.ts",
   "config/device-sandbox-config.test.ts",
   "config/devices-dial-in.test.ts",
   "config/env.test.ts",

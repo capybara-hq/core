@@ -54,7 +54,7 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { PostgreSqlContainer } from "@testcontainers/postgresql";
+import { PostgreSqlContainer, type StartedPostgreSqlContainer } from "@testcontainers/postgresql";
 import { GenericContainer, Wait } from "testcontainers";
 import { webExtensionFixtures } from "./fixture-extensions.js";
 
@@ -90,6 +90,43 @@ const fakeGitModule = join(repoRoot, "packages/testing/src/fake-git-server.ts");
 const testingFixturesModule = join(repoRoot, "packages/testing/src/fixtures.ts");
 /** The API key the pets API asks for (the e2e case enters it in the install wizard). */
 const OPENAPI_KEY = "e2e-openapi-key-7f3a";
+
+/** The password of the three split database logins in the throwaway e2e database. */
+const DB_ROLE_PASSWORD = "e2e-db-login";
+
+/**
+ * Creates the split database logins in the e2e PostgreSQL: docker/db-roles.sql in one transaction
+ * as the container's superuser (which created the database, so it is the legacy role whose
+ * objects move to capybara_owner). Split roles refuse a cluster with a database open to PUBLIC,
+ * so the `postgres` database is closed first, as compose does for its bundled server.
+ */
+async function prepareDbRoles(pg: StartedPostgreSqlContainer): Promise<void> {
+  const roles = await readFile(join(repoRoot, "docker/db-roles.sql"), "utf8");
+  const settings = [
+    ["capybara.bootstrap_owner_password", DB_ROLE_PASSWORD],
+    ["capybara.bootstrap_runtime_password", DB_ROLE_PASSWORD],
+    ["capybara.bootstrap_provisioner_password", DB_ROLE_PASSWORD],
+    ["capybara.bootstrap_legacy_role", pg.getUsername()],
+  ]
+    .map(([key, value]) => `SELECT pg_catalog.set_config('${key}', '${value}', true);`)
+    .join("\n");
+  const script = `REVOKE CONNECT ON DATABASE postgres FROM PUBLIC;\nBEGIN;\n${settings}\n${roles}\nCOMMIT;\n`;
+  await pg.copyContentToContainer([{ content: script, target: "/tmp/db-roles.sql" }]);
+  const result = await pg.exec([
+    "psql",
+    "-X",
+    "-q",
+    "-v",
+    "ON_ERROR_STOP=1",
+    "-U",
+    pg.getUsername(),
+    "-d",
+    pg.getDatabase(),
+    "-f",
+    "/tmp/db-roles.sql",
+  ]);
+  if (result.exitCode !== 0) throw new Error(`db-roles.sql failed:\n${result.output}`);
+}
 
 /**
  * The pets API behind `fake-openapi`: `GET /doc.json` is its operations document (security scheme
@@ -500,6 +537,7 @@ export default async function globalSetup(): Promise<Cleanup> {
   const logs = {
     migrate: join(logDir, "migrate.log"),
     bootstrap: join(logDir, "bootstrap.log"),
+    reconcile: join(logDir, "reconcile.log"),
     kernel: join(logDir, "kernel.log"),
     web: join(logDir, "web.log"),
     webBuild: join(logDir, "web-build.log"),
@@ -618,10 +656,21 @@ export default async function globalSetup(): Promise<Cleanup> {
     const gitMarketplace = await startGitMarketplace();
     cleanups.push(() => gitMarketplace.stop());
 
+    // The split database logins, as compose's db-roles step makes them: docker/db-roles.sql run
+    // once as the container's superuser. The kernel serves as capybara_runtime, migrates as
+    // capybara_owner and reconciles extension logins as capybara_provisioner.
+    const dbLogin = (role: string) => {
+      const url = new URL(pg.getConnectionUri());
+      url.username = role;
+      url.password = DB_ROLE_PASSWORD;
+      return url.toString();
+    };
+    await prepareDbRoles(pg);
+
     const [kernelPort, webPort] = [await freePort(), await freePort()];
     const configFile = join(dir, "capybara.yaml");
     const config = {
-      db: { url: pg.getConnectionUri() },
+      db: { url: dbLogin("capybara_runtime"), provisionerUrl: dbLogin("capybara_provisioner") },
       redis: { url: `redis://${valkey.getHost()}:${valkey.getMappedPort(6379)}` },
       masterKey: randomBytes(32).toString("base64"),
       extensions: webExtensionFixtures,
@@ -703,10 +752,12 @@ export default async function globalSetup(): Promise<Cleanup> {
     await writeFile(configFile, JSON.stringify(config, null, 2));
     const kernelEnv = { CAPYBARA_CONFIG_SOURCE: "file", CAPYBARA_CONFIG_FILE: configFile };
 
+    // The owner login only for the migration (serving processes refuse db.migrationUrl); the
+    // migrate action also desires the fixture extensions' logins active
     const migrate = run(
       process.execPath,
       ["--conditions=@capybara-hq/source", fixtureKernel, "migrate"],
-      kernelEnv,
+      { ...kernelEnv, CAPYBARA_DB__MIGRATION_URL: dbLogin("capybara_owner") },
       logs.migrate,
     );
     if ((await exited(migrate)) !== 0) {
@@ -758,6 +809,17 @@ export default async function globalSetup(): Promise<Cleanup> {
     const bootstrapLog = await readFile(logs.bootstrap, "utf8");
     if (!/Bootstrap (done|already done)/.test(bootstrapLog)) {
       throw new Error(`capybara bootstrap did not complete:\n${await tail(logs.bootstrap)}`);
+    }
+    // Every extension login desired active is made ready before the kernel starts, as compose's
+    // init does (the start gate keeps an extension off until its login is ready)
+    const reconcile = run(
+      process.execPath,
+      [cli, "--no-env-file", "extensions", "db-login", "reconcile"],
+      { ...kernelEnv, CAPYBARA_EXTENSIONS: "[]" },
+      logs.reconcile,
+    );
+    if ((await exited(reconcile)) !== 0) {
+      throw new Error(`extension login reconcile failed:\n${await tail(logs.reconcile)}`);
     }
 
     const { greeterPkg } = (await import(pluginPackagesModule)) as {

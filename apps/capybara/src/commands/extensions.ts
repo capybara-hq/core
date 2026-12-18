@@ -579,7 +579,7 @@ function approveCommand(
 }
 
 /**
- * `capybara extensions db-login rotate <name>` (split database mode): rotation step 1, sealing a new
+ * `capybara extensions db-login rotate <name>`: rotation step 1, sealing a new
  * password as the pending revision and owing the reconcile, which the worker runs (it applies the
  * pending verifier and promotes it). Never prints a password. Refused while a pending password
  * exists. Exit code 0 on success, 1 on failure.
@@ -623,14 +623,13 @@ const notReadyCause = (result: InitReconcileResult): string =>
       : result.outcome;
 
 /**
- * `capybara extensions db-login reconcile`, init's last database step in split mode: reconciles every
+ * `capybara extensions db-login reconcile`, init's last database step: reconciles every
  * login desired `active` through `db.provisionerUrl` (required), one extension at a time, retrying
  * transient failures a few times; one extension's failure never stops the others. Prints a line per
  * extension. Exit code 1 only when a required bootstrap extension's login is not ready (the kernel
  * must not serve without it); any other login that is not ready is a warning naming the extension
  * and its cause, and the command exits 0: the start gate keeps that extension off and its admin page
  * shows the cause with a retry (ruling R31: one broken optional extension never blocks `up`).
- * Single mode: nothing to do, exit 0.
  */
 export async function runExtensionsDbLoginReconcile(
   log: KernelLogger,
@@ -644,15 +643,9 @@ export async function runExtensionsDbLoginReconcile(
       (config) => {
         const problem = initProvisionerUrlProblem(config.db);
         if (problem !== undefined) throw new Error(problem);
-        return openExtensionCli(config, log, {
-          ...(config.db.mode === "split" && { modules: [ExtensionDbLoginReconcileModule] }),
-        });
+        return openExtensionCli(config, log, { modules: [ExtensionDbLoginReconcileModule] });
       },
       async (cli) => {
-        if (cli.config.db.mode !== "split") {
-          io.stdout.write("Single database mode: there are no extension logins to reconcile.\n");
-          return 0;
-        }
         const results = await cli.app
           .get(ExtensionDbLoginReconciler)
           .reconcileAllActive({ onResult: (result) => io.stdout.write(reconcileLine(result)) });

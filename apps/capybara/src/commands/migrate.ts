@@ -10,9 +10,6 @@ import {
   splitRolesVersionMessage,
 } from "@capybara-hq/kernel";
 
-/** Oldest supported PostgreSQL (`server_version_num`): migrations use `UNIQUE NULLS NOT DISTINCT`. */
-export const MIN_PG_VERSION_NUM = 150_000;
-
 /** The server's version: `server_version_num` (e.g. 170002) and `server_version` (e.g. "17.2"). */
 export type ServerVersion = { num: number; text: string };
 
@@ -54,11 +51,8 @@ export async function runMigrate(
       config.db.migrationUrl ?? config.db.url,
       config.db.connectTimeoutMs,
     );
-    if (!(version.num >= MIN_PG_VERSION_NUM)) {
-      log.error(`PostgreSQL 15 or newer is required (found ${version.text})`);
-      return 1;
-    }
-    if (config.db.mode === "split" && !(version.num >= MIN_SPLIT_PG_VERSION_NUM)) {
+    // The split database roles need PostgreSQL 16.
+    if (!(version.num >= MIN_SPLIT_PG_VERSION_NUM)) {
       log.error(splitRolesVersionMessage(version.text));
       return 1;
     }
@@ -69,27 +63,6 @@ export async function runMigrate(
     }
     const results = await migrateAll(config, {
       onSecrets: (values) => log.addSecrets(values),
-      onConversion: (report) => {
-        if (report.alreadySplit) {
-          log.info("the database already uses split roles; the conversion did nothing");
-          return;
-        }
-        log.info("converted the database to split roles", {
-          created: report.extensions.filter((e) => !e.adopted).map((e) => e.name),
-          adopted: report.extensions.filter((e) => e.adopted).map((e) => e.name),
-          disabled: report.extensions.filter((e) => e.desired === "disabled").map((e) => e.name),
-        });
-        for (const { login, grantor } of report.revokedForeignGrants) {
-          log.info("revoked database privileges another role had granted an adopted login", {
-            login,
-            grantor,
-          });
-        }
-        for (const { login, member } of report.revokedMembers) {
-          log.info("revoked another role's membership in an adopted login", { login, member });
-        }
-        for (const message of report.revokedSchemaGrants) log.info(message);
-      },
       onLoginPending: (plugins) => {
         log.info(
           "extensions whose database login is not ready yet were not migrated; the kernel migrates each once its login is reconciled (init runs capybara extensions db-login reconcile)",

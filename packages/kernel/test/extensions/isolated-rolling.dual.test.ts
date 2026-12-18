@@ -8,6 +8,8 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   grantPackageRevision,
+  prepareRlsTestDb,
+  registerTestExtensionNames,
   runRollingLoad,
   startTestPostgres,
   startTestRedis,
@@ -15,7 +17,6 @@ import {
 import { expect, it, vi } from "vitest";
 import { closeKernelApp, startKernelApp } from "../../src/app.js";
 import type { IsolatedCapacity } from "../../src/config/capacity-presets.js";
-import { ConfiguredExtensionDbIdentity } from "../../src/db/extension-db.js";
 import { kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { openExtensionCli } from "../../src/extensions/cli.js";
@@ -41,7 +42,6 @@ import { ExtensionRegistry } from "../../src/extensions/registry.js";
 import { ExtensionRevisionGrants } from "../../src/extensions/revision-grants.js";
 import { ReplicaStatusStore, replicaReportId } from "../../src/extensions/sources.js";
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
-import { prepareKernelDatabase } from "../../src/kernel.js";
 import { KernelLifecycle } from "../../src/lifecycle/kernel-lifecycle.js";
 import { createLogger } from "../../src/log.js";
 import { untilAborted } from "../../src/until-aborted.js";
@@ -98,14 +98,6 @@ it("serves warm policy requests through real child processes across an install b
     },
   );
   const apps: Awaited<ReturnType<typeof startKernelApp>>[] = [];
-  const resolve = ConfiguredExtensionDbIdentity.prototype.resolve;
-  vi.spyOn(ConfiguredExtensionDbIdentity.prototype, "resolve").mockImplementation(async function (
-    this: ConfiguredExtensionDbIdentity,
-    plugin,
-  ) {
-    const resolved = await resolve.call(this, plugin);
-    return plugin === name ? { ...resolved, dedicated: true } : resolved;
-  });
   const url = new URL(postgres.url);
   vi.mocked(resolveUpstreamTarget).mockResolvedValue({
     kind: "tcp",
@@ -281,7 +273,9 @@ it("serves warm policy requests through real child processes across an install b
   };
   const beginJoin = gate();
   let joiningApp: Promise<App> | undefined;
-  await prepareKernelDatabase(config.db);
+  // split database roles: the extension's own login, provisioned like the worker does
+  await registerTestExtensionNames([name]);
+  config.db = await prepareRlsTestDb(config.db);
   const cli = await openExtensionCli(config, log);
   const store = cli.app.get(InstallAttempts);
   const finishFirst = gate(),

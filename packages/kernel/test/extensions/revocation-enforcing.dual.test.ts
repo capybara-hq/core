@@ -413,7 +413,8 @@ it("runs new jobs again after permissions.queue is revoked and restored", async 
 });
 
 it("brings a fully key-revoked revision back on the sibling after a restore notification", async () => {
-  const r = await startRevocationReplicas();
+  // a worker: the restore owes the reconcile of the login the revocation disabled
+  const r = await startRevocationReplicas({ worker: true });
   try {
     const { account, request } = await r.adminSession();
     const revoke = await r.revocations.revokeKeys(r.revision, r.grantKeys, {

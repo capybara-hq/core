@@ -47,7 +47,7 @@ const LOADING = {
  * menu (清空配置, 卸载扩展, decision 3); then its sections ({@link PlatformExtensionTab}: the
  * deployment switch and run facts, the capabilities with their configuration, the setup guides and
  * the facts), no tab row; a built-in, required or config-declared extension's switch is disabled
- * and says why. An uninstalled extension whose data is kept (split database mode) shows its login
+ * and says why. An uninstalled extension whose data is kept shows its login
  * state and "delete data" instead. From the deployment's extensions in the query cache.
  * english-comments-ok: quotes the zh UI labels the spec names.
  */
@@ -95,7 +95,7 @@ function DeploymentExtension({ name, orgId }: { name: string; orgId: string | nu
     );
   }
   if (ext === undefined) {
-    // uninstalled, its data kept (split database mode): the login state and "delete data"
+    // uninstalled, its data kept: the login state and "delete data"
     const kept = read.data.dataKept?.find((e) => e.name === name);
     if (kept === undefined) return <NotFound />;
     return (

@@ -521,7 +521,7 @@ it("keeps scanning owed effects on a replica where the extension was unloaded", 
   expect(await host.unload(PLUGIN)).toContain(PLUGIN);
   try {
     await tick(b);
-    // Split mode claims only from the relation the reconcile recorded: none yet, so nothing
+    // The relay claims only from the relation the reconcile recorded: none yet, so nothing
     expect(await handoffs()).toContainEqual(expect.objectContaining({ id, attempts: 0 }));
     // what the reconcile records again (it is owed now)
     await db

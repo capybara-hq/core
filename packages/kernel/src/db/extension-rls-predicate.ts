@@ -1,5 +1,5 @@
 // The host installs this exact statement in each extension schema. Package review also
-// accepts this spelling in plugin migrations that support deployments with a single login.
+// accepts this spelling in plugin migrations that define the function themselves.
 export const EXTENSION_RLS_PREDICATE = `CREATE OR REPLACE FUNCTION rls_admits(row_org text) RETURNS boolean
 LANGUAGE sql STABLE PARALLEL SAFE AS $$
   SELECT coalesce(pg_catalog.current_setting('capybara.rls', true), '') <> 'enforce'

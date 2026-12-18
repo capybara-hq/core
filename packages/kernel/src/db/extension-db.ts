@@ -15,34 +15,30 @@ import { createDbOnPool } from "./pool.js";
 
 export { pluginSchemaName };
 
+/** An extension's dedicated login and its connection URL. */
 export type ExtensionDbConnection = {
   login: string;
   url: string;
-  separate: boolean;
-  /** Only dedicated identities can be handed to an isolated extension. */
-  dedicated?: true;
-  /** Split mode: the revision of the sealed password in `url`. */
+  /** The revision of the sealed password in `url`. */
   revision?: number;
 };
 
 /**
- * Kernel-owned credentials, resolved from the canonical extension name.
- * - Single mode: every extension connects with `db.url`.
- * - Split mode: each extension connects as its derived `cap_ext_…` login, on the host, port,
- *   database and parameters of `db.url`, with the password sealed in `extension_db_logins`.
+ * Kernel-owned credentials, resolved from the canonical extension name: each extension connects
+ * as its derived `cap_ext_…` login, on the host, port, database and parameters of `db.url`, with
+ * the password sealed in `extension_db_logins`.
  */
 export interface ExtensionDbIdentity {
-  readonly mode: KernelConfig["db"]["mode"];
-  /** The login without reading a row or a password (derived in split mode, never read from a row). */
-  login(name: string): { login: string; separate: boolean };
+  /** The login without reading a row or a password (derived, never read from a row). */
+  login(name: string): { login: string };
   /**
-   * The connection with the current password. Split mode refuses with
-   * `extension.db_login_not_ready` unless the row is `ready`.
+   * The connection with the current password; refuses with `extension.db_login_not_ready` unless
+   * the row is `ready`.
    */
   resolve(name: string): Promise<ExtensionDbConnection>;
   /**
    * Re-reads the row: the current password, then the pending one while a rotation is under way
-   * (the `28P01` path tries them in this order). Single mode: the one connection.
+   * (the `28P01` path tries them in this order).
    */
   candidates(name: string): Promise<ExtensionDbConnection[]>;
 }
@@ -160,7 +156,7 @@ function notReady(name: string): ApiError {
   );
 }
 
-/** What split mode needs to resolve a login: its rows, the keyring, and where to report passwords. */
+/** What resolving a login needs: its rows, the keyring, and where to report passwords. */
 export interface SealedExtensionLogins {
   rows: ExtensionDbLoginReader;
   keyring: Keyring;
@@ -169,28 +165,11 @@ export interface SealedExtensionLogins {
 }
 
 export function extensionDbIdentity(
-  db: Pick<KernelConfig["db"], "url"> & Partial<Pick<KernelConfig["db"], "mode">>,
+  db: Pick<KernelConfig["db"], "url">,
   sealed?: SealedExtensionLogins,
 ): ExtensionDbIdentity {
   const url = db.url;
-  let endpoint: pg.Client;
-  try {
-    endpoint = new pg.Client({ connectionString: url });
-  } catch {
-    throw new Error("Invalid PostgreSQL connection URL for extensions");
-  }
-  if ((db.mode ?? "single") === "single") {
-    const login = endpoint.user;
-    if (!login) throw new Error("PostgreSQL connection needs a login");
-    const connection = (): ExtensionDbConnection => ({ login, url, separate: false });
-    return {
-      mode: "single",
-      login: () => ({ login, separate: false }),
-      resolve: async () => connection(),
-      candidates: async () => [connection()],
-    };
-  }
-  if (!URL.canParse(url)) throw new Error("db.url must be a PostgreSQL URL in split mode");
+  if (!URL.canParse(url)) throw new Error("db.url must be a PostgreSQL URL");
   const database = databaseOf(url);
   const loginOf = (name: string) => {
     if (!EXTENSION_NAME_RE.test(name)) throw new Error(`Invalid extension name: ${name}`);
@@ -200,12 +179,12 @@ export function extensionDbIdentity(
     const login = loginOf(name);
     const target = extensionConnectionUrl(url, login, password);
     sealed?.onSecrets?.([password, target]);
-    return { login, url: target, separate: true, dedicated: true, revision } as const;
+    return { login, url: target, revision };
   };
   const passwords = async (name: string) => {
     loginOf(name);
     if (!sealed) {
-      throw new Error("Split database mode resolves extension logins only inside the kernel");
+      throw new Error("Extension logins are resolved only inside the kernel");
     }
     const row = await sealed.rows(name);
     if (row?.state !== "ready") throw notReady(name);
@@ -214,8 +193,7 @@ export function extensionDbIdentity(
     return unsealed as Required<Pick<ExtensionDbPasswords, "current">> & ExtensionDbPasswords;
   };
   return {
-    mode: "split",
-    login: (name) => ({ login: loginOf(name), separate: true }),
+    login: (name) => ({ login: loginOf(name) }),
     async resolve(name) {
       const { current } = await passwords(name);
       return connection(name, current.revision, current.password);
@@ -249,11 +227,7 @@ export class ConfiguredExtensionDbIdentity implements ExtensionDbIdentity {
     });
   }
 
-  get mode(): ExtensionDbIdentity["mode"] {
-    return this.identity.mode;
-  }
-
-  login(name: string): { login: string; separate: boolean } {
+  login(name: string): { login: string } {
     return this.identity.login(name);
   }
 
@@ -315,10 +289,14 @@ const extensionLoginCheck = `
   from pg_catalog.pg_roles r where r.rolname = $1
 `;
 
+/**
+ * The session authenticates as `login`, a restricted extension login with no access to the kernel
+ * schema, no database CREATE and no objects outside its own `schema`.
+ */
 export async function assertExtensionSession(
   client: pg.ClientBase,
   login: string,
-  dedicatedSchema?: string,
+  schema: string,
 ): Promise<void> {
   const {
     rows: [actual],
@@ -331,34 +309,31 @@ export async function assertExtensionSession(
       "The extension database connection must authenticate as a restricted extension login with no access to capybara",
     );
   }
-  if (dedicatedSchema !== undefined) {
-    const {
-      rows: [privileges],
-    } = await client.query<{ can_create: boolean; foreign_owner: boolean }>(
-      `select pg_catalog.has_database_privilege(current_database(), 'CREATE') as can_create,
-        exists (
-          select from pg_catalog.pg_shdepend d
-          cross join lateral pg_catalog.pg_identify_object(d.classid, d.objid, d.objsubid) obj
-          where d.dbid = (select oid from pg_catalog.pg_database where datname = current_database())
-            and d.refclassid = 'pg_catalog.pg_authid'::regclass
-            and d.refobjid = current_user::regrole and d.deptype = 'o'
-            and coalesce(obj.schema, case when obj.type = 'schema' then obj.name end) <> $1
-        ) as foreign_owner`,
-      [dedicatedSchema],
+  const {
+    rows: [privileges],
+  } = await client.query<{ can_create: boolean; foreign_owner: boolean }>(
+    `select pg_catalog.has_database_privilege(current_database(), 'CREATE') as can_create,
+      exists (
+        select from pg_catalog.pg_shdepend d
+        cross join lateral pg_catalog.pg_identify_object(d.classid, d.objid, d.objsubid) obj
+        where d.dbid = (select oid from pg_catalog.pg_database where datname = current_database())
+          and d.refclassid = 'pg_catalog.pg_authid'::regclass
+          and d.refobjid = current_user::regrole and d.deptype = 'o'
+          and coalesce(obj.schema, case when obj.type = 'schema' then obj.name end) <> $1
+      ) as foreign_owner`,
+    [schema],
+  );
+  if (!privileges || privileges.can_create || privileges.foreign_owner)
+    throw new Error(
+      `Extension login ${login} has database CREATE or owns objects outside its schema`,
     );
-    if (!privileges || privileges.can_create || privileges.foreign_owner)
-      throw new Error(
-        `Extension login ${login} has database CREATE or owns objects outside its schema`,
-      );
-  }
 }
 
-/** A missing schema is normal before a plugin's first migration. */
+/** The extension's schema exists (the login reconcile creates it) and `login` owns it. */
 export async function assertExtensionSchemaOwner(
   client: pg.ClientBase,
   schema: string,
   login: string,
-  required = false,
 ): Promise<void> {
   const {
     rows: [namespace],
@@ -367,15 +342,13 @@ export async function assertExtensionSchemaOwner(
      from pg_catalog.pg_namespace where nspname = $1`,
     [schema],
   );
-  if (required && !namespace) {
+  if (!namespace) {
     throw new Error(
-      `Missing extension schema ${schema}. Run the one-shot extension database provisioner.`,
+      `Missing extension schema ${schema}: the extension login reconcile creates it (capybara extensions db-login reconcile)`,
     );
   }
-  if (namespace && namespace.owner !== login) {
-    throw new Error(
-      `Extension schema ${schema} is owned by ${namespace.owner}, expected ${login}. Run capybara migrate with the owner URL to transfer plugin schemas.`,
-    );
+  if (namespace.owner !== login) {
+    throw new Error(`Extension schema ${schema} is owned by ${namespace.owner}, expected ${login}`);
   }
 }
 
@@ -412,13 +385,8 @@ export function extensionDbPool(
       maxLifetimeSeconds: config.maxLifetimeSeconds,
       ...(config.password && { password: config.password }),
       onConnect: async (client) => {
-        if (!identity.separate) return;
-        await assertExtensionSession(
-          client,
-          identity.login,
-          identity.dedicated ? schema : undefined,
-        );
-        await assertExtensionSchemaOwner(client, schema, identity.login, identity.dedicated);
+        await assertExtensionSession(client, identity.login, schema);
+        await assertExtensionSchemaOwner(client, schema, identity.login);
         await client.query("select pg_catalog.set_config('search_path', $1, false)", [searchPath]);
       },
     },

@@ -49,11 +49,8 @@ function configure(admin: Database, legacyRole: string, provisioner = true) {
   });
 }
 
-// PostgreSQL 15 prepares the owner and runtime logins only; the provisioner and split extension
-// logins need 16 or newer (the last describe block covers the refusals on 15).
+// The split roles need PostgreSQL 16 or newer (the last describe block covers the refusals on 15).
 describe.each([
-  { image: "postgres:15", populated: false, vector: false, provisioned: false },
-  { image: "postgres:15", populated: true, vector: false, provisioned: false },
   { image: TEST_PG_IMAGE, populated: false, vector: true, provisioned: true },
   { image: TEST_PG_IMAGE, populated: true, vector: true, provisioned: true },
 ])(
@@ -120,66 +117,14 @@ describe.each([
       await pg?.stop();
     });
 
-    it("checks readiness with the runtime login, holds db.mode to the persisted mode and rejects owner configuration in a serving process", async () => {
-      const split = config({ url: runtimeUrl, mode: "split" });
-      const quiet = createLogger("error", { write: () => {} });
+    it("rejects owner configuration in a serving process", async () => {
       await expect(
         prepareKernelDatabase(config({ url: runtimeUrl, migrationUrl: ownerUrl }).db),
       ).rejects.toThrow("only be set for capybara migrate");
-      if (!provisioned) {
-        await expect(prepareKernelDatabase(split.db)).rejects.toThrow(
-          "Split database roles need PostgreSQL 16 or newer",
-        );
-        return;
-      }
-      // the database was never converted, so split mode is refused by every process
-      await expect(prepareKernelDatabase(split.db)).rejects.toThrow(
-        "db.mode is split but the database still uses one login",
-      );
-      await expect(
-        openKernelCli(split, { logger: quiet, modules: [], redis: false }),
-      ).rejects.toThrow("db.mode is split but the database still uses one login");
-      await expect(migrateAll(config({ ...split.db, migrationUrl: ownerUrl }))).rejects.toThrow(
-        "db.mode is split but the database still uses one login",
-      );
-      await sql`UPDATE capybara.database_mode SET mode = 'split'`.execute(admin);
-      try {
-        await expect(prepareKernelDatabase(split.db)).resolves.toBeUndefined();
-        // there is no downgrade from split to single roles
-        const downgrade = "no downgrade from split to single roles";
-        await expect(prepareKernelDatabase(config({ url: runtimeUrl }).db)).rejects.toThrow(
-          downgrade,
-        );
-        await expect(
-          openKernelCli(config({ url: runtimeUrl }), {
-            logger: quiet,
-            modules: [],
-            redis: false,
-          }),
-        ).rejects.toThrow(downgrade);
-        await expect(
-          migrateAll(config({ url: runtimeUrl, migrationUrl: ownerUrl })),
-        ).rejects.toThrow(downgrade);
-      } finally {
-        await sql`UPDATE capybara.database_mode SET mode = 'single'`.execute(admin);
-      }
+      await expect(prepareKernelDatabase(config({ url: runtimeUrl }).db)).resolves.toBeUndefined();
     });
 
     if (populated && vector) {
-      it("initializes a single-login database on a server with split roles", async () => {
-        const sibling = await createFreshDatabase(pg.url);
-        try {
-          await expect(
-            prepareKernelDatabase(config({ url: sibling.url }).db),
-          ).resolves.toBeUndefined();
-          await expect(migrateAll(config({ url: sibling.url }))).resolves.toEqual([
-            { schema: "capybara", applied: [] },
-          ]);
-        } finally {
-          await sibling.drop();
-        }
-      });
-
       it("rejects unsafe roles and refuses to start with incomplete RLS activation", async () => {
         expect(await rlsEnforceProblem(owner, "capybara_owner")).toMatch(
           /owns or is a member of the owner/,
@@ -342,9 +287,6 @@ describe.each([
         "DELETE FROM capybara._migrations",
         "TRUNCATE capybara._migrations",
         "UPDATE capybara._migrations SET checksum = 'invalid'",
-        "UPDATE capybara.database_mode SET mode = 'split'",
-        "DELETE FROM capybara.database_mode",
-        "INSERT INTO capybara.database_mode (singleton, mode) VALUES (true, 'split')",
         "SELECT * FROM plugin_legacy.items",
       ]) {
         await expect(sql.raw(statement).execute(runtime)).rejects.toThrow(
@@ -358,9 +300,6 @@ describe.each([
           )
         ).rows,
       ).toEqual([{ rolsuper: false, rolbypassrls: false }]);
-      expect((await sql`SELECT mode FROM capybara.database_mode`.execute(runtime)).rows).toEqual([
-        { mode: "single" },
-      ]);
     });
 
     if (provisioned) {
@@ -564,7 +503,6 @@ describe.each([
         ).toEqual([{ distance: 0 }]);
     });
 
-    // Dedicated extension logins exist only in split mode, which needs PostgreSQL 16.
     (provisioned ? it : it.skip)(
       "lets a dedicated extension login use its own schema and store embeddings",
       async () => {
@@ -702,7 +640,6 @@ describe.each([
 
 describe("split roles on postgres:15", () => {
   let pg: Awaited<ReturnType<typeof startPostgresContainer>>;
-  let redis: Awaited<ReturnType<typeof startTestRedis>>;
   let admin: Database;
   const config = (db: object) =>
     KernelConfigSchema.parse({
@@ -712,70 +649,45 @@ describe("split roles on postgres:15", () => {
     });
 
   beforeAll(async () => {
-    [pg, redis] = await Promise.all([
-      startPostgresContainer({ image: "postgres:15" }),
-      startTestRedis(),
-    ]);
+    pg = await startPostgresContainer({ image: "postgres:15" });
     admin = createDb(pg.url, 1);
   });
 
   afterAll(async () => {
     await admin?.destroy();
-    await Promise.all([redis?.stop(), pg?.stop()]);
+    await pg?.stop();
   });
 
-  it("prepares owner and runtime without a provisioner, and the kernel refuses split mode", async () => {
+  it("refuses to prepare the roles, and the kernel refuses the server before migrating", async () => {
     const legacyRole = decodeURIComponent(new URL(pg.url).username);
     const roles = async () =>
       (
         await sql<{ rolname: string }>`SELECT rolname FROM pg_roles
-          WHERE rolname IN ('capybara_owner', 'capybara_runtime', 'capybara_extensions', 'capybara_provisioner')
+          WHERE rolname IN ('capybara_owner', 'capybara_runtime', 'capybara_provisioner')
           ORDER BY rolname`.execute(admin)
       ).rows.map((row) => row.rolname);
-    await expect(configure(admin, legacyRole, true)).rejects.toThrow(
-      /^capybara_provisioner and split extension logins need PostgreSQL 16 or newer \(server is 15\./,
-    );
-    expect(await roles()).toEqual([]);
-    await configure(admin, legacyRole, false);
-    // the shared extension login is gone: extensions get dedicated logins in split mode only
-    expect(await roles()).toEqual(["capybara_owner", "capybara_runtime"]);
-
-    const runtimeUrl = identity(pg.url, "capybara_runtime");
-    const ownerUrl = identity(pg.url, "capybara_owner");
-    {
-      const split = config({ url: runtimeUrl, mode: "split" });
-      const refusal =
-        /^Split database roles need PostgreSQL 16 or newer \(server is 15\..*\); upgrade PostgreSQL or set db\.mode to single to run with one login$/;
-      await expect(migrateAll(config({ ...split.db, migrationUrl: ownerUrl }))).rejects.toThrow(
-        refusal,
+    for (const provisioner of [true, false]) {
+      await expect(configure(admin, legacyRole, provisioner)).rejects.toThrow(
+        /^Capybara's database roles need PostgreSQL 16 or newer \(server is 15\./,
       );
-      await expect(prepareKernelDatabase(split.db)).rejects.toThrow(refusal);
-      await expect(
-        openKernelCli(split, {
-          logger: createLogger("error", { write: () => {} }),
-          modules: [],
-          redis: false,
-        }),
-      ).rejects.toThrow(refusal);
-      // refused before anything was migrated
-      expect(
-        (await sql`SELECT count(*)::int AS applied FROM capybara._migrations`.execute(admin)).rows,
-      ).toEqual([{ applied: 0 }]);
     }
+    expect(await roles()).toEqual([]);
 
-    // one login for extensions, with the owner and runtime logins
-    await migrateAll(config({ url: runtimeUrl, migrationUrl: ownerUrl }));
-    const kernel = await buildKernelWithConfig(
-      runConfig(
-        { pg: runtimeUrl, redis: redis.url },
-        { db: { url: runtimeUrl, rls: "enforce" }, roles: ["api"], extensions: [] },
-      ),
-    );
-    try {
-      await kernel.start();
-      expect(kernel.port).toBeGreaterThan(0);
-    } finally {
-      await kernel.close();
-    }
+    const db = config({ url: pg.url });
+    const refusal =
+      /^Split database roles need PostgreSQL 16 or newer \(server is 15\..*\); upgrade PostgreSQL$/;
+    await expect(migrateAll(db)).rejects.toThrow(refusal);
+    await expect(prepareKernelDatabase(db.db)).rejects.toThrow(refusal);
+    await expect(
+      openKernelCli(db, {
+        logger: createLogger("error", { write: () => {} }),
+        modules: [],
+        redis: false,
+      }),
+    ).rejects.toThrow(refusal);
+    // refused before anything was migrated
+    expect(
+      (await sql`SELECT to_regnamespace('capybara') IS NULL AS absent`.execute(admin)).rows,
+    ).toEqual([{ absent: true }]);
   });
 });

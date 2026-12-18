@@ -1,11 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { KernelConfigSchema } from "../../src/config/schema.js";
 import {
-  databaseModeProblem,
   initProvisionerUrlProblem,
   publicConnectMessage,
   splitRolesVersionMessage,
-} from "../../src/db/database-mode.js";
+} from "../../src/db/database-roles.js";
 
 const parse = (db: Record<string, unknown>) =>
   KernelConfigSchema.safeParse({
@@ -17,50 +16,28 @@ const parse = (db: Record<string, unknown>) =>
 const messages = (result: ReturnType<typeof parse>) =>
   result.success ? [] : result.error.issues.map((issue) => issue.message);
 
-describe("db.mode config", () => {
-  it("defaults to single, declares split alone and refuses the removed extension settings", () => {
-    const single = parse({});
-    expect(single.success && single.data.db.mode).toBe("single");
-    const split = parse({ mode: "split" });
-    expect(split.success && split.data.db.mode).toBe("split");
-    for (const removed of ["extensionsUrl", "extensionCredentialsDir"]) {
-      expect(parse({ mode: "split", [removed]: "postgres://x@db/capybara" }).success).toBe(false);
+describe("db config", () => {
+  it("refuses the removed database mode and extension settings", () => {
+    expect(parse({}).success).toBe(true);
+    for (const removed of ["mode", "extensionProvisioningUrl", "extensionsUrl"]) {
+      expect(parse({ [removed]: "postgres://x@db/capybara" }).success).toBe(false);
     }
-    expect(messages(parse({ mode: "split", url: "host=db dbname=capybara" }))).toEqual([
-      "db.url must be a postgres:// URL in split mode: extension logins connect to its endpoint",
+    expect(messages(parse({ url: "host=db dbname=capybara" }))).toEqual([
+      "db.url must be a postgres:// URL: extension logins connect to its endpoint",
     ]);
-  });
-
-  it("refuses the provisioner URL in single mode and accepts it in split mode", () => {
-    const provisionerUrl = "postgres://capybara_provisioner:secret@db/capybara";
-    const refused = parse({ provisionerUrl });
-    expect(messages(refused)).toEqual(["db.provisionerUrl is only used when db.mode is split"]);
-    expect(JSON.stringify(refused.error?.issues)).not.toContain("secret@");
-    expect(parse({ mode: "split", provisionerUrl }).success).toBe(true);
-  });
-});
-
-describe("databaseModeProblem", () => {
-  it("accepts the persisted mode and refuses a mismatch either way", () => {
-    expect(databaseModeProblem("single", "single")).toBeUndefined();
-    expect(databaseModeProblem("split", "split")).toBeUndefined();
-    expect(databaseModeProblem("split", "single")).toMatch(/db.mode is split .* one login/);
-    expect(databaseModeProblem("single", "split")).toMatch(/no downgrade from split to single/);
-  });
-
-  it("lets only the conversion move a single database to split, never back", () => {
-    expect(databaseModeProblem("split", "single", { converting: true })).toBeUndefined();
-    expect(databaseModeProblem("single", "split", { converting: true })).toMatch(/no downgrade/);
+    expect(
+      parse({ provisionerUrl: "postgres://capybara_provisioner:secret@db/capybara" }).success,
+    ).toBe(true);
   });
 
   it("names the server version in the PostgreSQL 16 refusal", () => {
     expect(splitRolesVersionMessage("15.8")).toBe(
-      "Split database roles need PostgreSQL 16 or newer (server is 15.8); upgrade PostgreSQL or set db.mode to single to run with one login",
+      "Split database roles need PostgreSQL 16 or newer (server is 15.8); upgrade PostgreSQL",
     );
   });
 });
 
-describe("the split-mode cluster preflight message", () => {
+describe("the split roles' cluster preflight message", () => {
   it("names every open database with its exact, quoted statements and no way around the REVOKE", () => {
     const message = publicConnectMessage([
       { name: "argus", capybara: false },
@@ -99,13 +76,10 @@ describe("the split-mode cluster preflight message", () => {
     );
   });
 
-  it("requires the provisioner URL for init in split mode only", () => {
-    expect(initProvisionerUrlProblem({ mode: "single" })).toBeUndefined();
+  it("requires the provisioner URL for init", () => {
     expect(
-      initProvisionerUrlProblem({ mode: "split", provisionerUrl: "postgres://p@db/capybara" }),
+      initProvisionerUrlProblem({ provisionerUrl: "postgres://p@db/capybara" }),
     ).toBeUndefined();
-    expect(initProvisionerUrlProblem({ mode: "split" })).toMatch(
-      /db.provisionerUrl is required for init in split mode/,
-    );
+    expect(initProvisionerUrlProblem({})).toMatch(/db.provisionerUrl is required for init/);
   });
 });

@@ -38,7 +38,7 @@ import {
 import { inTestOperationScope } from "../platform/operation-scope.js";
 
 /**
- * The super admin's routes for extension database logins in split mode (provisioning plan task
+ * The super admin's routes for extension database logins (provisioning plan task
  * 4b): the retry (a new generation, one owed reconcile, audited) and "uninstall and delete data"
  * (turns the extension off, deletes the catalog plugin shipping it, uninstalls it and writes the
  * purge confirmation bound to the new generation; session only, refusals before any write). Both
@@ -177,7 +177,6 @@ beforeAll(async () => {
       },
     ),
   );
-  expect(config.db.mode).toBe("split");
   raw = createDb(pgc.url, 3);
   db = kernelDb(raw);
   k = await startKernel(config, {

@@ -465,7 +465,6 @@ archives=$(jq -cn --arg archive "$work_dir/archives/$archive_name" '[$archive]')
 kernel_env="$work_dir/kernel.env"
 cat >"$kernel_env" <<ENV
 CAPYBARA_DB__URL=postgres://capybara_runtime:$runtime_password@127.0.0.1:$pg_port/capybara
-CAPYBARA_DB__MODE=split
 CAPYBARA_DB__PROVISIONER_URL=postgres://capybara_provisioner:$provisioner_password@127.0.0.1:$pg_port/capybara
 CAPYBARA_DB__RLS=enforce
 CAPYBARA_REDIS__URL=redis://127.0.0.1:$redis_port
@@ -497,7 +496,6 @@ ENV
   cat "$kernel_env" >"$migrate_env"
   cat >>"$migrate_env" <<ENV
 CAPYBARA_DB__MIGRATION_URL=postgres://capybara_owner:$owner_password@127.0.0.1:$pg_port/capybara
-CAPYBARA_DB__EXTENSION_PROVISIONING_URL=postgres://capybara:$pg_admin@127.0.0.1:$pg_port/capybara
 ENV
   env -i PATH="$PATH" HOME="$HOME" pnpm capybara --env-file "$migrate_env" migrate
 )

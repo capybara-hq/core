@@ -6,7 +6,7 @@ import type { NestFastifyApplication } from "@nestjs/platform-fastify";
 import type { ConfigSource } from "./config/load.js";
 import type { KernelConfig } from "./config/schema.js";
 import type { ConfigSourceKind } from "./config/sources.js";
-import { provisionerUrlProblem } from "./db/database-mode.js";
+import { provisionerUrlProblem } from "./db/database-roles.js";
 import { GitGateway } from "./git/gateway.js";
 import { createKernelAdapter } from "./http/adapter.js";
 import { createHttpApp, type KernelHttp } from "./http/app.js";

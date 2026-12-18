@@ -79,8 +79,32 @@ docker exec "$S3" wget -q -O /dev/null http://127.0.0.1:8333/healthz || fail "Se
 docker exec "$S3" sh -c 'echo "s3.bucket.create -name capybara" | weed shell -master=127.0.0.1:9333' >/dev/null \
   || fail "could not create the bucket"
 
+# The split database logins, as compose's db-roles step makes them: docker/db-roles.sql in one
+# transaction as the bootstrap superuser `capybara`, after closing the `postgres` database to PUBLIC
+# (split roles refuse a cluster with a database open to PUBLIC).
+DB_PW="$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+db_roles() {
+  {
+    echo "REVOKE CONNECT ON DATABASE postgres FROM PUBLIC;"
+    echo "BEGIN;"
+    for role in owner runtime provisioner; do
+      echo "SELECT pg_catalog.set_config('capybara.bootstrap_${role}_password', '$DB_PW', true);"
+    done
+    cat "$ROOT/docker/db-roles.sql"
+    printf '\nCOMMIT;\n'
+  } | docker exec -i "$PG" psql -X -q -v ON_ERROR_STOP=1 -U capybara -d capybara >/dev/null
+}
+db_url() { echo "postgres://$1:$DB_PW@$PG:5432/capybara"; }
+db_roles || fail "docker/db-roles.sql failed"
+
+PRESEED="$(node -p 'JSON.stringify(Object.values(require(process.argv[1]).reviews))' "$ROOT/docker/bootstrap-preseed.json")"
 ENV_ARGS=(
-  -e "CAPYBARA_DB__URL=postgres://capybara:capybara@$PG:5432/capybara"
+  -e "CAPYBARA_DB__URL=$(db_url capybara_runtime)"
+  -e "CAPYBARA_DB__PROVISIONER_URL=$(db_url capybara_provisioner)"
+  -e "CAPYBARA_DB__RLS=enforce"
+  # The release's bootstrap review preseed, as compose passes it: the bootstrap grants the batch
+  # before its second pass, which loads the object store for skills-core
+  -e "CAPYBARA_BOOTSTRAP__APPROVED_REVIEWS=$PRESEED"
   -e "CAPYBARA_REDIS__URL=redis://$VALKEY:6379"
   -e "CAPYBARA_MASTER_KEY=$MASTER_KEY"
   # The official marketplace is on by default and on the internet: tests stay offline.
@@ -120,8 +144,8 @@ docker run --rm --entrypoint sh "$API_IMAGE" -c '! command -v npm && ! command -
 [ "$(docker run --rm --entrypoint sh "$API_IMAGE" -c 'test -d /app/bootstrap && ls -A /app/bootstrap')" = "" ] \
   || fail "/app/bootstrap is missing or not empty"
 
-echo "==> migrate"
-run "$API_IMAGE" migrate
+echo "==> migrate (as capybara_owner)"
+run -e "CAPYBARA_DB__MIGRATION_URL=$(db_url capybara_owner)" "$API_IMAGE" migrate
 
 echo "==> bootstrap"
 psql() { docker exec "$PG" psql -U capybara -tAc "$1"; }
@@ -132,12 +156,17 @@ echo "$OUT" | grep -q "object-store-s3 $(pin object-store-s3): installed" || fai
 echo "$OUT" | grep -q "skills-core $(pin skills-core): imported into the catalog" || fail "bootstrap did not import skills-core"
 [ "$(psql "SELECT count(*) FROM capybara.catalog_items WHERE name = 'skills-core' AND builtin AND scope = 'all' AND deleted_at IS NULL")" = "1" ] \
   || fail "skills-core is not a builtin catalog item"
-[ "$(psql "SELECT count(*) FROM capybara.extension_installs WHERE source = 'bootstrap' AND required AND desired_state = 'enabled'")" = "2" ] \
-  || fail "expected two required, enabled bootstrap install records"
+# object-store-s3 is the one required bootstrap plugin (as compose-smoke.sh checks)
+[ "$(psql "SELECT string_agg(name, ',' ORDER BY name) FROM capybara.extension_installs WHERE source = 'bootstrap' AND required AND desired_state = 'enabled'")" = "object-store-s3" ] \
+  || fail "object-store-s3 is not the one required, enabled bootstrap install record"
 [ "$(psql "SELECT count(*) FROM capybara.bootstrap_runs")" = "1" ] || fail "expected one bootstrap run"
 OUT="$(run "$API_IMAGE" bootstrap)"
 echo "$OUT" | grep -q "Bootstrap already done" || fail "a second bootstrap did not skip: $OUT"
 [ "$(psql "SELECT count(*) FROM capybara.bootstrap_runs")" = "1" ] || fail "the second bootstrap ran again"
+
+echo "==> extensions db-login reconcile"
+# Every extension login desired active is made ready before the replicas start, as init does
+run "$API_IMAGE" extensions db-login reconcile || fail "extension login reconcile failed"
 
 echo "==> admin create --if-none --password-file"
 admin_create() {

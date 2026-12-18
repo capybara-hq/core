@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -76,6 +76,8 @@ beforeAll(async () => {
     "bootstrap.json",
   ]);
   await installCompiled(nm, "@capybara-hq/testing", "packages/testing", ["fixtures"]);
+  // The split database logins' script, which the testing package's prepack copies into dist
+  await cp(join(REPO, "docker/db-roles.sql"), join(nm, "@capybara-hq/testing/dist/db-roles.sql"));
 
   await mkdir(join(dir, "plugins/demo/src"), { recursive: true });
   await writeFile(join(dir, "plugins/demo/src/name.ts"), 'export const NAME: string = "demo";\n');

@@ -1303,7 +1303,7 @@ async function childRevision() {
     try {
       await connection.connect();
       await assertExtensionSession(connection, fixtureLogin, "plugin_device_local");
-      await assertExtensionSchemaOwner(connection, "plugin_device_local", fixtureLogin, true);
+      await assertExtensionSchemaOwner(connection, "plugin_device_local", fixtureLogin);
     } finally {
       await connection.end();
     }
@@ -1366,8 +1366,6 @@ async function childRevision() {
     identity: {
       login: url.username,
       url: url.href,
-      separate: true,
-      dedicated: true,
     },
     sandbox: {
       engineUrl: "http://engine-proxy",

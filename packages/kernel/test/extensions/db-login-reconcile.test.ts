@@ -62,7 +62,7 @@ import {
 } from "../helpers/runs.js";
 
 /**
- * The extension login reconcile in split mode (provisioning spec, "Desired state and reconcile",
+ * The extension login reconcile (provisioning spec, "Desired state and reconcile",
  * "Password lifecycle"): desired-state writers owe the reconcile intent first, the reconcile drives
  * the non-superuser provisioner to the row's current desired state, rotation and the `28P01` path
  * recover, the relay claims only from the recorded handoff, purge needs the durable confirmation,

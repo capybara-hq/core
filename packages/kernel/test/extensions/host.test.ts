@@ -18,7 +18,6 @@ import { createBusSubscriber } from "../../src/ctx/bus.js";
 import { createExtensionContext, type KernelDeps } from "../../src/ctx/create-ctx.js";
 import { createKeyring } from "../../src/ctx/secrets.js";
 import { kernelDb } from "../../src/db/kernel-schema.js";
-import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
 import { deploymentConfigHash, ExtensionHost } from "../../src/extensions/host.js";
 import type { DesiredExtension } from "../../src/extensions/installs.js";
@@ -32,7 +31,7 @@ import {
   declaredFixtureFacts,
   grantDeclaredRevision,
 } from "../helpers/approve-configured-fixture.js";
-import { testHost } from "../helpers/extensions.js";
+import { prepareHostTestDb, testExtensionIdentity, testHost } from "../helpers/extensions.js";
 
 // closefail 插件的 ctx.close() 失败（先真正关闭，避免泄漏连接），验证宿主记 warn
 vi.mock("../../src/ctx/create-ctx.js", async (importOriginal) => {
@@ -83,10 +82,24 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 beforeAll(async () => {
   [pg, rd] = await Promise.all([startTestPostgres(), startTestRedis()]);
   // 宿主读写插件权限快照（内核表）
-  await migrate(pg.url, {
-    schema: "capybara",
-    dir: fileURLToPath(new URL("../../src/migrations", import.meta.url)),
-  });
+  await prepareHostTestDb(pg.url, [
+    "badconfig",
+    "closefail",
+    "dep-provider",
+    "dep-requirer",
+    "fixture",
+    "fixture-two",
+    "noprovide",
+    "orgcfg",
+    "secretcfg",
+    "secrettransform",
+    "secretunion",
+    "subscriber",
+    "thrower",
+    "plugin-tmp",
+    "late-sub",
+    "ctx-test",
+  ]);
   redis = new Redis(rd.url);
   sub = createBusSubscriber(() => new Redis(rd.url));
   deps = {
@@ -505,16 +518,14 @@ describe("ExtensionHost.migrateOnly", () => {
     const migrationDb = await startTestPostgres();
     const migrationPool = createDb(migrationDb.url, 1);
     try {
-      await migrate(migrationDb.url, {
-        schema: "capybara",
-        dir: fileURLToPath(new URL("../../src/migrations", import.meta.url)),
-      });
+      await prepareHostTestDb(migrationDb.url, ["fixture"]);
       for (const name of ["fixture", "throws"]) {
         await grantDeclaredRevision(migrationPool, await declaredFixtureFacts(fx(name)));
       }
       const r = await ExtensionHost.migrateOnly([fx("fixture"), fx("throws")], {
         [KERNEL_FIXTURE_TRUST]: true,
         dbUrl: migrationDb.url,
+        extensionIdentity: testExtensionIdentity(migrationPool, migrationDb.url),
       });
       expect(r.map((x) => x.plugin)).toEqual(["fixture"]);
       expect(r[0]?.schema).toBe("plugin_fixture");
@@ -529,6 +540,7 @@ describe("ExtensionHost.migrateOnly", () => {
       ExtensionHost.migrateOnly([fx("fixture2"), fx("secretunion")], {
         [KERNEL_FIXTURE_TRUST]: true,
         dbUrl: deps.dbUrl,
+        extensionIdentity: testExtensionIdentity(deps.db, deps.dbUrl),
       }),
     ).rejects.toThrow(
       /plugin secretunion: config\.deployment: secret\(\) at "auth<union#1>\.token"/,
@@ -540,6 +552,7 @@ describe("ExtensionHost.migrateOnly", () => {
       ExtensionHost.migrateOnly([fx("fixture"), fx("fixture")], {
         [KERNEL_FIXTURE_TRUST]: true,
         dbUrl: deps.dbUrl,
+        extensionIdentity: testExtensionIdentity(deps.db, deps.dbUrl),
       }),
     ).rejects.toThrow(/more than once/);
   });

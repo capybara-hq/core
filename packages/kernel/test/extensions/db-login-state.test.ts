@@ -1,6 +1,6 @@
 import type { Job } from "bullmq";
 import { describe, expect, it, vi } from "vitest";
-import { provisionerUrlProblem } from "../../src/db/database-mode.js";
+import { provisionerUrlProblem } from "../../src/db/database-roles.js";
 import type { ExtensionDbConnection } from "../../src/db/extension-db.js";
 import {
   CredentialRecoveryBound,
@@ -104,7 +104,6 @@ describe("the 28P01 bound", () => {
   const connection = (revision: number): ExtensionDbConnection => ({
     login: "cap_ext_x",
     url: `postgres://cap_ext_x:${revision}@db/capybara`,
-    separate: true,
     revision,
   });
 
@@ -143,8 +142,8 @@ describe("the 28P01 bound", () => {
 });
 
 describe("the worker's provisioner URL", () => {
-  it("is required in split mode for the worker role only", () => {
-    const split = { mode: "split" as const, provisionerUrl: undefined };
+  it("is required for the worker role only", () => {
+    const split = { provisionerUrl: undefined };
     expect(provisionerUrlProblem({ roles: ["worker"], db: split })).toMatch(
       /db\.provisionerUrl is required/,
     );
@@ -153,13 +152,7 @@ describe("the worker's provisioner URL", () => {
     expect(
       provisionerUrlProblem({
         roles: ["worker"],
-        db: { mode: "split", provisionerUrl: "postgres://p@db/c" },
-      }),
-    ).toBeUndefined();
-    expect(
-      provisionerUrlProblem({
-        roles: ["worker"],
-        db: { mode: "single", provisionerUrl: undefined },
+        db: { provisionerUrl: "postgres://p@db/c" },
       }),
     ).toBeUndefined();
   });
@@ -192,8 +185,6 @@ describe("a probe that errs is no verdict", () => {
   const connection = (revision: number): ExtensionDbConnection => ({
     login: "cap_ext_x",
     url: `postgres://cap_ext_x:pw-${revision}@db/capybara`,
-    separate: true,
-    dedicated: true,
     revision,
   });
   const candidates = async () => [connection(1), connection(2)];

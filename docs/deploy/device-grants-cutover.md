@@ -515,11 +515,9 @@ as Z. Do not repeat those removals in the retained-enrollment rehearsal.
 Verify the following before C using the exact official digest and approved configuration.
 Missing inputs stop the rehearsal. Do not download or install anything inside C–E.
 
-- Check the persisted database mode and PostgreSQL version. Split mode requires PostgreSQL
-  16 or later and `db.provisionerUrl` even on an already split database. Keep the runtime
-  connection, schema owner migration connection and provisioner distinct. The elevated
-  `db.extensionProvisioningUrl` is for initial single-to-split conversion only. Omit it on
-  an already split database. Stop if conversion or role setup would be required.
+- Check the PostgreSQL version. Split database roles require PostgreSQL 16 or later and
+  `db.provisionerUrl`. Keep the runtime connection, schema owner migration connection and
+  provisioner distinct. Stop if role setup would be required.
 - Inventory every `config.extensions` entry, even if its grant is pending. Verify each
   reviewed local `.tgz` at its configured path or file URL, SHA-512, SDK compatibility,
   dependency order, migration files and writable private `extensionHost.dir` cache.
@@ -553,7 +551,7 @@ in force.
 | Input | Required evidence |
 | --- | --- |
 | Local file | Separately provisioned, access-restricted read-only mount via explicit `CAPYBARA_CONFIG_SOURCE=file` and `CAPYBARA_CONFIG_FILE`. Start with only the reviewed image environment allowlist and these selectors. Environment overrides win. Verify resolved inputs and their provenance. Reject remote or fallback sources, inherited configuration and unexpected overrides. |
-| Database | Runtime `db.url` only with persisted mode. No owner, provisioner, conversion or plugin credentials. Verify the effective identity and database-only egress. |
+| Database | Runtime `db.url` only. No owner, provisioner or plugin credentials. Verify the effective identity and database-only egress. |
 | Redis | A separately approved inert nonempty `redis.url` without credentials. Verify Redis and external access are denied. Reject connection attempts. |
 | Key | Independently approve the custodian, source and purpose of a base64 `masterKey` decoding to 32 bytes. Require empty `masterKeyPrevious`. Never copy the migrator environment, mounts or keyring or supply an arbitrary placeholder. Record no values. |
 
@@ -659,7 +657,7 @@ Use regular read-only files accessible only to the process or its dedicated grou
 
 | Input | Contract |
 | --- | --- |
-| `config.json` | Explicit file selectors from the configuration gate. Only `db` (runtime URL as `capybara_runtime` without query or fragment, mode `split`, RLS `enforce`), `redis.url` equal to `redis://127.0.0.1:1`, approved `masterKey` and optionally empty `masterKeyPrevious`. The inert address still needs approval and network denial. |
+| `config.json` | Explicit file selectors from the configuration gate. Only `db` (runtime URL as `capybara_runtime` without query or fragment, RLS `enforce`), `redis.url` equal to `redis://127.0.0.1:1`, approved `masterKey` and optionally empty `masterKeyPrevious`. The inert address still needs approval and network denial. |
 | `trust.json` | Independent `reviewer` and `controller` Ed25519 public keys in base64 DER SPKI. Pin the file separately from approval and control inputs. |
 | `approval.json` | Restricted D `manifest` including the controller SPKI fingerprint, authoritative `volume` identity and `configuration` digest, reviewer `signature` and, only on recovery, reviewer-signed `resume`. Preserve the original D ledger bytes. |
 | `control/permit.json` | Controller-signed `permit` plus `signature`. The permit binds D digest, C, image, deployment, database, volume, configuration digest, reviewer fingerprint, generation, unique attempt, slot, absolute end time and prior evidence. |
@@ -702,7 +700,7 @@ record before any further attempt. Exercise volume rollback with the external le
 intact and require refusal before DB access. A copied or rolled-back ledger on the
 same volume cannot meet this condition.
 
-Identify the short-lived mode probe and single runtime backend by `cap-cutover-`
+Identify the short-lived database-roles probe and single runtime backend by `cap-cutover-`
 followed by the first 48 hex characters of the canonical digest of
 `[deployment,generation,attempt]`. Verify the entire execution identity at the DB
 gate independently, including sessions without this label. From preflight through

@@ -13,7 +13,7 @@ import type { KernelSchemaDb } from "../db/kernel-schema.js";
 // placements by plugin and version, no org or account reference, no erasure rule).
 // 0240 adds directory_sync_state: org-owned (an org row rule; the org FK cascades), no account
 // column; its last_error is the extension's message, erased with the row.
-// 0241 adds database_mode and extension_db_logins, deployment state with no org or account
+// 0241 adds database_mode (dropped by 0288) and extension_db_logins, deployment state with no org or account
 // reference, and extension_data_purges (requested_by cleared by account erasure, deployment scope).
 // 0242 adds extension_db_logins.reconciled_generation and desired_generation, the handoff OID and
 // owner of extension_handoff_tables, and extension_data_purges.confirmed_generation: deployment
@@ -81,6 +81,7 @@ import type { KernelSchemaDb } from "../db/kernel-schema.js";
 // only FK and cascades). Ownership comes from the personal device row, which it does not
 // reference, and from the account and session it names while pending. Org and account purge
 // erase whole rows before the device parents.
+// 0288 drops database_mode (deployment state with no org or account reference).
 // The fingerprint includes relation/column identities and ordered PK, UNIQUE and inbound/outbound FK
 // columns and actions, including FKs from outside the kernel schema.
 export async function orgCatalogDrift(db: KernelSchemaDb): Promise<string | undefined> {
@@ -112,5 +113,5 @@ WITH catalog AS (
 SELECT md5(string_agg(entry, chr(10) ORDER BY entry COLLATE "C")) AS fingerprint FROM catalog
 `.execute(db);
 
-  return rows[0]?.fingerprint === "2c97b9dacc8c3d2f6d91cae46458c3bc" ? undefined : "schema-drift";
+  return rows[0]?.fingerprint === "9a06c8b2d7f6bd424f3ed349275c8024" ? undefined : "schema-drift";
 }

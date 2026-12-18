@@ -173,12 +173,10 @@ export const ERROR_CODES = {
   "extension.admission_refused": 409,
   "extension.not_disabled": 409,
   /**
-   * Split database mode: the extension's login row (`extension_db_logins`) is not `ready`, so the
+   * The extension's login row (`extension_db_logins`) is not `ready`, so the
    * kernel has no password to connect as it. Never falls back to another login.
    */
   "extension.db_login_not_ready": 409,
-  /** Retrying or purging an extension login outside split database mode (`db.mode: single`). */
-  "extension.db_login_unavailable": 409,
   /** No login row (`extension_db_logins`) exists for the extension: nothing to retry. */
   "extension.db_login_not_found": 404,
   /**

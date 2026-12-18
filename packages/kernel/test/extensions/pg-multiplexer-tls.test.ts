@@ -60,8 +60,6 @@ const connection = (
 ): ExtensionDbConnection => ({
   login: LOGIN,
   url: `postgresql://${LOGIN}:${password}@${host}:${fake.port}/${DB}`,
-  separate: true,
-  dedicated: true,
   revision,
 });
 

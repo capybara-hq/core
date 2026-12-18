@@ -254,7 +254,7 @@ export class ExtensionAdminOps {
       "promoteInstalled" | "prepareForCutover"
     >,
     /**
-     * The extension's login follows the deployment state in split mode: enabled wants it active,
+     * The extension's login follows the deployment state: enabled wants it active,
      * disabled and an uninstall that keeps data want it disabled.
      */
     @Inject(ExtensionDbLogins) private readonly dbLogins: Pick<ExtensionDbLogins, "desire">,
@@ -785,7 +785,6 @@ export class ExtensionAdminOps {
     }
     if (row && isDowngrade(pkg.version, row.version)) {
       const unrun = await unrunMigrations(
-        db,
         name,
         target.migrationSql,
         () => this.extensionDbIdentity.resolve(name),
@@ -1127,7 +1126,7 @@ export class ExtensionAdminOps {
       );
     }
     await db.deleteFrom("extension_installs").where("name", "=", name).execute();
-    // the data stays, so the login stays too, without LOGIN (split mode)
+    // the data stays, so the login stays too, without LOGIN
     await this.dbLogins.desire(name, "disabled");
     // 来源条目随安装记录一起删：之后不经目录重新安装时不再受旧条目的策略约束（T26 裁决）
     await db.deleteFrom("extension_catalog_sources").where("plugin", "=", name).execute();
@@ -1261,7 +1260,7 @@ export class ExtensionAdminOps {
       .execute();
     // switched on or off for the whole platform: every org's members refetch
     publishPlatformCapabilities(this.hints);
-    // its database login follows (split mode): an enabled extension keeps its grant
+    // its database login follows: an enabled extension keeps its grant
     await this.dbLogins.desire(name, state === "enabled" ? "active" : "disabled");
     if (state === "disabled") {
       await revokeSiteGrantsOfExtensionEverywhere(db, name);

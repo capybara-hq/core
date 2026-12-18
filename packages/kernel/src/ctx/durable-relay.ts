@@ -73,7 +73,7 @@ export class ExtensionEffectRelay {
     @Inject(KernelConfigService) readonly config: KernelConfigService,
     @Inject(LockService) readonly lockService: LockService,
     @Inject(KERNEL_LOGGER) readonly log: KernelLogger,
-    /** Split mode: a missing or foreign handoff table owes the reconcile that restores it. */
+    /** A missing or foreign handoff table owes the reconcile that restores it. */
     @Inject(ExtensionDbLogins)
     private readonly dbLogins: Pick<ExtensionDbLogins, "oweHandoffRepair">,
   ) {}
@@ -157,17 +157,18 @@ export class ExtensionEffectRelay {
             "The extension handoff table is missing",
           );
         const identity = this.identity.login(plugin);
-        // Split mode checks every claim against the relation the reconcile recorded: its OID and
-        // its owner; an unrecorded one (not provisioned yet) claims nothing either
-        if (identity.separate && (oid === null || owner === null)) {
+        // Every claim is checked against the relation the reconcile recorded: its OID and its
+        // owner; an unrecorded one (not provisioned yet) claims nothing either
+        if (oid === null || owner === null) {
           throw new ExtensionEffectFailure(
             "handoff_foreign",
             "The extension handoff table is not recorded as provisioned",
           );
         }
-        const guard: HandoffGuard = identity.separate
-          ? { login: identity.login, expected: { oid: String(oid), owner: String(owner) } }
-          : { login: null };
+        const guard: HandoffGuard = {
+          login: identity.login,
+          expected: { oid: String(oid), owner: String(owner) },
+        };
         await asPlatform("Relay extension handoffs and their outbox references", async () => {
           await this.redrive(plugin, guard, ring, active);
           await this.ingest(plugin, guard, ring, active);
@@ -178,15 +179,12 @@ export class ExtensionEffectRelay {
         if (active.aborted) continue;
         const failure = classifyEffectFailure(error);
         if (failure.code === "handoff_missing" || failure.code === "handoff_foreign") {
-          const split = this.identity.login(plugin).separate;
-          if (split) {
-            const status = await this.handoffStatus(plugin, schema, oid, owner);
-            if (status === "changed") continue;
-            if (status === "unready") {
-              // Clear a previous fault when the login is disabled or no longer ready.
-              await this.handoffHealth(schema, plugin, null);
-              continue;
-            }
+          const status = await this.handoffStatus(plugin, schema, oid, owner);
+          if (status === "changed") continue;
+          if (status === "unready") {
+            // Clear a previous fault when the login is disabled or no longer ready.
+            await this.handoffHealth(schema, plugin, null);
+            continue;
           }
           if (await this.handoffHealth(schema, plugin, failure.code)) {
             this.log.error("Extension handoff health fault", {
@@ -195,8 +193,8 @@ export class ExtensionEffectRelay {
               message: failure.message,
             });
           }
-          // split mode: the reconcile restores the provisioned table (once per generation)
-          if (split && (await this.dbLogins.oweHandoffRepair(plugin))) {
+          // the reconcile restores the provisioned table (once per generation)
+          if (await this.dbLogins.oweHandoffRepair(plugin)) {
             this.log.warn("Extension handoff repair owed", { plugin, code: failure.code });
           }
         } else {

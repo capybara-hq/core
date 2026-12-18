@@ -976,7 +976,6 @@ export class PluginImport {
         await this.extensionState(m.name, packageName as string),
       );
       await assertDowngradable(
-        this.db,
         extension,
         ext.migrationSql,
         this.extensionDbIdentity,
@@ -1779,7 +1778,6 @@ export class PluginImport {
       // before anything is written
       if (now.action === "upgrade" && stored) {
         await assertDowngradable(
-          t,
           now,
           stored.migrationSql,
           this.extensionDbIdentity,
@@ -2662,7 +2660,6 @@ function reviewIcon(
  * back to a version whose migrations have all run).
  */
 async function assertDowngradable(
-  db: KernelSchemaDb,
   p: Pick<PluginReviewExtension, "name" | "action" | "version" | "currentVersion">,
   migrationSql: { file: string; sql: string }[],
   identity: ExtensionDbIdentity,
@@ -2671,7 +2668,6 @@ async function assertDowngradable(
   if (p.action !== "upgrade" || p.currentVersion === null) return;
   if (!semver.valid(p.currentVersion) || !semver.lt(p.version, p.currentVersion)) return;
   const unrun = await unrunMigrations(
-    db,
     p.name,
     migrationSql,
     () => identity.resolve(p.name),
