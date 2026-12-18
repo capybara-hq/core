@@ -5,6 +5,7 @@ import {
   type ToolCallContext,
 } from "@capybara-hq/plugin-sdk";
 import type { KernelExtensionContext } from "../../ctx/create-ctx.js";
+import { ApiError } from "../../errors.js";
 import { linkSignals } from "../../linked-signal.js";
 import { liveCallIdentity } from "../../tools/call-scope.js";
 import {
@@ -13,17 +14,23 @@ import {
   DEVICE_TRANSFERS_PER_CALL,
   type DeviceAccessReply,
   type DeviceCallIdentity,
+  type DeviceRouteMethod,
+  type DeviceRouteScope,
   parseBlockedHostsReport,
   parseEnsureService,
+  parseLoopbackGrantResult,
   parseLoopbackPortsToolRequest,
+  parseRouteFrame,
   parseServiceRequest,
   parseServiceStatus,
   parseSiteAccessRequest,
   parseSiteGrantsRequest,
   parseSiteGrantsResult,
+  parseStreamTicketResult,
   parseTransferHandle,
   parseTransferOffset,
   parseUploadOpen,
+  routeApiFailure,
 } from "./codecs/device-access.js";
 import { encodeDeviceBrokerError } from "./codecs/device-provider-errors.js";
 import type { CodecSinkBudget } from "./codecs/index.js";
@@ -32,8 +39,10 @@ import { createListingHost } from "./listing-host.js";
 import {
   LISTING_CALL_FIELDS,
   type ListingCall,
+  type ListingEmbedCaller,
   type ListingFacts,
   type ListingOutcome,
+  type ListingSource,
   LoopbackListing,
 } from "./loopback-listing.js";
 import { IsolatedRpcError, RpcByteChunk } from "./rpc.js";
@@ -84,8 +93,9 @@ function liveCall(
 
 /** The remaining time of the invocation's trusted deadline (`performance.now()` clock). */
 function remainingMs(scope: Invocation): number {
-  const deadline = scope.deadline;
-  if (deadline === undefined) return refuse();
+  // a unary route's device access budget bounds it too (5.1e PR 3b)
+  const deadline = Math.min(scope.deadline ?? Infinity, scope.route?.deadline ?? Infinity);
+  if (!Number.isFinite(deadline)) return refuse();
   const left = Math.floor(deadline - performance.now());
   return left > 0 ? left : refuse();
 }
@@ -99,6 +109,8 @@ async function answer(
   scope: Invocation,
   signal: AbortSignal,
   run: () => Promise<unknown> | unknown,
+  /** A route method: its allowlisted `ApiError` codes cross with their status (5.1e PR 3b). */
+  method?: DeviceRouteMethod,
 ): Promise<DeviceAccessReply> {
   const ms = remainingMs(scope);
   signal.throwIfAborted();
@@ -117,6 +129,10 @@ async function answer(
     if (error instanceof DeviceAccessError) {
       const failure = encodeDeviceBrokerError(error);
       if (failure.kind === "access") return { ok: false, error: failure };
+    }
+    if (method !== undefined && error instanceof ApiError) {
+      const failure = routeApiFailure(method, error.code);
+      if (failure) return { ok: false, error: failure };
     }
     return refuse();
   } finally {
@@ -209,6 +225,91 @@ function takeUpload(scope: Invocation, id: string, size?: number): Transfer {
 }
 
 /**
+ * A service's answer: empty, one chunk beside the reply, or an answer transfer of the invocation
+ * read back in chunks. Past dispatch, `overloaded` does not mean the request was not sent.
+ */
+function bytesReply(
+  scope: Invocation,
+  out: unknown,
+  budget: CodecSinkBudget | undefined,
+): DeviceAccessReply | RpcByteChunk {
+  if (!(out instanceof Uint8Array) || out.byteLength > DEVICE_SERVICE_MAX_MESSAGE) return refuse();
+  if (out.byteLength === 0) return { ok: true } satisfies DeviceAccessReply;
+  if (out.byteLength <= DEVICE_TRANSFER_CHUNK)
+    return new RpcByteChunk({ ok: true }, Uint8Array.from(out));
+  const response = openTransfer(
+    scope,
+    "answer",
+    out.byteLength,
+    () => Uint8Array.from(out),
+    budget,
+  );
+  return { ok: true, value: { response, size: out.byteLength } } satisfies DeviceAccessReply;
+}
+
+/** The org embed caller of a unary route, as the kernel's route guard built it. */
+interface RouteEmbedCaller {
+  access: "embed";
+  scope: "org";
+  orgId: string;
+  accountId: string;
+  role: ListingEmbedCaller["role"];
+  contribution: string;
+  conversationId: string;
+  exp: number;
+}
+
+interface RouteUse {
+  own: DeviceRouteScope;
+  caller: RouteEmbedCaller;
+  route: NonNullable<Invocation["route"]>;
+}
+
+/**
+ * A viewer method's admission (routes design, "Admission"): only a unary route invocation, with
+ * no tool or watcher call, whose guard caller is an org embed of a conversation in the
+ * invocation's org (Browser's `scopeOf`), before its budget ends. The scope is the host's, from
+ * that caller: any field the child sent that differs refuses the call.
+ */
+function routeUse(scope: Invocation, org: string, sent: DeviceRouteScope): RouteUse {
+  const route = scope.route;
+  if (
+    route === undefined ||
+    scope.toolCall !== undefined ||
+    scope.watchCall !== undefined ||
+    scope.mode !== "org" ||
+    !(route.deadline > performance.now())
+  )
+    return refuse();
+  const caller = route.caller as Partial<RouteEmbedCaller>;
+  if (
+    caller.access !== "embed" ||
+    caller.scope !== "org" ||
+    caller.orgId !== org ||
+    typeof caller.accountId !== "string" ||
+    caller.accountId === "" ||
+    typeof caller.conversationId !== "string" ||
+    caller.conversationId === "" ||
+    typeof caller.contribution !== "string" ||
+    typeof caller.role !== "string" ||
+    typeof caller.exp !== "number"
+  )
+    return refuse();
+  const own = {
+    orgId: caller.orgId,
+    accountId: caller.accountId,
+    conversationId: caller.conversationId,
+  };
+  if (
+    sent.orgId !== own.orgId ||
+    sent.accountId !== own.accountId ||
+    sent.conversationId !== own.conversationId
+  )
+    return refuse();
+  return { own, caller: caller as RouteEmbedCaller, route };
+}
+
+/**
  * Per invocation: its one loopback listing (5.1e PR 3a), bound to the first service it reads. The
  * map is keyed by the host's own invocation object, so no other invocation or lane can reach it;
  * its id stands for both the invocation and the lane in the listing's facts.
@@ -217,6 +318,110 @@ const listings = new WeakMap<
   Invocation,
   { listing: LoopbackListing; facts: ListingFacts; reference: Promise<string> }
 >();
+
+/** How one invocation's listing binds: the host's own source object and the facts it verified. */
+interface ListingBinding {
+  entry: "tool" | "http-unary";
+  origin: object;
+  orgId: string;
+  accountId: string;
+  conversationId: string;
+  /** The root the source names (a tool call's own); a route's comes from the host's live read. */
+  root?: string;
+  /** The embed facts of a unary route source. */
+  embed?: Pick<ListingFacts, "contribution" | "viewerRole" | "viewerExpiresAt">;
+  source: (rootConversationId: string) => ListingSource;
+}
+
+/**
+ * One `loopbackPorts` read through the invocation's LoopbackListing, bound on the first read to
+ * the host's source, the owner's conversation, its root and the root's bound device (read by the
+ * host; the listing rechecks it). A refused bind stays cached: the invocation fails closed.
+ */
+async function readListing(
+  ctx: KernelExtensionContext,
+  scope: Invocation,
+  signal: AbortSignal,
+  service: string,
+  binding: ListingBinding,
+): Promise<DeviceAccessReply> {
+  const support = ctx.loopbackListing;
+  if (!support || (scope.role !== "api" && scope.role !== "worker")) return refuse();
+  // the listing is sealed when the invocation ends: without both hooks that would hold only
+  // through garbage collection, so the listing is not bound at all (#2271 F4)
+  const { cleanup, signal: parent } = scope;
+  if (cleanup === undefined || parent === undefined) return refuse();
+  const role = scope.role;
+  return answer(scope, signal, async () => {
+    let entry = listings.get(scope);
+    if (entry === undefined) {
+      const live = await support.live({
+        orgId: binding.orgId,
+        conversationId: binding.conversationId,
+      });
+      const deviceId = live.root?.deviceId;
+      const root = binding.root ?? live.conversation?.rootConversationId;
+      if (typeof deviceId !== "string" || typeof root !== "string") return refuse();
+      entry = listings.get(scope);
+      if (entry === undefined) {
+        const id = randomUUID();
+        const facts: ListingFacts = {
+          entry: binding.entry,
+          origin: binding.origin,
+          invocation: id,
+          lane: id,
+          role,
+          mode: "org",
+          extension: support.extension,
+          revision: support.revision,
+          orgId: binding.orgId,
+          accountId: binding.accountId,
+          ownerAccountId: binding.accountId,
+          conversationId: binding.conversationId,
+          rootConversationId: root,
+          deviceId,
+          service,
+          action: "loopbackPorts",
+          deadline: Date.now() + remainingMs(scope),
+          ...binding.embed,
+        };
+        const listing = new LoopbackListing(createListingHost(support, service), facts, parent);
+        cleanup.add(() => {
+          listing.seal();
+          return undefined;
+        });
+        const reference = listing.bind(binding.source(root));
+        reference.catch(() => {});
+        entry = { listing, facts, reference };
+        listings.set(scope, entry);
+      }
+    }
+    const { listing, facts } = entry;
+    const reference = await entry.reference;
+    const callFacts = Object.fromEntries(
+      LISTING_CALL_FIELDS.map((field) => [field, facts[field]]),
+    ) as unknown as ListingCall;
+    let outcome: ListingOutcome | undefined;
+    // the call's signal and its deadline, released when the read settles
+    const linked = linkSignals([signal]);
+    linked.deadline(remainingMs(scope));
+    try {
+      await listing.read(
+        { method: "loopbackPorts", reference, service },
+        callFacts,
+        linked.signal,
+        (published) => {
+          outcome = published;
+        },
+      );
+    } finally {
+      linked.dispose();
+    }
+    if (outcome === undefined) return refuse();
+    if (!outcome.ok) throw outcome.error;
+    return outcome.views;
+  });
+}
 
 /** `deviceAccess.*` broker methods for the revision's kernel ctx (merged into the dispatch table). */
 export function deviceAccessDispatch(
@@ -318,20 +523,7 @@ export function deviceAccessDispatch(
         // the backend settled: its body is no longer held
         upload?.release();
         if (!reply.ok) return reply;
-        const out = reply.value;
-        if (!(out instanceof Uint8Array) || out.byteLength > DEVICE_SERVICE_MAX_MESSAGE)
-          return refuse();
-        if (out.byteLength === 0) return { ok: true } satisfies DeviceAccessReply;
-        if (out.byteLength <= DEVICE_TRANSFER_CHUNK)
-          return new RpcByteChunk({ ok: true }, Uint8Array.from(out));
-        const response = openTransfer(
-          scope,
-          "answer",
-          out.byteLength,
-          () => Uint8Array.from(out),
-          budget,
-        );
-        return { ok: true, value: { response, size: out.byteLength } } satisfies DeviceAccessReply;
+        return bytesReply(scope, reply.value, budget);
       } finally {
         upload?.release();
       }
@@ -413,95 +605,221 @@ export function deviceAccessDispatch(
       if (args.length !== 1) return refuse();
       const request = parseLoopbackPortsToolRequest(args[0]);
       const { call, identity } = liveCall(scope, org, request.call);
-      const support = ctx.loopbackListing;
-      if (identity.watch || !support || (scope.role !== "api" && scope.role !== "worker"))
-        return refuse();
-      // the listing is sealed when the invocation ends: without both hooks that would hold only
-      // through garbage collection, so the listing is not bound at all (#2271 F4)
-      const { cleanup, signal: parent } = scope;
-      if (cleanup === undefined || parent === undefined) return refuse();
-      const role = scope.role;
-      return answer(scope, signal, async () => {
-        let entry = listings.get(scope);
-        if (entry === undefined) {
-          // the bound device is the root's live one, read by the host; the listing rechecks it
-          const live = await support.live({
+      if (identity.watch) return refuse();
+      return readListing(ctx, scope, signal, request.service, {
+        entry: "tool",
+        origin: call,
+        orgId: identity.orgId,
+        accountId: identity.accountId,
+        conversationId: identity.conversationId,
+        source: () => ({
+          kind: "tool",
+          origin: call,
+          toolCall: {
             orgId: identity.orgId,
+            accountId: identity.accountId,
             conversationId: identity.conversationId,
-          });
-          const deviceId = live.root?.deviceId;
-          if (typeof deviceId !== "string") return refuse();
-          entry = listings.get(scope);
-          if (entry === undefined) {
-            const id = randomUUID();
-            const facts: ListingFacts = {
-              entry: "tool",
-              origin: call,
-              invocation: id,
-              lane: id,
-              role,
-              mode: "org",
-              extension: support.extension,
-              revision: support.revision,
-              orgId: identity.orgId,
-              accountId: identity.accountId,
-              ownerAccountId: identity.accountId,
-              conversationId: identity.conversationId,
-              rootConversationId: identity.rootConversationId,
-              deviceId,
-              service: request.service,
-              action: "loopbackPorts",
-              deadline: Date.now() + remainingMs(scope),
-            };
-            const listing = new LoopbackListing(
-              createListingHost(support, request.service),
-              facts,
-              parent,
-            );
-            cleanup.add(() => {
-              listing.seal();
-              return undefined;
-            });
-            const reference = listing.bind({
-              kind: "tool",
-              origin: call,
-              toolCall: {
-                orgId: identity.orgId,
-                accountId: identity.accountId,
-                conversationId: identity.conversationId,
-                rootConversationId: identity.rootConversationId,
-              },
-            });
-            reference.catch(() => {});
-            entry = { listing, facts, reference };
-            listings.set(scope, entry);
-          }
-        }
-        const { listing, facts } = entry;
-        const reference = await entry.reference;
-        const callFacts = Object.fromEntries(
-          LISTING_CALL_FIELDS.map((field) => [field, facts[field]]),
-        ) as unknown as ListingCall;
-        let outcome: ListingOutcome | undefined;
-        // the call's signal and its deadline, released when the read settles
-        const linked = linkSignals([signal]);
-        linked.deadline(remainingMs(scope));
-        try {
-          await listing.read(
-            { method: "loopbackPorts", reference, service: request.service },
-            callFacts,
-            linked.signal,
-            (published) => {
-              outcome = published;
-            },
-          );
-        } finally {
-          linked.dispose();
-        }
-        if (outcome === undefined) return refuse();
-        if (!outcome.ok) throw outcome.error;
-        return outcome.views;
+            rootConversationId: identity.rootConversationId,
+          },
+        }),
+        root: identity.rootConversationId,
       });
     },
+    ...routeMethods(ctx, budget),
   };
+}
+
+/**
+ * The viewer methods of a unary route invocation (5.1e PR 3b): each runs the revision's
+ * `ctx.deviceAccess` for this route (`routeDeviceAccess`) with the route's viewer snapshot and
+ * deadline, on the host's scope from the guard caller.
+ */
+function routeMethods(
+  ctx: KernelExtensionContext,
+  budget: CodecSinkBudget | undefined,
+): Record<string, Dispatch> {
+  const apiFor = (use: RouteUse) => {
+    const access = ctx.routeDeviceAccess?.({
+      viewer: use.route.viewer,
+      deadline: use.route.deadline,
+    });
+    if (!access) return refuse();
+    return access;
+  };
+  const one = <M extends DeviceRouteMethod>(
+    method: M,
+    run: (
+      frame: ReturnType<typeof parseRouteFrame<M>>,
+      use: RouteUse,
+      scope: Invocation,
+      signal: AbortSignal,
+      args: unknown[],
+    ) => Promise<unknown>,
+    arity = 1,
+  ): [string, Dispatch] => [
+    `deviceAccess.route.${method}`,
+    async (args, org, scope, signal) => {
+      if (args.length < 1 || args.length > arity) return refuse();
+      const frame = parseRouteFrame(method, args[0]);
+      return run(frame, routeUse(scope, org, frame.scope), scope, signal, args);
+    },
+  ];
+  return Object.fromEntries([
+    one("streamTicket", async (frame, use, scope, signal) => {
+      const reply = await answer(
+        scope,
+        signal,
+        () => apiFor(use).streamTicket({ ...use.own, service: frame.service }),
+        "streamTicket",
+      );
+      if (!reply.ok) return reply;
+      return { ok: true, value: parseStreamTicketResult(reply.value ?? null) };
+    }),
+    one("addNetworkHosts", async (frame, use, scope, signal) =>
+      answer(
+        scope,
+        signal,
+        async () => {
+          await apiFor(use).addNetworkHosts({ ...use.own, hosts: frame.hosts });
+        },
+        "addNetworkHosts",
+      ),
+    ),
+    one("answerHandoff", async (frame, use, scope, signal) =>
+      answer(
+        scope,
+        signal,
+        async () => {
+          await apiFor(use).answerHandoff({
+            ...use.own,
+            callId: frame.callId,
+            handoffConversationId: frame.handoffConversationId,
+            done: frame.done,
+          });
+        },
+        "answerHandoff",
+      ),
+    ),
+    // a panel click only: routeUse already refuses an invocation carrying a tool or watcher call
+    one("grantLoopbackPort", async (frame, use, scope, signal) => {
+      const reply = await answer(
+        scope,
+        signal,
+        () =>
+          apiFor(use).grantLoopbackPort({ ...use.own, service: frame.service, port: frame.port }),
+        "grantLoopbackPort",
+      );
+      if (!reply.ok) return reply;
+      return { ok: true, value: parseLoopbackGrantResult(reply.value ?? null) };
+    }),
+    one("revokeLoopbackPort", async (frame, use, scope, signal) =>
+      answer(
+        scope,
+        signal,
+        async () => {
+          await apiFor(use).revokeLoopbackPort({
+            ...use.own,
+            service: frame.service,
+            port: frame.port,
+          });
+        },
+        "revokeLoopbackPort",
+      ),
+    ),
+    // Through the invocation's LoopbackListing, bound to the guard's own caller object as the
+    // verified exchange of this unary embed route.
+    one("loopbackPorts", async (frame, use, scope, signal) =>
+      readListing(ctx, scope, signal, frame.service, {
+        entry: "http-unary",
+        origin: use.route.caller,
+        orgId: use.own.orgId,
+        accountId: use.own.accountId,
+        conversationId: use.own.conversationId,
+        embed: {
+          contribution: use.caller.contribution,
+          viewerRole: use.caller.role,
+          viewerExpiresAt: use.caller.exp * 1000,
+        },
+        source: () => ({
+          kind: "embed",
+          origin: use.route.caller,
+          caller: {
+            access: "embed",
+            scope: "org",
+            orgId: use.caller.orgId,
+            accountId: use.caller.accountId,
+            role: use.caller.role,
+            contribution: use.caller.contribution,
+            conversationId: use.caller.conversationId,
+            exp: use.caller.exp,
+          },
+        }),
+      }),
+    ),
+    one("siteGrants", async (frame, use, scope, signal) => {
+      const reply = await answer(
+        scope,
+        signal,
+        () => apiFor(use).siteGrants({ ...use.own, service: frame.service }),
+        "siteGrants",
+      );
+      if (!reply.ok) return reply;
+      return { ok: true, value: parseSiteGrantsResult(reply.value ?? null) };
+    }),
+    one("revokeSiteGrant", async (frame, use, scope, signal) =>
+      answer(
+        scope,
+        signal,
+        async () => {
+          await apiFor(use).revokeSiteGrant({
+            ...use.own,
+            service: frame.service,
+            origin: frame.origin,
+            action: frame.action,
+          });
+        },
+        "revokeSiteGrant",
+      ),
+    ),
+    // A panel request (routes design, "Viewer request"): only with the route's verified viewer,
+    // forced ifRunning, the body at most one chunk beside the frame. The backend runs its panel
+    // path on the host's own call object for this route, checked against caller.viewer.
+    one(
+      "request",
+      async (frame, use, scope, signal, args) => {
+        if (use.route.viewer === null) return refuse();
+        const inline = args[1];
+        if (
+          args.length === 2 &&
+          (!(inline instanceof Uint8Array) ||
+            inline.byteLength === 0 ||
+            inline.byteLength > DEVICE_TRANSFER_CHUNK)
+        )
+          return refuse();
+        const body = inline instanceof Uint8Array ? Uint8Array.from(inline) : new Uint8Array(0);
+        if (!roomBesides(scope, undefined)) return refuse();
+        const call = Object.freeze({
+          ...use.own,
+          ownerAccountId: use.own.accountId,
+          callId: `route:${randomUUID()}`,
+          signal,
+        }) as unknown as ToolCallContext;
+        const reply = await answer(
+          scope,
+          signal,
+          () =>
+            apiFor(use).request(call, {
+              service: frame.service,
+              body,
+              timeoutMs: Math.min(frame.timeoutMs, remainingMs(scope)),
+              ifRunning: true,
+            }),
+          "request",
+        );
+        if (!reply.ok) return reply;
+        return bytesReply(scope, reply.value, budget);
+      },
+      2,
+    ),
+  ]);
 }

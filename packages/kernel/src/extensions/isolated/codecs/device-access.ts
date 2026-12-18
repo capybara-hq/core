@@ -290,7 +290,7 @@ export function parseSiteGrantsResult(
  */
 export type DeviceAccessReply =
   | { ok: true; value?: unknown }
-  | { ok: false; error: Extract<DeviceFailure, { kind: "access" }> };
+  | { ok: false; error: Extract<DeviceFailure, { kind: "access" }> | DeviceRouteApiFailure };
 
 /** Child side: the value of a reply, or the `DeviceAccessError` it carries. */
 export function deviceAccessReplyValue(reply: unknown): unknown {
@@ -448,4 +448,173 @@ const answerRef = z.strictObject({ response: transferHandle, size: messageSize.m
 export function parseAnswerRef(value: unknown): z.infer<typeof answerRef> {
   checkFields(value);
   return codecValue(answerRef, value);
+}
+
+// Route methods (5.1e PR 3b, routes design "Route scope and viewer snapshot"). A unary route
+// invocation of an org embed caller with a conversation runs the viewer methods: the child sends
+// the scope it believes in, the host refuses any field that differs from its own route caller's,
+// and runs the backend with the host's scope and the route's viewer snapshot.
+
+/** The route budget a device access call in a unary route works within (`performance.now()`). */
+export const DEVICE_ACCESS_ROUTE_BUDGET_MS = 30_000;
+
+const routeId = z.string().min(1).max(256);
+const routeScopeFrame = z.strictObject({
+  orgId: routeId,
+  accountId: routeId,
+  conversationId: routeId,
+});
+export type DeviceRouteScope = z.infer<typeof routeScopeFrame>;
+const ROUTE_BOUNDS: FieldBounds = { depth: 2, keys: 6, items: 64 };
+
+const routeFrames = {
+  streamTicket: z.strictObject({ scope: routeScopeFrame, service }),
+  addNetworkHosts: z.strictObject({
+    scope: routeScopeFrame,
+    hosts: z.array(z.string().min(1).max(253)).min(1).max(64),
+  }),
+  answerHandoff: z.strictObject({
+    scope: routeScopeFrame,
+    callId: routeId,
+    handoffConversationId: routeId,
+    done: z.boolean(),
+  }),
+  grantLoopbackPort: z.strictObject({
+    scope: routeScopeFrame,
+    service,
+    port: z.int().min(1).max(65535),
+  }),
+  revokeLoopbackPort: z.strictObject({
+    scope: routeScopeFrame,
+    service,
+    port: z.int().min(1).max(65535),
+  }),
+  loopbackPorts: z.strictObject({ scope: routeScopeFrame, service }),
+  siteGrants: z.strictObject({ scope: routeScopeFrame, service }),
+  revokeSiteGrant: z.strictObject({
+    scope: routeScopeFrame,
+    service,
+    origin: z.string().min(1).max(300),
+    action: z.enum(SITE_ACCESS_ACTIONS),
+  }),
+  request: z.strictObject({
+    scope: routeScopeFrame,
+    service,
+    timeoutMs: z
+      .int()
+      .min(1)
+      .max(2 ** 31 - 1),
+  }),
+} as const;
+export type DeviceRouteMethod = keyof typeof routeFrames;
+export const DEVICE_ROUTE_METHODS = Object.keys(routeFrames) as DeviceRouteMethod[];
+
+export function parseRouteFrame<M extends DeviceRouteMethod>(
+  method: M,
+  value: unknown,
+): z.infer<(typeof routeFrames)[M]> {
+  checkFields(value, 0, ROUTE_BOUNDS);
+  deviceJson(value, CODEC_CONTROL_BYTES);
+  return codecValue(routeFrames[method] as z.ZodType<unknown>, value) as z.infer<
+    (typeof routeFrames)[M]
+  >;
+}
+
+const ticket = z.strictObject({
+  url: z.string().min(1).max(2048),
+  expiresAt: z.string().refine((text) => {
+    const date = new Date(text);
+    return Number.isFinite(date.getTime()) && date.toISOString() === text;
+  }),
+});
+
+export function parseStreamTicketResult(value: unknown): z.infer<typeof ticket> {
+  checkFields(value);
+  deviceJson(value, CODEC_CONTROL_BYTES);
+  return codecValue(ticket, value);
+}
+
+export function parseLoopbackGrantResult(
+  value: unknown,
+): Awaited<ReturnType<DeviceAccessCtx["grantLoopbackPort"]>> {
+  checkFields(value);
+  deviceJson(value, CODEC_CONTROL_BYTES);
+  return codecValue(grant, value);
+}
+
+/**
+ * The `ApiError` codes that cross the broker, per method, with their registered HTTP status
+ * (routes design, "Errors that cross the broker"). Everything else, an allowlisted code of
+ * another method included, collapses to `refused`. A unit test checks the statuses against
+ * `ERROR_CODES`.
+ */
+export const DEVICE_ROUTE_API_ERRORS = {
+  addNetworkHosts: { "device.network_not_allowed": 400 },
+  answerHandoff: {
+    "question.not_found": 404,
+    "question.already_answered": 409,
+    forbidden: 403,
+    validation_failed: 400,
+  },
+} as const satisfies Partial<Record<DeviceRouteMethod, Record<string, number>>>;
+
+/** The fixed message of each crossing `ApiError` code: never the backend's own text. */
+export const DEVICE_ROUTE_API_MESSAGES: Record<string, string> = {
+  "device.network_not_allowed":
+    "Public network access cannot be changed from a conversation. Ask an administrator to review the network policy.",
+  "question.not_found": "No pending question of this tool call in this conversation",
+  "question.already_answered": "The question was already answered",
+  forbidden: "Only the person who started the run can answer this question",
+  validation_failed: "The answer is not valid for this question",
+};
+
+/** An allowlisted `ApiError` as a result value. */
+export interface DeviceRouteApiFailure {
+  kind: "api";
+  code: string;
+  status: number;
+}
+
+/** The allowlisted code and status of `method`, or undefined (the error is refused). */
+export function routeApiFailure(
+  method: DeviceRouteMethod,
+  code: unknown,
+): DeviceRouteApiFailure | undefined {
+  const allowed = (DEVICE_ROUTE_API_ERRORS as Partial<Record<string, Record<string, number>>>)[
+    method
+  ];
+  if (typeof code !== "string" || !allowed || !Object.hasOwn(allowed, code)) return undefined;
+  return { kind: "api", code, status: allowed[code] as number };
+}
+
+/** An `Error` named `ApiError`, as the child rethrows an allowlisted failure of `method`. */
+export function routeApiError(method: DeviceRouteMethod, value: unknown): Error {
+  if (value === null || typeof value !== "object" || types.isProxy(value))
+    throw new IsolatedRpcError("invalid");
+  const { kind, code, status, ...rest } = value as Record<string, unknown>;
+  const known = routeApiFailure(method, code);
+  if (kind !== "api" || Object.keys(rest).length > 0 || !known || known.status !== status)
+    throw new IsolatedRpcError("invalid");
+  const error = new Error(DEVICE_ROUTE_API_MESSAGES[known.code]) as Error & {
+    code: string;
+    status: number;
+  };
+  error.name = "ApiError";
+  error.code = known.code;
+  error.status = known.status;
+  return error;
+}
+
+/** {@link deviceAccessReplyValue} for a route method: an allowlisted `ApiError` too. */
+export function deviceRouteReplyValue(method: DeviceRouteMethod, reply: unknown): unknown {
+  if (
+    reply !== null &&
+    typeof reply === "object" &&
+    !types.isProxy(reply) &&
+    (reply as { ok?: unknown }).ok === false &&
+    Object.keys(reply).length === 2 &&
+    ((reply as { error?: unknown }).error as { kind?: unknown } | null)?.kind === "api"
+  )
+    throw routeApiError(method, (reply as { error: unknown }).error);
+  return deviceAccessReplyValue(reply);
 }

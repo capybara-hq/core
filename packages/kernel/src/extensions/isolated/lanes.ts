@@ -4,6 +4,7 @@ import { type IsolatedCapacity, STANDARD_CAPACITY } from "../../config/capacity-
 import type { KernelIsolationTestSeams } from "../../lifecycle/tokens.js";
 import { type LinkedSignal, linkSignals } from "../../linked-signal.js";
 import { canonicalJson } from "../../tools/canonical-json.js";
+import type { ViewerSnapshot } from "../../ui/viewer-binding.js";
 import { untilAborted } from "../../until-aborted.js";
 import { modelFixtureFor } from "../isolation-test-seam.js";
 import {
@@ -283,6 +284,17 @@ export interface Invocation {
    * `ctx.deviceAccess.request` reads it (5.1e PR 2b). Nothing else treats it as a tool call.
    */
   watchCall?: unknown;
+  /**
+   * A unary route invocation's host scope (5.1e PR 3b), never the child's: the `RouteCaller` the
+   * kernel's route guard handed the handler, the viewer read once from the request while the
+   * handler ran (or null), and the device access deadline, `DEVICE_ACCESS_ROUTE_BUDGET_MS` after
+   * the call was received (`performance.now()` clock).
+   */
+  route?: {
+    readonly caller: object;
+    readonly viewer: ViewerSnapshot | null;
+    readonly deadline: number;
+  };
   cleanup?: Set<() => Promise<unknown> | undefined>;
   /** `performance.now()` when the kernel took the call, for the call overhead metric. */
   receivedAt?: number;
@@ -511,6 +523,8 @@ const BINARY_BROKER_METHODS: ReadonlySet<string> = new Set([
   // device access uploads and one-chunk request bodies (5.1e PR 2b)
   "broker.deviceAccess.write",
   "broker.deviceAccess.request",
+  // a route's panel request body, one chunk at most (5.1e PR 3b)
+  "broker.deviceAccess.route.request",
 ]);
 const CRASH_HISTORY_MS = 120_000;
 const CLEANUP_RETRY_MS = 250;
