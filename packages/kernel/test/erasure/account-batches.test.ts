@@ -1,17 +1,23 @@
+import { randomBytes, randomUUID } from "node:crypto";
 import { startTestPostgres } from "@capybara-hq/testing";
 import { sql } from "kysely";
 import { afterAll, beforeAll, expect, it } from "vitest";
-import { kernelDb } from "../../src/db/kernel-schema.js";
+import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
+import { DeviceRelogin } from "../../src/dial-in/relogin.js";
+import { cancelPending, UnverifiableDecision } from "../../src/dial-in/relogin-ownership.js";
 import {
   accountErasureBatch,
   accountResidual,
   accountRootBatch,
   accountRootBlocker,
 } from "../../src/erasure/account-batches.js";
+import { AccountErasure } from "../../src/erasure/account-worker.js";
 import { AccountDeviceCleanup } from "../../src/erasure/device-cleanup.js";
+import { eraseOrgBatch, orgResidual } from "../../src/erasure/org-batches.js";
 import { orgCatalogDrift } from "../../src/erasure/org-catalog.js";
+import { sha256Hex } from "../../src/identity/hash.js";
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
 import { handlesFor } from "../helpers/identity.js";
@@ -698,4 +704,772 @@ it("audits live commands, trees, host kills and detached debt at terminal accoun
       detail: { reason: "terminal_erasure", scope: "account", table, count },
     })),
   );
+});
+
+type Outcome = "pending" | "cancelled" | "committed";
+type DecisionSeed = {
+  orgId: string;
+  deviceId: string;
+  outcome: Outcome;
+  accountId?: string;
+  sessionId?: string;
+  predecessorId?: string;
+  successorId?: string;
+  candidate?: string;
+};
+const HOUR = 3_600_000;
+const OWNERSHIP = "device_relogin-ownership";
+const UNATTRIBUTABLE = "device_relogin-unattributable";
+const RESIDUAL = "account-reference-device_relogin";
+const credential = () => `cap_dev_${randomBytes(32).toString("base64url")}`;
+const outcomeOf = (i: number): Outcome =>
+  i % 3 === 0 ? "pending" : i % 3 === 1 ? "cancelled" : "committed";
+
+async function decide(db: KernelSchemaDb, row: DecisionSeed) {
+  const candidate = row.candidate ?? credential();
+  const pending = row.outcome === "pending";
+  await db
+    .insertInto("device_relogin")
+    .values({
+      candidate_hash: sha256Hex(candidate),
+      code_hash: sha256Hex(randomUUID()),
+      org_id: row.orgId,
+      device_id: row.deviceId,
+      predecessor_id: row.predecessorId ?? randomUUID(),
+      successor_id: row.outcome === "committed" ? (row.successorId ?? randomUUID()) : null,
+      outcome: row.outcome,
+      account_id: pending ? (row.accountId ?? null) : null,
+      session_id: pending ? (row.sessionId ?? randomUUID()) : null,
+      provider: pending ? "device-local" : null,
+      machine: pending ? JSON.stringify({ name: "Laptop" }) : null,
+      expires_at: pending ? new Date(Date.now() + HOUR) : null,
+    })
+    .execute();
+  return { candidate, hash: sha256Hex(candidate), deviceId: row.deviceId };
+}
+
+async function machine(db: KernelSchemaDb, orgId: string, deviceId: string, accountId: string) {
+  const row = await db
+    .insertInto("device_machines")
+    .values({
+      org_id: orgId,
+      device_id: deviceId,
+      account_id: accountId,
+      credential_hash: sha256Hex(randomUUID()),
+      name: "Laptop",
+      os: "linux",
+      arch: "x64",
+      revoked_at: new Date(),
+    })
+    .returning("id")
+    .executeTakeFirstOrThrow();
+  return row.id;
+}
+
+type OrgBatch = { done?: boolean; blocked?: string };
+/** A fresh account worker per call, as after a restart; only its per-org batch runs. */
+function accountWorker(source: typeof pool = pool) {
+  const h = handlesFor(source);
+  const devices = new AccountDeviceCleanup(h.db, h.txHost, {
+    retireForErasure: async () => {},
+    oweErasureVerification: async () => undefined,
+    eraseHistoricalMachine: async () => false,
+    revokeOrgMachine: async () => false,
+  });
+  const erasure = new AccountErasure(
+    h.db,
+    h.txHost,
+    { get: () => ({ files: { deletedRetentionDays: 30 } }) } as never,
+    { lockForRemoval: async () => {} } as never,
+    {} as never,
+    {} as never,
+    {} as never,
+    {} as never,
+    devices,
+  ) as unknown as { orgBatch(orgId: string, accountId: string, since: Date): Promise<OrgBatch> };
+  return {
+    h,
+    orgBatch: (orgId: string, accountId: string) => erasure.orgBatch(orgId, accountId, new Date()),
+  };
+}
+const accountBatch = (orgId: string, accountId: string) => {
+  const { h, orgBatch } = accountWorker();
+  return withOrgScope(orgId, () => h.txHost.run(() => orgBatch(orgId, accountId)));
+};
+const orgPurge = (orgId: string) =>
+  withOrgScope(orgId, () =>
+    kernelDb(pool)
+      .transaction()
+      .execute((tx) => eraseOrgBatch(tx, orgId, "rows")),
+  );
+const platformBatch = (accountId: string) =>
+  asPlatform("Erase the account's deployment rows", () =>
+    kernelDb(pool)
+      .transaction()
+      .execute((tx) => accountErasureBatch(tx, accountId, null)),
+  );
+const residualOf = (accountId: string) =>
+  asPlatform("Verify account cleanup", () => accountResidual(kernelDb(pool), accountId));
+const cancel = (orgId: string, deviceId: string, hash: string) =>
+  withOrgScope(orgId, () =>
+    kernelDb(pool)
+      .transaction()
+      .execute((tx) => cancelPending(tx, orgId, deviceId, hash)),
+  );
+async function hashesIn(orgId: string) {
+  const rows = await kernelDb(pool)
+    .selectFrom("device_relogin")
+    .select("candidate_hash")
+    .where("org_id", "=", orgId)
+    .orderBy("candidate_hash")
+    .execute();
+  return rows.map((r) => r.candidate_hash);
+}
+const decisionRow = (hash: string) =>
+  kernelDb(pool)
+    .selectFrom("device_relogin")
+    .selectAll()
+    .where("candidate_hash", "=", hash)
+    .executeTakeFirst();
+async function parents(orgId: string, sessionId: string) {
+  const { rows } = await sql<{ devices: string; machines: string; sessions: string }>`SELECT
+    (SELECT count(*) FROM capybara.devices WHERE org_id = ${orgId}) AS devices,
+    (SELECT count(*) FROM capybara.device_machines WHERE org_id = ${orgId}) AS machines,
+    (SELECT count(*) FROM capybara.sessions WHERE id = ${sessionId}) AS sessions`.execute(pool);
+  return rows[0];
+}
+async function discards(orgId: string) {
+  const { rows } = await sql<{ n: string }>`SELECT count(*) AS n FROM capybara.audit_events
+    WHERE org_id = ${orgId} AND action = 'device.enrollment_debt_discarded'`.execute(pool);
+  return Number(rows[0]?.n);
+}
+async function copies(hashes: string[]) {
+  const patterns = hashes.map((h) => `%${h}%`);
+  const { rows } = await sql<{ n: string }>`SELECT
+    (SELECT count(*) FROM capybara.audit_events WHERE detail::text LIKE ANY(${patterns}::text[])
+      OR coalesce(target, '') LIKE ANY(${patterns}::text[]))
+    + (SELECT count(*) FROM capybara.outbox WHERE data::text LIKE ANY(${patterns}::text[]))
+    + (SELECT count(*) FROM capybara.data_erasure_requests
+      WHERE coalesce(progress::text, '') || coalesce(blocked_reason, '') LIKE ANY(${patterns}::text[])) AS n`.execute(
+    pool,
+  );
+  return Number(rows[0]?.n);
+}
+/** After the purge both finish modes meet an unknown outcome and never reissue. */
+async function expectUnknown(orgId: string, row: { candidate: string; deviceId: string }) {
+  const h = handlesFor(pool);
+  let reissued = 0;
+  const relogin = new DeviceRelogin(
+    h.db,
+    h.txHost,
+    { onInOrg: async () => [] },
+    {
+      replace: async () => {
+        reissued++;
+        return randomUUID();
+      },
+    },
+  );
+  const target = { orgId, deviceId: row.deviceId, candidate: row.candidate };
+  for (const input of [
+    { ...target, mode: "resolve" as const },
+    { ...target, mode: "commit" as const, original: credential() },
+  ])
+    await expect(withOrgScope(orgId, () => relogin.finish(input))).rejects.toMatchObject({
+      code: "device_sign_in.code_invalid",
+    });
+  expect(reissued).toBe(0);
+}
+
+async function seedDecisions(prefix: string, outsider: boolean) {
+  const db = kernelDb(pool);
+  const orgId = `${prefix}-org`;
+  const unrelatedOrg = `${prefix}-unrelated`;
+  const subject = `${prefix}-subject`;
+  const other = `${prefix}-other`;
+  const sessionId = `${prefix}-session`;
+  await db
+    .insertInto("orgs")
+    .values([
+      { id: orgId, slug: orgId, name: "Purged", deleted_at: new Date() },
+      { id: unrelatedOrg, slug: unrelatedOrg, name: "Unrelated" },
+    ])
+    .execute();
+  await db
+    .insertInto("accounts")
+    .values([
+      { id: subject, display_name: "Subject", status: "disabled", erasure_requested: true },
+      { id: other, display_name: "Other" },
+    ])
+    .execute();
+  // The subject's membership is already gone; its session survives.
+  await db
+    .insertInto("sessions")
+    .values({
+      id: sessionId,
+      account_id: subject,
+      refresh_hash: `${prefix}-refresh`,
+      expires_at: new Date(Date.now() + HOUR),
+    })
+    .execute();
+  const candidates = Array.from({ length: 129 }, credential).sort((a, b) =>
+    sha256Hex(a) < sha256Hex(b) ? -1 : 1,
+  );
+  const rows: { candidate: string; hash: string; deviceId: string }[] = [];
+  for (const [i, candidate] of candidates.entries()) {
+    // Device ids ascend while candidate hashes descend. Every device is retired.
+    const deviceId = `${prefix}-device-${String(128 - i).padStart(3, "0")}`;
+    await db
+      .insertInto("devices")
+      .values({
+        id: deviceId,
+        org_id: orgId,
+        owner_kind: "personal",
+        owner_account_id: subject,
+        deleted_at: new Date(),
+        files_destroyed_at: new Date(),
+      })
+      .execute();
+    const predecessorId = await machine(db, orgId, deviceId, subject);
+    rows.push(
+      await decide(db, {
+        orgId,
+        deviceId,
+        outcome: outcomeOf(i),
+        accountId: subject,
+        ...(i % 2 ? { sessionId } : {}),
+        predecessorId,
+        candidate,
+      }),
+    );
+  }
+  const keep: string[] = [];
+  if (outsider) {
+    const deviceId = `${prefix}-other-device`;
+    await db
+      .insertInto("devices")
+      .values({
+        id: deviceId,
+        org_id: orgId,
+        owner_kind: "personal",
+        owner_account_id: other,
+        deleted_at: new Date(),
+        files_destroyed_at: new Date(),
+      })
+      .execute();
+    keep.push((await decide(db, { orgId, deviceId, outcome: "cancelled" })).hash);
+  }
+  const unrelatedDevice = `${prefix}-unrelated-device`;
+  await db
+    .insertInto("devices")
+    .values({
+      id: unrelatedDevice,
+      org_id: unrelatedOrg,
+      owner_kind: "personal",
+      owner_account_id: other,
+    })
+    .execute();
+  const unrelated = await decide(db, {
+    orgId: unrelatedOrg,
+    deviceId: unrelatedDevice,
+    outcome: "pending",
+    accountId: other,
+  });
+  const unrelatedRow = await decisionRow(unrelated.hash);
+  return { orgId, unrelatedOrg, subject, sessionId, rows, keep, unrelated, unrelatedRow };
+}
+
+it("erases 129 decisions before parents in either purge order", async () => {
+  // The account purge moves first. The org purge then finds only the row outside its scope.
+  const first = await seedDecisions("relogin-account-first", true);
+  const hashes = first.rows.map((r) => r.hash);
+  const intact = await parents(first.orgId, first.sessionId);
+  expect(intact).toEqual({ devices: "130", machines: "129", sessions: "1" });
+  const discarded = await discards(first.orgId);
+  expect(await accountBatch(first.orgId, first.subject)).toEqual({ done: false });
+  expect(await hashesIn(first.orgId)).toEqual([hashes[128], ...first.keep].sort());
+  expect(await parents(first.orgId, first.sessionId)).toEqual(intact);
+  expect(await accountBatch(first.orgId, first.subject)).toEqual({ done: false });
+  expect(await hashesIn(first.orgId)).toEqual(first.keep);
+  expect(await parents(first.orgId, first.sessionId)).toEqual(intact);
+  expect(await discards(first.orgId)).toBe(discarded);
+  for (const row of first.rows.slice(0, 3)) await expectUnknown(first.orgId, row);
+  expect(await parents(first.orgId, first.sessionId)).toEqual(intact);
+  // The next pass finds nothing of the subject's and moves on to its device cleanup.
+  expect(await accountBatch(first.orgId, first.subject)).not.toMatchObject({
+    blocked: expect.stringContaining("device_relogin"),
+  });
+  expect(await hashesIn(first.orgId)).toEqual(first.keep);
+  expect(await orgPurge(first.orgId)).toEqual({ removed: 1 });
+  expect(await hashesIn(first.orgId)).toEqual([]);
+  expect(await withOrgScope(first.orgId, () => orgResidual(kernelDb(pool), first.orgId))).not.toBe(
+    "device_relogin",
+  );
+  expect(await decisionRow(first.unrelated.hash)).toEqual(first.unrelatedRow);
+
+  // The org purge moves first. The account purge rechecks the same scope and recreates nothing.
+  const second = await seedDecisions("relogin-org-first", false);
+  const ordered = second.rows.map((r) => r.hash);
+  const before = await parents(second.orgId, second.sessionId);
+  expect(await orgPurge(second.orgId)).toEqual({ removed: 128 });
+  expect(await hashesIn(second.orgId)).toEqual([ordered[128]]);
+  expect(await parents(second.orgId, second.sessionId)).toEqual(before);
+  expect(await orgPurge(second.orgId)).toEqual({ removed: 1 });
+  expect(await hashesIn(second.orgId)).toEqual([]);
+  expect(await parents(second.orgId, second.sessionId)).toEqual(before);
+  expect(await discards(second.orgId)).toBe(0);
+  await expectUnknown(second.orgId, second.rows[0] as (typeof second.rows)[number]);
+  expect(await accountBatch(second.orgId, second.subject)).not.toMatchObject({
+    blocked: expect.stringContaining("device_relogin"),
+  });
+  expect(await hashesIn(second.orgId)).toEqual([]);
+  expect(await accountBatch(second.unrelatedOrg, second.subject)).not.toMatchObject({
+    blocked: expect.stringContaining("device_relogin"),
+  });
+  expect(await decisionRow(second.unrelated.hash)).toEqual(second.unrelatedRow);
+  expect(await copies([...hashes, ...ordered])).toBe(0);
+});
+
+it("finds pending accounts without devices or sessions", async () => {
+  const db = kernelDb(pool);
+  const orgId = "relogin-orphans";
+  const subject = "relogin-orphan-subject";
+  const other = "relogin-orphan-other";
+  await db.insertInto("orgs").values({ id: orgId, slug: orgId, name: "Orphans" }).execute();
+  await db
+    .insertInto("accounts")
+    .values([
+      { id: subject, display_name: "Subject", status: "disabled", erasure_requested: true },
+      { id: other, display_name: "Other" },
+    ])
+    .execute();
+  const orphan = await decide(db, {
+    orgId,
+    deviceId: "relogin-orphan-device",
+    outcome: "pending",
+    accountId: subject,
+  });
+  const kept = await decide(db, {
+    orgId,
+    deviceId: "relogin-orphan-device-2",
+    outcome: "pending",
+    accountId: other,
+  });
+  const before = await decisionRow(orphan.hash);
+  // Neither expiry nor resolve turns the orphan into an ownerless terminal row.
+  await expect(cancel(orgId, orphan.deviceId, orphan.hash)).rejects.toBeInstanceOf(
+    UnverifiableDecision,
+  );
+  expect(await decisionRow(orphan.hash)).toEqual(before);
+  expect(await accountBatch(orgId, subject)).toEqual({ done: false });
+  expect(await hashesIn(orgId)).toEqual([kept.hash]);
+  expect(await residualOf(subject)).toBeUndefined();
+  await db.deleteFrom("device_relogin").where("org_id", "=", orgId).execute();
+});
+
+it("blocks either account when A names B's session", async () => {
+  const db = kernelDb(pool);
+  for (const firstErased of ["a", "b"] as const) {
+    const prefix = `relogin-session-${firstErased}`;
+    const orgId = `${prefix}-org`;
+    const a = `${prefix}-a`;
+    const b = `${prefix}-b`;
+    const sessionId = `${prefix}-b-session`;
+    const deviceId = `${prefix}-device`;
+    await db.insertInto("orgs").values({ id: orgId, slug: orgId, name: "Sessions" }).execute();
+    await db
+      .insertInto("accounts")
+      .values([
+        { id: a, display_name: "A", status: "disabled", erasure_requested: true },
+        { id: b, display_name: "B", status: "disabled", erasure_requested: true },
+      ])
+      .execute();
+    await db
+      .insertInto("sessions")
+      .values({
+        id: sessionId,
+        account_id: b,
+        refresh_hash: `${prefix}-refresh`,
+        expires_at: new Date(Date.now() + HOUR),
+      })
+      .execute();
+    await db
+      .insertInto("devices")
+      .values({ id: deviceId, org_id: orgId, owner_kind: "personal", owner_account_id: a })
+      .execute();
+    const row = await decide(db, { orgId, deviceId, outcome: "pending", accountId: a, sessionId });
+    const before = await decisionRow(row.hash);
+    for (const accountId of firstErased === "a" ? [a, b] : [b, a]) {
+      expect(await accountBatch(orgId, accountId)).toEqual({ blocked: OWNERSHIP });
+      expect(await platformBatch(accountId)).toEqual({ removed: 0, blocked: RESIDUAL });
+      expect(await residualOf(accountId)).toBe(RESIDUAL);
+    }
+    expect(await decisionRow(row.hash)).toEqual(before);
+    expect(
+      await db.selectFrom("sessions").select("account_id").where("id", "=", sessionId).execute(),
+    ).toEqual([{ account_id: b }]);
+    await db.deleteFrom("device_relogin").where("org_id", "=", orgId).execute();
+  }
+});
+
+it("blocks account completion on unattributable terminal rows", async () => {
+  const db = kernelDb(pool);
+  const subject = "relogin-unmapped-subject";
+  const own = "relogin-unmapped-own";
+  const foreign = "relogin-unmapped-foreign";
+  await db
+    .insertInto("orgs")
+    .values([
+      { id: own, slug: own, name: "Own", deleted_at: new Date() },
+      { id: foreign, slug: foreign, name: "Foreign", deleted_at: new Date() },
+    ])
+    .execute();
+  await db
+    .insertInto("accounts")
+    .values({ id: subject, display_name: "Subject", status: "disabled", erasure_requested: true })
+    .execute();
+  const cancelled = await decide(db, {
+    orgId: own,
+    deviceId: "relogin-gone-1",
+    outcome: "cancelled",
+  });
+  const committed = await decide(db, {
+    orgId: own,
+    deviceId: "relogin-gone-2",
+    outcome: "committed",
+  });
+  const blocker = await decide(db, {
+    orgId: foreign,
+    deviceId: "relogin-gone-3",
+    outcome: "committed",
+  });
+  for (const row of [cancelled, committed]) {
+    const before = await decisionRow(row.hash);
+    await expect(cancel(own, row.deviceId, row.hash)).rejects.toBeInstanceOf(UnverifiableDecision);
+    expect(await decisionRow(row.hash)).toEqual(before);
+  }
+  expect(await accountBatch(own, subject)).toEqual({ blocked: UNATTRIBUTABLE });
+  expect(await residualOf(subject)).toBe(RESIDUAL);
+  expect(await platformBatch(subject)).toEqual({ removed: 0, blocked: RESIDUAL });
+  expect(await hashesIn(own)).toEqual([cancelled.hash, committed.hash].sort());
+
+  // Its own org purge deletes them. Another org's blocker and the account block stay.
+  expect(await orgPurge(own)).toEqual({ removed: 2 });
+  expect(await hashesIn(own)).toEqual([]);
+  expect(await hashesIn(foreign)).toEqual([blocker.hash]);
+  expect(await accountBatch(own, subject)).not.toMatchObject({
+    blocked: expect.stringContaining("device_relogin"),
+  });
+  expect(await accountBatch(foreign, subject)).toEqual({ blocked: UNATTRIBUTABLE });
+  expect(await residualOf(subject)).toBe(RESIDUAL);
+  // Reconciliation of the last unattributable row lifts the block.
+  await db.deleteFrom("device_relogin").where("org_id", "=", foreign).execute();
+  expect(await residualOf(subject)).toBeUndefined();
+});
+
+it("detects late decisions before parent deletion and final receipts", async () => {
+  const db = kernelDb(pool);
+  const orgId = "relogin-late";
+  const subject = "relogin-late-subject";
+  const other = "relogin-late-other";
+  const sessionId = "relogin-late-session";
+  const deviceId = "relogin-late-device";
+  await db.insertInto("orgs").values({ id: orgId, slug: orgId, name: "Late" }).execute();
+  await db
+    .insertInto("accounts")
+    .values([
+      { id: subject, display_name: "Subject", status: "disabled", erasure_requested: true },
+      { id: other, display_name: "Other" },
+    ])
+    .execute();
+  await db
+    .insertInto("sessions")
+    .values({
+      id: sessionId,
+      account_id: subject,
+      refresh_hash: "relogin-late-refresh",
+      expires_at: new Date(Date.now() + HOUR),
+    })
+    .execute();
+  await db
+    .insertInto("devices")
+    .values({
+      id: deviceId,
+      org_id: orgId,
+      owner_kind: "personal",
+      owner_account_id: subject,
+      deleted_at: new Date(),
+      files_destroyed_at: new Date(),
+    })
+    .execute();
+  const missing = "relogin-late-missing";
+  const survivors: [string, DecisionSeed][] = [
+    ["direct", { orgId, deviceId: missing, outcome: "pending", accountId: subject }],
+    ["reverse", { orgId, deviceId: missing, outcome: "pending", accountId: other, sessionId }],
+    ["device-derived", { orgId, deviceId, outcome: "cancelled" }],
+    ["unmapped", { orgId, deviceId: missing, outcome: "committed" }],
+  ];
+  for (const [kind, seed] of survivors) {
+    const { hash } = await decide(db, seed);
+    expect({ kind, residual: await residualOf(subject) }).toEqual({ kind, residual: RESIDUAL });
+    expect({ kind, batch: await platformBatch(subject) }).toEqual({
+      kind,
+      batch: { removed: 0, blocked: RESIDUAL },
+    });
+    expect(
+      await db.selectFrom("sessions").select("id").where("id", "=", sessionId).execute(),
+    ).toEqual([{ id: sessionId }]);
+    await db.deleteFrom("device_relogin").where("candidate_hash", "=", hash).execute();
+  }
+  expect(await residualOf(subject)).not.toBe(RESIDUAL);
+});
+
+it("rejects incoming and outgoing foreign ownership links", async () => {
+  const db = kernelDb(pool);
+  type Fixture = {
+    orgId: string;
+    foreignOrg: string;
+    subject: string;
+    other: string;
+    deviceId: string;
+    predecessorId: string;
+  };
+  const cases: [string, (f: Fixture) => Promise<DecisionSeed>, "refused" | "kept"][] = [
+    [
+      "a device of another org",
+      async (f) => {
+        const deviceId = `${f.deviceId}-foreign`;
+        await db
+          .insertInto("devices")
+          .values({
+            id: deviceId,
+            org_id: f.foreignOrg,
+            owner_kind: "personal",
+            owner_account_id: f.subject,
+            files_destroyed_at: new Date(),
+          })
+          .execute();
+        return { orgId: f.orgId, deviceId, outcome: "cancelled" };
+      },
+      "refused",
+    ],
+    [
+      "a pending account that does not own the device",
+      async (f) => ({
+        orgId: f.orgId,
+        deviceId: f.deviceId,
+        outcome: "pending",
+        accountId: f.other,
+      }),
+      "refused",
+    ],
+    [
+      "a predecessor in another org",
+      async (f) => ({
+        orgId: f.orgId,
+        deviceId: f.deviceId,
+        outcome: "cancelled",
+        predecessorId: await machine(db, f.foreignOrg, f.deviceId, f.subject),
+      }),
+      "refused",
+    ],
+    [
+      "a predecessor on another device",
+      async (f) => {
+        const deviceId = `${f.deviceId}-second`;
+        await db
+          .insertInto("devices")
+          .values({
+            id: deviceId,
+            org_id: f.orgId,
+            owner_kind: "personal",
+            owner_account_id: f.subject,
+            deleted_at: new Date(),
+            files_destroyed_at: new Date(),
+          })
+          .execute();
+        return {
+          orgId: f.orgId,
+          deviceId: f.deviceId,
+          outcome: "cancelled",
+          predecessorId: await machine(db, f.orgId, deviceId, f.subject),
+        };
+      },
+      "refused",
+    ],
+    [
+      "a successor of another owner",
+      async (f) => ({
+        orgId: f.orgId,
+        deviceId: f.deviceId,
+        outcome: "committed",
+        predecessorId: f.predecessorId,
+        successorId: await machine(db, f.orgId, f.deviceId, f.other),
+      }),
+      "refused",
+    ],
+    [
+      "a session of another account",
+      async (f) => {
+        const sessionId = `${f.deviceId}-session`;
+        await db
+          .insertInto("sessions")
+          .values({
+            id: sessionId,
+            account_id: f.other,
+            refresh_hash: sessionId,
+            expires_at: new Date(Date.now() + HOUR),
+          })
+          .execute();
+        return {
+          orgId: f.orgId,
+          deviceId: f.deviceId,
+          outcome: "pending",
+          accountId: f.subject,
+          sessionId,
+        };
+      },
+      "refused",
+    ],
+    [
+      "another org's decision naming the predecessor",
+      async (f) => {
+        const deviceId = `${f.deviceId}-foreign`;
+        await db
+          .insertInto("devices")
+          .values({
+            id: deviceId,
+            org_id: f.foreignOrg,
+            owner_kind: "personal",
+            owner_account_id: f.subject,
+          })
+          .execute();
+        await decide(db, {
+          orgId: f.foreignOrg,
+          deviceId,
+          outcome: "cancelled",
+          predecessorId: f.predecessorId,
+        });
+        return {
+          orgId: f.orgId,
+          deviceId: f.deviceId,
+          outcome: "cancelled",
+          predecessorId: f.predecessorId,
+        };
+      },
+      // Cancellation leaves a terminal row as it is either way.
+      "kept",
+    ],
+  ];
+  const fixture = async (prefix: string): Promise<Fixture> => {
+    const f = {
+      orgId: `${prefix}-org`,
+      foreignOrg: `${prefix}-foreign`,
+      subject: `${prefix}-subject`,
+      other: `${prefix}-other`,
+      deviceId: `${prefix}-device`,
+    };
+    await db
+      .insertInto("orgs")
+      .values([
+        { id: f.orgId, slug: f.orgId, name: "Target", deleted_at: new Date() },
+        { id: f.foreignOrg, slug: f.foreignOrg, name: "Foreign" },
+      ])
+      .execute();
+    await db
+      .insertInto("accounts")
+      .values([
+        { id: f.subject, display_name: "Subject", status: "disabled", erasure_requested: true },
+        { id: f.other, display_name: "Other" },
+      ])
+      .execute();
+    await db
+      .insertInto("devices")
+      .values({
+        id: f.deviceId,
+        org_id: f.orgId,
+        owner_kind: "personal",
+        owner_account_id: f.subject,
+        deleted_at: new Date(),
+        files_destroyed_at: new Date(),
+      })
+      .execute();
+    return { ...f, predecessorId: await machine(db, f.orgId, f.deviceId, f.subject) };
+  };
+  const evidence = (f: Fixture) =>
+    sql`SELECT (SELECT jsonb_agg(r ORDER BY candidate_hash) FROM capybara.device_relogin r
+        WHERE org_id IN (${f.orgId}, ${f.foreignOrg})) AS decisions,
+      (SELECT jsonb_agg(m.id ORDER BY m.id) FROM capybara.device_machines m
+        WHERE org_id IN (${f.orgId}, ${f.foreignOrg})) AS machines,
+      (SELECT jsonb_agg(d.id ORDER BY d.id) FROM capybara.devices d
+        WHERE org_id IN (${f.orgId}, ${f.foreignOrg})) AS devices`.execute(pool);
+
+  for (const [i, [name, link, cancellation]] of cases.entries()) {
+    const f = await fixture(`relogin-link-${i}`);
+    const row = await decide(db, await link(f));
+    const before = (await evidence(f)).rows;
+    const outcome = await cancel(f.orgId, row.deviceId, row.hash).then(
+      () => "kept",
+      (error: unknown) => (error instanceof UnverifiableDecision ? "refused" : error),
+    );
+    expect({ name, cancellation: outcome }).toEqual({ name, cancellation });
+    expect({ name, account: await accountBatch(f.orgId, f.subject) }).toEqual({
+      name,
+      account: { blocked: expect.stringMatching(/^device_relogin-|^shared-device-reference$/) },
+    });
+    expect({ name, org: (await orgPurge(f.orgId)).blocked }).toEqual({
+      name,
+      org: expect.any(String),
+    });
+    expect({ name, evidence: (await evidence(f)).rows }).toEqual({ name, evidence: before });
+    await db.deleteFrom("device_relogin").where("org_id", "in", [f.orgId, f.foreignOrg]).execute();
+  }
+
+  // Under enforced RLS the account sweep still sees a predecessor that another org hides.
+  const f = await fixture("relogin-link-rls");
+  const hidden = await machine(db, f.foreignOrg, f.deviceId, f.subject);
+  await decide(db, {
+    orgId: f.orgId,
+    deviceId: f.deviceId,
+    outcome: "cancelled",
+    predecessorId: hidden,
+  });
+  const scoped = createDb(server.url, 1, undefined, { rls: "enforce" });
+  const rollback = new Error("restore the temporary role and policies");
+  try {
+    const { h, orgBatch } = accountWorker(scoped);
+    await expect(
+      withOrgScope(f.orgId, () =>
+        h.txHost.run(async () => {
+          const tx = h.db.db;
+          const role = sql.id("relogin_link_rls_role");
+          await sql`CREATE ROLE ${role} NOSUPERUSER NOBYPASSRLS`.execute(tx);
+          await sql`GRANT USAGE ON SCHEMA capybara TO ${role}`.execute(tx);
+          await sql`GRANT SELECT,UPDATE,DELETE ON ALL TABLES IN SCHEMA capybara TO ${role}`.execute(
+            tx,
+          );
+          for (const table of ["devices", "device_machines"])
+            await sql`ALTER TABLE ${sql.id("capybara", table)} ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY`.execute(
+              tx,
+            );
+          await sql`SET LOCAL ROLE ${role}`.execute(tx);
+          expect(
+            await tx.selectFrom("device_machines").select("id").where("id", "=", hidden).execute(),
+          ).toEqual([]);
+          expect(await orgBatch(f.orgId, f.subject)).toEqual({ blocked: OWNERSHIP });
+          throw rollback;
+        }),
+      ),
+    ).rejects.toBe(rollback);
+  } finally {
+    await scoped.destroy();
+  }
+  await db.deleteFrom("device_relogin").where("org_id", "=", f.orgId).execute();
+
+  // Missing history alone is safe.
+  const safe = await fixture("relogin-link-safe");
+  await db.deleteFrom("device_machines").where("org_id", "=", safe.orgId).execute();
+  await decide(db, { orgId: safe.orgId, deviceId: safe.deviceId, outcome: "committed" });
+  expect(await orgPurge(safe.orgId)).toEqual({ removed: 1 });
+  expect(await hashesIn(safe.orgId)).toEqual([]);
 });
