@@ -117,6 +117,12 @@ export class CallbackScheduler {
   private readonly reads = new Map<string, number>();
   /** In-flight stream reads of every principal. */
   private readsTotal = 0;
+  /** Waiting callbacks per principal (both its queues), and the waiting ones of each kind. */
+  private readonly waitingOf = new Map<string, number>();
+  private readonly waitingPermits = new Map<string, number>();
+  private readonly waitingReads = new Map<string, number>();
+  private waitingPermitsTotal = 0;
+  private waitingReadsTotal = 0;
   /** Dispatches and arrivals per principal in the current window. */
   private dispatched = new Map<string, number>();
   private demand = new Map<string, number>();
@@ -192,9 +198,11 @@ export class CallbackScheduler {
     if (!this.queues.has(queue) && this.allowed(principal, permit))
       return this.dispatch(principal, 0, permit);
     const own = this.queues.get(queue);
-    if ((own?.length ?? 0) >= CALLBACK_QUEUE_PER_PRINCIPAL || this.queued >= CALLBACK_QUEUE_TOTAL)
+    // The principal's bound counts both its queues.
+    const ownWaiting = this.waitingOf.get(principal) ?? 0;
+    if (ownWaiting >= CALLBACK_QUEUE_PER_PRINCIPAL || this.queued >= CALLBACK_QUEUE_TOTAL)
       throw new CallbackRefusal(
-        (own?.length ?? 0) >= CALLBACK_QUEUE_PER_PRINCIPAL ? "principal_queue" : "total_queue",
+        ownWaiting >= CALLBACK_QUEUE_PER_PRINCIPAL ? "principal_queue" : "total_queue",
       );
     return new Promise<CallbackAdmission>((resolve, reject) => {
       const onAbort = () => {
@@ -216,6 +224,7 @@ export class CallbackScheduler {
       if (own) own.push(waiter);
       else this.queues.set(queue, [waiter]);
       this.queued++;
+      this.countWaiting(waiter, 1);
       this.arm();
     });
   }
@@ -263,10 +272,39 @@ export class CallbackScheduler {
     if (!permit) return (this.reads.get(principal) ?? 0) >= this.principalReads();
     // Work conserving: a principal alone may borrow while a newcomer still finds `limit` free
     // callbacks; anyone waiting stops borrowing, so freed callbacks go to the waiters.
-    const othersWaiting = [...this.queues.values()].some(
-      (waiters) => waiters[0] !== undefined && waiters[0].principal !== principal,
+    return (
+      this.othersWaiting(principal) ||
+      this.inFlight >= this.options.hardLimit - this.principalLimit()
     );
-    return othersWaiting || this.inFlight >= this.options.hardLimit - this.principalLimit();
+  }
+
+  private countWaiting(waiter: Waiter, delta: 1 | -1): void {
+    const add = (map: Map<string, number>) => {
+      const next = (map.get(waiter.principal) ?? 0) + delta;
+      if (next > 0) map.set(waiter.principal, next);
+      else map.delete(waiter.principal);
+    };
+    add(this.waitingOf);
+    if (waiter.permit) {
+      add(this.waitingPermits);
+      this.waitingPermitsTotal += delta;
+    } else {
+      add(this.waitingReads);
+      this.waitingReadsTotal += delta;
+    }
+  }
+
+  /**
+   * Whether another principal waits for a callback a release could hand it: any waiting
+   * callback, but a stream read only while the read quota has room (one held back by the quota
+   * alone waits for a read to end, not for borrowed callbacks). Kept by counters: no scan.
+   */
+  private othersWaiting(principal: string): boolean {
+    if (this.waitingPermitsTotal - (this.waitingPermits.get(principal) ?? 0) > 0) return true;
+    return (
+      this.readsTotal < this.readQuota &&
+      this.waitingReadsTotal - (this.waitingReads.get(principal) ?? 0) > 0
+    );
   }
 
   private allowed(principal: string, permit = true): boolean {
@@ -382,6 +420,7 @@ export class CallbackScheduler {
     waiters.splice(index, 1);
     if (waiters.length === 0) this.queues.delete(waiter.queue);
     this.queued--;
+    this.countWaiting(waiter, -1);
     waiter.detach();
     if (this.queued === 0) this.disarm();
     return true;

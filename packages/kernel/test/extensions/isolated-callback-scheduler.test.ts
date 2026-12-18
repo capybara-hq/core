@@ -426,6 +426,62 @@ describe("per-principal callback permits (#1519)", () => {
     ).toBe(0);
   });
 
+  it("lets a principal borrow while the only other waiter is a read held by the read quota", () => {
+    const { scheduler, load } = harness(64, 0.6, () => 8);
+    load(0.1);
+    const read = (principal: string, signals: AbortSignal[] = []) =>
+      scheduler.admit(principal, signals, undefined, { permit: false });
+    // 32 reads fill the read quota; another principal's read waits for one to end.
+    for (const name of ["a", "b", "c", "d"])
+      for (let index = 0; index < 8; index++) immediate(read(`org\u0000${name}`));
+    void Promise.resolve(read("org\u0000e")).catch(() => {});
+    expect(scheduler.waiting).toBe(1);
+    // A borrowed callback could never serve that read: the heavy principal still borrows.
+    for (let index = 0; index < 9; index++)
+      expect(immediate(scheduler.admit("org\u0000heavy")).waitedMs).toBe(0);
+    expect(scheduler.inFlightOf("org\u0000heavy")).toBe(9);
+  });
+
+  it("bounds a principal's waiting callbacks across both its queues", () => {
+    const { scheduler, load } = harness(12, 0.6, () => 4);
+    load(0.1);
+    // At its borrow bound (4 permits + 4 borrowed), every further callback or read waits.
+    for (let index = 0; index < 8; index++) immediate(scheduler.admit("org\u0000heavy"));
+    const settle = (pending: unknown) => void Promise.resolve(pending).catch(() => {});
+    for (let index = 0; index < CALLBACK_QUEUE_PER_PRINCIPAL - 4; index++)
+      settle(scheduler.admit("org\u0000heavy"));
+    for (let index = 0; index < 4; index++)
+      settle(scheduler.admit("org\u0000heavy", [], undefined, { permit: false }));
+    expect(scheduler.waiting).toBe(CALLBACK_QUEUE_PER_PRINCIPAL);
+    expect(() => scheduler.admit("org\u0000heavy", [], undefined, { permit: false })).toThrow(
+      expect.objectContaining({ source: "principal_queue" }),
+    );
+  });
+
+  it("removes an aborted read from the read queue", async () => {
+    const { scheduler, load } = harness(32, 0.6, () => 8);
+    load(0.1);
+    const read = (principal: string, signals: AbortSignal[] = []) =>
+      scheduler.admit(principal, signals, undefined, { permit: false });
+    const open = ["a", "b", "c", "d"].flatMap((name) =>
+      Array.from({ length: 4 }, () => immediate(read(`org\u0000${name}`))),
+    );
+    const controller = new AbortController();
+    const cancelled = read("org\u0000e", [controller.signal]);
+    const next = track(read("org\u0000f"));
+    expect(scheduler.waiting).toBe(2);
+    controller.abort();
+    await expect(cancelled).rejects.toMatchObject({ code: "cancelled" });
+    expect(scheduler.waiting).toBe(1);
+    // The freed read goes to the read still waiting, not to the aborted one.
+    open[0]?.release();
+    await Promise.resolve();
+    expect(next.settled).toBe(true);
+    expect(scheduler.readsOf("org\u0000e")).toBe(0);
+    expect(scheduler.readsOf("org\u0000f")).toBe(1);
+    expect(scheduler.waiting).toBe(0);
+  });
+
   it("keeps principals of different orgs apart", () => {
     const { scheduler, load } = harness(4, 0.6, () => 1);
     load(0.1);
