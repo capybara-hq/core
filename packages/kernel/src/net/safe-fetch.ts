@@ -280,6 +280,8 @@ export type SafeFetchOptions = {
   /** Host-only payload counts on the wire, before response decompression. */
   onRequestBytes?: (bytes: number) => void;
   onResponseBytes?: (bytes: number) => void;
+  /** Host-only: the response body ended or failed on the wire (once, after its last byte count). */
+  onResponseSettled?: () => void;
   /** Host-only dispatcher owner. The caller releases it after consuming the body. */
   acquireDispatcher?: (route: CheckedFetchRoute) => Dispatcher;
   /**
@@ -555,8 +557,8 @@ async function safeFetchOnce(
       form = new UndiciFormData();
       for (const [key, value] of init.body) form.append(key, value);
     }
-    const { onRequestBytes, onResponseBytes } = opts;
-    if (onRequestBytes || onResponseBytes) {
+    const { onRequestBytes, onResponseBytes, onResponseSettled } = opts;
+    if (onRequestBytes || onResponseBytes || onResponseSettled) {
       // Observe encoded payloads, excluding HTTP headers and transport framing.
       // The per-request wrapper preserves the pooled dispatcher's existing hooks.
       dispatcher = new InterceptedDispatcher(
@@ -571,6 +573,14 @@ async function safeFetchOnce(
             onResponseData(controller, chunk) {
               onResponseBytes?.(chunk.byteLength);
               return handler.onResponseData?.call(this, controller, chunk);
+            },
+            onResponseEnd(controller, trailers) {
+              onResponseSettled?.();
+              return handler.onResponseEnd?.call(this, controller, trailers);
+            },
+            onResponseError(controller, error) {
+              onResponseSettled?.();
+              return handler.onResponseError?.call(this, controller, error);
             },
           }),
       );

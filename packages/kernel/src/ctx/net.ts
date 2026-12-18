@@ -316,7 +316,10 @@ export function releaseCredentialResponse(response: Response): void {
   credentialResponseReleases.delete(response);
 }
 
-type HttpAccounting = Pick<SafeFetchOptions, "onRequestBytes" | "onResponseBytes">;
+type HttpAccounting = Pick<
+  SafeFetchOptions,
+  "onRequestBytes" | "onResponseBytes" | "onResponseSettled"
+>;
 
 type KernelFetchOptions = NonNullable<Parameters<ExtensionNet["fetch"]>[2]> & {
   /** Keep org attribution but exclude private allowances for inherited model defaults. */
@@ -674,8 +677,20 @@ export function createExtensionNet(
     // Aggregate in-process chunks per request, even when the same body is sent concurrently.
     let encoded = 0;
     let settled = false;
+    // The org's usage counts every chunk as it arrives. The metric adds the response's bytes once
+    // its body ends or fails: one add per response instead of one per chunk.
+    let received = 0;
     const accounting: HttpAccounting = {
-      onResponseBytes: (bytes) => meter(owner, "in", bytes),
+      onResponseBytes: (bytes) => {
+        if (bytes <= 0) return;
+        received += bytes;
+        if (owner !== undefined) deps.usage?.(owner, deps.plugin, "in", bytes);
+      },
+      onResponseSettled: () => {
+        const bytes = received;
+        received = 0;
+        if (bytes > 0) recordExtensionNetBytes(deps.plugin, "in", bytes);
+      },
     };
     if (inProcess) {
       accounting.onRequestBytes = (bytes) => {

@@ -43,11 +43,7 @@ function instruments(meter: Meter) {
       description: "Serving fetch pool wait through request start, zero for immediate admission",
       unit: "s",
     }),
-    netBytes: meter.createCounter("capybara.extension.net.bytes", {
-      description:
-        "Bytes in-process extensions moved through ctx.net (fetch bodies and upgraded connections) by plugin and direction",
-      unit: "By",
-    }),
+    netBytes: observeNetBytes(meter),
     effectsParked: meter.createCounter("capybara.extension.effects.parked", {
       description:
         "Owed extension effects parked for a super admin redrive, by reason: retries exhausted, an unverifiable handoff, or a grant that stayed unconfirmed past its limit",
@@ -60,10 +56,38 @@ function instruments(meter: Meter) {
   };
 }
 
+/**
+ * Egress bytes by plugin and direction, read when the metric is collected. Every ctx.net request
+ * adds to it, and a synchronous counter would hash its attributes on each add; here an add is a
+ * sum in a map whose size is bounded by the installed plugins times two directions.
+ */
+const netBytesTotals = new Map<
+  string,
+  { plugin: string; direction: "in" | "out"; bytes: number }
+>();
+
+function observeNetBytes(meter: Meter) {
+  const counter = meter.createObservableCounter("capybara.extension.net.bytes", {
+    description:
+      "Bytes in-process extensions moved through ctx.net (fetch bodies and upgraded connections) by plugin and direction",
+    unit: "By",
+  });
+  counter.addCallback((result) => {
+    for (const { plugin, direction, bytes } of netBytesTotals.values()) {
+      result.observe(bytes, { plugin, direction });
+    }
+  });
+  return counter;
+}
+
 let cached: { meter: Meter; instruments: ReturnType<typeof instruments> } | undefined;
 function counters() {
   const meter = kernelMeter();
-  if (cached?.meter !== meter) cached = { meter, instruments: instruments(meter) };
+  if (cached?.meter !== meter) {
+    // a new meter (provider) counts from zero, as a synchronous counter would
+    netBytesTotals.clear();
+    cached = { meter, instruments: instruments(meter) };
+  }
   return cached.instruments;
 }
 
@@ -172,7 +196,12 @@ export function recordExtensionNetBytes(
   direction: "in" | "out",
   bytes: number,
 ): void {
-  if (bytes > 0) counters().netBytes.add(bytes, { plugin, direction });
+  if (!(bytes > 0)) return;
+  counters();
+  const key = `${direction}:${plugin}`;
+  const total = netBytesTotals.get(key);
+  if (total) total.bytes += bytes;
+  else netBytesTotals.set(key, { plugin, direction, bytes });
 }
 
 export function recordExtensionPoolWait(plugin: string, queued: boolean, seconds: number): void {
