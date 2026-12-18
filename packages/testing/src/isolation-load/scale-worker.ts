@@ -4,6 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runCapacity } from "./capacity.js";
 import type { Sample } from "./driver.js";
+import { ISOLATION_ENV } from "./environment.js";
+import { keepFailedStep } from "./failed-steps.js";
 import { describeHost } from "./host.js";
 import { capacityProfile, scaleProfile } from "./profiles/index.js";
 import { type RunResult, runIsolationLoad, WARM_P99_MIN_SAMPLES } from "./run.js";
@@ -166,6 +168,8 @@ async function measure(round: ScaleRound, command: Command, index: number) {
     usage: { control: armUsage(control), isolated: armUsage(isolated) },
     control: control.samples,
     isolated: isolated.samples,
+    // Failed calls by class, so a run's report says what failed, where and when.
+    failures: { control: control.rejections.byClass, isolated: isolated.rejections.byClass },
     overhead: report.overhead,
     fairness: heavy
       ? {
@@ -265,12 +269,32 @@ async function run(peer: Peer, stack: Cleanup, serviceHost: boolean) {
       command.task === "soak",
       command.task === "fairness",
     );
+    let keep = false;
     try {
       const value = await measuredStep(round, command, i, owned?.containers);
+      keep = value.misses.includes("failed calls");
       await peer.write({ stage: "measured", value });
+    } catch (error) {
+      keep = true;
+      throw error;
     } finally {
+      // The step directory is under the unit's TMPDIR, which systemd removes with the instance:
+      // keep a failed step's logs and samples, bounded, in the guard state directory.
+      if (keep) await keepStep(dir, `host-${init.index + 1}-step-${i + 1}`);
       await rm(dir, { recursive: true, force: true });
     }
+  }
+}
+async function keepStep(dir: string, label: string) {
+  const root = process.env[ISOLATION_ENV.stateDirectory];
+  if (!root) return;
+  try {
+    const kept = await keepFailedStep(dir, root, label);
+    console.error(
+      `Scale step kept in ${kept.path}: ${kept.files.length} files, ${kept.skipped} skipped`,
+    );
+  } catch (error) {
+    console.error("Scale step could not be kept:", error);
   }
 }
 export async function scaleWorker(peer: Peer, serviceHost: boolean) {

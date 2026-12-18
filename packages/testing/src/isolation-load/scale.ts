@@ -72,7 +72,10 @@ export async function measureTogether(peers: Peer[], command: Command) {
     );
     const first = responses[0];
     if (!first || responses.some((response) => response.stage !== first.stage))
-      throw new Error("Scale barriers diverged");
+      // Stage names only: they tell which host left the barrier sequence, and carry no values.
+      throw new Error(
+        `Scale barriers diverged: ${responses.map((r, i) => `host ${i + 1} at ${String(r.stage).slice(0, 40)}`).join(", ")}`,
+      );
     if (first.stage === "measured") return responses.map((response) => response.value);
     await Promise.all(peers.map((peer) => peer.write(first)));
   }

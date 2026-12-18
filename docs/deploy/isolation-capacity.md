@@ -140,6 +140,17 @@ with the step directories. Never match processes by name.
 Normal cleanup requests worker shutdown over IPC and escalates only for a live group leader the
 agent started. Containers on host 1's test daemon outlive the agent: confirm their removal as above.
 
+A step that fails, or that reports failed calls, is kept before its directory goes: its logs,
+samples and reports (`.log`, `.jsonl`, `.json`, at most the last 32 MiB of each file and 256 MiB
+per step) go to `failed-steps/TIMESTAMP-host-N-step-M` in the guard state directory
+(`CAPYBARA_ISOLATION_LOAD_STATE_DIRECTORY`), mode 0700, with a `kept.json` listing what was
+copied. Each keep prunes the directory to the newest three steps and nothing older than seven
+days. Kernel logs can hold the run's disposable service credentials: treat these as run data, and
+remove `failed-steps` on every host after the run. The agent's journal names the kept path, and
+reports a failing arm's own error before any error from closing it. Each replica's row also lists
+its failed calls by class (`failures`: error code, workload, phase, sample kind, count, first and
+last issue time in the window), and a barrier mismatch names the stage each host reached.
+
 For each replica in ramp step details, soak and fairness, inspect `hostResources.samples`
 at the step boundaries and every ten seconds. Host busy percent covers the preceding
 interval. Non-free bytes include filesystem cache. Host 1 also records PostgreSQL and
