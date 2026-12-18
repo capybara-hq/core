@@ -76,25 +76,8 @@ export async function measureTogether(peers: Peer[], command: Command) {
   }
 }
 
-export async function runScale(out: string, baselineFile: string) {
-  rejectExternalServices(process.env);
-  const targets = aliases(process.env.CAPYBARA_SCALE_AGENTS ?? "");
-  const baseline = JSON.parse(await readFile(baselineFile, "utf8")) as CapacityReport;
-  const reference = baseline.mixes.find((m) => m.mix === "reference")?.sustainable;
-  const revision = checkout();
-  if (
-    !reference ||
-    baseline.kind !== "capacity" ||
-    baseline.status !== "completed" ||
-    baseline.replicas !== 1 ||
-    !baseline.host.referenceClass ||
-    baseline.host.source?.checkout !== revision ||
-    baseline.capacity.laneClass !== "standard" ||
-    Object.keys(baseline.capacity).length !== 1 ||
-    !Number.isSafeInteger(reference.members) ||
-    reference.members < 1
-  )
-    throw new Error("A matching single-node capacity report is required");
+/** Bootstrap every agent, then initialize them in order: host 1 creates the shared services. */
+export async function startAgents(targets: string[], revision: string) {
   const peers: Peer[] = [];
   const hosts: Omit<Ready, "ticket">[] = [];
   // Complete every bootstrap before asking the first agent to create shared services.
@@ -122,6 +105,36 @@ export async function runScale(out: string, baselineFile: string) {
         throw new Error("Invalid scale hosts");
       hosts.push({ identity: ready.identity, host: ready.host, pgRttMs: ready.pgRttMs });
     }
+  } catch (error) {
+    // A failed cleanup reports itself instead, as it did when this ran inside runScale's finally.
+    await closeAgents([...peers]);
+    throw error;
+  }
+  return { peers, hosts };
+}
+
+export async function runScale(out: string, baselineFile: string) {
+  rejectExternalServices(process.env);
+  const targets = aliases(process.env.CAPYBARA_SCALE_AGENTS ?? "");
+  const baseline = JSON.parse(await readFile(baselineFile, "utf8")) as CapacityReport;
+  const reference = baseline.mixes.find((m) => m.mix === "reference")?.sustainable;
+  const revision = checkout();
+  if (
+    !reference ||
+    baseline.kind !== "capacity" ||
+    baseline.status !== "completed" ||
+    baseline.replicas !== 1 ||
+    !baseline.host.referenceClass ||
+    baseline.host.source?.checkout !== revision ||
+    baseline.capacity.laneClass !== "standard" ||
+    Object.keys(baseline.capacity).length !== 1 ||
+    !Number.isSafeInteger(reference.members) ||
+    reference.members < 1
+  )
+    throw new Error("A matching single-node capacity report is required");
+  const { peers, hosts } = await startAgents(targets, revision);
+  try {
+    const count = targets.length;
     const measure = (members: number, task: Task) => measureTogether(peers, { task, members });
     const ramp = scaleProfile.ramp;
     if (!ramp) throw new Error("Missing scale ramp");
@@ -165,7 +178,7 @@ export async function runScale(out: string, baselineFile: string) {
     await closeAgents(peers);
   }
 }
-async function closeAgents(peers: Peer[]) {
+export async function closeAgents(peers: Peer[]) {
   const failures = [];
   for (const peer of peers.reverse()) {
     try {
