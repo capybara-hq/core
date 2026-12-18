@@ -578,6 +578,9 @@ function sweepGenerations(root: string) {
  * revoked consent (at once, through the consent watch, connected or not) and this program's end
  * stop it.
  */
+/** The outgoing connection's authority, captured before its dispatch generation is discarded. */
+type DispatchCut = { readonly generation: string };
+
 export class ServiceSupervisor {
   private networkGeneration = 0;
   private dispatch: { generation: string; signal: AbortSignal; dirs: Set<string> } | undefined;
@@ -635,12 +638,14 @@ export class ServiceSupervisor {
   }
 
   private readonly invalidateDispatch = () => {
+    // Capture the outgoing authority before the discard drops it.
+    const cut = this.dispatch && { generation: this.dispatch.generation };
     if (!this.discardDispatch()) {
       // The regular host stop records tree exits. A socket close alone is no proof.
       this.warnDispatch(
         "Cannot invalidate the service dispatch generation. Stopping host services.",
       );
-      void this.stopHosts(AbortSignal.timeout(10000)).then(
+      void this.stopHosts(AbortSignal.timeout(10000), cut).then(
         () =>
           this.warnDispatch("Host services stopped after dispatch generation invalidation failed."),
         () =>
@@ -1227,6 +1232,23 @@ export class ServiceSupervisor {
       await r.gone;
     }
   }
+  /**
+   * Whether every pending tree of `name` was attempted only under the cut's generation. A tree
+   * without an attempted write (a bare reservation, another program's record) or with an attempt
+   * under another connection's generation leaves the process owned by work the cut cannot stop.
+   */
+  private attributed(name: string, cut: DispatchCut) {
+    const b = this.placements.read(name);
+    if (!b) return false;
+    return b.pending.every((treeId) => {
+      const attempts = this.placements.attempts({
+        service: name,
+        placementId: b.placementId,
+        treeId,
+      });
+      return attempts.length > 0 && attempts.every((generation) => generation === cut.generation);
+    });
+  }
   private async sendTreeStop(r: Running, tree: TreeStop, signal: AbortSignal) {
     const conn = await this.dial(r, signal);
     try {
@@ -1243,20 +1265,35 @@ export class ServiceSupervisor {
       conn.destroy();
     }
   }
-  async stopHosts(signal: AbortSignal) {
-    this.discardDispatchForHostStop();
-    for (const { ctl, host } of this.startCtl.values()) if (host) ctl.abort();
+  /**
+   * Stops every host service. With `cut` (the fallback of a failed dispatch invalidation) it acts
+   * only for the outgoing connection: starts are not aborted, a host whose pending trees are not
+   * all attributed to the cut's generation is left running with its debt pending, and any such
+   * refusal reports pending before global verification or recovery can touch its records.
+   */
+  async stopHosts(signal: AbortSignal, cut?: DispatchCut) {
+    // The fallback's own dispatch is already discarded. A dispatch published since (from a
+    // reentrant warning) belongs to another connection.
+    if (!cut) {
+      this.discardDispatchForHostStop();
+      for (const { ctl, host } of this.startCtl.values()) if (host) ctl.abort();
+    }
     await Promise.allSettled([...this.starting.values()]);
     const results = await Promise.allSettled(
       [...this.running]
         .filter(([, r]) => r.spec.host)
         .map(([name, r]) =>
           this.serialize(name, async () => {
-            if (this.running.get(name) === r) await this.withdraw(name, r, signal);
+            if (this.running.get(name) !== r) return;
+            // Checked synchronously before withdraw marks the instance stopping: nothing is
+            // fenced, exchanged or stopped for work the cut cannot prove it owns.
+            if (cut && !this.attributed(name, cut)) throw Error("Host tree attribution incomplete");
+            await this.withdraw(name, r, signal);
           }),
         ),
     );
     signal.throwIfAborted();
+    if (cut && results.some((r) => r.status === "rejected")) throw Error("Host cleanup pending");
     if (this.o.verifyHostExit && !this.o.verifyHostExit()) throw Error("Host sweep pending");
     for (const name of this.placements.names()) this.recoverStops(name);
     if (results.some((r) => r.status === "rejected")) throw Error("Host cleanup pending");
@@ -1685,18 +1722,21 @@ export class ServiceSupervisor {
           throw Error("Host authority withdrawn");
         if (admission && !launchSignal)
           throw Error("Missing live connection for service admission");
+        const dispatchGeneration =
+          admission && launchSignal && kind === "request"
+            ? this.publishGeneration(r.stateDir, launchSignal)
+            : undefined;
         const envelope =
           kind === "request"
             ? encodeServiceRequestEnvelope({
                 kind,
                 ...(route && { route }),
-                ...(admission &&
-                  launchSignal && {
-                    admission,
-                    dispatchGeneration: this.publishGeneration(r.stateDir, launchSignal),
-                  }),
+                ...(admission && dispatchGeneration && { admission, dispatchGeneration }),
               })
             : Buffer.from(JSON.stringify({ kind }));
+        // Attribute the attempt to its generation before the write can deliver it.
+        if (admission && dispatchGeneration)
+          this.placements.markAttempted(admission, dispatchGeneration);
         const frame = encodeServiceMessage(envelope);
         cancelFirst = undefined;
         conn.write(frame);

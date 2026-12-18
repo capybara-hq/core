@@ -32,6 +32,28 @@ interface Bucket extends ServicePlacement {
 /** Only the supervisor installs placements. The daemon owns the individual terminal fences. */
 export class Placements {
   constructor(private dir: string) {}
+  /**
+   * The dispatch generations under which this program attempted to write each pending tree's
+   * launch. Generations name connections of this process only, and a host service ends with it,
+   * so the record lives in memory. A tree without a record was never attempted here.
+   */
+  private readonly attempted = new Map<string, string[]>();
+  private key(tree: TreeStop) {
+    return JSON.stringify([tree.service, tree.placementId, tree.treeId]);
+  }
+  /** Recorded before every write attempt, including a repeated pending ID. */
+  markAttempted(tree: TreeStop, generation: string) {
+    const key = this.key(tree);
+    const generations = this.attempted.get(key) ?? [];
+    if (!generations.includes(generation)) generations.push(generation);
+    this.attempted.set(key, generations);
+  }
+  attempts(tree: TreeStop): readonly string[] {
+    return [...(this.attempted.get(this.key(tree)) ?? [])];
+  }
+  private forget(tree: TreeStop) {
+    this.attempted.delete(this.key(tree));
+  }
   private file(name: string) {
     return join(this.dir, "placements", `${name}.json`);
   }
@@ -242,6 +264,7 @@ export class Placements {
       b.pending = b.pending.filter((id) => id !== tree.treeId);
       b.stopped.push(tree.treeId);
       writePrivate(this.file(tree.service), JSON.stringify(b));
+      this.forget(tree);
     };
   }
   abandonUnsent(tree: TreeStop) {
@@ -251,6 +274,7 @@ export class Placements {
     b.pending = b.pending.filter((id) => id !== tree.treeId);
     b.stopped.push(tree.treeId);
     writePrivate(this.file(tree.service), JSON.stringify(b));
+    this.forget(tree);
     return true;
   }
   // A stop persists before socket delivery. An absent id behind a full bucket cannot launch.
@@ -279,5 +303,6 @@ export class Placements {
     b.stopped.push(tree.treeId);
     b.pending = b.pending.filter((id) => id !== tree.treeId);
     writePrivate(this.file(tree.service), JSON.stringify(b));
+    this.forget(tree);
   }
 }

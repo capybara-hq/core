@@ -1991,11 +1991,8 @@ it.each(["rotate", "stop", "throw first", "throw stopped", "throw pending"])(
     const store = new Placements(f.deviceDir);
     const tree = { service: KEY, placementId: "p", treeId: "held" };
     store.reserve(tree);
-    if (pending) {
-      vi.spyOn(f.supervisor as unknown as { dial(): Promise<never> }, "dial").mockRejectedValueOnce(
-        Error("dial failed"),
-      );
-    }
+    const dial = vi.spyOn(f.supervisor as unknown as { dial(): Promise<never> }, "dial");
+    if (pending) dial.mockRejectedValueOnce(Error("dial failed"));
     const fail = () => {
       throw Error("simulated filesystem failure");
     };
@@ -2022,12 +2019,10 @@ it.each(["rotate", "stop", "throw first", "throw stopped", "throw pending"])(
       expect(f.supervisor.status(KEY).state).toBe("running");
     } else {
       expect(hosts).toHaveBeenCalledOnce();
+      // A bare reservation carries no attempted write under the outgoing generation, so the
+      // fallback cannot attribute it: no withdrawal, the debt stays pending (stop progress spec).
       await vi.waitFor(() =>
-        expect(warn).toHaveBeenCalledWith(
-          expect.stringMatching(
-            pending ? /host service cleanup pending/i : /host services stopped/i,
-          ),
-        ),
+        expect(warn).toHaveBeenCalledWith(expect.stringMatching(/host service cleanup pending/i)),
       );
       expect(hosts).toHaveBeenCalledOnce();
       expect(warn).toHaveBeenCalledTimes(2);
@@ -2035,10 +2030,12 @@ it.each(["rotate", "stop", "throw first", "throw stopped", "throw pending"])(
         1,
         expect.stringMatching(/cannot invalidate.*dispatch/i),
       );
-      expect(f.host.stopped).toBe(1);
-      expect(store.read(KEY)?.stopped).toEqual(pending ? [] : [tree.treeId]);
-      expect(store.read(KEY)?.pending).toEqual(pending ? [tree.treeId] : []);
-      if (pending) store.settled(tree);
+      expect(dial).not.toHaveBeenCalled();
+      expect(f.host.stopped).toBe(0);
+      expect(store.read(KEY)?.stopped).toEqual([]);
+      expect(store.read(KEY)?.pending).toEqual([tree.treeId]);
+      expect(f.supervisor.status(KEY).state).toBe("running");
+      dial.mockRestore();
     }
   },
 );
