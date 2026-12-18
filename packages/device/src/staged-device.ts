@@ -493,9 +493,13 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
     return current;
   };
   let reductions = Promise.resolve();
+  // the restart advice of a same-boot /8 settlement: logged once per process, not at every
+  // reconnect the kernel closes with "Legacy settlement unconfirmed"
+  let legacyPending: string | undefined;
   const owner: StagedOwner = {
     log: commandLog,
     running,
+    legacyPending: () => legacyPending,
     async settle(proof) {
       // The gateway separately checks the enrollment against the migration fence.
       const original = () => {
@@ -528,13 +532,15 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
         platform,
         proof,
         cred.credential,
+        undefined,
+        (message) => {
+          if (legacyPending === message) return;
+          legacyPending = message;
+          (o.log ?? ((line: string) => console.error(line)))(message);
+        },
       );
       if (!result || !original() || signal.aborted) return false;
-      if (
-        result.proof === "reboot" ||
-        result.operationIds.length === proof.evidence.operationIds.length
-      )
-        life.endDrain("stop");
+      life.endDrain("stop");
       return result;
     },
     lower(lower, signal) {

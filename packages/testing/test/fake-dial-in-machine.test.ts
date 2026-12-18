@@ -110,7 +110,8 @@ it.each([true, false])(
     const { wss, url } = await kernel();
     const fence = randomUUID(),
       challenge = randomUUID();
-    const bootId = randomUUID();
+    const bootId = randomUUID(),
+      rebooted = randomUUID();
     let reply: unknown;
     wss.on("connection", (ws) =>
       ws.once("message", () => {
@@ -134,14 +135,14 @@ it.each([true, false])(
       protocol: "capybara-device/10",
       hello: {},
       bootId,
-      ...(ok && { settle: () => ({ proof: "sameBoot" as const, operationIds: ["old"] }) }),
+      ...(ok && { settle: () => ({ proof: "reboot" as const, bootId: rebooted }) }),
     });
     expect(reply).toEqual({
       type: "settled",
       fence,
       challenge,
       ok,
-      ...(ok && { proof: "sameBoot", operationIds: ["old"] }),
+      ...(ok && { proof: "reboot", bootId: rebooted }),
     });
     await machine.close();
   },

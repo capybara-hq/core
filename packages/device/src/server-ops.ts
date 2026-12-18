@@ -32,6 +32,11 @@ export interface StagedOwner {
   settle?: (
     proof: import("./legacy-settlement.js").SettlementProof,
   ) => Promise<import("./legacy-settlement.js").SettlementResult>;
+  /**
+   * Why the original /8 work is still unsettled, once a settlement validated its journal on the
+   * boot it ran in (the restart advice); undefined otherwise. The offline reason `status` shows.
+   */
+  legacyPending?: () => string | undefined;
   lower?: (lower: LowerCeiling, signal: AbortSignal) => Promise<MachineConsent>;
   running?: RunningOperations;
 }

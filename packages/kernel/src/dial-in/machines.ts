@@ -453,29 +453,20 @@ export class DialInMachines {
       throw new Error("Settlement obligations changed");
     if (proof.challenge !== current.attempt || proof.fence !== current.fence)
       throw new Error("Settlement attempt changed");
-    const reboot = helloBoot.toLowerCase() !== current.bootId.toLowerCase();
+    // Only a restart of the original machine settles v8 work: v8 recorded no containment, so a
+    // descendant that left the session may outlive its leader unobserved on the same boot.
     if (
-      proof.proof === "reboot"
-        ? !reboot || proof.bootId.toLowerCase() !== helloBoot.toLowerCase()
-        : reboot
+      helloBoot.toLowerCase() === current.bootId.toLowerCase() ||
+      proof.bootId.toLowerCase() !== helloBoot.toLowerCase()
     )
       throw new Error("Boot proof does not match this connection");
-
-    // v8 has no immutable placement or durable host queue proof on the same boot.
-    const proven = proof.proof === "sameBoot" ? proof.operationIds : current.operations;
-    await settleLegacyOperations(this.db.db, orgId, deviceId, current.operations, proven);
-    if (reboot) await finishLegacyHostDebt(this.db.db, orgId, deviceId, current.hosts, "reboot");
-    const complete =
-      reboot ||
-      (proven.length === current.operations.length &&
-        !current.hosts.services.length &&
-        !current.hosts.privateHosts.length);
+    await settleLegacyOperations(this.db.db, orgId, deviceId, current.operations);
+    await finishLegacyHostDebt(this.db.db, orgId, deviceId, current.hosts, "reboot");
     await this.db
       .updateTable("device_machines")
       .set({
-        // A partial proof consumes this attempt and invalidates any cached receipt.
-        legacy_settlement_fence: complete ? null : randomUUID(),
-        legacy_settlement_boot_id: complete ? null : current.bootId,
+        legacy_settlement_fence: null,
+        legacy_settlement_boot_id: null,
         legacy_settlement_attempt: null,
       })
       .where("org_id", "=", orgId)
@@ -493,14 +484,14 @@ export class DialInMachines {
       detail: {
         machineId,
         proof: proof.proof,
-        complete,
-        operations: proven.length,
-        services: reboot ? current.hosts.services.length : 0,
-        privateHosts: reboot ? current.hosts.privateHosts.length : 0,
+        complete: true,
+        operations: current.operations.length,
+        services: current.hosts.services.length,
+        privateHosts: current.hosts.privateHosts.length,
       },
     });
     if (!(await live())) throw new Error("Settlement lease lost");
-    return complete;
+    return true;
   }
 
   /**

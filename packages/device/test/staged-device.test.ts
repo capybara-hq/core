@@ -46,6 +46,7 @@ import type { MacSelfCheckInput } from "../src/exec/mac-self-check.js";
 import { SandboxRuntimeError } from "../src/exec/operation-types.js";
 import type { MacWorkerRequest } from "../src/exec/operation-worker.js";
 import type { EnvironmentInputs } from "../src/exec/runtime-manifest.js";
+import { LEGACY_RESTART_PENDING } from "../src/legacy-settlement.js";
 import { HostContainment } from "../src/services/host-containment.js";
 import { serveServiceOp } from "../src/services/ops.js";
 import { Placements } from "../src/services/placements.js";
@@ -946,8 +947,15 @@ describe("staged connection (W3-M)", () => {
       if (kind === "verified" || kind === "partial" || kind === "replaced") legacyJournal(state);
       // Settlement inspects the real process table. Linux kernel threads can
       // have session ID zero, which would invalidate a Darwin snapshot.
-      const s = staged({ cred, platform: process.platform, log: () => {} });
-      const conn = connectStaged(s.device, { err: () => {}, sleep: async () => {} });
+      const lines: string[] = [];
+      const s = staged({ cred, platform: process.platform, log: (line) => lines.push(line) });
+      // /8 work never settles on its own boot (LEGACY_RESTART_PENDING): only after a reboot
+      const states: { connection: string; reason?: string }[] = [];
+      const conn = connectStaged(s.device, {
+        err: () => {},
+        sleep: async () => {},
+        onState: (st) => states.push(st),
+      });
       cleanups.push(() => {
         conn.stop();
         return conn.done;
@@ -963,12 +971,38 @@ describe("staged connection (W3-M)", () => {
         challenge: frame.challenge,
         fence: frame.fence,
         type: "settled",
-        ...(kind === "reboot"
-          ? { ok: true, proof: "reboot", bootId: actualBoot }
-          : kind === "verified" || kind === "partial"
-            ? { ok: true, proof: "sameBoot", operationIds: ["original"] }
-            : { ok: false }),
+        ...(kind === "reboot" ? { ok: true, proof: "reboot", bootId: actualBoot } : { ok: false }),
       });
+      const owed = kind === "verified" || kind === "partial";
+      expect(lines.filter((l) => l === LEGACY_RESTART_PENDING)).toHaveLength(owed ? 1 : 0);
+      if (kind === "verified") {
+        // the kernel refuses ready: status shows the restart advice, not the bare close
+        k.sockets[0]?.close(1011, "Legacy settlement unconfirmed; reconnect");
+        await k.waitFor("restart reason", () =>
+          states.find((st) => st.reason === LEGACY_RESTART_PENDING),
+        );
+        await k.waitFor("fresh hello", () => k.of("hello", 1)[0]);
+        const retry = { ...frame, challenge: randomUUID(), fence: randomUUID() };
+        k.send(1, retry);
+        expect(await k.waitFor("fresh receipt", () => k.of("settled", 1)[0])).toMatchObject({
+          ok: false,
+        });
+        // logged once per process, not at every reconnect
+        expect(lines.filter((l) => l === LEGACY_RESTART_PENDING)).toHaveLength(1);
+        // other closes keep their bare reason, the advice pending or not
+        for (const [i, code, why] of [
+          [1, 1011, "internal error"],
+          [2, 1001, "going away"],
+        ] as const) {
+          k.sockets[i]?.close(code, why);
+          const bare = `The connection closed (${code} ${why}).`;
+          await k.waitFor(`bare reason ${code}`, () => states.find((st) => st.reason === bare));
+          await k.waitFor("next hello", () => k.of("hello", i + 1)[0]);
+          k.send(i + 1, { ...frame, challenge: randomUUID(), fence: randomUUID() });
+          await k.waitFor("next receipt", () => k.of("settled", i + 1)[0]);
+        }
+        expect(states.filter((st) => st.reason === LEGACY_RESTART_PENDING)).toHaveLength(1);
+      }
       if (kind === "partial" || kind === "reboot") {
         k.sockets[0]?.terminate();
         await k.waitFor("fresh hello", () => k.of("hello", 1)[0]);

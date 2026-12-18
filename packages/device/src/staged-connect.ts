@@ -432,9 +432,14 @@ export function connectStaged(device: StagedDevice, opts: StagedConnectOptions =
         if (ws === sock) ws = undefined;
         if (!stopping && !exitAfterStop) {
           const why = reason.toString("utf8");
+          // the kernel closes 1011 while the /8 settlement is unconfirmed: say what settles it
+          const legacy =
+            code === 1011 && /legacy settlement/i.test(why)
+              ? device.owner.legacyPending?.()
+              : undefined;
           setState(
             "offline",
-            failure ?? `The connection closed (${code}${why === "" ? "" : ` ${why}`}).`,
+            failure ?? legacy ?? `The connection closed (${code}${why === "" ? "" : ` ${why}`}).`,
           );
         }
         if (exitAfterStop) return endSession(exitAfterStop);

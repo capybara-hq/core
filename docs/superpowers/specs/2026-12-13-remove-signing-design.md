@@ -240,6 +240,12 @@ does not block settlement. A user command that intentionally daemonizes outside 
 tree may survive a same-boot stop on these systems. The cgroup covers this case on Linux
 when available. A verified reboot of the original machine remains the strongest proof.
 
+**Amendment (2026-12-19, #1556):** the paragraph above does not apply to /8 legacy work.
+The /8 worker recorded no containment and no receipts, and the upgraded device usually looks
+long after the leader died, so an unrecorded escape cannot be ruled out. On Linux and macOS
+alike, /8 legacy work settles only after a verified reboot; on the same boot it stays owed
+and the device tells the user to restart the computer.
+
 The capability detail shows the reported mode as cgroup or process group. Protocol 9
 carries it in the optional `hello.program.containment` field. A `containment` event can
 lower the displayed guarantee to `process-group` during a connection. Missing data

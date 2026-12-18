@@ -4,8 +4,6 @@ import { join } from "node:path";
 import { DEVICE_SERVICE_ID_RE } from "@capybara-hq/plugin-sdk";
 import { currentBootId } from "./boot-id.js";
 import {
-  exitPending,
-  identityRoot,
   liveRows,
   macOrphanProcesses,
   type OrphanProcesses,
@@ -20,10 +18,8 @@ export interface SettlementProof {
   fence: string;
   evidence: { bootId: string; operationIds: string[] };
 }
-export type SettlementResult =
-  | false
-  | { proof: "reboot"; bootId: string }
-  | { proof: "sameBoot"; operationIds: string[] };
+/** Only a later boot settles /8 work; on the same boot the answer is false. */
+export type SettlementResult = false | { proof: "reboot"; bootId: string };
 const bootUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 // Unlike the current guardian, the old worker only recorded the wall clock
@@ -189,6 +185,13 @@ export function legacyProcessTable(platform: NodeJS.Platform): OrphanProcesses {
  * would reap must have a launch identity whose process (leader and group) is provably gone. A
  * journal that cannot be read as trusted evidence, or a process table that cannot be read, is
  * reported too. Never signals and never writes; an absent journal leaves nothing.
+ *
+ * Known gap, accepted (2026-12-19): a /8 descendant that left the leader's session (setsid,
+ * daemonizing) is not seen here, on Linux or macOS, so "gone" can be wrong on the same boot.
+ * Unlike {@link settleLegacyOperations} (a later boot only), this gate runs only after the
+ * deployment revoked the credential: a surviving process cannot use it, and only local cleanup is
+ * affected. The /8 journal records no boot id, so failing closed would block the logout forever;
+ * no boot witness is added.
  */
 export async function legacyWorkLeft(
   dir: string,
@@ -231,7 +234,26 @@ export async function legacyWorkLeft(
   return left;
 }
 
-/** Read cleanup identity only. Never restore requests, results or authority. */
+/**
+ * Why /8 work settles only after a restart, on Linux and macOS alike. The /8 worker spawned
+ * `bash -c` detached and recorded only pid, token and launch time: no cgroup, no pid namespace it
+ * could be bound to (bubblewrap's is unrecorded, and an outside-sandbox command had none), no
+ * guardian exit receipt, and on macOS no descendant record from while the leader lived. A
+ * descendant that left the session (setsid, daemonizing) and was reparented keeps no link to the
+ * leader, and the upgraded device usually looks long after the leader died, so no same-boot
+ * process table proves the whole tree gone.
+ */
+export const LEGACY_RESTART_PENDING =
+  "Commands the earlier device program (protocol 8) started on this computer ran without " +
+  "process containment, so their exit cannot be confirmed while this boot lasts. Restart this " +
+  "computer to finish settling them with the deployment.";
+
+/**
+ * Read cleanup identity only. Never restore requests, results or authority. Only a later boot
+ * proves /8 work gone (`reboot`). On the same boot this returns false: with operations owed, once
+ * the journal validates, it stops what it can prove ours and reports {@link LEGACY_RESTART_PENDING}
+ * through `onPending`; with only host debt owed (no operations), it reports the same at once.
+ */
 export async function settleLegacyOperations(
   dir: string,
   deviceId: string,
@@ -239,6 +261,7 @@ export async function settleLegacyOperations(
   proof: SettlementProof,
   credential: string,
   processes?: OrphanProcesses,
+  onPending?: (message: string) => void,
 ): Promise<SettlementResult> {
   const { fence, evidence: owed } = proof;
   const bootId = currentBootId();
@@ -254,7 +277,10 @@ export async function settleLegacyOperations(
   )
     return false;
   const path = join(dir, "operation-journal-" + digest(deviceId) + ".json");
-  const record = (result: Exclude<SettlementResult, false>, candidate?: string) => {
+  // Only the authenticated server chooses the original enrollment and snapshots
+  // all its debt. A reboot requires no journal access and cannot replay a queue.
+  if (bootId.toLowerCase() !== owed.bootId.toLowerCase()) {
+    const result = { proof: "reboot", bootId } as const;
     writePrivate(
       path + ".settled",
       JSON.stringify({
@@ -262,24 +288,21 @@ export async function settleLegacyOperations(
         enrollment: digest(credential),
         fence,
         originalBoot: owed.bootId,
-        bootId,
-        candidate,
         ...result,
       }),
     );
     return result;
-  };
-  // Only the authenticated server chooses the original enrollment and snapshots
-  // all its debt. A reboot requires no journal access and cannot replay a queue.
-  if (bootId.toLowerCase() !== owed.bootId.toLowerCase())
-    return record({ proof: "reboot", bootId });
-  if (!owed.operationIds.length) return false;
+  }
+  if (!owed.operationIds.length) {
+    // only host debt: the legacy host records settle only after a reboot as well
+    onPending?.(LEGACY_RESTART_PENDING);
+    return false;
+  }
   const text = evidence(path),
     floor = evidence(path + ".rollback");
   const current = inventory(text, deviceId),
     previous = inventory(floor, deviceId);
-  const decisionBytes = evidence(path + ".decision");
-  const decision = JSON.parse(decisionBytes);
+  const decision = JSON.parse(evidence(path + ".decision"));
   const tx = current.transaction;
   const outputs = current.entries.flatMap((e) =>
     e.output ? [{ ref: e.ref, locator: e.output.locator, state: e.output.state }] : [],
@@ -311,6 +334,8 @@ export async function settleLegacyOperations(
       return false;
   }
   if (platform !== "linux" && platform !== "darwin") return false;
+  // The journal is the original one: its owed work stays pending until a later boot.
+  onPending?.(LEGACY_RESTART_PENDING);
   const table = processes ?? (platform === "linux" ? linuxProcesses() : macOrphanProcesses);
   const snapshot = async () => {
     const rows = await table.list();
@@ -358,58 +383,11 @@ export async function settleLegacyOperations(
   }
   const items = candidates.filter((c) => !ambiguous.has(c.identity.pid));
   if (!items.length) return false;
-  // Revalidate the exact leader on every freeze snapshot. Never acquire a new
-  // leader after the first inspection, even when the PID has been recycled.
+  // Stop what is still provably ours. Revalidate the exact leader on every freeze snapshot and
+  // never acquire a new leader after the first inspection, even when the PID has been recycled.
+  // A stop proves nothing: a descendant may have left the session unobserved.
   const starts = new Map(before.map((r) => [r.pid, r.startMs]));
-  // A descendant can leave the session before the leader dies. Preserve those
-  // observations across retries and partial-fence rotation. These PIDs can only
-  // veto settlement. They never authorize a signal.
-  const ledger = path + ".descendants-" + digest([bootId, digest(credential), decision.candidate]);
-  const tracked = new Map<string, number[]>();
-  if (platform === "darwin") {
-    try {
-      const stored = JSON.parse(evidence(ledger));
-      if (!Array.isArray(stored)) throw Error("Invalid descendant evidence");
-      for (const [id, pids] of stored) {
-        if (
-          typeof id !== "string" ||
-          !Array.isArray(pids) ||
-          pids.some((pid) => !Number.isSafeInteger(pid) || pid <= 1) ||
-          tracked.has(id)
-        )
-          throw Error("Invalid descendant evidence");
-        tracked.set(id, pids);
-      }
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-    }
-  }
-  function observe(listing: typeof before) {
-    if (platform !== "darwin") return;
-    const rows = liveRows(listing);
-    let dirty = false;
-    for (const { id, identity } of items) {
-      const descendants = new Set(tracked.get(id));
-      const count = descendants.size;
-      const family = new Set([identity.pid]);
-      for (const row of rows)
-        if (row.sid === identity.pid || row.pgid === identity.pid) family.add(row.pid);
-      for (;;) {
-        const size = family.size;
-        for (const row of rows) if (family.has(row.ppid)) family.add(row.pid);
-        if (family.size === size) break;
-      }
-      for (const pid of family) if (pid !== identity.pid) descendants.add(pid);
-      identity.tracked = [...descendants];
-      if (count !== descendants.size) {
-        tracked.set(id, identity.tracked);
-        dirty = true;
-      }
-    }
-    if (dirty) writePrivate(ledger, JSON.stringify([...tracked]));
-  }
-  observe(before);
-  const settled = await reapOrphans(
+  await reapOrphans(
     {
       ...table,
       async list() {
@@ -417,34 +395,10 @@ export async function settleLegacyOperations(
         for (const row of rows)
           if (seen.has(row.pid) && row.startMs !== starts.get(row.pid))
             throw Error("Legacy leader changed");
-        observe(rows);
         return rows;
       },
     },
     items,
   );
-  const after = await snapshot();
-  observe(after);
-  const operationIds = items
-    .filter(
-      ({ identity }, i) =>
-        settled[i] &&
-        !exitPending(after, identityRoot(identity)) &&
-        !liveRows(after).some(
-          (row) =>
-            row.pid === identity.pid ||
-            row.pgid === identity.pid ||
-            row.sid === identity.pid ||
-            identity.tracked?.includes(row.pid),
-        ),
-    )
-    .map((c) => c.id);
-  if (
-    !operationIds.length ||
-    evidence(path + ".decision") !== decisionBytes ||
-    evidence(path) !== text ||
-    evidence(path + ".rollback") !== floor
-  )
-    return false;
-  return record({ proof: "sameBoot", operationIds }, decision.candidate);
+  return false;
 }

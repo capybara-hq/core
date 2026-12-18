@@ -758,22 +758,13 @@ describe("protocol 10 admission", () => {
       }
     },
   );
-  function answer(frame: Record<string, unknown>, ok = true) {
-    return {
-      type: "settled",
-      challenge: frame.challenge,
-      fence: frame.fence,
-      ok,
-      ...(ok && {
-        proof: "sameBoot",
-        operationIds: (frame.evidence as { operationIds: string[] }).operationIds,
-      }),
-    };
+  function refused(frame: Record<string, unknown>) {
+    return { type: "settled", challenge: frame.challenge, fence: frame.fence, ok: false };
   }
   function reboot(frame: Record<string, unknown>, bootId: string) {
-    return { ...answer(frame, false), ok: true, proof: "reboot", bootId };
+    return { ...refused(frame), ok: true, proof: "reboot", bootId };
   }
-  it("settles only the proven subset and challenges the remainder after reconnect", async () => {
+  it("refuses a same-boot receipt and settles every operation only after a reboot", async () => {
     const f = await fixture();
     try {
       const other = randomUUID();
@@ -781,26 +772,33 @@ describe("protocol 10 admission", () => {
       await f.quarantine(other);
       const c = await f.dial();
       const first = await c.frame();
-      const subset = { ...answer(first), operationIds: [f.hostId] };
-      c.ws.send(JSON.stringify(subset));
-      expect(await c.closed).toBe(1011);
-      expect(f.onHello).not.toHaveBeenCalled();
-      const stale = await f.dial();
-      const second = await stale.frame();
-      expect(second.fence).not.toBe(first.fence);
-      expect(second.challenge).not.toBe(first.challenge);
-      expect(second.evidence).toEqual({ bootId: prior, operationIds: [other] });
-      stale.ws.send(JSON.stringify(subset));
-      expect(await stale.closed).toBe(1011);
-      const unmatched = await f.dial();
-      unmatched.ws.send(
-        JSON.stringify({ ...answer(await unmatched.frame()), operationIds: [f.hostId, other] }),
+      // v8 recorded no containment: a same-boot exit proof is not a receipt the protocol knows
+      const ids = (first.evidence as { operationIds: string[] }).operationIds;
+      expect([...ids].sort()).toEqual([f.hostId, other].sort());
+      c.ws.send(
+        JSON.stringify({ ...refused(first), ok: true, proof: "sameBoot", operationIds: ids }),
       );
-      expect(await unmatched.closed).toBe(1011);
-      const last = await f.dial();
+      expect(await c.closed).toBe(4400);
+      expect(f.onHello).not.toHaveBeenCalled();
+      expect(await f.debt()).toEqual([f.fence, prior, null, 0]);
+      const pending = await f.dial();
+      pending.ws.send(JSON.stringify(refused(await pending.frame())));
+      expect(await pending.closed).toBe(1011);
+      expect(await f.debt()).toEqual([f.fence, prior, null, 0]);
+      expect(
+        await db
+          .selectFrom("audit_events")
+          .select("action")
+          .where("target", "=", f.deviceId)
+          .where("action", "=", "device.legacy_work_stopped")
+          .execute(),
+      ).toEqual([]);
+      const boot = randomUUID();
+      const last = await f.dial(body, true, boot);
       const remaining = await last.frame();
-      expect(remaining.evidence).toEqual(second.evidence);
-      last.ws.send(JSON.stringify(answer(remaining)));
+      // a reboot covers the whole locked snapshot: no operation list
+      expect(remaining.evidence).toEqual({ bootId: prior, operationIds: [] });
+      last.ws.send(JSON.stringify(reboot(remaining, boot)));
       expect((await last.frame()).type).toBe("ready");
       expect(await f.debt()).toEqual([null, null, null, 0]);
     } finally {
@@ -830,6 +828,32 @@ describe("protocol 10 admission", () => {
       f.cleanup();
     }
   });
+  it("challenges host debt alone on the original boot and settles it only after a reboot", async () => {
+    const f = await fixture();
+    try {
+      await f.addHosts();
+      await db
+        .updateTable("device_machines")
+        .set({ legacy_settlement_fence: f.fence, legacy_settlement_boot_id: prior })
+        .where("id", "=", f.machineId)
+        .execute();
+      const same = await f.dial();
+      const challenge = await same.frame();
+      // the machine is asked to stop what it can and tell its user to restart
+      expect(challenge).toMatchObject({
+        type: "settle",
+        evidence: { bootId: prior, operationIds: [] },
+      });
+      same.ws.send(JSON.stringify(refused(challenge)));
+      expect(await same.closed).toBe(1011);
+      const boot = randomUUID();
+      const restarted = await f.dial(body, true, boot);
+      restarted.ws.send(JSON.stringify(reboot(await restarted.frame(), boot)));
+      expect((await restarted.frame()).type).toBe("ready");
+    } finally {
+      f.cleanup();
+    }
+  });
   it("refuses missing or malformed boot evidence before admission", async () => {
     const f = await fixture();
     try {
@@ -849,21 +873,16 @@ describe("protocol 10 admission", () => {
       f.cleanup();
     }
   });
-  it("never settles unlinked private host tags from an otherwise valid operation receipt", async () => {
+  it("keeps private host tags owed on the same boot and settles them only after a reboot", async () => {
     const f = await fixture();
     try {
       await f.quarantine();
       const c = await f.dial();
       const challenge = await c.frame();
       await f.addHosts(true);
-      c.ws.send(JSON.stringify(answer(challenge)));
+      c.ws.send(JSON.stringify(refused(challenge)));
       expect(await c.closed).toBe(1011);
-      const retry = await f.dial();
-      const pending = await retry.frame();
-      retry.ws.send(JSON.stringify(answer(pending)));
-      expect(await retry.closed).toBe(1011);
-      expect(await f.debt(true)).toEqual([expect.not.stringMatching(f.fence), prior, null, 0]);
-      expect(await (await f.dial()).closed).toBe(1011);
+      expect(await f.debt()).toEqual([f.fence, prior, null, 0]);
       expect(
         await db
           .selectFrom("device_private_hosts")
@@ -916,8 +935,9 @@ describe("protocol 10 admission", () => {
       });
     try {
       await f.quarantine();
-      const c = await f.dial();
-      c.ws.send(JSON.stringify(answer(await c.frame())));
+      const boot = randomUUID();
+      const c = await f.dial(body, true, boot);
+      c.ws.send(JSON.stringify(reboot(await c.frame(), boot)));
       expect(await c.closed).toBe(1011);
       expect(spy).toHaveBeenCalledOnce();
       expect(await f.debt()).toEqual([f.fence, prior, null, 0]);
@@ -938,27 +958,28 @@ describe("protocol 10 admission", () => {
     const f = await fixture();
     try {
       await f.quarantine();
-      const first = await f.dial();
+      const boot = randomUUID();
+      const first = await f.dial(body, true, boot);
       const challenge = await first.frame();
       expect(challenge).toMatchObject({
         type: "settle",
         fence: f.fence,
-        evidence: { bootId: prior, operationIds: [f.hostId] },
+        evidence: { bootId: prior, operationIds: [] },
       });
       expect(await relay.online(f.deviceId)).toBe(false);
       expect(await f.gw.holderAddress(f.deviceId)).toBeNull();
-      const reply = answer(challenge);
+      const reply = reboot(challenge, boot);
       first.ws.send(JSON.stringify(reply).replace('"ok":true', '"ok":false,"ok":true'));
       expect(await first.closed).toBe(4400);
-      const stale = await f.dial();
+      const stale = await f.dial(body, true, boot);
       expect((await stale.frame()).challenge).not.toBe(challenge.challenge);
       stale.ws.send(JSON.stringify(reply));
       expect(await stale.closed).toBe(1011);
       expect(await f.debt()).toEqual([f.fence, prior, null, 0]);
       expect(f.onHello).not.toHaveBeenCalled();
-      const next = await f.dial();
+      const next = await f.dial(body, true, boot);
       const request = await next.frame();
-      next.ws.send(JSON.stringify(answer(request)));
+      next.ws.send(JSON.stringify(reboot(request, boot)));
       expect((await next.frame()).type).toBe("ready");
       expect(await f.debt()).toEqual([null, null, null, 0]);
       expect(f.onHello).toHaveBeenCalledOnce();
@@ -974,17 +995,18 @@ describe("protocol 10 admission", () => {
     try {
       await f.quarantine();
       const negative = await f.dial();
-      negative.ws.send(JSON.stringify(answer(await negative.frame(), false)));
+      negative.ws.send(JSON.stringify(refused(await negative.frame())));
       expect(await negative.closed).toBe(1011);
       f.gw.settlementTimeoutMs = 25;
       const missing = await f.dial();
       await missing.frame();
       expect(await missing.closed).toBe(1011);
       f.gw.settlementTimeoutMs = timeout;
-      const changed = await f.dial();
+      const boot = randomUUID();
+      const changed = await f.dial(body, true, boot);
       const receipt = await changed.frame();
       await f.addHosts();
-      changed.ws.send(JSON.stringify(answer(receipt)));
+      changed.ws.send(JSON.stringify(reboot(receipt, boot)));
       expect(await changed.closed).toBe(1011);
       await withOrgScope(orgId, () =>
         machines.logOut({
@@ -1018,7 +1040,8 @@ describe("protocol 10 admission", () => {
     const f = await fixture();
     try {
       await f.quarantine();
-      const c = await f.dial();
+      const boot = randomUUID();
+      const c = await f.dial(body, true, boot);
       const challenge = await c.frame();
       const replacement = randomUUID();
       await db
@@ -1026,7 +1049,7 @@ describe("protocol 10 admission", () => {
         .set({ legacy_settlement_fence: replacement })
         .where("id", "=", f.machineId)
         .execute();
-      c.ws.send(JSON.stringify(answer(challenge)));
+      c.ws.send(JSON.stringify(reboot(challenge, boot)));
       expect(await c.closed).toBe(1011);
       expect(await f.debt()).toEqual([replacement, prior, null, 0]);
       expect(f.onHello).not.toHaveBeenCalled();

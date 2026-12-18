@@ -107,20 +107,12 @@ export type DialInMachineFrame =
     }
   /**
    * Protocol 10 receipt for this connection's outstanding `settle` only. Echo both UUIDs.
-   * Reboot covers the original enrollment's exact snapshot. On the same boot,
-   * report only individually verified exits from the challenged set. Never
-   * resume legacy work. Missing or uncertain evidence cannot earn a positive receipt.
+   * Only a reboot settles: it covers the original enrollment's exact snapshot. On the same boot
+   * the answer is `ok: false` (legacy work recorded no containment, so no exit is provable).
+   * Never resume legacy work.
    */
   | { type: "settled"; fence: string; challenge: string; ok: false }
   | { type: "settled"; fence: string; challenge: string; ok: true; proof: "reboot"; bootId: string }
-  | {
-      type: "settled";
-      fence: string;
-      challenge: string;
-      ok: true;
-      proof: "sameBoot";
-      operationIds: string[];
-    }
   /** The answer to the kernel's `req` with the same `id`. */
   | { type: "res"; id: string; body: unknown }
   /** An unsolicited frame, handed to {@link DialInHandler.onFrame}. */
@@ -307,12 +299,6 @@ const receipt = { type: z.literal("settled"), ...settlement };
 const settledFrame = z.union([
   z.strictObject({ ...receipt, ok: z.literal(false) }),
   z.strictObject({ ...receipt, ok: z.literal(true), proof: z.literal("reboot"), bootId: osBoot }),
-  z.strictObject({
-    ...receipt,
-    ok: z.literal(true),
-    proof: z.literal("sameBoot"),
-    operationIds: operationIds.min(1),
-  }),
 ]);
 
 // a frame without a body is malformed (JSON has no undefined, so this is a missing key)

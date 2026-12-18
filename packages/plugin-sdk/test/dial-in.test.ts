@@ -136,7 +136,9 @@ describe("protocol 10 pre-ready settlement", () => {
   const evidence = { bootId: fence, operationIds: ["op"] };
   const settle = { type: "settle", fence, challenge, evidence };
   const denied = { type: "settled", fence, challenge, ok: false };
-  const settled = { ...denied, ok: true, proof: "sameBoot", operationIds: ["op"] };
+  const settled = { ...denied, ok: true, proof: "reboot", bootId: challenge };
+  // legacy work recorded no containment: only a reboot settles it, so no same-boot receipt exists
+  const sameBoot = { ...denied, ok: true, proof: "sameBoot", operationIds: ["op"] };
   const kernel = (frame: unknown) => parseDialInKernelFrame(JSON.stringify(frame), 4096);
 
   it("requires bounded, unambiguous operation evidence", () => {
@@ -168,8 +170,8 @@ describe("protocol 10 pre-ready settlement", () => {
     for (const value of [
       { ...denied, ok: true },
       { ...settled, ok: false },
-      { ...settled, operationIds: [] },
-      { ...settled, operationIds: ["dup", "dup"] },
+      sameBoot,
+      { ...sameBoot, operationIds: [] },
       { ...reboot, bootId: "boot" },
       { ...reboot, operationIds: ["op"] },
     ])

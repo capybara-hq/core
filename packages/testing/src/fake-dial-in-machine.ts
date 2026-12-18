@@ -25,7 +25,7 @@ export interface FakeDialInMachineOptions {
   bootId?: string;
   settle?: (
     request: Extract<DialInKernelFrame, { type: "settle" }>,
-  ) => false | { proof: "reboot"; bootId: string } | { proof: "sameBoot"; operationIds: string[] };
+  ) => false | { proof: "reboot"; bootId: string };
   /** The largest frame this machine accepts, announced in the hello (default 1 MiB). */
   maxFrameBytes?: number;
   /** Random per program run (default: a fresh one). */

@@ -216,7 +216,13 @@ export function inspectStores(
   }
   const legacy = legacyDependency(machineDir, deviceId);
   // a known dependency only waits for its report; a possible one is a store that cannot be read
-  if (legacy === "known") owe("the original /8 credential still owes its settlement", true, true);
+  if (legacy === "known")
+    owe(
+      "the original /8 credential still owes its settlement (it settles only after a restart: " +
+        "restart this computer, then retry)",
+      true,
+      true,
+    );
   else if (legacy === "possible")
     owe("the original /8 credential may still owe its settlement", true);
   const placements = join(deviceDir(machineDir, deviceId), "placements");
