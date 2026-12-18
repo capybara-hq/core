@@ -17,6 +17,7 @@ import {
   referenceDaemonsProblem,
   referenceHostProblem,
 } from "./environment.js";
+import { closeAfter, type Failure, noteFailure } from "./failed-steps.js";
 import { describeServices } from "./host.js";
 import {
   callbackCoverage,
@@ -450,6 +451,7 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
       : undefined;
   // A ramp step judges the steady and the burst window separately (plan 2.7a).
   const windowArms: WindowArms = {};
+  const runFailure: Failure = { failed: false };
   let revocation: RevocationResult = {
     status: "skipped",
     reason: isolationReason ?? "the isolated arm did not run",
@@ -466,6 +468,7 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
         capacity,
         ...(options.stall && { stallDirectory: join(options.outDir, "stall") }),
       });
+      const failure: Failure = { failed: false };
       try {
         const channelProbes = await options.beforeDrive?.(arm, infra);
         const diagnosticPids = infra.diagnostics
@@ -747,8 +750,11 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
         }
         infra.processes.signal.throwIfAborted();
         return driven.offered;
+      } catch (error) {
+        noteFailure(failure, `The ${kind} arm`, error);
+        throw error;
       } finally {
-        await arm.close();
+        await closeAfter(failure, `The ${kind} arm`, () => arm.close());
       }
     };
 
@@ -866,8 +872,11 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
           })
         : undefined;
     return { report, ...(broken !== undefined && { broken }), ...(evidence && { evidence }) };
+  } catch (error) {
+    noteFailure(runFailure, "The run", error);
+    throw error;
   } finally {
     disconnected?.removeEventListener("abort", cancel);
-    await infra.stop();
+    await closeAfter(runFailure, "The run", () => infra.stop());
   }
 }

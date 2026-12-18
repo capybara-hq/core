@@ -13,6 +13,13 @@ import { describe, expect, it, vi } from "vitest";
 import * as capacity from "../src/isolation-load/capacity.js";
 import { parseCli } from "../src/isolation-load/cli.js";
 import type { Sample } from "../src/isolation-load/driver.js";
+import {
+  closeAfter,
+  FAILED_STEPS,
+  keepFailedStep,
+  noteFailure,
+  pruneFailedSteps,
+} from "../src/isolation-load/failed-steps.js";
 import * as host from "../src/isolation-load/host.js";
 import { localAddress } from "../src/isolation-load/infra.js";
 import { mixLoad } from "../src/isolation-load/load-model.js";
@@ -25,6 +32,8 @@ import {
   type BudgetResult,
   brokenReason,
   evaluateBudgets,
+  FAILURE_CLASSES_LIMIT,
+  failureClasses,
   type IsolationLoadReport,
   stepMisses,
 } from "../src/isolation-load/report.js";
@@ -544,7 +553,7 @@ function referenceReport(members: number, mode: "step" | "on" | "off", miss = fa
       end: new Date(fair ? 600003 : 360002).toISOString(),
     },
     samples: { ok: total, failed: 0, total, cold, fenced: 0 },
-    rejections: { total: 0, byReason: {} },
+    rejections: { total: 0, byReason: {}, byWorkload: {}, byClass: [] },
     resources: { kernel: { cpuCores: 1 } },
     heavy: { calls: fair ? 2 : 0, failures: 0 },
     fairness: {
@@ -1361,10 +1370,12 @@ async function workerFrames(
     owner = false,
     fault,
     accepted = commands.length,
+    failure,
   }: {
     owner?: boolean;
     fault?: "missing" | "wrong version";
     accepted?: number;
+    failure?: RegExp;
   } = {},
 ) {
   const requests = new PassThrough();
@@ -1424,6 +1435,10 @@ async function workerFrames(
     requests.end();
     const frames = vi.spyOn(worker, "read");
     const result = scaleWorker(worker, owner);
+    if (failure) {
+      await expect(result).rejects.toThrow(failure);
+      return [];
+    }
     if (fault) await expect(result).rejects.toThrow(/evidence/i);
     else if (accepted < commands.length) await expect(result).rejects.toThrow(/invalid scale/i);
     else await result;
@@ -1497,6 +1512,7 @@ describe("scale400 worker protocol", () => {
       "usage",
       "control",
       "isolated",
+      "failures",
       "overhead",
       ...(command.task === "fairness" ? ["fairness"] : []),
       "transitions",
@@ -1568,6 +1584,39 @@ describe("scale400 worker protocol", () => {
     { ...ordinary, extra: true },
   ])("refuses a step %j that would change how it is measured", async (command) => {
     await workerFrames([command], { accepted: 0 });
+  });
+
+  it("keeps a failed step's logs and samples in the guard state directory", async () => {
+    const state = await mkdtemp(join(tmpdir(), "scale-state-"));
+    vi.stubEnv("CAPYBARA_ISOLATION_LOAD_STATE_DIRECTORY", state);
+    const write = vi.spyOn(capacity, "runCapacity");
+    try {
+      // A step that fails after writing its logs: the worker keeps them before removing the step.
+      write.mockImplementationOnce(async (options) => {
+        await mkdir(join(options.outDir, "reference", "step-01-400", "logs"), { recursive: true });
+        await writeFile(join(options.outDir, "reference", "step-01-400", "logs", "a.log"), "x");
+        await writeFile(join(options.outDir, "reference", "samples-isolated.jsonl"), "{}\n");
+        await writeFile(join(options.outDir, "reference", "key.pem"), "secret");
+        throw new Error("arm failed");
+      });
+      await workerFrames([ordinary], { accepted: 0, failure: /arm failed/ });
+      const [kept, ...more] = await fs.promises.readdir(join(state, "failed-steps"));
+      expect(more).toEqual([]);
+      expect(kept).toMatch(/-host-2-step-1$/);
+      const manifest = JSON.parse(
+        await readFile(join(state, "failed-steps", present(kept), "kept.json"), "utf8"),
+      );
+      expect(manifest.files.map((f: { path: string }) => f.path).sort()).toEqual([
+        join("reference", "samples-isolated.jsonl"),
+        join("reference", "step-01-400", "logs", "a.log"),
+      ]);
+      expect(manifest.skipped).toBe(1);
+      expect((await stat(join(state, "failed-steps", present(kept)))).mode & 0o777).toBe(0o700);
+    } finally {
+      write.mockRestore();
+      vi.unstubAllEnvs();
+      await rm(state, { recursive: true, force: true });
+    }
   });
 
   it("rejects a late marker", async () => {
@@ -2750,6 +2799,122 @@ describe("scale400 review recovery", () => {
     } finally {
       blocked.release();
       vi.useRealTimers();
+    }
+  });
+});
+
+describe("scale failure evidence", () => {
+  it("keeps the first error when closing after it fails, and throws a close error after success", async () => {
+    const quiet = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const failing = async () => {
+        const failure = { failed: false };
+        try {
+          throw new Error("the drive failed");
+        } catch (error) {
+          noteFailure(failure, "The arm", error);
+          throw error;
+        } finally {
+          await closeAfter(failure, "The arm", async () => {
+            throw new Error("Scale connection closed");
+          });
+        }
+      };
+      await expect(failing()).rejects.toThrow("the drive failed");
+      // Reported first, then the close failure, in that order.
+      expect(quiet.mock.calls.map((call) => call[0])).toEqual([
+        "[isolation-load] The arm failed, closing:",
+        "[isolation-load] The arm: closing after the failure also failed:",
+      ]);
+      await expect(
+        closeAfter({ failed: false }, "The arm", async () => {
+          throw new Error("close");
+        }),
+      ).rejects.toThrow("close");
+    } finally {
+      quiet.mockRestore();
+    }
+  });
+
+  it("names where each host stood when the barriers diverge", async () => {
+    const peers = ["drained-control", "workers-closed"].map(
+      (stage) =>
+        ({
+          write: async () => {},
+          read: async () => ({ stage, value: { password: "never" } }),
+        }) as unknown as agent.Peer,
+    );
+    const error = await measureTogether(peers, { task: "ramp", members: 5 }).catch((e) => e);
+    expect(error.message).toBe(
+      "Scale barriers diverged: host 1 at drained-control, host 2 at workers-closed",
+    );
+  });
+
+  it("groups failed calls by class with their timing", () => {
+    const failed = (reason: string | undefined, issuedAt: number, phase = "steady-a") =>
+      ({ reason, issuedAt, phase, workload: "connector", kind: "warm", ok: false }) as Sample;
+    const classes = failureClasses(
+      [failed("refused", 1500), failed(undefined, 1200, "burst"), failed("refused", 1900)],
+      1000,
+    );
+    expect(classes).toEqual([
+      {
+        reason: "refused",
+        workload: "connector",
+        phase: "steady-a",
+        kind: "warm",
+        count: 2,
+        firstMs: 500,
+        lastMs: 900,
+      },
+      {
+        reason: "error",
+        workload: "connector",
+        phase: "burst",
+        kind: "warm",
+        count: 1,
+        firstMs: 200,
+        lastMs: 200,
+      },
+    ]);
+    const many = Array.from({ length: 30 }, (_, i) => failed(`r${i}`, 1000 + i));
+    expect(failureClasses(many, 1000)).toHaveLength(FAILURE_CLASSES_LIMIT);
+  });
+
+  it("bounds a kept step by file, size, count and age, and copies no sockets or links", async () => {
+    const root = await mkdtemp(join(tmpdir(), "kept-root-"));
+    const step = await mkdtemp(join(tmpdir(), "kept-step-"));
+    const limits = { ...FAILED_STEPS, keep: 2, maxFileBytes: 4, maxBytes: 6 };
+    const server = createServer();
+    try {
+      await writeFile(join(step, "a.log"), "0123456789");
+      await writeFile(join(step, "b.jsonl"), "abcdef");
+      await writeFile(join(step, "c.json"), "zz");
+      await writeFile(join(step, "d.crt"), "cert");
+      fs.symlinkSync(join(step, "a.log"), join(step, "e.log"));
+      await new Promise<void>((resolve) => server.listen(join(step, "f.log"), resolve));
+      const kept = await keepFailedStep(step, root, "host-1-step-1", 1_000_000, limits);
+      // The tail of each file, until the step's budget is spent.
+      expect(kept.files).toEqual([
+        { path: "a.log", bytes: 4, truncated: true },
+        { path: "b.jsonl", bytes: 2, truncated: true },
+      ]);
+      expect(await readFile(join(kept.path, "a.log"), "utf8")).toBe("6789");
+      expect(await readFile(join(kept.path, "b.jsonl"), "utf8")).toBe("ef");
+      expect(kept.skipped).toBe(4);
+      await expect(keepFailedStep(step, root, "../x", 1, limits)).rejects.toThrow(/label/);
+      // Count: the newest two remain.
+      await keepFailedStep(step, root, "host-1-step-2", 2_000_000, limits);
+      await keepFailedStep(step, root, "host-1-step-3", 3_000_000, limits);
+      const names = () => fs.promises.readdir(join(root, limits.directory));
+      expect((await names()).map((n) => n.slice(-6))).toEqual(["step-2", "step-3"]);
+      // Age: everything older than maxAgeMs goes at the next prune.
+      await pruneFailedSteps(root, Date.now() + limits.maxAgeMs + 60_000, limits);
+      expect(await names()).toEqual([]);
+    } finally {
+      server.close();
+      await rm(root, { recursive: true, force: true });
+      await rm(step, { recursive: true, force: true });
     }
   });
 });

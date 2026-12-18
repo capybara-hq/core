@@ -40,6 +40,7 @@ export async function runScaleSmoke(out: string, members = scaleSmokeMembers) {
         misses: row.misses,
         control: row.control,
         isolated: row.isolated,
+        failures: row.failures,
         services: row.services,
         hostResources: row.hostResources,
       })),

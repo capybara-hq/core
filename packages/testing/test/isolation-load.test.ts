@@ -1830,6 +1830,17 @@ describe("report", () => {
       total: 2,
       byReason: { overloaded: 2 },
       byWorkload: { connector: 2 },
+      byClass: [
+        {
+          reason: "overloaded",
+          workload: "connector",
+          phase: "steady-b",
+          kind: "warm",
+          count: 2,
+          firstMs: 1000,
+          lastMs: 1000,
+        },
+      ],
     });
     expect(control.host).toBeUndefined();
     expect(control.model.deltasPerSecond.p50).toBeCloseTo(20);

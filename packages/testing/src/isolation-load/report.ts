@@ -90,6 +90,37 @@ interface ModelSummary {
   deltasPerSecond: Summary;
 }
 
+export interface FailureClass {
+  reason: string;
+  workload: Workload;
+  phase: Sample["phase"];
+  kind: Sample["kind"];
+  count: number;
+  firstMs: number;
+  lastMs: number;
+}
+export const FAILURE_CLASSES_LIMIT = 20;
+export function failureClasses(failed: Sample[], windowStart: number): FailureClass[] {
+  const classes = new Map<string, FailureClass>();
+  for (const sample of failed) {
+    const reason = sample.reason ?? "error";
+    const key = JSON.stringify([reason, sample.workload, sample.phase, sample.kind]);
+    const at = Math.round(sample.issuedAt - windowStart);
+    const known = classes.get(key);
+    if (known) {
+      known.count++;
+      known.firstMs = Math.min(known.firstMs, at);
+      known.lastMs = Math.max(known.lastMs, at);
+    } else {
+      const { workload, phase, kind } = sample;
+      classes.set(key, { reason, workload, phase, kind, count: 1, firstMs: at, lastMs: at });
+    }
+  }
+  return [...classes.values()]
+    .sort((a, b) => b.count - a.count || a.firstMs - b.firstMs)
+    .slice(0, FAILURE_CLASSES_LIMIT);
+}
+
 export interface ArmReport {
   kind: ArmKind;
   replicas: number;
@@ -108,6 +139,12 @@ export interface ArmReport {
     total: number;
     byReason: Record<string, number>;
     byWorkload: Record<string, number>;
+    /**
+     * Failed calls by class (error code, workload, phase, sample kind), most frequent first, with
+     * the first and last issue time in ms after the arm's window start: whether they cluster in a
+     * fence, a phase or the whole run. At most FAILURE_CLASSES_LIMIT classes.
+     */
+    byClass: FailureClass[];
   };
   /** Whole-run integrity counters, including calls that span the heavy boundary. */
   model: ModelSummary;
@@ -417,7 +454,12 @@ export function armReport(
       sends: deliveries,
       updates: windows.reduce((sum, w) => sum + w.updates, 0),
     },
-    rejections: { total: failed.length, byReason, byWorkload },
+    rejections: {
+      total: failed.length,
+      byReason,
+      byWorkload,
+      byClass: failureClasses(failed, driven.window.start),
+    },
     model: modelSummary(streams),
     ...(profile === "ci" &&
       driven.heavyStartedAt !== undefined && {
