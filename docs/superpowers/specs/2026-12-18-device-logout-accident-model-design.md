@@ -237,5 +237,5 @@ this plan.
 - **Tests:** unit tests in existing device test files with temporary roots, injected
   crashes and no fixed sleeps or per-test timeouts; any new OS test joins
   `packages/device/test/os-tests.json`.
-- A format replaced before 0.1.0 gets no reader, job, CLI or upgrade note. The operation
-  record is new; no reader for earlier drafts or files.
+- A format replaced before 0.1.0 gets no reader, job, CLI or upgrade note.
+- The operation record is new; no reader for earlier drafts or files.
