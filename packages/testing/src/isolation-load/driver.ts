@@ -101,7 +101,7 @@ export function kernelTiming(trace: KernelTrace): KernelTiming {
     callbackAdmissionMs += Math.max(0, dispatched - arrivedAt);
     callbackHandlingMs += Math.max(0, settledAt - dispatched);
   }
-  const io = kernelIoTiming(trace.pgBorrows, trace.redis);
+  const io = kernelIoTiming(trace.pgBorrows, trace.redis, trace.pgConnects);
   return {
     ...(io && { io }),
     ...(trace.childPause && { childPause: trace.childPause }),

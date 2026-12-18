@@ -8,7 +8,9 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ExtensionDbConnection } from "../../src/db/extension-db.js";
 import {
   type IsolatedPgBorrowDiagnostic,
+  type IsolatedPgConnectDiagnostic,
   isolationPgBorrowDiagnostics,
+  isolationPgConnectDiagnostics,
 } from "../../src/extensions/isolated/diagnostics.js";
 import { IsolatedDbCredential } from "../../src/extensions/isolated/pg-credential.js";
 import {
@@ -703,5 +705,58 @@ it("traces a borrow's backend wait, prelude and execution for diagnostics (#1519
     expect(preparedAt).toBeLessThanOrEqual(endedAt);
   } finally {
     isolationPgBorrowDiagnostics.unsubscribe(sink);
+  }
+});
+
+it("traces a connection's handshake from its lease to ReadyForQuery (#1519)", async () => {
+  const events: IsolatedPgConnectDiagnostic[] = [];
+  const sink = (event: unknown) => events.push(event as IsolatedPgConnectDiagnostic);
+  isolationPgConnectDiagnostics.subscribe(sink);
+  try {
+    const controller = new AbortController();
+    leases.push(controller);
+    const client = new pg.Client({
+      host: childDir,
+      port: 5432,
+      user: LOGIN,
+      database: DB,
+      password: async () =>
+        lane.lease({
+          orgId: "org-a",
+          principal: "service",
+          signal: controller.signal,
+          diagnosticCallId: "call-1",
+        }),
+    });
+    client.on("error", () => {});
+    clients.push(client);
+    await client.connect();
+    await until(() => events.length === 1);
+    const [ready] = events as [IsolatedPgConnectDiagnostic];
+    expect(ready).toMatchObject({ lane: expect.any(String), callId: "call-1", outcome: "ready" });
+    // The driver asks for its password (the lease) only once the multiplexer asks for it.
+    const stages = [ready.acceptedAt, ready.startupAt, ready.issuedAt, ready.authAt, ready.readyAt];
+    expect(stages.every((at) => typeof at === "number")).toBe(true);
+    expect(stages).toEqual([...(stages as number[])].sort((a, b) => a - b));
+    // A refused token is traced as refused, with no call and no stage past its startup.
+    const refused = new pg.Client({
+      host: childDir,
+      port: 5432,
+      user: LOGIN,
+      database: DB,
+      password: "not-a-lease-token",
+    });
+    refused.on("error", () => {});
+    clients.push(refused);
+    await refused.connect().catch(() => {});
+    await until(() => events.length === 2);
+    expect(events[1]).toMatchObject({
+      callId: null,
+      authAt: null,
+      readyAt: null,
+      outcome: "refused",
+    });
+  } finally {
+    isolationPgConnectDiagnostics.unsubscribe(sink);
   }
 });

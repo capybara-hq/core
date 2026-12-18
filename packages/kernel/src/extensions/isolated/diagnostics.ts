@@ -334,3 +334,25 @@ export interface IsolatedChildPauseDiagnostic {
 }
 
 export const isolationChildPauseDiagnostics = channel(ISOLATED_CHILD_PAUSE_DIAGNOSTICS);
+
+export const ISOLATED_PG_CONNECT_DIAGNOSTICS = "capybara.isolation.pgConnect";
+
+/**
+ * One child connection's handshake on a lane's PostgreSQL socket, on the host wall clock (#1519),
+ * in order: the multiplexer accepted the socket, read the startup packet (and asked for the
+ * password), issued the lease token (the child's `db.lease` callback, which its driver calls
+ * when asked), verified the token and sent ReadyForQuery. The outcome is `ready`, `refused`
+ * (startup or token) or `closed` (before ready). Diagnostics only.
+ */
+export interface IsolatedPgConnectDiagnostic {
+  lane: string;
+  callId: string | null;
+  issuedAt: number | null;
+  acceptedAt: number;
+  startupAt: number | null;
+  authAt: number | null;
+  readyAt: number | null;
+  outcome: "ready" | "refused" | "closed";
+}
+
+export const isolationPgConnectDiagnostics = channel(ISOLATED_PG_CONNECT_DIAGNOSTICS);

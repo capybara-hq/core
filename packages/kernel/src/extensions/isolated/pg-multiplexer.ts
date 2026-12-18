@@ -7,7 +7,9 @@ import pg from "pg";
 import {
   diagnosticClock,
   type IsolatedPgBorrowDiagnostic,
+  type IsolatedPgConnectDiagnostic,
   isolationPgBorrowDiagnostics,
+  isolationPgConnectDiagnostics,
 } from "./diagnostics.js";
 import { PG_REFUSALS, type PgRefusal, sqlRefusal } from "./pg-sql-guard.js";
 import {
@@ -1097,7 +1099,10 @@ interface LeaseRecord {
 
 /** The unused tokens of one lane, by SHA-256 digest; each is accepted once. */
 class LaneLeases {
-  private readonly issued = new Map<Buffer, { expires: number; record: LeaseRecord }>();
+  private readonly issued = new Map<
+    Buffer,
+    { expires: number; record: LeaseRecord; issuedAt?: number }
+  >();
   private readonly records = new Map<PgLease, LeaseRecord>();
 
   issue(lease: PgLease, onEnd: (record: LeaseRecord) => void): string {
@@ -1125,12 +1130,17 @@ class LaneLeases {
     this.issued.set(createHash("sha256").update(token).digest(), {
       expires: performance.now() + TOKEN_TTL_MS,
       record,
+      // diagnostics only (#1519): when the child's db.lease callback got the token
+      ...(isolationPgConnectDiagnostics.hasSubscribers && { issuedAt: diagnosticClock() }),
     });
     return token;
   }
 
-  /** The live lease of a presented token, spent in constant time; undefined when none. */
-  consume(presented: Buffer): LeaseRecord | undefined {
+  /**
+   * The live lease of a presented token, spent in constant time, with when it was issued (when
+   * traced); undefined when none.
+   */
+  consume(presented: Buffer): { record: LeaseRecord; issuedAt?: number | undefined } | undefined {
     this.prune();
     const digest = createHash("sha256").update(presented).digest();
     let found: Buffer | undefined;
@@ -1140,7 +1150,9 @@ class LaneLeases {
     if (!found) return undefined;
     const entry = this.issued.get(found);
     this.issued.delete(found);
-    return entry && !entry.record.lease.signal.aborted ? entry.record : undefined;
+    return entry && !entry.record.lease.signal.aborted
+      ? { record: entry.record, issuedAt: entry.issuedAt }
+      : undefined;
   }
 
   clear(): void {
@@ -1278,6 +1290,28 @@ class ClientConnection {
 
   /** The startup, the lease token, then messages. */
   start(): void {
+    // Diagnostics only (#1519): the handshake's stages, published once at ready, refusal or close.
+    const trace: Omit<IsolatedPgConnectDiagnostic, "outcome"> | undefined =
+      isolationPgConnectDiagnostics.hasSubscribers
+        ? {
+            lane: this.lane.id,
+            callId: null,
+            issuedAt: null,
+            acceptedAt: diagnosticClock(),
+            startupAt: null,
+            authAt: null,
+            readyAt: null,
+          }
+        : undefined;
+    let traced = false;
+    const publish = (outcome: IsolatedPgConnectDiagnostic["outcome"]) => {
+      if (!trace || traced) return;
+      traced = true;
+      isolationPgConnectDiagnostics.publish({
+        ...trace,
+        outcome,
+      } satisfies IsolatedPgConnectDiagnostic);
+    };
     const auth = setTimeout(() => this.close(), AUTH_MS);
     auth.unref();
     const packet = Buffer.alloc(STARTUP_BYTES);
@@ -1296,11 +1330,13 @@ class ClientConnection {
       this.socket.off("data", receivePassword);
       if (next.type !== 112 || password.rest().length !== 0) return this.close();
       const end = next.body.indexOf(0);
-      const record =
+      const spent =
         end === next.body.length - 1
           ? this.lane.leases.consume(next.body.subarray(0, end))
           : undefined;
+      const record = spent?.record;
       if (!record) {
+        publish("refused");
         this.socket.end(
           clientError(
             "28000",
@@ -1312,6 +1348,11 @@ class ClientConnection {
         return;
       }
       clearTimeout(auth);
+      if (trace) {
+        trace.authAt = diagnosticClock();
+        trace.callId = record.lease.diagnosticCallId ?? null;
+        trace.issuedAt = spent.issuedAt ?? null;
+      }
       this.record = record;
       record.clients.add(this);
       void this.pool
@@ -1322,6 +1363,10 @@ class ClientConnection {
           this.socket.write(
             Buffer.concat([authentication(AUTH_OK), parameters, key, readyForQuery("I")]),
           );
+          if (trace) {
+            trace.readyAt = diagnosticClock();
+            publish("ready");
+          }
           this.socket.on("data", (bytes: Buffer) => this.receive(bytes));
         })
         .catch(() => {
@@ -1341,19 +1386,24 @@ class ClientConnection {
       }
       if (used < expected) return;
       this.socket.off("data", receive);
+      if (trace) trace.startupAt = diagnosticClock();
       const startup = packet.subarray(0, expected);
       if (expected === 16 && startup.readUInt32BE(4) === CANCEL_REQUEST) {
         this.lane.cancel(startup.subarray(8, 16));
         return this.close();
       }
       if (used !== expected || !isStartup(startup, this.options.login, this.options.database)) {
+        publish("refused");
         return this.close();
       }
       this.socket.on("data", receivePassword);
       this.socket.write(authentication(AUTH_CLEARTEXT));
     };
     this.socket.on("data", receive);
-    this.socket.once("close", () => this.close());
+    this.socket.once("close", () => {
+      publish("closed");
+      this.close();
+    });
     this.socket.on("error", () => this.close());
     this.socket.resume();
   }

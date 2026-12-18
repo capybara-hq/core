@@ -1,5 +1,6 @@
 import type {
   IsolatedPgBorrowDiagnostic,
+  IsolatedPgConnectDiagnostic,
   IsolatedRedisDiagnostic,
   IsolatedRpcFrameDiagnostic,
 } from "@capybara-hq/kernel";
@@ -26,13 +27,37 @@ export interface KernelIoTiming {
   redisMs: number;
   /** The deepest client command queue one of its commands met. */
   redisQueueMax: number | null;
+  /** Connection handshakes (#1519), summed over the call's connections. */
+  pgConnects?: number;
+  /** Socket accepted to the startup packet read. */
+  pgStartupMs?: number;
+  /** Password asked to the lease token issued: the child's `db.lease` callback round trip. */
+  pgLeaseMs?: number;
+  /** Lease token issued to the token verified (the child sends it, the kernel checks it). */
+  pgAuthMs?: number;
+  /** Token verified to ReadyForQuery sent (the server parameters). */
+  pgReadyMs?: number;
 }
 
 export function kernelIoTiming(
   pgBorrows: readonly Omit<IsolatedPgBorrowDiagnostic, "callId">[] = [],
   redis: readonly Omit<IsolatedRedisDiagnostic, "callId">[] = [],
+  pgConnects: readonly Omit<IsolatedPgConnectDiagnostic, "callId">[] = [],
 ): KernelIoTiming | undefined {
-  if (pgBorrows.length === 0 && redis.length === 0) return undefined;
+  if (pgBorrows.length === 0 && redis.length === 0 && pgConnects.length === 0) return undefined;
+  let pgStartupMs = 0;
+  let pgLeaseMs = 0;
+  let pgAuthMs = 0;
+  let pgReadyMs = 0;
+  for (const connect of pgConnects) {
+    const startup = connect.startupAt ?? connect.acceptedAt;
+    pgStartupMs += Math.max(0, startup - connect.acceptedAt);
+    const issued = connect.issuedAt ?? startup;
+    pgLeaseMs += Math.max(0, issued - startup);
+    const auth = connect.authAt ?? issued;
+    pgAuthMs += Math.max(0, auth - issued);
+    if (connect.readyAt !== null) pgReadyMs += Math.max(0, connect.readyAt - auth);
+  }
   let pgWaitMs = 0;
   let pgPreludeMs = 0;
   let pgExecMs = 0;
@@ -58,6 +83,13 @@ export function kernelIoTiming(
     redisCommands: redis.length,
     redisMs,
     redisQueueMax,
+    ...(pgConnects.length > 0 && {
+      pgConnects: pgConnects.length,
+      pgStartupMs,
+      pgLeaseMs,
+      pgAuthMs,
+      pgReadyMs,
+    }),
   };
 }
 
