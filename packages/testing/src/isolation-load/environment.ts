@@ -235,9 +235,11 @@ export async function referenceHostProblem(
 
 /**
  * The published ports in a `docker ps` line (`NAME PORTS`) bound to anything but 127.0.0.1 or
- * ::1: a wildcard, a LAN address or a missing address (2.7a review L2).
+ * ::1: a wildcard, a LAN address or a missing address (2.7a review L2). `allowed` names exact
+ * `ADDRESS:PORT` exceptions (the scale services on host 1's private address); any other port on
+ * that address still counts.
  */
-export function nonLoopbackBindings(line: string): string[] {
+export function nonLoopbackBindings(line: string, allowed: readonly string[] = []): string[] {
   const ports = line.trim().split(/\s+/).slice(1).join(" ");
   return ports
     .split(/,\s*/)
@@ -245,15 +247,17 @@ export function nonLoopbackBindings(line: string): string[] {
     .filter((entry) => {
       const published = entry.slice(0, entry.indexOf("->"));
       const host = published.slice(0, published.lastIndexOf(":"));
+      if (allowed.includes(published)) return false;
       return host !== "127.0.0.1" && host !== "[::1]" && host !== "::1";
     });
 }
 
 /**
  * Published ports of the test containers on `DOCKER_HOST` that listen beyond loopback, from
- * `docker ps`. A reference host's test dockerd runs with `--ip 127.0.0.1`.
+ * `docker ps`. A reference host's test dockerd runs with `--ip 127.0.0.1`; only the exact
+ * `allowed` bindings may go beyond it.
  */
-export function publishedBeyondLoopback(): string[] {
+export function publishedBeyondLoopback(allowed: readonly string[] = []): string[] {
   const result = spawnSync("docker", ["ps", "--format", "{{.Names}} {{.Ports}}"], {
     encoding: "utf8",
     timeout: 15_000,
@@ -261,7 +265,7 @@ export function publishedBeyondLoopback(): string[] {
   if (result.status !== 0) return ["docker ps failed"];
   return result.stdout
     .split("\n")
-    .filter((line) => nonLoopbackBindings(line).length > 0)
+    .filter((line) => nonLoopbackBindings(line, allowed).length > 0)
     .map((line) => line.trim());
 }
 

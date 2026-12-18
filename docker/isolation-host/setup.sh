@@ -75,7 +75,7 @@ inventory_dir=
 load_unit='' load_config='' load_socket=''
 data_unit='' data_config='' data_socket=''
 # scale-agent: the account, checkout, Node directory and environment of the 4.3b scale agent.
-agent_user='' agent_checkout='' agent_node='' agent_env='' forward_user=''
+agent_user='' agent_checkout='' agent_node='' agent_env=''
 # Host layout options: an explicit flag wins, then /etc/capybara-isolation/host.env (written by
 # state and engine, so later phases and rollbacks use the same layout), then the default.
 data_root='' state_image='' state_size='' state_mount='' bridge_address='' slice_memory='' slice_cpu='' slice_tasks=''
@@ -168,9 +168,7 @@ Options:
   --agent-checkout DIR      scale-agent: the harness checkout at the run's commit, installed.
   --agent-node DIR          scale-agent: the directory holding the node binary (/opt/capybara-load/node/bin).
   --agent-env FILE          scale-agent: KEY=VALUE lines for the agent (the test Engine settings,
-                            CAPYBARA_SCALE_SERVICE_ALIAS on secondaries); copied, never sourced.
-  --forward-user USER       scale-agent on host 1: also check sshd for the forwarding-only account
-                            the secondaries use (capybara-scale-fwd): local TCP forwarding only.
+                            CAPYBARA_SCALE_SERVICE_ADDRESS on host 1); copied, never sourced.
   --data-engine-unit UNIT   load-engine: the harness's test dockerd (capybara-load-@docker.service).
   --data-engine-config FILE load-engine: its daemon JSON (/etc/capybara-load/docker.json).
   --data-engine-socket PATH load-engine: its socket (/run/capybara-load-docker/docker.sock).
@@ -211,7 +209,6 @@ while (($#)); do
     --agent-checkout) need_arg "$@"; agent_checkout=$2; shift ;;
     --agent-node) need_arg "$@"; agent_node=$2; shift ;;
     --agent-env) need_arg "$@"; agent_env=$2; shift ;;
-    --forward-user) need_arg "$@"; forward_user=$2; shift ;;
     --data-engine-unit) need_arg "$@"; data_unit=$2; shift ;;
     --data-engine-config) need_arg "$@"; data_config=$2; shift ;;
     --data-engine-socket) need_arg "$@"; data_socket=$2; shift ;;
@@ -356,8 +353,6 @@ if [[ $command == scale-agent ]]; then
   [[ -n $agent_user && -n $agent_checkout && -n $agent_node ]] ||
     die 'scale-agent needs --agent-user, --agent-checkout and --agent-node.'
   [[ $agent_user =~ ^[a-z_][a-z0-9_-]{0,31}$ && $agent_user != root ]] || die '--agent-user must be a plain account name, not root.'
-  [[ -z $forward_user || ($forward_user =~ ^[a-z_][a-z0-9_-]{0,31}$ && $forward_user != root && $forward_user != "$agent_user") ]] ||
-    die '--forward-user must be a plain account name, not root and not the load account.'
   for path in "$agent_checkout" "$agent_node" ${agent_env:+"$agent_env"}; do
     [[ $path =~ ^/[A-Za-z0-9._/-]+$ && $path != *..* && $path != */ ]] ||
       die "$path must be a plain absolute path without a trailing slash."
@@ -3183,6 +3178,8 @@ render_agent_env() {
     case "$key" in
       PATH|HOME|USER|LOGNAME|SHELL|TMPDIR|LD_*) die "$agent_env sets $key; the unit sets it." ;;
       NODE_OPTIONS|NODE_PATH|BASH_ENV|ENV) die "$agent_env sets $key, which changes what the agent runs." ;;
+      # Only a run's replica processes trust its CA, through their own environment.
+      NODE_EXTRA_CA_CERTS) die "$agent_env sets $key: only a run's replica processes trust its CA." ;;
     esac
     printf '%s\n' "$line"
   done <"$agent_env"
@@ -3235,17 +3232,17 @@ x11forwarding no
 permituserrc no
 permituserenvironment no
 authenticationmethods publickey'
-# check_sshd ACCOUNT TCP_FORWARDING: the load account forwards nothing (no); host 1's
-# forwarding-only account forwards local TCP only (local), as its key's permitopen allows.
+# check_sshd ACCOUNT: the load account forwards nothing; the secondaries reach host 1's services
+# directly, never through a tunnel.
 check_sshd() {
-  local account=$1 tcp=$2 effective line key file files expected
+  local account=$1 effective line key file files expected
   if ! has sshd; then precondition 'sshd not found: the controller reaches the agent over SSH'; return 0; fi
   if ! id "$account" >/dev/null 2>&1; then precondition "the account $account does not exist"; return 0; fi
   if ! effective=$(sshd -T -C "user=$account,host=scale-controller,addr=127.0.0.1" 2>&1); then
     precondition "sshd -T failed for $account: $(head -n 1 <<<"$effective")"
     return 0
   fi
-  expected=${agent_sshd_expected/allowtcpforwarding no/allowtcpforwarding $tcp}
+  expected=$agent_sshd_expected
   while IFS= read -r line; do
     key=${line%% *}
     grep -qxF "$line" <<<"$effective" ||
@@ -3311,8 +3308,7 @@ cmd_scale_agent() {
     [[ $state != "$tmp" && $state != "$tmp"/* ]] ||
       die "$agent_env must set CAPYBARA_ISOLATION_LOAD_STATE_DIRECTORY outside /tmp and /var/tmp (it resolves to $state)."
   done
-  check_sshd "$agent_user" no
-  if [[ -n $forward_user ]]; then check_sshd "$forward_user" local; fi
+  check_sshd "$agent_user"
   local idle=true
   agent_idle || { idle=false; precondition "$agent_busy_reason"; }
 

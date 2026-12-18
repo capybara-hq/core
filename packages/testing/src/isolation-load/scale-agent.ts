@@ -1,24 +1,44 @@
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { createServer, type Server } from "node:net";
+import { createServer, isIPv4, type Server } from "node:net";
 import type { Readable, Writable } from "node:stream";
 
-// Host 1's disposable services. Keep these destinations in sync with the forwarding key's
-// mandatory SSH permitopen rules. The agents themselves have no port: they speak over SSH stdio.
+// Host 1's disposable services, on loopback and its private address (the host firewall admits
+// only the secondaries). The agents themselves have no port: they speak over SSH stdio.
 export const scalePorts = { postgres: 29451, valkey: 29452 } as const;
 export class ScalePortUnavailable extends Error {
   constructor(readonly port: number) {
-    super(`Scale requires free 127.0.0.1:${port}`);
+    super(`Scale requires free service port ${port}`);
   }
 }
 
-async function bindReserved(server: Server, port: number) {
-  server.listen({ host: "127.0.0.1", port, exclusive: true });
+/**
+ * Host 1's private address: its services listen there as well as on loopback, and the secondaries
+ * connect to it directly. Never through a tunnel: an SSH forward holds the second segment of a
+ * response until the peer's delayed ACK (about 40 ms per statement, measured on the reference
+ * hosts), so a secondary would measure the tunnel. A private IPv4 literal only; the host firewall
+ * admits only the secondaries to the two service ports (docs/deploy/isolation-capacity.md).
+ */
+export function privateServiceAddress(value: unknown): string {
+  if (typeof value !== "string" || !isIPv4(value)) throw new Error("Invalid scale service address");
+  const [a, b] = value.split(".").map(Number) as [number, number];
+  if (!(a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168)))
+    throw new Error("Invalid scale service address");
+  return value;
+}
+export function serviceAddress(env: NodeJS.ProcessEnv = process.env) {
+  return privateServiceAddress(env.CAPYBARA_SCALE_SERVICE_ADDRESS);
+}
+async function bindReserved(server: Server, host: string, port: number) {
+  server.listen({ host, port, exclusive: true });
   try {
     await once(server, "listening");
-  } catch {
-    throw new ScalePortUnavailable(port);
+  } catch (error) {
+    // Only a taken port is reported as such; an address this host lacks fails as itself.
+    if ((error as NodeJS.ErrnoException).code === "EADDRINUSE")
+      throw new ScalePortUnavailable(port);
+    throw new Error("Scale service address is not on this host");
   }
 }
 
@@ -86,12 +106,13 @@ export class Peer {
   }
 }
 async function reserveServicePorts() {
-  // Probe without connecting to any existing service. Docker must still bind the exact pair.
-  for (const target of [scalePorts.postgres, scalePorts.valkey]) {
-    const probe = createServer((socket) => socket.destroy());
-    await bindReserved(probe, target);
-    await new Promise<void>((resolve) => probe.close(() => resolve()));
-  }
+  // Probe without connecting to any existing service. Docker must still bind the exact pairs.
+  for (const host of ["127.0.0.1", serviceAddress()])
+    for (const target of [scalePorts.postgres, scalePorts.valkey]) {
+      const probe = createServer((socket) => socket.destroy());
+      await bindReserved(probe, host, target);
+      await new Promise<void>((resolve) => probe.close(() => resolve()));
+    }
 }
 /**
  * Agent side of one scale session, on the SSH session's stdin and stdout: there is no listener.
@@ -119,6 +140,8 @@ export async function serveAgent(
       await reserveServicePorts();
     } catch (error) {
       if (error instanceof ScalePortUnavailable) await peer.write({ unavailable: error.port });
+      // Anything else (no valid private address on host 1) ends the session without detail.
+      else peer.close();
       throw error;
     }
   }

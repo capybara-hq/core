@@ -1,20 +1,21 @@
-import { execFile, spawn } from "node:child_process";
+import { execFile } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { getCACertificates, setDefaultCACertificates } from "node:tls";
 import { promisify } from "node:util";
 import { PostgreSqlContainer } from "@testcontainers/postgresql";
 import { Redis } from "ioredis";
 import pg from "pg";
 import { GenericContainer, Network, Wait } from "testcontainers";
 import { closePublicConnect, TEST_PG_IMAGE, TEST_VALKEY_IMAGE } from "../containers.js";
-import { freeLoopbackPort } from "../isolation/stack.js";
 import {
   publishedBeyondLoopback,
   referenceDaemonsProblem,
   referenceHostProblem,
 } from "./environment.js";
-import { alias, scalePorts, scaleSecret, sshOptions } from "./scale-agent.js";
+import { privateServiceAddress, scalePorts, scaleSecret, serviceAddress } from "./scale-agent.js";
 
 export function rejectExternalServices(env: NodeJS.ProcessEnv) {
   if (
@@ -36,7 +37,7 @@ export async function preflight() {
   )
     throw new Error("Scale requires a dedicated test daemon");
 }
-export async function certificates(dir: string) {
+export async function certificates(dir: string, address: string) {
   const openssl = (...args: string[]) => promisify(execFile)("openssl", args, { cwd: dir });
   await openssl(
     "req",
@@ -67,7 +68,7 @@ export async function certificates(dir: string) {
   );
   await writeFile(
     join(dir, "ext"),
-    "subjectAltName=DNS:localhost,IP:127.0.0.1\nextendedKeyUsage=serverAuth\n",
+    `subjectAltName=DNS:localhost,IP:127.0.0.1,IP:${privateServiceAddress(address)}\nextendedKeyUsage=serverAuth\n`,
   );
   await openssl(
     "x509",
@@ -90,6 +91,8 @@ export async function certificates(dir: string) {
   return readFile(join(dir, "ca.crt"), "utf8");
 }
 export interface ServiceTicket {
+  /** Host 1's private address, where the secondaries reach both services. */
+  address: string;
   pgPort: number;
   redisPort: number;
   password: string;
@@ -99,7 +102,10 @@ export interface ServiceTicket {
 }
 export interface ScaleServices {
   pgAdminUrl: string;
+  /** `rediss://`: Valkey speaks TLS only, verified against the run's CA. */
   redisUrl: string;
+  /** The run's CA, for the replica processes' `NODE_EXTRA_CA_CERTS` (never host-wide). */
+  caFile: string;
   pgRttMs: number;
 }
 export type Cleanup = Array<() => Promise<unknown>>;
@@ -118,33 +124,33 @@ async function privateDir(stack: Cleanup) {
   stack.push(() => rm(dir, { recursive: true, force: true }));
   return dir;
 }
-// The default bridge binding of a user-created Docker network can differ from dockerd's.
+// Loopback for host 1 itself and the private address for the secondaries, nothing else. The
+// default bridge binding of a user-created Docker network can differ from dockerd's.
+const bindings = (address: string, port: number) =>
+  ["127.0.0.1", address].map((HostIp) => ({ HostIp, HostPort: String(port) }));
 class LocalPostgres extends PostgreSqlContainer {
-  constructor() {
+  constructor(address: string) {
     super(TEST_PG_IMAGE);
-    this.hostConfig.PortBindings = {
-      "5432/tcp": [{ HostIp: "127.0.0.1", HostPort: String(scalePorts.postgres) }],
-    };
+    this.hostConfig.PortBindings = { "5432/tcp": bindings(address, scalePorts.postgres) };
   }
 }
 class LocalValkey extends GenericContainer {
-  constructor() {
+  constructor(address: string) {
     super(TEST_VALKEY_IMAGE);
     this.withExposedPorts(6379);
-    this.hostConfig.PortBindings = {
-      "6379/tcp": [{ HostIp: "127.0.0.1", HostPort: String(scalePorts.valkey) }],
-    };
+    this.hostConfig.PortBindings = { "6379/tcp": bindings(address, scalePorts.valkey) };
   }
 }
 /** Only the service agent mints endpoints. The controller never accepts URLs or mounts. */
 export async function startServices(stack: Cleanup) {
+  const address = serviceAddress();
   const dir = await privateDir(stack);
-  const ca = await certificates(dir);
+  const ca = await certificates(dir, address);
   const network = await new Network().start();
   stack.push(() => network.stop());
   const password = scaleSecret(),
     redisPassword = scaleSecret();
-  const postgres = await new LocalPostgres()
+  const postgres = await new LocalPostgres(address)
     .withNetwork(network)
     .withUsername("scale")
     .withDatabase("scale")
@@ -153,18 +159,42 @@ export async function startServices(stack: Cleanup) {
     .withCommand(["postgres", "-c", "max_connections=2000"])
     .start();
   stack.push(() => postgres.stop({ remove: true, removeVolumes: true }));
-  await rm(join(dir, "server.key"));
-  const redis = await new LocalValkey()
+  // TLS only (no plain port), the same certificate; clients are not asked for one.
+  const tls = (name: string) => ({
+    content: Buffer.from(readFileSync(join(dir, name))),
+    target: `/tls/${name}`,
+    mode: 0o644,
+  });
+  const redis = await new LocalValkey(address)
     .withNetwork(network)
     .withCopyContentToContainer([
-      { content: `databases 64\nrequirepass ${redisPassword}\n`, target: "/tmp/scale.conf" },
+      {
+        content: [
+          "databases 64",
+          `requirepass ${redisPassword}`,
+          "port 0",
+          "tls-port 6379",
+          "tls-cert-file /tls/server.crt",
+          "tls-key-file /tls/server.key",
+          "tls-ca-cert-file /tls/ca.crt",
+          "tls-auth-clients no",
+          "",
+        ].join("\n"),
+        target: "/tmp/scale.conf",
+      },
+      tls("server.crt"),
+      tls("server.key"),
+      tls("ca.crt"),
     ])
     .withCommand(["valkey-server", "/tmp/scale.conf"])
     .withWaitStrategy(Wait.forLogMessage("Ready to accept connections"))
     .start();
   stack.push(() => redis.stop({ remove: true, removeVolumes: true }));
-  if (publishedBeyondLoopback().length) throw new Error("Service binding was not private");
+  await rm(join(dir, "server.key"));
+  const exposed = [scalePorts.postgres, scalePorts.valkey].map((port) => `${address}:${port}`);
+  if (publishedBeyondLoopback(exposed).length) throw new Error("Service binding was not private");
   const ticket = {
+    address,
     pgPort: postgres.getMappedPort(5432),
     redisPort: redis.getMappedPort(6379),
     password,
@@ -173,8 +203,8 @@ export async function startServices(stack: Cleanup) {
     ca,
   };
   checkPorts(ticket);
-  await verifyCache(ticket.redisPort, ticket, true);
-  const local = await attachServices(stack, ticket);
+  await verifyCache("127.0.0.1", ticket.redisPort, ticket, true);
+  const local = await attachServices(stack, ticket, false);
   await closePublicConnect(local.pgAdminUrl);
   return { ticket, containers: { postgres: postgres.getId(), valkey: redis.getId() } };
 }
@@ -184,13 +214,15 @@ function checkPorts(ticket: ServiceTicket) {
     throw new Error("Invalid service port");
 }
 
-// Probe, authenticate and check identity on one connection. Never seed through a tunnel.
-async function verifyCache(port: number, ticket: ServiceTicket, seed = false) {
+// Probe, authenticate and check identity on one verified TLS connection. Only host 1 seeds.
+async function verifyCache(host: string, port: number, ticket: ServiceTicket, seed = false) {
   if (typeof ticket.nonce !== "string" || !/^[a-f0-9]{64}$/.test(ticket.nonce))
     throw new Error("Invalid scale nonce");
   const redis = new Redis({
-    host: "127.0.0.1",
+    host,
     port,
+    // an IP literal: verified against the certificate's IP SANs
+    tls: { ca: ticket.ca },
     lazyConnect: true,
     // RESP3 sends HELLO before PING and can close a password-protected connection.
     protocol: 2,
@@ -219,68 +251,41 @@ async function verifyCache(port: number, ticket: ServiceTicket, seed = false) {
   }
 }
 
+function trustInProcess(ca: string) {
+  const trusted = getCACertificates("default");
+  if (!trusted.includes(ca)) setDefaultCACertificates([...trusted, ca]);
+}
+
+/**
+ * This host's view of host 1's services: host 1 on loopback, a secondary on the ticket's private
+ * address, directly (no tunnel; see {@link privateServiceAddress}). Both with full verification.
+ */
 export async function attachServices(
   stack: Cleanup,
   ticket: ServiceTicket,
-  serviceAlias?: string,
+  remote: boolean,
 ): Promise<ScaleServices> {
   checkPorts(ticket);
+  const host = remote ? privateServiceAddress(ticket.address) : "127.0.0.1";
   const dir = await privateDir(stack);
-  const root = join(dir, "ca.crt");
-  await writeFile(root, ticket.ca, { mode: 0o600 });
-  let pgPort: number = ticket.pgPort;
-  let redisPort: number = ticket.redisPort;
-  if (serviceAlias !== undefined) {
-    pgPort = await freeLoopbackPort();
-    redisPort = await freeLoopbackPort();
-    const forward = (local: number, remote: number) => `127.0.0.1:${local}:127.0.0.1:${remote}`;
-    const ssh = spawn(
-      "ssh",
-      [
-        ...sshOptions,
-        "-o",
-        "ExitOnForwardFailure=yes",
-        // Signal readiness locally after binding both listeners. No remote session or shell.
-        "-N",
-        "-o",
-        "PermitLocalCommand=yes",
-        "-o",
-        "LocalCommand=printf ready",
-        "-L",
-        forward(pgPort, scalePorts.postgres),
-        "-L",
-        forward(redisPort, scalePorts.valkey),
-        alias(serviceAlias),
-      ],
-      { stdio: ["pipe", "pipe", "ignore"] },
-    );
-    const done = new Promise<void>((resolve) => ssh.once("close", () => resolve()));
-    stack.push(async () => {
-      ssh.kill();
-      await done;
-    });
-    await new Promise<void>((resolve, reject) => {
-      ssh.once("error", reject);
-      ssh.once("close", () => reject(new Error("Service tunnel unavailable")));
-      ssh.stdout.once("data", (data) =>
-        data.toString().trim() === "ready"
-          ? resolve()
-          : reject(new Error("Unexpected tunnel output")),
-      );
-    });
-  }
-  const admin = new URL(`postgresql://scale@127.0.0.1:${pgPort}/scale`);
+  const caFile = join(dir, "ca.crt");
+  await writeFile(caFile, ticket.ca, { mode: 0o600 });
+  const admin = new URL(`postgresql://scale@${host}:${ticket.pgPort}/scale`);
   admin.password = ticket.password;
   admin.searchParams.set("sslmode", "verify-full");
-  admin.searchParams.set("sslrootcert", root);
-  const redisUrl = `redis://:${ticket.redisPassword}@127.0.0.1:${redisPort}`;
+  admin.searchParams.set("sslrootcert", caFile);
+  const redisUrl = `rediss://:${ticket.redisPassword}@${host}:${ticket.redisPort}`;
   const client = new pg.Client({ connectionString: admin.href, connectionTimeoutMillis: 5000 });
   try {
     await client.connect();
-    await verifyCache(redisPort, ticket);
+    await verifyCache(host, ticket.redisPort, ticket);
     const start = performance.now();
     for (let i = 0; i < 10; i++) await client.query("SELECT 1");
-    return { pgAdminUrl: admin.href, redisUrl, pgRttMs: (performance.now() - start) / 10 };
+    // The agent process serves one session (one socket-activated instance) and exits with it, so
+    // its own service clients (probes, preparation) trust the run's CA in-process; the replica
+    // processes get it through their own NODE_EXTRA_CA_CERTS. Nothing host-wide trusts it.
+    trustInProcess(ticket.ca);
+    return { pgAdminUrl: admin.href, redisUrl, caFile, pgRttMs: (performance.now() - start) / 10 };
   } finally {
     await client.end();
   }

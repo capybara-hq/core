@@ -216,11 +216,7 @@ async function run(peer: Peer, stack: Cleanup, serviceHost: boolean) {
   const owned = init.index === 0 ? await startServices(stack) : undefined;
   const ticket = init.index === 0 ? owned?.ticket : init.ticket;
   if (!ticket) throw new Error("Missing service setup");
-  const services = await attachServices(
-    stack,
-    ticket,
-    init.index === 0 ? undefined : (process.env.CAPYBARA_SCALE_SERVICE_ALIAS ?? ""),
-  );
+  const services = await attachServices(stack, ticket, init.index !== 0);
   await peer.write({
     identity,
     host,

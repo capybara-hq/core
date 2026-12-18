@@ -622,7 +622,6 @@ jobs:
           # account with no grant. A stand-in agent reports what the unit gave it, then waits for the end.
           useradd --system --user-group --create-home --home-dir /var/lib/capyscale-ci --shell /bin/bash capyscale-ci
           useradd --system --user-group --no-create-home --shell /usr/sbin/nologin capyscale-other
-          useradd --system --user-group --no-create-home --shell /usr/sbin/nologin capyscale-fwd
           co=/var/lib/capyscale-ci/checkout
           state=/var/lib/capyscale-ci/state
           install -d -o capyscale-ci -g capyscale-ci "$co/packages/testing/src/isolation-load" "$co/node_modules/.bin" "$state"
@@ -662,15 +661,6 @@ jobs:
             '  PermitTunnel no' '  PermitTTY no' '  AllowAgentForwarding no' '  X11Forwarding no' '  PermitUserRC no' \
             >/etc/ssh/sshd_config.d/60-capyscale-ci.conf
           sshd -t
-          # Host 1's forwarding-only account: local TCP forwarding only, never -R.
-          fails "${setup[@]}" scale-agent "${agent[@]}" --forward-user capyscale-fwd
-          grep -F "sshd gives capyscale-fwd 'allowtcpforwarding yes', expected 'allowtcpforwarding local'" /tmp/fails.log
-          printf '%s\n' 'Match User capyscale-fwd' '  AuthorizedKeysFile /etc/ssh/capyscale/%u.keys' \
-            '  AuthenticationMethods publickey' '  AllowTcpForwarding local' '  AllowStreamLocalForwarding no' \
-            '  PermitTunnel no' '  PermitTTY no' '  AllowAgentForwarding no' '  X11Forwarding no' '  PermitUserRC no' \
-            >>/etc/ssh/sshd_config.d/60-capyscale-ci.conf
-          sshd -t
-          agent+=(--forward-user capyscale-fwd)
           libexec_before=$(test -d /usr/local/libexec && echo present || echo absent)
           usermod -aG docker capyscale-ci
           fails "${setup[@]}" scale-agent "${agent[@]}"
@@ -686,6 +676,9 @@ jobs:
           printf 'NODE_OPTIONS=--require=/x\nCAPYBARA_ISOLATION_LOAD_STATE_DIRECTORY=%s\n' "$state" >/root/bad.env
           fails "${setup[@]}" scale-agent "${agent[@]:0:6}" --agent-env /root/bad.env
           grep -F 'sets NODE_OPTIONS' /tmp/fails.log
+          printf 'NODE_EXTRA_CA_CERTS=/x.pem\nCAPYBARA_ISOLATION_LOAD_STATE_DIRECTORY=%s\n' "$state" >/root/bad.env
+          fails "${setup[@]}" scale-agent "${agent[@]:0:6}" --agent-env /root/bad.env
+          grep -F 'sets NODE_EXTRA_CA_CERTS' /tmp/fails.log
           # A path that resolves below /tmp through a symlink.
           install -d /tmp/state-target && ln -sfn /tmp/state-target /var/lib/capyscale-state-link
           printf 'CAPYBARA_ISOLATION_LOAD_STATE_DIRECTORY=/var/lib/capyscale-state-link\n' >/root/bad.env

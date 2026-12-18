@@ -407,6 +407,27 @@ describe("the daemons of a reference-host run (2.7a review N-M1, L2, L3)", () =>
     ).toEqual(["0.0.0.0:1->5432/tcp", ":::1->5432/tcp", "10.0.0.5:2->6379/tcp"]);
   });
 
+  it("allows only the exact scale service bindings on the private address", () => {
+    const allowed = ["172.16.0.97:29451", "172.16.0.97:29452"];
+    expect(
+      nonLoopbackBindings(
+        "pg 127.0.0.1:29451->5432/tcp, 172.16.0.97:29451->5432/tcp, 172.16.0.97:29452->6379/tcp",
+        allowed,
+      ),
+    ).toEqual([]);
+    // another port on that address, another address, or a wildcard still counts
+    expect(
+      nonLoopbackBindings(
+        "x 172.16.0.97:5432->5432/tcp, 172.16.0.98:29451->5432/tcp, 0.0.0.0:29452->6379/tcp",
+        allowed,
+      ),
+    ).toEqual([
+      "172.16.0.97:5432->5432/tcp",
+      "172.16.0.98:29451->5432/tcp",
+      "0.0.0.0:29452->6379/tcp",
+    ]);
+  });
+
   it("refuses the default containerd namespaces or none reported", () => {
     expect(containerdNamespaceProblem("d", own("x", "capyload"))).toBeUndefined();
     expect(containerdNamespaceProblem("d", own("x", "moby"))).toMatch(/default containerd/);

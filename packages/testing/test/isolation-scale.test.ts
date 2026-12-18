@@ -1,3 +1,4 @@
+import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import fs from "node:fs";
@@ -6,6 +7,8 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
+import { createServer as createTlsServer } from "node:tls";
+import { promisify } from "node:util";
 import { resolveCapacity } from "@capybara-hq/kernel";
 import { ModelError } from "@capybara-hq/plugin-sdk";
 import pg from "pg";
@@ -23,6 +26,7 @@ import {
 import * as host from "../src/isolation-load/host.js";
 import { localAddress } from "../src/isolation-load/infra.js";
 import { mixLoad } from "../src/isolation-load/load-model.js";
+import { workerEnv } from "../src/isolation-load/process-group.js";
 import { remoteError } from "../src/isolation-load/process-protocol.js";
 import { capacityProfile } from "../src/isolation-load/profiles/capacity.js";
 import { profileNamed } from "../src/isolation-load/profiles/index.js";
@@ -50,6 +54,7 @@ import {
   aliases,
   openAgent,
   Peer,
+  privateServiceAddress,
   scaleSecret,
   serveAgent,
   sshOptions,
@@ -61,6 +66,7 @@ import * as services from "../src/isolation-load/scale-services.js";
 import {
   attachServices,
   type Cleanup,
+  certificates,
   cleanup,
   rejectExternalServices,
 } from "../src/isolation-load/scale-services.js";
@@ -116,29 +122,76 @@ describe("scale", () => {
       occupied.listen(port, "127.0.0.1");
       await once(occupied, "listening");
       const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+      vi.stubEnv("CAPYBARA_SCALE_SERVICE_ADDRESS", "10.255.255.1");
       try {
         const { controller, agent } = session();
         const done = serveAgent(agent, async () => {});
         await expect(openAgent(controller, true)).rejects.toThrow(/^Scale connection closed$/);
-        await expect(done).rejects.toThrow(`Scale requires free 127.0.0.1:${port}`);
-        expect(errors).toHaveBeenCalledWith(`Scale requires free 127.0.0.1:${port}`);
+        await expect(done).rejects.toThrow(`Scale requires free service port ${port}`);
+        expect(errors).toHaveBeenCalledWith(`Scale requires free service port ${port}`);
       } finally {
+        vi.unstubAllEnvs();
         errors.mockRestore();
         await new Promise<void>((resolve) => occupied.close(() => resolve()));
       }
     },
   );
 
+  it("refuses a service host without a private address, and a missing one, before binding", async () => {
+    for (const value of [undefined, "127.0.0.1", "8.8.8.8", "172.32.0.1", "db.internal", "10.0.0"])
+      expect(() => privateServiceAddress(value)).toThrow("Invalid scale service address");
+    for (const value of ["10.0.0.1", "172.16.0.97", "172.31.255.1", "192.168.1.2"])
+      expect(privateServiceAddress(value)).toBe(value);
+    const { controller, agent } = session();
+    const done = serveAgent(agent, async () => {});
+    await expect(openAgent(controller, true)).rejects.toThrow(/^Scale connection closed$/);
+    await expect(done).rejects.toThrow("Invalid scale service address");
+  });
+
+  it("names loopback and the private address in the service certificate", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "scale-cert-"));
+    try {
+      await certificates(dir, "172.16.0.97");
+      const text = await promisify(execFile)("openssl", [
+        "x509",
+        "-noout",
+        "-ext",
+        "subjectAltName",
+        "-in",
+        join(dir, "server.crt"),
+      ]);
+      expect(text.stdout).toContain("IP Address:127.0.0.1");
+      expect(text.stdout).toContain("IP Address:172.16.0.97");
+      await expect(stat(join(dir, "ca.key"))).rejects.toThrow();
+      await expect(certificates(dir, "8.8.8.8")).rejects.toThrow("Invalid scale service address");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("gives the run's CA to replica processes only, never an inherited one", () => {
+    const env = { PATH: "/bin", NODE_EXTRA_CA_CERTS: "/etc/host-wide.pem" };
+    expect(workerEnv("replica", env, "/run/scale/ca.crt")).toEqual({
+      PATH: "/bin",
+      NODE_EXTRA_CA_CERTS: "/run/scale/ca.crt",
+    });
+    expect(workerEnv("upstream", env, "/run/scale/ca.crt")).toEqual({ PATH: "/bin" });
+    expect(workerEnv("replica", env, undefined)).toEqual({ PATH: "/bin" });
+  });
+
   it.each(["open", "wrong", "missing", "valid"])(
-    "checks cache identity on attach (%s)",
+    "checks cache identity on attach over verified TLS (%s)",
     async (mode) => {
       const stack: Cleanup = [];
+      const dir = await mkdtemp(join(tmpdir(), "scale-cache-"));
+      await certificates(dir, "10.255.255.1");
       const ticket = {
+        address: "10.255.255.1",
         pgPort: 29451,
         redisPort: 29452,
         password: scaleSecret(),
         redisPassword: scaleSecret(),
-        ca: "test",
+        ca: await readFile(join(dir, "ca.crt"), "utf8"),
         nonce: scaleSecret(),
       };
       vi.spyOn(pg, "Client").mockImplementation(
@@ -167,31 +220,40 @@ describe("scale", () => {
           },
         );
       let connections = 0;
-      const cache = createServer((socket) => {
-        connections++;
-        let buffer = "";
-        socket.setEncoding("utf8").on("data", (chunk) => {
-          buffer += chunk;
-          const next = script[0];
-          if (!next?.request.startsWith(buffer)) {
-            socket.destroy();
-            return;
-          }
-          if (buffer === next.request) {
-            script.shift();
-            buffer = "";
-            socket.write(`${next.reply}\r\n`);
-          }
-        });
-      });
+      const cache = createTlsServer(
+        {
+          key: await readFile(join(dir, "server.key")),
+          cert: await readFile(join(dir, "server.crt")),
+        },
+        (socket) => {
+          connections++;
+          let buffer = "";
+          socket.setEncoding("utf8").on("data", (chunk) => {
+            buffer += chunk;
+            const next = script[0];
+            if (!next?.request.startsWith(buffer)) {
+              socket.destroy();
+              return;
+            }
+            if (buffer === next.request) {
+              script.shift();
+              buffer = "";
+              socket.write(`${next.reply}\r\n`);
+            }
+          });
+        },
+      );
       cache.listen(29452, "127.0.0.1");
       try {
         await once(cache, "listening");
-        const result = attachServices(stack, ticket);
+        const result = attachServices(stack, ticket, false);
         if (mode === "valid") {
-          const url = new URL((await result).pgAdminUrl);
+          const attached = await result;
+          const url = new URL(attached.pgAdminUrl);
+          expect(url.hostname).toBe("127.0.0.1");
           expect(url.searchParams.get("sslmode")).toBe("verify-full");
-          expect(url.searchParams.get("sslrootcert")).toMatch(/\/ca\.crt$/);
+          expect(url.searchParams.get("sslrootcert")).toBe(attached.caFile);
+          expect(attached.redisUrl).toMatch(/^rediss:\/\/:[a-f0-9]{64}@127\.0\.0\.1:29452$/);
         } else
           await expect(result).rejects.toThrow(
             mode === "open" ? "requires NOAUTH" : "nonce mismatch",
@@ -202,6 +264,7 @@ describe("scale", () => {
         vi.restoreAllMocks();
         await new Promise<void>((resolve) => cache.close(() => resolve()));
         await cleanup(stack);
+        await rm(dir, { recursive: true, force: true });
       }
     },
   );
@@ -278,19 +341,38 @@ describe("scale", () => {
     [29451, 29451],
   ])("refuses service targets %i and %i before setup", async (pgPort, redisPort) => {
     const stack: Cleanup = [];
+    const ticket = { address: "10.0.0.1", password: "", redisPassword: "", nonce: "", ca: "" };
     try {
-      await expect(
-        attachServices(
-          stack,
-          { pgPort, redisPort, password: "", redisPassword: "", nonce: "", ca: "" },
-          "--invalid",
-        ),
-      ).rejects.toThrow("Invalid service port");
+      await expect(attachServices(stack, { ...ticket, pgPort, redisPort }, true)).rejects.toThrow(
+        "Invalid service port",
+      );
       expect(stack).toHaveLength(0);
     } finally {
       await cleanup(stack);
     }
   });
+  it.each(["127.0.0.1", "8.8.8.8", "db.internal", ""])(
+    "refuses a ticket address %j on a secondary before setup",
+    async (address) => {
+      const stack: Cleanup = [];
+      const ticket = {
+        pgPort: 29451,
+        redisPort: 29452,
+        password: "",
+        redisPassword: "",
+        nonce: "",
+        ca: "",
+      };
+      try {
+        await expect(attachServices(stack, { ...ticket, address }, true)).rejects.toThrow(
+          "Invalid scale service address",
+        );
+        expect(stack).toHaveLength(0);
+      } finally {
+        await cleanup(stack);
+      }
+    },
+  );
 
   it("runs one synchronized ladder across two loopback agents and bisects a single replica miss", async () => {
     const servers = await Promise.all(
@@ -407,7 +489,7 @@ it("synchronizes real round barriers over two independent agent sessions", async
           peer,
           index,
           2,
-          { pgAdminUrl: "", redisUrl: "", pgRttMs: 1 },
+          { pgAdminUrl: "", redisUrl: "", caFile: "", pgRttMs: 1 },
           "",
           false,
           false,
@@ -1383,7 +1465,15 @@ async function workerFrames(
   const controller = new agent.Peer(replies, requests, () => requests.destroy());
   const worker = new agent.Peer(requests, replies, () => replies.destroy());
   const index = owner ? 0 : 1;
-  const ticket = { pgPort: 1, redisPort: 2, password: "", redisPassword: "", nonce: "", ca: "" };
+  const ticket = {
+    address: "10.0.0.1",
+    pgPort: 1,
+    redisPort: 2,
+    password: "",
+    redisPassword: "",
+    nonce: "",
+    ca: "",
+  };
   const sample = vi
     .spyOn(resources, "sampleStep")
     .mockImplementation(async (_containers, measure) => ({
@@ -1423,7 +1513,7 @@ async function workerFrames(
     vi.spyOn(services, "preflight").mockResolvedValue(undefined),
     vi
       .spyOn(services, "attachServices")
-      .mockResolvedValue({ pgRttMs: 1, redisUrl: "fake", pgAdminUrl: "fake" }),
+      .mockResolvedValue({ pgRttMs: 1, redisUrl: "fake", pgAdminUrl: "fake", caFile: "fake" }),
     vi
       .spyOn(host, "describeHost")
       .mockReturnValue({ ...machine, referenceClass: true, os: "fixture" }),
@@ -1654,6 +1744,7 @@ const stages400 = [
   "measured",
 ];
 const fakeTicket = {
+  address: "172.16.0.97",
   pgPort: 29451,
   redisPort: 29452,
   password: "d".repeat(64),
