@@ -225,7 +225,9 @@ function connectOnce(target: UpstreamTarget, signal: AbortSignal): Promise<Socke
     const raw =
       target.kind === "socket"
         ? createConnection(target.path)
-        : createConnection({ host: target.host, port: target.port });
+        : // No Nagle: a query is several small writes, and Nagle with the server's delayed ACK holds
+          // each statement ~40 ms on a remote upstream (TLS inherits the setting from this socket).
+          createConnection({ host: target.host, port: target.port, noDelay: true });
     let current: Socket = raw;
     let done = false;
     const settle = (socket: Socket | undefined, error?: Error) => {
@@ -344,6 +346,7 @@ class UpstreamStream extends Duplex {
     return this;
   }
 
+  // `pg` calls this on its stream; the upstream TCP socket already has noDelay from connectOnce.
   setNoDelay(): this {
     return this;
   }
