@@ -6,8 +6,11 @@ import { KernelConfigSchema } from "../../src/config/schema.js";
 import { kernelDb } from "../../src/db/kernel-schema.js";
 import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
+import { AccountDeviceCleanup } from "../../src/erasure/device-cleanup.js";
 import { orgCatalogDrift } from "../../src/erasure/org-catalog.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
+import { handlesFor } from "../helpers/identity.js";
 import { migrateThrough } from "./migrate-through.js";
 
 const file = "0287_device_relogin.sql";
@@ -171,7 +174,16 @@ it("enforces decision shape and org isolation", async () => {
       }>`SELECT indexname FROM pg_indexes WHERE schemaname = 'capybara' AND tablename = 'device_relogin'
         ORDER BY indexname`.execute(db)
     ).rows.map((r) => r.indexname),
-  ).toEqual(["device_relogin_code_hash_key", "device_relogin_device_idx", "device_relogin_pkey"]);
+  ).toEqual([
+    "device_relogin_account_idx",
+    "device_relogin_code_hash_key",
+    "device_relogin_device_id_idx",
+    "device_relogin_device_idx",
+    "device_relogin_pkey",
+    "device_relogin_predecessor_idx",
+    "device_relogin_session_idx",
+    "device_relogin_successor_idx",
+  ]);
 
   // reads and writes under enforcement see only the scoped org
   const scoped = async <T>(scope: string, org: string, body: (tx: Db) => Promise<T>) => {
@@ -208,4 +220,29 @@ it("enforces decision shape and org isolation", async () => {
   ).toEqual([0n, 0n]);
   await scoped("org", "two", (tx) => pending(11, "two").execute(tx));
   expect(await scoped("platform", "", visible)).toEqual(["one", "two", "two"]);
+});
+
+it("blocks parent removal in account device cleanup while a decision names the device", async () => {
+  const owner = randomUUID();
+  const device = randomUUID();
+  await sql`INSERT INTO capybara.accounts(id,display_name,status,erasure_requested)
+    VALUES (${owner},'Owner','disabled',true)`.execute(db);
+  await sql`INSERT INTO capybara.devices(id,org_id,owner_kind,owner_account_id,deleted_at,files_destroyed_at)
+    VALUES (${device},'one','personal',${owner},now(),now())`.execute(db);
+  await sql`INSERT INTO capybara.device_relogin(candidate_hash,code_hash,org_id,device_id,predecessor_id,outcome)
+    VALUES (${hex(9001)},${hex(9002)},'one',${device},${randomUUID()},'cancelled')`.execute(db);
+  const h = handlesFor(db);
+  const cleanup = new AccountDeviceCleanup(h.db, h.txHost, {
+    retireForErasure: async () => {},
+    oweErasureVerification: async () => undefined,
+    eraseHistoricalMachine: async () => false,
+    revokeOrgMachine: async () => false,
+  });
+  const batch = () => withOrgScope("one", () => h.txHost.run(() => cleanup.batch("one", owner)));
+  expect(await batch()).toMatchObject({ blocked: "device_relogin" });
+  expect(
+    (await sql`SELECT 1 FROM capybara.devices WHERE id = ${device}`.execute(db)).rows,
+  ).toHaveLength(1);
+  await sql`DELETE FROM capybara.device_relogin WHERE device_id = ${device}`.execute(db);
+  expect(await batch()).not.toMatchObject({ blocked: "device_relogin" });
 });

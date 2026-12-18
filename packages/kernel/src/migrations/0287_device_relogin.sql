@@ -21,6 +21,16 @@ CREATE TABLE IF NOT EXISTS device_relogin (
 );
 CREATE INDEX IF NOT EXISTS device_relogin_device_idx
   ON device_relogin (org_id, device_id, candidate_hash);
+-- Deployment-wide blocker lookups by device and by either machine, and the org-scoped purge
+-- lookups by the account and session a pending decision names.
+CREATE INDEX IF NOT EXISTS device_relogin_device_id_idx ON device_relogin (device_id);
+CREATE INDEX IF NOT EXISTS device_relogin_predecessor_idx ON device_relogin (predecessor_id);
+CREATE INDEX IF NOT EXISTS device_relogin_successor_idx ON device_relogin (successor_id)
+  WHERE successor_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS device_relogin_account_idx ON device_relogin (org_id, account_id)
+  WHERE account_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS device_relogin_session_idx ON device_relogin (org_id, session_id)
+  WHERE session_id IS NOT NULL;
 
 DROP POLICY IF EXISTS org_scope ON device_relogin;
 CREATE POLICY org_scope ON device_relogin USING (rls_admits(org_id)) WITH CHECK (rls_admits(org_id));

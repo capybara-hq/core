@@ -920,12 +920,13 @@ export class DevicesService {
       .forUpdate("d")
       .executeTakeFirst();
     if (!machine) return false;
-    // A replacement decision naming this machine keeps it as ownership evidence.
-    const decision = await reloginMachineBlocker(this.db.db, machine.id);
-    if (decision) return { blocked: decision };
     if (!machine.revoked_at) {
       await this.machines.revokeMachine(machine.id);
     } else {
+      // Only deleting the row loses ownership evidence: a replacement decision naming this
+      // machine keeps it. Revoking the active credential above stays possible.
+      const decision = await reloginMachineBlocker(this.db.db, machine.id);
+      if (decision) return { blocked: decision };
       await this.db
         .deleteFrom("device_machines")
         .where("org_id", "=", orgId)

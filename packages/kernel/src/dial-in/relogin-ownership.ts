@@ -26,6 +26,11 @@ export type OwnerDevice = {
 };
 export type LockedDecision = Selectable<DeviceReloginTable> & { elapsed: boolean | null };
 
+/** Row locks and the decision transitions are meaningful only inside the caller's transaction. */
+function assertTransaction(db: KernelSchemaDb): void {
+  if (!db.isTransaction) throw new Error("Replacement decision helpers need a transaction");
+}
+
 /**
  * Locks the device row, including a soft-deleted one. Writers that need eligibility take
  * the org row, membership and account first, and every caller takes this before any decision
@@ -36,6 +41,7 @@ export async function lockDevice(
   orgId: string,
   deviceId: string,
 ): Promise<OwnerDevice | undefined> {
+  assertTransaction(db);
   return db
     .selectFrom("devices")
     .select(["owner_kind", "owner_account_id", "provider", "deleted_at"])
@@ -52,6 +58,7 @@ export async function lockDecision(
   deviceId: string,
   candidateHash: string,
 ): Promise<LockedDecision | undefined> {
+  assertTransaction(db);
   return db
     .selectFrom("device_relogin")
     .selectAll()
@@ -75,6 +82,7 @@ export async function verifyOwnership(
   device: OwnerDevice | undefined,
   decision: LockedDecision,
 ): Promise<boolean> {
+  assertTransaction(db);
   if (device?.owner_kind !== "personal") return false;
   if (decision.org_id !== orgId || decision.device_id !== deviceId) return false;
   const owner = device.owner_account_id;
@@ -114,6 +122,7 @@ export async function cancelPending(
   deviceId: string,
   candidateHash: string,
 ): Promise<boolean> {
+  assertTransaction(db);
   const device = await lockDevice(db, orgId, deviceId);
   const decision = await lockDecision(db, orgId, deviceId, candidateHash);
   if (!decision || !(await verifyOwnership(db, orgId, deviceId, device, decision)))
@@ -154,6 +163,7 @@ export async function cancelDeviceProposals(
   orgId: string,
   deviceIds: readonly string[],
 ): Promise<void> {
+  assertTransaction(db);
   const ids = [...new Set(deviceIds)].sort();
   for (const id of ids) await lockDevice(db, orgId, id);
   for (const row of await pendingOf(db, orgId, ids))
@@ -166,6 +176,7 @@ export async function cancelElapsed(
   orgId: string,
   deviceId: string,
 ): Promise<void> {
+  assertTransaction(db);
   await lockDevice(db, orgId, deviceId);
   for (const row of await pendingOf(db, orgId, [deviceId], true))
     await cancelPending(db, orgId, row.device_id, row.candidate_hash);
