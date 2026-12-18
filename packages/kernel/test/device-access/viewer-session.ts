@@ -13,15 +13,16 @@ export async function viewerSession(
   redis: Redis,
   scope: DeviceAccessScope,
   exp = Math.floor(Date.now() / 1000) + 300,
+  extension = "fake-device-access",
 ) {
   const { sessionId } = await app.get<SessionService>(SessionService).create(scope.accountId, {});
-  const origin = { ...scope, extension: "fake-device-access", contribution: "viewer" };
+  const origin = { ...scope, extension, contribution: "viewer" };
   const pair = await issueViewerBinding(redis, app.get(KEYRING), origin, sessionId, exp);
   return {
     ...pair,
     sessionId,
     /** Runs `work` as the handler of a route request by this viewer (`deadline`: a unary one). */
-    run<T>(work: () => Promise<T>, opts: { deadline?: number } = {}) {
+    run<T>(work: () => Promise<T>, opts: { deadline?: number; signal?: AbortSignal } = {}) {
       const caller = {};
       bindViewerCaller(caller, { ...origin, binding: pair.binding });
       return withViewerCaller(caller, work, opts);

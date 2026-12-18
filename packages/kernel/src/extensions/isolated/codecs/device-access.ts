@@ -458,6 +458,25 @@ export function parseAnswerRef(value: unknown): z.infer<typeof answerRef> {
 /** The route budget a device access call in a unary route works within (`performance.now()`). */
 export const DEVICE_ACCESS_ROUTE_BUDGET_MS = 30_000;
 
+/**
+ * What every `ctx.deviceAccess` call refuses a run another member triggered with, or a viewer
+ * scope outside its route: the same text in process and in an isolated child.
+ */
+export const DEVICE_ACCESS_NOT_OWNER_TEXT =
+  "Browser tools only run for the conversation's owner on their own device.";
+
+/**
+ * A tool call context, not a viewer scope (`ctx.deviceAccess.request`'s `at`): the call's own
+ * fields are there, where a scope names only the org, account and conversation.
+ */
+export function isToolCallShape(at: unknown): boolean {
+  return (
+    at !== null &&
+    typeof at === "object" &&
+    ("callId" in at || "signal" in at || "ownerAccountId" in at || "agentId" in at)
+  );
+}
+
 const routeId = z.string().min(1).max(256);
 const routeScopeFrame = z.strictObject({
   orgId: routeId,

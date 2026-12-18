@@ -33,6 +33,10 @@ import { DeviceAccess } from "../devices/access.js";
 import { ConversationDevices } from "../devices/conversation-devices.js";
 import { ApiError } from "../errors.js";
 import { isExtensionEnabled } from "../extensions/enabled.js";
+import {
+  DEVICE_ACCESS_NOT_OWNER_TEXT,
+  isToolCallShape,
+} from "../extensions/isolated/codecs/device-access.js";
 import { ExtensionRegistry } from "../extensions/registry.js";
 import { audit } from "../identity/audit.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
@@ -40,6 +44,7 @@ import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { KERNEL_LOGGER, REDIS } from "../infra/tokens.js";
+import { linkSignals } from "../linked-signal.js";
 import { currentExecutionClaim } from "../runtime/run-execution.js";
 import { ancestryOf, rootConversationOf } from "../runtime/subagents/child.js";
 import { type DeviceProjectReach, narrowerProjectReach } from "../sandbox/device-sandbox.js";
@@ -76,9 +81,7 @@ import { DeviceSiteGrants, type SiteGrantScope } from "./site-grants.js";
 /** The layers a service may report a refused host with (`ServiceBlockedHost.layer`). */
 const BLOCK_LAYERS: readonly NetworkBlockLayer[] = ["device", "org", "address", "unknown"];
 
-/** What every `ctx.deviceAccess` call refuses a run another member triggered with. */
-export const DEVICE_ACCESS_NOT_OWNER_TEXT =
-  "Browser tools only run for the conversation's owner on their own device.";
+export { DEVICE_ACCESS_NOT_OWNER_TEXT } from "../extensions/isolated/codecs/device-access.js";
 
 /** A viewer ticket's key prefix (`capk:device-stream-ticket:<id>`, single use, compare and delete). */
 export const DEVICE_STREAM_TICKET_PREFIX = "capk:device-stream-ticket:";
@@ -141,6 +144,11 @@ export interface DeviceAccessCaller {
    * to {@link ROUTE_REFRESH_TIMEOUT_MS} so the route answers within its budget.
    */
   routeDeadline?: number;
+  /**
+   * A route invocation's abort signal (#2275 D1): the client went away or the invocation ended. A
+   * viewer request stops with it as well as with its timeout.
+   */
+  routeSignal?: AbortSignal;
 }
 
 /**
@@ -733,13 +741,16 @@ export class DeviceAccessService {
     const root = await this.rootOf(origin.conversationId);
     const use = await this.callUse(origin, root, scope, true);
     const browser = caller.extension === "browser" && req.service === "browser";
+    // the route's own abort (the client left) and the cut timeout, whichever comes first
+    const stop = linkSignals([caller.routeSignal]);
+    stop.deadline(timeoutMs);
     try {
       return await this.services.request(
         use,
         deviceServiceId(caller.extension, req.service),
         req.body,
         timeoutMs,
-        AbortSignal.timeout(timeoutMs),
+        stop.signal,
         {
           ifRunning: true,
           ...(browser && {
@@ -761,6 +772,8 @@ export class DeviceAccessService {
       );
     } catch (e) {
       throw refusal(e, this.log);
+    } finally {
+      stop.dispose();
     }
   }
 
@@ -1633,16 +1646,9 @@ function assertSiteAccessCaller(caller: DeviceAccessCaller, service: string): vo
   assertDeclared(caller, service);
 }
 
-/**
- * A tool call context, not a viewer scope: the call's own fields are there (a scope names only
- * the org, account and conversation).
- */
+/** A tool call context, not a viewer scope ({@link isToolCallShape}). */
 function isToolCall(at: ToolCallContext | DeviceAccessScope): at is ToolCallContext {
-  return (
-    at !== null &&
-    typeof at === "object" &&
-    ("callId" in at || "signal" in at || "ownerAccountId" in at || "agentId" in at)
-  );
+  return isToolCallShape(at);
 }
 
 const ROUTE_BUDGET_SPENT_TEXT =

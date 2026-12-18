@@ -17,6 +17,7 @@ import {
   type DeviceAccessInvocation,
 } from "../../src/extensions/isolated/child-device-access.js";
 import {
+  DEVICE_ACCESS_NOT_OWNER_TEXT,
   DEVICE_ROUTE_API_ERRORS,
   DEVICE_ROUTE_METHODS,
   deviceRouteReplyValue,
@@ -506,6 +507,31 @@ describe("the child's route viewer methods (5.1e PR 3b)", () => {
       args: [{ scope, service: "browser", timeoutMs: 1000 }],
       bytes: new Uint8Array([1]),
     });
+  });
+
+  it("refuses a viewer scope outside its route not_owner, as in process (#2275 D2)", async () => {
+    const ask = () =>
+      codeOf(() =>
+        access.request(scope as never, {
+          service: "browser",
+          body: new Uint8Array([1]),
+          timeoutMs: 1000,
+        }),
+      );
+    for (const outside of [
+      { reports: [] },
+      { reports: [], toolCall: { callId: "call-1", conversationId: "conv-1" } },
+      { reports: [], route: true, toolCall: { callId: "call-1", conversationId: "conv-1" } },
+    ]) {
+      state = outside as typeof state;
+      sent.length = 0;
+      expect(await ask()).toMatchObject({
+        name: "DeviceAccessError",
+        code: "not_owner",
+        message: DEVICE_ACCESS_NOT_OWNER_TEXT,
+      });
+      expect(sent).toHaveLength(0);
+    }
   });
 });
 

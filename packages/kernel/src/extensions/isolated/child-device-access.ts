@@ -2,11 +2,13 @@ import type { DeviceAccessCtx, ToolCallContext } from "@capybara-hq/plugin-sdk";
 import { DEVICE_SERVICE_MAX_MESSAGE, DeviceAccessError } from "@capybara-hq/plugin-sdk";
 import type { InvokeBroker } from "./child-streams.js";
 import {
+  DEVICE_ACCESS_NOT_OWNER_TEXT,
   DEVICE_TRANSFER_CHUNK,
   type DeviceRouteMethod,
   deviceAccessInventory,
   deviceAccessReplyValue,
   deviceRouteReplyValue,
+  isToolCallShape,
   parseAnswerRef,
 } from "./codecs/device-access.js";
 import { IsolatedRpcError, RpcByteChunk } from "./rpc.js";
@@ -163,6 +165,9 @@ export function childDeviceAccess(
       const value = deviceRouteReplyValue("request", reply);
       return value === undefined ? new Uint8Array(0) : readAnswer(value);
     }
+    // a viewer scope outside its route refuses as the kernel does in process (#2275 D2)
+    if (!isToolCallShape(call))
+      throw new DeviceAccessError("not_owner", DEVICE_ACCESS_NOT_OWNER_TEXT);
     const identity = passed(call, { watch: true });
     const body = req?.body;
     if (!(body instanceof Uint8Array)) throw invalid("The request body must be a Uint8Array");

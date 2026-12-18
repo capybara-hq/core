@@ -443,6 +443,7 @@ export async function registerPluginDispatch(
         route.declaration.response !== "stream" && route.declaration.response !== "websocket";
       res = await withViewerCaller(caller, async () => routeHandler(webReq, caller, input), {
         ...(unary && { deadline: receivedAt + DEVICE_ACCESS_ROUTE_BUDGET_MS }),
+        signal: ac.signal,
       });
     } catch (err) {
       if (
