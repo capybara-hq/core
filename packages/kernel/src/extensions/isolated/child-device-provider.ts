@@ -1,6 +1,7 @@
 import type { DeviceProvider, DeviceRef } from "@capybara-hq/plugin-sdk";
 import { declaredProvider } from "../../ctx/device-provider-check.js";
 import type { InvokeBroker } from "./child-streams.js";
+import { isDeviceWorkMethod } from "./codecs/device-arguments.js";
 import type { DeviceCall, DeviceOutcome } from "./codecs/device-provider.js";
 import { IsolatedRpcError } from "./rpc-frame.js";
 
@@ -46,8 +47,8 @@ export function childDeviceProvider(value: DeviceProvider, broker: InvokeBroker)
       };
     }
     if (
-      method !== "lowerCeiling" ||
-      !provider.lowerCeiling ||
+      !isDeviceWorkMethod(method) ||
+      !methods.includes(method) ||
       args.length !== 3 ||
       typeof args[0] !== "string"
     )
@@ -61,9 +62,17 @@ export function childDeviceProvider(value: DeviceProvider, broker: InvokeBroker)
       signal,
     );
     if (!reply?.ok || reply.value.method !== method) return refuse();
-    if (!reply.value.ok) return reply.value;
+    if (!reply.value.ok || method !== "lowerCeiling" || !provider.lowerCeiling)
+      // The host built and sent this request and holds the observed outcome. The child
+      // relays the projection unchanged; any other value fails the host's exact match.
+      return reply.value;
     signal.throwIfAborted();
-    const ack = await provider.lowerCeiling(call.args.device as DeviceRef, call.args.lower, signal);
+    const lower = call as Extract<DeviceCall, { method: "lowerCeiling" }>;
+    const ack = await provider.lowerCeiling(
+      lower.args.device as DeviceRef,
+      lower.args.lower,
+      signal,
+    );
     // The host accepts only an exact match to the independent machine receipt.
     return { method, ok: true, value: ack };
   }

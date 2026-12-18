@@ -3,6 +3,7 @@ import type {
   Channel,
   DeviceProvider,
   DeviceRef,
+  DeviceReport,
   LowerCeiling,
   MachineConsent,
 } from "@capybara-hq/plugin-sdk";
@@ -113,6 +114,12 @@ import {
   counterReadRequest,
   counterRequest,
 } from "./codecs/counter.js";
+import {
+  type DeviceHostMethod,
+  deviceCallArgs,
+  invokeDeviceMethod,
+  isDeviceWorkMethod,
+} from "./codecs/device-arguments.js";
 import {
   type DeviceCall,
   deviceProviderCodec,
@@ -1181,11 +1188,11 @@ type Authorize = RevisionOptions["authorize"];
 /** Sign-in calls queue apart from the deployment's service principal (fair-queue.ts). */
 const SIGN_IN_ADMISSION: AdmissionIdentity = Object.freeze({ signIn: true });
 
-type FixtureIO = { gateway: LocalGateway; ceiling: MachineConsent; timeoutMs: number };
+type FixtureIO = { gateway: LocalGateway; ceiling?: MachineConsent; timeoutMs: number };
 type DeviceDispatch = {
   bound: BoundDeviceCall;
   descriptor: ReturnType<typeof parseDeviceDescriptor>;
-  call: Extract<DeviceCall, { method: "report" | "lowerCeiling" }>;
+  call: Extract<DeviceCall, { method: DeviceHostMethod }>;
   io?: FixtureIO | undefined;
 };
 // Identity is a fresh host signal, never a device field or a value from the child.
@@ -1194,40 +1201,83 @@ const fixtureCalls = new WeakMap<
   AbortSignal,
   { bound: BoundDeviceCall; io?: FixtureIO | undefined }
 >();
-export async function invokeDeviceFixture(
+
+/** The one host entry for an isolated device provider call. The caller supplies the bound
+ * kernel authority and, for any broker step, the gateway route it captured. Test seam only. */
+export async function invokeIsolatedDevice(
   point: DeviceProvider,
   bound: BoundDeviceCall,
-  device: DeviceRef,
-  reduction?: { lower: LowerCeiling; io: FixtureIO },
+  call: Extract<DeviceCall, { method: DeviceHostMethod }>,
+  io?: FixtureIO,
 ) {
   const link = linkSignals([bound.signal]);
   try {
     const ambient = currentScope();
+    const args = call.args as Record<string, unknown>;
+    const device = args.device as DeviceRef | undefined;
+    const handle = (args.h ?? device?.handle) as { id?: unknown } | null | undefined;
+    const name = args.name;
     if (
       !isIsolatedPoint(point) ||
       !Number.isFinite(bound.parentDeadline) ||
       bound.parentDeadline <= performance.now() ||
       bound.point !== deviceProviderCodec.point ||
+      bound.method !== call.method ||
       !bound.holder ||
       !bound.generation ||
-      bound.deviceId !== device.deviceId ||
-      bound.orgId !== device.orgId ||
-      (device.handle && bound.instanceId !== device.handle.id) ||
+      (device && (bound.deviceId !== device.deviceId || bound.orgId !== device.orgId)) ||
+      (handle && bound.instanceId !== handle.id) ||
+      (name !== undefined && name !== `cap-device-${bound.deviceId}`) ||
+      (call.method !== "report" && !io) ||
+      (call.method === "lowerCeiling" && !io?.ceiling) ||
       ambient?.kind !== "org" ||
       ambient.orgId !== bound.orgId ||
       bound.signal.aborted
     )
       throw new IsolatedRpcError("refused");
-    fixtureCalls.set(link.signal, { bound, io: reduction?.io });
-    if (bound.method === "report" && !reduction) return await point.report(device, link.signal);
-    if (bound.method === "lowerCeiling" && reduction && point.lowerCeiling)
-      return await point.lowerCeiling(device, reduction.lower, link.signal);
-    throw new IsolatedRpcError("refused");
+    fixtureCalls.set(link.signal, { bound, io });
+    return await invokeDeviceMethod(point, call, link.signal);
   } finally {
     fixtureCalls.delete(link.signal);
     link.abort();
     bound.dispose();
   }
+}
+
+export function invokeDeviceFixture(
+  point: DeviceProvider,
+  bound: BoundDeviceCall,
+  device: DeviceRef,
+): Promise<DeviceReport>;
+export function invokeDeviceFixture(
+  point: DeviceProvider,
+  bound: BoundDeviceCall,
+  device: DeviceRef,
+  reduction: { lower: LowerCeiling; io: FixtureIO },
+): Promise<MachineConsent>;
+export function invokeDeviceFixture(
+  point: DeviceProvider,
+  bound: BoundDeviceCall,
+  device: DeviceRef,
+  reduction?: { lower: LowerCeiling; io: FixtureIO },
+): Promise<DeviceReport | MachineConsent>;
+export function invokeDeviceFixture(
+  point: DeviceProvider,
+  bound: BoundDeviceCall,
+  device: DeviceRef,
+  reduction?: { lower: LowerCeiling; io: FixtureIO },
+): Promise<unknown> {
+  if (bound.method === "report" && !reduction)
+    return invokeIsolatedDevice(point, bound, { method: "report", args: { device } } as never);
+  if (bound.method === "lowerCeiling" && reduction)
+    return invokeIsolatedDevice(
+      point,
+      bound,
+      { method: "lowerCeiling", args: { device, lower: reduction.lower } } as never,
+      reduction.io,
+    );
+  bound.dispose();
+  return Promise.reject(new IsolatedRpcError("refused"));
 }
 
 type CodecCall = {
@@ -1718,7 +1768,7 @@ async function bind(
                   descriptor: device.descriptor,
                   args: call.args,
                   gateway: io.gateway,
-                  ceiling: io.ceiling,
+                  ...(io.ceiling && { ceiling: io.ceiling }),
                   timeoutMs: io.timeoutMs,
                 },
               }),
@@ -1775,7 +1825,7 @@ async function bind(
     try {
       try {
         // The device broker owns its codec until the last callback, including cancellation.
-        if (codecCall?.device?.call.method === "lowerCeiling") return await invoke();
+        if (codecCall?.device && codecCall.device.call.method !== "report") return await invoke();
         const value = await codec.run(async () => {
           let reply: T;
           try {
@@ -1813,11 +1863,8 @@ async function bind(
         else impl[method] = refuse;
       }
       if (Object.keys(callbacks).length) impl.dialIn = callbacks;
-      const dispatch = async (
-        method: "report" | "lowerCeiling",
-        args: unknown,
-        signal: AbortSignal,
-      ) => {
+      const dispatch = async (method: DeviceHostMethod, positional: unknown[]) => {
+        const { args, signal } = deviceCallArgs(method, positional);
         const ticket = fixtureCalls.get(signal);
         fixtureCalls.delete(signal);
         if (!ticket) throw new IsolatedRpcError("refused");
@@ -1828,9 +1875,10 @@ async function bind(
           bound.revision !== revision
         )
           throw new IsolatedRpcError("refused");
-        const call = parseDeviceCall({ method, args }, { descriptor: snapshot });
-        if (call.method !== "report" && call.method !== "lowerCeiling")
+        const parsed = parseDeviceCall({ method, args }, { descriptor: snapshot });
+        if (parsed.method !== "report" && !isDeviceWorkMethod(parsed.method))
           throw new IsolatedRpcError("refused");
+        const call = parsed as Extract<DeviceCall, { method: DeviceHostMethod }>;
         const principal = bound.principal;
         try {
           const result = await send<ReturnType<typeof parseDeviceOutcome>>(
@@ -1842,7 +1890,8 @@ async function bind(
               codecCall: {
                 point: deviceProviderCodec.point,
                 method,
-                roles: method === "lowerCeiling" ? ["gateway"] : ["worker", "api", "gateway"],
+                // A broker step goes out through the gateway route the caller captured.
+                roles: method === "report" ? ["worker", "api", "gateway"] : ["gateway"],
                 deadline: bound.parentDeadline,
                 device: { bound, descriptor: snapshot, call, io },
                 ...(principal.kind === "account" && {
@@ -1866,11 +1915,12 @@ async function bind(
           });
         }
       };
-      impl.report = (device: DeviceRef, signal: AbortSignal) =>
-        dispatch("report", { device }, signal);
-      if (snapshot.methods.includes("lowerCeiling"))
-        impl.lowerCeiling = (device: DeviceRef, lower: LowerCeiling, signal: AbortSignal) =>
-          dispatch("lowerCeiling", { device, lower }, signal);
+      impl.report = (...args: unknown[]) => dispatch("report", args);
+      // Advertised work methods only. An absent optional method stays absent, and services,
+      // streams and dial-in callbacks keep refusing until their own paths exist.
+      for (const method of snapshot.methods)
+        if (isDeviceWorkMethod(method))
+          impl[method] = (...args: unknown[]) => dispatch(method, args);
       ctx.provide(
         deviceProviderCodec.point,
         isolatedPoint(checkDeviceProvider(manifest.name, impl, manifest.permissions?.dialIn)),
