@@ -15,7 +15,7 @@ import { runIsolationLoad } from "./run.js";
 
 const USAGE = `Usage: pnpm --filter @capybara-hq/testing isolation-load [options]
 
-  --profile <name>    ci (default), capacity or scale
+  --profile <name>    ci (default), smoke (correctness only), capacity or scale
   --baseline <path>   capacity-report.json for scale, with replica aliases in CAPYBARA_SCALE_AGENTS
   --duration <time>   steady duration per arm, e.g. 60s or 5m (default: the profile's)
   --warmup <time>     warm-up per arm (default: the profile's)

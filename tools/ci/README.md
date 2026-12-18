@@ -114,6 +114,45 @@ trusted to judge them. Every other `.github/` file goes to the script (`GITHUB_N
 
 ## The isolation-load job (advisory)
 
+### Tiers: smoke on PRs, the full load after merge
+
+A shared CI runner cannot judge the latency budgets (a saturated runner invalidates them), so a PR
+checks correctness and the full load runs after merge. `isolationLoadPlan` in
+`tools/ci/src/affected.ts` decides whether the workflow runs and which profile, from the event, the
+PR's labels and its diff (the workflow's `plan` job pipes `git diff --name-only` into
+`node tools/ci/src/cli.ts --isolation-load-tier`; the workflow has no paths filter, which GitHub
+would also apply to the label); keep this table and that function in sync:
+
+| Event | Profile | Why | Expected wall time |
+|---|---|---|---|
+| PR (not draft) that touches an input of the workflow (`ISOLATION_LOAD_INPUTS`, below) but no performance path | `smoke` | correctness only: both arms, zero failed calls (no refusal, every model stream and channel delivery complete), the revocation refused on the sibling replica, two replicas, plus the self-tests (fail-closed, crash, replicas, points, storage, guard) | about 12 min |
+| PR that touches a performance path (`FULL_LOAD_INPUTS`): in `packages/kernel/src/extensions/isolated/` the lane files (`lanes`, `lane-groups`, `lane-limits`, `lane-config`), admission and start-up (`preflight-slots`, `engine-admission`, `node-budget`, `demand`, `capacity-overrides*`, `cold-start`), scheduling (`callback-scheduler`, `fair-queue`, `principal-cap`, `unary-pacing`, `loop-saturation`), the PostgreSQL path (`pg-multiplexer`, `pg-upstream`), `model-lane` and the RPC wire (`rpc`, `rpc-frame`, `rpc-stream`, `request-bus`, `child-request-bus`, `child-streams`, `codecs/framing`); `packages/kernel/src/config/capacity-presets.ts`, `packages/kernel/src/net/**`, `packages/kernel/src/ctx/net.ts`, `packages/testing/src/isolation-load/**`, the load fixtures `packages/testing/fixtures/extensions/isolation-load-*/**`, `docker/extension-engine-proxy/**` | `ci` (full) | these files move latency, fairness or capacity, so the PR records the full report, held to the same correctness checks as smoke | about 15 min |
+| any PR labelled `full-load` (`FULL_LOAD_LABEL`), whatever it touches; adding the label starts a run, other labels start nothing and cancel nothing | `ci` (full) | the author or a reviewer wants the full report before merge | about 15 min |
+| push to `main`, the nightly schedule, `workflow_dispatch` | `ci` (full), or the dispatch's inputs | the regression net and the record of the budgets | about 15 min |
+| `workflow_dispatch` with `tier: smoke` | `smoke` | rehearses the PR tier on any branch | about 12 min |
+
+A PR whose diff cannot be computed runs the full profile. The `smoke` profile
+(`packages/testing/src/isolation-load/profiles/smoke.ts`) is the `ci` topology and load for one
+minute of steady load per arm instead of five; its report starts with "smoke: correctness only",
+records every budget as SKIPPED, and the harness exits 1 on any failed call or a sibling that
+never refused. A full run checks the same in the workflow's "Require both arms" step: zero failed
+calls in each arm and the revocation refused on the sibling (both full runs measured on the PR
+that introduced the tiers had none failed); only the manual stall runs, which offer an open-loop
+heavy stream as a diagnostic, are exempt. The job runs as three matrix entries on three runners, each with its own Engine
+and runtime image: `harness-self-test` runs `isolation-load.container.test.ts` (about 8 minutes),
+`self-tests` runs the other isolated host self-tests (about 6 minutes; the `testing-container`
+files run serially because the isolation stack holds a fixed host guard port), and `load` runs
+only the profile, on a runner no self-test has used. A `channel_evidence` dispatch runs `load`
+only.
+
+**A full-load regression on `main` is fixed the same day, or the PR that caused it is reverted.**
+A red full run on `main` or in the nightly (the harness broke, an arm or the revocation is
+missing, a self-test failed) is not left for the next PR: whoever merged the change that caused it
+fixes it that day or reverts it. Budget misses stay advisory until task 4.3a; read them in the
+report against the previous `main` runs.
+
+### What the job runs
+
 Manual diagnose runs also accept a profile choice (ci by default) and an optional
 spans switch (off by default). See [paired diagnostics](../../packages/testing/src/isolation-load/README.md#manual-paired-diagnostics)
 for the two short workloads and callback attribution. Automatic events keep the same profile.
@@ -135,9 +174,8 @@ and its `storage` option, a real object store beside an isolated plugin
 (`isolation-storage.container.test.ts`). On the disposable runner, the sandbox entry test verifies that the systemd
 scope keeps its explicit swap limit and that the kernel still reports zero swap after
 `systemctl daemon-reload`. The `testing-container` files run serially because the isolation stack holds a
-fixed host guard port until teardown. The job then runs the isolation-load `ci` profile with both
-arms at the profile's 5
-minute steady window (the harness starts the guard and HAProxy itself, as production runs them;
+fixed host guard port until teardown. The job then runs the isolation-load profile the tier chose (`smoke`: 1 minute, `ci`: 5 minutes
+steady per arm) with both arms (the harness starts the guard and HAProxy itself, as production runs them;
 see [its README](../../packages/testing/src/isolation-load/README.md)). `report.md` goes to the
 job summary; the report, samples and kernel and Engine logs are the `isolation-load` artifact.
 Manual ci profiles and stall runs accept `lane_class` (`standard` by default, `auto` or `stream`).
@@ -162,32 +200,19 @@ the stall options) and this checkout, both probed, in `stall_order`. Each probed
 `stall/stall-report.md` is added to the job summary.
 
 - **Triggers:** nightly at 19:25 UTC on the default branch (`main`), pushes to `main`,
-  `workflow_dispatch`, and PRs (not drafts) that touch
-  `packages/kernel/src/extensions/isolated/**`, the kernel files the isolation test seam's network
-  resolution, push delivery and sign-in go through (`net/safe-fetch.ts`,
-  `net/pinned-client-pool.ts`, `net/public-address.ts`, `lifecycle/tokens.ts`, `push/**`,
-  `identity/sso.ts`), `packages/testing/src/isolation-load/**`,
-  `packages/testing/src/isolation/**`, `packages/testing/isolation/**`,
-  `packages/testing/src/kernel-helpers.ts`, `packages/testing/src/replica-runner.ts`,
-  `packages/testing/src/dual-replica.ts`, the fixtures `isolation-trigger-source`, `isolation-push`,
-  `isolation-context`, `isolation-directory`, `isolation-web-search`, `isolation-file-preview`,
-  `isolation-counter`, `isolation-identity`, `isolation-http`, `isolation-web-fetch`,
-  `isolation-embed`, `isolation-undeclared` and `isolation-load-*`, `packages/testing/test/isolation.container.test.ts`,
-  `packages/testing/test/isolation-replicas.container.test.ts`,
-  `packages/testing/test/isolation-points.container.test.ts`,
-  `packages/testing/test/isolation-storage.container.test.ts`, the brokered fixture `isolation-object-store` and `fake-object-store`
-  (the harness's `storage` option), the permission catalog
-  (`packages/plugin-sdk/src/permission-catalog.ts`, which marks points isolatable),
-  `packages/testing/test/isolation-load*.ts`,
-  `packages/testing/test/isolation-sandbox-entry.container.test.ts`,
-  `packages/testing/test/extension-engine-proxy.container.test.ts`, `docker/extension-engine-proxy/**`,
-  `docker/compose.extension-isolation.yaml`, `docker/extension-sandbox-entry.mjs`,
-  `docker/kernel.Dockerfile` or the workflow itself. GitHub applies the path filter directly.
-  Editing the workflow also selects the
-  `tools/ci` workflow tests through `EXTRA_INPUTS`. Scheduled runs have their own concurrency group.
+  `workflow_dispatch`, the `full-load` label on any PR, and PRs (not drafts) that touch an input:
+  `ISOLATION_LOAD_INPUTS` (the isolated host, the kernel files the isolation test seam's push
+  delivery and sign-in go through, the isolation test kit, its fixtures and self-tests, the
+  permission catalog, which marks points isolatable, the runtime image's Dockerfile and entry, and
+  the workflow itself) or `FULL_LOAD_INPUTS` in `tools/ci/src/affected.ts`. Every PR event starts
+  the small `plan` job; on a PR that touches neither, the matrix job is skipped. Editing the
+  workflow also selects the `tools/ci` workflow tests through `EXTRA_INPUTS`. Scheduled runs have
+  their own concurrency group. The tests in `tools/ci/test/affected.test.ts` start a plan from a
+  path of each entry of both lists, and check the performance entries choose the full profile.
 - **Advisory until task 4.3a** (the D4 hard gate): not part of `ci-ok` and not a required status.
   Budget misses never fail it (the harness exits 0 on a completed run). It fails visibly when the
-  harness breaks (exit 1), when the report is skipped or lacks an arm or the revocation check, or
+  harness breaks (exit 1), when the report is skipped or lacks an arm or the revocation check,
+  when an arm has a failed call or the sibling never refused (regular runs, smoke and full), or
   when a self-test fails.
 
 The separate `sigstore-root.yml` workflow checks the bundled publisher trust material every

@@ -17,7 +17,7 @@ pnpm --filter @capybara-hq/testing isolation-load --profile ci --out /tmp/il
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `--profile` | `ci` | `ci`, [capacity](#capacity-ramp) or [scale](../../../../docs/deploy/isolation-capacity.md) |
+| `--profile` | `ci` | `ci`, `smoke` (correctness only), [capacity](#capacity-ramp) or [scale](../../../../docs/deploy/isolation-capacity.md) |
 | `--duration` | profile (`ci`: 5m) | Steady window per arm, e.g. `60s` for a control-only smoke run |
 | `--warmup` | profile (`ci`: 15s) | Warm-up per arm, supplies the control connector baseline |
 | `--cold-bursts` | profile (`ci`: 40) | Cold-grant probe bursts per arm |
@@ -329,6 +329,12 @@ Profiles are data (`profile.ts` validates them with zod), in `profiles/`:
   It runs on Linux runners with the isolation profile: the advisory `isolation-load` workflow
   (`.github/workflows/isolation-load.yml`, plan task 1.4g) runs it on ubuntu-24.04 with a dedicated
   user-namespaced Engine, see [tools/ci/README.md](../../../../tools/ci/README.md).
+- **`smoke`**: the `ci` topology and load for 1 minute steady per arm (15 s warm-up, 8 cold
+  bursts of 8), correctness only. The report says "smoke: correctness only" and records every
+  budget as SKIPPED; the run exits 1 when either arm has a failed call (a refusal, an incomplete
+  model stream, a lost channel delivery) or the sibling replica never refused the revoked grant,
+  on top of the missing-data checks every profile has. Pull requests run it unless they touch a
+  performance path or carry the `full-load` label ([tiers](../../../../tools/ci/README.md#tiers-smoke-on-prs-the-full-load-after-merge)).
 - **`capacity`**: one replica on one reference-class host, a ramp per workload mix (below). It
   replaces the old declared `full` profile.
 - **`scale`** runs synchronized reference steps on two or three hosts. For the disposable

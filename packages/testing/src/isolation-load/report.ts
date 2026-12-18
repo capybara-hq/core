@@ -177,6 +177,8 @@ export interface IsolationLoadReport {
   harness: "isolation-load";
   version: 1;
   profile: string;
+  /** The profile judges correctness only (`smoke`): see {@link correctnessFailure}. */
+  correctnessOnly?: true;
   status: "completed" | "skipped";
   skipReason?: string;
   startedAt: string;
@@ -643,6 +645,8 @@ function boundaryRisk(
 /** Compare the measured values with advisory D3 budgets. */
 export function evaluateBudgets(input: {
   profile?: string;
+  /** Record every budget as SKIPPED ("smoke: correctness only") and keep its value. */
+  correctnessOnly?: boolean;
   tokensPerSecond: number;
   budgets: Budgets;
   isolated?: ArmReport | undefined;
@@ -834,7 +838,38 @@ export function evaluateBudgets(input: {
       result.note = risk;
     }
   }
+  if (input.correctnessOnly) {
+    for (const result of results) {
+      result.status = "SKIPPED";
+      result.note = CORRECTNESS_ONLY;
+    }
+  }
   return results;
+}
+
+const CORRECTNESS_ONLY = "smoke: correctness only";
+
+/**
+ * Why a correctness-only run (`smoke`) failed, if it did: a failed call in either arm (a refusal,
+ * a broken stream, a lost channel delivery), or a revocation that never reached the sibling
+ * replica. Latency is not judged.
+ */
+export function correctnessFailure(report: IsolationLoadReport): string | undefined {
+  for (const arm of [report.arms.control, report.arms.isolated]) {
+    if (!arm) continue;
+    const failed = arm.samples.failed;
+    if (failed > 0) {
+      const why = reasons(arm.rejections.byReason);
+      return `smoke: ${failed} failed calls in the ${arm.kind} arm${why ? ` (${why})` : ""}`;
+    }
+  }
+  if (!report.isolation.available) return undefined;
+  const revocation = report.revocation;
+  if (revocation.status !== "measured")
+    return `smoke: the sibling-replica revocation was not measured: ${revocation.reason}`;
+  if (revocation.latencyMs === null || revocation.reason !== "refused")
+    return `smoke: the sibling replica never refused the revoked grant (${revocation.reason ?? "no error"})`;
+  return undefined;
 }
 
 function reasons(byReason: Record<string, number>): string {
@@ -1001,6 +1036,7 @@ export function brokenReason(report: IsolationLoadReport): string | undefined {
         : ""
     }`;
   }
+  if (report.correctnessOnly) return correctnessFailure(report);
   return undefined;
 }
 
@@ -1170,6 +1206,11 @@ function renderFairness(
 export function renderMarkdown(report: IsolationLoadReport): string {
   const lines: string[] = [];
   lines.push(`# Isolation load: \`${report.profile}\` profile`, "");
+  if (report.correctnessOnly)
+    lines.push(
+      "**smoke: correctness only.** Both arms, zero failed calls, the revocation refused on the sibling replica, channel and model streams complete. The budgets below are recorded, not judged.",
+      "",
+    );
   if (report.status === "skipped") {
     lines.push(`**SKIPPED:** ${report.skipReason ?? "no reason given"}`, "");
     return lines.join("\n");

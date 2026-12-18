@@ -4,7 +4,11 @@ import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
+  FULL_LOAD_INPUTS,
+  FULL_LOAD_LABEL,
   FULL_SHARDS,
+  ISOLATION_LOAD_INPUTS,
+  isolationLoadPlan,
   loadWorkspace,
   planAll,
   planFromFiles,
@@ -532,7 +536,145 @@ describe("the real workspace", () => {
   });
 });
 
-describe("isolation-load workflow triggers", () => {
+describe("isolationLoadPlan", () => {
+  const pr = (files: string[], labels: string[] = []) =>
+    isolationLoadPlan({ event: "pull_request", files, labels });
+  /** A concrete path a glob matches: `**` and `*` filled in. */
+  const exampleOf = (glob: string) => glob.replaceAll("**", "a/b.ts").replaceAll("*", "x");
+
+  it("runs the full ci profile on pushes to main, the nightly schedule and manual dispatches", () => {
+    for (const event of ["push", "schedule", "workflow_dispatch"]) {
+      expect(isolationLoadPlan({ event, files: [], labels: [] })).toMatchObject({
+        run: true,
+        tier: "full",
+      });
+    }
+  });
+
+  it("runs the smoke profile on a dispatch that asks for it, and only there", () => {
+    const plan = (event: string, requested: string) =>
+      isolationLoadPlan({ event, files: [], labels: [], requested });
+    expect(plan("workflow_dispatch", "smoke")).toMatchObject({ run: true, tier: "smoke" });
+    expect(plan("workflow_dispatch", "full")).toMatchObject({ run: true, tier: "full" });
+    expect(plan("schedule", "smoke")).toMatchObject({ run: true, tier: "full" });
+  });
+
+  it("skips a PR that touches none of the workflow's inputs", () => {
+    expect(pr(["packages/design/src/button.tsx", "docs/x.md"])).toMatchObject({ run: false });
+  });
+
+  it.each(ISOLATION_LOAD_INPUTS)("starts on a PR that touches %s", (glob) => {
+    expect(pr(["packages/design/src/button.tsx", exampleOf(glob)])).toMatchObject({ run: true });
+  });
+
+  it("runs the smoke profile on a PR that touches only isolation correctness code", () => {
+    expect(
+      pr([
+        "packages/kernel/src/extensions/isolated/child-connector.ts",
+        "packages/kernel/src/extensions/isolated/broker.ts",
+        "packages/kernel/src/extensions/isolated/codecs/connector.ts",
+        "packages/testing/src/isolation/harness.ts",
+        "packages/testing/test/isolation.container.test.ts",
+        ".github/workflows/isolation-load.yml",
+        "docker/kernel.Dockerfile",
+      ]),
+    ).toMatchObject({ run: true, tier: "smoke" });
+  });
+
+  it.each(FULL_LOAD_INPUTS)("runs the full ci profile on a PR that touches %s", (glob) => {
+    const file = exampleOf(glob);
+    expect(pr(["packages/kernel/src/extensions/isolated/child.ts", file])).toMatchObject({
+      run: true,
+      tier: "full",
+      reason: expect.stringContaining(file),
+    });
+  });
+
+  it.each([
+    "lanes.ts",
+    "lane-config.ts",
+    "cold-start.ts",
+    "engine-admission.ts",
+    "node-budget.ts",
+    "demand.ts",
+    "capacity-overrides.ts",
+    "capacity-overrides.controller.ts",
+    "model-lane.ts",
+    "rpc.ts",
+    "rpc-frame.ts",
+    "rpc-stream.ts",
+    "request-bus.ts",
+    "child-request-bus.ts",
+    "child-streams.ts",
+    "codecs/framing.ts",
+    "pg-upstream.ts",
+    "pg-multiplexer.ts",
+  ])("counts the isolated host's %s as a performance path", (file) => {
+    expect(pr([`packages/kernel/src/extensions/isolated/${file}`])).toMatchObject({ tier: "full" });
+  });
+
+  it.each([
+    "packages/testing/fixtures/extensions/isolation-load-model/src/index.ts",
+    "docker/extension-engine-proxy/haproxy.cfg",
+    "packages/kernel/src/net/upgrade.ts",
+    "packages/kernel/src/ctx/net.ts",
+    "packages/kernel/src/config/capacity-presets.ts",
+  ])("counts %s as a performance path", (file) => {
+    expect(pr([file])).toMatchObject({ tier: "full" });
+  });
+
+  it("does not take a file merely named like a performance path", () => {
+    expect(
+      pr([
+        "packages/kernel/src/extensions/isolated/child.ts",
+        "packages/kernel/test/extensions/isolated/lanes.test.ts",
+        "packages/kernel/src/ctx/net-handle.ts",
+        "packages/kernel/src/config/capacity-presets.md",
+      ]),
+    ).toMatchObject({ tier: "smoke" });
+  });
+
+  it("runs the full ci profile on any PR labelled full-load, inside the inputs or not", () => {
+    expect(FULL_LOAD_LABEL).toBe("full-load");
+    for (const files of [["packages/kernel/src/extensions/isolated/child.ts"], ["docs/x.md"]]) {
+      expect(pr(files, ["ready", "full-load"])).toMatchObject({
+        run: true,
+        tier: "full",
+        reason: expect.stringContaining("full-load"),
+      });
+    }
+  });
+
+  it("fails safe to the full profile when the PR diff is unknown", () => {
+    expect(pr([])).toMatchObject({ run: true, tier: "full" });
+    expect(pr(["", "  "])).toMatchObject({ run: true, tier: "full" });
+  });
+
+  it("the CLI prints whether to run, the tier and the reason", () => {
+    const run = (args: string[], input: string) =>
+      execFileSync(process.execPath, [`${repoRoot}/tools/ci/src/cli.ts`, ...args], {
+        input,
+        encoding: "utf8",
+        env: { ...process.env, GITHUB_OUTPUT: "" },
+      });
+    const child = "packages/kernel/src/extensions/isolated/child.ts\n";
+    expect(run(["--isolation-load-tier", "pull_request", ""], child)).toMatch(
+      /^run=true\ntier=smoke$/m,
+    );
+    expect(run(["--isolation-load-tier", "pull_request", "full-load"], child)).toMatch(
+      /^tier=full$/m,
+    );
+    expect(run(["--isolation-load-tier", "pull_request", ""], "docs/x.md\n")).toMatch(
+      /^run=false$/m,
+    );
+    expect(run(["--isolation-load-tier", "schedule", ""], "")).toMatch(/^tier=full$/m);
+    expect(run(["--isolation-load-tier", "workflow_dispatch", "", "smoke"], "")).toMatch(
+      /^tier=smoke$/m,
+    );
+  });
+});
+
+describe("isolation-load workflow", () => {
   const workflow = readFileSync(
     new URL("../../../.github/workflows/isolation-load.yml", import.meta.url),
     "utf8",
@@ -551,14 +693,32 @@ describe("isolation-load workflow triggers", () => {
     expect(workflow).toMatch(/^ {2}schedule:\n {4}- cron: '25 19 \* \* \*'$/m);
   });
 
-  it("runs for PR changes to isolation code and the Engine guard self-test", () => {
-    const paths = workflow.match(
-      /^ {2}pull_request:\n(?: {4}.*\n)* {4}paths:\n((?: {6}- .*\n)+)/m,
-    )?.[1];
-    expect(paths).toContain("packages/kernel/src/extensions/isolated/**");
-    expect(paths).toContain("packages/kernel/src/net/safe-fetch.ts");
-    expect(paths).toContain("packages/kernel/src/net/pinned-client-pool.ts");
-    expect(paths).toContain("packages/testing/test/extension-engine-proxy.container.test.ts");
+  // GitHub applies a paths filter to labeled events too: the plan job filters instead, so the
+  // full-load label works on any PR and the inputs have one source (ISOLATION_LOAD_INPUTS).
+  it("lets the plan job decide: no paths filter, labeled events, full-load only", () => {
+    const pullRequest = /^ {2}pull_request:\n((?: {4}.*\n)+)/m.exec(workflow)?.[1] ?? "";
+    expect(pullRequest).toMatch(/types: \[[^\]]*\blabeled\b[^\]]*\]/);
+    expect(pullRequest).not.toContain("paths:");
+    expect(workflow).toContain(`github.event.label.name == '${FULL_LOAD_LABEL}'`);
+    expect(workflow).toContain("node tools/ci/src/cli.ts --isolation-load-tier");
+    expect(workflow).toContain("needs: plan");
+    expect(workflow).toContain("if: needs.plan.outputs.run == 'true'");
+  });
+
+  it("runs the profile the plan chose and checks the report names it", () => {
+    expect(workflow).toContain(
+      "LOAD_PROFILE: ${{ needs.plan.outputs.tier == 'smoke' && 'smoke' || 'ci' }}",
+    );
+    expect(workflow).toContain('isolation-load --profile "$LOAD_PROFILE"');
+    expect(workflow).toContain("r.profile !== process.env.LOAD_PROFILE");
+    // The harness self-test, the other self-tests and the load each get a runner of their own.
+    expect(workflow).toContain(`'["harness-self-test","self-tests","load"]'`);
+    expect(workflow).toContain("if: matrix.part == 'self-tests'");
+  });
+
+  it("holds the full tier to the smoke checks: no failed call, the sibling refused", () => {
+    expect(workflow).toContain("failed calls in the ${arm.kind} arm");
+    expect(workflow).toContain('r.revocation?.reason !== "refused"');
   });
 });
 

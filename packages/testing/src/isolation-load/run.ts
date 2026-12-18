@@ -760,6 +760,7 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
       harness: "isolation-load",
       version: 1,
       profile: profile.name,
+      ...(profile.correctnessOnly && { correctnessOnly: true }),
       status: "completed",
       startedAt: startedAt.toISOString(),
       finishedAt: new Date().toISOString(),
@@ -800,6 +801,7 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
       services,
       budgets: evaluateBudgets({
         profile: profile.name,
+        ...(profile.correctnessOnly && { correctnessOnly: true }),
         tokensPerSecond: profile.load.model.tokensPerSecond,
         budgets: profile.budgets,
         isolated: arms.isolated,
