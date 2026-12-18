@@ -9,9 +9,10 @@ on:
   # The merge queue tests each PR merged onto the current main before it lands.
   merge_group:
 
-# A new push cancels the older run of a PR; a main run always finishes (tools/ci/README.md).
+# A new push cancels the older run of a PR; draft runs use their own group so a skipped run never
+# cancels a ready one; a main run always finishes (tools/ci/README.md).
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.ref }}${{ github.event.pull_request.draft && format('-draft-{0}', github.run_id) || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # No default token permissions: each job asks for what it needs (only `contents: read` to check out;
