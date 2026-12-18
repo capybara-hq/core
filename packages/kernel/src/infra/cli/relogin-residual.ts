@@ -22,8 +22,7 @@ export async function reconcileReloginResidual(
     redis: false,
   });
   try {
-    const { logger: _logger, ...run } = opts;
-    return await app.get(ReloginResidual).run(run);
+    return await app.get(ReloginResidual).run(opts);
   } finally {
     await app.close().catch(() => {});
   }

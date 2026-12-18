@@ -38,11 +38,15 @@ export async function runReloginResidual(
     if (opts.apply) {
       io.stdout.write(
         `erased ${r.erased} unattributable device replacement decision(s); ` +
-          `${r.skipped} skipped (attributable under lock)\n`,
+          `${r.conflicts} conflict(s) left for review, ${r.attributable} skipped (attributable ` +
+          `under lock), ${r.gone} already gone\n`,
       );
       return 0;
     }
-    for (const row of r.rows) io.stdout.write(`${row.orgId}\t${row.deviceId}\t${row.outcome}\n`);
+    for (const row of r.rows)
+      io.stdout.write(
+        `${row.orgId}\t${row.deviceId}\t${row.outcome}${row.conflict ? "\tconflict, left for review" : ""}\n`,
+      );
     io.stdout.write(
       `${r.found} unattributable device replacement decision(s); dry run, nothing changed ` +
         "(--apply --reason <text> erases them)\n",

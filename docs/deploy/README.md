@@ -2029,7 +2029,10 @@ The dry run prints `org`, `device` and `outcome` per row and changes nothing. `-
 the decisions by ascending hash, rechecks that a row is still terminal with no personal device
 (otherwise it is skipped and counted), deletes, and writes one `device.relogin_residual_erased`
 audit event with the reason, the count and the org ids (never a decision key). Pending decisions
-and rows whose personal device exists are never touched. A re-run erases nothing more.
+and rows whose personal device exists are never touched. A row the org purge also refuses
+(`device_relogin-ownership`: another decision names the same device or machines, the device id
+or a named machine survives under another org or device) is checked at discovery and again under
+the lock, listed as `conflict, left for review` and never erased. A re-run erases nothing more.
 
 ## Logs
 

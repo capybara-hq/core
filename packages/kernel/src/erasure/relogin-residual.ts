@@ -6,26 +6,35 @@ import { asPlatform } from "../infra/database/org-scope.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { PURGE_BATCH_SIZE } from "../retention/purge-batch.js";
+import { ownershipConflict } from "./relogin.js";
 
-export type ReloginResidualRow = { orgId: string; deviceId: string; outcome: string };
+export type ReloginResidualRow = {
+  orgId: string;
+  deviceId: string;
+  outcome: string;
+  /** A surviving binding of another org, device or owner disagrees: left for review. */
+  conflict: boolean;
+};
 export type ReloginResidualReport = {
   /** The rows a dry run lists (empty when applied). */
   rows: ReloginResidualRow[];
   found: number;
   erased: number;
-  /** Rows that were no longer unattributable once their locks were held. */
-  skipped: number;
+  /** Rows with a cross-org or ownership conflict (the org purge refuses them too). */
+  conflicts: number;
+  /** Rows that became attributable once their locks were held. */
+  attributable: number;
+  /** Rows another process deleted meanwhile. */
+  gone: number;
 };
 export type ReloginResidualOptions = {
   /** Erase the rows. Without it nothing is written. */
   apply: boolean;
   /** Required with `apply`; recorded in the audit event. */
   reason?: string;
-  /** Test seam: runs after a page is discovered and before its locks are taken. */
-  afterDiscover?: () => Promise<void>;
 };
 
-type Found = { candidate_hash: string; org_id: string; device_id: string; outcome: string };
+export type Found = { candidate_hash: string; org_id: string; device_id: string; outcome: string };
 
 /**
  * A terminal decision whose personal device is gone: the same rule as the account sweep's
@@ -45,6 +54,9 @@ const unattributableDecision = sql`r.outcome <> 'pending' AND NOT EXISTS (
  */
 @Injectable()
 export class ReloginResidual {
+  /** Test seam: runs with the discovered page, before its locks are taken. */
+  readonly seams: { afterDiscover?: (page: readonly Found[]) => Promise<void> } = {};
+
   constructor(
     @Inject(KernelDb) private readonly database: KernelDb,
     @Inject(TransactionHost) readonly txHost: TransactionHost,
@@ -54,25 +66,59 @@ export class ReloginResidual {
     const reason = opts.reason?.trim() ?? "";
     if (opts.apply && !reason) throw new Error("Erasing residual decisions needs a reason");
     return asPlatform("reconcile unattributable device replacement decisions", async () => {
-      const report: ReloginResidualReport = { rows: [], found: 0, erased: 0, skipped: 0 };
+      const report: ReloginResidualReport = {
+        rows: [],
+        found: 0,
+        erased: 0,
+        conflicts: 0,
+        attributable: 0,
+        gone: 0,
+      };
       let cursor = "";
       for (;;) {
         const page = opts.apply
-          ? await this.erasePage(cursor, reason, opts.afterDiscover)
-          : { found: await this.discover(cursor), erased: 0 };
+          ? await this.erasePage(cursor, reason)
+          : await this.listPage(cursor);
         if (page.found.length === 0) return report;
         report.found += page.found.length;
         report.erased += page.erased;
-        report.skipped += opts.apply ? page.found.length - page.erased : 0;
-        if (!opts.apply) {
-          for (const r of page.found)
-            report.rows.push({ orgId: r.org_id, deviceId: r.device_id, outcome: r.outcome });
-        }
+        report.conflicts += page.conflicts;
+        report.attributable += page.attributable;
+        report.gone += page.gone;
+        report.rows.push(...page.rows);
         const last = page.found.at(-1);
         if (!last || page.found.length < PURGE_BATCH_SIZE) return report;
         cursor = last.candidate_hash;
       }
     });
+  }
+
+  /** The hashes of the page whose surviving bindings disagree, as the org purge decides it. */
+  private async conflicted(rows: readonly Found[]): Promise<Set<string>> {
+    const out = new Set<string>();
+    for (const r of rows) {
+      if (await ownershipConflict(this.database.db, r.org_id, [r.candidate_hash]))
+        out.add(r.candidate_hash);
+    }
+    return out;
+  }
+
+  private async listPage(after: string) {
+    const found = await this.discover(after);
+    const conflicted = await this.conflicted(found);
+    return {
+      found,
+      erased: 0,
+      conflicts: conflicted.size,
+      attributable: 0,
+      gone: 0,
+      rows: found.map((r) => ({
+        orgId: r.org_id,
+        deviceId: r.device_id,
+        outcome: r.outcome,
+        conflict: conflicted.has(r.candidate_hash),
+      })),
+    };
   }
 
   private async discover(after: string): Promise<Found[]> {
@@ -87,40 +133,44 @@ export class ReloginResidual {
   }
 
   @Transactional()
-  private async erasePage(
-    after: string,
-    reason: string,
-    afterDiscover: (() => Promise<void>) | undefined,
-  ): Promise<{ found: Found[]; erased: number }> {
+  private async erasePage(after: string, reason: string) {
     const found = await this.discover(after);
-    if (found.length === 0) return { found, erased: 0 };
-    await afterDiscover?.();
+    const none = { found, erased: 0, conflicts: 0, attributable: 0, gone: 0, rows: [] };
+    if (found.length === 0) return none;
+    await this.seams.afterDiscover?.(found);
     const db = this.database.db;
-    const hashes = found.map((r) => r.candidate_hash);
-    // Surviving devices of the page first (a non-personal row or a missing owner), by ascending
-    // id, then the decisions by ascending hash. Never the reverse.
+    const first = await this.conflicted(found);
+    const open = found.filter((r) => !first.has(r.candidate_hash));
+    if (open.length === 0) return { ...none, conflicts: first.size };
+    const hashes = open.map((r) => r.candidate_hash);
+    // Surviving devices of the page first, by ascending id, then the decisions by ascending
+    // hash. Never the reverse.
     // org-filter: deployment-wide lock of the devices that decisions of any org name.
     await asPlatform("lock devices named by unattributable decisions", () =>
       sql`SELECT FROM capybara.devices d
         WHERE (d.org_id, d.id) IN (SELECT * FROM unnest(
-          ${found.map((r) => r.org_id)}::text[], ${found.map((r) => r.device_id)}::text[]))
+          ${open.map((r) => r.org_id)}::text[], ${open.map((r) => r.device_id)}::text[]))
         ORDER BY d.id COLLATE "C", d.org_id COLLATE "C" FOR NO KEY UPDATE`.execute(db),
     );
     // org-filter: deployment-wide lock of decisions of any org by their hashes.
-    await asPlatform("lock unattributable device replacement decisions", () =>
-      sql`SELECT FROM capybara.device_relogin
+    const locked = await asPlatform("lock unattributable device replacement decisions", () =>
+      sql<Found>`SELECT candidate_hash, org_id, device_id, outcome FROM capybara.device_relogin
         WHERE candidate_hash = ANY(${hashes}::text[])
         ORDER BY candidate_hash FOR UPDATE`.execute(db),
     );
-    // Recheck under the locks: the delete itself keeps only rows that are still unattributable.
+    // Recheck under the locks: the conflicts again, then the delete keeps only rows that are
+    // still unattributable.
+    const second = await this.conflicted(locked.rows);
+    const keep = locked.rows.filter((r) => !second.has(r.candidate_hash));
+    const keepHashes = keep.map((r) => r.candidate_hash);
     // org-filter: deployment-wide delete of the rechecked unattributable decisions of any org.
-    const { rows: gone } = await asPlatform(
-      "erase unattributable device replacement decisions",
-      () =>
-        sql<{ org_id: string }>`DELETE FROM capybara.device_relogin r
-        WHERE r.candidate_hash = ANY(${hashes}::text[]) AND ${unattributableDecision}
-        RETURNING r.org_id`.execute(db),
-    );
+    const { rows: gone } = keepHashes.length
+      ? await asPlatform("erase unattributable device replacement decisions", () =>
+          sql<{ org_id: string }>`DELETE FROM capybara.device_relogin r
+            WHERE r.candidate_hash = ANY(${keepHashes}::text[]) AND ${unattributableDecision}
+            RETURNING r.org_id`.execute(db),
+        )
+      : { rows: [] };
     if (gone.length > 0) {
       await audit(db, {
         action: "device.relogin_residual_erased",
@@ -132,6 +182,12 @@ export class ReloginResidual {
         },
       });
     }
-    return { found, erased: gone.length };
+    return {
+      ...none,
+      erased: gone.length,
+      conflicts: first.size + second.size,
+      attributable: keep.length - gone.length,
+      gone: open.length - locked.rows.length,
+    };
   }
 }
