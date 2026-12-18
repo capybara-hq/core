@@ -1,5 +1,46 @@
 # @capybara-hq/testing
 
+## 0.1.0-rc.102
+
+### Patch Changes
+
+- 243927d: Isolated dual replicas: `replica.objects(command)` runs a call on the replica's kernel object
+  storage (`StorageService`, with the kernel's key prefix for a kernel, plugin or deployment scope)
+  through the generated isolated store, including held writes and reads that stay in flight until a
+  revocation aborts them (#1519).
+- 9ad41eb: Isolation diagnostics: a traced isolated invocation asks its child for the longest event-loop
+  stall and the GC pause time while it ran, carried in the existing invoke reply (no extra frame)
+  and published on `capybara.isolation.childPause`; the child samples only while traced
+  invocations run. The isolation load harness records it per call as `kernelTiming.childPause`
+  (#1519).
+- d4997d6: Isolation load `capacity` profile: the fairness phase's heavy principal is a real heavy user at a
+  fixed demand (`load.heavy.fairnessRate`, 50 calls/s; `--heavy-rate` for a business scenario)
+  instead of a closed loop, per the maintainer ruling of 2026-12-18 (#1519). The report states the
+  demand and flags a comparison whose control rose over 20% as invalid.
+- e391604: The isolation load README states that the runtime image must come from the kernel's commit when
+  diagnostics are on, since traced calls ask the child for its pauses (#1519).
+- c36a509: isolation-load: add the `smoke` profile, the `ci` topology and load for one minute per arm judged
+  for correctness only (any failed call or a sibling replica that never refused the revoked grant
+  fails the run; budgets are recorded, not judged). Pull requests run it unless they touch a
+  performance path or carry the `full-load` label.
+- 2c4773d: PostgreSQL connection traces: a cancel request is no longer traced as a closed connection, the
+  docs list what `closed` covers, and the load harness counts no lease wait for a child that leased
+  before connecting (#1519).
+- 7bf9e9a: Isolation diagnostics: each child connection's handshake on a lane's PostgreSQL socket (socket
+  accepted, startup read, lease token issued, token verified, ReadyForQuery sent) is published on
+  `capybara.isolation.pgConnect`, and the isolation load harness splits it per call into startup,
+  lease, auth and ready times (#1519).
+- Updated dependencies [2c4773d]
+- Updated dependencies [9ad41eb]
+- Updated dependencies [e16ca4b]
+- Updated dependencies [dea9060]
+- Updated dependencies [d3841c7]
+- Updated dependencies [e391604]
+- Updated dependencies [2c4773d]
+- Updated dependencies [7bf9e9a]
+  - @capybara-hq/kernel@0.1.0-rc.195
+  - @capybara-hq/plugin-tools@0.1.0-rc.47
+
 ## 0.1.0-rc.101
 
 ### Patch Changes

@@ -1,5 +1,47 @@
 # @capybara-hq/kernel
 
+## 0.1.0-rc.195
+
+### Patch Changes
+
+- 2c4773d: Isolated extensions: brokered callback rate control starts only once a 250 ms window dispatched
+  at least 16 callbacks, and never sets a lower rate. Before, a short event-loop spike from other
+  work with only a few member callbacks running cut the rate to a few per window, so a member's
+  sequential callbacks each waited a whole window (222 ms measured with no heavy load, #1519).
+- 9ad41eb: Isolation diagnostics: a traced isolated invocation asks its child for the longest event-loop
+  stall and the GC pause time while it ran, carried in the existing invoke reply (no extra frame)
+  and published on `capybara.isolation.childPause`; the child samples only while traced
+  invocations run. The isolation load harness records it per call as `kernelTiming.childPause`
+  (#1519).
+- e16ca4b: Isolated channel gateways: a `connect` term fenced because its grant could not be confirmed (a
+  failed recheck query, a recheck still pending at the settle deadline, an expired or unreadable
+  grant epoch) stops serving and reopens after a jittered 0.5–8 s backoff once a fresh admission
+  checks PostgreSQL again; a revocation or denial still ends it for good, and five consecutive
+  inconclusive fences hand it to the channel supervisor's backoff. Such fences of in-flight calls
+  are logged (`isolated extension grant fenced without a revocation`) and counted in
+  `capybara.isolation.rejections` (`grant_recheck_failed`, `grant_recheck_deadline`, `grant_epoch_expired`,
+  `grant_epoch_unconfirmed`, `grant_gateway_closed`), alerted by `IsolationGrantFences`. An isolated
+  model call whose grant could not be confirmed fails as `agent.model_unavailable`, not `model.auth` (#2195).
+- dea9060: Isolated channel gateways: a grant fence that is not a revocation and lands while a term reads the
+  org admission policy now backs off and reopens the connection like any other such fence, instead
+  of ending it as `cancelled` (#2195).
+- d3841c7: Isolated model providers: a model listing's time limit (`models.listTimeoutMs`) leaves out the
+  lane's cold start, as every other isolated call already does, so the first listing after a lane
+  starts no longer fails as `agent.model_unavailable`; counted from the ready lane, a listing keeps
+  its configured limit. A refusal by the isolated model provider names its bounded reason in its
+  message and in a warning log (#1519).
+- e391604: Isolated model listings: on a ready lane, a listing now ends at `models.listTimeoutMs` (it got
+  the 5 min transfer limit, since a listing's result travels as a streamed transfer); the lane cold
+  start budget covers only the lane start. The listing's limit is a required part of its resolution,
+  and a listing without one is refused (#1519).
+- 2c4773d: PostgreSQL connection traces: a cancel request is no longer traced as a closed connection, the
+  docs list what `closed` covers, and the load harness counts no lease wait for a child that leased
+  before connecting (#1519).
+- 7bf9e9a: Isolation diagnostics: each child connection's handshake on a lane's PostgreSQL socket (socket
+  accepted, startup read, lease token issued, token verified, ReadyForQuery sent) is published on
+  `capybara.isolation.pgConnect`, and the isolation load harness splits it per call into startup,
+  lease, auth and ready times (#1519).
+
 ## 0.1.0-rc.194
 
 ### Patch Changes

@@ -1,5 +1,11 @@
 # @capybara-hq/device
 
+## 0.1.0-rc.71
+
+### Patch Changes
+
+- efb9f40: Re-login replaces this computer's credential only through a recorded decision, recovers an interrupted attempt on the next login, and logout can now forget a connection the deployment has revoked once local work is verified stopped.
+
 ## 0.1.0-rc.70
 
 ### Minor Changes
