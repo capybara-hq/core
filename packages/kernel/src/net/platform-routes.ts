@@ -163,6 +163,8 @@ export type PlatformCall = {
     authority?: AbortSignal | undefined;
   };
   init: RequestInit;
+  /** The response body's idle bound (`ctx.net.fetch`'s `opts.idleTimeoutMs`), already accepted. */
+  idleTimeoutMs?: number;
 };
 export type PlatformTransport = (call: PlatformCall, current: () => boolean) => Promise<Response>;
 export type PlatformBoundFetch = (

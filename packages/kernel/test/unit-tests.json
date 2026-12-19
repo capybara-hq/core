@@ -215,6 +215,7 @@
   "migrations/device-public-network-goldens.unit.test.ts",
   "models/budget-policy.unit.test.ts",
   "models/purposes.unit.test.ts",
+  "net/idle-bound.test.ts",
   "net/network-classes-parity.test.ts",
   "net/public-address.test.ts",
   "orgs/directory-sync-redact.test.ts",

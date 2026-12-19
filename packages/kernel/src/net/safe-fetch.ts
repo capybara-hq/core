@@ -361,6 +361,11 @@ export type SafeFetchOptions = {
    * never retried. After the last try a 5xx response is returned as is.
    */
   retry?: { attempts?: number; backoffMs?: number };
+  /**
+   * The response body's idle bound for this request: undici's `bodyTimeout`, the longest wait
+   * between two body chunks (0: none). Absent: the dispatcher's own default (300 s).
+   */
+  bodyTimeoutMs?: number;
 };
 
 const RETRY_ATTEMPTS = 3;
@@ -635,6 +640,15 @@ async function safeFetchOnce(
               return handler.onResponseError?.call(this, controller, error);
             },
           }),
+      );
+    }
+    const { bodyTimeoutMs } = opts;
+    if (bodyTimeoutMs !== undefined) {
+      // Per request: the pooled agent keeps its default for every other request it serves.
+      dispatcher = new InterceptedDispatcher(
+        dispatcher,
+        (dispatch) => (options, handler) =>
+          dispatch({ ...options, bodyTimeout: bodyTimeoutMs }, handler),
       );
     }
     res = await undiciFetch(target, {

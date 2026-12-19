@@ -56,6 +56,7 @@ import { KERNEL_LOGGER, REDIS } from "../infra/tokens.js";
 import { linkSignals } from "../linked-signal.js";
 import { ModelBudgetAdmission, type ModelBudgetSite } from "../models/budget-admission.js";
 import { ModelEnablement, ModelEnablementModule, modelKey } from "../models/enablement.js";
+import { withModelStreamIdle } from "../net/idle-bound.js";
 import { type HookDenial, type HookRunner, hookRequestOf } from "./hook-calls.js";
 
 /** 供应商模型列表在 Redis 中的缓存时长（秒）。 */
@@ -270,12 +271,37 @@ function bindProvider(
   call: ModelCallOptions,
   checkBudget: BoundProvider["checkBudget"],
   assertCallable: (model: string) => Promise<void>,
+  idleMs: number,
 ): BoundProvider {
   const bound: BoundProvider = {
     ...(checkBudget && { checkBudget }),
     async *stream(req, opts) {
       await assertCallable(req.model);
-      yield* impl.stream(req, { signal: opts.signal, ...call });
+      // Every step runs with the model's idle bound: a `ctx.net.fetch` the provider makes for this
+      // stream without its own `idleTimeoutMs` waits that long (plus a margin) for the next body
+      // chunk, so the idle watchdog, not the transport's 300 s default, ends a silent stream.
+      const source = withModelStreamIdle(idleMs, () =>
+        impl.stream(req, { signal: opts.signal, ...call }),
+      )[Symbol.asyncIterator]();
+      let done = false;
+      try {
+        for (;;) {
+          let step: IteratorResult<ModelStreamEvent>;
+          try {
+            step = await withModelStreamIdle(idleMs, () => source.next());
+          } catch (error) {
+            done = true;
+            throw error;
+          }
+          if (step.done) {
+            done = true;
+            return;
+          }
+          yield step.value;
+        }
+      } finally {
+        if (!done) await withModelStreamIdle(idleMs, async () => source.return?.());
+      }
     },
   };
   if (typeof impl.embed === "function") {
@@ -1011,6 +1037,7 @@ export class ProviderRegistry {
           await this.assertProviderAvailable(ref.provider);
           await this.assertModelEnabled(orgId, ref.provider, model);
         },
+        info.streamIdleTimeoutMs ?? this.config.get().runtime.streamIdleMs,
       ),
       info,
     };

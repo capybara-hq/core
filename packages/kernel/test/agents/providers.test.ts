@@ -23,6 +23,7 @@ import {
 } from "../../src/extensions/isolated/model-resolution.js";
 import { ExtensionRegistry } from "../../src/extensions/registry.js";
 import { createLogger } from "../../src/log.js";
+import { ambientModelStreamIdle } from "../../src/net/idle-bound.js";
 import { ProviderListError, type ProviderRegistry } from "../../src/runtime/providers.js";
 import { fakeBCalls, MODEL_PLUGINS_CONFIG } from "../helpers/model-plugins.js";
 import { startKernel, type TestKernel } from "../helpers/runs.js";
@@ -534,6 +535,33 @@ describe("model-provider@2", () => {
     const sent = req({ effort: "high", "p2.style": true });
     await drain(provider.stream(sent, signal()));
     expect(p.seen).toEqual([sent]);
+  });
+
+  it("a provider's stream steps carry the model's idle bound for ctx.net.fetch (#2295)", async () => {
+    const observed: (number | undefined)[] = [];
+    const impl: ModelProvider = {
+      async listModels() {
+        return [
+          { ...chatInfo("slow"), parameters: [], streamIdleTimeoutMs: 120_000 },
+          { ...chatInfo("plain"), parameters: [] },
+        ];
+      },
+      async *stream() {
+        observed.push(ambientModelStreamIdle());
+        await Promise.resolve();
+        observed.push(ambientModelStreamIdle());
+        yield done;
+        observed.push(ambientModelStreamIdle());
+      },
+    };
+    const r = reg([{ plugin: "p-idle", capability: "model-provider@2", impl }]);
+    for (const model of ["slow", "plain"]) {
+      const { provider } = await r.resolve(ORG, { provider: "p-idle", model });
+      await drain(provider.stream({ ...req({}), model }, signal()));
+    }
+    // the model's own bound, else runtime.streamIdleMs (60 s), each plus the transport margin
+    expect(observed).toEqual([125_000, 125_000, 125_000, 65_000, 65_000, 65_000]);
+    expect(ambientModelStreamIdle()).toBeUndefined();
   });
 
   it("a provider of another major (model-provider@1) is ignored with a warn", async () => {

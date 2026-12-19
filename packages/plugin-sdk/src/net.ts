@@ -29,6 +29,15 @@ export const PRIVATE_ENDPOINT_ALIAS_RE = /^(?=.{1,63}$)[a-z][a-z0-9]*(?:-[a-z0-9
 export const PRIVATE_ENDPOINT_DECLARATIONS_MAX = 10;
 
 /**
+ * `ctx.net.fetch`'s response body idle bound when the request states none (`opts.idleTimeoutMs`):
+ * the longest wait for the next body chunk, in milliseconds.
+ */
+export const NET_IDLE_TIMEOUT_DEFAULT_MS = 300_000;
+
+/** The largest `opts.idleTimeoutMs` `ctx.net.fetch` accepts, in milliseconds. */
+export const NET_IDLE_TIMEOUT_MAX_MS = 2_147_483_647;
+
+/**
  * Why `ctx.net` refused a request (the codes of the kernel's guarded client). The two upgrade codes
  * come from `ctx.net.websocket` / `ctx.net.upgrade` only: `egress.upgrade_limit` (a concurrency cap
  * on upgraded connections is reached: retry after closing one, or ask a super admin to raise
@@ -294,6 +303,14 @@ export interface ExtensionNet {
    * rejects with `net.redirect`. Bodies stream; no size cap. `init.signal` is combined with
    * `ctx.signal`.
    *
+   * `opts.idleTimeoutMs` bounds the wait for the next response body chunk, for this request only
+   * (default {@link NET_IDLE_TIMEOUT_DEFAULT_MS}, 300 s; at most 2147483647): a body silent for
+   * longer fails with a transport error. A long-lived stream (server-sent events, a streamed
+   * connection) states its own bound, or `0` for none, which is accepted only together with an
+   * `init.signal` the caller aborts: without one the request is refused before any I/O, so no
+   * request is ever unbounded by accident. A model provider's stream inherits the model's idle
+   * bound from the kernel when it states none.
+   *
    * `opts.orgId` is the org the request is made for (e.g. `ConnectorOpenArgs.orgId`): only then may
    * the target be one of the internal endpoints a super admin allowed for that org. Without it
    * (the platform's own endpoints) public addresses are reachable, plus the `net.privateEndpoints`
@@ -309,7 +326,7 @@ export interface ExtensionNet {
   fetch(
     url: string,
     init?: RequestInit,
-    opts?: { orgId?: string; secretRef?: SecretReference },
+    opts?: { orgId?: string; secretRef?: SecretReference; idleTimeoutMs?: number },
   ): Promise<Response>;
   /**
    * Opens a WebSocket (`wss:`; `ws:` only where `fetch` admits plain http) under the same rules

@@ -382,6 +382,10 @@ function dispatchCall(
             model: {
               method: `model.${method}`,
               sha512,
+              ...(method === "stream" &&
+                resolution.idleMs !== undefined && {
+                  idleMs: resolution.info?.streamIdleTimeoutMs ?? resolution.idleMs,
+                }),
               confirm,
               read: (payload) => {
                 check();
