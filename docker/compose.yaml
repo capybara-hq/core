@@ -604,6 +604,10 @@ services:
     image: *api-image
     user: "0"
     restart: "no"
+    # Root only for install -d -o/-g on the two directories: no other capability.
+    cap_drop: ["ALL"]
+    cap_add: ["CHOWN", "FOWNER", "DAC_OVERRIDE"]
+    security_opt: ["no-new-privileges:true"]
     entrypoint:
       - /bin/sh
       - -c

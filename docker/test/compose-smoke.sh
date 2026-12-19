@@ -102,6 +102,8 @@ dc_iso() {
 drop_engine_networks() {
   docker network rm "${PROJECT}_extension-engine" "${PROJECT}_extension-engine-backend" \
     >/dev/null 2>&1 || true
+  # and the overlay's probe volume, which the proxy's one-off run creates
+  docker volume rm "${PROJECT}_device-engine-probe" >/dev/null 2>&1 || true
 }
 
 cleanup() {
@@ -271,8 +273,8 @@ console.log(`${on("frontend")} | ${on("objectstore")} | ${on("devices")} | ${net
       -e EXTENSION_ENGINE_GUARD=127.0.0.1:2376 --entrypoint haproxy extension-engine-proxy \
       -c -f /usr/local/etc/haproxy/haproxy.cfg
 )
-# That run created the overlay's networks, which no `down` below knows: remove them now (Docker
-# has a limited number of address pools).
+# That run created the overlay's networks and probe volume, which no `down` below knows: remove
+# them now (Docker has a limited number of address pools).
 drop_engine_networks
 # The guard is on an isolated backend network. Only it receives the extension Engine socket.
 node -e '
