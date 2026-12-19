@@ -104,6 +104,40 @@ describe("the /info parse", () => {
     expect(parseEngineInfo(info({ ...defaultInfo(legacy) })).id).toBe(legacy);
   });
 
+  it("reads runsc as registered only with --oci-seccomp as its last word on seccomp", () => {
+    // gVisor ignores the container's seccomp profile unless runsc runs with --oci-seccomp.
+    const runsc = (runtimeArgs: unknown) =>
+      parseEngineInfo(
+        info({
+          ...defaultInfo(ID),
+          Runtimes: {
+            runsc: {
+              path: "/usr/local/bin/runsc",
+              ...(runtimeArgs !== undefined && { runtimeArgs }),
+            },
+          },
+        }),
+      ).facts.runsc;
+    expect(runsc(["--oci-seccomp"])).toBe(true);
+    expect(runsc(["--platform=systrap", "--oci-seccomp=true"])).toBe(true);
+    expect(runsc(["-oci-seccomp"])).toBe(true);
+    expect(runsc(undefined)).toBe(false);
+    expect(runsc([])).toBe(false);
+    expect(runsc(["--oci-seccomp", "--oci-seccomp=false"])).toBe(false);
+    expect(runsc(["--oci-seccomp=0"])).toBe(false);
+    expect(runsc(["--debug"])).toBe(false);
+  });
+
+  it("refuses runsc runtime args that are not strings", () => {
+    expect(
+      reasonOf(() =>
+        parseEngineInfo(
+          info({ ...defaultInfo(ID), Runtimes: { runsc: { path: "runsc", runtimeArgs: [1] } } }),
+        ),
+      ),
+    ).toBe("info_invalid");
+  });
+
   it("reports missing daemon defaults as false facts", () => {
     const parsed = parseEngineInfo(
       info({

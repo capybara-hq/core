@@ -3,6 +3,7 @@ import {
   DEVICE_PROVIDER_EXTENSION_POINT,
   isDeviceRequestNotSent,
   isSandboxOperationOutcomeUnknownError,
+  SandboxGoneError,
 } from "@capybara-hq/plugin-sdk";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { sql } from "kysely";
@@ -25,12 +26,23 @@ import {
   type EnginePlacement,
 } from "../../src/sandbox/device-engine-pairing/routes.js";
 import type { BoundDeviceCall } from "../../src/sandbox/provider-dispatch.js";
-import { dockerTransport } from "../../src/sandbox/provider-transports/docker.js";
+import type { StopTarget } from "../../src/sandbox/provider-transports/contracts.js";
+import {
+  type DockerProfile,
+  type DockerWork,
+  dockerContainerBody,
+  dockerTransport,
+  retireDockerInstance,
+} from "../../src/sandbox/provider-transports/docker.js";
 import { startKernel, type TestKernel } from "../helpers/runs.js";
 import {
+  agentFrame,
+  completeFrame,
+  DEVICE_ID,
   EGRESS_IMAGE,
   type FakeEngine,
   jsonReply,
+  multiplexed,
   profileCreate,
   SANDBOX_IMAGE,
   shortTmp,
@@ -38,6 +50,7 @@ import {
   startProxyRelay,
   TEST_CALLER_SECRET,
 } from "./device-engine-fakes.js";
+import { startDockerSim } from "./docker-engine-sim.js";
 
 const ID_D = "0d0d0d0d-1111-4222-8333-444455556666";
 const ID_I = "1a1a1a1a-1111-4222-8333-444455556666";
@@ -145,6 +158,7 @@ beforeEach(async () => {
   relay.target(guards.paired);
   d.requests.length = 0;
   d.reply = undefined;
+  d.tunnel = undefined;
   d.info = defaultInfoD();
   d.images = new Set([SANDBOX_IMAGE, EGRESS_IMAGE]);
   relay.intercept = undefined;
@@ -161,7 +175,10 @@ function defaultInfoD(): Record<string, unknown> {
     ID: ID_D,
     SecurityOptions: ["name=apparmor", "name=seccomp,profile=builtin", "name=cgroupns"],
     CgroupVersion: "2",
-    Runtimes: { runc: { path: "runc" }, runsc: { path: "/usr/local/bin/runsc" } },
+    Runtimes: {
+      runc: { path: "runc" },
+      runsc: { path: "/usr/local/bin/runsc", runtimeArgs: ["--oci-seccomp"] },
+    },
   };
 }
 
@@ -178,6 +195,7 @@ function open(placement: EnginePlacement, signal = new AbortController().signal)
   return routes().open({
     placement,
     images: IMAGES,
+    deviceId: DEVICE_ID,
     bind: async () => true,
     secret: () => "registry",
     signal,
@@ -269,66 +287,87 @@ async function expectRefused(promise: Promise<unknown>, reason: string) {
   expect(error?.details).toEqual([{ reason }]);
 }
 
-/** A suspend through the existing dockerTransport over the production route. */
-function suspendCall(
-  opened: Awaited<ReturnType<typeof open>>,
-  check: () => Promise<void> = async () => {},
-) {
-  const allocation = (n: number) => `01941f29-7c00-4000-8000-00000000000${n}`;
-  const identity = {
-    orgId: "org",
-    deviceId: "d7",
-    generation: allocation(1),
-    provider: "device-docker",
-    deploymentId: opened.route.deploymentId,
-    engineId: opened.route.engineId,
-    resourceId: CONTAINER,
-    allocationId: allocation(4),
-    role: "instance",
-    fence: "9",
-  };
-  const profile = {
-    identity,
+const AGENT_DIGEST = "d".repeat(64);
+const allocation = (n: number) => `01941f29-7c00-4000-8000-00000000000${n}`;
+
+/** Profile v2 of one instance on the fake Engine `d`, for the production route `opened`. */
+function dockerProfile(opened: Awaited<ReturnType<typeof open>>, resourceId = ""): DockerProfile {
+  return {
+    identity: {
+      orgId: "org",
+      deviceId: DEVICE_ID,
+      generation: allocation(1),
+      provider: "device-docker",
+      deploymentId: opened.route.deploymentId,
+      engineId: opened.route.engineId,
+      resourceId,
+      allocationId: allocation(4),
+      role: "instance",
+      fence: "9",
+    },
+    fileSystem: { allocationId: allocation(2) },
     image: SANDBOX_IMAGE,
+    egressImage: EGRESS_IMAGE,
+    agentDigest: AGENT_DIGEST,
     runtime: opened.runtime,
     memory: 536870912,
     nanoCpus: 1_000_000_000,
     diskMb: 1024,
-    workspace: { name: "cap-fs7", allocationId: allocation(2) },
-    skills: { name: "cap-skills7", allocationId: allocation(5) },
-    services: { name: "cap-services7", allocationId: allocation(6) },
-    network: { name: "cap-net7", allocationId: allocation(3), resourceId: "cap-net7" },
   };
-  const call: BoundDeviceCall<"suspend"> = {
-    ...identity,
-    instanceId: CONTAINER,
-    generation: allocation(4),
+}
+const SIM_FS = `cap-device-${DEVICE_ID}`;
+const SIM_CONTAINER = `${SIM_FS}-g${allocation(1)}`;
+
+/** One transport call over the production route; the work's call is bound as C5 will bind it. */
+function transportCall(
+  opened: Awaited<ReturnType<typeof open>>,
+  profile: DockerProfile,
+  work: DockerWork,
+  check: () => Promise<void> = async () => {},
+) {
+  const fs = ["createFileSystem", "destroyFileSystem", "destroyFileSystemByName"].includes(
+    work.method,
+  );
+  const call: BoundDeviceCall<DockerWork["method"]> = {
+    ...profile.identity,
+    instanceId: fs
+      ? SIM_FS
+      : work.method === "create" || work.method === "destroyByName"
+        ? SIM_CONTAINER
+        : profile.identity.resourceId,
+    generation: fs ? profile.fileSystem.allocationId : profile.identity.allocationId,
     revision: "rev",
     holder: "holder",
     principal: { kind: "worker" },
-    method: "suspend",
+    method: work.method,
     signal: new AbortController().signal,
     parentDeadline: performance.now() + 30_000,
     point: DEVICE_PROVIDER_EXTENSION_POINT,
     check,
     dispose: () => {},
   };
-  const labels = {
-    owner: "kernel",
-    device: "cap-device-d7",
-    binding: identity.allocationId,
-    role: "instance",
-    generation: identity.generation,
-    fence: "9",
-  };
-  d.reply = (r) =>
-    r.method === "GET" && r.path === `/v1.44/containers/${CONTAINER}/json`
-      ? jsonReply(200, { Id: CONTAINER, Config: { Labels: labels }, State: { Running: true } })
-      : undefined;
-  const transport = dockerTransport(opened.route, profile, call, { method: "suspend" }, "opaque");
+  const creation = work.method === "create" || work.method === "createFileSystem";
+  const transport = dockerTransport(opened.route, profile, call, work, "opaque");
   return withOrgScope("org", () =>
-    transport.dispatch(call, { step: "suspend", localIds: ["opaque"] }),
+    transport.dispatch(call, { step: work.method, localIds: creation ? [] : ["opaque"] }),
   );
+}
+
+/** A suspend of a running instance through dockerTransport over the production route. */
+function suspendCall(
+  opened: Awaited<ReturnType<typeof open>>,
+  check: () => Promise<void> = async () => {},
+) {
+  const sim = startDockerSim(d, AGENT_DIGEST);
+  const id = "e".repeat(64);
+  const profile = dockerProfile(opened, id);
+  sim.containers.set(SIM_CONTAINER, {
+    id,
+    name: SIM_CONTAINER,
+    body: dockerContainerBody(profile),
+    status: "running",
+  });
+  return transportCall(opened, profile, { method: "suspend" }, check);
 }
 
 describe("the route's policy and identity checks", () => {
@@ -337,6 +376,25 @@ describe("the route's policy and identity checks", () => {
     await expectRefused(open(inProcess({ value: false })), "placement_refused");
     expect(relay.dials).toBe(before);
     expect(await row()).toBeUndefined();
+  });
+
+  it("dials nothing for a route whose device is not a UUID", async () => {
+    await seedRow({});
+    const before = relay.dials;
+    for (const deviceId of ["d7", "", `${DEVICE_ID}-g1`]) {
+      await expectRefused(
+        routes().open({
+          placement: isolated,
+          images: IMAGES,
+          deviceId,
+          bind: async () => true,
+          secret: () => "registry",
+          signal: new AbortController().signal,
+        }),
+        "request_refused",
+      );
+    }
+    expect(relay.dials).toBe(before);
   });
 
   it("sends zero business bytes on a changed tag", async () => {
@@ -401,10 +459,11 @@ describe("the route's policy and identity checks", () => {
     const seeded = await seedRow({});
     const opened = await open(isolated);
     expect(opened.route.engineId).toBe(seeded.engine_id);
-    await expect(suspendCall(opened)).resolves.toEqual({ accepted: true });
+    await expect(suspendCall(opened)).resolves.toEqual({ value: null });
     expect(d.business().map((r) => `${r.method} ${r.path}`)).toEqual([
-      `GET /v1.44/containers/${CONTAINER}/json`,
-      `POST /v1.44/containers/${CONTAINER}/pause`,
+      `GET /v1.44/containers/${SIM_CONTAINER}/json`,
+      `POST /v1.44/containers/${SIM_CONTAINER}/pause`,
+      `GET /v1.44/containers/${SIM_CONTAINER}/json`,
     ]);
     // One connection carried every attest and both requests.
     expect(new Set(d.business().map((r) => r.connection)).size).toBe(1);
@@ -464,14 +523,15 @@ describe("the connection", () => {
     const opened = await open(inProcess(granted));
     let calls = 0;
     const revoked = suspendCall(opened, async () => {
-      // The live call check after the first send's post-send attest: the revocation lands.
-      if (++calls === 2) {
+      // The live call check after the first send's post-send attest (the third: the image
+      // check, the first send's own, then this one): the revocation lands.
+      if (++calls === 3) {
         granted.value = false;
         throw new Error("grant revoked");
       }
     });
     await expect(revoked).rejects.toThrow("grant revoked");
-    expect(d.business().map((r) => r.path)).toEqual([`/v1.44/containers/${CONTAINER}/json`]);
+    expect(d.business().map((r) => r.path)).toEqual([`/v1.44/containers/${SIM_CONTAINER}/json`]);
     // The route itself refuses the next attest from the live grant.
     await expectRefused(opened.route.attest(new AbortController().signal), "placement_refused");
     expect(d.business()).toHaveLength(1);
@@ -559,6 +619,16 @@ describe("required facts", () => {
     expect(d.business()).toEqual([]);
   });
 
+  it("refuses isolated placement when runsc does not apply the container's seccomp profile", async () => {
+    await seedRow({});
+    d.info = {
+      ...defaultInfoD(),
+      Runtimes: { runc: { path: "runc" }, runsc: { path: "/usr/local/bin/runsc" } },
+    };
+    await expectRefused(suspendCall(await open(isolated)), "runsc_missing");
+    expect(d.business()).toEqual([]);
+  });
+
   it("requires runsc in device-only placement unless the config opts into runc", async () => {
     await seedRow({ mode: "device-only" });
     relay.target(guards.deviceOnly);
@@ -566,7 +636,7 @@ describe("required facts", () => {
     const granted = { value: true };
     await expectRefused(suspendCall(await open(inProcess(granted))), "runsc_missing");
     await expect(suspendCall(await open(inProcess(granted, "runc")))).resolves.toEqual({
-      accepted: true,
+      value: null,
     });
   });
 
@@ -602,6 +672,47 @@ describe("required facts", () => {
     expect(d.business().map((r) => r.path)).toEqual([
       `/v1.44/images/create?fromImage=${EGRESS_IMAGE}`,
     ]);
+  });
+
+  it("sends inspect, unpause, stop, kill and remove without the pinned images, for this device's containers only", async () => {
+    await seedRow({});
+    d.images.clear();
+    const signal = new AbortController().signal;
+    const own = `/v1.44/containers/${SIM_CONTAINER}`;
+    const { route } = await open(isolated);
+    const sends = [
+      wire("GET", `${own}/json`),
+      wire("POST", `${own}/unpause`),
+      wire("POST", `${own}/stop`, { t: "5" }),
+      wire("POST", `${own}/kill`),
+      wire("DELETE", own, { v: "false" }),
+    ];
+    for (const text of sends) {
+      await route.attest(signal);
+      await route.send(text, signal);
+    }
+    expect(d.business().map((r) => `${r.method} ${r.path}`)).toEqual([
+      `GET ${own}/json`,
+      `POST ${own}/unpause`,
+      `POST ${own}/stop?t=5`,
+      `POST ${own}/kill`,
+      `DELETE ${own}?v=false`,
+    ]);
+    const other = `cap-device-${ID_I}-g${allocation(1)}`;
+    for (const path of [
+      // Another device's instance, names outside the instance form, and work verbs.
+      `/v1.44/containers/${other}/stop`,
+      `/v1.44/containers/${CONTAINER}/stop`,
+      `/v1.44/containers/${SIM_FS}-g/stop`,
+      `/v1.44/containers/${SIM_CONTAINER}/pause`,
+      `/v1.44/containers/${SIM_CONTAINER}/start`,
+      `/v1.44/containers/${SIM_CONTAINER}/exec`,
+    ]) {
+      const refused = await open(isolated);
+      await refused.route.attest(signal);
+      await expectRefused(refused.route.send(wire("POST", path), signal), "images_missing");
+    }
+    expect(d.business()).toHaveLength(sends.length);
   });
 
   it("admits a create only with a pinned digest and the forced runtime, and a start only after an inspect", async () => {
@@ -729,6 +840,143 @@ describe("image pulls", () => {
     const signal = new AbortController().signal;
     await route.attest(signal);
     await expectRefused(route.send(pull(), signal), "pull_failed");
+  });
+});
+
+/**
+ * The transport's short attached exec (spec §2.7): an exec create, its inspect, then `start` with a
+ * 101 upgrade carrying one stdin frame and the framed stdout read to the end. A tunnel is terminal
+ * in the guard, so the next attest runs on a fresh connection: the one dial the route makes after
+ * a completed tunnel, never after a lost connection.
+ */
+describe("attached execs", () => {
+  const EXEC = "e".repeat(63) + "1";
+  const execCreate = () =>
+    wire(
+      "POST",
+      `/v1.44/containers/${CONTAINER}/exec`,
+      {},
+      {
+        Cmd: ["/opt/cap/supervisor", "version"],
+        User: "0",
+        WorkingDir: "/",
+        Env: [],
+        AttachStdin: true,
+        AttachStdout: true,
+        AttachStderr: true,
+        Tty: false,
+        Privileged: false,
+      },
+    );
+  const execInspect = () => wire("GET", `/v1.44/exec/${EXEC}/json`);
+  const start = (body: object = { Detach: false, Tty: false }) =>
+    wire("POST", `/v1.44/exec/${EXEC}/start`, {}, body);
+  const frame = agentFrame({ agentDigest: "a".repeat(64), v: 2 });
+  const result = agentFrame({ ok: true, t: "result", value: { contract: 2 } });
+  function script() {
+    d.reply = (r) =>
+      r.method === "POST" && r.path === `/v1.44/containers/${CONTAINER}/exec`
+        ? jsonReply(201, { Id: EXEC })
+        : r.path === `/v1.44/exec/${EXEC}/json`
+          ? jsonReply(200, { ID: EXEC, Running: false })
+          : undefined;
+  }
+  async function prepared() {
+    if (!(await row())) await seedRow({});
+    script();
+    const opened = await open(isolated);
+    const signal = new AbortController().signal;
+    await opened.route.attest(signal);
+    await opened.route.send(execCreate(), signal);
+    await opened.route.attest(signal);
+    await opened.route.send(execInspect(), signal);
+    await opened.route.attest(signal);
+    return { ...opened, signal };
+  }
+  afterEach(() => {
+    d.tunnel = undefined;
+    d.stdins.length = 0;
+  });
+
+  it("sends the one stdin frame, answers the demultiplexed stdout, then attests on a fresh connection", async () => {
+    const { route, signal } = await prepared();
+    d.tunnel = (_r, stdin) =>
+      completeFrame(stdin)
+        ? multiplexed([2, "diagnostics"], [1, result.subarray(0, 5)], [1, result.subarray(5)])
+        : undefined;
+    const dials = relay.dials;
+    await expect(route.attach(start(), frame, signal)).resolves.toEqual(result);
+    expect(d.stdins).toEqual([frame]);
+    const startRequest = d.requests.find((r) => r.path === `/v1.44/exec/${EXEC}/start`);
+    expect(startRequest?.head).toMatch(/^upgrade: tcp$/im);
+    expect(JSON.parse(String(startRequest?.body))).toEqual({ Detach: false, Tty: false });
+    // The tunnel closed the connection: the next attest dials once, then that connection is held.
+    await expect(route.attest(signal)).resolves.toMatchObject({ imagesReady: true });
+    await route.send(wire("GET", `/v1.44/containers/${CONTAINER}/json`), signal);
+    await route.attest(signal);
+    expect(relay.dials).toBe(dials + 1);
+    const connections = d.business().map((r) => r.connection);
+    expect(connections.at(-1)).not.toBe(connections[0]);
+    // One start per exec: a second attach of the same exec is refused before anything is sent.
+    await expectRefused(route.attach(start(), frame, signal), "request_refused");
+  });
+
+  it("refuses an attach for an exec this route did not create and inspect, sending nothing", async () => {
+    await seedRow({});
+    script();
+    const signal = new AbortController().signal;
+    const fresh = await open(isolated);
+    await fresh.route.attest(signal);
+    await expectRefused(fresh.route.attach(start(), frame, signal), "request_refused");
+    const created = await open(isolated);
+    await created.route.attest(signal);
+    await created.route.send(execCreate(), signal);
+    await created.route.attest(signal);
+    await expectRefused(created.route.attach(start(), frame, signal), "request_refused");
+    expect(d.requests.filter((r) => r.path.endsWith("/start"))).toEqual([]);
+  });
+
+  it("refuses a plain exec start and an attach body other than the transport's", async () => {
+    const { route, signal } = await prepared();
+    await expectRefused(route.send(start({ Detach: true }), signal), "request_refused");
+    const again = await prepared();
+    await expectRefused(
+      again.route.attach(start({ Detach: false, Tty: true }), frame, again.signal),
+      "request_refused",
+    );
+    expect(d.requests.filter((r) => r.path.endsWith("/start"))).toEqual([]);
+  });
+
+  it("is outcome_unknown, never replayed, when the stream ends inside a frame", async () => {
+    const { route, signal } = await prepared();
+    d.tunnel = (_r, stdin) =>
+      completeFrame(stdin) ? multiplexed([1, result]).subarray(0, 12) : undefined;
+    const dials = relay.dials;
+    await expectOutcomeUnknown(route.attach(start(), frame, signal));
+    // The route is dead: no fresh dial, no second start.
+    await expectRefused(route.attest(signal), "connection_lost");
+    expect(relay.dials).toBe(dials);
+    expect(d.requests.filter((r) => r.path.endsWith("/start"))).toHaveLength(1);
+  });
+
+  it("is outcome_unknown on an unknown stream type or a non-zero header byte", async () => {
+    for (const bad of [
+      Buffer.concat([Buffer.from([3, 0, 0, 0, 0, 0, 0, 1]), Buffer.from("x")]),
+      Buffer.concat([Buffer.from([1, 1, 0, 0, 0, 0, 0, 1]), Buffer.from("x")]),
+    ]) {
+      const { route, signal } = await prepared();
+      d.tunnel = (_r, stdin) => (completeFrame(stdin) ? bad : undefined);
+      await expectOutcomeUnknown(route.attach(start(), frame, signal));
+    }
+  });
+
+  it("reports whether the pinned images are present in the attest proof", async () => {
+    await seedRow({});
+    d.images.delete(EGRESS_IMAGE);
+    const { route } = await open(isolated);
+    await expect(route.attest(new AbortController().signal)).resolves.toMatchObject({
+      imagesReady: false,
+    });
   });
 });
 
@@ -968,7 +1216,212 @@ describe("enrollment", () => {
     ]);
     // After the human re-enrollment the device-only placement works again.
     await expect(suspendCall(await open(inProcess({ value: true })))).resolves.toEqual({
-      accepted: true,
+      value: null,
     });
+  });
+});
+
+/**
+ * C4a over the real guard (core#2312): every lifecycle and file method of the Docker transport,
+ * each dispatch on its own production route, against an Engine with Docker's semantics. Every
+ * request reaches the Engine only through the guard's allowlist, the create body included.
+ */
+describe("the Docker transport over the guard", () => {
+  const route = () => open(isolated);
+  async function provisioned() {
+    await seedRow({});
+    const sim = startDockerSim(d, AGENT_DIGEST);
+    const base = dockerProfile(await route());
+    await transportCall(await route(), base, { method: "createFileSystem" });
+    const created = await transportCall(await route(), base, { method: "create" });
+    const resourceId = (created.value as { resourceId: string }).resourceId;
+    const profile = { ...base, identity: { ...base.identity, resourceId } };
+    return {
+      sim,
+      profile,
+      call: async (work: DockerWork) => transportCall(await route(), profile, work),
+    };
+  }
+
+  it("pulls the missing images, creates the file system and the instance, and prepares the agent", async () => {
+    d.images = new Set();
+    const { sim, profile } = await provisioned();
+    expect([...d.images].sort()).toEqual([EGRESS_IMAGE, SANDBOX_IMAGE].sort());
+    expect([...sim.volumes.keys()].sort()).toEqual(
+      [`${SIM_FS}-skills`, `${SIM_FS}-state`, `${SIM_FS}-ws`].sort(),
+    );
+    const instance = sim.containers.get(SIM_CONTAINER);
+    expect(instance).toMatchObject({ id: profile.identity.resourceId, status: "running" });
+    expect(instance?.body).toEqual(dockerContainerBody(profile));
+    expect(sim.frames.map((f) => f.sub)).toEqual(["settle", "harden", "version"]);
+    // Every agent exec is the supervisor started as root, and each tunnel ended its connection.
+    const execs = d.business().filter((r) => r.path.endsWith("/exec"));
+    for (const exec of execs)
+      expect(JSON.parse(exec.body.toString())).toMatchObject({
+        Cmd: ["/opt/cap/supervisor", expect.any(String)],
+        User: "0",
+        Env: [],
+      });
+    const starts = d.business().filter((r) => /\/exec\/[0-9a-f]{64}\/start$/.test(r.path));
+    expect(starts).toHaveLength(3);
+    expect(new Set(starts.map((r) => r.connection)).size).toBe(3);
+  });
+
+  it("removes an instance whose agent fails its version check, so later work finds it gone", async () => {
+    await seedRow({});
+    const sim = startDockerSim(d, AGENT_DIGEST);
+    const base = dockerProfile(await route());
+    await transportCall(await route(), base, { method: "createFileSystem" });
+    sim.agent = (sub, value) =>
+      sub === "version"
+        ? {
+            t: "result",
+            ok: true,
+            value: { ...(value as { value: object }).value, treeSha256: "e".repeat(64) },
+          }
+        : value;
+    await expect(transportCall(await route(), base, { method: "create" })).rejects.toThrow(
+      "does not match the pinned version",
+    );
+    expect(sim.containers.has(SIM_CONTAINER)).toBe(false);
+    expect(d.business().map((r) => `${r.method} ${r.path}`)).toContain(
+      `DELETE /v1.44/containers/${SIM_CONTAINER}?force=true&v=false`,
+    );
+    const resourceId = "e".repeat(64);
+    const profile = { ...base, identity: { ...base.identity, resourceId } };
+    await expect(
+      transportCall(await route(), profile, { method: "stat", path: "/workspace" }),
+    ).rejects.toBeInstanceOf(SandboxGoneError);
+  });
+
+  it("leaves the instance to the kernel's owed destroy when the route dies before its removal", async () => {
+    // The version exec's tunnel is lost after its write: the route is dead, so the removal of the
+    // started instance cannot be sent. The kernel's row stays creating without a handle, and its
+    // next use destroys the name before anything works (sandbox.service.test.ts, "interrupted
+    // create").
+    await seedRow({});
+    const sim = startDockerSim(d, AGENT_DIGEST);
+    const base = dockerProfile(await route());
+    await transportCall(await route(), base, { method: "createFileSystem" });
+    let starts = 0;
+    relay.intercept = (line) =>
+      /^POST \/v1\.44\/exec\/[0-9a-f]{64}\/start /.test(line) && ++starts === 3
+        ? "drop"
+        : undefined;
+    const error = await transportCall(await route(), base, { method: "create" }).then(
+      () => undefined,
+      (e: unknown) => e,
+    );
+    expect(isSandboxOperationOutcomeUnknownError(error)).toBe(true);
+    expect(sim.containers.get(SIM_CONTAINER)?.status).toBe("running");
+    expect(d.business().some((r) => r.method === "DELETE")).toBe(false);
+  });
+
+  it("writes, reads, stats, lists and scans through attached agent execs", async () => {
+    const { sim, call } = await provisioned();
+    const bytes = new Uint8Array(Buffer.from("# app\n"));
+    await expect(
+      call({
+        method: "writeFile",
+        path: "/workspace/app/AGENTS.md",
+        bytes,
+        writeRoots: ["/workspace"],
+      }),
+    ).resolves.toEqual({ value: null });
+    expect(sim.files.get("/workspace/app/AGENTS.md")?.toString()).toBe("# app\n");
+    await expect(
+      call({ method: "readFile", path: "/workspace/app/AGENTS.md", maxBytes: 3 }),
+    ).resolves.toEqual({ value: { data: Buffer.from("# a"), truncated: true } });
+    await expect(
+      call({ method: "readFile", path: "/workspace/none", maxBytes: 3 }),
+    ).resolves.toEqual({ value: null });
+    await expect(call({ method: "stat", path: "/workspace/app/AGENTS.md" })).resolves.toEqual({
+      value: { size: 6, isDir: false },
+    });
+    await expect(call({ method: "list", path: "/workspace", limit: 10 })).resolves.toEqual({
+      value: { entries: [{ name: "app", isDir: true }], truncated: false },
+    });
+    await expect(call({ method: "scan", path: "/workspace" })).resolves.toEqual({
+      value: [{ path: "/workspace/app", suggestedName: "app" }],
+    });
+    // Each frame carried the pin; the file bytes travelled only in the frame.
+    for (const { frame } of sim.frames)
+      expect(frame).toMatchObject({ v: 2, agentDigest: AGENT_DIGEST });
+    expect(d.business().some((r) => r.body.toString().includes("IyBhcHAK"))).toBe(false);
+  });
+
+  it("suspends, resumes with settle and harden, destroys and keeps the files until the file system goes", async () => {
+    const { sim, call } = await provisioned();
+    await call({ method: "suspend" });
+    expect(sim.containers.get(SIM_CONTAINER)?.status).toBe("paused");
+    sim.frames.length = 0;
+    await expect(call({ method: "resume", live: [] })).resolves.toEqual({ value: "resumed" });
+    expect(sim.containers.get(SIM_CONTAINER)?.status).toBe("running");
+    expect(sim.frames.map((f) => f.sub)).toEqual(["settle", "harden", "version"]);
+    await expect(call({ method: "destroy", fence: "9" })).resolves.toEqual({ value: null });
+    expect(sim.containers.size).toBe(0);
+    expect(sim.volumes.size).toBe(3);
+    await expect(call({ method: "resume", live: [] })).resolves.toEqual({ value: "gone" });
+    await expect(call({ method: "destroyByName", name: SIM_FS, fence: null })).resolves.toEqual({
+      value: null,
+    });
+    await expect(call({ method: "destroyFileSystem" })).resolves.toEqual({ value: null });
+    expect(sim.volumes.size).toBe(0);
+    await expect(call({ method: "destroyFileSystemByName", name: SIM_FS })).resolves.toEqual({
+      value: null,
+    });
+  });
+
+  it("stops and retires by name over the guard, keeping every volume", async () => {
+    const { sim, profile } = await provisioned();
+    const opened = await route();
+    const stopRoute = {
+      ...opened.route,
+      cleanupCredentialRef: "local",
+      verifyStop: async () => true,
+      authorizeRetirement: async () => true,
+    };
+    const target: StopTarget = {
+      ...profile.identity,
+      instanceId: profile.identity.resourceId,
+      obligation: { kind: "shutdown" },
+      owedAtMs: 1,
+      transport: { kind: "docker", ...profile.identity, cleanupCredentialRef: "local" },
+      check: async () => {},
+    };
+    await withOrgScope("org", () =>
+      retireDockerInstance(stopRoute, profile, target, new AbortController().signal),
+    );
+    expect(sim.containers.size).toBe(0);
+    expect(sim.volumes.size).toBe(3);
+    expect(d.business().map((r) => `${r.method} ${r.path}`)).toContain(
+      `POST /v1.44/containers/${SIM_CONTAINER}/stop?t=5`,
+    );
+  });
+
+  it("never starts a created container whose inspect breaks the profile", async () => {
+    await seedRow({});
+    const sim = startDockerSim(d, AGENT_DIGEST);
+    const profile = dockerProfile(await route());
+    await transportCall(await route(), profile, { method: "createFileSystem" });
+    sim.inspectHook = (info) => {
+      (info.HostConfig as Record<string, unknown>).PidMode = "host";
+    };
+    await expect(transportCall(await route(), profile, { method: "create" })).rejects.toThrow();
+    expect(sim.containers.get(SIM_CONTAINER)?.status).toBe("created");
+    expect(d.business().some((r) => r.path.endsWith("/start"))).toBe(false);
+  });
+
+  it("does no work when the agent tree does not match the pin", async () => {
+    await seedRow({});
+    const sim = startDockerSim(d, "e".repeat(64));
+    const profile = dockerProfile(await route());
+    await transportCall(await route(), profile, { method: "createFileSystem" });
+    await expect(transportCall(await route(), profile, { method: "create" })).rejects.toMatchObject(
+      {
+        code: "agent_digest_mismatch",
+      },
+    );
+    expect(sim.frames.map((f) => f.sub)).toEqual(["settle"]);
   });
 });

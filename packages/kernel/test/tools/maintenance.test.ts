@@ -508,13 +508,22 @@ describe("jobs on the maintenance worker", () => {
 
   it("dispatches a periodic job's name to its body", async () => {
     const sweeps: (string | undefined)[] = [];
+    const interrupted: (string | undefined)[] = [];
     const sandbox = k.app.get(SandboxService) as unknown as {
       suspendIdle: (now: Date) => Promise<number>;
+      destroyInterruptedCreates: () => Promise<number>;
     };
     const observed = vi.spyOn(sandbox, "suspendIdle").mockImplementation(async () => {
       sweeps.push(logContext()?.jobId);
       return 0;
     });
+    // the every-minute tick also destroys interrupted creates, under the same job
+    const destroyed = vi
+      .spyOn(sandbox, "destroyInterruptedCreates")
+      .mockImplementation(async () => {
+        interrupted.push(logContext()?.jobId);
+        return 0;
+      });
     try {
       const job = await probe.add(SANDBOX_SUSPEND_JOB, {}, { jobId: "suspend-now" });
       await waitFor(
@@ -523,8 +532,10 @@ describe("jobs on the maintenance worker", () => {
         "maintenance job completed",
       );
       expect(sweeps.filter((id) => id === "suspend-now")).toEqual(["suspend-now"]);
+      expect(interrupted.filter((id) => id === "suspend-now")).toEqual(["suspend-now"]);
     } finally {
       observed.mockRestore();
+      destroyed.mockRestore();
     }
   });
 });

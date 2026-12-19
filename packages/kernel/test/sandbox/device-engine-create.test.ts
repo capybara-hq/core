@@ -4,6 +4,7 @@ import {
   type DeviceEngineGuardOptions,
   startDeviceEngineGuard,
 } from "../../src/sandbox/device-engine-guard/guard.js";
+import { SANDBOX_SECCOMP_OPT } from "../../src/sandbox/device-engine-guard/seccomp-profile.js";
 import {
   CONTAINER_CREATE,
   connectRaw,
@@ -180,14 +181,37 @@ describe("the container create profile", () => {
     await expectRefused(profileCreate({ NetworkMode: value }), "network_refused");
   });
 
+  // Exactly no-new-privileges and the kernel's own seccomp profile inline, pinned by its SHA-256
+  // (core#2312 C4 ruling): never a host path, builtin or unconfined.
+  it("forwards SecurityOpt with the pinned profile before no-new-privileges", async () => {
+    const { answer, forwarded } = await create(
+      profileCreate({ SecurityOpt: [SANDBOX_SECCOMP_OPT, "no-new-privileges"] }),
+    );
+    expect(answer.status).toBe(201);
+    expect(forwarded).toHaveLength(1);
+  });
+
+  const widened = SANDBOX_SECCOMP_OPT.replace('"kcmp"', '"kcmp","ptrace"');
   it.each([
     ["missing", undefined],
     ["empty", []],
+    ["no-new-privileges alone", ["no-new-privileges"]],
+    ["the profile alone", [SANDBOX_SECCOMP_OPT]],
     ["with seccomp unconfined", ["no-new-privileges", "seccomp=unconfined"]],
+    ["with seccomp builtin", ["no-new-privileges", "seccomp=builtin"]],
+    ["with a seccomp path", ["no-new-privileges", "seccomp=/etc/docker/seccomp.json"]],
+    ["with another inline profile", ["no-new-privileges", widened]],
+    [
+      "with the profile spelled seccomp:",
+      ["no-new-privileges", SANDBOX_SECCOMP_OPT.replace("=", ":")],
+    ],
     ["with AppArmor unconfined", ["no-new-privileges", "apparmor=unconfined"]],
     ["with a label option", ["no-new-privileges", "label=disable"]],
-    ["no-new-privileges:false", ["no-new-privileges:false"]],
-    ["twice", ["no-new-privileges", "no-new-privileges"]],
+    ["with systempaths unconfined", ["no-new-privileges", "systempaths=unconfined"]],
+    ["with a third entry", ["no-new-privileges", SANDBOX_SECCOMP_OPT, "label=disable"]],
+    ["with the profile twice", [SANDBOX_SECCOMP_OPT, SANDBOX_SECCOMP_OPT]],
+    ["no-new-privileges:false", ["no-new-privileges:false", SANDBOX_SECCOMP_OPT]],
+    ["no-new-privileges twice", ["no-new-privileges", "no-new-privileges"]],
     ["a string", "no-new-privileges"],
   ])("refuses SecurityOpt %s", async (_name, value) => {
     await expectRefused(profileCreate({ SecurityOpt: value }), "create_refused");
@@ -321,8 +345,11 @@ describe("pinned images in device-only mode", () => {
 
 describe("exec creates", () => {
   it.each([
-    ["Privileged true", { Cmd: ["/opt/cap/agent"], Privileged: true }],
-    ["privileged true in another case", { Cmd: ["/opt/cap/agent"], privileged: true }],
+    ["Privileged true", { Cmd: ["/opt/cap/supervisor"], User: "0", Privileged: true }],
+    [
+      "privileged true in another case",
+      { Cmd: ["/opt/cap/supervisor"], User: "0", privileged: true },
+    ],
   ])("refuses %s", async (_name, body) => {
     const { answer, forwarded } = await send(
       "POST",
@@ -395,7 +422,16 @@ describe("volume mounts belong to the creating device", () => {
 
   it("forwards a mount of the same device's volume", async () => {
     const { answer, forwarded } = await create(
-      profileCreate({ Mounts: [volume(`cap-device-${DEVICE_ID}-skills`)] }),
+      profileCreate({
+        Mounts: [
+          {
+            Type: "volume",
+            Source: `cap-device-${DEVICE_ID}-skills`,
+            Target: "/skills",
+            ReadOnly: true,
+          },
+        ],
+      }),
     );
     expect(answer.status).toBe(201);
     expect(forwarded).toHaveLength(1);
@@ -529,10 +565,10 @@ describe("the exec create allowlist", () => {
 
   it("forwards every allowed key", async () => {
     const { answer, forwarded } = await exec({
-      Cmd: ["/opt/cap/agent"],
+      Cmd: ["/opt/cap/supervisor", "version"],
       User: "0",
-      WorkingDir: "/workspace",
-      Env: ["A=1"],
+      WorkingDir: "/",
+      Env: [],
       AttachStdin: true,
       AttachStdout: true,
       AttachStderr: true,
@@ -552,13 +588,158 @@ describe("the exec create allowlist", () => {
     ["User as a number", { User: 0 }],
     ["Env with a number", { Env: [1] }],
     ["Tty as a string", { Tty: "false" }],
+    // Every exec is the agent's one entry point, started as root (spec §2.4): the command, its
+    // environment and its user travel in the request frame, never in the exec.
+    ["no User", { User: undefined }],
+    ["the sandbox user", { User: "sandbox" }],
+    ["a numeric non-root user", { User: "1000:1000" }],
+    ["root by name", { User: "root" }],
+    ["a shell", { Cmd: ["/bin/sh", "-c", "id"] }],
+    ["the supervisor by a relative path", { Cmd: ["supervisor", "version"] }],
+    ["the init program", { Cmd: ["/opt/cap/init"] }],
+    ["an environment", { Env: ["PATH=/tmp"] }],
+    ["WorkingDir relative", { WorkingDir: "workspace" }],
   ])("refuses %s", async (_name, extra) => {
     const body = Object.fromEntries(
-      Object.entries({ Cmd: ["/opt/cap/agent"], ...extra }).filter(([, v]) => v !== undefined),
+      Object.entries({ Cmd: ["/opt/cap/supervisor", "version"], User: "0", ...extra }).filter(
+        ([, v]) => v !== undefined,
+      ),
     );
     const { answer, forwarded } = await exec(body);
     expect(answer.status).toBe(403);
     expect(answer.json().reason).toBe("create_refused");
     expect(forwarded).toEqual([]);
+  });
+});
+
+/** The guard holds each image to its exact profile (#2312 C4a review). */
+describe("the exact sandbox profile", () => {
+  const ws = { Type: "volume", Source: `cap-device-${DEVICE_ID}-ws`, Target: "/workspace" };
+  const skills = {
+    Type: "volume",
+    Source: `cap-device-${DEVICE_ID}-skills`,
+    Target: "/skills",
+    ReadOnly: true,
+  };
+  const state = {
+    Type: "volume",
+    Source: `cap-device-${DEVICE_ID}-state`,
+    Target: "/var/lib/capybara",
+  };
+  const tmpfs = {
+    "/tmp": "size=64m,mode=1777,nosuid,nodev",
+    "/run/cap": "size=8m,mode=0755,nosuid,nodev,noexec",
+  };
+
+  it("forwards the three device volumes at their targets and both tmpfs mounts", async () => {
+    const { answer, forwarded } = await create(
+      profileCreate({ Mounts: [ws, skills, state], Tmpfs: tmpfs }),
+    );
+    expect(answer.status).toBe(201);
+    expect(forwarded).toHaveLength(1);
+  });
+
+  it.each([
+    ["a workspace volume at /etc", [{ ...ws, Target: "/etc" }]],
+    ["a workspace volume at /skills", [{ ...ws, Target: "/skills", ReadOnly: true }]],
+    ["a writable skills mount", [{ ...skills, ReadOnly: false }]],
+    ["a skills mount without ReadOnly", [{ ...skills, ReadOnly: undefined }]],
+    ["a read-only workspace", [{ ...ws, ReadOnly: true }]],
+    ["the state volume at /workspace", [{ ...state, Target: "/workspace" }]],
+    ["a target twice", [ws, ws]],
+  ])("refuses %s", async (_name, mounts) => {
+    await expectRefused(
+      profileCreate({ Mounts: JSON.parse(JSON.stringify(mounts)) }),
+      "create_refused",
+    );
+  });
+
+  it.each([
+    ["at /var/tmp", { ...tmpfs, "/var/tmp": "size=1m" }],
+    ["at /workspace", { "/workspace": "size=1m" }],
+    ["at /run", { "/run": "size=1m" }],
+  ])("refuses a tmpfs %s", async (_name, Tmpfs) => {
+    await expectRefused(profileCreate({ Tmpfs }), "create_refused");
+  });
+
+  it.each([
+    ["PidsLimit", { PidsLimit: undefined }],
+    ["Memory", { Memory: undefined }],
+    ["MemorySwap", { MemorySwap: undefined }],
+    ["NanoCpus", { NanoCpus: undefined }],
+  ])("refuses a create without %s", async (_name, hostConfig) => {
+    await expectRefused(profileCreate(hostConfig), "create_refused");
+  });
+
+  it.each([
+    ["another pids limit", { PidsLimit: 4096 }],
+    ["unlimited swap", { MemorySwap: -1 }],
+    ["swap beyond the memory", { MemorySwap: 2 * 536_870_912 }],
+  ])("refuses %s", async (_name, hostConfig) => {
+    await expectRefused(profileCreate(hostConfig), "create_refused");
+  });
+
+  it.each([
+    ["another user", { User: "1000" }],
+    ["a user by name", { User: "root" }],
+    ["no user", { User: undefined }],
+  ])("refuses %s", async (_name, top) => {
+    await expectRefused(profileCreate({}, top), "create_refused");
+  });
+});
+
+describe("the exact egress profile", () => {
+  it("forwards the mount-free egress proxy as the image's user with its fixed limits", async () => {
+    const { answer, forwarded } = await create(profileCreate({}, { Image: EGRESS_IMAGE }));
+    expect(answer.status).toBe(201);
+    expect(forwarded).toHaveLength(1);
+  });
+
+  it.each([
+    [
+      "a mount",
+      {
+        Mounts: [{ Type: "volume", Source: `cap-device-${DEVICE_ID}-ws`, Target: "/workspace" }],
+      },
+    ],
+    ["a tmpfs", { Tmpfs: { "/tmp": "size=1m" } }],
+    ["the sandbox's pids limit", { PidsLimit: 1024 }],
+    ["more memory", { Memory: 536_870_912, MemorySwap: 536_870_912 }],
+    ["more CPU", { NanoCpus: 1_000_000_000 }],
+  ])("refuses an egress proxy with %s", async (_name, hostConfig) => {
+    await expectRefused(profileCreate(hostConfig, { Image: EGRESS_IMAGE }), "create_refused");
+  });
+
+  it("refuses an egress proxy running as root", async () => {
+    await expectRefused(profileCreate({}, { Image: EGRESS_IMAGE, User: "0" }), "create_refused");
+  });
+});
+
+describe("the platform's sandbox size maxima", () => {
+  const maxima = { memoryBytes: 1024 * 1024 * 1024, nanoCpus: 2_000_000_000 };
+  async function createWith(hostConfig: Record<string, unknown>) {
+    const sent = await send("POST", CONTAINER_CREATE, JSON.stringify(profileCreate(hostConfig)), {
+      maxima,
+    });
+    return sent;
+  }
+
+  it("forwards a sandbox at both maxima", async () => {
+    const { answer } = await createWith({
+      Memory: maxima.memoryBytes,
+      MemorySwap: maxima.memoryBytes,
+      NanoCpus: maxima.nanoCpus,
+    });
+    expect(answer.status).toBe(201);
+  });
+
+  it.each([
+    ["more memory", { Memory: 2 * 1024 ** 3, MemorySwap: 2 * 1024 ** 3 }],
+    ["more CPU", { NanoCpus: 2_000_000_001 }],
+  ])("refuses a sandbox with %s than the platform allows", async (_name, hostConfig) => {
+    const { answer, forwarded } = await createWith(hostConfig);
+    expect(answer.status).toBe(403);
+    expect(answer.json().reason).toBe("create_refused");
+    expect(forwarded.filter((r) => r.path.startsWith("/v1.44/containers/create"))).toEqual([]);
   });
 });

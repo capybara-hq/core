@@ -17,8 +17,8 @@ import type { Invocation } from "../../src/extensions/isolated/lanes.js";
 import { decodeFrame, readFrameHeader, VERSION } from "../../src/extensions/isolated/rpc-frame.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { linkSignals } from "../../src/linked-signal.js";
+import { SANDBOX_SECCOMP_OPT } from "../../src/sandbox/device-engine-guard/seccomp-profile.js";
 import type { BoundDeviceCall } from "../../src/sandbox/provider-dispatch.js";
-import { dockerTransport } from "../../src/sandbox/provider-transports/docker.js";
 import { capture } from "../fixtures/plugins/isolated-device-provider/capture.js";
 
 const lane = {
@@ -33,12 +33,12 @@ const id = (n: number) => `01941f29-7c00-4000-8000-00000000000${n}`;
 const tag = "01d1a949-e568-7000-8000-000000000007";
 const identity = {
   orgId: "org",
-  deviceId: "d7",
+  deviceId: "0b7e9a52-3c41-4d8e-9f10-7a2b3c4d5e6f",
   generation: id(1),
   provider: "device-docker",
   deploymentId: "deployment",
   engineId: "engine",
-  resourceId: "c7",
+  resourceId: "c7".repeat(32),
   allocationId: id(4),
   role: "instance",
   fence: "9",
@@ -46,16 +46,17 @@ const identity = {
 const image = `registry.invalid/sandbox@sha256:${"a".repeat(64)}`;
 const profile = {
   identity,
+  fileSystem: { allocationId: id(2) },
   image,
+  egressImage: `registry.invalid/egress@sha256:${"b".repeat(64)}`,
+  agentDigest: "d".repeat(64),
   memory: 536870912,
   nanoCpus: 1_000_000_000,
   diskMb: 1024,
   runtime: "runc" as const,
-  workspace: { name: "fs7", allocationId: id(2) },
-  skills: { name: "skills7", allocationId: id(5) },
-  services: { name: "services7", allocationId: id(6) },
-  network: { name: "private7", allocationId: id(3), resourceId: "net7" },
 };
+/** The Docker cloud call these tests drive: a file stat through one attached agent exec. */
+const stat = { method: "stat", path: "/workspace/a.txt" } as const;
 const exec = {
   method: "exec",
   tag,
@@ -74,7 +75,12 @@ const proof = {
   origin: "http://engine.invalid",
   image,
   runtime: "runc" as const,
+  imagesReady: true,
 };
+function sortKeys(value: unknown) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return value;
+  return Object.fromEntries(Object.entries(value).sort(([a], [b]) => (a < b ? -1 : 1)));
+}
 const fault = new Error("private-message", { cause: new Error("private-cause") });
 fault.stack = "private-stack";
 afterEach(() => vi.restoreAllMocks());
@@ -83,14 +89,14 @@ function fixture(local = false, now = () => performance.now()) {
   const parent = new AbortController(),
     holder = new AbortController();
   const link = linkSignals([parent.signal, holder.signal]);
-  const call: BoundDeviceCall<"exec"> = {
+  const call: BoundDeviceCall<"stat"> = {
     ...identity,
     generation: id(4),
-    instanceId: "c7",
+    instanceId: identity.resourceId,
     revision: "rev",
     holder: "held",
     point: DEVICE_PROVIDER_EXTENSION_POINT,
-    method: "exec",
+    method: "stat",
     principal: { kind: "worker" },
     signal: link.signal,
     parentDeadline: performance.now() + 30000,
@@ -118,20 +124,28 @@ function fixture(local = false, now = () => performance.now()) {
     keys: vi.fn(),
     effects: vi.fn(),
   });
-  const endpoint = capture(
-    "docker",
-    ["inspect", "secretExec", "execInspect", "execStart", "stdin"],
-    secrets,
-  );
+  const endpoint = capture("docker", ["running", "statExec", "statExecInspect", "statAttach"], {
+    seccompOpt: SANDBOX_SECCOMP_OPT,
+  });
   const received: unknown[] = [];
   const route = {
     ...proof,
     attest: vi.fn(async () => proof),
     bind: async () => true,
-    secret: (k: keyof typeof secrets) => secrets[k],
+    secret: (k: "registryAuth") => secrets[k],
     send: vi.fn(async (wire: string, _signal?: AbortSignal): Promise<unknown> => {
       received.push(JSON.parse(wire));
       return endpoint.receiveJson(wire);
+    }),
+    attach: vi.fn(async (wire: string, stdin: Buffer, _signal?: AbortSignal) => {
+      received.push(JSON.parse(wire));
+      const frame = JSON.parse(stdin.subarray(4).toString("utf8"));
+      const reply = endpoint.receive({ attach: JSON.parse(wire), frame }) as { frame: unknown };
+      // The agent's canonical JSON: keys sorted at every level.
+      const body = Buffer.from(JSON.stringify(reply.frame, (_, v) => sortKeys(v)));
+      const head = Buffer.alloc(4);
+      head.writeUInt32BE(body.length);
+      return Buffer.concat([head, body]);
     }),
   };
   return {
@@ -149,42 +163,8 @@ function fixture(local = false, now = () => performance.now()) {
     received,
   };
 }
-const step = { step: "exec", localIds: ["opaque"] } as const;
 const unknown = "Device operation outcome is unknown";
 const denied = { ok: false, error: { kind: "ordinary", message: "Device provider failed" } };
-it.each([secrets.secretEnv, secrets.secureInput])(
-  "refuses an echoed credential split across a supervisor reply",
-  async (value) => {
-    const f = fixture();
-    const send = f.route.send.getMockImplementation();
-    if (!send) throw new Error("Missing receiver");
-    f.route.send.mockImplementation(async (wire) => {
-      const reply = await send(wire);
-      return f.received.length === 5
-        ? [Buffer.from(value.slice(0, 3)), Buffer.from(value.slice(3))]
-        : reply;
-    });
-    try {
-      const t = dockerTransport(
-        f.route,
-        profile,
-        f.call,
-        {
-          ...exec,
-          secretEnv: { DEMO_KEY: () => secrets.secretEnv },
-          secureInput: () => secrets.secureInput,
-        },
-        "opaque",
-      );
-      await expect(withOrgScope("org", () => t.dispatch(f.call, step))).rejects.toThrow();
-      f.endpoint.done();
-    } finally {
-      f.codec.close();
-      f.call.dispose();
-    }
-  },
-);
-
 type Fixture = ReturnType<typeof fixture>;
 type Child = (scope: Invocation, args: unknown[]) => Promise<unknown>;
 function closed(f: Fixture) {
@@ -258,19 +238,19 @@ function cloud(f: Fixture, child: Child) {
         throw new Error("Keyless deployment");
       },
     },
-    execInputs: () => ({ secretEnv: { DEMO_KEY: readEnv }, secureInput: readStdin }),
+    // A stat carries no command inputs; the Docker exec credentials return with C4b's exec.
+    execInputs: () => ({}),
     codec: f.codec,
     lanes: {
       invoke: async (_method, issue, scope) => {
-        expect(scope.deviceWork).toBe("exec");
-        expect(scope.work).toBe("stream");
+        expect(scope.deviceWork).toBeUndefined();
         const args = typeof issue === "function" ? issue() : issue;
         scope.onExecBound?.({ invocation: lane.invocation });
         return child(scope, [...args]);
       },
     },
     effective: async () => ({
-      engine: { kind: "device-docker", route: f.route, profile, work: exec },
+      engine: { kind: "device-docker", route: f.route, profile, work: stat },
     }),
   };
   return {
@@ -309,9 +289,6 @@ it.each([
   "during attestation",
   "after reply",
   "send failure",
-  "secret read",
-  "fragmented stdin",
-  "fragmented env",
 ])("projects %s through the broker encoder for a live operation", async (branch) => {
   const f = fixture();
   const spy = vi.spyOn(failures, "encodeDeviceBrokerError");
@@ -402,22 +379,13 @@ it.each([
       case "send failure":
         f.route.send.mockRejectedValueOnce(fault);
         break;
-      case "secret read":
-        t.readEnv.mockImplementationOnce(() => {
-          throw fault;
-        });
-        break;
-      case "after reply":
-      case "fragmented stdin":
-      case "fragmented env": {
+      case "after reply": {
         const send = f.route.send.getMockImplementation();
         if (!send) throw new Error("Missing receiver");
         f.route.send.mockImplementation(async (wire) => {
           const reply = await send(wire);
-          if (branch === "after reply") f.current.mockReturnValue(false);
-          if (f.received.length !== 5) return reply;
-          const value = branch === "fragmented stdin" ? secrets.secureInput : secrets.secretEnv;
-          return { bytes: 8, echo: [value.slice(0, 4), value.slice(4)] };
+          f.current.mockReturnValue(false);
+          return reply;
         });
       }
     }
@@ -428,29 +396,20 @@ it.each([
       ac.signal,
       branch === "missing requester" ? undefined : requester,
     );
-    return { method: "exec", ok: true, value: null };
+    return { method: "stat", ok: true, value: null };
   });
-  const sent =
-    branch.startsWith("fragmented") ||
-    ["send failure", "after reply", "secret read"].includes(branch);
+  const sent = ["send failure", "after reply"].includes(branch);
   // A request that may have reached the engine leaves its effect unknown.
   await expect(t.run()).rejects.toThrow(sent ? unknown : "Device provider failed");
   expect(callback).toStrictEqual(denied);
   expect(spy).toHaveBeenCalledTimes(2);
-  expect(f.route.send).toHaveBeenCalledTimes(
-    branch.startsWith("fragmented")
-      ? 5
-      : ["send failure", "after reply", "secret read"].includes(branch)
-        ? 1
-        : 0,
-  );
+  expect(f.route.send).toHaveBeenCalledTimes(sent ? 1 : 0);
   if (branch === "during attestation") expect(f.route.attest).toHaveBeenCalledOnce();
-  if (branch === "secret read") expect(t.readEnv).toHaveBeenCalledOnce();
   clean(f, [callback]);
   closed(f);
 });
 
-it("delivers two separate credentials only at the authenticated endpoint and consumes the handle before awaiting", async () => {
+it("answers the child only an acceptance and consumes the handle before awaiting", async () => {
   const f = fixture();
   const spy = vi.spyOn(failures, "encodeDeviceBrokerError");
   const frames: unknown[] = [];
@@ -462,22 +421,14 @@ it("delivers two separate credentials only at the authenticated endpoint and con
     replay = await send();
     accepted = await pending;
     frames.push(replay, accepted);
-    return { method: "exec", ok: true, value: accepted };
+    return { method: "stat", ok: true, value: accepted };
   });
   await expect(t.run()).rejects.toThrow(unknown);
   expect(replay).toStrictEqual(denied);
+  // The stat's answer (the file's size) stays host-side: the child learns only the acceptance.
   expect(accepted).toStrictEqual({ ok: true, value: { accepted: true } });
   expect(spy).toHaveBeenCalledTimes(2);
-  expect(t.readEnv).toHaveBeenCalledOnce();
-  expect(t.readStdin).toHaveBeenCalledOnce();
-  expect(f.received[1]).toMatchObject({
-    body: { Env: ["LANG=C.UTF-8", `DEMO_KEY=${secrets.secretEnv}`] },
-  });
-  expect(f.received[4]).toStrictEqual({
-    destination: "exec7/stdin",
-    data: secrets.secureInput,
-    bytes: 8,
-  });
+  expect(f.route.attach).toHaveBeenCalledOnce();
   f.endpoint.done();
   clean(f, frames);
   closed(f);
@@ -680,8 +631,7 @@ it.each([
   "config",
   "plaintext",
   "unsupported provider",
-  "env name",
-  "env reader",
+  "command inputs",
   "pre-abort",
   "lane",
   "release",
@@ -692,11 +642,9 @@ it.each([
   const t = cloud(f, async () => {
     throw fault;
   });
-  if (branch === "env name") t.options.execInputs = () => ({ secretEnv: { PATH: t.readEnv } });
-  if (branch === "env reader")
-    t.options.execInputs = () => ({
-      secretEnv: { KEY: secrets.secretEnv as unknown as () => string },
-    });
+  // Command inputs exist only for exec and startBackground.
+  if (branch === "command inputs")
+    t.options.execInputs = () => ({ secretEnv: { DEMO_KEY: t.readEnv } });
   const effective = t.options.effective;
   t.options.effective = async (call) => {
     const config = await effective(call);
@@ -753,28 +701,6 @@ it("detaches an uncooperative engine and both abort listeners after a holder rev
   await expect(t.run()).rejects.toThrow(unknown);
   expect(f.route.send).toHaveBeenCalledOnce();
   await expect(callback).resolves.toStrictEqual(denied);
-  closed(f);
-});
-
-it("honors multiple host names instead of a demo-key mapping", async () => {
-  const f = fixture();
-  const receive = f.route.send.getMockImplementation();
-  if (!receive) throw new Error("Missing receiver");
-  let env: unknown;
-  f.route.send.mockImplementation(async (wire) => {
-    const data = JSON.parse(wire);
-    if (data.path.endsWith("/exec")) {
-      env = data.body.Env;
-      throw fault;
-    }
-    return receive(wire);
-  });
-  const t = cloud(f, async (scope, args) =>
-    f.broker("broker.device.step", args, scope, f.call.signal, lane),
-  );
-  t.options.execInputs = () => ({ secretEnv: { APP_TOKEN: t.readEnv, KEY_2: () => "second" } });
-  await expect(t.run()).rejects.toThrow();
-  expect(env).toStrictEqual(["LANG=C.UTF-8", `APP_TOKEN=${secrets.secretEnv}`, "KEY_2=second"]);
   closed(f);
 });
 

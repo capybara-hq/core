@@ -107,7 +107,7 @@ describe("capybara device-engine enroll", () => {
     expect(calls).toEqual(["measure", "close"]);
     const text = out().stdout;
     expect(text).toContain("mode: paired (enrolled: device-only, generation 3)");
-    expect(text).toContain("runsc: registered");
+    expect(text).toContain("runsc: registered with --oci-seccomp");
     expect(text).toContain("egress image: missing");
     expect(text).toContain("source header: required");
     expect(text).toContain("a different Engine than the enrolled one");

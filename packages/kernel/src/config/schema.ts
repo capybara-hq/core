@@ -2931,6 +2931,31 @@ export const KernelConfigSchema = z.strictObject({
                   "Memory limit of each cloud device instance in MiB; applies to instances created after the change (an extension that sizes instances by its own template, such as E2B, may not apply it)",
               }),
             ),
+          maxCpu: platformOnly(
+            z
+              .number()
+              .positive()
+              .default(64)
+              .meta(
+                meta({
+                  description:
+                    "Most CPU cores any cloud device instance may get, for sandbox.limits.cpu and every organization's override. The device-engine guard refuses a Docker instance above it (DEVICE_ENGINE_MAX_CPUS, which Compose sets from the same .env value)",
+                }),
+              ),
+          ),
+          maxMemoryMb: platformOnly(
+            z
+              .number()
+              .int()
+              .positive()
+              .default(262_144)
+              .meta(
+                meta({
+                  description:
+                    "Most memory in MiB any cloud device instance may get, for sandbox.limits.memoryMb and every organization's override. The device-engine guard refuses a Docker instance above it (DEVICE_ENGINE_MAX_MEMORY_MB, which Compose sets from the same .env value)",
+                }),
+              ),
+          ),
           diskMb: z
             .number()
             .int()
@@ -2986,6 +3011,20 @@ export const KernelConfigSchema = z.strictObject({
                   "Minutes a device's instance may run continuously before it is suspended even while in use (skipped while a command is running)",
               }),
             ),
+        })
+        .superRefine((v, ctx) => {
+          if (v.cpu > v.maxCpu)
+            ctx.addIssue({
+              code: "custom",
+              path: ["cpu"],
+              message: `sandbox.limits.cpu (${v.cpu}) is above sandbox.limits.maxCpu (${v.maxCpu}): lower it or raise the maximum (with the device-engine guard's DEVICE_ENGINE_MAX_CPUS)`,
+            });
+          if (v.memoryMb > v.maxMemoryMb)
+            ctx.addIssue({
+              code: "custom",
+              path: ["memoryMb"],
+              message: `sandbox.limits.memoryMb (${v.memoryMb}) is above sandbox.limits.maxMemoryMb (${v.maxMemoryMb}): lower it or raise the maximum (with the device-engine guard's DEVICE_ENGINE_MAX_MEMORY_MB)`,
+            });
         })
         .prefault({} as never),
       engineGuard: z
