@@ -26,6 +26,51 @@ export interface FakeEngineRequest {
 export const SANDBOX_IMAGE = `ghcr.io/capybara-hq/capybara-sandbox@sha256:${"a".repeat(64)}`;
 export const EGRESS_IMAGE = `ghcr.io/capybara-hq/capybara-sandbox-egress@sha256:${"b".repeat(64)}`;
 
+/**
+ * A container create body the guard admits: the transport's profile with the forbidden keys left
+ * out (spec §2.6). `hostConfig` and `top` override or add fields; an `undefined` value drops one.
+ */
+export function profileCreate(
+  hostConfig: Record<string, unknown> = {},
+  top: Record<string, unknown> = {},
+): Record<string, unknown> {
+  const drop = (value: Record<string, unknown>) =>
+    Object.fromEntries(Object.entries(value).filter(([, v]) => v !== undefined));
+  return drop({
+    Image: SANDBOX_IMAGE,
+    WorkingDir: "/workspace",
+    User: "0",
+    Env: ["LANG=C.UTF-8"],
+    Cmd: ["/opt/cap/init"],
+    Labels: { "dev.capybara.owner": "kernel" },
+    ...top,
+    HostConfig: drop({
+      Privileged: false,
+      CapDrop: ["ALL"],
+      NetworkMode: "none",
+      PidMode: "",
+      IpcMode: "private",
+      CgroupnsMode: "private",
+      UTSMode: "",
+      UsernsMode: "",
+      SecurityOpt: ["no-new-privileges"],
+      Mounts: [
+        { Type: "volume", Source: "cap-device-1-ws", Target: "/workspace", ReadOnly: false },
+      ],
+      ReadonlyRootfs: true,
+      Tmpfs: { "/tmp": "size=64m,uid=1000,mode=0700,nosuid,nodev" },
+      Runtime: "runc",
+      Init: true,
+      NanoCpus: 1_000_000_000,
+      Memory: 536_870_912,
+      MemorySwap: 536_870_912,
+      PidsLimit: 128,
+      ShmSize: 67_108_864,
+      ...hostConfig,
+    }),
+  });
+}
+
 export function defaultInfo(id: string): Record<string, unknown> {
   return {
     ID: id,

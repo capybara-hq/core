@@ -11,6 +11,7 @@ import {
   connectRaw,
   EGRESS_IMAGE,
   jsonReply,
+  profileCreate,
   SANDBOX_IMAGE,
   shortTmp,
   startFakeEngine,
@@ -204,10 +205,12 @@ describe("container creates in paired mode", () => {
     const { client, answer } = await attest(env);
     expect(answer.status).toBe(200);
     const created = await client.send("POST", "/v1.44/containers/create?name=cap-device-1-g1", {
-      body: JSON.stringify({
-        Image: image,
-        HostConfig: { NetworkMode: "cap-device-1-net", ...hostConfig },
-      }),
+      body: JSON.stringify(
+        profileCreate(
+          { NetworkMode: "cap-device-1-net", Runtime: undefined, ...hostConfig },
+          { Image: image },
+        ),
+      ),
     });
     return {
       created,

@@ -10,6 +10,7 @@ import {
   MIN_CALLER_SECRET_BYTES,
   verifyCaller,
 } from "./caller.js";
+import { checkCreateFields } from "./create-body.js";
 import {
   deriveEngineKeys,
   engineTag,
@@ -198,6 +199,7 @@ export async function startDeviceEngineGuard(options: DeviceEngineGuardOptions) 
   const callerSecret = options.callerSecret;
   const egressNetwork = options.egressNetwork ?? DEFAULT_EGRESS_NETWORK;
   const paired = options.probeSocket !== undefined;
+  const pinned = [options.images.sandbox, options.images.egress];
   const report = (reason: GuardReason) => options.onRefusal?.(reason);
   const maxAttests = options.limits?.attests ?? MAX_CONCURRENT_ATTESTS;
   const attestBuckets = new TokenBuckets(
@@ -380,18 +382,15 @@ export async function startDeviceEngineGuard(options: DeviceEngineGuardOptions) 
     const create = strictBody(body);
     if (!isStrictObject(create)) refuse("body_invalid");
     const hostConfig = jsonField(create, "HostConfig");
+    if (!isStrictObject(hostConfig)) refuse("create_refused");
     const image = jsonField(create, "Image");
-    // Paired mode (isolated placement) runs only the two pinned images, under runsc: the guard
-    // holds this even if a route reads a false runtime or image fact as ok.
-    if (paired) {
-      if (jsonField(hostConfig, "Runtime") !== "runsc") refuse("runtime_refused");
-      if (image !== options.images.sandbox && image !== options.images.egress)
-        refuse("image_refused");
-    }
     const mode = jsonField(hostConfig, "NetworkMode");
     // No NetworkMode means the default network; `container:` shares another namespace.
     if (typeof mode !== "string" || (mode !== "none" && !CAP_NAME.test(mode)))
       refuse("network_refused");
+    // The field allowlist, then the runtime and the pinned image: in paired mode (isolated
+    // placement) only runsc, so the guard holds even if a route reads a false fact as ok.
+    checkCreateFields(create, { paired, images: pinned });
     const names = new Set<string>(mode === "none" ? [] : [mode]);
     const networking = jsonField(create, "NetworkingConfig");
     if (networking !== undefined && networking !== null) {
@@ -410,11 +409,14 @@ export async function startDeviceEngineGuard(options: DeviceEngineGuardOptions) 
   /** The bodies the guard decides on itself: strict JSON, then the per-route rule. */
   async function checkBody(
     engine: EngineConnection,
-    kind: ReturnType<typeof matchRoute>["kind"],
+    { kind, query }: ReturnType<typeof matchRoute>,
     body: Buffer,
   ) {
-    if (kind === "plain") {
+    if (kind === "plain" || kind === "image-pull") {
       if (body.length > 0) refuse("body_invalid");
+      // Device-only mode pins images too: a pull names exactly one of the pinned references.
+      if (kind === "image-pull" && !pinned.includes(query.get("fromImage") ?? ""))
+        refuse("image_refused");
       return;
     }
     if (kind === "container-create") return checkCreate(engine, body);
@@ -436,6 +438,10 @@ export async function startDeviceEngineGuard(options: DeviceEngineGuardOptions) 
         Object.keys(opts).some((key) => ["device", "o", "type"].includes(key.toLowerCase()))
       )
         refuse("body_invalid");
+    }
+    if (kind === "exec-create") {
+      const privileged = jsonField(parsed, "Privileged");
+      if (privileged !== undefined && privileged !== false) refuse("create_refused");
     }
     // A plain exec start hijacks the connection unless detached; only the upgrade path attaches.
     if (kind === "exec-start" && jsonField(parsed, "Detach") !== true) refuse("request_refused");
@@ -516,8 +522,7 @@ export async function startDeviceEngineGuard(options: DeviceEngineGuardOptions) 
     body: Buffer,
   ) {
     const method = req.method ?? "";
-    const { kind } = matchRoute(method, req.url ?? "");
-    await checkBody(engine, kind, body);
+    await checkBody(engine, matchRoute(method, req.url ?? ""), body);
     if (engine.reader.buffered > 0) refuse("engine_response_invalid");
     const headers = forwardedHeaders(req);
     if (body.length > 0 || method === "POST") headers.push(["Content-Length", String(body.length)]);
