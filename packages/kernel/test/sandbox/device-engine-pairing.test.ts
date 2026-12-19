@@ -8,12 +8,14 @@ import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara
 import { sql } from "kysely";
 import pg from "pg";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { KernelConfigSchema } from "../../src/config/schema.js";
+import { type KernelConfig, KernelConfigSchema } from "../../src/config/schema.js";
 import { startEnginePeerProbe } from "../../src/extensions/isolated/engine-peer-probe.js";
+import { openDeviceEngineCli } from "../../src/infra/cli/device-engine.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { currentStore, TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { LockService } from "../../src/infra/lock/lock.service.js";
+import { createLogger } from "../../src/log.js";
 import { startDeviceEngineGuard } from "../../src/sandbox/device-engine-guard/guard.js";
 import type { AttestAnswer } from "../../src/sandbox/device-engine-pairing/attest-answer.js";
 import { DeviceEnginePairings } from "../../src/sandbox/device-engine-pairing/pairings.js";
@@ -57,6 +59,7 @@ let relay: Awaited<ReturnType<typeof startProxyRelay>>;
  * and refuses such a guard.
  */
 const testSource = { accepted: true };
+let config: KernelConfig;
 const guards: Record<"paired" | "deviceOnly" | "sameDaemon" | "otherDeployment", string> = {
   paired: "",
   deviceOnly: "",
@@ -110,21 +113,21 @@ beforeAll(async () => {
   guards.otherDeployment = await guard("g3", { deploymentId: OTHER_DEPLOYMENT });
   relay = await startProxyRelay(guards.paired);
   teardown.push(relay.close);
-  k = await startKernel(
-    KernelConfigSchema.parse({
-      db: { url: pgc.url, poolMax: 5 },
-      redis: { url: rd.url },
-      masterKey: Buffer.alloc(32, 7).toString("base64"),
-      marketplaces: { official: { enabled: false } },
-      http: { port: 0 },
-      deployment: { id: DEPLOYMENT },
-      sandbox: {
-        engineGuard: { callerSecret: TEST_CALLER_SECRET },
-        dockerEngine: { url: relay.url },
-      },
-    }),
-    { overrides: [{ provide: DEVICE_ENGINE_TEST_SOURCE, useValue: () => testSource.accepted }] },
-  );
+  config = KernelConfigSchema.parse({
+    db: { url: pgc.url, poolMax: 5 },
+    redis: { url: rd.url },
+    masterKey: Buffer.alloc(32, 7).toString("base64"),
+    marketplaces: { official: { enabled: false } },
+    http: { port: 0 },
+    deployment: { id: DEPLOYMENT },
+    sandbox: {
+      engineGuard: { callerSecret: TEST_CALLER_SECRET },
+      dockerEngine: { url: relay.url },
+    },
+  });
+  k = await startKernel(config, {
+    overrides: [{ provide: DEVICE_ENGINE_TEST_SOURCE, useValue: () => testSource.accepted }],
+  });
 });
 
 afterAll(async () => {
@@ -787,6 +790,23 @@ describe("enrollment", () => {
       mode: "device-only",
       generation: 2,
     });
+  });
+
+  it("refuses the CLI enrollment of a guard with the test-only source opt-out, with no test seam", async () => {
+    // The CLI opens its own app: production wiring, no DEVICE_ENGINE_TEST_SOURCE override.
+    const cli = await openDeviceEngineCli(config, {
+      logger: createLogger("error", { write: () => {} }),
+    });
+    try {
+      expect((await cli.measure(new AbortController().signal)).allowMissingSourceForTests).toBe(
+        true,
+      );
+      await expect(cli.enroll()).rejects.toThrow(/DEVICE_ENGINE_ALLOW_MISSING_SOURCE_FOR_TESTS/);
+    } finally {
+      await cli.close();
+    }
+    expect(await row()).toBeUndefined();
+    expect(await audits()).toEqual([]);
   });
 
   it("takes the deployment lock outside the transaction that writes the record", async () => {
