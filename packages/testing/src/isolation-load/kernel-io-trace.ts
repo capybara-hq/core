@@ -20,22 +20,8 @@ export interface KernelIoTiming {
   pgBorrows: number;
   /** Ask for a backend to the pool handing one over. */
   pgWaitMs: number;
-  /**
-   * `DISCARD ALL` and the org scope (one round trip); for a borrow prepared ahead, the wait for
-   * that prelude still in flight.
-   */
+  /** `DISCARD ALL` and the org scope (one round trip). */
   pgPreludeMs: number;
-  /**
-   * Preludes the call's borrows ran (#1519): on a borrow's path (every borrow that got a backend
-   * and was not prepared ahead) and ahead of the next borrow (each release that prepared one).
-   */
-  pgPreludes: number;
-  /** Borrows handed a backend prepared ahead: no prelude round trip on their path. */
-  pgPrepared: number;
-  /** Backends logged in for the call's borrows (none when an idle one served them). */
-  pgLogins: number;
-  /** Borrows refused because too many borrows waited for a backend (`PgPoolBusyError`). */
-  pgBusy: number;
   /** Prelude done to the borrow's end: the transaction itself. */
   pgExecMs: number;
   redisCommands: number;
@@ -78,16 +64,7 @@ export function kernelIoTiming(
   let pgWaitMs = 0;
   let pgPreludeMs = 0;
   let pgExecMs = 0;
-  let pgPreludes = 0;
-  let pgPrepared = 0;
-  let pgLogins = 0;
-  let pgBusy = 0;
   for (const borrow of pgBorrows) {
-    pgLogins += borrow.logins;
-    if (borrow.busy) pgBusy += 1;
-    if (borrow.prepared) pgPrepared += 1;
-    else if (borrow.assignedAt !== null) pgPreludes += 1;
-    if (borrow.preparedAhead) pgPreludes += 1;
     const assigned = borrow.assignedAt ?? borrow.endedAt;
     const prepared = borrow.preparedAt ?? borrow.endedAt;
     pgWaitMs += Math.max(0, assigned - borrow.queuedAt);
@@ -105,10 +82,6 @@ export function kernelIoTiming(
     pgBorrows: pgBorrows.length,
     pgWaitMs,
     pgPreludeMs,
-    pgPreludes,
-    pgPrepared,
-    pgLogins,
-    pgBusy,
     pgExecMs,
     redisCommands: redis.length,
     redisMs,
