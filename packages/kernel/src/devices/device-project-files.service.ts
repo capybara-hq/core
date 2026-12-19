@@ -8,6 +8,7 @@ import { deviceOffline } from "../dial-in/relay.js";
 import { ApiError } from "../errors.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
+import { accountAuthority } from "../sandbox/device-call-authority.js";
 import type { SandboxBrowse } from "../sandbox/held-operations.js";
 import { SandboxService } from "../sandbox/sandbox.service.js";
 import { SandboxProviderUnreachableError } from "../sandbox/unreachable.js";
@@ -300,8 +301,15 @@ export class DeviceProjectFilesService {
   ): Promise<T> {
     try {
       const narrow = { readRoots: [root] };
-      await this.sandbox.ensureRunningForOwner({ orgId, deviceId, accountId }, signal, narrow);
-      return await this.sandbox.withBrowse({ orgId, deviceId, accountId }, fn, signal, narrow);
+      // the owner's own projects route
+      const owner = {
+        orgId,
+        deviceId,
+        accountId,
+        authority: projectsRouteAuthority({ accountId, conversationId: null }),
+      };
+      await this.sandbox.ensureRunningForOwner(owner, signal, narrow);
+      return await this.sandbox.withBrowse(owner, fn, signal, narrow);
     } catch (e) {
       // the owner and org ceilings permitting no browsing: this device offers no listing here
       if (e instanceof ApiError && e.code === "device.projects_unsupported")
@@ -314,4 +322,12 @@ export class DeviceProjectFilesService {
       throw unavailable(e);
     }
   }
+}
+
+/**
+ * This module's request-borne owner authority: the owner's project files routes, for the route guard's account. Its calls are pinned by
+ * `device-call-authority-callers.test.ts`; a job never calls it (jobs pass `WORKER_AUTHORITY`).
+ */
+function projectsRouteAuthority(who: Parameters<typeof accountAuthority>[0]) {
+  return accountAuthority(who);
 }

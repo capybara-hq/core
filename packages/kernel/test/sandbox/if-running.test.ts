@@ -10,6 +10,7 @@ import { type KernelConfig, KernelConfigSchema } from "../../src/config/schema.j
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
+import { WORKER_AUTHORITY } from "../../src/sandbox/device-call-authority.js";
 import type { SandboxService } from "../../src/sandbox/sandbox.service.js";
 import {
   createFakeSandbox,
@@ -150,9 +151,13 @@ describe("ifRunning", () => {
   it("returns not_running without a sandbox and never creates one", async () => {
     const s = service();
     let ran = false;
-    const r = await s.ifRunning(env(), { createdAt: new Date() }, async () => {
-      ran = true;
-    });
+    const r = await s.ifRunning(
+      env(),
+      { createdAt: new Date(), authority: WORKER_AUTHORITY },
+      async () => {
+        ran = true;
+      },
+    );
     expect(r).toEqual({ kind: "not_running", status: "gone" });
     expect(ran).toBe(false);
     expect(await row()).toBeUndefined();
@@ -167,9 +172,13 @@ describe("ifRunning", () => {
     calls = [];
     execs = [];
     let ran = false;
-    const r = await s.ifRunning(env(), instance as { createdAt: Date }, async () => {
-      ran = true;
-    });
+    const r = await s.ifRunning(
+      env(),
+      { ...(instance as { createdAt: Date }), authority: WORKER_AUTHORITY },
+      async () => {
+        ran = true;
+      },
+    );
     expect(r).toEqual({ kind: "not_running", status: "suspended" });
     expect(ran).toBe(false);
     expect((await row())?.status).toBe("suspended");
@@ -185,9 +194,13 @@ describe("ifRunning", () => {
     const instance = await s.currentInstance(env());
     await s.destroyInactive(new Date(Date.now() + 30 * DAY));
     let ran = false;
-    const r = await s.ifRunning(env(), instance as { createdAt: Date }, async () => {
-      ran = true;
-    });
+    const r = await s.ifRunning(
+      env(),
+      { ...(instance as { createdAt: Date }), authority: WORKER_AUTHORITY },
+      async () => {
+        ran = true;
+      },
+    );
     expect(r).toEqual({ kind: "not_running", status: "destroyed" });
     expect(ran).toBe(false);
   });
@@ -198,9 +211,13 @@ describe("ifRunning", () => {
     const instance = await s.currentInstance(env());
     const stale = new Date((instance?.createdAt.getTime() ?? 0) - 60_000);
     let ran = false;
-    const r = await s.ifRunning(env(), { createdAt: stale }, async () => {
-      ran = true;
-    });
+    const r = await s.ifRunning(
+      env(),
+      { createdAt: stale, authority: WORKER_AUTHORITY },
+      async () => {
+        ran = true;
+      },
+    );
     expect(r).toEqual({ kind: "other_instance" });
     expect(ran).toBe(false);
   });
@@ -217,14 +234,18 @@ describe("ifRunning", () => {
       .execute();
     const leases = sandboxLeasesFor({ redis, log: {} });
     calls = [];
-    const r = await s.ifRunning(env(), instance as { createdAt: Date }, async (p, handle, sig) => {
-      expect(handle).toEqual(h);
-      // an exclusive lease (a suspension, a resume) cannot get in while fn runs
-      expect(await leases.tryExclusive(env())).toBeNull();
-      sig.throwIfAborted();
-      expect(p.backgroundStatus).toBeTypeOf("function");
-      return handle.id;
-    });
+    const r = await s.ifRunning(
+      env(),
+      { ...(instance as { createdAt: Date }), authority: WORKER_AUTHORITY },
+      async (p, handle, sig) => {
+        expect(handle).toEqual(h);
+        // an exclusive lease (a suspension, a resume) cannot get in while fn runs
+        expect(await leases.tryExclusive(env())).toBeNull();
+        sig.throwIfAborted();
+        expect(p.backgroundStatus).toBeTypeOf("function");
+        return handle.id;
+      },
+    );
     expect(r).toEqual({ kind: "ran", value: h.id });
     expect(calls).toEqual([]);
     expect(execs).toEqual([]);
@@ -250,7 +271,7 @@ describe("ifRunning with a signal", () => {
       const t0 = Date.now();
       const pending = s.ifRunning(
         env(),
-        instance,
+        { ...instance, authority: WORKER_AUTHORITY },
         async () => {
           ran = true;
         },

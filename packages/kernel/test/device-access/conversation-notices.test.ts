@@ -513,6 +513,40 @@ describe("conversation-deleted notice", () => {
     expect(await logged()).toEqual([body(s.conversationId)]);
   });
 
+  it("drops the notice when its owner was disabled, never sending it as the worker", async () => {
+    await startEcho();
+    await deleteConv({ holdJob: true });
+    await db
+      .updateTable("accounts")
+      .set({ status: "disabled" })
+      .where("id", "=", s.accountId)
+      .execute();
+    expect(await attemptNow()).toBe("delivered");
+    expect(await notices()).toEqual([]);
+    expect(await logged()).toEqual([]);
+  });
+
+  it("drops the notice when the conversation's owner no longer owns the device", async () => {
+    await startEcho();
+    await deleteConv({ holdJob: true });
+    // the deleted conversation's own row names its owner: another account's notice is dropped
+    const other = (
+      await accountsFor(db).createLocal({
+        login: `other-${randomUUID().slice(0, 8)}`,
+        password: PW,
+        displayName: "Other",
+      })
+    ).id;
+    await db
+      .updateTable("conversations")
+      .set({ account_id: other })
+      .where("id", "=", s.conversationId)
+      .execute();
+    expect(await attemptNow()).toBe("delivered");
+    expect(await notices()).toEqual([]);
+    expect(await logged()).toEqual([]);
+  });
+
   it("drops a notice of a deleted device", async () => {
     await deleteConv({ holdJob: true });
     await db

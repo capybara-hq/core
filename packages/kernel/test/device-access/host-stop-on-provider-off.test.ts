@@ -39,6 +39,7 @@ import { ExtensionRevocations } from "../../src/extensions/revocation.js";
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { OutboxService } from "../../src/infra/outbox/outbox.service.js";
+import { accountAuthority } from "../../src/sandbox/device-call-authority.js";
 import { DeviceProviders } from "../../src/sandbox/providers.js";
 import { echoHostServiceSpec } from "../fixtures/extensions/fake-device-access/index.js";
 import { legacyDbFor } from "../helpers/conversations.js";
@@ -188,7 +189,16 @@ async function placed(org = orgId) {
   const machine = await connect(device);
   await approveFixture(db, org, device.deviceId, accountId, KEY, echoHostServiceSpec());
   setFakeHostConsent(device.deviceId, KEY, true);
-  const at = { person: issuePersonHandle(org, accountId), deviceId: device.deviceId };
+  const at = {
+    person: issuePersonHandle(
+      org,
+      accountId,
+      undefined,
+      undefined,
+      accountAuthority({ accountId: accountId, conversationId: null }),
+    ),
+    deviceId: device.deviceId,
+  };
   const ensure = () =>
     withOrgScope(org, () =>
       k.app.get(DeviceAccessService).ensureHostService(CALLER, at, echoHostServiceSpec()),

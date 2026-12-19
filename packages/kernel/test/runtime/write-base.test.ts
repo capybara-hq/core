@@ -589,6 +589,7 @@ describe("readWriteBase", () => {
       holderConversationId: "c1",
       silent: true,
       actor: { accountId: "a1", conversationId: "c1", runId: "r1" },
+      authority: expect.anything(),
     });
     expect(read).toEqual({ claim, purpose: "write_base", path: "/workspace/a.py" });
     expect(signal).toBe(ac.signal);

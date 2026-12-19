@@ -16,11 +16,19 @@ export const LANE_COLD_START_BUDGET_MS = 10_000;
  * by identity, so neither an in-process extension nor a Proxy can claim a membership.
  */
 const isolatedPoints = new WeakSet<object>();
+/** The reviewed revision an isolated point serves, when the host recorded it (device providers). */
+const isolatedRevisions = new WeakMap<object, string>();
 
 /** Records `impl` as an isolated extension point implementation (isolated/revision.ts only). */
-export function markIsolatedPoint<T extends object>(impl: T): T {
+export function markIsolatedPoint<T extends object>(impl: T, revision?: string): T {
   isolatedPoints.add(impl);
+  if (revision) isolatedRevisions.set(impl, revision);
   return impl;
+}
+
+/** The revision recorded for an isolated point or a kernel wrapper of one. Never from the child. */
+export function isolatedRevisionOf(impl: unknown): string | undefined {
+  return typeof impl === "object" && impl !== null ? isolatedRevisions.get(impl) : undefined;
 }
 
 /** Whether `impl` is an isolated extension point implementation (or a kernel wrapper of one). */
@@ -34,6 +42,8 @@ export function isIsolatedPoint(impl: unknown): boolean {
  */
 export function inheritIsolatedPoint(impl: object, wrapper: object): void {
   if (isolatedPoints.has(impl)) isolatedPoints.add(wrapper);
+  const revision = isolatedRevisions.get(impl);
+  if (revision) isolatedRevisions.set(wrapper, revision);
 }
 
 /**

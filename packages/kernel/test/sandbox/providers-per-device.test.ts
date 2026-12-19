@@ -16,6 +16,7 @@ import { AccountDeviceCleanup } from "../../src/erasure/device-cleanup.js";
 import { ApiError } from "../../src/errors.js";
 import type { ExtensionRegistry } from "../../src/extensions/registry.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
+import { WORKER_AUTHORITY } from "../../src/sandbox/device-call-authority.js";
 import { type DeviceProviderEntry, DeviceProviders } from "../../src/sandbox/providers.js";
 import type { SandboxService } from "../../src/sandbox/sandbox.service.js";
 import { createFakeSandbox, readFakeSandboxOps } from "../fixtures/plugins/device-fake/index.js";
@@ -637,7 +638,11 @@ describe("@in-process beside the extension providers", () => {
     await run(s, dev);
     const inst = await s.currentInstance(dev);
     expect(inst).not.toBeNull();
-    const r = await s.ifRunning(dev, inst as { createdAt: Date }, async () => "ok");
+    const r = await s.ifRunning(
+      dev,
+      { ...(inst as { createdAt: Date }), authority: WORKER_AUTHORITY },
+      async () => "ok",
+    );
     expect(r).toEqual({ kind: "ran", value: "ok" });
     await s.resetFileSystem(dev);
     expect(await opsOf(localRoot, "destroy-fs")).toHaveLength(1);

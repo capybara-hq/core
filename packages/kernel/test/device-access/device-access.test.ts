@@ -42,6 +42,7 @@ import { routeScopeOf } from "../../src/extensions/isolated/revision.js";
 import { RpcByteChunk } from "../../src/extensions/isolated/rpc.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { createLogger } from "../../src/log.js";
+import { authorityGrant } from "../../src/sandbox/device-call-authority.js";
 import { DeviceServices } from "../../src/sandbox/device-services.js";
 import { PermissionFacts } from "../../src/sandbox/permission-facts.js";
 import { DeviceProviders } from "../../src/sandbox/providers.js";
@@ -1952,6 +1953,40 @@ describe("ctx.deviceAccess loopback port grants", () => {
         code: "invalid_request",
         message: `${port} is not a port: a loopback port is an integer from 1 to 65535.`,
       });
+  });
+
+  it("refreshes after a panel grant as the route's verified viewer only (#2272)", async () => {
+    const refresh = vi.spyOn(k.app.get(DeviceServices), "refreshLoopback");
+    try {
+      const scope = scopeOf();
+      const viewer = (over: { conversationId?: string } = {}) => ({
+        ...scope,
+        ...over,
+        extension: LOOPBACK.extension,
+        contribution: "panel",
+        binding: "b1",
+      });
+      const authorities = async (caller: DeviceAccessCaller, port: number) => {
+        refresh.mockClear();
+        await grantLoopbackPortInOrg(caller, { ...scope, port });
+        // the panel's own refresh: the owed refresh job (its narrow entry) may run meanwhile
+        return refresh.mock.calls
+          .map(([, , , , authority]) => authorityGrant(authority))
+          .filter((g) => g?.narrow === undefined)
+          .map((g) => g?.base);
+      };
+      // exactly the panel scope: its account acts for the ifRunning reapply
+      expect(await authorities({ ...LOOPBACK, viewer: viewer() }, 4101)).toEqual([
+        { kind: "account", accountId: s.accountId, conversationId: s.conversationId },
+      ]);
+      // no viewer, or a viewer of another conversation: no authority (the owed job is the backstop)
+      expect(await authorities({ ...LOOPBACK, viewer: null }, 4102)).toEqual([undefined]);
+      expect(
+        await authorities({ ...LOOPBACK, viewer: viewer({ conversationId: randomUUID() }) }, 4103),
+      ).toEqual([undefined]);
+    } finally {
+      refresh.mockRestore();
+    }
   });
 
   it("compares the listing's expected key inside the lookup (5.1e PR 3a)", async () => {

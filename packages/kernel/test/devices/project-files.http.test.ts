@@ -285,7 +285,13 @@ describe("device project files", () => {
       truncated: false,
     });
     // started for its owner, then browsed as its owner, in a scope rooted at the project root
-    const who = { orgId, deviceId: d.deviceId, accountId: d.accountId };
+    // the owner's own route: its request's account, passed explicitly
+    const who = {
+      orgId,
+      deviceId: d.deviceId,
+      accountId: d.accountId,
+      authority: expect.anything(),
+    };
     expect(starts).toHaveBeenCalledWith(who, expect.anything(), { readRoots: [ROOT] });
     // The start, the browse and each operation check the roots in the kernel.
     expect(resolves.mock.calls).toHaveLength(3);

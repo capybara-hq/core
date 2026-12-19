@@ -172,9 +172,9 @@ describe("component queries", () => {
         payload: { query: "items", params: { fromSession: true } },
       });
       expect(res.statusCode, res.body).toBe(200);
-      expect(issue).toHaveBeenCalledWith(orgId, ownerId, null);
+      expect(issue).toHaveBeenCalledWith(orgId, ownerId, null, undefined, expect.anything());
       await query(owner, { query: "items" });
-      expect(issue).toHaveBeenCalledWith(orgId, ownerId, undefined);
+      expect(issue).toHaveBeenCalledWith(orgId, ownerId, undefined, undefined, expect.anything());
     } finally {
       issue.mockRestore();
     }

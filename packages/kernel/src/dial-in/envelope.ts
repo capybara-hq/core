@@ -12,6 +12,7 @@ import {
 } from "@capybara-hq/plugin-sdk";
 import { parseDeviceFrame, parseDeviceServiceRules } from "@capybara-hq/plugin-sdk/device-protocol";
 import { z } from "zod";
+import { serviceSpecIssue } from "../sandbox/service-spec.js";
 
 /**
  * The dial-in envelope as it crosses Redis between the relay (any replica) and the gateway replica
@@ -447,7 +448,19 @@ const serviceBodies = {
       })
       .refine((v) => {
         parseServicePlacement(v.placement, v.host ? { host: true } : {});
-        return !(v.host && v.spec.env);
+        // The kernel's own spec rules: file keys relative plain paths, env names valid and not
+        // reserved, both counts capped (the values are bounded by the frame cap).
+        const { name, entry, args, files, env } = v.spec;
+        const issue = serviceSpecIssue({
+          name,
+          entry,
+          args,
+          // A body without files reuses the stored ones (the digest names them): only the entry
+          // path is checked then.
+          files: files ?? { [entry]: "" },
+          ...(env && { env }),
+        });
+        return issue === null && !(v.host && v.spec.env);
       }),
   ]),
 } satisfies Record<IsolatedServiceOp, z.ZodType>;

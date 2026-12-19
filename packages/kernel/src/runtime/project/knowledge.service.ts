@@ -11,6 +11,7 @@ import { TransactionHost } from "../../infra/database/transaction-host.js";
 import { Transactional } from "../../infra/database/transactional.decorator.js";
 import { KERNEL_LOGGER } from "../../infra/tokens.js";
 import type { KernelLogger } from "../../log.js";
+import { accountAuthority } from "../../sandbox/device-call-authority.js";
 import { KernelReadNotAdmitted, KernelReadUnsupported } from "../../sandbox/kernel-read.js";
 import { SandboxLockLostError, SandboxPathBusyError } from "../../sandbox/leases.js";
 import { homeOf } from "../../sandbox/review/rules.js";
@@ -251,6 +252,11 @@ export class ProjectKnowledgeService {
             conversationId: input.conversationId,
             runId: input.runId,
           },
+          // the run start's read of its bound project, for the run's account
+          authority: runStartAuthority({
+            accountId: enter.accountId,
+            conversationId: input.conversationId,
+          }),
         },
         async (h, p, info, held) => {
           clearTimeout(startTimer);
@@ -415,4 +421,12 @@ export class ProjectKnowledgeService {
     }
     return written.seq;
   }
+}
+
+/**
+ * This module's request-borne owner authority: the run start's project read, under its claim. Its calls are pinned by
+ * `device-call-authority-callers.test.ts`; a job never calls it (jobs pass `WORKER_AUTHORITY`).
+ */
+function runStartAuthority(who: Parameters<typeof accountAuthority>[0]) {
+  return accountAuthority(who);
 }

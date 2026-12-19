@@ -43,6 +43,7 @@ import {
   attachmentsDir,
   attachmentsRoot,
 } from "../../../sandbox/attachments-path.js";
+import { accountAuthority } from "../../../sandbox/device-call-authority.js";
 import type { PreparationPurpose, SandboxPreparation } from "../../../sandbox/held-operations.js";
 import { SandboxPathBusyError } from "../../../sandbox/leases.js";
 import {
@@ -750,6 +751,8 @@ async function inSandboxWith<T>(
           conversationId: ctx.conversationId,
           ...(ctx.runId !== undefined && { runId: ctx.runId }),
         },
+        // the run's tool call: the request-borne account it acts for
+        authority: toolCallAuthority(ctx),
       },
       {
         claim,
@@ -970,4 +973,12 @@ export const unavailableWhenNoSandbox =
 /** 读出的字节是否像二进制（开头 8 KB 里有 NUL）。 */
 export function looksBinary(data: Uint8Array): boolean {
   return data.subarray(0, 8192).includes(0);
+}
+
+/**
+ * This module's request-borne owner authority: a run's sandbox tool call, under the run's live execution claim. Its calls are pinned by
+ * `device-call-authority-callers.test.ts`; a job never calls it (jobs pass `WORKER_AUTHORITY`).
+ */
+function toolCallAuthority(who: Parameters<typeof accountAuthority>[0]) {
+  return accountAuthority(who);
 }

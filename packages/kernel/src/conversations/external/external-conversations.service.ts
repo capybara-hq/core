@@ -63,6 +63,10 @@ import { QueueModule } from "../../infra/queue/queue.module.js";
 import { KERNEL_LOGGER } from "../../infra/tokens.js";
 import { linkSignals } from "../../linked-signal.js";
 import type { KernelLogger } from "../../log.js";
+import {
+  accountAuthority,
+  conversationTargetAuthority,
+} from "../../sandbox/device-call-authority.js";
 import { PermissionCeilingWritesModule } from "../../sandbox/permission-authority.module.js";
 import { PermissionAuthorityLock } from "../../sandbox/permission-authority-lock.js";
 import { untilAborted } from "../../until-aborted.js";
@@ -396,7 +400,16 @@ export class ExternalConversationsService {
     const lists = await Promise.all(
       providers.map(async (p) => {
         try {
-          const raw = await this.call(p, { orgId, accountId }, (a) => p.impl.targets(a));
+          // the targets route: this request's own person
+          const raw = await this.call(
+            p,
+            {
+              orgId,
+              accountId,
+              authority: targetRouteAuthority({ accountId, conversationId: null }),
+            },
+            (a) => p.impl.targets(a),
+          );
           const targets = this.validTargets(p.extension, raw);
           if (p.extension === "local-agents") {
             const placements = await this.db
@@ -482,7 +495,13 @@ export class ExternalConversationsService {
     const bounded = linkSignals([outer]);
     bounded.deadline(timeoutMs);
     const signal = bounded.signal;
-    const person = issuePersonHandle(who.orgId, who.accountId, who.deviceId, who.invocation);
+    const person = issuePersonHandle(
+      who.orgId,
+      who.accountId,
+      who.deviceId,
+      who.invocation,
+      who.authority,
+    );
     try {
       return await untilAborted(
         Promise.resolve().then(() =>
@@ -543,7 +562,13 @@ export class ExternalConversationsService {
         // a chosen device bounds the handle; otherwise it is the person's, as on the targets route
         await this.call(
           provider,
-          { orgId, accountId, ...(chosen !== undefined && { deviceId: chosen }) },
+          {
+            orgId,
+            accountId,
+            ...(chosen !== undefined && { deviceId: chosen }),
+            // the create route: this request's own person
+            authority: targetRouteAuthority({ accountId, conversationId: null }),
+          },
           (a) => provider.impl.targets(a),
         ),
       );
@@ -1462,9 +1487,23 @@ export class ExternalConversationsService {
         },
       };
       const at = { conversationId: d.conversationId, deviceId: conv.device_id };
+      // the owner's own message, carried by this job: the owner acts on the conversation's device
+      // only through the conversation target entry, from its rows (none: no device as the owner)
+      const authority =
+        conv.device_id === null
+          ? null
+          : await conversationTargetAuthority(this.db, {
+              orgId: d.orgId,
+              deviceId: conv.device_id,
+              conversationId: d.conversationId,
+              plugin: ext.extension,
+              call: d.call,
+            });
+      if (authority === null && conv.device_id !== null)
+        this.log.warn("external call reaches no device as its owner: its rows changed", fields);
       await this.call(
         provider,
-        who,
+        { ...who, ...(authority !== null && { authority }) },
         (a) => {
           switch (d.call) {
             case "start": {
@@ -2164,3 +2203,11 @@ const EXTERNAL_CALLS_QUEUE_MODULE = QueueModule.registerQueue(EXTERNAL_CALLS_QUE
   ],
 })
 export class ExternalConversationsModule {}
+
+/**
+ * This module's request-borne owner authority: the conversation targets and create routes, for the route guard's account. Its calls are pinned by
+ * `device-call-authority-callers.test.ts`; a job never calls it (jobs pass `WORKER_AUTHORITY`).
+ */
+function targetRouteAuthority(who: Parameters<typeof accountAuthority>[0]) {
+  return accountAuthority(who);
+}

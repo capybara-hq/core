@@ -219,6 +219,9 @@ export async function sealPlacement(
   // placement before installing next_spec, even if ready was never confirmed.
   // An ordinary stop is terminal. A delayed seal cannot authorize rotation.
   if (!["ready", "sealed"].includes(p.status) && !(p.status === "installing" && reason)) return;
+  // An install never handed to the machine has nothing to retire: it ends as an ordinary stop, so
+  // no rotation carries an owner's start that never ran (a new decision brings its own start).
+  const unsent = p.status === "installing" && p.install_dispatched_at === null;
   if (reason) {
     const work = await db
       .selectFrom("device_work_bindings")
@@ -231,6 +234,16 @@ export async function sealPlacement(
       .forUpdate()
       .execute();
     for (const b of work) await stopBinding(db, outbox, b, reason);
+  }
+  if (unsent) {
+    await db
+      .updateTable("device_service_placements")
+      .set({ status: "stopped", rotation_from: null, updated_at: sql`clock_timestamp()` })
+      .where("org_id", "=", k.orgId)
+      .where("device_id", "=", k.deviceId)
+      .where("placement_id", "=", k.placementId)
+      .execute();
+    return;
   }
   await db
     .updateTable("device_service_placements")

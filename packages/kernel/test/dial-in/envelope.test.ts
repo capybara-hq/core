@@ -9,6 +9,7 @@ import {
   GATEWAY_NOT_SENT,
   isolatedFrame,
   isolatedKeys,
+  isolatedWorkBody,
   readStoredResult,
   sameSocket,
   storedResult,
@@ -362,4 +363,84 @@ it("checks each local socket identity independently", () => {
           : randomUUID();
     expect(sameSocket(live, { ...live, [field]: value }), field).toBe(false);
   }
+});
+
+describe("isolatedWorkBody service schemas", () => {
+  const rules = { writeRoots: [], privateHosts: [], publicNetwork: "open" };
+  const ensure = {
+    op: "service.ensure",
+    rules,
+    spec: { name: "demo.echo", entry: "main.js", args: [], files: { "main.js": "b2sK" } },
+    filesDigest: `sha256:${"0".repeat(64)}`,
+  };
+  const admission = {
+    service: "local-agents.agents",
+    placementId: "p7",
+    treeId: "t7",
+    orgId: "o7",
+    accountId: "a7",
+    deviceId: "d7",
+    conversationId: "conv7",
+    initiator: "agent",
+    root: "/workspace",
+    cwd: "/workspace",
+    agent: "codex",
+    mode: "read-only",
+    modeDigest: "1f02e8ecd58f89c06ff6ebac4885947bbace17e3da81851df5bd9d9df23b097e",
+    action: { kind: "launch", messageId: "m7" },
+  };
+  const request = {
+    op: "service.request",
+    name: "local-agents.agents",
+    body: "b2sK",
+    timeoutMs: 5000,
+  };
+  const route = { conversationId: "conv7", scopeId: randomUUID() };
+
+  it("accepts the host-built bodies it pins", () => {
+    for (const body of [
+      ensure,
+      { ...ensure, spec: { ...ensure.spec, env: { LANG: "C.UTF-8" } } },
+      // a body without files reuses the stored files its digest names
+      { ...ensure, spec: { name: "demo.echo", entry: "main.js", args: [] } },
+      { ...request, admission },
+      { ...request, route },
+    ])
+      expect(isolatedWorkBody(body)).toStrictEqual(body);
+  });
+
+  it.each([
+    ["write roots of an instance", { ...ensure, rules: { ...rules, writeRoots: "instance" } }],
+    ["an extra spec field", { ...ensure, spec: { ...ensure.spec, cwd: "/" } }],
+    [
+      "a host service with env",
+      {
+        ...ensure,
+        spec: { ...ensure.spec, env: { LANG: "C" } },
+        host: true,
+        placement: { placementId: "p7", generation: 7 },
+      },
+    ],
+    ["an env name with =", { ...ensure, spec: { ...ensure.spec, env: { "A=B": "1" } } }],
+    ["an empty env name", { ...ensure, spec: { ...ensure.spec, env: { "": "1" } } }],
+    ["a reserved env name", { ...ensure, spec: { ...ensure.spec, env: { NODE_OPTIONS: "1" } } }],
+    ["a parent file path", { ...ensure, spec: { ...ensure.spec, files: { "../x": "b2sK" } } }],
+    ["an absolute file path", { ...ensure, spec: { ...ensure.spec, files: { "/x": "b2sK" } } }],
+    ["a file path with NUL", { ...ensure, spec: { ...ensure.spec, files: { "a\0b": "b2sK" } } }],
+    [
+      "too many files",
+      {
+        ...ensure,
+        spec: {
+          ...ensure.spec,
+          files: Object.fromEntries(Array.from({ length: 4097 }, (_, i) => [`f${i}`, "b2sK"])),
+          entry: "f0",
+        },
+      },
+    ],
+    ["an admission with a route", { ...request, admission, route }],
+    ["an admission for another service", { ...request, name: "demo.echo", admission }],
+  ])("refuses %s", (_, body) => {
+    expect(() => isolatedWorkBody(body)).toThrow();
+  });
 });

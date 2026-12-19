@@ -6,6 +6,7 @@ import {
 } from "@capybara-hq/plugin-sdk";
 import { parseOpResult } from "@capybara-hq/plugin-sdk/device-protocol";
 import type { BackgroundExecution } from "../db/kernel-schema.js";
+import { WORKER_AUTHORITY } from "../sandbox/device-call-authority.js";
 import type { IfRunningResult, SandboxService } from "../sandbox/sandbox.service.js";
 import type { BackgroundFinish } from "./finish.js";
 import {
@@ -84,7 +85,7 @@ export async function onManagedInstance<T>(
   const { ref, deviceId, generation } = exactRefOf(task);
   return ifRunning(
     deviceId,
-    { createdAt: new Date(generation), maintenance: true },
+    { createdAt: new Date(generation), maintenance: true, authority: WORKER_AUTHORITY },
     async (p, h, sig) => {
       if (h.id !== ref.instanceId) throw new ManagedInstanceMismatchError();
       return fn(p, h, ref, sig);

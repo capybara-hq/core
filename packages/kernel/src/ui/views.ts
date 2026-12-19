@@ -37,6 +37,7 @@ import { KernelDb } from "../infra/database/kernel-db.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
 import { can, type OrgRole } from "../orgs/roles.js";
 import { readOrgSettings } from "../orgs/settings.service.js";
+import { accountAuthority } from "../sandbox/device-call-authority.js";
 import {
   arrange,
   arrangeBySlot,
@@ -772,6 +773,9 @@ export class UiViews {
             args.orgId,
             args.accountId,
             t.scope !== "platform" && t.fromSession === true ? undefined : null,
+            undefined,
+            // the person of this request (its route's guard: a click in the UI or the inbox)
+            uiHandlerAuthority({ accountId: args.accountId, conversationId: null }),
           );
     let r: unknown;
     try {
@@ -861,6 +865,9 @@ export class UiViews {
                 a.orgId,
                 a.accountId,
                 t.scope !== "platform" && t.fromSession === true ? undefined : null,
+                undefined,
+                // the person of this request (its route's guard: a page or a component query)
+                uiHandlerAuthority({ accountId: a.accountId, conversationId: null }),
               );
         try {
           return await handler({
@@ -1108,4 +1115,12 @@ export class UiViews {
     });
     throw new ApiError("ui.invalid_view", `Plugin ${t.plugin} returned an invalid view`);
   }
+}
+
+/**
+ * This module's request-borne owner authority: a UI action or query handler's person, whose account the route guard of this request set. Its calls are pinned by
+ * `device-call-authority-callers.test.ts`; a job never calls it (jobs pass `WORKER_AUTHORITY`).
+ */
+function uiHandlerAuthority(who: Parameters<typeof accountAuthority>[0]) {
+  return accountAuthority(who);
 }

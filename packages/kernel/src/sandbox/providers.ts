@@ -6,7 +6,13 @@ import {
 import { Inject, Injectable } from "@nestjs/common";
 import { declaredProvider } from "../ctx/device-provider-check.js";
 import { ApiError } from "../errors.js";
+import { isIsolatedPoint } from "../extensions/isolated/cold-start.js";
 import { ExtensionRegistry } from "../extensions/registry.js";
+import {
+  type DeviceCallScope,
+  type IsolatedDeviceWrap,
+  isIsolatedDeviceWrap,
+} from "./isolated-device-seam.js";
 import { guardProviderConnection } from "./unreachable.js";
 
 /**
@@ -49,6 +55,23 @@ export interface DeviceProviderEntry {
 @Injectable()
 export class DeviceProviders {
   private readonly inProcess = new Map<string, DeviceProviderEntry>();
+  private isolated: IsolatedDeviceWrap | undefined;
+  /** The isolated device point behind each entry handed out (bound per lease point). */
+  private readonly points = new WeakMap<DeviceProviderEntry, DeviceProvider>();
+
+  /**
+   * Test seam: hand out isolated device points through the bound host entry made by
+   * `installIsolatedDeviceCalls` (its gate checks the named test admission). Without it an
+   * isolated point refuses every call. Returns the uninstall.
+   */
+  installIsolatedForTest(wrap: IsolatedDeviceWrap): () => void {
+    if (!isIsolatedDeviceWrap(wrap) || this.isolated)
+      throw new Error("Isolated device seam refused");
+    this.isolated = wrap;
+    return () => {
+      if (this.isolated === wrap) this.isolated = undefined;
+    };
+  }
 
   constructor(
     @Inject(ExtensionRegistry) private readonly registry: Pick<ExtensionRegistry, "list">,
@@ -109,11 +132,34 @@ export class DeviceProviders {
     return [...this.loaded(), ...this.inProcess.values()];
   }
 
-  private guarded(e: { plugin: string; version: string; impl: unknown }): DeviceProviderEntry {
+  /**
+   * The entry one lease point calls the provider through. For an isolated device point while the
+   * test entry is installed: bound to `scope` (its lease and authority, passed explicitly); any
+   * other entry is returned as it is. An isolated point reached without a bound entry refuses.
+   */
+  bound(entry: DeviceProviderEntry, scope: DeviceCallScope): DeviceProviderEntry {
+    const point = this.points.get(entry);
+    const wrap = this.isolated;
+    if (!point || !wrap) return entry;
     return {
-      plugin: e.plugin,
-      version: e.version,
-      impl: guardProviderConnection(e.impl as DeviceProvider),
+      plugin: entry.plugin,
+      version: entry.version,
+      impl: guardProviderConnection(wrap(entry.plugin, point, scope)),
     };
+  }
+
+  /**
+   * Whether `entry` (from {@link forDevice}) is the isolated device-local point: it has no
+   * lease-free binding, so the kernel's own direct paths serve what it cannot (an owed tree stop).
+   */
+  isolatedLocal(entry: DeviceProviderEntry): boolean {
+    return this.points.has(entry);
+  }
+
+  private guarded(e: { plugin: string; version: string; impl: unknown }): DeviceProviderEntry {
+    const impl = e.impl as DeviceProvider;
+    const entry = { plugin: e.plugin, version: e.version, impl: guardProviderConnection(impl) };
+    if (isIsolatedPoint(impl) && e.plugin === LOCAL_DEVICE_PROVIDER) this.points.set(entry, impl);
+    return entry;
   }
 }

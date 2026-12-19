@@ -12,6 +12,8 @@ import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
+import { KERNEL_LOGGER } from "../infra/tokens.js";
+import type { KernelLogger } from "../log.js";
 import { PermissionCeilingWrites } from "../sandbox/permission-ceiling-writes.js";
 import { ProviderEmergencyStop } from "../sandbox/provider-emergency-stop.js";
 import { DeviceProviders, LOCAL_DEVICE_PROVIDER } from "../sandbox/providers.js";
@@ -43,6 +45,7 @@ export class GrantWorker {
     @Inject(DeviceProviders) private readonly providers: DeviceProviders,
     @Inject(HostPlacements) private readonly placements: HostPlacements,
     @Inject(ProviderEmergencyStop) private readonly emergency?: ProviderEmergencyStop,
+    @Inject(KERNEL_LOGGER) private readonly log?: Pick<KernelLogger, "warn">,
   ) {}
   private async lock({ orgId, deviceId }: Device) {
     const d = await this.db
@@ -99,11 +102,16 @@ export class GrantWorker {
         const result = await this.prepare(job);
         if (!result) return;
         const { b, handle, provider } = result;
-        const impl = this.providers.forDevice(provider)?.impl;
+        const entry = this.providers.forDevice(provider);
+        const impl = entry?.impl;
         if (!b.service || !b.placement_id || !b.tree_id) throw deferred();
         const work = { service: b.service, placementId: b.placement_id, treeId: b.tree_id };
         const target = treeStopTarget(b);
-        const stopTree = impl?.declarations.owner ? impl.stopTree?.bind(impl) : undefined;
+        // An isolated point has no lease-free binding: its stop goes straight to the kernel's own
+        // direct stop (`emergency.local`), never through the point (which would refuse it).
+        const isolated = entry !== undefined && this.providers.isolatedLocal?.(entry) === true;
+        const stopTree =
+          impl?.declarations.owner && !isolated ? impl.stopTree?.bind(impl) : undefined;
         const normal = stopTree
           ? async (signal: AbortSignal) => {
               parseTreeStop(await stopTree(structuredClone(handle), { ...work }, signal), work);
@@ -142,6 +150,18 @@ export class GrantWorker {
               (active) => this.receipt(job, b, handle, active),
             );
           }
+        }
+        if (!normal && isolated) {
+          // nothing can deliver it now (no recorded stop target or no open stop evidence): the
+          // binding stays owed, visibly, instead of retrying a refusal forever
+          this.log?.warn("owed tree stop not deliverable: no direct stop target or stop clock", {
+            orgId: job.orgId,
+            deviceId: job.deviceId,
+            bindingId: b.id,
+            treeId: b.tree_id,
+            hasTarget: target !== undefined,
+          });
+          return;
         }
         if (!normal) throw deferred();
         await normal(AbortSignal.timeout(15000));
@@ -203,6 +223,8 @@ export class GrantWorker {
       .executeTakeFirst();
     if (debt) return;
     if (!resuming && p.status !== "retired") return p.status;
+    // Only a placement handed to the machine is replaced: one never sent ran nothing to carry on.
+    if (!resuming && p.install_dispatched_at === null) return;
     // Explicit retirement archives uncertainty. It never authorizes replacement.
     // Check current consent for the desired digest, then R6 revalidates at ensure.
     const next = p.next_spec as { digest?: unknown } | null;

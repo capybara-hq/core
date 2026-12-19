@@ -13,6 +13,7 @@ import {
   clip,
   mapSandboxError,
 } from "../tools/builtins/sandbox/common.js";
+import { accountAuthority } from "./device-call-authority.js";
 import type { OperationInvocation } from "./operation-intents.js";
 import { SandboxService } from "./sandbox.service.js";
 
@@ -104,6 +105,11 @@ export class SandboxFileReader {
             conversationId: input.conversationId,
             runId: invocation.claim.runId,
           },
+          // the tool invocation's own account
+          authority: toolReadAuthority({
+            accountId: input.actorAccountId,
+            conversationId: input.conversationId,
+          }),
         },
         invocation,
         async (h, p, info, signal) => {
@@ -152,3 +158,11 @@ const tooLarge = (path: string, size: number, max: number) =>
     "sandbox.file_too_large",
     `File ${clip(path, 200)} is ${size} bytes, over the limit of ${max} bytes; make it smaller and retry.`,
   );
+
+/**
+ * This module's request-borne owner authority: a run's tool file read, under the run's live execution claim. Its calls are pinned by
+ * `device-call-authority-callers.test.ts`; a job never calls it (jobs pass `WORKER_AUTHORITY`).
+ */
+function toolReadAuthority(who: Parameters<typeof accountAuthority>[0]) {
+  return accountAuthority(who);
+}

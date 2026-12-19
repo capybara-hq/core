@@ -31,6 +31,7 @@ import { ExtensionRevocations } from "../../src/extensions/revocation.js";
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { KERNEL_ISOLATION_TEST_SEAMS } from "../../src/lifecycle/tokens.js";
 import { createLogger } from "../../src/log.js";
+import { accountAuthority } from "../../src/sandbox/device-call-authority.js";
 import { accountsFor } from "../helpers/identity.js";
 import { pluginTgz } from "../helpers/plugin-packages.js";
 import { gate, PW, runConfig, waitFor } from "../helpers/runs.js";
@@ -275,7 +276,13 @@ it("runs targets on two apps with real child RPC, ordered drafts and grant withd
       method: Exclude<keyof ConversationTarget, "targets">,
       text = "third",
     ) => {
-      const person = issuePersonHandle(orgId, accountId, null);
+      const person = issuePersonHandle(
+        orgId,
+        accountId,
+        null,
+        undefined,
+        accountAuthority({ accountId: accountId, conversationId: null }),
+      );
       try {
         await withOrgScope(orgId, () =>
           provider.impl[method]({

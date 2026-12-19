@@ -7,8 +7,12 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   type DeviceProvider,
+  type DeviceServiceSpec,
   type DeviceStream,
+  deviceServiceFilesDigest,
+  deviceServiceId,
   isSandboxOperationOutcomeUnknownError,
+  type OperationRules,
   parseDialInKernelFrame,
   parseLowerCeilingAck,
   parseMachineConsent,
@@ -26,16 +30,19 @@ import type { KernelExtensionContext } from "../../src/ctx/create-ctx.js";
 import { assertExtensionSchemaOwner, assertExtensionSession } from "../../src/db/extension-db.js";
 import type { KernelSchemaDb, OutboxTable } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { HostIntents, hostPlan } from "../../src/device-access/host-intents.js";
 import { HostPlacements } from "../../src/device-access/host-placements.js";
 import { DevicesService } from "../../src/devices/devices.service.js";
 import {
   confirmTree,
   type GrantJob,
   reserveTree,
+  sealPlacement,
   stopTreeBinding,
 } from "../../src/devices/grant-lifecycle.js";
 import { GrantWorker } from "../../src/devices/grant-worker.js";
 import { OwnerDecisions } from "../../src/devices/owner-decisions.service.js";
+import { retireBindings } from "../../src/devices/retirement.js";
 import { DialInAccess } from "../../src/dial-in/access.js";
 import { encodeIsolated, isolatedKeys, isolatedWorkBody } from "../../src/dial-in/envelope.js";
 import { DialInGateway } from "../../src/dial-in/gateway.js";
@@ -49,20 +56,26 @@ import {
 } from "../../src/dial-in/keys.js";
 import { DialInMachines } from "../../src/dial-in/machines.js";
 import { DialInRelay, isDeviceRequestNotSent } from "../../src/dial-in/relay.js";
+import { DeviceTargets } from "../../src/dial-in/targets.js";
 import type { DeviceWorkCall } from "../../src/extensions/isolated/codecs/device-arguments.js";
 import { CodecInvocation, CodecSinkBudget } from "../../src/extensions/isolated/codecs/index.js";
 import { heldDeviceStreams } from "../../src/extensions/isolated/device-provider-stream.js";
-import { IsolatedExtensionQuota } from "../../src/extensions/isolated/lanes.js";
+import {
+  DeviceCleanupAllowance,
+  IsolatedExtensionQuota,
+} from "../../src/extensions/isolated/lanes.js";
 import {
   invokeDeviceFixture,
   invokeIsolatedDevice,
   isolatedRevision,
 } from "../../src/extensions/isolated/revision.js";
 import * as sandboxLauncher from "../../src/extensions/isolated/sandbox.js";
+import { ExtensionRegistry } from "../../src/extensions/registry.js";
 import { sha256Hex } from "../../src/identity/hash.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
+import { LockService } from "../../src/infra/lock/lock.service.js";
 import { OUTBOX_BACKOFF, OUTBOX_DISPATCH_FAILS } from "../../src/infra/outbox/outbox.dispatcher.js";
 import { OUTBOX_FAST_PATH_SETTLED } from "../../src/infra/outbox/outbox.module.js";
 import { OutboxRelay } from "../../src/infra/outbox/outbox.relay.js";
@@ -73,15 +86,34 @@ import { linkSignals } from "../../src/linked-signal.js";
 import { createLogger } from "../../src/log.js";
 import { MaintenanceProcessor } from "../../src/runtime/maintenance.js";
 import { MAINTENANCE_QUEUE_NAME } from "../../src/runtime/maintenance-queue.js";
+import {
+  accountAuthority,
+  conversationTargetAuthority,
+  type DeviceCallAuthority,
+  deletionNoticeAuthority,
+  grantRotationAuthority,
+  hostIntentAuthority,
+  loopbackRefreshAuthority,
+  networkDeliveryAuthority,
+  WORKER_AUTHORITY,
+} from "../../src/sandbox/device-call-authority.js";
+import { installIsolatedDeviceCalls } from "../../src/sandbox/isolated-device-calls.js";
 import { SandboxLeases } from "../../src/sandbox/leases.js";
+import { SandboxOperationIntents } from "../../src/sandbox/operation-intents.js";
 import { PermissionCeilingWrites } from "../../src/sandbox/permission-ceiling-writes.js";
 import type { BoundDeviceCall } from "../../src/sandbox/provider-dispatch.js";
+import {
+  DeviceStopHost,
+  ProviderEmergencyStop,
+} from "../../src/sandbox/provider-emergency-stop.js";
 import type { LocalGateway } from "../../src/sandbox/provider-transports/local.js";
 import { DeviceProviders, LOCAL_DEVICE_PROVIDER } from "../../src/sandbox/providers.js";
+import { SandboxService } from "../../src/sandbox/sandbox.service.js";
 import fixture from "../fixtures/plugins/isolated-device-provider/index.js";
 import { legacyDbFor } from "../helpers/conversations.js";
 import { helloEnvelope } from "../helpers/dial-in-machine.js";
 import { accountsFor } from "../helpers/identity.js";
+import { managedUseOn } from "../helpers/managed-calls.js";
 import { testMembers } from "../helpers/members.js";
 import { bootstrapFixture, fakeDialInPkg } from "../helpers/plugin-packages.js";
 import {
@@ -1292,7 +1324,12 @@ it("refuses before probe when the credential query denies despite a valid host p
 const fixtureLogin = `t12_${randomUUID().replaceAll("-", "")}`;
 const fixturePassword = randomUUID();
 let provisioned = false;
-async function childRevision() {
+/**
+ * The real isolated child of the device-local fixture. `openGrant`: a call made by the kernel's
+ * own entry (the SandboxService path through the installed seam) gets a test grant that stays
+ * live while the child runs; the helpers below set their own.
+ */
+async function childRevision(opts: { openGrant?: boolean } = {}) {
   const controller = new AbortController();
   const revision = randomUUID();
   const password = fixturePassword;
@@ -1394,6 +1431,13 @@ async function childRevision() {
     effective: async () => ({ ok: true, config: { token: "isolated-only-sentinel" } }),
     authorize: async (requested) => {
       const active = invocation;
+      if (!active && opts.openGrant && requested === orgId)
+        return {
+          signal: controller.signal,
+          authoritySignal: controller.signal,
+          release() {},
+          confirm: async () => !controller.signal.aborted,
+        };
       if (!active || requested !== active.orgId) throw Error("No live test grant");
       await active.check();
       return {
@@ -2018,7 +2062,15 @@ async function workSetup() {
   const deviceId = m.who.deviceId;
   const capture = (ms = 10000) => scoped(() => caller.capture(deviceId, "work", ms));
   const captureLocal = (ms = 10000) => scoped(() => local.capture(deviceId, "work", ms));
-  return { m, socket, deviceId, capture, captureLocal, cache: a.app.get(DialInGateway).redis };
+  return {
+    m,
+    socket,
+    deviceId,
+    capture,
+    captureLocal,
+    caller,
+    cache: a.app.get(DialInGateway).redis,
+  };
 }
 const workRules = { writeRoots: ["/w"], privateHosts: [], publicNetwork: "open" } as const;
 async function instanceStatus(deviceId: string, status: "creating" | "running" | "suspended") {
@@ -2273,6 +2325,53 @@ it.each(["epoch", "revision", "revocation"] as const)(
   },
 );
 
+it.each(["accountId", "orgId", "deviceId"] as const)(
+  "refuses a service admission naming another %s before it is queued",
+  async (field) => {
+    const x = await workSetup();
+    const c = await x.capture();
+    const g = c.gateway;
+    const admission = {
+      service: "local-agents.agents",
+      placementId: "p7",
+      treeId: "t7",
+      orgId: g.orgId,
+      accountId: g.accountId,
+      deviceId: g.deviceId,
+      conversationId: randomUUID(),
+      initiator: "agent",
+      root: "/workspace",
+      cwd: "/workspace",
+      agent: "codex",
+      mode: "read-only",
+      modeDigest: "1f02e8ecd58f89c06ff6ebac4885947bbace17e3da81851df5bd9d9df23b097e",
+      action: { kind: "launch", messageId: "m7" },
+      [field]: randomUUID(),
+    };
+    const body = {
+      op: "service.request",
+      name: "local-agents.agents",
+      body: "aGk=",
+      timeoutMs: 5000,
+      admission,
+    };
+    const outcome = await scoped(() =>
+      g.send(
+        JSON.stringify({
+          deviceId: g.deviceId,
+          expectedConnectionId: g.connectionId,
+          maxFrameBytes: g.maxFrameBytes,
+          frame: { type: "req", id: g.requestId(), deadlineMs: 10000, body },
+        }),
+        c.signal,
+      ),
+    ).catch((error: unknown) => error);
+    expect(isDeviceRequestNotSent(outcome)).toBe(true);
+    expect(requests(x.socket)).toEqual([]);
+    c.dispose();
+  },
+);
+
 it.each(["exec", "backgroundStart"] as const)(
   "refuses the %s frame of another account before it is queued",
   async (op) => {
@@ -2380,6 +2479,903 @@ it.each(["owner", "foreign"] as const)(
   },
 );
 
+// 5.1b PR2: SandboxService's own lease points drive the isolated point through the installed
+// seam. Each call binds its lease and the authority its entry passed explicitly.
+it("drives the isolated point from SandboxService's lease points and narrow entries", async () => {
+  const x = await workSetup();
+  const child = await childRevision({ openGrant: true });
+  try {
+    const registry = b.app.get(ExtensionRegistry);
+    const list = registry.list.bind(registry);
+    vi.spyOn(registry, "list").mockImplementation((point) =>
+      list(point).map((e) =>
+        point === "device-provider" && e.plugin === provider ? { ...e, impl: child.point } : e,
+      ),
+    );
+    const kdb = b.app.get(KernelDb);
+    const wrap = installIsolatedDeviceCalls(kdb, optIn, x.caller, b.app.get(SandboxLeases));
+    releases.add(b.app.get(DeviceProviders).installIsolatedForTest(wrap));
+    const sandbox = b.app.get(SandboxService);
+    const name = "demo.echo";
+    const status = { name, state: "stopped", startedAt: null, stateDir: "/state" };
+    /** Answers the next machine request and returns its body. */
+    const answer = async <T>(run: () => Promise<T>, result: unknown) => {
+      const before = requests(x.socket).length;
+      const sent = scoped(run).then(
+        (value) => ({ ok: true as const, value }),
+        (error: unknown) => ({ ok: false as const, error }),
+      );
+      const frame = await Promise.race([
+        waitFor(async () => requests(x.socket)[before]),
+        sent.then((r) => {
+          throw Error(`No frame: ${r.ok ? "resolved" : String(r.error)}`);
+        }),
+      ]);
+      if (frame.type !== "req") throw Error("Expected a request");
+      await completedReply(x.socket, frame.id, { ok: true, result });
+      return { body: frame.body, outcome: await sent };
+    };
+
+    // An unbound call (a provider entry reached outside a lease point) refuses before any frame.
+    const unbound = b.app.get(DeviceProviders).forDevice(provider)?.impl.serviceStatus;
+    if (!unbound) throw Error("Expected the isolated point");
+    const before = requests(x.socket).length;
+    await expect(
+      scoped(() => unbound({ id: x.deviceId }, name, AbortSignal.timeout(10000))),
+    ).rejects.toThrow();
+    expect(requests(x.socket)).toHaveLength(before);
+
+    // ifRunning as the worker: a status read.
+    const current = await scoped(() => sandbox.currentInstance(x.deviceId));
+    if (!current) throw Error("Expected the running instance");
+    const read = await answer(
+      () =>
+        sandbox.ifRunning(
+          x.deviceId,
+          { createdAt: current.createdAt, maintenance: true, authority: WORKER_AUTHORITY },
+          async (p, h, sig) => p.serviceStatus?.(h, name, sig),
+        ),
+      status,
+    );
+    expect(read.body).toStrictEqual({ op: "service.status", name });
+    expect(read.outcome).toStrictEqual({ ok: true, value: { kind: "ran", value: status } });
+
+    // A narrow entry: the owed loopback refresh, as the owner read from the device row.
+    const authority = await scoped(() =>
+      loopbackRefreshAuthority(kdb, { orgId, deviceId: x.deviceId }),
+    );
+    if (!authority) throw Error("Expected the device owner");
+    const rules: OperationRules = { writeRoots: [], privateHosts: [], publicNetwork: "open" };
+    const spec: DeviceServiceSpec = { name, runtime: "node", entry: "", args: [], files: {} };
+    const refresh = await answer(
+      () =>
+        sandbox.ifRunning(
+          x.deviceId,
+          { createdAt: current.createdAt, maintenance: true, authority },
+          async (p, h, sig) => p.ensureService?.(h, spec, { ifRunning: true, rules }, sig),
+        ),
+      status,
+    );
+    expect(refresh.body).toStrictEqual({
+      op: "service.ensure",
+      rules,
+      spec: { name },
+      ifRunning: true,
+    });
+    expect(refresh.outcome).toMatchObject({ ok: true, value: { kind: "ran" } });
+    // The same entry never starts a service, and the worker never runs the owner's method.
+    for (const run of [
+      () =>
+        sandbox.ifRunning(
+          x.deviceId,
+          { createdAt: current.createdAt, maintenance: true, authority },
+          async (p, h, sig) => p.ensureService?.(h, spec, { rules }, sig),
+        ),
+      () =>
+        sandbox.ifRunning(
+          x.deviceId,
+          { createdAt: current.createdAt, maintenance: true, authority: WORKER_AUTHORITY },
+          async (p, h, sig) => p.ensureService?.(h, spec, { ifRunning: true, rules }, sig),
+        ),
+    ]) {
+      const count = requests(x.socket).length;
+      await expect(scoped(run)).rejects.toThrow();
+      expect(requests(x.socket)).toHaveLength(count);
+    }
+
+    // A lease-point exec: a use's held operations act for the use's actor. The use may read the
+    // working directory first; each frame gets the answer of its op.
+    const actor = { accountId: x.m.who.accountId, conversationId: randomUUID() };
+    const agentId = randomUUID();
+    await sql`INSERT INTO capybara.agents (id, org_id, owner_account_id, visibility, current_version)
+      VALUES (${agentId}, ${orgId}, ${actor.accountId}, 'org', 1)`.execute(raw);
+    // a request-approval conversation: its owner's command runs once, without a standing grant
+    await sql`INSERT INTO capybara.conversations
+        (id, org_id, agent_id, account_id, device_id, permission_profile)
+      VALUES (${actor.conversationId}, ${orgId}, ${agentId}, ${actor.accountId}, ${x.deviceId},
+        'request-approval')`.execute(raw);
+    // The conversation's recorded paths and the instance's committed roots and applied limits
+    // name the owner's device workspace (what a started device has verified).
+    const workspace = `/home/u/.capybara/workspace/${x.deviceId}`;
+    const roots = { workspace, skills: "/skills", tmp: "/tmp" };
+    await db
+      .updateTable("device_instances")
+      .set({
+        handle: JSON.stringify({ id: x.deviceId, roots }),
+        permission_roots: JSON.stringify(roots),
+        instance_limits: JSON.stringify({
+          networkGeneration: 0,
+          mode: "auto",
+          network: { kind: "open-public", hosts: [] },
+        }),
+      })
+      .where("org_id", "=", orgId)
+      .where("device_id", "=", x.deviceId)
+      .execute();
+    await sql`INSERT INTO capybara.conversation_events (conversation_id, org_id, seq, type, payload)
+      VALUES (${actor.conversationId}, ${orgId}, 1, 'device_paths',
+        ${JSON.stringify({ roots })}::jsonb)`.execute(raw);
+    await sql`UPDATE capybara.conversations SET last_seq = 1 WHERE id = ${actor.conversationId}`.execute(
+      raw,
+    );
+    // the run's tool call: the request-borne account, minted where the use starts
+    const use = {
+      orgId,
+      deviceId: x.deviceId,
+      holderConversationId: actor.conversationId,
+      actor,
+      authority: accountAuthority(actor),
+    };
+    const results: Record<string, unknown> = {
+      stat: { size: 0, isDir: true },
+      exec: { exitCode: 0, timedOut: false, stdout: "ok", stderr: "", truncated: false },
+    };
+    const start = requests(x.socket).length;
+    const ran = scoped(() =>
+      managedUseOn(
+        b,
+        raw,
+        use,
+        (h, p, _info, sig) =>
+          p.exec(h, {
+            command: "printf ok",
+            cwd: workspace,
+            timeoutMs: 5000,
+            maxOutputBytes: 4096,
+            signal: sig,
+          }),
+        AbortSignal.timeout(30000),
+      ),
+    ).then(
+      (value) => ({ ok: true as const, value }),
+      (error: unknown) => ({ ok: false as const, error }),
+    );
+    let execBody: unknown;
+    for (let seen = start; execBody === undefined; seen++) {
+      const frame = await Promise.race([
+        waitFor(async () => requests(x.socket)[seen]),
+        ran.then((r) => {
+          throw Error(`No exec frame: ${r.ok ? "resolved" : String(r.error)}`);
+        }),
+      ]);
+      if (frame.type !== "req") throw Error("Expected a request");
+      const op = (frame.body as { op: string }).op;
+      if (!(op in results)) throw Error(`Unexpected ${op}`);
+      if (op === "exec") execBody = frame.body;
+      await completedReply(x.socket, frame.id, { ok: true, result: results[op] });
+    }
+    expect(execBody).toMatchObject({ op: "exec", args: { actor: { accountId: actor.accountId } } });
+    expect(await ran).toMatchObject({ ok: true, value: { exitCode: 0, stdout: "ok" } });
+  } finally {
+    await child.close();
+  }
+});
+
+// The #2272 seam suite: the isolated seam installed over the real child, its host and the
+// authenticated socket, nothing mocked. Every kernel entry reaches the point only bound to a lease
+// and an explicit authority; what each one may do is what the host and the facade admit.
+async function seam() {
+  const x = await workSetup();
+  const child = await childRevision({ openGrant: true });
+  releases.add(() => child.close());
+  const registry = b.app.get(ExtensionRegistry);
+  const list = registry.list.bind(registry);
+  vi.spyOn(registry, "list").mockImplementation((point) =>
+    list(point).map((e) =>
+      point === "device-provider" && e.plugin === provider ? { ...e, impl: child.point } : e,
+    ),
+  );
+  const kdb = b.app.get(KernelDb);
+  const wrap = installIsolatedDeviceCalls(kdb, optIn, x.caller, b.app.get(SandboxLeases));
+  releases.add(b.app.get(DeviceProviders).installIsolatedForTest(wrap));
+  // a network capture probes the machine first: the machine answers every probe
+  x.socket.ws.on("ping", (data) => {
+    if (data.toString().startsWith("cp10:")) x.socket.ws.pong(data);
+  });
+  const sandbox = b.app.get(SandboxService);
+  /** Runs `run`, answering each machine request by its op, and returns the request bodies. */
+  const drive = async <T>(
+    run: () => Promise<T>,
+    results: Record<string, unknown> = {},
+    inOrg = true,
+  ) => {
+    let seen = requests(x.socket).length;
+    const bodies: { op: string; [key: string]: unknown }[] = [];
+    let settled: { ok: true; value: T } | { ok: false; error: unknown } | undefined;
+    const sent = (inOrg ? scoped(run) : run()).then(
+      (value) => {
+        settled = { ok: true, value };
+      },
+      (error: unknown) => {
+        settled = { ok: false, error };
+      },
+    );
+    await waitFor(async () => {
+      for (const frame = requests(x.socket)[seen]; frame !== undefined; ) {
+        seen++;
+        if (frame.type !== "req") throw Error("Expected a request");
+        const body = frame.body as { op: string };
+        if (!(body.op in results)) throw Error(`Unexpected ${body.op}`);
+        bodies.push(body);
+        await completedReply(x.socket, frame.id, { ok: true, result: results[body.op] });
+        return false;
+      }
+      return settled !== undefined;
+    });
+    await sent;
+    const outcome = settled as NonNullable<typeof settled>;
+    if (process.env.SEAM_DEBUG && !outcome.ok) console.log("seam outcome", outcome.error);
+    return { bodies, outcome };
+  };
+  /** `run` is refused before any machine request. */
+  const silent = async (run: () => Promise<unknown>) => {
+    const count = requests(x.socket).length;
+    await expect(scoped(run)).rejects.toThrow();
+    expect(requests(x.socket)).toHaveLength(count);
+  };
+  const current = await scoped(() => sandbox.currentInstance(x.deviceId));
+  if (!current) throw Error("Expected the running instance");
+  const h = { id: x.deviceId };
+  /** A held maintenance use of the running instance, as `authority`. */
+  const as =
+    (authority: DeviceCallAuthority) =>
+    <T>(fn: (p: DeviceProvider, sig: AbortSignal) => Promise<T> | undefined) =>
+      sandbox.ifRunning(
+        x.deviceId,
+        { createdAt: current.createdAt, maintenance: true, authority },
+        async (p, _h, sig) => fn(p as DeviceProvider, sig),
+      );
+  const owner = x.m.who.accountId;
+  return { x, child, kdb, sandbox, drive, silent, as, h, owner };
+}
+const seamRules: OperationRules = { writeRoots: [], privateHosts: [], publicNetwork: "open" };
+const seamStatus = (name: string) => ({
+  name,
+  state: "running",
+  startedAt: new Date().toISOString(),
+  stateDir: "/s",
+});
+const seamFiles = { "main.js": Uint8Array.from(Buffer.from("ok")) };
+const seamSpec = (
+  name: string,
+  files: Record<string, Uint8Array> = seamFiles,
+): DeviceServiceSpec => ({
+  name,
+  runtime: "node",
+  entry: "main.js",
+  args: [],
+  files,
+});
+
+it("sweeps an isolated device as the worker, in the device's own org", async () => {
+  const s = await seam();
+  const instance = () =>
+    db
+      .selectFrom("device_instances")
+      .select(["status"])
+      .where("org_id", "=", orgId)
+      .where("device_id", "=", s.x.deviceId)
+      .executeTakeFirst();
+  await db
+    .updateTable("device_instances")
+    .set({ last_used_at: new Date(Date.now() - 86_400_000) })
+    .where("org_id", "=", orgId)
+    .where("device_id", "=", s.x.deviceId)
+    .execute();
+  // the idle suspension: candidates across every org, the provider call in this device's org
+  const suspended = await s.drive(
+    () => s.sandbox.suspendIdle(new Date()),
+    { suspend: null },
+    false,
+  );
+  expect(suspended.bodies).toEqual([expect.objectContaining({ op: "suspend" })]);
+  expect(suspended.outcome.ok).toBe(true);
+  expect(await instance()).toEqual({ status: "suspended" });
+  // an instance unused past the inactivity bound is destroyed on the machine, as the worker
+  await db
+    .updateTable("device_instances")
+    .set({ last_used_at: new Date(Date.now() - 400 * 86_400_000) })
+    .where("org_id", "=", orgId)
+    .where("device_id", "=", s.x.deviceId)
+    .execute();
+  const destroyed = await s.drive(
+    () => s.sandbox.destroyInactive(new Date()),
+    { destroy: null },
+    false,
+  );
+  expect(destroyed.bodies).toEqual([expect.objectContaining({ op: "destroy" })]);
+  expect(destroyed.outcome.ok).toBe(true);
+  expect(await instance()).toEqual({ status: "destroyed" });
+});
+
+it("removes a deleted device's isolated row in the kernel, with no frame and no retry", async () => {
+  const s = await seam();
+  const row = () =>
+    db
+      .selectFrom("device_instances")
+      .select(["device_id", "sweep_failed_at"])
+      .where("org_id", "=", orgId)
+      .where("device_id", "=", s.x.deviceId)
+      .executeTakeFirst();
+  expect(await row()).toBeDefined();
+  await db
+    .updateTable("devices")
+    .set({ deleted_at: new Date() })
+    .where("org_id", "=", orgId)
+    .where("id", "=", s.x.deviceId)
+    .execute();
+  // the relay never reaches a deleted device: the kernel deletes the row itself, erasure
+  // unconfirmed, and sends the machine nothing
+  const swept = await s.drive(() => s.sandbox.destroyInactive(new Date()), {}, false);
+  expect(swept.bodies).toEqual([]);
+  expect(swept.outcome).toMatchObject({ ok: true });
+  expect(await row()).toBeUndefined();
+  const proof = await db
+    .selectFrom("devices")
+    .select("files_destroyed_at")
+    .where("org_id", "=", orgId)
+    .where("id", "=", s.x.deviceId)
+    .executeTakeFirstOrThrow();
+  expect(proof.files_destroyed_at).toBeNull();
+  // nothing is left to fail and retry on the next tick
+  const again = await s.drive(() => s.sandbox.destroyInactive(new Date()), {}, false);
+  expect(again.bodies).toEqual([]);
+  expect(again.outcome).toMatchObject({ ok: true });
+});
+
+it("sends a network retirement as the worker and a renewal only through its entry", async () => {
+  const s = await seam();
+  const service = "browser.browser";
+  const epoch = s.x.m.consent.epoch;
+  const scopes = [
+    {
+      conversationId: randomUUID(),
+      scopeId: randomUUID(),
+      idleExpiresAt: Date.now() + 69000,
+      hosts: ["private.test:443"],
+    },
+  ];
+  const expiresAt = Date.now() + 59000;
+  const snapshot = (revision: number, withScopes: typeof scopes) => ({
+    service,
+    epoch,
+    revision,
+    expiresAt,
+    scopes: withScopes,
+  });
+  const ack = (revision: number) => ({ service, revision, epoch });
+  // the network capture sends what PG records: the row the delivery job wrote
+  const record = async (revision: number, withScopes: typeof scopes, expiresAt: number) =>
+    db
+      .insertInto("device_service_networks")
+      .values({
+        org_id: orgId,
+        device_id: s.x.deviceId,
+        account_id: s.owner,
+        machine_id: s.x.m.machineId,
+        epoch,
+        service,
+        revision,
+        generation: randomUUID(),
+        pending: true,
+        expires_at: new Date(expiresAt),
+        provenance: "test",
+        scopes: JSON.stringify(withScopes),
+      })
+      .onConflict((oc) =>
+        oc.columns(["org_id", "device_id", "service"]).doUpdateSet({
+          revision,
+          scopes: JSON.stringify(withScopes),
+          expires_at: new Date(expiresAt),
+        }),
+      )
+      .execute();
+  // a pure retirement only narrows: the worker sends it
+  await record(2, [], expiresAt);
+  const retired = await s.drive(
+    () => s.as(WORKER_AUTHORITY)((p, sig) => p.syncServiceNetwork?.(s.h, snapshot(2, []), sig)),
+    { "service.network": ack(2) },
+  );
+  expect(retired.bodies).toEqual([expect.objectContaining({ op: "service.network", scopes: [] })]);
+  expect(retired.outcome).toMatchObject({ ok: true, value: { kind: "ran", value: ack(2) } });
+  // any scope widens: never the worker's
+  await record(3, scopes, expiresAt);
+  await s.silent(() =>
+    s.as(WORKER_AUTHORITY)((p, sig) => p.syncServiceNetwork?.(s.h, snapshot(3, scopes), sig)),
+  );
+  // the renewal job's narrow entry acts for the owner read from the device row
+  const authority = await scoped(() =>
+    networkDeliveryAuthority(s.kdb, { orgId, deviceId: s.x.deviceId }),
+  );
+  if (!authority) throw Error("Expected the device owner");
+  const renewed = await s.drive(
+    () => s.as(authority)((p, sig) => p.syncServiceNetwork?.(s.h, snapshot(3, scopes), sig)),
+    { "service.network": ack(3) },
+  );
+  expect(renewed.bodies).toEqual([expect.objectContaining({ op: "service.network", scopes })]);
+});
+
+it("sends the deletion notice as the owner for its request only", async () => {
+  const s = await seam();
+  const conversationId = randomUUID();
+  const agentId = randomUUID();
+  await sql`INSERT INTO capybara.agents (id, org_id, owner_account_id, visibility, current_version)
+    VALUES (${agentId}, ${orgId}, ${s.owner}, 'org', 1)`.execute(raw);
+  await sql`INSERT INTO capybara.conversations (id, org_id, agent_id, account_id, device_id)
+    VALUES (${conversationId}, ${orgId}, ${agentId}, ${s.owner}, ${s.x.deviceId})`.execute(raw);
+  const authority = await scoped(() =>
+    deletionNoticeAuthority(s.kdb, { orgId, deviceId: s.x.deviceId, conversationId }),
+  );
+  if (!authority) throw Error("Expected the conversation's owner");
+  const name = "demo.echo";
+  const body = Uint8Array.from(Buffer.from("deleted"));
+  const sent = await s.drive(
+    () =>
+      s.as(authority)((p, sig) =>
+        p.serviceRequest?.(s.h, name, body, { timeoutMs: 5000, signal: sig }),
+      ),
+    { "service.request": { body: Buffer.from("ok").toString("base64") } },
+  );
+  expect(sent.bodies).toEqual([expect.objectContaining({ op: "service.request", name })]);
+  expect(sent.outcome.ok).toBe(true);
+  // the same entry starts nothing
+  await s.silent(() =>
+    s.as(authority)((p, sig) => p.ensureService?.(s.h, seamSpec(name), { rules: seamRules }, sig)),
+  );
+});
+
+it("replaces a retired host service only with its recorded spec, as the owner", async () => {
+  const s = await seam();
+  const name = deviceServiceId("local-agents", "rotated");
+  const digest = deviceServiceFilesDigest(seamFiles);
+  const placementId = randomUUID();
+  await db
+    .insertInto("device_service_placements")
+    .values({
+      org_id: orgId,
+      device_id: s.x.deviceId,
+      account_id: s.owner,
+      machine_id: s.x.m.machineId,
+      epoch: s.x.m.consent.epoch,
+      extension: "local-agents",
+      service: "rotated",
+      placement_id: placementId,
+      generation: 1,
+      digest,
+      spec: JSON.stringify({ service: name, digest }),
+      status: "retired",
+      install_dispatched_at: new Date(),
+    })
+    .execute();
+  const rotation = {
+    orgId,
+    deviceId: s.x.deviceId,
+    extension: "local-agents",
+    service: "rotated",
+    placementId,
+    spec: { service: name, digest },
+  };
+  const authority = await scoped(() => grantRotationAuthority(s.kdb, rotation));
+  if (!authority) throw Error("Expected the placement's owner");
+  const started = await s.drive(
+    () =>
+      s.as(authority)((p, sig) =>
+        p.ensureService?.(s.h, seamSpec(name), { rules: seamRules }, sig),
+      ),
+    { "service.ensure": seamStatus(name) },
+  );
+  expect(started.bodies).toEqual([expect.objectContaining({ op: "service.ensure" })]);
+  expect(started.outcome.ok).toBe(true);
+  // other files, or another service: refused before the machine
+  const other = seamSpec(name, { "main.js": Uint8Array.from([1]) });
+  await s.silent(() =>
+    s.as(authority)((p, sig) => p.ensureService?.(s.h, other, { rules: seamRules }, sig)),
+  );
+  await s.silent(() =>
+    s.as(authority)((p, sig) =>
+      p.ensureService?.(s.h, seamSpec("local-agents.other"), { rules: seamRules }, sig),
+    ),
+  );
+  // an ordinary stop is never replaced
+  await db
+    .updateTable("device_service_placements")
+    .set({ status: "stopped" })
+    .where("org_id", "=", orgId)
+    .where("placement_id", "=", placementId)
+    .execute();
+  expect(await scoped(() => grantRotationAuthority(s.kdb, rotation))).toBeNull();
+  await s.silent(() =>
+    s.as(authority)((p, sig) => p.ensureService?.(s.h, seamSpec(name), { rules: seamRules }, sig)),
+  );
+  // a retired placement never handed to the machine ran nothing: no replacement either
+  await db
+    .updateTable("device_service_placements")
+    .set({ status: "retired", install_dispatched_at: null })
+    .where("org_id", "=", orgId)
+    .where("placement_id", "=", placementId)
+    .execute();
+  expect(await scoped(() => grantRotationAuthority(s.kdb, rotation))).toBeNull();
+});
+
+it("never restarts a service after the owner's retirement or a seal of an unsent install", async () => {
+  const s = await seam();
+  const digest = deviceServiceFilesDigest(seamFiles);
+  const app = b.app;
+  const worker = new GrantWorker(
+    app.get(KernelDb),
+    app.get(TransactionHost),
+    app.get(OutboxService),
+    app.get(PermissionCeilingWrites),
+    app.get(DeviceProviders),
+    app.get(HostPlacements),
+    emergencyStop(),
+  );
+  const place = async (service: string, status: "ready" | "installing", dispatched: boolean) => {
+    const placementId = randomUUID();
+    const name = deviceServiceId("local-agents", service);
+    await db
+      .insertInto("device_service_placements")
+      .values({
+        org_id: orgId,
+        device_id: s.x.deviceId,
+        account_id: s.owner,
+        machine_id: s.x.m.machineId,
+        epoch: s.x.m.consent.epoch,
+        extension: "local-agents",
+        service,
+        placement_id: placementId,
+        generation: 1,
+        digest,
+        spec: JSON.stringify({ service: name, digest }),
+        status,
+        install_dispatched_at: dispatched ? new Date() : null,
+      })
+      .execute();
+    const key = { orgId, deviceId: s.x.deviceId, extension: "local-agents", service, placementId };
+    const status_ = async () =>
+      (
+        await db
+          .selectFrom("device_service_placements")
+          .select("status")
+          .where("org_id", "=", orgId)
+          .where("placement_id", "=", placementId)
+          .executeTakeFirstOrThrow()
+      ).status;
+    /** The rotation job for this placement: it must send nothing to the machine. */
+    const rotate = async () => {
+      const ran = await s.drive(() => worker.process({ kind: "rotate", ...key } as GrantJob), {});
+      expect(ran.bodies).toEqual([]);
+      expect(ran.outcome.ok).toBe(true);
+      expect(
+        await scoped(() =>
+          grantRotationAuthority(s.kdb, { ...key, spec: { service: name, digest } }),
+        ),
+      ).toBeNull();
+    };
+    return { key, status: status_, rotate };
+  };
+  const tx = <T>(fn: () => Promise<T>) => scoped(() => app.get(TransactionHost).run(fn));
+  // the owner archives the owed stop of a running placement: an ordinary stop, never a rotation
+  const ready = await place("archived", "ready", true);
+  await tx(() =>
+    retireBindings(
+      db,
+      app.get(OutboxService),
+      { orgId, deviceId: s.x.deviceId, accountId: s.owner },
+      {
+        detachedId: null,
+        enrollmentDebts: [],
+        bindings: [],
+        placements: [
+          {
+            machine_id: s.x.m.machineId,
+            epoch: s.x.m.consent.epoch,
+            placement_id: ready.key.placementId,
+            generation: 1,
+            status: "ready",
+            extension: "local-agents",
+            service: "archived",
+          },
+        ],
+      } as never,
+    ),
+  );
+  expect(await ready.status()).toBe("stopped");
+  await ready.rotate();
+  // a superseded install never handed to the machine ends stopped, not sealed for replacement
+  const unsent = await place("unsent", "installing", false);
+  await tx(() => sealPlacement(db, app.get(OutboxService), unsent.key, "digest_changed"));
+  expect(await unsent.status()).toBe("stopped");
+  await unsent.rotate();
+});
+
+it("starts an approved host service once, from its claimed decision, as the owner", async () => {
+  const s = await seam();
+  const spec = seamSpec("approved");
+  const plan = hostPlan(
+    {
+      extension: "local-agents",
+      services: ["approved"],
+      hostServices: ["approved"],
+      sha256: "0".repeat(64),
+      revision: 1,
+    } as never,
+    spec,
+  );
+  const { machineId } = s.x.m;
+  const epoch = s.x.m.consent.epoch;
+  await sql`insert into capybara.device_owner_consents(id,org_id,device_id,account_id,machine_id,epoch,kind,service,files_digest,decision)
+    values(${randomUUID()},${orgId},${s.x.deviceId},${s.owner},${machineId},${epoch},'hostServices',null,null,'{}'),
+      (${randomUUID()},${orgId},${s.x.deviceId},${s.owner},${machineId},${epoch},'service',${plan.service},${plan.digest},'{}')`.execute(
+    raw,
+  );
+  const decide = async (decision: unknown) => {
+    const id = randomUUID();
+    await db
+      .insertInto("device_host_decisions")
+      .values({
+        id,
+        org_id: orgId,
+        device_id: s.x.deviceId,
+        account_id: s.owner,
+        kind: "start",
+        scope: JSON.stringify({ ...plan, machineId, epoch, ceilingRevision: 1, revisions: [] }),
+        decision: JSON.stringify(decision),
+        expires_at: new Date(Date.now() + 600_000),
+        closed_at: new Date(),
+      })
+      .execute();
+    return id;
+  };
+  const intents = b.app.get(HostIntents);
+  const intentId = await decide({ actor: s.owner, allow: true });
+  const claimed = await scoped(() => intents.claim(orgId, intentId));
+  if (!claimed) throw Error("Expected the claimed decision");
+  // a duplicate dispatch claims nothing: the start runs once
+  expect(await scoped(() => intents.claim(orgId, intentId))).toBeUndefined();
+  const intent = {
+    orgId,
+    deviceId: s.x.deviceId,
+    intentId,
+    dispatchedAt: claimed.dispatchedAt,
+    spec: { service: plan.service, digest: plan.digest },
+  };
+  const authority = await scoped(() => hostIntentAuthority(s.kdb, intent));
+  if (!authority) throw Error("Expected the approving owner");
+  const ensure = (files?: Record<string, Uint8Array>) =>
+    s.as(authority)((p, sig) =>
+      p.ensureService?.(s.h, seamSpec(plan.service, files), { rules: seamRules }, sig),
+    );
+  const started = await s.drive(() => ensure(), { "service.ensure": seamStatus(plan.service) });
+  expect(started.bodies).toEqual([expect.objectContaining({ op: "service.ensure" })]);
+  // another digest: refused before the machine
+  await s.silent(() => ensure({ "main.js": Uint8Array.from([1]) }));
+  // another account's or a refused decision never yields the owner
+  for (const decision of [
+    { actor: randomUUID(), allow: true },
+    { actor: s.owner, allow: false },
+  ]) {
+    const other = await decide(decision);
+    expect(
+      await scoped(() =>
+        hostIntentAuthority(s.kdb, { ...intent, intentId: other, dispatchedAt: new Date() }),
+      ),
+    ).toBeNull();
+  }
+  // a revoked consent, an expired decision, then a removed owner: dropped, and the held
+  // authority's next call ends at its check
+  const revoke = sql`update capybara.device_owner_consents set revoked_at = now(), revoked_reason = 'owner'
+    where org_id = ${orgId} and device_id = ${s.x.deviceId} and kind = 'service'`;
+  await revoke.execute(raw);
+  expect(await scoped(() => hostIntentAuthority(s.kdb, intent))).toBeNull();
+  await s.silent(() => ensure());
+  await sql`update capybara.device_owner_consents set revoked_at = null, revoked_reason = null
+    where org_id = ${orgId} and device_id = ${s.x.deviceId}`.execute(raw);
+  expect(await scoped(() => hostIntentAuthority(s.kdb, intent))).not.toBeNull();
+  await db
+    .updateTable("device_host_decisions")
+    .set({ expires_at: new Date(Date.now() - 1000) })
+    .where("org_id", "=", orgId)
+    .where("id", "=", intentId)
+    .execute();
+  expect(await scoped(() => hostIntentAuthority(s.kdb, intent))).toBeNull();
+  await s.silent(() => ensure());
+  await db
+    .updateTable("device_host_decisions")
+    .set({ expires_at: new Date(Date.now() + 600_000) })
+    .where("org_id", "=", orgId)
+    .where("id", "=", intentId)
+    .execute();
+  await sql`delete from capybara.memberships where org_id = ${orgId} and account_id = ${s.owner}`.execute(
+    raw,
+  );
+  expect(await scoped(() => hostIntentAuthority(s.kdb, intent))).toBeNull();
+  await s.silent(() => ensure());
+});
+
+it("reaches a conversation target's own services by its call kind, as the owner", async () => {
+  const s = await seam();
+  const conversationId = randomUUID();
+  await sql`INSERT INTO capybara.conversations (id, org_id, account_id, device_id, kind, external)
+    VALUES (${conversationId}, ${orgId}, ${s.owner}, ${s.x.deviceId}, 'external',
+      ${JSON.stringify({ extension: "local-agents", targetKey: "codex" })}::jsonb)`.execute(raw);
+  const of = (call: "send" | "stop", plugin = "local-agents") =>
+    scoped(() =>
+      conversationTargetAuthority(s.kdb, {
+        orgId,
+        deviceId: s.x.deviceId,
+        conversationId,
+        plugin,
+        call,
+      }),
+    );
+  const send = await of("send");
+  if (!send) throw Error("Expected the conversation's owner");
+  const name = deviceServiceId("local-agents", "agents");
+  const body = Uint8Array.from(Buffer.from("hi"));
+  const request = (authority: DeviceCallAuthority, service = name) =>
+    s.as(authority)((p, sig) =>
+      p.serviceRequest?.(s.h, service, body, { timeoutMs: 5000, signal: sig }),
+    );
+  const ensure = (authority: DeviceCallAuthority) =>
+    s.as(authority)((p, sig) => p.ensureService?.(s.h, seamSpec(name), { rules: seamRules }, sig));
+  const started = await s.drive(() => ensure(send), { "service.ensure": seamStatus(name) });
+  expect(started.bodies).toEqual([expect.objectContaining({ op: "service.ensure" })]);
+  const asked = await s.drive(() => request(send), {
+    "service.request": { body: Buffer.from("ok").toString("base64") },
+  });
+  expect(asked.bodies).toEqual([expect.objectContaining({ op: "service.request", name })]);
+  // another plugin's service: refused before the machine
+  await s.silent(() => request(send, "browser.browser"));
+  // a stop never starts anything
+  const stop = await of("stop");
+  if (!stop) throw Error("Expected the conversation's owner");
+  await s.silent(() => ensure(stop));
+  // another plugin borrows nothing
+  expect(await of("send", "other-target")).toBeNull();
+  // the owner changed, then the conversation was deleted: dropped, and the held authority ends
+  const other = await accountsFor(db).createLocal({
+    login: `o-${randomUUID().slice(0, 8)}`,
+    password: PW,
+    displayName: "o",
+  });
+  await sql`update capybara.conversations set account_id = ${other.id}
+    where id = ${conversationId}`.execute(raw);
+  expect(await of("send")).toBeNull();
+  await s.silent(() => request(send));
+  await sql`update capybara.conversations set account_id = ${s.owner}, deleted_at = now()
+    where id = ${conversationId}`.execute(raw);
+  expect(await of("send")).toBeNull();
+  await s.silent(() => request(send));
+});
+
+it("drops a narrow entry whose owner is disabled or whose org is deleted", async () => {
+  const s = await seam();
+  const device = { orgId, deviceId: s.x.deviceId };
+  const authority = await scoped(() => loopbackRefreshAuthority(s.kdb, device));
+  if (!authority) throw Error("Expected the device owner");
+  const refresh = () =>
+    s.as(authority)((p, sig) =>
+      p.ensureService?.(s.h, seamSpec("demo.echo"), { ifRunning: true, rules: seamRules }, sig),
+    );
+  // the org's deletion leaves the device row standing: the entry still reads the org
+  await sql`update capybara.orgs set deleted_at = now() where id = ${orgId}`.execute(raw);
+  try {
+    expect(await scoped(() => loopbackRefreshAuthority(s.kdb, device))).toBeNull();
+  } finally {
+    await sql`update capybara.orgs set deleted_at = null where id = ${orgId}`.execute(raw);
+  }
+  await sql`update capybara.accounts set status = 'disabled' where id = ${s.owner}`.execute(raw);
+  expect(await scoped(() => loopbackRefreshAuthority(s.kdb, device))).toBeNull();
+  // the held authority ends at its next check: never run as the worker instead
+  await s.silent(refresh);
+});
+
+/** The worker role's emergency stop, built on this API replica's own parts. */
+function emergencyStop() {
+  const app = b.app;
+  return new ProviderEmergencyStop(
+    app.get(KernelDb),
+    app.get(TransactionHost),
+    app.get(OutboxService),
+    app.get(SandboxOperationIntents),
+    app.get(LockService),
+    new DeviceCleanupAllowance(),
+    new DeviceStopHost(
+      app.get(KernelDb),
+      app.get(DeviceTargets),
+      app.get(DialInRelay),
+      app.get(DeviceProviders),
+    ),
+  );
+}
+
+it("stops an owed tree on an isolated point through the kernel's direct stop", async () => {
+  const s = await seam();
+  const tree = await oweTree(s.x.m);
+  const job = (await tree.read()).data as GrantJob;
+  const viaPoint = vi.spyOn(s.child.point, "stopTree" as never);
+  const warn = vi.fn();
+  const app = b.app;
+  const worker = new GrantWorker(
+    app.get(KernelDb),
+    app.get(TransactionHost),
+    app.get(OutboxService),
+    app.get(PermissionCeilingWrites),
+    app.get(DeviceProviders),
+    app.get(HostPlacements),
+    emergencyStop(),
+    { warn },
+  );
+  const stopped = await s.drive(() => worker.process(job), { stopTree: tree.target });
+  expect(stopped.bodies).toEqual([{ op: "stopTree", args: tree.target }]);
+  expect(stopped.outcome.ok).toBe(true);
+  // never tried through the point (it has no lease-free binding and would refuse)
+  expect(viaPoint).not.toHaveBeenCalled();
+  await tree.check(true);
+  expect(warn).not.toHaveBeenCalled();
+});
+
+it("keeps an isolated owed tree stop owed, visibly, when nothing can deliver it", async () => {
+  const s = await seam();
+  const tree = await oweTree(s.x.m);
+  const job = (await tree.read()).data as GrantJob;
+  // no open stop evidence: no stop clock for the direct stop
+  await db
+    .updateTable("device_provider_stop_evidence")
+    .set({ settled_at: new Date() })
+    .where("org_id", "=", orgId)
+    .where("source_id", "=", (job as { id: string }).id)
+    .execute();
+  const warn = vi.fn();
+  const app = b.app;
+  const worker = new GrantWorker(
+    app.get(KernelDb),
+    app.get(TransactionHost),
+    app.get(OutboxService),
+    app.get(PermissionCeilingWrites),
+    app.get(DeviceProviders),
+    app.get(HostPlacements),
+    emergencyStop(),
+    { warn },
+  );
+  const before = requests(s.x.socket).length;
+  // returns instead of retrying a refusal forever; the binding stays owed
+  await scoped(() => worker.process(job));
+  expect(requests(s.x.socket)).toHaveLength(before);
+  expect(warn).toHaveBeenCalledWith(
+    expect.stringContaining("owed tree stop not deliverable"),
+    expect.objectContaining({ deviceId: s.x.deviceId }),
+  );
+  const binding = await db
+    .selectFrom("device_work_bindings")
+    .select("status")
+    .where("org_id", "=", orgId)
+    .where("id", "=", (job as { id: string }).id)
+    .executeTakeFirstOrThrow();
+  expect(binding.status).toBe("stopping");
+});
+
 // 5.1b T14: device services through the real child and the authenticated socket. Stops take
 // the reserved control path; the rest are ordinary steps.
 it("runs service work and stops through the real child", async () => {
@@ -2435,9 +3431,11 @@ it("runs service work and stops through the real child", async () => {
       },
     ];
     for (const item of cases) {
-      const c = await x.capture();
+      // A service request and its answer must fit the call budget (the test margin is 30 s).
+      const long = (item.call as { method: string }).method === "serviceRequest";
+      const c = await x.capture(long ? 40000 : undefined);
       const before = requests(x.socket).length;
-      const sent = child.work(c, item.call).then(
+      const sent = child.work(c, item.call, undefined, long ? 40000 : undefined).then(
         (value) => ({ ok: true as const, value }),
         (error) => ({ ok: false as const, error }),
       );

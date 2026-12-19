@@ -263,7 +263,7 @@ interface Options extends ParametersOfCall {
 }
 type ParametersOfCall = Parameters<typeof parseDeviceCall>[1];
 
-const WORKER_METHODS = [
+export const WORKER_METHODS = [
   "suspend",
   "destroy",
   "destroyByName",
@@ -292,10 +292,13 @@ function build(
   // The acting owner on their own device. A worker principal only narrows, stops or reads a
   // service status: the sweeps suspend and destroy, the reconcile job kills owed commands, a
   // reduction lowers, owed host and tree stops stop, maintenance checks a service's state.
+  // A network sync with no scopes is a pure retirement: it only narrows (the machine drops every
+  // context of the service), so the worker may send it; any scope needs the owner's principal.
+  const retirement = c.method === "syncServiceNetwork" && c.args.snapshot.scopes.length === 0;
   if (
     principal.kind === "account"
       ? principal.accountId !== g.accountId
-      : !WORKER_METHODS.some((m) => m === c.method)
+      : !WORKER_METHODS.some((m) => m === c.method) && !retirement
   )
     refuse();
   function ordinary(op: string, args: unknown) {
@@ -444,6 +447,36 @@ function build(
   }
 }
 
+/**
+ * The longest the machine works on one service start before it answers (packages/device
+ * `services/supervisor.ts`): a host service start is bounded by `HOST_SERVICE_START_TIMEOUT_MS`
+ * (30 s), a sandbox service by its ready wait `SERVICE_READY_TIMEOUT_MS` (15 s). An `ifRunning`
+ * ensure starts nothing and only reapplies the rules.
+ */
+export const HOST_SERVICE_START_MACHINE_MS = 30_000;
+export const SERVICE_START_MACHINE_MS = 15_000;
+
+/** How long the machine may work on `c` before it answers; undefined for a bounded quick act. */
+function machineWorkMs(c: DeviceCall): number | undefined {
+  switch (c.method) {
+    case "exec":
+      return c.args.req.timeoutMs;
+    case "serviceRequest":
+      return c.args.timeoutMs;
+    case "ensureService":
+      if (c.args.ifRunning === true) return undefined;
+      return c.args.spec.host ? HOST_SERVICE_START_MACHINE_MS : SERVICE_START_MACHINE_MS;
+    default:
+      return undefined;
+  }
+}
+
+/** Whether the machine's work on `c` and its answer fit `budget` (ms). */
+function fitsBudget(c: DeviceCall, g: { answerMarginMs: number }, budget: number): boolean {
+  const work = machineWorkMs(c);
+  return work === undefined || work + g.answerMarginMs <= budget;
+}
+
 function decoded(text: string) {
   const data = Buffer.from(text, "base64");
   if (data.toString("base64") !== text) refuse();
@@ -496,9 +529,10 @@ export function prepareLocal(call: BoundDeviceCall, options: Options): Prepared 
   const c = parseDeviceCall({ method: call.method, args: options.args }, options);
   const ceiling = options.ceiling && sdk.parseMachineConsent(options.ceiling);
   const body = build(call, c, g, ceiling, options.storedDigest);
-  // The whole request, answer included, must fit the budget: refuse a command that could
-  // still be running when the host gives up, before any frame leaves.
-  if (c.method === "exec" && c.args.req.timeoutMs + g.answerMarginMs > timeoutMs) refuse();
+  // The whole request, answer included, must fit the budget: refuse a command, a service
+  // request or a service start that could still be running when the host gives up, before any
+  // frame leaves.
+  if (!fitsBudget(c, g, timeoutMs)) refuse();
   if (secretEnv && c.method !== "exec" && c.method !== "startBackground") refuse();
   const localIds = c.method === "create" ? [] : [randomBytes(16).toString("hex")];
   const step = { step: c.method, localIds: [...localIds] };
@@ -592,7 +626,7 @@ export function prepareLocal(call: BoundDeviceCall, options: Options): Prepared 
           if (budget < 1) refuse();
           // The send budget can be shorter than the admitted one near the parent deadline:
           // the command and its answer must still fit, before any frame leaves.
-          if (c.method === "exec" && c.args.req.timeoutMs + g.answerMarginMs > budget) refuse();
+          if (!fitsBudget(c, g, budget)) refuse();
           const reply = await request(final, budget, signal);
           await verify(signal);
           if (!reply.ok) error = machineFailure(c, reply.error);

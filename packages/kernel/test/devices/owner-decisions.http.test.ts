@@ -1240,19 +1240,12 @@ it("retires the exact logged-out enrollment without touching replacement authori
       .where("org_id", "=", orgId)
       .where("placement_id", "=", placement)
       .executeTakeFirst(),
-  ).toEqual({ status: "retired", generation: 1 });
-  // The after-commit dispatcher may have moved this job to Redis before the HTTP reply.
+  ).toEqual({ status: "stopped", generation: 1 });
+  // A running placement's archived stop is an ordinary stop: no rotation restarts it.
   const jobId = `device-grant-rotate-${placement}`;
   await drainOutbox(kernel.app, { jobId });
   const maintenance = kernel.app.get<Queue>(getQueueToken(MAINTENANCE_QUEUE_NAME));
-  expect((await maintenance.getJob(jobId))?.data).toEqual({
-    orgId,
-    deviceId: id,
-    placementId: placement,
-    extension: "test",
-    service: "worker",
-    kind: "rotate",
-  });
+  expect(await maintenance.getJob(jobId)).toBeUndefined();
   expect(
     await db
       .selectFrom("device_private_hosts")
