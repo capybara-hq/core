@@ -1,5 +1,53 @@
 # @capybara-hq/testing
 
+## 0.1.0-rc.107
+
+### Patch Changes
+
+- 9bc0c34: Traced isolated calls report more of a cold burst's time (diagnostics only, nothing without a
+  subscriber): a pool checkout (and whether it opened a PostgreSQL session) and an awaited grant
+  epoch read are published as wait records of the kernel query trace, and three cheap stages cover
+  the kernel's own work from the preflight's end to the request's send (`invoke-scope`,
+  `invoke-entry`, `lane-bind`). The isolation load harness neither counts nor subtracts the waits,
+  so no verdict input changes.
+- 2017b23: A cold isolated admission starts its org capacity policy read when its grant check goes to the
+  database, so the two overlap instead of running one after the other. Only the kernel's read runs
+  early, and its 200 ms limit counts from its start. Its outcome, errors, logs and metrics are
+  consumed only after the grant passes; a denied grant discards it, at the cost of a second query. A
+  call that ends early returns at once, but its preflight slot stays held until its read settles (up
+  to 200 ms), so early reads never exceed the org's preflight slots. A warm admission reads after its
+  cached grant, as before, and starts no read when its caller left during the grant check. The
+  preflight's kernel query trace now records when a scoped standalone read ends, whether it
+  succeeded, and the stage a round trip belongs to. The isolation load harness counts overlapping
+  nested stages once, and subtracts from the grant check only its own round trips.
+- 152b084: The isolated PostgreSQL multiplexer prepares a backend ahead: a clean release by a connection
+  whose invocation is live, with no borrow waiting, runs the full prelude (`DISCARD ALL` and the
+  lease's org scope) at once, so that connection's next transaction starts without the prelude's
+  round trip on its path. The backend is marked for that one connection and lease; any other
+  borrower, and the connection once it or its lease ended, gets the prelude again. Borrow traces
+  say whether a borrow was prepared ahead or prepared one, and the isolation load harness reports
+  the preludes per call.
+- a731c45: The scale400 admission derives each step's expected windows and cold bursts from capacity's
+  `stepPlan`, the plan `runCapacity` runs, so reports with #2217's lengthened windows are admitted.
+  It also checks the fixed-demand heavy stream (#2187) and requires passed round gates. The
+  diagnostic's deadline follows the 400 step's planned windows instead of a fixed 45 minutes.
+- Updated dependencies [9bc0c34]
+- Updated dependencies [d2ab517]
+- Updated dependencies [2017b23]
+- Updated dependencies [4da87d5]
+- Updated dependencies [1558109]
+- Updated dependencies [be1b181]
+- Updated dependencies [d8a5e38]
+- Updated dependencies [3f6bbd2]
+- Updated dependencies [084d0a9]
+- Updated dependencies [ee45380]
+- Updated dependencies [b6dbc84]
+- Updated dependencies [fd7b469]
+- Updated dependencies [152b084]
+- Updated dependencies [b84213e]
+  - @capybara-hq/kernel@0.1.0-rc.200
+  - @capybara-hq/plugin-tools@0.1.0-rc.47
+
 ## 0.1.0-rc.106
 
 ### Patch Changes
