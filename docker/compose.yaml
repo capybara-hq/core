@@ -11,7 +11,8 @@
 # converts it to split roles (docs/deploy/upgrade.md).
 #
 # This file, db-roles.sql beside it and .env are all you need on the host. Conversation sandboxes
-# use the host Docker socket through sandbox-proxy and pull their images from ghcr.io on first use.
+# use the host Docker socket through sandbox-proxy and device-engine-guard (the only container that
+# mounts it) and pull their images from ghcr.io on first use.
 # Local build from a checkout instead of pulling:
 #   docker compose -f compose.yaml -f compose.build.yaml build
 # Needs Docker Compose v2.23 or newer (inline `configs: content:`).
@@ -20,7 +21,8 @@
 # object-store-s3 plugin, proxied by web on its own origin) and createbuckets; db-roles (one-shot:
 # the database logins), init (one-shot: migrate, bootstrap the plugins pinned in bootstrap.json,
 # reconcile the extension logins, then create the super admin if needed);
-# api, worker and gateway (the three kernel roles); sandbox-proxy; web (the only published port).
+# api, worker and gateway (the three kernel roles); sandbox-proxy and device-engine-guard (with its
+# one-shot device-engine-guard-volumes); web (the only published port).
 # Scale workers with `docker compose up -d --scale worker=N`.
 #
 # Ports: only web is published. Networks: "frontend" holds only web and api, "objectstore" only web
@@ -30,7 +32,8 @@
 # trusts one proxy hop: web).
 #
 # Secrets: nothing secret is written here; values come from .env (POSTGRES_PASSWORD,
-# CAPYBARA_DB_*_PASSWORD, CAPYBARA_MASTER_KEY, CAPYBARA_S3_*) and from the admin password file.
+# CAPYBARA_DB_*_PASSWORD, CAPYBARA_MASTER_KEY, CAPYBARA_S3_*, CAPYBARA_DEVICE_ENGINE_CALLER_SECRET)
+# and from the admin password file.
 #
 # Database: split roles with row level security enforced (db.rls enforce). The
 # kernel roles serve as capybara_runtime, which owns nothing and is subject to the org policies;
@@ -88,6 +91,14 @@ x-kernel-env: &kernel-env
   # Keep the origin equal to the endpoint above when you change it.
   CAPYBARA_NET__PRIVATE_ENDPOINTS__OBJECT_STORE__ORIGIN: http://seaweedfs-s3:8333
   CAPYBARA_NET__PRIVATE_ENDPOINTS__OBJECT_STORE__PLUGINS: '["object-store-s3"]'
+
+  # The kernel's Docker device route (spec 2026-12-19 docker-production-transport §2.2, §2.3): the
+  # deployment's identity, sandbox-proxy on the internal sandbox network, and the caller secret the
+  # replicas prove to device-engine-guard before every attest. All three come from .env (the
+  # installer generates the first and the last; docs/deploy/README.md, "First start").
+  CAPYBARA_DEPLOYMENT__ID: ${CAPYBARA_DEPLOYMENT_ID:?set CAPYBARA_DEPLOYMENT_ID in .env (a UUID; docs/deploy/README.md)}
+  CAPYBARA_SANDBOX__DOCKER_ENGINE__URL: http://sandbox-proxy:2375
+  CAPYBARA_SANDBOX__ENGINE_GUARD__CALLER_SECRET: ${CAPYBARA_DEVICE_ENGINE_CALLER_SECRET:?set CAPYBARA_DEVICE_ENGINE_CALLER_SECRET in .env (openssl rand -base64 32)}
 
   # An unset value selects the bundled proxy. An explicitly empty value leaves the plugin unconfigured.
   CAPYBARA_EXTENSION_CONFIG__DEVICE_DOCKER__ENDPOINT: "${CAPYBARA_DEVICE_DOCKER_ENDPOINT-tcp://sandbox-proxy:2375}"
@@ -502,31 +513,112 @@ services:
   # profile below and set CAPYBARA_SANDBOX__IMAGE and the plugin's egressProxyImage. These git
   # build contexts use the marketplace.commit pinned in packages/kernel/bootstrap.json.
   #
-  # sandbox-proxy is the only container that mounts the Docker socket, and it allows only the
-  # Engine API calls the plugin uses (the same rules as docker/sandbox-proxy/haproxy.cfg, inlined
-  # below). Whoever reaches it nearly controls Docker: it sits only on the internal "sandbox"
+  # The route (spec 2026-12-19 docker-production-transport §2.2): kernel roles -> sandbox-proxy
+  # (HAProxy, the Engine API allowlist of docker/sandbox-proxy/haproxy.cfg, inlined below) -> the
+  # guard's Unix socket -> device-engine-guard, the only container that mounts the Docker socket.
+  # Whoever reaches sandbox-proxy reaches the guard: it sits only on the internal "sandbox"
   # network, which only the kernel roles join (api, worker and gateway: each calls the sandbox
-  # provider), never web, and it never publishes a port, not even on 127.0.0.1.
+  # provider), never web, and neither it nor the guard ever publishes a port, not even on
+  # 127.0.0.1. pnpm check:compose-sandbox keeps it so.
   sandbox-proxy:
     deploy:
       replicas: ${CAPYBARA_SANDBOX_PROXY_SCALE:-1}
     image: haproxy:3.2-alpine@sha256:254e6370f01cd654e0744edf607c67f33777c1b6a9dc0d4b28bcba7171460122
     restart: unless-stopped
-    # Reading the Docker socket needs root.
-    user: root
+    # HAProxy's own uid, in the guard socket's group (the socket is 0660): it reaches no Engine.
+    user: "99:99"
+    group_add: ["10005"]
+    # Not read_only: Compose copies an inline config (and the guard's secret) into the container,
+    # which it cannot do for a read-only service.
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    depends_on:
+      device-engine-guard:
+        condition: service_started
+        restart: true
     volumes:
-      - /var/run/docker.sock:/var/run/docker.sock
+      - device-engine-guard-socket:/run/capybara-device-engine-guard
     configs:
       - source: sandbox-proxy-haproxy
         target: /usr/local/etc/haproxy/haproxy.cfg
     networks:
       - sandbox
 
+  # The device-engine guard (spec §2.2, §2.3): the sole holder of the Docker socket, on no network.
+  # It answers sandbox-proxy's GET /_capybara/challenge and /_capybara/attest itself, forwards a
+  # business request only on a connection that attested (the caller secret, a measured /info and
+  # the pinned images), and mirrors the allowlist. One replica, non-root, in the Docker socket's
+  # group. It refuses a socket owned by gid 0: Docker Desktop's root:root socket does not work;
+  # a Linux host's root:docker does (CAPYBARA_DOCKER_GID: stat -c %g /var/run/docker.sock).
+  device-engine-guard:
+    deploy:
+      replicas: ${CAPYBARA_DEVICE_ENGINE_GUARD_SCALE:-1}
+    image: *api-image
+    entrypoint: ["node", "/app/node_modules/@capybara-hq/kernel/dist/sandbox/device-engine-guard/main.js"]
+    # Its own uid; its socket's group (10005) comes from the socket volume's setgid directory.
+    user: "10003:10003"
+    group_add: ["${CAPYBARA_DOCKER_GID:?set CAPYBARA_DOCKER_GID in .env (stat -c %g /var/run/docker.sock)}"]
+    restart: unless-stopped
+    # Not read_only: Compose copies the caller secret in as a 0400 file owned by the guard.
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    healthcheck:
+      disable: true
+    depends_on:
+      device-engine-guard-volumes:
+        condition: service_completed_successfully
+    environment:
+      DEVICE_ENGINE_GUARD_SOCKET: /run/capybara-device-engine-guard/guard.sock
+      DEVICE_ENGINE_SOCKET: /var/run/docker.sock
+      DEVICE_ENGINE_SOCKET_GID: ${CAPYBARA_DOCKER_GID:?set CAPYBARA_DOCKER_GID in .env (stat -c %g /var/run/docker.sock)}
+      # K: created once by this guard (O_EXCL) on its own volume, never regenerated while it exists.
+      DEVICE_ENGINE_KEY: /var/lib/capybara-device-engine-key/k
+      # The images device-docker's revision pins, by digest: the attest checks exactly these.
+      DEVICE_ENGINE_SANDBOX_IMAGE: ${CAPYBARA_DEVICE_ENGINE_SANDBOX_IMAGE:-ghcr.io/capybara-hq/capybara-sandbox@sha256:260175271444e313209ce5ed76f9067da584c847bc30d4689dae36668e22da4d}
+      DEVICE_ENGINE_EGRESS_IMAGE: ${CAPYBARA_DEVICE_ENGINE_EGRESS_IMAGE:-ghcr.io/capybara-hq/capybara-sandbox-egress@sha256:bc8b096d463eb4280dca8cdf597f2fa7e5dc3c418ed90e146e24e3ddc45f98ba}
+      CAPYBARA_DEPLOYMENT_ID: ${CAPYBARA_DEPLOYMENT_ID:?set CAPYBARA_DEPLOYMENT_ID in .env (a UUID; docs/deploy/README.md)}
+      # The same value as the kernel's caller secret, as a file: an env value shows in docker inspect.
+      DEVICE_ENGINE_CALLER_SECRET_FILE: /run/secrets/device_engine_caller_secret
+    secrets:
+      - source: device_engine_caller_secret
+        uid: "10003"
+        gid: "10003"
+        mode: 0400
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - device-engine-guard-socket:/run/capybara-device-engine-guard
+      - device-engine-key:/var/lib/capybara-device-engine-key
+    network_mode: none
+
+  # One-shot, before the guard: owns the guard's two volumes for it (a new named volume is root's).
+  # The socket directory is setgid to the socket group 10005 (sandbox-proxy's), the key directory to
+  # the key group 10004 (the isolation overlay's extension-engine-guard reads K through it, read-only;
+  # K is created 0440). Nothing here reads or writes K.
+  device-engine-guard-volumes:
+    deploy:
+      replicas: ${CAPYBARA_DEVICE_ENGINE_GUARD_SCALE:-1}
+    image: *api-image
+    user: "0"
+    restart: "no"
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        set -eu
+        install -d -o 10003 -g 10005 -m 2750 /run/capybara-device-engine-guard
+        install -d -o 10003 -g 10004 -m 2750 /var/lib/capybara-device-engine-key
+    healthcheck:
+      disable: true
+    volumes:
+      - device-engine-guard-socket:/run/capybara-device-engine-guard
+      - device-engine-key:/var/lib/capybara-device-engine-key
+    network_mode: none
+
   # One-shot, profile sandbox-build: offline route: build the images locally and set
   # CAPYBARA_SANDBOX__IMAGE and the plugin's egressProxyImage.
   sandbox-image:
     profiles: ["sandbox-build"]
-    build: https://github.com/capybara-hq/plugins.git#3b7ba6c145c625ed198c3b369048bdd0a529372a:plugins/device-docker/image
+    build: https://github.com/capybara-hq/plugins.git#8c7b31b215cb03f1bfdab550c6edd4a5bdcfcd5a:plugins/device-docker/image
     image: capybara-sandbox:latest
     command: ["true"]
     restart: "no"
@@ -534,7 +626,7 @@ services:
 
   sandbox-egress-image:
     profiles: ["sandbox-build"]
-    build: https://github.com/capybara-hq/plugins.git#3b7ba6c145c625ed198c3b369048bdd0a529372a:plugins/device-docker/egress-proxy
+    build: https://github.com/capybara-hq/plugins.git#8c7b31b215cb03f1bfdab550c6edd4a5bdcfcd5a:plugins/device-docker/egress-proxy
     image: capybara-sandbox-egress:latest
     command: ["node", "-e", "0"]
     restart: "no"
@@ -560,11 +652,22 @@ secrets:
   admin_password:
     # Unset: /dev/null (not a regular file), and init skips creating the admin.
     file: ${CAPYBARA_INIT_ADMIN_PASSWORD_FILE:-/dev/null}
+  # The kernel's sandbox.engineGuard.callerSecret, copied into the guard as a 0400 file.
+  device_engine_caller_secret:
+    environment: CAPYBARA_DEVICE_ENGINE_CALLER_SECRET
 
 volumes:
   pgdata:
   valkeydata:
   seaweedfsdata:
+  # The guard's Unix socket, shared only with sandbox-proxy.
+  device-engine-guard-socket:
+  # K, the device guard's 256-bit key. Exclude it from every backup: a restored host or database
+  # then measures new tags and every Docker device fails closed until the super admin re-enrolls
+  # (docs/deploy/README.md, "Backups and the device Engine key"). Losing K has the same effect.
+  device-engine-key:
+    labels:
+      dev.capybara.backup: exclude
 
 configs:
   seaweedfs-s3:
@@ -599,34 +702,38 @@ configs:
         option dontlognull
         timeout connect 10s
         timeout http-request 30s
-        timeout client 8h
-        timeout server 8h
-        timeout tunnel 8h
+        timeout client 16m
+        timeout server 16m
+        timeout tunnel 120s
 
       frontend docker
         bind :2375
         option http-buffer-request
 
-        acl m_get method GET HEAD
+        http-request del-header x-capybara-src
+        http-request set-header x-capybara-src %[src]
+
+        acl m_get method GET
         acl m_post method POST
         acl m_delete method DELETE
 
-        acl p_ping path_reg '^(/v1\.[0-9]+)?/(_ping|version)$$'
-        acl p_container_create path_reg '^(/v1\.[0-9]+)?/containers/create$$'
-        acl p_container path_reg '^(/v1\.[0-9]+)?/containers/cap-[A-Za-z0-9_.-]+$$'
-        acl p_container_json path_reg '^(/v1\.[0-9]+)?/containers/cap-[A-Za-z0-9_.-]+/json$$'
-        acl p_container_op path_reg '^(/v1\.[0-9]+)?/containers/cap-[A-Za-z0-9_.-]+/(start|stop|kill|restart|unpause)$$'
-        acl p_container_exec path_reg '^(/v1\.[0-9]+)?/containers/cap-[A-Za-z0-9_.-]+/exec$$'
-        acl p_exec_start path_reg '^(/v1\.[0-9]+)?/exec/[A-Za-z0-9]+/start$$'
-        acl p_exec_json path_reg '^(/v1\.[0-9]+)?/exec/[A-Za-z0-9]+/json$$'
-        acl p_volume_create path_reg '^(/v1\.[0-9]+)?/volumes/create$$'
-        acl p_volume path_reg '^(/v1\.[0-9]+)?/volumes/cap-[A-Za-z0-9_.-]+$$'
-        acl p_network_create path_reg '^(/v1\.[0-9]+)?/networks/create$$'
-        acl p_network path_reg '^(/v1\.[0-9]+)?/networks/cap[A-Za-z0-9_.-]*$$'
-        acl p_image_json path_reg '^(/v1\.[0-9]+)?/images/[A-Za-z0-9][A-Za-z0-9_./:@-]*/json$$'
-        acl p_image_pull path_reg '^(/v1\.[0-9]+)?/images/create$$'
+        acl p_capybara url_reg '^/_capybara/(challenge|attest)$$'
+        acl p_version path_reg '^/v1\.44/version$$'
+        acl p_container_create path_reg '^/v1\.44/containers/create$$'
+        acl p_container path_reg '^/v1\.44/containers/cap-[A-Za-z0-9_.-]+$$'
+        acl p_container_json path_reg '^/v1\.44/containers/cap-[A-Za-z0-9_.-]+/json$$'
+        acl p_container_op path_reg '^/v1\.44/containers/cap-[A-Za-z0-9_.-]+/(start|stop|kill|restart|pause|unpause)$$'
+        acl p_container_exec path_reg '^/v1\.44/containers/cap-[A-Za-z0-9_.-]+/exec$$'
+        acl p_exec_start path_reg '^/v1\.44/exec/[A-Za-z0-9]+/start$$'
+        acl p_exec_json path_reg '^/v1\.44/exec/[A-Za-z0-9]+/json$$'
+        acl p_volume_create path_reg '^/v1\.44/volumes/create$$'
+        acl p_volume path_reg '^/v1\.44/volumes/cap-[A-Za-z0-9_.-]+$$'
+        acl p_network_create path_reg '^/v1\.44/networks/create$$'
+        acl p_network path_reg '^/v1\.44/networks/cap-[A-Za-z0-9_.-]+$$'
+        acl p_image_json path_reg '^/v1\.44/images/(?!.*(/\.\.?/|//))[A-Za-z0-9][A-Za-z0-9_./:@-]*/json$$'
+        acl p_image_pull path_reg '^/v1\.44/images/create$$'
 
-        acl p_body path_reg '^(/v1\.[0-9]+)?/(containers/create|containers/cap-[A-Za-z0-9_.-]+/exec|volumes/create|networks/create)$$'
+        acl p_body path_reg '^/v1\.44/(containers/create|containers/cap-[A-Za-z0-9_.-]+/exec|volumes/create|networks/create)$$'
         acl json_ct req.hdr(content-type) -m beg application/json
         acl has_te req.hdr(transfer-encoding) -m found
         acl has_cl req.hdr(content-length) -m found
@@ -654,12 +761,12 @@ configs:
         acl b_secopt_ok req.body -m reg -i '"securityopt"\s*:\s*\[\s*"no-new-privileges(:true)?"\s*\]'
         acl b_runtime_bad req.body -m reg -i '"runtime"\s*:\s*"(?!(runc|runsc)")'
         acl b_netmode req.body -m reg -i '"networkmode"\s*:'
-        acl b_netmode_ok req.body -m reg -i '"networkmode"\s*:\s*"(none|cap[a-z0-9_.-]*)"'
+        acl b_netmode_ok req.body -m reg -i '"networkmode"\s*:\s*"(none|cap-[a-z0-9_.-]+)"'
         acl b_endpoints req.body -m reg -i '"endpointsconfig"\s*:'
-        acl b_endpoints_ok req.body -m reg -i '"endpointsconfig"\s*:\s*\{(\s*"cap[a-z0-9_.-]*"\s*:\s*\{\s*\}\s*,?)*\s*\}'
+        acl b_endpoints_ok req.body -m reg -i '"endpointsconfig"\s*:\s*\{(\s*"cap-[a-z0-9_.-]+"\s*:\s*\{\s*\}\s*,?)*\s*\}'
         acl b_dup_key req.body -m reg -i '"(?<k>hostconfig|networkingconfig|networkmode|securityopt|endpointsconfig|name|driver)"\s*:[\s\S]*"\k<k>"\s*:'
         acl b_name_cap req.body -m reg -i '"name"\s*:\s*"cap-[a-z0-9_.-]+"'
-        acl b_netname_cap req.body -m reg -i '"name"\s*:\s*"cap[a-z0-9_.-]*"'
+        acl b_netname_cap req.body -m reg -i '"name"\s*:\s*"cap-[a-z0-9_.-]+"'
         acl b_local_opts req.body -m reg -i '"(device|o|type)"\s*:'
         acl b_driver_bad req.body -m reg -i '"driver"\s*:\s*"(?!bridge")'
         acl q_name_cap urlp(name) -m reg '^cap-[A-Za-z0-9_.-]+$$'
@@ -699,7 +806,8 @@ configs:
 
         http-request deny deny_status 403 if m_post p_image_pull !q_pull_only
 
-        http-request allow if m_get p_ping
+        http-request allow if m_get p_capybara
+        http-request allow if m_get p_version
         http-request allow if m_post p_container_create
         http-request allow if m_get p_container_json
         http-request allow if m_post p_container_op
@@ -717,7 +825,10 @@ configs:
         http-request allow if m_post p_image_pull
         http-request deny deny_status 403
 
-        default_backend dockerd
+        default_backend guard
 
-      backend dockerd
-        server dockerd /var/run/docker.sock
+      backend guard
+        option http-keep-alive
+        http-reuse never
+        retries 0
+        server guard /run/capybara-device-engine-guard/guard.sock maxconn 256

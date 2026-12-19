@@ -7,6 +7,7 @@ import { BOOTSTRAP_COMPOSE_FILES, checkBootstrap } from "../bootstrap.js";
 import { checkBootstrapPreseed } from "../bootstrap-preseed.js";
 import { checkComposeEnv } from "../compose-env.js";
 import { checkComposeHaproxyRepo } from "../compose-haproxy.js";
+import { checkComposeSandbox } from "../compose-sandbox.js";
 import { checkConfigDocs } from "../config-docs.js";
 import { checkSdkComments } from "../english-comments.js";
 import { checkDesignI18n, checkI18n, checkWebI18nKeys } from "../i18n.js";
@@ -50,6 +51,7 @@ export const RUNNERS: Record<string, NamedCheck> = {
     ],
   },
   "compose-env": { name: "Compose kernel environment", run: () => checkComposeEnv(root) },
+  "compose-sandbox": { name: "Compose sandbox route", run: () => checkComposeSandbox(root) },
   i18n: {
     name: "UI copy",
     run: () => [

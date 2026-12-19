@@ -65,6 +65,9 @@ cd docker
   echo "CAPYBARA_S3_ACCESS_KEY=$(openssl rand -hex 24)"
   echo "CAPYBARA_S3_SECRET_KEY=$(openssl rand -hex 24)"
   echo "CAPYBARA_SETUP_TOKEN=$(openssl rand -hex 16)"     # the setup page asks for it
+  echo "CAPYBARA_DEPLOYMENT_ID=$(openssl rand -hex 16 | sed -E 's/^(.{8})(.{4}).(.{3}).(.{3})(.{12})$/\1-\2-4\3-a\4-\5/')"   # a UUID
+  echo "CAPYBARA_DEVICE_ENGINE_CALLER_SECRET=$(openssl rand -base64 32)"   # kernel to device-engine-guard
+  echo "CAPYBARA_DOCKER_GID=$(stat -c %g /var/run/docker.sock 2>/dev/null || stat -L -f %g /var/run/docker.sock)"
 } > .env
 docker compose up -d
 docker compose ps -a     # db-roles, createbuckets and init exit 0; the other services stay running

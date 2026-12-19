@@ -131,19 +131,36 @@ When you're done: `docker compose -f docker/compose.dev.yaml down` (add `-v` to 
 ## Docker devices
 
 The dev kernel installs `device-docker` from the bootstrap pins, but it stays pending configuration
-(the admin console reports the missing Docker proxy endpoint) until it has an endpoint. Locally it reaches
-Docker Desktop or your Docker Engine through the socket proxy of `docker/compose.dev.yaml`, which
-publishes `127.0.0.1:2375` for local development only:
+(the admin console reports the missing Docker proxy endpoint) until it has an endpoint. Locally it
+reaches your Docker Engine through the socket proxy and the device-engine guard of
+`docker/compose.dev.yaml` (profile `sandbox`). The proxy publishes `127.0.0.1:2375` for local
+development only, and the guard, the only container that mounts `docker.sock`, needs a kernel image
+that carries it (`docker/test/kernel-image.sh` builds `capybara-api:test`, the default):
+
+```bash
+# docker/.env, read by compose for the guard's values
+CAPYBARA_DEPLOYMENT_ID=<a UUID>
+CAPYBARA_DEVICE_ENGINE_CALLER_SECRET=<openssl rand -base64 32>
+CAPYBARA_DOCKER_GID=<stat -c %g /var/run/docker.sock>
+```
 
 ```bash
 docker compose -p capybara-dev -f docker/compose.dev.yaml --profile sandbox up -d sandbox-proxy
 ```
 
-Then give the plugin that endpoint and the `runc` runtime (Docker Desktop has no gVisor, the
-plugin's default `runsc`), either in **Admin → Plugins → device-docker → Extension** or in `.env`
-before `pnpm dev:kernel`, the same way Compose sets them:
+**Docker Desktop cannot run the guard.** It refuses a Docker socket owned by gid 0, and inside
+Docker Desktop's VM the socket is `root:root`. Use a Linux Docker Engine (`root:docker`) for Docker
+devices, or local devices on Docker Desktop.
+
+Then give the kernel the same values (`deployment.id`, `sandbox.engineGuard.callerSecret`,
+`sandbox.dockerEngine.url` `http://127.0.0.1:2375`) and the plugin its endpoint and the `runc`
+runtime (Docker Desktop has no gVisor, the plugin's default `runsc`), either in **Admin → Plugins →
+device-docker → Extension** or in `.env` before `pnpm dev:kernel`, the same way Compose sets them:
 
 ```dotenv
+CAPYBARA_DEPLOYMENT__ID=<the same UUID>
+CAPYBARA_SANDBOX__ENGINE_GUARD__CALLER_SECRET=<the same secret>
+CAPYBARA_SANDBOX__DOCKER_ENGINE__URL=http://127.0.0.1:2375
 CAPYBARA_EXTENSION_CONFIG__DEVICE_DOCKER__ENDPOINT=tcp://127.0.0.1:2375
 CAPYBARA_EXTENSION_CONFIG__DEVICE_DOCKER__RUNTIME=runc
 ```
@@ -153,7 +170,7 @@ device-docker on for the org in **Plugins**. The plugin pulls the sandbox and eg
 ghcr.io on the first device; `--profile sandbox-build` builds them locally instead (then set
 `CAPYBARA_SANDBOX__IMAGE` and the plugin's `egressProxyImage`). The proxy restarts with Docker;
 stop it with `docker compose -p capybara-dev -f docker/compose.dev.yaml --profile sandbox stop
-sandbox-proxy`. More in [docs/guide/sandbox.md](guide/sandbox.md#docker).
+sandbox-proxy device-engine-guard`. More in [docs/guide/sandbox.md](guide/sandbox.md#docker).
 
 ## Public network cutover for devices without an owner
 

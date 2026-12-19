@@ -1,0 +1,174 @@
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { checkComposeSandbox, SANDBOX_MODELS } from "../src/compose-sandbox.js";
+
+/**
+ * check:compose-sandbox (spec 2026-12-19 docker-production-transport §7, S3): on the rendered
+ * Compose models, neither sandbox-proxy nor the guard publishes a port, the sandbox network stays
+ * internal with exactly the kernel roles and the proxy, only the guard mounts the Docker socket,
+ * and nothing but those can share a network with the proxy.
+ */
+
+const repo = join(import.meta.dirname, "../../..");
+const roots: string[] = [];
+afterEach(async () => {
+  while (roots.length > 0) await rm(roots.pop() as string, { recursive: true, force: true });
+});
+
+/** A copy of the shipped compose files with `edit` applied to one of them. */
+async function violating(file: string, edit: (text: string) => string) {
+  const root = await mkdtemp(join(tmpdir(), "compose-sandbox-"));
+  roots.push(root);
+  for (const model of SANDBOX_MODELS) {
+    for (const f of model) {
+      await mkdir(join(root, f, ".."), { recursive: true });
+      const text = await readFile(join(repo, f), "utf8");
+      await writeFile(join(root, f), f === file ? edit(text) : text);
+    }
+  }
+  return (await checkComposeSandbox(root)).map((f) => `${f.rule}: ${f.message}`);
+}
+
+function replaceOnce(text: string, from: string, to: string) {
+  if (!text.includes(from)) throw new Error(`fixture anchor missing: ${from}`);
+  return text.replace(from, to);
+}
+
+describe("compose-sandbox", () => {
+  it("passes for the shipped compose files", async () => {
+    expect(await checkComposeSandbox(repo)).toEqual([]);
+  });
+
+  it("fails when sandbox-proxy publishes a port, even on 127.0.0.1", async () => {
+    const out = await violating("docker/compose.yaml", (t) =>
+      replaceOnce(
+        t,
+        "    networks:\n      - sandbox\n\n  # The device-engine guard",
+        '    ports: ["127.0.0.1:2375:2375"]\n    networks:\n      - sandbox\n\n  # The device-engine guard',
+      ),
+    );
+    expect(out).toEqual([
+      expect.stringMatching(/^compose-sandbox-ports: .*sandbox-proxy publishes/),
+    ]);
+  });
+
+  it("fails when the guard publishes a port or joins a network", async () => {
+    const out = await violating("docker/compose.yaml", (t) =>
+      replaceOnce(
+        t,
+        "      - device-engine-key:/var/lib/capybara-device-engine-key\n    network_mode: none\n\n  # One-shot",
+        '      - device-engine-key:/var/lib/capybara-device-engine-key\n    ports: ["2375"]\n    networks: [sandbox]\n\n  # One-shot',
+      ),
+    );
+    expect(out).toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(/^compose-sandbox-ports: .*device-engine-guard publishes/),
+      ]),
+    );
+    expect(out).toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(/^compose-sandbox-guard-network: .*device-engine-guard/),
+      ]),
+    );
+  });
+
+  it("fails when the sandbox network is not internal", async () => {
+    const out = await violating("docker/compose.yaml", (t) =>
+      replaceOnce(t, "  sandbox:\n    internal: true\n", "  sandbox: {}\n"),
+    );
+    expect(out).toEqual(
+      expect.arrayContaining([expect.stringMatching(/^compose-sandbox-internal: /)]),
+    );
+  });
+
+  it("fails when another service joins the sandbox network (web, or an overlay's service)", async () => {
+    const base = await violating("docker/compose.yaml", (t) =>
+      replaceOnce(
+        t,
+        "    networks:\n      - frontend\n      - objectstore\n      - devices\n",
+        "    networks:\n      - frontend\n      - objectstore\n      - devices\n      - sandbox\n",
+      ),
+    );
+    expect(base).toEqual(
+      expect.arrayContaining([expect.stringMatching(/^compose-sandbox-members: .*web/)]),
+    );
+    const overlay = await violating("docker/compose.extension-isolation.yaml", (t) =>
+      replaceOnce(
+        t,
+        "    networks: [extension-engine, extension-engine-backend]",
+        "    networks: [extension-engine, extension-engine-backend, sandbox]",
+      ),
+    );
+    expect(overlay).toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(/^compose-sandbox-members: .*extension-engine-proxy/),
+      ]),
+    );
+  });
+
+  it("fails when sandbox-proxy shares another network (where lanes or sandboxes could reach it)", async () => {
+    const out = await violating("docker/compose.extension-isolation.yaml", (t) =>
+      replaceOnce(
+        t,
+        "services:\n",
+        "services:\n  sandbox-proxy:\n    networks: [extension-engine]\n",
+      ),
+    );
+    expect(out).toEqual(
+      expect.arrayContaining([expect.stringMatching(/^compose-sandbox-reach: .*extension-engine/)]),
+    );
+  });
+
+  it("fails when a network or the project takes a cap- name the guard's network rule admits", async () => {
+    const named = await violating("docker/compose.yaml", (t) =>
+      replaceOnce(
+        t,
+        "  sandbox:\n    internal: true\n",
+        "  sandbox:\n    internal: true\n    name: cap-sandbox\n",
+      ),
+    );
+    expect(named).toEqual(
+      expect.arrayContaining([expect.stringMatching(/^compose-sandbox-reach: .*cap-sandbox/)]),
+    );
+    const project = await violating("docker/compose.yaml", (t) =>
+      replaceOnce(t, "name: capybara\n", "name: cap-prod\n"),
+    );
+    expect(project).toEqual(
+      expect.arrayContaining([expect.stringMatching(/^compose-sandbox-reach: .*cap-prod/)]),
+    );
+  });
+
+  it("fails when any service but the guard mounts the Docker socket", async () => {
+    const proxy = await violating("docker/compose.yaml", (t) =>
+      replaceOnce(
+        t,
+        "      - device-engine-guard-socket:/run/capybara-device-engine-guard\n    configs:",
+        "      - device-engine-guard-socket:/run/capybara-device-engine-guard\n      - /var/run/docker.sock:/var/run/docker.sock\n    configs:",
+      ),
+    );
+    expect(proxy).toEqual([expect.stringMatching(/^compose-sandbox-socket: .*sandbox-proxy/)]);
+    const longForm = await violating("docker/isolation-host/compose.isolation-host.yaml", (t) =>
+      replaceOnce(
+        t,
+        "  worker:\n    environment: *isolation-env\n    volumes: [*postgres-socket]\n",
+        "  worker:\n    environment: *isolation-env\n    volumes:\n      - *postgres-socket\n      - type: bind\n        source: /run/docker.sock\n        target: /docker.sock\n",
+      ),
+    );
+    expect(longForm).toEqual(
+      expect.arrayContaining([expect.stringMatching(/^compose-sandbox-socket: .*worker/)]),
+    );
+  });
+
+  it("fails when the guard no longer mounts the Docker socket or is missing", async () => {
+    const out = await violating("docker/compose.yaml", (t) =>
+      replaceOnce(t, "      - /var/run/docker.sock:/var/run/docker.sock\n", ""),
+    );
+    expect(out).toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(/^compose-sandbox-socket: .*device-engine-guard does not mount/),
+      ]),
+    );
+  });
+});

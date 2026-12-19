@@ -22,8 +22,9 @@
 #   5. object storage on the web origin (the bootstrap plugin object-store-s3): an attachment's
 #      presigned upload and download go through web's proxy (the client uses another Host than the
 #      signed one, like behind a front proxy);
-#   6. networks: web reaches only api, the gateway (device connections) and the S3 gateway; the default sandbox-proxy publishes no port and
-#      only the kernel roles (api, worker, gateway) reach it;
+#   6. networks: web reaches only api, the gateway (device connections) and the S3 gateway; the
+#      default sandbox-proxy publishes no port, only the kernel roles (api, worker, gateway) reach
+#      it, and it reaches device-engine-guard (the only holder of docker.sock) on its Unix socket;
 #   7. PostgreSQL 14 on fresh volumes: db-roles fails with a clear error, so init and api never
 #      start;
 #   8. a fresh isolation host (the isolation-host overlay's settings, no Engine): init reviews
@@ -153,6 +154,9 @@ CAPYBARA_INIT_ADMIN_LOGIN=$ADMIN
 CAPYBARA_INIT_ADMIN_NAME=Root
 CAPYBARA_SETUP_TOKEN=$SETUP_TOKEN
 CAPYBARA_OFFICIAL_MARKETPLACE=false
+CAPYBARA_DEPLOYMENT_ID=$(hex 16 | sed -E 's/^(.{8})(.{4}).(.{3}).(.{3})(.{12})$/\1-\2-4\3-a\4-\5/')
+CAPYBARA_DEVICE_ENGINE_CALLER_SECRET=$(head -c 32 /dev/urandom | base64)
+CAPYBARA_DOCKER_GID=$(stat -c %g /var/run/docker.sock 2>/dev/null || stat -L -f %g /var/run/docker.sock)
 EOF
 if [ -n "$ISOLATION_ENV" ]; then
   [ -f "$ISOLATION_ENV" ] || fail "SMOKE_ISOLATION_ENV=$ISOLATION_ENV does not exist"
@@ -215,10 +219,21 @@ const cfg = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"))
 const nets = (s) => Object.keys(s.networks ?? { default: null }).sort();
 const on = (net) => Object.entries(cfg.services).filter(([, s]) => nets(s).includes(net)).map(([n]) => n).sort().join(" ");
 const proxy = cfg.services["sandbox-proxy"];
+const guard = cfg.services["device-engine-guard"];
 if (!cfg.networks.sandbox.internal || nets(proxy).join(",") !== "sandbox") throw new Error("sandbox proxy network");
-if (proxy.volumes.length !== 1 || proxy.volumes[0].source !== "/var/run/docker.sock" ||
-    proxy.volumes[0].target !== "/var/run/docker.sock") throw new Error("sandbox proxy socket mount");
+// sandbox-proxy reaches only the guard socket; the guard, on no network, alone holds docker.sock
+if (proxy.volumes.length !== 1 || proxy.volumes[0].target !== "/run/capybara-device-engine-guard")
+  throw new Error("sandbox proxy mounts something but the guard socket volume");
+if (guard.network_mode !== "none" || (guard.ports ?? []).length !== 0) throw new Error("guard network");
+if (!guard.volumes.some((v) => v.source === "/var/run/docker.sock" && v.target === "/var/run/docker.sock"))
+  throw new Error("guard socket mount");
+for (const [name, s] of Object.entries(cfg.services))
+  if (name !== "device-engine-guard" && (s.volumes ?? []).some((v) => /docker\.sock$/.test(v.source ?? "")))
+    throw new Error(`${name} mounts the Docker socket`);
 for (const role of ["api", "worker", "gateway"]) {
+  if (cfg.services[role].environment.CAPYBARA_SANDBOX__DOCKER_ENGINE__URL !== "http://sandbox-proxy:2375") {
+    throw new Error(`missing the Docker route URL on ${role}`);
+  }
   if (cfg.services[role].environment.CAPYBARA_EXTENSION_CONFIG__DEVICE_DOCKER__ENDPOINT !== "tcp://sandbox-proxy:2375") {
     throw new Error(`missing default Docker endpoint on ${role}`);
   }
@@ -728,20 +743,25 @@ probe() {
 fetch("http://sandbox-proxy:2375" + process.argv[1], { signal: AbortSignal.timeout(5000) })
   .then((r) => console.log(r.status), () => console.log(0));' "$2"
 }
+# The guard's challenge (answered by device-engine-guard itself, through the proxy and its Unix
+# socket) is the end-to-end probe: 200 proves sandbox-proxy -> guard socket -> guard.
+[ -n "$(dc ps -q device-engine-guard)" ] || fail "device-engine-guard did not start with the default services"
 st=""
 for _ in $(seq 1 30); do
-  st="$(probe worker /_ping)"
+  st="$(probe worker /_capybara/challenge)"
   [ "$st" = "200" ] && break
   sleep 1
 done
-[ "$st" = "200" ] || fail "worker -> sandbox-proxy /_ping: $st"
+[ "$st" = "200" ] || fail "worker -> sandbox-proxy -> guard /_capybara/challenge: $st"
 [ "$(probe worker /containers/json)" = "403" ] || fail "sandbox-proxy allowed /containers/json"
+# Business bytes before an attest: the guard answers 403 and forwards nothing.
+[ "$(probe worker /v1.44/version)" = "403" ] || fail "the guard forwarded /v1.44/version before an attest"
 # every kernel role calls the sandbox provider: api (plugin UI routes), gateway (live views)
 for role in api gateway; do
-  [ "$(probe "$role" /_ping)" = "200" ] || fail "$role cannot reach sandbox-proxy"
+  [ "$(probe "$role" /_capybara/challenge)" = "200" ] || fail "$role cannot reach sandbox-proxy"
 done
-[ "$(probe web /_ping)" = "0" ] || fail "web reaches sandbox-proxy"
-echo "    no published port; api, worker and gateway get /_ping 200, /containers/json 403; web can't reach it"
+[ "$(probe web /_capybara/challenge)" = "0" ] || fail "web reaches sandbox-proxy"
+echo "    no published port; api, worker and gateway reach the guard's challenge, /containers/json and an unattested /v1.44/version get 403; web can't reach it"
 
 # Each project below takes its own networks: free the main project's first (Docker has a limited
 # number of address pools)
