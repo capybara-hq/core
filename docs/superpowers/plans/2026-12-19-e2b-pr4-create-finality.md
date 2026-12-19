@@ -84,3 +84,15 @@ Production stays closed: everything here runs only behind `deviceProviderFixture
    - the five §10 cases above.
 8. **Docs:** deploy README (creating, the reconcile, the caps, metrics), the device providers
    skill, the spec's §10 status, and a kernel changeset.
+
+## Coordinator rulings carried in (2026-12-19, on #2343)
+
+- **Decision order accepted** (fresh epoch, then local leases, then the installed grant). The
+  condition owed here: no single `E2bEndpoint` request on a replica without a lease may run longer
+  than 15 s. Pin it in the endpoint: every request carries a deadline of at most 15 s, whatever
+  the caller passes, with a test.
+- **Private envd hosts approved as proposed.** The work lands in PR 5. This PR only marks the
+  spec bullet approved.
+- When this PR adds the producer that writes `device_cleanup_routes`, the producer's file joins
+  `ALLOWED_ROUTE_WRITERS` in `test/sandbox/e2b-production-closed.test.ts`. It must be reachable
+  only through the fixture-gated `device-e2b` row.
