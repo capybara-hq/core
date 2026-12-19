@@ -154,12 +154,16 @@ export class IsolatedInvocationGrants {
   /**
    * Admits one call: undefined when refused (revoked, denied, no capacity, instance gone); throws
    * {@link IsolatedGrantUncertain} when the grant could not be confirmed (no decision was made).
+   * `onCheck` runs once, synchronously, when this admission is about to wait on a database check
+   * (its own or one it joins): a cold admission. Never for a cached grant or a refusal decided
+   * without the database.
    */
   async issue(
     { plugin, orgId }: IsolatedRevocation,
     check: CachedGrant["check"],
     onRevoked: CachedGrant["onRevoked"] | undefined,
     instance: AbortSignal,
+    onCheck?: () => void,
   ): Promise<IsolatedInvocationGrant | undefined> {
     if (instance.aborted) return undefined;
     this.epochs.start();
@@ -217,6 +221,7 @@ export class IsolatedInvocationGrants {
         if (entry.abort.signal.aborted) return refusal(entry.abort.signal);
         if (epoch === undefined) throw this.unconfirmed(plugin, orgId);
         if (this.valid(entry, epoch)) break;
+        if (!checked) onCheck?.();
         checked = true;
         const decision = await this.decide(orgs, orgId, entry);
         if (decision === "allowed") continue;

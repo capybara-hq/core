@@ -545,6 +545,37 @@ describe("the run's expectation verdict", () => {
     // a warm call's grant check is the cached admission, inside the preflight
     expect(stageTime({ ...sample, kind: "warm" } as Sample, "preflight")).toBeCloseTo(1.1, 9);
   });
+
+  it("counts overlapping stages and round trips once: a cold policy read runs with its grant check (#2308)", () => {
+    const stage = (name: string, startedAt: number, endedAt: number, waitMs: number | null) => ({
+      stage: name,
+      startedAt,
+      endedAt,
+      waitMs,
+    });
+    const sample = {
+      kind: "cold",
+      kernel: {
+        callbacks: 0,
+        callbackAdmissionMs: 0,
+        callbackHandlingMs: 0,
+        stages: [
+          stage("preflight", 0, 6, 0),
+          stage("grant-check", 0.1, 5.1, 0.1),
+          stage("policy-read", 0.2, 5.5, 0.2),
+        ],
+        kernelQueries: [
+          // the grant read, and the policy read that overlaps it
+          { statement: "select", startedAt: 0.15, endedAt: 5, ok: true },
+          { statement: "select", startedAt: 0.25, endedAt: 0.6, ok: true },
+        ],
+      },
+    } as unknown as Sample;
+    // 6 own, less the nested span 0.1..5.5 (5.4) without its waits (0.3): 0.9, not 0
+    expect(stageTime(sample, "preflight")).toBeCloseTo(0.9, 9);
+    // 4.9 own, less the round trips' union 0.15..5 (4.85), not their sum (5.2): 0.05, not 0
+    expect(stageTime(sample, "grant-check")).toBeCloseTo(0.05, 9);
+  });
 });
 
 describe("the recorded path frames", () => {

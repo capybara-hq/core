@@ -5427,7 +5427,11 @@ export class ExtensionHost {
             this.drainingInstances.has(active) &&
             !authority.signal.aborted &&
             !this.closed);
-        const authorize = (orgId?: string, storage?: { signal: AbortSignal | undefined }) => {
+        const authorize = (
+          orgId?: string,
+          storage?: { signal: AbortSignal | undefined },
+          onCheck?: () => void,
+        ) => {
           const preparing = () =>
             orgId === undefined &&
             active !== undefined &&
@@ -5495,6 +5499,7 @@ export class ExtensionHost {
                 this.withdrawCutoverOrg(cutover, orgId);
             },
             authority.signal,
+            onCheck,
           );
         };
         let configuredFloor: number | undefined;

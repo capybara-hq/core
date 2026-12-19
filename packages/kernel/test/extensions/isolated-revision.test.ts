@@ -178,10 +178,17 @@ const call: Parameters<ToolHandler>[1] = {
   signal: new AbortController().signal,
 };
 
+/** The revision's grant admission; `onCheck` marks a cold admission (#2308). */
+type Authorize = (
+  orgId?: string,
+  storage?: { signal: AbortSignal | undefined },
+  onCheck?: () => void,
+) => Promise<IsolatedInvocationGrant | undefined>;
+
 async function fixture(
   roles: ServingRole[] = ["api", "worker"],
   credentials?: ExtensionDbCredentials,
-  authorize?: () => Promise<IsolatedInvocationGrant | undefined>,
+  authorize?: Authorize,
   readOrgAdmissionPolicy?: (orgId: string) => Promise<OrgAdmissionPolicy | undefined>,
   identity?: {
     section: PluginExtensionSection;
@@ -597,6 +604,193 @@ it.each(["timeout", "cancelled", "deadline"] as const)(
     }
   },
 );
+
+/** A promise and its resolver. */
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (error: unknown) => void;
+  const promise = new Promise<T>((done, fail) => {
+    resolve = done;
+    reject = fail;
+  });
+  return { promise, resolve, reject };
+}
+
+const coldGrant = (): IsolatedInvocationGrant => ({
+  signal: new AbortController().signal,
+  release() {},
+});
+
+describe("a cold admission's policy read (#2308)", () => {
+  it("starts with the database grant check and applies only after the grant passes", async () => {
+    const grant = deferred<IsolatedInvocationGrant | undefined>();
+    const saved = { weight: 2, maxShare: 0.25 };
+    const read = vi.fn(async () => saved);
+    const adapter = await fixture(
+      undefined,
+      undefined,
+      (_org, _storage, onCheck) => {
+        onCheck?.();
+        return grant.promise;
+      },
+      read,
+    );
+    await adapter.setup();
+    const dispatch = Promise.resolve(adapter.tool());
+    await vi.waitFor(() => expect(read).toHaveBeenCalledExactlyOnceWith("org-a"));
+    expect(transport.invoke).not.toHaveBeenCalled();
+    grant.resolve(coldGrant());
+    await dispatch;
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(transport.invoke.mock.lastCall?.[2].orgAdmissionPolicy).toEqual(saved);
+  });
+
+  it("reads after a cached grant as before, so a warm admission still reads once", async () => {
+    const order: string[] = [];
+    const read = vi.fn(async () => {
+      order.push("read");
+      return undefined;
+    });
+    const adapter = await fixture(
+      undefined,
+      undefined,
+      async () => {
+        order.push("grant");
+        return coldGrant();
+      },
+      read,
+    );
+    await adapter.setup();
+    await adapter.tool();
+    expect(order).toEqual(["grant", "read"]);
+  });
+
+  it.each([
+    ["denied", "resolves", () => Promise.resolve(undefined)],
+    [
+      "unconfirmed",
+      "rejects",
+      () => Promise.reject(new IsolatedGrantUncertain("epoch_unconfirmed", "admission")),
+    ],
+  ] as const)(
+    "never applies, logs or counts a read whose grant is %s mid-flight",
+    async (_name, _how, decide) => {
+      for (const outcome of ["policy", "invalid", "failed"] as const) {
+        transport.invoke.mockClear();
+        const grant = deferred<void>();
+        const release = vi.fn();
+        const read = vi.fn(async (): Promise<OrgAdmissionPolicy> => {
+          if (outcome === "invalid")
+            throw new ApiError("extension.admission_refused", "Invalid org capacity override");
+          if (outcome === "failed") throw new Error("private-storage-error");
+          return { weight: 9, maxShare: 1 };
+        });
+        const adapter = await fixture(
+          undefined,
+          undefined,
+          async (_org, _storage, onCheck) => {
+            onCheck?.();
+            await grant.promise;
+            return decide();
+          },
+          read,
+        );
+        await adapter.setup();
+        const dispatch = Promise.resolve(adapter.tool()).catch((error: unknown) => error);
+        // the read settles first; the grant is decided against the call afterwards
+        await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(1));
+        await Promise.resolve();
+        grant.resolve();
+        expect(await dispatch).toMatchObject({ code: "refused" });
+        expect(release).not.toHaveBeenCalled();
+        expect(transport.invoke).not.toHaveBeenCalled();
+        expect(adapter.policyFailure).not.toHaveBeenCalled();
+        expect(adapter.logs).toEqual([]);
+      }
+    },
+  );
+
+  it("keeps a refused call's preflight slot until its early read settles", async () => {
+    const pending = deferred<OrgAdmissionPolicy | undefined>();
+    const read = vi.fn(() => pending.promise);
+    const adapter = await fixture(
+      undefined,
+      undefined,
+      async (_org, _storage, onCheck) => {
+        onCheck?.();
+        return undefined;
+      },
+      read,
+    );
+    await adapter.setup();
+    let settled = false;
+    const dispatch = Promise.resolve(adapter.tool())
+      .catch((error: unknown) => error)
+      .finally(() => {
+        settled = true;
+      });
+    await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(1));
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(settled).toBe(false);
+    pending.resolve({ weight: 9, maxShare: 1 });
+    expect(await dispatch).toMatchObject({ code: "refused" });
+    expect(transport.invoke).not.toHaveBeenCalled();
+  });
+
+  it("starts no read for a revoked extension's refusals, however many calls it gets", async () => {
+    const read = vi.fn(async () => undefined);
+    // a revision that is no longer current refuses before the grant cache (no database check)
+    const adapter = await fixture(undefined, undefined, async () => undefined, read);
+    await adapter.setup();
+    const calls = Array.from({ length: 200 }, () =>
+      Promise.resolve(adapter.tool()).catch((error: unknown) => error),
+    );
+    for (const outcome of await Promise.all(calls)) expect(outcome).toMatchObject({});
+    expect(read).not.toHaveBeenCalled();
+    expect(transport.invoke).not.toHaveBeenCalled();
+  });
+
+  it("never has more early reads in flight than the org's preflight slots", async () => {
+    const waiting: Array<() => void> = [];
+    let most = 0;
+    const read = vi.fn(async () => {
+      await new Promise<void>((resolve) => waiting.push(resolve));
+      return undefined;
+    });
+    // every call checks the database and is denied: the hammering a revoked grant sees
+    const adapter = await fixture(
+      undefined,
+      undefined,
+      async (_org, _storage, onCheck) => {
+        onCheck?.();
+        return undefined;
+      },
+      read,
+    );
+    await adapter.setup();
+    let done = 0;
+    const calls = Array.from({ length: 64 }, () =>
+      Promise.resolve(adapter.tool())
+        .catch((error: unknown) => error)
+        .finally(() => {
+          done += 1;
+        }),
+    );
+    // let the reads pile up, then settle the ones in flight, until every call has ended
+    while (done < calls.length) {
+      await vi.waitFor(() => expect(waiting.length > 0 || done === calls.length).toBe(true));
+      most = Math.max(most, waiting.length);
+      for (const resolve of waiting.splice(0)) resolve();
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    for (const outcome of await Promise.all(calls))
+      expect((outcome as { code?: string }).code).toMatch(/^(refused|overloaded)$/);
+    const slots = new IsolatedExtensionQuota().limits().preflightsPerOrg;
+    expect(read.mock.calls.length).toBeGreaterThan(0);
+    expect(most).toBeGreaterThan(0);
+    expect(most).toBeLessThanOrEqual(slots);
+  });
+});
 
 it("links an invocation to its grant and caller only while it runs (plan 2.7a-4)", async () => {
   const listeners = (signal: AbortSignal) => getEventListeners(signal, "abort").length;

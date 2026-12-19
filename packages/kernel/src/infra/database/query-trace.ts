@@ -103,6 +103,21 @@ export function traceCheckout(client: pg.PoolClient): void {
         endedAt,
         ok,
       } satisfies KernelQueryDiagnostic);
+    // A submitted query object (a scoped standalone read, `scoped-dialect.ts`) settles through
+    // its callback, not a promise. Wrapped only here, inside a traced call.
+    const submitted = args[0] as { callback?: unknown } | null;
+    if (submitted && typeof submitted === "object" && typeof submitted.callback === "function") {
+      const callback = submitted.callback as (error: unknown, ...rest: unknown[]) => unknown;
+      submitted.callback = function tracedCallback(
+        this: unknown,
+        error: unknown,
+        ...rest: unknown[]
+      ) {
+        publish(wallClock(), !error);
+        return callback.call(this, error, ...rest);
+      };
+      return original.apply(this, args);
+    }
     const result = original.apply(this, args);
     if (result && typeof (result as Promise<unknown>).then === "function") {
       (result as Promise<unknown>).then(

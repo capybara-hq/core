@@ -613,3 +613,52 @@ it("keeps a revocation and a denial plain refusals, never uncertain (#2195)", as
     { plugin: "first", orgId: "org-a", reason: "epoch_unconfirmed", calls: 1 },
   ]);
 });
+
+it("reports an admission that waits on a database check, and only that one (#2308)", async () => {
+  const { grants, state } = epochGrants();
+  const check = vi.fn(async () => true);
+  const onCheck = vi.fn();
+  const owner = instance().signal;
+  // cold: the first admission checks PostgreSQL
+  (
+    await grants.issue({ plugin: "p", orgId: "org-a" }, check, undefined, owner, onCheck)
+  )?.release();
+  expect(onCheck).toHaveBeenCalledTimes(1);
+  // warm: the cached grant admits without a check
+  (
+    await grants.issue({ plugin: "p", orgId: "org-a" }, check, undefined, owner, onCheck)
+  )?.release();
+  expect(onCheck).toHaveBeenCalledTimes(1);
+  // a new epoch makes the next admission check again, and report it once
+  state.epoch = "2";
+  (
+    await grants.issue({ plugin: "p", orgId: "org-a" }, check, undefined, owner, onCheck)
+  )?.release();
+  expect(onCheck).toHaveBeenCalledTimes(2);
+  expect(check).toHaveBeenCalledTimes(2);
+  // a revoked instance is refused before any check: nothing is reported
+  const gone = instance();
+  gone.abort();
+  await expect(
+    grants.issue({ plugin: "p", orgId: "org-a" }, check, undefined, gone.signal, onCheck),
+  ).resolves.toBeUndefined();
+  expect(onCheck).toHaveBeenCalledTimes(2);
+});
+
+it("reports each admission that joins a pending check (#2308)", async () => {
+  const { grants } = epochGrants();
+  let resolve!: (value: boolean) => void;
+  const pending = new Promise<boolean>((done) => {
+    resolve = done;
+  });
+  const check = vi.fn(() => pending);
+  const onCheck = vi.fn();
+  const owner = instance().signal;
+  const admissions = [1, 2, 3].map(() =>
+    grants.issue({ plugin: "p", orgId: "org-a" }, check, undefined, owner, onCheck),
+  );
+  await vi.waitFor(() => expect(onCheck).toHaveBeenCalledTimes(3));
+  expect(check).toHaveBeenCalledTimes(1);
+  resolve(true);
+  for (const grant of await Promise.all(admissions)) grant?.release();
+});
