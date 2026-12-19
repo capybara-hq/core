@@ -112,6 +112,20 @@ export function testIsolatedPointsFor(
   return points.length > 0 ? points : undefined;
 }
 
+/**
+ * In-process `device-e2b` is refused by name (spec §2, D1). Until the 5.3a marking the refusal
+ * holds only while the seam isolates `device-e2b`'s provider, so the released in-process plugin
+ * keeps working in production. 5.3a drops the seam condition.
+ */
+export function inProcessE2bRefused(
+  options: KernelIsolationTestSeams | undefined,
+  plugin: string,
+  isolated: boolean,
+): boolean {
+  if (isolated || plugin !== "device-e2b") return false;
+  return testIsolatedPointsFor(options, plugin)?.includes("device-provider@2") === true;
+}
+
 /** Source fixtures have no archive digest. Pin the actual setup function and file URL
  * in the replica, as well as the expected plugin and version. Never admit installs. */
 export function channelFixtureFor(

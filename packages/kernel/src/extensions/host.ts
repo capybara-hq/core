@@ -230,6 +230,7 @@ import {
 import { ExtensionUsageCounters, ExtensionUsageFlusher } from "./isolated/usage.js";
 import {
   channelFixtureFor,
+  inProcessE2bRefused,
   modelFixtureFor,
   testAdmissionFor,
   testIsolatedPointsFor,
@@ -5681,6 +5682,10 @@ export class ExtensionHost {
         spec.source === "install"
           ? null
           : declaredRevisionFacts(spec.manifest, spec.permissions, spec.isolated).revision.sha512;
+      if (inProcessE2bRefused(this.options, manifest.name, Boolean(spec.isolated)))
+        throw new Error(
+          "plugin device-e2b: the in-process provider is refused; device-e2b runs isolated with the kernel-brokered E2B transport",
+        );
       active = await setupInstance(this.loadDeps, manifest, {
         channelFixture:
           spec.source === "config" && !spec.isolated
