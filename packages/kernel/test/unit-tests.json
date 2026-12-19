@@ -92,6 +92,7 @@
   "extensions/config-json-schema.test.ts",
   "extensions/db-login-state.test.ts",
   "extensions/declared-display-name.test.ts",
+  "extensions/e2b-config.test.ts",
   "extensions/execution-realm.test.ts",
   "extensions/fixture-names.test.ts",
   "extensions/fixture-purposes.test.ts",

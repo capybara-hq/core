@@ -515,6 +515,74 @@ describe("parity with today's isolated admission", () => {
     expect(admitted(other)).toBe(false);
   });
 
+  it("brokers device-e2b's apiKey through the kernel's E2B transport only for the reviewed shape", () => {
+    const string = { type: "string", "x-platform-only": true };
+    const reviewed = {
+      apiKey: { ...string, "x-secret": true },
+      apiUrl: { ...string, format: "uri" },
+      domain: string,
+      template: string,
+      timeoutSeconds: { type: "integer", "x-platform-only": true, default: 3600 },
+      domainAllowlist: { type: "boolean", "x-platform-only": true, default: true },
+    };
+    const required = ["apiKey", "apiUrl", "domain", "template"];
+    const e2b = (
+      change: {
+        name?: string;
+        provides?: string[];
+        requires?: string[];
+        properties?: Record<string, unknown>;
+        required?: string[];
+      } = {},
+    ) => {
+      const properties = change.properties ?? reviewed;
+      const section = sectionOf({
+        name: change.name ?? "device-e2b",
+        provides: change.provides ?? ["device-provider@2"],
+        requires: change.requires ?? [],
+        permissions: {},
+      });
+      return {
+        ...section,
+        manifest: {
+          ...section.manifest,
+          config: {
+            deployment: Object.keys(properties).map((path) => ({
+              path,
+              secret: path === "apiKey",
+              hot: false,
+            })),
+          },
+        },
+        configSchemas: {
+          deployment: { type: "object", properties, required: change.required ?? required },
+        },
+      } as PluginExtensionSection;
+    };
+    expect(unbrokeredSecretFields(e2b())).toEqual([]);
+    // Each deviation keeps the key unbrokered, so the revision needs server full access.
+    for (const [why, section] of [
+      ["another plugin name", e2b({ name: "device-e2b-fork" })],
+      ["another point too", e2b({ provides: ["device-provider@2", "web-search@1"] })],
+      ["a requirement", e2b({ requires: ["web-search@1"] })],
+      [
+        "an apiUrl default",
+        e2b({ properties: { ...reviewed, apiUrl: { ...string, default: "https://x.example" } } }),
+      ],
+      [
+        "a domain default",
+        e2b({ properties: { ...reviewed, domain: { ...string, default: "e2b.app" } } }),
+      ],
+      ["an optional template", e2b({ required: ["apiKey", "apiUrl", "domain"] })],
+      [
+        "a field not platform-only",
+        e2b({ properties: { ...reviewed, domain: { type: "string" } } }),
+      ],
+      ["an extra field", e2b({ properties: { ...reviewed, region: string } })],
+    ] as const)
+      expect(unbrokeredSecretFields(section), why).toEqual(["apiKey"]);
+  });
+
   it("refuses a revision whose manifest and config schema disagree on a secret, even a brokered one (#1880 L1)", () => {
     const section = withSecrets(["apiKey"], { credentialPlacements: [placement("apiKey")] });
     // the compiled schema no longer marks apiKey secret: the kernel would hand it to the child

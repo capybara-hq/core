@@ -1,0 +1,69 @@
+import { z } from "zod";
+import { configFields, describeSchema } from "../../config/fields.js";
+import { platformField } from "../org-levels.js";
+import { codecValue } from "./codecs/index.js";
+import { IsolatedRpcError } from "./rpc-frame.js";
+
+const MAX_TIMEOUT_SECONDS = 86_400;
+const HOSTNAME =
+  /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
+
+/** An `https:` origin and nothing else: no path, credentials, query or fragment. */
+const httpsOrigin = z.url({ protocol: /^https$/ }).refine((value) => {
+  const u = new URL(value);
+  return (
+    !u.username && !u.password && !u.search && !u.hash && u.pathname === "/" && !value.endsWith("#")
+  );
+});
+const schema = z.strictObject({
+  apiKey: z.string().min(1),
+  apiUrl: httpsOrigin,
+  domain: z.string().regex(HOSTNAME),
+  template: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,127}$/),
+  timeoutSeconds: z.number().int().min(60).max(MAX_TIMEOUT_SECONDS),
+  domainAllowlist: z.boolean(),
+});
+/** Where the kernel sends `device-e2b`'s key: chosen by the super admin, never by the plugin. */
+const REQUIRED = new Set(["apiUrl", "domain", "template"]);
+
+export type ReviewedE2bConfig = z.infer<typeof schema> & { apiOrigin: string };
+
+function refuse(): never {
+  throw new IsolatedRpcError("refused");
+}
+
+/**
+ * Whether a revision's deployment schema is the reviewed E2B shape (spec §2): exactly the six
+ * fields, all platform-only, `apiKey` the only secret, and `apiUrl`, `domain` and `template`
+ * required with no schema default, so the plugin author never picks where the key goes.
+ */
+export function e2bConfigShapeFits(deployment: z.core.$ZodType | undefined): boolean {
+  if (!deployment) return false;
+  const platform = platformField(deployment as z.ZodType);
+  const fields = configFields(deployment);
+  const names = Object.keys(schema.shape);
+  if (fields.length !== names.length) return false;
+  const byPath = new Map(fields.map((f) => [f.path, f]));
+  return names.every((name) => {
+    const field = byPath.get(name);
+    if (!field || !platform(name)) return false;
+    if (Boolean(field.meta?.secret) !== (name === "apiKey")) return false;
+    if (!REQUIRED.has(name)) return true;
+    const shape = describeSchema(field.schema);
+    return !shape.hasDefault && !shape.optional;
+  });
+}
+
+/**
+ * The E2B analogue of `reviewedStorageConfig`: the reviewed shape, then the value under the
+ * kernel's own patterns (an `https:` origin, a lowercase hostname, a template name). Any deviation
+ * refuses. Never echoes the value.
+ */
+export function reviewedE2bConfig(
+  deployment: z.core.$ZodType | undefined,
+  value: unknown,
+): ReviewedE2bConfig {
+  if (!e2bConfigShapeFits(deployment)) refuse();
+  const config = codecValue(schema, value);
+  return { ...config, apiOrigin: new URL(config.apiUrl).origin };
+}

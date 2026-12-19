@@ -18,6 +18,7 @@ import { admitsModelFixture, type ModelFixtureGrant } from "../isolation-test-se
 import { fieldLevels, pathLevel } from "../org-levels.js";
 import { permissionSetOfSection } from "../package.js";
 import { permissionKeys } from "../permission-set.js";
+import { e2bConfigShapeFits } from "./e2b-config.js";
 
 const publisherProof = z.object({
   checked: z.literal(true),
@@ -359,8 +360,34 @@ function schemaSecretPaths(section: SecretSection): Set<string> | undefined {
 
 type SecretSection = Pick<PluginExtensionSection, "configSchemas"> & {
   manifest: Pick<StaticExtensionManifest, "config" | "permissions"> &
-    Partial<Pick<StaticExtensionManifest, "provides">>;
+    Partial<Pick<StaticExtensionManifest, "name" | "provides" | "requires" | "optional">>;
 };
+
+/**
+ * Whether the kernel's E2B transport holds `device-e2b`'s `apiKey` (E2B transport spec §2, M11):
+ * the plugin named `device-e2b`, providing exactly `device-provider@2` and requiring nothing, with
+ * a deployment schema of the reviewed shape ({@link e2bConfigShapeFits}). The runtime half is the
+ * registration check (only `{ transport: "e2b" }`). A renamed fork keeps the key unbrokered.
+ */
+function e2bKeyBrokered(section: SecretSection): boolean {
+  const { manifest } = section;
+  const provides = extensionPointRefs(manifest.provides ?? []);
+  if (
+    manifest.name !== "device-e2b" ||
+    provides.length !== 1 ||
+    provides[0] !== "device-provider@2" ||
+    (manifest.requires ?? []).length ||
+    (manifest.optional ?? []).length
+  )
+    return false;
+  const schema = section.configSchemas?.deployment;
+  if (schema === undefined) return false;
+  try {
+    return e2bConfigShapeFits(isolatedDeploymentSchema(schema));
+  } catch {
+    return false;
+  }
+}
 
 /**
  * The deployment fields whose secret mark differs between the static manifest and the compiled
@@ -390,8 +417,8 @@ export function secretMarkMismatches(section: SecretSection): string[] {
  * the manifest marks it, and one whose marks differ ({@link secretMarkMismatches}) counts as
  * unbrokered even when a broker names it, so a review never shows a broker for a value the kernel
  * would hand the child. An object store's `accessKeyId` and `secretAccessKey` are held by the
- * host's S3 transport (`reviewedStorageConfig`), its broker. Sorted paths; empty when every secret
- * is brokered.
+ * host's S3 transport (`reviewedStorageConfig`), its broker; `device-e2b`'s `apiKey` by the host's
+ * E2B transport ({@link e2bKeyBrokered}). Sorted paths; empty when every secret is brokered.
  */
 export function unbrokeredSecretFields(section: SecretSection): string[] {
   const permissions = section.manifest.permissions ?? {};
@@ -400,6 +427,7 @@ export function unbrokeredSecretFields(section: SecretSection): string[] {
     named.add("accessKeyId");
     named.add("secretAccessKey");
   }
+  if (e2bKeyBrokered(section)) named.add("apiKey");
   for (const placement of permissions.credentialPlacements ?? []) {
     if (placement.scheme === "bearer") named.add(placement.field);
     else for (const { configField } of placement.exchange.fields) named.add(configField);
