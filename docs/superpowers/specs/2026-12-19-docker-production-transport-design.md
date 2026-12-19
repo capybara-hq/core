@@ -257,6 +257,7 @@ device Engine D           isolation guard ◄── probe socket (§2.3), paired
 | `deploymentId` | the guard's env, from install config | configured |
 | seccomp and AppArmor active | `/info` `SecurityOptions` lists `name=seccomp` with the builtin profile and `name=apparmor` | measured |
 | cgroup v2 | `/info` `CgroupVersion` = `2` | measured |
+| Engine ≥ 26.0.0 | `/info` `ServerVersion`, parsed strictly; a missing, malformed or lower version refuses with `engine_too_old`. Older Engines forward DNS from internal networks to the host's resolvers (moby/moby#47589, CVE-2024-29018), a path out of the sandbox past the egress proxy. The fix was backported to 25.0.5, but 26.0.0 is the one floor (C4b) | measured |
 | runtime | `/info` `Runtimes` includes `runsc` (needed under S7 (b)) | measured |
 | user namespace remapping | `/info` `SecurityOptions` lists `name=userns` (needed only under S7 (a)) | measured |
 | pinned sandbox and egress images present | `GET /images/<digest>/json` for both pinned digests on the held connection, with the expected `RepoDigests` | measured |
@@ -588,7 +589,14 @@ capybara-device's docker mode also consumes this image (`Entrypoint: null`, Dock
 
 The transport addresses everything **by its deterministic `cap-` name**. After every create it
 verifies the returned Docker ID by inspecting by name, and it compares that ID with the bound
-identity. It never sends an ID in a path or in `NetworkMode`.
+identity. It never sends an ID in `NetworkMode`, and only one path carries an ID: the egress
+proxy's delete by Id (C4b, §2.6). That is `DELETE /v1.44/containers/<64-hex>`, a full ID and never
+a prefix:
+- The guard's `egress-remove` row admits it only after inspecting that exact ID and finding the
+  name `/cap-device-<uuid>-egress` on the pinned egress image.
+- HAProxy admits it through `p_container_id`.
+- The kernel route sends only an ID that the same call's own inspect or create returned for its
+  own device's proxy. An ID from an earlier call, or from another device's create, is refused.
 
 - Container names are `cap-device-<deviceId>-g<generation>`.
 - Network names are `cap-device-<deviceId>-net` (per instance) and `cap-sandbox` (shared egress,
@@ -605,6 +613,7 @@ The ACL changes are:
 | `/_capybara/challenge`, `/_capybara/attest` | — | `GET`, exact paths, no query; the guard mirrors the whole allowlist itself |
 | network names (`p_network`, `b_netname_cap`, `b_netmode_ok`, `b_endpoints_ok`) | `cap[a-z0-9_.-]*` | `cap-[a-z0-9_.-]+` |
 | container ops | start, stop, kill, restart, unpause | adds `pause` |
+| container delete by ID | — | `DELETE /v1.44/containers/<64-hex>`, for the egress proxy only (`p_container_id`, the guard's `egress-remove` row; C4b) |
 | listing | — | none needed |
 | methods | GET, HEAD, POST, DELETE | GET, POST, DELETE (HEAD dropped) |
 | `SecurityOpt` | `no-new-privileges` only | unchanged in C2; C4 adds exactly the kernel's seccomp profile (§2.6) |
@@ -646,6 +655,27 @@ through the real HAProxy in the container tier (T8).
     create and start the egress container with the new policy and fence. It runs `call.check()`
     first, and it does this **only under the device's exclusive lease**. Calls with unchanged rules
     stay on the shared lease. Network changes are rare, so serialising them costs little.
+  - **A stale holder never overwrites a newer one (C4b review).**
+    - The delete names the inspected proxy by its ID, never by name.
+    - If that ID is already gone, or a proxy is back under the name after the delete, the
+      republish stops with `StaleFenceError` and creates nothing.
+    - It checks the lease before the delete, before the create, after the create and after the
+      health wait. These checks repeat the per-request lease check that runs before and after every
+      Engine request; that per-request check is what makes them safe, and it must stay.
+    - On any later failure the call deletes the proxy it created, by ID. That cleanup needs an
+      attested Engine but not the lease, so a call that lost its lease can still take back its own
+      proxy. It moves toward no egress, and a full ID from the call's own create cannot name a newer
+      holder's container.
+  - **The route's names are bound to the device.** A container create must be named
+    `cap-device-<deviceId>-g…` on the sandbox image, or `cap-device-<deviceId>-egress` on the
+    egress image. A network create must be `cap-device-<deviceId>-net` or the profile's egress
+    network (`DockerRouteOptions.egressNetwork`: a `cap-` name, never `cap-device-`).
+  - **The bridge options are allowlisted.** A create carries only the profile's one driver option.
+    An inspect also accepts the Engine's own `enable_ipv4=true` and `enable_ipv6=false`. Every other
+    option is refused, for example `gateway_mode_ipv4`, `enable_ip_masquerade` or a host binding.
+    A create sends no IPAM. An inspect accepts only the default IPAM driver with no options, and
+    pools of only `Subnet` and `Gateway`.
+  - **Retire** deletes the egress proxy before it settles, and a 404 counts as done.
   - During the gap the sandbox has no egress path at all: it sits only on its internal device
     network, so it fails closed by construction. A narrowing cuts every connection.
   - The per-device high-water mark lives in that label and dies with the instance. Across instance
@@ -658,12 +688,17 @@ through the real HAProxy in the container tier (T8).
     - reads (`stat`, `readFile`, `list`, `scan`) retry in place once, and a second refusal
       surfaces as an actionable error;
     - `exec`, `startBackground` and `writeFile` already hold an operation-ledger row, so they
-      settle `not_sent` with the English text "nothing ran; run the call again". It goes through
-      the normal tool-result path, is logged, replays as recorded, and needs no `DriftReason`. The
+      settle `not_sent` with one neutral English text (`NETWORK_CONSUMED_TEXT`: nothing ran, run
+      the call again, and if it fails the same way the device has no network for now). The text is
+      recorded before the republish and returned exactly as recorded, whether the republish
+      succeeds or fails, so the live result and its replay are the same bytes. It goes through the
+      normal tool-result path, is logged, replays as recorded, and needs no `DriftReason`. The
       model's next call is the retry, and it runs on its first try. This keeps the ledger's
       identity and replay invariants (the #643 gone-before-sent precedent);
-    - if the republish itself fails, the call still settles `not_sent`, and the error says the
-      device's network could not be restored. There is no egress meanwhile and no further attempt.
+    - if the republish itself fails, the outcome goes only to a log warning and the metric
+      `capybara.device.network_republishes{outcome}`. There is no egress meanwhile and no further
+      attempt. Only a refused read names the failure ("could not be restored"), because a read has
+      no ledger row.
   - F1 replaces the republish with the in-place list swap (spec 2026-11-23).
 - **Disk.** `DriverOpts.size` only with a configured `volumeDriver` (§2.3).
 - **Agent placement (accepted for C4 from P1a).**
