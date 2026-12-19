@@ -1,0 +1,268 @@
+import { createHmac } from "node:crypto";
+import { EventEmitter, once } from "node:events";
+import { mkdtemp, rm } from "node:fs/promises";
+import { createConnection, createServer, type Server, type Socket } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  ByteReader,
+  readStrictResponse,
+} from "../../src/sandbox/device-engine-guard/engine-wire.js";
+
+/** A short temporary directory: macOS limits Unix socket paths to 104 bytes. */
+export async function shortTmp() {
+  const dir = await mkdtemp(join(tmpdir(), "deg-"));
+  return { dir, remove: () => rm(dir, { recursive: true, force: true }) };
+}
+
+export interface FakeEngineRequest {
+  connection: number;
+  method: string;
+  path: string;
+  head: string;
+  body: Buffer;
+}
+
+export const SANDBOX_IMAGE = `ghcr.io/capybara-hq/capybara-sandbox@sha256:${"a".repeat(64)}`;
+export const EGRESS_IMAGE = `ghcr.io/capybara-hq/capybara-sandbox-egress@sha256:${"b".repeat(64)}`;
+
+export function defaultInfo(id: string): Record<string, unknown> {
+  return {
+    ID: id,
+    Containers: 3,
+    SecurityOptions: ["name=apparmor", "name=seccomp,profile=builtin", "name=cgroupns"],
+    CgroupVersion: "2",
+    Runtimes: { runc: { path: "runc" }, runsc: { path: "/usr/local/bin/runsc" } },
+    Labels: [],
+  };
+}
+
+function chunked(body: string) {
+  const bytes = Buffer.from(body);
+  const half = Math.floor(bytes.length / 2);
+  const parts = [bytes.subarray(0, half), bytes.subarray(half)].filter((p) => p.length);
+  return `${parts.map((p) => `${p.length.toString(16)}\r\n${p.toString()}\r\n`).join("")}0\r\n\r\n`;
+}
+
+export function jsonReply(
+  status: number,
+  value: unknown,
+  framing: "length" | "chunked" = "length",
+) {
+  const body = typeof value === "string" ? value : `${JSON.stringify(value)}\n`;
+  const reason = status === 200 ? "OK" : status === 201 ? "Created" : "Status";
+  return framing === "chunked"
+    ? `HTTP/1.1 ${status} ${reason}\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n${chunked(body)}`
+    : `HTTP/1.1 ${status} ${reason}\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`;
+}
+
+/**
+ * A scripted device Engine on a Unix socket. It parses the guard's sequential HTTP/1.1 requests
+ * (fixed Content-Length bodies only), records every one, and answers from its defaults unless
+ * `reply` returns raw bytes. An `Upgrade: tcp` request gets 101 and then an echo tunnel.
+ */
+export async function startFakeEngine(dir: string, name: string, id: string) {
+  const path = join(dir, name);
+  const live = new Set<Socket>();
+  const changes = new EventEmitter();
+  const held: (() => void)[] = [];
+  let connections = 0;
+  const engine = {
+    path,
+    id,
+    requests: [] as FakeEngineRequest[],
+    get connections() {
+      return connections;
+    },
+    info: defaultInfo(id) as Record<string, unknown> | string,
+    infoFraming: "chunked" as "length" | "chunked",
+    images: new Set<string>([SANDBOX_IMAGE, EGRESS_IMAGE]),
+    /** Network name to its inspect body (without Name and Id). */
+    networks: new Map<string, Record<string, unknown>>(),
+    /** Raw reply override; undefined falls back to the defaults. */
+    reply: undefined as ((request: FakeEngineRequest) => string | undefined) | undefined,
+    /** The business requests: everything but the guard's own measurements and inspections. */
+    business() {
+      return engine.requests.filter(
+        (r) =>
+          !(
+            r.method === "GET" && /^\/v1\.44\/(info|images\/.+\/json|networks\/[^/]+)$/.test(r.path)
+          ),
+      );
+    },
+    /** Resolves once a request for `path` arrived. */
+    async waitForRequest(path: string, count = 1) {
+      while (engine.requests.filter((r) => r.path === path).length < count)
+        await once(changes, "request");
+    },
+    /** While set, `/info` answers wait for `releaseInfo()`. */
+    holdInfo: false,
+    releaseInfo() {
+      engine.holdInfo = false;
+      for (const send of held.splice(0)) send();
+    },
+    /** Ends every Engine connection after its pending writes (a close-delimited body ends here). */
+    dropConnections() {
+      for (const socket of live) socket.end();
+    },
+    close: async () => {
+      for (const socket of live) socket.destroy();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    },
+  };
+
+  function answer(request: FakeEngineRequest): string {
+    const custom = engine.reply?.(request);
+    if (custom !== undefined) return custom;
+    const { method, path: p } = request;
+    if (method === "GET" && p === "/v1.44/info")
+      return jsonReply(
+        200,
+        typeof engine.info === "string" ? engine.info : engine.info,
+        engine.infoFraming,
+      );
+    const image = /^\/v1\.44\/images\/(.+)\/json$/.exec(p)?.[1];
+    if (method === "GET" && image) {
+      return engine.images.has(image)
+        ? jsonReply(200, { Id: `sha256:${"c".repeat(64)}`, RepoDigests: [image] })
+        : jsonReply(404, { message: "No such image" });
+    }
+    const network = /^\/v1\.44\/networks\/([^/]+)$/.exec(p)?.[1];
+    if (method === "GET" && network) {
+      const found = engine.networks.get(network);
+      return found
+        ? jsonReply(200, { Name: network, Id: "d".repeat(64), ...found })
+        : jsonReply(404, { message: "network not found" });
+    }
+    if (method === "POST" && p.startsWith("/v1.44/containers/create"))
+      return jsonReply(201, { Id: "e".repeat(64), Warnings: [] });
+    return jsonReply(200, {});
+  }
+
+  function accept(socket: Socket) {
+    const connection = ++connections;
+    live.add(socket);
+    socket.once("close", () => live.delete(socket));
+    socket.on("error", () => socket.destroy());
+    let pending = Buffer.alloc(0);
+    let tunnel = false;
+    socket.on("data", (chunk: Buffer) => {
+      if (tunnel) {
+        socket.write(chunk);
+        return;
+      }
+      pending = Buffer.concat([pending, chunk]);
+      while (pending.length) {
+        const split = pending.indexOf("\r\n\r\n");
+        if (split < 0) return;
+        const head = pending.toString("latin1", 0, split);
+        const [method = "", target = ""] = head.split(" ");
+        const length = Number(/^content-length: *(\d+)$/im.exec(head)?.[1] ?? 0);
+        const size = split + 4 + length;
+        if (pending.length < size) return;
+        const request = {
+          connection,
+          method,
+          path: target,
+          head,
+          body: pending.subarray(split + 4, size),
+        };
+        pending = pending.subarray(size);
+        engine.requests.push(request);
+        changes.emit("request");
+        if (/^upgrade: *tcp$/im.test(head) && engine.reply?.(request) === undefined) {
+          socket.write(
+            "HTTP/1.1 101 UPGRADED\r\nContent-Type: application/vnd.docker.raw-stream\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n",
+          );
+          tunnel = true;
+          if (pending.length) socket.write(pending);
+          pending = Buffer.alloc(0);
+          return;
+        }
+        if (engine.holdInfo && request.path === "/v1.44/info") {
+          const reply = answer(request);
+          held.push(() => socket.write(reply));
+        } else socket.write(answer(request));
+      }
+    });
+  }
+
+  const server: Server = createServer(accept);
+  server.listen(path);
+  await once(server, "listening");
+  return engine;
+}
+
+export type FakeEngine = Awaited<ReturnType<typeof startFakeEngine>>;
+
+/** The caller secret the tests give the guard (the kernel's `sandbox.engineGuard.callerSecret`). */
+export const TEST_CALLER_SECRET = "test-caller-secret-0123456789abcdef";
+
+/**
+ * The caller proof, computed here independently of the guard: HMAC-SHA256(secret,
+ * "cap engine caller v1" ‖ nonce ‖ request line), hex.
+ */
+export function callerProof(secret: string, nonce: Buffer, requestLine: string) {
+  return createHmac("sha256", secret)
+    .update("cap engine caller v1")
+    .update(nonce)
+    .update(requestLine)
+    .digest("hex");
+}
+
+export const ATTEST_LINE = "GET /_capybara/attest HTTP/1.1";
+
+/** A raw keep-alive client connection to the guard. */
+export async function connectRaw(path: string, secret = TEST_CALLER_SECRET) {
+  const socket = createConnection(path);
+  socket.on("error", () => socket.destroy());
+  await once(socket, "connect");
+  const reader = new ByteReader(socket);
+  const closed = new Promise<void>((resolve) => socket.once("close", () => resolve()));
+  const client = {
+    socket,
+    closed,
+    async send(
+      method: string,
+      target: string,
+      options: { headers?: Record<string, string>; body?: string } = {},
+    ) {
+      const body = options.body === undefined ? undefined : Buffer.from(options.body);
+      const headers = {
+        Host: "guard",
+        ...(body && { "Content-Type": "application/json", "Content-Length": String(body.length) }),
+        ...options.headers,
+      };
+      const lines = Object.entries(headers).map(([k, v]) => `${k}: ${v}\r\n`);
+      socket.write(`${method} ${target} HTTP/1.1\r\n${lines.join("")}\r\n`);
+      if (body) socket.write(body);
+      const response = await readStrictResponse(reader, 8 * 1024 * 1024, { allowLeftover: true });
+      return {
+        status: response.status,
+        headers: response.headers,
+        text: response.body.toString("utf8"),
+        json: () => JSON.parse(response.body.toString("utf8")) as Record<string, unknown>,
+      };
+    },
+    /** Asks the guard for this connection's nonce. */
+    async challenge(headers: Record<string, string> = {}) {
+      const answer = await client.send("GET", "/_capybara/challenge", { headers });
+      if (answer.status !== 200) return { answer, nonce: undefined };
+      return { answer, nonce: Buffer.from(String(answer.json().nonce), "hex") };
+    },
+    /** The challenge and then the attest with a proof over the nonce it got. */
+    async attest(headers: Record<string, string> = {}) {
+      const { answer, nonce } = await client.challenge(headers);
+      if (!nonce) return answer;
+      return client.send("GET", "/_capybara/attest", {
+        headers: { ...headers, "x-capybara-caller": callerProof(secret, nonce, ATTEST_LINE) },
+      });
+    },
+    /** Reads raw bytes from the connection (after a 101). */
+    async readRaw(size: number) {
+      return reader.readExact(size);
+    },
+    destroy: () => socket.destroy(),
+  };
+  return client;
+}
