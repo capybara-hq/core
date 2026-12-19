@@ -803,7 +803,11 @@ describe("the route allowlist", () => {
     ["POST", "/v1.44/containers/cap-a/stop?t=10", undefined],
     ["POST", "/v1.44/containers/cap-a/kill?signal=KILL", undefined],
     ["DELETE", "/v1.44/containers/cap-a?force=true&v=true", undefined],
-    ["POST", "/v1.44/containers/cap-a/exec", '{"Cmd":["/opt/cap/agent"],"AttachStdin":true}'],
+    [
+      "POST",
+      "/v1.44/containers/cap-a/exec",
+      '{"Cmd":["/opt/cap/supervisor","version"],"User":"0","AttachStdin":true}',
+    ],
     ["POST", "/v1.44/exec/abc123/start", '{"Detach":true}'],
     ["GET", "/v1.44/exec/abc123/json", undefined],
     ["POST", "/v1.44/volumes/create", '{"Name":"cap-device-1-ws","Labels":{}}'],

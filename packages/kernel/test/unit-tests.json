@@ -277,6 +277,7 @@
   "sandbox/device-engine-create.test.ts",
   "sandbox/device-engine-guard.test.ts",
   "sandbox/device-engine-peer.test.ts",
+  "sandbox/device-engine-seccomp.test.ts",
   "sandbox/device-engine-settings.test.ts",
   "sandbox/device-engine-strict.test.ts",
   "sandbox/device-fake.test.ts",

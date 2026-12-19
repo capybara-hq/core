@@ -1,5 +1,6 @@
 import { refuse } from "./reasons.js";
 import { CAP_NAME } from "./routes.js";
+import { isSandboxSeccompOpt } from "./seccomp-profile.js";
 import { isStrictObject, type StrictObject } from "./strict-json.js";
 
 /**
@@ -67,8 +68,13 @@ const HOST_CONFIG_KEYS: Readonly<Record<string, Rule>> = {
   cgroupnsmode: oneOf("", "private"),
   utsmode: oneOf(""),
   usernsmode: oneOf(""),
-  // Exactly no-new-privileges (C4 adds exactly the kernel's seccomp profile, spec §2.6).
-  securityopt: (v) => Array.isArray(v) && v.length === 1 && v[0] === "no-new-privileges",
+  // Exactly no-new-privileges and the kernel's own seccomp profile inline, in either order (spec
+  // §2.6): the profile text must hash to the pin, so no path, builtin or unconfined passes.
+  securityopt: (v) =>
+    Array.isArray(v) &&
+    v.length === 2 &&
+    v.includes("no-new-privileges") &&
+    v.some((opt) => isSandboxSeccompOpt(opt)),
   mounts: (v) =>
     Array.isArray(v) && v.every((m) => fieldsAllowed(m, MOUNT_KEYS, ["type", "source", "target"])),
   readonlyrootfs: oneOf(true),
@@ -166,12 +172,17 @@ export function checkCreateFields(create: unknown, policy: CreatePolicy): void {
   }
 }
 
-/** An exec create: the transport's keys only, Cmd required, and never privileged. */
+/**
+ * An exec create: the transport's keys only, never privileged, and always the agent's one entry
+ * point started as root (spec §2.4: `/opt/cap/supervisor <subcommand> [ids]`, `User: "0"`). The
+ * command, its user and its environment travel in the request frame on stdin, so the exec itself
+ * carries no environment.
+ */
 const EXEC_KEYS: Readonly<Record<string, Rule>> = {
-  cmd: (v) => stringArray(v) && (v as unknown[]).length > 0,
-  user: isString,
-  workingdir: isString,
-  env: stringArray,
+  cmd: (v) => stringArray(v) && (v as unknown[]).length > 1 && (v as unknown[])[0] === AGENT_ENTRY,
+  user: oneOf("0"),
+  workingdir: (v) => typeof v === "string" && ABSOLUTE.test(v),
+  env: (v) => Array.isArray(v) && v.length === 0,
   attachstdin: oneOf(true, false),
   attachstdout: oneOf(true, false),
   attachstderr: oneOf(true, false),
@@ -179,8 +190,11 @@ const EXEC_KEYS: Readonly<Record<string, Rule>> = {
   privileged: oneOf(false),
 };
 
+/** The in-container agent's only entry point (image contract v2). */
+export const AGENT_ENTRY = "/opt/cap/supervisor";
+
 export function checkExecCreate(body: unknown): void {
-  if (!fieldsAllowed(body, EXEC_KEYS, ["cmd"])) refuse("create_refused");
+  if (!fieldsAllowed(body, EXEC_KEYS, ["cmd", "user"])) refuse("create_refused");
 }
 
 /**

@@ -4,6 +4,7 @@ import {
   type DeviceEngineGuardOptions,
   startDeviceEngineGuard,
 } from "../../src/sandbox/device-engine-guard/guard.js";
+import { SANDBOX_SECCOMP_OPT } from "../../src/sandbox/device-engine-guard/seccomp-profile.js";
 import {
   CONTAINER_CREATE,
   connectRaw,
@@ -180,14 +181,37 @@ describe("the container create profile", () => {
     await expectRefused(profileCreate({ NetworkMode: value }), "network_refused");
   });
 
+  // Exactly no-new-privileges and the kernel's own seccomp profile inline, pinned by its SHA-256
+  // (core#2312 C4 ruling): never a host path, builtin or unconfined.
+  it("forwards SecurityOpt with the pinned profile before no-new-privileges", async () => {
+    const { answer, forwarded } = await create(
+      profileCreate({ SecurityOpt: [SANDBOX_SECCOMP_OPT, "no-new-privileges"] }),
+    );
+    expect(answer.status).toBe(201);
+    expect(forwarded).toHaveLength(1);
+  });
+
+  const widened = SANDBOX_SECCOMP_OPT.replace('"kcmp"', '"kcmp","ptrace"');
   it.each([
     ["missing", undefined],
     ["empty", []],
+    ["no-new-privileges alone", ["no-new-privileges"]],
+    ["the profile alone", [SANDBOX_SECCOMP_OPT]],
     ["with seccomp unconfined", ["no-new-privileges", "seccomp=unconfined"]],
+    ["with seccomp builtin", ["no-new-privileges", "seccomp=builtin"]],
+    ["with a seccomp path", ["no-new-privileges", "seccomp=/etc/docker/seccomp.json"]],
+    ["with another inline profile", ["no-new-privileges", widened]],
+    [
+      "with the profile spelled seccomp:",
+      ["no-new-privileges", SANDBOX_SECCOMP_OPT.replace("=", ":")],
+    ],
     ["with AppArmor unconfined", ["no-new-privileges", "apparmor=unconfined"]],
     ["with a label option", ["no-new-privileges", "label=disable"]],
-    ["no-new-privileges:false", ["no-new-privileges:false"]],
-    ["twice", ["no-new-privileges", "no-new-privileges"]],
+    ["with systempaths unconfined", ["no-new-privileges", "systempaths=unconfined"]],
+    ["with a third entry", ["no-new-privileges", SANDBOX_SECCOMP_OPT, "label=disable"]],
+    ["with the profile twice", [SANDBOX_SECCOMP_OPT, SANDBOX_SECCOMP_OPT]],
+    ["no-new-privileges:false", ["no-new-privileges:false", SANDBOX_SECCOMP_OPT]],
+    ["no-new-privileges twice", ["no-new-privileges", "no-new-privileges"]],
     ["a string", "no-new-privileges"],
   ])("refuses SecurityOpt %s", async (_name, value) => {
     await expectRefused(profileCreate({ SecurityOpt: value }), "create_refused");
@@ -321,8 +345,11 @@ describe("pinned images in device-only mode", () => {
 
 describe("exec creates", () => {
   it.each([
-    ["Privileged true", { Cmd: ["/opt/cap/agent"], Privileged: true }],
-    ["privileged true in another case", { Cmd: ["/opt/cap/agent"], privileged: true }],
+    ["Privileged true", { Cmd: ["/opt/cap/supervisor"], User: "0", Privileged: true }],
+    [
+      "privileged true in another case",
+      { Cmd: ["/opt/cap/supervisor"], User: "0", privileged: true },
+    ],
   ])("refuses %s", async (_name, body) => {
     const { answer, forwarded } = await send(
       "POST",
@@ -529,10 +556,10 @@ describe("the exec create allowlist", () => {
 
   it("forwards every allowed key", async () => {
     const { answer, forwarded } = await exec({
-      Cmd: ["/opt/cap/agent"],
+      Cmd: ["/opt/cap/supervisor", "version"],
       User: "0",
-      WorkingDir: "/workspace",
-      Env: ["A=1"],
+      WorkingDir: "/",
+      Env: [],
       AttachStdin: true,
       AttachStdout: true,
       AttachStderr: true,
@@ -552,9 +579,22 @@ describe("the exec create allowlist", () => {
     ["User as a number", { User: 0 }],
     ["Env with a number", { Env: [1] }],
     ["Tty as a string", { Tty: "false" }],
+    // Every exec is the agent's one entry point, started as root (spec §2.4): the command, its
+    // environment and its user travel in the request frame, never in the exec.
+    ["no User", { User: undefined }],
+    ["the sandbox user", { User: "sandbox" }],
+    ["a numeric non-root user", { User: "1000:1000" }],
+    ["root by name", { User: "root" }],
+    ["a shell", { Cmd: ["/bin/sh", "-c", "id"] }],
+    ["the supervisor by a relative path", { Cmd: ["supervisor", "version"] }],
+    ["the init program", { Cmd: ["/opt/cap/init"] }],
+    ["an environment", { Env: ["PATH=/tmp"] }],
+    ["WorkingDir relative", { WorkingDir: "workspace" }],
   ])("refuses %s", async (_name, extra) => {
     const body = Object.fromEntries(
-      Object.entries({ Cmd: ["/opt/cap/agent"], ...extra }).filter(([, v]) => v !== undefined),
+      Object.entries({ Cmd: ["/opt/cap/supervisor", "version"], User: "0", ...extra }).filter(
+        ([, v]) => v !== undefined,
+      ),
     );
     const { answer, forwarded } = await exec(body);
     expect(answer.status).toBe(403);
