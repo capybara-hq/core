@@ -95,6 +95,7 @@ import { ApiError } from "../errors.js";
 import { readSandboxLimitOverride } from "../identity/settings.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
+import type { LeaseHandle } from "../infra/lock/lock.service.js";
 import { KERNEL_LOGGER, REDIS } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
 import { effectiveSandboxLimits } from "../orgs/settings.service.js";
@@ -102,7 +103,11 @@ import { isStorageError } from "../runtime/permission-context-errors.js";
 import type { ExecutionClaim } from "../runtime/run-execution.js";
 import { canonicalJson } from "../tools/canonical-json.js";
 import { attachmentsDir } from "./attachments-path.js";
-import { type DeviceCallAuthority, WORKER_AUTHORITY } from "./device-call-authority.js";
+import {
+  accountAuthority,
+  type DeviceCallAuthority,
+  WORKER_AUTHORITY,
+} from "./device-call-authority.js";
 import { DeviceReports } from "./device-reports.js";
 import type { DeviceSandbox, HostGrantCeiling } from "./device-sandbox.js";
 import type { DeviceCallScope } from "./isolated-device-seam.js";
@@ -146,6 +151,7 @@ import {
   servesDialIn,
 } from "./providers.js";
 import { isDeviceRequestNotSent } from "./request-not-sent.js";
+import type { StreamBinding } from "./stream-binding.js";
 import { SandboxProviderUnreachableError } from "./unreachable.js";
 import type { SandboxUseContext } from "./use-context.js";
 
@@ -378,6 +384,45 @@ function serviceMethodsOf(impl: DeviceProvider): DeviceServiceMethods {
 }
 
 /** A device held for a stream ({@link SandboxService.holdForStream}). */
+/**
+ * Mints the stream binding of one viewer for the stream hold it was given (`stream-binding.ts`):
+ * the viewer path only. It throws (`DeviceAccessError`) when the ticket was already bound or the
+ * device is no longer served on this replica.
+ */
+export type StreamBinder = (hold: {
+  readonly token: string;
+  /** Whether the hold is still live; a failed read throws. */
+  readonly live: () => Promise<boolean>;
+}) => Promise<StreamBinding>;
+
+/**
+ * The acting account of a bound stream: the viewer the kernel minted the binding for (its taken
+ * ticket's account, who must own the device; the relay's stream capture checks that).
+ */
+function streamViewerAuthority(binding: StreamBinding): DeviceCallAuthority {
+  return accountAuthority({
+    accountId: binding.accountId,
+    conversationId: binding.conversationId,
+  });
+}
+
+/** A stream hold seen as the shared lease a bound isolated call expects (token, signal). */
+function streamHoldLease(
+  deviceId: string,
+  hold: LeaseHandle & { readonly token: string },
+): SandboxLease {
+  const lease: SandboxLease = Object.freeze({
+    kind: "shared" as const,
+    token: hold.token,
+    deviceId,
+    signal: hold.lost,
+    renew: () => hold.renew(),
+    release: () => hold.release(),
+    downgrade: () => Promise.reject(new Error("A stream hold is not an exclusive lease")),
+  });
+  return lease;
+}
+
 export interface StreamHold {
   h: SandboxHandle;
   /** The bound stream method and the service's reach check when supported. */
@@ -1219,7 +1264,12 @@ export class SandboxService {
    * renewal deadline passes) and the hold is released. `release()` is idempotent and moves
    * `last_used_at` forward, so the idle clock starts when the viewer goes.
    */
-  async holdForStream(deviceId: string, orgId: string, signal: AbortSignal): Promise<StreamHold> {
+  async holdForStream(
+    deviceId: string,
+    orgId: string,
+    signal: AbortSignal,
+    bind?: StreamBinder,
+  ): Promise<StreamHold> {
     signal.throwIfAborted();
     let p: DeviceProviderEntry;
     try {
@@ -1306,10 +1356,38 @@ export class SandboxService {
       await release();
       throw abortReason(sig);
     }
+    // An isolated device-local point opens only a bound stream: the viewer mints the binding for
+    // this hold (its marker written before the open), and the point is bound to it, acting for
+    // the binding's account. Without a binder it is refused like any unbound call.
+    let streamImpl: Pick<DeviceProvider, "openStream"> = impl;
+    if (this.providers.isolatedLocal?.(p)) {
+      try {
+        if (!bind) throw streamUnavailable();
+        const holdToken = lease.token;
+        const binding = await bind({
+          token: holdToken,
+          live: () => this.leases.streamHoldLive(deviceId, holdToken),
+        });
+        streamImpl = this.bindProvider(p, {
+          deviceId,
+          lease: streamHoldLease(deviceId, lease),
+          authority: streamViewerAuthority(binding),
+          stream: binding,
+        }).impl;
+      } catch (err) {
+        await release();
+        throw err;
+      }
+    }
+    const open = streamImpl.openStream;
+    if (!open) {
+      await release();
+      throw streamUnavailable();
+    }
     return {
       h: forDispatch(after.handle, publication),
       p: {
-        openStream: impl.openStream.bind(impl),
+        openStream: open.bind(streamImpl),
         declarations: impl.declarations,
         ...(impl.ensureService && { ensureService: impl.ensureService.bind(impl) }),
       },

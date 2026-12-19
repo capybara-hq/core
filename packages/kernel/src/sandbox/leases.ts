@@ -155,6 +155,11 @@ redis.call('DEL', KEYS[3])
 return 1`);
 
 /** KEYS streams. The number of live stream holds. */
+/** KEYS streams; ARGV token. 1 while the hold's score lies ahead of the clock. */
+const STREAM_LIVE = redisClockScript(`local score = redis.call('ZSCORE', KEYS[1], ARGV[1])
+if score and tonumber(score) > now then return 1 end
+return 0`);
+
 const STREAM_COUNT = redisClockScript(`return redis.call('ZCOUNT', KEYS[1], '(' .. now, '+inf')`);
 
 /**
@@ -403,7 +408,7 @@ export class SandboxLeases {
    * intent is pending. Renewed every TTL / 3 by LockService's watchdog; `lost` aborts once a
    * renewal fails because a lifecycle change ended the holds or a non-probe intent is pending.
    */
-  async streamHold(env: string): Promise<LeaseHandle | null> {
+  async streamHold(env: string): Promise<(LeaseHandle & { readonly token: string }) | null> {
     const k = this.keys(env);
     const streams = `${STREAMS_PREFIX}${env}`;
     const token = randomUUID();
@@ -419,7 +424,7 @@ export class SandboxLeases {
       this.ttlMs,
     );
     if (ok !== 1) return null;
-    return this.locks.keepAlive(
+    const handle = await this.locks.keepAlive(
       streams,
       this.ttlMs,
       {
@@ -433,6 +438,15 @@ export class SandboxLeases {
       },
       sentAt,
     );
+    return Object.assign(handle, { token });
+  }
+
+  /**
+   * Whether the stream hold `token` is still live on the device (its score lies ahead of Redis's
+   * clock): a lifecycle change that ended the holds, or a renewal that failed, makes it false.
+   */
+  async streamHoldLive(env: string, token: string): Promise<boolean> {
+    return (await this.redis.eval(STREAM_LIVE, 1, `${STREAMS_PREFIX}${env}`, token)) === 1;
   }
 
   /** End viewers only while the probe still owns the exclusive lease. */

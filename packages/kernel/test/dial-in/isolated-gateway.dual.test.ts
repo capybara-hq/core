@@ -6,6 +6,7 @@ import { stripTypeScriptTypes } from "node:module";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  DeviceAccessError,
   type DeviceProvider,
   type DeviceServiceSpec,
   type DeviceStream,
@@ -27,11 +28,18 @@ import postgresDriver from "pg";
 import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 import WebSocket from "ws";
 import type { KernelExtensionContext } from "../../src/ctx/create-ctx.js";
+import type { Keyring } from "../../src/ctx/secrets.js";
 import { assertExtensionSchemaOwner, assertExtensionSession } from "../../src/db/extension-db.js";
 import type { KernelSchemaDb, OutboxTable } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import {
+  DEVICE_STREAM_TICKET_PREFIX,
+  DeviceAccessService,
+  type DeviceStreamTicket,
+} from "../../src/device-access/device-access.service.js";
 import { HostIntents, hostPlan } from "../../src/device-access/host-intents.js";
 import { HostPlacements } from "../../src/device-access/host-placements.js";
+import { hopHeaders, VIEWER_CLOSE } from "../../src/device-access/viewer.js";
 import { DevicesService } from "../../src/devices/devices.service.js";
 import {
   confirmTree,
@@ -85,7 +93,7 @@ import { OUTBOX_BACKOFF, OUTBOX_DISPATCH_FAILS } from "../../src/infra/outbox/ou
 import { OUTBOX_FAST_PATH_SETTLED } from "../../src/infra/outbox/outbox.module.js";
 import { OutboxRelay } from "../../src/infra/outbox/outbox.relay.js";
 import { OutboxService } from "../../src/infra/outbox/outbox.service.js";
-import { KERNEL_BUS } from "../../src/infra/tokens.js";
+import { KERNEL_BUS, KEYRING } from "../../src/infra/tokens.js";
 import { KERNEL_ISOLATION_TEST_SEAMS } from "../../src/lifecycle/tokens.js";
 import { linkSignals } from "../../src/linked-signal.js";
 import { createLogger } from "../../src/log.js";
@@ -115,7 +123,14 @@ import {
 } from "../../src/sandbox/provider-emergency-stop.js";
 import type { LocalGateway } from "../../src/sandbox/provider-transports/local.js";
 import { DeviceProviders, LOCAL_DEVICE_PROVIDER } from "../../src/sandbox/providers.js";
-import { SandboxService } from "../../src/sandbox/sandbox.service.js";
+import { SandboxService, type StreamBinder } from "../../src/sandbox/sandbox.service.js";
+import {
+  BOUND_STREAM_PREFIX,
+  mintStreamBinding,
+  type StreamBinding,
+  ticketHash,
+} from "../../src/sandbox/stream-binding.js";
+import { proofDigest, viewerProtocol } from "../../src/ui/viewer-binding.js";
 import fixture from "../fixtures/plugins/isolated-device-provider/index.js";
 import { legacyDbFor } from "../helpers/conversations.js";
 import { helloEnvelope } from "../helpers/dial-in-machine.js";
@@ -253,6 +268,7 @@ async function enroll() {
         .execute();
       return {
         who,
+        login,
         connectedJobs: [] as { revision: number; suffix: string; row: Selectable<OutboxTable> }[],
         ...issued,
         consent: { epoch: randomUUID(), revision: 1, hostServices: true, outsideSandbox: true },
@@ -2081,6 +2097,7 @@ async function workSetup() {
     capture,
     captureLocal,
     caller,
+    local,
     cache: a.app.get(DialInGateway).redis,
   };
 }
@@ -4225,4 +4242,370 @@ it("syncs a service network through the real child on the network capture", asyn
   } finally {
     await child.close();
   }
+});
+
+/**
+ * A viewer-bound isolated stream (5.3a, wiring design "Stream binding for isolated revisions"):
+ * SandboxService's stream hold on the holder replica (A), the bound facade, the real child and
+ * the fake machine socket. The binder stands in for the viewer's mint (its marker and ticket are
+ * the viewer's own, tested in viewer-bound-stream.test.ts).
+ */
+async function boundSeam() {
+  const x = await workSetup();
+  // a started device: its committed roots and applied limits, as a real instance has them
+  await execUse(x);
+  const child = await childRevision({ openGrant: true });
+  releases.add(() => child.close());
+  const registry = a.app.get(ExtensionRegistry);
+  const list = registry.list.bind(registry);
+  vi.spyOn(registry, "list").mockImplementation((point) =>
+    list(point).map((e) =>
+      point === "device-provider" && e.plugin === provider ? { ...e, impl: child.point } : e,
+    ),
+  );
+  const access = a.app.get(DialInAccess);
+  const wrap = installIsolatedDeviceCalls(
+    a.app.get(KernelDb),
+    optIn,
+    x.local,
+    a.app.get(SandboxLeases),
+    (id, body, signal, expected) => access.openStream(id, body, signal, expected),
+  );
+  releases.add(a.app.get(DeviceProviders).installIsolatedForTest(wrap));
+  const gateway = a.app.get(DialInGateway);
+  const bindings: StreamBinding[] = [];
+  const bind =
+    (fields: Partial<StreamBinding> = {}): StreamBinder =>
+    async (held) => {
+      const connectionId = gateway.servingConnectionId(x.deviceId);
+      if (!connectionId) throw Error("Expected the holder's connection");
+      const conversationId = randomUUID();
+      const binding = mintStreamBinding({
+        ticketHash: ticketHash(randomUUID()),
+        orgId,
+        accountId: x.m.who.accountId,
+        conversationId,
+        rootConversationId: conversationId,
+        deviceId: x.deviceId,
+        provider,
+        service: "demo.echo",
+        holdToken: held.token,
+        connectionId,
+        expiresAt: performance.now() + 60_000,
+        maxBytes: 1 << 20,
+        holdLive: held.live,
+        connectionLive: () => gateway.servingConnectionId(x.deviceId) === connectionId,
+        ...fields,
+      });
+      bindings.push(binding);
+      return binding;
+    };
+  const sandbox = a.app.get(SandboxService);
+  /**
+   * Runs `run` while answering the machine's requests: the hold applies the instance limits
+   * first, a workspace `stat` that publishes the rules.
+   */
+  const answering = async <T>(run: () => Promise<T>): Promise<T> => {
+    let seen = requests(x.socket).length;
+    let settled: { ok: true; value: T } | { ok: false; error: unknown } | undefined;
+    const sent = scoped(run).then(
+      (value) => {
+        settled = { ok: true, value };
+      },
+      (error: unknown) => {
+        settled = { ok: false, error };
+      },
+    );
+    await waitFor(async () => {
+      for (const frame = requests(x.socket)[seen]; frame !== undefined; ) {
+        seen++;
+        if (frame.type !== "req") throw Error("Expected a request");
+        if ((frame.body as { op?: string }).op !== "stat") throw Error("Unexpected request");
+        await completedReply(x.socket, frame.id, { ok: true, result: { size: 0, isDir: true } });
+        return false;
+      }
+      return settled !== undefined;
+    });
+    await sent;
+    const outcome = settled as NonNullable<typeof settled>;
+    if (!outcome.ok) throw outcome.error;
+    return outcome.value;
+  };
+  const holdFor = (binder: StreamBinder, signal: AbortSignal) =>
+    answering(() => sandbox.holdForStream(x.deviceId, orgId, signal, binder));
+  /** Opens the bound stream and answers the machine's stream-open; returns the stream. */
+  const open = async (binder: StreamBinder = bind()) => {
+    const life = new AbortController();
+    const hold = await holdFor(binder, life.signal);
+    const before = streamFrames(x.socket, "stream-open").length;
+    const pending = scoped(() => hold.p.openStream(hold.h, { service: "demo.echo" }, hold.signal));
+    const frame = await Promise.race([
+      waitFor(async () => streamFrames(x.socket, "stream-open")[before]),
+      pending.then(() => {
+        throw Error("Opened without a machine answer");
+      }),
+    ]);
+    expect(frame.body).toStrictEqual({ service: "demo.echo" });
+    x.socket.ws.send(JSON.stringify({ type: "stream-opened", streamId: frame.streamId, ok: true }));
+    const stream = await pending;
+    return { stream, hold, life, streamId: frame.streamId };
+  };
+  return { x, child, bind, bindings, sandbox, open, holdFor };
+}
+
+it("opens a viewer-bound stream through the hold and the real child, both ways (5.3a)", async () => {
+  const s = await boundSeam();
+  const held = await s.open();
+  // the child is not in the data path: its slot is free, the host holds the stream
+  expect(s.child.quota.admission.reserved("stream")).toBe(0);
+  s.x.socket.ws.send(
+    JSON.stringify({ type: "stream-data", streamId: held.streamId, data: "aGk=" }),
+  );
+  const reader = held.stream.messages[Symbol.asyncIterator]();
+  expect(await reader.next()).toEqual({ done: false, value: Uint8Array.from(Buffer.from("hi")) });
+  await held.stream.send(Uint8Array.from(Buffer.from("ok")));
+  const data = await waitFor(async () =>
+    streamFrames(s.x.socket, "stream-data").find((f) => f.streamId === held.streamId),
+  );
+  expect(data.data).toBe("b2s=");
+  // longer than one unary call is admitted for a bound stream: its capture is the binding's
+  expect(s.bindings).toHaveLength(1);
+  held.stream.close("viewer closed");
+  await scoped(() => held.hold.release());
+  await waitFor(async () =>
+    streamFrames(s.x.socket, "stream-close").find((f) => f.streamId === held.streamId),
+  );
+});
+
+it("refuses a bound open for another service and spends the binding (5.3a)", async () => {
+  const s = await boundSeam();
+  const life = new AbortController();
+  const hold = await s.holdFor(s.bind(), life.signal);
+  const before = streamFrames(s.x.socket, "stream-open").length;
+  await expect(
+    scoped(() => hold.p.openStream(hold.h, { service: "demo.other" }, hold.signal)),
+  ).rejects.toThrow();
+  await expect(
+    scoped(() => hold.p.openStream(hold.h, { service: "demo.echo" }, hold.signal)),
+  ).rejects.toThrow();
+  expect(streamFrames(s.x.socket, "stream-open")).toHaveLength(before);
+  await scoped(() => hold.release());
+});
+
+it("ends a bound stream when its hold ends, as for a lifecycle change (5.3a)", async () => {
+  const s = await boundSeam();
+  const held = await s.open();
+  // an exclusive lease (a lifecycle change) ends every stream hold of the device
+  const leases = a.app.get(SandboxLeases);
+  const lease = await leases.acquireExclusive(s.x.deviceId, AbortSignal.timeout(30_000), 30_000);
+  try {
+    expect((await held.stream.closed).reason).toBeTypeOf("string");
+    await waitFor(async () =>
+      streamFrames(s.x.socket, "stream-close").find((f) => f.streamId === held.streamId),
+    );
+  } finally {
+    await lease.release();
+    await scoped(() => held.hold.release());
+  }
+});
+
+it("ends a bound stream when the machine moves and opens the next one on the new holder only (5.3a)", async () => {
+  const s = await boundSeam();
+  const held = await s.open();
+  // the machine reconnects on replica B: A's stream ends, and A can no longer bind or open one
+  await connect(b, s.x.m);
+  await held.stream.closed;
+  await scoped(() => held.hold.release());
+  await waitFor(async () => !a.app.get(DialInGateway).holdsLocally(s.x.deviceId));
+  const life = new AbortController();
+  await expect(s.holdFor(s.bind(), life.signal)).rejects.toThrow();
+  // a binding minted for the old connection is refused on the stream capture before any open
+  const stale = await s.holdFor(
+    async (h) =>
+      mintStreamBinding({
+        ...(s.bindings[0] as StreamBinding),
+        holdToken: h.token,
+        holdLive: h.live,
+        connectionLive: () => true,
+      }),
+    life.signal,
+  );
+  await expect(
+    scoped(() => stale.p.openStream(stale.h, { service: "demo.echo" }, stale.signal)),
+  ).rejects.toThrow();
+  await scoped(() => stale.release());
+});
+
+it("refuses a stream capture without a minted binding (5.3a)", async () => {
+  const x = await workSetup();
+  const connectionId = required(a.app.get(DialInGateway).servingConnectionId(x.deviceId));
+  const conversationId = randomUUID();
+  const fields: StreamBinding = {
+    ticketHash: ticketHash(randomUUID()),
+    orgId,
+    accountId: x.m.who.accountId,
+    conversationId,
+    rootConversationId: conversationId,
+    deviceId: x.deviceId,
+    provider,
+    service: "demo.echo",
+    holdToken: randomUUID(),
+    connectionId,
+    expiresAt: performance.now() + 60_000,
+    maxBytes: 1 << 20,
+    holdLive: async () => true,
+    connectionLive: () => true,
+  };
+  // a minted binding with these fields is captured: every field a copy carries is right
+  const real = mintStreamBinding(fields);
+  const captured = await scoped(() =>
+    x.local.capture(x.deviceId, { stream: "demo.echo" }, 10_000, real),
+  );
+  captured.dispose();
+  // no binding, or a full copy of the minted one (only isStreamBinding tells it apart)
+  await expect(
+    scoped(() => x.local.capture(x.deviceId, { stream: "demo.echo" }, 10_000)),
+  ).rejects.toThrow();
+  await expect(
+    scoped(() => x.local.capture(x.deviceId, { stream: "demo.echo" }, 10_000, { ...real })),
+  ).rejects.toThrow();
+  // only a stream capture asks for a stream's lifetime (and an exec its own command's)
+  await expect(
+    scoped(() => x.local.capture(x.deviceId, "lowerCeiling", 15 * 60_000)),
+  ).rejects.toThrow();
+});
+
+/**
+ * The whole viewer path over a hop (5.3a): the browser reaches the replica that does not hold the
+ * machine (B), which takes the ticket and hops once, HMAC-signed, to the holder (A). Only A mints
+ * the binding, after its own hold, and the real child's open passes the bound facade there; the
+ * stream's bytes flow browser, B, A, machine and back. The record check of an open viewer
+ * (`ticketCheck`, which needs an approved extension declaring the service) stands in this
+ * harness; everything else is the kernel's.
+ */
+it("authorizes a hopped viewer's open only on the holder, by its binding (5.3a)", async () => {
+  const s = await boundSeam();
+  const { x } = s;
+  const access = a.app.get(DeviceAccessService);
+  const checks = vi.spyOn(access, "ticketCheck").mockResolvedValue("stands");
+  vi.spyOn(b.app.get(DeviceAccessService), "ticketCheck").mockResolvedValue("stands");
+  // the machine: answers the hold's rules-bearing stat, opens every stream, echoes its messages
+  const unexpected: unknown[] = [];
+  x.socket.ws.on("message", (data) => {
+    const f = JSON.parse(data.toString()) as {
+      type: string;
+      id?: string;
+      streamId?: string;
+      data?: string;
+      body?: { op?: string };
+    };
+    if (f.type === "req" && f.body?.op === "stat")
+      reply(x.socket, f.id as string, { ok: true, result: { size: 0, isDir: true } });
+    else if (f.type === "req") unexpected.push(f.body);
+    else if (f.type === "stream-open")
+      x.socket.ws.send(JSON.stringify({ type: "stream-opened", streamId: f.streamId, ok: true }));
+    else if (f.type === "stream-data")
+      x.socket.ws.send(JSON.stringify({ type: "stream-data", streamId: f.streamId, data: f.data }));
+  });
+  await session(b, x.m.login);
+  const { id: sessionId } = await db
+    .selectFrom("sessions")
+    .select("id")
+    .where("account_id", "=", x.m.who.accountId)
+    .where("revoked_at", "is", null)
+    .executeTakeFirstOrThrow();
+  const proof = "p".repeat(43);
+  const conversationId = randomUUID();
+  const record: DeviceStreamTicket = {
+    binding: randomUUID(),
+    sessionId,
+    proofExp: Math.floor(Date.now() / 1000) + 300,
+    proofHash: proofDigest(proof),
+    orgId,
+    accountId: x.m.who.accountId,
+    conversationId,
+    rootConversationId: conversationId,
+    deviceId: x.deviceId,
+    providerName: provider,
+    service: "echo",
+    extension: "demo",
+  };
+  const ticket = async (id = randomUUID().replaceAll("-", "")) => {
+    await x.cache.set(`${DEVICE_STREAM_TICKET_PREFIX}${id}`, JSON.stringify(record), "EX", 60);
+    return id;
+  };
+  const viewer = (k: TestKernel, id: string) => {
+    const ws = new WebSocket(`ws://127.0.0.1:${k.port}/device/stream?ticket=${id}`, [
+      viewerProtocol,
+      proof,
+    ]);
+    sockets.add(ws);
+    const got: string[] = [];
+    ws.on("message", (m: Buffer) => got.push(m.toString("utf8")));
+    const closed = new Promise<{ code: number; reason: string }>((resolve) => {
+      ws.on("close", (code, reason) => resolve({ code, reason: reason.toString() }));
+      ws.on("error", () => {});
+    });
+    return { ws, got, closed };
+  };
+  const opens = () => streamFrames(x.socket, "stream-open").length;
+  const marker = (id: string) => x.cache.exists(`${BOUND_STREAM_PREFIX}${ticketHash(id)}`);
+
+  // B does not hold the machine: the viewer hops to A, which binds and opens the stream
+  expect(b.app.get(DialInGateway).holdsLocally(x.deviceId)).toBe(false);
+  const first = await ticket();
+  const v = viewer(b, first);
+  await once(v.ws, "open");
+  // the first message back is the kernel's viewer context, echoed by the machine
+  await waitFor(async () => v.got.length > 0);
+  v.ws.send(Buffer.from("over the hop", "utf8"));
+  await waitFor(async () => v.got.includes("over the hop"));
+  expect(streamFrames(x.socket, "stream-open").map((f) => f.body)).toStrictEqual([
+    { service: "demo.echo" },
+  ]);
+  // A checked the record it received over the hop, and wrote the ticket's marker before the open
+  expect(checks).toHaveBeenCalledWith(expect.objectContaining({ deviceId: x.deviceId }));
+  expect(await marker(first)).toBe(1);
+  expect(await x.cache.exists(`capk:device-stream-hop:${first}`)).toBe(1);
+  expect(unexpected).toStrictEqual([]);
+
+  // the same ticket reaching the holder directly (a replayed record): refused by the marker, no open
+  await ticket(first);
+  const replay = viewer(a, first);
+  expect((await replay.closed).code).toBe(VIEWER_CLOSE.badTicket);
+  expect(opens()).toBe(1);
+
+  // a hop whose record is forged (its MAC is not the kernel's): refused before anything is held
+  const forged = randomUUID().replaceAll("-", "");
+  const at = Date.now();
+  const hop = new WebSocket(`ws://127.0.0.1:${a.port}/internal/device-stream/${forged}`, {
+    headers: hopHeaders(a.app.get<Keyring>(KEYRING), forged, at),
+  });
+  sockets.add(hop);
+  const hopClosed = new Promise<number>((resolve) => hop.on("close", (code) => resolve(code)));
+  await once(hop, "open");
+  hop.send(JSON.stringify({ record: JSON.stringify(record), mac: "00".repeat(32) }));
+  expect(await hopClosed).toBe(VIEWER_CLOSE.badTicket);
+  expect(await marker(forged)).toBe(0);
+  expect(opens()).toBe(1);
+
+  // on the holder, a hold without a binding is refused, and a look-alike binding opens nothing
+  const life = new AbortController();
+  await expect(s.holdFor(undefined as unknown as StreamBinder, life.signal)).rejects.toBeInstanceOf(
+    DeviceAccessError,
+  );
+  const copy = await s.holdFor(
+    async (h) => ({ ...(await s.bind()(h)) }) as StreamBinding,
+    life.signal,
+  );
+  await expect(
+    scoped(() => copy.p.openStream(copy.h, { service: "demo.echo" }, copy.signal)),
+  ).rejects.toThrow();
+  await scoped(() => copy.release());
+  expect(opens()).toBe(1);
+
+  // the browser closing ends the hopped stream on the holder
+  v.ws.close(1000);
+  expect((await v.closed).code).toBe(1000);
+  await waitFor(async () => streamFrames(x.socket, "stream-close").length > 0);
 });

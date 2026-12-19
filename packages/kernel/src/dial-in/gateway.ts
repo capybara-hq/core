@@ -2063,6 +2063,14 @@ export class DialInGateway {
   }
 
   /**
+   * The id of the connection this replica serves `deviceId`'s machine on, or undefined. A bound
+   * isolated stream fixes it at mint and ends once it changes (a reconnect, another holder).
+   */
+  servingConnectionId(deviceId: string): string | undefined {
+    return this.serving(deviceId)?.connectionId;
+  }
+
+  /**
    * The internal address of the gateway replica holding `deviceId`'s machine
    * (`capk:device-holder-addr:<deviceId>`, read under the current lease token), or null when no
    * replica holds it or its holder has not recorded its address yet.
