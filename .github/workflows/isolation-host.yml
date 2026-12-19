@@ -387,7 +387,9 @@ jobs:
           "${setup[@]}" "${compose[@]}" --activate
           (cd /opt/capybara && sudo docker compose config --format json) |
             jq -e --arg id "$image_id" '.services.api.environment.CAPYBARA_EXTENSION_HOST__ISOLATION__IMAGE == $id and
-              (.services["extension-engine-guard"].group_add | length == 2)'
+              (.services["extension-engine-guard"].group_add | length == 4 and
+                index("10004") != null and index("10006") != null) and
+              (.services["device-engine-guard"].group_add | index("10006") != null)'
           "${setup[@]}" "${compose[@]}" --activate --dry-run | tee /dev/stderr | grep -F '.env unchanged'
 
           test "$(cat /sys/class/net/docker0/ifindex)" = "$bridge_before"
