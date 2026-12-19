@@ -14,6 +14,10 @@ transports belong to #1519. This spec covers E2B only.
   "option A". The kernel hardens each VM disk with `harden` and verifies it on every
   incarnation; the template is never changed. It records the H2 live evidence, and adds the
   envd token requirement and its probe from the P1a review (§4.3).
+- **Revision 5** adds the `version` checks from the #550 review (supplementary groups, continued
+  sudoers rules and `visudo`, the su/sudo PAM stacks, file capabilities and setuid files on every
+  mount that is not `nosuid`, the boot window). It adds ptrace by construction, Yama absent →
+  recorded, and the MMDS refusal text (§4.3).
 - **Docker** has its own spec (#2298). Docker owns the shared agent contract (§4.3); this
   transport consumes it.
 
@@ -342,15 +346,45 @@ agreed points:
   - the agent digest equals the kernel's pin;
   - no `NOPASSWD` or `!authenticate` rule exists anywhere in sudoers, for any user or group;
     sudoers includes nothing except `/etc/sudoers.d`; no rule names `sandbox` or `capybara-svc`;
+  - no `NOPASSWD` or `!authenticate` line belongs to a rule continued with a backslash (`harden`
+    refuses such a rule rather than editing it), and `visudo -c` passes when visudo exists;
   - no account has an empty password, `user` is locked with no login shell, and no uid 0 exists
     except root;
-  - no PAM file has `nullok`;
-  - `sandbox` and `capybara-svc` belong only to their own primary groups, and the `sudo`,
-    `admin` and `wheel` groups have no members;
-  - no setuid or setgid file and no file capability exists outside a pinned allowlist. The
-    allowlist is the image's Debian set plus E2B's `sudo`, `fusermount3` and `mount.nfs`. The scan
-    skips directories that are not root's or that anyone may write: only root makes a root-owned
-    setuid file there. It takes about 50 ms on a VM;
+  - no PAM file has `nullok`. In the auth stacks of `su`, `su-l`, `sudo`, `sudo-i` and
+    `common-auth` there is no `pam_permit` as `sufficient` (or `success=done`), no `pam_wheel`
+    with `trust`, and no `pam_rootok` without `@include common-auth` or `pam_unix` after it.
+    Stock Debian passes;
+  - `sandbox` and `capybara-svc` are in **no supplementary group** at all (admin groups, `disk`,
+    `shadow`, `docker`, `lxd`, gid 0 or any other), in `group` and in `gshadow`; each has its own
+    primary group. The `sudo`, `admin` and `wheel` groups have no members;
+  - no setuid or setgid file exists outside a pinned allowlist, and no regular file carries a
+    `security.capability` xattr (`getcap`, else the xattr itself; no allowlist, since the
+    template has none). The allowlist is the image's Debian set plus E2B's `sudo`, `fusermount3`
+    and `mount.nfs`. Both scans walk every mount in `/proc/self/mountinfo` that is not `nosuid`,
+    except kernel pseudo file systems (proc, sysfs, devtmpfs, cgroup, cgroup2, mqueue, autofs,
+    binfmt_misc, rpc_pipefs, securityfs, debugfs, tracefs, bpf, pstore, fusectl, devpts,
+    configfs, efivarfs). On E2B the only mounts without `nosuid` are `/`, `/dev`, binfmt_misc
+    (autofs) and rpc_pipefs. A missing mountinfo, or an escaped mount name, fails closed. The scans
+    skip directories that are not root's or that anyone may write: only root makes a root-owned
+    setuid or capability file there. They take about 50 ms on a VM;
+  - **ptrace by construction.** Every /opt/cap dispatcher entry starts as root, the sandbox
+    verbs included. It sets `PR_SET_DUMPABLE 0`, and only then forks and drops its credentials.
+    A credential change keeps the process non-dumpable, so no window exists, with or without
+    Yama or seccomp. `version` runs a self-probe: a dropped sandbox child tries `PTRACE_ATTACH`,
+    `process_vm_readv` and reads of `/proc/<pid>/mem` and `environ` against a dropped
+    non-dumpable process. If any of them succeeds, it refuses with `ptrace_possible`;
+  - **Yama.** When `/proc/sys/kernel/yama/ptrace_scope` is absent, `version` records it and does
+    not refuse. When it is present and writable, `harden` raises it to at least 1. When it is
+    present, not writable and 0, the VM is refused. E2B's kernel (6.1.190, live 2026-12-19) has
+    no Yama (`CONFIG_SECURITY_YAMA` unset; LSMs `capability,landlock`). There, a dumpable process
+    can be traced by any process of the same uid, and a `PR_SET_DUMPABLE 0` process cannot:
+    attach gives EPERM, `process_vm_readv` EPERM, `mem` EACCES and `environ` EACCES;
+  - **the boot window.** On the first `harden` of a boot (no root-owned marker in `/run` holding
+    this boot's id), a process of any login account (uid 1000 or more) means something ran as a
+    user before the hardening. The host then cold-restarts the VM once and hardens the new boot.
+    If it is still refused, the device is reported unusable, with "suspend and resume the
+    device". Live, at the first command after create, only root, `systemd-network` and `_rpc`
+    run; the template has no start command;
   - no file under another account's home is writable by `sandbox` or `capybara-svc`.
 
   A failed check **fails closed**: the host refuses every non-root exec on an incarnation that
@@ -369,8 +403,8 @@ agreed points:
   As the sandbox user, `su user` then `sudo -n id -u` printed `0`, and `su root` worked
   directly. After the runtime hardening both fail (`Authentication failure`). The hardening
   survives a pause without memory and a later connect. The probe stays in the live suite
-  permanently, as a regression check, next to the envd probe below (plugins#550 adds both to the
-  in-process plugin as a hotfix).
+  permanently, as a regression check, next to the envd and ptrace probes (plugins#550 and
+  plugins#552 add them to the in-process plugin, which already enforces this list).
 - **envd needs its token (P1a review).** envd runs as root on port 49983 inside the VM and is
   reachable from every uid. The host creates every sandbox with `secure: true`, so envd requires
   the access token, and a create answer without a token is refused (as `targetOf` does today).
@@ -389,6 +423,8 @@ agreed points:
   any uid can get an MMDS v2 session token (`PUT /latest/api/token`) and read MMDS, which holds
   `accessTokenHash` (128 hex digits). That is a hash of a random token, not the token, and it
   gives no envd access. The live suite records the MMDS fields so a change is visible.
+  An unauthenticated MMDS request answers 401 with Firecracker's fixed refusal text (113 bytes,
+  no metadata); the live suite accepts only that or an empty body.
 - **Templates are operator-built only (N8).** `template` is required. The host refuses creates
   when the alias or id is missing, public or not ready. The kernel builds no templates.
 
