@@ -55,6 +55,8 @@ import {
   windowValidity,
 } from "./expectation.js";
 import {
+  attributableSamples,
+  childCodingGaps,
   type ExpectationReport,
   type ExpectationWindow,
   judgeExpectationWindow,
@@ -1297,6 +1299,11 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
     const laneStop = laneStopCheck(laneStops);
     const traced = tracedWindows.isolated;
     const tracedIsolated = tracedSamples.isolated ?? [];
+    // T_c and the tails' source: the sub-window, or the windows themselves (a diagnostics run);
+    // the calls without the child's frame coding report are left out of both, and counted
+    const tcSource = tracedSamples.isolated ?? windowSamples.isolated.run ?? [];
+    const gaps = childCodingGaps(tcSource);
+    const usableTraced = attributableSamples(tracedIsolated);
     const warmP95 = (samples: readonly Sample[]) =>
       summarize(kindSamples(samples, "warm").map((c) => c.ms)).p95;
     const tracedWindow = traced && {
@@ -1305,7 +1312,7 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
       tails: Object.fromEntries(
         TAIL_KINDS.map((kind) => [
           kind,
-          tailCount(kindSamples(tracedIsolated, kind).map((c) => c.ms)),
+          tailCount(kindSamples(usableTraced, kind).map((c) => c.ms)),
         ]),
       ) as Record<(typeof TAIL_KINDS)[number], number>,
       controlP95: warmP95(tracedSamples.control ?? []),
@@ -1351,6 +1358,7 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
         reasons: hardReasons,
         windows: judgedWindows,
         ...(tracedWindow && { tracedWindow }),
+        childCodingGaps: gaps,
         laneStop,
       };
     }

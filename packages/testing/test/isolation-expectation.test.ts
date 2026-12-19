@@ -45,6 +45,7 @@ import {
   withPath,
 } from "../src/isolation-load/expectation.js";
 import {
+  childCodingGaps,
   judgeExpectationWindow,
   netExternalMs,
   pauseSources,
@@ -1067,7 +1068,14 @@ describe("the 4.3a gate round rulings (coordinator, 2026-12-19)", () => {
         kind: "warm",
         latencyMs: ms,
         diagnosticId: id,
-        ...(traced && { kernel: { callbacks: 0, callbackAdmissionMs: 0, callbackHandlingMs: 0 } }),
+        ...(traced && {
+          kernel: {
+            callbacks: 0,
+            callbackAdmissionMs: 0,
+            callbackHandlingMs: 0,
+            childFrameCoding: { ms: 0.01, frames: 4 },
+          },
+        }),
       }) as unknown as Sample;
     const untraced = Array.from({ length: 100 }, (_, i) =>
       sample(i === 99 ? 9 : 1, `w-${i}`, false),
@@ -1102,6 +1110,79 @@ describe("the 4.3a gate round rulings (coordinator, 2026-12-19)", () => {
     });
     // the sub-window's tails at or above its p99, never the untraced window's
     expect(judged.window.tails.warm?.map((t) => t.id)).toEqual(["t-98", "t-99"]);
+  });
+
+  it("leaves a traced call without the child's frame coding report out of T_c and the tails, and counts it", () => {
+    const cal = calibration();
+    const kernel = { callbacks: 0, callbackAdmissionMs: 0, callbackHandlingMs: 0 };
+    const sample = (ms: number, id: string, coded: boolean, kind: "warm" | "cold" = "warm") =>
+      ({
+        ok: true,
+        principal: "member",
+        workload: "connector",
+        kind,
+        latencyMs: ms,
+        diagnosticId: id,
+        traced: true,
+        kernel: { ...kernel, ...(coded && { childFrameCoding: { ms: 0.01, frames: 4 } }) },
+      }) as unknown as Sample;
+    // a lane started before tracing: its first traced call has no child report, and it is slow
+    const coded = Array.from({ length: 100 }, (_, i) => sample(i, `t-${i}`, true));
+    const gaps = Array.from({ length: 3 }, (_, i) => sample(1_000 + i, `gap-${i}`, false));
+    const coldGap = sample(2_000, "gap-cold", false, "cold");
+    const traced = [...coded, ...gaps, coldGap];
+    expect(childCodingGaps(traced)).toEqual({ warm: 3, cold: 1, "first-delta": 0 });
+    const judged = judgeExpectationWindow({
+      budgets: [
+        { id: "warm-p95", label: "w", target: "<= 8 ms", value: 1, unit: "ms", status: "PASS" },
+      ],
+      reference: D3_BUDGETS,
+      window: {
+        window: "steady",
+        sealed: sealExpectations({
+          window: "steady",
+          writtenAt: "2026-12-19T00:00:00.000Z",
+          rulesSha256: expectationRulesHash(),
+          calibrationSha256: "c",
+          expectations: [computeExpectation("warm", constant(1_000, 3), cal.path)],
+        }),
+        isolatedChainSamples: 0,
+        validity: windowValidity({ controlP95: 10, firstControlP95: 10, cpuPressure: 0 }),
+        leak: leakCheck(
+          { kernelHeapAfterGcBytes: 1, kernelHandles: 1, lanes: 1, pgBackends: 1 },
+          { kernelHeapAfterGcBytes: 1, kernelHandles: 1, lanes: 1, pgBackends: 1 },
+        ),
+      },
+      calibration: { usable: true, reasons: [] },
+      isolatedSamples: coded,
+      controlSamples: [],
+      tracedSamples: traced,
+      path: pathStats(cal.path),
+    });
+    // the gap calls are no tails: the tails are the coded calls' own p99
+    expect(judged.window.tails.warm?.map((t) => t.id)).toEqual(["t-98", "t-99"]);
+    // and the sub-window's stop condition does not count them either
+    const many = (n: number, kind: "warm" | "cold", coded: boolean) =>
+      Array.from({ length: n }, (_, i) => sample(i, `${kind}-${i}`, coded, kind));
+    const models = Array.from(
+      { length: 5_000 },
+      (_, i) =>
+        ({
+          ok: true,
+          principal: "member",
+          workload: "model",
+          kind: "warm",
+          latencyMs: i,
+          firstDeltaMs: i,
+          traced: true,
+        }) as unknown as Sample,
+    );
+    expect(
+      tracedEnough([...many(5_000, "warm", true), ...many(5_000, "cold", true), ...models]),
+    ).toBe(true);
+    expect(
+      tracedEnough([...many(5_000, "warm", false), ...many(5_000, "cold", true), ...models]),
+    ).toBe(false);
   });
 
   it("times the new path stamps, and a model stream's stages to its first delta", () => {
