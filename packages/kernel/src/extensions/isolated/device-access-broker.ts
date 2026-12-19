@@ -42,7 +42,7 @@ import {
   routeApiFailure,
 } from "./codecs/device-access.js";
 import { encodeDeviceBrokerError } from "./codecs/device-provider-errors.js";
-import type { CodecScope, CodecSinkBudget } from "./codecs/index.js";
+import { type CodecScope, CodecSinkBudget } from "./codecs/index.js";
 import type { Invocation } from "./lanes.js";
 import { createListingHost } from "./listing-host.js";
 import {
@@ -225,7 +225,8 @@ const reported = new WeakMap<Invocation, { frames: number; hosts: number }>();
 
 /**
  * The bytes of one upload or answer of an invocation (5.1e PR 2b), reserved whole in the
- * replica's codec sink budget before any byte is kept. It counts toward
+ * replica's codec sink budget and its lane's share ({@link TransferBudget}) before any byte is
+ * kept. It counts toward
  * {@link DEVICE_TRANSFERS_PER_CALL} until it is released: when the call that took it settled, when
  * it was read to the end, refused or closed, or when the invocation ends. A call that misses its
  * deadline or is aborted releases its upload at once, while the backend may still hold the body
@@ -242,13 +243,61 @@ interface Transfer {
 
 const transfers = new WeakMap<Invocation, Map<string, Transfer>>();
 
+/**
+ * The bytes one lane's device access uploads and answers may hold together: a quarter of the
+ * replica's codec sink budget, four invocations' worth at the per-call cap (two transfers of up to
+ * {@link DEVICE_SERVICE_MAX_MESSAGE} each). One lane's calls cannot spend the replica's budget that
+ * every other lane's codec results share, as the lane budget of `DeviceProviderExchange` does.
+ */
+export const DEVICE_ACCESS_LANE_BYTES = 64 * 1024 * 1024;
+
+/**
+ * Where a transfer's bytes are reserved: the replica's codec sink budget and its lane's share
+ * of it (one revision's broker: the invocation's mode and org name the lane). A lane's entry goes
+ * once it holds nothing, so the map stays as large as the lanes with transfers in flight.
+ */
+export class TransferBudget {
+  private readonly lanes = new Map<string, CodecSinkBudget>();
+
+  constructor(
+    private readonly replica: CodecSinkBudget | undefined,
+    private readonly laneBytes: number = DEVICE_ACCESS_LANE_BYTES,
+  ) {}
+
+  /** Reserves `size` in both, or in neither. */
+  reserve(scope: Invocation, size: number): boolean {
+    if (!this.replica) return false;
+    const key = laneOf(scope);
+    const lane = this.lanes.get(key) ?? new CodecSinkBudget(this.laneBytes);
+    if (!lane.reserve(size)) return false;
+    if (!this.replica.reserve(size)) {
+      lane.release(size);
+      if (lane.usedBytes === 0) this.lanes.delete(key);
+      return false;
+    }
+    this.lanes.set(key, lane);
+    return true;
+  }
+
+  release(scope: Invocation, size: number): void {
+    this.replica?.release(size);
+    const key = laneOf(scope);
+    const lane = this.lanes.get(key);
+    if (!lane) return;
+    lane.release(size);
+    if (lane.usedBytes === 0) this.lanes.delete(key);
+  }
+}
+
+const laneOf = (scope: Invocation) => `${scope.mode}:${scope.orgId ?? ""}`;
+
 /** `data` is built only after its size was reserved, so a refused transfer allocates nothing. */
 function openTransfer(
   scope: Invocation,
   kind: Transfer["kind"],
   size: number,
   data: () => Uint8Array,
-  budget: CodecSinkBudget | undefined,
+  budget: TransferBudget,
 ): string {
   let entries = transfers.get(scope);
   if (!entries) {
@@ -256,7 +305,7 @@ function openTransfer(
     transfers.set(scope, entries);
   }
   if (scope.signal?.aborted || entries.size >= DEVICE_TRANSFERS_PER_CALL) return refuse();
-  if (!budget?.reserve(size)) throw new IsolatedRpcError("overloaded");
+  if (!budget.reserve(scope, size)) throw new IsolatedRpcError("overloaded");
   const id = randomUUID();
   const held = entries;
   let released = false;
@@ -265,7 +314,7 @@ function openTransfer(
     released = true;
     held.delete(id);
     scope.cleanup?.delete(release);
-    budget.release(size);
+    budget.release(scope, size);
   };
   held.set(id, { kind, data: data(), offset: 0, taken: false, release });
   scope.cleanup?.add(release);
@@ -310,7 +359,7 @@ function takeUpload(scope: Invocation, id: string, size?: number): Transfer {
 function bytesReply(
   scope: Invocation,
   out: unknown,
-  budget: CodecSinkBudget | undefined,
+  budget: TransferBudget,
 ): DeviceAccessReply | RpcByteChunk {
   if (!(out instanceof Uint8Array) || out.byteLength > DEVICE_SERVICE_MAX_MESSAGE) return refuse();
   if (out.byteLength === 0) return { ok: true } satisfies DeviceAccessReply;
@@ -507,8 +556,9 @@ async function readListing(
 /** `deviceAccess.*` broker methods for the revision's kernel ctx (merged into the dispatch table). */
 export function deviceAccessDispatch(
   ctx: KernelExtensionContext,
-  budget: CodecSinkBudget | undefined,
+  replica: CodecSinkBudget | undefined,
 ): Record<string, Dispatch> {
+  const budget = new TransferBudget(replica);
   const api = () => {
     const deviceAccess = ctx.deviceAccess;
     if (!deviceAccess) return refuse();
@@ -724,7 +774,7 @@ export function deviceAccessDispatch(
  */
 function personMethods(
   api: () => NonNullable<KernelExtensionContext["deviceAccess"]>,
-  budget: CodecSinkBudget | undefined,
+  budget: TransferBudget,
 ): Record<string, Dispatch> {
   return {
     "deviceAccess.personalDevices": async (args, org, scope, signal, requester) => {
@@ -811,7 +861,7 @@ function personMethods(
  */
 function routeMethods(
   ctx: KernelExtensionContext,
-  budget: CodecSinkBudget | undefined,
+  budget: TransferBudget,
 ): Record<string, Dispatch> {
   const apiFor = (use: RouteUse, signal?: AbortSignal) => {
     const access = routeDeviceAccessOf(ctx)?.({
