@@ -98,6 +98,16 @@ export function estimateTokens(
 }
 
 /**
+ * Token estimate of one plain text by the same rule as {@link estimateTokens}: ASCII characters
+ * ÷ 4 plus one per other UTF-16 code unit, rounded up. Linear, no tokenizer.
+ */
+export function estimateTextTokens(text: string): number {
+  const c = new CharCounter();
+  c.add(text);
+  return c.tokens();
+}
+
+/**
  * 用上一轮的真实输入 token 数校正估算：乘以 `inputTokens / estimate`，比例夹在 0.5–3。
  * 没有上一轮（或上一轮估算为 0）时原样返回。
  */
