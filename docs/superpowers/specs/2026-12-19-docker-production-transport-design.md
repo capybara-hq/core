@@ -460,6 +460,15 @@ through the real HAProxy in the container tier (T8).
   taken from the call's `OperationRules` and the config (`deniedCidrs`, `refuseOpenNetwork`). It
   checks every resolved address, as rc.42 does.
 - **Disk.** `DriverOpts.size` only with a configured `volumeDriver` (§2.3).
+- **Agent placement (accepted for C4 from P1a).**
+  - The container runs `Cmd: ["/opt/cap/init"]` as root with `Init: true`.
+  - `/run/cap` is a root-owned tmpfs at 0755. It holds the incarnation and the readable
+    hardened-state copy.
+  - `/var/lib/capybara` lives on the device's own volume, because the root file system is read-only
+    and the tombstones, the watermark, the root state and the command records must survive instance
+    recreation. Docker copies the image's per-directory ownership onto an empty volume at its first
+    mount, so the mixed owners survive: `bg` belongs to `sandbox` at 0700, `stops` to root at 0755,
+    `root` to root at 0700 and `svc` to `capybara-svc`.
 - **Config.** The host reads the plugin's deployment config fields `runtime`, `network`,
   `deniedCidrs`, `refuseOpenNetwork`, `volumeDriver` and `sandboxImage`. The child never sees
   them.
