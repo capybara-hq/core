@@ -237,3 +237,35 @@ it("an owner device's open public network needs no signing escalation", () => {
   expect(approverForCrossing({ ...host, profile: "approve-for-me" })).toBe("review-model");
   expect(approverForCrossing({ ...host, profile: "full-access" })).toBe("none");
 });
+
+// #2353: a cd is proposed as a write directory only when a command after it may write there
+describe("a cd outside the write roots", () => {
+  const OUT = `${HOME}/Desktop`;
+  const build = (command: string) => buildPermissionCandidate(bash(command), facts(), [HOME]);
+
+  it("proposes nothing for a line that only reads there", () => {
+    expect(
+      build(
+        `cd ${OUT} && find . -maxdepth 2 -newermt '2026-12-01' ! -name '.DS_Store' -print | head -80; du -sh .; ls -1 | wc -l`,
+      ),
+    ).toEqual({ kind: "in-scope" });
+    expect(build(`cd ${OUT} && cd sub && ls`)).toEqual({ kind: "in-scope" });
+  });
+
+  it("still proposes the cd directory when a command after it may write", () => {
+    for (const command of [
+      `cd ${OUT} && touch x`,
+      `cd ${OUT} && rm -rf foo`,
+      `cd ${OUT} && find . -delete`,
+      `cd ${OUT} && find . -exec rm {} +`,
+      `cd ${OUT} && ls > out.txt`,
+      `cd ${OUT} && npm test`,
+    ])
+      expect(proposed(build(command)), command).toEqual([OUT]);
+  });
+
+  it("still refuses a credential location, as before", () => {
+    expect(build(`cd ${HOME}/.ssh && cat id_rsa`)).toMatchObject({ kind: "unsupported" });
+    expect(build(`cd ${HOME}/.aws && ls`)).toMatchObject({ kind: "unsupported" });
+  });
+});

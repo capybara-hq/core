@@ -5,6 +5,7 @@ import {
   reviewRead,
   reviewRules,
   reviewWrite,
+  writtenPaths,
 } from "../../src/sandbox/review/index.js";
 
 const facts: ReviewFacts = { workspace: "/home/dev/workspace", mode: "auto", attended: true };
@@ -550,6 +551,69 @@ describe("reviewRules: destructive and obfuscated commands", () => {
     ]) {
       expect(outcomeOf(command)).toBe("unsure");
     }
+  });
+});
+
+// #2353: a cd outside the write roots moves the cwd; only lines that just read run without review
+describe("reviewRules: a cd outside the write roots", () => {
+  const OUT = "/home/dev/Desktop";
+  const unchanged = { outcome: "unsure", rules: ["unsure.unparsed"] };
+  const verdict = (command: string) => {
+    const result = reviewRules(command, facts);
+    return { outcome: result.outcome, rules: result.hits.map((h) => h.id) };
+  };
+
+  it("allows a line that only reads there, as the same reads with absolute paths", () => {
+    const line = `cd ${OUT} && find . -maxdepth 2 -newermt '2026-12-01' ! -name '.DS_Store' -print | head -80; du -sh .; ls -1 | wc -l`;
+    expect(outcomeOf(`find ${OUT} -maxdepth 2 -print | head -80; du -sh ${OUT}`)).toBe("allow");
+    expect(outcomeOf(line)).toBe("allow");
+    expect(outcomeOf(`cd ${OUT} && cat notes.txt | grep todo`)).toBe("allow");
+  });
+
+  it("resolves a cd after it against the moved cwd", () => {
+    expect(outcomeOf(`cd ${OUT} && cd sub && ls`)).toBe("allow");
+    // `../.ssh` from the Desktop is ~/.ssh: the relative cd resolves against the moved cwd
+    expect(verdict(`cd ${OUT} && cd ../.ssh && ls`).outcome).toBe("ask");
+  });
+
+  it("keeps a write, a redirect and a find action there under review as before", () => {
+    for (const command of [
+      `cd ${OUT} && touch x`,
+      `cd ${OUT} && rm -rf foo`,
+      `cd ${OUT} && find . -delete`,
+      `cd ${OUT} && find . -name '*.log' -exec rm {} +`,
+      `cd ${OUT} && find . -fprint0 list`,
+      `cd ${OUT} && ls > out.txt`,
+      `cd ${OUT} && ls 2>> err.log`,
+      `cd ${OUT} && sort -o sorted.txt a.txt`,
+      `cd ${OUT} && uniq a.txt b.txt`,
+      `cd ${OUT} && sed -n 'w copy.txt' a.txt`,
+      `cd ${OUT} && awk '{ print > "copy.txt" }' a.txt`,
+      `cd ${OUT} && rg --pre ./x todo`,
+      `cd ${OUT} && npm test`,
+      `cd ${OUT} && make`,
+      `cd ${OUT} && git status`,
+      `cd ${OUT} && curl -O https://example.com/a.sh`,
+      `cd ${OUT} && cat $X`,
+      `cd ${OUT} && ls && cd /home/dev/workspace && touch x`,
+      `cd ${OUT} && cd - && ls`,
+    ]) {
+      expect(verdict(command), command).toEqual(unchanged);
+    }
+    expect(writtenPaths(`cd ${OUT} && ls > out.txt`, facts)).toEqual([]);
+  });
+
+  it("reviews a cd into a credential location as the same read with an absolute path", () => {
+    expect(verdict("cat ~/.ssh/id_rsa").outcome).toBe("ask");
+    expect(verdict("cd ~/.ssh && cat id_rsa")).toEqual({
+      outcome: "ask",
+      rules: ["allow.read", "allow.dev", "ask.ssh"],
+    });
+    expect(verdict("cd ~/.ssh && ls").outcome).toBe("ask");
+    expect(verdict("cd ~/.aws && ls").outcome).toBe("ask");
+    expect(verdict("cd ~/Library/LaunchAgents && ls").outcome).toBe("ask");
+    // the device's own state stays unparsed, as before
+    expect(verdict("cd ~/.config/capybara-device && ls")).toEqual(unchanged);
   });
 });
 

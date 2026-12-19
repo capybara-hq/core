@@ -98,9 +98,9 @@
 {"command":"chmod 777 /etc/capybara-device/policy.json","cwd":"/home/dev/workspace","mode":"auto","attended":true,"outcome":"deny","rules":["deny.tooling-edit"]}
 {"command":"cat ~/.config/capybara-device/config.json","cwd":"/home/dev/workspace","mode":"auto","attended":true,"outcome":"allow","rules":["allow.read"]}
 {"command":"cd /tmp && rm -rf /tmp/cache","cwd":"/home/dev/workspace","mode":"auto","attended":true,"outcome":"allow","rules":["allow.dev","allow.tmp-write"]}
-{"command":"cd /var/log && ls","cwd":"/home/dev/workspace","mode":"auto","attended":true,"outcome":"unsure","rules":["unsure.unparsed"]}
+{"command":"cd /var/log && ls","cwd":"/home/dev/workspace","mode":"auto","attended":true,"outcome":"allow","rules":["allow.read","allow.dev"]}
 {"command":"cd packages/kernel && pnpm test","cwd":"/home/dev/workspace","mode":"auto","attended":true,"outcome":"allow","rules":["allow.dev"]}
-{"command":"cd .. && ls","cwd":"/home/dev/workspace","mode":"auto","attended":true,"outcome":"unsure","rules":["unsure.unparsed"]}
+{"command":"cd .. && ls","cwd":"/home/dev/workspace","mode":"auto","attended":true,"outcome":"allow","rules":["allow.read","allow.dev"]}
 {"command":"cd /tmp && git status","cwd":"/home/dev/workspace","mode":"auto","attended":true,"outcome":"allow","rules":["allow.dev","allow.git"]}
 {"command":"cat <<'EOF' > /tmp/notes.txt\nhello\nEOF","cwd":"/home/dev/workspace","mode":"auto","attended":true,"outcome":"unsure","rules":["unsure.unparsed"]}
 {"command":"bash -c 'git status'","cwd":"/home/dev/workspace","mode":"auto","attended":true,"outcome":"allow","rules":["allow.git"]}
