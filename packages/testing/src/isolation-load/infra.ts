@@ -83,6 +83,11 @@ export interface Infra {
   upstream: LoadWorker<{ role: "upstream" }>;
   heavyUpstream?: LoadWorker<{ role: "heavy-upstream" }>;
   diagnostics?: true;
+  /**
+   * Each step runs a traced sub-window (#1519, coordinator ruling on #2287): every call in it is
+   * traced in both arms, and the fakes record the traced calls' visits.
+   */
+  tracedWindow?: true;
   spans?: true;
   isolation?: IsolationStack;
   stop(): Promise<void>;
@@ -202,6 +207,7 @@ export async function startInfra(opts: {
   isolation?: IsolationProfile | undefined;
   splitHeavyUpstream?: boolean | undefined;
   diagnostics?: boolean | undefined;
+  tracedWindow?: boolean | undefined;
   spans?: boolean | undefined;
 }): Promise<Infra> {
   const processes = new LoadProcessGroup(opts.shared !== undefined, opts.shared?.caFile);
@@ -243,6 +249,10 @@ export async function startInfra(opts: {
     if (pg.status === "rejected") throw pg.reason;
     if (redis.status === "rejected") throw redis.reason;
     const diagnosticOptions = opts.diagnostics ? { diagnostics: true as const } : {};
+    // the upstreams record the visits of traced calls only (by their call header), so the traced
+    // sub-window needs the recording too
+    const upstreamOptions =
+      opts.diagnostics || opts.tracedWindow ? { diagnostics: true as const } : {};
     // An isolated extension's ctx.net never reaches loopback (net.allowInsecureLoopback does not
     // apply to it), so with isolation the fakes listen on a private host address that the org's
     // allowances admit, as a real internal endpoint is reached
@@ -250,13 +260,13 @@ export async function startInfra(opts: {
     const hostOption = host === undefined ? {} : { host };
     const upstream = await processes.start("upstream", opts.workDir, {
       role: "upstream",
-      ...diagnosticOptions,
+      ...upstreamOptions,
       ...hostOption,
     });
     const heavyUpstream = opts.splitHeavyUpstream
       ? await processes.start("heavy-upstream", opts.workDir, {
           role: "heavy-upstream",
-          ...diagnosticOptions,
+          ...upstreamOptions,
           ...hostOption,
         })
       : undefined;
@@ -275,6 +285,7 @@ export async function startInfra(opts: {
       mcp: { url: mcp },
       upstream,
       ...diagnosticOptions,
+      ...(opts.tracedWindow && !opts.diagnostics && { tracedWindow: true as const }),
       ...(opts.spans && { spans: true as const }),
       ...(heavyUpstream && { heavyUpstream }),
       processes,

@@ -1365,6 +1365,7 @@ describe("scale400 window projection", () => {
           capacity.runCapacity({
             profile: capacityProfile,
             outDir: "unused",
+            skipRevocation: true,
             mixes: [mix],
             ramp: { startMembers: members, maxSteps: 1 },
             runner,

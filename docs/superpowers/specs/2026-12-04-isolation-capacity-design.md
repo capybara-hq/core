@@ -253,7 +253,10 @@ E_q(x, W) = Q_q(chain_x under W's control load) + Σ_c m_c(x) · p50_c
 ```
 
 `Q_q` is the empirical quantile of the loaded chain samples of the window (lane start: of the lane
-start probe). The chain probe carries the host's crossings and its scheduling under the run's
+start probe). The lane start rows judge the measured value from the raw start samples of the
+window (nearest rank over each recorded start's duration), never from the histogram's bucket
+bound; a raw sample count that differs from the histogram's start count is invalid (coordinator
+ruling on the 4.3a gate round, 2026-12-19). The chain probe carries the host's crossings and its scheduling under the run's
 load with their real correlation, so no distribution is assumed. The `path` term is the platform's
 necessary work at its pinned-checked median (coordinator ruling 2026-12-19). No other term, factor
 or margin exists. Before the isolated arm of a window starts, the harness writes `E` and its
@@ -271,31 +274,69 @@ or has too few samples, or when the calibration repeated after the run (idle cha
 and `path`) differs from the one before by more than its pin (20% on any p50). Every formal
 attempt is recorded in the run log with its outcome; none is dropped.
 
+A pin overshoot and a post-run drift of a `path` p50 void the run only if a verdict could flip
+(coordinator ruling on the 4.3a gate round, 2026-12-19). The harness judges every row again
+under two variants of the `path` statistics: **pins** (each component above its pin taken at its
+pin times the CPU probe, p50 and p99) and **post-run** (each drifted component at its post-run
+value). When every row's verdict is the same under the measured values and both variants, the run
+is valid and the report lists each variant's `E` and result next to the measured one; any flip
+makes the run no data and names the rows. A drift of the chain probe or the CPU probe, a
+calibration with too few samples and a failed self-test still make the run no data directly.
+
 **5. Verdict.** A latency row of a valid window passes when all of these hold:
 - The measured added p95 and p99 (isolated minus control, as before) are each at most `E_q`.
 - The sample floors hold: 1,000 isolated warm samples for warm p99 and 100 cold samples for
   cold p99, in both arms, as already ruled. Too few is no data, judged a miss.
 - **No leak in the window:** the kernel's and lanes' heap after GC, open handles, lane count and
   PostgreSQL backends 30 s after the burst ends are at most 10% above the window's start. Above
-  that the window misses.
+  that the window misses. One exception, for the lane count only (coordinator ruling on the 4.3a
+  gate round, 2026-12-19): a rise is not a leak when every extra lane is a recorded `pressure`
+  start of the window, and the count comes back to the window's start within the idle reap
+  interval (`idleReapMs`) plus a 10 s grace (the reaper's tick and the container stop) after the
+  load stopped. The harness waits for it with a bounded condition wait (a lane count read each
+  second until it is back or the bound passes), never a fixed sleep. Heap, handles and
+  PostgreSQL backends have no exception. The grace is tied to evidence (coordinator ruling on
+  #2287, 2026-12-19): every step records each idle reap the kernel performs, from the reaper's
+  tick to the container gone, and the report states the longest. One at or above the grace makes
+  the step **invalid** (`invalid: lane stop over grace`), like a saturated host: not no data and
+  not a miss, never silently leak-free (coordinator ruling on #2287). The ramp runs that step once
+  more at the same members; invalid again, the ramp stops there and the report says so (ramp
+  stopped at `lane-stop`), and the sustainable load is the last valid passing step.
 - **The path work is not much slower than its microbenchmark.** `T_c` is component `c`'s stage
   time in one isolated call and `L_c = m_c(x) · p99_c`. The row misses when the median of `T_c`
-  over the window's isolated samples of the kind is above `L_c`.
+  over the isolated samples of the kind in the step's traced sub-window (below) is above `L_c`.
 - **Every tail sample is attributed, and none is ours.** Tail samples are the isolated samples at
-  or above the arm's p99 in the window; formal runs trace every call (the cost falls on the
-  isolated arm). A tail's excess is its duration minus the window's isolated median for the kind.
+  or above the arm's p99 in the step's **traced sub-window** (coordinator ruling on #2287,
+  2026-12-19). Each step runs it after the warm-up and before the verdict windows, on the same
+  commit at the same steady load, cold bursts at the steady window's period. Both arms trace every
+  call in it at the same cost: the kernel's diagnostic channels and the 10 ms pause timer are on
+  in every replica of both arms, only while it is open. One exception, accepted (coordinator
+  ruling on #2287): the lane throttling reads (item 3 below, two Engine reads per traced call)
+  run on the isolated arm only, since the control arm has no lane to read. It runs until every tail row (warm, cold,
+  first delta) has at least 50 tail samples, or for at most 300 s (`RULES.tracedWindowMaxMs`);
+  past the maximum the report says the attribution is partial. It feeds only `T_c` and the tail
+  attribution, never a latency verdict: the verdict windows run untraced, and the traced calls in
+  flight settle before tracing stops. The report gives the sub-window's control-arm warm p95
+  next to the verdict windows', for information. A diagnostics run traces every isolated call
+  and takes both from its windows. A tail's excess is its duration minus the sub-window's
+  isolated median for the kind.
   Its own time is the union of these intervals within the call, taken in this order:
   1. GC pauses of the kernel or the child overlapping the call (`perf_hooks` GC entries, the
      #2186 child report);
   2. event-loop stalls overlapping the call, the run part only, split from the wait part by
      schedstat as `stall-analysis.ts` does;
-  3. the lane's `cpu.stat` `throttled_usec` delta over the call;
+  3. the lane's `cpu.stat` `throttled_usec` delta over the call (isolated arm only: the control
+     arm has no lane);
   4. the timed wait stages above their window median: fair queue, lane admission, the
      multiplexer's backend pool and kernel locks;
   5. any path stage with `T_c > L_c`, by its time above `L_c`.
 
   A tail whose own time is at least 50% of its excess is our own and misses the row. External
   time is the schedstat wait of the call's threads and the upstream and PostgreSQL server time.
+  The `net` handler's `T_c` is its own work: the upstream's time it excludes (a model stream's
+  wait for the upstream's headers and its body reads, a connector call's fake MCP server time)
+  is reported as its own external stage, in the `T_c` table next to the handler and as each tail's
+  external time, so the handler's time still sums (coordinator ruling on #2287).
   A tail whose stages account for less than 90% of its duration is unattributed and misses the
   row.
 
@@ -304,6 +345,10 @@ values. The report lists them next to the measured values and the expectation; t
 nothing. Ratio budgets (throughput loss ≤ 5%, cold wait ≤ 0.1%, the fairness rise) and the
 functional and security gates are unchanged. In `scale` (4.3b) every replica host calibrates and
 is judged against its own `E`; nothing is pooled across hosts.
+
+A negative added first delta (the isolated arm streams its first delta no later than the
+control) is a pass, not a miss and not no data (coordinator ruling on the 4.3a gate round,
+2026-12-19); the sample floors and the leak check still apply.
 
 **6. Report.** Every report has a section "Hardware-derived expectations" with: the inventory and
 pins hash, the calibration before and after (chain, lane start, CPU probe, each `path` component
@@ -316,7 +361,26 @@ calibration samples are kept in the artifacts so the computation can be repeated
 **Left to the code PR, noted here.** The `path` benchmark inputs are checked-in recorded fixture
 frames, and the child-side components run in the lanes probe container. `T_c` subtracts the
 thread's schedstat wait over the stage before it is compared with `L_c`, so preemption from
-outside is not counted as our own.
+outside is not counted as our own. Frame coding, the multiplexer borrow (its hand-off to the
+prelude's write, the prelude's answer to the prepared backend, and the release; the prelude's
+PostgreSQL round trip is external) and the config fingerprint are cheap wall-clock stamps at their
+existing boundaries, on the stage channel only for a traced call, with no schedstat read
+(coordinator ruling on #2287). Frame coding covers both sides of every frame, with no halving
+factor (ruling on #2287): the kernel stamps its own encodes and decodes, and the child's peer
+stamps its own and reports them for a traced call on the call's terminal frame (`frameCoding`:
+time, frame count and, for a stream, the time to its first record), which the kernel publishes on
+its child frame coding channel. This changes the lane image's code. The child stamps only while
+the kernel traces (its pause monitor runs: started by the first traced call, or at lane start
+when the kernel traces then, and stopped 30 s after the last one); a call without the child's
+report has no frame coding time. A lane started before the kernel traced misses its first traced
+call's request decode, so that call has no report. The child times its terminal frame's encode
+by encoding it once more without the report. A model stream is traced under a diagnostic call id
+the harness enters (it has no tool dispatch), and its stages count up to the first delta; its
+`net` handler's own work excludes the upstream's headers and body reads (its external stage), a
+lower bound, since the read handler's own work is in neither. Every harness diagnostics subscriber catches its own
+errors (a subscriber's exception would reach the kernel's process guard as an uncaught
+exception, a fatal event) and records them; a run with any makes its calibration unusable, with
+the subscriber and its error as the reason, since the traces it fed are incomplete.
 
 By the planning estimate, the reference large deployment needs about 8 worker replicas for
 streams (3,600 / 500, with 10% headroom), 3 API replicas and 2 gateway replicas. Actual sizing
@@ -962,7 +1026,16 @@ with `--heavy-rate`. It is no longer a closed loop of 12 concurrent back-to-back
 - **Configuration.** The `capacity` profile carries the demand as `load.heavy.fairnessRate` (50).
   The concurrency of 12 stays the heavy principal's in-flight cap. Both fairness runs (adaptive cap
   on and off) use the demand, never a ramp step. The report states the demand, and flags a
-  comparison whose control rose over 20% as invalid.
+  comparison whose control rose over 20% as invalid. Fairness runs at its fixed demand whether
+  or not a step is sustainable (coordinator ruling on the 4.3a gate round, 2026-12-19): at the
+  sustainable step's member count, or at the ramp's start step when no step is sustainable (the
+  smallest org the mix was driven at), and the report says which.
+- **Functional gates in `capacity`** (coordinator ruling on the 4.3a gate round, 2026-12-19). The
+  profile adds a short two-replica revocation step on the same host after the ramp (the §8 `ci`
+  check: a revocation committed on one replica refuses the next isolated call on the other within
+  5 s). A formal round never skips it: a skipped, failed or late revocation step and a fairness
+  phase that did not run or went over its budget fail the formal round, and the report's
+  "Functional gates" section says so.
 - **Why.** The closed loop measures host saturation, not fairness.
   - On the reference host (load2, frozen at db1ac64cb, defaults), the closed loop raised the
     in-process control by 39.33%, so that run was invalid. The isolated rise was 54.56%.

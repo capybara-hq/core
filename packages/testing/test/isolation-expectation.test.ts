@@ -19,27 +19,38 @@ import {
   type Calibration,
   checkCalibration,
   computeExpectation,
+  driftBeyondPath,
   expectationRulesHash,
   INVENTORY,
   inventoryComponents,
   judgeLatency,
+  LANE_STOP_INVALID,
+  laneReapWaitMs,
+  laneStopCheck,
   leakCheck,
   PINS,
   type Pin,
   pathStageCheck,
+  pathStats,
+  pinnedVariant,
+  postRunVariant,
   probeRate,
   RULES,
   recalibrationDrift,
   sealExpectations,
   type TailCall,
+  tailCount,
   verifySeal,
   windowValidity,
+  withPath,
 } from "../src/isolation-load/expectation.js";
 import {
   judgeExpectationWindow,
+  netExternalMs,
   pauseSources,
   stageTime,
   throttledSource,
+  tracedEnough,
 } from "../src/isolation-load/expectation-run.js";
 import { framesUntil } from "../src/isolation-load/kernel-io-trace.js";
 import { pausesBetween, prunePauses } from "../src/isolation-load/kernel-pauses.js";
@@ -48,8 +59,8 @@ import { RECORDED_WARM_FRAMES, WARM_CALL_FRAMES } from "../src/isolation-load/pa
 import { D3_BUDGETS } from "../src/isolation-load/profile.js";
 import { ciProfile } from "../src/isolation-load/profiles/index.js";
 import { runRamp, type StepVerdict } from "../src/isolation-load/ramp.js";
-import type { BudgetResult } from "../src/isolation-load/report.js";
-import { runIsolationLoad } from "../src/isolation-load/run.js";
+import { type BudgetResult, LANE_STOP, stepMisses } from "../src/isolation-load/report.js";
+import { runIsolationLoad, withRawLaneStarts } from "../src/isolation-load/run.js";
 import type { ScaleRound } from "../src/isolation-load/scale-round.js";
 import { selfTestScale, selfTestScaleOf } from "../src/isolation-load/self-test.js";
 import { inSlice, KERNEL_SLICE, LANES_SLICE } from "../src/isolation-load/slices.js";
@@ -63,9 +74,13 @@ import { inSlice, KERNEL_SLICE, LANES_SLICE } from "../src/isolation-load/slices
  * ×3, config fingerprint ×1, PostgreSQL 2 round trips: the kernel's prelude and policy read);
  * cold PostgreSQL 4 round trips (grant read, prelude 2, policy read), no indexed reads, no longer
  * provisional; first delta ipc 3, frame coding ×6, net handler ×2; every pin set from the load2
- * calibration (measured ratio × 1.2, 2,000 samples, CPU probe p50 37.61 ms).
+ * calibration (measured ratio × 1.2, 2,000 samples, CPU probe p50 37.61 ms). Then #1519 4.3a
+ * gate-round rulings of 2026-12-19 (a–g) and the ruling on #2287 the same day: rule constants
+ * only (the traced sub-window's 50 tails per row and 300 s maximum replace the 1% trace sample
+ * and its 2% overhead check; lane stop grace 10 s, revocation replicas 2); no pin, E term or
+ * inventory changed.
  */
-const RULES_SHA256 = "7bd76bcfa22c52884a1f01779948cb3d61d643dfb15112aa9fe9cbf099e85c13";
+const RULES_SHA256 = "7e6ffbda9d0a09813761a5cdd6342f28679b11af964722425005a9fe466359c9";
 
 const constant = (count: number, ms: number) => Array.from({ length: count }, () => ms);
 const ramp = (count: number, from: number, to: number) =>
@@ -358,14 +373,19 @@ describe("the verdict", () => {
     expect(leakCheck(start, { ...start, kernelHandles: null }).status).toBe("no data");
   });
 
+  it("waits the idle reap interval plus the grace for risen lanes, a self-test only its share", () => {
+    expect(laneReapWaitMs(120_000)).toBe(120_000 + RULES.laneStopGraceMs);
+    expect(laneReapWaitMs(120_000, 0.01)).toBeCloseTo((120_000 + RULES.laneStopGraceMs) * 0.01);
+  });
+
   it("compares the median T_c with L_c = m_c · p99_c", () => {
     const path = calibration().path;
     const within = Object.fromEntries(inventoryComponents().map((c) => [c, [0.01, 0.01, 0.5]]));
-    expect(pathStageCheck("first-delta", within, path).status).toBe("pass");
+    expect(pathStageCheck("first-delta", within, pathStats(path)).status).toBe("pass");
     // frame coding runs 6 times in a first delta: L = 6 × 0.01
     const over = { ...within, "frame-coding": [0.07, 0.07] };
-    expect(pathStageCheck("first-delta", over, path)).toMatchObject({ status: "miss" });
-    expect(pathStageCheck("first-delta", {}, path).status).toBe("no data");
+    expect(pathStageCheck("first-delta", over, pathStats(path))).toMatchObject({ status: "miss" });
+    expect(pathStageCheck("first-delta", {}, pathStats(path)).status).toBe("no data");
   });
 });
 
@@ -459,7 +479,7 @@ describe("the run's expectation verdict", () => {
       calibration: { usable: true, reasons: [] },
       isolatedSamples: [],
       controlSamples: [],
-      pathSamples: cal.path,
+      path: pathStats(cal.path),
     });
     expect(judged.budgets[0]).toMatchObject({
       status: "MISS",
@@ -666,6 +686,42 @@ describe("the ramp", () => {
     expect(result.steps.map((s) => s.members)).toEqual([500, 1_000]);
     expect(result.sustainable?.members).toBe(500);
   });
+
+  it("runs a step invalid by a lane stop once more, and stops when it is invalid again", async () => {
+    const laneStop = (members: number): StepVerdict<null> => ({
+      members,
+      pass: false,
+      misses: ["warm-p95 (steady): invalid: lane stop over grace"],
+      laneStop: true,
+      detail: null,
+    });
+    const pass = (members: number): StepVerdict<null> => ({
+      members,
+      pass: true,
+      misses: [],
+      detail: null,
+    });
+    const config = { startMembers: 500, growth: 2, maxSteps: 6, bisect: true };
+    // invalid twice in a row at 1000 members: the ramp stops there, no bisection
+    const twice = await runRamp(config, async (members) =>
+      members <= 500 ? pass(members) : laneStop(members),
+    );
+    expect(twice.stop).toBe("lane-stop");
+    expect(twice.steps.map((s) => s.members)).toEqual([500, 1_000, 1_000]);
+    expect(twice.sustainable?.members).toBe(500);
+    // invalid once, then valid: the rerun is the step's result and the ladder goes on
+    let runs = 0;
+    const once = await runRamp(config, async (members) =>
+      members === 1_000 && runs++ === 0
+        ? laneStop(members)
+        : members <= 2_000
+          ? pass(members)
+          : { members, pass: false, misses: ["warm-p95 (steady)"], detail: null },
+    );
+    expect(once.stop).toBe("miss");
+    expect(once.steps.map((s) => s.members)).toEqual([500, 1_000, 1_000, 2_000, 4_000, 3_000]);
+    expect(once.sustainable?.members).toBe(2_000);
+  });
 });
 
 describe("calibration placement and traced crossings", () => {
@@ -777,5 +833,364 @@ describe("the self-test scale never reaches a formal run", () => {
     expect(selfTestScaleOf(undefined)).toBeUndefined();
     expect(selfTestScaleOf(selfTestScale(0.01))).toBe(0.01);
     for (const scale of [0, 1, 1.5, Number.NaN]) expect(() => selfTestScale(scale)).toThrow();
+  });
+});
+
+describe("the 4.3a gate round rulings (coordinator, 2026-12-19)", () => {
+  const usable = { usable: true, reasons: [] };
+  const valid = windowValidity({ controlP95: 10, firstControlP95: 10, cpuPressure: 0 });
+
+  it("judges a pin overshoot again with the pinned values: same verdict valid, a flip no data", () => {
+    const cal = calibration();
+    const check = checkCalibration(cal, "formal");
+    const variant = pinnedVariant(check, pathStats(cal.path));
+    // 0.005 is above every pin: each component is taken at its pin times the CPU probe
+    expect(variant?.components).toEqual(inventoryComponents());
+    expect(variant?.stats.preflight).toEqual({
+      p50: (PINS.preflight.p50 ?? 0) * 2,
+      p99: (PINS.preflight.p99 ?? 0) * 2,
+    });
+    expect(pinnedVariant(checkCalibration(calibration({ path: fastPath() }), "formal"), {})).toBe(
+      undefined,
+    );
+    const measured = computeExpectation("warm", constant(1_000, 3), cal.path);
+    const pinned = withPath(measured, variant?.stats ?? {});
+    expect(measured.e95).toBeCloseTo(3.22, 9);
+    expect(pinned.e95 ?? 0).toBeLessThan(3.01);
+    const verdict = (added: number, expectation: typeof measured) =>
+      judgeLatency({
+        quantile: "p95",
+        added,
+        expectation,
+        calibration: usable,
+        validity: valid,
+        leak: "pass",
+        pathStages: "pass",
+        tails: [],
+      }).status;
+    // below both: the same verdict, the run stays valid
+    expect([verdict(2.9, measured), verdict(2.9, pinned)]).toEqual(["PASS", "PASS"]);
+    // between the two: the verdict flips, the run is no data
+    expect([verdict(3.1, measured), verdict(3.1, pinned)]).toEqual(["PASS", "MISS"]);
+  });
+
+  it("reports each row under every variant and a flip when a status differs", () => {
+    const cal = calibration();
+    const check = checkCalibration(cal, "formal");
+    const variant = pinnedVariant(check, pathStats(cal.path));
+    const sealed = sealExpectations({
+      window: "steady",
+      writtenAt: "2026-12-19T00:00:00.000Z",
+      rulesSha256: expectationRulesHash(),
+      calibrationSha256: "c",
+      expectations: [computeExpectation("warm", constant(1_000, 3), cal.path)],
+    });
+    const judged = judgeExpectationWindow({
+      budgets: [
+        { id: "warm-p95", label: "w", target: "<= 8 ms", value: 3.1, unit: "ms", status: "PASS" },
+      ],
+      reference: D3_BUDGETS,
+      window: {
+        window: "steady",
+        sealed,
+        isolatedChainSamples: 0,
+        validity: valid,
+        leak: leakCheck(
+          { kernelHeapAfterGcBytes: 1, kernelHandles: 1, lanes: 1, pgBackends: 1 },
+          { kernelHeapAfterGcBytes: 1, kernelHandles: 1, lanes: 1, pgBackends: 1 },
+        ),
+      },
+      calibration: usable,
+      isolatedSamples: [],
+      controlSamples: [],
+      path: pathStats(cal.path),
+      variants: variant ? [variant] : [],
+    });
+    // no traced isolated sample: T_c is no data in both, so both miss and nothing flips
+    expect(judged.window.rows[0]?.variants).toEqual([
+      { name: "pins", expectation: expect.any(Number), status: "MISS" },
+    ]);
+    expect(judged.flips).toEqual([]);
+  });
+
+  it("judges a drifted path p50 again with the post-run values; a drifted probe stays no data", () => {
+    const before = calibration();
+    const slowerPath = calibration({
+      path: Object.fromEntries(
+        inventoryComponents().map((c) => [c, constant(RULES.pathSamples, 0.013)]),
+      ),
+    });
+    const drift = recalibrationDrift(before, slowerPath);
+    expect(drift.ok).toBe(false);
+    expect(driftBeyondPath(drift)).toEqual([]);
+    const variant = postRunVariant(drift, pathStats(before.path), slowerPath);
+    expect(variant?.name).toBe("post-run");
+    expect(variant?.stats.preflight?.p50).toBeCloseTo(0.013, 9);
+    const slowerCpu = calibration({ cpu: constant(RULES.cpuSamples, 2.5) });
+    expect(driftBeyondPath(recalibrationDrift(before, slowerCpu))).toEqual(["cpu"]);
+  });
+
+  it("takes a lane-count rise as no leak only for pressure lanes reaped in time", () => {
+    const start = { kernelHeapAfterGcBytes: 100, kernelHandles: 10, lanes: 6, pgBackends: 10 };
+    const after = { ...start, lanes: 7 };
+    expect(leakCheck(start, after).status).toBe("leak");
+    const rise = { pressureStarts: 1, reaped: { lanes: 5, afterMs: 125_000 }, idleReapMs: 120_000 };
+    const reaped = leakCheck(start, after, rise);
+    expect(reaped.status).toBe("pass");
+    expect(reaped.rows.find((r) => r.metric === "lanes")?.note).toContain("pressure lane");
+    // a demand start, a lane still up at the bound, or one read too late is a leak
+    expect(leakCheck(start, after, { ...rise, pressureStarts: 0 }).status).toBe("leak");
+    expect(leakCheck(start, after, { ...rise, reaped: { lanes: 7, afterMs: 1_000 } }).status).toBe(
+      "leak",
+    );
+    expect(
+      leakCheck(start, after, {
+        ...rise,
+        reaped: { lanes: 6, afterMs: 120_000 + RULES.laneStopGraceMs + 1 },
+      }).status,
+    ).toBe("leak");
+    // heap, handles and PostgreSQL backends have no exception
+    expect(leakCheck(start, { ...after, pgBackends: 12 }, rise).status).toBe("leak");
+  });
+
+  it("passes a model first delta the isolated arm delivers no later than the control", () => {
+    const base = {
+      quantile: "p95" as const,
+      expectation: undefined,
+      calibration: { usable: false, reasons: ["path preflight: ratio above its pin"] },
+      validity: valid,
+      leak: "pass" as const,
+      pathStages: "no data" as const,
+      tails: [{ verdict: "unattributed" as const }],
+      nothingAddedPasses: true,
+    };
+    expect(judgeLatency({ ...base, added: -2.46 })).toMatchObject({
+      status: "PASS",
+      note: "nothing added: isolated at or below the control",
+    });
+    expect(judgeLatency({ ...base, added: 0.5 }).status).toBe("MISS");
+    expect(judgeLatency({ ...base, added: -1, leak: "leak" }).status).toBe("MISS");
+    // the other rows keep the full verdict
+    expect(judgeLatency({ ...base, added: -1, nothingAddedPasses: false }).status).toBe("MISS");
+  });
+
+  it("runs the traced sub-window until every tail row has its tails, and checks lane stops", () => {
+    const sample = (workload: "connector" | "model", kind: "warm" | "cold", ms: number) =>
+      ({
+        ok: true,
+        principal: "member",
+        workload,
+        kind,
+        latencyMs: ms,
+        ...(workload === "model" && { firstDeltaMs: ms }),
+        traced: true,
+      }) as unknown as Sample;
+    const of = (workload: "connector" | "model", kind: "warm" | "cold", n: number) =>
+      Array.from({ length: n }, (_, i) => sample(workload, kind, i));
+    // 50 tails at p99 need 5,000 samples of a kind
+    expect(tailCount(constant(4_999, 1).map((v, i) => v + i))).toBe(50);
+    expect(tailCount([])).toBe(0);
+    const full = [...of("connector", "warm", 5_000), ...of("connector", "cold", 5_000)];
+    expect(tracedEnough(full)).toBe(false);
+    expect(tracedEnough([...full, ...of("model", "warm", 5_000)])).toBe(true);
+    // every observed idle reap must stop below the grace, or the step is invalid
+    expect(laneStopCheck([])).toEqual({ maxMs: null, count: 0, ok: true });
+    expect(
+      laneStopCheck([
+        { reapedAt: 0, goneAt: 2_500 },
+        { reapedAt: 10, goneAt: 4_010 },
+      ]),
+    ).toEqual({ maxMs: 4_000, count: 2, ok: true });
+    expect(laneStopCheck([{ reapedAt: 0, goneAt: RULES.laneStopGraceMs }]).ok).toBe(false);
+  });
+
+  it("makes a step with a lane stop over the grace invalid, not no data or a miss", () => {
+    const over = windowValidity({
+      controlP95: 10,
+      firstControlP95: 10,
+      cpuPressure: 0,
+      laneStopMs: RULES.laneStopGraceMs,
+    });
+    expect(over.status).toBe(LANE_STOP_INVALID);
+    expect(over.reason).toContain(`${RULES.laneStopGraceMs} ms`);
+    // even without the pressure reading, which alone would be no data
+    expect(
+      windowValidity({ controlP95: 10, firstControlP95: 10, cpuPressure: null, laneStopMs: 12_000 })
+        .status,
+    ).toBe(LANE_STOP_INVALID);
+    // a saturated host stays saturated: that ends the ramp, a rerun would not help
+    expect(
+      windowValidity({ controlP95: 13, firstControlP95: 10, cpuPressure: 0, laneStopMs: 12_000 })
+        .status,
+    ).toBe("invalid: host saturated");
+    const verdict = judgeLatency({
+      quantile: "p95",
+      added: 1,
+      expectation: undefined,
+      calibration: { usable: true, reasons: [] },
+      validity: over,
+      leak: { status: "pass", rows: [] },
+    } as unknown as Parameters<typeof judgeLatency>[0]);
+    expect(verdict.status).toBe(LANE_STOP_INVALID);
+    expect(
+      stepMisses(
+        {
+          steady: [
+            { id: "warm-p95", label: "", target: "", value: 1, unit: "ms", status: LANE_STOP },
+          ],
+          burst: [],
+        } as unknown as Parameters<typeof stepMisses>[0],
+        undefined,
+      ),
+    ).toEqual([`warm-p95 (steady): ${LANE_STOP}`]);
+  });
+
+  it("reports the net handler's excluded upstream time as its own external stage", () => {
+    const check = pathStageCheck(
+      "first-delta",
+      { "net-handler": [1, 2, 3] },
+      { "net-handler": { p50: 1, p99: 2 } } as unknown as Parameters<typeof pathStageCheck>[2],
+      [5, 6, 7],
+    );
+    const row = check.rows.find((r) => r.component === "net-handler");
+    expect(row).toMatchObject({ median: 2, externalMedian: 6 });
+    expect(check.rows.filter((r) => r.externalMedian !== undefined)).toHaveLength(1);
+  });
+
+  it("takes T_c and the tails from the traced sub-window, the verdict from the window", () => {
+    const cal = calibration();
+    const sample = (ms: number, id: string, traced: boolean) =>
+      ({
+        ok: true,
+        principal: "member",
+        workload: "connector",
+        kind: "warm",
+        latencyMs: ms,
+        diagnosticId: id,
+        ...(traced && { kernel: { callbacks: 0, callbackAdmissionMs: 0, callbackHandlingMs: 0 } }),
+      }) as unknown as Sample;
+    const untraced = Array.from({ length: 100 }, (_, i) =>
+      sample(i === 99 ? 9 : 1, `w-${i}`, false),
+    );
+    const traced = Array.from({ length: 100 }, (_, i) => sample(i, `t-${i}`, true));
+    const judged = judgeExpectationWindow({
+      budgets: [
+        { id: "warm-p95", label: "w", target: "<= 8 ms", value: 1, unit: "ms", status: "PASS" },
+      ],
+      reference: D3_BUDGETS,
+      window: {
+        window: "steady",
+        sealed: sealExpectations({
+          window: "steady",
+          writtenAt: "2026-12-19T00:00:00.000Z",
+          rulesSha256: expectationRulesHash(),
+          calibrationSha256: "c",
+          expectations: [computeExpectation("warm", constant(1_000, 3), cal.path)],
+        }),
+        isolatedChainSamples: 0,
+        validity: windowValidity({ controlP95: 10, firstControlP95: 10, cpuPressure: 0 }),
+        leak: leakCheck(
+          { kernelHeapAfterGcBytes: 1, kernelHandles: 1, lanes: 1, pgBackends: 1 },
+          { kernelHeapAfterGcBytes: 1, kernelHandles: 1, lanes: 1, pgBackends: 1 },
+        ),
+      },
+      calibration: { usable: true, reasons: [] },
+      isolatedSamples: untraced,
+      controlSamples: [],
+      tracedSamples: traced,
+      path: pathStats(cal.path),
+    });
+    // the sub-window's tails at or above its p99, never the untraced window's
+    expect(judged.window.tails.warm?.map((t) => t.id)).toEqual(["t-98", "t-99"]);
+  });
+
+  it("times the new path stamps, and a model stream's stages to its first delta", () => {
+    const stage = (name: string, startedAt: number, endedAt: number) => ({
+      stage: name,
+      startedAt,
+      endedAt,
+      waitMs: null,
+    });
+    const connector = {
+      ok: true,
+      workload: "connector",
+      kind: "warm",
+      kernel: {
+        callbacks: 0,
+        callbackAdmissionMs: 0,
+        callbackHandlingMs: 0,
+        stages: [
+          stage("frame-coding", 0, 0.01),
+          stage("frame-coding", 1, 1.02),
+          stage("multiplexer-borrow", 2, 2.05),
+          stage("config-fingerprint", 3, 3.004),
+        ],
+        // the child's own encodes and decodes of the call's frames (ruling on #2287)
+        childFrameCoding: { ms: 0.02, frames: 4 },
+      },
+    } as unknown as Sample;
+    // both sides of the pipe, no halving factor
+    expect(stageTime(connector, "frame-coding")).toBeCloseTo(0.05, 9);
+    expect(stageTime(connector, "multiplexer-borrow")).toBeCloseTo(0.05, 9);
+    expect(stageTime(connector, "config-fingerprint")).toBeCloseTo(0.004, 9);
+    // without the child's report the call has no frame coding time, never the kernel's half
+    const kernelOnly = {
+      ...connector,
+      kernel: { ...connector.kernel, childFrameCoding: undefined },
+    } as unknown as Sample;
+    expect(stageTime(kernelOnly, "frame-coding")).toBeUndefined();
+    const model = {
+      ok: true,
+      workload: "model",
+      kind: "warm",
+      replicaAcceptedAt: 1_000,
+      firstDeltaMs: 10,
+      kernel: {
+        callbacks: 0,
+        callbackAdmissionMs: 0,
+        callbackHandlingMs: 0,
+        net: { headersMs: 2, bodyReadMs: 3 },
+        stages: [
+          stage("frame-coding", 1_001, 1_001.01),
+          stage("net-handler", 1_002, 1_008),
+          // after the first delta: a later delta's frame is not the first delta's path
+          stage("frame-coding", 1_011, 1_011.5),
+        ],
+        // the child's coding to its first record counts, its later records do not
+        childFrameCoding: { ms: 0.5, frames: 9, firstDataMs: 0.03 },
+      },
+    } as unknown as Sample;
+    expect(stageTime(model, "frame-coding")).toBeCloseTo(0.04, 9);
+    // the upstream's headers and body reads are external: the handler's own work, and the
+    // excluded part its own external stage (ruling on #2287)
+    expect(stageTime(model, "net-handler")).toBeCloseTo(1, 9);
+    expect(netExternalMs(model)).toBe(5);
+    expect(netExternalMs({ ...connector, mcp: { serverMs: 4 } } as unknown as Sample)).toBe(4);
+    expect(netExternalMs(connector)).toBeUndefined();
+  });
+
+  it("judges a ramp window's lane start rows from the raw samples, never a bucket bound", () => {
+    const row = (id: string) =>
+      ({
+        id,
+        label: id,
+        target: "<= 1500 ms",
+        value: 1500,
+        unit: "ms",
+        status: "PASS",
+      }) as BudgetResult;
+    const samples = [...constant(98, 1_100), 1_200, 1_600];
+    const [p95, p99] = withRawLaneStarts(
+      [row("lane-start-p95"), row("lane-start-p99")],
+      samples,
+      100,
+    );
+    expect(p95).toMatchObject({ value: 1_100, status: "PASS" });
+    expect(p99).toMatchObject({ value: 1_200, status: "PASS" });
+    expect(p95?.note).toContain("raw lane start samples (N=100)");
+    // the raw samples must be the histogram's starts, one for one
+    expect(withRawLaneStarts([row("lane-start-p95")], samples, 99)[0]?.status).toBe(
+      "invalid: lane start count mismatch",
+    );
   });
 });

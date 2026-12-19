@@ -44,12 +44,15 @@ import {
   callbackPressure,
   diagnosticClock,
   type IsolatedChildPauseDiagnostic,
+  type IsolatedLaneStopDiagnostic,
   type IsolatedPgAcquireDiagnostic,
   type IsolatedServingDiagnostic,
   type IsolatedServingReservation,
   isolationChildPauseDiagnostics,
+  isolationLaneStopDiagnostics,
   isolationPgAcquireDiagnostics,
   isolationServingDiagnostics,
+  isolationStageDiagnostics,
   type LaneStartSample,
   publishCallback,
   startDiagnostics,
@@ -2181,6 +2184,13 @@ export class IsolatedLanes {
         isolationChildPauseDiagnostics.hasSubscribers
           ? scope.diagnosticCallId
           : undefined;
+      // A traced model stream asks the child for its frame coding only (#1519): its terminal frame
+      // is the stream's own, so the child's pauses are not wrapped into it.
+      const codedStream =
+        !!model?.stream &&
+        scope?.diagnosticCallId !== undefined &&
+        isolationChildPauseDiagnostics.hasSubscribers &&
+        isolationStageDiagnostics.hasSubscribers;
       // The first database connection's lease travels with the request (#1519): issued here,
       // after admission and the grant, bound to this call's signal, so it dies with the call.
       const dbLease = !model && scope ? lane.preissueDbLease(scope) : undefined;
@@ -2194,7 +2204,7 @@ export class IsolatedLanes {
           invocation,
           args: payload,
           ...(configVersion !== undefined && { configVersion }),
-          ...(tracedCall !== undefined && { diagnostics: true }),
+          ...((tracedCall !== undefined || codedStream) && { diagnostics: true }),
           ...(dbLease !== undefined && { dbLease }),
           ...(pgAcquired !== undefined && { pgAcquire: true }),
         },
@@ -2206,6 +2216,11 @@ export class IsolatedLanes {
           ...(control && { reservedSlot: control }),
           ...(model?.stream && { stream: model.stream }),
           ...(pgAcquired && { pgAcquire: pgAcquired }),
+          // only while a stage subscriber listens, so an untraced call carries nothing (#1519)
+          ...(scope?.diagnosticCallId !== undefined &&
+            isolationStageDiagnostics.hasSubscribers && {
+              diagnosticCallId: scope.diagnosticCallId,
+            }),
         },
       );
       const pending =
@@ -2225,7 +2240,16 @@ export class IsolatedLanes {
       return reply;
     };
     return invocationUsesConfig(callback)
-      ? lane.configs.withVersion(config, signal, dispatch, deadlineAt)
+      ? lane.configs.withVersion(
+          config,
+          signal,
+          dispatch,
+          deadlineAt,
+          // the id is looked up only while a stage subscriber listens (#1519)
+          isolationStageDiagnostics.hasSubscribers
+            ? lane.invocations.get(invocation)?.diagnosticCallId
+            : undefined,
+        )
       : dispatch();
   }
 
@@ -3063,7 +3087,22 @@ export class IsolatedLanes {
   private evict(slot: ServingLane, reason: LaneExitReason = "normal"): void {
     if (slot.closing || this.callsOn(slot) !== 0 || !slot.lane) return;
     this.retire(slot);
-    void slot.lane.close(reason).catch(() => this.options.cleanupFault());
+    // Diagnostics only (#1519): an idle reap's tick and the end of its sandbox's close.
+    const reapedAt =
+      reason === "idle_reap" && isolationLaneStopDiagnostics.hasSubscribers
+        ? diagnosticClock()
+        : undefined;
+    const closed = slot.lane.close(reason);
+    void closed.catch(() => this.options.cleanupFault());
+    if (reapedAt !== undefined)
+      void closed.then(
+        () =>
+          isolationLaneStopDiagnostics.publish({
+            reapedAt,
+            goneAt: diagnosticClock(),
+          } satisfies IsolatedLaneStopDiagnostic),
+        () => {},
+      );
   }
 
   private async openControl(
@@ -3310,6 +3349,18 @@ export class IsolatedLanes {
               return;
             return reservedSlot(invocations.get(payload.invocation)?.deviceWork);
           },
+          // diagnostics only (#1519): frames are stamped only while a stage subscriber listens;
+          // a callback frame belongs to the traced call its invocation was bound for
+          frameCoding: {
+            active: () => isolationStageDiagnostics.hasSubscribers,
+            request: (payload: unknown) =>
+              payload &&
+              typeof payload === "object" &&
+              "invocation" in payload &&
+              typeof payload.invocation === "string"
+                ? invocations.get(payload.invocation)?.diagnosticCallId
+                : undefined,
+          },
           // an HTTP route invocation (a stream slot) waits in at most two calls at a time: one
           // for write credit, one for a socket message; and each call with request bus
           // subscriptions in one for its next event; counted apart from the other requests
@@ -3528,6 +3579,8 @@ export class IsolatedLanes {
             nonce,
             mode,
             receiveBudget,
+            // diagnostics only (#1519): the child stamps its frames from its first traced call on
+            ...(isolationChildPauseDiagnostics.hasSubscribers && { diagnostics: true }),
             ...(orgId && { orgId }),
             ...(mode === "org" && {
               db: { login: this.options.credential.login, url: this.options.credential.url },

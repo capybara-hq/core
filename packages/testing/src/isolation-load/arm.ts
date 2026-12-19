@@ -18,7 +18,13 @@ import { FIXTURE_NAMES, type Infra, upstreamUrls, WORKLOADS, type Workload } fro
 import type { RpcFrameRow } from "./kernel-io-trace.js";
 import type { LoadWorker } from "./process-group.js";
 import type { Phase, ProcessPhase } from "./process-metrics.js";
-import type { CallResult, KernelResources, LaneStartTrace } from "./process-protocol.js";
+import type {
+  CallResult,
+  KernelResources,
+  LaneStartTrace,
+  LaneStop,
+  SubscriberFault,
+} from "./process-protocol.js";
 import type { ServiceProbe } from "./resource-diagnostics.js";
 import type { ScaleRound } from "./scale-round.js";
 
@@ -53,8 +59,17 @@ export interface Arm {
   pgAcquires(): Promise<IsolatedPgAcquireDiagnostic[]>;
   /** RPC frame stages per replica (#1519 instrumentation; empty without diagnostics). */
   rpcFrames(): Promise<(RpcFrameRow & { replica: number })[]>;
-  /** Lane starts with their start frames per replica (#1519; empty without diagnostics). */
+  /**
+   * Every lane start per replica with its reason and phase (#1519); its start frames only with
+   * diagnostics.
+   */
   laneStarts(): Promise<(LaneStartTrace & { replica: number })[]>;
+  /** Every idle reap per replica, the reaper's tick to the container gone (#1519). */
+  laneStops(): Promise<(LaneStop & { replica: number })[]>;
+  /** Every replica's diagnostics subscribers that threw (#2287 review), both arms. */
+  subscriberFaults(): Promise<(SubscriberFault & { replica: number })[]>;
+  /** Opens or closes the traced sub-window on every replica (#1519, ruling on #2287). */
+  trace(on: boolean): Promise<void>;
   /** Every replica's heap after a full GC and open handles, summed (#1519 leak check). */
   kernelResources(): Promise<KernelResources>;
   serviceProbes(): Promise<ServiceProbe[][]>;
@@ -163,7 +178,8 @@ export async function startArm(opts: {
         ...(isolation && { modelSha512: isolation.modelSha512 }),
         ...(infra.spans && { spans: true as const }),
         ...(infra.diagnostics && { diagnostics: infra.diagnostics }),
-        ...(isolation && infra.diagnostics && { engineSocket: isolation.engineSocket }),
+        ...(isolation &&
+          (infra.diagnostics || infra.tracedWindow) && { engineSocket: isolation.engineSocket }),
         ...(kind === "isolated" &&
           index === 0 &&
           opts.stallDirectory && { stallDirectory: opts.stallDirectory }),
@@ -291,6 +307,22 @@ export async function startArm(opts: {
           workers.map((worker) => worker.request("laneStarts", undefined)),
         );
         return rows.flatMap((replica, index) => replica.map((row) => ({ ...row, replica: index })));
+      },
+      async laneStops() {
+        if (kind === "control") return [];
+        const rows = await Promise.all(
+          workers.map((worker) => worker.request("laneStops", undefined)),
+        );
+        return rows.flatMap((replica, index) => replica.map((row) => ({ ...row, replica: index })));
+      },
+      async subscriberFaults() {
+        const rows = await Promise.all(
+          workers.map((worker) => worker.request("subscriberFaults", undefined)),
+        );
+        return rows.flatMap((replica, index) => replica.map((row) => ({ ...row, replica: index })));
+      },
+      async trace(on) {
+        await Promise.all(workers.map((worker) => worker.request("trace", { on })));
       },
       async kernelResources() {
         const rows = await Promise.all(

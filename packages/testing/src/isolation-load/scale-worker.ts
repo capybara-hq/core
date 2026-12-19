@@ -77,6 +77,8 @@ async function measure(round: ScaleRound, command: Command, index: number) {
   const measured = await runCapacity({
     profile: capacityProfile,
     outDir: dir,
+    // a scale round judges revocation with its own authority check across hosts
+    skipRevocation: true,
     mixes: ["reference"],
     referenceHost: true,
     skipFairness: true,

@@ -272,8 +272,11 @@ export { isIsolatedPoint } from "./extensions/isolated/cold-start.js";
 // Isolation load harness only. These diagnostics have no API stability guarantee.
 export {
   type CallbackPressure,
+  diagnosticCallContext,
   ISOLATED_CALLBACK_DIAGNOSTICS,
+  ISOLATED_CHILD_FRAME_CODING_DIAGNOSTICS,
   ISOLATED_CHILD_PAUSE_DIAGNOSTICS,
+  ISOLATED_LANE_STOP_DIAGNOSTICS,
   ISOLATED_NET_FETCH_DIAGNOSTICS,
   ISOLATED_PG_ACQUIRE_DIAGNOSTICS,
   ISOLATED_PG_BORROW_DIAGNOSTICS,
@@ -286,7 +289,9 @@ export {
   ISOLATED_STAGE_DIAGNOSTICS,
   ISOLATED_START_DIAGNOSTICS,
   type IsolatedCallbackDiagnostic,
+  type IsolatedChildFrameCodingDiagnostic,
   type IsolatedChildPauseDiagnostic,
+  type IsolatedLaneStopDiagnostic,
   type IsolatedNetFetchDiagnostic,
   type IsolatedPgAcquireDiagnostic,
   type IsolatedPgBorrowDiagnostic,

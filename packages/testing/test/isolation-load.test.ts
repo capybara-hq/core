@@ -1131,6 +1131,7 @@ describe("channel window evidence", () => {
         const result = runCapacity({
           profile: capacityProfile,
           outDir,
+          skipRevocation: true,
           mixes: ["channel-heavy"],
           skipFairness: true,
           ramp: { startMembers: 100, growth: 2, maxSteps: 5, bisect: true },
@@ -1254,6 +1255,7 @@ describe("channel window evidence", () => {
       const result = await runCapacity({
         profile: capacityProfile,
         outDir,
+        skipRevocation: true,
         mixes: ["reference"],
         skipFairness: true,
         ramp: { startMembers: 20, growth: 2, maxSteps: 1, bisect: false },
@@ -1515,6 +1517,149 @@ describe("channel window evidence", () => {
       }
     },
   );
+
+  it.each([
+    ["stops once enough", true, 1_000],
+    ["stops at its maximum, partial", false, 2_000],
+  ] as const)(
+    "runs the traced sub-window before the untraced verdict windows (%s)",
+    async (_name, enoughAfterFirstCheck, maxMs) => {
+      vi.useFakeTimers();
+      try {
+        const events: string[] = [];
+        const arm = {
+          kind: "control",
+          replicas: [{}],
+          async trace(on: boolean) {
+            events.push(`trace ${on}`);
+          },
+          async fenceGrant() {},
+          async call(_replica: number, workload: string) {
+            if (workload === "model") await new Promise((resolve) => setTimeout(resolve, 300));
+            return { ok: true, answer: {}, latencyMs: 1 };
+          },
+        } as unknown as Arm;
+        const fake = { url: "fake" };
+        const infra = {
+          processes: new AbortController(),
+          upstream: { ready: {} },
+          mcp: fake,
+          channel: fake,
+          model: fake,
+        } as unknown as Parameters<typeof drive>[0]["infra"];
+        let checks = 0;
+        const pending = drive({
+          arm,
+          infra,
+          members: 500,
+          heavyPrincipals: 0,
+          seed: 1,
+          profile: {
+            ...ciProfile,
+            warmupMs: 100,
+            durationMs: 2000,
+            load: { ...ciProfile.load, cold: { bursts: 1, burstSize: 1 } },
+          },
+          tracedWindow: {
+            maxMs,
+            enough: () => enoughAfterFirstCheck && ++checks > 1,
+          },
+          onPhase: async (phase) => {
+            events.push(`phase ${phase}`);
+          },
+        });
+        await vi.advanceTimersByTimeAsync(6_000);
+        const result = await pending;
+        // tracing opens after the warm-up and closes before steady-a starts
+        expect(events.slice(0, 4)).toEqual([
+          "phase warmup",
+          "trace true",
+          "trace false",
+          "phase steady-a",
+        ]);
+        expect(result.tracedWindow?.complete).toBe(enoughAfterFirstCheck);
+        const traced = result.samples.filter((s) => s.traced);
+        expect(traced.length).toBeGreaterThan(0);
+        // the traced samples are in no verdict window: they belong to the warm-up phase
+        expect(new Set(traced.map((s) => s.phase))).toEqual(new Set(["warmup"]));
+        expect(result.samples.some((s) => s.phase === "steady-a" && s.traced)).toBe(false);
+        // the sub-window ends only after its traced calls settled
+        const end = result.tracedWindow?.end ?? 0;
+        expect(traced.every((s) => s.endedAt <= end)).toBe(true);
+        if (!enoughAfterFirstCheck)
+          expect(end - (result.tracedWindow?.start ?? 0)).toBeGreaterThanOrEqual(maxMs);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it("offers inbound channel events through the traced sub-window, the verdict windows' unchanged", async () => {
+    vi.useFakeTimers();
+    try {
+      const run = async (tracedWindow: boolean) => {
+        const events: string[] = [];
+        const arm = {
+          kind: "control",
+          replicas: [{}],
+          async trace(on: boolean) {
+            events.push(`trace ${on}`);
+          },
+          async fenceGrant() {},
+          async call(_replica: number, workload: string) {
+            if (workload === "channel") events.push("channel");
+            return { ok: true, answer: {}, latencyMs: 1 };
+          },
+        } as unknown as Arm;
+        const fake = { url: "fake" };
+        const infra = {
+          processes: new AbortController(),
+          upstream: { ready: {} },
+          mcp: fake,
+          channel: fake,
+          model: fake,
+        } as unknown as Parameters<typeof drive>[0]["infra"];
+        const offered = {
+          modelStreams: 0,
+          toolInvocationsPerSecond: 0,
+          inboundEventsPerSecond: 20,
+        };
+        const pending = drive({
+          arm,
+          infra,
+          members: 100,
+          heavyPrincipals: 0,
+          seed: 1,
+          profile: {
+            ...ciProfile,
+            warmupMs: 100,
+            load: { ...ciProfile.load, cold: { bursts: 1, burstSize: 1 } },
+          },
+          schedule: { offered, steadyMs: 1000, burst: { offered, durationMs: 1000 } },
+          ...(tracedWindow && { tracedWindow: { maxMs: 2_000, enough: () => false } }),
+          onPhase: async () => {},
+        });
+        await vi.advanceTimersByTimeAsync(8_000);
+        return { events, result: await pending };
+      };
+      const traced = await run(true);
+      // the gateway stream is never idle through the sub-window: it carries the steady channel load
+      const open = traced.events.indexOf("trace true");
+      const close = traced.events.indexOf("trace false");
+      expect(open).toBeGreaterThanOrEqual(0);
+      expect(
+        traced.events.slice(open, close).filter((e) => e === "channel").length,
+      ).toBeGreaterThan(10);
+      // the verdict windows' channel schedules do not depend on the sub-window
+      const digests = (r: Awaited<ReturnType<typeof run>>) =>
+        r.result.channelPlans
+          ?.filter((p) => p.phase !== "warmup")
+          .map((p) => [p.phase, p.digest, p.scheduled]);
+      expect(digests(traced)).toEqual(digests(await run(false)));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it("replays identical channel offers despite different model completion rates", async () => {
     vi.useFakeTimers();
@@ -3081,6 +3226,7 @@ describe("model pool", () => {
       await runCapacity({
         profile: capacityProfile,
         outDir,
+        skipRevocation: true,
         mixes: [mix],
         ramp: { startMembers: members, growth: 2, maxSteps: 1, bisect: false, burstMs },
         // window selection only: keep the ramp's window lengths (no warm p99 sample floor)
@@ -3255,6 +3401,10 @@ describe("model pool", () => {
           return replies;
         },
         pgAcquires: () => [],
+        laneStarts: async () => [],
+        laneStops: async () => [],
+        subscriberFaults: async () => [],
+        trace: async () => {},
         call: blockConnection,
         dropHints: blockConnection,
         disable: blockConnection,
@@ -3786,11 +3936,14 @@ describe("model pool", () => {
       ISOLATED_REDIS_DIAGNOSTICS: "fixture.redis",
       ISOLATED_RPC_FRAME_DIAGNOSTICS: "fixture.rpcFrame",
       ISOLATED_CHILD_PAUSE_DIAGNOSTICS: "fixture.childPause",
+      ISOLATED_CHILD_FRAME_CODING_DIAGNOSTICS: "fixture.childFrameCoding",
       ISOLATED_PG_CONNECT_DIAGNOSTICS: "fixture.pgConnect",
       ISOLATED_NET_FETCH_DIAGNOSTICS: "fixture.netFetch",
       ISOLATED_STAGE_DIAGNOSTICS: "fixture.stage",
       KERNEL_QUERY_DIAGNOSTICS: "fixture.kernelQuery",
       ISOLATED_START_DIAGNOSTICS: "fixture.start",
+      ISOLATED_LANE_STOP_DIAGNOSTICS: "fixture.laneStop",
+      diagnosticCallContext: { run: (_id: string, run: () => unknown) => run() },
       EffectiveConfigs: class {},
     }));
     vi.doMock("../src/kernel-helpers.js", () => ({ waitFor: vi.fn() }));
@@ -3835,6 +3988,24 @@ describe("model pool", () => {
           collect.mockRejectedValueOnce(new Error("explicit read"));
           await expect(worker.metrics()).rejects.toThrow("explicit read");
           expect(await plain.collect()).toEqual([isolation]);
+          // a diagnostics subscriber never throws (#2287 review): Node would rethrow it on the
+          // next tick as an uncaught exception, which the kernel's process guard counts as fatal
+          const { channel } = await import("node:diagnostics_channel");
+          const uncaught = vi.fn();
+          process.on("uncaughtException", uncaught);
+          worker.trace({ on: true });
+          try {
+            channel("fixture.stage").publish(null);
+            channel("fixture.stage").publish(null);
+            await new Promise((resolve) => setImmediate(resolve));
+          } finally {
+            worker.trace({ on: false });
+            process.off("uncaughtException", uncaught);
+          }
+          expect(uncaught).not.toHaveBeenCalled();
+          expect(worker.subscriberFaults()).toEqual([
+            { subscriber: "observeStage", count: 2, message: expect.any(String) },
+          ]);
         } finally {
           await worker.stop();
         }
