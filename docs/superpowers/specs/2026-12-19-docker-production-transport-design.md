@@ -182,6 +182,14 @@ device Engine D           isolation guard ◄── probe socket (§2.3), paired
     and the only admitted upgrade is `POST /v1.44/exec/<id>/start` with `Upgrade: tcp`;
   - query keys match `[A-Za-z0-9_]+`, with no `%`, no `;` and no duplicate key;
   - the upgrade path has a body-read deadline, and a tunnel lives at most 120 s.
+- **Create body rules in the guard (core#2312).** The guard is the authority for the container
+  create body; HAProxy's body regexes deny only on a match and fail open when PCRE hits its match
+  or JIT limit, so they stay a second layer. The guard admits only the profile's top-level and
+  `HostConfig` keys, each with the values the profile allows (case-insensitively, as dockerd reads
+  them); any other key refuses, even when empty. `SecurityOpt` is exactly `no-new-privileges`
+  until C4 adds the seccomp profile. `Runtime` is `runsc` in paired mode and `runc` or `runsc` in
+  device-only mode. In both modes the create's `Image` and an `images/create` `fromImage` must be
+  exactly one of the pinned references. An exec create with `Privileged` other than false refuses.
 - **Source and floods.** HAProxy deletes any client copy of `x-capybara-src` and sets its own (C2b).
   The guard requires the header, rate-limits attests per source, and bounds concurrent probes to
   the probe cap.
