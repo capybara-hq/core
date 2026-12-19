@@ -1,5 +1,63 @@
 # @capybara-hq/kernel
 
+## 0.1.0-rc.199
+
+### Patch Changes
+
+- 4dc3158: An isolated child's device access uploads and answers also reserve in their lane's share of the
+  replica's codec sink budget (64 MiB): one lane's calls can no longer spend the budget every
+  other lane's codec results share.
+- 547b474: A host service start the owner denies removes the placement row it wrote before asking the
+  machine. A device service event dropped because its host service permission was revoked is
+  logged as such, not as an extension with no handler.
+- ffa333d: `PersonalDeviceView.hostServiceStarts` lists the latest start outcome of each of the calling
+  extension's declared host services on the person's device: `waiting` (the machine was asked and
+  may be asking its owner), `denied` (the owner refused that start on the machine) or `running`,
+  each with the time it was recorded. The kernel records it under the device lock in the
+  transaction of each step; the next start replaces it, and a confirmed stop or the device's
+  deletion removes it. Only `personalDevices` shows it: to the person, on their own devices.
+- 683f53e: Let an isolated device-local exec run to its command's own timeout (test seam only): the exec's
+  relay capture covers the command's bound, the answer margin and room for the lane, up to the
+  isolated RPC's leased bound (24 h), instead of one unary request (60 s). Only an exec may outlast
+  a unary request, at capture and in the queued item.
+- 9322371: Isolated revisions with host services activate under their live device grant, and their host
+  service requests may carry a body beside the frame.
+- a85c617: The isolation load harness applies the 4.3a gate-round rulings (#1519). A pin overshoot or a
+  post-run `path` drift voids a run only when a verdict flips under the pinned or post-run values.
+  A lane-count rise of pressure lanes reaped in time is no leak. Every step checks each observed
+  idle reap against its 10 s grace: one at or over it makes the step invalid, which the ramp runs
+  once more and stops at when it is invalid again. Lane start rows use the raw start samples. A
+  negative model first delta passes. Fairness runs at its fixed demand without a sustainable step,
+  and `capacity` runs a two-replica revocation step whose skip fails a formal round. `T_c` and the
+  tail attribution come from one traced sub-window per step, both arms traced alike, while the
+  verdict windows run untraced; the `net` handler's `T_c` is its own work, with the upstream's time
+  it excludes reported as its own external stage. The harness's diagnostics subscribers never
+  throw: they record their errors, which make the run's calibration unusable.
+  
+  For the harness only, the kernel stamps a traced call's frame coding, its multiplexer borrows'
+  own work and its config fingerprint on the stage channel, traces a model stream under a
+  diagnostic call id the harness enters, and publishes each idle reap's tick and container stop.
+  The isolated child (the lane image) stamps its own side of a traced call's frames and reports
+  them on the call's terminal frame (`frameCoding`), which the kernel publishes on a new child frame
+  coding channel. Nothing is stamped or published, and no clock is read, without a subscriber.
+- d0d501b: `ctx.net.fetch` takes `opts.idleTimeoutMs`, the response body's idle bound for that request
+  (undici's per-request `bodyTimeout`; default `NET_IDLE_TIMEOUT_DEFAULT_MS`, 300 s, now stated).
+  A long-lived stream states its own bound, or 0 for none, which is accepted only with an
+  `init.signal`: without one the request is refused before any I/O, in process and through the
+  isolated broker alike. A model provider's fetch inside its stream inherits the model's idle
+  watchdog (`streamIdleTimeoutMs`, else `runtime.streamIdleMs`) plus 5 s, so a long silent stream
+  ends with the watchdog's `timeout`, not a transport error at 300 s.
+- 01c6461: An isolated service event handler's call now ends with its delivery attempt, when the attempt
+  times out or the host service permission is withdrawn. A handler can no longer keep writing after
+  its attempt failed.
+- 988b46e: The Slack Socket Mode heartbeat measures its 5 s pong deadline from the oldest unanswered ping
+  instead of from the last pong. Before, a ping tick that the event loop ran later than the pong's
+  round trip closed a healthy connection with `1008 heartbeat expired` (a regression from #1971;
+  capybara-hq/plugins#546).
+- Updated dependencies [ffa333d]
+- Updated dependencies [d0d501b]
+  - @capybara-hq/plugin-sdk@0.1.0-rc.137
+
 ## 0.1.0-rc.198
 
 ### Patch Changes
