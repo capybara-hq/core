@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
-import { chmod, mkdtemp, readFile, rm } from "node:fs/promises";
+import { chmod, lstat, mkdtemp, readFile, rm } from "node:fs/promises";
 import type { Socket } from "node:net";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -21,6 +21,7 @@ import {
   ListeningOrExited,
   loopbackEngineProxyConfig,
 } from "../src/isolation/stack.js";
+import { waitFor } from "../src/kernel-helpers.js";
 
 // The C2b replay (core#2312): device-docker's real request lines, recorded from plugins#554's
 // docker-api.ts (fixtures/device-docker-requests.json; core imports no plugin), through the real
@@ -46,6 +47,8 @@ const skip = linux && existsSync(DOCKER_SOCKET) ? null : "Linux with a Docker En
 
 /** The pinned reference both pins name: HAProxy's image, which the proxy container already pulled. */
 const PINNED = `haproxy@${ENGINE_PROXY_IMAGE.slice(ENGINE_PROXY_IMAGE.indexOf("@") + 1)}`;
+/** The guard socket's group, which only HAProxy joins (docker/compose.yaml's 10005). */
+const SOCKET_GROUP = 10005;
 const SANDBOX_PROXY_CONFIG = fileURLToPath(
   new URL("../../../docker/sandbox-proxy/haproxy.cfg", import.meta.url),
 );
@@ -140,9 +143,28 @@ describe.skipIf(skip !== null)(
     }
 
     beforeAll(async () => {
+      // As compose.yaml's one-shot does: the listen directory setgid in the socket group, so the
+      // guard's socket (0660) is in 10005, a group the runner's user is not in and HAProxy joins.
+      const socketDir = await mkdtemp("/tmp/cap-device-guard-");
+      await run("docker", [
+        "run",
+        "--rm",
+        "--user",
+        "0",
+        "--network",
+        "none",
+        "--entrypoint",
+        "sh",
+        "-v",
+        `${socketDir}:/d`,
+        ENGINE_PROXY_IMAGE,
+        "-c",
+        `chgrp ${SOCKET_GROUP} /d && chmod 2710 /d`,
+      ]);
       guard = await startDeviceEngineGuardHarness({
         engineSocket: DOCKER_SOCKET,
         images: { sandbox: PINNED, egress: PINNED },
+        socketDir,
       });
       port = await freeLoopbackPort();
       configDir = await mkdtemp("/tmp/cap-sandbox-proxy-");
@@ -153,7 +175,7 @@ describe.skipIf(skip !== null)(
         loopbackEngineProxyConfig(await readFile(SANDBOX_PROXY_CONFIG, "utf8"), port),
       );
       proxy = await new SandboxProxyContainer(ENGINE_PROXY_IMAGE)
-        .joining(process.getgid?.() ?? 0)
+        .joining(SOCKET_GROUP)
         .withBindMounts([
           { source: config, target: "/usr/local/etc/haproxy/haproxy.cfg", mode: "ro" },
           { source: guard.dir, target: "/run/capybara-device-engine-guard", mode: "rw" },
@@ -189,6 +211,34 @@ describe.skipIf(skip !== null)(
         cgroupV2: true,
         images: { sandbox: true, egress: true },
       });
+      client.destroy();
+    });
+
+    it("puts the guard socket in the socket group only HAProxy joins", async () => {
+      const socket = await lstat(guard.socket);
+      expect(socket.gid).toBe(SOCKET_GROUP);
+      expect(socket.mode & 0o777).toBe(0o660);
+      expect(process.getgroups?.() ?? []).not.toContain(SOCKET_GROUP);
+    });
+
+    it("replaces a forged x-capybara-src: HAProxy deletes the client's copy, then sets its own", async () => {
+      // A value the guard refuses (a "/" is outside its source pattern): only HAProxy's own
+      // value lets the challenge and the attest through.
+      const forged = { "x-capybara-src": "forged/source" };
+      const direct = await guard.connect();
+      const refused = await direct.challenge(forged);
+      expect(reasonOf(refused.response)).toEqual({
+        code: "device_engine_guard",
+        reason: "source_invalid",
+      });
+      direct.destroy();
+
+      const client = await guard.connect({ host: "127.0.0.1", port });
+      const challenge = await client.challenge(forged);
+      expect(challenge.response.status, challenge.response.text).toBe(200);
+      const attest = await client.attest(undefined, forged);
+      expect(attest.status, attest.text).toBe(200);
+      expect((await client.request("GET", "/v1.44/version", { headers: forged })).status).toBe(200);
       client.destroy();
     });
 
@@ -243,11 +293,13 @@ describe.skipIf(skip !== null)(
 
       /** A hard refusal ends the guard connection: a new one attests for the lines after it. */
       async function reattest() {
-        // The same client connection never reaches the attested guard connection again.
-        if (!client.closed) {
-          const after = await client.request("GET", "/v1.44/version").catch(() => undefined);
-          if (after) expect(reasonOf(after).reason).toBe("not_attested");
-        }
+        // The same client connection never reaches the attested guard connection again: HAProxy
+        // either closes it too, or dials a fresh guard connection that has not attested.
+        const after = await client.request("GET", "/v1.44/version").then(
+          (answer) => reasonOf(answer).reason ?? `forwarded ${answer.status}`,
+          () => "closed",
+        );
+        expect(["closed", "not_attested"]).toContain(after);
         client.destroy();
         ({ client, answer } = await attested());
         expect(answer.status).toBe(200);
@@ -266,16 +318,19 @@ describe.skipIf(skip !== null)(
 
       /**
        * The exec's state once it exited: the Engine records the exit a moment after the stream
-       * ends, so the recorded inspect line is sent until it reports it (bounded).
+       * ends, so this waits on the recorded inspect line until it reports Running false.
        */
       async function exited(line: Recorded) {
-        for (let attempt = 0; attempt < 100; attempt++) {
-          const got = await send(line);
-          expect(got.status, got.text).toBe(200);
-          const state = got.json<{ Running: boolean; ExitCode: number }>();
-          if (!state.Running) return { Running: state.Running, ExitCode: state.ExitCode };
-        }
-        throw new Error("The exec never reported its exit");
+        return waitFor(
+          async () => {
+            const got = await send(line);
+            expect(got.status, got.text).toBe(200);
+            const state = got.json<{ Running: boolean; ExitCode: number }>();
+            return !state.Running && { Running: state.Running, ExitCode: state.ExitCode };
+          },
+          10_000,
+          "the exec's exit in the Engine",
+        );
       }
 
       const lines = fixture.requests;

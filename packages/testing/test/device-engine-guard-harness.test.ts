@@ -1,4 +1,4 @@
-import { lstat, mkdtemp, rm } from "node:fs/promises";
+import { chmod, lstat, mkdtemp, rm } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -44,7 +44,9 @@ describe("the device-engine guard harness", () => {
     for (const stop of stops.splice(0).reverse()) await stop();
   });
 
-  async function start(): Promise<{ guard: DeviceEngineGuardHarness; seen: string[] }> {
+  async function start(
+    extra: { socketDir?: string } = {},
+  ): Promise<{ guard: DeviceEngineGuardHarness; seen: string[] }> {
     const dir = await mkdtemp("/tmp/cap-harness-");
     stops.push(() => rm(dir, { recursive: true, force: true }));
     const engine = await startEngine(dir);
@@ -53,6 +55,7 @@ describe("the device-engine guard harness", () => {
       engineSocket: engine.path,
       engineOwnerUid: process.getuid?.() ?? 0,
       allowMissingSourceForTests: true,
+      ...extra,
     });
     stops.push(() => guard.close());
     return { guard, seen: engine.seen };
@@ -101,5 +104,22 @@ describe("the device-engine guard harness", () => {
       reason: "caller_unauthenticated",
     });
     expect(guard.refusals).toEqual(["not_attested", "caller_unauthenticated"]);
+  });
+
+  it("listens in a directory the caller prepared, whose group the socket inherits", async () => {
+    // Production's one-shot makes the directory setgid in the socket group; the guard's socket
+    // inherits it with no chown (here the process's own group: a test cannot chgrp to another,
+    // and macOS drops the setgid bit outside the user's groups, inheriting the group anyway).
+    const socketDir = await mkdtemp("/tmp/cap-harness-sock-");
+    await chmod(socketDir, 0o2710);
+    const { guard } = await start({ socketDir });
+    expect(guard.dir).toBe(socketDir);
+    expect((await lstat(guard.socket)).gid).toBe((await lstat(socketDir)).gid);
+    expect((await (await guard.connect()).attest()).status).toBe(200);
+    await guard.close();
+    await expect(lstat(socketDir)).rejects.toThrow(/ENOENT/);
+    await expect(
+      startDeviceEngineGuardHarness({ engineSocket: "/nonexistent", socketDir, socketGid: 1 }),
+    ).rejects.toThrow(/socketDir or socketGid/);
   });
 });

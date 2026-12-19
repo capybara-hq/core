@@ -49,6 +49,13 @@ export interface DeviceEngineGuardHarnessOptions {
    * that joins it (HAProxy's uid 99) reaches the socket; default: this process's group.
    */
   socketGid?: number;
+  /**
+   * A listen directory the caller prepared instead, as production's one-shot does: owned by this
+   * process, setgid and in a group this process need not belong to (the guard socket's group,
+   * 10005, which only HAProxy joins). The socket inherits that group, so the harness chowns
+   * nothing; it removes the directory on close. Not with `socketGid`.
+   */
+  socketDir?: string;
   /** Test only: accept connections without `x-capybara-src` (direct connections, no HAProxy). */
   allowMissingSourceForTests?: boolean;
   /** Other guard options (limits, deadlines, volume driver). */
@@ -89,10 +96,15 @@ export interface GuardClient {
     target: string,
     options?: { headers?: Record<string, string>; body?: string | Buffer },
   ): Promise<GuardResponse>;
-  /** `GET /_capybara/challenge`; the nonce when it answered 200. */
-  challenge(): Promise<{ response: GuardResponse; nonce: Buffer | undefined }>;
-  /** The challenge, then the attest with a proof over its nonce made with `secret`. */
-  attest(secret?: string): Promise<GuardResponse>;
+  /** `GET /_capybara/challenge` with extra `headers`; the nonce when it answered 200. */
+  challenge(
+    headers?: Record<string, string>,
+  ): Promise<{ response: GuardResponse; nonce: Buffer | undefined }>;
+  /**
+   * The challenge, then the attest with a proof over its nonce made with `secret`, both with
+   * extra `headers` (a forged `x-capybara-src`, say).
+   */
+  attest(secret?: string, headers?: Record<string, string>): Promise<GuardResponse>;
   /** An upgrade request (`POST /v1.44/exec/<id>/start`); terminal for this connection. */
   upgrade(target: string, body: string | Buffer): Promise<GuardUpgrade>;
   /** True once the peer closed the connection (or it was destroyed). */
@@ -129,16 +141,21 @@ export async function startDeviceEngineGuardHarness(
   options: DeviceEngineGuardHarnessOptions,
 ): Promise<DeviceEngineGuardHarness> {
   // Under /tmp: a Unix socket path must stay short (macOS allows 104 bytes).
-  const dir = await mkdtemp("/tmp/cap-device-guard-");
+  if (options.socketDir !== undefined && options.socketGid !== undefined)
+    throw new Error("Pass socketDir or socketGid, not both");
+  const dir = options.socketDir ?? (await mkdtemp("/tmp/cap-device-guard-"));
   const keyDir = await mkdtemp("/tmp/cap-device-guard-key-");
   const stop: (() => Promise<unknown>)[] = [
     () => rm(dir, { recursive: true, force: true }),
     () => rm(keyDir, { recursive: true, force: true }),
   ];
   try {
-    const gid = options.socketGid ?? process.getgid?.() ?? 0;
-    await chown(dir, -1, gid);
-    await chmod(dir, 0o710);
+    const prepared = options.socketDir !== undefined;
+    const gid = prepared ? (await lstat(dir)).gid : (options.socketGid ?? process.getgid?.() ?? 0);
+    if (!prepared) {
+      await chown(dir, -1, gid);
+      await chmod(dir, 0o710);
+    }
     await mkdir(join(keyDir, "k.d"), { mode: 0o700 });
     const socket = join(dir, "guard.sock");
     const keyPath = join(keyDir, "k.d", "k");
@@ -165,7 +182,9 @@ export async function startDeviceEngineGuardHarness(
       },
     });
     stop.unshift(() => guard.close());
-    await chown(socket, -1, gid);
+    if (!prepared) await chown(socket, -1, gid);
+    else if ((await lstat(socket)).gid !== gid)
+      throw new Error(`The guard socket did not inherit group ${gid}: is ${dir} setgid?`);
     const clients = new Set<GuardClient>();
     return {
       socket,
@@ -344,16 +363,16 @@ async function openGuardClient(target: GuardTarget, secret: string): Promise<Gua
         );
       });
     },
-    async challenge() {
-      const answer = await client.request("GET", "/_capybara/challenge");
+    async challenge(headers = {}) {
+      const answer = await client.request("GET", "/_capybara/challenge", { headers });
       if (answer.status !== 200) return { response: answer, nonce: undefined };
       return { response: answer, nonce: Buffer.from(String(answer.json().nonce), "hex") };
     },
-    async attest(withSecret = secret) {
-      const { response: answer, nonce } = await client.challenge();
+    async attest(withSecret = secret, headers = {}) {
+      const { response: answer, nonce } = await client.challenge(headers);
       if (!nonce) return answer;
       return client.request("GET", "/_capybara/attest", {
-        headers: { "x-capybara-caller": guardCallerProof(withSecret, nonce) },
+        headers: { ...headers, "x-capybara-caller": guardCallerProof(withSecret, nonce) },
       });
     },
     upgrade(path, raw) {
