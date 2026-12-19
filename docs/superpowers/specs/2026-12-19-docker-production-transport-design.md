@@ -372,9 +372,14 @@ E2B's envd `process.Start`. The E2B owner agreed the rows below, and they bind b
     - they have no supplementary groups at all (`disk`, `shadow`, `docker`, gid 0 and the sudo
       groups included);
     - every uid-0 account is locked;
-    - the `su` PAM stack has no `pam_permit` and no `pam_rootok`, and no PAM file has `nullok`;
-    - no setuid or setgid file and no file capability exists outside a pinned allowlist that ships
-      with the contract. The walk covers every mount except `proc`, `sys` and `dev`;
+    - the `su` PAM stack, includes followed, has no `pam_rootok` and no `pam_permit` except
+      Debian's stock `required pam_permit.so` directly after `requisite pam_deny.so` in the same
+      file; no PAM file has `nullok`;
+    - no file capability exists, and no setuid or setgid file outside a pinned allowlist that ships
+      with the contract, except files owned by `sandbox` or `capybara-svc`, which grant nothing
+      beyond those accounts. The walk covers every mount except `proc`, `sys`, `dev` and mounts
+      marked `nosuid` in `/proc/self/mountinfo`. (Requiring `nosuid` everywhere is impossible:
+      Docker named volumes such as `/workspace` cannot be mounted `nosuid`.);
     - `kernel.yama.ptrace_scope` is at least 1 where `/proc/sys` is writable (`harden` sets it on
       E2B). Where `/proc/sys` is read-only, as on Docker, the host value is only reported.
 
