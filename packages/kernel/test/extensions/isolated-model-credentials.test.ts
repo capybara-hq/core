@@ -773,3 +773,117 @@ describe("private model callback binding", () => {
     },
   );
 });
+
+describe("anthropic model retrieval through the private gateway", () => {
+  const route = modelRoute("anthropic");
+  if (!route) throw new Error("missing route");
+  const origin = "https://models.example";
+  const placement = { kind: "named-header", name: "x-api-key" } as const;
+  const declaration = (id: string, operation: string, method: "GET" | "POST", path: string) =>
+    ({
+      id,
+      scheme: "bearer",
+      field: "apiKey",
+      operation,
+      destination: { kind: "config-url", field: "baseUrl" },
+      method,
+      pathPrefix: path,
+      placement,
+      purpose: { en: "Models", zh: "模型" },
+    }) as CredentialPlacementDeclaration;
+  const declarations = [
+    declaration("list", "model-provider.listModels", "GET", "/v1/models"),
+    declaration("model", "model-provider.stream", "GET", "/v1/models"),
+    declaration("chat", "model-provider.stream", "POST", "/v1/messages"),
+  ];
+  const snapshot = { baseUrl: `${origin}/anthropic`, models: ["claude-x"] };
+  function gateway(read: () => unknown = () => snapshot) {
+    const sent: string[] = [];
+    const gate = createModelGateway({
+      route: route as NonNullable<typeof route>,
+      read,
+      origin: () => origin,
+      declarations,
+      generation: () => 1,
+      grant: async () => new AbortController().signal,
+      warn: () => {},
+      send: async (request) => {
+        sent.push(`${request.init.method} ${request.model?.binding.prefix}${request.method}`);
+        return new Response("ok");
+      },
+    });
+    return { gate, sent };
+  }
+  const listing = {
+    ...org,
+    operation: "model-provider.listModels",
+    source: "platform",
+    config: snapshot,
+  } as const;
+  const streaming = {
+    ...org,
+    operation: "model-provider.stream",
+    model: "claude-x",
+    source: "platform",
+    config: snapshot,
+  } as const;
+  const credential = (id: string): KernelNetCredential => {
+    const d = declarations.find((item) => item.id === id);
+    if (!d) throw new Error("missing declaration");
+    return {
+      origin,
+      placement,
+      authorityKey: credentialPlacementKey(d),
+      resolve: async () => ({ value: "fixture" }),
+    };
+  };
+  async function fetchVia(
+    gate: ModelGateway,
+    call: typeof listing | typeof streaming,
+    path: string,
+    method = "GET",
+    id = call.operation === "model-provider.listModels" ? "list" : "model",
+  ) {
+    return withOrgScope("one", async () => {
+      const target = gate.select(call, new URL(`https://model-route.invalid${path}`), method);
+      if (!target) throw new Error("not routed");
+      await target.send({ method, redirect: "error" }, credential(id), async () => {}, undefined);
+      return target.url.href;
+    });
+  }
+  it("retrieves a configured model in listModels and the call's own model in stream", async () => {
+    const { gate, sent } = gateway();
+    expect(await fetchVia(gate, listing, "/v1/models/claude-x")).toBe(
+      `${origin}/anthropic/v1/models/claude-x`,
+    );
+    expect(await fetchVia(gate, streaming, "/v1/models/claude-x")).toBe(
+      `${origin}/anthropic/v1/models/claude-x`,
+    );
+    await withOrgScope("one", () => gate.beforeIssue(streaming, "model", async () => {}));
+    expect(sent).toEqual([
+      "GET /anthropic/v1/models/claude-x",
+      "GET /anthropic/v1/models/claude-x",
+    ]);
+  });
+  it("retrieves any id in the grammar when the effective config shows no catalog", async () => {
+    const bare = { baseUrl: snapshot.baseUrl };
+    const { gate, sent } = gateway(() => bare);
+    await fetchVia(gate, { ...listing, config: bare } as never, "/v1/models/claude-z");
+    expect(sent).toEqual(["GET /anthropic/v1/models/claude-z"]);
+  });
+  it.each([
+    ["another method", streaming, "/v1/models/claude-x", "POST"],
+    ["a query", streaming, "/v1/models/claude-x?beta=true", "GET"],
+    ["two segments", streaming, "/v1/models/claude-x/y", "GET"],
+    ["the list path in stream", streaming, "/v1/models", "GET"],
+    ["a dot segment", listing, "/v1/models/claude-x/..", "GET"],
+    ["an encoded slash", listing, "/v1/models/a%2Fclaude-x", "GET"],
+    ["another model in stream", streaming, "/v1/models/claude-y", "GET"],
+    ["an unconfigured id in listModels", listing, "/v1/models/claude-y", "GET"],
+    ["an overlong id", listing, `/v1/models/c${"x".repeat(128)}`, "GET"],
+  ] as const)("refuses %s", async (_name, call, path, method) => {
+    const { gate, sent } = gateway();
+    await expect(fetchVia(gate, call, path, method)).rejects.toThrow(route.error);
+    expect(sent).toEqual([]);
+  });
+});

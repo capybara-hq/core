@@ -1,12 +1,15 @@
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
+import type { CredentialPlacementDeclaration } from "@capybara-hq/plugin-sdk";
 import { describe, expect, it, vi } from "vitest";
 import { createExtensionNet } from "../../src/ctx/net.js";
 import { readPlatformReview } from "../../src/extensions/platform-route-review.js";
 import type { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
+import { type ModelIds, matchesModelDeclaration, modelIds } from "../../src/net/model-routes.js";
 import {
   bindPlatformRoute,
+  modelRoute,
   type PlatformBoundFetch,
   type PlatformCall,
   platformHiddenPaths,
@@ -260,9 +263,83 @@ describe("model platform routes", () => {
         "",
         "POST",
       ),
-    ).toEqual({ path: "/chat/completions", placement: { kind: "bearer" } });
+    ).toEqual({
+      path: "/chat/completions",
+      placement: { kind: "bearer" },
+      declared: "/chat/completions",
+    });
     expect(
       platformRoute("anthropic")?.policy("model-provider.stream", "/v1/messages", "", "POST"),
-    ).toEqual({ path: "/v1/messages", placement: { kind: "named-header", name: "x-api-key" } });
+    ).toEqual({
+      path: "/v1/messages",
+      placement: { kind: "named-header", name: "x-api-key" },
+      declared: "/v1/messages",
+    });
+  });
+  describe("anthropic model retrieval", () => {
+    const route = modelRoute("anthropic");
+    if (!route) throw new Error("missing route");
+    const get = (operation: string, path: string, ids?: ModelIds, verb = "GET") =>
+      route.policy(`model-provider.${operation}`, path, "", verb, ids);
+    const retrieve = {
+      id: "model",
+      scheme: "bearer",
+      field: "apiKey",
+      operation: "model-provider.stream",
+      destination: { kind: "config-url", field: "baseUrl" },
+      method: "GET",
+      pathPrefix: "/v1/models",
+      placement: { kind: "named-header", name: "x-api-key" },
+      purpose,
+    } as const satisfies CredentialPlacementDeclaration;
+    it("admits GET /v1/models/{id} for a configured listing id and the call's own model", () => {
+      expect(get("listModels", "/v1/models/claude-x", ["claude-x"])).toEqual({
+        path: "/v1/models/claude-x",
+        placement: { kind: "named-header", name: "x-api-key" },
+        declared: "/v1/models",
+      });
+      expect(get("listModels", "/v1/models/claude-x.1_a:b-2", "any")?.declared).toBe("/v1/models");
+      expect(get("stream", "/v1/models/claude-x", ["claude-x"])?.path).toBe("/v1/models/claude-x");
+      expect(get("listModels", "/v1/models", undefined)?.path).toBe("/v1/models");
+    });
+    it.each([
+      ["another method", "stream", "/v1/models/claude-x", ["claude-x"], "POST"],
+      ["a query", "stream", "/v1/models/claude-x?beta=true", ["claude-x"], "GET"],
+      ["two segments", "stream", "/v1/models/claude-x/y", ["claude-x"], "GET"],
+      ["two segments in a listing", "listModels", "/v1/models/claude-x/y", "any", "GET"],
+      ["a dot segment", "listModels", "/v1/models/..", "any", "GET"],
+      ["an encoded slash", "listModels", "/v1/models/a%2Fb", "any", "GET"],
+      ["a percent escape", "listModels", "/v1/models/claude%2Dx", "any", "GET"],
+      ["an empty id", "listModels", "/v1/models/", "any", "GET"],
+      ["another model in stream", "stream", "/v1/models/claude-y", ["claude-x"], "GET"],
+      ["an unconfigured listing id", "listModels", "/v1/models/claude-y", ["claude-x"], "GET"],
+      ["an overlong id", "listModels", `/v1/models/c${"x".repeat(128)}`, "any", "GET"],
+      ["the list path in stream", "stream", "/v1/models", ["claude-x"], "GET"],
+      ["an id without its binding", "stream", "/v1/models/claude-x", undefined, "GET"],
+    ] as const)("refuses %s", (_name, operation, path, ids, verb) => {
+      expect(get(operation, path, ids, verb)).toBeUndefined();
+    });
+    it("accepts a stream declaration of /v1/models without widening the request match", () => {
+      expect(matchesModelDeclaration(route, retrieve)).toBe(true);
+      expect(matchesModelDeclaration(route, { ...retrieve, pathPrefix: "/v1/models/" })).toBe(
+        false,
+      );
+      expect(matchesModelDeclaration(route, { ...retrieve, method: "POST" })).toBe(false);
+      expect(
+        matchesModelDeclaration(route, { ...retrieve, operation: "model-provider.listModels" }),
+      ).toBe(true);
+      expect(get("stream", "/v1/models", "any")).toBeUndefined();
+      expect(get("stream", "/v1/models/x/y", "any")).toBeUndefined();
+    });
+    it("binds a {model} segment to the call's model or the configured catalog", () => {
+      expect(modelIds(route, { config: { models: ["a"] }, model: "b" })).toEqual(["b"]);
+      expect(modelIds(route, { config: { models: ["a", "c"] } })).toEqual(["a", "c"]);
+      expect(modelIds(route, { config: {} })).toBe("any");
+      expect(modelIds(route, { config: { models: "a" } })).toEqual([]);
+      expect(modelIds(route, { config: { models: [1] } })).toEqual([]);
+      const other = modelRoute("deepseek");
+      if (!other) throw new Error("missing route");
+      expect(modelIds(other, { config: { models: ["a"] } })).toEqual([]);
+    });
   });
 });

@@ -10,6 +10,7 @@ import {
   matchesModelDeclaration,
   modelBinding,
   modelConsentKey,
+  modelIds,
 } from "../../net/model-routes.js";
 import { bindPlatformRoute, type PlatformTransport } from "../../net/platform-routes.js";
 import {
@@ -74,12 +75,43 @@ export function createModelGateway(host: Host) {
   ) {
     if (!privateTarget(call)) return;
     const d = host.declarations.find((item) => item.id === id);
-    if (!d || !matchesModelDeclaration(route, d)) throw new Error(route.error);
-    const target = select(call, new URL(d.pathPrefix, marker), d.method);
-    if (!target) throw new Error(route.error);
+    if (!d || !matchesModelDeclaration(route, d) || d.operation !== call.operation)
+      throw new Error(route.error);
+    // The declared prefix only names the placement; no request path is derived from it here.
+    const target = open(call, d.pathPrefix, () => d);
     await target.checkConsent(confirm);
   }
   function select(call: ModelCredentialConfig, url: URL, verb: string) {
+    const origin = host.origin();
+    if (url.origin !== marker) {
+      if ((origin && url.origin === origin) || privateTarget(call)) return refuse("direct");
+      return;
+    }
+    if (url.href !== marker + url.pathname) return refuse("snapshot");
+    return open(call, url.pathname, () => {
+      // The table matches the exact request path; the declaration must name the matched row.
+      const ids = modelIds(route, call);
+      const policy = route.policy(call.operation, url.pathname, "", verb, ids);
+      if (!policy) return;
+      return host.declarations.find(
+        (d) =>
+          matchesModelDeclaration(route, d) &&
+          d.operation === call.operation &&
+          d.method === verb &&
+          d.pathPrefix === policy.declared,
+      );
+    });
+  }
+  function refuse(reason: string): never {
+    const scope = currentScope();
+    if (scope?.kind === "org") host.warn(scope.orgId, reason);
+    throw new Error(route.error);
+  }
+  function open(
+    call: ModelCredentialConfig,
+    pathname: string,
+    pick: () => CredentialPlacementDeclaration | undefined,
+  ) {
     const origin = host.origin();
     const scope = currentScope();
     const org = scope?.kind === "org" ? scope.orgId : undefined;
@@ -87,21 +119,10 @@ export function createModelGateway(host: Host) {
       if (org) host.warn(org, reason);
       throw new Error(route.error);
     }
-    if (url.origin !== marker) {
-      if ((origin && url.origin === origin) || privateTarget(call)) return deny("direct");
-      return;
-    }
     if (!origin || !org || call.scope !== "org" || call.orgId !== org || call.source !== "platform")
       return deny("source");
-    if (url.href !== marker + url.pathname || !isDeepStrictEqual(call.config, host.read()))
-      return deny("snapshot");
-    const declaration = host.declarations.find(
-      (d) =>
-        matchesModelDeclaration(route, d) &&
-        d.operation === call.operation &&
-        d.method === verb &&
-        d.pathPrefix === url.pathname,
-    );
+    if (!isDeepStrictEqual(call.config, host.read())) return deny("snapshot");
+    const declaration = pick();
     if (!declaration) return deny("operation");
     const key = credentialPlacementKey(declaration);
     const config = call.config as Record<string, unknown>;
@@ -112,9 +133,10 @@ export function createModelGateway(host: Host) {
       endpoint !== undefined && selectedModelKey(config, route.model.key, endpoint) === undefined;
     const generation = host.generation();
     if (generation === undefined) return deny("generation");
-    const target = new URL(binding.prefix + url.pathname, origin);
+    const target = new URL(binding.prefix + pathname, origin);
     const operation = call.operation;
-    const method = url.pathname;
+    const method = pathname;
+    const ids = modelIds(route, call);
     const current = () =>
       host.generation() === generation &&
       isDeepStrictEqual(host.read(), call.config) &&
@@ -183,7 +205,7 @@ export function createModelGateway(host: Host) {
               operation,
               method,
               credential: "",
-              model: { binding, credential, authority, keyless },
+              model: { binding, ids, credential, authority, keyless },
               init,
               ...(idleTimeoutMs !== undefined && { idleTimeoutMs }),
             },
