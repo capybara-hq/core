@@ -341,6 +341,110 @@ acknowledgement is accepted, on these conditions.
   trigger source's grant, so a dispatch under load could be refused "unconfirmed" (fail closed,
   correct). The test now waits for the grant before dispatching; no retries.
 
+## Stream binding for isolated revisions (5.3a, after #2265)
+
+Added 2026-12-19. #2265 gave isolated device providers host-held streams: the child relays only
+the open step, and the host keeps the codec tickets and serves the SDK `DeviceStream`
+(`device-provider-stream.ts`). Each stream is still capped at its call's unary deadline
+(`DEVICE_STREAM_MAX_LIFETIME_MS`, 60 s), and the bound facade refuses `openStream` outright
+(`sandbox/isolated-device-calls.ts`). The one real caller is the device service viewer
+(`device-access/viewer.ts`, Browser's live panel). So device-local stays in-process until a
+stream gets its own binding. This section is that binding. Device-local is the only shipped
+provider that needs it; device-docker and device-e2b stay fail-closed under isolation (#2312).
+
+- **Who mints.** Only the kernel's viewer path mints a binding. That is
+  `DeviceStreamViewers.openLocal` on the replica that holds the machine's dial-in socket, after
+  three steps: the ticket is taken (`takeTicket`, single use, with its proof) or the hop is
+  claimed (`claimHop`); `ticketCheck` answers `stands`; and `holdForStream` has taken the stream
+  lease.
+  - The binding fixes:
+    - the ticket id's hash;
+    - org, acting account, conversation and root conversation;
+    - device, provider and service id;
+    - the stream lease token;
+    - the dial-in connection (`machineId`, `leaseGeneration`, `connectionId`) that this
+      replica's gateway holds;
+    - mint time and expiry.
+  - The binding is a frozen, process-local object, registered in a module `WeakSet` the way
+    `installIsolatedDeviceCalls` registers installations. It is never serialized, never sent to
+    the child, and nothing can construct it from data.
+  - The acting account must still own the device. A device that is not personal, or whose owner
+    changed, refuses the mint with `not_personal_device`. Owner-only does not change.
+- **Bound form only.** The facade serves `openStream` only when its scope carries a registered
+  binding whose fields equal the call: the provider plugin, the device, the lease token, and
+  `target.service` equal to the binding's service.
+  - Any other `openStream` stays `refused`: unbound, a different service or device, or a
+    binding from another lease.
+  - The relay gets a `stream` capture whose deadline is the binding's expiry, and only a bound
+    scope can ask for it. `revision.ts` keeps its 60 s refusal for every unbound hold.
+  - The bound call's `check` adds the binding's own checks to `holderLive` and the captured route
+    check: the stream lease is still held, and the binding's connection is still the gateway's
+    live connection for the device.
+- **Caps.** Constants, no new config:
+  - lifetime `DEVICE_STREAM_BOUND_MAX_LIFETIME_MS` (15 min);
+  - bytes `DEVICE_STREAM_BOUND_MAX_BYTES` (4 GiB, both directions together), counted in
+    `HostDeviceStream`;
+  - the existing per-lane and per-org stream counts from #2265.
+
+  Reaching either cap closes the stream as `cap`, and the viewer closes the browser socket with
+  `1012` (restart). The panel already reconnects on 1012 with a new ticket, so the next stream is
+  a fresh mint with a fresh access check. A cap bounds how long one authority binding lives. It
+  never silently ends the view.
+- **Stop on revocation or lease end (fail closed within the 5 s epoch).**
+  - The #2265 recheck, every 2.5 s, covers the live grant and its epoch, the lease holder, the
+    connection and the binding. An unreadable check also closes the stream.
+  - Lease loss (`hold.signal`) and the extension's lifecycle signal close the stream at once.
+  - For a bound isolated stream, the viewer rechecks the ticket record every 5 s instead of
+    `VIEWER_RECHECK_MS` (60 s). That covers the extension switched off, the service no longer
+    declared, the conversation deleted or its owner changed, the provider off, and the device's
+    owner changed. Each closes with the existing codes (4401 or 4404).
+  - A `browserScopeId` viewer keeps its per-input `ticketCheck(record, true)`.
+- **One stream per ticket, no replay.**
+  - The ticket is taken once (`takeTicket` deletes it), and a hop is accepted once
+    (`capk:device-stream-hop:<ticketId>`).
+  - A binding is consumed by its first `openStream`; a second call with it is `refused`.
+  - The mint also sets `capk:device-stream-bound:<ticketHash>` with `NX` and a TTL of the
+    binding's lifetime, so neither a direct open nor a hop can open twice for one ticket on any
+    replica.
+- **What the child sees.** Only the open step: the target `{ service }`, plus the connection id
+  that device-local already reads from its admitted handle. It answers with a receipt, and its
+  lane slot is released after that receipt (#2265).
+  - The read, send and close tickets stay on the host.
+  - Frames go from the gateway's `DialInStream` through `DeviceControls` and `HostDeviceStream`
+    to the viewer, never through the child.
+  - The child never receives the dial-in socket, a frame, the binding or the viewer ticket.
+- **Backpressure and abort.** Nothing new is buffered.
+  - Machine to viewer: `HostDeviceStream` reads one message at a time, so the gateway's credit
+    holds the machine back. The browser socket waits while over 1 MiB is queued, and is closed
+    with 1013 after 30 s paused.
+  - Viewer to machine: each message waits for `DeviceStream.send` (one codec credit at a time),
+    with the existing 256 KiB message limit and the 2 MiB pause on the browser socket.
+  - Any side closing settles everything exactly once: the viewer, the hop, the machine stream,
+    the hold, a cap, a failed recheck, or the replica's shutdown (1001). The stream closes, the
+    codec invocation and tickets close, and the slots, the lease and the binding marker are
+    released.
+- **Multi-replica.** The stream lives only on the gateway replica that holds the machine's
+  dial-in socket, the same rule as today.
+  - A viewer that reaches another replica hops once to the holder, over the existing HMAC hop
+    (ticket id and issue time, with the record MACed). The holder claims the hop, mints the
+    binding and opens locally. Bytes cross only the hop socket, never Redis or PG.
+  - If the machine reconnects to another replica, the binding's connection no longer matches. The
+    recheck closes the stream (`device-offline`, 4409), and the panel's new ticket hops to the
+    new holder.
+  - Each replica's timers cover only its own streams and are cleared on close.
+- **Tests (red first).** These go in the kernel unit list and the container project. The facade
+  test that a bound open succeeds fails before the change.
+  - an unbound open is refused, and so is a mismatched service, device or lease;
+  - revocation mid-stream (grant revoked, epoch changed) closes within 5 s;
+  - lease end closes at once;
+  - reusing a ticket is refused, and so is a second open with one binding;
+  - the lifetime and byte caps close with 1012, using small caps through a test seam;
+  - a viewer that lands off the holder hops to it on two replicas with isolated device-local,
+    and the stream closes when the machine moves.
+- **Then the marking.** Only with this binding in place does the per-transport marking retire
+  forcing for dial-in providers (device-local). Docker- and E2B-shaped manifests keep forcing,
+  and the broker keeps refusing their engines outside the seam.
+
 ## PR split (each PR gets its own security review; all seam-gated until 5.3a)
 
 0. **Slice fix (L8).** `surfacePrefix` keeps a key without a colon whole, in `execution-realm.ts`
