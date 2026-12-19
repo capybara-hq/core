@@ -58,6 +58,7 @@ import { ModelBudgetAdmission, type ModelBudgetSite } from "../models/budget-adm
 import { ModelEnablement, ModelEnablementModule, modelKey } from "../models/enablement.js";
 import { withModelStreamIdle } from "../net/idle-bound.js";
 import { type HookDenial, type HookRunner, hookRequestOf } from "./hook-calls.js";
+import { RunExecution } from "./run-execution.js";
 
 /** 供应商模型列表在 Redis 中的缓存时长（秒）。 */
 const MODELS_TTL_SECONDS = 600;
@@ -391,6 +392,8 @@ export async function prepareModelStream(
   await provider.checkBudget?.(budgetSite ?? scope ?? undefined);
   signal.throwIfAborted();
   const open = async function* (callSignal: AbortSignal) {
+    await RunExecution.assertClaim();
+    callSignal.throwIfAborted();
     const finish = startModelAttempt("chat", purpose, callSignal);
     let complete = false;
     try {
@@ -477,6 +480,7 @@ export async function prepareEmbedding(
   return async (request, options) => {
     options.signal.throwIfAborted();
     await provider.checkBudget?.();
+    await RunExecution.assertClaim();
     options.signal.throwIfAborted();
     return measuredModelCall("embedding", options.signal, () => embed(request, options));
   };
@@ -500,8 +504,11 @@ export async function prepareImageGeneration(
   await authorizeModelRequest(hooks, payload, signal);
   await provider.checkBudget?.(budgetSite);
   signal.throwIfAborted();
-  return (request, options) =>
-    measuredModelCall("image_generation", options.signal, () => generate(request, options));
+  return async (request, options) => {
+    await RunExecution.assertClaim();
+    options.signal.throwIfAborted();
+    return measuredModelCall("image_generation", options.signal, () => generate(request, options));
+  };
 }
 
 export type PlatformProviderState = "ok" | "error" | "org_configured";

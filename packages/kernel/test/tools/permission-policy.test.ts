@@ -7,10 +7,12 @@ import { conversationTopic, EventLog } from "../../src/conversations/event-log.j
 import { createDb } from "../../src/db/pool.js";
 import { DeviceGrant } from "../../src/devices/owner-decisions.dto.js";
 import { ApiError } from "../../src/errors.js";
+import { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { createLogger } from "../../src/log.js";
 import { ModelPurposesService } from "../../src/models/purposes.js";
-import { RunExecution } from "../../src/runtime/run-execution.js";
+import { prepareEmbedding } from "../../src/runtime/providers.js";
+import { ExecutionRevoked, RunExecution } from "../../src/runtime/run-execution.js";
 import { SCOPE_DENIED_TOOL_TEXT } from "../../src/tools/builtins/sandbox/common.js";
 import { permissionCheckFailedText, ToolPipeline } from "../../src/tools/pipeline.js";
 import { ToolRegistry } from "../../src/tools/registry.js";
@@ -83,6 +85,57 @@ const commandForCall = ({
   runId: string;
   callId: string;
 }) => withOrgScope(orgId, () => k.app.get(ApprovalsService).commandForCall(runId, callId));
+
+it("refuses model and tool dispatch after another execution takes over", async () => {
+  const f = await fixture();
+  const execution = k.app.get(RunExecution);
+  const signal = new AbortController().signal;
+  const embed = vi.fn(async () => ({ vectors: [[1]], usage: { inputTokens: 1 } }));
+  const request = { model: "fixture", input: ["test"] };
+  const invoke = await prepareEmbedding(
+    { stream: vi.fn(), embed },
+    {
+      ...request,
+      purpose: "embedding",
+      provider: "fixture",
+      orgId: f.orgId,
+      extension: "fixture",
+      embeddingPurpose: "test",
+    },
+    undefined,
+    signal,
+  );
+  const replacement = await withOrgScope(f.orgId, () =>
+    execution.claim(f.conversationId, f.runId, randomUUID()),
+  );
+  expect(replacement).not.toBeNull();
+  await execution.withClaim(
+    f.claim,
+    () => true,
+    async () => {
+      await expect(invoke(request, { signal })).rejects.toBeInstanceOf(ExecutionRevoked);
+      await expect(k.app.get(ToolPipeline).runStep(f.ctx)).rejects.toBeInstanceOf(ExecutionRevoked);
+    },
+  );
+  expect(embed).not.toHaveBeenCalled();
+  expect(f.effects()).toBe(0);
+});
+
+it("requires a transaction for fenced writes while allowing reads", async () => {
+  const f = await fixture();
+  const db = k.app.get(KernelDb);
+  await k.app.get(RunExecution).withClaim(
+    f.claim,
+    () => true,
+    async () => {
+      expect(() => db.selectFrom("runs")).not.toThrow();
+      expect(() => db.updateTable("runs")).toThrow(/transaction/);
+      expect(() => db.db.updateTable("runs")).toThrow(/transaction/);
+      expect(() => db.deleteFrom("runs")).toThrow(/transaction/);
+      expect(() => db.insertInto("runs")).toThrow(/transaction/);
+    },
+  );
+});
 
 it("actual pipeline started event admits staged native operation", async () => {
   const f = await fixture("Read", { file_path: "/work/a" }, true);

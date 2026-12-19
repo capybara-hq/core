@@ -1088,6 +1088,7 @@ async function deliveryScene(deviceId = job.deviceId) {
   const build = (r: ReturnType<typeof replica>) =>
     new SandboxService(
       r.db,
+      r.host,
       r === a() ? redisA : redisB,
       r === a() ? leasesA : leasesB,
       { forDevice, all: () => [entry] },

@@ -26,6 +26,7 @@ const modelScheduling = new AsyncLocalStorage<{
   claim: Readonly<ExecutionClaim>;
   admission: Readonly<{ accountId: string; conversationId: string }> | undefined;
   live(): boolean;
+  validate(): Promise<void>;
 }>();
 
 export function modelSchedulingForRun() {
@@ -108,6 +109,15 @@ export class RunExecution {
     @Inject(TransactionHost) readonly txHost: TransactionHost,
   ) {}
 
+  /** Provider and tool entry points are also used outside conversation runs. */
+  static async assertClaim(): Promise<void> {
+    const scope = modelSchedulingForRun();
+    if (!scope) return;
+    if (!scope.live()) throw new ExecutionRevoked();
+    await scope.validate();
+    if (!scope.live()) throw new ExecutionRevoked();
+  }
+
   @Transactional({ propagation: "requires_new" })
   async claim(
     conversationId: string,
@@ -154,7 +164,13 @@ export class RunExecution {
           : undefined;
         try {
           return await modelScheduling.run(
-            Object.freeze({ claim: active, admission, live: () => open && live() }),
+            Object.freeze({
+              claim: active,
+              admission,
+              live: () => open && live(),
+              // A writable transaction runs the same locked claim check as a fenced write.
+              validate: () => this.txHost.run(async () => {}),
+            }),
             fn,
           );
         } finally {

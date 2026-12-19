@@ -95,6 +95,8 @@ import { ApiError } from "../errors.js";
 import { readSandboxLimitOverride } from "../identity/settings.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
+import { TransactionHost } from "../infra/database/transaction-host.js";
+import { Transactional } from "../infra/database/transactional.decorator.js";
 import type { LeaseHandle } from "../infra/lock/lock.service.js";
 import { KERNEL_LOGGER, REDIS } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
@@ -802,6 +804,7 @@ function assertOwnRow(row: Row, p: DeviceProviderEntry): void {
 export class SandboxService {
   constructor(
     @Inject(KernelDb) private readonly db: KernelDb,
+    @Inject(TransactionHost) readonly txHost: TransactionHost,
     /** The record of the instance each holder last used (`capk:sandbox-seen:…`). */
     @Inject(REDIS) private readonly redis: Pick<Redis, "get" | "set" | "getdel">,
     @Inject(SandboxLeases) private readonly leases: SandboxLeases,
@@ -1327,17 +1330,18 @@ export class SandboxService {
     }
     // an open viewer is device use: its last use moves when the hold is taken and when it ends
     const touch = () =>
-      this.db
-        .updateTable("device_instances")
-        .set({ last_used_at: sql<Date>`GREATEST(last_used_at, now())` })
-        .where("device_id", "=", deviceId)
-        .where("org_id", "=", orgId)
-        .where("status", "=", "running")
-        .execute()
-        .then(
-          () => undefined,
-          (err: unknown) => this.log.warn("cannot update sandbox last_used_at", { deviceId, err }),
-        );
+      this.instanceWrite(() =>
+        this.db
+          .updateTable("device_instances")
+          .set({ last_used_at: sql<Date>`GREATEST(last_used_at, now())` })
+          .where("device_id", "=", deviceId)
+          .where("org_id", "=", orgId)
+          .where("status", "=", "running")
+          .execute(),
+      ).then(
+        () => undefined,
+        (err: unknown) => this.log.warn("cannot update sandbox last_used_at", { deviceId, err }),
+      );
     await touch();
     // abort-any(short): roots are the caller's signal and a per-hold lease signal
     const sig = AbortSignal.any([signal, lease.lost]);
@@ -2209,14 +2213,16 @@ export class SandboxService {
     });
     try {
       // org-filter: the device this holder entered under its lease after readRow's org check
-      await this.db
-        .updateTable("device_instances")
-        .set((eb) => ({ fs_status: "lost", generation: eb("generation", "+", 1) }))
-        .where("device_id", "=", env)
-        .where("fs_status", "=", "ready")
-        // `createdAt` is the row's value read back in milliseconds
-        .where(sql<Date>`date_trunc('milliseconds', created_at)`, "=", new Date(e.createdAt))
-        .execute();
+      await this.instanceWrite(() =>
+        this.db
+          .updateTable("device_instances")
+          .set((eb) => ({ fs_status: "lost", generation: eb("generation", "+", 1) }))
+          .where("device_id", "=", env)
+          .where("fs_status", "=", "ready")
+          // `createdAt` is the row's value read back in milliseconds
+          .where(sql<Date>`date_trunc('milliseconds', created_at)`, "=", new Date(e.createdAt))
+          .execute(),
+      );
     } catch (err) {
       this.log.warn("cannot record lost device files", { deviceId: env, err });
     }
@@ -2720,14 +2726,16 @@ export class SandboxService {
       // destroying the instance under this holder. Retry on a race instead of attaching
       // the winning generation to an old snapshot.
       const committed = await runOutsideTransaction(() =>
-        this.db
-          .updateTable("device_instances")
-          .set((eb) => ({ generation: eb("generation", "+", 1) }))
-          .where("device_id", "=", env)
-          .where("org_id", "=", ctx.orgId)
-          .where("generation", "=", row.generation)
-          .returning("generation")
-          .executeTakeFirst(),
+        this.instanceWrite(() =>
+          this.db
+            .updateTable("device_instances")
+            .set((eb) => ({ generation: eb("generation", "+", 1) }))
+            .where("device_id", "=", env)
+            .where("org_id", "=", ctx.orgId)
+            .where("generation", "=", row.generation)
+            .returning("generation")
+            .executeTakeFirst(),
+        ),
       );
       if (!committed) {
         await lease.release();
@@ -2821,20 +2829,31 @@ export class SandboxService {
     }
   }
 
+  /** A short database-only transaction. Provider calls and lease renewal stay outside. */
+  @Transactional()
+  private async instanceWrite<T>(write: () => Promise<T>): Promise<T> {
+    return write();
+  }
+
   /** Ends a holder: unregisters it before releasing its lease, then moves `last_used_at` forward. */
   private async leave(env: string, e: Entered): Promise<void> {
     await this.unregister(env, e.lease.token);
     await e.lease.release();
+    await this.touchInstance(env).catch((err: unknown) =>
+      this.log.warn("cannot update sandbox last_used_at", { deviceId: env, err }),
+    );
+  }
+
+  private async touchInstance(env: string): Promise<void> {
     // org-filter: the device this holder entered under its lease after readRow's org check
-    await this.db
-      .updateTable("device_instances")
-      .set({ last_used_at: sql<Date>`GREATEST(last_used_at, now())` })
-      .where("device_id", "=", env)
-      .where("status", "=", "running")
-      .execute()
-      .catch((err: unknown) =>
-        this.log.warn("cannot update sandbox last_used_at", { deviceId: env, err }),
-      );
+    await this.instanceWrite(() =>
+      this.db
+        .updateTable("device_instances")
+        .set({ last_used_at: sql<Date>`GREATEST(last_used_at, now())` })
+        .where("device_id", "=", env)
+        .where("status", "=", "running")
+        .execute(),
+    );
   }
 
   private async register(env: string, token: string): Promise<void> {
@@ -3193,11 +3212,13 @@ export class SandboxService {
       return;
     }
     if (!p) {
-      await this.db
-        .updateTable("device_instances")
-        .set({ sweep_failed_at: sql<Date>`now()` })
-        .where("device_id", "=", deviceId)
-        .execute();
+      await this.instanceWrite(() =>
+        this.db
+          .updateTable("device_instances")
+          .set({ sweep_failed_at: sql<Date>`now()` })
+          .where("device_id", "=", deviceId)
+          .execute(),
+      );
       throw new Error(
         `cannot destroy device ${deviceId}: its provider ${row.provider ?? "(none)"} is not ` +
           "loaded; the destruction sweep retries it",
@@ -3389,13 +3410,15 @@ export class SandboxService {
       }
       if (lease.signal.aborted) throw new SandboxLockLostError(id);
       // org-filter: fenced write on the device this holder leases after the org check or sweep
-      return this.db
-        .updateTable("device_instances")
-        .set({ ...set, generation: fence.gen + 1 })
-        .where("device_id", "=", id)
-        .where("generation", "=", fence.gen)
-        .returning("created_at")
-        .executeTakeFirst();
+      return this.instanceWrite(() =>
+        this.db
+          .updateTable("device_instances")
+          .set({ ...set, generation: fence.gen + 1 })
+          .where("device_id", "=", id)
+          .where("generation", "=", fence.gen)
+          .returning("created_at")
+          .executeTakeFirst(),
+      );
     };
     // Commit independently of the caller. The next provider call carries the committed token.
     const verify = fence.verifyNetworkLocked;
@@ -3488,11 +3511,13 @@ export class SandboxService {
       // the sweep's own platform scope ended with its body: the bookkeeping takes it again
       // org-filter: deployment-wide sweep bookkeeping on the device the sweep holds under its lease
       await asPlatform("deployment-wide sweep bookkeeping", () =>
-        this.db
-          .updateTable("device_instances")
-          .set({ sweep_failed_at: sql<Date>`now()` })
-          .where("device_id", "=", deviceId)
-          .execute(),
+        this.instanceWrite(() =>
+          this.db
+            .updateTable("device_instances")
+            .set({ sweep_failed_at: sql<Date>`now()` })
+            .where("device_id", "=", deviceId)
+            .execute(),
+        ),
       ).catch(() => {});
       return false;
     } finally {
@@ -3523,24 +3548,26 @@ export class SandboxService {
     const id = ctx.deviceId;
     // Only a live device of the caller's org gets a row, with the device's own org; a
     // row made earlier (another use) keeps its file system handle.
-    await this.db
-      .insertInto("device_instances")
-      .columns(["device_id", "org_id", "provider", "status"])
-      .expression((eb) =>
-        eb
-          .selectFrom("devices")
-          .select((e) => [
-            "devices.id",
-            "devices.org_id",
-            e.val(p.plugin).as("provider"),
-            e.val("creating").as("status"),
-          ])
-          .where("devices.id", "=", id)
-          .where("devices.org_id", "=", ctx.orgId)
-          .where("devices.deleted_at", "is", null),
-      )
-      .onConflict((oc) => oc.column("device_id").doNothing())
-      .execute();
+    await this.instanceWrite(() =>
+      this.db
+        .insertInto("device_instances")
+        .columns(["device_id", "org_id", "provider", "status"])
+        .expression((eb) =>
+          eb
+            .selectFrom("devices")
+            .select((e) => [
+              "devices.id",
+              "devices.org_id",
+              e.val(p.plugin).as("provider"),
+              e.val("creating").as("status"),
+            ])
+            .where("devices.id", "=", id)
+            .where("devices.org_id", "=", ctx.orgId)
+            .where("devices.deleted_at", "is", null),
+        )
+        .onConflict((oc) => oc.column("device_id").doNothing())
+        .execute(),
+    );
     // Under the lease: a use that waited behind destroyDevice (or raced a deletion) must not
     // bring the device's provider resources back.
     const live = await this.db
@@ -4194,12 +4221,14 @@ export class SandboxService {
       // org-filter: fenced write on the device this holder leases (entered after the org check, or
       // a sweep's device); the fence generation guards it
       const raised = await runOutsideTransaction(() =>
-        this.db
-          .updateTable("device_instances")
-          .set({ generation: current + 1 })
-          .where("device_id", "=", id)
-          .where("generation", "=", fence.gen)
-          .executeTakeFirst(),
+        this.instanceWrite(() =>
+          this.db
+            .updateTable("device_instances")
+            .set({ generation: current + 1 })
+            .where("device_id", "=", id)
+            .where("generation", "=", fence.gen)
+            .executeTakeFirst(),
+        ),
       );
       if (Number(raised.numUpdatedRows) === 1) fence.gen = current + 1;
     }

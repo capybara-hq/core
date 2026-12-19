@@ -2,7 +2,7 @@ import { Inject, Injectable } from "@nestjs/common";
 import type { Kysely, Transaction } from "kysely";
 import { type KernelDatabase, type KernelSchemaDb, kernelDb } from "../../db/kernel-schema.js";
 import { KERNEL_POOL } from "../tokens.js";
-import { TransactionHost } from "./transaction-host.js";
+import { hasTransactionFence, TransactionHost } from "./transaction-host.js";
 
 type View = Kysely<KernelDatabase>;
 
@@ -19,6 +19,19 @@ const QUERY_METHODS = [
   "withRecursive",
   "executeQuery",
 ] as const;
+
+// Kysely creates a fresh schema view. Guard the view itself so helpers passed db.db and
+// services using the forwarded methods observe the same rule. Reads can still use the pool.
+const fencedWrites = Object.fromEntries(
+  (["insertInto", "replaceInto", "updateTable", "deleteFrom", "mergeInto"] as const).map((name) => [
+    name,
+    {
+      value: () => {
+        throw new Error("A fenced run must write inside a transaction");
+      },
+    },
+  ]),
+);
 
 type QueryMethod = (typeof QUERY_METHODS)[number];
 
@@ -41,7 +54,10 @@ export class KernelDb {
 
   /** The kernel-schema handle of the current context (transaction or pool). */
   get db(): View | Transaction<KernelDatabase> {
-    return kernelDb(this.txHost.current() ?? this.pool);
+    const transaction = this.txHost.current();
+    const view = kernelDb(transaction ?? this.pool);
+    if (!transaction && hasTransactionFence()) Object.defineProperties(view, fencedWrites);
+    return view;
   }
 }
 

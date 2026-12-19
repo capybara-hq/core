@@ -19,6 +19,7 @@ import {
   type PermissionAutoGrantHooks,
 } from "../../src/sandbox/permission-auto-grants.js";
 import { REVIEW_SYSTEM_PROMPT } from "../../src/sandbox/review/index.js";
+import { SandboxService } from "../../src/sandbox/sandbox.service.js";
 import { SCOPE_DENIED_TOOL_TEXT } from "../../src/tools/builtins/sandbox/common.js";
 import { ToolOutputs } from "../../src/tools/outputs.js";
 import { TOOL_PIPELINE_HOOKS, type ToolPipelineHooks } from "../../src/tools/pipeline.js";
@@ -885,6 +886,8 @@ describe("Bash result recovery across worker claims", () => {
       withOrgScope(s.orgId, () => kB.app.get(RunExecution).claim(conv, runId, randomUUID())),
     );
     let replaced = false;
+    let staleWrites: PromiseSettledResult<unknown>[] = [];
+    let unchanged = false;
     pipelineHooks.afterExecute = async (runId, callId) => {
       // Stop at the result boundary, after the provider returned and before tool_result.
       delete pipelineHooks.afterExecute;
@@ -903,6 +906,20 @@ describe("Bash result recovery across worker claims", () => {
       if (state === "completed") {
         takeClaim(runId);
         replaced = !!(await takeover);
+        const snapshot = () =>
+          db
+            .selectFrom("device_instances")
+            .select("last_used_at")
+            .where("device_id", "=", created.json().device.id)
+            .where("org_id", "=", s.orgId)
+            .executeTakeFirstOrThrow();
+        const before = await snapshot();
+        staleWrites = await Promise.allSettled([
+          kA.app.get(SandboxService)["touchInstance"](created.json().device.id),
+          save({ orgId: s.orgId, conversationId: conv, callId, content: "stale archive" }),
+        ]);
+        const after = await snapshot();
+        unchanged = before.last_used_at.getTime() === after.last_used_at.getTime();
         interrupted++;
         return;
       }
@@ -980,6 +997,19 @@ describe("Bash result recovery across worker claims", () => {
       if (state === "completed") {
         expect(r.payload.isError, r.payload.content).toBe(false);
         expect(replaced).toBe(true);
+        expect(staleWrites).toHaveLength(2);
+        for (const write of staleWrites)
+          expect(write).toMatchObject({ status: "rejected", reason: expect.any(ExecutionRevoked) });
+        expect(unchanged).toBe(true);
+        expect(
+          await db
+            .selectFrom("tool_outputs")
+            .select("id")
+            .where("org_id", "=", s.orgId)
+            .where("conversation_id", "=", conv)
+            .where("content", "=", "stale archive")
+            .execute(),
+        ).toEqual([]);
         expect(r.payload.content).toContain("recovered-once\n[exit code: 0]");
         expect(r.payload.view).toMatchObject({ kind: "command", exitCode: 0, timedOut: false });
       } else if (state === "denied" || state === "unsupported") {
