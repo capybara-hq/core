@@ -1,5 +1,7 @@
 import { lstat, realpath } from "node:fs/promises";
 import { isIP } from "node:net";
+import { isAbsolute } from "node:path";
+import { startEnginePeerProbe } from "./engine-peer-probe.js";
 import { createEngineProxy } from "./engine-proxy.js";
 
 const {
@@ -9,6 +11,9 @@ const {
   EXTENSION_ENGINE_STATE_DIRECTORY: stateDirectory,
   // Optional listen address; unset keeps every interface, as the Compose service relies on.
   EXTENSION_ENGINE_GUARD_HOST: listenHost,
+  // Optional: the device-engine guard's peer probe (its socket, and K, mounted read-only).
+  EXTENSION_ENGINE_PROBE_SOCKET: probeSocket,
+  EXTENSION_ENGINE_PROBE_KEY: probeKey,
 } = process.env;
 
 const gid = Number(socketGroup);
@@ -39,8 +44,21 @@ if (
 if (listenHost !== undefined && isIP(listenHost) === 0) {
   throw new Error("EXTENSION_ENGINE_GUARD_HOST must be an IP address");
 }
+// The peer probe for the device-engine guard's paired attest: both settings or neither.
+if (
+  (probeSocket === undefined) !== (probeKey === undefined) ||
+  [probeSocket, probeKey].some((path) => path !== undefined && !isAbsolute(path))
+) {
+  throw new Error(
+    "EXTENSION_ENGINE_PROBE_SOCKET and EXTENSION_ENGINE_PROBE_KEY must both be absolute paths, or both unset",
+  );
+}
 // The node capacity settings (EXTENSION_ENGINE_SANDBOX_BUDGET and the others in
 // engine-admission.ts) are read from the environment; unset ones are computed from the node.
 const proxy = await createEngineProxy({ socket, image, stateDirectory, env: process.env });
 if (listenHost === undefined) proxy.listen(2376);
 else proxy.listen(2376, listenHost);
+// A server of its own on its own socket: it shares no route with the forwarding proxy above.
+if (probeSocket !== undefined && probeKey !== undefined) {
+  await startEnginePeerProbe({ listen: probeSocket, engineSocket: socket, keyPath: probeKey });
+}

@@ -1,0 +1,513 @@
+import { chmod, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  deriveEngineKeys,
+  engineTag,
+} from "../../src/sandbox/device-engine-guard/engine-identity.js";
+import { ByteReader, readResponseHead } from "../../src/sandbox/device-engine-guard/engine-wire.js";
+import {
+  type DeviceEngineGuardOptions,
+  startDeviceEngineGuard,
+} from "../../src/sandbox/device-engine-guard/guard.js";
+import {
+  connectRaw,
+  EGRESS_IMAGE,
+  type FakeEngine,
+  jsonReply,
+  SANDBOX_IMAGE,
+  shortTmp,
+  startFakeEngine,
+} from "./device-engine-fakes.js";
+
+const ID_D = "0d0d0d0d-1111-4222-8333-444455556666";
+const DEPLOYMENT = "7e57e57e-aaaa-4bbb-8ccc-dddddddddddd";
+const KERNEL_LABELS = { "dev.capybara.owner": "kernel" };
+
+const cleanups: (() => Promise<unknown>)[] = [];
+afterEach(async () => {
+  for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
+});
+
+async function setup(overrides: Partial<DeviceEngineGuardOptions> = {}) {
+  const tmp = await shortTmp();
+  cleanups.push(tmp.remove);
+  const engine = await startFakeEngine(tmp.dir, "d", ID_D);
+  cleanups.push(engine.close);
+  const clock = { now: 1_000_000 };
+  const refusals: string[] = [];
+  const options: DeviceEngineGuardOptions = {
+    listen: join(tmp.dir, "g"),
+    engineSocket: engine.path,
+    engineGid: process.getgid?.() ?? 0,
+    engineOwnerUid: process.getuid?.() ?? 0,
+    keyPath: join(tmp.dir, "k"),
+    deploymentId: DEPLOYMENT,
+    images: { sandbox: SANDBOX_IMAGE, egress: EGRESS_IMAGE },
+    now: () => clock.now,
+    onRefusal: (reason) => refusals.push(reason),
+    ...overrides,
+  };
+  const guard = await startDeviceEngineGuard(options);
+  cleanups.push(guard.close);
+  return {
+    tmp,
+    engine,
+    guard,
+    clock,
+    refusals,
+    options,
+    connect: () => connectRaw(options.listen),
+  };
+}
+
+async function attested(env: Awaited<ReturnType<typeof setup>>) {
+  const client = await env.connect();
+  cleanups.push(async () => client.destroy());
+  const answer = await client.send("GET", "/_capybara/attest");
+  expect(answer.status).toBe(200);
+  return client;
+}
+
+function createBody(hostConfig: Record<string, unknown>, extra: Record<string, unknown> = {}) {
+  return JSON.stringify({ Image: SANDBOX_IMAGE, HostConfig: hostConfig, ...extra });
+}
+
+describe("the attest", () => {
+  it("answers the measured facts with a keyed tag, never the raw ID, and never forwards /info", async () => {
+    const env = await setup();
+    const client = await env.connect();
+    cleanups.push(async () => client.destroy());
+    const answer = await client.send("GET", "/_capybara/attest");
+    expect(answer.status).toBe(200);
+    const keys = deriveEngineKeys(await readFile(env.options.keyPath));
+    expect(answer.json()).toEqual({
+      engineTag: engineTag(keys.cmp, ID_D).toString("hex"),
+      deploymentId: DEPLOYMENT,
+      mode: "device-only",
+      seccomp: true,
+      apparmor: true,
+      cgroupV2: true,
+      runsc: true,
+      userns: false,
+      images: { sandbox: true, egress: true },
+    });
+    expect(answer.text).not.toContain(ID_D);
+    expect(answer.text).not.toContain(ID_D.replaceAll("-", ""));
+    // The guard measured on the held connection; nothing reached the Engine as business.
+    expect(env.engine.requests.map((r) => r.path)).toEqual([
+      "/v1.44/info",
+      `/v1.44/images/${SANDBOX_IMAGE}/json`,
+      `/v1.44/images/${EGRESS_IMAGE}/json`,
+    ]);
+    expect(env.engine.business()).toEqual([]);
+
+    const info = await client.send("GET", "/v1.44/info");
+    expect(info.status).toBe(403);
+    expect(info.text).not.toContain(ID_D);
+    expect(env.engine.requests.filter((r) => r.path === "/v1.44/info")).toHaveLength(1);
+  });
+
+  it("reports a missing pinned image as a false fact", async () => {
+    const env = await setup();
+    env.engine.images.delete(EGRESS_IMAGE);
+    const client = await env.connect();
+    cleanups.push(async () => client.destroy());
+    const answer = await client.send("GET", "/_capybara/attest");
+    expect(answer.status).toBe(200);
+    expect(answer.json().images).toEqual({ sandbox: true, egress: false });
+  });
+
+  it("creates K once and never regenerates it while it exists", async () => {
+    const env = await setup();
+    const first = await readFile(env.options.keyPath);
+    expect(first).toHaveLength(32);
+    expect((await stat(env.options.keyPath)).mode & 0o777).toBe(0o440);
+    await env.guard.close();
+    const again = await startDeviceEngineGuard(env.options);
+    cleanups.push(again.close);
+    expect((await readFile(env.options.keyPath)).equals(first)).toBe(true);
+  });
+
+  it("refuses to start on a key file of the wrong size instead of replacing it", async () => {
+    const tmp = await shortTmp();
+    cleanups.push(tmp.remove);
+    const engine = await startFakeEngine(tmp.dir, "d", ID_D);
+    cleanups.push(engine.close);
+    await writeFile(join(tmp.dir, "k"), Buffer.alloc(16));
+    await expect(
+      startDeviceEngineGuard({
+        listen: join(tmp.dir, "g"),
+        engineSocket: engine.path,
+        engineGid: process.getgid?.() ?? 0,
+        engineOwnerUid: process.getuid?.() ?? 0,
+        keyPath: join(tmp.dir, "k"),
+        deploymentId: DEPLOYMENT,
+        images: { sandbox: SANDBOX_IMAGE, egress: EGRESS_IMAGE },
+      }),
+    ).rejects.toThrow("key_missing");
+    expect(await readFile(join(tmp.dir, "k"))).toHaveLength(16);
+  });
+
+  it("refuses while K is missing", async () => {
+    const env = await setup();
+    await rm(env.options.keyPath);
+    const client = await env.connect();
+    const answer = await client.send("GET", "/_capybara/attest");
+    expect(answer.status).toBe(403);
+    expect(answer.json().reason).toBe("key_missing");
+    await client.closed;
+  });
+
+  it.each([
+    ["a malformed /info", () => jsonReply(200, '{"ID":"x","ID":"x"}')],
+    ["a non-200 /info", () => jsonReply(500, { message: "boom" })],
+    ["bytes after /info", () => `${jsonReply(200, { ID: ID_D })}HTTP/1.1 200 OK\r\n`],
+  ])("moves to refused on %s: 403, then close, nothing forwarded", async (_name, reply) => {
+    const env = await setup();
+    env.engine.reply = (r) => (r.path === "/v1.44/info" ? reply() : undefined);
+    const client = await env.connect();
+    const answer = await client.send("GET", "/_capybara/attest");
+    expect(answer.status).toBe(403);
+    expect(answer.headers.get("connection")).toBe("close");
+    await client.closed;
+    expect(env.engine.business()).toEqual([]);
+  });
+
+  it("answers 403 to a request pipelined behind a failed attest and closes", async () => {
+    const env = await setup();
+    env.engine.info = '{"Id":"no canonical ID"}';
+    const client = await env.connect();
+    client.socket.write(
+      "GET /_capybara/attest HTTP/1.1\r\nHost: g\r\n\r\nGET /v1.44/version HTTP/1.1\r\nHost: g\r\n\r\n",
+    );
+    const head = await readResponseHead(new ByteReader(client.socket));
+    expect(head.status).toBe(403);
+    await client.closed;
+    expect(env.engine.business()).toEqual([]);
+  });
+});
+
+describe("per-connection gating", () => {
+  it("answers 403 to business bytes before any attest and forwards nothing", async () => {
+    const env = await setup();
+    const client = await env.connect();
+    cleanups.push(async () => client.destroy());
+    const early = await client.send("GET", "/v1.44/version");
+    expect(early.status).toBe(403);
+    expect(early.json().reason).toBe("not_attested");
+    expect(env.engine.requests).toEqual([]);
+    // The connection stays usable: it attests and then forwards.
+    expect((await client.send("GET", "/_capybara/attest")).status).toBe(200);
+    const later = await client.send("GET", "/v1.44/version");
+    expect(later.status).toBe(200);
+    expect(env.engine.business().map((r) => r.path)).toEqual(["/v1.44/version"]);
+  });
+
+  it("answers 403 once the last attest is more than 30 s old, and accepts a re-attest", async () => {
+    const env = await setup();
+    const client = await attested(env);
+    env.clock.now += 30_000;
+    expect((await client.send("GET", "/v1.44/version")).status).toBe(200);
+    env.clock.now += 1;
+    const stale = await client.send("GET", "/v1.44/version");
+    expect(stale.status).toBe(403);
+    expect(stale.json().reason).toBe("attest_stale");
+    expect(env.engine.business()).toHaveLength(1);
+    expect((await client.send("GET", "/_capybara/attest")).status).toBe(200);
+    expect((await client.send("GET", "/v1.44/version")).status).toBe(200);
+    expect(env.engine.business()).toHaveLength(2);
+  });
+
+  it("holds one Engine connection per guard connection and never reconnects", async () => {
+    const env = await setup();
+    const client = await attested(env);
+    await client.send("GET", "/v1.44/version");
+    await client.send("GET", "/_capybara/attest");
+    await client.send("GET", "/v1.44/version");
+    expect(env.engine.connections).toBe(1);
+    expect(new Set(env.engine.requests.map((r) => r.connection))).toEqual(new Set([1]));
+    const other = await attested(env);
+    await other.send("GET", "/v1.44/version");
+    expect(env.engine.connections).toBe(2);
+
+    // The Engine drops every connection: the guard closes its clients and never redials.
+    const before = env.engine.connections;
+    await env.engine.close();
+    await client.closed;
+    expect(env.engine.connections).toBe(before);
+  });
+
+  it("relays a chunked stream and a close-delimited body whole, then ends the connection", async () => {
+    const env = await setup();
+    const client = await attested(env);
+    const stream = '{"status":"pulling"}\n{"status":"done"}\n';
+    env.engine.reply = (r) =>
+      r.path.startsWith("/v1.44/images/create")
+        ? jsonReply(200, stream, "chunked")
+        : r.path === "/v1.44/containers/cap-a/logs"
+          ? `HTTP/1.1 200 OK\r\nContent-Type: application/vnd.docker.raw-stream\r\n\r\n${"x".repeat(100_000)}`
+          : undefined;
+    const pulled = await client.send("POST", "/v1.44/images/create?fromImage=x");
+    expect(pulled.text).toBe(stream);
+    const socket = client.socket;
+    const logs = client.send("GET", "/v1.44/containers/cap-a/logs");
+    // The fake writes the close-delimited body and then the Engine connection ends.
+    await env.engine.waitForRequest("/v1.44/containers/cap-a/logs");
+    env.engine.dropConnections();
+    expect((await logs).text).toHaveLength(100_000);
+    await client.closed;
+    expect(socket.destroyed).toBe(true);
+  });
+
+  it("makes a 101 upgrade a terminal tunnel", async () => {
+    const env = await setup();
+    const client = await attested(env);
+    client.socket.write(
+      'POST /v1.44/exec/abc123/start HTTP/1.1\r\nHost: g\r\nConnection: Upgrade\r\nUpgrade: tcp\r\nContent-Type: application/json\r\nContent-Length: 15\r\n\r\n{"Detach":true}',
+    );
+    const reader = new ByteReader(client.socket);
+    const head = await readResponseHead(reader);
+    expect(head.status).toBe(101);
+    client.socket.write("ping");
+    expect((await reader.readExact(4)).toString()).toBe("ping");
+    // Bytes that look like HTTP are tunnel bytes now: the guard parses nothing more.
+    client.socket.write("GET /v1.44/info HTTP/1.1\r\n\r\n");
+    expect((await reader.readExact(28)).toString()).toBe("GET /v1.44/info HTTP/1.1\r\n\r\n");
+    expect(env.engine.requests.filter((r) => r.path === "/v1.44/info")).toHaveLength(1);
+    await env.engine.close();
+    await client.closed;
+  });
+
+  it("refuses an upgrade before an attest and an upgrade on a non-attach path", async () => {
+    const env = await setup();
+    const early = await env.connect();
+    early.socket.write(
+      "POST /v1.44/exec/abc/start HTTP/1.1\r\nHost: g\r\nConnection: Upgrade\r\nUpgrade: tcp\r\nContent-Length: 0\r\n\r\n",
+    );
+    expect((await readResponseHead(new ByteReader(early.socket))).status).toBe(403);
+    await early.closed;
+    const client = await attested(env);
+    const body = createBody({ NetworkMode: "capybara_default" });
+    client.socket.write(
+      `POST /v1.44/containers/create HTTP/1.1\r\nHost: g\r\nConnection: Upgrade\r\nUpgrade: tcp\r\nContent-Length: ${body.length}\r\n\r\n${body}`,
+    );
+    expect((await readResponseHead(new ByteReader(client.socket))).status).toBe(403);
+    await client.closed;
+    expect(env.engine.business()).toEqual([]);
+  });
+
+  it.each([
+    ["another API version", "GET", "/v1.45/version"],
+    ["an unversioned path", "GET", "/version"],
+    ["a dot segment", "GET", "/v1.44/containers/../info"],
+    ["a method other than GET, POST and DELETE", "PUT", "/v1.44/containers/cap-a/archive"],
+    ["another /_capybara path", "GET", "/_capybara/attest?x=1"],
+  ])("refuses %s without forwarding it", async (_name, method, path) => {
+    const env = await setup();
+    const client = await attested(env);
+    const answer = await client.send(method, path);
+    expect(answer.status).toBe(403);
+    expect(env.engine.business()).toEqual([]);
+  });
+});
+
+it("refuses HEAD without forwarding it", async () => {
+  const env = await setup();
+  const client = await attested(env);
+  client.socket.write("HEAD /v1.44/version HTTP/1.1\r\nHost: g\r\n\r\n");
+  expect((await readResponseHead(new ByteReader(client.socket))).status).toBe(403);
+  expect(env.engine.business()).toEqual([]);
+});
+
+describe("the Engine socket checks", () => {
+  async function refusedOnOpen(
+    prepare: (engine: FakeEngine) => Promise<Partial<DeviceEngineGuardOptions>>,
+  ) {
+    const tmp = await shortTmp();
+    cleanups.push(tmp.remove);
+    const engine = await startFakeEngine(tmp.dir, "d", ID_D);
+    cleanups.push(engine.close);
+    const overrides = await prepare(engine);
+    const refusals: string[] = [];
+    const guard = await startDeviceEngineGuard({
+      listen: join(tmp.dir, "g"),
+      engineSocket: engine.path,
+      engineGid: process.getgid?.() ?? 0,
+      engineOwnerUid: process.getuid?.() ?? 0,
+      keyPath: join(tmp.dir, "k"),
+      deploymentId: DEPLOYMENT,
+      images: { sandbox: SANDBOX_IMAGE, egress: EGRESS_IMAGE },
+      onRefusal: (reason) => refusals.push(reason),
+      ...overrides,
+    });
+    cleanups.push(guard.close);
+    const client = await connectRaw(join(tmp.dir, "g"));
+    const answer = await client.send("GET", "/_capybara/attest");
+    expect(answer.status).toBe(403);
+    expect(answer.json().reason).toBe("engine_socket_unsafe");
+    await client.closed;
+    expect(engine.connections).toBe(0);
+    expect(refusals).toContain("engine_socket_unsafe");
+  }
+
+  it("refuses a path that is a regular file", async () => {
+    await refusedOnOpen(async (engine) => {
+      const file = `${engine.path}f`;
+      await writeFile(file, "");
+      return { engineSocket: file };
+    });
+  });
+
+  it("refuses a socket writable by others", async () => {
+    await refusedOnOpen(async (engine) => {
+      await chmod(engine.path, 0o777);
+      return {};
+    });
+  });
+
+  it("refuses a socket with the wrong owner", async () => {
+    await refusedOnOpen(async () => ({ engineOwnerUid: (process.getuid?.() ?? 0) + 1 }));
+  });
+
+  it("refuses a socket with the wrong group", async () => {
+    await refusedOnOpen(async () => ({ engineGid: (process.getgid?.() ?? 0) + 1 }));
+  });
+});
+
+describe("container create networks", () => {
+  async function create(body: string, labels: Record<string, Record<string, string>> = {}) {
+    const env = await setup();
+    for (const [name, value] of Object.entries(labels)) env.engine.networks.set(name, value);
+    const client = await attested(env);
+    const answer = await client.send("POST", "/v1.44/containers/create?name=cap-device-1-g1", {
+      body,
+    });
+    const creates = env.engine.requests.filter((r) =>
+      r.path.startsWith("/v1.44/containers/create"),
+    );
+    return { answer, creates, env };
+  }
+
+  it("forwards a create whose networks all carry the kernel label", async () => {
+    const { answer, creates } = await create(
+      createBody(
+        { NetworkMode: "cap-device-1-net" },
+        { NetworkingConfig: { EndpointsConfig: { "cap-device-1-net": {}, "cap-sandbox": null } } },
+      ),
+      { "cap-device-1-net": KERNEL_LABELS, "cap-sandbox": KERNEL_LABELS },
+    );
+    expect(answer.status).toBe(201);
+    expect(creates).toHaveLength(1);
+    expect(creates[0]?.body.toString()).toContain("cap-device-1-net");
+  });
+
+  it("forwards a create with NetworkMode none", async () => {
+    const { answer, creates } = await create(createBody({ NetworkMode: "none" }));
+    expect(answer.status).toBe(201);
+    expect(creates).toHaveLength(1);
+  });
+
+  const compose = { ...KERNEL_LABELS, "com.docker.compose.project": "capybara" };
+  it.each([
+    [
+      "a Compose-labelled network",
+      createBody({ NetworkMode: "capybara_default" }),
+      "network_refused",
+    ],
+    ["an unlabelled network", createBody({ NetworkMode: "cap-plain" }), "network_refused"],
+    ["a missing network", createBody({ NetworkMode: "cap-gone" }), "network_refused"],
+    ["the bridge network", createBody({ NetworkMode: "bridge" }), "network_refused"],
+    ["a container network mode", createBody({ NetworkMode: "container:abc" }), "network_refused"],
+    ["no NetworkMode (the default network)", createBody({}), "network_refused"],
+    [
+      "an EndpointsConfig naming a Compose network",
+      createBody(
+        { NetworkMode: "none" },
+        { NetworkingConfig: { EndpointsConfig: { capybara_sandbox: {} } } },
+      ),
+      "network_refused",
+    ],
+    [
+      "a lower-case networkmode Docker reads all the same",
+      JSON.stringify({ Image: SANDBOX_IMAGE, hostconfig: { networkmode: "capybara_default" } }),
+      "network_refused",
+    ],
+    [
+      "a duplicate key",
+      `{"HostConfig":{"NetworkMode":"none","NetworkMode":"capybara_default"}}`,
+      "body_invalid",
+    ],
+    [
+      "a case-conflicting key",
+      `{"HostConfig":{"NetworkMode":"none","networkMode":"capybara_default"}}`,
+      "body_invalid",
+    ],
+    ["trailing bytes", `${createBody({ NetworkMode: "none" })}{}`, "body_invalid"],
+  ])("refuses %s", async (_name, body, reason) => {
+    const { answer, creates } = await create(body, {
+      capybara_default: compose,
+      capybara_sandbox: compose,
+      "cap-plain": {},
+      bridge: {},
+    });
+    expect(answer.status).toBe(403);
+    expect(answer.json().reason).toBe(reason);
+    expect(creates).toEqual([]);
+  });
+
+  it("checks the network named by a network connect the same way", async () => {
+    const env = await setup();
+    env.engine.networks.set("capybara_default", compose);
+    const client = await attested(env);
+    const answer = await client.send("POST", "/v1.44/networks/capybara_default/connect", {
+      body: JSON.stringify({ Container: "cap-device-1-g1" }),
+    });
+    expect(answer.status).toBe(403);
+    expect(env.engine.business()).toEqual([]);
+  });
+});
+
+describe("connection limits", () => {
+  it("refuses a connection over the total cap without queueing it", async () => {
+    const env = await setup({ limits: { connections: 2, perSource: 2 } });
+    const a = await attested(env);
+    const b = await attested(env);
+    const c = await env.connect();
+    await c.closed;
+    expect(env.engine.connections).toBe(2);
+    a.destroy();
+    await a.closed;
+    // A freed slot admits a new connection.
+    await env.guard.waitForConnections(1);
+    await attested(env);
+    b.destroy();
+  });
+
+  it("caps connections per x-capybara-src and strips the header before forwarding", async () => {
+    const env = await setup({ limits: { connections: 8, perSource: 1 } });
+    const headers = { "x-capybara-src": "replica-1" };
+    const first = await env.connect();
+    cleanups.push(async () => first.destroy());
+    expect((await first.send("GET", "/_capybara/attest", { headers })).status).toBe(200);
+    expect((await first.send("GET", "/v1.44/version", { headers })).status).toBe(200);
+    expect(env.engine.business()[0]?.head.toLowerCase()).not.toContain("x-capybara-src");
+
+    const second = await env.connect();
+    const over = await second.send("GET", "/_capybara/attest", { headers });
+    expect(over.status).toBe(403);
+    expect(over.json().reason).toBe("source_cap");
+    await second.closed;
+
+    const other = await env.connect();
+    cleanups.push(async () => other.destroy());
+    const ok = await other.send("GET", "/_capybara/attest", {
+      headers: { "x-capybara-src": "replica-2" },
+    });
+    expect(ok.status).toBe(200);
+    // A connection cannot change its source.
+    const switched = await other.send("GET", "/v1.44/version", { headers });
+    expect(switched.status).toBe(403);
+    await other.closed;
+  });
+});

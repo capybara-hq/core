@@ -1,0 +1,258 @@
+import { randomBytes } from "node:crypto";
+import { once } from "node:events";
+import { rm, writeFile } from "node:fs/promises";
+import { createConnection, createServer, type Server, type Socket } from "node:net";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { startEnginePeerProbe } from "../../src/extensions/isolated/engine-peer-probe.js";
+import { startDeviceEngineGuard } from "../../src/sandbox/device-engine-guard/guard.js";
+import { exchangePeerProbe } from "../../src/sandbox/device-engine-guard/peer.js";
+import {
+  connectRaw,
+  EGRESS_IMAGE,
+  jsonReply,
+  SANDBOX_IMAGE,
+  shortTmp,
+  startFakeEngine,
+} from "./device-engine-fakes.js";
+
+const ID_D = "0d0d0d0d-1111-4222-8333-444455556666";
+const ID_I = "1a1a1a1a-1111-4222-8333-444455556666";
+const DEPLOYMENT = "7e57e57e-aaaa-4bbb-8ccc-dddddddddddd";
+
+const cleanups: (() => Promise<unknown>)[] = [];
+afterEach(async () => {
+  for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
+});
+
+async function listen(path: string, onSocket: (socket: Socket) => void) {
+  const live = new Set<Socket>();
+  const server: Server = createServer((socket) => {
+    live.add(socket);
+    socket.once("close", () => live.delete(socket));
+    socket.on("error", () => socket.destroy());
+    onSocket(socket);
+  });
+  server.listen(path);
+  await once(server, "listening");
+  cleanups.push(
+    () =>
+      new Promise<void>((resolve) => {
+        for (const socket of live) socket.destroy();
+        server.close(() => resolve());
+      }),
+  );
+}
+
+/**
+ * The paired lab: device Engine D behind the device guard, isolation Engine I behind the probe.
+ * `sameDaemon` points the probe at D; `ownKey` gives the probe its own key file.
+ */
+async function lab(
+  options: { sameDaemon?: boolean; ownKey?: boolean; probe?: "none" | "custom" } = {},
+) {
+  const tmp = await shortTmp();
+  cleanups.push(tmp.remove);
+  const d = await startFakeEngine(tmp.dir, "d", ID_D);
+  cleanups.push(d.close);
+  const i = options.sameDaemon ? d : await startFakeEngine(tmp.dir, "i", ID_I);
+  if (!options.sameDaemon) cleanups.push(i.close);
+  const keyPath = join(tmp.dir, "k");
+  const probeKey = options.ownKey ? join(tmp.dir, "k2") : keyPath;
+  if (options.ownKey) await writeFile(probeKey, randomBytes(32), { mode: 0o440 });
+  const probeSocket = join(tmp.dir, "p");
+  const guard = await startDeviceEngineGuard({
+    listen: join(tmp.dir, "g"),
+    engineSocket: d.path,
+    engineGid: process.getgid?.() ?? 0,
+    engineOwnerUid: process.getuid?.() ?? 0,
+    keyPath,
+    deploymentId: DEPLOYMENT,
+    images: { sandbox: SANDBOX_IMAGE, egress: EGRESS_IMAGE },
+    probeSocket,
+    deadlines: { attestMs: 2_000, probeMs: 300 },
+  });
+  cleanups.push(guard.close);
+  if (!options.probe) {
+    const probe = await startEnginePeerProbe({
+      listen: probeSocket,
+      engineSocket: i.path,
+      keyPath: probeKey,
+    });
+    cleanups.push(probe.close);
+  }
+  return { tmp, d, i, keyPath, probeSocket, connect: () => connectRaw(join(tmp.dir, "g")) };
+}
+
+async function attest(env: Awaited<ReturnType<typeof lab>>) {
+  const client = await env.connect();
+  cleanups.push(async () => client.destroy());
+  const answer = await client.send("GET", "/_capybara/attest");
+  return { client, answer };
+}
+
+async function refusedWith(env: Awaited<ReturnType<typeof lab>>, reason: string) {
+  const { client, answer } = await attest(env);
+  expect(answer.status).toBe(403);
+  expect(answer.json().reason).toBe(reason);
+  await client.closed;
+  expect(env.d.business()).toEqual([]);
+}
+
+describe("the paired attest", () => {
+  it("attests when the probe proves the same key and a distinct Engine", async () => {
+    const env = await lab();
+    const { client, answer } = await attest(env);
+    expect(answer.status).toBe(200);
+    expect(answer.json()).toMatchObject({ mode: "paired", peerDistinct: true });
+    expect(answer.text).not.toContain(ID_I);
+    expect((await client.send("GET", "/v1.44/version")).status).toBe(200);
+    expect(env.i.requests.map((r) => r.path)).toEqual(["/v1.44/info"]);
+  });
+
+  it("refuses with zero forwarded when D and I are one daemon", async () => {
+    const env = await lab({ sameDaemon: true });
+    await refusedWith(env, "peer_same_engine");
+  });
+
+  it("refuses at kc when the two guards hold different keys, even with D = I", async () => {
+    const env = await lab({ sameDaemon: true, ownKey: true });
+    await refusedWith(env, "peer_key_mismatch");
+  });
+
+  it("refuses a replayed answer recorded for another nonce", async () => {
+    const env = await lab({ probe: "custom" });
+    const real = join(env.tmp.dir, "real");
+    const probe = await startEnginePeerProbe({
+      listen: real,
+      engineSocket: env.i.path,
+      keyPath: env.keyPath,
+    });
+    cleanups.push(probe.close);
+    const recorded = await exchangePeerProbe(real, randomBytes(32), 1_000);
+    expect(recorded).toHaveLength(64);
+    await listen(env.probeSocket, (socket) => {
+      socket.once("data", () => socket.end(recorded));
+    });
+    await refusedWith(env, "peer_key_mismatch");
+  });
+
+  it("refuses when the configured probe socket has no listener", async () => {
+    const env = await lab({ probe: "none" });
+    await refusedWith(env, "peer_missing");
+  });
+
+  it("refuses when the peer never answers", async () => {
+    const env = await lab({ probe: "custom" });
+    await listen(env.probeSocket, () => {});
+    await refusedWith(env, "peer_timeout");
+  });
+
+  it.each([
+    ["a short answer", 63],
+    ["a long answer", 65],
+    ["no answer before close", 0],
+  ])("refuses %s", async (_name, size) => {
+    const env = await lab({ probe: "custom" });
+    await listen(env.probeSocket, (socket) => {
+      socket.once("data", () => socket.end(Buffer.alloc(size, 1)));
+    });
+    await refusedWith(env, "peer_invalid");
+  });
+
+  it("refuses while the isolation side cannot read K", async () => {
+    const env = await lab({ probe: "custom" });
+    const probe = await startEnginePeerProbe({
+      listen: env.probeSocket,
+      engineSocket: env.i.path,
+      keyPath: join(env.tmp.dir, "absent"),
+    });
+    cleanups.push(probe.close);
+    await refusedWith(env, "peer_invalid");
+    expect(env.i.requests).toEqual([]);
+  });
+
+  it("refuses while the device side's K is missing", async () => {
+    const env = await lab();
+    await rm(env.keyPath);
+    await refusedWith(env, "key_missing");
+  });
+});
+
+describe("the isolation guard's probe", () => {
+  async function probeLab(maxConcurrent?: number) {
+    const tmp = await shortTmp();
+    cleanups.push(tmp.remove);
+    const i = await startFakeEngine(tmp.dir, "i", ID_I);
+    cleanups.push(i.close);
+    const keyPath = join(tmp.dir, "k");
+    await writeFile(keyPath, randomBytes(32), { mode: 0o440 });
+    const listenPath = join(tmp.dir, "p");
+    const probe = await startEnginePeerProbe({
+      listen: listenPath,
+      engineSocket: i.path,
+      keyPath,
+      ...(maxConcurrent !== undefined && { maxConcurrent }),
+      deadlineMs: 300,
+    });
+    cleanups.push(probe.close);
+    return { i, listenPath, probe };
+  }
+
+  async function raw(path: string, bytes: Buffer) {
+    const socket = createConnection(path);
+    socket.on("error", () => socket.destroy());
+    await once(socket, "connect");
+    const chunks: Buffer[] = [];
+    socket.on("data", (chunk: Buffer) => chunks.push(chunk));
+    const closed = new Promise<void>((resolve) => socket.once("close", () => resolve()));
+    socket.write(bytes);
+    await closed;
+    return Buffer.concat(chunks);
+  }
+
+  it("answers a 32-byte nonce with 64 bytes on a fresh Engine connection each time", async () => {
+    const env = await probeLab();
+    expect(await raw(env.listenPath, randomBytes(32))).toHaveLength(64);
+    expect(await raw(env.listenPath, randomBytes(32))).toHaveLength(64);
+    expect(env.i.connections).toBe(2);
+  });
+
+  it.each([
+    ["a long nonce", 33],
+    ["a short nonce followed by close", 31],
+  ])("answers nothing to %s", async (_name, size) => {
+    const env = await probeLab();
+    const socket = createConnection(env.listenPath);
+    await once(socket, "connect");
+    const chunks: Buffer[] = [];
+    socket.on("data", (chunk: Buffer) => chunks.push(chunk));
+    if (size < 32) socket.end(Buffer.alloc(size));
+    else socket.write(Buffer.alloc(size));
+    await once(socket, "close");
+    expect(Buffer.concat(chunks)).toHaveLength(0);
+    expect(env.i.connections).toBe(0);
+  });
+
+  it("answers nothing when I's /info is ambiguous", async () => {
+    const env = await probeLab();
+    env.i.reply = (r) =>
+      r.path === "/v1.44/info" ? jsonReply(200, `{"ID":"${ID_I}","ID":"${ID_I}"}`) : undefined;
+    expect(await raw(env.listenPath, randomBytes(32))).toHaveLength(0);
+  });
+
+  it("closes probes over the concurrency cap without answering", async () => {
+    const env = await probeLab(2);
+    const held = await Promise.all(
+      [0, 1].map(async () => {
+        const socket = createConnection(env.listenPath);
+        socket.on("error", () => socket.destroy());
+        await once(socket, "connect");
+        return socket;
+      }),
+    );
+    await env.probe.waitForActive(2);
+    expect(await raw(env.listenPath, randomBytes(32))).toHaveLength(0);
+    for (const socket of held) socket.destroy();
+  });
+});
