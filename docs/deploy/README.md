@@ -1928,7 +1928,8 @@ socket proxy running there.
    unset secret
    # Own the volumes for the guard (uid 10003): socket group 10005, key group 10004.
    docker run --rm --user 0 --network none --entrypoint sh --cap-drop ALL \
-     --cap-add CHOWN --cap-add FOWNER --cap-add DAC_OVERRIDE --security-opt no-new-privileges:true \
+     --cap-add CHOWN --cap-add FOWNER --cap-add DAC_OVERRIDE --cap-add FSETID \
+     --security-opt no-new-privileges:true \
      -v capybara-guard-socket:/run/capybara-device-engine-guard \
      -v capybara-guard-key:/var/lib/capybara-device-engine-key "$API" -c \
      'install -d -o 10003 -g 10005 -m 2750 /run/capybara-device-engine-guard &&
