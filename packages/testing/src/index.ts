@@ -19,6 +19,7 @@ export {
   SANDBOX_SUSPEND_JOB,
   UNKNOWN_RESULT_TEXT,
 } from "@capybara-hq/kernel";
+export { testLarkChannel } from "./channel-fixture.js";
 export {
   createFreshDatabase,
   startPostgresContainer,

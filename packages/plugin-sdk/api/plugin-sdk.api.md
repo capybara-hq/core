@@ -531,16 +531,6 @@ export interface ChannelBroker {
     openSocket(signal?: AbortSignal): Promise<{
         platform: "slack";
         socket: ExtensionWebSocket;
-    } | {
-        platform: "lark";
-        socket: ExtensionWebSocket;
-        serviceId: number;
-        clientConfig: {
-            pingInterval: number;
-            reconnectCount: number;
-            reconnectInterval: number;
-            reconnectNonce: number;
-        };
     }>;
     request(api: ChannelApiRequest, body?: Record<string, unknown> | FormData, signal?: AbortSignal): Promise<Response>;
     upload(reference: ChannelUploadReference, bytes: Uint8Array, signal?: AbortSignal): Promise<void>;
@@ -616,6 +606,13 @@ export type ChannelCredentialDeclaration = {
 } | {
     scheme: "slack-app-probe";
     operation: "channel.setup.app-token";
+    purpose: PermissionPurpose;
+} | {
+    scheme: "lark-socket";
+    operation: "channel.connect";
+    profile: {
+        -readonly [K in keyof typeof LARK_SOCKET_PROFILE]: (typeof LARK_SOCKET_PROFILE)[K];
+    };
     purpose: PermissionPurpose;
 } | {
     scheme: "slack-socket";
@@ -4029,6 +4026,22 @@ export type JsonValue = string | number | boolean | null | JsonValue[] | {
 
 // @public
 export type KernelCloseCode = 1001 | 1008 | 1009 | 1011;
+
+// @public
+export const LARK_SOCKET_PROFILE: Readonly<{
+    readonly version: 1;
+    readonly feishuOrigin: "https://open.feishu.cn";
+    readonly larkOrigin: "https://open.larksuite.com";
+    readonly discoveryPath: "/callback/ws/endpoint";
+    readonly method: "POST";
+    readonly selector: "data.URL";
+    readonly protocol: "wss:";
+    readonly port: 443;
+    readonly pathPrefix: "/ws/";
+    readonly feishuHostPattern: "^msg(?:[0-9]+)?-frontier\\.feishu\\.cn$";
+    readonly larkHostPattern: "^msg(?:[0-9]+)?-frontier\\.larksuite\\.com$";
+    readonly redirect: "error";
+}>;
 
 // @public
 export interface Lease {

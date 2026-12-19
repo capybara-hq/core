@@ -6,6 +6,10 @@ export const kernelMeter = (): Meter => metrics.getMeter(KERNEL_METER);
 
 function instruments(meter: Meter) {
   return {
+    channelFailures: meter.createCounter("capybara.channel.connection_failures", {
+      unit: "{failure}",
+      description: "Failed gateway connections by fixed reason",
+    }),
     orphanExpiryFailures: meter.createCounter("capybara.device.orphan_expiry_failures", {
       description: "Failed batches of expired device orphan candidates",
       unit: "{batch}",
@@ -206,4 +210,14 @@ export function recordExtensionNetBytes(
 
 export function recordExtensionPoolWait(plugin: string, queued: boolean, seconds: number): void {
   counters().poolWait.record(seconds, { plugin, queued });
+}
+
+export function recordChannelFailure(message: string) {
+  const reason =
+    /^socket_(?:host_unrecognized|destination_invalid|grant_refused|discovery_failed|response_invalid|vendor_error|dial_failed|frame_invalid|closed)$/.test(
+      message,
+    )
+      ? message
+      : "other";
+  counters().channelFailures.add(1, { reason });
 }

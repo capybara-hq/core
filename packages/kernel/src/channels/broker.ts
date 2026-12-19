@@ -1,4 +1,5 @@
 import { createDecipheriv, createHash, createHmac, randomUUID, timingSafeEqual } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import {
   type Channel,
   type ChannelApiRequest,
@@ -8,6 +9,7 @@ import {
   channelCredentialKey,
   configJsonSchema,
   type ChannelCredentialDeclaration as Declaration,
+  LARK_SOCKET_PROFILE as lark,
   type SetupCheckArgs,
   type SetupCheckTarget,
   SLACK_SOCKET_PROFILE as slack,
@@ -20,6 +22,7 @@ import { isolatedDeploymentSchema } from "../extensions/isolated/admission.js";
 import { linkSignals } from "../linked-signal.js";
 import type { PlatformBoundFetch } from "../net/platform-routes.js";
 import { TELEGRAM_PUBLIC, telegramMethods } from "../net/telegram-endpoint.js";
+import { discover, serve } from "./lark-socket.js";
 import { SlackCommands } from "./slack-command.js";
 
 // Keep decimal IDs as strings. Only the first capture is public.
@@ -52,6 +55,7 @@ const sources: Record<Scheme, string[]> = {
   "telegram-secret-header": ["webhookSecret"],
   "lark-login-tenant": [],
   "lark-tenant": ["appSecret"],
+  "lark-socket": ["appSecret"],
   "lark-event": ["encryptKey", "verificationToken"],
 };
 export function channelSchema(raw: unknown, items: readonly Declaration[]) {
@@ -312,7 +316,7 @@ type Environment = {
   config: unknown;
   operation: Operation;
 };
-async function read(response: Response) {
+async function read(response: Response, limit = 4 * 1024 * 1024) {
   if (!response.body) return deny();
   const reader = response.body.getReader(),
     parts: Uint8Array[] = [];
@@ -322,7 +326,7 @@ async function read(response: Response) {
       const next = await reader.read();
       if (next.done) break;
       size += next.value.length;
-      if (size > 4 * 1024 * 1024) return deny();
+      if (size > limit) return deny();
       parts.push(next.value);
     }
     return object(JSON.parse(Buffer.concat(parts).toString()));
@@ -444,6 +448,7 @@ export function channelAuthority(env: Environment) {
     method: string,
     body?: Fields | FormData | Buffer,
     bearer?: string,
+    publicOnly = false,
   ) => {
     await destination(url);
     signal.throwIfAborted();
@@ -459,7 +464,7 @@ export function channelAuthority(env: Environment) {
     const response = await env.net.fetch(
       url.href,
       { method, signal, redirect: "error", headers, ...(data !== undefined && { body: data }) },
-      { orgId: env.org },
+      { orgId: env.org, ...(publicOnly && { publicOnly: true as const }) },
     );
     if (response.status >= 300 && response.status < 400) {
       await response.body?.cancel();
@@ -539,7 +544,12 @@ export function channelAuthority(env: Environment) {
           { app_id: field(source, "appId"), app_secret: appSecret },
         );
         const result = await read(tokenResponse);
-        if (!tokenResponse.ok || result.code !== 0) return deny();
+        if (!tokenResponse.ok || result.code !== 0) {
+          // Preserve the two public invalid-app codes used by the same-tenant check.
+          if (result.code === 10014 || result.code === 10015)
+            return Response.json({ code: result.code });
+          return deny();
+        }
         const tenant = field(result, "tenant_access_token");
         privateValues.push(tenant, appSecret);
         await authorize(scheme);
@@ -723,8 +733,103 @@ export function channelAuthority(env: Environment) {
       };
     });
   };
+  // This path belongs to the gateway, outside the RPC invocation. The child
+  // gets one short webhook invocation per sanitized event, even on a long lease.
+  async function longConnection(deliver: (data: Uint8Array, live: AbortSignal) => Promise<void>) {
+    const current = async () => {
+      try {
+        if (env.operation !== "channel.connect") return deny();
+        await authorize("lark-socket");
+        await authorize("lark-tenant");
+        if (c.encryptKey || c.verificationToken) {
+          const event = env.declarations.find((d) => d.scheme === "lark-event");
+          if (!event) return deny();
+          await bindGrant(channelCredentialKey(event));
+        }
+      } catch {
+        throw new Error("socket_grant_refused");
+      }
+    };
+    let retries = 0;
+    for (;;) {
+      await current();
+      const root = deployment.apiUrl ?? lark.larkOrigin;
+      if (
+        typeof root !== "string" ||
+        (fixture
+          ? fixture.plugin !== "lark" || fixture.origin !== root
+          : root !== lark.larkOrigin && root !== lark.feishuOrigin)
+      )
+        throw new Error("socket_destination_invalid");
+      const live = lifetime.signal;
+      let response: Response;
+      try {
+        response = await fetch(
+          new URL(lark.discoveryPath, root),
+          live,
+          lark.method,
+          { AppID: field(c, "appId"), AppSecret: field(c, "appSecret") },
+          undefined,
+          !fixture,
+        );
+        if (!response.ok) {
+          await response.body?.cancel();
+          return deny();
+        }
+      } catch {
+        if (env.signal.aborted) return;
+        throw new Error("socket_discovery_failed");
+      }
+      const value = await read(response, 65536).catch(() => {
+        throw new Error("socket_response_invalid");
+      });
+      const session = discover(root, value, fixture?.origin);
+      await current();
+      const started = Date.now();
+      let reason = "socket_dial_failed";
+      try {
+        if (!env.net.websocket) return deny();
+        const ws = await env.net.websocket(
+          session.target.href,
+          {
+            orgId: env.org,
+            signal: live,
+            redirect: lark.redirect,
+            ...(!fixture && { publicOnly: true }),
+          },
+          undefined,
+          live,
+        );
+        reason = "socket_frame_invalid";
+        await serve(
+          ws,
+          session,
+          c,
+          async (body) => {
+            await current();
+            await deliver(body, live);
+            await current();
+          },
+          live,
+        );
+        reason = "socket_closed";
+      } catch {
+        /* Never propagate a transport exception containing the discovery ticket. */
+      }
+      if (env.signal.aborted) return;
+      await current();
+      const { ReconnectCount, ReconnectNonce, ReconnectInterval } = session.policy;
+      if (Date.now() - started > 60000) retries = 0;
+      if (retries >= (ReconnectCount < 0 ? 5 : Math.min(5, ReconnectCount)))
+        throw new Error(reason);
+      const wait = retries++ === 0 ? Math.random() * ReconnectNonce : ReconnectInterval;
+      await delay(Math.max(100, wait * 1000), undefined, { signal: live }).catch(() => {});
+      if (env.signal.aborted) return;
+    }
+  }
   return {
     broker,
+    longConnection,
     projection,
     probe,
     close: () => {
@@ -818,7 +923,31 @@ export function brokeredChannel(provider: Channel, host: Host): Channel {
     connectionSchema,
     features: provider.features,
     verify: (args) => invoke("channel.verify", args, (a) => provider.verify(project(args, a))),
-    connect: (args) => invoke("channel.connect", args, (a) => provider.connect(project(args, a))),
+    connect: (args) =>
+      invoke("channel.connect", args, async (a) => {
+        if (!host.declarations.some((d) => d.scheme === "lark-socket"))
+          return provider.connect(project(args, a));
+        if (!hook) return deny();
+        const { config, signal, connectionId, onEvent } = args;
+        // Verify the bot and sign-in tenant again on each gateway takeover.
+        await provider.verify(project({ config, signal }, a));
+        return a.longConnection(async (body, live) => {
+          const request: ChannelWebhookRequest = {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body,
+            receivedAt: Date.now(),
+          };
+          const result = await invoke("channel.webhook", { ...args, signal: live }, (authority) =>
+            hook.handle(project({ config, connectionId, signal: live, request }, authority)),
+          );
+          if (result.kind !== "events") return deny();
+          for (const event of result.events) {
+            live.throwIfAborted();
+            await onEvent(event);
+          }
+        });
+      }),
     send: (args) => invoke("channel.send", args, (a) => provider.send(project(args, a))),
     update: (args) => invoke("channel.update", args, (a) => provider.update(project(args, a))),
     ...(file && {

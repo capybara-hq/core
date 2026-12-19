@@ -26,6 +26,36 @@ export const SLACK_SOCKET_PROFILE = Object.freeze({
   activity: "control-frames-only",
 } as const);
 
+/** Kernel-owned discovery and event transport. No Lark socket crosses the boundary. */
+export const LARK_SOCKET_PROFILE = Object.freeze({
+  version: 1,
+  feishuOrigin: "https://open.feishu.cn",
+  larkOrigin: "https://open.larksuite.com",
+  discoveryPath: "/callback/ws/endpoint",
+  method: "POST",
+  selector: "data.URL",
+  protocol: "wss:",
+  port: 443,
+  pathPrefix: "/ws/",
+  feishuHostPattern: "^msg(?:[0-9]+)?-frontier\\.feishu\\.cn$",
+  larkHostPattern: "^msg(?:[0-9]+)?-frontier\\.larksuite\\.com$",
+  redirect: "error",
+} as const);
+const larkProfile = z.strictObject({
+  version: z.literal(LARK_SOCKET_PROFILE.version),
+  feishuOrigin: z.literal(LARK_SOCKET_PROFILE.feishuOrigin),
+  larkOrigin: z.literal(LARK_SOCKET_PROFILE.larkOrigin),
+  discoveryPath: z.literal(LARK_SOCKET_PROFILE.discoveryPath),
+  method: z.literal(LARK_SOCKET_PROFILE.method),
+  selector: z.literal(LARK_SOCKET_PROFILE.selector),
+  protocol: z.literal(LARK_SOCKET_PROFILE.protocol),
+  port: z.literal(LARK_SOCKET_PROFILE.port),
+  pathPrefix: z.literal(LARK_SOCKET_PROFILE.pathPrefix),
+  feishuHostPattern: z.literal(LARK_SOCKET_PROFILE.feishuHostPattern),
+  larkHostPattern: z.literal(LARK_SOCKET_PROFILE.larkHostPattern),
+  redirect: z.literal(LARK_SOCKET_PROFILE.redirect),
+});
+
 const socketProfile = z.strictObject({
   version: z.literal(SLACK_SOCKET_PROFILE.version),
   discoveryOrigin: z.literal(SLACK_SOCKET_PROFILE.discoveryOrigin),
@@ -71,6 +101,12 @@ const placement = z.discriminatedUnion("scheme", [
     purpose,
   }),
   z.strictObject({
+    scheme: z.literal("lark-socket"),
+    profile: larkProfile,
+    operation: z.literal("channel.connect"),
+    purpose,
+  }),
+  z.strictObject({
     scheme: z.literal("slack-socket"),
     profile: socketProfile,
     operation: z.literal("channel.connect"),
@@ -113,6 +149,16 @@ export type ChannelCredentialDeclaration =
       /** Check appToken without opening a socket or returning a discovery URL. */
       scheme: "slack-app-probe";
       operation: "channel.setup.app-token";
+      purpose: PermissionPurpose;
+    }
+  | {
+      /** Receive sanitized events over the kernel-managed long connection. */
+      scheme: "lark-socket";
+      operation: "channel.connect";
+      /** Supply {@link LARK_SOCKET_PROFILE}. All fields are bound to the grant. */
+      profile: {
+        -readonly [K in keyof typeof LARK_SOCKET_PROFILE]: (typeof LARK_SOCKET_PROFILE)[K];
+      };
       purpose: PermissionPurpose;
     }
   | {
@@ -180,6 +226,7 @@ export const channelSecretFields = {
   "slack-signature": ["signingSecret"],
   "slack-app-probe": ["appToken"],
   "slack-socket": ["appToken"],
+  "lark-socket": ["appSecret"],
   "lark-tenant": ["appSecret"],
   "lark-login-tenant": ["appSecret"],
   "lark-event": ["encryptKey", "verificationToken"],
@@ -190,7 +237,7 @@ export const channelSecretFields = {
 /** The version binds the closed wire schemes. Widening one requires a new grant. */
 export function channelCredentialKey(item: ChannelCredentialDeclaration): string {
   const key = `permissions.net.credential-exchange:channel-v1:${item.scheme}:${item.operation}`;
-  if (item.scheme !== "slack-socket") return key;
+  if (item.scheme !== "slack-socket" && item.scheme !== "lark-socket") return key;
   const digest = createHash("sha256").update(sortedJson(item.profile)).digest("hex");
   return `${key}:${digest}`;
 }
@@ -266,18 +313,5 @@ export interface ChannelBroker {
   ): Promise<Response>;
   upload(reference: ChannelUploadReference, bytes: Uint8Array, signal?: AbortSignal): Promise<void>;
   /** Discovery and the exact WSS URL stay in the host. Only a gateway connect can open it. */
-  openSocket(signal?: AbortSignal): Promise<
-    | { platform: "slack"; socket: ExtensionWebSocket }
-    | {
-        platform: "lark";
-        socket: ExtensionWebSocket;
-        serviceId: number;
-        clientConfig: {
-          pingInterval: number;
-          reconnectCount: number;
-          reconnectInterval: number;
-          reconnectNonce: number;
-        };
-      }
-  >;
+  openSocket(signal?: AbortSignal): Promise<{ platform: "slack"; socket: ExtensionWebSocket }>;
 }

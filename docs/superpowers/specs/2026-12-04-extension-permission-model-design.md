@@ -401,14 +401,18 @@ fixes, with no field a plugin, connection or config chooses:
   The profile narrows that to the observed `msg-frontier` hosts inside the documented domains. A
   host Lark adds outside the pattern refuses the connect (fail closed) until a new profile version
   admits it.
-- **Heartbeat and liveness** where the kernel owns them (Slack's native ping/pong). Lark's
-  application heartbeat, protobuf framing and fragment reassembly stay in the plugin, over the
-  socket it is handed.
+- **Transport.** Slack receives a sanitized socket with kernel-owned native ping/pong. The
+  gateway owns Lark's pbbp2 framing, bounded fragment reassembly, application heartbeat and
+  reconnect pacing. Invalid, oversized or expired fragments close the connection. It decrypts
+  encrypted events with the brokered key, removes credential fields and dispatches the same
+  event shape as webhook inbound. Both transports use the same durable deduplication keys. The
+  gateway acknowledges success only after all events are accepted, and returns 500 on failure.
 
 **The discovered URL is a credential.** Its query carries a ticket, device id or access key. The
-kernel never logs, audits, meters by, returns or puts it in an error; the socket handed to the
-child reports only the origin as its `url`, and the child never sees the URL or the discovery
-response. Refusals carry a fixed reason code only.
+kernel never logs, audits, meters by, returns or puts it in an error. Slack's socket reports only
+the origin. The Lark child receives only sanitized events, never a socket, heartbeat parameters,
+the discovered URL or the discovery response. Refusals carry fixed reason codes. An unknown
+vendor host reports `socket_host_unrecognized` in connection status and channel metrics.
 
 **Grant binding and review.** The placement, with its profile, is part of the revision's
 permission keys, so it is bound in the revision grant and shown on the review page through the

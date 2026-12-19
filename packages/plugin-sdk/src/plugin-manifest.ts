@@ -823,7 +823,7 @@ const schema = z
       }
       const login = item.scheme === "lark-login-tenant";
       const source = login ? deployment : connection;
-      if (login || item.scheme === "lark-tenant") {
+      if (login || item.scheme === "lark-tenant" || item.scheme === "lark-socket") {
         const id = configSchemaProperty(source, "appId");
         if (
           id?.type !== "string" ||

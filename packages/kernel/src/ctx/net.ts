@@ -347,7 +347,7 @@ export type KernelExtensionNet = {
    */
   websocket?(
     url: string,
-    opts?: ExtensionWebSocketOptions,
+    opts?: ExtensionWebSocketOptions & { publicOnly?: true },
     credential?: KernelNetCredential,
     authoritySignal?: AbortSignal,
     heartbeat?: "slack-v1",
@@ -1206,7 +1206,7 @@ export function createExtensionNet(
     // authorized, but the instance is gone: nothing may leave on its behalf
     if (deps.signal.aborted) throw closedError(operation);
     const policy: NetPolicy = {
-      allowInsecureLoopback: deps.isolated !== true && net.allowInsecureLoopback,
+      allowInsecureLoopback: !publicOnly && deps.isolated !== true && net.allowInsecureLoopback,
       allowPrivateHosts: exemptions.allowPrivateHosts,
       trustedOrigins: exemptions.trustedOrigins,
       ...proxyPolicy(net),
@@ -1252,7 +1252,7 @@ export function createExtensionNet(
 
   async function openWebSocket(
     url: string,
-    opts: ExtensionWebSocketOptions,
+    opts: ExtensionWebSocketOptions & { publicOnly?: true },
     credential: KernelNetCredential | undefined,
     authoritySignal: AbortSignal | undefined,
     heartbeat?: "slack-v1",
@@ -1274,6 +1274,7 @@ export function createExtensionNet(
         secretRef: opts.secretRef,
         signal: opts.signal,
         redirect: opts.redirect ?? "error",
+        ...(opts.publicOnly && { publicOnly: true }),
       },
       credential,
       authoritySignal,
@@ -1383,6 +1384,7 @@ export function createExtensionNet(
       signal: AbortSignal | undefined;
       redirect: "follow" | "error";
       token?: string;
+      publicOnly?: boolean;
     },
     credential: KernelNetCredential | undefined,
     authoritySignal: AbortSignal | undefined,
@@ -1446,6 +1448,8 @@ export function createExtensionNet(
           kind === "websocket"
             ? { operation: "websocket" }
             : { operation: "upgrade", ...(req.token !== undefined && { token: req.token }) },
+          undefined,
+          req.publicOnly,
         );
         alias = auth.match?.alias;
         if (hop === 0) {
@@ -1523,6 +1527,10 @@ export function createExtensionNet(
             },
             link.signal,
           );
+          // A proxy resolves the destination itself. This profile requires the host
+          // to pin a public address and must never bypass a configured proxy.
+          if (req.publicOnly && !checked.route.ips.length)
+            throw new Error("socket_address_unpinned");
           const socket = await dialChecked(
             checked,
             {
