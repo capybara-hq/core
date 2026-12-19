@@ -119,7 +119,7 @@ services:
     user: "0"
     restart: "no"
     cap_drop: ["ALL"]
-    cap_add: ["CHOWN", "FOWNER", "DAC_OVERRIDE"]
+    cap_add: ["CHOWN", "FOWNER", "DAC_OVERRIDE", "FSETID"]
     security_opt: ["no-new-privileges:true"]
     entrypoint:
       - /bin/sh

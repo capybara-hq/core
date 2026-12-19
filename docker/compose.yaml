@@ -604,9 +604,11 @@ services:
     image: *api-image
     user: "0"
     restart: "no"
-    # Root only for install -d -o/-g on the two directories: no other capability.
+    # Root only for install -d -o/-g on the two directories: no other capability. FSETID keeps the
+    # setgid bit (root is not in 10005 or 10004; without it chmod drops the bit and the socket
+    # would not be in sandbox-proxy's group).
     cap_drop: ["ALL"]
-    cap_add: ["CHOWN", "FOWNER", "DAC_OVERRIDE"]
+    cap_add: ["CHOWN", "FOWNER", "DAC_OVERRIDE", "FSETID"]
     security_opt: ["no-new-privileges:true"]
     entrypoint:
       - /bin/sh
