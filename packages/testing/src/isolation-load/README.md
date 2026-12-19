@@ -352,6 +352,14 @@ issued, a traced fence's grant refresh included: the cold call joins its read) p
 extension's borrow round trips minus the control arm's. Raw samples:
 `calibration-before.json`, `calibration-after.json`, `chain-samples.json`.
 
+Report-only records (#2308) explain a cold burst without changing any verdict input:
+`kernelQueries` entries with `wait` set are no round trip. `acquire` is a pool checkout up to the
+client's hand-over (`newSession` when the pool opened a PostgreSQL session for it), `epoch` an
+admission's wait for the grant epoch read. Both are attributed like round trips (the traced
+fence's refresh included) and are neither counted nor subtracted. The stages `invoke-scope`,
+`invoke-entry` and `lane-bind` (no schedstat) cover the kernel's work from the preflight's end to
+the serving `sendingAt`; no component's `T_c` reads them.
+
 ### Channel cold start
 
 The two short Linux smokes first await a real inbound event, send and both edits on

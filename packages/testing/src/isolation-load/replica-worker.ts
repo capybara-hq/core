@@ -337,7 +337,9 @@ export async function startReplica(config: Extract<WorkerStart, { role: "replica
   const observeQuery = guarded("observeQuery", (event: unknown) => {
     const { callId, ...query } = event as KernelQueryDiagnostic;
     const counted = controlRoundTrips.get(callId);
-    if (counted !== undefined) controlRoundTrips.set(callId, counted + 1);
+    // a pool checkout or an epoch wait is no round trip (#2308)
+    if (counted !== undefined && query.wait === undefined)
+      controlRoundTrips.set(callId, counted + 1);
     const trace = traces.get(callId);
     if (!trace) {
       if (fenceTrace?.id === callId) fenceTrace.queries.push(query);

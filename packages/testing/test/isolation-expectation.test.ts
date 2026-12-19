@@ -579,6 +579,35 @@ describe("the run's expectation verdict", () => {
     expect(stageTime(sample, "grant-check")).toBeCloseTo(0.55, 9);
   });
 
+  it("subtracts no pool checkout or epoch wait from a grant check: they are report only (#2308)", () => {
+    const sample = {
+      kind: "cold",
+      kernel: {
+        callbacks: 0,
+        callbackAdmissionMs: 0,
+        callbackHandlingMs: 0,
+        stages: [
+          { stage: "preflight", startedAt: 0, endedAt: 6, waitMs: 0 },
+          { stage: "grant-check", startedAt: 0.1, endedAt: 5.1, waitMs: 0 },
+        ],
+        kernelQueries: [
+          { statement: "other", wait: "epoch", startedAt: 0.2, endedAt: 1, ok: true },
+          {
+            statement: "other",
+            wait: "acquire",
+            newSession: true,
+            startedAt: 1,
+            endedAt: 4,
+            ok: true,
+          },
+          { statement: "select", startedAt: 4, endedAt: 5, ok: true },
+        ],
+      },
+    } as unknown as Sample;
+    // 5 own, less only the grant read (1): 4
+    expect(stageTime(sample, "grant-check")).toBeCloseTo(4, 9);
+  });
+
   it("subtracts no policy read from a grant check that joined another call's grant read (#2308)", () => {
     const sample = {
       kind: "cold",

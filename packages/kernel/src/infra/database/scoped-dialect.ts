@@ -16,6 +16,7 @@ import {
 } from "kysely";
 import pg from "pg";
 import { currentScope, type OrgScope, scopeKey, unscopedQueryCheck } from "./org-scope.js";
+import { kernelWaitStart, publishKernelWait } from "./query-trace.js";
 
 /**
  * `db.rls`: how the kernel pool carries the org scope to Postgres (RLS spec §5.2, §7).
@@ -197,8 +198,14 @@ function withScopedConnections(
     },
     end: () => pool.end(),
     async connect() {
-      const client = await pool.connect();
+      // a traced call's checkout wait, and whether the pool opened a session for it (#2308)
+      const acquireAt = kernelWaitStart();
+      const client = await pool.connect().catch((error: unknown) => {
+        publishKernelWait("acquire", acquireAt, false);
+        throw error;
+      });
       const existing = wrapped.get(client);
+      publishKernelWait("acquire", acquireAt, true, existing === undefined);
       if (existing) return existing;
       try {
         if (initialize !== undefined) await client.query(initialize, []);

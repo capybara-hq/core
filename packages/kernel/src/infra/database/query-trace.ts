@@ -36,7 +36,18 @@ export interface KernelQueryDiagnostic {
    */
   endedAt: number | null;
   ok: boolean | null;
+  /**
+   * Set when the record is a wait, not a statement (#2308; statement `other`): `acquire` is a
+   * pool checkout up to the client being handed over (`newSession` when the pool opened a
+   * physical session for it), `epoch` an admission's wait for the grant epoch read (Redis).
+   * Report only: no round trip count and no stage arithmetic takes it.
+   */
+  wait?: KernelWait;
+  newSession?: boolean;
 }
+
+/** A traced wait that is not a statement ({@link KernelQueryDiagnostic.wait}). */
+export type KernelWait = "acquire" | "epoch";
 
 /** A preflight stage that tags its round trips ({@link withQueryStage}). */
 export type KernelQueryStage = "policy-read";
@@ -56,6 +67,36 @@ export function withQueryStage<T>(stage: KernelQueryStage, run: () => T): T {
 }
 
 const wallClock = () => performance.timeOrigin + performance.now();
+
+/**
+ * The start of a traced wait: the wall clock inside a traced call while a subscriber listens,
+ * undefined otherwise (then the clock is not read and {@link publishKernelWait} does nothing).
+ */
+export function kernelWaitStart(): number | undefined {
+  if (!kernelQueryDiagnostics.hasSubscribers || queryContext.getStore() === undefined)
+    return undefined;
+  return wallClock();
+}
+
+/** Publishes a wait started by {@link kernelWaitStart}, under the call that started it. */
+export function publishKernelWait(
+  wait: KernelWait,
+  startedAt: number | undefined,
+  ok: boolean,
+  newSession?: boolean,
+): void {
+  const callId = startedAt === undefined ? undefined : queryContext.getStore();
+  if (startedAt === undefined || callId === undefined) return;
+  kernelQueryDiagnostics.publish({
+    callId,
+    statement: "other",
+    startedAt,
+    endedAt: wallClock(),
+    ok,
+    wait,
+    ...(newSession !== undefined && { newSession }),
+  } satisfies KernelQueryDiagnostic);
+}
 
 /**
  * Runs `run` with its kernel PostgreSQL round trips traced under `callId`. Without a subscriber

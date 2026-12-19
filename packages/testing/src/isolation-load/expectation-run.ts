@@ -87,6 +87,8 @@ function queriesIn(sample: Sample, stage: Stage): number {
   const inside = (sample.kernel?.kernelQueries ?? []).flatMap((q) =>
     q.endedAt === null ||
     q.stage !== undefined ||
+    // a pool checkout or an epoch wait is no round trip: report only, never subtracted (#2308)
+    q.wait !== undefined ||
     q.startedAt < stage.startedAt ||
     q.endedAt > stage.endedAt
       ? []
