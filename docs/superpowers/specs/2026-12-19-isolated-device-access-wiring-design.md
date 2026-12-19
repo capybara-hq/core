@@ -96,8 +96,11 @@ Tool and route invocations have no `CodecInvocation`, so each call's deadline is
   answer is read back in order. Each upload or answer reserves its whole size in the replica's
   codec sink budget before anything is allocated, and counts toward a cap of two per invocation
   until it is released. The cap is checked before dispatch. An answer is reserved only after the
-  backend returned it, so `overloaded` from `request` does not mean the request was not sent. A
-  per-lane sub-budget, as `DeviceProviderExchange` has, comes before PR 5.
+  backend returned it, so `overloaded` from `request` does not mean the request was not sent.
+  Each lane (the invocation's mode and org, within its revision's broker) also reserves in its
+  own share, `DEVICE_ACCESS_LANE_BYTES` (64 MiB, a quarter of the replica's budget), as
+  `DeviceProviderExchange` has a lane budget: one lane cannot spend the budget every other lane's
+  codec results share.
 - **`reportBlockedHosts`:** the SDK returns void. The child sends it as an ordered frame that the
   host applies before it accepts that invocation's result. Per invocation: at most 32 frames,
   64 hosts per frame, 256 hosts in total, a host of at most 253 bytes, and a `url` of at most
