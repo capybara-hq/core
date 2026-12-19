@@ -20,6 +20,23 @@ this release is not carried over. To upgrade:
    `object-store` alias ([Private endpoints](#private-endpoints-for-plugin-egress)).
 5. Start the replicas on the new release.
 
+The reset is the supported path, not a technical requirement: the release does not change the
+object key layout. One deployment was upgraded in place to 0.1.0-rc.227, keeping its database and
+bucket. Files stored before the upgrade still download, and new uploads and shares work. To do the
+same, take a database dump and a bucket copy first, then:
+
+- Run `docker/isolation-host/setup.sh engine` and then `setup.sh runtime` while the old release
+  still serves. `runtime` refuses until the lane slices from `engine` exist.
+- Stop every replica, then run `init`. It applies the migrations and then exits non-zero until the
+  bootstrap review of the isolated `object-store-s3` is approved. Run
+  `capybara bootstrap review`, approve that hash with `capybara bootstrap approve --review-hash <hash>`, then run `init`
+  again so the bootstrap moves the pin.
+- Recreate the extension Engine guard and its proxy on the new runtime **before** starting the
+  kernel roles. A worker that starts against the earlier guard fails with `isolation_unavailable`,
+  because the object store must be admitted isolated.
+- Start worker, gateway, api and web. No cleanup of the earlier `object-store-s3` revision was
+  needed.
+
 ## Check database role access before rolling the kernel
 
 In enforce mode, startup refuses extra non-superuser members of the kernel schema owner or the
