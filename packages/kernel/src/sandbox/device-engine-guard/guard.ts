@@ -97,7 +97,6 @@ const NETWORK_NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,254}$/;
 const SEGMENT = /^[A-Za-z0-9._:@-]+$/;
 const QUERY = /^[\x21-\x22\x24-\x7e]*$/;
 const EXEC_START = /^\/v1\.44\/exec\/[A-Za-z0-9]+\/start$/;
-const CONTAINER_ATTACH = /^\/v1\.44\/containers\/[A-Za-z0-9][A-Za-z0-9_.-]*\/attach$/;
 const NETWORK_CONNECT = /^\/v1\.44\/networks\/([^/]+)\/connect$/;
 const HOP_BY_HOP = new Set([
   "connection",
@@ -448,9 +447,9 @@ export async function startDeviceEngineGuard(options: DeviceEngineGuardOptions) 
   }
 
   /**
-   * An upgrade request: only an attach or exec start, on an attested connection. Node has
-   * detached its parser, so the connection is terminal whatever the Engine answers: a 101 makes it
-   * a tunnel, anything else is relayed and closed. Client bytes past the request body reach the
+   * An upgrade request: only `POST /v1.44/exec/<id>/start`, the transport's one upgrade (spec
+   * §2.7), on an attested connection. Node has detached its parser, so the connection is terminal
+   * whatever the Engine answers: a 101 makes it a tunnel, anything else is relayed and closed. Client bytes past the request body reach the
    * Engine only after its 101, so they can never be read as another Engine request.
    */
   async function upgrade(conn: Connection, req: IncomingMessage, head: Buffer) {
@@ -466,7 +465,8 @@ export async function startDeviceEngineGuard(options: DeviceEngineGuardOptions) 
       const length = req.headers["content-length"] ?? "0";
       if (
         req.method !== "POST" ||
-        !((EXEC_START.test(path) && query === undefined) || CONTAINER_ATTACH.test(path)) ||
+        !EXEC_START.test(path) ||
+        query !== undefined ||
         req.headers.upgrade?.toLowerCase() !== "tcp" ||
         req.headers["transfer-encoding"] !== undefined ||
         !/^[0-9]{1,6}$/.test(length) ||

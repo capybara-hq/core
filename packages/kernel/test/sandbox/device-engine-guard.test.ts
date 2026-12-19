@@ -297,6 +297,17 @@ describe("per-connection gating", () => {
     expect(env.engine.business()).toEqual([]);
   });
 
+  it("refuses a container attach upgrade on an attested connection and forwards nothing", async () => {
+    const env = await setup();
+    const client = await attested(env);
+    client.socket.write(
+      "POST /v1.44/containers/cap-device-1-g1/attach?stream=1&stdin=1 HTTP/1.1\r\nHost: g\r\nConnection: Upgrade\r\nUpgrade: tcp\r\nContent-Length: 0\r\n\r\n",
+    );
+    expect((await readResponseHead(new ByteReader(client.socket))).status).toBe(403);
+    await client.closed;
+    expect(env.engine.business()).toEqual([]);
+  });
+
   it.each([
     ["another API version", "GET", "/v1.45/version"],
     ["an unversioned path", "GET", "/version"],
