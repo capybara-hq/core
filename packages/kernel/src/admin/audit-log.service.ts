@@ -12,6 +12,7 @@ import {
   type Paged,
   pageOffset,
 } from "../infra/paging/paged-read.js";
+import { E2bMarkers } from "../sandbox/e2b-markers.js";
 import { type AuditTargetKind, auditKindActions, auditTargetKind } from "./audit-targets.js";
 
 /** A cloud resource the kernel could not clean up: an allocation (search by its marker) or an
@@ -28,6 +29,14 @@ export type OrphanCandidate = {
   role: string | null;
   createdAt: Date | null;
   abandonedAt: Date;
+};
+
+/** An orphan candidate as listed: `marker` is what to search the vendor console for, from the
+ * kernel (an E2B sandbox marker is keyed by the marker secret), or null when it cannot be told. */
+export type ListedOrphanCandidate = Omit<OrphanCandidate, "createdAt" | "abandonedAt"> & {
+  marker: string | null;
+  createdAt: string | null;
+  abandonedAt: string;
 };
 
 /**
@@ -172,7 +181,10 @@ const lookupKind = (kind: AuditTargetKind): AuditTargetKind =>
  */
 @Injectable()
 export class AuditLogService {
-  constructor(@Inject(KernelDb) private readonly kdb: KernelDb) {}
+  constructor(
+    @Inject(KernelDb) private readonly kdb: KernelDb,
+    @Inject(E2bMarkers) private readonly e2b: Pick<E2bMarkers, "maybeMarkers">,
+  ) {}
 
   orphanCandidates(page: number) {
     return asPlatform(
@@ -186,12 +198,23 @@ export class AuditLogService {
         from capybara.device_orphan_candidates
         order by abandoned_at desc, orphan_id limit 21 offset ${(page - 1) * 20}
       `.execute(this.kdb.db);
+        const markers = rows.some((row) => row.provider === "device-e2b")
+          ? await this.e2b.maybeMarkers()
+          : undefined;
+        const marker = (row: OrphanCandidate) => {
+          if (row.allocationId === null) return null;
+          if (row.provider !== "device-e2b") return row.allocationId;
+          return markers?.sandbox(row.allocationId) ?? null;
+        };
         return {
-          items: rows.slice(0, 20).map((row) => ({
-            ...row,
-            createdAt: row.createdAt?.toISOString() ?? null,
-            abandonedAt: row.abandonedAt.toISOString(),
-          })),
+          items: rows.slice(0, 20).map(
+            (row): ListedOrphanCandidate => ({
+              ...row,
+              marker: marker(row),
+              createdAt: row.createdAt?.toISOString() ?? null,
+              abandonedAt: row.abandonedAt.toISOString(),
+            }),
+          ),
           more: rows.length > 20,
         };
       },

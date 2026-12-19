@@ -29,7 +29,7 @@
       "path": "/v2/sandboxes",
       "headers": { "X-API-Key": { "$secret": "apiKey" } },
       "query": {
-        "metadata": "capybara-sandbox-name=cap-alloc-01941f29-7c00-4000-8000-000000000007",
+        "metadata": "capybara-sandbox-name=m-67f914a5f36401d316c7e71c9851a5b8",
         "state": "running,paused",
         "limit": "2",
         "nextToken": "page7"
@@ -131,7 +131,10 @@
       "query": {},
       "body": {
         "templateID": "tpl7",
-        "metadata": { "capybara-sandbox-name": "cap-alloc-01941f29-7c00-4000-8000-000000000007" },
+        "metadata": {
+          "capybara-sandbox-name": "m-67f914a5f36401d316c7e71c9851a5b8",
+          "capybara-deployment": "d-e83539f49c6d8cf805d8e4679fd13396"
+        },
         "timeout": 300,
         "autoPause": true,
         "autoPauseMemory": false,
@@ -154,7 +157,7 @@
       "path": "/v2/sandboxes",
       "headers": { "X-API-Key": { "$secret": "apiKey" } },
       "query": {
-        "metadata": "capybara-sandbox-name=cap-alloc-01941f29-7c00-4000-8000-000000000007",
+        "metadata": "capybara-sandbox-name=m-67f914a5f36401d316c7e71c9851a5b8",
         "state": "running,paused",
         "limit": "2"
       }
@@ -162,7 +165,7 @@
     "response": [
       {
         "sandboxID": "sb7",
-        "metadata": { "capybara-sandbox-name": "cap-alloc-01941f29-7c00-4000-8000-000000000007" }
+        "metadata": { "capybara-sandbox-name": "m-67f914a5f36401d316c7e71c9851a5b8" }
       }
     ]
   },
@@ -176,7 +179,7 @@
     },
     "response": {
       "sandboxID": "sb7",
-      "metadata": { "capybara-sandbox-name": "cap-alloc-01941f29-7c00-4000-8000-000000000007" },
+      "metadata": { "capybara-sandbox-name": "m-67f914a5f36401d316c7e71c9851a5b8" },
       "templateID": "tpl7",
       "domain": "example.invalid",
       "state": "running",
@@ -193,7 +196,7 @@
     },
     "response": {
       "sandboxID": "sb7",
-      "metadata": { "capybara-sandbox-name": "cap-alloc-01941f29-7c00-4000-8000-000000000007" },
+      "metadata": { "capybara-sandbox-name": "m-67f914a5f36401d316c7e71c9851a5b8" },
       "templateID": "tpl7",
       "domain": "example.invalid",
       "state": "paused"

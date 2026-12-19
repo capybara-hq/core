@@ -5423,7 +5423,8 @@
           "key_revoked": "Its key was retired as revoked",
           "create_multiple": "A create left more than one resource",
           "create_unresolved": "A create could not be resolved"
-        }
+        },
+        "noMarker": "Unavailable: the E2B marker secret is not configured or does not match"
       },
       "title": "Audit log",
       "description": "Platform-level actions, newest first. Pick an organization in the Organization filter to see the actions inside it.",
@@ -5621,6 +5622,9 @@
         "deviceCloudErasure": "Recorded the result of device resource cleanup",
         "deviceCloudErasureAbandonment": "Abandoned device resource cleanup",
         "deviceCredentialRetired": "Retired a device provider key version",
+        "deviceOrphanFound": "Found a leftover device resource at the provider",
+        "deviceOrphanDeletedWithHead": "Deleted a leftover device resource with the newest provider key",
+        "deviceE2bMarkerInitialized": "Recorded the E2B marker secret check",
         "deviceEngineEnrolled": "Enrolled the device Engine",
         "deviceEngineModeRaised": "Raised the device Engine pairing to paired",
         "deviceEngineReenrolled": "Re-enrolled the device Engine",

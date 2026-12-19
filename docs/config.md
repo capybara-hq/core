@@ -243,6 +243,7 @@ The defaults of secret fields do not appear in this document.
 | `devices.dialIn.authCodeTtlSeconds` | `CAPYBARA_DEVICES__DIAL_IN__AUTH_CODE_TTL_SECONDS` | `number` | `600` | no | no | Seconds a device sign-in code stays valid before the machine's program must start over (device_sign_in.expired) |
 | `devices.dialIn.pollIntervalSeconds` | `CAPYBARA_DEVICES__DIAL_IN__POLL_INTERVAL_SECONDS` | `number` | `5` | no | no | Seconds the machine's program waits between token polls during sign-in; polling faster gets device_sign_in.slow_down |
 | `devices.dialIn.maxFrameBytes` | `CAPYBARA_DEVICES__DIAL_IN__MAX_FRAME_BYTES` | `number` | `16777216` | no | no | Largest WebSocket frame in bytes accepted from or sent to a dial-in device's machine |
+| `devices.e2b.markerSecret` | `CAPYBARA_DEVICES__E2B__MARKER_SECRET` | `string` | optional | no | yes | 32 random bytes in base64 keying the E2B sandbox and deployment markers; without it every isolated E2B call refuses. Never rotate it |
 | `evals.orgConcurrency` | `CAPYBARA_EVALS__ORG_CONCURRENCY` | `number` | `2` | yes | no | Maximum eval cases executing concurrently per organization across all replicas |
 | `evals.workerConcurrency` | `CAPYBARA_EVALS__WORKER_CONCURRENCY` | `number` | `4` | no | no | Eval case jobs one replica processes at the same time |
 | `evals.defaultTokenCap` | `CAPYBARA_EVALS__DEFAULT_TOKEN_CAP` | `number` | `1000000` | no | no | Token cap of an eval run when none is given; the run stops sending new model requests once it is reached |

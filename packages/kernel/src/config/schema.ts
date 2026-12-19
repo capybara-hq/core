@@ -3140,6 +3140,34 @@ export const KernelConfigSchema = z.strictObject({
             ),
         })
         .prefault({} as never),
+      /**
+       * The isolated E2B transport (E2B transport spec §5.5). The marker secret keys the sandbox
+       * and deployment markers; PG holds only its check value, so a database clone with another
+       * secret matches none of this deployment's sandboxes. Never rotate it: a new secret detaches
+       * every E2B device. Back it up with the rest of the kernel config.
+       */
+      e2b: z
+        .strictObject({
+          markerSecret: platformOnly(
+            z
+              .string()
+              .refine(
+                (v) =>
+                  Buffer.from(v, "base64").length === 32 &&
+                  Buffer.from(v, "base64").toString("base64") === v,
+                "must be 32 random bytes in base64",
+              )
+              .optional()
+              .meta(
+                meta({
+                  secret: true,
+                  description:
+                    "32 random bytes in base64 keying the E2B sandbox and deployment markers; without it every isolated E2B call refuses. Never rotate it",
+                }),
+              ),
+          ),
+        })
+        .prefault({} as never),
     })
     .prefault({} as never),
   evals: z

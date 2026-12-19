@@ -9,6 +9,7 @@ import type { DeviceBinding } from "../extensions/isolated/codecs/device-control
 import type { KernelDb } from "../infra/database/kernel-db.js";
 import { currentScope } from "../infra/database/org-scope.js";
 import { linkSignals } from "../linked-signal.js";
+import type { E2bMarkerSet } from "./e2b-markers.js";
 import type { SandboxLease, SandboxLeases } from "./leases.js";
 import type { SandboxOperationIntents } from "./operation-intents.js";
 import type {
@@ -377,9 +378,10 @@ export function newAllocationId(): string {
   return randomUUID();
 }
 
-export function e2bAllocationMarker(id: string): string {
+/** The keyed `capybara-sandbox-name` of an allocation's sandbox (E2B transport spec §5.1). */
+export function e2bAllocationMarker(markers: E2bMarkerSet, id: string): string {
   if (typeof id !== "string" || !uuid.test(id)) refused();
-  return `cap-alloc-${id}`;
+  return markers.sandbox(id);
 }
 
 type Ledger<T extends CloudStopIdentity> = Omit<T, "resourceId"> & {
@@ -415,6 +417,7 @@ function assertCloudStopIdentity(
 
 /** Direct host inspection on the original engine. A list hit cannot authorize a stop. */
 export function assertE2bStopIdentity(
+  markers: E2bMarkerSet,
   recorded: Ledger<CloudStopIdentity>,
   expected: CloudStopIdentity,
   inspected: InspectionOrigin & {
@@ -428,7 +431,7 @@ export function assertE2bStopIdentity(
     inspected.sandboxID !== recorded.resourceId ||
     !metadata ||
     !Object.hasOwn(metadata, "capybara-sandbox-name") ||
-    metadata["capybara-sandbox-name"] !== e2bAllocationMarker(recorded.allocationId)
+    metadata["capybara-sandbox-name"] !== e2bAllocationMarker(markers, recorded.allocationId)
   )
     refused();
 }

@@ -19,6 +19,7 @@ import {
   E2B_ENVD_USER_AUTH,
   e2bEndpointDigest,
 } from "../../src/sandbox/provider-transports/e2b.js";
+import { TEST_E2B_MARKERS } from "../helpers/e2b-markers.js";
 import { handlesFor } from "../helpers/identity.js";
 import { seedDevice } from "../helpers/sandbox.js";
 import { seedConversation } from "../helpers/tool-fixtures.js";
@@ -228,7 +229,9 @@ async function run(
             JSON.parse(wire).method === "GET"
               ? {
                   sandboxID: instanceId,
-                  metadata: { "capybara-sandbox-name": e2bAllocationMarker(allocationId) },
+                  metadata: {
+                    "capybara-sandbox-name": e2bAllocationMarker(TEST_E2B_MARKERS, allocationId),
+                  },
                   templateID: "tpl7",
                   domain: route.domain,
                   state: "running",
@@ -245,6 +248,7 @@ async function run(
         },
       });
       const host = {
+        markers: async () => TEST_E2B_MARKERS,
         db,
         recordFailure: vi.fn(),
         route: {

@@ -266,7 +266,12 @@ describe("role modules", () => {
     absent(a, ChannelSupervisor);
     const crons = a.get(SchedulerRegistry).getCronJobs();
     expect([...crons.keys()]).toEqual(
-      expect.arrayContaining([BACKGROUND_PRUNE_JOB, GATEWAY_CHECK_JOB, "device-cloud-recovery"]),
+      expect.arrayContaining([
+        BACKGROUND_PRUNE_JOB,
+        GATEWAY_CHECK_JOB,
+        "device-cloud-recovery",
+        "device-e2b-inventory",
+      ]),
     );
     for (const [name, job] of crons) expect(job.isActive, name).toBe(true);
     expect(a.get(LockedIntervalScheduler).names()).toEqual(
@@ -296,6 +301,7 @@ describe("role modules", () => {
       "CloudSweep",
       "ConversationNoticeSweepJob",
       "DirectoryScanJob",
+      "E2bInventory",
       "ErasureSweep",
       "ExtensionDbLoginSweep",
       "ExtensionEffectRelay",
@@ -331,7 +337,7 @@ describe("role modules", () => {
   it("all roles in one process: the same crons and consumers, once each", async () => {
     const a = await start(["api", "worker", "gateway"]);
     const { jobHosts, processors } = scan(a);
-    expect(jobHosts).toHaveLength(37);
+    expect(jobHosts).toHaveLength(38);
     expect(jobHosts).toContain("CloudSweep");
     // the same cron jobs and intervals as the worker-only process, each registered once
     expect(workerSchedules).toBeDefined();

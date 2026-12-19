@@ -30,7 +30,7 @@ beforeAll(async () => {
     dir: fileURLToPath(new URL("../../src/migrations", import.meta.url)),
   });
   raw = createDb(pgc.url, 3);
-  service = new AuditLogService(handlesFor(raw).db);
+  service = new AuditLogService(handlesFor(raw).db, { maybeMarkers: async () => undefined });
 });
 
 afterAll(async () => {
@@ -607,5 +607,35 @@ describe("auditTargetKind", () => {
     expect(auditTargetKind("extension.enabled")).toBe("extension");
     expect(auditTargetKind("extension_point.default_set")).toBeNull();
     expect(auditTargetKind("tool.called")).toBeNull();
+  });
+});
+
+describe("orphan candidate markers", () => {
+  it("shows the kernel's keyed E2B marker, a Docker allocation id, and none without markers", async () => {
+    const { E2bMarkerSet } = await import("../../src/sandbox/e2b-markers.js");
+    const set = new E2bMarkerSet(Buffer.alloc(32, 3));
+    const [e2b, docker] = [crypto.randomUUID(), crypto.randomUUID()];
+    await sql`DELETE FROM capybara.device_orphan_expiry`.execute(raw);
+    await sql`INSERT INTO capybara.device_orphan_expiry (orphan_id, abandoned_at)
+      VALUES (gen_random_uuid(),now()-interval '1 hour'),(gen_random_uuid(),now()-interval '2 hours'),
+      (gen_random_uuid(),now()-interval '3 hours')`.execute(raw);
+    await sql`WITH o AS (SELECT orphan_id, row_number() OVER (ORDER BY abandoned_at DESC) AS n FROM capybara.device_orphan_expiry)
+      INSERT INTO capybara.device_orphan_records
+      (orphan_id,allocation_id,cleanup_resource_id,reason,provider,deployment_id,engine_id,instance_generation,resource_role,created_at)
+      SELECT orphan_id,
+        CASE n WHEN 1 THEN ${e2b}::uuid WHEN 2 THEN ${docker}::uuid END,
+        CASE n WHEN 3 THEN 'sbresource' END,
+        CASE n WHEN 3 THEN 'erasure_abandoned' ELSE 'key_revoked' END,
+        CASE n WHEN 2 THEN 'device-docker' ELSE 'device-e2b' END,
+        gen_random_uuid(),gen_random_uuid(),
+        CASE WHEN n < 3 THEN gen_random_uuid() END,
+        CASE WHEN n < 3 THEN 'instance' END,
+        CASE WHEN n < 3 THEN now() END
+      FROM o`.execute(raw);
+    const marked = new AuditLogService(handlesFor(raw).db, { maybeMarkers: async () => set });
+    const markers = async (s: AuditLogService) =>
+      (await s.orphanCandidates(1)).items.map((i) => i.marker);
+    expect(await markers(marked)).toEqual([set.sandbox(e2b), docker, null]);
+    expect(await markers(service)).toEqual([null, docker, null]);
   });
 });
