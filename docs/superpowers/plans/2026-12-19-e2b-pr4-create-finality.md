@@ -96,3 +96,34 @@ Production stays closed: everything here runs only behind `deviceProviderFixture
 - When this PR adds the producer that writes `device_cleanup_routes`, the producer's file joins
   `ALLOWED_ROUTE_WRITERS` in `test/sandbox/e2b-production-closed.test.ts`. It must be reachable
   only through the fixture-gated `device-e2b` row.
+
+## As delivered (decisions taken during implementation)
+
+- **The profile has no resources.** E2B's alias reply is only `{ templateID, public }`, so the
+  profile is `{ alias, templateID, timeout }` (`e2b-profile.ts`). The template check before the
+  send compares the `templateID`: a template rebuilt under the same alias refuses before any
+  effect.
+- **The producer runs inside the fixture-gated `device-e2b` row** (`e2bCreateEngine` in
+  `device-e2b-host.ts`), with the broker's `bound.generation` as the allocation id, so
+  `sandbox/e2b-create.ts`, the one entry in `ALLOWED_ROUTE_WRITERS`, is reachable only from there.
+  It refuses inside a caller's transaction: the intent commits before the send.
+- **One route per endpoint without a unique index.** The inventory relies on two routes sharing
+  a digest, so the producer takes the `device-e2b-route:<deploymentId>` `XactLock` and looks again
+  before minting a route.
+- **A definite refusal** is a request the endpoint refused before sending (`E2bEndpointError.sent`
+  false) or an E2B-format 4xx other than 408 and 429 (`e2bFormat`). An unreadable or non-E2B reply
+  after the send, a 5xx, a timeout and a lost reply keep the intent `pending`. The caller may
+  still see the broker's outcome-unknown error on a definite refusal; the ledger is authoritative.
+- **A single match that is not this request's echo** (another template, domain or marker) is
+  treated as several matches: recovery deletes it, and nothing is adopted. A listing holding
+  another allocation's marker is not trusted (a failed lookup).
+- **Re-delays carry the run time in the job id** (`device-create-reconcile-<allocationId>-<ms>`),
+  so an early fire, a lost claim and a retry each add a distinct delayed job; the PG gate and the
+  claim make extra runs no-ops.
+- **Metrics:** `capybara.device.e2b_create_intents`,
+  `capybara.device.e2b_create_refused{reason="cap"}`,
+  `capybara.device.e2b_create_settled{outcome,by}` (`by` is `reply` or `reconcile`; outcomes
+  `bound`, `no_effect`, `multiple`, `unresolved`) and
+  `capybara.device.e2b_create_reconcile_failures`.
+- **The late commit after `no_effect`** is the inventory sweep's `late_create` orphan (path a),
+  covered by the integration test.

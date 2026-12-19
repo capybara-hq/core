@@ -885,6 +885,10 @@ security-relevant PRs. Revision 2 changes that:
 
 PRs 1, 2, 3, 4, 7 and 8 are security-relevant and get the coordinator's review.
 
+**Status (2026-12-19).** PRs 1–3 merged (#2326, #2330, #2343). PR 4 delivers
+create finality; its decisions taken during implementation are in the plan
+`docs/superpowers/plans/2026-12-19-e2b-pr4-create-finality.md` ("As delivered").
+
 ## 11. Open points and holds
 
 - **H1.** The E2B marking (#2312; 5.3a marks only dial-in) stays with the coordinator. This spec supplies evidence and enables
