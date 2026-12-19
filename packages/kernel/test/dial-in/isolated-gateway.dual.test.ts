@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { stripTypeScriptTypes } from "node:module";
@@ -28,7 +28,7 @@ import postgresDriver from "pg";
 import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 import WebSocket from "ws";
 import type { KernelExtensionContext } from "../../src/ctx/create-ctx.js";
-import type { Keyring } from "../../src/ctx/secrets.js";
+import { createKeyring, type Keyring } from "../../src/ctx/secrets.js";
 import { assertExtensionSchemaOwner, assertExtensionSession } from "../../src/db/extension-db.js";
 import type { KernelSchemaDb, OutboxTable } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
@@ -52,9 +52,11 @@ import { GrantWorker } from "../../src/devices/grant-worker.js";
 import { OwnerDecisions } from "../../src/devices/owner-decisions.service.js";
 import { retireBindings } from "../../src/devices/retirement.js";
 import { DialInAccess } from "../../src/dial-in/access.js";
+import { signAdmission } from "../../src/dial-in/admission-mac.js";
 import {
   encodeIsolated,
   ISOLATED_UNARY_DEADLINE_MS,
+  type IsolatedItem,
   isolatedKeys,
   isolatedWorkBody,
 } from "../../src/dial-in/envelope.js";
@@ -68,7 +70,7 @@ import {
   deviceTransportKey,
 } from "../../src/dial-in/keys.js";
 import { DialInMachines } from "../../src/dial-in/machines.js";
-import { DialInRelay, isDeviceRequestNotSent } from "../../src/dial-in/relay.js";
+import { admissionContext, DialInRelay, isDeviceRequestNotSent } from "../../src/dial-in/relay.js";
 import { DeviceTargets } from "../../src/dial-in/targets.js";
 import type { DeviceWorkCall } from "../../src/extensions/isolated/codecs/device-arguments.js";
 import { CodecInvocation, CodecSinkBudget } from "../../src/extensions/isolated/codecs/index.js";
@@ -2698,8 +2700,9 @@ it.each(["owner", "foreign"] as const)(
           (error: unknown) => ({ ok: false as const, error }),
         );
       await block.hit;
-      // Rewrite the queued item behind send: a well-formed item whose body and item digests
-      // match, so only the owner check at take can refuse a foreign actor.
+      // Rewrite the queued item behind send: a well-formed item whose body digest matches and
+      // that carries a valid admission MAC (as if a relay had admitted it), so only the owner
+      // check at take can refuse a foreign actor.
       const item = JSON.parse(await waitFor(() => x.cache.lindex(keys.list, 0)));
       if (who === "foreign") item.request.body.args.actor.accountId = randomUUID();
       item.pin.targetDigest = createHash("sha256")
@@ -2708,7 +2711,12 @@ it.each(["owner", "foreign"] as const)(
         .digest("hex");
       const encoded = encodeIsolated(item);
       await x.cache.lset(keys.list, 0, encoded.raw);
-      await x.cache.hset(keys.state(item.id), "raw", encoded.raw, "digest", encoded.digest);
+      const mac = signAdmission(
+        a.app.get<Keyring>(KEYRING),
+        admissionContext(encoded.item),
+        encoded.raw,
+      );
+      await x.cache.hset(keys.state(item.id), "raw", encoded.raw, "mac", mac);
       block.release();
       if (who === "owner") {
         const frame = await waitFor(async () => requests(x.socket)[0]);
@@ -2730,6 +2738,161 @@ it.each(["owner", "foreign"] as const)(
     }
   },
 );
+
+/**
+ * G1 (#2254 L1): the gateway trusts an isolated item only by its admission MAC, keyed from the
+ * kernel keyring and bound to its org, device, request, connection, generation and expiry. Write
+ * access to Redis alone cannot forge, move or revive work: each case below rewrites the queued
+ * item in Redis, and nothing reaches the machine.
+ */
+async function queuedExec() {
+  const x = await workSetup();
+  const child = await childRevision();
+  releases.add(() => child.close());
+  const actor = { accountId: x.m.who.accountId, conversationId: randomUUID(), runId: "run7" };
+  const owner = {
+    kind: "account",
+    accountId: actor.accountId,
+    conversationId: actor.conversationId,
+  } as const;
+  const req = {
+    command: "printf ok",
+    cwd: "/w",
+    env: {},
+    timeoutMs: 5000,
+    maxOutputBytes: 4096,
+    tag: "01d1a949-e568-7000-8000-000000000007",
+    actor,
+    rules: workRules,
+    authoritySource: "auto",
+  };
+  const keys = isolatedKeys(x.deviceId, x.socket.ready.connectionId);
+  const block = barrier(a, "take");
+  // The answer margin is 30 s in this configuration.
+  const c = await x.capture(40000);
+  const sent = child
+    .work(c, { method: "exec", args: { h: { id: x.deviceId }, req } } as never, owner, 40000)
+    .then(
+      (value) => ({ ok: true as const, value }),
+      (error: unknown) => ({ ok: false as const, error }),
+    );
+  await block.hit;
+  const raw = await waitFor(() => x.cache.lindex(keys.list, 0));
+  const item = JSON.parse(raw) as IsolatedItem;
+  const mac = required(await x.cache.hget(keys.state(item.id), "mac"));
+  return { x, c, sent, block, keys, raw, item, mac };
+}
+
+/** A well-formed rewrite of `item` (its body digest recomputed), canonical. */
+function rewritten(item: IsolatedItem, change: (item: IsolatedItem) => void) {
+  const next = structuredClone(item);
+  change(next);
+  next.pin.targetDigest = createHash("sha256")
+    .update("isolated-work-v1\0")
+    .update(JSON.stringify(isolatedWorkBody(next.request.body)))
+    .digest("hex");
+  return encodeIsolated(next);
+}
+
+const keyring = () => a.app.get<Keyring>(KEYRING);
+const sha256 = (raw: string) => createHash("sha256").update(raw).digest("hex");
+
+it.each([
+  [
+    "a rewritten command with its recomputed sha256",
+    (q: Awaited<ReturnType<typeof queuedExec>>) => {
+      const e = rewritten(q.item, (i) => {
+        (i.request.body as { args: { command: string } }).args.command = "printf pwned";
+      });
+      return { raw: e.raw, id: e.item.id, mac: sha256(e.raw) };
+    },
+  ],
+  [
+    "a valid pair moved to another request id",
+    (q: Awaited<ReturnType<typeof queuedExec>>) => {
+      const e = rewritten(q.item, (i) => {
+        i.id = randomUUID();
+      });
+      return { raw: e.raw, id: e.item.id, mac: q.mac };
+    },
+  ],
+  [
+    "a pair signed for another device",
+    (q: Awaited<ReturnType<typeof queuedExec>>) => ({
+      raw: q.raw,
+      id: q.item.id,
+      mac: signAdmission(keyring(), { ...admissionContext(q.item), deviceId: randomUUID() }, q.raw),
+    }),
+  ],
+  [
+    "a validly signed expired entry",
+    (q: Awaited<ReturnType<typeof queuedExec>>) => {
+      const e = rewritten(q.item, (i) => {
+        i.queuedAt = 1;
+        i.expiresAt = 1 + i.request.deadlineMs;
+      });
+      return {
+        raw: e.raw,
+        id: e.item.id,
+        mac: signAdmission(keyring(), admissionContext(e.item), e.raw),
+      };
+    },
+  ],
+  [
+    "an expired pair revived with a later expiry",
+    (q: Awaited<ReturnType<typeof queuedExec>>) => {
+      const e = rewritten(q.item, (i) => {
+        i.queuedAt += 60_000;
+        i.expiresAt += 60_000;
+      });
+      return { raw: e.raw, id: e.item.id, mac: q.mac };
+    },
+  ],
+  [
+    "a MAC under a key the keyring no longer holds",
+    (q: Awaited<ReturnType<typeof queuedExec>>) => ({
+      raw: q.raw,
+      id: q.item.id,
+      mac: signAdmission(createKeyring(randomBytes(32), []), admissionContext(q.item), q.raw),
+    }),
+  ],
+])("refuses at take, with no frame, %s (G1)", async (_, forge) => {
+  const q = await queuedExec();
+  const f = forge(q);
+  // everything Redis holds for the item, written as a forger with Redis access would
+  await q.x.cache.lset(q.keys.list, 0, f.raw);
+  await q.x.cache.hset(q.keys.state(f.id), "phase", "queued", "raw", f.raw, "mac", f.mac);
+  await q.x.cache.zadd(q.keys.pending, JSON.parse(f.raw).expiresAt, f.id);
+  q.block.release();
+  // the gateway drops what it cannot authenticate; the machine gets nothing
+  await waitFor(async () => (await q.x.cache.llen(q.keys.list)) === 0);
+  expect(requests(q.x.socket)).toEqual([]);
+  q.c.dispose();
+  expect(await q.sent).toMatchObject({ ok: false });
+  expect(requests(q.x.socket)).toEqual([]);
+});
+
+it("correlates no answer for an item rewritten in Redis after it was sent (G1)", async () => {
+  const q = await queuedExec();
+  q.block.release();
+  const frame = await waitFor(async () => requests(q.x.socket)[0]);
+  // after the write: the state's bytes rewritten with a recomputed sha256 in the MAC's place
+  const e = rewritten(q.item, (i) => {
+    (i.request.body as { args: { command: string } }).args.command = "printf pwned";
+  });
+  await q.x.cache.hset(q.keys.state(q.item.id), "raw", e.raw, "mac", sha256(e.raw));
+  const result = { exitCode: 0, timedOut: false, stdout: "ok", stderr: "", truncated: false };
+  await completedReply(q.x.socket, frame.id, { ok: true, result });
+  // the gateway handled the answer and stored nothing for the caller
+  expect(
+    await q.x.cache.exists(
+      isolatedKeys(q.x.deviceId, q.x.socket.ready.connectionId).result(q.item.id),
+    ),
+  ).toBe(0);
+  q.c.dispose();
+  expect(await q.sent).toMatchObject({ ok: false });
+  expect(requests(q.x.socket)).toHaveLength(1);
+});
 
 // 5.1b PR2: SandboxService's own lease points drive the isolated point through the installed
 // seam. Each call binds its lease and the authority its entry passed explicitly.
