@@ -3479,7 +3479,7 @@ export class ToolPipeline {
       const reason = verdict.reason;
       // an automation's run records the held class on its task run (shown there, never a grant)
       if (ctx.unattended != null) {
-        await appendMissingGrant(this.deps.db, ctx.unattended.taskRunId, reviewHoldKey(kind));
+        await this.recordReviewHold(ctx.unattended.taskRunId, kind);
       }
       return {
         kind: "result",
@@ -3553,6 +3553,11 @@ export class ToolPipeline {
       entersDevice(tool.key, input)
     );
   }
+  @Transactional()
+  private async recordReviewHold(taskRunId: string, kind: ReviewKind): Promise<void> {
+    await appendMissingGrant(this.deps.db, taskRunId, reviewHoldKey(kind));
+  }
+
   /**
    * The permission review of a managed call, with the escalation state a continued restricted
    * `Bash` call carries to its tool (its sandbox hints: retry with `sandbox: "escalated"` only
@@ -3994,9 +3999,11 @@ export class ToolPipeline {
     // escalation to the review model); without its answer, the profile's approver
     const decidedBy = verdict.approver ?? (facts.taskApproval && delegated ? "task" : approver);
     if (decidedBy === "task" && verdict.decision === "ask") {
+      const kind = reviewKindOf(tool.key);
+      if (ctx.unattended != null) await this.recordReviewHold(ctx.unattended.taskRunId, kind);
       return {
         kind: "result",
-        content: commandUnattendedText(verdict.reason, reviewKindOf(tool.key)),
+        content: commandUnattendedText(verdict.reason, kind),
         review: denyRecord(verdict.by, verdict.rule, verdict.reason),
       };
     }
