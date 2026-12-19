@@ -500,6 +500,10 @@ describe("a suspended instance with an earlier uncertain resume", () => {
     const commitHandle = vi.fn(async () => new Date(2));
     const service: SandboxService = Object.assign(Object.create(SandboxService.prototype), {
       providers: { forDevice: provider },
+      txHost: new TransactionHost(
+        { transaction: () => ({ execute: (fn: (trx: object) => unknown) => fn({}) }) } as never,
+        {} as never,
+      ),
       db: { insertInto: () => insert, selectFrom: select, updateTable: update },
       config: { get: () => ({ sandbox: {} }) },
       log: { warn: vi.fn(), info: vi.fn() },
