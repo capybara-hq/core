@@ -1,5 +1,23 @@
 # @capybara-hq/capybara
 
+## 0.1.0-rc.228
+
+### Patch Changes
+
+- 2daf15b: The permission review names each device host service as running as the device's owner, outside
+  the sandbox. The extension page and the permission inventory say that the server is isolated,
+  rather than calling the whole plugin isolated.
+- Updated dependencies [4dc3158]
+- Updated dependencies [547b474]
+- Updated dependencies [ffa333d]
+- Updated dependencies [683f53e]
+- Updated dependencies [9322371]
+- Updated dependencies [a85c617]
+- Updated dependencies [d0d501b]
+- Updated dependencies [01c6461]
+- Updated dependencies [988b46e]
+  - @capybara-hq/kernel@0.1.0-rc.199
+
 ## 0.1.0-rc.227
 
 ### Patch Changes
