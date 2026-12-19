@@ -8,44 +8,8 @@ import {
 } from "../lifecycle/tokens.js";
 import { DEVICE_ACCESS_SEAM_ENTRY } from "./execution-realm.js";
 import type { IsolatedSectionGrant } from "./isolated/admission.js";
-import { MODEL_FIXTURE_PLUGINS } from "./isolated/model-fixture-names.js";
 
 type Revision = { plugin: string; version: string; sha512: string | null };
-
-/** The pin comes from the test host. The identity comes from the reviewed archive. */
-export function modelFixtureFor(options: KernelIsolationTestSeams | undefined, revision: Revision) {
-  if (!options || !Object.hasOwn(options, KERNEL_ISOLATION_TEST_SEAMS)) return undefined;
-  const seam = options[KERNEL_ISOLATION_TEST_SEAMS];
-  if (!seam || !Object.hasOwn(seam, "modelProviderFixture")) return undefined;
-  const pin = seam.modelProviderFixture;
-  if (
-    !pin ||
-    !(
-      (pin.plugin === MODEL_FIXTURE_PLUGINS.fake && pin.embeddingModel === "emb-1") ||
-      (pin.plugin === MODEL_FIXTURE_PLUGINS.load &&
-        pin.version === "0.1.0" &&
-        !Object.hasOwn(pin, "embeddingModel"))
-    ) ||
-    pin.point !== "model-provider@2" ||
-    typeof pin.version !== "string" ||
-    !pin.version ||
-    typeof pin.sha512 !== "string" ||
-    !/^[0-9a-f]{128}$/.test(pin.sha512) ||
-    revision.plugin !== pin.plugin ||
-    revision.version !== pin.version ||
-    revision.sha512 !== pin.sha512
-  )
-    return undefined;
-  return Object.freeze({ ...pin });
-}
-
-const MODEL_FIXTURE_SECTION = Symbol("model fixture section");
-export interface ModelFixtureGrant {
-  [MODEL_FIXTURE_SECTION]?: PluginExtensionSection;
-}
-export function admitsModelFixture(grant: ModelFixtureGrant, section: PluginExtensionSection) {
-  return grant[MODEL_FIXTURE_SECTION] === section;
-}
 
 /**
  * The seam's admission flags of a plugin (TESTS ONLY), never `deviceFullAccess`: only a live
@@ -63,18 +27,22 @@ export function testAdmissionFor(
   return flags;
 }
 
-/** Preserve other test grants. Only a verified config archive receives a section-bound exception. */
-export function testSectionGrantFor(
+/**
+ * The isolation-load driver's member reader for `plugin`'s model streams (TESTS ONLY): the seam's
+ * own `readModelLoadMember`, only when the seam is set on the options themselves (never inherited)
+ * and admits `model-provider@2` for that plugin. Undefined otherwise, so no manifest, config, CLI
+ * or HTTP input can reach it.
+ */
+export function testModelLoadMemberFor(
   options: KernelIsolationTestSeams | undefined,
   plugin: string,
-  source: { section: PluginExtensionSection; sha512?: string | undefined },
-): IsolatedSectionGrant | undefined {
-  const grant = testAdmissionFor(options, plugin);
-  const { section, sha512 } = source;
-  const { name, version } = section.manifest;
-  if (name !== plugin || !sha512 || !modelFixtureFor(options, { plugin, version, sha512 }))
-    return grant;
-  return { ...grant, [MODEL_FIXTURE_SECTION]: section };
+): (() => Readonly<{ orgId: string; accountId: string }> | undefined) | undefined {
+  if (!options || !Object.hasOwn(options, KERNEL_ISOLATION_TEST_SEAMS)) return undefined;
+  const seam = options[KERNEL_ISOLATION_TEST_SEAMS];
+  if (!seam || !Object.hasOwn(seam, "readModelLoadMember")) return undefined;
+  if (testAdmissionFor(options, plugin)?.modelProviderFixture !== true) return undefined;
+  const read = seam.readModelLoadMember;
+  return typeof read === "function" ? read : undefined;
 }
 
 /**
@@ -82,9 +50,9 @@ export function testSectionGrantFor(
  * The only source is {@link KERNEL_ISOLATION_TEST_SEAMS} on the `KernelAppOptions` a test passes:
  * no manifest, config, catalog, CLI or HTTP input reaches it, and the kernel never sets it.
  *
- * A model fixture also requires a matching archive identity. A name alone is insufficient.
- * The other points are derived from the plugin's admission flags, never listed freely:
- * `conversationTargetFixture` gives `conversation-target@1`,
+ * The points are derived from the plugin's admission flags, never listed freely:
+ * `modelProviderFixture` gives `model-provider@2` (the binding's identity is the reviewed
+ * revision's, never the seam's), `conversationTargetFixture` gives `conversation-target@1`,
  * `identitySourceFixture` gives `identity-source@1`, `pushProviderFixture` gives `push-provider@1`,
  * `deviceAccessFixture` gives the seam entry `device-access` (`DEVICE_ACCESS_SEAM_ENTRY`), which
  * drops the server forcing keys of the device-access families but not the host family's
@@ -101,8 +69,7 @@ export function testIsolatedPointsFor(
   const plugin = typeof identity === "string" ? identity : identity.plugin;
   const flags = admission && Object.hasOwn(admission, plugin) ? admission[plugin] : undefined;
   const points: string[] = [];
-  if (typeof identity !== "string" && modelFixtureFor(options, identity))
-    points.push("model-provider@2");
+  if (flags?.modelProviderFixture === true) points.push("model-provider@2");
   if (flags?.identitySourceFixture === true) points.push("identity-source@1");
   if (flags?.channelFixture === true) points.push("channel@1");
   if (flags?.conversationTargetFixture === true) points.push("conversation-target@1");

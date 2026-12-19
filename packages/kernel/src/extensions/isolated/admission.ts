@@ -6,6 +6,7 @@ import {
   extensionPointRefs,
   ISOLATED_EXTENSION_POINTS,
   ISOLATED_SURFACE_SINCE,
+  MODEL_PROVIDER_EXTENSION_POINT_V2,
   type PluginExtensionSection,
   pushCredentialFields,
   type StaticExtensionManifest,
@@ -17,7 +18,6 @@ import { declaresVendorRow } from "../../net/model-routes.js";
 import type { OfficialNpmRevision } from "../../packages/official-publisher.js";
 import { UNTRUSTED_SCHEMA_MAX_BYTES } from "../../tools/validate.js";
 import { identitySourceShapeFits } from "../execution-realm.js";
-import { admitsModelFixture, type ModelFixtureGrant } from "../isolation-test-seam.js";
 import { fieldLevels, pathLevel } from "../org-levels.js";
 import { permissionSetOfSection } from "../package.js";
 import { permissionKeys } from "../permission-set.js";
@@ -450,7 +450,7 @@ export function unbrokeredSecretFields(section: SecretSection): string[] {
 /** The permission declarations an isolated identity source may carry beside its policy. */
 // capybara:allow-module-state read-only constant
 /** What the isolated server admission takes from a revision's grant. */
-export interface IsolatedSectionGrant extends ModelFixtureGrant {
+export interface IsolatedSectionGrant {
   /**
    * The revision's live grant covers browser full access (`execution.full-access:browser`): its
    * client entry, client permission and UI components run in the page beside the isolated server
@@ -476,6 +476,8 @@ export interface IsolatedSectionGrant extends ModelFixtureGrant {
   /** Test-only admission before conversation-target@1 has catalog evidence. */
   conversationTargetFixture?: true;
   channelFixture?: true;
+  /** Test-only admission of `model-provider@2` before the 4.4a marking. */
+  modelProviderFixture?: true;
   /** No-op since catalog 12. Kept for existing isolation harness callers. */
   httpRoutesFixture?: true;
   /** No-op since catalog 12. Kept for existing isolation harness callers. */
@@ -549,15 +551,16 @@ export function assertIsolatedSection(
   }
   const permissions = manifest.permissions;
   const provides = extensionPointRefs(manifest.provides);
-  const modelFixture = admitsModelFixture(grant, section);
+  // An isolated model provider binds only its model registration (the child refuses any other),
+  // so it provides model-provider@2 alone and depends on nothing, marked or not.
+  const modelProvider = provides.includes(MODEL_PROVIDER_EXTENSION_POINT_V2);
   if (
-    modelFixture &&
-    (provides.length !== 1 ||
-      provides[0] !== "model-provider@2" ||
-      manifest.requires.length ||
-      manifest.optional.length)
+    modelProvider &&
+    (provides.length !== 1 || manifest.requires.length || manifest.optional.length)
   )
-    throw new Error("Expected only the model-provider@2 test fixture");
+    throw new Error(
+      "An isolated model provider provides only model-provider@2 and requires no other extension point",
+    );
   const deviceFixture =
     grant.deviceProviderFixture === true &&
     provides.length === 1 &&
@@ -587,7 +590,11 @@ export function assertIsolatedSection(
   const inPage = grant.browserFullAccess === true;
   if (
     (!inPage && (client !== undefined || permissions?.client)) ||
-    (!modelFixture && !provides.every(isolatedPoint)) ||
+    !provides.every(
+      (point) =>
+        isolatedPoint(point) ||
+        (grant.modelProviderFixture === true && point === MODEL_PROVIDER_EXTENSION_POINT_V2),
+    ) ||
     !extensionPointRefs(manifest.requires ?? []).every(isolatedPoint) ||
     !extensionPointRefs(manifest.optional ?? []).every(isolatedPoint) ||
     manifest.ui?.some(

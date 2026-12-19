@@ -38,6 +38,12 @@ export function modelLoadMembers() {
   };
 }
 
+/**
+ * The isolation test seam of the isolated arm: the channel and model fixtures' points admitted
+ * isolated, and the driver's member reader of model streams. The isolated arm needs the packed
+ * model archive (`sha512`); the model binding takes its identity from that reviewed archive, never
+ * from the seam.
+ */
 export function loadFixtureSeam(
   sha512: string | undefined,
   members?: ReturnType<typeof modelLoadMembers>,
@@ -45,14 +51,11 @@ export function loadFixtureSeam(
   if (!sha512) throw new Error("Missing model digest");
   return {
     [KERNEL_ISOLATION_TEST_SEAMS]: {
-      admission: { [WORKLOADS.channel.plugin]: { channelFixture: true as const } },
+      admission: {
+        [WORKLOADS.channel.plugin]: { channelFixture: true as const },
+        [WORKLOADS.model.plugin]: { modelProviderFixture: true as const },
+      },
       ...(members && { readModelLoadMember: members.read }),
-      modelProviderFixture: {
-        plugin: WORKLOADS.model.plugin,
-        version: "0.1.0",
-        sha512,
-        point: "model-provider@2",
-      } as const,
     },
   };
 }

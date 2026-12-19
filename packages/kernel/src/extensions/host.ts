@@ -12,6 +12,7 @@ import {
   type ExtensionPointRef,
   extensionPointRefs,
   type LocalizedName,
+  MODEL_PROVIDER_EXTENSION_POINT_V2,
   OBJECT_STORE_EXTENSION_POINT,
   type ObjectStore,
   type PluginExtensionSection,
@@ -236,10 +237,9 @@ import { ExtensionUsageCounters, ExtensionUsageFlusher } from "./isolated/usage.
 import {
   channelFixtureFor,
   inProcessE2bRefused,
-  modelFixtureFor,
   testAdmissionFor,
   testIsolatedPointsFor,
-  testSectionGrantFor,
+  testModelLoadMemberFor,
 } from "./isolation-test-seam.js";
 import { parseLoadGate } from "./org-levels.js";
 import { declaredDisplayName, permissionSetOfSection, readMigrationSql } from "./package.js";
@@ -257,7 +257,7 @@ import {
   type RevisionFacts,
   revisionDecision,
 } from "./revision-approvals.js";
-import { readLiveGrant } from "./revision-grants.js";
+import { instanceRevision, type RevisionIdentity, readLiveGrant } from "./revision-grants.js";
 import { RevisionReviews } from "./revision-review.js";
 import {
   type AdmissionLeaseState,
@@ -595,6 +595,23 @@ export function declaredRevisionFacts(
     } as unknown as RevisionFacts["section"],
     required: true,
   };
+}
+
+/**
+ * The reviewed revision of a config-declared isolated archive being started: its own sha512, the
+ * identity its grant is keyed by, only when the started revision (`revision`, the archive's sha256
+ * digest) is that archive and the declared revision facts carry the same sha512. Undefined
+ * otherwise, so a model provider start is refused.
+ */
+export function configuredReviewedRevision(
+  plugin: string,
+  isolated: Pick<IsolatedSource, "sha512" | "digest"> | undefined,
+  revision: string,
+  declared: { version: string; sha512: string } | undefined,
+): RevisionIdentity | undefined {
+  if (!isolated?.sha512 || isolated.digest !== revision || declared?.sha512 !== isolated.sha512)
+    return undefined;
+  return { plugin, version: declared.version, sha512: declared.sha512 };
 }
 
 /**
@@ -1069,7 +1086,7 @@ export class ExtensionHost {
       if (source) {
         assertIsolatedSection(
           source.section,
-          bootAdmission(source.section, testSectionGrantFor(opts, name, source)),
+          bootAdmission(source.section, testAdmissionFor(opts, name)),
         );
       }
       const r = await migratePlugin(
@@ -1983,7 +2000,7 @@ export class ExtensionHost {
       entry.manifest = pinSourceFixture(this.options, entry, "config");
       const { manifest, isolated } = entry;
       if (!isolated) continue;
-      const test = testSectionGrantFor(this.options, manifest.name, isolated);
+      const test = testAdmissionFor(this.options, manifest.name);
       try {
         // the device realm of host services is checked at activation, from the live grant
         assertIsolatedSection(isolated.section, bootAdmission(isolated.section, test));
@@ -2507,7 +2524,7 @@ export class ExtensionHost {
     );
   }
 
-  /** Installed revisions retain only the named test grants. The model pin is config-only. */
+  /** The isolation test seam's admission flags of a plugin (tests only; none without the seam). */
   private testAdmission(name: string): IsolatedSectionGrant | undefined {
     return testAdmissionFor(this.options, name);
   }
@@ -2548,10 +2565,27 @@ export class ExtensionHost {
       { name: spec.manifest.name, version: spec.manifest.version, section: isolated.section },
       grant,
     );
-    return withTestAdmission(
-      granted,
-      testSectionGrantFor(this.options, spec.manifest.name, isolated),
-    );
+    return withTestAdmission(granted, testAdmissionFor(this.options, spec.manifest.name));
+  }
+
+  /**
+   * The reviewed revision an isolated instance start runs, as its grant is bound to: a
+   * config-declared archive's own sha512 (only when the started digest is that archive's), an
+   * install's package row. Undefined when there is none (an install whose sha512 is not recorded
+   * yet): the caller refuses what needs it.
+   */
+  private async reviewedIsolatedRevision(
+    spec: InstanceSpec,
+    revision: string,
+    declared: { version: string; sha512: string } | undefined,
+  ): Promise<RevisionIdentity | undefined> {
+    const name = spec.manifest.name;
+    if (spec.source === "install") {
+      if (!spec.sha256 || spec.sha256 !== revision) return undefined;
+      const db = kernelDb(this.deps.db);
+      return (await instanceRevision(db, name, { sha256: spec.sha256 })) ?? undefined;
+    }
+    return configuredReviewedRevision(name, spec.isolated, revision, declared);
   }
 
   /** The tier this replica serves the exact revision in, or undefined when it does not serve it. */
@@ -5579,14 +5613,13 @@ export class ExtensionHost {
           revision,
           observer,
           section: spec.isolated.section,
-          ...(spec.source === "config" &&
-            spec.isolated.sha512 &&
-            spec.isolated.digest === revision &&
-            modelFixtureFor(this.options, {
-              plugin: name,
-              version: manifest.version,
-              sha512: spec.isolated.sha512,
-            }) && { modelFixture: { seams: this.options, sha512: spec.isolated.sha512 } }),
+          // a model provider's lanes and binding are keyed by the reviewed archive digest
+          ...(extensionPointRefs(spec.isolated.section.manifest.provides).includes(
+            MODEL_PROVIDER_EXTENSION_POINT_V2,
+          ) && {
+            reviewed: await this.reviewedIsolatedRevision(spec, revision, declaredRevision),
+            testModelLoadMember: testModelLoadMemberFor(this.options, name),
+          }),
           // a staged start reuses the convergence's admission, except the device realm of host
           // services, read again from the live grant (#2278 L5; the lease refuses per call too)
           grant:

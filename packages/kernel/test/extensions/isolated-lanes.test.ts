@@ -57,7 +57,6 @@ import {
   warningWindow,
 } from "../../src/extensions/isolated/lanes.js";
 import { IsolationObserver } from "../../src/extensions/isolated/metrics.js";
-import { MODEL_FIXTURE_PLUGINS } from "../../src/extensions/isolated/model-fixture-names.js";
 import { PG_ACQUIRE_DROPPED_MAX } from "../../src/extensions/isolated/pg-acquire-metrics.js";
 import type {
   PgLease,
@@ -79,10 +78,6 @@ import {
 } from "../../src/extensions/isolated/sandbox.js";
 import { readSandboxCheck } from "../../src/extensions/isolated/sandbox-diagnostic.js";
 import { ExtensionUsageCounters } from "../../src/extensions/isolated/usage.js";
-import {
-  KERNEL_ISOLATION_TEST_SEAMS,
-  type KernelIsolationTestSeams,
-} from "../../src/lifecycle/tokens.js";
 import { createLogger } from "../../src/log.js";
 
 vi.mock("../../src/extensions/isolated/pg-multiplexer.js", () => ({
@@ -994,20 +989,13 @@ describe("an invocation's first database lease, sent with its request (#1519)", 
   it("issues none for a model transfer, one for a plain call on the same lane", async () => {
     declaresTables = true;
     const sha512 = "a".repeat(128);
-    manifest = { name: MODEL_FIXTURE_PLUGINS.fake, version: "1.0.0" } as StaticExtensionManifest;
-    const seams = {
-      [KERNEL_ISOLATION_TEST_SEAMS]: {
-        modelProviderFixture: {
-          plugin: MODEL_FIXTURE_PLUGINS.fake,
-          version: "1.0.0",
-          sha512,
-          point: "model-provider@2",
-          embeddingModel: "emb-1",
-        },
-      },
-    } as unknown as KernelIsolationTestSeams;
+    manifest = {
+      name: "model-fake",
+      version: "1.0.0",
+      provides: ["model-provider@2"],
+    } as unknown as StaticExtensionManifest;
     const lanes = supervisor(undefined, undefined, undefined, undefined, undefined, {
-      modelFixture: { seams, sha512, warmRole: "api" },
+      modelProvider: { sha512, warmRole: "api" },
     });
     await lanes.register();
     const frames: ChildInvoke[] = [];
@@ -1028,6 +1016,41 @@ describe("an invocation's first database lease, sent with its request (#1519)", 
       ["model-provider.embed", undefined, undefined],
       ["run", "preissued-token-1", true],
     ]);
+  });
+
+  it("keys model lanes only by a reviewed digest of a model-only revision", async () => {
+    const model = (sha512: string, provides: string[]) => {
+      manifest = {
+        name: "any-model",
+        version: "1.0.0",
+        provides,
+      } as unknown as StaticExtensionManifest;
+      return () =>
+        supervisor(undefined, undefined, undefined, undefined, undefined, {
+          modelProvider: { sha512, warmRole: "api" },
+        });
+    };
+    expect(model("a".repeat(128), ["model-provider@2"])().modelDigest).toBe("a".repeat(128));
+    for (const sha512 of ["", "bad", "A".repeat(128), "a".repeat(127)])
+      expect(model(sha512, ["model-provider@2"])).toThrow();
+    for (const provides of [[], ["context@1"], ["model-provider@2", "context@1"]])
+      expect(model("a".repeat(128), provides)).toThrow();
+    // a model lane's call must carry the lanes' digest
+    const lanes = model("b".repeat(128), ["model-provider@2"])();
+    await lanes.register();
+    handleInvocation = async () => null;
+    await expect(
+      lanes.invoke("model-provider.embed", [], {
+        ...org("a"),
+        model: {
+          method: "model.embed",
+          sha512: "c".repeat(128),
+          confirm: async () => {},
+          read: (payload: unknown) => payload,
+          settle: async () => {},
+        },
+      }),
+    ).rejects.toMatchObject({ code: "refused" });
   });
 
   it("issues none when the call is refused or cancelled before dispatch", async () => {

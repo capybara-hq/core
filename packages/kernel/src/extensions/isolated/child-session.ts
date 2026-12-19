@@ -8,8 +8,10 @@ import {
   type ExtensionContext,
   type ExtensionManifest,
   type ExtensionOutbox,
+  extensionPointRefs,
   type InboxCtx,
   isIdentitySourceRefused,
+  MODEL_PROVIDER_EXTENSION_POINT_V2,
   type StagedExtensionEffect,
   staticManifestOf,
   type TriggerEvent,
@@ -39,7 +41,11 @@ import {
   type ChildIngressLimits,
   childIngressSchema,
 } from "./child-ingress.js";
-import { invokeChildModel, modelFixtureRegistration, type RegisteredModel } from "./child-model.js";
+import {
+  invokeChildModel,
+  modelProviderRegistration,
+  type RegisteredModel,
+} from "./child-model.js";
 import { ChildPauseMonitor } from "./child-pauses.js";
 import {
   type ChildBrokerCall,
@@ -65,7 +71,6 @@ import { readPreview } from "./codecs/file-preview.js";
 import { MODEL_TRANSFERS } from "./codecs/model-transfer.js";
 import { storageNamingConfig } from "./codecs/object-store.js";
 import { ChildTarget, targetCodec } from "./codecs/target-wire.js";
-import { MODEL_FIXTURE_PLUGINS } from "./model-fixture-names.js";
 import { PgAcquireReservoir } from "./pg-acquire-metrics.js";
 import {
   IsolatedRpcError,
@@ -228,7 +233,7 @@ export function createChildSession(
   const target = new ChildTarget((domain, method, args, signal, bytes) =>
     broker(domain, method, args, signal, bytes),
   );
-  let registration: ReturnType<typeof modelFixtureRegistration> | undefined;
+  let registration: ReturnType<typeof modelProviderRegistration> | undefined;
   let model: RegisteredModel | undefined;
   const ledger = new ChildRegistrationLedger(
     (handle, size) => readPreview(size, () => broker("preview", "read", [handle])),
@@ -635,8 +640,7 @@ export function createChildSession(
     const loaded = (await import(entry.href)) as { default?: ExtensionManifest };
     signal.throwIfAborted();
     if (!loaded.default) throw new Error("The isolated extension has no manifest");
-    const declared = defineExtension(loaded.default);
-    manifest = declared;
+    manifest = defineExtension(loaded.default);
     pool = dbFor(
       init,
       options.postgresDir ?? POSTGRES_DIR,
@@ -650,13 +654,15 @@ export function createChildSession(
       guardDb(pool.withSchema(pluginSchemaName(manifest.name)), manifest.name, transactions);
     const staticManifest = staticManifestOf(manifest);
     const schema = manifest.config?.deployment;
-    if (init.modelFixture) {
+    if (init.modelProvider) {
+      const provides = extensionPointRefs(staticManifest.provides);
       if (
         mode === "setupCheck" ||
-        !Object.values(MODEL_FIXTURE_PLUGINS).some((name) => name === declared.name)
+        provides.length !== 1 ||
+        provides[0] !== MODEL_PROVIDER_EXTENSION_POINT_V2
       )
         throw new IsolatedRpcError("refused");
-      registration = modelFixtureRegistration();
+      registration = modelProviderRegistration();
     }
     context = buildContext();
     try {

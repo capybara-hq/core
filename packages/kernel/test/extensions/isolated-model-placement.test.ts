@@ -10,9 +10,10 @@ import {
   MODEL_PROVIDER_EXTENSION_POINT_V2 as point,
   staticManifestOf,
 } from "@capybara-hq/plugin-sdk";
-import { afterAll, beforeAll, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import fake from "../../../../plugins/model-fake/src/index.js";
 import { executionDecision } from "../../src/extensions/execution-realm.js";
+import { configuredReviewedRevision } from "../../src/extensions/host.js";
 import {
   assertIsolatedSection,
   deploymentConfigIsolatable,
@@ -21,8 +22,8 @@ import { ChildRegistrationLedger } from "../../src/extensions/isolated/child-reg
 import { CodecSinkBudget } from "../../src/extensions/isolated/codecs/index.js";
 import { ModelInputs } from "../../src/extensions/isolated/codecs/model-input.js";
 import {
-  bindModelFixture,
-  modelFixtureRegistration,
+  bindModelProvider,
+  modelProviderRegistration,
 } from "../../src/extensions/isolated/codecs/model-provider.js";
 import {
   type ConfiguredExtensionPackage,
@@ -30,11 +31,16 @@ import {
   stageConfiguredExtensionPackage,
 } from "../../src/extensions/isolated/configured-package.js";
 import { IsolatedExtensionQuota, type IsolatedLanes } from "../../src/extensions/isolated/lanes.js";
-import { registryFixture } from "../../src/extensions/isolated/model-lane.js";
+import {
+  bindIsolatedModelProvider,
+  IsolatedModelRefusal,
+  isolatedModelLanes,
+} from "../../src/extensions/isolated/model-lane.js";
 import { MODEL_RESOLUTION } from "../../src/extensions/isolated/model-resolution.js";
 import {
+  testAdmissionFor,
   testIsolatedPointsFor,
-  testSectionGrantFor,
+  testModelLoadMemberFor,
 } from "../../src/extensions/isolation-test-seam.js";
 import { permissionSetOfPackage } from "../../src/extensions/package.js";
 import { permissionKeys } from "../../src/extensions/permission-set.js";
@@ -57,8 +63,8 @@ const version = fake.version;
 // Pack once during collection so a cold pack-plugin process does not consume the setup hook.
 const bytes = await packModelFixture();
 const revision = () => ({ plugin, version, sha512: archive.sha512 });
-const grant = (source = archive.review.section) =>
-  testSectionGrantFor(options, plugin, { section: source, sha512: archive.sha512 });
+// the seam's admission of model-provider@2, as the host merges it into the revision's grant
+const grant = () => testAdmissionFor(options, plugin);
 beforeAll(async () => {
   dir = await mkdtemp(join(tmpdir(), "model-placement-"));
   const file = join(dir, "model.tgz");
@@ -66,16 +72,9 @@ beforeAll(async () => {
   archive = await readConfiguredExtensionPackage(file, dir);
   const { entryUrl } = await stageConfiguredExtensionPackage(archive, join(dir, "cache"));
   manifest = (await import(entryUrl)).default as ExtensionManifest;
+  expect(archive.sha512).toBe(createHash("sha512").update(bytes).digest("hex"));
   options = {
-    [KERNEL_ISOLATION_TEST_SEAMS]: {
-      modelProviderFixture: {
-        plugin,
-        version,
-        point,
-        sha512: createHash("sha512").update(bytes).digest("hex"),
-        embeddingModel: "emb-1",
-      },
-    },
+    [KERNEL_ISOLATION_TEST_SEAMS]: { admission: { [plugin]: { modelProviderFixture: true } } },
   };
 });
 afterAll(async () => {
@@ -94,34 +93,50 @@ const transport = {
   chat: vi.fn(),
   image: vi.fn(),
   embedding: () => ({
-    signal,
-    deadline: performance.now() + 60000,
-    inputs: new ModelInputs(new CodecSinkBudget()),
-    send,
+    info: { maxInputTokens: 512, maxBatch: 4, dimensions: [8, 16], defaultDimensions: 8 },
+    dispatch: {
+      signal,
+      deadline: performance.now() + 60000,
+      inputs: new ModelInputs(new CodecSinkBudget()),
+      send,
+    },
   }),
 };
+const reviewed = () => ({ sha512: archive.sha512, review: { section: archive.review.section } });
 
-it("admits the chat load archive only by exact identity and without embedding privileges", () => {
-  const identity = {
-    plugin: "isolation-load-model",
-    version: "0.1.0",
-    sha512: archive.sha512,
-  } as const;
-  const pin = { ...identity, point } as const;
-  const seam = { [KERNEL_ISOLATION_TEST_SEAMS]: { modelProviderFixture: pin } };
-  expect(testIsolatedPointsFor(seam, identity)).toEqual([point]);
-  expect(testIsolatedPointsFor(seam, identity.plugin)).toBeUndefined();
-  expect(testIsolatedPointsFor({}, identity)).toBeUndefined();
-  expect(testIsolatedPointsFor(seam, { ...identity, sha512: "0".repeat(128) })).toBeUndefined();
-  for (const change of [{ version: "0.1.1" }, { embeddingModel: "emb-1" }]) {
-    const altered = {
-      [KERNEL_ISOLATION_TEST_SEAMS]: { modelProviderFixture: { ...pin, ...change } },
-    } as KernelIsolationTestSeams;
-    expect(testIsolatedPointsFor(altered, { ...identity, ...change })).toBeUndefined();
-  }
+it("admits model-provider@2 only through the seam's admission flag, never by identity", () => {
+  expect(testIsolatedPointsFor(options, plugin)).toEqual([point]);
+  expect(testIsolatedPointsFor(options, revision())).toEqual([point]);
+  expect(testIsolatedPointsFor(options, "other")).toBeUndefined();
+  expect(testIsolatedPointsFor({}, revision())).toBeUndefined();
+  // an archive pin in the old shape names nothing any more
+  const pinned = {
+    [KERNEL_ISOLATION_TEST_SEAMS]: {
+      modelProviderFixture: { plugin, version, sha512: archive.sha512, point },
+    },
+  } as unknown as KernelIsolationTestSeams;
+  expect(testIsolatedPointsFor(pinned, revision())).toBeUndefined();
+  expect(testAdmissionFor(pinned, plugin)).toBeUndefined();
 });
 
-it("restricts driver accounts to matching pinned load streams outside real claims", async () => {
+it("reaches the load member reader only through the seam, for a plugin the seam admits", () => {
+  const read = () => ({ orgId: "a", accountId: "driver" });
+  const seam = (flags: object) =>
+    ({
+      [KERNEL_ISOLATION_TEST_SEAMS]: { admission: { [plugin]: flags }, readModelLoadMember: read },
+    }) as KernelIsolationTestSeams;
+  expect(testModelLoadMemberFor(seam({ modelProviderFixture: true }), plugin)).toBe(read);
+  expect(testModelLoadMemberFor(seam({ modelProviderFixture: true }), "other")).toBeUndefined();
+  expect(testModelLoadMemberFor(seam({ channelFixture: true }), plugin)).toBeUndefined();
+  expect(testModelLoadMemberFor(seam({}), plugin)).toBeUndefined();
+  expect(testModelLoadMemberFor(Object.create(seam({ modelProviderFixture: true })), plugin)).toBe(
+    undefined,
+  );
+  expect(testModelLoadMemberFor(undefined, plugin)).toBeUndefined();
+  expect(testModelLoadMemberFor(options, plugin)).toBeUndefined();
+});
+
+it("restricts driver accounts to matching load streams outside real claims", async () => {
   const {
     sha512,
     review: { section },
@@ -130,22 +145,23 @@ it("restricts driver accounts to matching pinned load streams outside real claim
   const preflight = vi.spyOn(quota, "admitPreflight");
   let orgId = "a";
   const read = vi.fn(() => ({ orgId, accountId: "driver" }));
-  const bind = (load: boolean, digest = sha512) => {
-    const identity = load
-      ? { name: "isolation-load-model" as const, version: "0.1.0" as const }
-      : { name: plugin, version };
-    const pin = load
-      ? ({ plugin: "isolation-load-model", version: "0.1.0", point, sha512: digest } as const)
-      : ({ plugin, version, point, sha512: digest, embeddingModel: "emb-1" } as const);
+  const load = "isolation-load-model";
+  const bind = (seamed: boolean, digest = sha512) => {
     const seam = {
-      [KERNEL_ISOLATION_TEST_SEAMS]: { modelProviderFixture: pin, readModelLoadMember: read },
+      [KERNEL_ISOLATION_TEST_SEAMS]: {
+        admission: { [load]: { modelProviderFixture: true as const } },
+        readModelLoadMember: read,
+      },
     };
-    return registryFixture(
-      seam,
-      { ...section, ...identity, manifest: { ...section.manifest, ...identity } },
-      sha512,
-      [{ ...methods, embed: !load, generateImage: !load }],
-      { modelFixtureDigest: sha512 } as IsolatedLanes,
+    const identity = { name: load, version: "0.1.0" };
+    return bindIsolatedModelProvider(
+      {
+        section: { ...section, ...identity, manifest: { ...section.manifest, ...identity } },
+        sha512,
+        grant: { modelProviderFixture: true },
+      },
+      [{ ...methods, embed: false, generateImage: false }],
+      { modelDigest: digest } as unknown as IsolatedLanes,
       {
         revision: "rev",
         roles: ["worker"],
@@ -155,11 +171,12 @@ it("restricts driver accounts to matching pinned load streams outside real claim
         authorize: async () => undefined,
         config: async () => ({ ok: true }),
       },
+      seamed ? testModelLoadMemberFor(seam, load) : undefined,
     );
   };
-  expect(() => bind(true, "0".repeat(128))).toThrow();
-  const load = bind(true);
-  const probe = async (provider: typeof load) => {
+  expect(() => bind(true, "0".repeat(128))).toThrow(IsolatedModelRefusal);
+  const loaded = bind(true);
+  const probe = async (provider: typeof loaded) => {
     const opts = {
       orgId: "a",
       signal,
@@ -195,14 +212,14 @@ it("restricts driver accounts to matching pinned load streams outside real claim
     await execution.withClaim(
       { orgId: "a", rootId: "root", conversationId: "chat", runId: "run", executionId: "active" },
       () => true,
-      () => probe(load),
+      () => probe(loaded),
       account,
     );
   }
   expect(read).not.toHaveBeenCalled();
-  await withOrgScope("a", () => probe(load));
+  await withOrgScope("a", () => probe(loaded));
   orgId = "b";
-  await withOrgScope("a", () => probe(load));
+  await withOrgScope("a", () => probe(loaded));
   expect(preflight.mock.calls.map((call) => call[3])).toEqual([
     "service",
     "account:owner",
@@ -211,105 +228,118 @@ it("restricts driver accounts to matching pinned load streams outside real claim
   ]);
 });
 
-it.each(["embed", "generateImage"] as const)("rejects %s on the chat-only load pin", (method) => {
-  const plugin = "isolation-load-model";
-  const version = "0.1.0";
-  const { sha512 } = archive;
-  const pin = { plugin, version, sha512, point } as const;
-  const seam = { [KERNEL_ISOLATION_TEST_SEAMS]: { modelProviderFixture: pin } };
+it("admits the point only under the seam's flag, without enabling default registration", async () => {
   const { section } = archive.review;
-  const identity = { name: plugin, version };
-  const loadArchive = {
-    sha512,
-    review: {
-      section: { ...section, ...identity, manifest: { ...section.manifest, ...identity } },
-    },
-  };
-  const chat = { ...methods, embed: false, generateImage: false };
-  expect(() => bindModelFixture(seam, loadArchive, [chat], transport)).not.toThrow();
-  expect(() =>
-    bindModelFixture(seam, loadArchive, [{ ...chat, [method]: true }], transport),
-  ).toThrow();
-});
-
-it("admits only the pinned archive, without enabling default registration", async () => {
-  const { section } = archive.review;
-  expect(testIsolatedPointsFor(options, plugin)).toBeUndefined();
-  expect(testIsolatedPointsFor({}, revision())).toBeUndefined();
+  // not marked (ISOLATED_SINCE): without the seam's flag the section does not fit the tier
   expect(() => assertIsolatedSection(section)).toThrow();
+  expect(() => assertIsolatedSection(section, {})).toThrow();
   expect(() => assertIsolatedSection(section, grant())).not.toThrow();
-  expect(() => assertIsolatedSection(structuredClone(section), grant())).toThrow();
-  expect(() => bindModelFixture({}, archive, [methods], transport)).toThrow();
   const points = testIsolatedPointsFor(options, revision());
   expect(points).toEqual([point]);
   const keys = permissionKeys(permissionSetOfPackage(archive.review));
-  const decide = (extra: string[] = []) =>
+  const decide = (extra: string[] = [], seamed = true) =>
     executionDecision({
       server: true,
       host: "available",
       keys: [...keys, ...extra],
-      testIsolatedPoints: points,
+      testIsolatedPoints: seamed ? points : undefined,
     });
+  expect(decide([], false).server.mode).toBe("full-access");
   expect(decide().server.mode).toBe("isolated");
   expect(decide(["permissions.fullaccess.rawegress"]).server.mode).toBe("full-access");
   expect(missingGrantRealms(keys, {})).toContain("server");
   expect(missingGrantRealms(keys, {}, points)).toEqual([]);
   expect(() => new ChildRegistrationLedger().runners().provide(point, mandatory)).toThrow();
   expect(staticManifestOf(manifest)).toEqual(section.manifest);
-  const registration = modelFixtureRegistration();
+  const registration = modelProviderRegistration();
   await manifest.setup({ provide: registration.provide, kv: {} } as unknown as ExtensionContext);
-  const { descriptor, provider } = registration.finish();
+  const { descriptor } = registration.finish();
   expect(descriptor).toEqual(methods);
-  expect((await provider.listModels()).find((m) => m.id === "emb-1")?.embedding).toEqual({
-    maxBatch: 4,
-    maxInputTokens: 512,
-    dimensions: [8, 16],
-    defaultDimensions: 8,
+  expect(bindModelProvider(reviewed(), grant(), [descriptor], transport).stream).toBe(
+    transport.chat,
+  );
+  // the binding re-checks the admission: no flag, no isolated model provider
+  expect(() => bindModelProvider(reviewed(), undefined, [descriptor], transport)).toThrow();
+});
+
+it.each([{ sha512: "0".repeat(128) }, { sha512: "bad" }, { sha512: "A".repeat(128) }])(
+  "refuses a transport or revision digest the reviewed archive does not have %j",
+  (change) => {
+    expect(() =>
+      bindModelProvider(reviewed(), grant(), [methods], { ...transport, ...change }),
+    ).toThrow();
+    expect(() =>
+      bindModelProvider({ ...reviewed(), ...change }, grant(), [methods], transport),
+    ).toThrow();
+    // a digest that is no reviewed sha512 is refused even when the lanes report the same one
+    if (change.sha512 !== "0".repeat(128))
+      expect(() =>
+        bindModelProvider({ ...reviewed(), ...change }, grant(), [methods], {
+          ...transport,
+          ...change,
+        }),
+      ).toThrow();
+  },
+);
+
+it("refuses lanes started for another archive than the reviewed revision", () => {
+  const host = {
+    revision: "rev",
+    roles: ["worker"] as const,
+    quota: new IsolatedExtensionQuota(),
+    budget: new CodecSinkBudget(),
+    draining: signal,
+    authorize: async () => undefined,
+    config: async () => ({ ok: true }),
+  };
+  const bind = (digest: string | undefined) =>
+    bindIsolatedModelProvider(
+      { section: archive.review.section, sha512: archive.sha512, grant: grant() },
+      [methods],
+      { modelDigest: digest } as unknown as IsolatedLanes,
+      host,
+    );
+  for (const digest of ["0".repeat(128), undefined])
+    expect(() => bind(digest)).toThrow(
+      expect.objectContaining({ reason: "revision_digest", code: "agent.model_unavailable" }),
+    );
+  expect(() => bind(archive.sha512)).not.toThrow();
+});
+
+describe("isolatedModelLanes", () => {
+  const roles = ["api", "worker"] as const;
+  const section = () => archive.review.section;
+  const loaded = () => section().manifest;
+  it("keys the lanes by the reviewed revision's archive digest", () => {
+    expect(isolatedModelLanes(section(), loaded(), revision(), roles)).toEqual({
+      sha512: archive.sha512,
+      warmRole: "worker",
+    });
+    expect(isolatedModelLanes(section(), loaded(), revision(), ["api"])?.warmRole).toBe("api");
   });
-  if (!provider.embed) throw new Error("Missing fixture embedding");
-  for (const text of ["x".repeat(2044), "🌐".repeat(1024)]) {
-    const reply = await provider.embed({ model: "emb-1", input: [text] }, { signal });
-    expect(reply.usage.inputTokens).toBe(Math.ceil(text.length / 4));
-  }
-  expect(bindModelFixture(options, archive, [descriptor], transport).stream).toBe(transport.chat);
-});
-
-it.each([
-  { sha512: "0".repeat(128) },
-  { sha512: "bad" },
-  { sha512: null },
-  { version: "0.0.0" },
-  { plugin: "ark" },
-  { plugin: "bailian" },
-])("does not apply the fixture exception to a different revision %j", (change) => {
-  expect(testIsolatedPointsFor(options, { ...revision(), ...change })).toBeUndefined();
-});
-
-it.each([
-  { point: "model-provider@1" },
-  { plugin: "ark" },
-  { embeddingModel: "other" },
-  { version: "0.0.0" },
-  { sha512: "bad" },
-  { sha512: "1".repeat(128) },
-])("refuses mismatched test admission %j", (change) => {
-  const altered = {
-    [KERNEL_ISOLATION_TEST_SEAMS]: {
-      modelProviderFixture: {
-        ...options[KERNEL_ISOLATION_TEST_SEAMS]?.modelProviderFixture,
-        ...change,
-      },
-    },
-  } as KernelIsolationTestSeams;
-  expect(testIsolatedPointsFor(altered, revision())).toBeUndefined();
-  const { section } = archive.review;
-  expect(() =>
-    assertIsolatedSection(
-      section,
-      testSectionGrantFor(altered, plugin, { section, sha512: archive.sha512 }),
-    ),
-  ).toThrow();
-  expect(() => bindModelFixture(altered, archive, [methods], transport)).toThrow();
+  it.each([
+    { reviewed: undefined },
+    { reviewed: { sha512: "bad" } },
+    { reviewed: { sha512: "A".repeat(128) } },
+    { reviewed: { plugin: "other" } },
+    { reviewed: { version: "0.0.0" } },
+    { roles: [] },
+  ])("refuses a model provider without its exact reviewed revision %j", (change) => {
+    const reviewedRevision =
+      "reviewed" in change ? change.reviewed && { ...revision(), ...change.reviewed } : revision();
+    const servingRoles = "roles" in change ? change.roles : roles;
+    expect(() =>
+      isolatedModelLanes(section(), loaded(), reviewedRevision, servingRoles as never),
+    ).toThrow();
+  });
+  it("refuses a module that is not the reviewed one or provides the point undeclared", () => {
+    expect(() =>
+      isolatedModelLanes(section(), { ...loaded(), version: "9.9.9" }, revision(), roles),
+    ).toThrow();
+    const plain = { ...section(), manifest: { ...section().manifest, provides: [] } };
+    expect(() => isolatedModelLanes(plain, loaded(), revision(), roles)).toThrow();
+    expect(isolatedModelLanes(plain, plain.manifest, undefined, roles)).toBeUndefined();
+  });
 });
 
 it("does not relax the original fake's unsupported deployment schema", () => {
@@ -321,19 +351,28 @@ it("does not relax the original fake's unsupported deployment schema", () => {
     configSchemas: { deployment: configJsonSchema(deployment) },
   };
   expect(deploymentConfigIsolatable(original)).toBe(false);
-  expect(() => assertIsolatedSection(original, grant(original))).toThrow();
+  expect(() => assertIsolatedSection(original, grant())).toThrow();
 });
-it.each(["provides", "optional", "requires"] as const)(
-  "refuses extra %s even for an otherwise isolated point",
-  (field) => {
-    const section = structuredClone(archive.review.section);
-    section.manifest[field].push({
-      value: "conversation-target@1",
-      purpose: { en: "test", zh: "测试" },
-    });
-    expect(() => assertIsolatedSection(section, grant(section))).toThrow();
-  },
-);
+it.each([
+  ["provides", "conversation-target@1"],
+  ["provides", "context@1"],
+  ["optional", "context@1"],
+  ["requires", "context@1"],
+  ["optional", "conversation-target@1"],
+  ["requires", "conversation-target@1"],
+] as const)("refuses extra %s %s, even a marked point, beside the model point", (field, value) => {
+  const section = structuredClone(archive.review.section);
+  section.manifest[field].push({ value, purpose: { en: "test", zh: "测试" } });
+  expect(() => assertIsolatedSection(section, grant())).toThrow();
+  expect(() =>
+    bindModelProvider(
+      { sha512: archive.sha512, review: { section } },
+      grant(),
+      [methods],
+      transport,
+    ),
+  ).toThrow();
+});
 it("does not drop any other forcing key or waive supervisor availability", () => {
   const keys = permissionKeys(permissionSetOfPackage(archive.review));
   const points = testIsolatedPointsFor(options, revision());
@@ -344,9 +383,6 @@ it("does not drop any other forcing key or waive supervisor availability", () =>
     host: "not_configured",
   });
   expect(decision.server.mode).toBe("full-access");
-  const section = structuredClone(archive.review.section);
-  section.manifest.provides = [];
-  expect(() => assertIsolatedSection(section, grant(section))).toThrow();
 });
 
 it.each([
@@ -358,17 +394,17 @@ it.each([
   { ...mandatory, other: vi.fn() },
   Object.create(mandatory),
 ])("rejects an invalid child implementation %#", (value) => {
-  expect(() => modelFixtureRegistration().provide(point, value)).toThrow();
+  expect(() => modelProviderRegistration().provide(point, value)).toThrow();
 });
 it("requires one setup registration and seals it", () => {
-  const child = modelFixtureRegistration();
+  const child = modelProviderRegistration();
   expect(() => child.provide("model-provider@1", mandatory)).toThrow();
-  expect(() => modelFixtureRegistration().finish()).toThrow();
-  const duplicate = modelFixtureRegistration();
+  expect(() => modelProviderRegistration().finish()).toThrow();
+  const duplicate = modelProviderRegistration();
   duplicate.provide(point, mandatory);
   expect(() => duplicate.provide(point, mandatory)).toThrow();
   expect(() => duplicate.finish()).toThrow();
-  const valid = modelFixtureRegistration();
+  const valid = modelProviderRegistration();
   valid.provide(point, mandatory);
   valid.finish();
   expect(() => valid.finish()).toThrow();
@@ -384,7 +420,7 @@ it.each([
   { callbacks: [{ ...methods, generateImage: "true" }] },
   { callbacks: [{ ...methods, method: "model.stream" }] },
 ])("rejects a forged or incomplete descriptor %#", ({ callbacks }) => {
-  expect(() => bindModelFixture(options, archive, callbacks, transport)).toThrow();
+  expect(() => bindModelProvider(reviewed(), grant(), callbacks, transport)).toThrow();
 });
 it.each([
   [true, true],
@@ -392,49 +428,108 @@ it.each([
   [false, true],
   [false, false],
 ])("projects only the declared methods (embed %s, image %s)", (embed, image) => {
-  const child = modelFixtureRegistration();
+  const child = modelProviderRegistration();
   child.provide(point, {
     ...mandatory,
     ...(embed && { embed: vi.fn() }),
     ...(image && { generateImage: vi.fn() }),
   });
   const { descriptor } = child.finish();
-  const bound = bindModelFixture(options, archive, [descriptor], transport);
+  const bound = bindModelProvider(reviewed(), grant(), [descriptor], transport);
   expect(bound.listModels).toBe(transport.list);
   expect(bound.stream).toBe(transport.chat);
   expect("embed" in bound).toBe(embed);
   expect("generateImage" in bound).toBe(image);
   if (image) expect(bound.generateImage).toBe(transport.image);
 });
-it("uses the exact fixture token rule per input and refuses the whole batch before RPC", async () => {
-  const bound = bindModelFixture(options, archive, [methods], transport);
+it("counts each input with the kernel estimator and refuses the whole batch before RPC", async () => {
+  const bound = bindModelProvider(reviewed(), grant(), [methods], transport);
   const embed = bound.embed;
-  if (!embed) throw new Error("Missing fixture embed");
+  if (!embed) throw new Error("Missing embed");
+  // ASCII ÷ 4 plus one per other UTF-16 code unit (runtime/context/tokens.ts): limit 512
   for (const request of [
     { model: "emb-1", input: ["a", "x".repeat(2049)] },
-    { model: "emb-1", input: ["🌐".repeat(1025), ""] },
-    { model: "other", input: ["a"] },
+    { model: "emb-1", input: ["🌐".repeat(257), ""] },
+    { model: "emb-1", input: ["中".repeat(513)] },
     { model: "emb-1", input: ["1", "2", "3", "4", "5"] },
+    { model: "emb-1", input: [] },
+    { model: "emb-1", input: ["a"], dimensions: 12 },
   ])
     await expect(embed(request, { signal })).rejects.toMatchObject({ kind: "invalid_request" });
   expect(send).not.toHaveBeenCalled();
-  const input = ["x".repeat(2044), "🌐".repeat(1024)];
+  const input = ["x".repeat(2048), "🌐".repeat(256)];
   send.mockResolvedValueOnce({
     type: "embedding",
     vectors: input.map(() => Array(8).fill(0)),
-    usage: { inputTokens: 1023 },
+    usage: { inputTokens: 1024 },
   });
   await expect(embed({ model: "emb-1", input }, { signal })).resolves.toMatchObject({
-    usage: { inputTokens: 1023 },
+    usage: { inputTokens: 1024 },
   });
   expect(send).toHaveBeenCalledOnce();
 });
 
-it("rejects a different transport revision and an inherited test seam", () => {
-  expect(() =>
-    bindModelFixture(options, archive, [methods], { ...transport, sha512: "0".repeat(128) }),
-  ).toThrow();
-  expect(() => bindModelFixture(Object.create(options), archive, [methods], transport)).toThrow();
+describe("embedding facts from the host-resolved listing", () => {
+  const emb = { maxInputTokens: 8, maxBatch: 2, dimensions: [4], defaultDimensions: 4 };
+  const invoke = vi.fn();
+  const authorize = vi.fn(async () => undefined);
+  const bound = () =>
+    bindIsolatedModelProvider(
+      { section: archive.review.section, sha512: archive.sha512, grant: grant() },
+      [methods],
+      { modelDigest: archive.sha512, invoke } as unknown as IsolatedLanes,
+      {
+        revision: "rev",
+        roles: ["worker"],
+        quota: new IsolatedExtensionQuota(),
+        budget: new CodecSinkBudget(),
+        draining: signal,
+        authorize,
+        config: async () => ({ ok: true }),
+      },
+    );
+  const call = (embedding: unknown, input: string[], model = "emb-x") =>
+    withOrgScope("a", async () =>
+      bound().embed?.({ model, input }, {
+        orgId: "a",
+        signal,
+        [MODEL_RESOLUTION]: {
+          scope: "org",
+          orgId: "a",
+          info: { id: "emb-x", kind: "embedding", embedding },
+          mediaBytes: 0,
+          idleMs: 1000,
+        },
+      } as never),
+    );
+  it("refuses an input over the listing's maxInputTokens before any call reaches the child", async () => {
+    await expect(call(emb, ["x".repeat(33)])).rejects.toMatchObject({ kind: "invalid_request" });
+    await expect(call(emb, ["中".repeat(9)])).rejects.toMatchObject({ kind: "invalid_request" });
+    await expect(call(emb, ["a"], "emb-y")).rejects.toMatchObject({ kind: "invalid_request" });
+    expect(authorize).not.toHaveBeenCalled();
+    expect(invoke).not.toHaveBeenCalled();
+  });
+  it.each([
+    undefined,
+    {},
+    { ...emb, maxInputTokens: undefined },
+    { ...emb, maxInputTokens: 0 },
+    { ...emb, maxInputTokens: -1 },
+    { ...emb, maxInputTokens: 1.5 },
+    { ...emb, maxInputTokens: Number.POSITIVE_INFINITY },
+    { ...emb, maxInputTokens: "8" },
+    { ...emb, maxBatch: 0 },
+    { ...emb, dimensions: [] },
+    { ...emb, dimensions: [0] },
+    { ...emb, defaultDimensions: 8 },
+  ])("refuses a listing whose embedding facts are missing or invalid %j", async (embedding) => {
+    await expect(call(embedding, ["a"])).rejects.toMatchObject({
+      reason: "embedding_info",
+      code: "agent.model_unavailable",
+    });
+    expect(authorize).not.toHaveBeenCalled();
+    expect(invoke).not.toHaveBeenCalled();
+  });
 });
 
 it("still requires server full access for a consumer of the pinned model point", () => {
@@ -448,7 +543,7 @@ it("still requires server full access for a consumer of the pinned model point",
   expect(decision.server).toMatchObject({ forcingKeys: [`requires:${point}`] });
 });
 
-it("does not extend configured fixture placement to installed revision promotion", async () => {
+it("plans installed revision promotion as without the seam when it does not name the plugin", async () => {
   const query = {
     selectFrom: () => query,
     select: () => query,
@@ -463,7 +558,7 @@ it("does not extend configured fixture placement to installed revision promotion
     {} as never,
     {} as never,
     undefined,
-    options,
+    { [KERNEL_ISOLATION_TEST_SEAMS]: { admission: { other: { modelProviderFixture: true } } } },
   );
   await expect(
     // biome-ignore lint/complexity/useLiteralKeys: exercise the promotion plan without a database transaction
@@ -500,4 +595,27 @@ it("refuses an unreviewed vendor path at admission", () => {
   expect(() => assertIsolatedSection(section, grant(section))).not.toThrow();
   section.manifest.permissions.credentialPlacements = [{ ...placement, pathPrefix: "/chat" }];
   expect(() => assertIsolatedSection(section, grant(section))).toThrow("reviewed vendor request");
+});
+
+it("takes a configured archive's reviewed identity only from the archive being started", () => {
+  const sha512 = "d".repeat(128);
+  const isolated = { sha512, digest: "sha256-of-archive" };
+  const declared = { version: "1.2.3", sha512 };
+  expect(configuredReviewedRevision("p", isolated, "sha256-of-archive", declared)).toEqual({
+    plugin: "p",
+    version: "1.2.3",
+    sha512,
+  });
+  expect(configuredReviewedRevision("p", isolated, "other-revision", declared)).toBeUndefined();
+  expect(
+    configuredReviewedRevision("p", isolated, "sha256-of-archive", {
+      ...declared,
+      sha512: "e".repeat(128),
+    }),
+  ).toBeUndefined();
+  expect(configuredReviewedRevision("p", isolated, "sha256-of-archive", undefined)).toBeUndefined();
+  expect(
+    configuredReviewedRevision("p", { digest: "sha256-of-archive" }, "sha256-of-archive", declared),
+  ).toBeUndefined();
+  expect(configuredReviewedRevision("p", undefined, "sha256-of-archive", declared)).toBeUndefined();
 });

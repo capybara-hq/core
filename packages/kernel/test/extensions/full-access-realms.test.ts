@@ -30,7 +30,7 @@ import {
   sha512HexOfIntegrity,
   withTestAdmission,
 } from "../../src/extensions/isolated/tier.js";
-import { testAdmissionFor, testSectionGrantFor } from "../../src/extensions/isolation-test-seam.js";
+import { testAdmissionFor } from "../../src/extensions/isolation-test-seam.js";
 import {
   fullAccessKey,
   grantHostServices,
@@ -612,7 +612,7 @@ describe("device access under the isolation test seam: admission and placement a
     expect(testAdmissionFor(forged, "realm")).toEqual({ deviceAccessFixture: true });
     expect(testAdmissionFor(forged, "other")).toBeUndefined();
     // what the migrate and config-declared boot checks admit with (host.ts)
-    const declared = testSectionGrantFor(forged, "realm", { section: withHost });
+    const declared = testAdmissionFor(forged, "realm");
     expect(declared).toEqual({ deviceAccessFixture: true });
     expect(() => assertIsolatedSection(withHost, declared)).toThrow(/requires trusted execution/);
     // and the merge with a live grant keeps only the grant's

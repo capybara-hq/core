@@ -1614,3 +1614,86 @@ it("lets only ifRunning requests cross in a watcher run and drops its reports (5
   });
   expect(broker.mock.calls.map(([method]) => method)).toEqual(["broker.deviceAccess.request"]);
 });
+
+const modelModule = (name: string, provides: string, body: string) => `
+  export default {
+    name: "${name}", version: "1.0.0", sdk: "*", provides: [${provides}],
+    setup(ctx) { ${body} }
+  };
+`;
+const model = `{ listModels: async () => [], async *stream() {} }`;
+const modelPoint = `{ value: "model-provider@2", purpose: { en: "Models", zh: "模型" } }`;
+
+it("binds the model registration of any plugin the kernel started as a model provider", async () => {
+  const { handle } = await fixture(
+    modelModule("any-model-plugin", modelPoint, `ctx.provide("model-provider@2", ${model});`),
+  );
+  expect(
+    await handle(
+      "initialize",
+      { ...initialize, mode: "registration", modelProvider: true },
+      signal,
+    ),
+  ).toMatchObject({
+    manifest: { name: "any-model-plugin" },
+    callbacks: [
+      {
+        point: "model-provider@2",
+        listModels: true,
+        stream: true,
+        embed: false,
+        generateImage: false,
+      },
+    ],
+  });
+});
+
+const otherPoint = `{ value: "context@1", purpose: { en: "C", zh: "C" } }`;
+const provideModel = `ctx.provide("model-provider@2", ${model});`;
+// the kernel's refusal before setup (initialization_failed with the closed `refused` cause), or
+// the registration's refusal inside setup (setup_failed)
+it.each([
+  ["another point beside the model point", `${modelPoint}, ${otherPoint}`, provideModel, "refused"],
+  ["no model point", "", provideModel, "refused"],
+  ["no registration", modelPoint, "", "refused"],
+  [
+    "a tool beside the model",
+    modelPoint,
+    `${provideModel} ctx.tools.register({ name: "t", description: "T", inputSchema: {} }, async () => 1);`,
+    "refused",
+  ],
+  ["a second provide", modelPoint, `${provideModel} ${provideModel}`, "setup_failed"],
+  [
+    "an extra method",
+    modelPoint,
+    `ctx.provide("model-provider@2", { ...${model}, other() {} });`,
+    "setup_failed",
+  ],
+  [
+    "a missing method",
+    modelPoint,
+    `ctx.provide("model-provider@2", { listModels: async () => [] });`,
+    "setup_failed",
+  ],
+  [
+    "a non-plain object",
+    modelPoint,
+    `ctx.provide("model-provider@2", Object.create(${model}));`,
+    "setup_failed",
+  ],
+])("refuses a model provider lane with %s", async (_case, provides, body, expected) => {
+  const { handle } = await fixture(modelModule("any-model-plugin", provides, body));
+  const error = await handle(
+    "initialize",
+    { ...initialize, mode: "registration", modelProvider: true },
+    signal,
+  ).then(
+    () => undefined,
+    (reason: unknown) => reason,
+  );
+  if (expected === "setup_failed") expect(error).toMatchObject({ code: "setup_failed" });
+  else {
+    expect(error).toMatchObject({ code: "initialization_failed" });
+    expect(childFailureDetail(error)).toMatch(/refused/i);
+  }
+});
